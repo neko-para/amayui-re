@@ -1,6 +1,6 @@
 # v13 剩余回调 EA 的目标态入口 · 只读设计
 
-> 状态（2026-12-16 入库）：只读设计；独立复审 GO-with-fixes（见 `design-review.md`）；**尚未实施**。用户已裁按目标形式推进（剩余回调 EA 最终都成为 D ABI；允许破坏性改动；不设计临时兼容 / 选择 workaround）。复审指出的 4 个 U 函数例外、entry 缩表、soft-root 范围等仍需父级裁决（见复审）。
+> 状态（2026-12-16 入库）：只读设计；独立复审 GO-with-fixes（见 `design-review.md`）。用户已裁按目标形式推进（剩余回调 EA 最终都成为 D ABI；允许破坏性改动；不设计临时兼容 / 选择 workaround）；父级默认 scope 已获用户同意（4 U 例外、entry 缩表纳入、soft-root 暂缓、诊断保留）。**T0 探针已实现（提交 `694ddcc4`，读数见 `t0.md`）；C1/C2/C3 尚未实施。**
 
 - 日期：2026-12-16（Asia/Shanghai）
 - 性质：只读分析设计。未改产品代码 / docs / requirements / corpus / saves；未构建；未跑游戏 / 测试；未 commit。

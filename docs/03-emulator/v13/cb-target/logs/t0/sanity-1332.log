@@ -1,0 +1,1354 @@
+proto-dabi-probe: mode=probe-only (classification only; NO IR emitted; NO artifact written)
+proto-dabi-probe: selection=explicit-subset requested=1332 components=8331 closure-root-components=1332 non-closure-root-components=6999 selected-component-roots=1332 selected-non-component-EAs=0
+proto-dabi: specialized=1003 skipped=329 of 1332
+proto-dabi-probe: eligible=1003 (from probe survivors) skipped(raw-lines)=329 rounds=2
+proto-dabi-probe: selected-component-roots by origin: closure-root=1332 (eligible=1003 skipped=329) non-closure-root=0 (eligible=0 skipped=0)
+proto-dabi-probe: skip-histogram (reason category -> count; total=329):
+proto-dabi-probe:   170 x87
+proto-dabi-probe:   104 S5 call site
+proto-dabi-probe:   31 div/idiv
+proto-dabi-probe:   12 D-D canonical
+proto-dabi-probe:   4 guest atomic RMW (C2 gate)
+proto-dabi-probe:   2 host hook entry (@lift_host_hook)
+proto-dabi-probe:   1 MMX/SSE packed
+proto-dabi-probe:   1 S5/B resume
+proto-dabi-probe:   1 SSE
+proto-dabi-probe:   1 intrinsic root is out of scope
+proto-dabi-probe:   1 non-lock cmpxchg with memory destination
+proto-dabi-probe:   1 segment register access is out of scope
+proto-dabi-probe: entries: dispatch-entries=34161 component-entries-sum=34161 non-root-entries=25830 multi-entry-components=5311 max-entries-per-component=242 (root=0x004B0833)
+proto-dabi-probe: entry-definition: 1 entry = 1 EA in GenComponent::entries (same rows as --table / lift_table.inc LIFT_AOT_ENTRY; union = dispatch_entries = pin ENTRIES); non-root = entry != component.root; multi-entry = entries.size() > 1
+proto-dabi-probe: per-root results (requested component roots):
+proto-dabi-probe: root=0x00401000 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00401080 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004010C0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00401100 closure-root=yes entries=29 result=skip reason=proto-dabi v13 S5: call site 0x401222 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00401222
+proto-dabi-probe: root=0x00401410 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004015E0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004015F0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00401610 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004016C0 closure-root=yes entries=14 result=skip reason=proto-dabi v13 S5: call site 0x40172A matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0040172A
+proto-dabi-probe: root=0x00401A70 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00401AA0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00401AC0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00401AF0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00401B40 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00401C50 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00401C60 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00403380 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004034A0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004034B0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004034C0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00403500 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x403543 @ 0x00403500
+proto-dabi-probe: root=0x00403630 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004036B0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00403AA0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00403AB0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00403EF0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00403F40 closure-root=yes entries=4 result=skip reason=proto-dabi v13 S5: call site 0x403FC4 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00403FC4
+proto-dabi-probe: root=0x00404150 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00404820 closure-root=yes entries=13 result=eligible
+proto-dabi-probe: root=0x00404B50 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00404C20 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00404C40 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00404CA0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00404CB0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00404E20 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00404FF0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00405530 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00405620 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00405640 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004056F0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00405730 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x00406730 closure-root=yes entries=45 result=eligible
+proto-dabi-probe: root=0x00406C70 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x00406CE0 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x00407540 closure-root=yes entries=33 result=skip reason=proto-dabi v13 S5: call site 0x40759B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0040759B
+proto-dabi-probe: root=0x004078E0 closure-root=yes entries=22 result=skip reason=proto-dabi v13 S5: call site 0x407926 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00407926
+proto-dabi-probe: root=0x00407B20 closure-root=yes entries=9 result=eligible
+proto-dabi-probe: root=0x00407C50 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00407CD0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00407D70 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00407E20 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00407F60 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00407FD0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00408050 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00408440 closure-root=yes entries=9 result=eligible
+proto-dabi-probe: root=0x004084E0 closure-root=yes entries=9 result=eligible
+proto-dabi-probe: root=0x00408A40 closure-root=yes entries=23 result=skip reason=proto-dabi v13 S5: call site 0x408AA7 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00408AA7
+proto-dabi-probe: root=0x004090F0 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x00409A40 closure-root=yes entries=24 result=skip reason=proto-dabi v13 S5: call site 0x409AA7 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00409AA7
+proto-dabi-probe: root=0x00409D10 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00409E10 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x00409F90 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00409FF0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0040A040 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0040A0D0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0040A160 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0040A1C0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0040A8A0 closure-root=yes entries=25 result=eligible
+proto-dabi-probe: root=0x0040AEE0 closure-root=yes entries=35 result=skip reason=proto-dabi v13 S5: call site 0x40B207 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0040B207
+proto-dabi-probe: root=0x0040B3B0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0040B3D0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0040B3F0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0040B4B0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0040B510 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0040B660 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0040B6C0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0040B6F0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0040B720 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0040B930 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0040BC60 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0040BD30 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0040BE10 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0040BF80 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0040BFE0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0040C120 closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x0040C210 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x0040C310 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0040C550 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0040C5C0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0040C780 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0040C880 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0040C910 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0040C9F0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0040CAD0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0040CB00 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x0040DB10 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0040DB50 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0040DBD0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0040DC30 closure-root=yes entries=4 result=skip reason=proto-dabi v1: D-D site in bb_40DC83 touches canonical before the call (stores=12 gep=18) @ 0x0040DC9E
+proto-dabi-probe: root=0x0040DCD0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0040DD40 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0040DF10 closure-root=yes entries=32 result=skip reason=proto-dabi v1: D-D site in bb_40E431 touches canonical before the call (stores=11 gep=18) @ 0x0040E44D
+proto-dabi-probe: root=0x0040E520 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0040E550 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0040E5B0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0040E660 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0040E6D0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0040E740 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0040E810 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0040E9D0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0040EA00 closure-root=yes entries=22 result=eligible
+proto-dabi-probe: root=0x0040ED40 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0040FB60 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0040FC90 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0040FCC0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x00412290 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004138F0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00414940 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004149D0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00414AC0 closure-root=yes entries=59 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4151DD @ 0x00414AC0
+proto-dabi-probe: root=0x00415460 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00415530 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004155B0 closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x00415640 closure-root=yes entries=56 result=skip reason=proto-dabi v1: D-D site in bb_415C0F touches canonical before the call (stores=22 gep=27) @ 0x00415D60
+proto-dabi-probe: root=0x00417800 closure-root=yes entries=98 result=skip reason=proto-dabi: x87 @ insn 0x418046 @ 0x00417800
+proto-dabi-probe: root=0x004185F0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x00418680 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00418940 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00418A30 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00418AE0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00418CC0 closure-root=yes entries=7 result=skip reason=proto-dabi v13 S5/B: guest-call resume 0x418E00 is outside the component and is not a dispatchable entry (lift_table.inc) @ 0x00418DFB
+proto-dabi-probe: root=0x00418D19 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004191B0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004192F0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x00419690 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00419A90 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00419AF0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00419CC0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0041A000 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0041A130 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0041A1A0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0041A260 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0041A470 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0041A590 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0041A820 closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x0041A9B0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0041ACD0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x0041B490 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0041B520 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0041B640 closure-root=yes entries=13 result=skip reason=proto-dabi: x87 @ insn 0x41B6A4 @ 0x0041B640
+proto-dabi-probe: root=0x0041B77A closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0041B885 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0041BF50 closure-root=yes entries=20 result=skip reason=proto-dabi: x87 @ insn 0x41C089 @ 0x0041BF50
+proto-dabi-probe: root=0x0041BFA0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0041BFDB closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0041C00B closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0041C049 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0041C300 closure-root=yes entries=17 result=skip reason=proto-dabi: x87 @ insn 0x41C381 @ 0x0041C300
+proto-dabi-probe: root=0x0041C350 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x41C350 @ 0x0041C350
+proto-dabi-probe: root=0x0041C439 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x41C439 @ 0x0041C439
+proto-dabi-probe: root=0x0041C6A0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x0041C7C0 closure-root=yes entries=9 result=eligible
+proto-dabi-probe: root=0x0041ED20 closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x0041ED80 closure-root=yes entries=8 result=skip reason=proto-dabi v1: D-D site in bb_41EDB9 touches canonical before the call (stores=12 gep=18) @ 0x0041EE06
+proto-dabi-probe: root=0x0041F250 closure-root=yes entries=16 result=eligible
+proto-dabi-probe: root=0x0041F350 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0041F390 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0041F3F0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0041F450 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0041F490 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0041FAB0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0041FBF0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0041FDD0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0041FE60 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00420070 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x00420240 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004203D0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00420560 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004209B0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x00420B00 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00420CC0 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x004218D0 closure-root=yes entries=6 result=skip reason=proto-dabi v13 S5: call site 0x42195C matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0042195C
+proto-dabi-probe: root=0x00421980 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00421B80 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x00421CA0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00421E50 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00422070 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004220B0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00422120 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004229A0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00422BC0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x00422CB0 closure-root=yes entries=16 result=eligible
+proto-dabi-probe: root=0x00422E70 closure-root=yes entries=14 result=skip reason=proto-dabi: x87 @ insn 0x422EF4 @ 0x00422E70
+proto-dabi-probe: root=0x004230F0 closure-root=yes entries=6 result=skip reason=proto-dabi: x87 @ insn 0x42311A @ 0x004230F0
+proto-dabi-probe: root=0x004231F0 closure-root=yes entries=11 result=eligible
+proto-dabi-probe: root=0x004232C0 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x00423A30 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00423A80 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00423C20 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00424970 closure-root=yes entries=19 result=skip reason=proto-dabi: x87 @ insn 0x424AE7 @ 0x00424970
+proto-dabi-probe: root=0x004252E0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004258C0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00425AB0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00425E20 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00425EF0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00426080 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004260F0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00426200 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00426420 closure-root=yes entries=11 result=eligible
+proto-dabi-probe: root=0x00426500 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00426650 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00426820 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004268D0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00426A90 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x00426B20 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00426B60 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00426C20 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x00426CF0 closure-root=yes entries=11 result=eligible
+proto-dabi-probe: root=0x004272B0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00427BA0 closure-root=yes entries=11 result=eligible
+proto-dabi-probe: root=0x00427CB0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00427CF0 closure-root=yes entries=12 result=eligible
+proto-dabi-probe: root=0x00428200 closure-root=yes entries=13 result=eligible
+proto-dabi-probe: root=0x004283B0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004284D0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00428520 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00428990 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00428E00 closure-root=yes entries=2 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x428E39 @ 0x00428E00
+proto-dabi-probe: root=0x00428F10 closure-root=yes entries=2 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x428F49 @ 0x00428F10
+proto-dabi-probe: root=0x00429020 closure-root=yes entries=2 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4290A5 @ 0x00429020
+proto-dabi-probe: root=0x004299A0 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x00429F60 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00429FE0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0042A250 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0042A2C0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0042A370 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0042A420 closure-root=yes entries=30 result=skip reason=proto-dabi: x87 @ insn 0x42A4CE @ 0x0042A420
+proto-dabi-probe: root=0x0042A510 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0042A5DC closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0042AA30 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0042AB70 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0042ADD0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0042AE40 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0042AE70 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0042AEA0 closure-root=yes entries=25 result=eligible
+proto-dabi-probe: root=0x0042AF2D closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0042AF5B closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0042B4B0 closure-root=yes entries=15 result=skip reason=proto-dabi: x87 @ insn 0x42B56C @ 0x0042B4B0
+proto-dabi-probe: root=0x0042B526 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0042B604 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0042B68A closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0042BA00 closure-root=yes entries=22 result=skip reason=proto-dabi: x87 @ insn 0x42BA76 @ 0x0042BA00
+proto-dabi-probe: root=0x0042BAC0 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x42BAC2 @ 0x0042BAC0
+proto-dabi-probe: root=0x0042BF60 closure-root=yes entries=26 result=eligible
+proto-dabi-probe: root=0x0042C049 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0042C5E0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0042C620 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0042C660 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0042C720 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0042C750 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0042C790 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0042C870 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0042C8C0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0042C910 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0042C9B0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0042CA00 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0042CB00 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0042CBE0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0042CE70 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0042DF40 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x0042E800 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0042E850 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0042EDC0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0042EE10 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x0042EFD0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x0042F7A0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0042F8B0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x0042FB40 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x00430C30 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x430C55 @ 0x00430C30
+proto-dabi-probe: root=0x00430CF0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00430DF0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004311F0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00431BA0 closure-root=yes entries=12 result=eligible
+proto-dabi-probe: root=0x00432150 closure-root=yes entries=18 result=skip reason=proto-dabi: x87 @ insn 0x43221B @ 0x00432150
+proto-dabi-probe: root=0x004323C0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004323F0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00432480 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x00432600 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x00432720 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004327A0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00432860 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004328F0 closure-root=yes entries=19 result=eligible
+proto-dabi-probe: root=0x00432DD0 closure-root=yes entries=18 result=eligible
+proto-dabi-probe: root=0x00433290 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004332D0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00433310 closure-root=yes entries=15 result=eligible
+proto-dabi-probe: root=0x00433660 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x00433FD0 closure-root=yes entries=18 result=eligible
+proto-dabi-probe: root=0x00434830 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x00434910 closure-root=yes entries=9 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4349DD @ 0x00434910
+proto-dabi-probe: root=0x00434D00 closure-root=yes entries=5 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x434D2B @ 0x00434D00
+proto-dabi-probe: root=0x00434E00 closure-root=yes entries=7 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x434E2B @ 0x00434E00
+proto-dabi-probe: root=0x00434F60 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x00434FE0 closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x004350B0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004350E0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004350F0 closure-root=yes entries=48 result=skip reason=proto-dabi v13 S5: call site 0x435195 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00435195
+proto-dabi-probe: root=0x00435800 closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x00436380 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004364E0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00436500 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00436A80 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00436B90 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00436BC0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00436DA0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00436DC0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00437440 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00438650 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004387F0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004388C0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x00438C20 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00438C50 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00438CC0 closure-root=yes entries=2 result=skip reason=proto-dabi v13 S5: call site 0x438CE7 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00438CE7
+proto-dabi-probe: root=0x0043A4C0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0043A590 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0043AA1E closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0043AA80 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0043AC00 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0043AFE0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0044A7F0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0044A9A0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00452F10 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00452F30 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00452FE0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x00453070 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00453080 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004530B0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004531B0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00453540 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004535F0 closure-root=yes entries=17 result=eligible
+proto-dabi-probe: root=0x00453870 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00453A20 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00453A60 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00453AD0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00454700 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00454710 closure-root=yes entries=2 result=skip reason=proto-dabi v13 S5: call site 0x45471C matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0045471C
+proto-dabi-probe: root=0x00454730 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00454770 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00454800 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00454900 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00454920 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00454960 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00454A20 closure-root=yes entries=18 result=skip reason=proto-dabi v13 S5: call site 0x454AC3 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00454AC3
+proto-dabi-probe: root=0x00454D30 closure-root=yes entries=12 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x454EB2 @ 0x00454D30
+proto-dabi-probe: root=0x00454FA0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00455170 closure-root=yes entries=9 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4551AB @ 0x00455170
+proto-dabi-probe: root=0x00455320 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00455420 closure-root=yes entries=7 result=skip reason=proto-dabi v13 S5: call site 0x4554AB matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004554AB
+proto-dabi-probe: root=0x00455560 closure-root=yes entries=7 result=skip reason=proto-dabi v13 S5: call site 0x455594 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00455594
+proto-dabi-probe: root=0x00455620 closure-root=yes entries=7 result=skip reason=proto-dabi v13 S5: call site 0x455674 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00455674
+proto-dabi-probe: root=0x00455750 closure-root=yes entries=20 result=skip reason=proto-dabi v13 S5: call site 0x455838 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00455838
+proto-dabi-probe: root=0x004559C0 closure-root=yes entries=19 result=skip reason=proto-dabi v13 S5: call site 0x455B8D matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00455B8D
+proto-dabi-probe: root=0x00455C60 closure-root=yes entries=8 result=skip reason=proto-dabi v13 S5: call site 0x455CA6 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00455CA6
+proto-dabi-probe: root=0x00455D20 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004563A0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004563D0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00456430 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00456600 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00456C90 closure-root=yes entries=11 result=skip reason=proto-dabi v13 S5: call site 0x456CDF matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00456CDF
+proto-dabi-probe: root=0x00456DF0 closure-root=yes entries=11 result=skip reason=proto-dabi v13 S5: call site 0x456E3B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00456E3B
+proto-dabi-probe: root=0x00456F40 closure-root=yes entries=11 result=skip reason=proto-dabi v13 S5: call site 0x456F8B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00456F8B
+proto-dabi-probe: root=0x00457080 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00457B90 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00457C10 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00457CA0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00458070 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004580F0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004581F0 closure-root=yes entries=38 result=skip reason=proto-dabi: x87 @ insn 0x45844B @ 0x004581F0
+proto-dabi-probe: root=0x00458AD0 closure-root=yes entries=38 result=skip reason=proto-dabi: x87 @ insn 0x458D44 @ 0x00458AD0
+proto-dabi-probe: root=0x004594A0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00459620 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00459A20 closure-root=yes entries=12 result=skip reason=proto-dabi v13 S5: call site 0x459AB9 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00459AB9
+proto-dabi-probe: root=0x00459C50 closure-root=yes entries=12 result=skip reason=proto-dabi v13 S5: call site 0x459CFF matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00459CFF
+proto-dabi-probe: root=0x00459EA0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00459F10 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00459F40 closure-root=yes entries=62 result=skip reason=proto-dabi: x87 @ insn 0x45A149 @ 0x00459F40
+proto-dabi-probe: root=0x0045A6E0 closure-root=yes entries=20 result=skip reason=proto-dabi: x87 @ insn 0x45A7F8 @ 0x0045A6E0
+proto-dabi-probe: root=0x0045B980 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0045C520 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0045CB20 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0045CCE0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0045D120 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0045D1B0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0045D240 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0045D320 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0045D5B0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0045D660 closure-root=yes entries=7 result=skip reason=proto-dabi: x87 @ insn 0x45D6C7 @ 0x0045D660
+proto-dabi-probe: root=0x0045D830 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0045D8C0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0045D930 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0045D9A0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0045DA10 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0045DB90 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x0045DE70 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0045E570 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0045E6C0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0045E730 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0045EAC0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x0045EBE0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0045EC60 closure-root=yes entries=13 result=eligible
+proto-dabi-probe: root=0x0045F6C0 closure-root=yes entries=28 result=skip reason=proto-dabi v13 S5: call site 0x45F767 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0045F767
+proto-dabi-probe: root=0x00464FD0 closure-root=yes entries=18 result=skip reason=proto-dabi: x87 @ insn 0x465156 @ 0x00464FD0
+proto-dabi-probe: root=0x00465390 closure-root=yes entries=23 result=skip reason=proto-dabi v1: D-D site in bb_4654A2 touches canonical before the call (stores=12 gep=18) @ 0x004654E1
+proto-dabi-probe: root=0x00465840 closure-root=yes entries=9 result=skip reason=proto-dabi: x87 @ insn 0x465846 @ 0x00465840
+proto-dabi-probe: root=0x00469260 closure-root=yes entries=138 result=skip reason=proto-dabi: x87 @ insn 0x4692A9 @ 0x00469260
+proto-dabi-probe: root=0x004745A0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00475D20 closure-root=yes entries=5 result=skip reason=proto-dabi: x87 @ insn 0x475D8C @ 0x00475D20
+proto-dabi-probe: root=0x00475E80 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00475F10 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x00476010 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00476040 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00476190 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00476210 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00476970 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00476AA0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00476E40 closure-root=yes entries=6 result=skip reason=proto-dabi v13 S5: call site 0x476E8B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00476E8B
+proto-dabi-probe: root=0x00477000 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004770A0 closure-root=yes entries=2 result=skip reason=proto-dabi v13 S5: call site 0x4770C6 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004770C6
+proto-dabi-probe: root=0x00477130 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00477150 closure-root=yes entries=4 result=skip reason=proto-dabi v13 S5: call site 0x47716D matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0047716D
+proto-dabi-probe: root=0x004771D0 closure-root=yes entries=3 result=skip reason=proto-dabi v13 S5: call site 0x4771E4 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004771E4
+proto-dabi-probe: root=0x00477220 closure-root=yes entries=4 result=skip reason=proto-dabi v13 S5: call site 0x477241 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00477241
+proto-dabi-probe: root=0x00477280 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004772E0 closure-root=yes entries=3 result=skip reason=proto-dabi v13 S5: call site 0x47733D matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0047733D
+proto-dabi-probe: root=0x004774F0 closure-root=yes entries=3 result=skip reason=proto-dabi v13 S5: call site 0x47754D matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0047754D
+proto-dabi-probe: root=0x00477980 closure-root=yes entries=2 result=skip reason=proto-dabi v13 S5: call site 0x477A21 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00477A21
+proto-dabi-probe: root=0x00477C30 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00477C50 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00477DD0 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x00478050 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00478090 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004780D0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x00478270 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x00478330 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00478370 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004783D0 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x00478490 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x478496 @ 0x00478490
+proto-dabi-probe: root=0x004784B0 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4784B6 @ 0x004784B0
+proto-dabi-probe: root=0x004784D0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00478540 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00478640 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x00478DB0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0047B460 closure-root=yes entries=3 result=skip reason=proto-dabi v13 S5: call site 0x47B465 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0047B465
+proto-dabi-probe: root=0x0047C3F0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0047C4C0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0047E3F0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0047E690 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004801D0 closure-root=yes entries=3 result=skip reason=proto-dabi v13 S5: call site 0x480200 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00480200
+proto-dabi-probe: root=0x00481920 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004827D0 closure-root=yes entries=6 result=skip reason=proto-dabi v13 S5: call site 0x482810 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00482810
+proto-dabi-probe: root=0x00483A60 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00484140 closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x00485D40 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00485EC0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00489970 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x00489B40 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00489C20 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0048A0D0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0048A170 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0048A1B0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0048A3C0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0048A470 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0048A520 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0048A5E0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0048A6B0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x0048A7D0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0048A830 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0048A9B0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0048AA60 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0048AB20 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0048AC40 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0048ADD0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0048AE60 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0048AE90 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0048B090 closure-root=yes entries=31 result=eligible
+proto-dabi-probe: root=0x0048C1B0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0048C790 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x0048C840 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0048C8E0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0048C8F0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0048CF70 closure-root=yes entries=42 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x48D2D5 @ 0x0048CF70
+proto-dabi-probe: root=0x0048D460 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0048D610 closure-root=yes entries=22 result=skip reason=proto-dabi: x87 @ insn 0x48D738 @ 0x0048D610
+proto-dabi-probe: root=0x0048D970 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0048DA90 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0048DB80 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x0048E600 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0048E620 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0048E630 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0048E640 closure-root=yes entries=10 result=skip reason=proto-dabi v13 S5: call site 0x48E674 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0048E674
+proto-dabi-probe: root=0x0048E730 closure-root=yes entries=15 result=skip reason=proto-dabi v13 S5: call site 0x48E758 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0048E758
+proto-dabi-probe: root=0x0048E8D0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0048EAD0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0048EDD0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0048EF70 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0048F0B0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0048F0E0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0048F330 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0048F3B0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0048F880 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0048F950 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0048FAF0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x0048FFB0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00490010 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004900F0 closure-root=yes entries=25 result=skip reason=proto-dabi v13 S5: call site 0x49014D matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0049014D
+proto-dabi-probe: root=0x004903E0 closure-root=yes entries=2 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x49040F @ 0x004903E0
+proto-dabi-probe: root=0x004904D0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00490510 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00490550 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00491060 closure-root=yes entries=11 result=skip reason=proto-dabi v13 S5: call site 0x491402 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00491402
+proto-dabi-probe: root=0x00491560 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x00491620 closure-root=yes entries=15 result=eligible
+proto-dabi-probe: root=0x00491800 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00491880 closure-root=yes entries=153 result=eligible
+proto-dabi-probe: root=0x00492AB0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00492BE0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00492C00 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00492CB0 closure-root=yes entries=161 result=skip reason=proto-dabi v13 S5: call site 0x492DE0 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00492DE0
+proto-dabi-probe: root=0x00494220 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00495F50 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00496010 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004963E0 closure-root=yes entries=40 result=eligible
+proto-dabi-probe: root=0x00496AB0 closure-root=yes entries=26 result=skip reason=proto-dabi v13 S5: call site 0x496CF0 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00496CF0
+proto-dabi-probe: root=0x00496DB0 closure-root=yes entries=6 result=skip reason=proto-dabi v13 S5: call site 0x496DF5 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00496DF5
+proto-dabi-probe: root=0x00496EF0 closure-root=yes entries=6 result=skip reason=proto-dabi v13 S5: call site 0x496F34 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00496F34
+proto-dabi-probe: root=0x00497250 closure-root=yes entries=28 result=skip reason=proto-dabi v13 S5: call site 0x497308 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00497308
+proto-dabi-probe: root=0x00497570 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004976A0 closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x004977A0 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4977DC @ 0x004977A0
+proto-dabi-probe: root=0x00497810 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00497880 closure-root=yes entries=24 result=skip reason=proto-dabi: x87 @ insn 0x4978A5 @ 0x00497880
+proto-dabi-probe: root=0x00497EE0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00497F50 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00497F90 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00497FE0 closure-root=yes entries=31 result=skip reason=proto-dabi v13 S5: call site 0x498034 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00498034
+proto-dabi-probe: root=0x00498350 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00498390 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x49839C @ 0x00498390
+proto-dabi-probe: root=0x004983E0 closure-root=yes entries=17 result=skip reason=proto-dabi: x87 @ insn 0x49844F @ 0x004983E0
+proto-dabi-probe: root=0x00498AA0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x00498B60 closure-root=yes entries=5 result=skip reason=proto-dabi: x87 @ insn 0x498B60 @ 0x00498B60
+proto-dabi-probe: root=0x00498BC0 closure-root=yes entries=6 result=skip reason=proto-dabi: x87 @ insn 0x498C1A @ 0x00498BC0
+proto-dabi-probe: root=0x00498CC0 closure-root=yes entries=33 result=skip reason=proto-dabi: x87 @ insn 0x498D8C @ 0x00498CC0
+proto-dabi-probe: root=0x00499220 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00499290 closure-root=yes entries=49 result=skip reason=proto-dabi v13 S5: call site 0x49953A matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0049953A
+proto-dabi-probe: root=0x004995F0 closure-root=yes entries=1 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x499626 @ 0x004995F0
+proto-dabi-probe: root=0x00499650 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004996C0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00499750 closure-root=yes entries=2 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x499764 @ 0x00499750
+proto-dabi-probe: root=0x00499780 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004997D0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x00499870 closure-root=yes entries=7 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x49990B @ 0x00499870
+proto-dabi-probe: root=0x00499BA0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00499BC0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0049A150 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0049A180 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x49A18C @ 0x0049A180
+proto-dabi-probe: root=0x0049A300 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x49A324 @ 0x0049A300
+proto-dabi-probe: root=0x0049A690 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0049AA30 closure-root=yes entries=18 result=skip reason=proto-dabi: x87 @ insn 0x49AA4A @ 0x0049AA30
+proto-dabi-probe: root=0x0049C9D0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0049CA10 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x49CA19 @ 0x0049CA10
+proto-dabi-probe: root=0x0049DD70 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x49DD70 @ 0x0049DD70
+proto-dabi-probe: root=0x0049DFD0 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x49DFEA @ 0x0049DFD0
+proto-dabi-probe: root=0x0049E170 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x49E18B @ 0x0049E170
+proto-dabi-probe: root=0x0049E310 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0049E390 closure-root=yes entries=45 result=eligible
+proto-dabi-probe: root=0x0049E9D0 closure-root=yes entries=39 result=skip reason=proto-dabi v13 S5: call site 0x49EB00 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0049EB00
+proto-dabi-probe: root=0x0049FB60 closure-root=yes entries=12 result=eligible
+proto-dabi-probe: root=0x0049FCD0 closure-root=yes entries=25 result=skip reason=proto-dabi: x87 @ insn 0x49FD04 @ 0x0049FCD0
+proto-dabi-probe: root=0x004A07F0 closure-root=yes entries=16 result=skip reason=proto-dabi: x87 @ insn 0x4A080A @ 0x004A07F0
+proto-dabi-probe: root=0x004A1860 closure-root=yes entries=10 result=skip reason=proto-dabi v13 S5: call site 0x4A18B6 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004A18B6
+proto-dabi-probe: root=0x004A1970 closure-root=yes entries=6 result=skip reason=proto-dabi v13 S5: call site 0x4A197E matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004A197E
+proto-dabi-probe: root=0x004A19F0 closure-root=yes entries=6 result=skip reason=proto-dabi v13 S5: call site 0x4A19FE matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004A19FE
+proto-dabi-probe: root=0x004A1AC0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004A1BA0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004A1D50 closure-root=yes entries=11 result=skip reason=proto-dabi v1: D-D site in bb_4A1DC0 touches canonical before the call (stores=36 gep=36) @ 0x004A1DF5
+proto-dabi-probe: root=0x004A1E90 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4A1E9F @ 0x004A1E90
+proto-dabi-probe: root=0x004A1F00 closure-root=yes entries=7 result=skip reason=proto-dabi: x87 @ insn 0x4A1F86 @ 0x004A1F00
+proto-dabi-probe: root=0x004A2050 closure-root=yes entries=11 result=skip reason=proto-dabi: x87 @ insn 0x4A20B9 @ 0x004A2050
+proto-dabi-probe: root=0x004A2280 closure-root=yes entries=10 result=skip reason=proto-dabi: x87 @ insn 0x4A2347 @ 0x004A2280
+proto-dabi-probe: root=0x004A2BA0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004A2C10 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x004A2D50 closure-root=yes entries=52 result=skip reason=proto-dabi: x87 @ insn 0x4A2DFE @ 0x004A2D50
+proto-dabi-probe: root=0x004A3800 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004A3890 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004A3910 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004A50C0 closure-root=yes entries=19 result=eligible
+proto-dabi-probe: root=0x004A5470 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004A6EE0 closure-root=yes entries=14 result=skip reason=proto-dabi: x87 @ insn 0x4A707C @ 0x004A6EE0
+proto-dabi-probe: root=0x004A7170 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004A7210 closure-root=yes entries=74 result=skip reason=proto-dabi: x87 @ insn 0x4A77F5 @ 0x004A7210
+proto-dabi-probe: root=0x004A8410 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004A9020 closure-root=yes entries=12 result=eligible
+proto-dabi-probe: root=0x004A9AD0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004A9BE0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004A9CA0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004A9D10 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004A9D70 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004A9E50 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004AA180 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004AA570 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004AAA50 closure-root=yes entries=6 result=skip reason=proto-dabi v1: D-D site in bb_4AAA9C touches canonical before the call (stores=12 gep=18) @ 0x004AAAC3
+proto-dabi-probe: root=0x004AAB80 closure-root=yes entries=5 result=skip reason=proto-dabi v1: D-D site in bb_4AABBC touches canonical before the call (stores=12 gep=18) @ 0x004AABDA
+proto-dabi-probe: root=0x004AACA0 closure-root=yes entries=6 result=skip reason=proto-dabi v1: D-D site in bb_4AACEC touches canonical before the call (stores=12 gep=18) @ 0x004AAD13
+proto-dabi-probe: root=0x004AAD40 closure-root=yes entries=5 result=skip reason=proto-dabi v1: D-D site in bb_4AAD9E touches canonical before the call (stores=12 gep=18) @ 0x004AADC3
+proto-dabi-probe: root=0x004AAEC0 closure-root=yes entries=5 result=skip reason=proto-dabi v1: D-D site in bb_4AAF1E touches canonical before the call (stores=12 gep=18) @ 0x004AAF43
+proto-dabi-probe: root=0x004AAF90 closure-root=yes entries=19 result=skip reason=proto-dabi: x87 @ insn 0x4AB19C @ 0x004AAF90
+proto-dabi-probe: root=0x004AB7A0 closure-root=yes entries=21 result=eligible
+proto-dabi-probe: root=0x004AB950 closure-root=yes entries=25 result=eligible
+proto-dabi-probe: root=0x004ABB60 closure-root=yes entries=21 result=eligible
+proto-dabi-probe: root=0x004AC750 closure-root=yes entries=5 result=skip reason=proto-dabi: x87 @ insn 0x4AC76F @ 0x004AC750
+proto-dabi-probe: root=0x004ACE50 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004ACF60 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004AD0C0 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x004ADD60 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004ADFE0 closure-root=yes entries=40 result=skip reason=proto-dabi: x87 @ insn 0x4AE24D @ 0x004ADFE0
+proto-dabi-probe: root=0x004AE2C0 closure-root=yes entries=6 result=skip reason=proto-dabi: x87 @ insn 0x4AE2F4 @ 0x004AE2C0
+proto-dabi-probe: root=0x004AE330 closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x004AEEA0 closure-root=yes entries=20 result=skip reason=proto-dabi: x87 @ insn 0x4AEEE3 @ 0x004AEEA0
+proto-dabi-probe: root=0x004AF1C0 closure-root=yes entries=24 result=skip reason=proto-dabi: x87 @ insn 0x4AF25F @ 0x004AF1C0
+proto-dabi-probe: root=0x004AFBF0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004B0360 closure-root=yes entries=20 result=skip reason=proto-dabi: x87 @ insn 0x4B03E2 @ 0x004B0360
+proto-dabi-probe: root=0x004B06D0 closure-root=yes entries=13 result=skip reason=proto-dabi v13 S5: call site 0x4B074B matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B074B
+proto-dabi-probe: root=0x004B4020 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004B4040 closure-root=yes entries=33 result=skip reason=proto-dabi: x87 @ insn 0x4B413A @ 0x004B4040
+proto-dabi-probe: root=0x004B4E60 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004B4F60 closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x004B51E0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004B5230 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004B52F0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004B5B50 closure-root=yes entries=4 result=skip reason=proto-dabi v13 S5: call site 0x4B5BC5 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B5BC5
+proto-dabi-probe: root=0x004B5C50 closure-root=yes entries=9 result=skip reason=proto-dabi v13 S5: call site 0x4B5C7C matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B5C7C
+proto-dabi-probe: root=0x004B5CF0 closure-root=yes entries=35 result=skip reason=proto-dabi v13 S5: call site 0x4B5FE4 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B5FE4
+proto-dabi-probe: root=0x004B6020 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004B60C0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004B6130 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004B6210 closure-root=yes entries=10 result=skip reason=proto-dabi: x87 @ insn 0x4B62CA @ 0x004B6210
+proto-dabi-probe: root=0x004B6350 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004B6390 closure-root=yes entries=8 result=skip reason=proto-dabi v13 S5: call site 0x4B63E0 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B63E0
+proto-dabi-probe: root=0x004B6570 closure-root=yes entries=37 result=skip reason=proto-dabi v13 S5: call site 0x4B6607 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B6607
+proto-dabi-probe: root=0x004B6940 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004B6A60 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004B6C30 closure-root=yes entries=35 result=eligible
+proto-dabi-probe: root=0x004B70B0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004B7170 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004B71C0 closure-root=yes entries=18 result=eligible
+proto-dabi-probe: root=0x004B73E0 closure-root=yes entries=29 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4B74D2 @ 0x004B73E0
+proto-dabi-probe: root=0x004B7730 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004B7D60 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004B8530 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004B8660 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004B88C0 closure-root=yes entries=4 result=skip reason=proto-dabi v13 S5: call site 0x4B8944 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B8944
+proto-dabi-probe: root=0x004B8D00 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004B8E20 closure-root=yes entries=9 result=skip reason=proto-dabi v13 S5: call site 0x4B8E6F matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B8E6F
+proto-dabi-probe: root=0x004B8EF0 closure-root=yes entries=9 result=skip reason=proto-dabi v13 S5: call site 0x4B8F3F matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004B8F3F
+proto-dabi-probe: root=0x004B92F0 closure-root=yes entries=146 result=eligible
+proto-dabi-probe: root=0x004B99B7 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004BA310 closure-root=yes entries=30 result=eligible
+proto-dabi-probe: root=0x004BA6B0 closure-root=yes entries=17 result=skip reason=proto-dabi: host hook entry (@lift_host_hook) @ 0x004BA6B0
+proto-dabi-probe: root=0x004BA890 closure-root=yes entries=143 result=skip reason=proto-dabi: host hook entry (@lift_host_hook) @ 0x004BA890
+proto-dabi-probe: root=0x004BB700 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004BB810 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BB9F0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004BBA90 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BBAB0 closure-root=yes entries=5 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4BBAFC @ 0x004BBAB0
+proto-dabi-probe: root=0x004BBCC0 closure-root=yes entries=3 result=skip reason=proto-dabi v13 S5: call site 0x4BBCEC matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004BBCEC
+proto-dabi-probe: root=0x004BBD10 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004BBEF0 closure-root=yes entries=28 result=skip reason=proto-dabi v13 S5: call site 0x4BBF51 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004BBF51
+proto-dabi-probe: root=0x004BC2A2 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC2A8 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC2AE closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC2B4 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC2C0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC2C6 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC2CC closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC2D8 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC2F6 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC308 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC31A closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC320 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC332 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC340 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC350 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC380 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004BC3A0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BC3E0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004BC720 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x004BCA20 closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x004BCB50 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x004BCCA0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004BCDC0 closure-root=yes entries=9 result=eligible
+proto-dabi-probe: root=0x004BCE90 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BCEB0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004BD060 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004BD070 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BD0A0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004BD1E0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004BD310 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004BD3A0 closure-root=yes entries=12 result=skip reason=proto-dabi: x87 @ insn 0x4C4C63 @ 0x004BD3A0
+proto-dabi-probe: root=0x004BD3E0 closure-root=yes entries=4 result=skip reason=proto-dabi: x87 @ insn 0x4BD3E3 @ 0x004BD3E0
+proto-dabi-probe: root=0x004BD560 closure-root=yes entries=18 result=eligible
+proto-dabi-probe: root=0x004BD7E0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BD950 closure-root=yes entries=8 result=skip reason=proto-dabi: x87 @ insn 0x4BD982 @ 0x004BD950
+proto-dabi-probe: root=0x004BDB40 closure-root=yes entries=15 result=skip reason=proto-dabi: x87 @ insn 0x4BDB77 @ 0x004BDB40
+proto-dabi-probe: root=0x004BE290 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004BE490 closure-root=yes entries=50 result=skip reason=proto-dabi: x87 @ insn 0x4BE5EC @ 0x004BE490
+proto-dabi-probe: root=0x004BECD0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BED30 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004BED60 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004BED90 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004BEDC0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004BEDE0 closure-root=yes entries=14 result=eligible
+proto-dabi-probe: root=0x004BF020 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004BF060 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004BF0F0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BF130 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004BF200 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004BF2C0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004BF360 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004BF410 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004BF510 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004BF590 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004BF8D0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004BF8F0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004BF940 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004BF9E0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004BFA20 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004BFB10 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004BFDA0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004BFE80 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004BFFB0 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4BFFB8 @ 0x004BFFB0
+proto-dabi-probe: root=0x004BFFF0 closure-root=yes entries=6 result=skip reason=proto-dabi: x87 @ insn 0x4C0073 @ 0x004BFFF0
+proto-dabi-probe: root=0x004C0210 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004C02F0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004C0570 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C05C0 closure-root=yes entries=13 result=eligible
+proto-dabi-probe: root=0x004C07A0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C0980 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C0990 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004C09A0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004C0A60 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004C0BC0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C0C50 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C0DF0 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4C0E00 @ 0x004C0DF0
+proto-dabi-probe: root=0x004C0F50 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C0FE0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C1000 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x004C1190 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C11C0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004C13A0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004C14E0 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x004C1660 closure-root=yes entries=10 result=skip reason=proto-dabi: x87 @ insn 0x4C16EE @ 0x004C1660
+proto-dabi-probe: root=0x004C1870 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C18A0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004C19E0 closure-root=yes entries=24 result=eligible
+proto-dabi-probe: root=0x004C1C10 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C1C30 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C1D60 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004C1EA0 closure-root=yes entries=36 result=skip reason=proto-dabi: x87 @ insn 0x4C1FF2 @ 0x004C1EA0
+proto-dabi-probe: root=0x004C2960 closure-root=yes entries=9 result=eligible
+proto-dabi-probe: root=0x004C2EA0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004C2F90 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004C3A10 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004C3A90 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004C3B00 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004C3B80 closure-root=yes entries=40 result=eligible
+proto-dabi-probe: root=0x004C4320 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4C4383 @ 0x004C4320
+proto-dabi-probe: root=0x004C43D0 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4C43D3 @ 0x004C43D0
+proto-dabi-probe: root=0x004C4470 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004C4680 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C4E90 closure-root=yes entries=7 result=skip reason=proto-dabi: x87 @ insn 0x4C4EED @ 0x004C4E90
+proto-dabi-probe: root=0x004C4FD0 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4C4FF4 @ 0x004C4FD0
+proto-dabi-probe: root=0x004C5050 closure-root=yes entries=26 result=skip reason=proto-dabi: x87 @ insn 0x4C53EE @ 0x004C5050
+proto-dabi-probe: root=0x004C5510 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C5800 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x004C59D0 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4C59D8 @ 0x004C59D0
+proto-dabi-probe: root=0x004C5BB0 closure-root=yes entries=6 result=skip reason=proto-dabi: x87 @ insn 0x4C5BE2 @ 0x004C5BB0
+proto-dabi-probe: root=0x004C5DC0 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x004C6080 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004C6190 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C6200 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C6360 closure-root=yes entries=9 result=eligible
+proto-dabi-probe: root=0x004C6680 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x004C68C0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C6C50 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x004C6E30 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C6E90 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004C6FB0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004C6FD0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004C7010 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C7030 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C70D0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004C71B0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004C7220 closure-root=yes entries=68 result=skip reason=proto-dabi: x87 @ insn 0x4C73AD @ 0x004C7220
+proto-dabi-probe: root=0x004C72CE closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C72E5 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C72FC closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C7313 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C74E1 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004C7695 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C76D4 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C81C0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004C8200 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C8320 closure-root=yes entries=11 result=skip reason=proto-dabi: x87 @ insn 0x4C8444 @ 0x004C8320
+proto-dabi-probe: root=0x004C85A0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004C8620 closure-root=yes entries=9 result=skip reason=proto-dabi: x87 @ insn 0x4C86B3 @ 0x004C8620
+proto-dabi-probe: root=0x004C87B0 closure-root=yes entries=8 result=skip reason=proto-dabi: x87 @ insn 0x4C87D2 @ 0x004C87B0
+proto-dabi-probe: root=0x004C8940 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C8A60 closure-root=yes entries=14 result=eligible
+proto-dabi-probe: root=0x004C8BC0 closure-root=yes entries=8 result=skip reason=proto-dabi: x87 @ insn 0x4C8C73 @ 0x004C8BC0
+proto-dabi-probe: root=0x004C8D40 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004C8D70 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4C8D73 @ 0x004C8D70
+proto-dabi-probe: root=0x004C9050 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C90B0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004C90D0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C9140 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C91D0 closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x004C9370 closure-root=yes entries=9 result=eligible
+proto-dabi-probe: root=0x004C94D0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C9580 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004C9650 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004C9680 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004C9700 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004C9910 closure-root=yes entries=9 result=eligible
+proto-dabi-probe: root=0x004C9AA0 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x004C9C70 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C9D40 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4C9D80 @ 0x004C9D40
+proto-dabi-probe: root=0x004C9D90 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004C9DA0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004C9E20 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x004C9EC0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004C9EF0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004C9F50 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4C9FBA @ 0x004C9F50
+proto-dabi-probe: root=0x004CA120 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004CA180 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004CA280 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x004CA312 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004CA348 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004CA37E closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004CA3B4 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004CA3EA closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004CA447 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004CA47D closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004CA4B3 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004CA4E5 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004CA960 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4CA96B @ 0x004CA960
+proto-dabi-probe: root=0x004CA990 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004CA9B0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004CAA80 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004CAB10 closure-root=yes entries=7 result=skip reason=proto-dabi: x87 @ insn 0x4CAB5A @ 0x004CAB10
+proto-dabi-probe: root=0x004CAD50 closure-root=yes entries=6 result=skip reason=proto-dabi: x87 @ insn 0x4CADE2 @ 0x004CAD50
+proto-dabi-probe: root=0x004CAF40 closure-root=yes entries=36 result=skip reason=proto-dabi: x87 @ insn 0x4CAFA9 @ 0x004CAF40
+proto-dabi-probe: root=0x004CB570 closure-root=yes entries=9 result=skip reason=proto-dabi: x87 @ insn 0x4CB5B7 @ 0x004CB570
+proto-dabi-probe: root=0x004CBA60 closure-root=yes entries=10 result=skip reason=proto-dabi: x87 @ insn 0x4CBAF0 @ 0x004CBA60
+proto-dabi-probe: root=0x004CC2D0 closure-root=yes entries=1 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4CC2DB @ 0x004CC2D0
+proto-dabi-probe: root=0x004CC2E0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004CC410 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004CC430 closure-root=yes entries=1 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4CC44C @ 0x004CC430
+proto-dabi-probe: root=0x004CC460 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004CC4E0 closure-root=yes entries=1 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4CC541 @ 0x004CC4E0
+proto-dabi-probe: root=0x004CC560 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004CC580 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004CC5A0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004CC650 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004CC800 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004CC850 closure-root=yes entries=5 result=skip reason=proto-dabi: x87 @ insn 0x4CC872 @ 0x004CC850
+proto-dabi-probe: root=0x004CC8C0 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4CC8C8 @ 0x004CC8C0
+proto-dabi-probe: root=0x004CC8F0 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4CC8F6 @ 0x004CC8F0
+proto-dabi-probe: root=0x004CC960 closure-root=yes entries=8 result=skip reason=proto-dabi: x87 @ insn 0x4CC982 @ 0x004CC960
+proto-dabi-probe: root=0x004CCA20 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004CCA60 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004CCA80 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004CCB10 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004CCB60 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x004CCC60 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4CCC71 @ 0x004CCC60
+proto-dabi-probe: root=0x004CCD40 closure-root=yes entries=5 result=skip reason=proto-dabi: x87 @ insn 0x4CCD4B @ 0x004CCD40
+proto-dabi-probe: root=0x004CCFB0 closure-root=yes entries=12 result=skip reason=proto-dabi: x87 @ insn 0x4CD05B @ 0x004CCFB0
+proto-dabi-probe: root=0x004CDB40 closure-root=yes entries=9 result=skip reason=proto-dabi: x87 @ insn 0x4CDB74 @ 0x004CDB40
+proto-dabi-probe: root=0x004CDD30 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4CDD38 @ 0x004CDD30
+proto-dabi-probe: root=0x004CDE00 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004CEFD0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004CF010 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004CF050 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4CF05A @ 0x004CF050
+proto-dabi-probe: root=0x004CF0C0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004CF0F0 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4CF0FB @ 0x004CF0F0
+proto-dabi-probe: root=0x004CF130 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4CF133 @ 0x004CF130
+proto-dabi-probe: root=0x004CF190 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4CF196 @ 0x004CF190
+proto-dabi-probe: root=0x004D44B0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D7090 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D70A0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D70C0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D70E0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D7100 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D7190 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D71C0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D71F0 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004D72B0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004D72E0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004D7320 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D73C0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D7420 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004D74A0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D74C0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004D75E0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004D7630 closure-root=yes entries=15 result=eligible
+proto-dabi-probe: root=0x004D78C0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D79D0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004D79F0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D7A10 closure-root=yes entries=4 result=skip reason=proto-dabi: x87 @ insn 0x4D7A4D @ 0x004D7A10
+proto-dabi-probe: root=0x004D7A60 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004D7AD0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004D7BA0 closure-root=yes entries=28 result=eligible
+proto-dabi-probe: root=0x004D8180 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004D81B0 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4D8310 @ 0x004D81B0
+proto-dabi-probe: root=0x004D87F0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D8850 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D8880 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004D88B0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D8940 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004D8B00 closure-root=yes entries=11 result=eligible
+proto-dabi-probe: root=0x004D8BD0 closure-root=yes entries=12 result=eligible
+proto-dabi-probe: root=0x004D8CB0 closure-root=yes entries=23 result=eligible
+proto-dabi-probe: root=0x004D8F60 closure-root=yes entries=13 result=eligible
+proto-dabi-probe: root=0x004D90C0 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x004D9210 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D9230 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4D9240 @ 0x004D9230
+proto-dabi-probe: root=0x004D9270 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004D9420 closure-root=yes entries=4 result=skip reason=proto-dabi: x87 @ insn 0x4D9432 @ 0x004D9420
+proto-dabi-probe: root=0x004D94A0 closure-root=yes entries=5 result=skip reason=proto-dabi: x87 @ insn 0x4D94C9 @ 0x004D94A0
+proto-dabi-probe: root=0x004D98E0 closure-root=yes entries=12 result=eligible
+proto-dabi-probe: root=0x004D99B0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004D9AA0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004D9AC0 closure-root=yes entries=19 result=eligible
+proto-dabi-probe: root=0x004DFDA0 closure-root=yes entries=5 result=skip reason=proto-dabi: x87 @ insn 0x4DFDD7 @ 0x004DFDA0
+proto-dabi-probe: root=0x004DFE40 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4DFF2A @ 0x004DFE40
+proto-dabi-probe: root=0x004E0030 closure-root=yes entries=13 result=skip reason=proto-dabi: x87 @ insn 0x4E0065 @ 0x004E0030
+proto-dabi-probe: root=0x004E0230 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4E0236 @ 0x004E0230
+proto-dabi-probe: root=0x004E02E0 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4E02E6 @ 0x004E02E0
+proto-dabi-probe: root=0x004E03E0 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4E03E6 @ 0x004E03E0
+proto-dabi-probe: root=0x004E0600 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4E0620 @ 0x004E0600
+proto-dabi-probe: root=0x004E0760 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4E0780 @ 0x004E0760
+proto-dabi-probe: root=0x004E08D0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004E09D0 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4E09D8 @ 0x004E09D0
+proto-dabi-probe: root=0x004E0B40 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4E0B80 @ 0x004E0B40
+proto-dabi-probe: root=0x004E1280 closure-root=yes entries=24 result=eligible
+proto-dabi-probe: root=0x004E1510 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E1570 closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x004E16A0 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004E1C00 closure-root=yes entries=8 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4E1C10 @ 0x004E1C00
+proto-dabi-probe: root=0x004E1F30 closure-root=yes entries=17 result=eligible
+proto-dabi-probe: root=0x004E2A30 closure-root=yes entries=12 result=skip reason=proto-dabi: x87 @ insn 0x4E2C33 @ 0x004E2A30
+proto-dabi-probe: root=0x004E2FD0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E30E0 closure-root=yes entries=13 result=eligible
+proto-dabi-probe: root=0x004E3210 closure-root=yes entries=10 result=skip reason=proto-dabi: x87 @ insn 0x4E3314 @ 0x004E3210
+proto-dabi-probe: root=0x004E4640 closure-root=yes entries=4 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4E465C @ 0x004E4640
+proto-dabi-probe: root=0x004E4810 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E49C0 closure-root=yes entries=12 result=eligible
+proto-dabi-probe: root=0x004E4BD0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E4BF0 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004E4D5B closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E4E40 closure-root=yes entries=1 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4E4E6A @ 0x004E4E40
+proto-dabi-probe: root=0x004E4EC0 closure-root=yes entries=1 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4E4EE0 @ 0x004E4EC0
+proto-dabi-probe: root=0x004E61E0 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x004E6480 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4E6560 @ 0x004E6480
+proto-dabi-probe: root=0x004E6DB8 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E6EBE closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004E6ED7 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004E6F18 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E6FE7 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004E7039 closure-root=yes entries=1 result=skip reason=proto-dabi: guest atomic RMW (C2 gate) @ insn 0x4E703B @ 0x004E7039
+proto-dabi-probe: root=0x004E73EB closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7400 closure-root=yes entries=1 result=skip reason=proto-dabi: MMX/SSE packed @ insn 0x4F1055 @ 0x004E7400
+proto-dabi-probe: root=0x004E7480 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E74B0 closure-root=yes entries=5 result=skip reason=proto-dabi: intrinsic root is out of scope @ 0x004E74B0
+proto-dabi-probe: root=0x004E7594 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E75D4 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7630 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7638 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7644 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7658 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E786F closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004E78BA closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004E78E0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004E7A2C closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7A60 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7A68 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7A74 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7A88 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7B24 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7B4C closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7BE3 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7C04 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7C14 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7C41 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004E7CA0 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004E7D0D closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x004E7ED8 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E7F38 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4E7F4D @ 0x004E7F38
+proto-dabi-probe: root=0x004E8030 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4E8055 @ 0x004E8030
+proto-dabi-probe: root=0x004E8070 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4E8091 @ 0x004E8070
+proto-dabi-probe: root=0x004E80CD closure-root=yes entries=10 result=skip reason=proto-dabi: x87 @ insn 0x4E80D0 @ 0x004E80CD
+proto-dabi-probe: root=0x004E82C0 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4E82D2 @ 0x004E82C0
+proto-dabi-probe: root=0x004E836B closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004E8530 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E861A closure-root=yes entries=9 result=skip reason=proto-dabi v13 S5: call site 0x4E862F matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004E862F
+proto-dabi-probe: root=0x004E86D0 closure-root=yes entries=3 result=skip reason=proto-dabi v13 S5: call site 0x4E86E1 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004E86E1
+proto-dabi-probe: root=0x004E8701 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004E8737 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004E873D closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004E8765 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E87CF closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004E8814 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004E88A2 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E88AD closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004E8950 closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x004E89FC closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004E8A19 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004E8A4D closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E8ABA closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E8B7A closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004E8BC7 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004E8BDF closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004E8BF1 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004E8C12 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E8C21 closure-root=yes entries=5 result=skip reason=proto-dabi v13 S5: call site 0x4E8C35 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004E8C35
+proto-dabi-probe: root=0x004E8C80 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004E8CB0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E9C30 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4E9C55 @ 0x004E9C30
+proto-dabi-probe: root=0x004E9C70 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4E9C91 @ 0x004E9C70
+proto-dabi-probe: root=0x004E9CC8 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4E9CC9 @ 0x004E9CC8
+proto-dabi-probe: root=0x004E9D60 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4E9D85 @ 0x004E9D60
+proto-dabi-probe: root=0x004E9DA0 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4E9DC1 @ 0x004E9DA0
+proto-dabi-probe: root=0x004E9DF8 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4E9DF9 @ 0x004E9DF8
+proto-dabi-probe: root=0x004E9E90 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004E9F3D closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004E9F5D closure-root=yes entries=16 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4EA021 @ 0x004E9F5D
+proto-dabi-probe: root=0x004EA0D1 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004EA106 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004EA11D closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004EA462 closure-root=yes entries=5 result=skip reason=proto-dabi v13 S5: call site 0x4EA478 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EA478
+proto-dabi-probe: root=0x004EA519 closure-root=yes entries=10 result=skip reason=proto-dabi v13 S5: call site 0x4EA55E matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EA55E
+proto-dabi-probe: root=0x004EA5AD closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004EBC90 closure-root=yes entries=1 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4EBCA4 @ 0x004EBC90
+proto-dabi-probe: root=0x004EC5F8 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004EC64B closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004EC82C closure-root=yes entries=4 result=skip reason=proto-dabi v13 S5: call site 0x4EC844 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EC844
+proto-dabi-probe: root=0x004EC964 closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x004ECDE0 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4ECE05 @ 0x004ECDE0
+proto-dabi-probe: root=0x004ECE20 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4ECE41 @ 0x004ECE20
+proto-dabi-probe: root=0x004ECE78 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4ECE79 @ 0x004ECE78
+proto-dabi-probe: root=0x004ECF40 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004ED000 closure-root=yes entries=1 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4ED013 @ 0x004ED000
+proto-dabi-probe: root=0x004ED080 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4ED0A5 @ 0x004ED080
+proto-dabi-probe: root=0x004ED1A1 closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x004ED26B closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x004ED2E2 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004ED410 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4ED435 @ 0x004ED410
+proto-dabi-probe: root=0x004ED530 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004ED5C0 closure-root=yes entries=14 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4ED636 @ 0x004ED5C0
+proto-dabi-probe: root=0x004EDA71 closure-root=yes entries=23 result=skip reason=proto-dabi v13 S5: call site 0x4EDA81 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EDA81
+proto-dabi-probe: root=0x004EDBDE closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004EDCA5 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004EDD0D closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004EDE2F closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x004EDE78 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004EDE8B closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004EDE91 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004EDF62 closure-root=yes entries=3 result=skip reason=proto-dabi v13 S5: call site 0x4EDF9A matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EDF9A
+proto-dabi-probe: root=0x004EDFD5 closure-root=yes entries=3 result=skip reason=proto-dabi v13 S5: call site 0x4EE009 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EE009
+proto-dabi-probe: root=0x004EE040 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004EE07A closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004EE0EB closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004EE0F4 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004EE0FD closure-root=yes entries=8 result=eligible
+proto-dabi-probe: root=0x004EE130 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004EE154 closure-root=yes entries=9 result=eligible
+proto-dabi-probe: root=0x004EE3BB closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004EE490 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004EE50D closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004EE523 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004EE7A5 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x004EE9D0 closure-root=yes entries=1 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4EE9E3 @ 0x004EE9D0
+proto-dabi-probe: root=0x004EEA65 closure-root=yes entries=13 result=skip reason=proto-dabi v13 S5: call site 0x4EEAA4 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004EEAA4
+proto-dabi-probe: root=0x004EEB20 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004EEB36 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004EEB4C closure-root=yes entries=12 result=skip reason=proto-dabi: x87 @ insn 0x4EEB64 @ 0x004EEB4C
+proto-dabi-probe: root=0x004EEE60 closure-root=yes entries=5 result=skip reason=proto-dabi: x87 @ insn 0x4EEE85 @ 0x004EEE60
+proto-dabi-probe: root=0x004EF0CB closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004EFA56 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004EFA89 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004EFB2E closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004EFBD0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004EFEAE closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F0941 closure-root=yes entries=2 result=skip reason=proto-dabi v13 S5: call site 0x4F0943 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F0943
+proto-dabi-probe: root=0x004F0973 closure-root=yes entries=4 result=skip reason=proto-dabi v13 S5: call site 0x4F097C matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F097C
+proto-dabi-probe: root=0x004F0A01 closure-root=yes entries=10 result=skip reason=proto-dabi v13 S5: call site 0x4F0A12 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F0A12
+proto-dabi-probe: root=0x004F0AA3 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004F0AAC closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004F0AB5 closure-root=yes entries=11 result=skip reason=proto-dabi v13 S5: call site 0x4F0AB9 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F0AB9
+proto-dabi-probe: root=0x004F0B2E closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004F0CE5 closure-root=yes entries=23 result=skip reason=proto-dabi v13 S5: call site 0x4F0CED matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F0CED
+proto-dabi-probe: root=0x004F0EE4 closure-root=yes entries=2 result=skip reason=proto-dabi v13 S5: call site 0x4F0EE9 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F0EE9
+proto-dabi-probe: root=0x004F0F4F closure-root=yes entries=8 result=skip reason=proto-dabi: segment register access is out of scope @ 0x004F0F4F
+proto-dabi-probe: root=0x004F110F closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004F1230 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F1275 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F141F closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F15FB closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004F1644 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004F1654 closure-root=yes entries=10 result=skip reason=proto-dabi: x87 @ insn 0x4F1693 @ 0x004F1654
+proto-dabi-probe: root=0x004F21A6 closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x004F22A9 closure-root=yes entries=9 result=eligible
+proto-dabi-probe: root=0x004F2457 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004F2502 closure-root=yes entries=2 result=skip reason=proto-dabi v13 S5: call site 0x4F250E matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F250E
+proto-dabi-probe: root=0x004F2525 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004F2709 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F2719 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F2737 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F2780 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4F2780 @ 0x004F2780
+proto-dabi-probe: root=0x004F2795 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4F27A7 @ 0x004F2795
+proto-dabi-probe: root=0x004F27C5 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4F27D4 @ 0x004F27C5
+proto-dabi-probe: root=0x004F2808 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F2855 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4F2858 @ 0x004F2855
+proto-dabi-probe: root=0x004F2869 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4F286C @ 0x004F2869
+proto-dabi-probe: root=0x004F2910 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4F2919 @ 0x004F2910
+proto-dabi-probe: root=0x004F3547 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F3592 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F35BE closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4F3571 @ 0x004F35BE
+proto-dabi-probe: root=0x004F3601 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x4F3601 @ 0x004F3601
+proto-dabi-probe: root=0x004F3626 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F3627 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F362E closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F3635 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4F363F @ 0x004F3635
+proto-dabi-probe: root=0x004F37FC closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F388F closure-root=yes entries=7 result=eligible
+proto-dabi-probe: root=0x004F3A1F closure-root=yes entries=10 result=skip reason=proto-dabi v13 S5: call site 0x4F3A78 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F3A78
+proto-dabi-probe: root=0x004F3ABA closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004F3AC3 closure-root=yes entries=4 result=skip reason=proto-dabi v13 S5: call site 0x4F3AEC matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F3AEC
+proto-dabi-probe: root=0x004F3B3F closure-root=yes entries=11 result=skip reason=proto-dabi v13 S5: call site 0x4F3BB2 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F3BB2
+proto-dabi-probe: root=0x004F3D28 closure-root=yes entries=18 result=skip reason=proto-dabi v1: D-D site in bb_4F3D73 touches canonical before the call (stores=12 gep=18) @ 0x004F3D86
+proto-dabi-probe: root=0x004F3E89 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004F3EC2 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004F3EE0 closure-root=yes entries=9 result=skip reason=proto-dabi v13 S5: call site 0x4F3EF2 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F3EF2
+proto-dabi-probe: root=0x004F43C1 closure-root=yes entries=3 result=skip reason=proto-dabi v13 S5: call site 0x4F43E2 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F43E2
+proto-dabi-probe: root=0x004F4406 closure-root=yes entries=3 result=skip reason=proto-dabi v13 S5: call site 0x4F442E matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F442E
+proto-dabi-probe: root=0x004F44A0 closure-root=yes entries=4 result=skip reason=proto-dabi v13 S5: call site 0x4F44CB matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F44CB
+proto-dabi-probe: root=0x004F45CC closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004F4620 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F480F closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004F4842 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004F49C3 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004F4BC4 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x004F4C1E closure-root=yes entries=20 result=skip reason=proto-dabi v13 S5: call site 0x4F4FA5 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F4FA5
+proto-dabi-probe: root=0x004F544A closure-root=yes entries=6 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4F5568 @ 0x004F544A
+proto-dabi-probe: root=0x004F5675 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004F5968 closure-root=yes entries=2 result=skip reason=proto-dabi v13 S5: call site 0x4F5990 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F5990
+proto-dabi-probe: root=0x004F59B2 closure-root=yes entries=4 result=skip reason=proto-dabi v13 S5: call site 0x4F59CF matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F59CF
+proto-dabi-probe: root=0x004F5A09 closure-root=yes entries=2 result=skip reason=proto-dabi v13 S5: call site 0x4F5A18 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F5A18
+proto-dabi-probe: root=0x004F5AE2 closure-root=yes entries=4 result=skip reason=proto-dabi v13 S5: call site 0x4F5B0C matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F5B0C
+proto-dabi-probe: root=0x004F5B20 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4F5B2A @ 0x004F5B20
+proto-dabi-probe: root=0x004F5B5E closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x4F5B68 @ 0x004F5B5E
+proto-dabi-probe: root=0x004F5B9B closure-root=yes entries=5 result=skip reason=proto-dabi: x87 @ insn 0x4F5BC1 @ 0x004F5B9B
+proto-dabi-probe: root=0x004F5D2A closure-root=yes entries=4 result=skip reason=proto-dabi: x87 @ insn 0x4F5D42 @ 0x004F5D2A
+proto-dabi-probe: root=0x004F65D4 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x004F9988 closure-root=yes entries=9 result=skip reason=proto-dabi v13 S5: call site 0x4F99D2 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004F99D2
+proto-dabi-probe: root=0x004F9A6F closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004F9AF0 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4F9AF9 @ 0x004F9AF0
+proto-dabi-probe: root=0x004F9CA0 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x4F9CA9 @ 0x004F9CA0
+proto-dabi-probe: root=0x004F9E68 closure-root=yes entries=14 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4F9EF2 @ 0x004F9E68
+proto-dabi-probe: root=0x004FA04F closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004FA095 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004FA0B2 closure-root=yes entries=8 result=skip reason=proto-dabi: x87 @ insn 0x4FA0CC @ 0x004FA0B2
+proto-dabi-probe: root=0x004FA2D4 closure-root=yes entries=2 result=skip reason=proto-dabi v13 S5: call site 0x4FA2DD matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004FA2DD
+proto-dabi-probe: root=0x004FA700 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004FA70F closure-root=yes entries=4 result=skip reason=proto-dabi: div/idiv #DE stop @ insn 0x4FA720 @ 0x004FA70F
+proto-dabi-probe: root=0x004FBC51 closure-root=yes entries=7 result=skip reason=proto-dabi: guest atomic RMW (C2 gate) @ insn 0x4FBC76 @ 0x004FBC51
+proto-dabi-probe: root=0x004FC3CF closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x004FC665 closure-root=yes entries=7 result=skip reason=proto-dabi: non-lock cmpxchg with memory destination (mid-block invalidateRegs) @ insn 0x4FC6BE @ 0x004FC665
+proto-dabi-probe: root=0x004FCCFE closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x004FCE16 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x004FD063 closure-root=yes entries=2 result=skip reason=proto-dabi: guest atomic RMW (C2 gate) @ insn 0x4FD098 @ 0x004FD063
+proto-dabi-probe: root=0x004FD419 closure-root=yes entries=15 result=skip reason=proto-dabi v13 S5: call site 0x4FD4DB matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x004FD4DB
+proto-dabi-probe: root=0x004FD7FC closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x004FDCCA closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x00501A05 closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x00501A9D closure-root=yes entries=11 result=eligible
+proto-dabi-probe: root=0x00502AF0 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x502AF9 @ 0x00502AF0
+proto-dabi-probe: root=0x00502D60 closure-root=yes entries=8 result=skip reason=proto-dabi: x87 @ insn 0x502D7A @ 0x00502D60
+proto-dabi-probe: root=0x00502E38 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00502E9A closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00503033 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005030C1 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0050310D closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00503119 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00503236 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00503291 closure-root=yes entries=20 result=skip reason=proto-dabi v13 S5: call site 0x503616 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00503616
+proto-dabi-probe: root=0x00503AD0 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x503AD9 @ 0x00503AD0
+proto-dabi-probe: root=0x00503DFE closure-root=yes entries=2 result=skip reason=proto-dabi v13 S5: call site 0x503E03 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00503E03
+proto-dabi-probe: root=0x00503E0C closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00503E6B closure-root=yes entries=10 result=eligible
+proto-dabi-probe: root=0x00503F47 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x005040E1 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x0050419C closure-root=yes entries=8 result=skip reason=proto-dabi v13 S5: call site 0x5041A6 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x005041A6
+proto-dabi-probe: root=0x00504233 closure-root=yes entries=10 result=skip reason=proto-dabi v13 S5: call site 0x504240 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00504240
+proto-dabi-probe: root=0x00504478 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x005044C4 closure-root=yes entries=6 result=skip reason=proto-dabi v13 S5: call site 0x504517 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00504517
+proto-dabi-probe: root=0x00504F9B closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005051A0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005051B0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005051F0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00505240 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00505300 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x50530A @ 0x00505300
+proto-dabi-probe: root=0x00505393 closure-root=yes entries=3 result=skip reason=proto-dabi: x87 @ insn 0x505398 @ 0x00505393
+proto-dabi-probe: root=0x00505755 closure-root=yes entries=7 result=skip reason=proto-dabi: x87 @ insn 0x5057D7 @ 0x00505755
+proto-dabi-probe: root=0x00505939 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00505CB5 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x505CBB @ 0x00505CB5
+proto-dabi-probe: root=0x00505CE0 closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x505CEF @ 0x00505CE0
+proto-dabi-probe: root=0x00506016 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x005060A0 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x5060A9 @ 0x005060A0
+proto-dabi-probe: root=0x00506360 closure-root=yes entries=2 result=skip reason=proto-dabi: x87 @ insn 0x506369 @ 0x00506360
+proto-dabi-probe: root=0x0050637E closure-root=yes entries=2 result=skip reason=proto-dabi: SSE @ insn 0x50639A @ 0x0050637E
+proto-dabi-probe: root=0x005068D0 closure-root=yes entries=2 result=skip reason=proto-dabi v13 S5: call site 0x5068E3 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x005068E3
+proto-dabi-probe: root=0x00506934 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005069B9 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00506A0F closure-root=yes entries=1 result=skip reason=proto-dabi: x87 @ insn 0x506A16 @ 0x00506A0F
+proto-dabi-probe: root=0x00506C2C closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x00506CDF closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00506D92 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x00506F28 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x00506F87 closure-root=yes entries=7 result=skip reason=proto-dabi: x87 @ insn 0x507052 @ 0x00506F87
+proto-dabi-probe: root=0x00508B27 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0050902C closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x00509659 closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0050B43B closure-root=yes entries=7 result=skip reason=proto-dabi: guest atomic RMW (C2 gate) @ insn 0x50B4C3 @ 0x0050B43B
+proto-dabi-probe: root=0x0050B605 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0050C2BA closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x0050C332 closure-root=yes entries=8 result=skip reason=proto-dabi v13 S5: call site 0x50C3F0 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0050C3F0
+proto-dabi-probe: root=0x0050C4D0 closure-root=yes entries=9 result=skip reason=proto-dabi v13 S5: call site 0x50C54F matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0050C54F
+proto-dabi-probe: root=0x0050C648 closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0050C71C closure-root=yes entries=4 result=eligible
+proto-dabi-probe: root=0x0050C7DA closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0050C87B closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0050CA1F closure-root=yes entries=12 result=eligible
+proto-dabi-probe: root=0x0050CBB1 closure-root=yes entries=6 result=eligible
+proto-dabi-probe: root=0x0050EFF9 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0051033C closure-root=yes entries=5 result=eligible
+proto-dabi-probe: root=0x00510C34 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00510D62 closure-root=yes entries=4 result=skip reason=proto-dabi: x87 @ insn 0x510D6D @ 0x00510D62
+proto-dabi-probe: root=0x00511074 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00511327 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005117FC closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0051196D closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00511D18 closure-root=yes entries=2 result=skip reason=proto-dabi v13 S5: call site 0x511D1F matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x00511D1F
+proto-dabi-probe: root=0x005120B3 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x00513120 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00513220 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005132D0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x00513300 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0051C140 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0051C160 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0051C180 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0051C1A0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0051C1C0 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0051C220 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0051C236 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x0051C24C closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0051C25A closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0051C265 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0051C270 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0051C27B closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0051C286 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x0051C291 closure-root=yes entries=2 result=skip reason=proto-dabi v13 S5: call site 0x51C296 matches no migrated shape (shim shell / D->D / HANDOFF) @ 0x0051C296
+proto-dabi-probe: root=0x0051C29D closure-root=yes entries=2 result=eligible
+proto-dabi-probe: root=0x0051C2A9 closure-root=yes entries=3 result=eligible
+proto-dabi-probe: root=0x005C302A closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3036 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3048 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C304E closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C308A closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3090 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C309C closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C30A2 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C30AE closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C30C6 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C30CC closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C30D2 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C30D8 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C31F8 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C31FE closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3204 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3222 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3264 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3270 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C328E closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C329A closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C32A0 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C32B8 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C32FA closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3444 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3474 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C347A closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3480 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3486 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3492 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3498 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C34C2 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C34E6 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C34F2 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C34F8 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C34FE closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3504 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3579 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C35B5 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C35BB closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C366F closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3675 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C367B closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3681 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3687 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C3693 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C36BD closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C36C3 closure-root=yes entries=1 result=eligible
+proto-dabi-probe: root=0x005C36C9 closure-root=yes entries=1 result=eligible
+lift-gen --check: roots=1332 soft-roots=7132(call=2579 store-imm=454 data-ptr=2856 jmptab=665 jmptab-item=578) blocks=74664 tables=70 passes=2 out-of-text=0 undecodable=0 order=ok entry=present => PASS

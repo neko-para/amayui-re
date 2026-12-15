@@ -1,0 +1,39 @@
+lift-gen: [S7] --no-s7 => structural translation disabled (all call/ret go back through the trampoline)
+lift-gen: [S7] host hook EA 004BA718 is not in this module's entry set (small-root-set module) => not listing a checkpoint
+lift-gen: [S7] host hook EA 004BAA33 is not in this module's entry set (small-root-set module) => not listing a checkpoint
+lift-gen: [D2 tick] 内联 load/add/store=0 · @lift_tick call=37
+lift-gen: [S7 结构翻译] ret 站点 宿主ret=0 回派发器=19 · call 站点 宿主call=0 lift_dyn=0 shim派发=0 其余派发=4 · 跨函数 jmp 尾巴调用=0 lift_dyn=0 派发=0 · 跨函数 jcc 尾巴调用（臂）=0 · tail call 合计=0
+lift-gen: [EFLAGS 活性 S3-c] 块=37 零 flags 块=4 need_in=ALL=16 need_out=ALL=33 escape=23（ret=19 间接=2 无块=2）静态边落空=2 · 物化站点=33（真的发 IR=18）· 块尾位数 cf/pf/af/zf/sf/of=33/33/33/33/33/33 · 屏障站点=0（必须 0）· 原子闸站点=0 · 融合读者=7
+lift-gen: [S7 relax] contagion-relax=on noret-relax=on（OFF 档 = 8 份 .ll 与 round1/ll-off 逐字节相同）
+lift-gen: [S7 criteria] unit roots=13 self-pass=6 structurable=6 (self-downgrade=7 - callgraph contagion=0) - primary causes variable-stack=0 writes-return-slot=0 indirect-call=1 dynamic-return=5 off-table-callee=1
+lift-gen: [S7 criteria/site accounts] ret=19 (in structured units=11) - call=4 (static=2 indirect=2) => host-call=0 lift_dyn=2 shim-dispatch=0 other-dispatch=2 - jmp=0(static=0 indirect=0)
+lift-gen: [S7 downgrade] 0041880A reason=动态返回（ret 的 esp 偏移不可知/非 0） site=0041887200000000
+lift-gen: [S7 downgrade] 00419F0D reason=动态返回（ret 的 esp 偏移不可知/非 0） site=00419F1700000000
+lift-gen: [S7 downgrade] 004200F7 reason=动态返回（ret 的 esp 偏移不可知/非 0） site=0042010000000000
+lift-gen: [S7 downgrade] 00436D00 reason=静态 call 目标不是已发射单元 site=00436D0F00000000
+lift-gen: [S7 downgrade] 004C6E64 reason=动态返回（ret 的 esp 偏移不可知/非 0） site=004C6E8400000000
+lift-gen: [S7 downgrade] 004D4B40 reason=间接 call site=004D4B6A00000000
+lift-gen: [S7 downgrade] 004E4B98 reason=动态返回（ret 的 esp 偏移不可知/非 0） site=004E4BAF00000000
+lift-gen: [S7 downgrade] total 7 unit roots are not structurable (one line each above)
+lift-gen: [static call closure D14/off] soft-roots=0 dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0
+lift-gen: [code-pointer immediates D15/off] soft-roots=0 dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0 - sites=2 (imm inside an executable section=0)
+lift-gen: [static code pointers D17/off] soft-roots=0 dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0 - sites=145792 (value inside an executable section=4362) - distinct candidates=3145 - already in entry set/already judged=2
+lift-gen: [executable jump table D26/off] soft-roots=0 (still in entry set at the end=0) dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0 - rounds=0 - aligned dword sites=290688 (value inside an executable section=1487) - unaligned imm32 sites=20482 (push=7462 - mov=13020 - value inside an executable section=969, found only by this scan=608) - distinct candidates (union)=1731 - already in entry set/already judged=0 - already a block start=0 - decodable=1725 - undecodable=6 - blocked by overlap=0
+lift-gen: [jump-table entries D21] added=0 (entries only, 0 new blocks) - executable-section 4-byte aligned dword sites=290688 (value==an existing block start=0, distinct targets=0) - already in entry set=0 - orphan promotions=0
+lift-gen: roots=13 entries=17 functions=13 blocks=37 insns=170 promotions=0 traps=13(0 unsupported + 13 bad)
+lift-gen: host-hook sites=0 (fixed-EA IR injection: recovery + skip-logo; product closure expected 2)
+lift-gen: dropped derived leaders 0 (0 undecodable + 0 inside already-emitted block bytes)
+lift-gen: static call closure off soft-roots=0 (new unit roots) - dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0
+lift-gen: code-pointer immediates (D15) off soft-roots=0 (new unit roots) - dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0
+lift-gen: memory-writing mov imm32: sites=2 (of which imm falls inside an executable section=0)
+lift-gen: static code pointers (D17) off soft-roots=0 (new unit roots) - dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0
+lift-gen: 4-byte aligned dwords in non-executable sections: sites=145792 (value inside an executable section=4362) - distinct candidates=3145 - already in entry set/already judged=2
+lift-gen: of which blocked before acceptance (inside already-emitted block byte range) = 0
+lift-gen: executable-section jump-table targets (D26) off soft-roots=0 (new unit roots = **may add blocks**) - dropped: outside=0 undecodable=0 overlap=0 - shim targets skipped=0 - fixed-point rounds=0 - still in entry set=0
+lift-gen: unaligned imm32 candidate surface (D26 second scan): sites=20482 (push imm32=7462 - mov reg, imm32=13020) - value inside an executable section=969 - distinct candidates=665 (of which found only by this scan=608)
+lift-gen: executable code-pointer candidate surface (aligned dwords union unaligned imm32): aligned dword sites=290688 - value inside an executable section=1487 - distinct candidates (union)=1731 - already in entry set/already judged=0 - already a block start (handled as kind 4, D21)=0 - decodable=1725 - undecodable=6 - blocked by overlap=0 - shim stubs=0
+lift-gen: jump-table items (S3/P2) on candidates=0 - accepted as leaders (before block building)=0 - already entries=0 - outside=0 - shim=0 - inside a table range=0 - undecodable=0 - overlaps an emitted block=0
+lift-gen: jump-table recognition (S1) on - sites=0 - candidate tables=0 - recognised=0 (srcA=0 srcB=0) - rejected=0 (of which (5) range covers a root/call target=0) - items=0 - passes=1 - switches exclude=1 items=1
+lift-gen: jump-table ranges excluded from decoding (S2/P1) on - leaders blocked by a range=0 (root exceptions=0) - call return EAs inside a range=0
+lift-gen: jump-table entries (D21) added=0 (entries only; 0 new blocks / 0 new instructions) - executable-section 4-byte aligned dword sites=290688 (value==an existing block start=0, distinct targets=0) - already in entry set=0 - orphan promotions=0
+lift-gen: entry-set convergence guard: entry EAs without a block=0 (=> dropped from the entry set, edges to them emit ret i32)

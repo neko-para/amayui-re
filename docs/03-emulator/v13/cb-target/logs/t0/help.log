@@ -1,0 +1,125 @@
+emulator-lift-gen - Shape A / T1a: entry EA set + PE bytes -> LLVM IR (`.ll`)
+  --exe <PE>            byte truth source (mapped into guest, then handed to the decoder)
+  --roots <file>        one hex EA per line (`#` starts a comment)
+  --out <file.ll>       output (recommended: out/aot/lift_aot.ll; NOT tracked in git)
+  --check <file>        validate closure.txt only (format/ascending/decodable/in .text/entry present) => one summary line; does not emit
+  --closure-gate        run the five --check hard gates on the generation pass (same summary line; the CMake AOT generation command passes it)
+  --split N             split the output into N `.ll` files (default 1 = the single-file path; bucketing = greedy over ascending root EAs)
+  --out-dir <dir>       output directory when --split N>1 (parts `lift_aot.partNN.ll` + manifest `lift_aot.split.txt`)
+  --split-prefix <s>    part filename prefix (default lift_aot => `<dir>/lift_aot.partNN.ll`)
+  --verify-split <dir>  standalone mode: read <dir> artifacts and verify the split manifest (CTest
+                        `lift-aot-split-manifest` entry point; no artifacts => skip, exit 0)
+  --ir-target-cpu <s>   write the `"target-cpu"` function attribute into `.ll` (configure-time clang probe value;
+                        default empty => no attribute, byte-identical output to omitting this flag)
+  --ir-target-features <s>  same, `"target-features"` (verbatim string, not escaped)
+  --verify-ir-target <dir>  standalone mode: verify every `define i32 @lift_cc_*` carries the same
+                        target attribute group as the runtime TU (CTest `lift-aot-ir-target-attrs` entry point;
+                        requires --split N together with --ir-target-cpu/--ir-target-features;
+                        no artifacts => skip, exit 0)
+  --verify-host-hook <dir>  standalone mode: read <dir>/lift_aot*.ll and verify the fixed-EA host hooks
+                        (`bb_4BA718` => exactly one `call void @lift_host_hook(i32 0`,
+                        `bb_4BAA33` => exactly one `... (i32 1`, tree total == 2; CTest `lift-gen-host-hook`
+                        entry point; no `.ll` artifacts => skip, exit 0)
+  --pin <file.h>        also write the exe sha256 + entry (AOT startup check, D1; NOT tracked in git)
+  --table <file.inc>    also write the dispatch table `EA -> lift_cc_<root>` (the AOT EA->LiftFn lookup; NOT tracked in git)
+  --intrinsics <file>   build-time library-intrinsic table (checked-in `aot/intrinsics.txt`):
+                        each EA must be an emitted unit root; the entry emits a direct host
+                        `llvm.memmove` (no gate / fallback; see the table header)
+  --note-write          emit `lift_note_write` (SMC accounting) before every guest store (CMake
+                        LIFT_AOT_NOTE_WRITE; default OFF = nothing emitted in release builds; ON = debug/diagnostic)
+  --tick-inline         emit `load i64 / add i64 / store i64 %cpu.insns` at every tick site instead of
+                        `call void @lift_tick(ptr %cpu, i32 N)` (CMake passes it when
+                        LIFT_AOT_HOST_DEPTH_GUARD is OFF; default OFF = byte-identical output)
+  --proto-dabi <hex>    P2a prototype: cut exactly one component root to D-ABI
+                        (`%GuestRet @g_<EA>(ptr %host, ptr %mem, i32 %ret_ea)` + a same-name legacy
+                        ABI wrapper). default 0 = off = byte-identical output; only single-entry /
+                        single-block / `ret`-terminated roots are accepted (else exit 1)
+  --proto-dabi-skip-unsupported  P3.5: a selected-but-unsupported root (x87 / SSE /
+                        shim page / host hook / plugin-init / multi-entry / non-ret ...) falls
+                        back to the plain thunk and is listed in a one-shot coverage report
+                        (`proto-dabi: specialized=N skipped=K`); default OFF = those shapes fail
+  --proto-dabi-file <path>  read the selected root EAs from a file (same grammar as
+                        --proto-dabi; `#` comments, comma/whitespace separated, one per line).
+                        Needed for a whole-closure rollout (>32 KB of EAs). Empty file = exit 2
+  --proto-dabi-probe    T0 probe-only diagnostic: classify D-ABI eligibility over the current
+                        generator components (all component roots; or only the --proto-dabi /
+                        --proto-dabi-file selection when one is given) using the SAME per-root
+                        probe/emitter path as --proto-dabi-skip-unsupported; print per-root
+                        eligible/skip (with reason), skip histogram, entry statistics, then exit.
+                        Emits/writes NO .ll / pin / table / dispatch artifacts. Does not require
+                        --out / --out-dir. Diagnostic only: not wired into CMake or the product.
+  --gpr-live-flush      filter internal br/jcc block-exit `%st` write-back by the target block's GPR
+                        live_in (CMake LIFT_AOT_GPR_LIVE_FLUSH; default OFF = byte-identical output;
+                        ON only removes those `%st` store lines)
+  --gpr-live-stats      only compute + print GPR live_in statistics (skippable store slots by edge kind);
+                        changes no byte of the emitted IR
+  --gpr-ssa             region-SSA level 1 (**load side only**): a single-predecessor target block
+                        seeds its GPR cache from the predecessor's exit snapshot (no `%st` load);
+                        flush/store are untouched. CMake LIFT_AOT_GPR_SSA (CMake default ON;
+                        this bare CLI flag itself still defaults off = byte-identical)
+  --gpr-ssa-stats       only compute + print region-SSA shadow counters (free edges / seed blocks /
+                        would-skip store-load / deny buckets); changes no byte of the emitted IR
+  --gpr-ssa-join-stats  region-B (join/phi) **Phase-0 shadow**: only compute + print how many
+                        block-exit %st stores would be removed (esc / avail / emission order),
+                        incl. would-skip-over-s1; emits no phi, changes no store/mask (byte-identical)
+  --gpr-ssa-join        region-B **Phase 1 + Phase 2**: delete block-exit %st stores and emit
+                        per-slot `phi i32` at join targets (label-level incoming); Phase 2 is on
+                        by default. **Requires --gpr-ssa** (exit 2 otherwise). CMake
+                        LIFT_AOT_GPR_SSA_JOIN (CMake default ON; this bare CLI flag itself still
+                        defaults off = byte-identical IR)
+  --no-gpr-ssa-phi      region-B rollback: with --gpr-ssa-join, do **Phase 1 only** (join stays
+                        denied, no phi is emitted; reproduces the Phase 1 readings byte-for-byte)
+  --no-close-calls      disable the static call closure (D14 defaults on; control mode = expand --roots only)
+  --no-close-stores     disable soft roots of kind 2 (D15: imm32 code pointers stored into memory; defaults on)
+  --close-data          enable soft roots of kind 3 (D17: statically initialised code pointers in non-executable sections = `.data` pointer tables)
+  --no-close-data       disable soft roots of kind 3 (default on: see kCloseDataByDefault and .tmp/aot/g3/readings.md)
+  --close-jmptab        enable soft roots of kind 5 (D26: executable-section jump-table dword -> **not yet decoded** code; may add blocks)
+  --no-close-jmptab     disable soft roots of kind 5 (default on: see kCloseJmptabByDefault and .tmp/aot/c2/readings.md)
+  --no-jmptab-exclude   disable P1 (S2): do not exclude recognised jump-table ranges from decoding (control mode; defaults on)
+  --no-close-jmptab-items  disable P2 (S3): table items are not made leaders before block building (control mode; defaults on)
+  --jmptab-audit        read-only audit (P0): takes only --exe + --roots, runs until dispatch is final and returns early;
+                        does not emit IR / write .ll / dispatch table; exit code = 0 if P-1..P-4 all pass, else 1
+  --jmptab-max-passes N max restarts of the two-pass loop (default 4; no convergence => exit 1, never silently truncate)
+  --devirt-jmptab         P0: fold jump-table case roots back into the site's owner function and emit an in-function
+                          `switch` for the indirect `jmp [table]` (default edge still @lift_dyn; default OFF)
+  --devirt-jmptab-site EA P0 control mode: only devirt the table whose indirect-jmp site EA matches (repeatable);
+                          a site that matches no recognised table is an error (exit 2), never a silent no-op
+  --dump-blocks <file>  read-only coverage readout: `start EA / byte length / instruction count` per final block (ascending text; does not change .ll / dispatch table)
+  --no-s7               disable S7 one-to-one structural translation (default on): back to the shape before D55
+                        (every call/ret goes back through the trampoline; protocol-shape fixtures use it)
+  --resume-tail         host call / lift_dyn returning to a cross-component resume EA: tail call the known
+                        owner `lift_cc_<owner>` instead of `ret i32 <resume>` (default OFF = byte-identical
+                        output; conservative guard: structured caller+owner, entry EA, not hook/dropped/
+                        intrinsic/shim; skipped sites are counted in the `.ll` header)
+  --edge-tail           cross-component block-edge exit (`ret i32 <EA>` back to the trampoline): tail call
+                        the known structured owner `lift_cc_<owner>` + `ret i32 <r>` (default OFF =
+                        byte-identical output; same conservative guard as `tailCallEdge`; skipped sites
+                        are counted in the `.ll` header). Only the `emitEdge` ret branch is touched
+  --host-call-nonstruct
+                        non-structured caller + static `call` to a structurable callee: emit the host
+                        `call` too (`selfStructured() || this switch`; callee-side proof unchanged);
+                        default OFF = byte-identical IR; converted sites are counted in the `.ll` header
+  --noret-relax         explicit ON (the default): a unit with no guest `ret` stays structured even if
+                        one of its callees is not structural (it never returns to its guest caller, so
+                        D53's caller-frame premise does not apply)
+  --no-noret-relax      disable it; output byte-identical to the pre-relaxation baseline
+  --s7-contagion-relax  explicit ON (the default): drop the `all-callee structured` call-graph closure
+                        in the stage-3 fixpoint => structurable(F) = selfOk(F); the emitter's per-site
+                        `structuredRoot(owner)` check still guards every host call (RELAX-SAFE)
+  --no-contagion-relax  disable it; output byte-identical to the round1/ll-off baseline
+  --no-shim-import      disable B2' `call [IAT slot]` -> `@lift_shim_import` (default on; output is then
+                        byte-identical to before this mechanism; orthogonal to --no-s7)
+  --no-clock-direct     disable direct-clock (`ClockMs` A-sites -> `@lift_clock_ms_direct`; default on).
+                        A-sites still emit `@lift_shim_reg` => byte-identical to the A-only arm;
+                        orthogonal to --no-s7 / --no-shim-import (both also yield no direct sites)
+  --no-shim-direct      disable Peek direct (`PeekDirect` absolute IAT slots -> `@lift_peek_direct`;
+                        default on). Sites still emit `@lift_shim_import` => byte-identical to today;
+                        orthogonal to --no-s7 / --no-shim-import (both also yield no direct sites)
+  --max-components N    component count limit (exceeding => exit code 2; default unlimited)
+  --verbose             per-component readout
+  --quiet               suppress non-error progress/accounting output (errors, guard failures and the
+                        one-line --closure-gate summary still print; default off = verbatim today's output)
+  --help
+exit codes: 0 success - 2 argument/input error - 3 llvm.trap remains (= generator internal inconsistency: control fell into the default path)
+        - 4 root (EA from --roots) failed to decode / out of range (a derived leader that fails to decode is only dropped + counted, no exit-code effect)
+        - 1 internal inconsistency
