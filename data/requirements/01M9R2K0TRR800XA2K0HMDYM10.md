@@ -69,4 +69,5 @@ DDraw/dshow/mesh/winmm/EnumSystemLocalesA 仍受回调 EA 入口面/扩根所阻
 
 ## 进展（2026-12-16）
 
-- U1 fs/gs done（`3e2f3ef7`）：ON split=8 `specialized=1003 skipped=329`；`0x45EAC0` 成为 D 入口（kind 0）；`max-part=21,376,838 B` ⇒ 固定上限 22 MiB（split 仍 8）；boot-240/SAVE10 指纹不变。工作稿：`docs/03-emulator/v13/u1-fsgs/`。U2 font 同步为下一单元。
+- U1 fs/gs done（`3e2f3ef7`）：ON split=8 `specialized=1003 skipped=329`；`0x45EAC0` 成为 D 入口（kind 0）；`max-part=21,376,838 B` ⇒ 固定上限 22 MiB（split 仍 8）；boot-240/SAVE10 指纹不变。工作稿：`docs/03-emulator/v13/u1-fsgs/`。
+- U2 font done（`cc196e82`，`REQ-01M9XA3KMC66B6TG4GBM2S1SGJ`）：`EnumFontFamiliesExA` 同步；boot-240 `sync-call=18/18/0`、SAVE10 `60/60/0`、指纹不变。工作稿：`docs/03-emulator/v13/u2-font/`。WndProc + font 已迁，剩余回调生产者仍受入口面/扩根与用户未裁决所阻。

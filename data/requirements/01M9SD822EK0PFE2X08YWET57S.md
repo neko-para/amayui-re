@@ -60,3 +60,8 @@ DDraw `0x43BEA0` / winmm `0x4D5E40` / locale `0x4F80E0` / mesh `0x47A1B0` 等**�
 ## 进展（2026-12-16 · U1 解锁 font）
 
 - U1 fs/gs 已落（`3e2f3ef7`，`REQ-01M9V0F5MZC2J9DAV6H2BKMY1K` done）：`0x45EAC0` 成为 D 入口（kind 0）；font 的 `EnumFontFamiliesExA` 同步迁移（U2）已解阻、为下一单元。其余生产者仍受回调 EA 入口面/扩根（用户 2026-12-15 未裁）所阻；本单仍 blocked。
+
+## 进展（2026-12-16 · U2 font 完成）
+
+- U2 font 同步已落（`cc196e82`，`REQ-01M9XA3KMC66B6TG4GBM2S1SGJ` done）：`EnumFontFamiliesExA` 取得哨兵后宿主循环 `callGuestSync`；ON boot-240 `sync-call=18/18/0`、SAVE10 `60/60/0`，指纹不变；OFF fallback `gdi` 仍绿。
+- 剩余：DispatchMessageA 的 OFF 兜底（等 resume 退役）、DDraw、dshow、mesh、winmm、`EnumSystemLocalesA`；本单仍 blocked（入口面/扩根用户 2026-12-15 未裁）。工作稿：`docs/03-emulator/v13/u2-font/`。
