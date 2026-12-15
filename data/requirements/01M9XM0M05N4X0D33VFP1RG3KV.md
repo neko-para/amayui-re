@@ -1,0 +1,30 @@
+# C1 · 目标入口模型（D host entry / entry 缩表 / 4 U 例外）
+
+- id: REQ-01M9XM0M05N4X0D33VFP1RG3KV
+- type: req
+- status: doing
+- parent: REQ-01M9TJXABC4XETHZWK6X9H229J
+- tags: [emulator-lift, aot, entry-model]
+
+## 收什么
+
+C1：Route C 的目标入口模型（host D entrance / entry 缩表 / 非 root entry 去向 / 4 个 U 例外）。设计 + 独立复审已入库：`docs/03-emulator/v13/c1-entry/`（复审 GO-with-fixes；**未实现**）。T0 读数：全分量 D 目标（去 4 U 例外后 8,327 分量）6,837 eligible / 1,490 skipped；当前 34,161 entries / 25,830 non-root / 5,311 multi-entry / max 242；49 回调 EA 33 eligible / 16 S5。
+
+## 目标模型（设计，待实现）
+
+- host 侧新统一 D 入口 `@lift_d_<root>(ptr cpu, ptr mem, i32 ea) -> i32`（与 `LiftFn` 同签名）取代 `lift_cc_<root>`；只做 9 槽 canonical 同步 / `[esp]` ret_ea / 直调 `@g_<root>` / status 映射，不经 lookup/`@lift_enter`/kind/pd_old。
+- 派发表缩到 D 分量 root（8,327） + 4 个 U 例外组件当前 entries（168） = 8,495 + `N_promoted` 行；不是 `dispatch_entries` 34,161；`writeAotTable` 实际遍历 components[].entries。`aot/closure.txt` 不改。
+- D 非 root entry 内化为本地标签（call 返回 / 跳表 devirt / fall-through）；需要新增 D 控制流机制（BAIL|resume 匹配、root-resume tail transfer、动态 call/jmp lookup ladder 含 shim 桩/import thunk）；BAIL 映射必须是 `status & 0x7fffffff`，不是 detail。
+- 4 个 U 例外保留整个组件（168 entry，4 个混合组件；旧 ABI 设计 4 函数/10 entry 的拆分延后）；host 表 entries 映射 `@u_<root>`；`kind`/miss 响亮停诊断保留（正常 D 无 kind；例外 kind 1）。
+- 剩余回调 EA 在全分量 D 后自然成为 D entry；不增加回调专用根/选择清单。
+
+## 阻塞 / 未决
+
+- **promotion 政策需用户裁决**：外部可达 D 非 root entry 是否提升为组件 root（`8,331 + N`）——与既有“不切碎 guest 函数”及已接受的当前分量级模型冲突；C1a 先测 `N`，之后由用户/父级裁决。决策节点：`REQ-01M9XM0V4ZXW7HK7TPBBHYTQXH`（C1 子节点，open）。
+- C1b 在 C1a 测量与 promotion 裁决前不开工。C1b 最终生成/boot 还依赖 C2 覆盖闭合；全分量 IR/split/22 MiB 上限未测（T0 只探针不发射）。
+- C1a 是 diagnostic-only 实现（非字面只读）：需新增 entry origin / 外部 target 诊断，默认产物字节不变；`candidates-uref=225` 是站点数且含未选中分量 root，不等于非 root 目标（复审已更正）。
+
+## 父级已决（2026-12-16）
+
+- 接受设计方向（GO-with-fixes）与 C1a 先行；4 个 U 例外按当前 4 组件 / 168 entry 保留（拆分延后）；soft-root 折叠延后；诊断保留；不改 closure、不加临时选择/额外 D entry。
+- promotion 不由实现者默认可采用，待 C1a 后用户裁决。

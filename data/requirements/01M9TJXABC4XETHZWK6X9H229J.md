@@ -34,9 +34,9 @@
 
 ## 收口判据
 
-- 生成物里**不再有** `@lift_old_` / `@lift_cc_` 旧 ABI 体；`@lookup_entry` / `@lift_enter` 无 kind 判定；
-- `shimShellMigrated` 清单、skip 探测、`--proto-dabi*` 开关消失（D 是唯一 ABI）；
-- boot-240 + SAVE10 指纹绿；A/B 不劣（效率是本轮的真实目标）。
+- 生成物里除 4 个 U 例外组件（168 entry）外**不再有** `@lift_old_` / `@lift_cc_` 旧 ABI 体；`@lookup_entry` / `@lift_enter` 对正常 D 无 kind 判定；
+- `shimShellMigrated` 清单、skip 探测、`--proto-dabi*` 开关消失（D 是正常组件唯一 ABI；4 U 例外保留）；
+- entry 缩表（D roots 8,327 + 4 U 例外 168 entry + N_promoted）与 boot-240 + SAVE10 指纹绿；A/B 不劣（效率是本轮的真实目标）。
 
 ## 顺序（建议）
 
@@ -45,7 +45,7 @@
 
 ## 已裁决（父级照此排活）
 
-- 目标态 = 单一 ABI，无遗留、无运行时判定、无渐进成本；⛔ 不冻结、⛔ 不以"实验档"收尾。
+- 目标态 = 正常组件单一 ABI（4 个 U 例外组件保留），无遗留运行时判定 / 渐进成本；⛔ 不冻结、⛔ 不以"实验档"收尾。
 - gate `9edc7aef` 归入"渐进脚手架"：**目标态必须删**；在 U-ABI 还在期间保留（撤掉会让 U→D in-frame 走 `lift_cc_ → pd_go`，
   旧闭包结构流量 13×；见 `.tmp/measure/report.md`）；是否提前删由测量（gate A/B）与本单进度决定。
 - 壳迁移清单（`shimShellMigrated`）是临时显式清单：**目标态 = 全部站点真调用**；逐个槽先入单只是过渡。
