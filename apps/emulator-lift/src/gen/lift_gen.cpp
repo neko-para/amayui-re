@@ -446,7 +446,7 @@ void usage() {
         "                        (`%%GuestRet @g_<EA>(ptr %%host, ptr %%mem, i32 %%ret_ea)` + a same-name legacy\n"
         "                        ABI wrapper). default 0 = off = byte-identical output; only single-entry /\n"
         "                        single-block / `ret`-terminated roots are accepted (else exit 1)\n"
-        "  --proto-dabi-skip-unsupported  P3.5: a selected-but-unsupported root (x87 / SSE / fs-gs /\n"
+        "  --proto-dabi-skip-unsupported  P3.5: a selected-but-unsupported root (x87 / SSE /\n"
         "                        shim page / host hook / plugin-init / multi-entry / non-ret ...) falls\n"
         "                        back to the plain thunk and is listed in a one-shot coverage report\n"
         "                        (`proto-dabi: specialized=N skipped=K`); default OFF = those shapes fail\n"
@@ -3583,7 +3583,7 @@ bool writeBlockDump(const std::string& path, const std::vector<GenComponent>& co
 //
 //   1. `Σ functions == LIFT_AOT_PIN_FUNCTIONS`（pin 是启动期核对的同一份计数）
 //   2. 各份 `define i32 @lift_cc_*` 的符号集合**两两不交**，并集 == `lift_table.inc` 的函数名集合
-//   3. 每份 `.ll` ≤ 20 MB（`design.md` §3.1 的上界）
+//   3. 每份 `.ll` ≤ 固定上界 `kMaxPartBytes`（当前 22 MiB / 23,068,672 B；U1 实测后由 20 MiB 上调）
 //   4. 份数 == `--split N`；清单里每份的 sha256 / 字节数与文件实际一致
 //   5. ★ 2026-12-04：每个 `bb_exit_<EA>` 的 `<EA>` ∈ 派发表 ∪ shim 桩页 ∪ 宿主钩子 EA ——
 //      否则点名 EA 并红。理由见 `checkExitTargetsDispatchable`：`bb_exit_` = `ret i32 <EA>`，
@@ -3862,7 +3862,10 @@ int verifyAotSplit(const std::string& arg, std::size_t split) {
                     std::to_string(split) + " (typical cause: LIFT_AOT_SPLIT changed without regenerating the manifest)");
     }
 
-    constexpr std::uint64_t kMaxPartBytes = 20971520;  // 20 MiB（20,971,520 B；design.md §3.1 的固定上界）
+    // ★ 2026-12-15（U1 · 裁决：保持 split=8，按实测 max-part 定固定上界）：
+    //   split=8 实测 max-part 超过旧 20 MiB ⇒ 按 `max(20 MiB, ceil(M/1 MiB)+1 MiB)` 定为 22 MiB。
+    //   ⛔ 不做无界 / 动态 cap（不读产物反推上界）；要回收时按新的实测重新裁决。
+    constexpr std::uint64_t kMaxPartBytes = 23068672;  // 22 MiB = 23,068,672 B（固定上界）
     std::uint64_t sum_functions = 0;
     std::uint64_t max_part_bytes = 0;
     std::set<std::string> seen;
@@ -3921,7 +3924,8 @@ int verifyAotSplit(const std::string& arg, std::size_t split) {
                         " actual=" + std::to_string(content.size()) + ")");
         }
         if (content.size() > kMaxPartBytes) {
-            return fail("part " + idx + " is " + std::to_string(content.size()) + " B, above the 20 MB bound");
+            return fail("part " + idx + " is " + std::to_string(content.size()) + " B, above the " +
+                        std::to_string(kMaxPartBytes) + " B bound");
         }
         if (content.size() > max_part_bytes) max_part_bytes = content.size();
 

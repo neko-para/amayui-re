@@ -1,0 +1,7 @@
+# U1 lifted fixture：合成 PE 的 2 个 root。
+#   · 0x401000 = mov eax, large fs:0 ; mov edx, eax ; mov eax, 11223344h ;
+#                mov large fs:0, eax ; ret
+#   · 0x401100 = ret（只为让 --proto-dabi 列表 >1、进入 P2b closure 模式）
+# ⛔ 不要删成单 root：单 root 走 P2a 检查，fs/gs 的 D body 形状不会按闭包路径生成。
+0x401000
+0x401100

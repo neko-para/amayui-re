@@ -162,7 +162,8 @@ enable_testing()
 # =====================================================================================
 # ★ AOT 形状守卫 ①：**分片清单自洽**（顶层无条件 ⇒ `pure` 档，默认 `ctest` 就跑）
 #   判据在**被测二进制** `emulator-lift-gen --verify-split`（Σfunctions == PIN_FUNCTIONS / 符号集合
-#   两两不交且并集 == 派发表 / 每份 ≤ 20 MB / 份数 == LIFT_AOT_SPLIT / 清单 sha256 与文件一致）。
+#   两两不交且并集 == 派发表 / 每份 ≤ 22 MiB（固定上界，见 verifyAotSplit 的 kMaxPartBytes）/
+#   份数 == LIFT_AOT_SPLIT / 清单 sha256 与文件一致）。
 #   ⛔ 不断言任何"当前数字"：全部由 `out/aot/` 的产物自己算。
 #   没有生成物（缺 clang / 执行源 / closure.txt）时 `--verify-split` 自己 skip（exit 0，不红）。
 #   ★ 2026-11-16：原来这条跑的是 `tests/cmake/lift_aot_split.cmake`（COMMAND ${CMAKE_COMMAND}）——
@@ -1623,6 +1624,58 @@ target_link_libraries(lift-proto-rep-lifted PRIVATE amayui-runtime)
 target_compile_definitions(lift-proto-rep-lifted PRIVATE ${LIFT_REP_DEFINE})
 add_test(NAME proto-rep-lifted COMMAND lift-proto-rep-lifted)
 set_tests_properties(proto-rep-lifted PROPERTIES SKIP_RETURN_CODE 77)
+
+# =====================================================================================
+# U1 lifted fixture：**生成物**的 D 体 fs:0 读写（`%host → HostCtx.cpu → X86.fs_base`）。
+#   · 合成 PE（`tools/make-fsgs-pe.mjs`）有两个 root：
+#       `0x401000` = `mov eax, large fs:0 ; mov edx, eax ; mov eax, 11223344h ;
+#                    mov large fs:0, eax ; ret`；
+#       `0x401100` = `ret` —— **只为**让 `--proto-dabi` 的列表 >1 ⇒ 进入 P2b closure 模式。
+#   · `lift-gen --proto-dabi 0x401000,0x401100` 生成 `@g_401000`；clang 编成 .obj；测试体
+#     直接调它，并把 `HostCtx.state.s.fs_base` 设为另一个**已提交**地址、`X86.fs_base` 设为
+#     正确地址 ⇒ 读必须来自 live X86.fs_base、写只落在正确地址（补 boot-240 不能证明语义的缺口）。
+#   · 缺 clang / node 时链 `tests/ir/lift_fsgs_stub.cpp`，测试体自己 `LIFT_SKIP(77)`；
+#     `add_test` 在**最外层**（pure 档；不依赖游戏资产 / 安装树）。
+# ★ 本块必须在 `find_program(LIFT_IR_CLANG)` / `LIFT_IR_TARGET_FLAGS` 与
+#   `find_program(NODE_EXECUTABLE)` **之后**（与 rep 夹具同一前提）。
+# =====================================================================================
+set(LIFT_FSGS_DIR "${CMAKE_CURRENT_BINARY_DIR}/aot")
+set(LIFT_FSGS_PE "${LIFT_FSGS_DIR}/fsgs_dabi.exe")
+set(LIFT_FSGS_LL "${LIFT_FSGS_DIR}/fsgs_dabi.ll")
+set(LIFT_FSGS_OBJ "${LIFT_FSGS_DIR}/fsgs_dabi.obj")
+if(LIFT_IR_CLANG AND NODE_EXECUTABLE)
+    add_custom_command(OUTPUT "${LIFT_FSGS_PE}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_FSGS_DIR}"
+        COMMAND ${NODE_EXECUTABLE} "${PROJECT_SOURCE_DIR}/../../tools/make-fsgs-pe.mjs" "${LIFT_FSGS_PE}"
+        DEPENDS "${PROJECT_SOURCE_DIR}/../../tools/make-fsgs-pe.mjs"
+        COMMENT "lift-proto-fsgs-lifted: synthetic PE (fs:0 read/write root @ 0x401000)")
+    add_custom_command(OUTPUT "${LIFT_FSGS_LL}"
+        COMMAND $<TARGET_FILE:emulator-lift-gen>
+                --exe "${LIFT_FSGS_PE}"
+                --roots "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_fsgs.txt"
+                --out "${LIFT_FSGS_LL}"
+                --no-close-calls --no-close-stores --no-close-data --no-close-jmptab
+                --proto-dabi 0x401000,0x401100
+                --gpr-ssa --gpr-ssa-join --tick-inline
+        DEPENDS emulator-lift-gen "${LIFT_FSGS_PE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_fsgs.txt"
+        COMMENT "lift-proto-fsgs-lifted: PE -> @g_401000 (--proto-dabi, P2b closure)")
+    add_custom_command(OUTPUT "${LIFT_FSGS_OBJ}"
+        COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module
+                -o "${LIFT_FSGS_OBJ}" "${LIFT_FSGS_LL}"
+        DEPENDS "${LIFT_FSGS_LL}"
+        COMMENT "lift-proto-fsgs-lifted: @g_401000 -> .obj (clang -c -O2)")
+    set(LIFT_FSGS_SRC "${LIFT_FSGS_OBJ}")
+    set(LIFT_FSGS_DEFINE LIFT_FSGS_LIFTED=1)
+else()
+    message(STATUS "lift-proto-fsgs-lifted: missing clang/node => link tests/ir/lift_fsgs_stub.cpp (test SKIPs 77)")
+    set(LIFT_FSGS_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_fsgs_stub.cpp")
+    set(LIFT_FSGS_DEFINE "")
+endif()
+add_executable(lift-proto-fsgs-lifted tests/proto_fsgs_lifted.cpp ${LIFT_FSGS_SRC})
+target_link_libraries(lift-proto-fsgs-lifted PRIVATE amayui-runtime)
+target_compile_definitions(lift-proto-fsgs-lifted PRIVATE ${LIFT_FSGS_DEFINE})
+add_test(NAME proto-fsgs-lifted COMMAND lift-proto-fsgs-lifted)
+set_tests_properties(proto-fsgs-lifted PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
 # guest 原子 RMW 的 **inline + C2 闸** 的纯 IR 断言（`lift-atomic-inline`）

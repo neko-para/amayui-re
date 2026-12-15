@@ -18,8 +18,8 @@
 #   2. 各份 `define i32 @lift_cc_*` 的符号集合**两两不交**，并集 == `lift_table.inc` 的函数名集合
 #      ⇒ 一份重复定义另一份的函数 = 链接期 duplicate symbol（这里提前红）；
 #      一份漏了某个分量 = 并集缺项（这里提前红）
-#   3. 每份 `.ll` ≤ 20 MiB（固定上界 20,971,520 B；与 `verifyAotSplit` 的 `kMaxPartBytes`
-#      同口径，⛔ 不是 `max(20 MB, 最大分量)`）
+#   3. 每份 `.ll` ≤ 22 MiB（固定上界 23,068,672 B；与 `verifyAotSplit` 的 `kMaxPartBytes`
+#      同口径，⛔ 不是 `max(20 MB, 最大分量)`；2026-12-15 U1 实测 max-part 后由 20 MiB 上调）
 #   4. 份数 == `LIFT_AOT_SPLIT`；清单里每份的 sha256 / 字节数与文件实际一致
 #      （防"清单说 8 份、树上是 7 份"或清单陈旧）
 #
@@ -153,9 +153,9 @@ else()
         if(NOT _real_bytes EQUAL _bytes)
             message(FATAL_ERROR "lift_aot_split: 第 ${_idx} 份字节数不一致（清单=${_bytes} 实际=${_real_bytes}）")
         endif()
-        # 上界：20 MiB（固定 20,971,520 B）
-        if(_real_bytes GREATER 20971520)
-            message(FATAL_ERROR "lift_aot_split: 第 ${_idx} 份 ${_real_bytes} B 超过 20 MiB 上界")
+        # 上界：22 MiB（固定 23,068,672 B；与 lift_gen.cpp 的 kMaxPartBytes 同步）
+        if(_real_bytes GREATER 23068672)
+            message(FATAL_ERROR "lift_aot_split: 第 ${_idx} 份 ${_real_bytes} B 超过 22 MiB（23,068,672 B）上界")
         endif()
         if(_real_bytes GREATER _max_part_bytes)
             set(_max_part_bytes ${_real_bytes})

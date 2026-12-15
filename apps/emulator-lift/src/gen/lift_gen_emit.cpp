@@ -65,6 +65,7 @@
 #include "gen/lift_iat.h"     // `absoluteSlotEa`（"纯绝对地址"的唯一判据；B2′ 与 IatModel 共用）
 
 #include <algorithm>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -88,8 +89,10 @@ namespace lift {
 namespace aot {
 namespace {
 
-// ★ 2026-11-15：x87 / SSE / 段基址在 `%cpu` 里的偏移契约（唯一一份：`runtime/x87_layout.h`）。
+// ★ 2026-11-15：x87 / SSE / 段基址在 `%cpu`（即 `X86`）里的偏移契约
+//   （唯一一份：`runtime/x87_layout.h`）。
 //   提到 TU 顶部：`eaOf`（fs:/gs:）与 MMX/SSE 的向量读写都要用，而它们的定义在 x87 那一段之前。
+//   ★ U1：D 体没有 `%cpu`；fs/gs 基址走 `%host` → `HostCtx.cpu` → `X86`（同一组 kFsBase/kGsBase）。
 namespace x87l = lift::x87layout;
 
 // EFLAGS 位（`regs.h` 的同一组常量；这里只用于生成常量掩码）
@@ -263,8 +266,9 @@ const char* unsupportedReasonOf(const Insn& in) {
             if (cls == RegClass::X87) return "x87 寄存器操作数（LiftRegs 没有 st[]）⇒ lift_one";
         }
         if (op.kind == OpKind::Mem) {
-            // ★ 2026-11-15：`fs:` / `gs:` **已内联**（`eaOf` 读 `%cpu` 的 fs_base / gs_base，
-            //   与 `x86.cpp:68-75` 的 `X86::eaOf` 同一条加法）。
+            // ★ 2026-11-15：`fs:` / `gs:` **已内联**（`eaOf` 读 U 体 `%cpu` / D 体
+            //   `%host → HostCtx.cpu → X86` 的 fs_base / gs_base，与 `x86.cpp:68-75` 的
+            //   `X86::eaOf` 同一条加法）。这里只保留 1/2/4 字节内存大小门。
             if (op.mem.size != 1 && op.mem.size != 2 && op.mem.size != 4)
                 return "64/80/128 位内存操作数（只有 Packed/Sse 会用，见各自的发射器）";
         }
@@ -4458,11 +4462,27 @@ std::string FnEmit::eaOf(const MemOperand& m) {
     }
     // ★ 2026-11-15：`fs:` / `gs:` 覆盖 —— 语义真源是 `x86.cpp:68-75` 的 `X86::eaOf`：
     //   `if (m.seg_fs && fs_base) ea += fs_base;`（加 0 是恒等 ⇒ 这里无条件加，逐位相同）。
-    //   基址来自 `%cpu`（偏移契约在 `runtime/x87_layout.h`），⛔ 不是宿主段寄存器。
+    //   偏移契约在 `runtime/x87_layout.h`（kFsBase / kGsBase），⛔ 不是宿主段寄存器。
+    //   · U 体：基址来自 `%cpu`；
+    //   · D 体（U1）：D 体没有 `%cpu`，必须走 `%host`（HostCtx*）→ `HostCtx.cpu`（X86*）→
+    //     `X86.fs_base/gs_base` 两级取址。⛔ 不能把 `%host` 直接按 52/56 取址 ——
+    //     `HostCtx+52/56` 是 `HostCtx.state.s.fs_base/gs_base`（不是活镜像，值可能是 0/陈旧）。
+    //     `HostCtx.cpu` 的偏移用 `offsetof`（布局漂移自动跟随，⛔ 裸 272）。
     if (m.seg_fs || m.seg_gs) {
+        const std::uint64_t xoff = m.seg_fs ? x87l::kFsBase : x87l::kGsBase;
         const std::string b = tmp();
-        add(b + " = load i32, ptr " + cpuGep(m.seg_fs ? x87l::kFsBase : x87l::kGsBase) +
-            ", align 4");
+        if (dabi_) {
+            const std::string hp = tmp();
+            add(hp + " = getelementptr i8, ptr %host, i64 " +
+                std::to_string(offsetof(lift::proto::HostCtx, cpu)));
+            const std::string cpup = tmp();
+            add(cpup + " = load ptr, ptr " + hp + ", align 8");
+            const std::string bp = tmp();
+            add(bp + " = getelementptr i8, ptr " + cpup + ", i64 " + std::to_string(xoff));
+            add(b + " = load i32, ptr " + bp + ", align 4");
+        } else {
+            add(b + " = load i32, ptr " + cpuGep(xoff) + ", align 4");
+        }
         ea = ea.empty() ? b : bin("add", "i32", ea, b);
     }
     return ea.empty() ? std::string("0") : ea;
@@ -11134,14 +11154,16 @@ void FnEmit::finalizeProtoV1() {
 // P2b / M1（v13 / #78；`p2a-review` M1 的 20 行扫描）：P2a 的 dabi 分支里"需要 %cpu"的形状
 //
 //   P2a 的硬检查只有 5 条（多 entry / intrinsic root / 多 block / 非 `ret` 收尾 / 发完后 exit-halt）；
-//   guest call / shim / host hook / SSE / `fs:`·`gs:` / x87 这些形状**引用 `%cpu`**，而 D-ABI 的
+//   guest call / shim / host hook / SSE / x87 这些形状**引用 `%cpu`**（或需要 D↔old 桥），而 D-ABI 的
 //   `%g_<EA>(ptr %host, ptr %mem, i32 %ret_ea)` 没有 `%cpu` ⇒ 今天只会撞 clang 的 undefined value / 构建红。
 //   M1 把它们变成**点名 fail()**：命中 = 需要全量 P2（D↔old 桥 / shim 同步 / SEH），⛔ 不是本原型的放宽点。
+//   ★ U1：`fs:` / `gs:` 内存操作数**不再**在这里拒 —— D 体的 `eaOf` 经 `%host → HostCtx.cpu →
+//     X86.fs_base/gs_base` 两级取址，不需要 `%cpu`（见 `FnEmit::eaOf`）。
 //
 //   判据 = 发射器对这条 insn 会引用 `%cpu`（逐条对照见 `.tmp/radical-aot/p2b-plan.md` §1.2）：
 //     `Op::Call`（lift_dyn / lift_cc / shim）· `Op::Sse` / `Op::Packed`（cpuGep kXmm/kRegs）·
 //     `opIsX87`（fpu 槽 / `@lift_x87_sem`）· 停机类与 Div/Idiv/原子闸（`@lift_stop`）·
-//     rep 串操作（`@lift_rep_bulk`）· `fs:` / `gs:` 内存操作数（eaOf 读 `%cpu.fs_base/gs_base`）。
+//     rep 串操作（`@lift_rep_bulk`）。
 // =====================================================================================
 static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure) {
     if (in.op == Op::Call) {
@@ -11188,11 +11210,9 @@ static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure) {
         if (closure) return nullptr;
         return "rep string op";
     }
-    for (int i = 0; i < 3; ++i) {
-        const Operand& op = in.ops[i];
-        if (op.kind == OpKind::Mem && (op.mem.seg_fs || op.mem.seg_gs))
-            return "fs:/gs: memory operand";
-    }
+    // ★ U1：`fs:` / `gs:` 内存操作数不再拒 —— D 体 `eaOf` 的两级取址不引用 `%cpu`。
+    //   ⛔ 段寄存器**操作数**（`mov ax, fs`）仍由 `dabiUnsupportedReason` 的 `RegClass::Seg` 门拒；
+    //   ⛔ 1/2/4 字节内存大小门仍在 `unsupportedReasonOf`。
     return nullptr;
 }
 
@@ -11246,7 +11266,8 @@ std::string FnEmit::run() {
         // ---- P2b / M1（v13 / #78）：把"dabi 体里出现需要 %cpu 的形状"从 clang 的 undefined value
         //   （构建红）改成**点名 fail()**。与上面 5 条并列，⛔ 不静默。
         //   ★ P2b-2：闭包模式下 `Op::Call` / 停机类走显式桥（由 `emitProtoCall` / `emitProtoStop`
-        //     接管），所以扫描对这两类放行；SSE / fs-gs / x87 / rep / 原子闸仍拒绝。
+        //     接管），所以扫描对这两类放行；SSE / x87 / rep / 原子闸仍拒绝。
+        //   ★ U1：`fs:` / `gs:` 内存操作数也已放行（`eaOf` 走 `%host → HostCtx.cpu → X86`）。
         //   `cur_ea_` 置成 root：`fail()` 会拼 `@ 0x<cur_ea_>`，不让它带上一轮/上一个块的陈旧 EA。
         cur_ea_ = comp_.root;
         for (const auto& bkv : comp_.blocks) {
@@ -11259,14 +11280,14 @@ std::string FnEmit::run() {
             else if (structure_.plugin_init_eas.count(b.ea) != 0)
                 block_why = "plugin opcode init entry";
             if (block_why != nullptr) {
-                fail(std::string("proto-dabi: guest call/shim/stop/SSE/fs-gs/x87 is out of scope "
+                fail(std::string("proto-dabi: guest call/shim/stop/SSE/x87 is out of scope "
                                  "(needs full P2) [") +
                      block_why + " @ block 0x" + hexEa(b.ea) + "]");
                 return body_;
             }
             for (const Insn& in : b.insns) {
                 if (const char* why = protoDabiNeedsCpuReason(in, dabi_closure_)) {
-                    fail(std::string("proto-dabi: guest call/shim/stop/SSE/fs-gs/x87 is out of scope "
+                    fail(std::string("proto-dabi: guest call/shim/stop/SSE/x87 is out of scope "
                                      "(needs full P2) [") +
                          why + " @ insn 0x" + hexEa(in.ea) + "]");
                     return body_;
