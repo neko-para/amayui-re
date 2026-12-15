@@ -46,6 +46,7 @@
 | `split8/` | **全闭包 split=8 修复**（空份 `-`、support header/definitions、跨份 declare、LPT 分桶）：设计 / 复审 / 实现 / 变更复审 + 关键日志（`logs/`） |
 | `s4b/` | **S4b WndProc 家族同步调用**（CreateWindowExA/DestroyWindow/ShowWindow/UpdateWindow/SendMessageA）+ 发射器 C2 + 6 槽入壳：设计 / 复审 / 实现 / 变更复审（含变异红）/ 剩余生产者分析 / fs/gs 设计 + 关键日志（`logs/`、`change-review/`、`fsgs-analysis/`） |
 | `u1-fsgs/` | **U1 D-ABI `fs:`/`gs:` 实现**（`0x45EAC0` 进入 D 入口；split=8 实测后固定上限 22 MiB）：设计复审 / 实现报告 / 独立变更复审（含两处变异红）/ 关键日志（设计在 `s4b/fsgs-design.md`） |
+| `u2-font/` | **U2 font `EnumFontFamiliesExA` 同步迁移**（`0x45EAC0` 经 D 入口）：设计 / 设计复审 / 实现报告 / 独立变更复审（含两处变异红）/ 关键日志（boot `sync-call=18/18/0`、SAVE10 `60/60/0`） |
 
 ## 怎么改
 

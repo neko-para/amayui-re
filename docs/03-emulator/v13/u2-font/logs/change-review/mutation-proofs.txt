@@ -1,0 +1,31 @@
+U2 change-review mutation proofs (2026-12-16, win32)
+
+Target: apps/emulator-lift/src/win32-shim/gdi32_font.cpp (dev)
+Original bytes backed up at gdi32_font.cpp.orig
+Original sha256:
+  A34C3DF7FAE1FB25B03CF3BE9A2B27EB1F93B8AEB4DC99FC7BAF3F030D84101D
+Build target used: lift-sync-call only. Test binary run: out/tests/lift-sync-call.exe
+(also ctest -R '^sync-call$' after restore).
+
+Mutation A (Normal EAX polarity):
+  line 693: if (r.eax == 0)  ->  if (r.eax != 0)
+  Red: 322 checks, 3 failures (exit 1)
+    sync_call.cpp:947 s_calls > 1u
+    sync_call.cpp:957 expected 0x101, got 0
+    sync_call.cpp:985 expected s_calls=1, got 0x10
+  Logs: mutA-build.log, mutA-run.log
+  Restore sha256 matched original; mutA-restore-build.log; mutA-restore-ctest.log (Passed)
+
+Mutation B (post-sentinel Unavailable fails to stop):
+  line 678: cpu.running = false;  ->  cpu.running = true;
+  Red: 322 checks, 2 failures (exit 1)
+    sync_call.cpp:1036 oc.kind == Stop failed
+    sync_call.cpp:1037 !m.cpu.running failed
+  Logs: mutB-build.log, mutB-run.log
+  Restore sha256 matched original; mutB-restore-build.log; mutB-restore-ctest.log (Passed)
+
+Final state:
+  producer sha256 = A34C3DF7FAE1FB25B03CF3BE9A2B27EB1F93B8AEB4DC99FC7BAF3F030D84101D
+  final-build-sync-call-gdi.log (exit 0)
+  final-ctest-sync-call-gdi.log (2/2 Passed)
+  out CMakeCache: LIFT_AOT_PROTO_DABI= / FILE= / SKIP=OFF / SPLIT=8

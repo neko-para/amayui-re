@@ -1,0 +1,8 @@
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 返回了闭集合之外的 status 00000002（宿主 bug）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 EA 0040ABCD 不是可派发的入口（入口判据 `@lookup_entry.kind != 0`）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接在 64 步预算内没有回到哨兵（最后一步 EA 0040ABCD）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接 miss：EA 0040ABCD 不在派发表里（`@lift_proto_step` 返回 -3）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接返回了非停机负数（EA 0040ABCD）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: WndProc 同步调用（DestroyWindow/WM_DESTROY）在取得哨兵后返回 Unavailable（运行期前置失败：栈不足 / 帧登记失败）⇒ 响亮停
+[sync-call] ⛔ proto-dabi: EnumFontFamiliesExA 同步调用在取得哨兵后返回 Unavailable（运行期前置失败：栈不足 / 帧登记失败 / 回调栈缺失）⇒ 响亮停
+lift-sync-call: 322 checks, 0 failures

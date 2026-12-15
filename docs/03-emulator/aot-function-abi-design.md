@@ -3772,6 +3772,15 @@ sync 边界（`shimGuestSyncReturn` 响亮停；嵌套 `retainSyncFrameForSeh` �
 `gs:` / 非零 disp / 回绕 / SEH 异常路径未做运行期断言；`lea` / rep-string 的 fs/gs 语义未实现、不声称支持
 （`REQ-01M9X80AARHHXPTKR15KGSPVD0`）。工作稿：`docs/03-emulator/v13/u1-fsgs/`。
 
+★ **2026-12-16：U2 font 同步已落地（提交 `cc196e82`）**：`EnumFontFamiliesExA` 在取得哨兵后由宿主循环逐条 `callGuestSync`
+（4 参回调：`lf,tm,4,lparam`）；Normal 才按 EAX 极性停止/完成并 free；Stop/Seh/Redirect/Bail/Unavailable 不继续、不 free；
+取得哨兵后的 Unavailable 响亮停（Trap + 点名 api）；OFF / 无桩页保留旧 `GuestCallStack` fallback。`0x45F6C0` 仍因
+S5 call site `0x45F767` 为 skip，`EnumFontFamiliesExA` 仍未入 `shimShellMigrated`（按裁决）。读数：boot-240
+`sync-call=18/18/0`、SAVE10 `60/60/0`（各 +16 font），指纹不变；`tests/sync_call.cpp` 新增 4 个 font 用例
+（complete / EAX=0 / sync Stop / post-sentinel Unavailable），`sync-call` 322 checks；`gdi` OFF fallback 仍绿。
+accepted 差异：非 Normal 不 free、Stop 现场（弹 24 B / 写 ret_ea）、caller-ECX（当前不可观察）。
+工作稿：`docs/03-emulator/v13/u2-font/`。
+
 
 #### 13.3.5 跨分量 `jmp`（不是 call）
 

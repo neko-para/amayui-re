@@ -1,0 +1,9 @@
+Test project E:/Projects/amayui-re-dev/apps/emulator-lift/out
+    Start 24: sync-call
+1/2 Test #24: sync-call ........................   Passed    0.13 sec
+    Start 77: gdi
+2/2 Test #77: gdi ..............................   Passed    0.11 sec
+
+100% tests passed, 0 tests failed out of 2
+
+Total Test time (real) =   0.25 sec

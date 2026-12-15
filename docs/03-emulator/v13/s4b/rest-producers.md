@@ -12,6 +12,8 @@
   - `[shim-shell] slots=42`（C1 后；同文件 `:108-111`）
   - C1 ON split=8 boot-240：`sync-call=0 sync-call-ok=0 sync-call-stop=0`，font 回调 16 条
     （`.tmp/v13-wndproc/split8/boot240-on.log:262-263,3245`）
+> **2026-12-16 入库追记**：本审计之后 U1（`3e2f3ef7`）已让 fs/gs 落地、`0x45EAC0` 成为 D 入口；U2（`cc196e82`）已把 font 生产者迁到同步调用（boot `sync-call=18/18/0`、SAVE10 `60/60/0`）。剩余 DDraw/dshow/mesh/winmm/locale 仍待入口面/扩根裁决；本文的旧读数 / 旧预期保留为当时记录。工作稿：`docs/03-emulator/v13/u2-font/`。
+
 - 关键机制更正（先写在这里，下面反复引用）：
   1. **“不在 closure 根集” ≠ “不是分量”**。`0x43BEA0` / `0x4D5E40` / `0x4F80E0` / `0x47A1B0` 等
      已在派发表有 `LIFT_AOT_ENTRY(..., lift_cc_<EA>)` 行，是 soft-root **U 分量**（所以旧路

@@ -1,0 +1,47 @@
+Test project E:/Projects/amayui-re-dev/apps/emulator-lift/out
+    Start 24: sync-call
+1/1 Test #24: sync-call ........................***Failed    0.23 sec
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 返回了闭集合之外的 status 00000002（宿主 bug）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 EA 0040ABCD 不是可派发的入口（入口判据 `@lookup_entry.kind != 0`）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接在 64 步预算内没有回到哨兵（最后一步 EA 0040ABCD）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接 miss：EA 0040ABCD 不在派发表里（`@lift_proto_step` 返回 -3）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 HANDOFF 续接返回了非停机负数（EA 0040ABCD）⇒ 响亮停（⛔ 不退回 resume 风格）
+[sync-call] ⛔ proto-dabi: WndProc 同步调用（DestroyWindow/WM_DESTROY）在取得哨兵后返回 Unavailable（运行期前置失败：栈不足 / 帧登记失败）⇒ 响亮停
+FAIL [sync-call/font-enum-complete] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:941: CHECK failed: oc.kind == lift::ShimOutcomeKind::Normal
+FAIL [sync-call/font-enum-complete] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:942: expected 0x00401357, got 0x0045EAC0  (oc.next)
+FAIL [sync-call/font-enum-complete] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:943: expected 0x00000018, got 0x00000000  (oc.cleanup)
+FAIL [sync-call/font-enum-complete] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:945: expected 0x00401357, got 0x0045EAC0  (m.cpu.eip)
+FAIL [sync-call/font-enum-complete] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:946: expected 0x0012FF18, got 0x0012FEEC  (m.cpu.esp())
+FAIL [sync-call/font-enum-complete] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:947: CHECK failed: s_calls > 1u
+FAIL [sync-call/font-enum-complete] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:948: expected 0x0045EAC0, got 0x00000000  (s_last_callee)
+FAIL [sync-call/font-enum-complete] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:949: expected 0x00000004, got 0x00000000  (s_last_argc)
+FAIL [sync-call/font-enum-complete] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:950: value 0x00000000 should differ  (s_first_args[0])
+FAIL [sync-call/font-enum-complete] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:951: value 0x00000000 should differ  (s_first_args[1])
+FAIL [sync-call/font-enum-complete] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:954: expected 0x00000004, got 0x00000000  (s_last_args[2])
+FAIL [sync-call/font-enum-complete] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:955: expected 0x0000ABCD, got 0x00000000  (s_last_args[3])
+FAIL [sync-call/font-enum-complete] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:956: CHECK failed: s_last_fake_eax != 0u
+FAIL [sync-call/font-enum-complete] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:958: expected 0x00000000, got 0x00000088  (m.heap.bytesInUse())
+FAIL [sync-call/font-enum-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:980: CHECK failed: oc.kind == lift::ShimOutcomeKind::Normal
+FAIL [sync-call/font-enum-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:981: expected 0x00000018, got 0x00000000  (oc.cleanup)
+FAIL [sync-call/font-enum-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:983: expected 0x00401357, got 0x0045EAC0  (m.cpu.eip)
+FAIL [sync-call/font-enum-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:984: expected 0x0012FF18, got 0x0012FEEC  (m.cpu.esp())
+FAIL [sync-call/font-enum-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:985: expected 0x00000001, got 0x00000000  (s_calls)
+FAIL [sync-call/font-enum-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:988: expected 0x00000000, got 0x00000088  (m.heap.bytesInUse())
+FAIL [sync-call/font-enum-sync-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1008: CHECK failed: oc.kind == lift::ShimOutcomeKind::Stop
+FAIL [sync-call/font-enum-sync-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1009: expected 0x00000000, got 0x0045EAC0  (oc.next)
+FAIL [sync-call/font-enum-sync-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1010: expected 0x00000018, got 0x00000000  (oc.cleanup)
+FAIL [sync-call/font-enum-sync-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1011: CHECK failed: !m.cpu.running
+FAIL [sync-call/font-enum-sync-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1012: CHECK failed: m.cpu.stop_kind == lift::HostStopKind::Trap
+FAIL [sync-call/font-enum-sync-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1014: expected 0x00401357, got 0x0045EAC0  (m.cpu.eip)
+FAIL [sync-call/font-enum-sync-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1015: expected 0x0012FF18, got 0x0012FEEC  (m.cpu.esp())
+FAIL [sync-call/font-enum-sync-stop] E:\Projects\amayui-re-dev\apps\emulator-lift\tests\sync_call.cpp:1016: expected 0x00000001, got 0x00000000  (s_calls)
+[error] [shim] gdi32!EnumFontFamiliesExA: guest 回调栈 / 堆没装配
+
+
+0% tests passed, 1 tests failed out of 1
+
+Total Test time (real) =   0.25 sec
+
+The following tests FAILED:
+	 24 - sync-call (Failed)
+Errors while running CTest
