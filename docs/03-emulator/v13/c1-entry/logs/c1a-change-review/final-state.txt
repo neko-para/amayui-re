@@ -1,0 +1,19 @@
+C1a review final state
+date: 2026-12-16T05:04:33.8973897+08:00
+main status:
+dev status:
+ M apps/emulator-lift/src/gen/lift_gen.cpp
+ M apps/emulator-lift/src/gen/lift_gen_emit.cpp
+ M apps/emulator-lift/src/gen/lift_gen_emit.h
+main HEAD: d4b71549cb3c5bc56113118f67329e1f51a565ea
+dev HEAD: d4b71549cb3c5bc56113118f67329e1f51a565ea
+CMake LIFT_AOT_SPLIT=8; LIFT_AOT_PROTO_DABI empty (OFF)
+pin: ROOTS=1332 ENTRIES=34161 FUNCTIONS=8331
+out/aot vs baseline: base=30 current=30 changed=0 missing=0 extra=0
+mutation journal main=False dev=False
+T0 all-components.log sha256=41D5055255EEC40F40B4A7A9308A1BA9F856BB5252563D8ADE40B5B86C5F8AE6
+C1a probe-all.log sha256=41D5055255EEC40F40B4A7A9308A1BA9F856BB5252563D8ADE40B5B86C5F8AE6
+T0 sanity-1332.log sha256=F639C9AB684377616A014450FBDAD86D8C82AAF8D760CEEA6A00FFD8BEF6332D
+C1a probe-sanity-1332.log sha256=F639C9AB684377616A014450FBDAD86D8C82AAF8D760CEEA6A00FFD8BEF6332D
+golden hash (review rerun) = C883C69FBD7E297EDDFB712CB6B26E677D40D2E7C15A077BB69907130ECFBE23 = out/aot/golden_gen.ll
+control audit rerun byte-identical to implementer audit-1332.log: True (sha256 CE2C49F97B25723ADEE1747E4AED7B1BC0F7FBB0502CD4FAFC3B251EAF6C4206, 9945 lines)

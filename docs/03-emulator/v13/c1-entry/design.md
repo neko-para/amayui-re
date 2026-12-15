@@ -1,6 +1,6 @@
 # v13 Route C · C1 目标入口模型（只读设计）
 
-> 状态（2026-12-16 入库）：只读设计；独立复审 GO-with-fixes（见 `design-review.md`）；**未实现**。C1a 先做 entry origin / 外部可达非 root target 诊断测量；C1b 在测量与 promotion（外部可达非 root entry 是否提升为组件 root）用户裁决前不开工。父级已确认 4 个 U 例外按当前 4 组件 / 168 entry 保留（soft-root 拆分为后续）。
+> 状态（2026-12-16 入库）：只读设计；独立复审 GO-with-fixes（见 `design-review.md`）。C1a 诊断已完成（`415773cf`，读数见 `c1a.md`；N0=76 / promotion 不动点 83）；**C1b 尚未实现**，待 promotion（外部可达非 root entry 是否提升为组件 root）用户裁决（`REQ-01M9XM0V4ZXW7HK7TPBBHYTQXH`）与 C2 覆盖。父级已确认 4 个 U 例外按当前 4 组件 / 168 entry 保留（soft-root 拆分为后续）。
 
 - 日期：2026-12-16（Asia/Shanghai）
 - 基线：main `E:\Projects\amayui-re` / dev `E:\Projects\amayui-re-dev`，两者 clean，HEAD `442cf24532c85bcff0e8fac2bd82d8b15fff4f9a`；dev `out` 为 OFF / split=8。

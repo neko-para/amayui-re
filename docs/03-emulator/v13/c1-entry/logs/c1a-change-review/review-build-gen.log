@@ -1,0 +1,18 @@
+ninja: warning: premature end of file; recovering
+[1/17] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\x86.cpp.obj
+[2/17] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\com.cpp.obj
+[3/17] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\shims.cpp.obj
+[4/17] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\seh.cpp.obj
+[5/17] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\fault_state.cpp.obj
+[6/17] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\guest_call.cpp.obj
+[7/17] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\fault_diag.cpp.obj
+[8/17] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\semantics.cpp.obj
+[9/17] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\vfs.cpp.obj
+[10/17] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\script_index.cpp.obj
+[11/17] Building CXX object src\gen\CMakeFiles\lift-build.dir\__\core\diag.cpp.obj
+[12/17] Building CXX object src\gen\CMakeFiles\lift-build.dir\lift_iat.cpp.obj
+[13/17] Building CXX object src\gen\CMakeFiles\lift-build.dir\lift_struct.cpp.obj
+[14/17] Building CXX object src\gen\CMakeFiles\emulator-lift-gen.dir\lift_gen.cpp.obj
+[15/17] Building CXX object src\gen\CMakeFiles\lift-build.dir\lift_gen_emit.cpp.obj
+[16/17] Linking CXX static library src\gen\lift-build.lib
+[17/17] Linking CXX executable emulator-lift-gen.exe
