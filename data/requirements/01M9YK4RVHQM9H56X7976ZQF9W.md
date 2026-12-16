@@ -40,6 +40,11 @@
 - 读数（B1 后 → C2-1）：全分量 7,470/861 → **7,510/821**；control 1,152/180 → **1,160/172**；packed 首因 42→0（全量）/9→0（control），segment 2→0/1→0；旧 packed 2/1 落到 SSE，旧 segment 2/1 落到 S5（S5 435→437 / 104→105，SSE 5→7 / 1→2）。ON split=8 `specialized=1160 skipped=172`、`max-part=23,855,092 B`、`--verify-split`/verifier 8/8、Apple clang 产品构建通过；boot-240/SAVE10 指纹一致；默认 OFF 8 份逐字节不变。
 - 残余：夹具的 segment 是 `mov [mem],ss` + `mov ax,fs`（都是读 segment register；`writeRegValue(Seg)` 的 `mov ss,ax` 只有源码守卫，无运行期用例）；Packed 只代表 `movd` XMM/MMX 状态读写，未覆盖算术/饱和/移位族及 SSE（C2-5）；“34”是 T0 基数，B1 后该桶为 packed 42 + segment 2，按首失败迁移记录，不承诺降幅。
 
+- **C2-2 canonical done（`bd263c7c`）**：新增唯一 `spillAllRegsToCanonical()` / `reloadAllRegsFromCanonical()`，在 shift/shld/cmpxchg/scas-cmps 四个 D invalidate 站点 `spill→invalidate→reload`；`verifyProtoRepStoresCoverReload(...,"midblock")` 推广；三门删除，lock cmpxchg 仍由 atomic 门拒。`proto-c2-midblock-lifted` 7 D roots + 独立 lock probe（255 checks），node 20、具名 CTest 6、source guard 6。
+- C2-2 读数：全量 7,510/821 → **7,511/820**；control 1,160/172 不变；43 个旧 cmpxchg 首因根 **43/43 都是 lock cmpxchg**，全部转 atomic（全量 atomic 139→182、control 4→5），C2-2 **没有清掉这 43**；旧 `closure register value lost` 根 `0x506A30` 是非 closure，仅转 probe eligible；mem-dest shift/shld 首因前后 0。ON control 仍 1,160/172、ON IR 与 C2-1 逐字节一致。
+- **语义覆盖不声明**：既有 bug `REQ-01M9YWND4A2T0PW67DBWAVEJ82`（rep scas/cmps 多元素索引 + F3 repe + 条件 flags 活性）与 `REQ-01M9YWNDCTS058FXWAXGSYD5KC`（shld op1/op2）必须修完才可把 scas/shld 算作 C2-2 语义覆盖并进 C1b all-D/boot；夹具用单元素/F2/`test edx,edx`/src=count 隔离这些既有缺陷。C2-2 的 C2-4 atomic 门仍被其 source guard 锁定，C2-4 必须同步更新该守卫。
+- 证据：C2-2 的 out-user 旧二进制 red 已被独立复审用 HEAD pre-C2-2 重建取代；不再引用 out-user。
+
 ## 不做
 
 - 不把 host-hook 2 根 D 化；不改 4 U 例外 / closure / 回调选择清单 / 快速路径；不把“跳过的是 CRT”当不做的理由；不做 C2-8 data-range 特例（归 C1b）。
