@@ -1,0 +1,12 @@
+lift check · data/lift/overrides.json
+  PE        : corpus/assets/age/AGE.EXE__dumped.sectfix.EXE  (sha256 1937f08628efcebb…)
+  导入      : 310（实现 260 · 显式 gap 50 · 裸缺口 0）
+  静态缺口  : 50 = 已登记 gap 50 + 未登记 0
+  未执行模块: corpus/assets/agerc/AGERC.DLL 150 导入（实现 112 · 显式 gap 8 · bareUnexecuted 30，不判红）
+  C++ 登记  : add 335 · addUnimplemented/addStub 55；其中 not-referenced 2（不在任一模块导入表 ∧ 不是 AGERC 拦截导出）
+             kernel32!CreateRemoteThread kernel32!_beginthreadex
+  overrides : 56 条（noop 47 · trap 9） ← 与 sync 输出逐字节一致
+  D6 七族   : gap 0（未批准 0 · 已批准 0）
+             同步 0 · 内存 0 · 文件与路径 0 · 计时 0 · 错误码与 TLS 0 · 码页与字符串 0 · 进程·模块信息 0
+             七族外：线程 / 定时器队列 5 · SEH 0 · 未归类 45（待 SCOPE 批准 0 条）
+lift check: 绿（0 个问题）

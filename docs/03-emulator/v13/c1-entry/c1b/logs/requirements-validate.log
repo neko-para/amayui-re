@@ -1,0 +1,8 @@
+[ok  ] #1 形态与枚举：文件名是 ULID、id == 文件名、type/status 合法、无未知字段、缺陷专属字段只出现在缺陷上
+[ok  ] #2 树闭合：恰好一个根、parent 不悬空、不成环、不孤立
+[ok  ] #3 状态自洽：需求 done 看 verify（能力在不在）/ 缺陷 done 看 verify 或 repro（分歧还在不在）；blocked 有前置、dropped 有理由
+[ok  ] #4 父不先于子收口：父 done ⇒ 子树里不许还有 open/doing/blocked
+[ok  ] #5 一屏预算：单节点 ≤ 80 行；**活节点**（open/doing/blocked）≤ 100
+[ok  ] #6 路径前缀：正文里的 `repo:<相对路径>` 必须存在（相对仓库根；glob 至少要命中一个）；`old:<路径>` 是旧仓引用，只标记、不校验
+
+6 条不变量：6 通过 / 0 失败

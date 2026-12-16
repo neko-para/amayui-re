@@ -1,0 +1,84 @@
+2026-12-16 22:53:32.728 amayui-cli[53788:13096619] TISFileInterrogator updateSystemInputSources false but old data invalid: currentCacheHeaderPtr nonNULL? 0, ->cacheFormatVersion 0, ->magicCookie 00000000, inputSourceTableCountSys 0
+Keyboard Layouts: duplicate keyboard layout identifier -17410.
+Keyboard Layouts: keyboard layout identifier -17410 has been replaced with -28673.
+Keyboard Layouts: duplicate keyboard layout identifier -30769.
+Keyboard Layouts: keyboard layout identifier -30769 has been replaced with -28674.
+Keyboard Layouts: duplicate keyboard layout identifier -14934.
+Keyboard Layouts: keyboard layout identifier -14934 has been replaced with -28675.
+2026-12-16 22:53:32.837 amayui-cli[53788:13096619] Metal API Validation Enabled
+amayui-cli: AOT 形状 LIFT_AOT_SHAPE="split8-O2-lto-abi"（split=8 · -O2 · LTO）
+amayui-cli: Shape A —— bring-up 完成，开始执行（派发表 8495 项）
+raster    : sdl-gpu/metal/MSL（headless 离屏；**隐藏**窗口，不出现可见窗口）
+present   : driver=gpu-direct video=cocoa gpu=metal window=hidden cursor-warp=off present=direct/immediate
+vfs-paths : dir-index=on resolve-cache=on（安装树目录索引 / 正解析缓存；A/B: --vfs-dir-index 0）
+cursor-warp: off
+scale: 1.0（--present headless ⇒ 无窗口可施，不生效；image 1280x720）
+exe       : ../../corpus/assets/age/AGE.EXE__dumped.sectfix.EXE
+image     : base=00400000 entry=004EDBDE size_of_image=001C4000 headers=00000400 sections=8 imports=310 sha256=1937f08628efcebbf4cdcf8fbb0c066a83b4c579cd9925ca7b441de343d3b134
+  .text    va=00001000 vsize=  11C000 raw=  11B600 flags=E0000060
+  .data    va=0011D000 vsize=   33000 raw=   32C00 flags=C0000040
+           va=00150000 vsize=   11000 raw=    C000 flags=C0000040
+  .rsrc    va=00161000 vsize=   4E000 raw=   4E000 flags=C0000040
+           va=001AF000 vsize=   11000 raw=       0 flags=C0000040
+  .edata   va=001C0000 vsize=    1000 raw=     200 flags=C0000040
+  .idata   va=001C1000 vsize=    2000 raw=    1800 flags=C0000040
+  poly     va=001C3000 vsize=    1000 raw=     800 flags=E0000060
+imports   : total=310 modules=18
+  ADVAPI32.dll   5
+  EVR.dll        1
+  GDI32.dll      23
+  IMM32.dll      1
+  KERNEL32.dll   145
+  MF.dll         7
+  MFPlat.DLL     6
+  OLEAUT32.dll   3
+  SHELL32.dll    1
+  SHLWAPI.dll    1
+  USER32.dll     62
+  VERSION.dll    3
+  WINMM.dll      20
+  d3d9.dll       2
+  d3dx9_43.dll   19
+  dxva2.dll      1
+  imagehlp.dll   1
+  ole32.dll      9
+shim      : registered=393 imported=310 implemented=303 gaps=7 bound-stub-ea=393 | page=7FFE1000 slots=8192 next-slot=393
+stack     : top=00130000 bottom=00030000 guard=[0002F000,00030000) esp=0012FFFC [esp]=FFFFFFFF（0xFFFFFFFF = 返回地址哨兵）
+heap      : base=00800000 end=08800000 size=08000000 blocks=1
+teb       : teb=7FFD0000 peb=7FFD1000 tls_array=7FFD2000 fs_base=7FFD0000
+guest-exe : "E:\Games\Eushully\天結\AGE.EXE"（cmdline=""E:\Games\Eushully\天結\AGE.EXE""）
+argv      : cmdline_ea=7FFD4400 exe_path_ea=7FFD4000 env_ea=7FFD4800（env 项 12 个：APPDATA=C:\Users\Amayui\AppData\Roaming;COMSPEC=C:\Windows\System32\cmd.exe;HOMEDRIVE=C:;HOMEPATH=\Users\Amayui;LOCALAPPDATA=C:\Users\Amayui\AppData\Local;PATH=.;SystemDrive=C:;SystemRoot=C:\Windows;TEMP=C:\Users\Amayui\AppData\Local\Temp;TMP=C:\Users\Amayui\AppData\Local\Temp;USERPROFILE=C:\Users\Amayui;windir=C:\Windows）
+cpu       : eip=004EDBDE esp=0012FFFC ebp=00000000 eax=00000000 ebx=00000000 ecx=00000000 edx=00000000 esi=00000000 edi=00000000 eflags=00000202 gs_base=00000000
+va        : va_cursor=20000000 va_limit=28000000 vm=fault-handler
+services  : host=self ownsCpu=1 hasNestedGuestExecutor=0 | surfaces.ready=1 presenter=headless(no-sink) seh=ready decoder=ready gpuRaster=sdl-gpu/metal/MSL | clock=wall handles=yes com=yes calls=yes windows=yes fonts=yes audio=off
+owner     : cpu.host=this（AOT 有意没有 Machine；`X86::machine` 已删）
+pin       : generated=yes sha256=1937f08628efcebbf4cdcf8fbb0c066a83b4c579cd9925ca7b441de343d3b134 entry=004EDBDE roots=1332 entries=8495 funcs=8331 checked=yes
+[shim] kernel32!HeapSetInformation: 只支持 HeapCompatibilityInformation(0)，其余按失败返回
+[shim] kernel32!HeapCreate: 单一 guest 堆 ⇒ 返回进程堆句柄 0x00010000
+[shim] kernel32!GetModuleHandleW: "KERNEL32.DLL" 已装载 ⇒ 假句柄 0x7F000000（导出由 shim 注册表决定，见 GetProcAddress）
+[shim] kernel32!GetProcAddress: kernel32!FlsAlloc ⇒ thunk 0x7FFE14D8（已实现）
+[shim] kernel32!GetProcAddress: kernel32!FlsGetValue ⇒ thunk 0x7FFE14E0（已实现）
+[shim] kernel32!GetProcAddress: kernel32!FlsSetValue ⇒ thunk 0x7FFE14E4（已实现）
+[shim] kernel32!GetProcAddress: kernel32!FlsFree ⇒ thunk 0x7FFE14DC（已实现）
+[shim] kernel32!FlsAlloc: 转 TlsAlloc（同一份槽表）；回调不执行（无每线程 teardown）
+[shim] kernel32!GetModuleHandleW: "KERNEL32.DLL" 已装载 ⇒ 假句柄 0x7F000000（导出由 shim 注册表决定，见 GetProcAddress）
+[shim] kernel32!GetStringTypeW: CT_CTYPE1 的区间规则没有覆盖 U+0080（本次 5 个字符按 0 位返回）
+probe     : probes=n/a avg=n/a max=n/a（缺省档未记） | table cap=32768 load=0.259 entries=8495 build_max=8 | lift_dyn lookups=0 misses=0
+stop      : unimplemented-slot @ eip=0050C764（非正常结局） — proto-dabi: @lift_entry_miss target EA 0050C764 (kind=3: static external / host-entry mismatch) ⇒ 响亮停（无本地调用机制）（lifted 停机出口 @ 004EDBDE）
+insns     : 32696（`lift_tick` 记账；与解释器同一份 `X86::insns` 语义）
+frames    : 0（present 计数；本臂 --max-frames=240）
+dispatch  : total=1（lifted=1 shim=0）
+table     : entries=8495 lookups=1 hits=1 misses=0 comparisons=n/a avg_cmp=n/a（缺省档未记）
+region    : arena in_use=0 peak=0 surfaces=0 heap_blocks=24
+present   : sink=headless(no-sink) frames=0 sinkFailures=0 freezeFailures=0 freezeNs=0
+recovery  : 未命中（本轮没走到 004BA718）
+window    : guest 还没有窗口（primary=0）
+skip-logo : 未命中（run 在 004BAA33 之前结束）
+synthetic : 定时器回调=0 续延=0 SEH 派发(raise=0 handler=0 unhandled=0)
+proto-dabi: dispatches=1 full-copies=0 full-bytes=0 d2d-calls=693 d2d-ok=688 bridge-calls=0 bridge-bytes=0 shim-bytes=36640 rep-bulk=7 rep-bytes=560 shim-shell=370 shim-shell-esp-bad=0 fault-state-store=0 host-bytes=0 host-in=0 host-out=0 sync-call=0 sync-call-ok=0 sync-call-stop=0 roles=1（P2b v1/P2b-4/P2b-5/P2b-6：正常 dispatch 0 次整块 268 B；d2d-calls=站点进入 / d2d-ok=status 0；bridge=调用点第一次派发（S5a 后无发射点）；shim-bytes=③桩页 / %ShimOut 壳的 2×40 B / rep-bulk=闭包 rep 快路径 / rep-bytes=2×40 B/次；shim-shell=%ShimOut 薄壳执行次数 / shim-shell-esp-bad=esp 断言失败次数(sp+4+stdcall_bytes)；fault-state-store=fault 冷块提交 /host-bytes=宿主边界单向 40 B 同步（⛔ 不是 268）/sync-call=宿主→guest 同步调用（S4a；入口判据之前）/ sync-call-ok=status 0 /sync-call-stop=非 0 上行（Stop/SEH/HANDOFF/BAIL）/ roles=已登记线程 role 位图（0=主 1=feeder 2=winmm 3=SEH））
+proto-dabi-handoff: hook=0 dyn=0 resume-d2d=0 resume-shell=0 resume-du=0 cycle-keep=0 other=0 total=0（D 体 HANDOFF 按来源；S1：含全部现有来源，S2 后 cycle-keep = 静态环闸口保留）
+proto-dabi-ctx: role=main dispatches=1 shim-bytes=36640 rep-bulk=7 fault-state-store=0
+proto-dabi-ctx: role=feeder dispatches=0 shim-bytes=0 rep-bulk=0 fault-state-store=0
+proto-dabi-ctx: role=winmm dispatches=0 shim-bytes=0 rep-bulk=0 fault-state-store=0
+proto-dabi-ctx: role=seh dispatches=0 shim-bytes=0 rep-bulk=0 fault-state-store=0
+shim-import: generic=0 fallback=0 clock_fast=0 peek_fast=0

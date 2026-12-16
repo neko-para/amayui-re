@@ -1,0 +1,9 @@
+FAIL [lift-entry-abi/call-guest-bail-positive] /Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/tests/lift_entry_abi.cpp:102: expected 0x8040145E, got 0x40000000  (out.status)
+FAIL [lift-entry-abi/entry-miss-names-ea] /Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/tests/lift_entry_abi.cpp:132: expected 0x00000002, got 0x00000000  (static_cast<std::uint32_t>(cpu.stop_kind))
+FAIL [lift-entry-abi/entry-miss-names-ea] /Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/tests/lift_entry_abi.cpp:134: CHECK failed: stopWhy().find("00401337") != std::string::npos
+FAIL [lift-entry-abi/entry-miss-names-ea] /Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/tests/lift_entry_abi.cpp:135: CHECK failed: stopWhy().find("kind=3") != std::string::npos
+FAIL [lift-entry-abi/entry-miss-names-ea] /Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/tests/lift_entry_abi.cpp:136: CHECK failed: stopWhy().find("static external") != std::string::npos
+FAIL [lift-entry-abi/du-d-multilayer-bail-match] /Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/tests/lift_entry_abi.cpp:156: expected 0x80401500, got 0x40000000  (g_inner_status)
+FAIL [lift-entry-abi/du-d-multilayer-bail-propagate] /Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/tests/lift_entry_abi.cpp:167: expected 0x80401500, got 0x40000000  (outer2.status)
+[sync-call] ⛔ proto-dabi: @lift_call_guest_sync 的 EA 004BA890 不是可派发的入口（入口判据 `@lookup_entry.kind != 0`）⇒ 响亮停（⛔ 不退回 resume 风格）
+lift-entry-abi: 50 checks, 7 failures

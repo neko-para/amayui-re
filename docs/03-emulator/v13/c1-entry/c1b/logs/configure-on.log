@@ -1,0 +1,176 @@
+-- Running vcpkg install
+Detecting compiler hash for triplet arm64-osx...
+Compiler found: /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/c++
+The following packages are already installed:
+  * boost-algorithm:arm64-osx@1.92.0
+  * boost-align:arm64-osx@1.92.0
+  * boost-array:arm64-osx@1.92.0
+    boost-asio[core,spawn,deadline-timer]:arm64-osx@1.92.0
+  * boost-assert:arm64-osx@1.92.0
+    boost-beast:arm64-osx@1.92.0
+  * boost-bind:arm64-osx@1.92.0
+  * boost-cmake:arm64-osx@1.92.0
+  * boost-compat:arm64-osx@1.92.0
+  * boost-concept-check:arm64-osx@1.92.0
+  * boost-config:arm64-osx@1.92.0
+  * boost-container:arm64-osx@1.92.0
+  * boost-container-hash:arm64-osx@1.92.0
+  * boost-context:arm64-osx@1.92.0
+  * boost-conversion:arm64-osx@1.92.0
+  * boost-core:arm64-osx@1.92.0
+  * boost-date-time:arm64-osx@1.92.0
+  * boost-describe:arm64-osx@1.92.0
+  * boost-detail:arm64-osx@1.92.0
+  * boost-endian:arm64-osx@1.92.0
+  * boost-exception:arm64-osx@1.92.0
+  * boost-function:arm64-osx@1.92.0
+  * boost-function-types:arm64-osx@1.92.0
+  * boost-fusion:arm64-osx@1.92.0
+  * boost-headers:arm64-osx@1.92.0
+  * boost-integer:arm64-osx@1.92.0
+  * boost-intrusive:arm64-osx@1.92.0
+  * boost-io:arm64-osx@1.92.0
+  * boost-iterator:arm64-osx@1.92.0
+  * boost-lexical-cast:arm64-osx@1.92.0
+  * boost-logic:arm64-osx@1.92.0
+  * boost-move:arm64-osx@1.92.0
+  * boost-mp11:arm64-osx@1.92.0
+  * boost-mpl:arm64-osx@1.92.0
+  * boost-numeric-conversion:arm64-osx@1.92.0
+  * boost-optional:arm64-osx@1.92.0
+  * boost-pool:arm64-osx@1.92.0
+  * boost-predef:arm64-osx@1.92.0
+  * boost-preprocessor:arm64-osx@1.92.0
+  * boost-range:arm64-osx@1.92.0
+  * boost-regex:arm64-osx@1.92.0
+  * boost-smart-ptr:arm64-osx@1.92.0
+  * boost-static-assert:arm64-osx@1.92.0
+  * boost-static-string:arm64-osx@1.92.0
+  * boost-system:arm64-osx@1.92.0
+  * boost-throw-exception:arm64-osx@1.92.0
+  * boost-tokenizer:arm64-osx@1.92.0
+  * boost-tuple:arm64-osx@1.92.0
+  * boost-type-index:arm64-osx@1.92.0
+  * boost-type-traits:arm64-osx@1.92.0
+  * boost-typeof:arm64-osx@1.92.0
+  * boost-uninstall:arm64-osx@1.92.0
+  * boost-unordered:arm64-osx@1.92.0
+  * boost-utility:arm64-osx@1.92.0
+  * boost-variant2:arm64-osx@1.92.0
+  * boost-winapi:arm64-osx@1.92.0
+  * brotli:arm64-osx@1.2.1
+  * bzip2[core,tool]:arm64-osx@1.0.8#6
+    directxmath:arm64-osx@2026-06-12
+    freetype[core,zlib,png,bzip2,brotli]:arm64-osx@2.14.3
+    glm:arm64-osx@1.0.3
+    imgui[core,sdl3-renderer-binding,sdl3-binding,freetype]:arm64-osx@1.93.0
+    libpng:arm64-osx@1.6.59
+    nlohmann-json:arm64-osx@3.12.0#2
+    sdl3:arm64-osx@3.4.18
+  * vcpkg-boost:arm64-osx@2026-08-21
+  * vcpkg-cmake:arm64-osx@2025-08-07
+  * vcpkg-cmake-config:arm64-osx@2026-07-21
+    zlib:arm64-osx@1.3.2#2
+  * zycore:arm64-osx@1.5.2
+    zydis:arm64-osx@4.1.1#1
+boost-asio is compatible with built-in CMake targets of FindBoost.cmake:
+
+    find_package(Boost REQUIRED COMPONENTS asio)
+    target_link_libraries(main PRIVATE Boost::asio)
+
+or the generated cmake configs via:
+
+    find_package(boost_asio REQUIRED CONFIG)
+    target_link_libraries(main PRIVATE Boost::asio)
+
+boost-beast is compatible with built-in CMake targets of FindBoost.cmake:
+
+    find_package(Boost REQUIRED COMPONENTS beast)
+    target_link_libraries(main PRIVATE Boost::beast)
+
+or the generated cmake configs via:
+
+    find_package(boost_beast REQUIRED CONFIG)
+    target_link_libraries(main PRIVATE Boost::beast)
+
+The DirectXMath package provides CMake targets:
+
+    find_package(directxmath CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE Microsoft::DirectXMath)
+
+zlib is compatible with built-in CMake targets:
+
+  find_package(ZLIB REQUIRED)
+  target_link_libraries(main PRIVATE ZLIB::ZLIB)
+
+zlib provides pkg-config modules:
+
+  # zlib compression library
+  zlib
+
+libpng provides CMake targets:
+
+  find_package(PNG REQUIRED)
+  target_link_libraries(main PRIVATE PNG::PNG)
+
+freetype is compatible with built-in CMake targets:
+
+    find_package(Freetype REQUIRED)
+    target_link_libraries(main PRIVATE Freetype::Freetype) # since CMake 3.10
+
+The package glm provides CMake targets:
+
+    find_package(glm CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE glm::glm)
+
+    # Or use the header-only version
+    find_package(glm CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE glm::glm-header-only)
+
+sdl3 provides CMake targets:
+
+  find_package(SDL3 CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE SDL3::SDL3)
+
+imgui provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(imgui CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE imgui::imgui)
+
+The package nlohmann-json provides CMake targets:
+
+    find_package(nlohmann_json CONFIG REQUIRED)
+    target_link_libraries(main PRIVATE nlohmann_json::nlohmann_json)
+
+The package nlohmann-json can be configured to not provide implicit conversions via a custom triplet file:
+
+    set(nlohmann-json_IMPLICIT_CONVERSIONS OFF)
+
+For more information, see the docs here:
+    
+    https://json.nlohmann.me/api/macros/json_use_implicit_conversions/
+
+zydis provides CMake targets:
+
+  # this is heuristically generated, and may not be correct
+  find_package(zydis CONFIG REQUIRED)
+  target_link_libraries(main PRIVATE Zydis::Zydis)
+
+All requested installations completed successfully in: 974 us
+-- Running vcpkg install - done
+-- LIFT_S7_RELAX_INDIRECT: ON (S7 criterion 4: indirect call relaxed; OFF = old criterion)
+-- LIFT_S7_IAT: OFF (S7 indirect-call cleanup bytes from the IAT slot; OFF = today's kUnknown)
+-- amayui-core: IR target attributes = cpu `apple-m1` / features `+aes,+altnzcv,+bti,+ccdp,+ccidx,+complxnum,+crc,+dit,+dotprod,+flagm,+fp-armv8,+fp16fml,+fptoint,+fullfp16,+jsconv,+lse,+neon,+pauth,+perfmon,+predres,+ras,+rcpc,+rdm,+sb,+sha2,+sha3,+specrestrict,+ssbs,+v8.1a,+v8.2a,+v8.3a,+v8.4a,+v8.5a,+v8a,+zcm,+zcz` (configure-time probe)
+-- amayui-core: execution sources = /Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/out/aot/lift_aot.part00.obj;/Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/out/aot/lift_aot.part01.obj;/Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/out/aot/lift_aot.part02.obj;/Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/out/aot/lift_aot.part03.obj;/Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/out/aot/lift_aot.part04.obj;/Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/out/aot/lift_aot.part05.obj;/Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/out/aot/lift_aot.part06.obj;/Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/out/aot/lift_aot.part07.obj (shape=split8-O2-lto-abi; clang = /usr/bin/clang)
+-- amayui-core: LIFT_AOT_LTO_RUNTIME=OFF (shape=split8-O2-lto-abi)
+-- AOT shape: IR (8 part objs) + entry + amayui-runtime -> amayui-core.dll; thin shells import runApp + config only
+-- input inventory: present  /Users/nekosu/Documents/Projects/amayui-re/links/install/SYS4INI.BIN
+-- input inventory: present  /Users/nekosu/Documents/Projects/amayui-re/corpus/assets/age/AGE.EXE__dumped.sectfix.EXE
+-- input inventory: present  /Users/nekosu/Documents/Projects/amayui-re/corpus/disasm/files/AGE.EXE__dumped.sectfix.EXE.lst
+-- input inventory: present  /Users/nekosu/Documents/Projects/amayui-re/corpus/assets/fonts/Amayui-CN_cnjp.ttf
+-- input inventory: present  /Users/nekosu/Documents/Projects/amayui-re/corpus/assets/fonts/Amayui-CN_cnjp-Bold.ttf
+-- lift-aot-host-depth: LIFT_AOT_HOST_DEPTH_GUARD=OFF (default) => I6 probe not compiled, CTest not registered
+-- Configuring done (3.3s)
+-- Generating done (0.2s)
+-- Build files have been written to: /Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/out

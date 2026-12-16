@@ -1,0 +1,32 @@
+✔ D 体间接 jmp 走 in-frame ladder，不再 fail / 不再 Dyn HANDOFF (4.417792ms)
+✔ 静态判据面不看 Op::Jmp（挡住 computed jump 的只有发射器） (1.836417ms)
+✔ mixed 跳表：local case switch 保留；default 走动态 ladder（⛔ fail / ⛔ HANDOFF） (0.555458ms)
+✔ D 体跳表 devirt 判据：case 全在 comp_.blocks 且可直连 (0.265833ms)
+✔ buildSsaGraph 把 devirt 的 local case 边补进 preds_/succs_ (0.904708ms)
+✔ ladder 内部：stub 页判断 → lookup；kind0 reload canonical / kind1 GuestOut / miss 停站点 (3.615291ms)
+✔ D 静态 guest call：U 例外 entry ⇒ emitProtoCallGuest；其余 ⇒ 停站点 / 边界 HANDOFF（⛔ 非 root 不发 @u_） (7.314041ms)
+✔ emitProtoCallGuest：sync → 真调用(@u_) → status0/BAIL 匹配 / 9 槽 / detail 打包 (0.638542ms)
+✔ declare %GuestOut @lift_call_guest 必须在 %GuestOut 类型定义之后 (0.229708ms)
+✔ 旧 ABI 符号不再发射：无 lift_cc_ / lift_old_ / lift_enter 字面量，无 old-body 发射循环 (22.662917ms)
+✔ uCallCallee：U→D 走 @lift_d_<root>，U→U 走 @u_<owner>，无旧 gate (1.028583ms)
+✔ D 控制流内化：续接按 DRoot / UException / Boundary / 其余停站点分流 (0.782083ms)
+✔ 目标模式字段与目标 D 集：emitBodies 覆盖 eff eas + closure，FnEmit 只在目标模式走 D 体 (0.706125ms)
+✔ 根块也必须走 emitProtoPhi（不再按 block.ea != comp_.root 跳过） (2.334292ms)
+✔ 普通根块 phi 是 9 槽 phi 且含 entry_pdabi 入口值；intrinsic 根不补假 incoming (0.291375ms)
+✔ 生成期守卫：根块有前驱却没发 proto phi 必须 fail 点名 (0.562625ms)
+✔ S1：HandoffKind 7 类，生成期按类站点计数在唯一 funnel 里自增 (3.995792ms)
+✔ S1：目标形状只保留真正的宿主边界 HANDOFF（Hook / Other / CycleKeep）；普通动态/续接不再 HANDOFF (1.28375ms)
+✔ S1：运行期计数 opt-in（LIFT_PROTO_DABI_STATS）；默认 0 输出、0 原子写 (0.356417ms)
+✔ S1：生成期静态站点计数是一次性报告（emitModule / emitModuleSplit 都调） (0.340834ms)
+✔ S2：D-root 尾转 = 直呼 @g_<t>_s(host, mem, %ret_ea, in) + callee out 重装成 caller out 后 ret (0.27275ms)
+✔ S2：环闸口——SCC 集合内站点仍 HANDOFF(CycleKeep)；SCC 图 + 站点账后置条件 (1.090959ms)
+✔ S2：split 跨份 declare 路线——@lift_d_ / @u_ / @g_ / shim；删除旧符号扫描 (2.141292ms)
+✔ S3：U 例外尾转复用 @lift_call_guest(@u_<owner>)，detail 按 BAIL/HANDOFF 打包；D 非 root 走停站点 (2.793667ms)
+ℹ tests 24
+ℹ suites 0
+ℹ pass 24
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 266.174625

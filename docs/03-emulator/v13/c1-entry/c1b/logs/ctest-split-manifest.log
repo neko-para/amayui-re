@@ -1,0 +1,13 @@
+Test project /Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/out
+    Start 1: lift-aot-split-manifest
+1/1 Test #1: lift-aot-split-manifest ..........***Failed    0.48 sec
+emulator-lift-gen --verify-split: part 0 is 41729051 B, above the 31457280 B bound
+
+
+0% tests passed, 1 tests failed out of 1
+
+Total Test time (real) =   0.49 sec
+
+The following tests FAILED:
+	  1 - lift-aot-split-manifest (Failed)
+Errors while running CTest

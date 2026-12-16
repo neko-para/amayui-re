@@ -1,0 +1,21 @@
+Test project /Users/nekosu/Documents/Projects/amayui-re/apps/emulator-lift/out
+    Start   2: lift-aot-ir-target-attrs
+1/8 Test   #2: lift-aot-ir-target-attrs .........   Passed    3.15 sec
+    Start   3: lift-gen-host-hook
+2/8 Test   #3: lift-gen-host-hook ...............   Passed    3.07 sec
+    Start  23: proto-dabi
+3/8 Test  #23: proto-dabi .......................   Passed    0.02 sec
+    Start  24: lift-entry-abi
+4/8 Test  #24: lift-entry-abi ...................   Passed    0.02 sec
+    Start 130: lift-emit-edges
+5/8 Test #130: lift-emit-edges ..................   Passed    0.01 sec
+    Start 131: lift-entry-model
+6/8 Test #131: lift-entry-model .................   Passed    0.73 sec
+    Start 143: lift-s7-contagion
+7/8 Test #143: lift-s7-contagion ................   Passed    0.07 sec
+    Start 145: lift-closure-imm32
+8/8 Test #145: lift-closure-imm32 ...............   Passed    4.11 sec
+
+100% tests passed out of 8
+
+Total Test time (real) =  11.20 sec

@@ -1,0 +1,4 @@
+[1/1] lift-aot: closure-gate + roots/PE -> out/aot/lift_aot*.ll (split=8) + lift_pin.h + lift_table.inc
+proto-dabi-handoff-sites: hook=0 dyn=0 resume-d2d=0 resume-shell=0 resume-du=0 cycle-keep=272 other=0 total=272
+proto-dabi-tail: candidates-droot=3538 (jcc=651 inline=2887) transferred-droot=3266 (jcc=557 inline=2709) skipped-cycle=272 (jcc=94 inline=178) candidates-uref=4 (jcc=2 inline=2) transferred-uref=4 (jcc=2 inline=2) cycle-sccs=26 cycle-nodes=91 cycle-gate-sites=272
+lift-gen --check: roots=1332 soft-roots=7132(call=2579 store-imm=454 data-ptr=2856 jmptab=665 jmptab-item=578) blocks=74664 tables=70 passes=2 out-of-text=0 undecodable=0 order=ok entry=present => PASS

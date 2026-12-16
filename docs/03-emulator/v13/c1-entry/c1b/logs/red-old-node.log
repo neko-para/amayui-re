@@ -1,0 +1,936 @@
+✖ D 体间接 jmp 走 in-frame ladder，不再 fail / 不再 Dyn HANDOFF (18.089166ms)
+✔ 静态判据面不看 Op::Jmp（挡住 computed jump 的只有发射器） (0.570667ms)
+✖ mixed 跳表：local case switch 保留；default 走动态 ladder（⛔ fail / ⛔ HANDOFF） (2.3365ms)
+✔ D 体跳表 devirt 判据：case 全在 comp_.blocks 且可直连 (0.474167ms)
+✔ buildSsaGraph 把 devirt 的 local case 边补进 preds_/succs_ (1.335ms)
+✖ ladder 内部：stub 页判断 → lookup；kind0 reload canonical / kind1 GuestOut / miss 停站点 (0.541542ms)
+✖ D 静态 guest call：U 例外 entry ⇒ emitProtoCallGuest；其余 ⇒ 停站点 / 边界 HANDOFF（⛔ 非 root 不发 @u_） (7.835333ms)
+✖ emitProtoCallGuest：sync → 真调用(@u_) → status0/BAIL 匹配 / 9 槽 / detail 打包 (12.014125ms)
+✔ declare %GuestOut @lift_call_guest 必须在 %GuestOut 类型定义之后 (0.554041ms)
+✖ 旧 ABI 符号不再发射：无 lift_cc_ / lift_old_ / lift_enter 字面量，无 old-body 发射循环 (35.856ms)
+✖ uCallCallee：U→D 走 @lift_d_<root>，U→U 走 @u_<owner>，无旧 gate (3.941708ms)
+✖ D 控制流内化：续接按 DRoot / UException / Boundary / 其余停站点分流 (0.351042ms)
+✖ 目标模式字段与目标 D 集：emitBodies 覆盖 eff eas + closure，FnEmit 只在目标模式走 D 体 (3.217542ms)
+✔ 根块也必须走 emitProtoPhi（不再按 block.ea != comp_.root 跳过） (14.582084ms)
+✔ 普通根块 phi 是 9 槽 phi 且含 entry_pdabi 入口值；intrinsic 根不补假 incoming (2.390084ms)
+✔ 生成期守卫：根块有前驱却没发 proto phi 必须 fail 点名 (9.763583ms)
+✔ S1：HandoffKind 7 类，生成期按类站点计数在唯一 funnel 里自增 (9.793792ms)
+✖ S1：目标形状只保留真正的宿主边界 HANDOFF（Hook / Other / CycleKeep）；普通动态/续接不再 HANDOFF (1.013625ms)
+✔ S1：运行期计数 opt-in（LIFT_PROTO_DABI_STATS）；默认 0 输出、0 原子写 (0.879875ms)
+✔ S1：生成期静态站点计数是一次性报告（emitModule / emitModuleSplit 都调） (0.821667ms)
+✖ S2：D-root 尾转 = 直呼 @g_<t>_s(host, mem, %ret_ea, in) + callee out 重装成 caller out 后 ret (1.8615ms)
+✖ S2：环闸口——SCC 集合内站点仍 HANDOFF(CycleKeep)；SCC 图 + 站点账后置条件 (1.1345ms)
+✖ S2：split 跨份 declare 路线——@lift_d_ / @u_ / @g_ / shim；删除旧符号扫描 (0.867875ms)
+✖ S3：U 例外尾转复用 @lift_call_guest(@u_<owner>)，detail 按 BAIL/HANDOFF 打包；D 非 root 走停站点 (0.259208ms)
+ℹ tests 24
+ℹ suites 0
+ℹ pass 10
+ℹ fail 14
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 226.2015
+
+✖ failing tests:
+
+test at tools/test/dabi-jmp-handoff.test.mjs:103:1
+✖ D 体间接 jmp 走 in-frame ladder，不再 fail / 不再 Dyn HANDOFF (18.089166ms)
+  AssertionError [ERR_ASSERTION]: D 体间接 jmp 必须走 emitProtoDynamicDispatch(...false...)
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/dabi-jmp-handoff.test.mjs:111:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.start (node:internal/test_runner/test:1177:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:385:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: -1,
+    expected: -1,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at tools/test/dabi-jmp-handoff.test.mjs:125:1
+✖ mixed 跳表：local case switch 保留；default 走动态 ladder（⛔ fail / ⛔ HANDOFF） (2.3365ms)
+  AssertionError [ERR_ASSERTION]: switch 的 default 块必须走动态 ladder
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/dabi-jmp-handoff.test.mjs:140:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: -1,
+    expected: -1,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at tools/test/dabi-jmp-handoff.test.mjs:167:1
+✖ ladder 内部：stub 页判断 → lookup；kind0 reload canonical / kind1 GuestOut / miss 停站点 (0.541542ms)
+  AssertionError [ERR_ASSERTION]: 源文本里找不到签名：void FnEmit::emitProtoDynamicDispatch(
+      at braceBody (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/dabi-jmp-handoff.test.mjs:97:10)
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/dabi-jmp-handoff.test.mjs:168:16)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: -1,
+    expected: -1,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at tools/test/du-call.test.mjs:102:1
+✖ D 静态 guest call：U 例外 entry ⇒ emitProtoCallGuest；其余 ⇒ 停站点 / 边界 HANDOFF（⛔ 非 root 不发 @u_） (7.835333ms)
+  AssertionError [ERR_ASSERTION]: 必须按 U 例外组件 owner 判 D→U
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/du-call.test.mjs:105:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.start (node:internal/test_runner/test:1177:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:385:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: -1,
+    expected: -1,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at tools/test/du-call.test.mjs:118:1
+✖ emitProtoCallGuest：sync → 真调用(@u_) → status0/BAIL 匹配 / 9 槽 / detail 打包 (12.014125ms)
+  AssertionError [ERR_ASSERTION]: fn 必须是 @u_<owner>（不是 @lift_cc_）
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/du-call.test.mjs:127:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: '{\n    \n    \n    \n    const std::uint32_t ret = in.ea + in.length;\n    const std::string pair = hexEa(cur_block_ea_) + "_" + hexEa(ret);  \n    const std::uint32_t owner = ownerOf(target);\n    if (!dabi_closure_) {\n        fail("proto-dabi D→U: emitProtoCallGuest is only valid in closure mode");\n        return;\n    }\n    if (owner == 0) {\n        fail("proto-dabi D→U: target 0x" + hexEa(target) + " has no component owner");\n        return;\n    }\n    if (ir_target_.proto_dabi_eas.count(target) != 0) {\n        fail("proto-dabi D→U: target 0x" + hexEa(target) +\n             " is a specialized D root (must take the D→D path)");\n        return;\n    }\n    \n    syncBeforeHostCall();\n    \n    \n    const std::string r = tmp();\n    add(r + " = call %GuestOut @lift_call_guest(ptr %host, ptr %mem, ptr @" +\n        genFunctionName(owner) + ", i32 " + i32c(target) + ", i32 " + i32c(ret) + ")");\n    const std::string st = tmp();\n    add(st + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutStatus));\n    const std::string ok = tmp();\n    add(ok + " = icmp eq i32 " + st + ", 0");\n    add("br i1 " + ok + ", label %pd_du_ok_" + pair + ", label %pd_du_esc_" + pair);\n    put("pd_du_ok_" + pair + ":\\n");\n    \n    \n    for (int s = 0; s < kShimOutSlots; ++s) {\n        const std::string v = tmp();\n        add(v + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutSlotBase + s));\n        reg_cache_[s] = v;\n        reg_dirty_[s] = false;\n    }\n    \n    \n    \n    \n    const bool local_resume = comp_.blocks.count(ret) != 0 && !mustDispatchAt(ret) &&\n                              structure_.intrinsic_roots.count(ret) == 0;\n    if (local_resume) {\n        snapshotExit(cur_block_ea_);\n        edge_src_label_[cur_block_ea_][ret].insert("pd_du_ok_" + pair);\n        add("br label %bb_" + hexEa(ret));\n    } else {\n        emitProtoHandoff(ret, HandoffKind::ResumeDu);\n    }\n    \n    \n    \n    put("pd_du_esc_" + pair + ":\\n");\n    const std::string nx = tmp();\n    add(nx + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutNext));\n    const std::string o0 = tmp();\n    add(o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " + st + ", 0");\n    const std::string o1 = tmp();\n    add(o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + o0 + ", i32 " + nx + ", 1");\n    std::string out = o1;\n    for (int s = 0; s < kShimOutSlots; ++s) {\n        const std::string v = tmp();\n        add(v + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutSlotBase + s));\n        const std::string n = tmp();\n        add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + out + ", i32 " + v + ", " +\n            std::to_string(2 + s));\n        out = n;\n    }\n    add("ret %g_" + hexEa(comp_.root) + "_out " + out);\n}',
+    expected: /genUEntryName\(owner\)/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at tools/test/lift-ud-gate.test.mjs:101:1
+✖ 旧 ABI 符号不再发射：无 lift_cc_ / lift_old_ / lift_enter 字面量，无 old-body 发射循环 (35.856ms)
+  AssertionError [ERR_ASSERTION]: ⛔ emitter 仍发射 @lift_cc_
+  
+  8 !== 0
+  
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/lift-ud-gate.test.mjs:102:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.start (node:internal/test_runner/test:1177:17)
+      at startSubtestAfterBootstrap (node:internal/test_runner/harness:385:17) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: 8,
+    expected: 0,
+    operator: 'strictEqual',
+    diff: 'simple'
+  }
+
+test at tools/test/lift-ud-gate.test.mjs:110:1
+✖ uCallCallee：U→D 走 @lift_d_<root>，U→U 走 @u_<owner>，无旧 gate (3.941708ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /isUExceptionRoot\(owner_root\)/. Input:
+  
+  '{\n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    const bool d_root = target == owner_root && ir_target_.proto_dabi_eas.count(owner_root) != 0;\n' +
+    '    std::string name = genFunctionName(owner_root);\n' +
+    '    \n' +
+    '    \n' +
+    '    if (!dabi_ && d_root && ir_target_.proto_dabi_closure)\n' +
+    '        name = "lift_old_" + hexEa(owner_root);\n' +
+    '    \n' +
+    '    \n' +
+    '    if (!dabi_ && d_root && name.compare(0, 8, "lift_cc_") == 0) {\n' +
+    '        fail("proto-dabi gate: U in-frame call/tail call to D root 0x" + hexEa(target) +\n' +
+    '             " would enter the D body (@lift_cc_ + pd_go)");\n' +
+    '        return "lift_cc_gate_bad";\n' +
+    '    }\n' +
+    '    return name;\n' +
+    '}'
+  
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/lift-ud-gate.test.mjs:112:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '{\n    \n    \n    \n    \n    const bool d_root = target == owner_root && ir_target_.proto_dabi_eas.count(owner_root) != 0;\n    std::string name = genFunctionName(owner_root);\n    \n    \n    if (!dabi_ && d_root && ir_target_.proto_dabi_closure)\n        name = "lift_old_" + hexEa(owner_root);\n    \n    \n    if (!dabi_ && d_root && name.compare(0, 8, "lift_cc_") == 0) {\n        fail("proto-dabi gate: U in-frame call/tail call to D root 0x" + hexEa(target) +\n             " would enter the D body (@lift_cc_ + pd_go)");\n        return "lift_cc_gate_bad";\n    }\n    return name;\n}',
+    expected: /isUExceptionRoot\(owner_root\)/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at tools/test/lift-ud-gate.test.mjs:130:1
+✖ D 控制流内化：续接按 DRoot / UException / Boundary / 其余停站点分流 (0.351042ms)
+  AssertionError [ERR_ASSERTION]: 源文本里找不到签名：void FnEmit::emitProtoContinuation(
+      at braceBody (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/lift-ud-gate.test.mjs:71:10)
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/lift-ud-gate.test.mjs:131:16)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: -1,
+    expected: -1,
+    operator: 'notStrictEqual',
+    diff: 'simple'
+  }
+
+test at tools/test/lift-ud-gate.test.mjs:150:1
+✖ 目标模式字段与目标 D 集：emitBodies 覆盖 eff eas + closure，FnEmit 只在目标模式走 D 体 (3.217542ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /ir_target\.proto_dabi_target_mode/. Input:
+  
+  '{\n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    stats->resume_tail_mode = structure.resume_tail;\n' +
+    '    \n' +
+    '    stats->edge_tail_mode = structure.edge_tail;\n' +
+    '    \n' +
+    '    stats->host_call_nonstruct_mode = structure.host_call_nonstruct;\n' +
+    '    \n' +
+    '    \n' +
+    '    std::map<std::uint32_t, std::uint32_t> entry_owner;\n' +
+    '    for (const GenComponent& c : components) {\n' +
+    '        for (const std::uint32_t ea : c.entries) entry_owner.emplace(ea, c.root);\n' +
+    '    }\n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    for (const std::uint32_t hook : structure.hook_eas) {\n' +
+    '        if (entry_owner.count(hook) == 0) {\n' +
+    '            std::fprintf(stderr,\n' +
+    '                         "emulator-lift-gen: host hook EA %08X is not in the entry set (S7 cannot stay on a dispatch boundary)\\n",\n' +
+    '                         hook);\n' +
+    '            return false;\n' +
+    '        }\n' +
+    '    }\n' +
+    '    \n' +
+    '    \n' +
+    '    std::map<std::uint32_t, BlockFlags> block_flags;\n' +
+    '    {\n' +
+    '        std::string liveness_err;\n' +
+    '        if (!computeFlagsLiveness(components, entry_set, &block_flags, stats, &liveness_err)) {\n' +
+    '            std::fprintf(stderr, "emulator-lift-gen: flags liveness computation failed: %s\\n", liveness_err.c_str());\n' +
+    '            return false;\n' +
+    '        }\n' +
+    '    }\n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    std::set<std::uint32_t> gpr_entries = entry_set;\n' +
+    '    for (const GenComponent& c : components) gpr_entries.insert(c.entries.begin(), c.entries.end());\n' +
+    '    std::map<std::uint32_t, std::uint8_t> gpr_live;\n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    if (ir_target.gpr_ssa_join && !ir_target.gpr_ssa) {\n' +
+    '        std::fprintf(stderr,\n' +
+    '                     "emulator-lift-gen: gpr_ssa_join requires gpr_ssa (region B Phase 1 needs region A "\n' +
+    '                     "exit snapshots)\\n");\n' +
+    '        return false;\n' +
+    '    }\n' +
+    '    const bool want_join = ir_target.gpr_ssa_join_stats || ir_target.gpr_ssa_join;\n' +
+    '    const bool want_gpr = ir_target.gpr_live_flush || ir_target.gpr_live_stats || want_join;\n' +
+    '    GprJoinFlow join_flow;\n' +
+    '    if (want_gpr) {\n' +
+    '        std::string gpr_err;\n' +
+    '        if (!computeGprLiveness(components, gpr_entries, dropped_blocks, structure, &gpr_live,\n' +
+    '                                want_join ? &join_flow : nullptr,\n' +
+    '                                ir_target.gpr_ssa_join && ir_target.gpr_ssa_phi, &gpr_err)) {\n' +
+    '            std::fprintf(stderr, "emulator-lift-gen: GPR liveness computation failed: %s\\n",\n' +
+    '                         gpr_err.c_str());\n' +
+    '            return false;\n' +
+    '        }\n' +
+    '    }\n' +
+    '    GprLiveStats gpr_total;\n' +
+    '    GprSsaStats ssa_total;\n' +
+    '    GprJoinStats join_total;\n' +
+    '    bool proto_support_emitted = false;\n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    GenIrTarget eff_proto = ir_target;\n' +
+    '    if ((ir_target.proto_dabi_skip_unsupported || ir_target.proto_dabi_probe_only) &&\n' +
+    '        !ir_target.proto_dabi_eas.empty()) {\n' +
+    '        \n' +
+    '        \n' +
+    '        \n' +
+    '        \n' +
+    '        \n' +
+    '        \n' +
+    '        std::set<std::uint32_t> candidates = ir_target.proto_dabi_eas;\n' +
+    '        \n' +
+    '        \n' +
+    '        \n' +
+    '        for (std::size_t round = 0; round <= ir_target.proto_dabi_eas.size(); ++round) {\n' +
+    '            \n' +
+    '            ++stats->proto_dabi_probe_rounds;\n' +
+    '            GenIrTarget probe_target = ir_target;\n' +
+    '            probe_target.proto_dabi_eas = candidates;\n' +
+    '            \n' +
+    '            \n' +
+    '            \n' +
+    '            probe_target.proto_dabi_closure = ir_target.proto_dabi_closure;\n' +
+    '            probe_target.proto_dabi_skip_unsupported = false;\n' +
+    '            std::set<std::uint32_t> survivors;\n' +
+    '            std::vector<std::string> round_skips;\n' +
+    '            for (const GenComponent& comp : components) {\n' +
+    '                if (!candidates.count(comp.root)) continue;\n' +
+    '                GenEmitStats probe_stats{};\n' +
+    '                std::vector<GenUnsupported> probe_unsupported;\n' +
+    '                \n' +
+    '                \n' +
+    '                FnEmit probe(comp, entry_set, gpr_entries, dropped_blocks, block_flags, structure,\n' +
+    '                             entry_owner, &probe_stats, &probe_unsupported, probe_target,\n' +
+    '                             want_gpr ? &gpr_live : nullptr, nullptr, nullptr,\n' +
+    '                             want_join ? &join_flow : nullptr, nullptr,\n' +
+    '                             false, std::string(), false,\n' +
+    '                             true);\n' +
+    '                probe.run();\n' +
+    '                if (probe.failed()) {\n' +
+    '                    round_skips.push_back("0x" + hexEa(comp.root) + " " + probe.failWhy());\n' +
+    '                } else {\n' +
+    '                    survivors.insert(comp.root);\n' +
+    '                }\n' +
+    '            }\n' +
+    '            for (const std::string& s : round_skips) stats->proto_dabi_skipped.push_back(s);\n' +
+    '            if (survivors.size() == candidates.size()) break;\n' +
+    '            candidates = std::move(survivors);\n' +
+    '            if (candidates.empty()) break;\n' +
+    '        }\n' +
+    '        \n' +
+    '        {\n' +
+    '            std::set<std::uint32_t> roots;\n' +
+    '            for (const GenComponent& c : components) roots.insert(c.root);\n' +
+    '            for (const std::uint32_t ea : ir_target.proto_dabi_eas) {\n' +
+    '                if (roots.count(ea) == 0)\n' +
+    '                    stats->proto_dabi_skipped.push_back("0x" + hexEa(ea) + " not a component in this module");\n' +
+    '            }\n' +
+    '        }\n' +
+    '        eff_proto.proto_dabi_eas = candidates;\n' +
+    '        eff_proto.proto_dabi_ea = candidates.empty() ? 0u : *candidates.begin();\n' +
+    '        eff_proto.proto_dabi_closure = ir_target.proto_dabi_closure;\n' +
+    '    }\n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    if (ir_target.proto_dabi_probe_only) {\n' +
+    '        stats->proto_dabi_probe_eligible = eff_proto.proto_dabi_eas.size();\n' +
+    '        \n' +
+    '        \n' +
+    '        stats->proto_dabi_probe_survivors = eff_proto.proto_dabi_eas;\n' +
+    '        return true;\n' +
+    '    }\n' +
+    '    \n' +
+    '    if (eff_proto.proto_dabi_closure && !eff_proto.proto_dabi_eas.empty()) {\n' +
+    '        eff_proto.proto_tail_cycle_sites = computeProtoTailCycleSites(\n' +
+    '            components, eff_proto, structure, gpr_entries, dropped_blocks, entry_owner, stats);\n' +
+    '        stats->proto_tail_mode = true;\n' +
+    '    }\n' +
+    '    const GenIrTarget& proto_target = eff_proto;\n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    if (eff_selected != nullptr) *eff_selected = proto_target.proto_dabi_eas;\n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    std::set<std::uint32_t> dabi_full_flag_observe_blocks;\n' +
+    '    if (proto_target.proto_dabi_closure && !proto_target.proto_dabi_eas.empty()) {\n' +
+    '        for (const GenComponent& c : components) {\n' +
+    '            if (proto_target.proto_dabi_eas.count(c.root) == 0) continue;\n' +
+    '            for (const auto& bkv : c.blocks) {\n' +
+    '                for (const Insn& in : bkv.second.insns) {\n' +
+    '                    if (in.op == Op::Div || in.op == Op::Idiv ||\n' +
+    '                        guestAtomicKindOf(in, nullptr) || in.op == Op::Sse) {\n' +
+    '                        dabi_full_flag_observe_blocks.insert(bkv.first);\n' +
+    '                        break;\n' +
+    '                    }\n' +
+    '                }\n' +
+    '            }\n' +
+    '        }\n' +
+    '    }\n' +
+    '    std::map<std::uint32_t, BlockFlags> dabi_block_flags;\n' +
+    '    if (!dabi_full_flag_observe_blocks.empty()) {\n' +
+    '        GenEmitStats dabi_flags_stats{};\n' +
+    '        std::string dabi_flags_err;\n' +
+    '        if (!computeFlagsLiveness(components, entry_set, &dabi_block_flags, &dabi_flags_stats,\n' +
+    '                                  &dabi_flags_err, &dabi_full_flag_observe_blocks)) {\n' +
+    '            std::fprintf(stderr, "emulator-lift-gen: D flags liveness computation failed: %s\\n",\n' +
+    '                         dabi_flags_err.c_str());\n' +
+    '            return false;\n' +
+    '        }\n' +
+    '    }\n' +
+    '    for (const GenComponent& comp : components) {\n' +
+    '        GprLiveStats gpr_comp;\n' +
+    '        GprSsaStats ssa_comp;\n' +
+    '        GprJoinStats join_comp;\n' +
+    '        const bool selected = proto_target.proto_dabi_eas.count(comp.root) != 0;\n' +
+    '        const bool closure_comp = proto_target.proto_dabi_closure && selected;\n' +
+    '        std::string oldone;\n' +
+    '        if (closure_comp) {\n' +
+    '            \n' +
+    '            \n' +
+    '            \n' +
+    '            \n' +
+    '            FnEmit old_emit(comp, entry_set, gpr_entries, dropped_blocks, block_flags, structure,\n' +
+    '                            entry_owner, stats, unsupported, proto_target,\n' +
+    '                            want_gpr ? &gpr_live : nullptr,\n' +
+    '                            ir_target.gpr_live_stats ? &gpr_comp : nullptr,\n' +
+    '                            ir_target.gpr_ssa_stats ? &ssa_comp : nullptr,\n' +
+    '                            want_join ? &join_flow : nullptr, want_join ? &join_comp : nullptr,\n' +
+    '                            true, "lift_old_" + hexEa(comp.root), false);\n' +
+    '            oldone = old_emit.run();\n' +
+    '            if (old_emit.failed()) {\n' +
+    '                std::fprintf(stderr, "emulator-lift-gen: hard error in old body: %s (component root 0x%08X)\\n",\n' +
+    '                             old_emit.failWhy().c_str(), comp.root);\n' +
+    '                return false;\n' +
+    '            }\n' +
+    '        }\n' +
+    '        \n' +
+    '        \n' +
+    '        const bool emit_support_here =\n' +
+    '            externalize_support ? false : (selected ? !proto_support_emitted : true);\n' +
+    '        const std::map<std::uint32_t, BlockFlags>& d_flags =\n' +
+    '            (closure_comp && !dabi_block_flags.empty()) ? dabi_block_flags : block_flags;\n' +
+    '        FnEmit emit(comp, entry_set, gpr_entries, dropped_blocks, d_flags, structure,\n' +
+    '                    entry_owner, stats, unsupported, proto_target, want_gpr ? &gpr_live : nullptr,\n' +
+    '                    ir_target.gpr_live_stats ? &gpr_comp : nullptr,\n' +
+    '                    ir_target.gpr_ssa_stats ? &ssa_comp : nullptr,\n' +
+    '                    want_join ? &join_flow : nullptr, want_join ? &join_comp : nullptr,\n' +
+    '                    false, std::string(), emit_support_here);\n' +
+    '        std::string one = emit.run();\n' +
+    '        if (selected) proto_support_emitted = true;\n' +
+    '        if (!oldone.empty()) {\n' +
+    '            one = oldone + "\\n" + one;\n' +
+    '            proto_support_emitted = true;  \n' +
+    '        }\n' +
+    '        if (emit.failed()) {\n' +
+    '            \n' +
+    '            \n' +
+    '            std::fprintf(stderr, "emulator-lift-gen: hard error during flags emission: %s (component root 0x%08X)\\n",\n' +
+    '                         emit.failWhy().c_str(), comp.root);\n' +
+    '            return false;\n' +
+    '        }\n' +
+    '        \n' +
+    '        \n' +
+    '        if (stats->lift_one_sites != 0) {\n' +
+    '            std::fprintf(stderr,\n' +
+    '                         "emulator-lift-gen: hard error: 单指令宿主原语站点 %llu != 0（必须为 0；"\n' +
+    '                         "该原语已拆除，⛔ 不许重新加写者；component root 0x%08X）\\n",\n' +
+    '                         static_cast<unsigned long long>(stats->lift_one_sites), comp.root);\n' +
+    '            return false;\n' +
+    '        }\n' +
+    '        if (ir_target.gp'... 14191 more characters
+  
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/lift-ud-gate.test.mjs:152:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '{\n    \n    \n    \n    stats->resume_tail_mode = structure.resume_tail;\n    \n    stats->edge_tail_mode = structure.edge_tail;\n    \n    stats->host_call_nonstruct_mode = structure.host_call_nonstruct;\n    \n    \n    std::map<std::uint32_t, std::uint32_t> entry_owner;\n    for (const GenComponent& c : components) {\n        for (const std::uint32_t ea : c.entries) entry_owner.emplace(ea, c.root);\n    }\n    \n    \n    \n    for (const std::uint32_t hook : structure.hook_eas) {\n        if (entry_owner.count(hook) == 0) {\n            std::fprintf(stderr,\n                         "emulator-lift-gen: host hook EA %08X is not in the entry set (S7 cannot stay on a dispatch boundary)\\n",\n                         hook);\n            return false;\n        }\n    }\n    \n    \n    std::map<std::uint32_t, BlockFlags> block_flags;\n    {\n        std::string liveness_err;\n        if (!computeFlagsLiveness(components, entry_set, &block_flags, stats, &liveness_err)) {\n            std::fprintf(stderr, "emulator-lift-gen: flags liveness computation failed: %s\\n", liveness_err.c_str());\n            return false;\n        }\n    }\n    \n    \n    \n    \n    \n    \n    \n    std::set<std::uint32_t> gpr_entries = entry_set;\n    for (const GenComponent& c : components) gpr_entries.insert(c.entries.begin(), c.entries.end());\n    std::map<std::uint32_t, std::uint8_t> gpr_live;\n    \n    \n    \n    if (ir_target.gpr_ssa_join && !ir_target.gpr_ssa) {\n        std::fprintf(stderr,\n                     "emulator-lift-gen: gpr_ssa_join requires gpr_ssa (region B Phase 1 needs region A "\n                     "exit snapshots)\\n");\n        return false;\n    }\n    const bool want_join = ir_target.gpr_ssa_join_stats || ir_target.gpr_ssa_join;\n    const bool want_gpr = ir_target.gpr_live_flush || ir_target.gpr_live_stats || want_join;\n    GprJoinFlow join_flow;\n    if (want_gpr) {\n        std::string gpr_err;\n        if (!computeGprLiveness(components, gpr_entries, dropped_blocks, structure, &gpr_live,\n                                want_join ? &join_flow : nullptr,\n                                ir_target.gpr_ssa_join && ir_target.gpr_ssa_phi, &gpr_err)) {\n            std::fprintf(stderr, "emulator-lift-gen: GPR liveness computation failed: %s\\n",\n                         gpr_err.c_str());\n            return false;\n        }\n    }\n    GprLiveStats gpr_total;\n    GprSsaStats ssa_total;\n    GprJoinStats join_total;\n    bool proto_support_emitted = false;\n    \n    \n    \n    \n    \n    \n    \n    GenIrTarget eff_proto = ir_target;\n    if ((ir_target.proto_dabi_skip_unsupported || ir_target.proto_dabi_probe_only) &&\n        !ir_target.proto_dabi_eas.empty()) {\n        \n        \n        \n        \n        \n        \n        std::set<std::uint32_t> candidates = ir_target.proto_dabi_eas;\n        \n        \n        \n        for (std::size_t round = 0; round <= ir_target.proto_dabi_eas.size(); ++round) {\n            \n            ++stats->proto_dabi_probe_rounds;\n            GenIrTarget probe_target = ir_target;\n            probe_target.proto_dabi_eas = candidates;\n            \n            \n            \n            probe_target.proto_dabi_closure = ir_target.proto_dabi_closure;\n            probe_target.proto_dabi_skip_unsupported = false;\n            std::set<std::uint32_t> survivors;\n            std::vector<std::string> round_skips;\n            for (const GenComponent& comp : components) {\n                if (!candidates.count(comp.root)) continue;\n                GenEmitStats probe_stats{};\n                std::vector<GenUnsupported> probe_unsupported;\n                \n                \n                FnEmit probe(comp, entry_set, gpr_entries, dropped_blocks, block_flags, structure,\n                             entry_owner, &probe_stats, &probe_unsupported, probe_target,\n                             want_gpr ? &gpr_live : nullptr, nullptr, nullptr,\n                             want_join ? &join_flow : nullptr, nullptr,\n                             false, std::string(), false,\n                             true);\n                probe.run();\n                if (probe.failed()) {\n                    round_skips.push_back("0x" + hexEa(comp.root) + " " + probe.failWhy());\n                } else {\n                    survivors.insert(comp.root);\n                }\n            }\n            for (const std::string& s : round_skips) stats->proto_dabi_skipped.push_back(s);\n            if (survivors.size() == candidates.size()) break;\n            candidates = std::move(survivors);\n            if (candidates.empty()) break;\n        }\n        \n        {\n            std::set<std::uint32_t> roots;\n            for (const GenComponent& c : components) roots.insert(c.root);\n            for (const std::uint32_t ea : ir_target.proto_dabi_eas) {\n                if (roots.count(ea) == 0)\n                    stats->proto_dabi_skipped.push_back("0x" + hexEa(ea) + " not a component in this module");\n            }\n        }\n        eff_proto.proto_dabi_eas = candidates;\n        eff_proto.proto_dabi_ea = candidates.empty() ? 0u : *candidates.begin();\n        eff_proto.proto_dabi_closure = ir_target.proto_dabi_closure;\n    }\n    \n    \n    \n    \n    \n    if (ir_target.proto_dabi_probe_only) {\n        stats->proto_dabi_probe_eligible = eff_proto.proto_dabi_eas.size();\n        \n        \n        stats->proto_dabi_probe_survivors = eff_proto.proto_dabi_eas;\n        return true;\n    }\n    \n    if (eff_proto.proto_dabi_closure && !eff_proto.proto_dabi_eas.empty()) {\n        eff_proto.proto_tail_cycle_sites = computeProtoTailCycleSites(\n            components, eff_proto, structure, gpr_entries, dropped_blocks, entry_owner, stats);\n        stats->proto_tail_mode = true;\n    }\n    const GenIrTarget& proto_target = eff_proto;\n    \n    \n    \n    if (eff_selected != nullptr) *eff_selected = proto_target.proto_dabi_eas;\n    \n    \n    \n    std::set<std::uint32_t> dabi_full_flag_observe_blocks;\n    if (proto_target.proto_dabi_closure && !proto_target.proto_dabi_eas.empty()) {\n        for (const GenComponent& c : components) {\n            if (proto_target.proto_dabi_eas.count(c.root) == 0) continue;\n            for (const auto& bkv : c.blocks) {\n                for (const Insn& in : bkv.second.insns) {\n                    if (in.op == Op::Div || in.op == Op::Idiv ||\n                        guestAtomicKindOf(in, nullptr) || in.op == Op::Sse) {\n                        dabi_full_flag_observe_blocks.insert(bkv.first);\n                        break;\n                    }\n                }\n            }\n        }\n    }\n    std::map<std::uint32_t, BlockFlags> dabi_block_flags;\n    if (!dabi_full_flag_observe_blocks.empty()) {\n        GenEmitStats dabi_flags_stats{};\n        std::string dabi_flags_err;\n        if (!computeFlagsLiveness(components, entry_set, &dabi_block_flags, &dabi_flags_stats,\n                                  &dabi_flags_err, &dabi_full_flag_observe_blocks)) {\n            std::fprintf(stderr, "emulator-lift-gen: D flags liveness computation failed: %s\\n",\n                         dabi_flags_err.c_str());\n            return false;\n        }\n    }\n    for (const GenComponent& comp : components) {\n        GprLiveStats gpr_comp;\n        GprSsaStats ssa_comp;\n        GprJoinStats join_comp;\n        const bool selected = proto_target.proto_dabi_eas.count(comp.root) != 0;\n        const bool closure_comp = proto_target.proto_dabi_closure && selected;\n        std::string oldone;\n        if (closure_comp) {\n            \n            \n            \n            \n            FnEmit old_emit(comp, entry_set, gpr_entries, dropped_blocks, block_flags, structure,\n                            entry_owner, stats, unsupported, proto_target,\n                            want_gpr ? &gpr_live : nullptr,\n                            ir_target.gpr_live_stats ? &gpr_comp : nullptr,\n                            ir_target.gpr_ssa_stats ? &ssa_comp : nullptr,\n                            want_join ? &join_flow : nullptr, want_join ? &join_comp : nullptr,\n                            true, "lift_old_" + hexEa(comp.root), false);\n            oldone = old_emit.run();\n            if (old_emit.failed()) {\n                std::fprintf(stderr, "emulator-lift-gen: hard error in old body: %s (component root 0x%08X)\\n",\n                             old_emit.failWhy().c_str(), comp.root);\n                return false;\n            }\n        }\n        \n        \n        const bool emit_support_here =\n            externalize_support ? false : (selected ? !proto_support_emitted : true);\n        const std::map<std::uint32_t, BlockFlags>& d_flags =\n            (closure_comp && !dabi_block_flags.empty()) ? dabi_block_flags : block_flags;\n        FnEmit emit(comp, entry_set, gpr_entries, dropped_blocks, d_flags, structure,\n                    entry_owner, stats, unsupported, proto_target, want_gpr ? &gpr_live : nullptr,\n                    ir_target.gpr_live_stats ? &gpr_comp : nullptr,\n                    ir_target.gpr_ssa_stats ? &ssa_comp : nullptr,\n                    want_join ? &join_flow : nullptr, want_join ? &join_comp : nullptr,\n                    false, std::string(), emit_support_here);\n        std::string one = emit.run();\n        if (selected) proto_support_emitted = true;\n        if (!oldone.empty()) {\n            one = oldone + "\\n" + one;\n            proto_support_emitted = true;  \n        }\n        if (emit.failed()) {\n            \n            \n            std::fprintf(stderr, "emulator-lift-gen: hard error during flags emission: %s (component root 0x%08X)\\n",\n                         emit.failWhy().c_str(), comp.root);\n            return false;\n        }\n        \n        \n        if (stats->lift_one_sites != 0) {\n            std::fprintf(stderr,\n                         "emulator-lift-gen: hard error: 单指令宿主原语站点 %llu != 0（必须为 0；"\n                         "该原语已拆除，⛔ 不许重新加写者；component root 0x%08X）\\n",\n                         static_cast<unsigned long long>(stats->lift_one_sites), comp.root);\n            return false;\n        }\n        if (ir_target.gp'... 14191 more characters,
+    expected: /ir_target\.proto_dabi_target_mode/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at tools/test/tail-handoff.test.mjs:125:1
+✖ S1：目标形状只保留真正的宿主边界 HANDOFF（Hook / Other / CycleKeep）；普通动态/续接不再 HANDOFF (1.013625ms)
+  AssertionError [ERR_ASSERTION]: 普通路径不得再发 Dyn HANDOFF
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/tail-handoff.test.mjs:128:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async startSubtestAfterBootstrap (node:internal/test_runner/harness:385:3) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: '\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n#include "gen/lift_gen_emit.h"\n#include "core/aot_hook_ea.h"  \n#include "gen/lift_iat.h"     \n\n#include <algorithm>\n#include <cstddef>\n#include <cstdint>\n#include <cstdio>\n#include <cstdlib>\n#include <cstring>\n#include <functional>\n#include <initializer_list>\n#include <map>\n#include <sstream>\n#include <string>\n#include <utility>\n#include <vector>\n\n#include "core/op_class.h"  \n#include "core/guest_atomic.h"  \n#include "core/seh.h"  \n                       \n#include "aot/lift_abi.h"  \n#include "core/x87_layout.h"  \n\nnamespace lift {\nnamespace aot {\nnamespace {\n\n\n\n\n\n\n\n\nnamespace x87l = lift::x87layout;\n\n\nconstexpr std::uint32_t kCf = 0x00000001u;\nconstexpr std::uint32_t kPf = 0x00000004u;\nconstexpr std::uint32_t kAf = 0x00000010u;\nconstexpr std::uint32_t kZf = 0x00000040u;\nconstexpr std::uint32_t kSf = 0x00000080u;\nconstexpr std::uint32_t kDf = 0x00000400u;\nconstexpr std::uint32_t kOf = 0x00000800u;\n\n\nconstexpr std::uint32_t kSixFlags = kCf | kPf | kAf | kZf | kSf | kOf;\nstatic_assert(kSixFlags == 0x8D5u, "六位比较集合必须与 tests 的 kDiffFlags 一致");\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nenum FlagBit : std::uint8_t { kBitCf = 0, kBitPf = 1, kBitAf = 2, kBitZf = 3, kBitSf = 4, kBitOf = 5 };\nconstexpr std::uint8_t kAllBits = 0x3Fu;\n\nconstexpr std::uint32_t kBitWeight[6] = {kCf, kPf, kAf, kZf, kSf, kOf};\nstatic_assert((kBitWeight[0] | kBitWeight[1] | kBitWeight[2] | kBitWeight[3] | kBitWeight[4] |\n               kBitWeight[5]) == 0x8D5u,\n              "六位集合必须与 tests 的 kDiffFlags 一致");\n\n\n\nstd::uint8_t condBits(Cond cc) {\n    switch (cc) {\n        case Cond::O: return 1u << kBitOf;\n        case Cond::NO: return 1u << kBitOf;\n        case Cond::B: return 1u << kBitCf;\n        case Cond::AE: return 1u << kBitCf;\n        case Cond::E: return 1u << kBitZf;\n        case Cond::NE: return 1u << kBitZf;\n        case Cond::BE: return (1u << kBitCf) | (1u << kBitZf);\n        case Cond::A: return (1u << kBitCf) | (1u << kBitZf);\n        case Cond::S: return 1u << kBitSf;\n        case Cond::NS: return 1u << kBitSf;\n        case Cond::P: return 1u << kBitPf;\n        case Cond::NP: return 1u << kBitPf;\n        case Cond::L: return (1u << kBitSf) | (1u << kBitOf);\n        case Cond::GE: return (1u << kBitSf) | (1u << kBitOf);\n        case Cond::LE: return (1u << kBitZf) | (1u << kBitSf) | (1u << kBitOf);\n        case Cond::G: return (1u << kBitZf) | (1u << kBitSf) | (1u << kBitOf);\n        default: return 0;\n    }\n}\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nconst char* unsupportedReasonOf(const Insn& in) {\n    \n    \n    \n    if (in.op == Op::Invalid) return nullptr;\n    if (in.op == Op::Other) return nullptr;\n    \n    if (opIsX87(in.op)) {\n        switch (in.op) {\n            \n            \n            \n            \n            case Op::Fldenv:\n            case Op::Fnstenv:\n            case Op::Fnsave:\n            case Op::Frstor:\n                \n                break;\n            case Op::Fld:\n            case Op::Fst:\n            case Op::Fstp:\n                \n                break;\n            case Op::Fild:\n            case Op::Fist:\n            case Op::Fistp:\n            case Op::Fisttp:\n                if (in.op0().kind == OpKind::Mem && in.op0().mem.size != 2 &&\n                    in.op0().mem.size != 4 && in.op0().mem.size != 8)\n                    return "x87 整数内存操作数的宽度不是 16/32/64 ⇒ lift_one";\n                break;\n            default: break;\n        }\n        return nullptr;  \n    }\n    if (in.op == Op::Packed) {\n        \n        \n        \n        \n        return nullptr;\n    }\n    if (in.op == Op::Sse) {\n        \n        return nullptr;\n    }\n    if (in.op == Op::Div || in.op == Op::Idiv) return nullptr;  \n    if (in.op == Op::Hlt) return nullptr;                       \n    if (in.op == Op::Int3 || in.op == Op::Int) return nullptr;  \n    if (in.op == Op::Other) return nullptr;                     \n    if (in.op == Op::Movs || in.op == Op::Stos || in.op == Op::Lods || in.op == Op::Scas ||\n        in.op == Op::Cmps) {\n        \n        \n        if (in.op == Op::Lods) return "串操作：lods 本语料 0 站点（保留 lift_one 路径）";\n        return nullptr;\n    }\n    if (in.op == Op::Rcl) return "Rcl（要读旧 CF；本语料 0 站点）⇒ lift_one";\n    if (in.op == Op::Rcr) return nullptr;  \n    if (in.op == Op::Rol || in.op == Op::Ror) return nullptr;  \n    if (in.op == Op::Shld || in.op == Op::Shrd) return nullptr;  \n    if (in.op == Op::Imul) return nullptr;                        \n    if (in.op == Op::Cmpxchg) return nullptr;                     \n    if (in.op == Op::Cpuid) return nullptr;                       \n    \n    if (in.op == Op::Shl || in.op == Op::Shr || in.op == Op::Sar) {\n        if (in.op1().kind != OpKind::Imm && in.op1().kind != OpKind::Reg)\n            return "移位计数的操作数既不是立即数也不是寄存器 ⇒ lift_one";\n    }\n    if (in.op == Op::Setcc && in.op0().kind == OpKind::Mem) return nullptr;  \n    if (in.op == Op::Lea && in.op1().kind != OpKind::Mem) return "Lea 的第二操作数不是内存";\n    for (int i = 0; i < 3; ++i) {\n        const Operand& op = in.ops[i];\n        if (op.kind == OpKind::Xmm) return "XMM 操作数（只有 Packed/Sse 两族内联）";\n        \n        \n        \n        \n        if (op.kind == OpKind::Reg) {\n            const RegClass cls = regSpec(op.reg).cls;\n            \n            \n            \n            if (cls == RegClass::X87) return "x87 寄存器操作数（LiftRegs 没有 st[]）⇒ lift_one";\n        }\n        if (op.kind == OpKind::Mem) {\n            \n            \n            \n            if (op.mem.size != 1 && op.mem.size != 2 && op.mem.size != 4)\n                return "64/80/128 位内存操作数（只有 Packed/Sse 会用，见各自的发射器）";\n        }\n    }\n    return nullptr;\n}\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\n\nstruct GprRW {\n    std::uint8_t read = 0;\n    std::uint8_t write = 0;\n};\n\nvoid gprReadReg(GprRW* rw, lift::Reg reg) {\n    const lift::RegSpec spec = lift::regSpec(reg);\n    if (spec.cls == lift::RegClass::Gpr8 || spec.cls == lift::RegClass::Gpr16 ||\n        spec.cls == lift::RegClass::Gpr32)\n        rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));\n}\n\nvoid gprReadMem(GprRW* rw, const lift::MemOperand& m) {\n    if (m.base != lift::Reg::None) gprReadReg(rw, m.base);\n    if (m.index != lift::Reg::None) gprReadReg(rw, m.index);\n}\n\nvoid gprReadOperand(GprRW* rw, const lift::Operand& op) {\n    if (op.kind == OpKind::Reg) gprReadReg(rw, op.reg);\n    else if (op.kind == OpKind::Mem) gprReadMem(rw, op.mem);\n}\n\n\n\nvoid gprWriteDest(GprRW* rw, const lift::Operand& op) {\n    if (op.kind == OpKind::Mem) {\n        gprReadMem(rw, op.mem);\n        return;\n    }\n    if (op.kind != OpKind::Reg) return;\n    const lift::RegSpec spec = lift::regSpec(op.reg);\n    if (spec.cls == lift::RegClass::Gpr32) {\n        \n        if (op.size == 0 || op.size == 4)\n            rw->write = static_cast<std::uint8_t>(rw->write | (1u << spec.index));\n        else\n            rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));\n    } else if (spec.cls == lift::RegClass::Gpr8 || spec.cls == lift::RegClass::Gpr16) {\n        rw->read = static_cast<std::uint8_t>(rw->read | (1u << spec.index));\n    }\n}\n\n\nunsigned gprOperandSize(const Operand& op) { return op.size == 0 ? 4u : op.size; }\nunsigned gprBitsOf(unsigned size) { return size == 1 ? 8u : (size == 2 ? 16u : 32u); }\n\n\n\nbool gprX87HelperOp(Op op) {\n    switch (op) {\n        case Op::Fsin:\n        case Op::Fcos:\n        case Op::Fsincos:\n        case Op::Fptan:\n        case Op::Fpatan:\n        case Op::Fyl2x:\n        case Op::Fyl2xp1:\n        case Op::F2xm1:\n        case Op::Fscale:\n        case Op::Fprem:\n        case Op::Fprem1:\n        case Op::Fxtract:\n        case Op::Fxam: return true;\n        default: return false;\n    }\n}\n\nGprRW gprRWOf(const Insn& in) {\n    GprRW rw;\n    constexpr std::uint8_t kAllGpr = 0xFFu;\n    \n    if (unsupportedReasonOf(in) != nullptr) {\n        rw.read = kAllGpr;\n        return rw;\n    }\n    if (gprX87HelperOp(in.op)) {\n        rw.read = kAllGpr;\n        return rw;\n    }\n    switch (in.op) {\n        \n        case Op::Mov:\n        case Op::Movzx:\n        case Op::Movsx:\n        case Op::Lea:\n            gprReadOperand(&rw, in.op1());\n            gprWriteDest(&rw, in.op0());\n            return rw;\n        case Op::Pop:\n            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));\n            gprWriteDest(&rw, in.op0());\n            \n            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp));\n            return rw;\n        \n        case Op::Push:\n            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));\n            gprReadOperand(&rw, in.op0());\n            \n            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp));\n            return rw;\n        case Op::Pushad:\n            \n            rw.read = kAllGpr;\n            rw.write = static_cast<std::uint8_t>(1u << lift::kEsp);\n            return rw;\n        case Op::Popad:\n            \n            rw.read = kAllGpr;\n            rw.write = kAllGpr;\n            return rw;\n        case Op::Pushfd:\n        case Op::Popfd:\n            \n            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEsp));\n            rw.write = static_cast<std::uint8_t>(rw.write | (1u << lift::kEsp));\n            return rw;\n        case Op::Xchg:\n        case Op::Xadd:\n            gprReadOperand(&rw, in.op0());\n            gprReadOperand(&rw, in.op1());\n            \n            \n            gprWriteDest(&rw, in.op0());\n            gprWriteDest(&rw, in.op1());\n            return rw;\n        case Op::Cmpxchg:\n            rw.read = static_cast<std::uint8_t>(rw.read | (1u << lift::kEax));\n            gprReadOperand(&rw, in.op0());\n            gprReadOperand(&rw, in.op1());\n            return rw;\n        case Op::Add:\n        case Op::Or:\n        case Op::And:\n        case Op::Sub:\n        case Op::Xor:\n        case Op::Adc:\n        case Op::Sbb:\n        case Op::Inc:\n        case Op::Dec:\n        case Op::Neg:\n        case Op::Not:\n            gprReadOperand(&rw, in.op0());\n            gprReadOperand(&rw, in.op1());\n     '... 472693 more characters,
+    expected: /emitProtoHandoff\([^)]*HandoffKind::Dyn/,
+    operator: 'doesNotMatch',
+    diff: 'simple'
+  }
+
+test at tools/test/tail-handoff.test.mjs:170:1
+✖ S2：D-root 尾转 = 直呼 @g_<t>_s(host, mem, %ret_ea, in) + callee out 重装成 caller out 后 ret (1.8615ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /if \(check_cycle && protoTailIsCycleSite\(target\)\)[\s\S]*?fail\("proto-dabi tail: target/. Input:
+  
+  '{\n' +
+    '    \n' +
+    '    \n' +
+    '    if (!dabi_closure_) {\n' +
+    '        fail("proto-dabi tail: D-root tail transfer is only valid in closure mode");\n' +
+    '        return;\n' +
+    '    }\n' +
+    '    if (ir_target_.proto_dabi_eas.count(target) == 0) {\n' +
+    '        fail("proto-dabi tail: target 0x" + hexEa(target) + " is not a specialized D root");\n' +
+    '        return;\n' +
+    '    }\n' +
+    '    if (ownerOf(target) != target) {\n' +
+    '        fail("proto-dabi tail: D root 0x" + hexEa(target) + " is not its own component owner");\n' +
+    '        return;\n' +
+    '    }\n' +
+    '    if (protoTailIsCycleSite(target)) {\n' +
+    '        fail("proto-dabi tail: target 0x" + hexEa(target) +\n' +
+    '             " is inside a cyclic SCC (must stay HANDOFF)");\n' +
+    '        return;\n' +
+    '    }\n' +
+    '    \n' +
+    '    for (auto& g : st_gep_) g.clear();\n' +
+    '    \n' +
+    '    std::string in = "zeroinitializer";\n' +
+    '    for (int s = 0; s < 9; ++s) {\n' +
+    '        const std::string n = tmp();\n' +
+    '        add(n + " = insertvalue %g_" + hexEa(target) + "_in " + in + ", i32 " + loadReg(s) + ", " +\n' +
+    '            std::to_string(s));\n' +
+    '        in = n;\n' +
+    '    }\n' +
+    '    \n' +
+    '    const std::string r = tmp();\n' +
+    '    add(r + " = call %g_" + hexEa(target) + "_out @g_" + hexEa(target) +\n' +
+    '        "_s(ptr %host, ptr %mem, i32 %ret_ea, %g_" + hexEa(target) + "_in " + in + ")");\n' +
+    '    \n' +
+    '    \n' +
+    '    const std::string st = tmp();\n' +
+    '    add(st + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", 0");\n' +
+    '    const std::string dt = tmp();\n' +
+    '    add(dt + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", 1");\n' +
+    '    std::vector<std::string> payload;\n' +
+    '    for (int s = 0; s < 9; ++s) {\n' +
+    '        const std::string v = tmp();\n' +
+    '        add(v + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", " + std::to_string(2 + s));\n' +
+    '        payload.push_back(v);\n' +
+    '    }\n' +
+    '    const std::string o0 = tmp();\n' +
+    '    add(o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " + st + ", 0");\n' +
+    '    const std::string o1 = tmp();\n' +
+    '    add(o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + o0 + ", i32 " + dt + ", 1");\n' +
+    '    std::string out = o1;\n' +
+    '    for (int s = 0; s < 9; ++s) {\n' +
+    '        const std::string n = tmp();\n' +
+    '        add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + out + ", i32 " + payload[s] +\n' +
+    '            ", " + std::to_string(2 + s));\n' +
+    '        out = n;\n' +
+    '    }\n' +
+    '    add("ret %g_" + hexEa(comp_.root) + "_out " + out);\n' +
+    '    for (auto& g : st_gep_) g.clear();\n' +
+    '}'
+  
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/tail-handoff.test.mjs:186:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '{\n    \n    \n    if (!dabi_closure_) {\n        fail("proto-dabi tail: D-root tail transfer is only valid in closure mode");\n        return;\n    }\n    if (ir_target_.proto_dabi_eas.count(target) == 0) {\n        fail("proto-dabi tail: target 0x" + hexEa(target) + " is not a specialized D root");\n        return;\n    }\n    if (ownerOf(target) != target) {\n        fail("proto-dabi tail: D root 0x" + hexEa(target) + " is not its own component owner");\n        return;\n    }\n    if (protoTailIsCycleSite(target)) {\n        fail("proto-dabi tail: target 0x" + hexEa(target) +\n             " is inside a cyclic SCC (must stay HANDOFF)");\n        return;\n    }\n    \n    for (auto& g : st_gep_) g.clear();\n    \n    std::string in = "zeroinitializer";\n    for (int s = 0; s < 9; ++s) {\n        const std::string n = tmp();\n        add(n + " = insertvalue %g_" + hexEa(target) + "_in " + in + ", i32 " + loadReg(s) + ", " +\n            std::to_string(s));\n        in = n;\n    }\n    \n    const std::string r = tmp();\n    add(r + " = call %g_" + hexEa(target) + "_out @g_" + hexEa(target) +\n        "_s(ptr %host, ptr %mem, i32 %ret_ea, %g_" + hexEa(target) + "_in " + in + ")");\n    \n    \n    const std::string st = tmp();\n    add(st + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", 0");\n    const std::string dt = tmp();\n    add(dt + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", 1");\n    std::vector<std::string> payload;\n    for (int s = 0; s < 9; ++s) {\n        const std::string v = tmp();\n        add(v + " = extractvalue %g_" + hexEa(target) + "_out " + r + ", " + std::to_string(2 + s));\n        payload.push_back(v);\n    }\n    const std::string o0 = tmp();\n    add(o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " + st + ", 0");\n    const std::string o1 = tmp();\n    add(o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + o0 + ", i32 " + dt + ", 1");\n    std::string out = o1;\n    for (int s = 0; s < 9; ++s) {\n        const std::string n = tmp();\n        add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + out + ", i32 " + payload[s] +\n            ", " + std::to_string(2 + s));\n        out = n;\n    }\n    add("ret %g_" + hexEa(comp_.root) + "_out " + out);\n    for (auto& g : st_gep_) g.clear();\n}',
+    expected: /if \(check_cycle && protoTailIsCycleSite\(target\)\)[\s\S]*?fail\("proto-dabi tail: target/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at tools/test/tail-handoff.test.mjs:190:1
+✖ S2：环闸口——SCC 集合内站点仍 HANDOFF(CycleKeep)；SCC 图 + 站点账后置条件 (1.1345ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /ProtoTailKind::UException/. Input:
+  
+  '{\n' +
+    '    const ProtoTailKind k = protoTailTargetKind(target);\n' +
+    '    if (k == ProtoTailKind::None) return false;\n' +
+    '    if (k == ProtoTailKind::DRoot) return !protoTailIsCycleSite(target);\n' +
+    '    return true;  \n' +
+    '}'
+  
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/tail-handoff.test.mjs:201:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '{\n    const ProtoTailKind k = protoTailTargetKind(target);\n    if (k == ProtoTailKind::None) return false;\n    if (k == ProtoTailKind::DRoot) return !protoTailIsCycleSite(target);\n    return true;  \n}',
+    expected: /ProtoTailKind::UException/,
+    operator: 'match',
+    diff: 'simple'
+  }
+
+test at tools/test/tail-handoff.test.mjs:223:1
+✖ S2：split 跨份 declare 路线——@lift_d_ / @u_ / @g_ / shim；删除旧符号扫描 (0.867875ms)
+  AssertionError [ERR_ASSERTION]: The input was expected to not match the regular expression /@lift_cc_/. Input:
+  
+  '{\n' +
+    '    if (stats == nullptr || unsupported == nullptr || parts == nullptr || part_roots == nullptr)\n' +
+    '        return false;\n' +
+    '    if (split == 0) split = 1;\n' +
+    '    if (components.empty()) {\n' +
+    '        parts->assign(split, std::string());\n' +
+    '        part_roots->assign(split, std::vector<std::uint32_t>());\n' +
+    '        return true;\n' +
+    '    }\n' +
+    '    if (split > components.size()) split = components.size();\n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    std::vector<std::string> chunks;\n' +
+    '    std::set<std::uint32_t> eff_selected;\n' +
+    '    if (!emitBodies(components, entry_set, dropped_blocks, structure, stats, unsupported, &chunks,\n' +
+    '                    ir_target, split > 1, &eff_selected))\n' +
+    '        return false;\n' +
+    '    \n' +
+    '    \n' +
+    '    if (ir_target.proto_dabi_probe_only) {\n' +
+    '        parts->assign(split, std::string());\n' +
+    '        part_roots->assign(split, std::vector<std::uint32_t>());\n' +
+    '        return true;\n' +
+    '    }\n' +
+    '    \n' +
+    '    \n' +
+    '    if (ir_target.proto_dabi_ea != 0 && !stats->proto_dabi_mode && !ir_target.proto_dabi_skip_unsupported) {\n' +
+    '        std::fprintf(stderr,\n' +
+    '                     "emulator-lift-gen: --proto-dabi %08X matched no component root (nothing was cut)\\n",\n' +
+    '                     ir_target.proto_dabi_ea);\n' +
+    '        return false;\n' +
+    '    }\n' +
+    '    reportProtoDabiCoverage(ir_target, *stats);\n' +
+    '    reportProtoDabiHandoffSites(*stats);\n' +
+    '    reportProtoDabiTailSites(*stats);\n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    const bool split_support = split > 1 && !eff_selected.empty();\n' +
+    '    std::string support_text;\n' +
+    '    std::uint32_t support_anchor_root = 0;\n' +
+    '    if (split_support) {\n' +
+    '        support_anchor_root = *eff_selected.begin();\n' +
+    '        const GenComponent* anchor_comp = nullptr;\n' +
+    '        for (const GenComponent& c : components) {\n' +
+    '            if (c.root == support_anchor_root) {\n' +
+    '                anchor_comp = &c;\n' +
+    '                break;\n' +
+    '            }\n' +
+    '        }\n' +
+    '        if (anchor_comp == nullptr) {\n' +
+    '            std::fprintf(stderr,\n' +
+    '                         "emulator-lift-gen: split: proto-dabi selected root 0x%08X is not a component\\n",\n' +
+    '                         support_anchor_root);\n' +
+    '            return false;\n' +
+    '        }\n' +
+    '        GenIrTarget eff_target = ir_target;\n' +
+    '        eff_target.proto_dabi_eas = eff_selected;\n' +
+    '        eff_target.proto_dabi_ea = support_anchor_root;\n' +
+    '        eff_target.proto_dabi_closure = ir_target.proto_dabi_closure;\n' +
+    '        \n' +
+    '        std::map<std::uint32_t, BlockFlags> dummy_flags;\n' +
+    '        std::map<std::uint32_t, std::uint32_t> dummy_owner;\n' +
+    '        GenEmitStats support_stats{};\n' +
+    '        std::vector<GenUnsupported> support_unsupported;\n' +
+    '        FnEmit support(*anchor_comp, entry_set, entry_set, dropped_blocks, dummy_flags, structure,\n' +
+    '                       dummy_owner, &support_stats, &support_unsupported, eff_target,\n' +
+    '                       nullptr, nullptr, nullptr, nullptr, nullptr,\n' +
+    '                       true, std::string(), true,\n' +
+    '                       false, true);\n' +
+    '        support_text = support.runSupportOnly();\n' +
+    '        if (support.failed()) {\n' +
+    '            std::fprintf(stderr, "emulator-lift-gen: split: support emission failed: %s\\n",\n' +
+    '                         support.failWhy().c_str());\n' +
+    '            return false;\n' +
+    '        }\n' +
+    '    }\n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    std::vector<std::size_t> order(components.size());\n' +
+    '    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;\n' +
+    '    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {\n' +
+    '        return components[a].root < components[b].root;\n' +
+    '    });\n' +
+    '    std::vector<std::vector<std::size_t>> buckets(split);\n' +
+    '    if (split_support) {\n' +
+    '        std::size_t anchor_idx = components.size();\n' +
+    '        for (std::size_t i = 0; i < components.size(); ++i) {\n' +
+    '            if (components[i].root == support_anchor_root) {\n' +
+    '                anchor_idx = i;\n' +
+    '                break;\n' +
+    '            }\n' +
+    '        }\n' +
+    '        if (anchor_idx == components.size()) {\n' +
+    '            std::fprintf(stderr,\n' +
+    '                         "emulator-lift-gen: split: proto-dabi support anchor 0x%08X is not a component\\n",\n' +
+    '                         support_anchor_root);\n' +
+    '            return false;\n' +
+    '        }\n' +
+    '        std::vector<std::uint64_t> loads(split, 0);\n' +
+    '        buckets[0].push_back(anchor_idx);\n' +
+    '        loads[0] = static_cast<std::uint64_t>(chunks[anchor_idx].size()) +\n' +
+    '                   static_cast<std::uint64_t>(support_text.size());\n' +
+    '        std::vector<std::size_t> items;\n' +
+    '        items.reserve(order.size());\n' +
+    '        for (const std::size_t idx : order) {\n' +
+    '            if (idx != anchor_idx) items.push_back(idx);\n' +
+    '        }\n' +
+    '        std::stable_sort(items.begin(), items.end(), [&](std::size_t a, std::size_t b) {\n' +
+    '            if (chunks[a].size() != chunks[b].size()) return chunks[a].size() > chunks[b].size();\n' +
+    '            return components[a].root < components[b].root;\n' +
+    '        });\n' +
+    '        for (const std::size_t idx : items) {\n' +
+    '            std::size_t best = 0;\n' +
+    '            for (std::size_t b = 1; b < split; ++b) {\n' +
+    '                if (loads[b] < loads[best]) best = b;\n' +
+    '            }\n' +
+    '            buckets[best].push_back(idx);\n' +
+    '            loads[best] += static_cast<std::uint64_t>(chunks[idx].size());\n' +
+    '        }\n' +
+    '    } else {\n' +
+    '        std::uint64_t total = 0;\n' +
+    '        for (const std::string& c : chunks) total += static_cast<std::uint64_t>(c.size());\n' +
+    '        const std::uint64_t target = (total + split - 1) / split;\n' +
+    '        std::vector<bool> placed(order.size(), false);\n' +
+    '        for (const std::size_t idx : order) {\n' +
+    '            if (eff_selected.count(components[idx].root) == 0) continue;\n' +
+    '            buckets[0].push_back(idx);\n' +
+    '            placed[idx] = true;\n' +
+    '        }\n' +
+    '        std::size_t bi = 0;\n' +
+    '        std::uint64_t acc = 0;\n' +
+    '        for (const std::size_t idx : order) {\n' +
+    '            if (placed[idx]) continue;\n' +
+    '            const std::uint64_t sz = static_cast<std::uint64_t>(chunks[idx].size());\n' +
+    '            if (!buckets[bi].empty() && acc + sz > target && bi + 1 < split) {\n' +
+    '                ++bi;\n' +
+    '                acc = 0;\n' +
+    '            }\n' +
+    '            buckets[bi].push_back(idx);\n' +
+    '            acc += sz;\n' +
+    '        }\n' +
+    '    }\n' +
+    '    const std::string prologue = emitPrologue(closure, stats, ir_target);\n' +
+    '    parts->clear();\n' +
+    '    part_roots->clear();\n' +
+    '    for (std::size_t b = 0; b < split; ++b) {\n' +
+    '        std::vector<std::size_t> idxs = buckets[b];\n' +
+    '        \n' +
+    '        std::sort(idxs.begin(), idxs.end());\n' +
+    '        std::string body;\n' +
+    '        std::set<std::string> defined;\n' +
+    '        for (const std::size_t idx : idxs) {\n' +
+    '            body += chunks[idx];\n' +
+    '            defined.insert(genFunctionName(components[idx].root));\n' +
+    '        }\n' +
+    '        std::vector<std::uint32_t> roots;\n' +
+    '        roots.reserve(idxs.size());\n' +
+    '        for (const std::size_t idx : idxs) roots.push_back(components[idx].root);\n' +
+    '        if (split_support) {\n' +
+    '            \n' +
+    '            const bool support_part = (b == 0);\n' +
+    '            \n' +
+    '            const bool closure_mode = ir_target.proto_dabi_closure;\n' +
+    '            for (const std::size_t idx : idxs) {\n' +
+    '                const std::uint32_t root = components[idx].root;\n' +
+    '                if (eff_selected.count(root) == 0) continue;\n' +
+    '                const std::string hx = hexEa(root);\n' +
+    '                defined.insert("g_" + hx);\n' +
+    '                defined.insert("g_" + hx + "_s");\n' +
+    '                if (closure_mode) defined.insert("lift_old_" + hx);\n' +
+    '            }\n' +
+    '            if (support_part) {\n' +
+    '                defined.insert("lookup_entry");\n' +
+    '                defined.insert("lift_enter");\n' +
+    '                defined.insert("lift_call_guest_sync");\n' +
+    '                defined.insert("lift_call_guest_sync_present");\n' +
+    '                for (const std::uint32_t slot : structure.shim_shell_slots) {\n' +
+    '                    defined.insert(shimShellName(slot));\n' +
+    '                }\n' +
+    '            }\n' +
+    '            std::string scan_body = stripIrLineComments(body);\n' +
+    '            if (support_part) scan_body += stripIrLineComments(support_text);\n' +
+    '            std::string decls;\n' +
+    '            std::set<std::string> declared;\n' +
+    '            auto addDecl = [&](const std::string& name, const std::string& line) {\n' +
+    '                if (defined.count(name) != 0) return;\n' +
+    '                if (!declared.insert(name).second) return;\n' +
+    '                decls += line;\n' +
+    '            };\n' +
+    '            std::set<std::uint32_t> g_hexes;\n' +
+    '            auto parseHex = [](const std::string& hx) -> std::uint32_t {\n' +
+    '                char* endp = nullptr;\n' +
+    '                return static_cast<std::uint32_t>(std::strtoul(hx.c_str(), &endp, 16));\n' +
+    '            };\n' +
+    '            \n' +
+    '            {\n' +
+    '                std::set<std::string> cc_refs;\n' +
+    '                for (std::size_t pos = body.find("@lift_cc_"); pos != std::string::npos;\n' +
+    '                     pos = body.find("@lift_cc_", pos + 1)) {\n' +
+    '                    std::size_t end = pos + 9;  \n' +
+    '                    while (end < body.size() &&\n' +
+    '                           std::isxdigit(static_cast<unsigned char>(body[end])) != 0) {\n' +
+    '                        ++end;\n' +
+    '                    }\n' +
+    '                    cc_refs.insert(body.substr(pos + 1, end - pos - 1));\n' +
+    '                }\n' +
+    '                for (const std::string& name : cc_refs) {\n' +
+    '                    addDecl(name, "declare i32 @" + name + "(ptr, ptr, i32)\\n");\n' +
+    '                }\n' +
+    '            }\n' +
+    '            \n' +
+    '            {\n' +
+    '                const std::string pfx = "@lift_old_";\n' +
+    '                for (std::size_t pos = scan_body.find(pfx); pos != std::string::npos;\n' +
+    '                     pos = scan_body.find(pfx, pos + 1)) {\n' +
+    '                    const std::size_t hstart = pos + pfx.size();\n' +
+    '                    std::size_t end = hstart;\n' +
+    '                    while (end < scan_body.size() &&\n' +
+    '                           std::isxdigit(static_cast<unsigned char>(scan_body[end])) != 0) {\n' +
+    '                        ++end;\n' +
+    '                    }\n' +
+    '                    if (end == hstart) continue;\n' +
+    '                    const std::string name = "lift_old_" + scan_body.substr(hstart, end - hstart);\n' +
+    '                    addDecl(name, "declare i32 @" + name + "(ptr, ptr, i32)\\n");\n' +
+    '                }\n' +
+    '            }\n' +
+    '            \n' +
+    '            \n' +
+    '            {\n' +
+    '                for (std::size_t pos = scan_body.find("@g_"); pos != std::string::npos;\n' +
+    '                     pos = scan_body.find("@g_", pos + 1)) {\n' +
+    '                    const std::'... 8529 more characters
+  
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/tail-handoff.test.mjs:229:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '{\n    if (stats == nullptr || unsupported == nullptr || parts == nullptr || part_roots == nullptr)\n        return false;\n    if (split == 0) split = 1;\n    if (components.empty()) {\n        parts->assign(split, std::string());\n        part_roots->assign(split, std::vector<std::uint32_t>());\n        return true;\n    }\n    if (split > components.size()) split = components.size();\n    \n    \n    \n    std::vector<std::string> chunks;\n    std::set<std::uint32_t> eff_selected;\n    if (!emitBodies(components, entry_set, dropped_blocks, structure, stats, unsupported, &chunks,\n                    ir_target, split > 1, &eff_selected))\n        return false;\n    \n    \n    if (ir_target.proto_dabi_probe_only) {\n        parts->assign(split, std::string());\n        part_roots->assign(split, std::vector<std::uint32_t>());\n        return true;\n    }\n    \n    \n    if (ir_target.proto_dabi_ea != 0 && !stats->proto_dabi_mode && !ir_target.proto_dabi_skip_unsupported) {\n        std::fprintf(stderr,\n                     "emulator-lift-gen: --proto-dabi %08X matched no component root (nothing was cut)\\n",\n                     ir_target.proto_dabi_ea);\n        return false;\n    }\n    reportProtoDabiCoverage(ir_target, *stats);\n    reportProtoDabiHandoffSites(*stats);\n    reportProtoDabiTailSites(*stats);\n    \n    \n    \n    const bool split_support = split > 1 && !eff_selected.empty();\n    std::string support_text;\n    std::uint32_t support_anchor_root = 0;\n    if (split_support) {\n        support_anchor_root = *eff_selected.begin();\n        const GenComponent* anchor_comp = nullptr;\n        for (const GenComponent& c : components) {\n            if (c.root == support_anchor_root) {\n                anchor_comp = &c;\n                break;\n            }\n        }\n        if (anchor_comp == nullptr) {\n            std::fprintf(stderr,\n                         "emulator-lift-gen: split: proto-dabi selected root 0x%08X is not a component\\n",\n                         support_anchor_root);\n            return false;\n        }\n        GenIrTarget eff_target = ir_target;\n        eff_target.proto_dabi_eas = eff_selected;\n        eff_target.proto_dabi_ea = support_anchor_root;\n        eff_target.proto_dabi_closure = ir_target.proto_dabi_closure;\n        \n        std::map<std::uint32_t, BlockFlags> dummy_flags;\n        std::map<std::uint32_t, std::uint32_t> dummy_owner;\n        GenEmitStats support_stats{};\n        std::vector<GenUnsupported> support_unsupported;\n        FnEmit support(*anchor_comp, entry_set, entry_set, dropped_blocks, dummy_flags, structure,\n                       dummy_owner, &support_stats, &support_unsupported, eff_target,\n                       nullptr, nullptr, nullptr, nullptr, nullptr,\n                       true, std::string(), true,\n                       false, true);\n        support_text = support.runSupportOnly();\n        if (support.failed()) {\n            std::fprintf(stderr, "emulator-lift-gen: split: support emission failed: %s\\n",\n                         support.failWhy().c_str());\n            return false;\n        }\n    }\n    \n    \n    \n    \n    \n    \n    std::vector<std::size_t> order(components.size());\n    for (std::size_t i = 0; i < order.size(); ++i) order[i] = i;\n    std::stable_sort(order.begin(), order.end(), [&](std::size_t a, std::size_t b) {\n        return components[a].root < components[b].root;\n    });\n    std::vector<std::vector<std::size_t>> buckets(split);\n    if (split_support) {\n        std::size_t anchor_idx = components.size();\n        for (std::size_t i = 0; i < components.size(); ++i) {\n            if (components[i].root == support_anchor_root) {\n                anchor_idx = i;\n                break;\n            }\n        }\n        if (anchor_idx == components.size()) {\n            std::fprintf(stderr,\n                         "emulator-lift-gen: split: proto-dabi support anchor 0x%08X is not a component\\n",\n                         support_anchor_root);\n            return false;\n        }\n        std::vector<std::uint64_t> loads(split, 0);\n        buckets[0].push_back(anchor_idx);\n        loads[0] = static_cast<std::uint64_t>(chunks[anchor_idx].size()) +\n                   static_cast<std::uint64_t>(support_text.size());\n        std::vector<std::size_t> items;\n        items.reserve(order.size());\n        for (const std::size_t idx : order) {\n            if (idx != anchor_idx) items.push_back(idx);\n        }\n        std::stable_sort(items.begin(), items.end(), [&](std::size_t a, std::size_t b) {\n            if (chunks[a].size() != chunks[b].size()) return chunks[a].size() > chunks[b].size();\n            return components[a].root < components[b].root;\n        });\n        for (const std::size_t idx : items) {\n            std::size_t best = 0;\n            for (std::size_t b = 1; b < split; ++b) {\n                if (loads[b] < loads[best]) best = b;\n            }\n            buckets[best].push_back(idx);\n            loads[best] += static_cast<std::uint64_t>(chunks[idx].size());\n        }\n    } else {\n        std::uint64_t total = 0;\n        for (const std::string& c : chunks) total += static_cast<std::uint64_t>(c.size());\n        const std::uint64_t target = (total + split - 1) / split;\n        std::vector<bool> placed(order.size(), false);\n        for (const std::size_t idx : order) {\n            if (eff_selected.count(components[idx].root) == 0) continue;\n            buckets[0].push_back(idx);\n            placed[idx] = true;\n        }\n        std::size_t bi = 0;\n        std::uint64_t acc = 0;\n        for (const std::size_t idx : order) {\n            if (placed[idx]) continue;\n            const std::uint64_t sz = static_cast<std::uint64_t>(chunks[idx].size());\n            if (!buckets[bi].empty() && acc + sz > target && bi + 1 < split) {\n                ++bi;\n                acc = 0;\n            }\n            buckets[bi].push_back(idx);\n            acc += sz;\n        }\n    }\n    const std::string prologue = emitPrologue(closure, stats, ir_target);\n    parts->clear();\n    part_roots->clear();\n    for (std::size_t b = 0; b < split; ++b) {\n        std::vector<std::size_t> idxs = buckets[b];\n        \n        std::sort(idxs.begin(), idxs.end());\n        std::string body;\n        std::set<std::string> defined;\n        for (const std::size_t idx : idxs) {\n            body += chunks[idx];\n            defined.insert(genFunctionName(components[idx].root));\n        }\n        std::vector<std::uint32_t> roots;\n        roots.reserve(idxs.size());\n        for (const std::size_t idx : idxs) roots.push_back(components[idx].root);\n        if (split_support) {\n            \n            const bool support_part = (b == 0);\n            \n            const bool closure_mode = ir_target.proto_dabi_closure;\n            for (const std::size_t idx : idxs) {\n                const std::uint32_t root = components[idx].root;\n                if (eff_selected.count(root) == 0) continue;\n                const std::string hx = hexEa(root);\n                defined.insert("g_" + hx);\n                defined.insert("g_" + hx + "_s");\n                if (closure_mode) defined.insert("lift_old_" + hx);\n            }\n            if (support_part) {\n                defined.insert("lookup_entry");\n                defined.insert("lift_enter");\n                defined.insert("lift_call_guest_sync");\n                defined.insert("lift_call_guest_sync_present");\n                for (const std::uint32_t slot : structure.shim_shell_slots) {\n                    defined.insert(shimShellName(slot));\n                }\n            }\n            std::string scan_body = stripIrLineComments(body);\n            if (support_part) scan_body += stripIrLineComments(support_text);\n            std::string decls;\n            std::set<std::string> declared;\n            auto addDecl = [&](const std::string& name, const std::string& line) {\n                if (defined.count(name) != 0) return;\n                if (!declared.insert(name).second) return;\n                decls += line;\n            };\n            std::set<std::uint32_t> g_hexes;\n            auto parseHex = [](const std::string& hx) -> std::uint32_t {\n                char* endp = nullptr;\n                return static_cast<std::uint32_t>(std::strtoul(hx.c_str(), &endp, 16));\n            };\n            \n            {\n                std::set<std::string> cc_refs;\n                for (std::size_t pos = body.find("@lift_cc_"); pos != std::string::npos;\n                     pos = body.find("@lift_cc_", pos + 1)) {\n                    std::size_t end = pos + 9;  \n                    while (end < body.size() &&\n                           std::isxdigit(static_cast<unsigned char>(body[end])) != 0) {\n                        ++end;\n                    }\n                    cc_refs.insert(body.substr(pos + 1, end - pos - 1));\n                }\n                for (const std::string& name : cc_refs) {\n                    addDecl(name, "declare i32 @" + name + "(ptr, ptr, i32)\\n");\n                }\n            }\n            \n            {\n                const std::string pfx = "@lift_old_";\n                for (std::size_t pos = scan_body.find(pfx); pos != std::string::npos;\n                     pos = scan_body.find(pfx, pos + 1)) {\n                    const std::size_t hstart = pos + pfx.size();\n                    std::size_t end = hstart;\n                    while (end < scan_body.size() &&\n                           std::isxdigit(static_cast<unsigned char>(scan_body[end])) != 0) {\n                        ++end;\n                    }\n                    if (end == hstart) continue;\n                    const std::string name = "lift_old_" + scan_body.substr(hstart, end - hstart);\n                    addDecl(name, "declare i32 @" + name + "(ptr, ptr, i32)\\n");\n                }\n            }\n            \n            \n            {\n                for (std::size_t pos = scan_body.find("@g_"); pos != std::string::npos;\n                     pos = scan_body.find("@g_", pos + 1)) {\n                    const std::'... 8529 more characters,
+    expected: /@lift_cc_/,
+    operator: 'doesNotMatch',
+    diff: 'simple'
+  }
+
+test at tools/test/tail-handoff.test.mjs:267:1
+✖ S3：U 例外尾转复用 @lift_call_guest(@u_<owner>)，detail 按 BAIL/HANDOFF 打包；D 非 root 走停站点 (0.259208ms)
+  AssertionError [ERR_ASSERTION]: The input did not match the regular expression /genUEntryName\(owner\)/. Input:
+  
+  '{\n' +
+    '    \n' +
+    '    \n' +
+    '    if (!dabi_closure_) {\n' +
+    '        fail("proto-dabi tail: U-ref tail transfer is only valid in closure mode");\n' +
+    '        return;\n' +
+    '    }\n' +
+    '    const auto it = owner_.find(target);\n' +
+    '    if (it == owner_.end() || it->second == 0) {\n' +
+    '        fail("proto-dabi tail: target 0x" + hexEa(target) + " has no component owner");\n' +
+    '        return;\n' +
+    '    }\n' +
+    '    const std::uint32_t owner = it->second;\n' +
+    '    if (ir_target_.proto_dabi_eas.count(target) != 0) {\n' +
+    '        fail("proto-dabi tail: target 0x" + hexEa(target) +\n' +
+    '             " is a specialized D root (must take the D-root path)");\n' +
+    '        return;\n' +
+    '    }\n' +
+    '    for (auto& g : st_gep_) g.clear();\n' +
+    '    \n' +
+    '    syncBeforeHostCall();\n' +
+    '    \n' +
+    '    const std::string r = tmp();\n' +
+    '    add(r + " = call %GuestOut @lift_call_guest(ptr %host, ptr %mem, ptr @" + genFunctionName(owner) +\n' +
+    '        ", i32 " + i32c(target) + ", i32 %ret_ea)");\n' +
+    '    const std::string st = tmp();\n' +
+    '    add(st + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutStatus));\n' +
+    '    const std::string nx = tmp();\n' +
+    '    add(nx + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutNext));\n' +
+    '    std::vector<std::string> payload;\n' +
+    '    for (int s = 0; s < kShimOutSlots; ++s) {\n' +
+    '        const std::string v = tmp();\n' +
+    '        add(v + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutSlotBase + s));\n' +
+    '        payload.push_back(v);\n' +
+    '    }\n' +
+    '    \n' +
+    '    \n' +
+    '    \n' +
+    '    {\n' +
+    '        const std::string eip_g = protoGep("%st", 36);\n' +
+    '        add("store i32 " + nx + ", ptr " + eip_g + ", align 4");\n' +
+    '    }\n' +
+    '    \n' +
+    '    const std::string is0 = tmp();\n' +
+    '    add(is0 + " = icmp eq i32 " + st + ", 0");\n' +
+    '    const std::string dt = tmp();\n' +
+    '    add(dt + " = select i1 " + is0 + ", i32 0, i32 " + nx);\n' +
+    '    const std::string o0 = tmp();\n' +
+    '    add(o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " + st + ", 0");\n' +
+    '    const std::string o1 = tmp();\n' +
+    '    add(o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + o0 + ", i32 " + dt + ", 1");\n' +
+    '    std::string out = o1;\n' +
+    '    for (int s = 0; s < kShimOutSlots; ++s) {\n' +
+    '        const std::string n = tmp();\n' +
+    '        add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + out + ", i32 " + payload[s] +\n' +
+    '            ", " + std::to_string(2 + s));\n' +
+    '        out = n;\n' +
+    '    }\n' +
+    '    add("ret %g_" + hexEa(comp_.root) + "_out " + out);\n' +
+    '    for (auto& g : st_gep_) g.clear();\n' +
+    '}'
+  
+      at TestContext.<anonymous> (file:///Users/nekosu/Documents/Projects/amayui-re/.tmp/v13-c1b/c1b-2-3/red-old/tools/test/tail-handoff.test.mjs:275:10)
+      at Test.runInAsyncScope (node:async_hooks:227:14)
+      at Test.run (node:internal/test_runner/test:1306:25)
+      at Test.processPendingSubtests (node:internal/test_runner/test:897:18)
+      at Test.postRun (node:internal/test_runner/test:1447:19)
+      at Test.run (node:internal/test_runner/test:1372:12)
+      at async Test.processPendingSubtests (node:internal/test_runner/test:897:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: '{\n    \n    \n    if (!dabi_closure_) {\n        fail("proto-dabi tail: U-ref tail transfer is only valid in closure mode");\n        return;\n    }\n    const auto it = owner_.find(target);\n    if (it == owner_.end() || it->second == 0) {\n        fail("proto-dabi tail: target 0x" + hexEa(target) + " has no component owner");\n        return;\n    }\n    const std::uint32_t owner = it->second;\n    if (ir_target_.proto_dabi_eas.count(target) != 0) {\n        fail("proto-dabi tail: target 0x" + hexEa(target) +\n             " is a specialized D root (must take the D-root path)");\n        return;\n    }\n    for (auto& g : st_gep_) g.clear();\n    \n    syncBeforeHostCall();\n    \n    const std::string r = tmp();\n    add(r + " = call %GuestOut @lift_call_guest(ptr %host, ptr %mem, ptr @" + genFunctionName(owner) +\n        ", i32 " + i32c(target) + ", i32 %ret_ea)");\n    const std::string st = tmp();\n    add(st + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutStatus));\n    const std::string nx = tmp();\n    add(nx + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutNext));\n    std::vector<std::string> payload;\n    for (int s = 0; s < kShimOutSlots; ++s) {\n        const std::string v = tmp();\n        add(v + " = extractvalue %GuestOut " + r + ", " + std::to_string(kShimOutSlotBase + s));\n        payload.push_back(v);\n    }\n    \n    \n    \n    {\n        const std::string eip_g = protoGep("%st", 36);\n        add("store i32 " + nx + ", ptr " + eip_g + ", align 4");\n    }\n    \n    const std::string is0 = tmp();\n    add(is0 + " = icmp eq i32 " + st + ", 0");\n    const std::string dt = tmp();\n    add(dt + " = select i1 " + is0 + ", i32 0, i32 " + nx);\n    const std::string o0 = tmp();\n    add(o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 " + st + ", 0");\n    const std::string o1 = tmp();\n    add(o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + o0 + ", i32 " + dt + ", 1");\n    std::string out = o1;\n    for (int s = 0; s < kShimOutSlots; ++s) {\n        const std::string n = tmp();\n        add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + out + ", i32 " + payload[s] +\n            ", " + std::to_string(2 + s));\n        out = n;\n    }\n    add("ret %g_" + hexEa(comp_.root) + "_out " + out);\n    for (auto& g : st_gep_) g.clear();\n}',
+    expected: /genUEntryName\(owner\)/,
+    operator: 'match',
+    diff: 'simple'
+  }
