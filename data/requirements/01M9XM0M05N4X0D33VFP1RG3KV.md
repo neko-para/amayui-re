@@ -8,7 +8,7 @@
 
 ## 收什么
 
-C1：Route C 的目标入口模型（host D entrance / entry 缩表 / 非 root entry 去向 / 4 个 U 例外）。设计 + 独立复审已入库：`docs/03-emulator/v13/c1-entry/`（复审 GO-with-fixes；**C1a 已完成；C1b 未实现，2026-12-16 已解锁**）。C1a（`415773cf`，`REQ-01M9XRFVJZNCS0WWZDMS8H8E7F` done）：N0=76（59 static-tail / 1 call-return / 16 jump-table）；promotion 不动点=83（7 轮）；8,414 分量 / 8,410 D roots / 168 U entries / 8,578 表行；报告 `docs/03-emulator/v13/c1-entry/c1a.md`。T0 全分量 D 目标 6,837 eligible / 1,490 skipped（8,327 分量）；当前 34,161 entries / 25,830 non-root / 5,311 multi-entry / max 242；51 已知回调 EA = 2 已 D + 49 剩余（33 eligible / 16 S5）。
+C1：Route C 的目标入口模型（host D entrance / entry 缩表 / 非 root entry 去向 / 4 个 U 例外）。设计 + 独立复审已入库：`docs/03-emulator/v13/c1-entry/`（复审 GO-with-fixes；**C1a 已完成；C1b-1 已完成（policy/诊断，`6e666146`），C1b-2+3 未实现**）。C1a（`415773cf`，`REQ-01M9XRFVJZNCS0WWZDMS8H8E7F` done）：N0=76（59 static-tail / 1 call-return / 16 jump-table）；promotion 不动点=83（7 轮）；8,414 分量 / 8,410 D roots / 168 U entries / 8,578 表行；报告 `docs/03-emulator/v13/c1-entry/c1a.md`。T0 全分量 D 目标 6,837 eligible / 1,490 skipped（8,327 分量）；当前 34,161 entries / 25,830 non-root / 5,311 multi-entry / max 242；51 已知回调 EA = 2 已 D + 49 剩余（33 eligible / 16 S5）。
 
 ## 目标模型（设计，待实现）
 
@@ -22,15 +22,17 @@ C1：Route C 的目标入口模型（host D entrance / entry 缩表 / 非 root e
 ## C1b 设计与计划（2026-12-16）
 
 - 设计增补/计划：`.tmp/v13-c1b/plan.md`；独立计划复审：`.tmp/v13-c1b/plan-review.md`（**GO-with-fixes**）。裁决落地：不 promotion、8,331 分量、外部非 root 目标生成期不 fail、运行期 `@lift_entry_miss` 响亮停并点名 EA；目标表 8,495（8,327 D roots + 168 U entries）；SEH 仍 host-pumped。
-- 批次：**C1b-1**（policy header + 名字 helper 声明 + **强制只读诊断**，不改发射）可开工；**C1b-2+C1b-3**（目标切换，同批评审）必须在 §5.5 诊断与 C2-1..7 覆盖闭合之后才落；**C1b-4** 清旧 ABI/旧符号/测试与 mutation。
+- 批次：**C1b-1**（policy header + 名字 helper 声明 + **强制只读诊断**，不改发射）**done（`6e666146`）**；**C1b-2+C1b-3**（目标切换，同批评审）必须在 C2-1..7 覆盖闭合之后才落；**C1b-4** 清旧 ABI/旧符号/测试与 mutation。
 - **§5.5 硬前置（C1b-1 必须交付，不再是“可选”）**：把 `target.call.D.Local` 13 sites / 11 distinct 拆成 `self-root` vs `local-non-root`，并列出 `call-return→Dropped` 6 个 EA；若 `local-non-root > 0`，当前 D body 没有本地 call/返回机制 ⇒ 停下请父级/用户裁决，⛔ 不能静默转成未知 EA 停站点。
 - **计划已按 plan-review 修订（2026-12-16）**；C1b-2+3 前须逐项核对：动态 call 的返回地址用**调用点 `ret`**（不是 `%ret_ea`，后者只用于动态 jmp/tail）；动态 ladder kind0 经 `@g_` 的 `%GuestRet` 必须在 status 0 时从 canonical reload 9 槽（kind1 走 `%GuestOut`）；`kSehDispatchEa = 0x7FFEF010` 是正数，SEH 哨兵要显式处理/断言；mixed 跳表现状（local case 已发；16 个 jump-table N 是 nonlocal，仍停站点）；补 `lift-emit-edges` mutation 的 `from/to`；明确目标 D 集激活方式与 `--proto-dabi*` 关系；CTest 档位按 §12.4 写（读取 `out/aot` 的 verify/closure 用例现为顶层无条件 pure 档）；补 D→U→D 多层 BAIL / `U→D @lift_d_` 合成夹具。
 
 - **C2-8 已折入 C1b（2026-12-16）**：4 个 direct-call resume 根 `0x418B90`/`0x418CC0`/`0x4344A0`/`0x441DAD` 的返回 EA 为 `0x418C93`/`0x418E00`/`0x434702`/`0x441DB6`（只有 `0x418E00` 在 data-range，其余 3 个是跳表前 align）。⛔ 不做 data-range 特例、`GenStructure` 不加信号；按本单 e 规则把外部非 root / 外部 call resume 统一编译为 `@lift_entry_miss` 停站点。C1b-2+3 的 C2 闭合门只算 C2-1..7；合成夹具须覆盖 align-return（不只是表首 data-range）。
 
+- **C1b-1 落地 / §5.5 gate（2026-12-16）**：`6e666146` 新增 `lift_entry_policy.h`（4 U 例外、2 U-seh / 2 U-hook，单一来源）、`genHostDEntryName` / `genUEntryName` / `entryNameFor`、`lift-entry-model` pure CTest；`--c1a-audit`（全分量与 1,332 control）复算 `target.call.D.Local` 13 sites / 11 distinct **全部 self-root**、`local-non-root=0`（gate PASS）；`call-return→Dropped` 6 sites / 6 distinct；默认 OFF 产物逐字节不变；独立变更复审 ACCEPT-with-fixes（entry membership API 与 known key 已修）。读数：raw 全分量 7,320/1,011（target-D 7,318/1,009，`c254420d` 后；旧 7,322/1,009 为旧读数），control 1,144/188。C1b-2+3 需更新 `entry_model.cpp` 的 `genFunctionName` 旧形状断言并扩展 `lift-entry-model`。
+
 ## 阻塞 / 未决
 
-- 无 promotion 悬念。C1b-1 可开工（plan review GO-with-fixes）；C1b-2+3 待 §5.5 诊断结果 + C2-1..7 覆盖闭合。最终生成/boot 仍依赖 C2 覆盖闭合（1,490 非例外 skip）；全分量 IR/split/30 MiB 上限未测（T0 只探针不发射）。
+- 无 promotion 悬念。C1b-1 已 done / §5.5 gate PASS；C1b-2+3 待 C2-1..7 覆盖闭合 + 同批评审。最终生成/boot 仍依赖 C2 覆盖闭合（1,490 非例外 skip）；全分量 IR/split/30 MiB 上限未测（T0 只探针不发射）。
 - C1a（diagnostic-only）已完成并独立复审 ACCEPT：`--c1a-audit` 只读诊断、默认 golden/`out/aot` 未变；旧 `candidates-uref=225` = 110 sites/13 distinct 非 root + 115 sites/50 distinct 未选中 root。C1a 报告勘误：51 回调 = 2 closure / 3 soft-jmptab / 46 soft-data（N 贡献 0）。
 
 ## 已决（2026-12-16）
