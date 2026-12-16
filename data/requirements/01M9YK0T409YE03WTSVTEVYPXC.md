@@ -24,6 +24,7 @@ v13 目标态的「补覆盖」阶段：把 T0 全分量探针下的非例外 sk
 - **C2-2 canonical（`bd263c7c`）+ rep/shld bug fix（`725fb214`）**：四站点 9 槽 spill/reload + 三门删除；全量 7,511/820、control 1,160/172 不变；43 个 cmpxchg 首因全为 lock → atomic（139→182）；ON D 集不变、bug fix 改 9 root/15 函数（max 23,854,160）。两个既有 bug 单已 done（verify CTest `proto-c2-midblock-lifted`）；语义覆盖限定到 probe/target-D 级；C2-4 仍需改 C2-2 guard 的 atomic 断言。
 - **C2-6 done（`5f36a64e`）**：D-D touched fail 删除，判据 = `loadReg` 当前值-or-fail；全量 7,561/770、control 1,175/157；D-D canonical 52/17→0；ON 1,175/157、max 24,026,732。`0x40CD10` 的 `_memcpy` 实际 D→U、intrinsic 0x4E74B0 等 C2-7；C1b 交接 guard 不锁 direct-call resume。
 - **C2-3 done（`b8fa66a8`）**：`emitProtoHaltExit` + div/idiv closure D；全量 7,667/664、control 1,204/128；div/idiv 131/37→0（106/29 eligible + 25/8 S5）；ON 1,204/128、max 24,297,956；boot/SAVE 指纹一致。D-only EFLAGS 表不改 U/OFF；C2-4/5 需同步 halt/full-flag 守卫；C2-4/5/7 仍 open。
+- **C2-4 done（`dd41d458`）**：atomic 门 closure-only + D gate/helper；全量 7,820/511、control 1,208/124；atomic 182/5→0（153/4 eligible + 29/1 S5）；实际 ON 只 +4 closure root；ON 1,208/124、max 24,315,508；U/`lift-atomic-inline` 不变。C2-5 SSE 7/2、C2-7 intrinsic 1 仍 open。
 - **C2-S5 B1 done（`465a78c3`）**：六槽入壳；ON control `1,152/180`（S5 104）、全分量 `7,470/861`（S5 435）；ON max-part `23,826,809 B`；boot-240/SAVE10 指纹一致；ON 实际调用 B1 的 4/6 槽（另 2 个等 C3）。B2–B6 待。
 - **30 MiB cap**（`39c1b7cf`）：C2 每批仍实测 `--verify-split`；超限停下交用户。
 
