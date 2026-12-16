@@ -1,0 +1,27 @@
+# C2 · D-ABI 覆盖补齐（按类：x87 / S5 槽 / div / 其余小类）
+
+- id: REQ-01M9YK0T409YE03WTSVTEVYPXC
+- type: req
+- status: doing
+- parent: REQ-01M9TJXABC4XETHZWK6X9H229J
+- tags: [emulator-lift, aot, coverage]
+
+## 收什么
+
+v13 目标态的「补覆盖」阶段：把 T0 全分量探针下的非例外 skip 分量按类别补齐（x87 / S5 槽 / div / atomic / D-D canonical / SSE·packed / 其余入口形状），每类只补通用能力、⛔ 不按 EA 开特例；目标是把目标形状的 D 覆盖闭合，为 C3 删过渡面与最终 boot/SAVE 做前置。
+
+## 现状（2026-12-16 T0 读数）
+
+- 全量 8,331 components：D eligible=6,839 / skipped=1,492；扣掉 4 个 U 例外后目标口径 6,837 / 1,490（8,327 分量）。
+- skip 直方图：S5 561 · x87 560 · atomic 139 · div/idiv 107 · cmpxchg 43 · D-D canonical 35 · packed 32 · SSE 5 · direct-call resume 4 · host hook 2 · segment 2 · closure-register 1 · intrinsic 1。
+- 与 C1/C3 关系：C1 入口模型与 C2 覆盖可并行准备；C2 闭合前目标形状不能最终生成/boot（C1b 缩表后非 D 非例外分量没有 U 体可退）。
+
+## 判据（每类子节点各自收口）
+
+- 该类在探针里的 skip 原因桶下降/归零；`eligible+skipped==requested` 且无静默丢行（读数是报告，不作永久断言）。
+- 该类通用机制的源码形状守卫 + 合成夹具（改动前红、改动后绿）；按 AGENTS §18 只跑改动面具名用例。
+- 不动的边界：`aot/closure.txt`、4 个 U 例外、回调专用根/选择清单、`--proto-dabi*` 选型语义（C3 才删）。
+
+## 子节点
+
+- 见派生（C2-x87 / C2-S5 / C2-其余 等）；子节点只收一类失效方式，不跨类打包。
