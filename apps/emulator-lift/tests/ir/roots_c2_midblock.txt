@@ -1,0 +1,26 @@
+# C2-2 lifted fixture：合成 PE 的 root（D mid-block canonical）。
+#   · 0x401000 = test ecx,ecx ; jne .B ; mov ebp,0x11223344 ; jmp .J ; .B: mov ebp,0x55667788 ;
+#                .J: cmpxchg [0x403000], edx ; jmp .N ; .N: mov edi,ebp ; ret
+#                （32 位非 lock cmpxchg；EBP 经前驱/phi 到含 invalidate 的块，下一块读 EBP）
+#   · 0x401100 = cmpxchg byte [0x403010], dl ; mov edi,ebp ; ret   （8 位，不等臂 EAX 低字节/高位保留）
+#   · 0x401200 = shl dword [0x403020], cl ; mov edi,ebp ; ret      （mem-dest shift + reg count）
+#   · 0x401300 = shld [0x403030], ecx, cl ; shrd [0x403034], ecx, cl ; mov edi,ebp ; ret
+#                （mem-dest shld/shrd + reg count；源/计数同取 ECX）
+#   · 0x401400 = test ebx,ebx ; jne .B ; mov ebp,0x88776655 ; ... ; .J: repne scasb ;
+#                jmp .N ; .N: mov edx,ebp ; test edx,edx ; ret        （_strrchr 形状：scas 后读 EBP）
+#   · 0x401600 = repne cmpsb ; mov edx,ebp ; test edx,edx ; ret    （cmps 侧 D invalidate 路径；用 F2）
+#   · 0x401700 = mov ebp,0x44332211 ; repne scasb ; mov edx,ebp ; test edx,edx ; ret
+#                （同块写 EBP → scas invalidate → 立刻读 EBP；旧 D 体的 closure register value lost 红面）
+# `0x401500`（lock cmpxchg）**不在本夹具的 roots 文件里**（本夹具不含 atomic 根）：
+#   probe 演示用 `tests/ir/roots_c2_midblock_probe.txt`（多列一个 0x401500），CMake 的
+#   `--proto-dabi` 列表也**不含**它 ⇒ 仍是 atomic 分类，本批不启用。
+# 目的：给 `emulator-lift-gen --proto-dabi 0x401000,0x401100,0x401200,0x401300,0x401400,0x401600,0x401700`
+# 一个 D mid-block invalidate 形状；root 列表 >1 ⇒ 进入 P2b closure（单 root 会走 P2a）。
+# ⛔ 不要把 0x401500 加进 `--proto-dabi`：C2-4 之前它必须被 atomic 门拒。
+0x401000
+0x401100
+0x401200
+0x401300
+0x401400
+0x401600
+0x401700

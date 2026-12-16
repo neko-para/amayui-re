@@ -1099,7 +1099,9 @@ bool computeFlagsLiveness(const std::vector<GenComponent>& comps,
 //     只 flush 当前缓存，声明的终结符根本不可达）。
 //   · `avail`（must 可用）= 正向 worklist ∩ 不动点。块中途的宿主调用 / 停机 ⇒ 出口只有
 //     `postdef`（观察点**之后**才写的槽）；块中途的 `invalidateRegs()` 合并点同样 kill
-//     （`rep/div/string/shld/cmpxchg/sse` 的缓存被清空 ⇒ 观察点之前的 def 不在出口缓存里）。
+//     （`rep/div/string/shld/cmpxchg/sse` 的缓存被清空 ⇒ 观察点之前的 def 不在出口缓存里；
+//     C2-2 起 D 体的 shld/shift/cmpxchg/string-scas-cmps 站点在 invalidate 后立刻从 canonical
+//     reload 9 槽，但本影子分析仍保守地按 kill 处理 —— 这是过近似，不是判据变更）。
 //   · `pos` = 发射序（`comp_.blocks` 升序 = EA 升序）：前驱必须先发射，phi / seed 才拿得到值。
 //   ⛔ 三个都是**整块图**不动点，不是按 EA 序单趟扫（后向边会漏）。
 // =====================================================================================
@@ -1125,8 +1127,10 @@ struct GprInsnSite {
 //         ★ 非 rep 的单元素路径 emitter **不** invalidate ⇒ 不算观察面（旧实现是过度保守）
 //     · 移位 / 循环移位 的 **mem 目的 + 寄存器计数** → `emitShiftReg`：`invalidateRegs()`
 //         ★ imm 计数走 `emitShift` 的 `writeDest`，**不** invalidate ⇒ 不算
-//     · `Shld/Shrd` 的 **mem 目的 + 寄存器计数** → `emitShldShrd`：`invalidateRegs()`
-//     · `Cmpxchg` 的 **mem 目的** → `emitCmpxchg`：`invalidateRegs()`
+//         ★ C2-2 起 D 体：分支前 9 槽全量 spill → 合并点 invalidate → 立即 reload 9 槽
+//     · `Shld/Shrd` 的 **mem 目的 + 寄存器计数** → `emitShldShrd`：`invalidateRegs()`（C2-2 同上）
+//     · `Cmpxchg` 的 **mem 目的** → `emitCmpxchg`：`invalidateRegs()`（C2-2 同上；lock 仍由原子门拒）
+//     · `Scas/Cmps` **+ rep** → `emitString`：循环前 9 槽 spill → 合并点 invalidate → reload（C2-2）
 //     · `Sse` 的 `Movdqa/Movaps` + mem → `emitSse`：对齐时 `invalidateRegs()`、不对齐 `sse_bad`
 //       → `lift_stop`
 //   ⛔ **新增 / 修改任何 `invalidateRegs()` / `lift_stop` / 宿主调用站点，必须同步改这张表**。
@@ -2462,6 +2466,16 @@ private:
     void flushRegs(std::uint8_t gpr_flush_mask = 0xFFu);
     void invalidateRegs();
     void syncBeforeHostCall();
+    // ★ C2-2：D 体 mid-block canonical 同步（**唯一一份**；调用点只在 `dabi_` 分支）。
+    //   · spillAllRegsToCanonical()：用 `loadReg` 取**当前 9 槽**（r0..r7 + EFLAGS，空缓存 ⇒ 入口值 /
+    //     前驱 phi）全量写到 `%st`。⛔ 不是只写 dirty 的 `flushRegs()`，⛔ 不是会发宿主 tick 的
+    //     `syncBeforeHostCall()`；⛔ 不清 `written_this_block_`。
+    //   · reloadAllRegsFromCanonical()：清掉 `st_gep_` 后把 9 槽从 canonical 读回 SSA cache。必须紧接在
+    //     `invalidateRegs()` 之后、该站点后续 `storeReg` / flags 写之前。
+    //   · 每个 D invalidate 站点的顺序：spill →（条件分支/循环）→ invalidate → reload；生成期用
+    //     `verifyProtoRepStoresCoverReload(..., "midblock")` 从已发射 IR 核对 spill store ⊇ reload load。
+    void spillAllRegsToCanonical();
+    void reloadAllRegsFromCanonical();
     // ---- GPR 回填过滤（`--gpr-live-flush`）----
     // 目标块可过滤 ⇒ `*kill` = "在目标入口已死"的 GPR（bit i）；不可过滤 ⇒ false（调用方用 0xFF）。
     // ⛔ §4 的 11 条否定清单（第一份实现；发射前逐条挡）。
@@ -2520,12 +2534,14 @@ private:
     // 每条被跳过的 (edge, slot)，目标块沿后继闭包第一次访问必须是 store（或宿主屏障/`ret` 之前
     // 必须已经 store）；否则 `exit 1` 并点名 EA/slot。
     void verifyGprSkipsAgainstIr();
-    // ★ D 体 rep 边界的不变量（读**已发射的 IR 文本**）：调用 `@lift_proto_rep_bulk` 前的
-    //   canonical store 槽集合必须覆盖 `st_done_*` 合并点 reload 的槽集合。⛔ 不读发射器计数器
+    // ★ D 体 mid-block canonical 同步的不变量（读**已发射的 IR 文本**）：spill 区间的 canonical
+    //   store 槽集合必须覆盖 reload 区间的 load 槽集合。`tag` 只用于报错前缀（rep / midblock）。
+    //   最初只服务 rep（`@lift_proto_rep_bulk` 前 ↔ `st_done_*` 合并点 reload，C2-2 起推广到
+    //   cmpxchg / mem-dest shift / shld-shrd / scas-cmps 的 D invalidate 站点）。⛔ 不读发射器计数器
     //   （否则删掉一条 store 语句判据不会跟着变 ⇒ 恒真）。
     void verifyProtoRepStoresCoverReload(std::uint32_t ea, std::size_t store_begin,
                                          std::size_t store_end, std::size_t load_begin,
-                                         std::size_t load_end);
+                                         std::size_t load_end, const char* tag);
     // ★ 2026-12-04：不 inline 的形态 = 生成期硬失败（`fail()` ⇒ lift-gen exit 1）。
     //   `lift_one` 已拆除；⛔ 不要再加"退回解释器"的分支。
     bool checkSupported(const Insn& in);
@@ -3089,6 +3105,31 @@ void FnEmit::syncBeforeHostCall() {
         return;
     }
     flushRegs();
+}
+
+// ★ C2-2：D 体 mid-block canonical 同步 —— 每个 D invalidate 站点紧前 spill、invalidate 后立即 reload。
+//   为什么不是 `flushRegs()`：它只写 dirty 槽；块内没脏过的槽（前驱 phi / 入口值）不会进 canonical，
+//   后续 reload 就会把它们当"当前值"再读回来 ⇒ 旧值覆盖 SSA（或下一块静默回入口值，P0-1）。
+//   为什么不清 `written_this_block_`：它是 M2 的丢失判据（`loadReg` / `dabiCommitAndReturn` 的 fail 面）。
+void FnEmit::spillAllRegsToCanonical() {
+    for (int s = 0; s < 9; ++s) {
+        const std::string g = stGep(s);
+        add("store i32 " + loadReg(s) + ", ptr " + g + ", align 4");
+        ++st_store_lines_;
+        reg_dirty_[s] = false;
+    }
+}
+
+void FnEmit::reloadAllRegsFromCanonical() {
+    // `invalidateRegs()` 已经清掉 `st_gep_`（GEP 是块内寿命）；这里重新发 GEP，逐槽 load 回 cache。
+    for (auto& g : st_gep_) g.clear();
+    for (int s = 0; s < 9; ++s) {
+        const std::string g = stGep(s);
+        const std::string v = tmp();
+        add(v + " = load i32, ptr " + g + ", align 4");
+        reg_cache_[s] = v;
+        reg_dirty_[s] = false;
+    }
 }
 
 // ---- `--gpr-live-flush`：§4 的 11 条否定清单（第一份实现）------------------------------
@@ -7081,13 +7122,30 @@ void FnEmit::emitShiftReg(const Insn& in) {
     if (in.op0().kind == OpKind::Mem) {
         const std::string id = std::to_string(label_id_++);
         const std::string yes = "sh_yes_" + id, skip = "sh_skip_" + id;
-        flushRegs();  // ★ 分支之前：脏寄存器先写回 `%st`（块内缓存跨分支不成立）
+        // ★ C2-2：D 体在分支前把**当前 9 槽**全量物化（`spillAllRegsToCanonical`）；分支里可能发
+        //   宿主调用（note_write），不能让空槽的入口值定义在 yes 分支里。非 D 仍是只写脏槽的 flushRegs。
+        const std::size_t spill_begin = body_.size();
+        if (dabi_)
+            spillAllRegsToCanonical();
+        else
+            flushRegs();  // ★ 分支之前：脏寄存器先写回 `%st`（块内缓存跨分支不成立）
+        const std::size_t spill_end = body_.size();
         add("br i1 " + c_nz + ", label %" + yes + ", label %" + skip);
         put(yes + ":\n");
         storeMemValue(in.op0().mem, r);
         add("br label %" + skip);
         put(skip + ":\n");
-        invalidateRegs();  // ★ 合并点之后（同上）
+        if (dabi_) {
+            invalidateRegs();
+            const std::size_t reload_begin = body_.size();
+            reloadAllRegsFromCanonical();
+            const std::size_t reload_end = body_.size();
+            verifyProtoRepStoresCoverReload(in.ea, spill_begin, spill_end, reload_begin, reload_end,
+                                            "midblock");
+            if (failed_) return;
+        } else {
+            invalidateRegs();  // ★ 合并点之后（同上）
+        }
     } else {
         writeDest(in.op0(), r);
     }
@@ -7476,16 +7534,18 @@ void FnEmit::emitDivIdiv(const Insn& in) {
     halt_labels_.push_back(HaltSite{halt_ovf, in.ea, sign ? static_cast<std::uint32_t>(::kLiftStopIdivOverflow) : static_cast<std::uint32_t>(::kLiftStopDivOverflow)});
 }
 
-// ★ 2026-12-14（全闭包 M4 守卫）：D 体 rep 边界的 store/reload 对称性。
+// ★ 2026-12-14（全闭包 M4 守卫）；★ C2-2 起推广到 mid-block invalidate 站点。
 //   判据（读**已发射的 IR 文本**，⛔ 不读发射器计数器）：
-//     ① `syncBeforeHostCall()` 区间（`dabi_` 下 = helper 前全 9 槽物化）里所有 `store i32 … ptr %st_slot`
-//        的槽集合；
-//     ② `st_done_*` 合并点 reload 区间里所有 `load i32, ptr %st_slot` 的槽集合；
+//     ① spill 区间（`syncBeforeHostCall()` 的 9 槽物化；或 C2-2 的 `spillAllRegsToCanonical()`）
+//        里所有 `store i32 … ptr %st_slot` 的槽集合；
+//     ② reload 区间（`st_done_*` 合并点；或 invalidate 后的 `reloadAllRegsFromCanonical()`）里
+//        所有 `load i32, ptr %st_slot` 的槽集合；
 //     要求 ① ⊇ ②。缺一个 = 合并点会从 canonical 取回旧值覆盖 SSA（M4 崩溃根因：缺 edx/ebp/eflags）。
 //   解析不到 `%st` GEP 的指针 / reload 区间为空 ⇒ 点名 fail（⛔ 不许静默当"没缺"）。
+//   `tag` 只进报错前缀（既有 rep 调用仍传 "rep" ⇒ 文案逐字不变；新站点传 "midblock"）。
 void FnEmit::verifyProtoRepStoresCoverReload(std::uint32_t ea, std::size_t store_begin,
                                              std::size_t store_end, std::size_t load_begin,
-                                             std::size_t load_end) {
+                                             std::size_t load_end, const char* tag) {
     auto trim = [](std::string s) {
         const std::size_t a = s.find_first_not_of(" \t\r\n");
         if (a == std::string::npos) return std::string();
@@ -7535,7 +7595,8 @@ void FnEmit::verifyProtoRepStoresCoverReload(std::uint32_t ea, std::size_t store
             const std::string ptr = trim(t.substr(pstart, pend == std::string::npos ? std::string::npos : pend - pstart));
             const auto it = slot_of.find(ptr);
             if (it == slot_of.end()) {
-                fail("proto-dabi rep @ 0x" + hexEa(ea) + ": " + kind + " references pointer '" + ptr +
+                fail(std::string("proto-dabi ") + tag + " @ 0x" + hexEa(ea) + ": " + kind +
+                     " references pointer '" + ptr +
                      "' that is not a %st slot GEP in this D body (guard cannot verify coverage)");
                 return mask;
             }
@@ -7548,7 +7609,9 @@ void FnEmit::verifyProtoRepStoresCoverReload(std::uint32_t ea, std::size_t store
     const std::uint16_t load_mask = collect(load_begin, load_end, false, "load");
     if (failed_) return;
     if (load_mask == 0) {
-        fail("proto-dabi rep @ 0x" + hexEa(ea) + ": guard observed no canonical reload after rep (empty reload set)");
+        const std::string where = std::string(tag) == "rep" ? "rep" : "mid-block invalidate";
+        fail(std::string("proto-dabi ") + tag + " @ 0x" + hexEa(ea) +
+             ": guard observed no canonical reload after " + where + " (empty reload set)");
         return;
     }
     const std::uint16_t missing = static_cast<std::uint16_t>(load_mask & ~store_mask);
@@ -7561,8 +7624,10 @@ void FnEmit::verifyProtoRepStoresCoverReload(std::uint32_t ea, std::size_t store
             if (!names.empty()) names += ", ";
             names += std::string(kSlotNames[s]) + "(%st+" + std::to_string(4 * s) + ")";
         }
-        fail("proto-dabi rep @ 0x" + hexEa(ea) +
-             ": canonical store set before @lift_proto_rep_bulk misses reloaded slots: " + names);
+        const std::string before =
+            std::string(tag) == "rep" ? "@lift_proto_rep_bulk" : "mid-block invalidate";
+        fail(std::string("proto-dabi ") + tag + " @ 0x" + hexEa(ea) +
+             ": canonical store set before " + before + " misses reloaded slots: " + names);
         return;
     }
 }
@@ -7792,7 +7857,7 @@ void FnEmit::emitString(const Insn& in) {
             }
             const std::size_t rep_load_end = body_.size();
             verifyProtoRepStoresCoverReload(in.ea, rep_store_begin, rep_store_end,
-                                            rep_load_begin, rep_load_end);
+                                            rep_load_begin, rep_load_end, "rep");
             if (failed_) return;
         } else {
             invalidateRegs();
@@ -7811,7 +7876,14 @@ void FnEmit::emitString(const Insn& in) {
     const std::string b_v = tmp();
     const std::string z_v = tmp();
     const std::string i_n = i_v + "_n", a_n = a_v + "_n", b_n = b_v + "_n", z_n = z_v + "_n";
-    flushRegs();  // ★ 循环之前（同上）
+    // ★ C2-2：D 体在循环前把当前 9 槽全量物化（循环体内 `loadReg(0)` 读到的是缓存值，循环不改
+    //   guest canonical）；非 D 仍是只写脏槽的 flushRegs。
+    const std::size_t spill_begin = body_.size();
+    if (dabi_)
+        spillAllRegsToCanonical();
+    else
+        flushRegs();  // ★ 循环之前（同上）
+    const std::size_t spill_end = body_.size();
     add("br label %" + pre);
     put(pre + ":\n");
     add("br label %" + head);
@@ -7848,7 +7920,19 @@ void FnEmit::emitString(const Insn& in) {
         add("br label %" + head);
     }
     put(exit + ":\n");
-    invalidateRegs();  // ★ 合并点之后（同上）
+    if (dabi_) {
+        // ★ C2-2：循环合并点 invalidate 后立即把 9 槽 reload 回 SSA cache（⛔ 放在下面 ECX/ESI/EDI
+        //   与 flags 的 store 之前）；未 spill 的 fail 面（written_this_block_）保持不动。
+        invalidateRegs();
+        const std::size_t reload_begin = body_.size();
+        reloadAllRegsFromCanonical();
+        const std::size_t reload_end = body_.size();
+        verifyProtoRepStoresCoverReload(in.ea, spill_begin, spill_end, reload_begin, reload_end,
+                                        "midblock");
+        if (failed_) return;
+    } else {
+        invalidateRegs();  // ★ 合并点之后（同上）
+    }
     const std::string i32v = tmp();
     add(i32v + " = trunc i64 " + i_v + " to i32");
     const std::string off = bin("mul", "i32", i32v, step);
@@ -7933,13 +8017,29 @@ void FnEmit::emitShldShrd(const Insn& in) {
     } else if (in.op0().kind == OpKind::Mem) {
         const std::string id = std::to_string(label_id_++);
         const std::string yes = "sx_yes_" + id, skip = "sx_skip_" + id;
-        flushRegs();  // ★ 分支之前：脏寄存器先写回 `%st`（块内缓存跨分支不成立）
+        // ★ C2-2：D 体在分支前把当前 9 槽全量物化；非 D 仍是只写脏槽的 flushRegs。
+        const std::size_t spill_begin = body_.size();
+        if (dabi_)
+            spillAllRegsToCanonical();
+        else
+            flushRegs();  // ★ 分支之前：脏寄存器先写回 `%st`（块内缓存跨分支不成立）
+        const std::size_t spill_end = body_.size();
         add("br i1 " + cond + ", label %" + yes + ", label %" + skip);
         put(yes + ":\n");
         storeMemValue(in.op0().mem, rm);
         add("br label %" + skip);
         put(skip + ":\n");
-        invalidateRegs();  // ★ 合并点之后（同上）
+        if (dabi_) {
+            invalidateRegs();
+            const std::size_t reload_begin = body_.size();
+            reloadAllRegsFromCanonical();
+            const std::size_t reload_end = body_.size();
+            verifyProtoRepStoresCoverReload(in.ea, spill_begin, spill_end, reload_begin, reload_end,
+                                            "midblock");
+            if (failed_) return;
+        } else {
+            invalidateRegs();  // ★ 合并点之后（同上）
+        }
     } else {
         writeDest(in.op0(), select1(cond, "i32", rm, dstv));
     }
@@ -7980,13 +8080,29 @@ void FnEmit::emitCmpxchg(const Insn& in) {
         // 条件写内存：用分支（⛔ 不无条件 store —— 解释器只在相等时写）
         const std::string id = std::to_string(label_id_++);
         const std::string yes = "cx_yes_" + id, skip = "cx_skip_" + id;
-        flushRegs();  // ★ 分支之前：脏寄存器先写回 `%st`（块内缓存跨分支不成立）
+        // ★ C2-2：D 体在分支前把当前 9 槽全量物化（含刚写的 EAX / flags）；非 D 仍是只写脏槽的 flushRegs。
+        const std::size_t spill_begin = body_.size();
+        if (dabi_)
+            spillAllRegsToCanonical();
+        else
+            flushRegs();  // ★ 分支之前：脏寄存器先写回 `%st`（块内缓存跨分支不成立）
+        const std::size_t spill_end = body_.size();
         add("br i1 " + eq + ", label %" + yes + ", label %" + skip);
         put(yes + ":\n");
         storeMemValue(in.op0().mem, src);
         add("br label %" + skip);
         put(skip + ":\n");
-        invalidateRegs();  // ★ 合并点之后（同上）
+        if (dabi_) {
+            invalidateRegs();
+            const std::size_t reload_begin = body_.size();
+            reloadAllRegsFromCanonical();
+            const std::size_t reload_end = body_.size();
+            verifyProtoRepStoresCoverReload(in.ea, spill_begin, spill_end, reload_begin, reload_end,
+                                            "midblock");
+            if (failed_) return;
+        } else {
+            invalidateRegs();  // ★ 合并点之后（同上）
+        }
     } else {
         writeDest(in.op0(), select1(eq, "i32", src, dstv));
     }
@@ -11266,6 +11382,9 @@ void FnEmit::finalizeProtoV1() {
 //   ★ C2-1：`Op::Packed` 与段寄存器**操作数**也不再在这里拒 —— D 状态访问由同一套按需 prelude
 //     （`cpuGep` → `noteDabiCpuUse()`）提供，读写活 `X86.xmm / X86.fpu / X86.seg`。
 //     `Op::Sse` 仍留给 C2-5（它还要 XMM state + 对齐 halt + mid-block invalidate）。
+//   ★ C2-2：mem 目的 + 寄存器计数的 shift / shld / shrd 与**非 lock** `cmpxchg [mem]` 也不再在这里拒
+//     —— 它们的 mid-block canonical 恢复由 D 发射器每个 invalidate 站点的 spill → invalidate →
+//     reload 覆盖；`lock cmpxchg` 仍由下一行 `guestAtomicKindOf` 归 atomic（C2-4）。
 //   判据 = 发射器对这条 insn 会引用 `%cpu`（逐条对照见 `.tmp/radical-aot/p2b-plan.md` §1.2）：
 //     `Op::Call`（lift_dyn / lift_cc / shim）· `Op::Sse`（cpuGep kXmm）·
 //     停机类与 Div/Idiv/原子闸（`@lift_stop`）· rep 串操作（`@lift_rep_bulk`）。
@@ -11290,22 +11409,13 @@ static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure) {
         default:
             break;
     }
-    // ★ P2b-2 / M3：mem 目的 + 寄存器计数 的移位 / 双精度移位会让块中途 `invalidateRegs()`，
-    //   live-out 值可能已被清掉 ⇒ 生成期点名（⛔ 让它落到 clang 的空 SSA 名）。
-    if (in.op == Op::Shl || in.op == Op::Shr || in.op == Op::Sar || in.op == Op::Rol ||
-        in.op == Op::Ror || in.op == Op::Rcl || in.op == Op::Rcr) {
-        if (in.op0().kind == OpKind::Mem && in.ops[1].kind == OpKind::Reg)
-            return "mem-dest shift with register count (mid-block invalidateRegs)";
-    }
-    if (in.op == Op::Shld || in.op == Op::Shrd) {
-        if (in.op0().kind == OpKind::Mem && in.ops[2].kind == OpKind::Reg)
-            return "mem-dest shld/shrd with register count (mid-block invalidateRegs)";
-    }
-    // ★ P2b-3 / M2：**非 lock** 的 `cmpxchg [mem]` 也在块中途 `flushRegs()+invalidateRegs()`
-    //   （`emitCmpxchg` 的条件写分支），而 `guestAtomicKindOf` 只认 `in.lock` / `xchg [mem]`
-    //   ⇒ review M2 的第 4 条：它必须和两条 shift 并列进 M1 扫描（闭包 = 生成期拒绝）。
-    if (in.op == Op::Cmpxchg && in.op0().kind == OpKind::Mem)
-        return "non-lock cmpxchg with memory destination (mid-block invalidateRegs)";
+    // ★ C2-2：mem 目的 + 寄存器计数的移位 / shld / shrd、以及**非 lock** 的 `cmpxchg [mem]`
+    //   不再在这里拒 —— 它们的块中途 `invalidateRegs()` 站点现在由
+    //   `spillAllRegsToCanonical()` → invalidate → `reloadAllRegsFromCanonical()` 覆盖（发射器
+    //   `emitShiftReg` / `emitShldShrd` / `emitCmpxchg` 的 D 分支，生成期同形 IR 检查见
+    //   `verifyProtoRepStoresCoverReload`）。⛔ 不要在这里按 op0 Mem 重新加门。
+    //   `guestAtomicKindOf` 的原子门仍在下一行：**lock cmpxchg [mem]** 仍归 atomic 桶（C2-4 范围），
+    //   本批不启用。
     if (guestAtomicKindOf(in, nullptr)) return "guest atomic RMW (C2 gate)";
     if (in.rep != 0 && (in.op == Op::Movs || in.op == Op::Stos || in.op == Op::Lods ||
                         in.op == Op::Scas || in.op == Op::Cmps)) {
