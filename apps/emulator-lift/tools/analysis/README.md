@@ -6,7 +6,7 @@
 
 ## 一 · 长期维护的 js 版
 
-判据：**它读的是会反复重新取证的生成物**（`lift_aot.part0*.ll` 的形状 / region 划分）⇒ 才移植；
+判据：**它读的是会反复重新取证的生成物**（`lift_aot.part*.ll` 的形状 / region 划分）⇒ 才移植；
 一次性的（S7 归因、动态日志、S1 设计复审、native 尺寸）**没有移植**，随归档一起移除（理由见 §二 处置表）。
 
 | .mjs（入库） | 算什么 | 判据 / 读数去处 |
@@ -30,7 +30,7 @@ node apps/emulator-lift/tools/analysis/region_b_model.mjs \
   --parts apps/emulator-lift/out/aot --json --out .tmp/region-b
 ```
 
-- `--parts`：8 份 `.ll` 所在目录，缺省 `apps/emulator-lift/out/aot`。**相对路径一律相对仓库根**
+- `--parts`：全部 part 的 `.ll` 所在目录，缺省 `apps/emulator-lift/out/aot`。**相对路径一律相对仓库根**
   （脚本自己向上找 `pnpm-workspace.yaml`）⇒ 在仓库根或任意子目录跑都一样，⛔ 不依赖 cwd。
 - `--json`：只打 JSON（机器读）。缺省打人类可读报告。
 - `--out`：把产物落盘（`summary.json` / `components.json` / `edges-*.csv` / `region-census-<mode>.json`）。

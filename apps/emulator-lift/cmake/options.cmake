@@ -7,8 +7,8 @@ option(LIFT_S7_RELAX_INDIRECT "S7/D4: allow units with indirect call when their 
 option(LIFT_S7_IAT "S7: resolve `call *[IAT slot]` cleanup bytes from the shim registry (build-time table)" OFF)
 
 # AOT IR 分片数：1 = 单份 `.ll`，N>1 = 按分量根 EA 升序贪心分桶（每份一条 clang -c）。
-set(LIFT_AOT_SPLIT 8 CACHE STRING
-    "How many pieces to split the AOT IR into: 1 = single-file path (today's shape); N>1 = greedy buckets over component-root EA ascending (N = 8 is the decided value)")
+set(LIFT_AOT_SPLIT 16 CACHE STRING
+    "How many pieces to split the AOT IR into: 1 = single-file path (today's shape); N>1 = greedy buckets over component-root EA ascending (N = 16 is the decided value)")
 
 # LTO 固定开启（mac / win32 / linux 都是 `-c -O2 -flto`；不再有 `LIFT_AOT_LTO` / `LIFT_AOT_LTO_ABI`）。
 # `LIFT_AOT_LTO_RUNTIME` 是唯一保留的 LTO 子开关：它只决定**整个** runtime（含 shims）是否也编 bitcode，

@@ -288,7 +288,7 @@ function listParts(dir) {
         usage(`打不开 --parts 目录：${dir}`);
     }
     return names
-        .filter((n) => /^lift_aot\.part0.*\.ll$/.test(n) && fs.statSync(path.join(dir, n)).isFile())
+        .filter((n) => /^lift_aot\.part\d+\.ll$/.test(n) && fs.statSync(path.join(dir, n)).isFile())
         .sort()
         .map((n) => path.join(dir, n));
 }
@@ -298,7 +298,7 @@ function main(argv) {
     if (opts.help) {
         process.stdout.write('用法: node apps/emulator-lift/tools/analysis/ir_census.mjs '
             + '[--parts DIR] [--json] [--out DIR]\n'
-            + '  --parts  8 份 .ll 所在目录（缺省 apps/emulator-lift/out/aot；相对仓库根）\n'
+            + '  --parts  全部 part 的 .ll 所在目录（缺省 apps/emulator-lift/out/aot；相对仓库根）\n'
             + '  --json   只打 summary 的 JSON（机器读；默认打与 python 逐字相同的摘要 + edges/liveness）\n'
             + '  --out    把 components.json / summary.json / edges-*.csv 写到这里（缺省不落盘）\n');
         return 0;
