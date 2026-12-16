@@ -1,0 +1,13 @@
+# C2-6 lifted fixture：合成 PE 的 root（D→D call live-in：canonical 触碰之后的 9 槽当前值）。
+#   · 0x401000 = A1：mov ebp,0x11223344 ; rep movsd ; call 0x401100 ; ret
+#                 （同块 rep movsd 触碰 canonical：syncBeforeHostCall 9 槽写 + st_done 9 槽 reload；
+#                  随后 call 另一个 D root B。旧生成器命中 `D-D site ... touches canonical before the call`）
+#   · 0x401100 = B：mov eax,[esp] ; mov ebx,esi ; mov edx,edi ; mov edi,ebp ; ret
+#                 （被调 D root：读 A 的 call 压入的返回地址；把收到的 ESI/EDI/EBP 写到可观察输出槽）
+#   · 0x401200 = A2：mov ebp,0x55667788 ; shl dword ptr [0x403300],cl ; call 0x401100 ; ret
+#                 （同块 C2-2 invalidate 形态之后再 call：EBP 当前值 + shl 后的 EFLAGS 必须传到 B）
+# 目的：给 `emulator-lift-gen --proto-dabi 0x401000,0x401100,0x401200` 一个 D-D call 形状；
+#       root 列表 >1 ⇒ 进入 P2b closure（单 root 会走 P2a）。
+0x401000
+0x401100
+0x401200

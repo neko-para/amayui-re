@@ -2773,10 +2773,8 @@ private:
     std::uint16_t written_this_block_ = 0;
     static_assert(sizeof(std::uint16_t) * 8 >= 9,
                   "written_this_block_ 必须覆盖 9 个槽（GPR0..7 + EFLAGS@8）");
-    // ★ P2b-3 / M3：D→D 站点前 0 canonical 的**生成期机器判据**（块内增量，见 `emitProtoCall`）。
-    std::uint64_t st_store_lines_at_block_ = 0;
-    std::uint64_t st_gep_lines_at_block_ = 0;
-    std::uint64_t st_gep_lines_ = 0;  // 本分量发出的 `%st` GEP 行数（M3 的 canonical 判据分母）
+    // ★ P2b-3 / M3 的块内 touched 计数基线已随 C2-6 删除；D→D 判据 = `loadReg` 当前值-or-fail。
+    std::uint64_t st_gep_lines_ = 0;  // 本分量发出的 `%st` GEP 行数（诊断/统计；C2-6 起不再作 D→D 判据）
     std::string v1EntryValue(int slot);
     std::string fnName() const { return fn_name_.empty() ? genFunctionName(comp_.root) : fn_name_; }
     // `%t = getelementptr i8, ptr <base>, i64 <off>`（P2b：字段同步的逐字 GEP；⛔ 不是 typed GEP）。
@@ -2982,7 +2980,7 @@ std::string FnEmit::stGep(int index) {
     if (g.empty()) {
         g = tmp();
         add(g + " = getelementptr i8, ptr %st, i64 " + std::to_string(4 * index));
-        ++st_gep_lines_;  // ★ P2b-3 / M3：canonical 访问的机器判据（D→D 站点前必须为 0 增量）
+        ++st_gep_lines_;  // 诊断/统计：本分量发出的 `%st` GEP 行数（C2-6 起不再作 D→D 门判据）
     }
     return g;
 }
@@ -5731,16 +5729,15 @@ void FnEmit::emitProtoCall(const Insn& in) {
     const std::string pair = hexEa(cur_block_ea_) + "_" + hexEa(ret);  // ★ P2b-3：确定性 label
     if (d2d) {
         // ---- D→D：返回地址写 guest 内存（SSA esp），live-in 从本站 SSA 摆参数；⛔ 不写 canonical。
-        // ★ P2b-3 / M3：站点前 0 canonical 的**生成期机器判据**（块内增量）。发射器在闭包 body 里
-        //   唯一的 canonical 访问是 commit / HANDOFF / stop / 桥；D→D 站点前出现任何一条
-        //   ⇒ 点名 fail（⛔ 只留在报告里）。
-        if (st_store_lines_ != st_store_lines_at_block_ || st_gep_lines_ != st_gep_lines_at_block_) {
-            fail("proto-dabi v1: D-D site in bb_" + hexEa(cur_block_ea_) +
-                 " touches canonical before the call (stores=" +
-                 std::to_string(st_store_lines_ - st_store_lines_at_block_) + " gep=" +
-                 std::to_string(st_gep_lines_ - st_gep_lines_at_block_) + ")");
-            return;
-        }
+        // ★ C2-6：旧判据「本块碰过 canonical（`st_store_lines_` / `st_gep_lines_` 增量 != 0）⇒ fail」
+        //   过宽：rep movs/stos 的 `syncBeforeHostCall` + `st_done` reload、C2-2 invalidate 站点的
+        //   `spillAllRegsToCanonical` → `invalidateRegs` → `reloadAllRegsFromCanonical` 都已经把 9 槽
+        //   恢复成当前 SSA；D→D 需要的正是这 9 个当前值，⛔ 不是"本块不许碰 canonical"。
+        //   新判据 = 每个 `loadReg(s)` 返回**当前值**（缓存 / 前驱 phi / 合法入口值；已 spill 的槽由
+        //   reload 回缓存），本块写过又被清掉、且未由 C2-2 reload 恢复的 true-lost 仍由 `loadReg` 的
+        //   `closure register value lost` 生成期点名 fail；`dabiCommitAndReturn` 的
+        //   `live-out value lost` / `live-out payload lost` 保留。⛔ 不要用"canonical 被碰过 ⇒ 要求
+        //   reg_cache_ 全就绪"或计数器替代：那既不必要也会漏掉合法入口值。
         pushValue(i32c(ret));
         std::string cur = "zeroinitializer";
         for (int s = 0; s < 9; ++s) {
@@ -10323,8 +10320,6 @@ void FnEmit::emitBlock(const GenBlock& block) {
     //   跨块复用一个"只在本块里定义过"的 SSA 值会用到不支配本块的值（非法 IR，且语义错）。
     seeded_ = 0;  // 块入口的作废不是"seed 丢失"（`invalidateRegs` 只在有 pending seed 时记）
     written_this_block_ = 0;  // ★ P2b-3 / M2：块内写过的槽（M2 的判据；`invalidateRegs` 不清它）
-    st_store_lines_at_block_ = st_store_lines_;  // ★ P2b-3 / M3：D→D 站点前 0 canonical 的基线
-    st_gep_lines_at_block_ = st_gep_lines_;
     invalidateRegs();
     // ★ P2b v1：specialized body 的 live-in 由 `loadReg` 惰性登记（不在这里预装 9 条 load）。
     //   原 P2a 的 9 load 是 v0b 形状；v1 只按实际读到的槽建 `%g_<F>_in` 字段。

@@ -1853,6 +1853,62 @@ add_test(NAME proto-c2-midblock-lifted COMMAND lift-proto-c2-midblock-lifted)
 set_tests_properties(proto-c2-midblock-lifted PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
+# C2-6 lifted fixture：**生成物**的 D→D call live-in（canonical 触碰之后的 9 槽当前值）。
+#   · 合成 PE（`tools/make-c2-dcall-pe.mjs`）的三个 D root：
+#       `0x401000` = A1：`mov ebp,0x11223344 ; rep movsd ; call 0x401100 ; ret`
+#         （同块 `rep movsd` 触碰 canonical：`syncBeforeHostCall` 9 槽写 + `st_done` 9 槽 reload；
+#          旧生成器在此站点命中 `D-D site in bb_401000 touches canonical before the call`）；
+#       `0x401100` = B：`mov eax,[esp] ; mov ebx,esi ; mov edx,edi ; mov edi,ebp ; ret`
+#         （被调 D root：读 A 的 call 压入的返回地址；把收到的 ESI/EDI/EBP 写进可观察输出槽）；
+#       `0x401200` = A2：`mov ebp,0x55667788 ; shl dword ptr [0x403300],cl ; call 0x401100 ; ret`
+#         （同块 C2-2 invalidate 形态之后再 call：EBP 当前值 + shl 后的 EFLAGS 必须传到 B）。
+#   · `--proto-dabi 0x401000,0x401100,0x401200`（root 数 > 1 ⇒ P2b closure）生成三个 `@g_*`；
+#     测试体断言 B 收到的 9 槽 live-in 是 A 触碰 canonical 之后的**当前值**（不是入口哨兵）、
+#     call 返回地址压栈 / B 的 ret / A/B status/ESP/EIP 正确（P0-1 的静默入口值反证）。
+#   · 缺 clang / node 时链 `tests/ir/lift_c2_dcall_stub.cpp`，测试体自己 `LIFT_SKIP(77)`；
+#     `add_test` 在**最外层**（pure 档；不依赖游戏资产 / 安装树）。
+# ★ 本块必须在 `find_program(LIFT_IR_CLANG)` / `LIFT_IR_TARGET_FLAGS` 与
+#   `find_program(NODE_EXECUTABLE)` **之后**（与 fsgs / x87 / c2-state / c2-midblock 夹具同一前提）。
+# =====================================================================================
+set(LIFT_C2_DCALL_DIR "${CMAKE_CURRENT_BINARY_DIR}/aot")
+set(LIFT_C2_DCALL_PE "${LIFT_C2_DCALL_DIR}/c2_dcall_dabi.exe")
+set(LIFT_C2_DCALL_LL "${LIFT_C2_DCALL_DIR}/c2_dcall_dabi.ll")
+set(LIFT_C2_DCALL_OBJ "${LIFT_C2_DCALL_DIR}/c2_dcall_dabi.obj")
+if(LIFT_IR_CLANG AND NODE_EXECUTABLE)
+    add_custom_command(OUTPUT "${LIFT_C2_DCALL_PE}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_C2_DCALL_DIR}"
+        COMMAND ${NODE_EXECUTABLE} "${PROJECT_SOURCE_DIR}/../../tools/make-c2-dcall-pe.mjs" "${LIFT_C2_DCALL_PE}"
+        DEPENDS "${PROJECT_SOURCE_DIR}/../../tools/make-c2-dcall-pe.mjs"
+        COMMENT "lift-proto-c2-dcall-lifted: synthetic PE (rep movsd + shl invalidate then call a D root)")
+    add_custom_command(OUTPUT "${LIFT_C2_DCALL_LL}"
+        COMMAND $<TARGET_FILE:emulator-lift-gen>
+                --exe "${LIFT_C2_DCALL_PE}"
+                --roots "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_c2_dcall.txt"
+                --out "${LIFT_C2_DCALL_LL}"
+                --no-close-calls --no-close-stores --no-close-data --no-close-jmptab
+                --proto-dabi 0x401000,0x401100,0x401200
+                --gpr-ssa --gpr-ssa-join --tick-inline
+        DEPENDS emulator-lift-gen "${LIFT_C2_DCALL_PE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_c2_dcall.txt"
+        COMMENT "lift-proto-c2-dcall-lifted: PE -> @g_401000/@g_401100/@g_401200 (--proto-dabi, P2b closure)")
+    add_custom_command(OUTPUT "${LIFT_C2_DCALL_OBJ}"
+        COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module
+                -o "${LIFT_C2_DCALL_OBJ}" "${LIFT_C2_DCALL_LL}"
+        DEPENDS "${LIFT_C2_DCALL_LL}"
+        COMMENT "lift-proto-c2-dcall-lifted: @g_401000/@g_401100/@g_401200 -> .obj (clang -c -O2)")
+    set(LIFT_C2_DCALL_SRC "${LIFT_C2_DCALL_OBJ}")
+    set(LIFT_C2_DCALL_DEFINE LIFT_C2_DCALL_LIFTED=1)
+else()
+    message(STATUS "lift-proto-c2-dcall-lifted: missing clang/node => link tests/ir/lift_c2_dcall_stub.cpp (test SKIPs 77)")
+    set(LIFT_C2_DCALL_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_c2_dcall_stub.cpp")
+    set(LIFT_C2_DCALL_DEFINE "")
+endif()
+add_executable(lift-proto-c2-dcall-lifted tests/proto_c2_dcall_lifted.cpp ${LIFT_C2_DCALL_SRC})
+target_link_libraries(lift-proto-c2-dcall-lifted PRIVATE amayui-runtime)
+target_compile_definitions(lift-proto-c2-dcall-lifted PRIVATE ${LIFT_C2_DCALL_DEFINE})
+add_test(NAME proto-c2-dcall-lifted COMMAND lift-proto-c2-dcall-lifted)
+set_tests_properties(proto-c2-dcall-lifted PROPERTIES SKIP_RETURN_CODE 77)
+
+# =====================================================================================
 # C2-S5 B1 lifted fixture：**生成物**的 6 个真实 kernel32 import 槽 → `%ShimOut` 薄壳。
 #   · 合成 PE（`tools/make-shim-pe.mjs`）有 6 个真实 import（KERNEL32.dll!GetLocaleInfoA /
 #     EnterCriticalSection / LeaveCriticalSection / SetEvent / InterlockedIncrement /
