@@ -1,6 +1,7 @@
 # C2-2 probe-only roots：合成 PE 的 13 个 D root + 1 个 lock cmpxchg root。
 # 作用：给 `emulator-lift-gen --proto-dabi 0x401500,0x401600 --proto-dabi-probe --roots <本文件>`
-# 一个 component root 列表，让 0x401500 能被分类成 `guest atomic RMW (C2 gate)`（C2-4 之前不得放行）。
+# 一个 component root 列表。C2-4 起 closure atomic 已放行（单根 `!closure` 仍归 `guest atomic RMW
+# (C2 gate)`）；本文件保持 C2-2 probe-only 口径，lock cmpxchg 的 D 化由 proto-c2-atomic-lifted 覆盖。
 # ⛔ 不是 CTest 夹具的 roots 文件（夹具用 roots_c2_midblock.txt，不含 0x401500）。
 0x401000
 0x401100

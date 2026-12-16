@@ -6,8 +6,11 @@
  * ## 它守什么
  * - `protoDabiNeedsCpuReason` 不再拒 mem-dest shift（寄存器计数）、mem-dest shld/shrd（寄存器计数）、
  *   非 lock `cmpxchg [mem]`；emit 源不得留下这三条拒因的第二套；`run()` 不得重新拒。
- * - **lock cmpxchg 仍归 atomic**：`guestAtomicKindOf` 仍在分类器里，且分类器/`run()` 不按 `Op::Cmpxchg`
- *   开小门；`src/core/guest_atomic.h` 的 `in.lock` 表仍含 `Op::Cmpxchg`。
+ * - **C2-4 已放行 closure atomic**（`protoDabiNeedsCpuReason` 的 atomic 门改为 closure-only 放行；
+ *   单根 `!closure` 仍保留原拒因）；`guestAtomicKindOf` 仍是**唯一**分类器（分类器/`run()` 不按
+ *   `Op::Cmpxchg` 开小门；`src/core/guest_atomic.h` 的 `in.lock` 表仍含 `Op::Cmpxchg`）；U 形状不变
+ *   （`emitAtomicGate` 仍发 `main || feeder` 与 U `halt_labels_`）；C2-4 的 D gate 只有一处
+ *   （`emitInsn` 开头调用 `emitAtomicGate`）。
  * - 唯一一套 `spillAllRegsToCanonical()` / `reloadAllRegsFromCanonical()`：spill 用 `loadReg` 取 9 槽
  *   （⛔ 不是只写 dirty 的 `flushRegs` / 会发宿主 tick 的 `syncBeforeHostCall`），reload 清 `st_gep_`
  *   后从 canonical 读回 cache；⛔ 不清 `written_this_block_`。
@@ -24,8 +27,8 @@
  *   · `flagsRWOf(Scas/Cmps)` 条件写带 R=W（旧 flags 在块出口仍活时不 Poison）；Shld/Shrd 的条件写
  *     与 imm 计数判据看 count 操作数（op2）；
  *   · `emitShldShrd` 的 count 读 op2、src 读 op1（imm_form / imm / reg count 都用 op2）。
- * - ⛔ 本守卫**锁定** lock cmpxchg 仍归 atomic（C2-4 移除 atomic 门时必须同步更新本守卫）；
- *   不锁定 SSE / div / C2-5 等其它未来门。
+ * - ★ C2-4 交接：本守卫只锁定 “closure atomic 已放行 + `guestAtomicKindOf` 仍是唯一分类器 +
+ *   U 形状不变 + C2-4 D gate 只有一处”；⛔ 不锁定 C2-5 SSE / C2-7 intrinsic 等其它未来门。
  *
  * ⚠ 这是**源码形状**判据（按标识符与字面量），换写法能绕过；那是一次显式改写，不是静默回归。
  * 运行期语义由 `tests/proto_c2_midblock_lifted.cpp`（合成 PE CTest `proto-c2-midblock-lifted`）验证。
@@ -159,17 +162,22 @@ test('三个 D 门已删（protoDabiNeedsCpuReason 不再拒 shift/shld/cmpxchg�
     'run() 不得重新拒 shift/shld/cmpxchg');
 });
 
-test('lock cmpxchg 仍归 atomic（未被误放行）；分类器/委托关系不变', () => {
+test('C2-4 已放行 closure atomic；guestAtomicKindOf 仍是唯一分类器；U 形状不变；D gate 只有一处', () => {
   const needsCpu = braceBody(
     code,
     'static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure) {',
   );
   assert.match(
     needsCpu,
-    /if \(guestAtomicKindOf\(in, nullptr\)\) return "guest atomic RMW \(C2 gate\)";/,
-    'atomic 门必须仍在（lock cmpxchg 由 guestAtomicKindOf 接住；C2-4 才删这行）',
+    /if \(guestAtomicKindOf\(in, nullptr\)\) return closure \? nullptr : "guest atomic RMW \(C2 gate\)";/,
+    'C2-4：atomic 门必须 closure-only 放行、!closure 保留原拒因',
   );
-  // 不按 Op::Cmpxchg 开小门：否则 lock cmpxchg 会绕过 atomic。
+  assert.doesNotMatch(
+    needsCpu,
+    /if \(guestAtomicKindOf\(in, nullptr\)\) return "guest atomic RMW \(C2 gate\)";/,
+    '不得再保留无条件 atomic 拒因（单根会半开 / 第二套门）',
+  );
+  // 不按 Op::Cmpxchg 开小门：否则 lock cmpxchg 会绕过统一分类器。
   assert.doesNotMatch(needsCpu, /Op::Cmpxchg/, '不得在 atomic 门之前/之后按 Op::Cmpxchg 单独放行');
   const dUnsupported = braceBody(code, 'std::string dabiUnsupportedReason(bool closure) const {');
   assert.doesNotMatch(dUnsupported, /Op::Cmpxchg/, 'dabiUnsupportedReason 不得按 Op::Cmpxchg 开小门');
@@ -181,8 +189,27 @@ test('lock cmpxchg 仍归 atomic（未被误放行）；分类器/委托关系�
   const atomicKind = braceBody(atomic, 'inline bool guestAtomicKindOf(const Insn& in, GuestAtomicKind* out) {');
   assert.match(atomicKind, /if \(in\.lock\)/, 'guest_atomic.h 仍按 in.lock 判原子');
   assert.match(atomicKind, /case Op::Cmpxchg:/, 'lock cmpxchg 仍必须落到 atomic 桶');
+  assert.doesNotMatch(atomic, /dabi|protoDabi|closure/i,
+    'guest_atomic.h 仍是运行时唯一分类器（⛔ 不掺 D closure 判据）');
   const run = braceBody(code, 'std::string FnEmit::run() {');
   assert.doesNotMatch(run, /Op::Cmpxchg/, 'run() 不得按 Op::Cmpxchg 放行');
+  // C2-4 的 D gate 只有一处：emitInsn 开头调用 emitAtomicGate（RMW 之前）。
+  assert.equal(
+    (code.match(/void FnEmit::emitAtomicGate\(const Insn& in\)/g) ?? []).length,
+    1,
+    'emitAtomicGate 必须恰好一份定义',
+  );
+  assert.equal(
+    (code.match(/guestAtomicKindOf\(in, nullptr\)\) emitAtomicGate\(in\);/g) ?? []).length,
+    1,
+    'emitAtomicGate 只允许在 emitInsn 的一处 atomic 分类调用点调用',
+  );
+  // U 形状不变：U 路径的 `main || feeder` 判据与 `halt_labels_` 收口仍在。
+  const gate = braceBody(code, 'void FnEmit::emitAtomicGate(const Insn& in) {');
+  assert.match(gate, /add\(either \+ " = or i8 " \+ main8 \+ ", " \+ feeder8\);/,
+    'U 形状（or i8）必须保持（lift-atomic-inline 的 mutation from 行依赖它）');
+  assert.match(gate, /halt_labels_\.push_back\(HaltSite\{halt_label, in\.ea,/,
+    'U 路径仍必须把 atomic halt 推给 halt_labels_');
 });
 
 test('唯一一套 spill/reload helper；spill 用 loadReg 取 9 槽、reload 清 GEP 后读 canonical', () => {
@@ -298,7 +325,7 @@ test('既有丢失 fail / 9 槽 live-out / EIP 语义未删', () => {
   assert.match(commit, /store i32 " \+ target \+ ", ptr " \+ eip_g/, 'EIP 写入仍是 target');
 });
 
-test('lock cmpxchg 根不进 CMake 的 --proto-dabi 列表（只在 roots 里给 probe）', () => {
+test('C2-2 夹具仍只在 probe roots 里含 lock cmpxchg 根（C2-4 已放行 closure atomic；本夹具不重排）', () => {
   assert.match(cmakeSource, /add_executable\(lift-proto-c2-midblock-lifted/, 'CMake 必须有 C2-2 夹具 target');
   assert.match(
     cmakeSource,
@@ -312,7 +339,7 @@ test('lock cmpxchg 根不进 CMake 的 --proto-dabi 列表（只在 roots 里给
   assert.doesNotMatch(
     cmakeSource.slice(listAt, listAt + 120),
     /0x401500/,
-    '--proto-dabi 列表不得含 lock cmpxchg 根 0x401500（C2-4 之前必须仍归 atomic）',
+    'C2-2 --proto-dabi 列表仍不含 lock cmpxchg 根 0x401500（C2-4 由 proto-c2-atomic-lifted 覆盖）',
   );
   assert.doesNotMatch(rootsSource, /^0x401500$/m, '夹具 roots 文件不得含 lock cmpxchg 根 0x401500');
   assert.match(rootsProbeSource, /^0x401500$/m, 'probe roots 文件必须含 0x401500（probe 才能演示 atomic skip）');

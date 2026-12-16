@@ -52,8 +52,9 @@
 //   默认路径了 —— 单指令宿主原语 `lift_one` 已拆除。发射器覆盖不到的形态 = **生成期硬失败**
 //   （`unsupportedReasonOf` 非空 ⇒ `FnEmit::fail()` ⇒ `lift-gen` exit 1），⛔ 不许退回解释器。
 //   · 曾经走它的五类 guest 原子 RMW（`lock xadd` / `lock cmpxchg` / `xchg [mem]` / `lock or` /
-//     `lock and`）现在是 **inline RMW + C2 闸**（`emitAtomicGate` → 函数尾
-//     `lift_stop(..., kLiftStopAtomic)`）；判据 = `runtime/guest_atomic.h` 的 `guestAtomicKindOf`。
+//     `lock and`）现在是 **inline RMW + C2 闸**（`emitAtomicGate`；U / 旧体 → 函数尾
+//     `lift_stop(..., kLiftStopAtomic)`，C2-4 起 D closure → inline `emitProtoHaltExit`）；
+//     判据 = `runtime/guest_atomic.h` 的 `guestAtomicKindOf`。
 //   · 其余曾走它的形态（x87 环境 / 80 位内存 / `lods` / `Rcl` / 特殊移位计数 / 非 Mem 的 `lea` /
 //     XMM 操作数 / x87 寄存器操作数 / 64·80·128 位内存）当前语料 **0 站点** ⇒ 生成期硬失败。
 //   ⛔ **控制转移**（`jmp/jcc/call/ret`）不走这条路：那些由生成器自己 inline / 回 trampoline；
@@ -180,7 +181,8 @@ std::uint8_t condBits(Cond cc) {
 // ★ 2026-12-04（REQ-01M90KQJEGZ32MG7AAQG0BEDW3 的 A 部分）：本函数**不再**为任何形态返回
 //   "退回单指令宿主原语"的通道 —— 非 nullptr = **生成期硬失败**（`FnEmit::emitInsn` 入口
 //   `fail()` ⇒ `lift-gen` exit 1）。当前语料里只有 guest 原子 RMW 曾走那条路，它们已经改成
-//   inline 发射 + C2 闸（`emitAtomicGate` → `@lift_stop(..., kLiftStopAtomic)`）。
+//   inline 发射 + C2 闸（`emitAtomicGate`；U / 旧体 → `@lift_stop(..., kLiftStopAtomic)`，
+//   C2-4 起 D closure → `emitProtoHaltExit(..., kLiftStopAtomic)`）。
 //   ⛔ 不要给某个形态重新加"deopt 到解释器"的分支：AOT 臂的执行来源只有 IR + shim（AGENTS §12.8）。
 const char* unsupportedReasonOf(const Insn& in) {
     // ★ 2026-11-15（本轮：`lift_one` 调用点 → 0）：`Op::Other` 与 `Invalid` **不走**
@@ -956,9 +958,10 @@ BlockScan backScanBlock(const GenBlock& b, std::uint8_t need_out, bool full_flag
         const Insn& in = b.insns[i];
         const FlagsRW rw = flagsRWOf(in);
         std::uint8_t r = rw.read;
-        // ★ C2-3：D closure 的 mid-block halt（div/idiv #DE 冷块）会观察**完整 EFLAGS** ⇒ 该站点
-        //   视为"读全部 6 位"；这只在 D 发射的专用活性表里打开（U / 旧体用原表，产物不变）。
-        if (full_flag_observe && (in.op == Op::Div || in.op == Op::Idiv)) r = kAllBits;
+        // ★ C2-3/C2-4：D closure 的 mid-block halt（div/idiv #DE、atomic 闸冷块）会观察**完整
+        //   EFLAGS** ⇒ 该站点视为"读全部 6 位"；这只在 D 发射的专用活性表里打开（U / 旧体用原表，
+        //   产物不变）。判据与发射侧同一份：`guestAtomicKindOf`。
+        if (full_flag_observe && (in.op == Op::Div || in.op == Op::Idiv || guestAtomicKindOf(in, nullptr))) r = kAllBits;
         if (s.fuse_from[i] >= 0) r = 0;  // 融合读者**不**从 flags 槽读任何位（§2.5）
         std::uint8_t keep = 0;
         if (rw.barrier) {
@@ -1136,8 +1139,9 @@ struct GprInsnSite {
 //   `lift_stop()`（dump `cpu.r` / `%st` 现场）或**宿主调用**（`syncBeforeHostCall()` 把 `%st`
 //   交出去）⇒ 这条指令就是块内观察点（`esc` 的 `obs_all` 语义：`ALL & ~predef` 必须物化）。
 //   ★ 表旁边逐条给出 emitter 的调用点（行号会漂，按分支描述；⛔ 不按 op 名猜）：
-//     · `guestAtomicKindOf` 命中的**原子形态** → `emitAtomicGate`：inline 闸 + 条件分支到函数尾
-//       `lift_stop(…, kLiftStopAtomic)`（块中途停机 ⇒ 观察点）
+//     · `guestAtomicKindOf` 命中的**原子形态** → `emitAtomicGate`：inline 闸 + 条件停机（块中途
+//       停机 ⇒ 观察点）；U / 旧体条件分支到函数尾 `lift_stop(…, kLiftStopAtomic)`，C2-4 起
+//       D closure 在 RMW 之前发 inline `emitProtoHaltExit(…, kLiftStopAtomic)`（`fault_commit` 不调）
 //     · `gprX87HelperOp` → `emitX87HelperCall`：宿主 `@lift_x87_sem`（读整份 `%st`）
 //     · `Call` → 宿主 `call` / shim / `lift_dyn`（continuation 的 `emitCallReturnCheck` invalidate）
 //     · `Hlt/Int3/Int/Other/Invalid` → `emitStop`：`lift_stop`
@@ -1192,8 +1196,9 @@ bool insnStopsMidBlock(const Insn& in) {
     if (in.op == Op::Sse)  // sse_bad → lift_stop
         return (in.sse == SseOp::Movdqa || in.sse == SseOp::Movaps) &&
                (in.op0().kind == OpKind::Mem || in.op1().kind == OpKind::Mem);
-    // ★ 2026-12-04：原子 RMW 的 C2 闸是**块中途的条件停机**（gate 不成立 ⇒ 函数尾
-    //   `lift_stop(kLiftStopAtomic)`）⇒ 它是观察点。判据必须与发射侧同一份：`guestAtomicKindOf`。
+    // ★ 2026-12-04：原子 RMW 的 C2 闸是**块中途的条件停机**（gate 不成立 ⇒ U / 旧体函数尾
+    //   `lift_stop(kLiftStopAtomic)`；C2-4 起 D closure 走 inline `emitProtoHaltExit`）⇒ 它是观察点。
+    //   判据必须与发射侧同一份：`guestAtomicKindOf`。
     if (guestAtomicKindOf(in, nullptr)) return true;
     return false;
 }
@@ -2565,8 +2570,9 @@ private:
     // ★ 2026-12-04：不 inline 的形态 = 生成期硬失败（`fail()` ⇒ lift-gen exit 1）。
     //   `lift_one` 已拆除；⛔ 不要再加"退回解释器"的分支。
     bool checkSupported(const Insn& in);
-    // ★ C2 原子闸：inline 的 guest 原子 RMW 前先判"主线程 / 音频 feeder"，否则跳到函数尾
-    //   `lift_stop(…, kLiftStopAtomic)`。判据与 `guestAtomicKindOf` 同一份（发射侧只用它定位站点）。
+    // ★ C2 原子闸：inline 的 guest 原子 RMW 前先判"主线程 / 音频 feeder"，否则 U / 旧体跳到函数尾
+    //   `lift_stop(…, kLiftStopAtomic)`；C2-4 起 D closure 走 inline `emitProtoHaltExit`。
+    //   判据与 `guestAtomicKindOf` 同一份（发射侧只用它定位站点）。
     void emitAtomicGate(const Insn& in);
 
     // ---- region 内 SSA 第一级（`--gpr-ssa` / `--gpr-ssa-stats`）----
@@ -6753,9 +6759,14 @@ bool FnEmit::checkSupported(const Insn& in) {
 }
 
 // ★ C2 原子闸（inline）。判据 = `guestAtomicKindOf`（`runtime/guest_atomic.h`，**唯一一份**）：
-//   主线程 / 音频 feeder 放行；其余执行流（winmm 第二上下文）**在 RMW 之前**跳到函数尾的
-//   `lift_stop(…, kLiftStopAtomic)` 冷块。⛔ 不要改成宿主调用：那会新增 declare + 每站点 flush，
-//   而且把"命中原子形态"这件事从 IR 里抹掉（本单的 IR 断言就钉在这里）。
+//   主线程 / 音频 feeder 放行；其余执行流（winmm 第二上下文）**在 RMW 之前**停。
+//   · U / 旧体：跳到函数尾的 `lift_stop(…, kLiftStopAtomic)` 冷块（`halt_labels_` 由 run() 收口）。
+//   · C2-4 D closure：失败臂走 C2-3 的 inline `emitProtoHaltExit(..., kLiftStopAtomic)`（不提交
+//     `fault_commit`、D 不 push `halt_labels_`）；成功臂继续既有 RMW 发射器。冷块要写**当前**
+//     EFLAGS ⇒ 分支前 `materialize(kAllBits)`，D 发射的活性表把原子站点视为"读全部 6 位"。
+//   两种形状都读 `HostCtx.cpu`（活 `X86`）的 `guest_thread_is_main` / `audio_feeder`：
+//   这两个 bool 在 `HostCtx.state` 40 B 活镜像之外，只能经 `cpuGep` 读活 `X86`。
+//   ⛔ 不要改成宿主调用：那会新增 declare + 每站点 flush，而且把"命中原子形态"这件事从 IR 里抹掉。
 //   形状：2×load i8（`%cpu` 的两个 bool）→ or → icmp eq 0 → br halt/ok；ok 块就是 RMW 本体。
 void FnEmit::emitAtomicGate(const Insn& in) {
     const std::string main8 = tmp();
@@ -6771,9 +6782,25 @@ void FnEmit::emitAtomicGate(const Insn& in) {
     const std::string halt_label = "ag_halt_" + id;
     add("; atomic @ " + hexEa(in.ea) + " (" + (in.mnemonic ? in.mnemonic : "?") + " / " + opName(in.op) +
         ") — inline RMW + C2 闸（winmm 第二上下文 ⇒ 响亮停）");
+    if (dabi_closure_) {
+        // ★ C2-4：失败冷块写当前 9 槽/EFLAGS。flags 槽是 lazy 的（`loadReg(8)` 只拿 base）⇒ 先物化。
+        //   D-only 活性表把原子站点视为读全部 6 位；`allow_poison` 只给仍用原表的分类探针兜底。
+        materialize(kAllBits, /*allow_poison=*/true);
+        // ★ C2-4：冷块在 branch 之后的子块里，而 `stGep` / `loadReg` 是**块内缓存**；不先 spill 的话
+        //   冷块里新建的 `%st` GEP 会被正常臂继续使用（不支配 ⇒ `opt -passes=verify` 红）。
+        //   分支前 9 槽全量落 canonical（当前 SSA 值），冷块复用同一批 GEP / 当前值；正常臂继续 RMW。
+        spillAllRegsToCanonical();
+    }
     add("br i1 " + bad + ", label %" + halt_label + ", label %" + ok_label);
-    put(ok_label + ":\n");
-    halt_labels_.push_back(HaltSite{halt_label, in.ea, static_cast<std::uint32_t>(::kLiftStopAtomic)});
+    if (dabi_closure_) {
+        // ★ C2-4：失败臂在 RMW **之前**的 D halt 冷块（`@lift_proto_stop` + 当前 9 槽/eip + status 1）；
+        //   不提交 `fault_commit`（atomic 不是 x86 fault），D 不 push `halt_labels_`。
+        emitProtoHaltExit(halt_label, in.ea, static_cast<std::uint32_t>(::kLiftStopAtomic));
+        put(ok_label + ":\n");
+    } else {
+        put(ok_label + ":\n");
+        halt_labels_.push_back(HaltSite{halt_label, in.ea, static_cast<std::uint32_t>(::kLiftStopAtomic)});
+    }
     stats_->atomic_gate_sites++;
 }
 
@@ -11545,9 +11572,11 @@ static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure) {
     //   `spillAllRegsToCanonical()` → invalidate → `reloadAllRegsFromCanonical()` 覆盖（发射器
     //   `emitShiftReg` / `emitShldShrd` / `emitCmpxchg` 的 D 分支，生成期同形 IR 检查见
     //   `verifyProtoRepStoresCoverReload`）。⛔ 不要在这里按 op0 Mem 重新加门。
-    //   `guestAtomicKindOf` 的原子门仍在下一行：**lock cmpxchg [mem]** 仍归 atomic 桶（C2-4 范围），
-    //   本批不启用。
-    if (guestAtomicKindOf(in, nullptr)) return "guest atomic RMW (C2 gate)";
+    // ★ C2-4：原子 RMW 的 D gate 改为 **closure-only 放行**（判据仍是 `guestAtomicKindOf`，唯一分类器）：
+    //   D closure 的 `emitAtomicGate` 读 `HostCtx.cpu` 的 bool、失败走 inline `emitProtoHaltExit`
+    //   （`kLiftStopAtomic`，不提交 `fault_commit`），成功臂继续既有 RMW（lock cmpxchg 走 C2-2 canonical）；
+    //   单根（`!closure`）仍保留原拒因。⛔ 不得在这里按 op / EA 另开小门（第二套 atomic 判定）。
+    if (guestAtomicKindOf(in, nullptr)) return closure ? nullptr : "guest atomic RMW (C2 gate)";
     if (in.rep != 0 && (in.op == Op::Movs || in.op == Op::Stos || in.op == Op::Lods ||
                         in.op == Op::Scas || in.op == Op::Cmps)) {
         // ★ P2b-5：闭包里的 rep 走 `@lift_proto_rep_bulk`（D-ABI 版本，canonical ↔ cpu 各 40 B）；
@@ -12206,7 +12235,8 @@ bool emitBodies(const std::vector<GenComponent>& components,
             if (proto_target.proto_dabi_eas.count(c.root) == 0) continue;
             for (const auto& bkv : c.blocks) {
                 for (const Insn& in : bkv.second.insns) {
-                    if (in.op == Op::Div || in.op == Op::Idiv) {
+                    if (in.op == Op::Div || in.op == Op::Idiv ||
+                        guestAtomicKindOf(in, nullptr)) {
                         dabi_full_flag_observe_blocks.insert(bkv.first);
                         break;
                     }

@@ -23,7 +23,8 @@
  *   否则 `loadReg(8)` 只拿 base、`#DE` 的 EFLAGS 会缺 lazy 位。
  * - ⛔ 不锁定 C2-7 intrinsic。**C2-4/C2-5 交接**：本守卫锁定 helper 的 fault_commit 映射
  *   （div/idiv/SSE 真 fault 提交；atomic 不提交），C2-4 接入 atomic 时保持该映射；D full-flag
- *   观察现在要求 div/idiv 读全 6 位（C2-5 若扩 SSE 需同步扩这条）；也不断言旧 U 体形状
+ *   观察现在要求 div/idiv 读全 6 位，C2-4 起同一条条件追加 `guestAtomicKindOf`（atomic 冷块也要
+ *   当前 EFLAGS；C2-5 若扩 SSE 需同步追加）；也不断言旧 U 体形状
  *   （它仍在 `lift_old_*` 里保留 `@lift_stop(ptr %cpu)`）。
  *
  * ⚠ 这是**源码形状**判据（按标识符与字面量），换写法能绕过；那是一次显式改写，不是静默回归。
@@ -229,7 +230,7 @@ test('D halt_labels_ 断言保留；不清 halt_labels_；D 发射专用完整 E
     'run() 的 D 体 halt 残留断言必须保留');
   assert.doesNotMatch(code, /halt_labels_\.clear\(\)/, '⛔ 不得用 clear() 静默清掉 halt_labels_');
   // D-only flags 活性：div/idiv 视为读全部 6 位；D emit 用专用表，旧 U 体仍用 block_flags。
-  // C2-5 若把 SSE 也纳入 full-flag 观察（同一条条件里加 op），本断言只要求 div/idiv 仍在条件里，
+  // C2-4 已把 atomic 追加到同一条条件、C2-5 若再加 SSE 也允许；本断言只要求 div/idiv 仍在条件里，
   // ⛔ 不做“恰好 div/idiv”的排他性锁定。
   assert.match(code, /full_flag_observe[^\n]*Op::Div[^\n]*Op::Idiv[^\n]*r = kAllBits;/,
     'D flags 活性必须把 div/idiv 当作读全部 6 位（允许未来 C2-5 在同条件追加 SSE）');

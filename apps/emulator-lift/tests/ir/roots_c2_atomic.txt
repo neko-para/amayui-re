@@ -1,0 +1,11 @@
+# C2-4 lifted fixture：合成 PE 的 root（atomic RMW D gate + RMW 前 D halt）。
+#   · 0x401000 = `lock xadd [0x00403000], esi`（EA=0x40100F）
+#   · 0x401100 = `xchg [0x00403004], esi`（EA=0x40110F）
+#   · 0x401200 = `lock cmpxchg [0x00403008], esi`（EA=0x40120F）
+#   · 0x401300 = `cmp ecx,ecx ; lock or [0x0040300C], esi`（EA=0x401311；gate 前 lazy flags）
+# 目的：给 `emulator-lift-gen --proto-dabi 0x401000,...,0x401300` 一个 D 体 atomic 形状；
+#       root 列表 >1 ⇒ 进入 P2b closure（D 的 atomic gate 只在 closure 放行）。
+0x401000
+0x401100
+0x401200
+0x401300

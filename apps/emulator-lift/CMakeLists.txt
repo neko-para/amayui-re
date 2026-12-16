@@ -1804,8 +1804,8 @@ set_tests_properties(proto-c2-state-lifted PROPERTIES SKIP_RETURN_CODE 77)
 #       `0x401C00` = `shld/shrd [mem], edx, 4`（imm-count 形态）；`0x401D00` = `test eax,eax ; shld [mem], edx, 0`
 #         （imm-count 0 早退且 flags 仍活）。
 #     PE 里另有 `0x401500` = `lock cmpxchg [mem], edx`：只在 `tests/ir/roots_c2_midblock_probe.txt`
-#     里供 probe 演示 atomic skip，**不**进夹具 roots 文件与 `--proto-dabi` 列表（C2-4 之前必须仍被
-#     atomic 门拒）。
+#     里；**不**进夹具 roots 文件与 `--proto-dabi` 列表（C2-4 起 closure atomic 已放行，单根
+#     `!closure` 仍被 atomic 门拒；lock cmpxchg 的 D 化由 `proto-c2-atomic-lifted` 覆盖）。
 #   · `--proto-dabi 0x401000,0x401100,0x401200,0x401300,0x401400,0x401600,0x401700,0x401800,0x401900,0x401A00,0x401B00,0x401C00,0x401D00`（root 数 > 1 ⇒ P2b closure）
 #     生成 13 个 `@g_*`；测试体把入口 EBP 设成与当前/前驱值不同的哨兵，断言 invalidate 后的下一块 /
 #     出口读到的都是**当前 SSA/前驱值**（P0-1 的静默入口值反证）。
@@ -1961,6 +1961,64 @@ target_link_libraries(lift-proto-c2-halt-lifted PRIVATE amayui-runtime)
 target_compile_definitions(lift-proto-c2-halt-lifted PRIVATE ${LIFT_C2_HALT_DEFINE})
 add_test(NAME proto-c2-halt-lifted COMMAND lift-proto-c2-halt-lifted)
 set_tests_properties(proto-c2-halt-lifted PROPERTIES SKIP_RETURN_CODE 77)
+
+# =====================================================================================
+# C2-4 lifted fixture：**生成物**的 atomic RMW D 化（gate closure-only + RMW 前 D halt）。
+#   · 合成 PE（`tools/make-c2-atomic-pe.mjs`）的 4 个 D root：
+#       `0x401000` = `lock xadd [0x00403000], esi`（EA=0x40100F）；
+#       `0x401100` = `xchg [0x00403004], esi`（EA=0x40110F，隐式 lock）；
+#       `0x401200` = `lock cmpxchg [0x00403008], esi`（EA=0x40120F，等/不等两臂）；
+#       `0x401300` = `cmp ecx,ecx ; lock or [0x0040300C], esi`（EA=0x401311；gate 前 lazy flags）。
+#     每个 root 在原子指令后还有 `mov edi,ebp` / `mov ebx,esi` / `ret`。
+#   · `--proto-dabi 0x401000,0x401100,0x401200,0x401300`（root 数 > 1 ⇒ P2b closure）
+#     生成 4 个 `@g_*`；D 体的 gate 读 `HostCtx.cpu` 的 `guest_thread_is_main`/`audio_feeder`，
+#     非 main/非 feeder 在 RMW 之前走 inline `@lift_proto_stop(ptr %host, i32 EA, i32 9)`
+#     （`kLiftStopAtomic`；不提交 `fault_commit`）；main / feeder 放行并继续既有 RMW。
+#     夹具同时检查生成的 D 体 IR 形状（编译期路径 `LIFT_C2_ATOMIC_LL`）与运行期语义
+#     （RMW 前无副作用、当前 9 槽/EFLAGS、原子后 guest 指令继续/未执行、fault_state_store 不增）。
+#   · 缺 clang / node 时链 `tests/ir/lift_c2_atomic_stub.cpp`，测试体自己 `LIFT_SKIP(77)`；
+#     `add_test` 在**最外层**（pure 档；不依赖游戏资产 / 安装树）。
+# ★ 本块必须在 `find_program(LIFT_IR_CLANG)` / `LIFT_IR_TARGET_FLAGS` 与
+#   `find_program(NODE_EXECUTABLE)` **之后**（与 fsgs / x87 / c2-state / c2-midblock / c2-dcall /
+#   c2-halt 夹具同一前提）。
+# =====================================================================================
+set(LIFT_C2_ATOMIC_DIR "${CMAKE_CURRENT_BINARY_DIR}/aot")
+set(LIFT_C2_ATOMIC_PE "${LIFT_C2_ATOMIC_DIR}/c2_atomic_dabi.exe")
+set(LIFT_C2_ATOMIC_LL "${LIFT_C2_ATOMIC_DIR}/c2_atomic_dabi.ll")
+set(LIFT_C2_ATOMIC_OBJ "${LIFT_C2_ATOMIC_DIR}/c2_atomic_dabi.obj")
+if(LIFT_IR_CLANG AND NODE_EXECUTABLE)
+    add_custom_command(OUTPUT "${LIFT_C2_ATOMIC_PE}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_C2_ATOMIC_DIR}"
+        COMMAND ${NODE_EXECUTABLE} "${PROJECT_SOURCE_DIR}/../../tools/make-c2-atomic-pe.mjs" "${LIFT_C2_ATOMIC_PE}"
+        DEPENDS "${PROJECT_SOURCE_DIR}/../../tools/make-c2-atomic-pe.mjs"
+        COMMENT "lift-proto-c2-atomic-lifted: synthetic PE (lock xadd/xchg/lock cmpxchg/lock or roots)")
+    add_custom_command(OUTPUT "${LIFT_C2_ATOMIC_LL}"
+        COMMAND $<TARGET_FILE:emulator-lift-gen>
+                --exe "${LIFT_C2_ATOMIC_PE}"
+                --roots "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_c2_atomic.txt"
+                --out "${LIFT_C2_ATOMIC_LL}"
+                --no-close-calls --no-close-stores --no-close-data --no-close-jmptab
+                --proto-dabi 0x401000,0x401100,0x401200,0x401300
+                --gpr-ssa --gpr-ssa-join --tick-inline
+        DEPENDS emulator-lift-gen "${LIFT_C2_ATOMIC_PE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_c2_atomic.txt"
+        COMMENT "lift-proto-c2-atomic-lifted: PE -> @g_401000..@g_401300 (--proto-dabi, P2b closure)")
+    add_custom_command(OUTPUT "${LIFT_C2_ATOMIC_OBJ}"
+        COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module
+                -o "${LIFT_C2_ATOMIC_OBJ}" "${LIFT_C2_ATOMIC_LL}"
+        DEPENDS "${LIFT_C2_ATOMIC_LL}"
+        COMMENT "lift-proto-c2-atomic-lifted: @g_401000..@g_401300 -> .obj (clang -c -O2)")
+    set(LIFT_C2_ATOMIC_SRC "${LIFT_C2_ATOMIC_OBJ}")
+    set(LIFT_C2_ATOMIC_DEFINE LIFT_C2_ATOMIC_LIFTED=1 LIFT_C2_ATOMIC_LL="${LIFT_C2_ATOMIC_LL}")
+else()
+    message(STATUS "lift-proto-c2-atomic-lifted: missing clang/node => link tests/ir/lift_c2_atomic_stub.cpp (test SKIPs 77)")
+    set(LIFT_C2_ATOMIC_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_c2_atomic_stub.cpp")
+    set(LIFT_C2_ATOMIC_DEFINE "")
+endif()
+add_executable(lift-proto-c2-atomic-lifted tests/proto_c2_atomic_lifted.cpp ${LIFT_C2_ATOMIC_SRC})
+target_link_libraries(lift-proto-c2-atomic-lifted PRIVATE amayui-runtime)
+target_compile_definitions(lift-proto-c2-atomic-lifted PRIVATE ${LIFT_C2_ATOMIC_DEFINE})
+add_test(NAME proto-c2-atomic-lifted COMMAND lift-proto-c2-atomic-lifted)
+set_tests_properties(proto-c2-atomic-lifted PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
 # C2-S5 B1 lifted fixture：**生成物**的 6 个真实 kernel32 import 槽 → `%ShimOut` 薄壳。
