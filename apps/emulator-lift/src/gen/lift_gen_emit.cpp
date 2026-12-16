@@ -1255,6 +1255,27 @@ bool gprInternalTarget(const GenComponent& comp, std::uint32_t t,
     return true;
 }
 
+// ★ C2-x87（verifier 根因）：发射器遇到停机类指令（`Hlt/Int3/Int/Other/Invalid`）会 `emitStop`
+//   就地收尾（D closure 是 `emitProtoStop` 的 `ret`；U 体是 `@lift_stop` + `ret`），**不会**
+//   再发声明后继边。`genBlockEdges` 只看块尾控制流 ⇒ 含停机 op 的块（即使块尾声明了
+//   jmp / fallthrough）不向 SSA 图贡献边；`preds_`/`succs_` 必须与发射器一致。
+//   判据只有这一份（S3 候选扫描 / buildSsaGraph 共用；⛔ 不要各处各写一份停机 op 列表）。
+static bool blockHasStopOp(const GenBlock& block) {
+    for (const Insn& in : block.insns) {
+        switch (in.op) {
+            case Op::Hlt:
+            case Op::Int3:
+            case Op::Int:
+            case Op::Other:
+            case Op::Invalid:
+                return true;
+            default:
+                break;
+        }
+    }
+    return false;
+}
+
 bool computeGprLiveness(const std::vector<GenComponent>& comps,
                         const std::set<std::uint32_t>& entries,
                         const std::set<std::uint32_t>& dropped, const GenStructure& structure,
@@ -11533,6 +11554,12 @@ static std::set<std::uint64_t> computeProtoTailCycleSites(
         for (const auto& bkv : comp.blocks) {
             const GenBlock& b = bkv.second;
             if (b.insns.empty()) continue;
+            // ★ C2-x87（既有 S3 站点账的修正）：闭包 D 体里的停机类指令经 `emitStop` →
+            //   `emitProtoStop` 就地 `ret`，**不会**发 fallthrough / 控制流边。候选扫描若仍按
+            //   块尾指令计边，`proto_tail_uref_sites != proto_tail_candidates_uref` 会硬红
+            //   （x87 放行后 `_cos` 的 `movlpd` = Op::Other 首次暴露；⛔ 不是 x87 语义）。
+            //   判据 = 发射器同一组停机 op（与 buildSsaGraph 共用 `blockHasStopOp`）。
+            if (blockHasStopOp(b)) continue;
             const Insn& last = b.insns.back();
             struct Cand {
                 std::uint32_t ea;
