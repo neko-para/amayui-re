@@ -373,7 +373,8 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //   `invokePrepared` ⇒ 9 槽 / ESP cleanup / `LastError` / EFLAGS 语义一致。写 guest 内存
     //   是**允许面**（同一个 `fn`；S0/S2 先例；见上方判据 ④ 的历史注记）。
     // ⚠ B1 只加这 6 个槽；B2a 的逐槽审计与入单见下；B2b 见再下方（B2 余 `CreateFontIndirectA`
-    //   因 B5b / 壳 SEH 出口未定而排除）；B3 见再下方（已另做）；B4 / B5 / B6 仍未做。
+    //   因 B5b / 壳 SEH 出口未定而排除）；B3 见再下方（已另做）；B4 见再下方（已另做）；
+    //   B5 / B6 仍未做。
     if (m == "kernel32" && n == "getlocaleinfoa") return true;
     if (m == "kernel32" && n == "entercriticalsection") return true;
     if (m == "kernel32" && n == "leavecriticalsection") return true;
@@ -640,6 +641,62 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     if (m == "ole32" && n == "cofreeunusedlibraries") return true;
     if (m == "shlwapi" && n == "pathremovefilespeca") return true;
     if (m == "imagehlp" && n == "makesuredirectorypathexists") return true;
+    // -----------------------------------------------------------------------------------
+    // ★ AOT v13 / C2-S5 B4（`REQ-01M9YK4RE57BMQ0KWMVCJY5J92`）：TSV `batch == B4` 的
+    //   **36 个 stub 槽整批入壳**（`.tmp/v13-c2/s5-b4/b4-list.tsv`，36 个不同槽 / 0 重复；
+    //   逐槽审计与清单见 `.tmp/v13-c2/s5-b4-impl.md`）。与 B1/B2a/B2b/B3 同判据：
+    //   **均 `addStub` 且 `fn != nullptr`** / `Conv::Stdcall` / `fastShimFor` = None / 不在
+    //   `kTakeControlImports` / 不设 `call.take_control` / 不调 guest 回调 / 不依赖
+    //   `GuestCallStack`（`addStub` 的 SCOPE no-op 与壳是**同一个** `fn`；写 guest 内存 /
+    //   `LastError` 由该 `fn` 与壳不拦截保证，见上方判据 ④ 的历史注记）。
+    //   · `imm32!ImmAssociateContext` 是**条件 trap**：`hIMC == 0` 返回 NULL，`hIMC != 0`
+    //     `trapUnimplemented` 硬停；壳调同一个 `fn`，trap 语义不变（⛔ 不改 trap / `stop_why`）。
+    //   · WINMM 的 mci / mixer / joy 与 MF / MFPlat / EVR / DXVA2 是 SCOPE §1 延期 no-op 或
+    //     `E_FAIL + 空输出`（`addStub`）；`MFInvokeCallback` 只是返回 S_OK 的 stub（没有异步
+    //     结果），不调 guest 回调；`PropVariantClear` / OLEAUT32 的 `#7/#8/#9` 也是 no-op stub。
+    //   · `user32!GetMenu` / `SetMenu` 与 `advapi32!Reg*` 是 no-op / 假值 stub（SCOPE §1）；
+    //     无 `hostThreadGate` / `guestAtomicGate` / `shimAbort` / SEH / Redirect。
+    //   · 本批**不含** B2 剩余 `CreateFontIndirectA`（等 B5b / 壳 SEH 出口）、B5a
+    //     （`EnumSystemLocalesA` / `D3DXLoadMeshHierarchyFromXInMemory`）、B5b（`RaiseException` /
+    //     `RtlUnwind`）、B6 的 `fn == nullptr` SCOPE trap 槽，也不含 `EnumFontFamiliesExA`
+    //     （B2a）；B4 无 `take_control` / 无异步 guest 上下文。
+    //   ⛔ 本批只加这 36 个槽；B2 余 `CreateFontIndirectA` / B5 / B6 不在本批。
+    if (m == "imm32" && n == "immassociatecontext") return true;
+    if (m == "winmm" && n == "mcigeterrorstringa") return true;
+    if (m == "winmm" && n == "mcisendcommanda") return true;
+    if (m == "winmm" && n == "mixerclose") return true;
+    if (m == "winmm" && n == "mixersetcontroldetails") return true;
+    if (m == "winmm" && n == "mixeropen") return true;
+    if (m == "winmm" && n == "joygetposex") return true;
+    if (m == "winmm" && n == "joygetdevcapsa") return true;
+    if (m == "winmm" && n == "joygetnumdevs") return true;
+    if (m == "winmm" && n == "mcisendstringa") return true;
+    if (m == "dxva2" && n == "dxva2createdirect3ddevicemanager9") return true;
+    if (m == "evr" && n == "mfcreatevideosamplefromsurface") return true;
+    if (m == "mf" && n == "mfcreatetopologynode") return true;
+    if (m == "mf" && n == "mfgetservice") return true;
+    if (m == "mf" && n == "mfcreatevideorendereractivate") return true;
+    if (m == "mf" && n == "mfcreateaudiorendereractivate") return true;
+    if (m == "mf" && n == "mfcreatetopology") return true;
+    if (m == "mf" && n == "mfcreatemediasession") return true;
+    if (m == "mf" && n == "mfcreatesourceresolver") return true;
+    if (m == "mfplat" && n == "mfinvokecallback") return true;
+    if (m == "mfplat" && n == "mfcreateasyncresult") return true;
+    if (m == "mfplat" && n == "mfcreateattributes") return true;
+    if (m == "mfplat" && n == "mfshutdown") return true;
+    if (m == "mfplat" && n == "mfstartup") return true;
+    if (m == "mfplat" && n == "mfcreatemediatype") return true;
+    if (m == "user32" && n == "getmenu") return true;
+    if (m == "user32" && n == "setmenu") return true;
+    if (m == "advapi32" && n == "regqueryvalueexa") return true;
+    if (m == "advapi32" && n == "regopenkeyexa") return true;
+    if (m == "advapi32" && n == "regenumvaluea") return true;
+    if (m == "advapi32" && n == "regsetvalueexa") return true;
+    if (m == "advapi32" && n == "regcreatekeyexa") return true;
+    if (m == "ole32" && n == "propvariantclear") return true;
+    if (m == "oleaut32" && n == "#8") return true;
+    if (m == "oleaut32" && n == "#7") return true;
+    if (m == "oleaut32" && n == "#9") return true;
     return false;
 }
 
