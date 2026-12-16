@@ -14,7 +14,7 @@
 - `Normal`：按 `r.eax == 0` 停止 / 非 0 继续，保持 **API 返回值 = 最后一次回调 EAX**；只有 `Normal` 的“停止/完成”出口才 `free(lf_ea)` + `free(tm_ea)`。
 - 结构不可用（`guestSyncAvailable() == false` 或 `guestSyncSentinel` 返回 0）：**原样走旧 `calls->start` / resume 路径**（OFF / 无桩页 / 测试夹具）。
 - 已取得哨兵后：`Stop` / `Seh` / `Redirect` / `Bail` 按 S4b 的 outcome 表上行；`Unavailable`（取得哨兵后的运行期前置失败）**响亮停**，⛔ 不静默回退旧路。
-- 不改 `callGuestSync` ABI、不改 closure / 根 / 选中集、不改 `kTakeControlImports`；建议**不**把 `gdi32!EnumFontFamiliesExA` 加入 `shimShellMigrated`（理由见 §“待父级裁决”）。
+- 不改 `callGuestSync` ABI、不改 closure / 根 / 选中集、不改 `kTakeControlImports`；建议**不**把 `gdi32!EnumFontFamiliesExA` 加入 `shimShellMigrated`（理由见 §“待父级裁决”）。（历史句；2026-12-16 C2-S5 B2a 后该槽已入 `shimShellMigrated`。）
 
 范围：`gdi32_font.cpp` 的同步循环 + 一个纯 C++ fake-seam 测试（建议加进现有 `tests/sync_call.cpp`）+ 注释；无生成物形状改变。
 
@@ -50,7 +50,7 @@
    - 静态画像 `.tmp/v13-s4b/fsgs_profile.json` 的 `root=0x0045F6C0` 条目（约 `:4093`）显示 x87/sse/div/atomic/seg/shiftmem/indirectCall **全为 0**，只有 3 个 fs:0 站点。
    - 该函数体（`.lst:150252-151088`）除 `EnumFontFamiliesExA` 外还调用 `CreateFontIndirectA` / `SelectObject` / `GetGlyphOutlineA` / `DeleteObject` 等 GDI 导入（`.lst` 函数体内的 `call` 列表）。
    - **推断（未实测）**：U1 去掉 fs/gs 后，`0x45F6C0` 在 D-ABI 探针里会撞上 `S5: call site`（首先很可能是 `0x45F767` 的 `EnumFontFamiliesExA` 槽；即使补了它，后面还有 `CreateFontIndirectA` 等 GDI 槽未入壳），因此它很可能仍是 skip、仍由 U 体执行，从而 **U2 生产者的调用点仍在 U 体**。需 U1 的 ON 生成日志确认 `<待核>`。
-3. `gdi32!EnumFontFamiliesExA` 当前在 `kTakeControlImports`（`src/gen/lift_iat.cpp:51-62`，注释“guest 回调”），不在 `shimShellMigrated`（`src/gen/lift_iat.h:169-350` 的清单里没有 gdi32 字体槽）；S4b 只加了 WndProc 家族 6 槽（`lift_iat.h:328-349`）。`lift_iat.h:162-164,333-334` 的注释仍写着 `EnumFontFamiliesExA`“还没迁同步”。这是注释现状，不是行为判据。
+3. `gdi32!EnumFontFamiliesExA` 当前在 `kTakeControlImports`（`src/gen/lift_iat.cpp:51-62`，注释“guest 回调”），不在 `shimShellMigrated`（`src/gen/lift_iat.h:169-350` 的清单里没有 gdi32 字体槽）；S4b 只加了 WndProc 家族 6 槽（`lift_iat.h:328-349`）。（历史句；2026-12-16 C2-S5 B2a 后该槽已入 `shimShellMigrated`。）`lift_iat.h:162-164,333-334` 的注释仍写着 `EnumFontFamiliesExA`“还没迁同步”。这是注释现状，不是行为判据。
 
 ### C. 生产者当前实现（`src/win32-shim/gdi32_font.cpp`，当前 HEAD）
 
@@ -370,7 +370,7 @@ SAVE10（指纹，非 A/B；命令同 `impl.md` §3.6，私有 `--appdata` 预�
 ## 风险 / `<待核>` / 需要父级裁决的点
 
 1. **U1 前置（硬阻塞）**：`0x45EAC0` 必须在 D-ABI specialized 且 `@lookup_entry(0x45EAC0).kind==0`；否则 U2 第一次回调即 `@lift_proto_sync_not_dabi` => `Stop` + `[sync-call] ⛔ EA 0045EAC0`，boot 不会到 frames 240。U2 不得扩大根/选中集来绕过。`<待核>`：U1 的 ON 生成日志（`le_hit_45EAC0`、`skip 0x45EAC0` 消失）。
-2. **0x45F6C0 与 shell 槽（需父级裁决）**：当前唯一调用点 `0x45F767` 在 `0x45F6C0`（fs/gs skip）。U1 后它大概率仍 skip（首先撞 `S5: call site`，且后续还有 `CreateFontIndirectA` 等未入壳 GDI 槽），于是生产者由 **U 体**调用；同步回调仍能工作。**建议 U2 不把 `gdi32!EnumFontFamiliesExA` 加入 `shimShellMigrated`**：
+2. **0x45F6C0 与 shell 槽（需父级裁决）**：当前唯一调用点 `0x45F767` 在 `0x45F6C0`（fs/gs skip）。U1 后它大概率仍 skip（首先撞 `S5: call site`，且后续还有 `CreateFontIndirectA` 等未入壳 GDI 槽），于是生产者由 **U 体**调用；同步回调仍能工作。**建议 U2 不把 `gdi32!EnumFontFamiliesExA` 加入 `shimShellMigrated`**（历史句；2026-12-16 C2-S5 B2a 后该槽已入 `shimShellMigrated`）：
    - 只加它不能解锁 `0x45F6C0`（后面还有 GDI 槽未入壳），只会改变 skip 原因/读数；
    - 加它会在 `lift_iat.h` 产生功能改动，可能连带解锁/改变 U 体与 D 体的选择，超出 U2 “只迁 producer”范围；
    - 若未来把 `0x45F6C0` 的整批 GDI 槽入壳，届时可另行裁决把 `EnumFontFamiliesExA` 入壳（Normal 已不 take_control，资格满足）。
@@ -390,7 +390,7 @@ SAVE10（指纹，非 A/B；命令同 `impl.md` §3.6，私有 `--appdata` 预�
 
 | # | 问题 | 推荐 |
 |---|---|---|
-| 1 | U2 是否把 `gdi32!EnumFontFamiliesExA` 加入 `shimShellMigrated`？ | **否**（当前调用点在 U 体；只加它不解锁 `0x45F6C0`，会改 skip/读数；留作后续 D 覆盖扩面单独裁） |
+| 1 | U2 是否把 `gdi32!EnumFontFamiliesExA` 加入 `shimShellMigrated`？ | **否**（当前调用点在 U 体；只加它不解锁 `0x45F6C0`，会改 skip/读数；留作后续 D 覆盖扩面单独裁）。（历史裁决；2026-12-16 C2-S5 B2a 后该槽已入 `shimShellMigrated`） |
 | 2 | 是否接受 S4b 同形的 Stop 现场差异（弹参 + `ret_ea`）？ | **接受**（与 S4b 一致；boot/SAVE 指纹不触及） |
 | 3 | 非 Normal（Stop/Seh/Redirect/Bail/Unavailable）不 free `lf/tm`？ | **接受**（保持旧续延净效果；Stop 为终态） |
 | 4 | `cpu.calls==nullptr` 是否拆成“旧路 abort / 同步路 Unavailable 响亮停”？ | **拆**（与 S4b 一致、可测 post-sentinel Unavailable；OFF/结构不可用仍走旧路 abort） |
@@ -419,7 +419,7 @@ SAVE10（指纹，非 A/B；命令同 `impl.md` §3.6，私有 `--appdata` 预�
 ### 注释 / 一致性（非功能，建议同提交）
 
 3. `E:\Projects\amayui-re-dev\apps\emulator-lift\src\gen\lift_iat.h`
-   - `:162-164` 与 `:333-334` 的“其余回调生产者还没迁同步 / EnumFontFamiliesExA 不在本清单”注释改为：`EnumFontFamiliesExA` 正常路已同步（旧路 fallback 保留），但**仍不在 `shimShellMigrated`**（其唯一调用点在 U 体；若未来入壳另行裁决）。**不改** `shimShellMigrated` 的返回语句；**不改** `kTakeControlImports`（`src/gen/lift_iat.cpp:51-62`）。
+   - `:162-164` 与 `:333-334` 的“其余回调生产者还没迁同步 / EnumFontFamiliesExA 不在本清单”注释改为：`EnumFontFamiliesExA` 正常路已同步（旧路 fallback 保留），但**仍不在 `shimShellMigrated`**（其唯一调用点在 U 体；若未来入壳另行裁决）。（历史句；2026-12-16 C2-S5 B2a 后该槽已入 `shimShellMigrated`。）**不改** `shimShellMigrated` 的返回语句；**不改** `kTakeControlImports`（`src/gen/lift_iat.cpp:51-62`）。
 4. 可选注释：`tests/gdi.cpp:24-27`（旧路用例说明）、`src/aot/aot_run.cpp:20`（旧续延注释）——若父级不希望扩大 diff 可不动，但避免留下与 U2 相反的“唯一/没有同步”陈述。
 
 ### 明确不改

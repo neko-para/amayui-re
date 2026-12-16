@@ -164,15 +164,17 @@ inline std::string normalizeModule(std::string_view m) {
 //      可以像普通壳槽一样入单（见下面 S4b 段）；OFF / 结构不可用时 shim 仍走旧
 //      `GuestCallStack` 路径（fallback 保留），而 OFF 没有 D 体 / 壳，本清单只影响 ON 的 D 体。
 //   ★ U2 起：`EnumFontFamiliesExA` 的**正常路**也已迁同步调用（`gdi32_font.cpp` 的宿主循环；
-//      旧 `GuestCallStack` 仅作 OFF / 无哨兵 fallback），但它**仍不在**本清单：唯一调用点
-//      `0x45F6C0` 的 D 体还有未入壳的 GDI 槽（调用方仍在 U 体）⇒ 只加这一槽不解锁调用方，只会
-//      改 skip 读数；是否入壳留作后续单独裁决。
+//      旧 `GuestCallStack` 仅作 OFF / 无哨兵 fallback）；**B2a（2026-12-16）已入本清单**
+//      （ON 有哨兵 ⇒ D 壳走 Normal）。`0x45F6C0` 仍因同函数其它未入壳 GDI 槽留在 U 体，
+//      本批只改壳清单 / D 覆盖，不解锁该调用方（见 `.tmp/v13-c2/s5-b2a-impl.md`）。
 //   ⛔ 其余回调生产者（`kTakeControlImports` 的 EnumSystemLocalesA / RaiseException / RtlUnwind）
 //      还没迁同步，壳的 HANDOFF 语义会改掉那条续接形状。
 //   ★ 2026-12-14 裁决：旧的"快速路径排除"不再是入单判据。`shim_shell_slots` 是 **D 体**壳清单，
 //      `clock_direct_sites` / `peek_direct_imports` 是 **U 体**直呼叶子（`lift_gen.cpp` 的两处
 //      构造与本清单独立）⇒ 把 `timeGetTime` 加进壳清单**不改** `clock_fast` / `peek_fast`。
-//      `PeekMessageA` 本轮不加：`0x4B92F0` 的函数里没有它的站点（将来有 D 体站点同理逐槽入单）。
+//      `PeekMessageA`：**B2a（2026-12-16）已入本清单**（D 体站点）；`fastShimFor` = PeekDirect 的
+//      U 体直呼叶子集合与 `clock_direct_sites` / `peek_direct_imports` 构造**不变**；`0x4B92F0`
+//      当时无站点只是 2026-12-14 的说明，入单按 D 体实际站点逐槽决定。
 inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     const std::string m = shim_shell_detail::normalizeModule(module);
     const std::string n = shim_shell_detail::lower(name);
@@ -337,9 +339,9 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //   是 S4a）：Normal 直接返回、`call.take_control=false`，异常族按 S4a 同形上行 ⇒ 可以像
     //   普通壳槽一样进 `%ShimOut` 壳。OFF / 没有生成物时 shim 仍走旧 `GuestCallStack` 路径
     //   （fallback 保留），但 OFF 没有 D 体 / 壳 ⇒ 本清单只影响 ON 的 D 体站点。
-    //   ⛔ 不是"回调生产者全部可入壳"：`kTakeControlImports` 里其余 4 项仍不进本清单——
+    //   ⛔ 不是"回调生产者全部可入壳"：`kTakeControlImports` 里其余 3 项仍不进本清单——
     //      EnumSystemLocalesA / RaiseException / RtlUnwind 还没迁同步；EnumFontFamiliesExA（U2 起
-    //      正常路已同步）因唯一调用点 `0x45F6C0` 仍在 U 体、入壳不解锁调用方而暂不入（见上）。
+    //      正常路已同步）已在 B2a（2026-12-16）入单：ON 有哨兵 ⇒ Normal，旧 fallback 留 OFF/无哨兵。
     //   ⛔ `kTakeControlImports` 名单与 `IatModel::modelled=false` 不动（异常族仍可能 take_control）。
     //   · user32!CreateWindowExA（stdcall/12，槽 0x0051D35C）：0x4BA5CF；WM_CREATE 同步回调。
     if (m == "user32" && n == "createwindowexa") return true;
@@ -370,13 +372,72 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //   `kTakeControlImports` / 不调 guest 回调 / 不依赖 `GuestCallStack`；壳与 U 体最终都走
     //   `invokePrepared` ⇒ 9 槽 / ESP cleanup / `LastError` / EFLAGS 语义一致。写 guest 内存
     //   是**允许面**（同一个 `fn`；S0/S2 先例；见上方判据 ④ 的历史注记）。
-    // ⚠ 本批只加这 6 个槽；B2+ 的槽仍逐槽核实（`take_control` / `fn` / fast / 回调）后再入单。
+    // ⚠ B1 只加这 6 个槽；B2a 的逐槽审计与入单见下（B2b / B3 / B4 / B5 / B6 仍未做）。
     if (m == "kernel32" && n == "getlocaleinfoa") return true;
     if (m == "kernel32" && n == "entercriticalsection") return true;
     if (m == "kernel32" && n == "leavecriticalsection") return true;
     if (m == "kernel32" && n == "setevent") return true;
     if (m == "kernel32" && n == "interlockedincrement") return true;
     if (m == "kernel32" && n == "interlockeddecrement") return true;
+    // -----------------------------------------------------------------------------------
+    // ★ AOT v13 / C2-S5 B2a（`REQ-01M9YK4RE57BMQ0KWMVCJY5J92`）：44 槽 = B2 行里全部
+    //   `first_blocker_callreg_roots > 0` 的 22 行（含 `PeekMessageA`）+ `EnumFontFamiliesExA` +
+    //   TSV 顺序前 21 个 `callreg == 0` 且非 `EnumFontFamiliesExA` 的 B2 行；清单 / 逐槽证据见
+    //   `.tmp/v13-c2/s5-b2a-impl.md`。与 B1 同判据：`add`（`fn != nullptr`）/ `Conv::Stdcall` /
+    //   不在 `kTakeControlImports`（除 `EnumFontFamiliesExA`）/ 无同步 guest 回调 / 不依赖调用方
+    //   `GuestCallStack` / 不设 `call.take_control`（除 `EnumFontFamiliesExA` 的非 Normal 出口）。
+    //   · `PeekMessageA`：`fastShimFor` = PeekDirect（**U 体**直呼叶子）；本批不改 `fastShimFor` /
+    //     `clock_direct_sites` / `peek_direct_imports` 的构造，D 壳只覆盖 D 体站点。
+    //   · `EnumFontFamiliesExA`：`kTakeControlImports` 名单不动；U2 同步正常路（ON 有哨兵）⇒
+    //     D 壳按 Normal 返回；旧 `GuestCallStack` + `take_control` 只在 OFF / 无哨兵 fallback。
+    //   · `timeSetEvent`：TimeProc 由 winmm 服务线程的独立 `WinmmContext` 异步执行，不在本
+    //     shim 调用的 continuation 上；shim 本身不设 `take_control`、不用调用方 `GuestCallStack`。
+    //   · 写 guest 内存 / sret / `LastError` 由同一个 `fn` 与壳不拦截保证（见判据 ④ 历史注记）。
+    //   ⛔ 本批只加这 44 个槽；B2b 余 44 / B3 / B4 / B5 / B6 不在本批。
+    if (m == "kernel32" && n == "globalalloc") return true;
+    if (m == "kernel32" && n == "writefile") return true;
+    if (m == "kernel32" && n == "initializecriticalsection") return true;
+    if (m == "kernel32" && n == "deletecriticalsection") return true;
+    if (m == "kernel32" && n == "closehandle") return true;
+    if (m == "kernel32" && n == "waitformultipleobjects") return true;
+    if (m == "kernel32" && n == "sleep") return true;
+    if (m == "kernel32" && n == "getversionexa") return true;
+    if (m == "kernel32" && n == "movefilea") return true;
+    if (m == "kernel32" && n == "copyfilea") return true;
+    if (m == "kernel32" && n == "initializecriticalsectionandspincount") return true;
+    if (m == "kernel32" && n == "setfileattributesa") return true;
+    if (m == "kernel32" && n == "getcurrentprocess") return true;
+    if (m == "kernel32" && n == "gettickcount") return true;
+    if (m == "kernel32" && n == "interlockedflushslist") return true;
+    if (m == "user32" && n == "getasynckeystate") return true;
+    if (m == "user32" && n == "getparent") return true;
+    if (m == "user32" && n == "peekmessagea") return true;
+    if (m == "user32" && n == "systemparametersinfoa") return true;
+    if (m == "gdi32" && n == "deleteobject") return true;
+    if (m == "gdi32" && n == "selectobject") return true;
+    if (m == "gdi32" && n == "createellipticrgnindirect") return true;
+    if (m == "gdi32" && n == "enumfontfamiliesexa") return true;
+    if (m == "winmm" && n == "timesetevent") return true;
+    if (m == "winmm" && n == "mmioclose") return true;
+    if (m == "winmm" && n == "mmioread") return true;
+    if (m == "winmm" && n == "mmioopena") return true;
+    if (m == "winmm" && n == "timekillevent") return true;
+    if (m == "kernel32" && n == "getlocaleinfow") return true;
+    if (m == "kernel32" && n == "heapsize") return true;
+    if (m == "kernel32" && n == "setunhandledexceptionfilter") return true;
+    if (m == "kernel32" && n == "tlsfree") return true;
+    if (m == "kernel32" && n == "tlssetvalue") return true;
+    if (m == "kernel32" && n == "tlsalloc") return true;
+    if (m == "kernel32" && n == "heapcreate") return true;
+    if (m == "kernel32" && n == "createfilew") return true;
+    if (m == "kernel32" && n == "sleepex") return true;
+    if (m == "kernel32" && n == "writeconsolew") return true;
+    if (m == "kernel32" && n == "findfirstfilea") return true;
+    if (m == "kernel32" && n == "localalloc") return true;
+    if (m == "kernel32" && n == "resetevent") return true;
+    if (m == "kernel32" && n == "getlasterror") return true;
+    if (m == "kernel32" && n == "createthread") return true;
+    if (m == "kernel32" && n == "localfree") return true;
     return false;
 }
 
