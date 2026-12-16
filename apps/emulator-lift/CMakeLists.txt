@@ -2185,6 +2185,59 @@ add_test(NAME proto-shim-shell COMMAND lift-proto-shim-shell)
 set_tests_properties(proto-shim-shell PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
+# C2-S5 B6 lifted fixture：**生成物**的 7 个 `fn == nullptr` SCOPE trap 槽 → `%ShimOut` 薄壳。
+#   · 合成 PE（`tools/make-shim-unimplemented-pe.mjs`）有 7 个真实 import（KERNEL32.dll 的
+#     CreateProcessA / ExitThread / FreeLibraryAndExitThread / CreateTimerQueue /
+#     CreateTimerQueueTimer / DeleteTimerQueueTimer + d3d9.dll 的 Direct3DCreate9Ex）+
+#     7 个 root（各 `call [IAT 槽] ; ret`，槽 EA 0x4020A0..0x4020B4 / 0x4020D0）。
+#   · `lift-gen --proto-dabi 0x401000,...,0x401600` 必须因 `shimShellMigrated` 命中 7 槽而
+#     生成 7 个 `@shim_p0_*` 壳；只留任意一个未入清单 ⇒ 生成期 S5 硬红（构建该 target 失败）。
+#   · 运行期 7 个 root 都走壳的 `def == nullptr || fn == nullptr` 分支：stderr 必须点
+#     `def->module!def->name`；`stop_why` 仍固定为 `"unimplemented import"`（⛔ 不改）。
+#   · 缺 clang / node 时链 `tests/ir/lift_shim_unimplemented_stub.cpp`，测试体自己
+#     `LIFT_SKIP(77)`；`add_test` 在**最外层**（pure 档；不依赖游戏资产 / 安装树）。
+# ★ 本块必须在 `find_program(LIFT_IR_CLANG)` / `LIFT_IR_TARGET_FLAGS` 与
+#   `find_program(NODE_EXECUTABLE)` **之后**（与 fsgs / x87 / shim-shell 夹具同一前提）。
+# =====================================================================================
+set(LIFT_SHIM_UNIMPLEMENTED_DIR "${CMAKE_CURRENT_BINARY_DIR}/aot")
+set(LIFT_SHIM_UNIMPLEMENTED_PE "${LIFT_SHIM_UNIMPLEMENTED_DIR}/shim_unimplemented_dabi.exe")
+set(LIFT_SHIM_UNIMPLEMENTED_LL "${LIFT_SHIM_UNIMPLEMENTED_DIR}/shim_unimplemented_dabi.ll")
+set(LIFT_SHIM_UNIMPLEMENTED_OBJ "${LIFT_SHIM_UNIMPLEMENTED_DIR}/shim_unimplemented_dabi.obj")
+if(LIFT_IR_CLANG AND NODE_EXECUTABLE)
+    add_custom_command(OUTPUT "${LIFT_SHIM_UNIMPLEMENTED_PE}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_SHIM_UNIMPLEMENTED_DIR}"
+        COMMAND ${NODE_EXECUTABLE} "${PROJECT_SOURCE_DIR}/../../tools/make-shim-unimplemented-pe.mjs" "${LIFT_SHIM_UNIMPLEMENTED_PE}"
+        DEPENDS "${PROJECT_SOURCE_DIR}/../../tools/make-shim-unimplemented-pe.mjs"
+        COMMENT "lift-proto-shim-unimplemented: synthetic PE (7 SCOPE-trap import slots + call-slot roots)")
+    add_custom_command(OUTPUT "${LIFT_SHIM_UNIMPLEMENTED_LL}"
+        COMMAND $<TARGET_FILE:emulator-lift-gen>
+                --exe "${LIFT_SHIM_UNIMPLEMENTED_PE}"
+                --roots "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_shim_unimplemented.txt"
+                --out "${LIFT_SHIM_UNIMPLEMENTED_LL}"
+                --no-close-calls --no-close-stores --no-close-data --no-close-jmptab
+                --proto-dabi 0x401000,0x401100,0x401200,0x401300,0x401400,0x401500,0x401600
+                --gpr-ssa --gpr-ssa-join --tick-inline
+        DEPENDS emulator-lift-gen "${LIFT_SHIM_UNIMPLEMENTED_PE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_shim_unimplemented.txt"
+        COMMENT "lift-proto-shim-unimplemented: PE -> 7 @shim_p0_* shells (B6 allowlist)")
+    add_custom_command(OUTPUT "${LIFT_SHIM_UNIMPLEMENTED_OBJ}"
+        COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module
+                -o "${LIFT_SHIM_UNIMPLEMENTED_OBJ}" "${LIFT_SHIM_UNIMPLEMENTED_LL}"
+        DEPENDS "${LIFT_SHIM_UNIMPLEMENTED_LL}"
+        COMMENT "lift-proto-shim-unimplemented: @shim_p0_* shells -> .obj (clang -c -O2)")
+    set(LIFT_SHIM_UNIMPLEMENTED_SRC "${LIFT_SHIM_UNIMPLEMENTED_OBJ}")
+    set(LIFT_SHIM_UNIMPLEMENTED_DEFINE LIFT_SHIM_UNIMPLEMENTED_LIFTED=1)
+else()
+    message(STATUS "lift-proto-shim-unimplemented: missing clang/node => link tests/ir/lift_shim_unimplemented_stub.cpp (test SKIPs 77)")
+    set(LIFT_SHIM_UNIMPLEMENTED_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_shim_unimplemented_stub.cpp")
+    set(LIFT_SHIM_UNIMPLEMENTED_DEFINE "")
+endif()
+add_executable(lift-proto-shim-unimplemented tests/proto_shim_unimplemented.cpp ${LIFT_SHIM_UNIMPLEMENTED_SRC})
+target_link_libraries(lift-proto-shim-unimplemented PRIVATE amayui-runtime)
+target_compile_definitions(lift-proto-shim-unimplemented PRIVATE ${LIFT_SHIM_UNIMPLEMENTED_DEFINE})
+add_test(NAME proto-shim-unimplemented-loud COMMAND lift-proto-shim-unimplemented)
+set_tests_properties(proto-shim-unimplemented-loud PROPERTIES SKIP_RETURN_CODE 77)
+
+# =====================================================================================
 # guest 原子 RMW 的 **inline + C2 闸** 的纯 IR 断言（`lift-atomic-inline`）
 # ★ 判据（红了意味着什么）：`tests/ir/ops_roots.txt` 里这些站点的生成 IR 里，原子 RMW
 #   必须是**内联**的（不出现 `call @lift_*` 形式的外挂），且 C2 闸只在该出现的地方出现。

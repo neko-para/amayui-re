@@ -1,0 +1,16 @@
+# C2-S5 B6 lifted fixture：合成 PE 的 7 个 root（各 `call [IAT 槽] ; ret`）。
+#   · 0x401000 = call [0x4020A0] (KERNEL32!CreateProcessA)             ; ret
+#   · 0x401100 = call [0x4020A4] (KERNEL32!ExitThread)                 ; ret
+#   · 0x401200 = call [0x4020A8] (KERNEL32!FreeLibraryAndExitThread)   ; ret
+#   · 0x401300 = call [0x4020AC] (KERNEL32!CreateTimerQueue)           ; ret
+#   · 0x401400 = call [0x4020B0] (KERNEL32!CreateTimerQueueTimer)      ; ret
+#   · 0x401500 = call [0x4020B4] (KERNEL32!DeleteTimerQueueTimer)      ; ret
+#   · 0x401600 = call [0x4020D0] (d3d9!Direct3DCreate9Ex)              ; ret
+# ⛔ 必须整批 7 个 root：只留任意一个未入 `shimShellMigrated` ⇒ 生成期 S5 硬红。
+0x401000
+0x401100
+0x401200
+0x401300
+0x401400
+0x401500
+0x401600

@@ -374,7 +374,7 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //   是**允许面**（同一个 `fn`；S0/S2 先例；见上方判据 ④ 的历史注记）。
     // ⚠ B1 只加这 6 个槽；B2a 的逐槽审计与入单见下；B2b 见再下方（B2 余 `CreateFontIndirectA`
     //   因 B5b / 壳 SEH 出口未定而排除）；B3 见再下方（已另做）；B4 见再下方（已另做）；
-    //   B5 / B6 仍未做。
+    //   B6 见最下方（已另做）；B5a / B5b 仍未做。
     if (m == "kernel32" && n == "getlocaleinfoa") return true;
     if (m == "kernel32" && n == "entercriticalsection") return true;
     if (m == "kernel32" && n == "leavecriticalsection") return true;
@@ -697,6 +697,32 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     if (m == "oleaut32" && n == "#8") return true;
     if (m == "oleaut32" && n == "#7") return true;
     if (m == "oleaut32" && n == "#9") return true;
+    // -----------------------------------------------------------------------------------
+    // ★ AOT v13 / C2-S5 B6（`REQ-01M9YK4RE57BMQ0KWMVCJY5J92`）：TSV `batch == B6` 的
+    //   **7 个 `addUnimplemented`（`fn == nullptr`）SCOPE trap 槽整批入壳**
+    //   （`.tmp/v13-c2/s5-b6/b6-list.tsv`：7 个不同槽 / 0 重复；逐槽审计与清单见
+    //   `.tmp/v13-c2/s5-b6-impl.md`）。与 B1–B4 的**唯一差别是 `fn == nullptr`**：
+    //   7 个槽均 `addUnimplemented` / `Conv::Stdcall` / `argc == 0` / `fastShimFor` = None /
+    //   不在 `kTakeControlImports` / 无 `take_control` / 无 guest 回调 / 无 SEH / 无异步
+    //   guest 上下文；执行到 = `invokeByIdOutcome` 之前走**同一个** `trapUnimplemented`
+    //   响亮停（`stop_kind = Trap` / `stop_why = "unimplemented import"`），不是成功路径。
+    //   · `lift_proto_shim_shell` 的 `def == nullptr || fn == nullptr` 分支已改为把 **def 的真实
+    //     module/name** 传给 `trapUnimplemented`（`def == nullptr` 保留 `(lift)` 诊断），
+    //     `stop_why` / `stop_kind` 字面量与分类语义**不变**（`tests/user32_window.cpp` 的既有
+    //     `imm32!ImmAssociateContext` 断言依赖同一字面量）；不改 `ShimDef` / 不加回传通道。
+    //   · 本批**不含** B2 剩余 `CreateFontIndirectA`（等 B5b / 壳 SEH 出口）、B5a
+    //     （`EnumSystemLocalesA` / `D3DXLoadMeshHierarchyFromXInMemory`）、B5b（`RaiseException` /
+    //     `RtlUnwind`）。显式清单的删除 / `shim_shell_slots == import_slots` 结构守卫属 C3，
+    //     本批不做（⛔ 不加 `shimShellMigrated` 成员数 shape guard）。
+    //   · kernel32!CreateProcessA / CreateTimerQueue / CreateTimerQueueTimer /
+    //     DeleteTimerQueueTimer / ExitThread / FreeLibraryAndExitThread；d3d9!Direct3DCreate9Ex。
+    if (m == "d3d9" && n == "direct3dcreate9ex") return true;
+    if (m == "kernel32" && n == "createprocessa") return true;
+    if (m == "kernel32" && n == "createtimerqueuetimer") return true;
+    if (m == "kernel32" && n == "deletetimerqueuetimer") return true;
+    if (m == "kernel32" && n == "createtimerqueue") return true;
+    if (m == "kernel32" && n == "freelibraryandexitthread") return true;
+    if (m == "kernel32" && n == "exitthread") return true;
     return false;
 }
 

@@ -1402,8 +1402,14 @@ extern "C" void lift_proto_shim_shell(void* host, std::uint32_t import_index,
     const ShimDef* def = cpu.shims->byImportIndex(import_index);
     if (def == nullptr || def->fn == nullptr) {
         // 与 `liftShimCommon` / 未实现导入**同一个**响亮停（⛔ 不新增静默路径）。
+        // ★ B6：`fn == nullptr` 的 SCOPE trap 槽也入壳后，诊断必须保留 import 身份 ——
+        //   module/name 取 def 的真实登记名（`def == nullptr` 保留原 `(lift)` 诊断）。
+        //   `stop_why` 仍是 `trapUnimplemented` 的固定字面量 `"unimplemented import"`，分类仍是
+        //   `stop_kind = Trap`（⛔ 不改语义；`tests/user32_window.cpp` 的既有断言依赖该字面量）。
         const std::uint32_t ret_ea = cpu.mem->rd32(sp);
-        lift::trapUnimplemented(cpu, "(lift)", "lift_proto_shim_shell",
+        const char* trap_module = def != nullptr ? def->module.c_str() : "(lift)";
+        const char* trap_name = def != nullptr ? def->name.c_str() : "lift_proto_shim_shell";
+        lift::trapUnimplemented(cpu, trap_module, trap_name,
                                 def == nullptr ? "byImportIndex 找不到这个导入"
                                                : "登记的 fn 为空（未实现导入）",
                                 ret_ea, slot_ea);
