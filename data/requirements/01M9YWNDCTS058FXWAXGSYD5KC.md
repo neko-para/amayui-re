@@ -2,9 +2,10 @@
 
 - id: REQ-01M9YWNDCTS058FXWAXGSYD5KC
 - type: bug
-- status: open
+- status: done
 - parent: REQ-01M9YK4RVHQM9H56X7976ZQF9W
-- repro: apps/emulator-lift/src/gen/lift_gen_emit.cpp#emitShldShrd
+- verify: apps/emulator-lift/CMakeLists.txt#proto-c2-midblock-lifted
+- repro: apps/emulator-lift/tests/proto_c2_midblock_lifted.cpp#c2-midblock/shld-shrd-count4-edx-src
 - severity: S1
 - tags: [emulator-lift, aot, semantic]
 
@@ -23,5 +24,10 @@
 
 ## 备注
 
-- 本单是 C2-2 语义覆盖与 C1b all-D/boot 的前置；C2-2 canonical 代码已在 `bd263c7c` 提交，语义覆盖暂不声明。
+- 本单是 C2-2 语义覆盖与 C1b all-D/boot 的前置；已由 `725fb214` 修复。C2-2 的 mem-dest shld/shrd 语义覆盖现在可按限定范围声明（probe/target-D 级）；C2-2 canonical 在 `bd263c7c`。
 - 证据/日志：`.tmp/v13-c2/c2-2/`、`.tmp/v13-c2/c2-2-impl.md` §10；独立复审：`.tmp/v13-c2/c2-2-change-review.md`。
+
+## 修复（2026-12-16，`725fb214`）
+
+- `emitShldShrd` 的 `src=op1`、`count=op2`；`flagsWriteMaskOf`、`flagsRWOf`、`gprRWOf`、`insnInvalidatesRegs` 的计数判据同步看 `op2`。独立复审 ACCEPT：`.tmp/v13-c2/string-shld-change-review.md`。
+- `proto-c2-midblock-lifted` 13 D roots / 475 checks（src≠count reg-count、imm 4、imm 0 早退）；具体 anchors：`c2-midblock/shld-shrd-count4-edx-src`、`shld-shrd-imm-count4`、`shld-imm-count0-early-out`、`shld-shrd-count0-no-write`；源码守卫 `tools/test/dabi-c2-midblock.test.mjs`。

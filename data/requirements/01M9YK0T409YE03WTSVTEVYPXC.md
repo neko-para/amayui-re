@@ -21,7 +21,7 @@ v13 目标态的「补覆盖」阶段：把 T0 全分量探针下的非例外 sk
 - **C2-x87 done**（`09ecdfb8`；前置修复 `00083d14` / `fcadda5d` / `c254420d`；cap `39c1b7cf`）：ON split=8 `specialized=1144 skipped=188`，x87 原因桶 0；ON max-part `23,779,047 B`；boot-240 / SAVE10 指纹不变（`sync-call 18/18/0`、`60/60/0`）；OFF 已还原。
 - **C2-misc 设计复审 NO-GO**（`.tmp/v13-c2/misc-design-review.md`）：C2-1..7 修 P0/P1 后可分批；**C2-8 移出 C2-misc、折进 C1b 的外部非 root 停站点**（`GenStructure` 不加 data-range 信号）；C2 余 365 按 C2-1 → C2-2 → C2-6 → C2-3 → C2-4 → C2-5 → C2-7。C2-2/3 的 P0 已写入子单。
 - **C2-1 done（`c4b692e3`）**：Packed/segment D 门删除（共享 `%cpu` prelude 未变）；`proto-c2-state-lifted` 37 checks；全量 `7,510/821`、control `1,160/172`；ON max-part `23,855,092 B`、boot/SAVE 指纹一致；旧 packed 2/1→SSE、segment 2/1→S5（首失败迁移）。
-- **C2-2 canonical（`bd263c7c`）**：四站点 9 槽 spill/reload + 三门删除；全量 7,511/820、control 1,160/172 不变；43 个 cmpxchg 首因全为 lock → atomic（139→182）；ON 不变。**语义覆盖被两个既有 bug 阻塞**（`REQ-01M9YWND4A2T0PW67DBWAVEJ82` / `REQ-01M9YWNDCTS058FXWAXGSYD5KC`）；C2-4 需改 C2-2 guard 的 atomic 断言。
+- **C2-2 canonical（`bd263c7c`）+ rep/shld bug fix（`725fb214`）**：四站点 9 槽 spill/reload + 三门删除；全量 7,511/820、control 1,160/172 不变；43 个 cmpxchg 首因全为 lock → atomic（139→182）；ON D 集不变、bug fix 改 9 root/15 函数（max 23,854,160）。两个既有 bug 单已 done（verify CTest `proto-c2-midblock-lifted`）；语义覆盖限定到 probe/target-D 级；C2-4 仍需改 C2-2 guard 的 atomic 断言。
 - **C2-S5 B1 done（`465a78c3`）**：六槽入壳；ON control `1,152/180`（S5 104）、全分量 `7,470/861`（S5 435）；ON max-part `23,826,809 B`；boot-240/SAVE10 指纹一致；ON 实际调用 B1 的 4/6 槽（另 2 个等 C3）。B2–B6 待。
 - **30 MiB cap**（`39c1b7cf`）：C2 每批仍实测 `--verify-split`；超限停下交用户。
 

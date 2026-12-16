@@ -2,9 +2,10 @@
 
 - id: REQ-01M9YWND4A2T0PW67DBWAVEJ82
 - type: bug
-- status: open
+- status: done
 - parent: REQ-01M9YK4RVHQM9H56X7976ZQF9W
-- repro: apps/emulator-lift/src/gen/lift_gen_emit.cpp#loadElem(edi0)
+- verify: apps/emulator-lift/CMakeLists.txt#proto-c2-midblock-lifted
+- repro: apps/emulator-lift/tests/proto_c2_midblock_lifted.cpp#c2-midblock/scas-multi-element-advances
 - severity: S1
 - tags: [emulator-lift, aot, semantic, string]
 
@@ -25,5 +26,11 @@
 
 ## 备注
 
-- 本单是 C2-2 语义覆盖与 C1b all-D/boot 的前置；C2-2 canonical 代码已在 `bd263c7c` 提交，语义覆盖暂不声明。
+- 本单是 C2-2 语义覆盖与 C1b all-D/boot 的前置；已由 `725fb214` 修复。C2-2 的 scas/shld 语义覆盖现在可按限定范围声明（probe/target-D 级；ON D 集仍 1,160/172、`0x506A30` 是非 closure），C2-2 的 43 个 lock cmpxchg 仍归 C2-4。C2-2 canonical 在 `bd263c7c`。
 - 证据/日志：`.tmp/v13-c2/c2-2/`、`.tmp/v13-c2/c2-2-impl.md` §10；独立复审：`.tmp/v13-c2/c2-2-change-review.md`。
+
+## 修复（2026-12-16，`725fb214`）
+
+- `emitString` scas/cmps 循环体按 `i_v*step` 取当前 ESI/EDI（32 位回绕、DF 正负）；`decode.cpp` F3 `HAS_REPE` → rep=0xF3；`flagsRWOf(Scas/Cmps)` 补 `read=write` + conditional。
+- `proto-c2-midblock-lifted` 扩为 13 D roots / 475 checks（含多元素 scas/cmps、F3 repe scas/cmps、flags-live）；`dabi-c2-midblock` 10 条、具名 CTest 7/7、node 24 pass；OFF/ON boot-240/SAVE10 指纹一致。独立复审 ACCEPT：`.tmp/v13-c2/string-shld-change-review.md`。
+- 具体 anchors：`c2-midblock/scas-multi-element-advances`、`cmps-multi-element-advances`、`repe-scasb-multi-element`、`repe-cmpsb-multi-element`、`scas-flags-live-mismatch`、`cmps-flags-live-mismatch`；源码守卫 `tools/test/dabi-c2-midblock.test.mjs`。
