@@ -30,10 +30,11 @@ C1：Route C 的目标入口模型（host D entrance / entry 缩表 / 非 root e
 
 - **C2-misc 收口 / S5 依赖（2026-12-16，long-horizon）**：C2-1..7 已全部落地并独立复审，`C2-misc` done（`43effb3b`）；C1b-2+3 的 C2-1..7 门已满足。但**最终目标入口表/生成/boot 仍被 C2-S5 B2-B6 阻塞**：当前 S5 16/10（B6 后；B2 12 根全 CreateFontIndirectA / B5b 4 全量口径；B5b SEH 壳、B5a P2/P4 仍 open）。C1b-2+3 **未开始**；long-horizon 先推进 C2-S5 B2b/B3/B4 等，保持 C2-6 `loadReg` 当前值-or-fail / C1b 入口规则未动。B2a 已暴露 `EnumFontFamiliesExA` 非 Normal 需 B5b SEH 壳出口、`CreateThread` 异步 feeder 不是同步 continuation。
 - **C1b-1 落地 / §5.5 gate（2026-12-16）**：`6e666146` 新增 `lift_entry_policy.h`（4 U 例外、2 U-seh / 2 U-hook，单一来源）、`genHostDEntryName` / `genUEntryName` / `entryNameFor`、`lift-entry-model` pure CTest；`--c1a-audit`（全分量与 1,332 control）复算 `target.call.D.Local` 13 sites / 11 distinct **全部 self-root**、`local-non-root=0`（gate PASS）；`call-return→Dropped` 6 sites / 6 distinct；默认 OFF 产物逐字节不变；独立变更复审 ACCEPT-with-fixes（entry membership API 与 known key 已修）。读数：raw 全分量 7,320/1,011（target-D 7,318/1,009，`c254420d` 后；旧 7,322/1,009 为旧读数），control 1,144/188。C1b-2+3 需更新 `entry_model.cpp` 的 `genFunctionName` 旧形状断言并扩展 `lift-entry-model`。
+- **S5 前置满足（2026-12-16，`d5b109ee`）**：用户 SEH 裁决（font 回调 Seh → `shimAbort`；已知 SEH 仅 WndProc + `RaiseException`/`RtlUnwind`；其余 abort、不做 in-place pump）后，B2 余 `CreateFontIndirectA` + B5b `RaiseException`/`RtlUnwind` 入壳（`shimShellMigrated` 305→308）。全量探针 **8,321/10**（S5 **0**）、control **1,327/5**（S5 **0**）；ON split=8 `1,327/5`、max-part 26,142,050 B；boot/SAVE 指纹一致、raise=0。**B5a 0 S5 但 P2/P4 未迁；C3 未做**；C1b-2+3 可以开始（入口模型/表缩表/控制流内化尚待实现）。
 
 ## 阻塞 / 未决
 
-- 无 promotion 悬念。C1b-1 已 done / §5.5 gate PASS；C2-misc C2-1..7 已收口，C1b-2+3 的 C2-1..7 门已满足；**最终生成/boot 仍依赖 C2-S5 B2-B6（当前 S5 16/10，B6 后；B2 12/B5b 4 未完成）**。C1b-2+3 尚未开始；长程顺序先 S5 后目标切换。全分量 IR/split/30 MiB 尚未测目标形状。
+- 无 promotion 悬念。C1b-1 已 done / §5.5 gate PASS；C2-misc C2-1..7 已收口；**C2-S5 的 B2 余 + B5b 已落（`d5b109ee`），S5 全量/control 均 0/0 ⇒ C1b-2+3 的 S5 前置已满足**。B5a（`EnumSystemLocalesA` / `D3DXLoadMeshHierarchyFromXInMemory`，依赖 P2/P4）与 C3（删 `shimShellMigrated` 显式清单 / `shim_shell_slots == import_slots` 结构守卫）仍未做，但当前 0 S5、不阻塞目标入口切换；C1b-2+3 尚未开始。全分量目标形状 IR/split/30 MiB 尚未测。
 - C1a（diagnostic-only）已完成并独立复审 ACCEPT：`--c1a-audit` 只读诊断、默认 golden/`out/aot` 未变；旧 `candidates-uref=225` = 110 sites/13 distinct 非 root + 115 sites/50 distinct 未选中 root。C1a 报告勘误：51 回调 = 2 closure / 3 soft-jmptab / 46 soft-data（N 贡献 0）。
 
 ## 已决（2026-12-16）
