@@ -27,6 +27,10 @@
 //     65001（`CP_UTF8`）⇒ 文本按 UTF-8、`uChar` **直接当 Unicode 码位**；其它码页 ⇒ 明确失败。
 //     主 face 只看 `GdiFontDesc::charset`（字体属性）：`GB2312_CHARSET`(134) = SC 字面 ⇒ `Std`，
 //     其余（含 `SHIFTJIS_CHARSET` 0x80 = Amayui CN 日文）⇒ `Host`（现状）。口径见 `host/font.h`。
+//   · ★ SEH 政策（2026-12-16 用户裁决）：已知 SEH 业务路径只有 WndProc（`user32_window.cpp`）
+//     与 `RaiseException` / `RtlUnwind`（`kernel32_bootstrap.cpp`）；`EnumFontFamiliesExA` 的 guest
+//     回调返回 Seh（status 3）**不是**已知业务路径 ⇒ 直接 `shimAbort`（⛔ 不 take_control /
+//     ⛔ 不写 `kSehDispatchEa`；SEH 只剩已知路径的退出语义）。
 #include <cstdint>
 #include <cstdio>
 #include <string>
@@ -37,7 +41,6 @@
 #include "host/font.h"
 #include "core/guest_call.h"
 #include "win32-obj/host_thread_gate.h"
-#include "core/seh.h"  // 同步调用 status 3 ⇒ cpu.eip = kSehDispatchEa（SEH 泵入口）
 #include "core/x86.h"
 #include "win32-shim/register.h"
 
@@ -464,7 +467,9 @@ void shimTextOutA(X86& cpu, ShimCall& call) {
 //   查表侧 `sub_428990` 又用 `&a2[*a2 == 64]` 剥掉查询名开头的一个 '@' ⇒ 报竖排名没有收益。
 // ★ 机制（U2 起）：正常路是**同步调用**——宿主侧 `for` 循环逐条 `proto::callGuestSync`
 //   （每个回调跑到自己的 `ret`）。共享 `lf_ea` / `tm_ea` **只分配一次**，只在 Normal 的停止 /
-//   完成出口释放一次；非 Normal（Stop / Seh / Redirect / Bail / Unavailable）不释放（已接受）。
+//   完成出口释放一次；非 Normal（Stop / Redirect / Bail / Unavailable）不释放（已接受）。
+//   ★ 回调返回 Seh（status 3）不是已知 SEH 业务路径 ⇒ 按 2026-12-16 用户裁决 `shimAbort`
+//     （⛔ 不 take_control / ⛔ 不写 `kSehDispatchEa`；见 `.tmp/v13-c2/s5-seh-policy-impl.md`）。
 //   ⚠ OFF / 无生成物 / 无桩页（取不到哨兵）时保留旧 `GuestCallStack` 路："续延里再 `start()`
 //   并返回 false"（与 DDraw 的 `EnumDisplayModes` 同形）⇒ 多回调是 LIFO 栈。同步路取得哨兵后
 //   的 `Unavailable` 是响亮停，⛔ 不落回旧路。
@@ -658,13 +663,14 @@ void shimEnumFontFamiliesExA(X86& cpu, ShimCall& call) {
                     call.take_control = false;
                     return;  // ⛔ 不继续、⛔ 不 free
                 case proto::GuestSyncKind::Seh:
-                    // 立即交给 SEH 泵：整条 sync 链已按 depth retain，活到哨兵被派发（命名 Trap）
-                    // 或 run reset；⛔ 不在 `seh_.busy()` 转 false 时 pop。SEH 已处理后回哨兵也不会
-                    // 恢复本 shim 的 Normal 续延（⛔ 不 free / ⛔ 不继续，显式差异）。
-                    call.take_control = true;
-                    cpu.eip = kSehDispatchEa;
-                    call.result = 0;
-                    return;  // ⛔ 不继续、⛔ 不 free（handler 可能还要用这些缓冲）
+                    // ★ 2026-12-16 用户裁决：font 的 `EnumFontFamiliesExA` 回调**不存在** SEH 对应
+                    //   情况；已知 SEH 业务路径只有 WndProc（`user32_window.cpp`）与
+                    //   `RaiseException` / `RtlUnwind`（`kernel32_bootstrap.cpp`）。字体回调的
+                    //   Seh 不是已知路径 ⇒ 直接 abort（⛔ 不 take_control、⛔ 不写 kSehDispatchEa：
+                    //   SEH 只剩已知路径的退出语义，不做 in-place pump）。
+                    shimAbort("gdi32", "EnumFontFamiliesExA",
+                              "guest 回调返回 Seh（status 3）：font 回调 SEH 不是已知业务路径，"
+                              "按用户裁决直接 abort");
                 case proto::GuestSyncKind::Redirect:
                 case proto::GuestSyncKind::Bail:
                     // 回调没有正常返回 / ret 到了别处：原样上行（⛔ 不吞）。

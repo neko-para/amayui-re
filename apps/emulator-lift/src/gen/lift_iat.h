@@ -167,8 +167,9 @@ inline std::string normalizeModule(std::string_view m) {
 //      旧 `GuestCallStack` 仅作 OFF / 无哨兵 fallback）；**B2a（2026-12-16）已入本清单**
 //      （ON 有哨兵 ⇒ D 壳走 Normal）。`0x45F6C0` 仍因同函数其它未入壳 GDI 槽留在 U 体，
 //      本批只改壳清单 / D 覆盖，不解锁该调用方（见 `.tmp/v13-c2/s5-b2a-impl.md`）。
-//   ⛔ 其余回调生产者（`kTakeControlImports` 的 EnumSystemLocalesA / RaiseException / RtlUnwind）
-//      还没迁同步，壳的 HANDOFF 语义会改掉那条续接形状。
+//   ⛔ 其余回调生产者：`kTakeControlImports` 的 `EnumSystemLocalesA`（B5a）还没迁同步，壳的
+//      HANDOFF 语义会改掉那条续接形状；`RaiseException` / `RtlUnwind` 是已知 SEH 业务路径，
+//      2026-12-16 用户裁决后按现有 D 壳 status3→HANDOFF 入壳（见文件末尾 B2余+B5b 段）。
 //   ★ 2026-12-14 裁决：旧的"快速路径排除"不再是入单判据。`shim_shell_slots` 是 **D 体**壳清单，
 //      `clock_direct_sites` / `peek_direct_imports` 是 **U 体**直呼叶子（`lift_gen.cpp` 的两处
 //      构造与本清单独立）⇒ 把 `timeGetTime` 加进壳清单**不改** `clock_fast` / `peek_fast`。
@@ -340,7 +341,8 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //   普通壳槽一样进 `%ShimOut` 壳。OFF / 没有生成物时 shim 仍走旧 `GuestCallStack` 路径
     //   （fallback 保留），但 OFF 没有 D 体 / 壳 ⇒ 本清单只影响 ON 的 D 体站点。
     //   ⛔ 不是"回调生产者全部可入壳"：`kTakeControlImports` 里其余 3 项仍不进本清单——
-    //      EnumSystemLocalesA / RaiseException / RtlUnwind 还没迁同步；EnumFontFamiliesExA（U2 起
+    //      EnumSystemLocalesA（B5a）/ RaiseException、RtlUnwind（B5b，2026-12-16 用户 SEH 裁决后
+    //      按 status3→HANDOFF 入壳）还没迁同步；EnumFontFamiliesExA（U2 起
     //      正常路已同步）已在 B2a（2026-12-16）入单：ON 有哨兵 ⇒ Normal，旧 fallback 留 OFF/无哨兵。
     //   ⛔ `kTakeControlImports` 名单与 `IatModel::modelled=false` 不动（异常族仍可能 take_control）。
     //   · user32!CreateWindowExA（stdcall/12，槽 0x0051D35C）：0x4BA5CF；WM_CREATE 同步回调。
@@ -372,9 +374,10 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //   `kTakeControlImports` / 不调 guest 回调 / 不依赖 `GuestCallStack`；壳与 U 体最终都走
     //   `invokePrepared` ⇒ 9 槽 / ESP cleanup / `LastError` / EFLAGS 语义一致。写 guest 内存
     //   是**允许面**（同一个 `fn`；S0/S2 先例；见上方判据 ④ 的历史注记）。
-    // ⚠ B1 只加这 6 个槽；B2a 的逐槽审计与入单见下；B2b 见再下方（B2 余 `CreateFontIndirectA`
-    //   因 B5b / 壳 SEH 出口未定而排除）；B3 见再下方（已另做）；B4 见再下方（已另做）；
-    //   B6 见最下方（已另做）；B5a / B5b 仍未做。
+    // ⚠ B1 只加这 6 个槽；B2a 的逐槽审计与入单见下；B2b 见再下方（当时排除 B2 余
+    //   `CreateFontIndirectA`，B5b / 壳 SEH 出口未定）；B3 见再下方（已另做）；B4 见再下方
+    //   （已另做）；B6 见再下方（已另做）；B2 余 + B5b 已按 2026-12-16 用户 SEH 裁决另做
+    //   （见末尾段）；B5a 仍未做（依赖 P2/P4）。
     if (m == "kernel32" && n == "getlocaleinfoa") return true;
     if (m == "kernel32" && n == "entercriticalsection") return true;
     if (m == "kernel32" && n == "leavecriticalsection") return true;
@@ -456,6 +459,9 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //     它变 D，把 `EnumFontFamiliesExA` 的 `take_control` 非 Normal 出口（旧 fallback / 同步路
     //     Seh / Redirect / Bail）暴露在 D 体；壳的 status 3 当前翻成 HANDOFF，B5b 的 SEH 壳出口
     //     尚未定 ⇒ 等 B5b / 壳 SEH 设计后再做。⛔ 不“接受风险”、不改壳 SEH 出口、不按哨兵加旁路。
+    //     ★ 2026-12-16 用户 SEH 裁决已落地：font 回调 Seh 不是已知路径 ⇒ `shimAbort`；B2 余
+    //       `CreateFontIndirectA` 与 B5b（`RaiseException` / `RtlUnwind`，沿用 D 壳 status3→
+    //       HANDOFF）已在本文件末尾段入壳。
     //   ⛔ 本批只加这 43 个槽；B2 余 `CreateFontIndirectA` / B3 见下（已另做）/ B4 / B5 / B6 不在本批。
     if (m == "kernel32" && n == "widechartomultibyte") return true;
     if (m == "kernel32" && n == "virtualfree") return true;
@@ -656,9 +662,10 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //     结果），不调 guest 回调；`PropVariantClear` / OLEAUT32 的 `#7/#8/#9` 也是 no-op stub。
     //   · `user32!GetMenu` / `SetMenu` 与 `advapi32!Reg*` 是 no-op / 假值 stub（SCOPE §1）；
     //     无 `hostThreadGate` / `guestAtomicGate` / `shimAbort` / SEH / Redirect。
-    //   · 本批**不含** B2 剩余 `CreateFontIndirectA`（等 B5b / 壳 SEH 出口）、B5a
-    //     （`EnumSystemLocalesA` / `D3DXLoadMeshHierarchyFromXInMemory`）、B5b（`RaiseException` /
-    //     `RtlUnwind`）、B6 的 `fn == nullptr` SCOPE trap 槽，也不含 `EnumFontFamiliesExA`
+    //   · 本批**不含** B2 剩余 `CreateFontIndirectA`（当时等 B5b / 壳 SEH 出口；2026-12-16
+    //     用户 SEH 裁决已落地，见末尾段）、B5a（`EnumSystemLocalesA` /
+    //     `D3DXLoadMeshHierarchyFromXInMemory`）、B5b（`RaiseException` / `RtlUnwind`）、
+    //     B6 的 `fn == nullptr` SCOPE trap 槽，也不含 `EnumFontFamiliesExA`
     //     （B2a）；B4 无 `take_control` / 无异步 guest 上下文。
     //   ⛔ 本批只加这 36 个槽；B2 余 `CreateFontIndirectA` / B5 / B6 不在本批。
     if (m == "imm32" && n == "immassociatecontext") return true;
@@ -710,9 +717,10 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //     module/name** 传给 `trapUnimplemented`（`def == nullptr` 保留 `(lift)` 诊断），
     //     `stop_why` / `stop_kind` 字面量与分类语义**不变**（`tests/user32_window.cpp` 的既有
     //     `imm32!ImmAssociateContext` 断言依赖同一字面量）；不改 `ShimDef` / 不加回传通道。
-    //   · 本批**不含** B2 剩余 `CreateFontIndirectA`（等 B5b / 壳 SEH 出口）、B5a
-    //     （`EnumSystemLocalesA` / `D3DXLoadMeshHierarchyFromXInMemory`）、B5b（`RaiseException` /
-    //     `RtlUnwind`）。显式清单的删除 / `shim_shell_slots == import_slots` 结构守卫属 C3，
+    //   · 本批**不含** B2 剩余 `CreateFontIndirectA`（当时等 B5b / 壳 SEH 出口；2026-12-16
+    //     用户 SEH 裁决已落地，见末尾段）、B5a（`EnumSystemLocalesA` /
+    //     `D3DXLoadMeshHierarchyFromXInMemory`）、B5b（`RaiseException` / `RtlUnwind`）。
+    //     显式清单的删除 / `shim_shell_slots == import_slots` 结构守卫属 C3，
     //     本批不做（⛔ 不加 `shimShellMigrated` 成员数 shape guard）。
     //   · kernel32!CreateProcessA / CreateTimerQueue / CreateTimerQueueTimer /
     //     DeleteTimerQueueTimer / ExitThread / FreeLibraryAndExitThread；d3d9!Direct3DCreate9Ex。
@@ -723,6 +731,28 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     if (m == "kernel32" && n == "createtimerqueue") return true;
     if (m == "kernel32" && n == "freelibraryandexitthread") return true;
     if (m == "kernel32" && n == "exitthread") return true;
+    // -----------------------------------------------------------------------------------
+    // ★ AOT v13 / C2-S5 B2余 + B5b（`REQ-01M9YK4RE57BMQ0KWMVCJY5J92`）：
+    //   **B2 剩余 1 槽 + B5b 2 槽整批入壳**（`.tmp/v13-c2/s5-slots.tsv` 的 `batch == B2` 余行
+    //   `CreateFontIndirectA` 与 `batch == B5b` 2 行；`.tmp/v13-c2/s5-seh-policy-impl.md`）。
+    //   逐槽审计与集合核对：3 个不同槽 / 0 重复，均 `add`（`fn != nullptr`）/ `Conv::Stdcall` /
+    //   `fastShimFor` = None；本批**不改**这三个新入壳槽的 shim 实现（只入壳清单 + 注释/守卫）。
+    //   · `gdi32!CreateFontIndirectA`（stdcall/1，槽 0x0051D038）：B2 最后一槽；`0x45F6C0` 因此
+    //     变 D（其 `EnumFontFamiliesExA` 壳调用点在 D 体内）。该槽自身实现不调 guest 回调；回调
+    //     发生在 `EnumFontFamiliesExA`，而它的 Seh 分支按 2026-12-16 用户裁决已改为 `shimAbort`
+    //     （font 回调 SEH 不是已知业务路径，⛔ 不 take_control / ⛔ 不写 kSehDispatchEa）。
+    //   · `kernel32!RaiseException` / `kernel32!RtlUnwind`（各 stdcall/4，槽 0x0051D1DC /
+    //     0x0051D268）：B5b 的**已知 SEH 业务路径**（`kernel32_bootstrap.cpp`，`take_control` +
+    //     `eip = kSehDispatchEa`）⇒ D 壳的 `emitProtoCallShell` 按现有 status3→HANDOFF 出口
+    //     （`next` = `kSehDispatchEa`，宿主负责 SEH 泵）；**不做 in-place pump、不改语义**。
+    //     已知 SEH 路径只剩 WndProc（`user32_window.cpp`）+ 这两个 shim（源码守卫
+    //     `tools/test/seh-policy-shape.test.mjs`）；`stop_why` / `stop_kind` 分类不变。
+    //   · 本批**不含** B5a（`EnumSystemLocalesA` / `D3DXLoadMeshHierarchyFromXInMemory`，依赖
+    //     P2 / P4）、C3（删显式清单 / `shim_shell_slots == import_slots` 结构守卫）；也不改
+    //     `kTakeControlImports` / `fastShimFor` / clock / peek / cap / split。
+    if (m == "gdi32" && n == "createfontindirecta") return true;
+    if (m == "kernel32" && n == "raiseexception") return true;
+    if (m == "kernel32" && n == "rtlunwind") return true;
     return false;
 }
 

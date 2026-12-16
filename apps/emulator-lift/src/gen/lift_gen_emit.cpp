@@ -6221,9 +6221,11 @@ void FnEmit::emitProtoCallShell(const Insn& in, std::uint32_t slot_ea) {
     // ⑤ 非 0 出口：与普通调用出口**同形**
     //    （canonical 已是 runtime 薄壳写回的现场 ⇒ 逐槽 load；eip = next；status 3 ⇒ HANDOFF）。
     //    ★ **S1 的显式临时偏离（复审 P3 点名）**：`status == 3`（SEH-pending）在这里翻成
-    //      `0x40000000`（HANDOFF）是**沿用旧的非 0 出口翻法**，目的是 S1 的"零行为变化"；
-    //      设计 §13.3.2 的终态是**调用点立即 `@seh_pump`（⛔ 不上抛）**。
-    //      ⇒ S4/S5 必须把这一块换成就地泵；⛔ 不要在这里"顺手"改成泵（S1 的判据是别动旧路径）。
+    //      `0x40000000`（HANDOFF）是**沿用旧的非 0 出口翻法**，目的是 S1 的"零行为变化"。
+    //      ★ 2026-12-16 用户 SEH 裁决（覆盖设计 §13.3.2 的 in-place pump 终态）：已知 SEH 业务
+    //      路径只有 WndProc 与 `RaiseException` / `RtlUnwind`；其余 SEH 直接 abort。B5b 的两槽已
+    //      入壳，本出口保持 status3→HANDOFF（SEH 仅退出 / 不改语义），⛔ 不做 in-place pump。
+    //      守卫：`tools/test/seh-policy-shape.test.mjs`。
     put("pd_sh_esc_" + pair + ":\n");
     const std::string nx = tmp();
     add(nx + " = extractvalue %ShimOut " + r + ", " + std::to_string(kShimOutNext));
