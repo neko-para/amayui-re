@@ -7,6 +7,8 @@
  * 父级裁决的不变量：`--proto-dabi` 闭包（D 体）里，根块若有 guest 前驱（自环 / 回边），
  * 它除 synthetic entry（`entry_pdabi` → `bb_<root>`）外还有真实入边 ⇒ 必须有本块 proto phi，
  * 且 phi 的 incoming 必须包含来自 `entry_pdabi` 的边（值为 `%g_<root>_in` 的抽取）。
+ * C2-7 intrinsic 根例外：`entry_pdabi` 分支去 `lintr_entry_<root>`，`bb_<root>` 没有这条真实
+ * 入边 ⇒ **不能**补 `entry_pdabi → bb_<root>` 假 incoming（否则 LLVM 拒绝）。
  * 旧代码按"根块没有前驱、块首永远用入口值"发射（`block.ea != comp_.root` 才发 proto phi），
  * 根块自环时回边读到的是入口值而不是上一轮出口值（0x4942C0 = 字符串长度扫描，挂死）。
  *
@@ -115,7 +117,7 @@ test('根块也必须走 emitProtoPhi（不再按 block.ea != comp_.root 跳过�
   );
 });
 
-test('根块 phi 是发给块的 9 槽 phi，且 incoming 含 entry_pdabi 的入口值', () => {
+test('普通根块 phi 是 9 槽 phi 且含 entry_pdabi 入口值；intrinsic 根不补假 incoming', () => {
   const phi = braceBody(code, 'void FnEmit::emitProtoPhi(');
   assert.match(phi, /const bool is_root = \(block_ea == comp_\.root\);/);
   assert.match(
@@ -123,7 +125,11 @@ test('根块 phi 是发给块的 9 槽 phi，且 incoming 含 entry_pdabi 的入
     /preds\.size\(\)\s*==\s*1\s*&&\s*!is_root/,
     '单前驱捷径必须排除根块（根块另有 entry_pdabi 边）',
   );
-  assert.match(phi, /if\s*\(\s*is_root\s*\)\s*incoming\.push_back\(Incoming\{0u, "entry_pdabi", true\}\);/);
+  assert.match(
+    phi,
+    /if\s*\(\s*is_root\s*&&\s*!dabiIntrinsicRoot\(\)\s*\)\s*incoming\.push_back\(Incoming\{0u, "entry_pdabi", true\}\);/,
+    '普通根块的 entry_pdabi incoming 保留；C2-7 intrinsic 根必须被排除',
+  );
   assert.match(phi, /if\s*\(\s*inc\.entry\s*\)\s*\{\s*v\s*=\s*v1EntryValue\(\s*s\s*\)\s*;/);
   assert.match(phi, /proto_phi_blocks_\.insert\(block_ea\);/);
 });
