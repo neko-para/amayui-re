@@ -372,7 +372,8 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //   `kTakeControlImports` / 不调 guest 回调 / 不依赖 `GuestCallStack`；壳与 U 体最终都走
     //   `invokePrepared` ⇒ 9 槽 / ESP cleanup / `LastError` / EFLAGS 语义一致。写 guest 内存
     //   是**允许面**（同一个 `fn`；S0/S2 先例；见上方判据 ④ 的历史注记）。
-    // ⚠ B1 只加这 6 个槽；B2a 的逐槽审计与入单见下（B2b / B3 / B4 / B5 / B6 仍未做）。
+    // ⚠ B1 只加这 6 个槽；B2a 的逐槽审计与入单见下；B2b 见再下方（B2 余 `CreateFontIndirectA`
+    //   因 B5b / 壳 SEH 出口未定而排除；B3 / B4 / B5 / B6 仍未做）。
     if (m == "kernel32" && n == "getlocaleinfoa") return true;
     if (m == "kernel32" && n == "entercriticalsection") return true;
     if (m == "kernel32" && n == "leavecriticalsection") return true;
@@ -393,7 +394,7 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //   · `timeSetEvent`：TimeProc 由 winmm 服务线程的独立 `WinmmContext` 异步执行，不在本
     //     shim 调用的 continuation 上；shim 本身不设 `take_control`、不用调用方 `GuestCallStack`。
     //   · 写 guest 内存 / sret / `LastError` 由同一个 `fn` 与壳不拦截保证（见判据 ④ 历史注记）。
-    //   ⛔ 本批只加这 44 个槽；B2b 余 44 / B3 / B4 / B5 / B6 不在本批。
+    //   ⛔ 本批只加这 44 个槽；B2b 余 44（B2b 已另做，见下）/ B3 / B4 / B5 / B6 不在本批。
     if (m == "kernel32" && n == "globalalloc") return true;
     if (m == "kernel32" && n == "writefile") return true;
     if (m == "kernel32" && n == "initializecriticalsection") return true;
@@ -438,6 +439,66 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     if (m == "kernel32" && n == "getlasterror") return true;
     if (m == "kernel32" && n == "createthread") return true;
     if (m == "kernel32" && n == "localfree") return true;
+    // -----------------------------------------------------------------------------------
+    // ★ AOT v13 / C2-S5 B2b（`REQ-01M9YK4RE57BMQ0KWMVCJY5J92`）：B2 剩余 44 槽中除
+    //   `gdi32!CreateFontIndirectA` 外的 **43 槽**；清单 / 逐槽审计见 `.tmp/v13-c2/s5-b2b-impl.md`。
+    //   与 B1/B2a 同判据：`add`（`fn != nullptr`）/ `Conv::Stdcall` / `fastShimFor` = None /
+    //   不在 `kTakeControlImports` / 不设 `call.take_control` / 不调 guest 回调 / 不依赖
+    //   `GuestCallStack`；写 guest 内存 / sret / `LastError` 由同一个 `fn` 与壳不拦截保证
+    //   （见上方判据 ④ 的历史注记）。
+    //   · `ExitProcess` 只置 `cpu.running = false`（既有 Stop 出口），不 take_control。
+    //   · `GetCursorPos` / `ScreenToClient` / `GetWindowPlacement` / `GetTextMetricsA` /
+    //     `GetGlyphOutlineA` / `MonitorFromWindow` 等的 `hostThreadGate` 只置停（LoudStop）或降级，
+    //     不回调 guest（同 B2a 的 GetAsyncKeyState / GetParent / SystemParametersInfoA 口径）。
+    //   ⛔ **排除 `gdi32!CreateFontIndirectA`**（B2 只剩这一槽）：`0x45F6C0` 因此仍留 S5、首因仍是
+    //     它。`0x45F6C0` 是 `EnumFontFamiliesExA` 的唯一调用点；把 `CreateFontIndirectA` 入壳会让
+    //     它变 D，把 `EnumFontFamiliesExA` 的 `take_control` 非 Normal 出口（旧 fallback / 同步路
+    //     Seh / Redirect / Bail）暴露在 D 体；壳的 status 3 当前翻成 HANDOFF，B5b 的 SEH 壳出口
+    //     尚未定 ⇒ 等 B5b / 壳 SEH 设计后再做。⛔ 不“接受风险”、不改壳 SEH 出口、不按哨兵加旁路。
+    //   ⛔ 本批只加这 43 个槽；B2 余 `CreateFontIndirectA` / B3 / B4 / B5 / B6 不在本批。
+    if (m == "kernel32" && n == "widechartomultibyte") return true;
+    if (m == "kernel32" && n == "virtualfree") return true;
+    if (m == "kernel32" && n == "getlocaltime") return true;
+    if (m == "kernel32" && n == "setfilepointerex") return true;
+    if (m == "kernel32" && n == "multibytetowidechar") return true;
+    if (m == "kernel32" && n == "heaprealloc") return true;
+    if (m == "kernel32" && n == "exitprocess") return true;
+    if (m == "kernel32" && n == "getmodulehandlew") return true;
+    if (m == "kernel32" && n == "getstartupinfow") return true;
+    if (m == "kernel32" && n == "getmodulefilenamew") return true;
+    if (m == "kernel32" && n == "loadlibraryw") return true;
+    if (m == "kernel32" && n == "tlsgetvalue") return true;
+    if (m == "kernel32" && n == "heapalloc") return true;
+    if (m == "kernel32" && n == "heapfree") return true;
+    if (m == "kernel32" && n == "decodepointer") return true;
+    if (m == "kernel32" && n == "encodepointer") return true;
+    if (m == "kernel32" && n == "getenvironmentstringsw") return true;
+    if (m == "kernel32" && n == "virtualprotect") return true;
+    if (m == "kernel32" && n == "initializeslisthead") return true;
+    if (m == "kernel32" && n == "querydepthslist") return true;
+    if (m == "kernel32" && n == "createsemaphorew") return true;
+    if (m == "kernel32" && n == "interlockedpopentryslist") return true;
+    if (m == "kernel32" && n == "createeventw") return true;
+    if (m == "user32" && n == "setrectempty") return true;
+    if (m == "user32" && n == "screentoclient") return true;
+    if (m == "user32" && n == "getcursorpos") return true;
+    if (m == "user32" && n == "getwindowplacement") return true;
+    if (m == "user32" && n == "loadcursora") return true;
+    if (m == "user32" && n == "unhookwindowshookex") return true;
+    if (m == "user32" && n == "setrect") return true;
+    if (m == "user32" && n == "monitorfromwindow") return true;
+    if (m == "user32" && n == "loadcursorfromfilea") return true;
+    if (m == "gdi32" && n == "gettextmetricsa") return true;
+    if (m == "gdi32" && n == "getglyphoutlinea") return true;
+    if (m == "gdi32" && n == "createrectrgn") return true;
+    if (m == "gdi32" && n == "createpolygonrgn") return true;
+    if (m == "gdi32" && n == "getcurrentobject") return true;
+    if (m == "ole32" && n == "coreleaseserverprocess") return true;
+    if (m == "ole32" && n == "coinitialize") return true;
+    if (m == "ole32" && n == "couninitialize") return true;
+    if (m == "ole32" && n == "cocreateinstance") return true;
+    if (m == "ole32" && n == "cotaskmemalloc") return true;
+    if (m == "ole32" && n == "cotaskmemfree") return true;
     return false;
 }
 
