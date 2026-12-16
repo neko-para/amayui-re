@@ -1,7 +1,7 @@
 // C2-2 lifted fixture · 合成 PE（D mid-block canonical：cmpxchg + mem-dest shift/shld + scas/cmps）
 // 逐字节写 PE（PE 签名按字节写 / 无第二处 PE 节表解析；领 `tools/test/ledger.test.mjs` 守卫）。
 //
-// root（`--proto-dabi` 选中的 7 个，root 数 > 1 ⇒ P2b closure）：
+// root（`--proto-dabi` 选中的 13 个，root 数 > 1 ⇒ P2b closure）：
 //   @ 0x401000：test ecx,ecx ; jne .B ; mov ebp,0x11223344 ; jmp .J ; .B: mov ebp,0x55667788 ;
 //                .J: cmpxchg [0x00403000], edx ; jmp .N ; .N: mov edi,ebp ; ret
 //                —— 非 lock 32 位 cmpxchg [mem],reg；EBP 经前驱/phi 带到含 invalidate 的块，
@@ -10,21 +10,35 @@
 //                —— 8 位 cmpxchg：不等臂 EAX 低字节 ← DST、高 24 位保留；等/不等两臂 + flags。
 //   @ 0x401200：shl dword ptr [0x00403020], cl ; mov edi,ebp ; ret
 //                —— mem-dest shift + 寄存器计数（C2-2 删掉的 latent 门之一）。
-//   @ 0x401300：shld dword ptr [0x00403030], ecx, cl ;
-//                shrd dword ptr [0x00403034], ecx, cl ; mov edi,ebp ; ret
+//   @ 0x401300：shld dword ptr [0x00403030], edx, cl ;
+//                shrd dword ptr [0x00403034], edx, cl ; mov edi,ebp ; ret
 //                —— mem-dest shld/shrd + 寄存器计数（同一个 root 里连续两个 invalidate 站点）。
-//                ★ 源寄存器取 ECX（= CL 计数）—— `emitShldShrd` 既有实现把 op1 同时当 src/count；
-//                  取 ECX 让这个形状与真实语义一致；op1/op2 的既有操作数索引问题不在本批范围（见报告）。
+//                ★ 源=EDX、计数=CL 是**两个不同值**（EDX≠CL）⇒ 抓 `emitShldShrd` 把 op1 同时当
+//                  src/count 的既有缺陷。
 //   @ 0x401400：test ebx,ebx ; jne .B ; mov ebp,0x88776655 ; jmp .J ; .B: mov ebp,0xCCBBAA99 ;
-//                .J: repne scasb ; jmp .N ; .N: mov edx,ebp ; test edx,edx ; ret
-//                —— `_strrchr` 形状：repne scasb 之后下一块读 EBP（closure register lost 的 P0 反证）。
-//   @ 0x401600：repne cmpsb ; mov edx,ebp ; test edx,edx ; ret
-//                —— scas/cmps 共用的 D invalidate 路径（cmps 侧：ECX/ESI/EDI）。
-//                ★ 用 F2（repne）而不是 F3（repe）：现有 decoder 只认 HAS_REP / HAS_REPNE，
-//                  Zydis 对 CMPS/SCAS 的 F3 给 HAS_REPE ⇒ rep 会被当 0（既有 decoder 缺陷，见报告）。
-//   @ 0x401700：mov ebp,0x44332211 ; repne scasb ; mov edx,ebp ; test edx,edx ; ret
+//                .J: repne scasb ; jmp .N ; .N: mov edx,ebp ; ret
+//                —— `_strrchr` 形状：repne scasb 之后下一块读 EBP（closure register lost 的 P0 反证）；
+//                   出口 flags 保持 scas 的（不再用 `test edx,edx` 弄死）。
+//   @ 0x401600：repne cmpsb ; mov edx,ebp ; ret
+//                —— scas/cmps 共用的 D invalidate 路径（cmps 侧：ECX/ESI/EDI；出口 flags 保持 cmps 的）。
+//   @ 0x401700：mov ebp,0x44332211 ; repne scasb ; mov edx,ebp ; ret
 //                —— 同一个 guest 块里写 EBP → scas invalidate → 立刻读 EBP；旧 D 体在这里的点名
 //                   失败是 `closure register value lost`（_strrchr 的 fail 面）。
+//   @ 0x401800：repe scasb ; ret
+//                —— F3 `repe`（repe scasb）必须先被 decoder 认成 rep=0xF3（否则 ECX 不减）；
+//                   多元素由运行时字符串给出（相等继续、不等提前停）。
+//   @ 0x401900：repe cmpsb ; ret
+//                —— F3 `repe cmpsb`（cmps 侧）。
+//   @ 0x401A00：cmp eax,eax ; repne scasb ; setnz al ; ret
+//                —— scas 后 flags 仍活：前驱同块 cmp 写 flags（旧 read=0 会把它 kill 成 Poison），
+//                   scas 条件写 flags，setnz 读 ZF，ret 让 flags 继续活到出口。
+//   @ 0x401B00：cmp eax,eax ; repe cmpsb ; setnz dl ; ret
+//                —— cmps 后 flags 仍活（同上，F3 repe cmpsb）。
+//   @ 0x401C00：shld dword ptr [0x00403050], edx, 4 ;
+//                shrd dword ptr [0x00403054], edx, 4 ; ret
+//                —— imm-count 形态（src=EDX 与 count=4 不同；非 0 ⇒ 无条件写）。
+//   @ 0x401D00：test eax,eax ; shld dword ptr [0x00403058], edx, 0 ; ret
+//                —— imm-count 0 早退（不写内存、不写 flags；flags 仍活 ⇒ flagsWriteMaskOf 必须看 op2）。
 // 未选中为 D root（只用于 probe 演示 atomic skip）：
 //   @ 0x401500：lock cmpxchg dword ptr [0x00403040], edx ; ret
 //                —— 仍是 `guestAtomicKindOf` 的 atomic 桶（C2-4 范围），⛔ 不作为本夹具 D root。
@@ -37,7 +51,7 @@ if (!out) {
     process.exit(2);
 }
 
-const FILE_SIZE = 0xa00;
+const FILE_SIZE = 0x1200;
 const b = Buffer.alloc(FILE_SIZE);
 const u8 = (v, o) => b.writeUInt8(v, o);
 const u16 = (v, o) => b.writeUInt16LE(v, o);
@@ -67,7 +81,7 @@ const o = 0x58;
 u16(0x010B, o + 0x00); // Magic
 u8(0, o + 0x02);
 u8(0, o + 0x03);
-u32(0x800, o + 0x04);  // SizeOfCode
+u32(0x1000, o + 0x04); // SizeOfCode
 u32(0, o + 0x08);      // SizeOfInitializedData
 u32(0, o + 0x0C);      // SizeOfUninitializedData
 u32(0x1000, o + 0x10); // AddressOfEntryPoint
@@ -98,9 +112,9 @@ u32(16, o + 0x5C);       // NumberOfRvaAndSizes
 // Section header @ 0x58 + 0xE0 = 0x138
 const s = 0x138;
 b.write('.text', s, 'ascii');
-u32(0x800, s + 0x08);    // VirtualSize
+u32(0x1000, s + 0x08);   // VirtualSize
 u32(0x1000, s + 0x0C);   // VirtualAddress
-u32(0x800, s + 0x10);    // SizeOfRawData
+u32(0x1000, s + 0x10);   // SizeOfRawData
 u32(0x200, s + 0x14);    // PointerToRawData
 u32(0, s + 0x18);        // PointerToRelocations
 u32(0, s + 0x1C);        // PointerToLinenumbers
@@ -136,9 +150,9 @@ writeCode(0x401200, [0xd3, 0x25, 0x20, 0x30, 0x40, 0x00]); // shl dword [0x40302
 writeCode(0x401206, [0x89, 0xef]); // mov edi, ebp
 writeCode(0x401208, [0xc3]); // ret
 
-// ---- root 0x401300：mem-dest shld/shrd + 寄存器计数 ----
-writeCode(0x401300, [0x0f, 0xa5, 0x0d, 0x30, 0x30, 0x40, 0x00]); // shld [0x403030], ecx, cl
-writeCode(0x401307, [0x0f, 0xad, 0x0d, 0x34, 0x30, 0x40, 0x00]); // shrd [0x403034], ecx, cl
+// ---- root 0x401300：mem-dest shld/shrd + 寄存器计数（src=EDX，count=CL）----
+writeCode(0x401300, [0x0f, 0xa5, 0x15, 0x30, 0x30, 0x40, 0x00]); // shld [0x403030], edx, cl
+writeCode(0x401307, [0x0f, 0xad, 0x15, 0x34, 0x30, 0x40, 0x00]); // shrd [0x403034], edx, cl
 writeCode(0x40130e, [0x89, 0xef]); // mov edi, ebp
 writeCode(0x401310, [0xc3]); // ret
 
@@ -152,28 +166,54 @@ writeCode(0x401410, [0xf2, 0xae]); // repne scasb
 writeCode(0x401412, [0xeb, 0x0c]); // jmp 0x401420
 for (let a = 0x401414; a < 0x401420; a += 1) writeCode(a, [0x90]);
 writeCode(0x401420, [0x89, 0xea]); // mov edx, ebp
-writeCode(0x401422, [0x85, 0xd2]); // test edx, edx（让 scas 的 flags 在出口前死掉，避免 rep scas 的
-                                   // 条件写旧值活性问题；本批不测 scas 的 flags 输出）
-writeCode(0x401424, [0xc3]); // ret
+writeCode(0x401422, [0xc3]); // ret（flags 保持 scas 的，活到出口）
 
 // ---- root 0x401500：lock cmpxchg [mem], edx（仅 probe 演示：仍归 atomic 桶，⛔ 不作为 D root）----
 writeCode(0x401500, [0xf0, 0x0f, 0xb1, 0x15, 0x40, 0x30, 0x40, 0x00]); // lock cmpxchg [0x403040], edx
 writeCode(0x401508, [0xc3]); // ret
 
 // ---- root 0x401600：repne cmpsb（scas/cmps 共用 D invalidate 路径的 cmps 侧）----
-writeCode(0x401600, [0xf2, 0xa6]); // repne cmpsb（F2 才会被现 decoder 记为 rep=0xF2）
+writeCode(0x401600, [0xf2, 0xa6]); // repne cmpsb
 writeCode(0x401602, [0x89, 0xea]); // mov edx, ebp
-writeCode(0x401604, [0x85, 0xd2]); // test edx, edx（同上：cmps 的 flags 在出口前死掉）
-writeCode(0x401606, [0xc3]); // ret
+writeCode(0x401604, [0xc3]); // ret（flags 保持 cmps 的，活到出口）
 
 // ---- root 0x401700：同块写 EBP → repne scasb invalidate → 立刻读 EBP（closure register lost 红面）----
 writeCode(0x401700, [0xbd, 0x11, 0x22, 0x33, 0x44]); // mov ebp, 0x44332211
 writeCode(0x401705, [0xf2, 0xae]); // repne scasb
 writeCode(0x401707, [0x89, 0xea]); // mov edx, ebp
-writeCode(0x401709, [0x85, 0xd2]); // test edx, edx
-writeCode(0x40170b, [0xc3]); // ret
+writeCode(0x401709, [0xc3]); // ret（flags 保持 scas 的，活到出口）
+
+// ---- root 0x401800：F3 repe scasb（decoder repe 识别；多元素）----
+writeCode(0x401800, [0xf3, 0xae]); // repe scasb
+writeCode(0x401802, [0xc3]); // ret
+
+// ---- root 0x401900：F3 repe cmpsb（decoder repe 识别；多元素）----
+writeCode(0x401900, [0xf3, 0xa6]); // repe cmpsb
+writeCode(0x401902, [0xc3]); // ret
+
+// ---- root 0x401A00：cmp 先写 flags → repne scasb 条件写 → setnz 读 ZF（flags 仍活）----
+writeCode(0x401a00, [0x39, 0xc0]); // cmp eax, eax
+writeCode(0x401a02, [0xf2, 0xae]); // repne scasb
+writeCode(0x401a04, [0x0f, 0x95, 0xc0]); // setnz al
+writeCode(0x401a07, [0xc3]); // ret
+
+// ---- root 0x401B00：cmp 先写 flags → repe cmpsb 条件写 → setnz 读 ZF（flags 仍活）----
+writeCode(0x401b00, [0x39, 0xc0]); // cmp eax, eax
+writeCode(0x401b02, [0xf3, 0xa6]); // repe cmpsb
+writeCode(0x401b04, [0x0f, 0x95, 0xc2]); // setnz dl
+writeCode(0x401b07, [0xc3]); // ret
+
+// ---- root 0x401C00：mem-dest shld/shrd + imm count（src=EDX，count=4，非 0 无条件写）----
+writeCode(0x401c00, [0x0f, 0xa4, 0x15, 0x50, 0x30, 0x40, 0x00, 0x04]); // shld [0x403050], edx, 4
+writeCode(0x401c08, [0x0f, 0xac, 0x15, 0x54, 0x30, 0x40, 0x00, 0x04]); // shrd [0x403054], edx, 4
+writeCode(0x401c10, [0xc3]); // ret
+
+// ---- root 0x401D00：test eax,eax ; shld [mem], edx, 0（imm-count 0 早退；flags 仍活）----
+writeCode(0x401d00, [0x85, 0xc0]); // test eax, eax
+writeCode(0x401d02, [0x0f, 0xa4, 0x15, 0x58, 0x30, 0x40, 0x00, 0x00]); // shld [0x403058], edx, 0
+writeCode(0x401d0a, [0xc3]); // ret
 
 writeFileSync(out, b);
 console.log(
-    `wrote ${out} (${FILE_SIZE} B; c2-midblock roots @ 0x401000/0x401100/0x401200/0x401300/0x401400/0x401600/0x401700, lock probe @ 0x401500)`,
+    `wrote ${out} (${FILE_SIZE} B; c2-midblock roots @ 0x401000/0x401100/0x401200/0x401300/0x401400/0x401600/0x401700/0x401800/0x401900/0x401A00/0x401B00/0x401C00/0x401D00, lock probe @ 0x401500)`,
 );

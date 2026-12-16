@@ -18,6 +18,12 @@
  * - 既有丢失判据保留：`loadReg` 的 `closure register value lost`、`dabiCommitAndReturn` 的
  *   `live-out value lost` / `live-out payload lost`；9 槽 live-out 与 EIP（`%st+36`）语义不变。
  * - 夹具侧：`lock cmpxchg` 根（0x401500）只进 probe roots 供 probe，不在夹具 roots / CMake 的 `--proto-dabi` 列表里。
+ * - 既有语义缺陷（本批修复）：
+ *   · `emitString` 的 rep scas/cmps 循环体按当前 `i_v*step` 前进 EA（D/U 共用，不再裸用入口 edi0/esi0）；
+ *   · decoder 把 Zydis `HAS_REPE` 也映射成 rep=0xF3（F2 仍 0xF2）；
+ *   · `flagsRWOf(Scas/Cmps)` 条件写带 R=W（旧 flags 在块出口仍活时不 Poison）；Shld/Shrd 的条件写
+ *     与 imm 计数判据看 count 操作数（op2）；
+ *   · `emitShldShrd` 的 count 读 op2、src 读 op1（imm_form / imm / reg count 都用 op2）。
  * - ⛔ 本守卫**锁定** lock cmpxchg 仍归 atomic（C2-4 移除 atomic 门时必须同步更新本守卫）；
  *   不锁定 SSE / div / C2-5 等其它未来门。
  *
@@ -35,6 +41,7 @@ const ATOMIC = 'apps/emulator-lift/src/core/guest_atomic.h';
 const CMAKE = 'apps/emulator-lift/CMakeLists.txt';
 const ROOTS = 'apps/emulator-lift/tests/ir/roots_c2_midblock.txt';
 const ROOTS_PROBE = 'apps/emulator-lift/tests/ir/roots_c2_midblock_probe.txt';
+const DECODE = 'apps/emulator-lift/src/core/decode.cpp';
 
 const source = fs.readFileSync(new URL(EMIT, ROOT), 'utf8');
 const genSource = fs.readFileSync(new URL(GEN, ROOT), 'utf8');
@@ -42,6 +49,7 @@ const atomicSource = fs.readFileSync(new URL(ATOMIC, ROOT), 'utf8');
 const cmakeSource = fs.readFileSync(new URL(CMAKE, ROOT), 'utf8');
 const rootsSource = fs.readFileSync(new URL(ROOTS, ROOT), 'utf8');
 const rootsProbeSource = fs.readFileSync(new URL(ROOTS_PROBE, ROOT), 'utf8');
+const decodeSource = fs.readFileSync(new URL(DECODE, ROOT), 'utf8');
 
 /** 只剥 `//` / 块注释（保留字符串字面量：下面的匹配要看到 IR 文本与 fail 文案）。 */
 function stripComments(src) {
@@ -291,7 +299,7 @@ test('lock cmpxchg 根不进 CMake 的 --proto-dabi 列表（只在 roots 里给
     'CMake 必须有顶层 CTest proto-c2-midblock-lifted',
   );
   const listAt = cmakeSource.lastIndexOf(
-    '--proto-dabi 0x401000,0x401100,0x401200,0x401300,0x401400,0x401600,0x401700',
+    '--proto-dabi 0x401000,0x401100,0x401200,0x401300,0x401400,0x401600,0x401700,0x401800,0x401900,0x401A00,0x401B00,0x401C00,0x401D00',
   );
   assert.notEqual(listAt, -1, '找不到 C2-2 夹具的 --proto-dabi 根列表');
   assert.doesNotMatch(
@@ -301,4 +309,80 @@ test('lock cmpxchg 根不进 CMake 的 --proto-dabi 列表（只在 roots 里给
   );
   assert.doesNotMatch(rootsSource, /^0x401500$/m, '夹具 roots 文件不得含 lock cmpxchg 根 0x401500');
   assert.match(rootsProbeSource, /^0x401500$/m, 'probe roots 文件必须含 0x401500（probe 才能演示 atomic skip）');
+});
+
+test('rep scas/cmps 循环体按当前 i_v*step 前进 EA（D/U 共用）', () => {
+  const str = braceBody(code, 'void FnEmit::emitString(const Insn& in) {');
+  const scasAt = str.indexOf('const std::string pre = "st_pre_s" + id');
+  assert.notEqual(scasAt, -1, 'emitString 里找不到 rep scas/cmps 段');
+  const scas = str.slice(scasAt);
+  assert.match(scas, /const std::string iv32 = tmp\(\);/,
+    'rep scas/cmps 循环体必须取当前迭代下标 i_v 的 i32 形式');
+  assert.match(scas, /add\(iv32 \+ " = trunc i64 " \+ i_v \+ " to i32"\);/,
+    'i_v 必须截成 i32（32 位回绕）');
+  assert.match(scas, /const std::string offv = bin\("mul", "i32", iv32, step\);/,
+    '偏移必须由 i_v * step 计算（DF=0/1 由 step 的正负表达）');
+  assert.match(scas, /loadElem\(bin\("add", "i32", edi0, offv\)\)/,
+    'scas/cmps 的 EDI 元素必须从 edi0 + i_v*step 读');
+  assert.match(scas, /loadElem\(bin\("add", "i32", esi0, offv\)\)/,
+    'cmps 的 ESI 元素必须从 esi0 + i_v*step 读');
+  assert.doesNotMatch(scas, /loadElem\(edi0\)|loadElem\(esi0\)/,
+    'rep scas/cmps 循环体不得再裸用入口 edi0/esi0（多元素会反复读起始字节）');
+});
+
+test('decoder：F3 HAS_REPE 映射 rep=0xF3，F2 仍 0xF2', () => {
+  const dec = stripComments(decodeSource);
+  assert.match(
+    dec,
+    /\(zi\.attributes & \(ZYDIS_ATTRIB_HAS_REP \| ZYDIS_ATTRIB_HAS_REPE\)\)/,
+    'F3 的 HAS_REP 与 HAS_REPE 都必须被识别为 rep',
+  );
+  assert.match(dec, /\? 0xF3\s*:\s*\(\(zi\.attributes & ZYDIS_ATTRIB_HAS_REPNE\)\s*\? 0xF2\s*:\s*0\)/,
+    'F3 映射 0xF3、F2 映射 0xF2，缺省 0');
+});
+
+test('flagsRWOf：Scas/Cmps 条件写带 R=W；Shld/Shrd 条件写看 op2', () => {
+  const rw = braceBody(code, 'FlagsRW flagsRWOf(const Insn& in) {');
+  const scasCase = rw.slice(rw.indexOf('case Op::Scas:'), rw.indexOf('default: break;', rw.indexOf('case Op::Scas:')));
+  assert.notEqual(scasCase, '', 'flagsRWOf 找不到 Scas/Cmps case');
+  assert.match(scasCase, /rw\.read = rw\.write;/,
+    'Scas/Cmps 条件写必须把旧 flags 读进来（R=W），否则旧位被 kill 成 Poison');
+  assert.match(scasCase, /rw\.conditional = true;/,
+    'Scas/Cmps 仍必须是 conditional（ECX=0 时旧值穿过）');
+  const shldCase = rw.slice(rw.indexOf('case Op::Shld:'), rw.indexOf('case Op::Scas:', rw.indexOf('case Op::Shld:')));
+  assert.notEqual(shldCase, '', 'flagsRWOf 找不到 Shld/Shrd case');
+  assert.match(shldCase, /if \(in\.op2\(\)\.kind == OpKind::Reg\)/,
+    'Shld/Shrd 的条件写判据必须看 count 操作数 op2（不是 src op1）');
+  assert.match(shldCase, /rw\.read = rw\.write;/, 'Shld/Shrd 条件写仍须 R=W');
+  assert.match(shldCase, /rw\.conditional = true;/, 'Shld/Shrd 条件写仍须 conditional');
+  assert.doesNotMatch(shldCase, /in\.op1\(\)/, 'Shld/Shrd 条件写不得再看 op1');
+});
+
+test('emitShldShrd 操作数序：src=op1、count=op2；flagsW/gprSite/invalidate 计数看 op2', () => {
+  const body = braceBody(code, 'void FnEmit::emitShldShrd(const Insn& in) {');
+  assert.match(body, /const std::string srcv = readValue\(in\.op1\(\)\);/,
+    'srcv 必须来自 op1');
+  assert.match(body, /const bool imm_form = \(in\.op2\(\)\.kind == OpKind::Imm\);/,
+    'imm_form 必须看 count 操作数 op2');
+  assert.match(body, /andv\(readValue\(in\.op2\(\)\), 0x1Fu\)/,
+    '寄存器 count 必须读 op2');
+  assert.match(body, /in\.op2\(\)\.imm/, 'imm count 值必须读 op2');
+  assert.doesNotMatch(body, /in\.op1\(\)\.imm/, 'imm count 不得再读 op1（src）');
+  assert.doesNotMatch(body, /readValue\(in\.op1\(\)\), 0x1Fu/,
+    '寄存器 count 不得再读 op1（src）');
+  // flagsWriteMaskOf 的 imm count 早退判据看 op2。
+  const fm = braceBody(code, 'std::uint8_t flagsWriteMaskOf(const Insn& in) {');
+  const shldMask = fm.slice(fm.indexOf('case Op::Shld:'), fm.indexOf('case Op::Rcr:', fm.indexOf('case Op::Shld:')));
+  assert.match(shldMask, /if \(in\.op2\(\)\.kind == OpKind::Imm\)/,
+    'flagsWriteMaskOf(Shld/Shrd) 的 imm count 早退必须看 op2');
+  assert.doesNotMatch(shldMask, /in\.op1\(\)/, 'flagsWriteMaskOf(Shld/Shrd) 不得再按 op1 判 imm count');
+  // gprSiteOf 的 writes_dest 也按 op2 的 imm count 早退。
+  assert.match(code, /if \(in\.op == Op::Shld \|\| in\.op == Op::Shrd\)[\s\S]{0,220}?if \(in\.op2\(\)\.kind == OpKind::Imm\)/,
+    'gprSiteOf 的 Shld/Shrd 写目的判据必须按 op2 imm count');
+  // insnInvalidatesRegs 的 mem-dest + reg count 判据看 op2。
+  const inv = braceBody(code, 'bool insnInvalidatesRegs(const Insn& in) {');
+  const shldInv = inv.slice(inv.indexOf('case Op::Shld:'), inv.indexOf('case Op::Cmpxchg:', inv.indexOf('case Op::Shld:')));
+  assert.match(shldInv, /in\.op2\(\)\.kind != OpKind::Imm/,
+    'insnInvalidatesRegs(Shld/Shrd) 的 reg-count 判据必须看 op2');
+  assert.doesNotMatch(shldInv, /in\.op1\(\)/, 'insnInvalidatesRegs(Shld/Shrd) 不得再看 op1');
 });

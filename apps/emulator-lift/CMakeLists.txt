@@ -1789,21 +1789,25 @@ set_tests_properties(proto-c2-state-lifted PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
 # C2-2 lifted fixture：**生成物**的 D 体 mid-block canonical（cmpxchg + mem-dest shift/shld + scas/cmps）。
-#   · 合成 PE（`tools/make-c2-midblock-pe.mjs`）的 7 个 D root：
+#   · 合成 PE（`tools/make-c2-midblock-pe.mjs`）的 13 个 D root：
 #       `0x401000` = 非 lock `cmpxchg [mem], edx`（phi + invalidate + 下一块读 EBP）；
 #       `0x401100` = 8 位非 lock `cmpxchg byte [mem], dl`（低字节/高位保留 + flags）；
 #       `0x401200` = `shl [mem], cl`（mem-dest shift + 寄存器计数）；
-#       `0x401300` = `shld/shrd [mem], ecx, cl`（mem-dest + 寄存器计数，连续两个 invalidate 站点）；
-#       `0x401400` = `repne scasb`（`_strrchr` 形状：ECX/EDI 更新 + 下一块读 EBP；出口 flags 由
-#         下一块 `test edx,edx` 覆盖 ⇒ 不依赖 rep scas 的条件写旧值活性）；
-#       `0x401600` = `repne cmpsb`（cmps 侧；F3 的 repe 现 decoder 不识别，见报告）；
-#       `0x401700` = `mov ebp,0x44332211 ; repne scasb ; mov edx,ebp ; test edx,edx ; ret`
-#         （同块写 EBP → scas invalidate → 立刻读 EBP；旧 D 体的 closure register value lost 红面）。
+#       `0x401300` = `shld/shrd [mem], edx, cl`（mem-dest + 寄存器计数，src≠count，连续两个 invalidate 站点）；
+#       `0x401400` = `repne scasb`（`_strrchr` 形状：多元素 ECX/EDI 更新 + 下一块读 EBP；flags 活到出口）；
+#       `0x401600` = `repne cmpsb`（cmps 侧；flags 活到出口）；
+#       `0x401700` = `mov ebp,0x44332211 ; repne scasb ; mov edx,ebp ; ret`
+#         （同块写 EBP → scas invalidate → 立刻读 EBP；旧 D 体的 closure register value lost 红面）；
+#       `0x401800` = `repe scasb`（F3 repe 识别；多元素）；`0x401900` = `repe cmpsb`（F3 repe 识别；多元素）；
+#       `0x401A00` = `cmp eax,eax ; repne scasb ; setnz al ; ret`（scas 后 flags 仍活）；
+#       `0x401B00` = `cmp eax,eax ; repe cmpsb ; setnz dl ; ret`（cmps 后 flags 仍活）；
+#       `0x401C00` = `shld/shrd [mem], edx, 4`（imm-count 形态）；`0x401D00` = `test eax,eax ; shld [mem], edx, 0`
+#         （imm-count 0 早退且 flags 仍活）。
 #     PE 里另有 `0x401500` = `lock cmpxchg [mem], edx`：只在 `tests/ir/roots_c2_midblock_probe.txt`
 #     里供 probe 演示 atomic skip，**不**进夹具 roots 文件与 `--proto-dabi` 列表（C2-4 之前必须仍被
 #     atomic 门拒）。
-#   · `--proto-dabi 0x401000,0x401100,0x401200,0x401300,0x401400,0x401600,0x401700`（root 数 > 1 ⇒ P2b closure）
-#     生成 7 个 `@g_*`；测试体把入口 EBP 设成与当前/前驱值不同的哨兵，断言 invalidate 后的下一块 /
+#   · `--proto-dabi 0x401000,0x401100,0x401200,0x401300,0x401400,0x401600,0x401700,0x401800,0x401900,0x401A00,0x401B00,0x401C00,0x401D00`（root 数 > 1 ⇒ P2b closure）
+#     生成 13 个 `@g_*`；测试体把入口 EBP 设成与当前/前驱值不同的哨兵，断言 invalidate 后的下一块 /
 #     出口读到的都是**当前 SSA/前驱值**（P0-1 的静默入口值反证）。
 #   · 缺 clang / node 时链 `tests/ir/lift_c2_midblock_stub.cpp`，测试体自己 `LIFT_SKIP(77)`；
 #     `add_test` 在**最外层**（pure 档；不依赖游戏资产 / 安装树）。
@@ -1826,15 +1830,15 @@ if(LIFT_IR_CLANG AND NODE_EXECUTABLE)
                 --roots "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_c2_midblock.txt"
                 --out "${LIFT_C2_MIDBLOCK_LL}"
                 --no-close-calls --no-close-stores --no-close-data --no-close-jmptab
-                --proto-dabi 0x401000,0x401100,0x401200,0x401300,0x401400,0x401600,0x401700
+                --proto-dabi 0x401000,0x401100,0x401200,0x401300,0x401400,0x401600,0x401700,0x401800,0x401900,0x401A00,0x401B00,0x401C00,0x401D00
                 --gpr-ssa --gpr-ssa-join --tick-inline
         DEPENDS emulator-lift-gen "${LIFT_C2_MIDBLOCK_PE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_c2_midblock.txt"
-        COMMENT "lift-proto-c2-midblock-lifted: PE -> @g_401000..@g_401700 (--proto-dabi, P2b closure)")
+        COMMENT "lift-proto-c2-midblock-lifted: PE -> @g_401000..@g_401D00 (--proto-dabi, P2b closure)")
     add_custom_command(OUTPUT "${LIFT_C2_MIDBLOCK_OBJ}"
         COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module
                 -o "${LIFT_C2_MIDBLOCK_OBJ}" "${LIFT_C2_MIDBLOCK_LL}"
         DEPENDS "${LIFT_C2_MIDBLOCK_LL}"
-        COMMENT "lift-proto-c2-midblock-lifted: @g_401000..@g_401700 -> .obj (clang -c -O2)")
+        COMMENT "lift-proto-c2-midblock-lifted: @g_401000..@g_401D00 -> .obj (clang -c -O2)")
     set(LIFT_C2_MIDBLOCK_SRC "${LIFT_C2_MIDBLOCK_OBJ}")
     set(LIFT_C2_MIDBLOCK_DEFINE LIFT_C2_MIDBLOCK_LIFTED=1)
 else()

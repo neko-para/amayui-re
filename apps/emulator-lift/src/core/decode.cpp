@@ -362,7 +362,11 @@ bool Decoder::decode(const GuestMemory& mem, std::uint32_t ea, Insn* out, std::s
     ins.opsz = static_cast<std::uint8_t>(zi.operand_width / 8);
     if (ins.opsz != 1 && ins.opsz != 2 && ins.opsz != 4) ins.opsz = 4;
     ins.operand16 = (zi.operand_width == 16);
-    ins.rep = (zi.attributes & ZYDIS_ATTRIB_HAS_REP) ? 0xF3 : ((zi.attributes & ZYDIS_ATTRIB_HAS_REPNE) ? 0xF2 : 0);
+    // ★ F3 的两种 Zydis 属性：`REP`（movs/stos/…）与 `REPE`（cmps/scas 的 F3）；都映射 0xF3；
+    //   F2 的 `REPNE` 映射 0xF2。⛔ 不把其它非字符串前缀误当 rep。
+    ins.rep = (zi.attributes & (ZYDIS_ATTRIB_HAS_REP | ZYDIS_ATTRIB_HAS_REPE))
+                  ? 0xF3
+                  : ((zi.attributes & ZYDIS_ATTRIB_HAS_REPNE) ? 0xF2 : 0);
     ins.lock = (zi.attributes & ZYDIS_ATTRIB_HAS_LOCK) != 0;
 
     const char* raw = ZydisMnemonicGetString(zi.mnemonic);

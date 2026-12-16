@@ -466,15 +466,16 @@ GprRW gprRWOf(const Insn& in) {
             // 还有 `c >= 位宽`，见 `emitShldShrd`）——那时发一条语句都不发，旧值穿过 ⇒ 不给 def。
             // 寄存器计数（CL）走 `select(c_nz, 新, 旧)`，运行期无条件写 ⇒ 给 def。
             bool writes_dest = true;
-            if (in.op1().kind == OpKind::Imm) {
-                const unsigned c = static_cast<unsigned>(in.op1().imm) & 0x1Fu;
-                if (in.op == Op::Shld || in.op == Op::Shrd) {
-                    // `emitShldShrd`：`c == 0 || c >= 位宽 ⇒ return`（两侧都不写）。
+            if (in.op == Op::Shld || in.op == Op::Shrd) {
+                // `emitShldShrd`：count = op2（op1 是 src）；`c == 0 || c >= 位宽 ⇒ return`（两侧都不写）。
+                if (in.op2().kind == OpKind::Imm) {
+                    const unsigned c = static_cast<unsigned>(in.op2().imm) & 0x1Fu;
                     writes_dest = (c != 0 && c < gprBitsOf(gprOperandSize(in.op0())));
-                } else {
-                    // `emitShift`：只有 `c == 0` 早退；`c >= 位宽` 仍然写（结果 0 / 符号位）。
-                    writes_dest = (c != 0);
                 }
+            } else if (in.op1().kind == OpKind::Imm) {
+                // `emitShift`：只有 `c == 0` 早退；`c >= 位宽` 仍然写（结果 0 / 符号位）。
+                const unsigned c = static_cast<unsigned>(in.op1().imm) & 0x1Fu;
+                writes_dest = (c != 0);
             }
             if (writes_dest) gprWriteDest(&rw, in.op0());
             return rw;
@@ -707,10 +708,11 @@ std::uint8_t flagsWriteMaskOf(const Insn& in) {
         case Op::Shrd: {
             // `exec_integer.cpp:157-183`：计数 0 或 ≥ 位宽 ⇒ 一位不写（:164）；
             // 否则写 CF/OF/ZF/SF/PF（:176-180，⛔ 不写 AF）。立即数计数可在生成期定型。
+            // ★ 操作数序 `[dst, src, count]`：count 是 op2（op1 是 src）。
             const unsigned bits = (in.op0().size == 1 ? 8u : (in.op0().size == 2 ? 16u : 32u));
-            if (in.op1().kind == OpKind::Imm) {
+            if (in.op2().kind == OpKind::Imm) {
                 const std::uint8_t c = static_cast<std::uint8_t>(
-                    static_cast<std::uint32_t>(in.op1().imm) & 0x1Fu);
+                    static_cast<std::uint32_t>(in.op2().imm) & 0x1Fu);
                 if (c == 0 || c >= bits) return 0;
             }
             return static_cast<std::uint8_t>((1u << kBitCf) | (1u << kBitPf) | (1u << kBitZf) |
@@ -851,11 +853,17 @@ FlagsRW flagsRWOf(const Insn& in) {
         case Op::Rol:
         case Op::Ror:
         case Op::Rcr:
-        case Op::Shld:
-        case Op::Shrd:
             // 寄存器计数移位：整条指令的运行期条件写（计数 0 ⇒ 一位都不写）⇒ 旧值必须保留。
             // `emitShiftReg` 用 `select(c_nz, 新值, 旧值)` 表达它 ⇒ 只有**活的位**才要读旧值。
             if (in.op1().kind == OpKind::Reg) {
+                rw.read = rw.write;
+                rw.conditional = true;
+            }
+            break;
+        case Op::Shld:
+        case Op::Shrd:
+            // 操作数序 `[dst, src, count]`：计数是 op2（op1 是 src）⇒ 条件写判据看 op2。
+            if (in.op2().kind == OpKind::Reg) {
                 rw.read = rw.write;
                 rw.conditional = true;
             }
@@ -864,6 +872,9 @@ FlagsRW flagsRWOf(const Insn& in) {
         case Op::Cmps:
             // `rep` 前缀且 ECX==0 ⇒ 整条不执行、六位一位不动（`exec_string.cpp:279`）。
             // 计数是运行期值 ⇒ 条件写；`emitString` 用 `select(executed, 新, 旧)` 表达。
+            // ★ 与 ShiftReg 条件写同一口径：旧值必须保留 ⇒ R = W（否则同块先前写者的活位被
+            //   kill 成 Poison，deliver_guard_ 读旧位时生成期硬失败）。
+            rw.read = rw.write;
             rw.conditional = true;
             break;
         default: break;
@@ -1155,7 +1166,7 @@ bool insnInvalidatesRegs(const Insn& in) {
             return in.op0().kind == OpKind::Mem && in.op1().kind != OpKind::Imm;
         case Op::Shld:
         case Op::Shrd:
-            return in.op0().kind == OpKind::Mem && in.op1().kind != OpKind::Imm;
+            return in.op0().kind == OpKind::Mem && in.op2().kind != OpKind::Imm;
         case Op::Cmpxchg: return in.op0().kind == OpKind::Mem;
         case Op::Sse:
             return (in.sse == SseOp::Movdqa || in.sse == SseOp::Movaps) &&
@@ -7903,13 +7914,18 @@ void FnEmit::emitString(const Insn& in) {
     add("br i1 " + stp + ", label %" + exit + ", label %" + body);
     put(body + ":\n");
     {
+        // ★ 每轮按当前迭代下标前进 EA：`ea = base ± i_v * size`（32 位回绕；DF=1 时 step 为负）。
+        //   循环体原先直接用入口 `edi0`/`esi0`，多元素会反复读起始字节、只有退出点才走 off。
+        const std::string iv32 = tmp();
+        add(iv32 + " = trunc i64 " + i_v + " to i32");
+        const std::string offv = bin("mul", "i32", iv32, step);
         if (in.op == Op::Scas) {
             add(a_n + " = and i32 " + loadReg(0) + ", " + i32c(mask));
-            const std::string be = loadElem(edi0);
+            const std::string be = loadElem(bin("add", "i32", edi0, offv));
             add(b_n + (size >= 4 ? std::string(" = or i32 ") + be + ", 0" : std::string(" = zext ") + ity + " " + be + " to i32"));
         } else {
-            const std::string ae = loadElem(esi0);
-            const std::string be = loadElem(edi0);
+            const std::string ae = loadElem(bin("add", "i32", esi0, offv));
+            const std::string be = loadElem(bin("add", "i32", edi0, offv));
             add(a_n + (size >= 4 ? std::string(" = or i32 ") + ae + ", 0" : std::string(" = zext ") + ity + " " + ae + " to i32"));
             add(b_n + (size >= 4 ? std::string(" = or i32 ") + be + ", 0" : std::string(" = zext ") + ity + " " + be + " to i32"));
         }
@@ -7961,15 +7977,15 @@ void FnEmit::emitShldShrd(const Insn& in) {
     const std::uint8_t w = flagsWriteMask(in);
     const std::uint8_t m = wrMaskAt(cur_index_);
     const std::string dstv = readValue(in.op0());
-    const std::string srcv = readValue(in.op1());
-    const bool imm_form = (in.op1().kind == OpKind::Imm);
+    const std::string srcv = readValue(in.op1());  // 操作数序 [dst, src, count]
+    const bool imm_form = (in.op2().kind == OpKind::Imm);
     std::string cond;  // 空 = 无条件（imm 且 0<c<bits）
     if (imm_form) {
         const std::uint8_t c0 = static_cast<std::uint8_t>(
-            static_cast<std::uint32_t>(in.op1().imm) & 0x1Fu);
+            static_cast<std::uint32_t>(in.op2().imm) & 0x1Fu);
         if (c0 == 0 || c0 >= bits) return;  // `:164` 的早退：一条语句都不发
     } else {
-        const std::string c0 = andv(readValue(in.op1()), 0x1Fu);
+        const std::string c0 = andv(readValue(in.op2()), 0x1Fu);
         const std::string nz = bin("icmp ne", "i32", c0, "0");
         const std::string lt = bin("icmp ult", "i32", c0, i32c(bits));
         cond = and1(nz, lt);
@@ -7977,14 +7993,14 @@ void FnEmit::emitShldShrd(const Insn& in) {
     // 计数（i64；imm 是常量、reg 是运行期值。poison 已用 `& 31` 挡掉）
     std::string c64;
     if (imm_form) {
-        c64 = i64c(static_cast<std::uint32_t>(in.op1().imm) & 0x1Fu);
+        c64 = i64c(static_cast<std::uint32_t>(in.op2().imm) & 0x1Fu);
     } else {
-        const std::string c0 = andv(readValue(in.op1()), 0x1Fu);
+        const std::string c0 = andv(readValue(in.op2()), 0x1Fu);
         c64 = tmp();
         add(c64 + " = zext i32 " + c0 + " to i64");
     }
-    const std::string c32 = imm_form ? i32c(static_cast<std::uint32_t>(in.op1().imm) & 0x1F)
-                                     : andv(readValue(in.op1()), 0x1Fu);
+    const std::string c32 = imm_form ? i32c(static_cast<std::uint32_t>(in.op2().imm) & 0x1F)
+                                     : andv(readValue(in.op2()), 0x1Fu);
     // ---- wide / 结果 ----
     const std::string d64 = tmp();
     add(d64 + " = zext i32 " + dstv + " to i64");
