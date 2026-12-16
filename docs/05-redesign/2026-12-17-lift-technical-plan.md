@@ -2,6 +2,8 @@
 
 > **状态**：2026-12-17 讨论汇总，**尚未实现**；不是实现报告，也不是旧 AOT v13 / D-ABI 方案的增量修订。旧方案及其工作（`%st`/canonical、入口派发表、组件分区/promote、BAIL/HANDOFF、trampoline、C1b 等）不自动成为本方案的前提。
 > 本文件只记录新方案的设计口径；旧模型的实现进度、需求单状态与产物读数不在此重复。
+>
+> **修订（2026-12-17 追加）**：生成形态定为**低层 C++ 代码**，由宿主 C++ 编译器编译（不是源码级 C++ 反编译，也不是直接把 LLVM IR 作为主产物）；异常跨函数/跨 shim 的展开由宿主 ABI/unwinder 负责（§1.6、§1.8）。
 
 ---
 
@@ -13,6 +15,7 @@
 - **宿主**：x64；函数与调用使用 host ABI；可以依赖 C++ 程序自身符合 C++ 语义/编译器生成形态这一前提。
 - **函数级模型**：guest 函数翻译成真正的 host 函数；局部变量是 host 的局部变量/SSA 值；函数间只通过 host ABI 的参数/返回值传递；不再有 per-function `%st`/canonical 状态、入口派发表或 trampoline。
 - **只负责 C++ 可见语义**：未定义行为、编译器不会生成的任意指令序列、任意中段跳转、栈回溯、自修改代码、非 ABI 要求的精确 EFLAGS 等，不要求模拟；遇到不支持的形态就 abort。
+- **生成形态**：低层 C++ 代码（§1.8）；所有 guest 函数最终是标准 host ABI 函数，调用约定/codegen/异常展开由宿主 C++ 编译器与宿主 ABI 承担。
 
 ---
 
@@ -59,6 +62,7 @@
 ### 1.6 异常
 
 - **标准 C++ 异常链翻译成 host 异常**。目标二进制里预期只有 C++ 库/标准库使用异常，且是高度规范化、固定化的代码；翻译按 MSVC 生成的 EH 元数据做模式识别，不要求模拟完整 x86 SEH 指令语义。
+- **跨函数异常传播/展开由宿主 ABI/unwinder 负责**：所有生成函数按 host ABI 编译并带宿主展开信息；异常穿过无 EH 元数据的帧、或跨 shim/函数边界时，由宿主 unwinder 逐帧展开。不需要我们维护 guest 调用链/SEH 链，也不需要 BAIL/HANDOFF 式的逐帧续接。
 - 每函数机械判定的是"**有没有 EH 清理/catch 动作**"，而不是猜它支不支持异常：
   - 有 EH 元数据：`FuncInfo` / `TryBlockMap` / `HandlerType`（`.data` EH 表）、序言里的 EH 注册 / `___CxxFrameHandler3` / `_except_handler3`、`__unwind`/`__catch$`/`__unwindfunclet$` funclet、catch/finally 块等；
   - 无 EH 元数据的函数：C 风格、无清理动作；异常穿过它时由 host unwinder 展开宿主帧即可。
@@ -66,10 +70,11 @@
   - guest `throw` / `_CxxThrowException` → host 异常（异常对象/类型描述使用 guest handle，不暴露宿主指针）；
   - guest catch / `HandlerType` → host 异常处理/landing pad，按 guest 类型描述（RTTI/类型名）匹配；`catch(...)` 为 catch-all；
   - guest cleanup / unwind funclet → host 清理路径，调用对应的 guest 析构/清理函数；这些本来就是普通函数调用；
-  - guest EH 运行时（`___CxxFrameHandler3`、`RtlUnwind`、用于 C++ EH 的 `RaiseException` 等）不再按指令翻译，由 host 异常机制替代；
+  - guest EH 运行时（`___CxxFrameHandler3`、`RtlUnwind`、用于 C++ EH 的 `RaiseException` 等）不再按指令翻译，由宿主 C++ 编译器/异常运行时替代；
   - `std::exception_ptr` / `current_exception` / rethrow / nested 等标准库规范模式，在 host 异常运行时中映射；
   - 识别不了的 EH 模式、或异常要穿过的帧缺少可翻译的清理信息：响亮 abort，不静默跳过。
 - 异常 cleanup 的来源是 **guest 原有的 EH 元数据/unwind funclet 调用链**；不需要模拟 ESP/EBP/SEH 链。funclet 里原本按 frame offset 访问对象的部分，翻译时映射到对应的 host 局部变量/物化对象；属于帧操作/SEH 注册的指令丢弃（host 异常机制接管）。
+- 生成 C++ 时，landing pad/清理表/异常表由宿主 C++ 编译器生成；我们负责把 guest EH 元数据映射成对应的 cleanup/catch 代码。catch 类型匹配可映射成宿主 C++ 异常类型，或用统一的 guest 异常对象 + catch-all/手工匹配/重抛；逐帧展开仍由宿主 unwinder 完成。
 - **非 C++ 的 SEH/硬件异常**不属于 C++ 标准语义：除 WndProc 的特殊退出路径（Quit 路径）保留支持外，其余触发即 crash；Quit 路径中若走 C++ 异常链，按标准 C++ 异常翻译。是否确实“异常只在标准库”要用 EH 元数据清点确认（见 §3）。
 
 ### 1.7 浮点
@@ -78,13 +83,21 @@
 - 对象存储宽度仍按 MSVC x86 的 C++ 数据模型理解：`float` 4 字节、`double`/`long double` 8 字节（MSVC x86 的 `long double` 本来就是 8 字节）；"统一 double"指求值精度/FP 语义不再保留 x87 扩展精度，不是把 `float` 的存储扩大成 8 字节。
 - x87/SSE 若需要临时状态，使用 per-thread 全局状态。
 
-### 1.8 代码生成 / IR
+### 1.8 生成目标：低层 C++ 代码
 
-- **默认直接翻译成 LLVM IR**，而非调用模拟接口；只有 LLVM 没有精确语义的少数指令才使用 helper，helper 集合保持小且有清单。
-- 可直接 IR 的典型：整数 ALU/比较/位运算、分支/cmov/setcc、访存、SSE/SSE2 向量运算与 shuffle/conversion（用 LLVM 向量 IR，不依赖宿主 SSE intrinsics）、原子、位扫描/popcount/bswap、`rep movs/stos` 类操作等。
-- 需要少量状态/helper 的典型：x87 栈/控制字/状态字（80 位可用 `x86_fp80` IR 类型，若需要）、MXCSR、需要 per-thread 状态的少数指令、x87 超越函数/系统指令等；没有精确 LLVM 语义的指令 helper 或 abort。
-- 指令覆盖范围需要按目标语料做一次 opcode 清点来定边界（见 §3）；x87/SSE 是否、以及如何直接 IR 是这个清点的结论，不在这里先写死。
-- 不使用 guest 入口派发表/trampoline；host 函数调用/回调按 host ABI。
+- **2026-12-17 追加决定**：源端产物是**低层 C++ 代码**，由宿主 C++ 编译器编译成 host 代码；不是源码级 C++ 反编译（不要求恢复原始类/类型层次/可读结构），也不是把 LLVM IR 作为主产物。
+- 形态：
+  - 每个 guest 函数 → 一个 host ABI 的 C++ 函数；
+  - 基本块用 `goto`/`switch` 等控制流表达；
+  - 局部变量/参数/`this` 是 C++ 局部变量或值；取地址时物化到 4G arena（§1.3）；
+  - guest 句柄用 32 位整数类型；访存通过 arena + handle 的 helper（字节级/`memcpy`/volatile）；
+  - guest 异常按 §1.6 翻译成宿主 C++ 异常/landing pad/cleanup；
+  - shim/函数指针/COM 的调用目标解析按 §1.5 的函数地址表；调用本身是 host ABI 调用。
+- 宿主 C++ 编译器负责：host 调用约定/codegen、栈帧/寄存器分配、C++ 异常的展开表和 landing pad、跨函数/跨 shim 的异常展开，以及该宿主平台默认 ABI 细节。所有生成函数按 host ABI 编译并开启宿主展开信息。
+- 指令语义以 C++ 表达式/内建或小 helper 表达：整数/位运算/比较/分支、访存、SSE/SSE2 向量（使用宿主编译器的向量扩展/内建，不能用的走 helper）、原子（单线程前提可简化）、位扫描/bswap/`rep movs` 类等；x87/SSE 等需要 per-thread 临时状态或 helper；没有精确语义的指令 helper 或 abort。
+- 不使用宿主系统库承载 guest 对象：guest 的 4G 对象不放进宿主 64 位标准库容器；guest 的 CRT/STL 代码按目标代码翻译或由 handle-aware 等价运行时实现。
+- 指令/形态覆盖范围需要按目标语料做一次清点（见 §3）：哪些能直接用 C++ 表达、哪些需要临时状态/helper、哪些 abort；不在文档里预先写死。
+- LLVM IR 只是宿主 C++ 编译器的内部中间产物；不以“手写 LLVM IR 作为主产物”为路线。不使用 guest 入口派发表/trampoline。
 
 ### 1.9 C++ / 对象模型
 
@@ -126,7 +139,7 @@
    - “异常只在标准库”是否成立；
    - 清理动作能否从 guest 原调用链/元数据中**机械提取**；
    - 是否存在无法识别的 EH 模式（若有，按 abort 边界登记）。
-2. **直接 IR 指令覆盖清点**：按目标语料统计实际出现的指令/形态，判断哪些可直接 LLVM IR、哪些需要 x87/SSE 临时状态或 helper、哪些 abort；尤其 x87（`x86_fp80` 的精度/舍入在非 x86 宿主上的表现）、SSE/MXCSR、原子/内存序、系统指令。
+2. **指令覆盖清点（C++ 生成形态）**：按目标语料统计实际出现的指令/形态，判断哪些可直接用 C++ 表达式/内建表达、哪些需要 x87/SSE 临时状态或 helper、哪些 abort；尤其 x87（统一 double，不再保留 80 位精度）、SSE/MXCSR、原子/内存序、系统指令。
 3. **栈/取地址验证**：4G 基址对齐、宿主栈指向 4G 区域、取地址局部/参数/`this` 物化到 arena 后低 32 位 = handle；确认 host ABI 帧维护信息不会被 guest 有效访问。
 4. **函数地址表验证**：目标二进制里函数地址取值/传递/回调的实际形态；确认“未知间接目标都来自前面的函数地址取值”；中途跳转/查表 miss 的 abort 边界。
 5. **shim/COM 边界验证**：guest 结构中的 32 位字段/函数指针、Win32/COM 结构布局、host 回调 guest 的 host ABI 形态、C++ 异常跨 shim 的传播/终止边界。
@@ -137,7 +150,7 @@
 
 - 非 C++ 的 SEH/硬件异常的具体 abort 形态（Quit 路径除外）；
 - 若 EH 清点发现“异常不只出现在标准库”，哪些函数/模式需要扩展支持；
-- 若指令清点发现无法直接 IR 的指令超出小集合，helper/abort 的边界；
+- 若指令清点发现无法用 C++ 表达/降级的指令超出小集合，helper/abort 的边界；
 - 标准库可观察行为（`type_info::name()` 等）是否需要在某个边界上保持一致；
 - `setjmp`/`longjmp`（预期不存在）；`va_list`/`alloca`/显式栈指针出现时的处理；
 - 浮点存储宽度细节（默认保持 MSVC x86 的 `float` 4 / `double`、`long double` 8；如要改需显式裁决）。
@@ -146,5 +159,5 @@
 
 ## 4. 备注
 
-- 本文件是 2026-12-17 讨论后的**方案存档**；后续修订另行日期化，不在此静默改写历史口径。
+- 本文件是 2026-12-17 讨论后的**方案存档**；同日修订在顶部修订记录标明，跨日修订另起日期化文件。
 - 旧方案相关的提交/产物（包括仓库里已有的 C1b-2+3、split=16、M1 等）不因本文件自动作废或自动纳入；它们的处置按新方案另行裁决。
