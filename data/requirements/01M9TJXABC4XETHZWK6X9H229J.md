@@ -10,7 +10,7 @@
 
 **用户 2026-12-14 裁决**：本次 v13 重构是**目标状态**（不是测试/试验性质）。最终：
 - 不存在任何"非新模型"的遗留函数（U-ABI 体 / `@lift_old_<root>` / `lift_cc_<root>` 旧 wrapper / 旧 shim 叶子…）；
-- 运行时不保留任何 ABI/形态判定（`@lookup_entry.kind` · `@lift_enter` 的 kind switch · `lift_entry_miss` · `pd_old` · `uCallCallee` gate · 派发表的 kind）；
+- 运行时不再按 kind 分派（`@lift_enter` switch · `pd_old` · `uCallCallee` gate）；诊断/入口判据面（`@lookup_entry.kind`、`lift_entry_miss`、`lift_proto_sync_not_dabi`、响亮停点名 EA）按 2026-12-14 后裁保留；
 - **每个函数的 ABI 唯一确定**（没有"这一只按 D 还是按 U"的编译期/运行期二义）；
 - **所有渐进接入的成本清除**：`shimShellMigrated` 显式槽清单、`--proto-dabi*` 选择 / skip 探测、gate + old body 发射、`--proto-dabi-skip-unsupported` 等。
 
@@ -34,9 +34,9 @@
 
 ## 收口判据
 
-- 生成物里除 4 个 U 例外组件（168 entry）外**不再有** `@lift_old_` / `@lift_cc_` 旧 ABI 体；`@lookup_entry` / `@lift_enter` 对正常 D 无 kind 判定；
+- 生成物里除 4 个 U 例外组件（4 组件 / 168 entry）外**不再有** `@lift_old_` / `@lift_cc_` 旧 ABI 体；`@lift_enter` 删除，`@lookup_entry` / `lift_entry_miss` 保留为入口判据与诊断；
 - `shimShellMigrated` 清单、skip 探测、`--proto-dabi*` 开关消失（D 是正常组件唯一 ABI；4 U 例外保留）；
-- entry 缩表（D roots 8,327 + 4 U 例外 168 entry + N_promoted）与 boot-240 + SAVE10 指纹绿；A/B 不劣（效率是本轮的真实目标）。
+- entry 缩表（D roots 8,327 + 4 U 例外 168 entry = 8,495；**不 promotion**，`N_promoted=0`；外部非 root entry 命中按未知 EA 响亮停）与 boot-240 + SAVE10 指纹绿；A/B 不劣（效率是本轮的真实目标）。
 
 ## 顺序（建议）
 
