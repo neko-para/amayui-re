@@ -1,0 +1,10 @@
+# C2-7 lifted fixture：合成 PE 的 root（intrinsic `_memcpy` D 根入口）。
+#   · 0x401000 = intrinsic 单元根（专属 intrinsics 表匹配本 PE；真实 guest 体 `xor eax,eax ; ret`
+#                 只作目标形态 —— fresh entry 走 D 内建入口 `lintr_entry_401000`）
+#   · 0x401100 = `mov eax,0x11223344 ; ret`（凑 closure）
+#   · 0x401200 = `mov ebx,0x55667788 ; ret`（凑 closure）
+# 目的：给 `emulator-lift-gen --proto-dabi 0x401000,0x401100,0x401200` 一个 D 体 intrinsic 根形状；
+#       root 列表 > 1 ⇒ 进入 P2b closure（D intrinsic 根入口只在 closure 放行）。
+0x401000
+0x401100
+0x401200

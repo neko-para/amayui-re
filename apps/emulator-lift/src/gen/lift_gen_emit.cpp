@@ -2389,8 +2389,9 @@ private:
     //     ① 宿主语义钩子 EA（`mustDispatchAt`，`aot/aot_hook_ea.h`）—— 钩子跑在派发边界上，
     //        直连等于让它静默失效；
     //     ② intrinsic 根（`aot/intrinsics.txt`，今天只有 `_memcpy` @ 0x4E74B0）—— 内建块
-    //        `lintr_entry_<root>` **只从 `switch` 的根 case 进**（`switchLabelFor`）；直连
-    //        `bb_<root>` 会跳过内建、静默退化成"没有内建快路径"；
+    //        `lintr_entry_<root>` **只从派发边界的根进**（U 旧体：`switch` 根 case，
+    //        `switchLabelFor`；D 形：`entry_pdabi` 的根分支）；直连 `bb_<root>` 会跳过内建、
+    //        静默退化成"没有内建快路径"；
     //     ③ `dropped_`（被丢弃的派生 leader）—— 它们**没有块**，直连会指向不存在的标签。
     bool localBlockEdge(std::uint32_t ea) const;
     // ★ B（2026-12-14）：D 体跳表 devirt 的本地 case 集。
@@ -2408,6 +2409,11 @@ private:
     //   只给"从派发边界 fresh entry 进根"的那一次发内建 `llvm.memmove`；单元内部的 `br` 仍去
     //   `bb_<root>`，所以 resume EA / 内部回边**永远走原 lifted 函数体**（它们不是一次 `_memcpy` 调用）。
     std::string switchLabelFor(std::uint32_t ea) const;
+    // ★ C2-7：本分量是「D closure 形态的 intrinsic 单元根」⇒ D 体入口走 `entry_pdabi` →
+    //   `lintr_entry_<root>` 的内部快路径（不是新的非 root host entry；`bb_<root>` 仍照发）。
+    bool dabiIntrinsicRoot() const {
+        return dabi_ && dabi_closure_ && structure_.intrinsic_roots.count(comp_.root) != 0;
+    }
     void emitIntrinsicMemcpyEntry(std::uint32_t root);
     void emitEdge(std::uint32_t ea);
     // ---- S7（D53）：一对一结构翻译 ----
@@ -2437,7 +2443,11 @@ private:
                 only.insns.back().op != Op::Ret)
                 return "block must end with guest `ret`";
         }
-        if (structure_.intrinsic_roots.count(comp_.root) != 0) return "intrinsic root is out of scope";
+        // ★ C2-7：intrinsic 根的 D 形态入口（`lintr_entry_<root>` → memmove → `dabiCommitAndReturn`）
+        //   只在 **closure** 放行（固定 9 槽 live-in/out 的 `%g_out` 形状）；单根 D 没有 closure 的
+        //   9 槽 live-out，无法安全走 `dabiCommitAndReturn` ⇒ 保留原拒因（⛔ 不半开 / 不发非法 `%g_out`）。
+        if (structure_.intrinsic_roots.count(comp_.root) != 0 && !closure)
+            return "intrinsic root is out of scope";
         for (const auto& bkv : comp_.blocks) {
             const GenBlock& b = bkv.second;
             if (inShimPage(b.ea)) return "shim stub page block entry";
@@ -3178,7 +3188,8 @@ bool FnEmit::gprKillOfEdge(std::uint32_t target, std::uint8_t* kill) const {
     if (comp_.blocks.count(target) == 0) return false;  // 别的分量 / 派发器 / 无块
     // §4-4 / §4-11：宿主语义钩子（钩子跑在派发边界上，不是普通块入口）。
     if (mustDispatchAt(target)) return false;
-    // §4-10 / §4-11：intrinsic 根（内建块只从 switch 根 case 进）与被丢弃的派生 leader。
+    // §4-10 / §4-11：intrinsic 根（内建块只从派发边界的根进：U switch 根 case / D entry_pdabi 根分支）
+    //   与被丢弃的派生 leader。
     if (structure_.intrinsic_roots.count(target) != 0) return false;
     if (dropped_.count(target) != 0) return false;
     // §4-8：shim 桩页 / shim 回调续延。
@@ -3692,7 +3703,9 @@ void FnEmit::emitProtoPhi(std::uint32_t block_ea) {
     // ★ 根块：`entry_pdabi:` 末尾的 `br label %bb_<root>` 是一条真实入边 ⇒ LLVM 要求 phi 的
     //   incoming **覆盖所有前驱**（含它）。值就是入口的 `%g_<root>_in` 抽取（`v1EntryValue`），
     //   与"根块无前驱、块首读入口值"的旧假设对齐。只给根块补，且只补一次。
-    if (is_root) incoming.push_back(Incoming{0u, "entry_pdabi", true});
+    // ★ C2-7：D intrinsic 根的 prelude 分支去 `lintr_entry_<root>`（不是 `bb_<root>`）⇒
+    //   它没有 `entry_pdabi → bb_<root>` 这条真实入边，不能补该 incoming（否则 LLVM 拒绝）。
+    if (is_root && !dabiIntrinsicRoot()) incoming.push_back(Incoming{0u, "entry_pdabi", true});
     for (int s = 0; s < 9; ++s) {
         const std::string ph = phiTmp();
         std::string line = ph + " = phi i32 ";
@@ -4134,7 +4147,7 @@ bool FnEmit::cacheFreeCore(std::uint32_t p, std::uint32_t q) const {
     if (comp_.blocks.count(q) == 0) return false;
     // #4 宿主语义钩子：必须由 dispatcher 进。
     if (mustDispatchAt(q)) return false;
-    // #10 intrinsic 根（内建块只从 switch 根 case 进）。
+    // #10 intrinsic 根（内建块只从派发边界的根进：U switch 根 case / D entry_pdabi 根分支）。
     if (structure_.intrinsic_roots.count(q) != 0) return false;
     // #9 被丢弃的派生 leader（没有块 ⇒ 交回 trampoline）。
     if (dropped_.count(q) != 0) return false;
@@ -5251,13 +5264,19 @@ std::string FnEmit::switchLabelFor(std::uint32_t ea) const {    if (ea == comp_.
     return "%bb_" + hexEa(ea);
 }
 
-// ★ 构建期库内建（v1：`_memcpy`）的入口块。**只从 `switch` 的根 case 进**（见 `switchLabelFor`）：
+// ★ 构建期库内建（v1：`_memcpy`）的入口块。**只从派发边界的根进**，两种形状共用同一张表 /
+//   同一个根入口块标签 `lintr_entry_<root>`（⛔ 不是新的非 root host entry）：
+//     · U 旧体：`switch` 的根 case 进（见 `switchLabelFor`）；
+//     · D 形（C2-7，closure-only）：`entry_pdabi` 的根分支进（见 `finalizeProtoV1` / `dabiIntrinsicRoot`）。
 //   一次 fresh `_memcpy` 调用在 guest 栈上一定是 `[esp]=返回地址 / [esp+4]=dst / [esp+8]=src /
 //   [esp+12]=n`（cdecl；反汇编已核）。**没有闸门 / 回退**：入口直接发 `llvm.memmove`（用户裁决
 //   2026-12-09），单元内部的 `br` 仍去原入口块 `bb_<root>`。
 //
-// ★ 为什么快路径自己写 `%st` 的 EAX / ESP 而不是调 `storeReg`：这是单元根入口，寄存器缓存是空的；
+// ★ U 形快路径自己写 `%st` 的 EAX / ESP（不调 `storeReg`）：这是单元根入口，寄存器缓存是空的；
 //   直接 store 与 `flushRegs()` 的产物同形，而且 `ret` 之前不需要再 flush 别的槽。
+//   D 形不是 guest 块（不进 `emitBlock`）⇒ 先建立**自己的块状态**（`invalidateRegs` 清
+//   reg_cache_/st_gep_，复位 written_this_block_/trapped_/seeded_），再用 `storeReg` 更新
+//   EAX/ESP 并走 `dabiCommitAndReturn(resume)`（⛔ 不 `ret i32` 进 `%g_out` 函数）。
 //
 // ★ `resume` 必须在 `memmove` **之后**才读 `mem32[esp]`：`_memcpy` 允许 `dst` 指向返回地址所在槽
 //   （原函数体也会先写再 `ret`）⇒ 先读会静默改变"返回到被写坏的地址"这个 guest 可见结果。
@@ -5268,6 +5287,17 @@ void FnEmit::emitIntrinsicMemcpyEntry(std::uint32_t root) {
         // 表解析已经拒绝未知内建名 ⇒ 这里只防"解析通过了、发射器不认识"的静默失效。
         fail("intrinsic `" + it->second + "` @ " + hexEa(root) + " is not implemented by this emitter");
         return;
+    }
+    if (dabi_) {
+        // ★ C2-7：D intrinsic 块不是 `emitBlock` 的 guest 块（不走块入口复位）⇒ 在这里建立**自己的**
+        //   块状态：`invalidateRegs()` 清 reg_cache_/st_gep_，并复位 written_this_block_/trapped_/
+        //   seeded_（⛔ 不复用上一 guest 块的缓存 / 计数；块内 `storeReg` 的 live-out 判据仍按本块）。
+        trapped_ = false;
+        seeded_ = 0;
+        written_this_block_ = 0;
+        invalidateRegs();
+        fb_ = nullptr;
+        cur_index_ = -1;
     }
     put("lintr_entry_" + hexEa(root) + ":\n");
     const std::string esp = loadReg(4);  // `%st + 16`（E2 的寄存器缓存：块内一次 GEP + 一次 load）
@@ -5292,14 +5322,26 @@ void FnEmit::emitIntrinsicMemcpyEntry(std::uint32_t root) {
     add(srcp + " = getelementptr i8, ptr %mem, i64 " + src64);
     add("call void @llvm.memmove.p0.p0.i32(ptr " + dstp + ", ptr " + srcp + ", i32 " + n +
         ", i1 false)");
-    // EAX = dst（cdecl 返回值）；ESP += 4（只弹返回地址）；EBX/ESI/EDI/EBP 未动（没执行 prologue）。
-    add("store i32 " + dst + ", ptr " + stGep(0) + ", align 4");
-    ++st_store_lines_;
-    const std::string resume = loadAt(esp);
-    const std::string esp2 = bin("add", "i32", esp, "4");
-    add("store i32 " + esp2 + ", ptr " + stGep(4) + ", align 4");
-    ++st_store_lines_;
-    add("ret i32 " + resume);
+    if (dabi_) {
+        // ★ C2-7：D 形（closure）用 `storeReg` 更新 EAX=dst / ESP=esp+4，再走
+        //   `dabiCommitAndReturn(resume)`（⛔ 不 `ret i32 resume` —— 那是 U ABI，D 体返回 `%g_out`）。
+        //   `resume` 仍在 memmove **之后**读 `[esp]`（dst 覆盖返回地址槽的契约与 U 形一致）。
+        storeReg(0, dst);
+        const std::string resume = loadAt(esp);
+        const std::string esp2 = bin("add", "i32", esp, "4");
+        storeReg(4, esp2);
+        dabiCommitAndReturn(resume);
+    } else {
+        // EAX = dst（cdecl 返回值）；ESP += 4（只弹返回地址）；EBX/ESI/EDI/EBP 未动（没执行 prologue）。
+        add("store i32 " + dst + ", ptr " + stGep(0) + ", align 4");
+        ++st_store_lines_;
+        const std::string resume = loadAt(esp);
+        const std::string esp2 = bin("add", "i32", esp, "4");
+        add("store i32 " + esp2 + ", ptr " + stGep(4) + ", align 4");
+        ++st_store_lines_;
+        add("ret i32 " + resume);
+    }
+    // ★ C2-7：D 形也要置位（`declare void @llvm.memmove...` 只靠这个标志；不能让 U 路径成为唯一来源）。
     stats_->used_intrinsic_memcpy = true;
     ++stats_->intrinsic_memcpy_sites;
 }
@@ -11525,7 +11567,9 @@ void FnEmit::finalizeProtoV1() {
                std::to_string(offsetof(lift::proto::HostCtx, cpu)) + "\n";
         pre += "  %cpu = load ptr, ptr %pd_cpu_host, align 8\n";
     }
-    pre += "  br label %bb_" + hx + "\n\n";
+    // ★ C2-7：intrinsic 根的 D 形态入口是 `lintr_entry_<root>`（root-entry 的内部快路径）；
+    //   其它根仍 `bb_<root>`。guest 根块 `bb_<root>` 仍照发（内部边 / 目标形态）。
+    pre += "  br label %" + (dabiIntrinsicRoot() ? ("lintr_entry_" + hx) : ("bb_" + hx)) + "\n\n";
     const std::size_t at = body_.find(kPreludeMarker);
     if (at == std::string::npos) {
         fail("proto-dabi v1: prelude marker lost (run() did not emit it before the first block)");
@@ -11655,7 +11699,9 @@ std::string FnEmit::run() {
                 return body_;
             }
         }
-        if (structure_.intrinsic_roots.count(comp_.root) != 0) {
+        if (structure_.intrinsic_roots.count(comp_.root) != 0 && !dabi_closure_) {
+            // ★ C2-7：closure 的 D intrinsic 根走 D 形态入口（与 dabiUnsupportedReason 同判据）；
+            //   单根 D 保留原拒因（没有 closure 的 9 槽 live-out 形状）。
             fail("proto-dabi: intrinsic root is out of scope");
             return body_;
         }
@@ -11753,7 +11799,8 @@ std::string FnEmit::run() {
         ++stats_->traps_bad;
     }
 
-    // ★ 内建入口块（v1：`_memcpy`）必须在 block 之前发：它 `br` 到 `bb_<root>`（原函数体）。
+    // ★ 内建入口块（v1：`_memcpy`）必须在 block 之前发（U：switch 根 case → lintr_entry；
+    //   D：entry_pdabi 根分支 → lintr_entry；两者都仍发原 guest 根块 `bb_<root>`）。
     for (const auto& kv : structure_.intrinsic_roots) {
         if (kv.first != comp_.root) continue;
         put("\n");

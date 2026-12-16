@@ -696,7 +696,8 @@ int main() {
         shim.shim_begin = Q;
         shim.shim_end = Q + 0x10;
         ok &= runBi("#5b shim", {c}, {P, Q}, shim, ex, false);
-        // intrinsic 根必须是**单元根**（`lintr_entry_<root>` 只从 switch 的根 case 进）。
+        // intrinsic 根必须是**单元根**（`lintr_entry_<root>` 只从派发边界的根进：U switch 根 case /
+        // D entry_pdabi 根分支）。
         GenComponent ci;
         ci.root = Q;
         ci.entries = {P, Q};

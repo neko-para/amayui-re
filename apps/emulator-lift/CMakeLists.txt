@@ -2078,6 +2078,63 @@ add_test(NAME proto-c2-sse-lifted COMMAND lift-proto-c2-sse-lifted)
 set_tests_properties(proto-c2-sse-lifted PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
+# C2-7 lifted fixture：**生成物**的 intrinsic `_memcpy` D 根入口（closure）。
+#   · 合成 PE（`tools/make-c2-intrinsic-pe.mjs`）+ **专属** intrinsics 表
+#     （`tests/ir/intrinsics_c2_intrinsic.txt`，`pe-sha256` 匹配合成 PE；`ea 0x00401000` 是已发射
+#     单元根）。3 个 root（`--proto-dabi` 列表 >1 ⇒ P2b closure）：
+#       `0x401000` = intrinsic 单元根（真实 guest 体 `xor eax,eax ; ret`，fresh entry 走
+#                   `entry_pdabi` → `lintr_entry_401000` → memmove → storeReg EAX/ESP →
+#                   `dabiCommitAndReturn(resume)`；guest 根块 `bb_401000` 仍照发）；
+#       `0x401100` / `0x401200` = 普通 root（只为凑 closure）。
+#   · 运行期覆盖：memmove 正常 / 重叠（dst > src）/ 返回地址被 dst 改写（memmove 之后才读 `[esp]`）；
+#     EAX=dst、ESP+=4、resume、EFLAGS/其它槽当前、status。
+#   · 缺 clang / node 时链 `tests/ir/lift_c2_intrinsic_stub.cpp`，测试体自己 `LIFT_SKIP(77)`；
+#     `add_test` 在**最外层**（pure 档；不依赖游戏资产 / 安装树）。
+# ★ 本块必须在 `find_program(LIFT_IR_CLANG)` / `LIFT_IR_TARGET_FLAGS` 与
+#   `find_program(NODE_EXECUTABLE)` **之后**（与 fsgs / x87 / c2-* 夹具同一前提）。
+# =====================================================================================
+set(LIFT_C2_INTRINSIC_DIR "${CMAKE_CURRENT_BINARY_DIR}/aot")
+set(LIFT_C2_INTRINSIC_PE "${LIFT_C2_INTRINSIC_DIR}/c2_intrinsic_dabi.exe")
+set(LIFT_C2_INTRINSIC_LL "${LIFT_C2_INTRINSIC_DIR}/c2_intrinsic_dabi.ll")
+set(LIFT_C2_INTRINSIC_OBJ "${LIFT_C2_INTRINSIC_DIR}/c2_intrinsic_dabi.obj")
+if(LIFT_IR_CLANG AND NODE_EXECUTABLE)
+    add_custom_command(OUTPUT "${LIFT_C2_INTRINSIC_PE}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_C2_INTRINSIC_DIR}"
+        COMMAND ${NODE_EXECUTABLE} "${PROJECT_SOURCE_DIR}/../../tools/make-c2-intrinsic-pe.mjs" "${LIFT_C2_INTRINSIC_PE}"
+        DEPENDS "${PROJECT_SOURCE_DIR}/../../tools/make-c2-intrinsic-pe.mjs"
+        COMMENT "lift-proto-c2-intrinsic-lifted: synthetic PE (intrinsic _memcpy root + 2 closure roots)")
+    add_custom_command(OUTPUT "${LIFT_C2_INTRINSIC_LL}"
+        COMMAND $<TARGET_FILE:emulator-lift-gen>
+                --exe "${LIFT_C2_INTRINSIC_PE}"
+                --roots "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_c2_intrinsic.txt"
+                --out "${LIFT_C2_INTRINSIC_LL}"
+                --no-close-calls --no-close-stores --no-close-data --no-close-jmptab
+                --intrinsics "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/intrinsics_c2_intrinsic.txt"
+                --proto-dabi 0x401000,0x401100,0x401200
+                --gpr-ssa --gpr-ssa-join --tick-inline
+        DEPENDS emulator-lift-gen "${LIFT_C2_INTRINSIC_PE}"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_c2_intrinsic.txt"
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/intrinsics_c2_intrinsic.txt"
+        COMMENT "lift-proto-c2-intrinsic-lifted: PE -> @g_401000 (D intrinsic root, --proto-dabi, P2b closure)")
+    add_custom_command(OUTPUT "${LIFT_C2_INTRINSIC_OBJ}"
+        COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module
+                -o "${LIFT_C2_INTRINSIC_OBJ}" "${LIFT_C2_INTRINSIC_LL}"
+        DEPENDS "${LIFT_C2_INTRINSIC_LL}"
+        COMMENT "lift-proto-c2-intrinsic-lifted: @g_401000 -> .obj (clang -c -O2)")
+    set(LIFT_C2_INTRINSIC_SRC "${LIFT_C2_INTRINSIC_OBJ}")
+    set(LIFT_C2_INTRINSIC_DEFINE LIFT_C2_INTRINSIC_LIFTED=1 LIFT_C2_INTRINSIC_LL="${LIFT_C2_INTRINSIC_LL}")
+else()
+    message(STATUS "lift-proto-c2-intrinsic-lifted: missing clang/node => link tests/ir/lift_c2_intrinsic_stub.cpp (test SKIPs 77)")
+    set(LIFT_C2_INTRINSIC_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_c2_intrinsic_stub.cpp")
+    set(LIFT_C2_INTRINSIC_DEFINE "")
+endif()
+add_executable(lift-proto-c2-intrinsic-lifted tests/proto_c2_intrinsic_lifted.cpp ${LIFT_C2_INTRINSIC_SRC})
+target_link_libraries(lift-proto-c2-intrinsic-lifted PRIVATE amayui-runtime)
+target_compile_definitions(lift-proto-c2-intrinsic-lifted PRIVATE ${LIFT_C2_INTRINSIC_DEFINE})
+add_test(NAME proto-c2-intrinsic-lifted COMMAND lift-proto-c2-intrinsic-lifted)
+set_tests_properties(proto-c2-intrinsic-lifted PROPERTIES SKIP_RETURN_CODE 77)
+
+# =====================================================================================
 # C2-S5 B1 lifted fixture：**生成物**的 6 个真实 kernel32 import 槽 → `%ShimOut` 薄壳。
 #   · 合成 PE（`tools/make-shim-pe.mjs`）有 6 个真实 import（KERNEL32.dll!GetLocaleInfoA /
 #     EnterCriticalSection / LeaveCriticalSection / SetEvent / InterlockedIncrement /

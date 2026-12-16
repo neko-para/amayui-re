@@ -4,7 +4,8 @@
 //   ① **本分量里有块**的目标 EA 必须是 `br label %bb_<EA>`（直连），⛔ 不许再 `ret i32 <EA>`；
 //   ② **三类必须继续派发**（⛔ 一处都不许改成直连）——
 //        · 宿主语义钩子 EA（`mustDispatchAt`：钩子跑在派发边界上，直连 = 静默失效）；
-//        · intrinsic 根（`aot/intrinsics.txt`：内建块只从 `switch` 的根 case 进）；
+//        · intrinsic 根（`aot/intrinsics.txt`：内建块只从派发边界的根进：U `switch` 根 case /
+//          D `entry_pdabi` 根分支）；
 //        · `dropped_`（没有块 ⇒ 直连会指向不存在的标签）；
 //   ③ 跨分量 `jcc` 的臂：目标可结构化 ⇒ 与静态 `jmp` **同一形态**的尾巴调用
 //        （`%r = tail call i32 @lift_cc_<owner>(ptr %cpu, ptr %mem, i32 <EA>)` + `ret i32 %r`）；

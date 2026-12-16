@@ -1,0 +1,5 @@
+# C2-7 lifted fixture 的**专属** intrinsics 表（只对 `tools/make-c2-intrinsic-pe.mjs` 的合成 PE 有效）。
+# 它与入库件 `aot/intrinsics.txt` 是两份表：真实 PE 表不动，本条只给合成 PE 一个 intrinsic 单元根。
+# pe-sha256 必须匹配合成 PE；`ea` 必须是该 PE 的已发射单元根（否则生成期硬红）。
+pe-sha256 01b36ce8910718bee38815d88e71cf5f4aae754abd6d0536da2770166c9d82d5
+ea 0x00401000 memcpy cdecl dst=esp+4,src=esp+8,n=esp+12 eax

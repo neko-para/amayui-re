@@ -7,8 +7,12 @@
 #   旧的 `lift_intrinsic_memcpy_gate/do`、`--no-intrinsics`、`IntrinsicWhy`、`kMemcpyFastMaxBytes`
 #   与 `intrinsics:` 读数已整套删除。未提交页 / 越界不再建模（出现就让宿主 fault）。
 # ⛔ 不是"按 EA 开特判"：判据是这张表 + 下面的 FLIRT/反汇编契约，不是"这块慢"。
-# ★ 表只决定"哪些 EA 是 intrinsic 单元根"；发射形状只有一处：
-#   `src/gen/lift_gen_emit.cpp` 的 `emitIntrinsicMemcpyEntry()`（单元根入口 = 唯一进点）。
+# ★ 表只决定"哪些 EA 是 intrinsic 单元根"；发射形状按 D / U 分两形，**同一张表、同一个根入口块**
+#   （`src/gen/lift_gen_emit.cpp` 的 `emitIntrinsicMemcpyEntry()`；⛔ 不新建根 / 选择清单 /
+#   非 root host entry）：
+#     · D 形（`--proto-dabi` closure body）：`entry_pdabi` 的根分支 → `lintr_entry_<root>` →
+#       memmove → `storeReg` EAX/ESP → `dabiCommitAndReturn(resume)`（⛔ 不发 U 的 `ret i32`）；
+#     · U 旧体：`switch` 的根 case → `lintr_entry_<root>` → memmove → `ret i32 resume`。
 #
 # ## 格式（`#` 起注释；字段以空白分隔）
 #   pe-sha256 <16..64 hex>                       本表只对这份 PE 有效（= 所读 PE 的 sha256 **前缀**）
@@ -25,9 +29,11 @@
 #    尾声 `0x4E77F0: mov 0x8(%ebp),%eax; pop esi; pop edi; leave; ret`
 #    ⇒ cdecl；`dst=[esp+4] / src=[esp+8] / n=[esp+12]`；返回 EAX=dst；callee-saved 全恢复；
 #    重叠走 `std; rep movsl; cld`（⇒ 等价 memmove，DF 返回时为 0）。
-# 3. 发射形状（构建后自查）：生成物里该 EA 的单元根入口是 `lintr_entry_<EA>`，**只从 `switch`
-#    的根 case 进**；块内是 `call void @llvm.memmove.p0.p0.i32(...)`，随后 `store EAX=dst` /
-#    `store ESP=esp+4` / `ret i32 resume`（`resume` 在 memmove **之后**读 `mem[esp]`）。
+# 3. 发射形状（构建后自查）：生成物里该 EA 的单元根入口是 `lintr_entry_<EA>`；D 形由
+#    `entry_pdabi` 的根分支进（root-entry 内部快路径，不是新的非 root entry），U 形只从 `switch`
+#    的根 case 进；两形块内都是 `call void @llvm.memmove.p0.p0.i32(...)`，随后 `store EAX=dst` /
+#    `store ESP=esp+4`；D 形用 `storeReg` + `dabiCommitAndReturn(resume)`（无 `ret i32` 进
+#    `%g_out` 函数），U 形 `ret i32 resume`（`resume` 在 memmove **之后**读 `mem[esp]`）。
 #    ⛔ 没有 gate / 回退块；产物里 `lift_intrinsic` 调用 = 0。
 #    （旧的本内建契约测试 CTest `lift-intrinsics` 已随 gate/do 一起删除。）
 #
