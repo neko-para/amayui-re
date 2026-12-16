@@ -264,8 +264,15 @@ test('四个 D invalidate 站点：spill → invalidate → reload + 同形 IR �
   assert.ok(sVerify < sStore, 'scas/cmps: reload/verify 必须在后续 storeReg(ECX/ESI/EDI) 之前');
   assert.match(scas, /verifyProtoRepStoresCoverReload\(in\.ea, spill_begin, spill_end, reload_begin, reload_end,\s*"midblock"\)/,
     'scas/cmps 必须带 "midblock" 标签做同形 IR 检查');
-  assert.equal((code.match(/"midblock"/g) ?? []).length, 4,
-    '新 midblock 调用点应恰好 4 处（shift / shld / cmpxchg / scas-cmps）');
+  // ★ C2-3 交接：新增 div/idiv D invalidate 合并点（`emitDivIdiv`）⇒ 现在是 5 处。
+  //   用 `>=` 只守住既有 4 类 + div 不回退；⛔ 不锁定 C2-4/5 等未来门的新增站点。
+  assert.ok((code.match(/"midblock"/g) ?? []).length >= 5,
+    'midblock 调用点至少 5 处（shift / shld / cmpxchg / scas-cmps / div）');
+  assert.match(
+    braceBody(code, 'void FnEmit::emitDivIdiv(const Insn& in) {'),
+    /verifyProtoRepStoresCoverReload\(in\.ea, spill_begin, spill_end, reload_begin, reload_end,\s*"midblock"\)/,
+    'C2-3 div 站点必须有 "midblock" 同形 IR 检查',
+  );
 
   // 原有 rep 守卫保留、未删弱：仍传 "rep"，仍做 store ⊇ reload / 空 reload fail。
   assert.match(code, /verifyProtoRepStoresCoverReload\(in\.ea, rep_store_begin, rep_store_end,\s*rep_load_begin, rep_load_end, "rep"\)/,

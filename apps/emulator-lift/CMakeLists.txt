@@ -1909,6 +1909,60 @@ add_test(NAME proto-c2-dcall-lifted COMMAND lift-proto-c2-dcall-lifted)
 set_tests_properties(proto-c2-dcall-lifted PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
+# C2-3 lifted fixture：**生成物**的 D halt 出口（div/idiv #DE 内联冷块）+ div/idiv D 化。
+#   · 合成 PE（`tools/make-c2-halt-pe.mjs`）的 6 个 D root：
+#       `0x401000` = 正常 div32（商 14 / 余 2；div 后同块还有 `mov edi,ebp` / `mov ebx,eax`）；
+#       `0x401100` = 正常 idiv32（-100 / 7 ⇒ 商 -14 / 余 -2；cdq 写 EDX；idiv 后同块继续）；
+#       `0x401200` = 除零 #DE（EA=0x401215，kind=5）；`0x401300` = div 商溢出（EA=0x40131B，kind=6）；
+#       `0x401400` = idiv MIN/-1（EA=0x401418，kind=7）；`0x401500` = idiv 商溢出（EA=0x401518，kind=7）。
+#   · `--proto-dabi 0x401000,0x401100,0x401200,0x401300,0x401400,0x401500`（root 数 > 1 ⇒ P2b closure）
+#     生成 6 个 `@g_*`；#DE 冷块走 `@lift_proto_stop(ptr %host, ea, kind)` + status 1，而非 U 的
+#     `@lift_stop(ptr %cpu)` / `ret i32 -2`。夹具同时检查生成的 D 体 IR 形状（编译期路径
+#     `LIFT_C2_HALT_LL`）与运行期语义。
+#   · 缺 clang / node 时链 `tests/ir/lift_c2_halt_stub.cpp`，测试体自己 `LIFT_SKIP(77)`；
+#     `add_test` 在**最外层**（pure 档；不依赖游戏资产 / 安装树）。
+# ★ 本块必须在 `find_program(LIFT_IR_CLANG)` / `LIFT_IR_TARGET_FLAGS` 与
+#   `find_program(NODE_EXECUTABLE)` **之后**（与 fsgs / x87 / c2-state / c2-midblock / c2-dcall 夹具同一前提）。
+# =====================================================================================
+set(LIFT_C2_HALT_DIR "${CMAKE_CURRENT_BINARY_DIR}/aot")
+set(LIFT_C2_HALT_PE "${LIFT_C2_HALT_DIR}/c2_halt_dabi.exe")
+set(LIFT_C2_HALT_LL "${LIFT_C2_HALT_DIR}/c2_halt_dabi.ll")
+set(LIFT_C2_HALT_OBJ "${LIFT_C2_HALT_DIR}/c2_halt_dabi.obj")
+if(LIFT_IR_CLANG AND NODE_EXECUTABLE)
+    add_custom_command(OUTPUT "${LIFT_C2_HALT_PE}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_C2_HALT_DIR}"
+        COMMAND ${NODE_EXECUTABLE} "${PROJECT_SOURCE_DIR}/../../tools/make-c2-halt-pe.mjs" "${LIFT_C2_HALT_PE}"
+        DEPENDS "${PROJECT_SOURCE_DIR}/../../tools/make-c2-halt-pe.mjs"
+        COMMENT "lift-proto-c2-halt-lifted: synthetic PE (div/idiv normal + #DE roots)")
+    add_custom_command(OUTPUT "${LIFT_C2_HALT_LL}"
+        COMMAND $<TARGET_FILE:emulator-lift-gen>
+                --exe "${LIFT_C2_HALT_PE}"
+                --roots "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_c2_halt.txt"
+                --out "${LIFT_C2_HALT_LL}"
+                --no-close-calls --no-close-stores --no-close-data --no-close-jmptab
+                --proto-dabi 0x401000,0x401100,0x401200,0x401300,0x401400,0x401500
+                --gpr-ssa --gpr-ssa-join --tick-inline
+        DEPENDS emulator-lift-gen "${LIFT_C2_HALT_PE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_c2_halt.txt"
+        COMMENT "lift-proto-c2-halt-lifted: PE -> @g_401000..@g_401500 (--proto-dabi, P2b closure)")
+    add_custom_command(OUTPUT "${LIFT_C2_HALT_OBJ}"
+        COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module
+                -o "${LIFT_C2_HALT_OBJ}" "${LIFT_C2_HALT_LL}"
+        DEPENDS "${LIFT_C2_HALT_LL}"
+        COMMENT "lift-proto-c2-halt-lifted: @g_401000..@g_401500 -> .obj (clang -c -O2)")
+    set(LIFT_C2_HALT_SRC "${LIFT_C2_HALT_OBJ}")
+    set(LIFT_C2_HALT_DEFINE LIFT_C2_HALT_LIFTED=1 LIFT_C2_HALT_LL="${LIFT_C2_HALT_LL}")
+else()
+    message(STATUS "lift-proto-c2-halt-lifted: missing clang/node => link tests/ir/lift_c2_halt_stub.cpp (test SKIPs 77)")
+    set(LIFT_C2_HALT_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_c2_halt_stub.cpp")
+    set(LIFT_C2_HALT_DEFINE "")
+endif()
+add_executable(lift-proto-c2-halt-lifted tests/proto_c2_halt_lifted.cpp ${LIFT_C2_HALT_SRC})
+target_link_libraries(lift-proto-c2-halt-lifted PRIVATE amayui-runtime)
+target_compile_definitions(lift-proto-c2-halt-lifted PRIVATE ${LIFT_C2_HALT_DEFINE})
+add_test(NAME proto-c2-halt-lifted COMMAND lift-proto-c2-halt-lifted)
+set_tests_properties(proto-c2-halt-lifted PROPERTIES SKIP_RETURN_CODE 77)
+
+# =====================================================================================
 # C2-S5 B1 lifted fixture：**生成物**的 6 个真实 kernel32 import 槽 → `%ShimOut` 薄壳。
 #   · 合成 PE（`tools/make-shim-pe.mjs`）有 6 个真实 import（KERNEL32.dll!GetLocaleInfoA /
 #     EnterCriticalSection / LeaveCriticalSection / SetEvent / InterlockedIncrement /

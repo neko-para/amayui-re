@@ -1,0 +1,15 @@
+# C2-3 lifted fixture：合成 PE 的 root（D halt 出口 + div/idiv）。
+#   · 0x401000 = 正常 div32（`div ecx`；EA=0x401013；div 后同块还有 `mov edi,ebp` / `mov ebx,eax`）
+#   · 0x401100 = 正常 idiv32（`idiv ecx`；EA=0x401112；cdq 写 EDX；idiv 后同块继续）
+#   · 0x401200 = 除零 #DE（`div ecx`, ECX=0；EA=0x401215；kind=kLiftStopDivZero=5）
+#   · 0x401300 = div 商溢出 #DE（EDX:EAX=1:0 / 1；EA=0x40131B；kind=kLiftStopDivOverflow=6）
+#   · 0x401400 = idiv MIN/-1 #DE（EDX:EAX=0x80000000:0 / -1；EA=0x401418；kind=kLiftStopIdivOverflow=7）
+#   · 0x401500 = idiv 商溢出 #DE（EDX:EAX=0:0x80000000 / 1；EA=0x401518；kind=kLiftStopIdivOverflow=7）
+# 目的：给 `emulator-lift-gen --proto-dabi 0x401000,...,0x401500` 一个 D 体 div/idiv 形状；
+#       root 列表 >1 ⇒ 进入 P2b closure（D 的 mid-block halt 出口只在 closure 放行）。
+0x401000
+0x401100
+0x401200
+0x401300
+0x401400
+0x401500

@@ -921,7 +921,7 @@ struct BlockScan {
 
 // **一次后向扫描**同时产出 `wr_mask[]` / `mat_mask[]` / `fuse_from[]`（plan §1.4 + §2.1）。
 // ★ 融合候选先做一遍前向游标（它只依赖 W/op/cc，**与活性无关**），后向扫描再把它当成 R=0 的读者。
-BlockScan backScanBlock(const GenBlock& b, std::uint8_t need_out) {
+BlockScan backScanBlock(const GenBlock& b, std::uint8_t need_out, bool full_flag_observe = false) {
     const std::size_t n = b.insns.size();
     BlockScan s;
     s.wr_mask.assign(n, 0);
@@ -956,6 +956,9 @@ BlockScan backScanBlock(const GenBlock& b, std::uint8_t need_out) {
         const Insn& in = b.insns[i];
         const FlagsRW rw = flagsRWOf(in);
         std::uint8_t r = rw.read;
+        // ★ C2-3：D closure 的 mid-block halt（div/idiv #DE 冷块）会观察**完整 EFLAGS** ⇒ 该站点
+        //   视为"读全部 6 位"；这只在 D 发射的专用活性表里打开（U / 旧体用原表，产物不变）。
+        if (full_flag_observe && (in.op == Op::Div || in.op == Op::Idiv)) r = kAllBits;
         if (s.fuse_from[i] >= 0) r = 0;  // 融合读者**不**从 flags 槽读任何位（§2.5）
         std::uint8_t keep = 0;
         if (rw.barrier) {
@@ -984,7 +987,8 @@ BlockScan backScanBlock(const GenBlock& b, std::uint8_t need_out) {
 bool computeFlagsLiveness(const std::vector<GenComponent>& comps,
                           const std::set<std::uint32_t>& entries,
                           std::map<std::uint32_t, BlockFlags>* out, GenEmitStats* stats,
-                          std::string* err) {
+                          std::string* err,
+                          const std::set<std::uint32_t>* full_flag_observe_blocks = nullptr) {
     std::map<std::uint32_t, const GenBlock*> block_of;
     std::map<std::uint32_t, const GenComponent*> comp_of;
     for (const GenComponent& c : comps) {
@@ -1070,7 +1074,9 @@ bool computeFlagsLiveness(const std::vector<GenComponent>& comps,
         std::uint8_t no = f.escape ? kAllBits : 0;
         for (const std::uint32_t t : succs[ea]) no = static_cast<std::uint8_t>(no | need_in.at(t));
         f.need_out = no;
-        const BlockScan sc = backScanBlock(*block_of.at(ea), no);
+        const BlockScan sc = backScanBlock(
+            *block_of.at(ea), no,
+            full_flag_observe_blocks != nullptr && full_flag_observe_blocks->count(ea) != 0);
         if (sc.live_in != need_in[ea]) {
             need_in[ea] = sc.live_in;
             for (const std::uint32_t p : preds[ea]) work.push_back(p);
@@ -1079,7 +1085,9 @@ bool computeFlagsLiveness(const std::vector<GenComponent>& comps,
     // ---- ③ 定型：按最终的 need_out 再扫一遍，存 wr_mask / mat_mask / fuse_from；并记生成期读数 ----
     for (auto& kv : *out) {
         BlockFlags& f = kv.second;
-        const BlockScan sc = backScanBlock(*block_of.at(kv.first), f.need_out);
+        const BlockScan sc = backScanBlock(
+            *block_of.at(kv.first), f.need_out,
+            full_flag_observe_blocks != nullptr && full_flag_observe_blocks->count(kv.first) != 0);
         f.need_in = need_in.at(kv.first);
         f.wr_mask = std::move(sc.wr_mask);
         f.mat_mask = std::move(sc.mat_mask);
@@ -1133,7 +1141,8 @@ struct GprInsnSite {
 //     · `gprX87HelperOp` → `emitX87HelperCall`：宿主 `@lift_x87_sem`（读整份 `%st`）
 //     · `Call` → 宿主 `call` / shim / `lift_dyn`（continuation 的 `emitCallReturnCheck` invalidate）
 //     · `Hlt/Int3/Int/Other/Invalid` → `emitStop`：`lift_stop`
-//     · `Div/Idiv` → `emitDivIdiv`：`invalidateRegs()`；三条 `#DE` → `lift_stop`
+//     · `Div/Idiv` → `emitDivIdiv`：`invalidateRegs()`；三条 `#DE` → U `lift_stop` / D closure 的
+//       `emitProtoHaltExit`（inline `@lift_proto_stop`；C2-3）
 //     · `Movs/Stos/Scas/Cmps` **+ rep** → `emitString`：`@lift_rep_bulk`（宿主）+ `invalidateRegs()`
 //         ★ 非 rep 的单元素路径 emitter **不** invalidate ⇒ 不算观察面（旧实现是过度保守）
 //     · 移位 / 循环移位 的 **mem 目的 + 寄存器计数** → `emitShiftReg`：`invalidateRegs()`
@@ -2710,6 +2719,12 @@ private:
     //   ⛔ 不改 U 体 ABI / D→D / shim 薄壳；目标不是 D root（D root 已在 d2d 分支）。
     void emitProtoCallGuest(const Insn& in, std::uint32_t target);
     void emitProtoStop(const Insn& in);
+    // ★ C2-3：D closure 的 mid-block 停机冷块（div/idiv #DE；C2-4/5 可复用）。
+    //   从分支点发射一个 `put()` 记账的内联冷块：按 kind 决定 `@lift_proto_fault_commit` →
+    //   `@lift_proto_stop(ptr %host, ea, kind)` → 当前 9 槽 + eip 写 canonical → `%g_<root>_out`
+    //   （status 1 / detail ea / 9 槽）→ `ret`。⛔ 不内联复用 `emitProtoStop`（它的 `trapped_` /
+    //   `flushTick()` 归零 `pending_ticks_` / `st_store_lines_` / `put` 等发射期副作用会污染正常臂）。
+    void emitProtoHaltExit(const std::string& label, std::uint32_t ea, std::uint32_t kind);
     // ★ P2b-2：把本帧 9 槽 + eip 提交到 canonical，并返回 HANDOFF（detail = next EA）。
     //   ★ AOT v13 §13.3.5：跨分量 `jmp` / `call` resume 在本分量外 —— **所有** HANDOFF 都是这
     //     一种形状（本帧明确放弃，宿主派发循环从 target 继续）。⛔ 不再有"在同一个宿主调用里
@@ -5676,6 +5691,74 @@ void FnEmit::emitProtoTailTransferUref(std::uint32_t target) {
     for (auto& g : st_gep_) g.clear();
 }
 
+// ★ C2-3：mid-block 冷块按 kind 显式决定是否 `@lift_proto_fault_commit`。
+//   `fault_state_store` / canonical 的 `cpu → canonical` 语义不变：div/idiv 的 #DE 与 SSE 对齐
+//   #GP 是真 fault；`Other` / 原子闸（C2-4）不是。Hlt/Int3/Int/Invalid 与现有 `emitProtoStop`
+//   同口径（也是 fault 类）。⛔ 不要按调用点悄悄省略 / 追加。
+static bool protoHaltExitCommitsFault(std::uint32_t kind) {
+    switch (kind) {
+        case ::kLiftStopHlt:
+        case ::kLiftStopInt3:
+        case ::kLiftStopInt:
+        case ::kLiftStopInvalid:
+        case ::kLiftStopDivZero:
+        case ::kLiftStopDivOverflow:
+        case ::kLiftStopIdivOverflow:
+        case ::kLiftStopSseAlign:
+            return true;
+        case ::kLiftStopOther:
+        case ::kLiftStopAtomic:
+        default:
+            return false;
+    }
+}
+
+void FnEmit::emitProtoHaltExit(const std::string& label, std::uint32_t ea, std::uint32_t kind) {
+    // ★ 发射期状态的保存 / 恢复：这是**正常路径上的一个分支调用**，不是本块终点。
+    //   · `trapped_`：冷块自己的 `ret` 只终结这个内联子块；不能让它把本块后续 guest 指令静默跳过。
+    //   · `pending_ticks_`：`flushTick()` 会把挂账归零。冷路径需要与 `emitProtoStop` 同口径把
+    //     **已执行**条数发出去（否则 halt 的 insns 少计），但正常路径仍必须保留同一笔计数
+    //     （否则正常路径少计 / 若直接全局归零则两臂合计语义错）。因此先保存、冷块内 flush、
+    //     再恢复；两条路径各自从同一份 `pending_ticks_` 继续，不会落在同一次执行里重复计。
+    //   · `st_store_lines_` / `st_gep_lines_` 照实计入：它们就是真实发射的 `%st` store / GEP 行
+    //     （C2-6 起不再作为 D→D 门；统计口径应包含冷块的真实行）。`stats_->used_lift_stop` **不**置。
+    const bool saved_trapped = trapped_;
+    const int saved_pending_ticks = pending_ticks_;
+    put(label + ":\n");
+    add("; C2-3 D halt exit @ " + hexEa(ea) + " — inline 冷块（正常臂继续）");
+    flushTick();
+    pending_ticks_ = saved_pending_ticks;  // 冷路径的 tick 是本次分支的执行；正常路径继续挂账
+    if (protoHaltExitCommitsFault(kind))
+        add("call void @lift_proto_fault_commit(ptr %host)");
+    add("call void @lift_proto_stop(ptr %host, i32 " + i32c(ea) + ", i32 " + std::to_string(kind) + ")");
+    std::vector<std::string> vals;
+    vals.reserve(9);
+    for (int s = 0; s < 9; ++s) vals.push_back(loadReg(s));  // 当前 SSA/cache 值（⛔ 入口旧值）
+    for (int s = 0; s < 9; ++s) {
+        add("store i32 " + vals[s] + ", ptr " + stGep(s) + ", align 4");
+        ++st_store_lines_;
+        ++stats_->proto_dabi_wrapper_stores;
+    }
+    {
+        const std::string eip_g = protoGep("%st", 36);
+        add("store i32 " + i32c(ea) + ", ptr " + eip_g + ", align 4");
+    }
+    const std::string o0 = tmp();
+    add(o0 + " = insertvalue %g_" + hexEa(comp_.root) + "_out zeroinitializer, i32 1, 0");
+    const std::string o1 = tmp();
+    add(o1 + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + o0 + ", i32 " + i32c(ea) + ", 1");
+    std::string cur = o1;
+    for (int s = 0; s < 9; ++s) {
+        const std::string n = tmp();
+        add(n + " = insertvalue %g_" + hexEa(comp_.root) + "_out " + cur + ", i32 " + vals[s] +
+            ", " + std::to_string(2 + s));
+        cur = n;
+    }
+    add("ret %g_" + hexEa(comp_.root) + "_out " + cur);
+    trapped_ = saved_trapped;
+    pending_ticks_ = saved_pending_ticks;
+}
+
 void FnEmit::emitProtoStop(const Insn& in) {
     // ★ P2b-2：闭包里的停机面。`@lift_proto_stop` 在 `ProtoHost.cpu` 上执行 `lift_stop`（宿主状态），
     //   然后本帧写 `%full_out`（9 槽 + eip）并返回 status 1；wrapper 翻成 kLiftHalt。
@@ -7392,7 +7475,8 @@ void FnEmit::emitImul(const Insn& in) {
 
 // `div` / `idiv`：逐行照 `exec_integer.cpp:270-332`（`doDiv`）。
 //   ★ 三条 `#DE` 判据与解释器**同一条**：除零、`idiv` 的 `MIN/-1`、商放不进目的宽度。
-//     命中 ⇒ `lift_stop`（`cpuFault` 的同一停机面），商/余数一个字节都不写。
+//     命中 ⇒ U 体 `lift_stop`（`cpuFault` 的同一停机面）/ D closure 的 inline
+//     `emitProtoHaltExit`（`@lift_proto_stop` + 当前 9 槽/EFLAGS/eip）；商/余数一个字节都不写。
 //   ★ 除法**必须在守卫之后**的块里发（`udiv/sdiv` 除以 0 是 UB ⇒ LLVM 可以合法利用）。
 void FnEmit::emitDivIdiv(const Insn& in) {
     ++stats_->div_sites;
@@ -7482,14 +7566,39 @@ void FnEmit::emitDivIdiv(const Insn& in) {
             special_cond = "false";
         }
     }
-    flushRegs();  // ★ 同上
+    // ★ C2-3：D closure 的分支前 9 槽全量物化（C2-2 的 canonical 恢复）；非 D 仍是只写脏槽的 flushRegs。
+    const std::size_t spill_begin = body_.size();
+    if (dabi_closure_) {
+        // ★ C2-3：flags 槽 8 是 lazy 的（`slot_` 里待物化的 6 位）；`loadReg(8)` 只拿 base。
+        //   #DE 冷块要写**当前 EFLAGS** ⇒ spill 之前先把 lazy 位并进 base。D 发射的活性表把
+        //   div/idiv 视为"读全部 flags"（`emitBodies` 的 `dabi_full_flag_observe_blocks`），
+        //   所以真实 D 体这里不会有 Poison；`allow_poison` 只给分类探针（它仍用原表）兜底。
+        materialize(kAllBits, /*allow_poison=*/true);
+        spillAllRegsToCanonical();
+    } else {
+        flushRegs();  // ★ 同上
+    }
+    const std::size_t spill_end = body_.size();
     const std::string halt_special = "lo_halt2_" + id;
     const std::string sp = "dv_sp_" + id;
     add("br i1 " + zero_cond + ", label %" + halt_zero + ", label %" + sp);
+    if (dabi_closure_) emitProtoHaltExit(halt_zero, in.ea, static_cast<std::uint32_t>(::kLiftStopDivZero));
     put(sp + ":\n");
     add("br i1 " + special_cond + ", label %" + halt_special + ", label %" + ok);
+    if (dabi_closure_) emitProtoHaltExit(halt_special, in.ea, static_cast<std::uint32_t>(::kLiftStopIdivOverflow));
     put(ok + ":\n");
-            invalidateRegs();  // ★ 合并点之后（同上）
+    if (dabi_closure_) {
+        // ★ C2-2/C2-3：合并点 invalidate 后立即恢复 9 槽（在后续除法 / storeReg / flags 之前）。
+        invalidateRegs();
+        const std::size_t reload_begin = body_.size();
+        reloadAllRegsFromCanonical();
+        const std::size_t reload_end = body_.size();
+        verifyProtoRepStoresCoverReload(in.ea, spill_begin, spill_end, reload_begin, reload_end,
+                                        "midblock");
+        if (failed_) return;
+    } else {
+        invalidateRegs();  // ★ 合并点之后（同上）
+    }
     // ---- 除法（此块里除数 != 0、且不是 idiv 的 MIN/-1）----
     std::string q;
     std::string rem;
@@ -7514,6 +7623,10 @@ void FnEmit::emitDivIdiv(const Insn& in) {
                    : bin("icmp ugt", "i64", q, "4294967295");
     }
     add("br i1 " + ovf + ", label %" + halt_ovf + ", label %" + done);
+    if (dabi_closure_)
+        emitProtoHaltExit(halt_ovf, in.ea,
+                          sign ? static_cast<std::uint32_t>(::kLiftStopIdivOverflow)
+                               : static_cast<std::uint32_t>(::kLiftStopDivOverflow));
     put(done + ":\n");
     // ---- 写回（`:282-328` 逐支照抄）----
     const std::string q32 = (size == 4) ? [&] {
@@ -7537,9 +7650,13 @@ void FnEmit::emitDivIdiv(const Insn& in) {
         storeReg(2, r32);
     }
     (void)mask;
-    halt_labels_.push_back(HaltSite{halt_zero, in.ea, static_cast<std::uint32_t>(::kLiftStopDivZero)});
-    halt_labels_.push_back(HaltSite{halt_special, in.ea, static_cast<std::uint32_t>(::kLiftStopIdivOverflow)});
-    halt_labels_.push_back(HaltSite{halt_ovf, in.ea, sign ? static_cast<std::uint32_t>(::kLiftStopIdivOverflow) : static_cast<std::uint32_t>(::kLiftStopDivOverflow)});
+    if (!dabi_closure_) {
+        // ★ C2-3：D closure 的三条 #DE 已经是上面的 inline 冷块（不 push）；`halt_labels_` 仍是 U 的
+        //   函数尾停机面，且 `run()` 对 D 体的残留断言继续生效（⛔ 不要在这里 clear）。
+        halt_labels_.push_back(HaltSite{halt_zero, in.ea, static_cast<std::uint32_t>(::kLiftStopDivZero)});
+        halt_labels_.push_back(HaltSite{halt_special, in.ea, static_cast<std::uint32_t>(::kLiftStopIdivOverflow)});
+        halt_labels_.push_back(HaltSite{halt_ovf, in.ea, sign ? static_cast<std::uint32_t>(::kLiftStopIdivOverflow) : static_cast<std::uint32_t>(::kLiftStopDivOverflow)});
+    }
 }
 
 // ★ 2026-12-14（全闭包 M4 守卫）；★ C2-2 起推广到 mid-block invalidate 站点。
@@ -11398,7 +11515,8 @@ void FnEmit::finalizeProtoV1() {
 //     reload 覆盖；`lock cmpxchg` 仍由下一行 `guestAtomicKindOf` 归 atomic（C2-4）。
 //   判据 = 发射器对这条 insn 会引用 `%cpu`（逐条对照见 `.tmp/radical-aot/p2b-plan.md` §1.2）：
 //     `Op::Call`（lift_dyn / lift_cc / shim）· `Op::Sse`（cpuGep kXmm）·
-//     停机类与 Div/Idiv/原子闸（`@lift_stop`）· rep 串操作（`@lift_rep_bulk`）。
+//     停机类与原子闸（`@lift_stop`）· Div/Idiv（C2-3 起 closure 走 inline `emitProtoHaltExit`）·
+//     rep 串操作（`@lift_rep_bulk`）。
 //     （`opIsX87` 已从本表移除；它的 `%cpu` 由 D 入口的按需 prelude 提供。）
 // =====================================================================================
 static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure) {
@@ -11416,7 +11534,9 @@ static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure) {
             return closure ? nullptr : "guest stop";
         case Op::Div:
         case Op::Idiv:
-            return "div/idiv #DE stop";
+            // ★ C2-3：D closure 已能发 inline halt 冷块（`emitProtoHaltExit`）；单根 D 没有
+            //   closure 的 9 槽 live-out 形状 ⇒ 保留原拒因（⛔ 不要为此把单根半开）。
+            return closure ? nullptr : "div/idiv #DE stop";
         default:
             break;
     }
@@ -12077,6 +12197,34 @@ bool emitBodies(const std::vector<GenComponent>& components,
     //   剔除后的**实际 specialized 幸存者集合**显式交回调用方（`emitModuleSplit` 用它做
     //   header / @lookup_entry / LPT 分桶）。⛔ 不要再用原始请求集 `ir_target.proto_dabi_eas`。
     if (eff_selected != nullptr) *eff_selected = proto_target.proto_dabi_eas;
+    // ★ C2-3：D closure 的 div/idiv mid-block halt 会观察完整 EFLAGS ⇒ 给 D 发射一份**专用** flags
+    //   活性表（把含 div/idiv 的 D 块视为"读全部 6 位"）。旧 U 体继续用原表（产物不变）；
+    //   分类探针也仍用原表（它只验形状，不发最终 IR）。
+    std::set<std::uint32_t> dabi_full_flag_observe_blocks;
+    if (proto_target.proto_dabi_closure && !proto_target.proto_dabi_eas.empty()) {
+        for (const GenComponent& c : components) {
+            if (proto_target.proto_dabi_eas.count(c.root) == 0) continue;
+            for (const auto& bkv : c.blocks) {
+                for (const Insn& in : bkv.second.insns) {
+                    if (in.op == Op::Div || in.op == Op::Idiv) {
+                        dabi_full_flag_observe_blocks.insert(bkv.first);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    std::map<std::uint32_t, BlockFlags> dabi_block_flags;
+    if (!dabi_full_flag_observe_blocks.empty()) {
+        GenEmitStats dabi_flags_stats{};
+        std::string dabi_flags_err;
+        if (!computeFlagsLiveness(components, entry_set, &dabi_block_flags, &dabi_flags_stats,
+                                  &dabi_flags_err, &dabi_full_flag_observe_blocks)) {
+            std::fprintf(stderr, "emulator-lift-gen: D flags liveness computation failed: %s\n",
+                         dabi_flags_err.c_str());
+            return false;
+        }
+    }
     for (const GenComponent& comp : components) {
         GprLiveStats gpr_comp;
         GprSsaStats ssa_comp;
@@ -12107,7 +12255,9 @@ bool emitBodies(const std::vector<GenComponent>& components,
         //   旧路径（support 嵌在第一个 selected 分量的 chunk 里，逐字节不变）。
         const bool emit_support_here =
             externalize_support ? false : (selected ? !proto_support_emitted : true);
-        FnEmit emit(comp, entry_set, gpr_entries, dropped_blocks, block_flags, structure,
+        const std::map<std::uint32_t, BlockFlags>& d_flags =
+            (closure_comp && !dabi_block_flags.empty()) ? dabi_block_flags : block_flags;
+        FnEmit emit(comp, entry_set, gpr_entries, dropped_blocks, d_flags, structure,
                     entry_owner, stats, unsupported, proto_target, want_gpr ? &gpr_live : nullptr,
                     ir_target.gpr_live_stats ? &gpr_comp : nullptr,
                     ir_target.gpr_ssa_stats ? &ssa_comp : nullptr,
