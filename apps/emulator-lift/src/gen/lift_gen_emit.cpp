@@ -5909,6 +5909,16 @@ void FnEmit::emitProtoDynamicDispatch(const std::string& target_operand, bool is
     add(u_st + " = extractvalue %GuestOut " + ru + ", 0");
     const std::string u_nx = tmp();
     add(u_nx + " = extractvalue %GuestOut " + ru + ", 1");
+    // ★ M1：U 体的 guest `ret` 不更新 cpu.eip；`@lift_call_guest` 入向不拷 eip、出向把 cpu 的 40 B
+    //   拷回 canonical（含原样保留的旧 eip）⇒ 必须像 `emitProtoTailTransferUref` 一样把 next 写回
+    //   canonical.eip（`%st+36`）。无条件的依据：!is_call 的 status 0 由 host entry 的 `pd_ok`
+    //   直接读 canonical.eip；is_call 的 status 0 / BAIL 续接走本地块，而 HANDOFF / BAIL 上抛时
+    //   host entry 的 `sync_back` 也把 canonical.eip 拷回 cpu。status 0（`u_nx == resume`）、
+    //   HANDOFF（`u_nx == next`）与 BAIL（`u_nx == next`）写同一个 `u_nx` 都成立。
+    {
+        const std::string eip_g = protoGep("%st", 36);
+        add("store i32 " + u_nx + ", ptr " + eip_g + ", align 4");
+    }
     // kind1 的 %GuestOut 字段 2..10 自带 9 槽；detail = status 为正（HANDOFF）时 next，否则 0。
     const std::string u_pos = tmp();
     add(u_pos + " = icmp sgt i32 " + u_st + ", 0");

@@ -114,6 +114,12 @@ bool has(const std::string& text, const std::string& needle) {
     return text.find(needle) != std::string::npos;
 }
 
+std::string trimLine(std::string s) {
+    while (!s.empty() && (s.front() == ' ' || s.front() == '\t' || s.front() == '\r')) s.erase(s.begin());
+    while (!s.empty() && (s.back() == ' ' || s.back() == '\t' || s.back() == '\r')) s.pop_back();
+    return s;
+}
+
 std::string functionBody(const std::string& ir, const std::string& name) {
     const std::string def = "define i32 @" + name + "(";
     const std::size_t at = ir.find(def);
@@ -396,6 +402,39 @@ int main() {
         LIFT_CHECK(has(ir, ", i32 2)"));
         LIFT_CHECK(!has(ir, "call void @lift_proto_handoff"));
         LIFT_CHECK(has(ir, std::to_string(lift::kSehDispatchEa)));
+        // ★ M1：U 体 guest ret 不更新 cpu.eip（helper 入向也不拷 eip），而 host entry 的 status 0
+        //   出口（pd_ok）返回 canonical.eip ⇒ dyn_u_* 必须把 %GuestOut 的 next 写回 %st+36。
+        {
+            const std::string call_needle = "call %GuestOut @lift_call_guest(ptr %host, ptr %mem, ptr ";
+            const std::size_t call_at = ir.find(call_needle);
+            LIFT_CHECK(call_at != std::string::npos);
+            const std::size_t call_line = ir.rfind('\n', call_at) + 1;
+            const std::size_t call_eq = ir.find(" = ", call_line);
+            LIFT_CHECK(call_eq != std::string::npos && call_eq < call_at);
+            const std::string call_ssa = trimLine(ir.substr(call_line, call_eq - call_line));
+            LIFT_CHECK(!call_ssa.empty() && call_ssa[0] == '%');
+            const std::size_t nx_at =
+                ir.find(" = extractvalue %GuestOut " + call_ssa + ", 1");
+            LIFT_CHECK(nx_at != std::string::npos);
+            const std::size_t nx_line = ir.rfind('\n', nx_at) + 1;
+            const std::size_t nx_eq = ir.find(" = ", nx_line);
+            LIFT_CHECK(nx_eq != std::string::npos && nx_eq == nx_at);
+            const std::string nx_ssa = trimLine(ir.substr(nx_line, nx_eq - nx_line));
+            LIFT_CHECK(!nx_ssa.empty() && nx_ssa[0] == '%');
+            std::vector<std::string> eip_geps;
+            const std::string gep_def = " = getelementptr i8, ptr %st, i64 36";
+            for (std::size_t p = ir.find(gep_def); p != std::string::npos;
+                 p = ir.find(gep_def, p + 1)) {
+                const std::size_t ls = ir.rfind('\n', p) + 1;
+                std::string g = trimLine(ir.substr(ls, p - ls));
+                if (!g.empty() && g[0] == '%') eip_geps.push_back(std::move(g));
+            }
+            bool wrote_eip = false;
+            for (const std::string& g : eip_geps) {
+                if (has(ir, "store i32 " + nx_ssa + ", ptr " + g + ", align 4")) wrote_eip = true;
+            }
+            LIFT_CHECK(wrote_eip);
+        }
     }
 
     // =====================================================================================

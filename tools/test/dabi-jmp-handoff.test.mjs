@@ -189,3 +189,26 @@ test('ladder 内部：stub 页判断 → lookup；kind0 reload canonical / kind1
   assert.match(body, /low \+ " = and i32 " \+ jst \+ ", 2147483647"/);
   assert.match(body, /emitProtoContinuation\(call_ret, /);
 });
+
+test('ladder kind1（dyn_u_*）：U 体返回后必须把 next 写回 canonical.eip', () => {
+  const body = braceBody(code, 'void FnEmit::emitProtoDynamicDispatch(');
+  const start = body.indexOf('put("dyn_u_" + tag + ":\\n");');
+  const end = body.indexOf('put("dyn_miss_" + tag + ":\\n");');
+  assert.notEqual(start, -1, '找不到 dyn_u_* 分支');
+  assert.notEqual(end, -1, '找不到 dyn_miss_* 分支');
+  assert.ok(start < end, 'dyn_u_* 必须在 dyn_miss_* 之前');
+  const u = body.slice(start, end);
+  // U 体 ret 不更新 cpu.eip；helper 出向拷回的 canonical.eip 是入向保留下来的旧值。
+  assert.match(u, /u_nx \+ " = extractvalue %GuestOut /, 'kind1 必须从 %GuestOut 取 next');
+  const gep = u.match(/const std::string (\w+) = protoGep\("%st", 36\);/);
+  assert.ok(gep, 'kind1 必须取 canonical.eip（%st+36）的 GEP');
+  const store = `add("store i32 " + u_nx + ", ptr " + ${gep[1]} + ", align 4");`;
+  assert.ok(u.includes(store), 'kind1 必须把 u_nx 写进 canonical.eip（U 体 ret 不更新 cpu.eip）');
+  assert.ok(
+    u.indexOf('u_nx + " = extractvalue %GuestOut ') < u.indexOf('store i32 " + u_nx'),
+    'next 必须先取出再写 canonical.eip',
+  );
+  // 与 Uref 静态尾转同一不变量。
+  const uref = braceBody(code, 'FnEmit::emitProtoTailTransferUref(');
+  assert.match(uref, /protoGep\("%st", 36\)/);
+});
