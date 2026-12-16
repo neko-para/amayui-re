@@ -24,7 +24,7 @@ C1：Route C 的目标入口模型（host D entrance / entry 缩表 / 非 root e
 - 设计增补/计划：`.tmp/v13-c1b/plan.md`；独立计划复审：`.tmp/v13-c1b/plan-review.md`（**GO-with-fixes**）。裁决落地：不 promotion、8,331 分量、外部非 root 目标生成期不 fail、运行期 `@lift_entry_miss` 响亮停并点名 EA；目标表 8,495（8,327 D roots + 168 U entries）；SEH 仍 host-pumped。
 - 批次：**C1b-1**（policy header + 名字 helper 声明 + **强制只读诊断**，不改发射）可开工；**C1b-2+C1b-3**（目标切换，同批评审）必须在 §5.5 诊断与 C2 覆盖闭合之后才落；**C1b-4** 清旧 ABI/旧符号/测试与 mutation。
 - **§5.5 硬前置（C1b-1 必须交付，不再是“可选”）**：把 `target.call.D.Local` 13 sites / 11 distinct 拆成 `self-root` vs `local-non-root`，并列出 `call-return→Dropped` 6 个 EA；若 `local-non-root > 0`，当前 D body 没有本地 call/返回机制 ⇒ 停下请父级/用户裁决，⛔ 不能静默转成未知 EA 停站点。
-- C1b-2+3 实现前必须吸收 plan-review 的 P0/P1：动态 call 的返回地址用**调用点 `ret`**（不是 `%ret_ea`，后者只用于动态 jmp/tail）；动态 ladder kind0 经 `@g_` 的 `%GuestRet` 必须在 status 0 时从 canonical reload 9 槽（kind1 走 `%GuestOut`）；`kSehDispatchEa = 0x7FFEF010` 是正数，SEH 哨兵要显式处理/断言；mixed 跳表现状（local case 已发；16 个 jump-table N 是 nonlocal，仍停站点）；补 `lift-emit-edges` mutation 的 `from/to`；明确目标 D 集激活方式与 `--proto-dabi*` 关系；CTest 档位按 §12.4 写（读取 `out/aot` 的 verify/closure 用例现为顶层无条件 pure 档）；补 D→U→D 多层 BAIL / `U→D @lift_d_` 合成夹具。
+- **计划已按 plan-review 修订（2026-12-16）**；C1b-2+3 前须逐项核对：动态 call 的返回地址用**调用点 `ret`**（不是 `%ret_ea`，后者只用于动态 jmp/tail）；动态 ladder kind0 经 `@g_` 的 `%GuestRet` 必须在 status 0 时从 canonical reload 9 槽（kind1 走 `%GuestOut`）；`kSehDispatchEa = 0x7FFEF010` 是正数，SEH 哨兵要显式处理/断言；mixed 跳表现状（local case 已发；16 个 jump-table N 是 nonlocal，仍停站点）；补 `lift-emit-edges` mutation 的 `from/to`；明确目标 D 集激活方式与 `--proto-dabi*` 关系；CTest 档位按 §12.4 写（读取 `out/aot` 的 verify/closure 用例现为顶层无条件 pure 档）；补 D→U→D 多层 BAIL / `U→D @lift_d_` 合成夹具。
 
 ## 阻塞 / 未决
 
