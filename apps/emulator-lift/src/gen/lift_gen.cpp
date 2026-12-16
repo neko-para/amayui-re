@@ -3630,7 +3630,7 @@ bool writeBlockDump(const std::string& path, const std::vector<GenComponent>& co
 //
 //   1. `Σ functions == LIFT_AOT_PIN_FUNCTIONS`（pin 是启动期核对的同一份计数）
 //   2. 各份 `define i32 @lift_cc_*` 的符号集合**两两不交**，并集 == `lift_table.inc` 的函数名集合
-//   3. 每份 `.ll` ≤ 固定上界 `kMaxPartBytes`（当前 22 MiB / 23,068,672 B；U1 实测后由 20 MiB 上调）
+//   3. 每份 `.ll` ≤ 固定上界 `kMaxPartBytes`（当前 30 MiB / 31,457,280 B；2026-12-16 用户裁决保持 split=8）
 //   4. 份数 == `--split N`；清单里每份的 sha256 / 字节数与文件实际一致
 //   5. ★ 2026-12-04：每个 `bb_exit_<EA>` 的 `<EA>` ∈ 派发表 ∪ shim 桩页 ∪ 宿主钩子 EA ——
 //      否则点名 EA 并红。理由见 `checkExitTargetsDispatchable`：`bb_exit_` = `ret i32 <EA>`，
@@ -3909,10 +3909,10 @@ int verifyAotSplit(const std::string& arg, std::size_t split) {
                     std::to_string(split) + " (typical cause: LIFT_AOT_SPLIT changed without regenerating the manifest)");
     }
 
-    // ★ 2026-12-15（U1 · 裁决：保持 split=8，按实测 max-part 定固定上界）：
-    //   split=8 实测 max-part 超过旧 20 MiB ⇒ 按 `max(20 MiB, ceil(M/1 MiB)+1 MiB)` 定为 22 MiB。
-    //   ⛔ 不做无界 / 动态 cap（不读产物反推上界）；要回收时按新的实测重新裁决。
-    constexpr std::uint64_t kMaxPartBytes = 23068672;  // 22 MiB = 23,068,672 B（固定上界）
+    // ★ 2026-12-16（用户裁决：保持 split=8，固定上界 30 MiB = 31,457,280 B；不做动态 / 无界 cap）：
+    //   x87 放行后 split=8 实测 max-part 超过上一固定上界 ⇒ 用户把固定上界直接放大到 30 MiB。
+    //   ⛔ 不做无界 / 动态 cap（不读产物反推上界）；后续最终 IR 回落再处理，无需额外处理。
+    constexpr std::uint64_t kMaxPartBytes = 31457280;  // 30 MiB = 31,457,280 B（固定上界）
     std::uint64_t sum_functions = 0;
     std::uint64_t max_part_bytes = 0;
     std::set<std::string> seen;

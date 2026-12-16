@@ -162,7 +162,7 @@ enable_testing()
 # =====================================================================================
 # ★ AOT 形状守卫 ①：**分片清单自洽**（顶层无条件 ⇒ `pure` 档，默认 `ctest` 就跑）
 #   判据在**被测二进制** `emulator-lift-gen --verify-split`（Σfunctions == PIN_FUNCTIONS / 符号集合
-#   两两不交且并集 == 派发表 / 每份 ≤ 22 MiB（固定上界，见 verifyAotSplit 的 kMaxPartBytes）/
+#   两两不交且并集 == 派发表 / 每份 ≤ 30 MiB（固定上界，见 verifyAotSplit 的 kMaxPartBytes）/
 #   份数 == LIFT_AOT_SPLIT / 清单 sha256 与文件一致）。
 #   ⛔ 不断言任何"当前数字"：全部由 `out/aot/` 的产物自己算。
 #   没有生成物（缺 clang / 执行源 / closure.txt）时 `--verify-split` 自己 skip（exit 0，不红）。
