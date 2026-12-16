@@ -1927,6 +1927,20 @@ target_link_libraries(lift-emit-edges PRIVATE lift-build)
 add_test(NAME lift-emit-edges COMMAND lift-emit-edges)
 
 # =====================================================================================
+# ★ C1b-1（2026-12-16）：C1 U 例外 policy 的 pure 契约守卫 `lift-entry-model`
+# 判据（红了意味着什么，详见 `tests/entry_model.cpp` 头注）：
+#   ① `src/gen/lift_entry_policy.h` 的 4 个 U 例外 root / kind 漂移；
+#   ② 普通 D root 被误判成 U 例外（或反之）；0x4BB51C 被误当作 root；
+#   ③ policy 的 root 集合与逐项分类不一致（第二份真源）；
+#   ④ 目标符号面前缀 / helper 漂移（C1b-2+3 的稳定符号面）。
+# ★ C1b-1 只断言 policy / 符号面；IR 形状断言留给 C1b-2+3。
+# ★ 档位 = **pure**（顶层无条件 `add_test`；不读生成物 / 资产，AGENTS.md §12.4）。
+# =====================================================================================
+add_executable(lift-entry-model tests/entry_model.cpp)
+target_link_libraries(lift-entry-model PRIVATE lift-build)
+add_test(NAME lift-entry-model COMMAND lift-entry-model)
+
+# =====================================================================================
 # ★ GPR 回填活性过滤守卫（REQ-01M8RBYJ8JS54DCEJHEKD0M6E9 阶段 1，2026-12-01）
 # 判据（红了意味着什么，详见 `tests/lift_gpr_live_flush.cpp` 头注）：
 #   ① 8 个合成用例（A–H）的块出口 `%st` store **槽集合**必须与设计单 §5.1 的表逐条一致

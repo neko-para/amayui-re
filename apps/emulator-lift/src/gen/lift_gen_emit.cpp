@@ -11581,6 +11581,19 @@ std::string FnEmit::run() {
 // =====================================================================================
 std::string genFunctionName(std::uint32_t root) { return "lift_cc_" + hexEa(root); }
 
+// ★ C1b-1：目标入口符号面（只建立稳定 helper；C1b-1 不调用、不切换当前发射命名）。
+std::string genHostDEntryName(std::uint32_t root) {
+    return std::string(kHostDEntryPrefix) + hexEa(root);
+}
+
+std::string genUEntryName(std::uint32_t root) {
+    return std::string(kUEntryPrefix) + hexEa(root);
+}
+
+std::string entryNameFor(std::uint32_t owner_root) {
+    return isUExceptionRoot(owner_root) ? genUEntryName(owner_root) : genHostDEntryName(owner_root);
+}
+
 std::uint32_t genBranchTarget(const lift::Insn& insn) {
     if (insn.op0().kind != OpKind::Imm) return 0;
     return static_cast<std::uint32_t>(static_cast<std::int64_t>(insn.ea) + insn.length +

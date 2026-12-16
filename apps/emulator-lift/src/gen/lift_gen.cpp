@@ -131,6 +131,7 @@
 #include "core/plugin_opcode_ea.h"  // 插件 opcode 0x3F2 的一次性安装点（`--closure-gate` 硬闸）
 #include "gen/closure_scan.h"
 #include "gen/lift_aot_text.h"
+#include "gen/lift_entry_policy.h"
 #include "gen/lift_gen_emit.h"
 #include "gen/lift_iat.h"
 #include "gen/lift_struct.h"
@@ -4360,6 +4361,26 @@ static void reportProtoDabiProbe(const Options& opt, const std::vector<GenCompon
             max_entries_root = comp.root;
         }
     }
+    // ★ C1b-1：U 例外标记 / 目标 D 覆盖直方图走唯一 policy（4 组件整组件保留；⛔ 不算 D 覆盖失败）。
+    std::size_t u_components = 0;
+    std::size_t u_entries = 0;
+    std::size_t u_seh_components = 0;
+    std::size_t u_seh_entries = 0;
+    std::size_t u_hook_components = 0;
+    std::size_t u_hook_entries = 0;
+    for (const GenComponent& comp : components) {
+        const lift::aot::UExceptionKind kind = lift::aot::uExceptionKind(comp.root);
+        if (kind == lift::aot::UExceptionKind::None) continue;
+        ++u_components;
+        u_entries += comp.entries.size();
+        if (kind == lift::aot::UExceptionKind::Seh) {
+            ++u_seh_components;
+            u_seh_entries += comp.entries.size();
+        } else {
+            ++u_hook_components;
+            u_hook_entries += comp.entries.size();
+        }
+    }
     bool selection_all = requested.size() == components.size();
     if (selection_all) {
         for (const GenComponent& comp : components) {
@@ -4378,6 +4399,15 @@ static void reportProtoDabiProbe(const Options& opt, const std::vector<GenCompon
     std::size_t skip_closure = 0;
     std::size_t skip_nonclosure = 0;
     std::map<std::string, std::size_t> histogram;
+    // ★ C1b-1：policy-aware 的 target-D 覆盖（扣掉 4 个 U 例外 root）与 U 例外自身的覆盖读数；
+    //   旧 skip-histogram 保留（raw / all requested），新直方图单列。
+    std::map<std::string, std::size_t> target_d_histogram;
+    std::size_t target_d_requested = 0;
+    std::size_t target_d_eligible = 0;
+    std::size_t target_d_skipped = 0;
+    std::size_t u_requested = 0;
+    std::size_t u_eligible = 0;
+    std::size_t u_skipped = 0;
     for (const std::uint32_t ea : requested) {
         const bool in_component = by_root.count(ea) != 0;
         const bool closure_root = in_component && closure_roots.count(ea) != 0;
@@ -4402,6 +4432,21 @@ static void reportProtoDabiProbe(const Options& opt, const std::vector<GenCompon
                 ++eligible_closure;
             else
                 ++eligible_nonclosure;
+        }
+        if (lift::aot::isUExceptionRoot(ea)) {
+            ++u_requested;
+            if (sit != skip_reason.end())
+                ++u_skipped;
+            else
+                ++u_eligible;
+        } else {
+            ++target_d_requested;
+            if (sit != skip_reason.end()) {
+                ++target_d_skipped;
+                ++target_d_histogram[protoDabiSkipCategory(sit->second)];
+            } else {
+                ++target_d_eligible;
+            }
         }
     }
     const std::size_t skipped = skip_reason.size();
@@ -4450,6 +4495,41 @@ static void reportProtoDabiProbe(const Options& opt, const std::vector<GenCompon
     for (const auto& row : hist_rows) {
         std::fprintf(stderr, "proto-dabi-probe:   %zu %s\n", row.second, row.first.c_str());
     }
+    // ★ C1b-1：U 例外标记（唯一 policy）与 target-D 覆盖（扣掉 U 例外后重新归类）。
+    std::fprintf(stderr,
+                 "proto-dabi-probe: u-exception-policy components=%zu entries=%zu "
+                 "U-seh(components=%zu,entries=%zu) U-hook(components=%zu,entries=%zu) "
+                 "(whole-component exceptions, not target-D coverage failures)\n",
+                 u_components, u_entries, u_seh_components, u_seh_entries, u_hook_components,
+                 u_hook_entries);
+    for (const GenComponent& comp : components) {
+        const lift::aot::UExceptionKind kind = lift::aot::uExceptionKind(comp.root);
+        if (kind == lift::aot::UExceptionKind::None) continue;
+        std::fprintf(stderr, "proto-dabi-probe: u-exception root=0x%s kind=%s entries=%zu\n",
+                     hexEa(comp.root).c_str(), lift::aot::uExceptionTag(kind), comp.entries.size());
+    }
+    std::fprintf(stderr,
+                 "proto-dabi-probe: target-D coverage (excludes U-exception roots; policy source): "
+                 "requested=%zu eligible=%zu skipped=%zu\n",
+                 target_d_requested, target_d_eligible, target_d_skipped);
+    std::vector<std::pair<std::string, std::size_t>> target_d_hist_rows(target_d_histogram.begin(),
+                                                                         target_d_histogram.end());
+    std::sort(target_d_hist_rows.begin(), target_d_hist_rows.end(),
+              [](const std::pair<std::string, std::size_t>& a,
+                 const std::pair<std::string, std::size_t>& b) {
+                  if (a.second != b.second) return a.second > b.second;
+                  return a.first < b.first;
+              });
+    std::fprintf(stderr,
+                 "proto-dabi-probe: target-D skip-histogram (reason category -> count; total=%zu):\n",
+                 target_d_skipped);
+    for (const auto& row : target_d_hist_rows) {
+        std::fprintf(stderr, "proto-dabi-probe:   %zu %s\n", row.second, row.first.c_str());
+    }
+    std::fprintf(stderr,
+                 "proto-dabi-probe: u-exception coverage (request-derived): requested=%zu eligible=%zu "
+                 "skipped=%zu\n",
+                 u_requested, u_eligible, u_skipped);
     // ★ C1 输入：当前 dispatch shape 的 entry 统计（⛔ 不改任何 entry / 派发表语义）。
     std::fprintf(stderr,
                  "proto-dabi-probe: entries: dispatch-entries=%zu component-entries-sum=%zu "
@@ -4499,10 +4579,13 @@ static void reportProtoDabiProbe(const Options& opt, const std::vector<GenCompon
 //     · N = 在目标单入口 D 模型下仍需外部入口的 **非 root entry**（按原因去重、按 EA 计）。
 // =====================================================================================
 static const std::set<std::uint32_t>& c1aUExceptionRoots() {
-    static const std::set<std::uint32_t> s = {0x0041389Au, 0x00513B90u, 0x004BA6B0u, 0x004BA890u};
-    return s;
+    // ★ C1b-1：唯一 policy 来源（4 个 U 例外 root + kind 在 lift_entry_policy.h）；⛔ 不在此硬编码。
+    return lift::aot::uExceptionRoots();
 }
 
+// ★ C1a 的"已知 SEH 落点"诊断集合：0x41389A / 0x513B90 是 U-seh 的 root，0x4BB51C 是
+//   0x4BA890（U-hook）里的 entry。它与上面的 4-root policy 是**两个角色**（已知落点 vs
+//   继承 U-ABI 的组件），⛔ 不要合并 / 不要把它当成 4-root policy 的副本。
 static const std::set<std::uint32_t>& c1aKnownSehEas() {
     static const std::set<std::uint32_t> s = {0x0041389Au, 0x00513B90u, 0x004BB51Cu};
     return s;
@@ -4750,20 +4833,24 @@ static C1aFacts computeC1aFacts(const std::vector<GenComponent>& comps, const Bu
         }
     }
     // ---- 已知宿主流入点（静态可枚举的那几条；运行期 SEH handler 链不在内）----
+    // ★ C1b-1：4 个 U 例外 root 从 policy 生成（同一来源）；0x4BB51C 是 0x4BA890 的 entry，
+    //   不是 policy root，这里保留它自己的 known-seh 诊断角色（⛔ 不合并）。
     struct KnownEa {
         std::uint32_t ea;
-        const char* role;
+        std::string role;
     };
-    static const KnownEa known[] = {
+    std::vector<KnownEa> known = {
         {0x004BA718u, "host-hook-recovery"},
         {0x004BAA33u, "host-hook-skip-logo"},
         {0x004BB412u, "plugin-opcode-init"},
-        {0x0041389Au, "U-seh-root-41389A"},
-        {0x00513B90u, "U-seh-root-513B90"},
-        {0x004BA6B0u, "U-hook-root-4BA6B0"},
-        {0x004BA890u, "U-hook-root-4BA890"},
         {0x004BB51Cu, "known-seh-continuation-4BB51C"},
     };
+    for (const lift::aot::UExceptionDesc& u : lift::aot::kUExceptionPolicy) {
+        // 既有 C1a key 格式 = `U-seh-root-41389A`（**无前导零** `%X`；不要用 8 位 hexEa）。
+        char role[64];
+        std::snprintf(role, sizeof(role), "%s-root-%X", u.tag, static_cast<unsigned>(u.root));
+        known.push_back({u.root, role});
+    }
     for (const KnownEa& k : known) {
         const auto it = f.entry_owner.find(k.ea);
         const bool is_entry = it != f.entry_owner.end();
@@ -5033,6 +5120,138 @@ static void printC1aSamples(const std::map<std::string, std::vector<std::pair<st
     std::fprintf(stderr, "c1a-audit: %s %s samples=%s\n", prefix, key.c_str(), list.c_str());
 }
 
+// ★ C1b-1 强制只读诊断（C1b-2+3 的 gate）：把 C1a 的 `target.call.D.Local`
+//   （旧日志只记 13 sites / 11 distinct，分类把本分量块判在 root/entry 之前）拆成
+//   **self-root** vs **local-non-root**，并列出 `call-return → Dropped` 的逐 site/EA。
+//   ⛔ 只读：只消费**这次 run** 的 comps / facts / structure / dropped；不写产物、不改发射或选择。
+static void reportC1bLocalCallGate(const std::vector<GenComponent>& comps,
+                                   const C1aFacts& facts,
+                                   const std::set<std::uint32_t>& u_roots,
+                                   const lift::aot::GenStructure& structure,
+                                   const std::set<std::uint32_t>& dropped) {
+    struct LocalCallSite {
+        std::uint32_t site = 0;  // call 指令的 EA
+        std::uint32_t target = 0;
+        std::uint32_t source_root = 0;
+        std::uint32_t owner = 0;  // target 块所属分量（由 block_owner 查得）
+        std::size_t block_count = 0;
+        bool target_is_source_root = false;
+    };
+    std::vector<LocalCallSite> local_sites;
+    for (const GenComponent& comp : comps) {
+        if (u_roots.count(comp.root) != 0) continue;  // 只看 target.call.D.Local
+        for (const auto& bkv : comp.blocks) {
+            const GenBlock& b = bkv.second;
+            for (const lift::Insn& in : b.insns) {
+                if (in.op != lift::Op::Call || in.op0().kind != lift::OpKind::Imm) continue;
+                const std::uint32_t t = lift::aot::genBranchTarget(in);
+                const std::size_t count = comp.blocks.count(t);
+                if (count == 0) continue;  // 只收 Local（与 computeC1aFacts 同一判据）
+                std::uint32_t owner = comp.root;
+                const auto bit = facts.block_owner.find(t);
+                if (bit != facts.block_owner.end()) owner = bit->second;
+                local_sites.push_back({in.ea, t, comp.root, owner, count, t == comp.root});
+            }
+        }
+    }
+    std::size_t self_sites = 0;
+    std::size_t nonroot_sites = 0;
+    std::map<std::uint32_t, std::uint32_t> target_owner;
+    std::map<std::uint32_t, std::size_t> target_sites;
+    std::set<std::uint32_t> distinct_targets;
+    for (const LocalCallSite& s : local_sites) {
+        if (s.target_is_source_root)
+            ++self_sites;
+        else
+            ++nonroot_sites;
+        distinct_targets.insert(s.target);
+        target_owner.emplace(s.target, s.owner);
+        ++target_sites[s.target];
+    }
+    std::size_t self_targets = 0;
+    std::size_t nonroot_targets = 0;
+    for (const std::uint32_t t : distinct_targets) {
+        if (t == target_owner.at(t))
+            ++self_targets;
+        else
+            ++nonroot_targets;
+    }
+    std::fprintf(stderr,
+                 "c1a-audit: === C1b-1 c1-entry-local-audit (read-only gate; recomputed from "
+                 "current generator data) ===\n");
+    std::fprintf(stderr,
+                 "c1a-audit: local-call target.call.D.Local sites=%zu distinct=%zu "
+                 "self-root-sites=%zu local-non-root-sites=%zu self-root-distinct=%zu "
+                 "local-non-root-distinct=%zu\n",
+                 local_sites.size(), distinct_targets.size(), self_sites, nonroot_sites,
+                 self_targets, nonroot_targets);
+    for (const LocalCallSite& s : local_sites) {
+        std::fprintf(stderr,
+                     "c1a-audit: local-call site=0x%s target=0x%s source-root=0x%s "
+                     "target==comp.root=%s comp.blocks.count(target)=%zu target-class=%s owner=0x%s\n",
+                     hexEa(s.site).c_str(), hexEa(s.target).c_str(), hexEa(s.source_root).c_str(),
+                     s.target_is_source_root ? "yes" : "no", s.block_count,
+                     s.target_is_source_root ? "self-root" : "local-non-root",
+                     hexEa(s.owner).c_str());
+    }
+    for (const std::uint32_t t : distinct_targets) {
+        const std::uint32_t owner = target_owner.at(t);
+        std::fprintf(stderr,
+                     "c1a-audit: local-call-distinct target=0x%s target-class=%s owner=0x%s sites=%zu\n",
+                     hexEa(t).c_str(), t == owner ? "self-root" : "local-non-root",
+                     hexEa(owner).c_str(), target_sites.at(t));
+    }
+    std::fprintf(stderr,
+                 "c1a-audit: local-call gate=local-non-root-sites=%zu,local-non-root-distinct=%zu (%s)\n",
+                 nonroot_sites, nonroot_targets,
+                 nonroot_targets == 0
+                     ? "PASS: C1b-2+3 may proceed (subject to C2-1..7 and independent review)"
+                     : "STOP: local-non-root > 0 => C1b-2+3 must not start; escalate to parent/user");
+
+    // ---- call-return → Dropped（同一份 c1aClassOf / dropped 判据；不计入 N 的 76）----
+    struct DroppedCallSite {
+        std::uint32_t site = 0;  // call 指令 EA（call-return 边的站点）
+        std::uint32_t target = 0;  // resume EA，分类为 Dropped
+        std::uint32_t source_root = 0;
+        std::uint32_t target_owner = 0;  // target 的当前分量 owner（按定义通常不存在）
+    };
+    std::vector<DroppedCallSite> dropped_sites;
+    std::set<std::uint32_t> dropped_targets;
+    for (const GenComponent& comp : comps) {
+        if (u_roots.count(comp.root) != 0) continue;
+        for (const auto& bkv : comp.blocks) {
+            const GenBlock& b = bkv.second;
+            if (b.insns.empty()) continue;
+            const lift::Insn& last = b.insns.back();
+            if (!b.terminated || last.op != lift::Op::Call) continue;
+            const std::uint32_t t = last.ea + last.length;
+            if (comp.blocks.count(t) != 0) continue;
+            if (c1aClassOf(t, facts, structure, dropped) != "Dropped") continue;
+            std::uint32_t owner = 0;
+            const auto eit = facts.entry_owner.find(t);
+            const auto bit = facts.block_owner.find(t);
+            if (eit != facts.entry_owner.end())
+                owner = eit->second;
+            else if (bit != facts.block_owner.end())
+                owner = bit->second;
+            dropped_sites.push_back({last.ea, t, comp.root, owner});
+            dropped_targets.insert(t);
+        }
+    }
+    std::fprintf(stderr,
+                 "c1a-audit: call-return-dropped target.call-return.D.Dropped sites=%zu distinct=%zu\n",
+                 dropped_sites.size(), dropped_targets.size());
+    for (const DroppedCallSite& s : dropped_sites) {
+        const std::string target_owner =
+            s.target_owner != 0 ? "0x" + hexEa(s.target_owner) : std::string("-");
+        std::fprintf(stderr,
+                     "c1a-audit: call-return-dropped site=0x%s target=0x%s owner=0x%s "
+                     "source-root=0x%s target-owner=%s\n",
+                     hexEa(s.site).c_str(), hexEa(s.target).c_str(), hexEa(s.source_root).c_str(),
+                     hexEa(s.source_root).c_str(), target_owner.c_str());
+    }
+}
+
 static void reportC1aEntryOrigins(const BuildRun& run,
                                   const std::set<std::uint32_t>& closure_roots,
                                   const lift::aot::GenStructure& structure,
@@ -5204,8 +5423,9 @@ static void reportC1aEntryOrigins(const BuildRun& run,
                          "known-seh = EA in the generator's explicit policy set\n");
     for (const GenComponent& comp : comps) {
         if (u_roots.count(comp.root) == 0) continue;
-        std::fprintf(stderr, "c1a-audit: u-exception root=0x%s entries=%zu\n", hexEa(comp.root).c_str(),
-                     comp.entries.size());
+        std::fprintf(stderr, "c1a-audit: u-exception root=0x%s kind=%s entries=%zu\n",
+                     hexEa(comp.root).c_str(),
+                     lift::aot::uExceptionTag(lift::aot::uExceptionKind(comp.root)), comp.entries.size());
     }
     for (const GenComponent& comp : comps) {
         const auto oit = root_origin_by_ea.find(comp.root);
@@ -5277,6 +5497,8 @@ static void reportC1aAudit(const Options& opt, const lift::PeImage& image,
                      static_cast<unsigned long long>(kv.second),
                      dit == facts.distinct.end() ? 0 : dit->second.size());
     }
+    // ---- C1b-1 mandatory read-only gate diagnostic (target.call.D.Local split + Dropped) ----
+    reportC1bLocalCallGate(comps, facts, u_roots, structure, dropped);
     // ---- N (initial) ----
     const std::set<std::uint32_t> n_main = facts.nSet(true);
     const std::set<std::uint32_t> n_extra = facts.nSet(false);

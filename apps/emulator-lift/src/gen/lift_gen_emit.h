@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "core/insn.h"
+#include "gen/lift_entry_policy.h"  // ★ C1b-1：C1 U 例外 / 目标入口符号面（唯一 policy）
 
 namespace lift {
 namespace aot {
@@ -58,6 +59,15 @@ std::uint32_t genBranchTarget(const lift::Insn& insn);
 //   ⛔ 不要在别处自己拼：拼法（大小写 / 补零 / 前缀）一漂，链接期就是满屏 undefined symbol，
 //   而那种错只在**构建**里显形、不在生成物里显形（`lift-gen` 自己会"成功"）。
 std::string genFunctionName(std::uint32_t root);
+
+// ★ C1b-1（2026-12-16）：目标入口符号面。**只声明/定义，不改当前发射**——
+//   C1b-1 不切换 host entry / U body 命名，`genFunctionName`（`lift_cc_`）的调用点一个都不动；
+//   C1b-2+3 才改为 `genHostDEntryName`（D root → `lift_d_<root>`）/ `genUEntryName`
+//   （U 例外 root → `u_<root>`）。U 例外的唯一来源是 `lift_entry_policy.h`。
+std::string genHostDEntryName(std::uint32_t root);
+std::string genUEntryName(std::uint32_t root);
+// 按 policy 选前缀：U 例外 root ⇒ `u_<root>`，其它 ⇒ `lift_d_<root>`。
+std::string entryNameFor(std::uint32_t owner_root);
 
 // 本轮不支持的 guest 指令（EA + op 名 + 原因）。**只剩 `llvm.trap`**：T1c 起"未实现的 op"
 // 一律走单指令宿主原语 `lift_one`（见 `lift_gen_emit.cpp` 的头注），所以这个清单为空是正常态；
