@@ -22,6 +22,14 @@
 - must-fix 纳入本实现：① 删 fail 文案/CLI help 的 x87 残留并同步 `dabi-fsgs.test.mjs`；② **不落 B1 临时 helper 子门**，inline+helper 合成一个功能改动；③ 修正估算（31.7 KB 是均值非上界；split>1 是 LPT 非 EA 贪心）；④ 补 `LIFT_AOT_NOTE_WRITE=ON` 与 `RegClass::Seg` 两条既有 `%cpu` 路径、入口补 `callGuestSync`；⑤ 文档/注释与 `make-x87-pe.mjs` 的 PE 字面量守卫。
 - 源码守卫只有“门已放行 / prelude 存在”是改前红，其余为保留性断言；夹具的 stale `HostCtx.state.f` 哨兵改前红/改后绿。**不加 mutation 条目**是 §5.3 默认/已决，不是“读数/诊断类”理由（夹具守 guest 可见语义）。
 
+## 实现状态（2026-12-16）
+
+- 实现已回（未 commit）：10 文件（`lift_gen_emit.cpp` / `lift_gen.cpp` / `lift_gen_emit.h` / `CMakeLists.txt` + 新 `tools/test/dabi-x87.test.mjs`、`tools/make-x87-pe.mjs`、`tests/proto_x87_lifted.cpp`、`tests/ir/roots_x87.txt`、`tests/ir/lift_x87_stub.cpp` + `dabi-fsgs.test.mjs`）。共享 `dabi_cpu_needed_` / `noteDabiCpuUse()`；prelude 按需从 `offsetof(HostCtx,cpu)` 派生 `%cpu`；SSE/Packed/div/atomic/... 门保留；未加 helper 子门。
+- 具名结果：`node --test tools/test/dabi-x87.test.mjs tools/test/dabi-fsgs.test.mjs` = 10 pass / 0 fail；`ctest -R '^(proto-x87-lifted|proto-fsgs-lifted|proto-dabi)$'` = 3/3；控制探针 1144/188（x87 桶 0）、全分量 7322/1009、无 WARNING；ON split=8 `max-part=23,777,452 B`，**超 22 MiB（23,068,672）708,780 B**，`--verify-split` EXIT=1；按指令停下，未构建 ON 产品、未跑 boot-240/SAVE10。
+- 实现中附带修了既有 S3 尾转计数：`computeProtoTailCycleSites` 跳过含停机 op（Hlt/Int3/Int/Other/Invalid）的块（x87 放行后暴露的 `transferred=281 candidates=285`）；只此一 hunk，待变更复审确认。
+- out 已恢复 OFF/split=8；`git diff --check` 0；工作树 5 M + 5 ??，未 commit。
+- 待：独立变更复审；用户裁决 22 MiB 超限（提高 cap / 改 split / 暂不跑 ON 验证）；boot/SAVE 在 ON 可构建后补。
+
 ## 判据
 
 - 探针：`x87` 原因桶归零、`eligible+skipped==requested`、每个此前 x87 root 要么 eligible 要么带非 x87 原因（无行消失）；总 skip 变化写报告，不写死数字。
