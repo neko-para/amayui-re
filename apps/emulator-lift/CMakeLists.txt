@@ -1735,6 +1735,56 @@ add_test(NAME proto-x87-lifted COMMAND lift-proto-x87-lifted)
 set_tests_properties(proto-x87-lifted PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
+# C2-S5 B1 lifted fixture：**生成物**的 6 个真实 kernel32 import 槽 → `%ShimOut` 薄壳。
+#   · 合成 PE（`tools/make-shim-pe.mjs`）有 6 个真实 import（KERNEL32.dll!GetLocaleInfoA /
+#     EnterCriticalSection / LeaveCriticalSection / SetEvent / InterlockedIncrement /
+#     InterlockedDecrement）+ 6 个 root（各 `call [IAT 槽] ; ret`，槽 EA 0x402080..0x402094）。
+#   · `lift-gen --proto-dabi 0x401000,...,0x401500` 必须因 `shimShellMigrated` 命中 6 槽而
+#     生成 6 个 `@shim_p0_*` 壳；只留任意一个未入清单 ⇒ 生成期 S5 硬红（构建该 target 失败）。
+#   · 缺 clang / node 时链 `tests/ir/lift_shim_shell_stub.cpp`，测试体自己 `LIFT_SKIP(77)`；
+#     `add_test` 在**最外层**（pure 档；不依赖游戏资产 / 安装树）。
+# ★ 本块必须在 `find_program(LIFT_IR_CLANG)` / `LIFT_IR_TARGET_FLAGS` 与
+#   `find_program(NODE_EXECUTABLE)` **之后**（与 fsgs / x87 夹具同一前提）。
+# =====================================================================================
+set(LIFT_SHIM_SHELL_DIR "${CMAKE_CURRENT_BINARY_DIR}/aot")
+set(LIFT_SHIM_SHELL_PE "${LIFT_SHIM_SHELL_DIR}/shim_shell_dabi.exe")
+set(LIFT_SHIM_SHELL_LL "${LIFT_SHIM_SHELL_DIR}/shim_shell_dabi.ll")
+set(LIFT_SHIM_SHELL_OBJ "${LIFT_SHIM_SHELL_DIR}/shim_shell_dabi.obj")
+if(LIFT_IR_CLANG AND NODE_EXECUTABLE)
+    add_custom_command(OUTPUT "${LIFT_SHIM_SHELL_PE}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_SHIM_SHELL_DIR}"
+        COMMAND ${NODE_EXECUTABLE} "${PROJECT_SOURCE_DIR}/../../tools/make-shim-pe.mjs" "${LIFT_SHIM_SHELL_PE}"
+        DEPENDS "${PROJECT_SOURCE_DIR}/../../tools/make-shim-pe.mjs"
+        COMMENT "lift-proto-shim-shell: synthetic PE (6 KERNEL32 import slots + call-slot roots)")
+    add_custom_command(OUTPUT "${LIFT_SHIM_SHELL_LL}"
+        COMMAND $<TARGET_FILE:emulator-lift-gen>
+                --exe "${LIFT_SHIM_SHELL_PE}"
+                --roots "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_shim_shell.txt"
+                --out "${LIFT_SHIM_SHELL_LL}"
+                --no-close-calls --no-close-stores --no-close-data --no-close-jmptab
+                --proto-dabi 0x401000,0x401100,0x401200,0x401300,0x401400,0x401500
+                --gpr-ssa --gpr-ssa-join --tick-inline
+        DEPENDS emulator-lift-gen "${LIFT_SHIM_SHELL_PE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_shim_shell.txt"
+        COMMENT "lift-proto-shim-shell: PE -> 6 @shim_p0_* shells (B1 allowlist)")
+    add_custom_command(OUTPUT "${LIFT_SHIM_SHELL_OBJ}"
+        COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module
+                -o "${LIFT_SHIM_SHELL_OBJ}" "${LIFT_SHIM_SHELL_LL}"
+        DEPENDS "${LIFT_SHIM_SHELL_LL}"
+        COMMENT "lift-proto-shim-shell: @shim_p0_* shells -> .obj (clang -c -O2)")
+    set(LIFT_SHIM_SHELL_SRC "${LIFT_SHIM_SHELL_OBJ}")
+    set(LIFT_SHIM_SHELL_DEFINE LIFT_SHIM_LIFTED=1)
+else()
+    message(STATUS "lift-proto-shim-shell: missing clang/node => link tests/ir/lift_shim_shell_stub.cpp (test SKIPs 77)")
+    set(LIFT_SHIM_SHELL_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_shim_shell_stub.cpp")
+    set(LIFT_SHIM_SHELL_DEFINE "")
+endif()
+add_executable(lift-proto-shim-shell tests/proto_shim_shell.cpp ${LIFT_SHIM_SHELL_SRC})
+target_link_libraries(lift-proto-shim-shell PRIVATE amayui-runtime)
+target_compile_definitions(lift-proto-shim-shell PRIVATE ${LIFT_SHIM_SHELL_DEFINE})
+add_test(NAME proto-shim-shell COMMAND lift-proto-shim-shell)
+set_tests_properties(proto-shim-shell PROPERTIES SKIP_RETURN_CODE 77)
+
+# =====================================================================================
 # guest 原子 RMW 的 **inline + C2 闸** 的纯 IR 断言（`lift-atomic-inline`）
 # ★ 判据（红了意味着什么）：`tests/ir/ops_roots.txt` 里这些站点的生成 IR 里，原子 RMW
 #   必须是**内联**的（不出现 `call @lift_*` 形式的外挂），且 C2 闸只在该出现的地方出现。

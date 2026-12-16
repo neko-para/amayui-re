@@ -96,7 +96,11 @@ inline const IatRow* iatOf(const Operand& op, const IatModel& m) {
 // ★ AOT v13 / S1b（`REQ-01M9R2K5NYTBZAGJEP1G009TA1`）：**迁移清单**（构建期常量；发射器消费）
 //
 // 判据 = 需求单的硬约束 + 设计单 §13.7 的 S1：
-//   ① stdcall；② 无回调（不在 `kTakeControlImports`）；③ 无浮点返回；④ **不写 guest 内存**；
+//   ① stdcall；② 无回调（不在 `kTakeControlImports`，且实现不调 guest 回调）；③ 无浮点返回；
+//   ④ （**历史限制，B1 起失效**）早期批次曾要求"不写 guest 内存"；S0 的 wsprintfA / S2 的
+//      ReadFile / SetFilePointer 与 B1 六槽已确立"壳与 U 体调同一个 shim 实现"的口径 ⇒
+//      壳不拦截 guest 写，写 guest 内存**不是**入单障碍（设计复审 P1-5）。现行判据 = 无 guest
+//      回调 / 不 `take_control` / 不依赖 `GuestCallStack`；回归时不再按"写不写 guest 内存"筛。
 //   ⑤ 在 **D 体**里有 `call [IAT 槽]` 站点（否则薄壳没有调用点可挂 —— 这是 S1b 的形状前提）。
 //   ★ S4b 起：WndProc 家族的回调生产者已迁同步调用（Normal 不再改续接形状），按下方 S4b 段入单；
 //     判据 ②（"无回调"）仍约束其余未迁的 `kTakeControlImports` 槽。
@@ -350,6 +354,29 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //   · user32!DispatchMessageA（stdcall/1，槽 0x0051D404）：S4a 已同步（0x4123DD 等）；
     //     旧 `startWndProc` 兜底保留给 OFF / 结构不可用。
     if (m == "user32" && n == "dispatchmessagea") return true;
+    // -----------------------------------------------------------------------------------
+    // ★ AOT v13 / C2-S5 B1（`REQ-01M9YK4RE57BMQ0KWMVCJY5J92`）：**16 个回调 EA 的 S5 首因
+    //   6 槽整批入壳**。必须整批、不能只做 4 个首因槽：16 个回调 EA 的函数体里首因是
+    //   13×`EnterCriticalSection` + 2×`Interlocked*` + 1×`GetLocaleInfoA`，但同一个函数里还有
+    //   `LeaveCriticalSection`（13 个）与 `SetEvent`（`0x4D5780` / `0x4D5980`）—— 只迁首因槽，
+    //   下一轮会再撞 Leave / SetEvent 的 S5 站点（逐槽取证：`.tmp/v13-c2/s5-design-review.md`）。
+    //   · kernel32!GetLocaleInfoA（stdcall/4；写 `lpLCData` 与 `cpu.shim.last_error`；`LastError`
+    //     在 `ShimState`，不在 40 B `GuestRegs` ⇒ 壳不覆盖它）。
+    //   · kernel32!EnterCriticalSection（stdcall/1；写 guest CS 账本 / 宿主 `cs_table`）。
+    //   · kernel32!LeaveCriticalSection（stdcall/1；同上，配对的 Leave）。
+    //   · kernel32!SetEvent（stdcall/1；只改宿主事件对象，`noteEventSet` 是宿主钩子、不回调 guest）。
+    //   · kernel32!InterlockedIncrement / InterlockedDecrement（stdcall/1；guest 4 B 读改写）。
+    //   六者：`add`（`fn != nullptr`）/ `Conv::Stdcall` / `fastShimFor` = None / 不在
+    //   `kTakeControlImports` / 不调 guest 回调 / 不依赖 `GuestCallStack`；壳与 U 体最终都走
+    //   `invokePrepared` ⇒ 9 槽 / ESP cleanup / `LastError` / EFLAGS 语义一致。写 guest 内存
+    //   是**允许面**（同一个 `fn`；S0/S2 先例；见上方判据 ④ 的历史注记）。
+    // ⚠ 本批只加这 6 个槽；B2+ 的槽仍逐槽核实（`take_control` / `fn` / fast / 回调）后再入单。
+    if (m == "kernel32" && n == "getlocaleinfoa") return true;
+    if (m == "kernel32" && n == "entercriticalsection") return true;
+    if (m == "kernel32" && n == "leavecriticalsection") return true;
+    if (m == "kernel32" && n == "setevent") return true;
+    if (m == "kernel32" && n == "interlockedincrement") return true;
+    if (m == "kernel32" && n == "interlockeddecrement") return true;
     return false;
 }
 

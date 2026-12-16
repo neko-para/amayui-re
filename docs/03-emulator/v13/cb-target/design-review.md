@@ -62,7 +62,7 @@
 
 - 51 个回调 EA = font `45EAC0` + WndProc `4B92F0` + DDraw `43BEA0` + winmm `4D5E40` + locale `4F80E0` + mesh 4 个（`47A1B0`/`47A620`/`479290`/`47A220`）+ dshow 42 个。dshow 42 是六张 vtable 列表去重后的计数（renderer 11、source 11、IPin 6、IMemInputPin 6、IAsyncReader 11、CEnumPins 7；去重 42）——按列表算术成立。
 - 当前已 D = 2（`45EAC0`、`4B92F0`）；剩余 49 = 1+1+1+4+42，全部非 closure 根、全部有 `lift_cc_<EA>` 派发表行。设计计数正确。
-- `GetLocaleInfoA` 不在 `shimShellMigrated`（`src/gen/lift_iat.h` 无 GetLocaleInfoA 命中；shim 已在 `src/win32-shim/kernel32_string.cpp:614` 注册、`:940` 绑定）；`tests/closure_imm32.cpp:145-146` 断言 `0x4F80E0` 不在 closure。设计这一点正确。
+- `GetLocaleInfoA` 不在 `shimShellMigrated`（`src/gen/lift_iat.h` 无 GetLocaleInfoA 命中；shim 已在 `src/win32-shim/kernel32_string.cpp:614` 注册、`:940` 绑定）；`tests/closure_imm32.cpp:145-146` 断言 `0x4F80E0` 不在 closure。设计这一点正确。（2026-12-16 历史注记：C2-S5 B1 已把 `GetLocaleInfoA` 与同批 `EnterCriticalSection` / `LeaveCriticalSection` / `SetEvent` / `InterlockedIncrement` / `InterlockedDecrement` 加入 `shimShellMigrated`；本行是审查当时的读数，B1 后已失效。）
 
 **当前 entry/多入口事实（设计未量化）**
 

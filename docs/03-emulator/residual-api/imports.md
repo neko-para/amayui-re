@@ -39,9 +39,9 @@
 
 **三条结论**：
 
-1. **bind-only = 0【已核】**。310 个导入逐条都能在 `src/shims/*.cpp` 找到 `add` / `addStub` / `addUnimplemented` 登记（大小写 + `.dll` 归一化后匹配，`ShimRegistry` 的 `normalizeModule` / `equalsIgnoreCase`：`src/runtime/shims.cpp:158-164,292-299`）⇒ `bind()` 不会现场补 `declared=false` 的裸条目（`src/runtime/shims.cpp:440-453`）。派生缺口文件只剩 3 条（`src/shims/register_import_gaps.cpp:17-19`），且这 3 条本身也已登记 ⇒ 缺口面没有"漏登记"。
-2. **52 条是"显式缺口"**：43 stub + 9 unimplemented，**全部有静态引用**。与仓库自己的只读报告逐条一致：`node tools/lift.mjs --report` ⇒ `导入 310 = 实现 258 + 显式 gap 52（noop 43 · trap 9）+ 裸缺口 0`【已核】；也与生成物 `data/lift/overrides.json`（47 条 `noop` + 11 条 `trap`，其中 6 条是非 IAT 条目）一致。
-3. **9 条 trap 全部有站点**：6 条在主扫（直呼 / 跳板 / `call reg`），3 条定时器队列只在**补扫**里（`CreateTimerQueue` 1 call、`CreateTimerQueueTimer` 1 call、`DeleteTimerQueueTimer` 2 mov 装载）——即它们不是死导入，只是所在函数没被 IDA 反汇编出来。**43 条 stub 全部被调用**——"不 trap 但不真做"的面一直在被走。
+1. **bind-only = 0【已核】**。310 个导入逐条都能在 `src/shims/*.cpp` 找到 `add` / `addStub` / `addUnimplemented` 登记（大小写 + `.dll` 归一化后匹配，`ShimRegistry` 的 `normalizeModule` / `equalsIgnoreCase`：`src/runtime/shims.cpp:158-164,292-299`）⇒ `bind()` 不会现场补 `declared=false` 的裸条目（`src/runtime/shims.cpp:440-453`）。派生缺口文件只剩 1 条（`src/shims/register_import_gaps.cpp:17`），且这 1 条本身也已登记 ⇒ 缺口面没有"漏登记"。
+2. **50 条是"显式缺口"**：43 stub + 7 unimplemented，**全部有静态引用**。与仓库自己的只读报告逐条一致：`node tools/lift.mjs --report` ⇒ `导入 310 = 实现 260 + 显式 gap 50（noop 43 · trap 7）+ 裸缺口 0`【已核】；也与生成物 `data/lift/overrides.json`（47 条 `noop` + 9 条 `trap`，其中 2 条是非 IAT 条目）一致。
+3. **7 条 trap 全部有站点**：4 条在主扫（直呼 / 跳板 / `call reg`），3 条定时器队列只在**补扫**里（`CreateTimerQueue` 1 call、`CreateTimerQueueTimer` 1 call、`DeleteTimerQueueTimer` 2 mov 装载）——即它们不是死导入，只是所在函数没被 IDA 反汇编出来。**43 条 stub 全部被调用**——"不 trap 但不真做"的面一直在被走。
 
 **高危清单（P0 = 现在会 loud trap；按 call 站点数，主扫 + 补扫）**：
 
@@ -54,9 +54,7 @@
 | 5 | unimplemented（trap） | `KERNEL32.dll!CreateTimerQueueTimer` | `0x0051D214` | 0 | **1** | ——（补扫 `0x4EF9ED`） | `shims/kernel32_sync.cpp:1560` | 同上 |
 | 6 | unimplemented（trap） | `KERNEL32.dll!DeleteTimerQueueTimer` | `0x0051D218` | 0 | 0（2 mov 装载） | ——（补扫 `0x4EF669` / `0x4EF70B`） | `shims/kernel32_sync.cpp:1562` | 同上 |
 | 7 | unimplemented（trap） | `d3d9.dll!Direct3DCreate9Ex` | `0x0051D490` | 1 | 0 | `0x47C95F` | `shims/register_import_gaps.cpp:17` | M3 D3D9 簇（SCOPE §1） |
-| 8 | unimplemented（trap） | `d3dx9_43.dll!D3DXComputeNormals` | `0x0051D4B4` | 1 | 0 | `0x47A353` | `shims/register_import_gaps.cpp:18` | M3 D3DX 簇（SCOPE §1） |
-| 9 | unimplemented（trap） | `d3dx9_43.dll!D3DXFrameFind` | `0x0051D4AC` | 1 | 0 | `0x479988` | `shims/register_import_gaps.cpp:19` | M3 D3DX 簇（SCOPE §1） |
-| 10 | stub（+条件 trap） | `IMM32.dll!ImmAssociateContext` | `0x0051D080` | 1 | 0 | `0x4BB0C4` | `shims/shell32.cpp:167`（trap 在 `:150`） | hIMC==0 返 NULL；hIMC!=0 **硬 trap** |
+| 8 | stub（+条件 trap） | `IMM32.dll!ImmAssociateContext` | `0x0051D080` | 1 | 0 | `0x4BB0C4` | `shims/shell32.cpp:167`（trap 在 `:150`） | hIMC==0 返 NULL；hIMC!=0 **硬 trap** |
 
 **P1（stub 且调用多，返回"合理假值"、不 trap 但语义是偏差）**：`mciSendCommandA`(8)、`PropVariantClear`(8)、`RegQueryValueExA`(6)、`mciGetErrorStringA`(6)、`oleaut32!#7`=SysStringLen(5)、`joyGetPosEx`(5)。完整排序见 §3。
 
@@ -232,7 +230,7 @@ for nm,va,vs,ra,rs in secs:
 
 ```bash
 node tools/lift.mjs --report        # mutates:false（tools/lift.mjs:51）；只读、不写盘
-# 导入 310 = 实现 258 + 显式 gap 52（noop 43 · trap 9）+ 裸缺口 0
+# 导入 310 = 实现 260 + 显式 gap 50（noop 43 · trap 7）+ 裸缺口 0
 # bareUnexecuted 30（AGERC.DLL，executed=false，不判红）
 # not-referenced 2（CreateRemoteThread / _beginthreadex，不在任何导入表）
 ```
@@ -252,7 +250,7 @@ node tools/lift.mjs --report        # mutates:false（tools/lift.mjs:51）；只
 | `IMM32.dll` | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
 | `WINMM.dll` | 20 | 11 | 9 | 0 | 0 | 85 | 0 | 3 | 0 |
 | `VERSION.dll` | 3 | 3 | 0 | 0 | 0 | 9 | 0 | 0 | 0 |
-| `d3dx9_43.dll` | 19 | 17 | 0 | 2 | 0 | 145 | 0 | 0 | 0 |
+| `d3dx9_43.dll` | 19 | 19 | 0 | 0 | 0 | 145 | 0 | 0 | 0 |
 | `d3d9.dll` | 2 | 1 | 0 | 1 | 0 | 2 | 0 | 0 | 0 |
 | `dxva2.dll` | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
 | `EVR.dll` | 1 | 0 | 1 | 0 | 0 | 1 | 0 | 0 | 0 |
@@ -267,7 +265,7 @@ node tools/lift.mjs --report        # mutates:false（tools/lift.mjs:51）；只
 | `OLEAUT32.dll` | 3 | 0 | 3 | 0 | 0 | 11 | 0 | 2 | 0 |
 | `SHLWAPI.dll` | 1 | 1 | 0 | 0 | 0 | 3 | 0 | 0 | 0 |
 | `imagehlp.dll` | 1 | 1 | 0 | 0 | 0 | 3 | 0 | 0 | 0 |
-| **合计** | **310** | **258** | **43** | **9** | **0** | **2181** | **326** | **137** | **65** |
+| **合计** | **310** | **260** | **43** | **7** | **0** | **2181** | **326** | **137** | **65** |
 ### 2.2 逐条（310）
 
 | # | `module!name` | IAT EA | call 直/跳板/reg | call 补扫 | mov 主扫 | mov 补扫 | 现状 | 证据（`apps/emulator-lift/src/` 前缀省略） | SCOPE / 理由 |
@@ -301,9 +299,9 @@ node tools/lift.mjs --report        # mutates:false（tools/lift.mjs:51）；只
 | 26 | `d3dx9_43.dll!D3DXMatrixTranslation` | `0x0051D4A0` | 0/24/0 | 0 | 0 | 0 | implemented | shims/d3dx9.cpp:1734 | — |
 | 27 | `d3dx9_43.dll!D3DXMatrixRotationYawPitchRoll` | `0x0051D4A4` | 0/2/0 | 0 | 0 | 0 | implemented | shims/d3dx9.cpp:1736 | — |
 | 28 | `d3dx9_43.dll!D3DXMatrixScaling` | `0x0051D4A8` | 0/21/0 | 0 | 0 | 0 | implemented | shims/d3dx9.cpp:1733 | — |
-| 29 | `d3dx9_43.dll!D3DXFrameFind` | `0x0051D4AC` | 0/1/0 | 0 | 0 | 0 | unimplemented（trap） | shims/register_import_gaps.cpp:19 | M3 D3DX 簇（SCOPE §1：3D 不做 / 走 stub；不属 M1） |
+| 29 | `d3dx9_43.dll!D3DXFrameFind` | `0x0051D4AC` | 0/1/0 | 0 | 0 | 0 | implemented | shims/d3dx9_mesh.cpp:1487 | — |
 | 30 | `d3dx9_43.dll!D3DXLoadMeshHierarchyFromXInMemory` | `0x0051D4B0` | 0/1/0 | 0 | 0 | 0 | implemented | shims/d3dx9_mesh.cpp:1370 | — |
-| 31 | `d3dx9_43.dll!D3DXComputeNormals` | `0x0051D4B4` | 0/1/0 | 0 | 0 | 0 | unimplemented（trap） | shims/register_import_gaps.cpp:18 | M3 D3DX 簇（SCOPE §1：3D 不做 / 走 stub；不属 M1） |
+| 31 | `d3dx9_43.dll!D3DXComputeNormals` | `0x0051D4B4` | 0/1/0 | 0 | 0 | 0 | implemented | shims/d3dx9_mesh.cpp:1489 | — |
 | 32 | `d3dx9_43.dll!D3DXLoadSurfaceFromSurface` | `0x0051D4B8` | 0/5/0 | 0 | 0 | 0 | implemented | shims/d3dx9.cpp:1729 | — |
 | 33 | `d3dx9_43.dll!D3DXCreateTexture` | `0x0051D4BC` | 0/1/0 | 0 | 0 | 0 | implemented | shims/d3dx9.cpp:1723 | — |
 | 34 | `d3dx9_43.dll!D3DXMatrixLookAtLH` | `0x0051D4C0` | 0/1/0 | 0 | 0 | 0 | implemented | shims/d3dx9.cpp:1740 | — |
@@ -585,7 +583,7 @@ node tools/lift.mjs --report        # mutates:false（tools/lift.mjs:51）；只
 
 ## 3. 只列高危（其中 `unimplemented` 全部是 SCOPE 显式，不是待办）
 
-判据：**现在会 loud trap 的排前（unimplemented，9 条全部有站点）**，然后是**被 call 的 stub**（返回假值、不 trap，但语义偏差），各自按"主扫 + 补扫"的 call 站点数降序，再按 mov 装载数。
+判据：**现在会 loud trap 的排前（unimplemented，7 条全部有站点）**，然后是**被 call 的 stub**（返回假值、不 trap，但语义偏差），各自按"主扫 + 补扫"的 call 站点数降序，再按 mov 装载数。
 `ImmAssociateContext` 的 call 只有 1 个站点（按次数排会落在 stub 中段），但它是**条件 trap**（hIMC!=0 就停）——按形态看比同次数的纯 stub 更该先处理。
 
 | # | 形态 | `module!name` | IAT EA | call 主扫 | call 补扫 | mov 主+补 | 站点 EA（主扫，前 4 个） | 证据 | SCOPE / 理由 |
@@ -596,59 +594,57 @@ node tools/lift.mjs --report        # mutates:false（tools/lift.mjs:51）；只
 | 4 | unimplemented（trap） | `KERNEL32.dll!FreeLibraryAndExitThread` | `0x0051D240` | **1** | **0** | 0+0 | `0x4ec824` | shims/kernel32_sync.cpp:1556 | CRT 卸载并退出线程（伪线程不执行 start routine） |
 | 5 | unimplemented（trap） | `KERNEL32.dll!ExitThread` | `0x0051D25C` | **1** | **0** | 0+0 | `0x4ea315` | shims/kernel32_sync.cpp:1554 | 伪线程不执行 start routine；主线程 ExitThread 需单独裁决 |
 | 6 | unimplemented（trap） | `d3d9.dll!Direct3DCreate9Ex` | `0x0051D490` | **1** | **0** | 0+0 | `0x47c95f` | shims/register_import_gaps.cpp:17 | M3 D3D9 簇（SCOPE §1：3D 不做 / 走 stub；不属 M1） |
-| 7 | unimplemented（trap） | `d3dx9_43.dll!D3DXFrameFind` | `0x0051D4AC` | **1** | **0** | 0+0 | `0x479988` | shims/register_import_gaps.cpp:19 | M3 D3DX 簇（SCOPE §1：3D 不做 / 走 stub；不属 M1） |
-| 8 | unimplemented（trap） | `d3dx9_43.dll!D3DXComputeNormals` | `0x0051D4B4` | **1** | **0** | 0+0 | `0x47a353` | shims/register_import_gaps.cpp:18 | M3 D3DX 簇（SCOPE §1：3D 不做 / 走 stub；不属 M1） |
-| 9 | unimplemented（trap） | `KERNEL32.dll!DeleteTimerQueueTimer` | `0x0051D218` | **0** | **0** | 0+2 | （主扫无站点；补扫有，见左列） | shims/kernel32_sync.cpp:1562 | 定时器队列 = 服务线程（README §2.5 / D5）；M1 不做 |
-| 10 | stub | `WINMM.dll!mciSendCommandA` | `0x0051D440` | **8** | **0** | 1+0 | `0x4041d3` `0x40420d` `0x404273` `0x404295` | shims/winmm_audio.cpp:278 | SCOPE §1 音频 no-op：mciSendCommandA 接受命令并返回成功（不打开设备、不播放） |
-| 11 | stub | `ole32.dll!PropVariantClear` | `0x0051D504` | **8** | **0** | 0+0 | `0x47cd08` `0x4804ad` `0x480584` `0x4808eb` | shims/quartz_video.cpp:1414 | M2/M4：PROPVARIANT 清零（复杂类型只记一行，不冒充释放） |
-| 12 | stub | `ADVAPI32.dll!RegQueryValueExA` | `0x0051D000` | **6** | **0** | 1+0 | `0x4781d5` `0x4900ac` `0x492da3` `0x492de0` | shims/advapi32_registry.cpp:115 | SCOPE §1 注册表整体 no-op：RegQueryValueExA 恒返回 ERROR_FILE_NOT_FOUND(2)，调用方回落默认值 |
-| 13 | stub | `WINMM.dll!mciGetErrorStringA` | `0x0051D43C` | **6** | **0** | 0+0 | `0x404220` `0x4042f2` `0x4043eb` `0x404492` | shims/winmm_audio.cpp:282 | SCOPE §1 音频 no-op：mciGetErrorStringA 返回 FALSE（没有错误串） |
-| 14 | stub | `OLEAUT32.dll!#7` | `0x0051D310` | **5** | **0** | 2+0 | `0x4077a9` `0x4077b0` `0x4077c1` `0x407a84` | shims/quartz_video.cpp:1416 | M2/M4：oleaut32 序号 7 = SysStringLen（按 BSTR 头读长度） |
-| 15 | stub | `WINMM.dll!joyGetPosEx` | `0x0051D45C` | **5** | **0** | 0+0 | `0x476f78` `0x47733d` `0x4774c7` `0x47754d` | shims/winmm_joystick.cpp:41 | SCOPE §1 摇杆永久不做：joyGetPosEx 返回 JOYERR_UNPLUGGED(167) |
-| 16 | stub | `ADVAPI32.dll!RegCreateKeyExA` | `0x0051D010` | **3** | **0** | 0+0 | `0x478186` `0x49006e` `0x490697` | shims/advapi32_registry.cpp:119 | SCOPE §1 注册表整体 no-op：RegCreateKeyExA 返回成功 + 假句柄（不写真实注册表） |
-| 17 | stub | `MF.dll!MFGetService` | `0x0051D2D4` | **3** | **0** | 0+0 | `0x481864` `0x4859b1` `0x485a3b` | shims/mf_video.cpp:124 | SCOPE §1 视频延期：MFGetService 返回 E_FAIL + 空输出 |
-| 18 | stub | `OLEAUT32.dll!#8` | `0x0051D30C` | **3** | **0** | 0+0 | `0x40776d` `0x407a4f` `0x49820b` | shims/quartz_video.cpp:1418 | M2/M4：oleaut32 序号 8 = VariantInit（16 字节清零） |
-| 19 | stub | `OLEAUT32.dll!#9` | `0x0051D314` | **3** | **0** | 0+0 | `0x407856` `0x407ad2` `0x4982ab` | shims/quartz_video.cpp:1420 | M2/M4：oleaut32 序号 9 = VariantClear（简单清零；复杂类型留日志） |
-| 20 | stub | `USER32.dll!SetMenu` | `0x0051D3EC` | **3** | **0** | 0+0 | `0x414111` `0x41421a` `0x43aeed` | shims/user32_menu.cpp:281 | SCOPE §1 菜单整体 no-op：SetMenu 返回 TRUE（没有 Win32 菜单栏） |
-| 21 | stub | `USER32.dll!LoadMenuA` | `0x0051D3F0` | **3** | **0** | 0+0 | `0x41420a` `0x4b9e1b` `0x4ba523` | shims/user32_menu.cpp:279 | SCOPE §1 菜单整体 no-op：LoadMenuA 返回非空假句柄（不解析菜单资源） |
-| 22 | stub | `USER32.dll!DrawMenuBar` | `0x0051D3F4` | **3** | **0** | 0+0 | `0x414239` `0x4b9a35` `0x4bb0fe` | shims/user32_menu.cpp:299 | SCOPE §1 菜单整体 no-op：DrawMenuBar 返回 TRUE（没有菜单栏可重画） |
-| 23 | stub | `WINMM.dll!mciSendStringA` | `0x0051D468` | **3** | **0** | 0+0 | `0x485dbb` `0x485dde` `0x485e07` | shims/winmm_audio.cpp:280 | SCOPE §1 音频 no-op：mciSendStringA 接受命令并返回成功、返回串为空 |
-| 24 | stub | `ADVAPI32.dll!RegSetValueExA` | `0x0051D00C` | **2** | **0** | 1+0 | `0x490735` `0x49074e` `0x490769` | shims/advapi32_registry.cpp:117 | SCOPE §1 注册表整体 no-op：RegSetValueExA 返回成功但不落盘 |
-| 25 | stub | `ADVAPI32.dll!RegOpenKeyExA` | `0x0051D004` | **2** | **0** | 0+0 | `0x4913b1` `0x492d90` | shims/advapi32_registry.cpp:113 | SCOPE §1 注册表整体 no-op：RegOpenKeyExA 返回 ERROR_SUCCESS + 非空假句柄（不读真实注册表） |
-| 26 | stub | `ADVAPI32.dll!RegEnumValueA` | `0x0051D008` | **2** | **0** | 0+0 | `0x491402` `0x491529` | shims/advapi32_registry.cpp:121 | SCOPE §1 注册表整体 no-op：RegEnumValueA 恒返回 ERROR_NO_MORE_ITEMS(259)（空枚举） |
-| 27 | stub | `MF.dll!MFCreateTopologyNode` | `0x0051D2D0` | **2** | **0** | 0+0 | `0x4807c5` `0x483b11` | shims/mf_video.cpp:120 | SCOPE §1 视频延期：MFCreateTopologyNode 返回 E_FAIL + 空输出 |
-| 28 | stub | `MFPlat.DLL!MFCreateAttributes` | `0x0051D2F8` | **2** | **0** | 0+0 | `0x47ae0a` `0x47b606` | shims/mf_video.cpp:104 | SCOPE §1 视频 / 媒体延期：MFCreateAttributes 返回 E_FAIL + 空输出（⛔ 不返回假 COM 对象） |
-| 29 | stub | `MFPlat.DLL!MFCreateMediaType` | `0x0051D304` | **2** | **0** | 0+0 | `0x47ce6f` `0x47d094` | shims/mf_video.cpp:106 | SCOPE §1 视频 / 媒体延期：MFCreateMediaType 返回 E_FAIL + 空输出 |
-| 30 | stub | `USER32.dll!GetSystemMenu` | `0x0051D354` | **2** | **0** | 0+0 | `0x4b98c2` `0x4b9918` | shims/user32_menu.cpp:293 | SCOPE §1 菜单整体 no-op：GetSystemMenu 返回非空假句柄（不建真系统菜单） |
-| 31 | stub | `WINMM.dll!mixerClose` | `0x0051D444` | **2** | **0** | 0+0 | `0x4046db` `0x404759` | shims/winmm_audio.cpp:286 | SCOPE §1 音频 no-op：mixerClose 返回成功 |
-| 32 | stub | `WINMM.dll!mixerSetControlDetails` | `0x0051D448` | **2** | **0** | 0+0 | `0x4046d1` `0x40474f` | shims/winmm_audio.cpp:288 | SCOPE §1 音频 no-op：mixerSetControlDetails 接受音量 / 控制设置但不作用于宿主 |
-| 33 | stub | `WINMM.dll!mixerOpen` | `0x0051D44C` | **2** | **0** | 0+0 | `0x404647` `0x40473f` | shims/winmm_audio.cpp:284 | SCOPE §1 音频 no-op：mixerOpen 返回成功 + 非空假句柄 |
-| 34 | stub | `EVR.dll!MFCreateVideoSampleFromSurface` | `0x0051D018` | **1** | **0** | 0+0 | `0x47cbb4` | shims/mf_video.cpp:128 | SCOPE §1 视频延期：MFCreateVideoSampleFromSurface 返回 E_FAIL + 空输出 |
-| 35 | stub（条件 trap：hIMC!=0） | `IMM32.dll!ImmAssociateContext` | `0x0051D080` | **1** | **0** | 0+0 | `0x4bb0c4` | shims/shell32.cpp:167 | SCOPE §1：IME 不做（真机可能在存档界面弹输入对话框）⇒ hIMC==0 摘除返回 NULL；hIMC!=0 硬 trap（2026-11-13 用户裁决：先拒绝，发现调用到了再说） |
-| 36 | stub | `MF.dll!MFCreateVideoRendererActivate` | `0x0051D2D8` | **1** | **0** | 0+0 | `0x483bc0` | shims/mf_video.cpp:122 | SCOPE §1 视频延期：MFCreateVideoRendererActivate 返回 E_FAIL + 空输出 |
-| 37 | stub | `MF.dll!MFCreateAudioRendererActivate` | `0x0051D2DC` | **1** | **0** | 0+0 | `0x483b80` | shims/mf_video.cpp:112 | SCOPE §1 音频 / 视频延期：MFCreateAudioRendererActivate 返回 E_FAIL + 空输出 |
-| 38 | stub | `MF.dll!MFCreateTopology` | `0x0051D2E0` | **1** | **0** | 0+0 | `0x4849b6` | shims/mf_video.cpp:118 | SCOPE §1 视频延期：MFCreateTopology 返回 E_FAIL + 空输出 |
-| 39 | stub | `MF.dll!MFCreateMediaSession` | `0x0051D2E4` | **1** | **0** | 0+0 | `0x484800` | shims/mf_video.cpp:114 | SCOPE §1 视频延期：MFCreateMediaSession 返回 E_FAIL + 空输出 |
-| 40 | stub | `MF.dll!MFCreateSourceResolver` | `0x0051D2E8` | **1** | **0** | 0+0 | `0x48491c` | shims/mf_video.cpp:116 | SCOPE §1 视频延期：MFCreateSourceResolver 返回 E_FAIL + 空输出 |
-| 41 | stub | `MFPlat.DLL!MFInvokeCallback` | `0x0051D2F0` | **1** | **0** | 0+0 | `0x47b334` | shims/mf_video.cpp:102 | SCOPE §1 视频 / 媒体延期：MFInvokeCallback 返回 S_OK（没有异步结果） |
-| 42 | stub | `MFPlat.DLL!MFCreateAsyncResult` | `0x0051D2F4` | **1** | **0** | 0+0 | `0x47b188` | shims/mf_video.cpp:108 | SCOPE §1 视频 / 媒体延期：MFCreateAsyncResult 返回 E_FAIL + 空输出 |
-| 43 | stub | `MFPlat.DLL!MFShutdown` | `0x0051D2FC` | **1** | **0** | 0+0 | `0x485438` | shims/mf_video.cpp:100 | SCOPE §1 视频 / 媒体延期：MFShutdown 返回 S_OK |
-| 44 | stub | `MFPlat.DLL!MFStartup` | `0x0051D300` | **1** | **0** | 0+0 | `0x480424` | shims/mf_video.cpp:98 | SCOPE §1 视频 / 媒体延期：MFStartup 返回 S_OK（不初始化真实媒体栈） |
-| 45 | stub | `USER32.dll!RemoveMenu` | `0x0051D358` | **1** | **0** | 0+0 | `0x4b98d0` | shims/user32_menu.cpp:295 | SCOPE §1 菜单整体 no-op：RemoveMenu 返回 TRUE（假菜单没有项可删） |
-| 46 | stub | `USER32.dll!GetMenu` | `0x0051D364` | **1** | **0** | 0+0 | `0x4bb0ed` | shims/user32_menu.cpp:289 | SCOPE §1 菜单整体 no-op：GetMenu 返回窗口的菜单句柄（没有菜单 = 0，Win32 真值） |
-| 47 | stub | `USER32.dll!GetSubMenu` | `0x0051D388` | **1** | **0** | 0+0 | `0x4b9e6f` | shims/user32_menu.cpp:291 | SCOPE §1 菜单整体 no-op：GetSubMenu 返回 NULL（假菜单没有子菜单项） |
-| 48 | stub | `USER32.dll!TrackPopupMenu` | `0x0051D38C` | **1** | **0** | 0+0 | `0x4b9e76` | shims/user32_menu.cpp:283 | SCOPE §1 菜单整体 no-op：TrackPopupMenu 立即返回 0（不阻塞） |
-| 49 | stub | `USER32.dll!DestroyMenu` | `0x0051D390` | **1** | **0** | 0+0 | `0x4b9e7d` | shims/user32_menu.cpp:297 | SCOPE §1 菜单整体 no-op：DestroyMenu 返回 TRUE（假句柄，没有资源要释放） |
-| 50 | stub | `WINMM.dll!joyGetDevCapsA` | `0x0051D460` | **1** | **0** | 0+0 | `0x476eaf` | shims/winmm_joystick.cpp:39 | SCOPE §1 摇杆永久不做：joyGetDevCapsA 返回 MMSYSERR_NODRIVER(6) |
-| 51 | stub | `WINMM.dll!joyGetNumDevs` | `0x0051D464` | **1** | **0** | 0+0 | `0x476e8b` | shims/winmm_joystick.cpp:37 | SCOPE §1 摇杆永久不做：joyGetNumDevs 返回 0（系统里没有摇杆） |
-| 52 | stub | `dxva2.dll!DXVA2CreateDirect3DDeviceManager9` | `0x0051D4E8` | **1** | **0** | 0+0 | `0x47c9b6` | shims/mf_video.cpp:130 | SCOPE §1 视频延期：DXVA2CreateDirect3DDeviceManager9 返回 E_FAIL + 空输出 |
+| 7 | unimplemented（trap） | `KERNEL32.dll!DeleteTimerQueueTimer` | `0x0051D218` | **0** | **0** | 0+2 | （主扫无站点；补扫有，见左列） | shims/kernel32_sync.cpp:1562 | 定时器队列 = 服务线程（README §2.5 / D5）；M1 不做 |
+| 8 | stub | `WINMM.dll!mciSendCommandA` | `0x0051D440` | **8** | **0** | 1+0 | `0x4041d3` `0x40420d` `0x404273` `0x404295` | shims/winmm_audio.cpp:278 | SCOPE §1 音频 no-op：mciSendCommandA 接受命令并返回成功（不打开设备、不播放） |
+| 9 | stub | `ole32.dll!PropVariantClear` | `0x0051D504` | **8** | **0** | 0+0 | `0x47cd08` `0x4804ad` `0x480584` `0x4808eb` | shims/quartz_video.cpp:1414 | M2/M4：PROPVARIANT 清零（复杂类型只记一行，不冒充释放） |
+| 10 | stub | `ADVAPI32.dll!RegQueryValueExA` | `0x0051D000` | **6** | **0** | 1+0 | `0x4781d5` `0x4900ac` `0x492da3` `0x492de0` | shims/advapi32_registry.cpp:115 | SCOPE §1 注册表整体 no-op：RegQueryValueExA 恒返回 ERROR_FILE_NOT_FOUND(2)，调用方回落默认值 |
+| 11 | stub | `WINMM.dll!mciGetErrorStringA` | `0x0051D43C` | **6** | **0** | 0+0 | `0x404220` `0x4042f2` `0x4043eb` `0x404492` | shims/winmm_audio.cpp:282 | SCOPE §1 音频 no-op：mciGetErrorStringA 返回 FALSE（没有错误串） |
+| 12 | stub | `OLEAUT32.dll!#7` | `0x0051D310` | **5** | **0** | 2+0 | `0x4077a9` `0x4077b0` `0x4077c1` `0x407a84` | shims/quartz_video.cpp:1416 | M2/M4：oleaut32 序号 7 = SysStringLen（按 BSTR 头读长度） |
+| 13 | stub | `WINMM.dll!joyGetPosEx` | `0x0051D45C` | **5** | **0** | 0+0 | `0x476f78` `0x47733d` `0x4774c7` `0x47754d` | shims/winmm_joystick.cpp:41 | SCOPE §1 摇杆永久不做：joyGetPosEx 返回 JOYERR_UNPLUGGED(167) |
+| 14 | stub | `ADVAPI32.dll!RegCreateKeyExA` | `0x0051D010` | **3** | **0** | 0+0 | `0x478186` `0x49006e` `0x490697` | shims/advapi32_registry.cpp:119 | SCOPE §1 注册表整体 no-op：RegCreateKeyExA 返回成功 + 假句柄（不写真实注册表） |
+| 15 | stub | `MF.dll!MFGetService` | `0x0051D2D4` | **3** | **0** | 0+0 | `0x481864` `0x4859b1` `0x485a3b` | shims/mf_video.cpp:124 | SCOPE §1 视频延期：MFGetService 返回 E_FAIL + 空输出 |
+| 16 | stub | `OLEAUT32.dll!#8` | `0x0051D30C` | **3** | **0** | 0+0 | `0x40776d` `0x407a4f` `0x49820b` | shims/quartz_video.cpp:1418 | M2/M4：oleaut32 序号 8 = VariantInit（16 字节清零） |
+| 17 | stub | `OLEAUT32.dll!#9` | `0x0051D314` | **3** | **0** | 0+0 | `0x407856` `0x407ad2` `0x4982ab` | shims/quartz_video.cpp:1420 | M2/M4：oleaut32 序号 9 = VariantClear（简单清零；复杂类型留日志） |
+| 18 | stub | `USER32.dll!SetMenu` | `0x0051D3EC` | **3** | **0** | 0+0 | `0x414111` `0x41421a` `0x43aeed` | shims/user32_menu.cpp:281 | SCOPE §1 菜单整体 no-op：SetMenu 返回 TRUE（没有 Win32 菜单栏） |
+| 19 | stub | `USER32.dll!LoadMenuA` | `0x0051D3F0` | **3** | **0** | 0+0 | `0x41420a` `0x4b9e1b` `0x4ba523` | shims/user32_menu.cpp:279 | SCOPE §1 菜单整体 no-op：LoadMenuA 返回非空假句柄（不解析菜单资源） |
+| 20 | stub | `USER32.dll!DrawMenuBar` | `0x0051D3F4` | **3** | **0** | 0+0 | `0x414239` `0x4b9a35` `0x4bb0fe` | shims/user32_menu.cpp:299 | SCOPE §1 菜单整体 no-op：DrawMenuBar 返回 TRUE（没有菜单栏可重画） |
+| 21 | stub | `WINMM.dll!mciSendStringA` | `0x0051D468` | **3** | **0** | 0+0 | `0x485dbb` `0x485dde` `0x485e07` | shims/winmm_audio.cpp:280 | SCOPE §1 音频 no-op：mciSendStringA 接受命令并返回成功、返回串为空 |
+| 22 | stub | `ADVAPI32.dll!RegSetValueExA` | `0x0051D00C` | **2** | **0** | 1+0 | `0x490735` `0x49074e` `0x490769` | shims/advapi32_registry.cpp:117 | SCOPE §1 注册表整体 no-op：RegSetValueExA 返回成功但不落盘 |
+| 23 | stub | `ADVAPI32.dll!RegOpenKeyExA` | `0x0051D004` | **2** | **0** | 0+0 | `0x4913b1` `0x492d90` | shims/advapi32_registry.cpp:113 | SCOPE §1 注册表整体 no-op：RegOpenKeyExA 返回 ERROR_SUCCESS + 非空假句柄（不读真实注册表） |
+| 24 | stub | `ADVAPI32.dll!RegEnumValueA` | `0x0051D008` | **2** | **0** | 0+0 | `0x491402` `0x491529` | shims/advapi32_registry.cpp:121 | SCOPE §1 注册表整体 no-op：RegEnumValueA 恒返回 ERROR_NO_MORE_ITEMS(259)（空枚举） |
+| 25 | stub | `MF.dll!MFCreateTopologyNode` | `0x0051D2D0` | **2** | **0** | 0+0 | `0x4807c5` `0x483b11` | shims/mf_video.cpp:120 | SCOPE §1 视频延期：MFCreateTopologyNode 返回 E_FAIL + 空输出 |
+| 26 | stub | `MFPlat.DLL!MFCreateAttributes` | `0x0051D2F8` | **2** | **0** | 0+0 | `0x47ae0a` `0x47b606` | shims/mf_video.cpp:104 | SCOPE §1 视频 / 媒体延期：MFCreateAttributes 返回 E_FAIL + 空输出（⛔ 不返回假 COM 对象） |
+| 27 | stub | `MFPlat.DLL!MFCreateMediaType` | `0x0051D304` | **2** | **0** | 0+0 | `0x47ce6f` `0x47d094` | shims/mf_video.cpp:106 | SCOPE §1 视频 / 媒体延期：MFCreateMediaType 返回 E_FAIL + 空输出 |
+| 28 | stub | `USER32.dll!GetSystemMenu` | `0x0051D354` | **2** | **0** | 0+0 | `0x4b98c2` `0x4b9918` | shims/user32_menu.cpp:293 | SCOPE §1 菜单整体 no-op：GetSystemMenu 返回非空假句柄（不建真系统菜单） |
+| 29 | stub | `WINMM.dll!mixerClose` | `0x0051D444` | **2** | **0** | 0+0 | `0x4046db` `0x404759` | shims/winmm_audio.cpp:286 | SCOPE §1 音频 no-op：mixerClose 返回成功 |
+| 30 | stub | `WINMM.dll!mixerSetControlDetails` | `0x0051D448` | **2** | **0** | 0+0 | `0x4046d1` `0x40474f` | shims/winmm_audio.cpp:288 | SCOPE §1 音频 no-op：mixerSetControlDetails 接受音量 / 控制设置但不作用于宿主 |
+| 31 | stub | `WINMM.dll!mixerOpen` | `0x0051D44C` | **2** | **0** | 0+0 | `0x404647` `0x40473f` | shims/winmm_audio.cpp:284 | SCOPE §1 音频 no-op：mixerOpen 返回成功 + 非空假句柄 |
+| 32 | stub | `EVR.dll!MFCreateVideoSampleFromSurface` | `0x0051D018` | **1** | **0** | 0+0 | `0x47cbb4` | shims/mf_video.cpp:128 | SCOPE §1 视频延期：MFCreateVideoSampleFromSurface 返回 E_FAIL + 空输出 |
+| 33 | stub（条件 trap：hIMC!=0） | `IMM32.dll!ImmAssociateContext` | `0x0051D080` | **1** | **0** | 0+0 | `0x4bb0c4` | shims/shell32.cpp:167 | SCOPE §1：IME 不做（真机可能在存档界面弹输入对话框）⇒ hIMC==0 摘除返回 NULL；hIMC!=0 硬 trap（2026-11-13 用户裁决：先拒绝，发现调用到了再说） |
+| 34 | stub | `MF.dll!MFCreateVideoRendererActivate` | `0x0051D2D8` | **1** | **0** | 0+0 | `0x483bc0` | shims/mf_video.cpp:122 | SCOPE §1 视频延期：MFCreateVideoRendererActivate 返回 E_FAIL + 空输出 |
+| 35 | stub | `MF.dll!MFCreateAudioRendererActivate` | `0x0051D2DC` | **1** | **0** | 0+0 | `0x483b80` | shims/mf_video.cpp:112 | SCOPE §1 音频 / 视频延期：MFCreateAudioRendererActivate 返回 E_FAIL + 空输出 |
+| 36 | stub | `MF.dll!MFCreateTopology` | `0x0051D2E0` | **1** | **0** | 0+0 | `0x4849b6` | shims/mf_video.cpp:118 | SCOPE §1 视频延期：MFCreateTopology 返回 E_FAIL + 空输出 |
+| 37 | stub | `MF.dll!MFCreateMediaSession` | `0x0051D2E4` | **1** | **0** | 0+0 | `0x484800` | shims/mf_video.cpp:114 | SCOPE §1 视频延期：MFCreateMediaSession 返回 E_FAIL + 空输出 |
+| 38 | stub | `MF.dll!MFCreateSourceResolver` | `0x0051D2E8` | **1** | **0** | 0+0 | `0x48491c` | shims/mf_video.cpp:116 | SCOPE §1 视频延期：MFCreateSourceResolver 返回 E_FAIL + 空输出 |
+| 39 | stub | `MFPlat.DLL!MFInvokeCallback` | `0x0051D2F0` | **1** | **0** | 0+0 | `0x47b334` | shims/mf_video.cpp:102 | SCOPE §1 视频 / 媒体延期：MFInvokeCallback 返回 S_OK（没有异步结果） |
+| 40 | stub | `MFPlat.DLL!MFCreateAsyncResult` | `0x0051D2F4` | **1** | **0** | 0+0 | `0x47b188` | shims/mf_video.cpp:108 | SCOPE §1 视频 / 媒体延期：MFCreateAsyncResult 返回 E_FAIL + 空输出 |
+| 41 | stub | `MFPlat.DLL!MFShutdown` | `0x0051D2FC` | **1** | **0** | 0+0 | `0x485438` | shims/mf_video.cpp:100 | SCOPE §1 视频 / 媒体延期：MFShutdown 返回 S_OK |
+| 42 | stub | `MFPlat.DLL!MFStartup` | `0x0051D300` | **1** | **0** | 0+0 | `0x480424` | shims/mf_video.cpp:98 | SCOPE §1 视频 / 媒体延期：MFStartup 返回 S_OK（不初始化真实媒体栈） |
+| 43 | stub | `USER32.dll!RemoveMenu` | `0x0051D358` | **1** | **0** | 0+0 | `0x4b98d0` | shims/user32_menu.cpp:295 | SCOPE §1 菜单整体 no-op：RemoveMenu 返回 TRUE（假菜单没有项可删） |
+| 44 | stub | `USER32.dll!GetMenu` | `0x0051D364` | **1** | **0** | 0+0 | `0x4bb0ed` | shims/user32_menu.cpp:289 | SCOPE §1 菜单整体 no-op：GetMenu 返回窗口的菜单句柄（没有菜单 = 0，Win32 真值） |
+| 45 | stub | `USER32.dll!GetSubMenu` | `0x0051D388` | **1** | **0** | 0+0 | `0x4b9e6f` | shims/user32_menu.cpp:291 | SCOPE §1 菜单整体 no-op：GetSubMenu 返回 NULL（假菜单没有子菜单项） |
+| 46 | stub | `USER32.dll!TrackPopupMenu` | `0x0051D38C` | **1** | **0** | 0+0 | `0x4b9e76` | shims/user32_menu.cpp:283 | SCOPE §1 菜单整体 no-op：TrackPopupMenu 立即返回 0（不阻塞） |
+| 47 | stub | `USER32.dll!DestroyMenu` | `0x0051D390` | **1** | **0** | 0+0 | `0x4b9e7d` | shims/user32_menu.cpp:297 | SCOPE §1 菜单整体 no-op：DestroyMenu 返回 TRUE（假句柄，没有资源要释放） |
+| 48 | stub | `WINMM.dll!joyGetDevCapsA` | `0x0051D460` | **1** | **0** | 0+0 | `0x476eaf` | shims/winmm_joystick.cpp:39 | SCOPE §1 摇杆永久不做：joyGetDevCapsA 返回 MMSYSERR_NODRIVER(6) |
+| 49 | stub | `WINMM.dll!joyGetNumDevs` | `0x0051D464` | **1** | **0** | 0+0 | `0x476e8b` | shims/winmm_joystick.cpp:37 | SCOPE §1 摇杆永久不做：joyGetNumDevs 返回 0（系统里没有摇杆） |
+| 50 | stub | `dxva2.dll!DXVA2CreateDirect3DDeviceManager9` | `0x0051D4E8` | **1** | **0** | 0+0 | `0x47c9b6` | shims/mf_video.cpp:130 | SCOPE §1 视频延期：DXVA2CreateDirect3DDeviceManager9 返回 E_FAIL + 空输出 |
 
-**合计**：52 条显式缺口（43 stub + 9 unimplemented），**52 条全部有静态引用**（49 条在主扫、3 条定时器队列只在补扫）。
+**合计**：50 条显式缺口（43 stub + 7 unimplemented），**50 条全部有静态引用**（47 条在主扫、3 条定时器队列只在补扫）。
 
 **读法（不是 bug 的那些）**：
 
 - 音频 / 摇杆 / 菜单 / 注册表 / 视频（MF·MFPlat·EVR·dxva2）/ IME —— 都是 `SCOPE §1` 点名的**有意偏差**，`addStub` 有 reason、`overrides.json` 里 kind=`noop`。⛔ 不要把它们当"漏了"。
-- D3D9Ex / D3DXComputeNormals / D3DXFrameFind —— SCOPE §1「3D 不做」，但它们是 **trap** 不是 noop：真被调到就停。三者各有 1 个主扫站点，都在 3D 资源加载 / 网格路径上（`0x47C95F` / `0x47A353` / `0x479988`）。
+- D3D9Ex —— SCOPE §1「3D 不做」，但它是 **trap** 不是 noop：真被调到就停；1 个主扫站点 `0x47C95F`。`D3DXComputeNormals` / `D3DXFrameFind` 已改为 `add`（`d3dx9_mesh.cpp:1489` / `:1487`），不再是 trap。
 - `CreateProcessA` 是站点最多的 trap（3 个），但理由写明是**自替换 / 重启路径**；正常一局是否走到，本轮没有证明（见 §5）。
 - 定时器队列三兄弟（`CreateTimerQueue` / `CreateTimerQueueTimer` / `DeleteTimerQueueTimer`）**不是死导入**：补扫分别在 `0x4EF4D7` / `0x4EF9ED` / `0x4EF669`+`0x4EF70B` 找到引用，且那段代码像"启动时建定时器队列"的初始化路径（`call [CreateTimerQueue]` → 存全局 `a3 58 e4 55 00`）。它们排进 trap 前列的理由是"命中即停"，不是"次数多"。
 

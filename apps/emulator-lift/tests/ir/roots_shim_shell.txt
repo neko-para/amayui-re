@@ -1,0 +1,14 @@
+# C2-S5 B1 lifted fixture：合成 PE 的 6 个 root（各 `call [IAT 槽] ; ret`）。
+#   · 0x401000 = call [0x402080] (KERNEL32!GetLocaleInfoA)        ; ret
+#   · 0x401100 = call [0x402084] (KERNEL32!EnterCriticalSection)  ; ret
+#   · 0x401200 = call [0x402088] (KERNEL32!LeaveCriticalSection)  ; ret
+#   · 0x401300 = call [0x40208C] (KERNEL32!SetEvent)              ; ret
+#   · 0x401400 = call [0x402090] (KERNEL32!InterlockedIncrement)  ; ret
+#   · 0x401500 = call [0x402094] (KERNEL32!InterlockedDecrement)  ; ret
+# ⛔ 必须整批 6 个 root：只留任意一个未入 `shimShellMigrated` ⇒ 生成期 S5 硬红。
+0x401000
+0x401100
+0x401200
+0x401300
+0x401400
+0x401500
