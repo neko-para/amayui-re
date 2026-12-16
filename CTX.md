@@ -1,163 +1,137 @@
-# CTX — 交接快照（2026-12-16 · win32 · main + dev 双工作树）
+# CTX — 交接快照（2026-12-16 晚 · macOS arm64 · 单工作树 main）
 
 > 本文件只在"换设备 / 看交接"时重建（用户要求）。真源 = git + `docs/` + 需求树（`node tools/requirements.mjs plan`）。
-> 上一版（2026-12-15 · U1 之前）已被本版整体替换。本版覆盖：**U1 fs/gs → U2 font 同步 → sync-SEH → T0 → C1 设计 → C1a 审计** 之后的收尾状态。
+> 上一版（2026-12-15 · win32 · `adc1bc5f`）已被本版整体替换。本版覆盖：U2 → sync-SEH → T0 → C1 设计 → C1a → C1b-1 → C2-1..7 → C2-S5 B1/B2a/B2b/B3/B4/B6 → SEH 政策 + S5 B2余/B5b → **C1b-2+3 未提交实现（停待裁决）**。
+> ★ 本 CTX 写盘时**工作树不干净**（C1b-2+3 改动未提交，见 §1）；不要把未提交的 C1b 形状当成已入库状态。
 
 ## 0. 环境 / HEAD / 构建树
 
 | 项 | 值 |
 |---|---|
-| 设备 | **win32**（`E:\Projects\amayui-re` = `main` 真相 · `E:\Projects\amayui-re-dev` = `dev` 代码；两树各有 `out/`） |
-| HEAD（本 CTX 写盘前） | `adc1bc5f`（`docs(aot): record the C1a entry audit readings; import its logs`）；本交接提交后以 `git log -1` 为准 |
-| 构建树 | **dev `apps/emulator-lift/out`** = 新鲜 **OFF/split=8**（RelWithDebInfo；`LIFT_INSTRUMENT=ON` / `LIFT_DEV_CONTROL=ON` / `LIFT_WATCH_BUILD=ON`）；pin `ROOTS 1332 / ENTRIES 34161 / FUNCTIONS 8331`；`--verify-split OK ... max-part=19279084 B` |
-| **main 的 `out` 陈旧** | pin `ROOTS 3376 / ENTRIES 35345 / FUNCTIONS 10510`；未重建，**别当读数** |
-| 收尾档位 | `LIFT_AOT_PROTO_DABI=` 空 · `_FILE=` 空 · `_SKIP=OFF` · `LIFT_AOT_SPLIT=8` |
-| 并行构建 | **最多 4 路**（用户 2026-12-16 要求；`cmake --build ... --parallel 4` 或 `CMAKE_BUILD_PARALLEL_LEVEL=4`；不要占满 16 逻辑核） |
-| 体验锁 | 本 CTX 写盘时 **INACTIVE**（`node tools/experience.mjs status`） |
-| 根集 | `aot/closure.txt` = **1,332 根**；ON 验证用根清单 = `E:\Projects\amayui-re\.tmp\v13-wndproc\roots-1332.txt`（gitignored；丢了从 closure.txt 的 `0x` 行重建） |
-| 两树状态 | 写盘前均在 `adc1bc5f`、工作区干净；main→dev 同步只允许 `git merge --ff-only main` |
-| 最近 `/long-horizon` goal | 已按停止线 **complete**；C1b 等用户裁决，当前无 active goal |
+| 设备 | **macOS arm64**（当前设备；仓内 §14 的 win32 双树不适用于此机：只有一棵树、分支 `main`） |
+| 仓库 | `/Users/nekosu/Documents/Projects/amayui-re` |
+| HEAD（本 CTX 写盘前） | `4062bb20`（`docs: import the C1b work papers and key logs`）；本 CTX 提交后以 `git log -1` 为准 |
+| 构建树 | `apps/emulator-lift/out`（唯一；当前 cache：**OFF / split=8 / RelWithDebInfo / NOTE_WRITE=OFF**；`LIFT_AOT_PROTO_DABI=` 空、`_FILE=` 空、`_SKIP=OFF`） |
+| 当前 out 产物 | 已用**未提交的 C1b-2+3 代码**生成目标形状（`out/aot`：8 份，pin `ROOTS 1332 / ENTRIES 8495 / FUNCTIONS 8331 / INSTR_HOOK_SITES 3`）；`amayui-cli` 已链接；`--verify-split` 因 **split/cap** 红 |
+| 并行构建 | 最多 **4 路**（`--parallel 4`）；不要全量 test target / 全量 ctest（AGENTS §18） |
+| 体验锁 | 本 CTX 写盘时 **INACTIVE** |
+| 根集 | `apps/emulator-lift/aot/closure.txt` = 1,332 根；ON control 根清单 = `.tmp/v13-onmac/roots/prefix-1332.txt`（gitignored） |
+| 工作树 | **16 个已改文件 + 1 个新文件未提交**（C1b-2+3）；另 `docs/03-emulator/v13/c1-entry/c1b/` 已入库，见 §1/§2 |
 
-## 1. 2026-12-15 交接之后的提交
+## 1. 当前未提交：C1b-2+3（目标入口模型切换）——已实现、未评审、未 commit
+
+- 实现者报告：`docs/03-emulator/v13/c1-entry/c1b/c1b-2-3-impl.md`；交接：`docs/03-emulator/v13/c1-entry/c1b/handoff.md`；计划/复审：同目录 `plan.md` / `plan-review.md`；C1b-1 报告/复审：`c1b-1-impl.md` / `c1b-1-change-review.md`；关键日志：`c1b/logs/`。
+- 未提交文件（`git status --porcelain`）：`CMakeLists.txt`、`src/aot/lift_abi.cpp`、`src/gen/lift_gen.cpp`、`src/gen/lift_gen_emit.cpp`、`src/gen/lift_gen_emit.h`、`tests/{closure_imm32,emit_edges,entry_model,proto_dabi,s7_contagion}.cpp`、`tests/cmake/lift_aot_split.cmake`、`tools/mutate-check.mjs`、`tools/test/{dabi-jmp-handoff,du-call,lift-ud-gate,tail-handoff}.test.mjs`、新 `tests/lift_entry_abi.cpp`。
+- 已实现：`GenIrTarget::proto_dabi_target_mode`（正常产品生成默认 true；`--proto-dabi*` 仅 probe/audit；目标 D 集 = 全部非 U 例外 root 并强制 closure）；`@lift_d_<root>` host entry + `@u_<root>` U 体；删除 `@lift_cc_` / `@lift_old_` / `@lift_enter`；表/pin/lookup 同源（8,327 D 行 + 168 U 行 = **8,495**）；D 控制流内化（外部 non-root/dropped/unknown 静态边 → `@lift_entry_miss` 停站点；动态 call/jmp in-frame ladder；kind0 canonical reload / kind1 `%GuestOut`；`kSehDispatchEa` 显式 HANDOFF；BAIL 用 `status & 0x7fffffff` 匹配调用点 ret）；`lift_call_guest` 新状态契约与 `lift_entry_miss` 点名 EA/kind；新增 `lift-entry-abi`、扩展 `lift-entry-model`、更新既有守卫/夹具/mutation `from/to`。
+- 实现者读数（未提交）：target-D **8,327 requested / 8,327 eligible / 0 skipped**（改前 8,319/8）；旧符号行 0；`--verify-ir-target` / `--verify-host-hook` / 8 份 `opt -passes=verify` 全过；具名 CTest（`lift-entry-model`、`lift-entry-abi`、`proto-dabi`、`lift-emit-edges`、`lift-closure-imm32`、`lift-s7-contagion`、`lift-aot-ir-target-attrs`、`lift-gen-host-hook`）通过；node 守卫 24/24；`lift.mjs --check` 绿；`requirements --validate` 6/6；`lift-aot-split-manifest` **仅因 cap 红**。ON 与 OFF 重新生成的 8 份 `.ll` / pin / table **逐字节相同**。
+- 红→绿证据：旧源快照下源码守卫 14 fail / 10 pass；旧 `lift_abi.cpp` 下 `lift-entry-abi` 7 failures / 50 checks；新实现 0 fail。
+
+### 两个待裁决阻塞（当前任务已在此暂停，未擅自处理）
+
+**A. split / cap（plan §5.2）**
+- 目标形状 `split=8`：总 IR **333,704,171 B**，**max-part 41,737,590 B**（part 2；`part 0` 41,729,051 B），超过固定 cap **31,457,280 B（30 MiB）**。
+- 选项：① 保持 cap，`LIFT_AOT_SPLIT` 调到 ≥11（建议 12；总长/12 ≈ 27.8 MB）；② 抬高 cap 到 ≥41,737,590 B（留余量，例如 43 MB）；③ 另开减体积单。plan 规定不得静默改 split/cap。当前 `--verify-split` / CTest `lift-aot-split-manifest` 红**只因**这条。
+
+**B. 目标 boot 命中非 root 外部入口（plan §1.2 e / 用户 2026-12-16 裁决）**
+- ON/OFF 目标 boot-240 均停在 **`eip=0050C764`**：`@lift_entry_miss target EA 0050C764 (kind=3: static external / host-entry mismatch)`；`frames=0`、`dispatch total=1`、`misses=0`、`sync-call=0/0/0`、`raise=0`、`WARNING=0`。
+- 来源：D 分量 `0x50C71C` 的静态边 `bb_50C735 -> 0x50C764`；`0x50C764` 是 D 分量 `0x50C75F` 的**非 root entry**（表只有 `0x50C75F`）。生成物里无 `call i32 @lift_d_50C75F(...)`，不是 host-entry 参数错；按 §1.2 e 发的停站点。
+- 选项：① 接受为目标形状的响亮 stop（目标 boot 暂不可用）；② 由用户/父级重新裁决该 EA 的入口模型。**未 promotion / 未加 root / 未扩 U 例外**；SAVE10 未跑。
+
+## 2. 已入库进展（2026-12-15 之后）
 
 | 提交 | 内容 |
 |---|---|
-| `3e2f3ef7` | **U1 fs/gs**：D 体 `eaOf` 走 `%host → HostCtx.cpu → X86.fs_base/gs_base`；删 fs/gs 内存操作数 gate；新增 `dabi-fsgs.test.mjs`、`proto-fsgs-lifted` 合成 PE 夹具；实测 `max-part=21,376,838 B` 后 `kMaxPartBytes` 由 20 MiB 上调 **22 MiB**（`lift_gen.cpp` + `tests/cmake/lift_aot_split.cmake` 两处） |
-| `dcfb661f` / `c99a747e` | U1 需求收口 / U1 工作稿+日志入库（`docs/03-emulator/v13/u1-fsgs/`） |
-| `cc196e82` | **U2 font 同步**：`EnumFontFamiliesExA` 取得哨兵后宿主循环 `callGuestSync`；旧 `GuestCallStack` 仅 fallback；boot-240 `sync-call=18/18/0`、SAVE10 `60/60/0` |
-| `805b98b5` / `141f1382` | U2 需求收口 / U2 工作稿+日志入库（`docs/03-emulator/v13/u2-font/`）；新开 U2 单 `REQ-01M9XA3KMC66B6TG4GBM2S1SGJ`（done） |
-| `29dfc2bf` | 用户裁决落字：sync-SEH 接受显式差异（SEH 仅退出路径）；剩余回调 EA 按目标形式推进 |
-| `62aa5dcc` | **sync-SEH**：sync 帧按 depth 保留整链到哨兵 / run reset；`pumpSyntheticEas` 不再 busy false 即 pop；`shimGuestSyncReturn` 按保留帧 + 哨兵 + 入口 ESP 命名停；`aot::sehPumpStartsEpisode` / `sehPumpSettlement` 接缝 |
-| `fa41e409` / `63808648` | sync-SEH 需求收口 / 工作稿+日志入库（`docs/03-emulator/v13/sync-seh/`）；cb-target 设计/复审入库（`docs/03-emulator/v13/cb-target/`） |
-| `694ddcc4` | **T0**：生成器只读诊断 `--proto-dabi-probe`（探索当前生成器全部分量 D eligibility；不发射、不写 pin/table/ll） |
-| `96b5ae20` / `442cf245` | T0 需求收口 / 工作稿+日志入库（`docs/03-emulator/v13/cb-target/t0.md`、`logs/t0/`） |
-| `3bb872eb` / `d4b71549` | **C1 目标入口模型**设计+独立复审入库（`docs/03-emulator/v13/c1-entry/`）；新开 C1 `REQ-01M9XM0M05N4X0D33VFP1RG3KV`（doing）与 promotion 决策单 `REQ-01M9XM0V4ZXW7HK7TPBBHYTQXH`（open，待用户） |
-| `415773cf` | **C1a**：生成器只读诊断 `--c1a-audit`（entry origin / external target / N-promotion 不动点模拟） |
-| `78c7d603` / `adc1bc5f` | C1a 需求收口（`REQ-01M9XRFVJZNCS0WWZDMS8H8E7F` done）/ C1a 报告+日志入库（`docs/03-emulator/v13/c1-entry/c1a.md`） |
+| `3c41e902` / `2dc5e6af` 等 | 上一版 CTX 重建；用户裁 **不 promotion**（外部进入 D 非 root/未知 EA = 响亮停、点名 EA） |
+| `efd91e05` → `a4c6216d` | C2 / x87 设计复审与 C2 覆盖单；`09ecdfb8` x87；`39c1b7cf` cap→30 MiB；`c254420d` deferred-phi；C2-1..7 的审计/实施（`c4b692e3` / `bd263c7c`+`725fb214` / `5f36a64e` / `b8fa66a8` / `dd41d458` / `4f798565` / `ad2cb2ca`） |
+| `172c4fb8` / `8387f054` 等 | C1b 计划 + 计划复审；`6e666146` C1b-1（policy + `--c1a-audit` Local gate：13 sites / 11 distinct 全 self-root，`local-non-root=0`；6 Dropped EA） |
+| `465a78c3` → `d5b109ee` | C2-S5：B1 六槽 → B2a 44 槽 → B2b 43 槽 → B3 121 槽 → B4 36 槽 → B6 7 槽 → **SEH 政策 + B2余 `CreateFontIndirectA` + B5b `RaiseException`/`RtlUnwind`**（`shimShellMigrated` **305→308**） |
+| `8850d29e` / `d5b109ee` / `f10dc0f5` | B6、SEH 政策 + B2/B5b 的需求登记与读数（全量 8,321/10、control 1,327/5、S5 0/0） |
+| `4062bb20` | **本版 CTX 之前一步**：C1b 工作稿与关键日志入库（`docs/03-emulator/v13/c1-entry/c1b/`）；**C1b 代码仍未提交** |
 
-此前未列出的更早提交见 `git log`；2026-12-15 之前的 S4b/split8/WndProc 记录保留在旧提交与 `docs/03-emulator/v13/`。
+## 3. 当前形状 / 直接读数
 
-## 2. 当前形状 / 直接读数
+### 3.1 已入库产品（HEAD 的代码，不含未提交 C1b-2+3）
+- `shimShellMigrated` = **308** 槽；S5 call site 全量/control = **0/0**。全量 probe **8,321/10**（target-D **8,319/8**）；ON split=8 `1,327/5`；ON max-part **26,142,050 B**；boot-240 `stop 00498AE4 / frames 240 / arena 108595152/108595152/21 / misses 0 / sync-call 18/18/0`；SAVE10 `survived / stop 00498AE4 / arena 95741880/120144696/258 / misses 0 / sync-call 60/60/0`；raise=0 / WARNING=0。
+- 产品仍带 `--proto-dabi*` 选择语义（B5a/C3 未做）；seam：C1b-2+3 的未提交改动才把目标模式设为默认。
 
-- **产品当前形状**：ON selection 仍为 **1,332 closure roots / 1,003 D roots**（U2 后 `specialized=1003 skipped=329`）；U1 fs/gs 234→0；`0x45EAC0` 是 D 入口（`le_hit_45EAC0`，kind 0）。**全分量 D 目标尚未实施**。
-- **ON max-part**：`21,376,838 B`；固定上限 **22 MiB = 23,068,672 B**（split 仍 8）。当前 dev `out` 是 OFF，`max-part=19,279,084 B`。
-- **boot-240 / SAVE10 最近 ON 指纹**（U2/sync-SEH 后，C1a/T0 仅诊断、默认产物字节一致，之后未重跑 ON boot）：boot exit 0 / stop `00498AE4` / frames 240 / arena `108595152/108595152/21` / misses 0 / `shim-shell-esp-bad=0` / `sync-call=18/18/0`；SAVE10 exit 0 / `scenario-save10: survived` / `sync-call=60/60/0` / `raise=0` / 无 loud stop。
-- **sync-SEH 测试**：`sync-call` 489 checks / 0 fail、`seh-boundary` 206 / 0；CTest `sync-call` / `seh-boundary` / `seh` / `guest-call` 4/4；真实 SEH 路由仍 `raise=0` 未触发，AotHost 两行接缝调用点仍只有 code review 覆盖。
-- **U1 夹具/守卫**：`proto-fsgs-lifted` Passed；`dabi-fsgs.test.mjs` 4/4（先红后绿）；OFF `--verify-split OK`；C1a 之前的 golden/具名门禁读数见 U1/U2 文档。
-- **T0 全分量探针**（`--proto-dabi-probe`，不写产物）：8,331 components / 34,161 entries；**eligible=6,839 / skipped=1,492**；closure-root 1,332（1,012/320）、非 closure-root 6,999（5,827/1,172）；skip 直方图：S5 561 · x87 560 · atomic 139 · div/idiv 107 · cmpxchg 43 · D-D canonical 35 · packed 32 · SSE 5 · direct-call resume 4 · host hook 2 · segment 2 · closure-register 1 · intrinsic 1。4 个 U 例外之外的可 D 目标为 8,327（6,837 eligible / 1,490 skipped）。
-- **51 个已知回调 EA**：全部是 component root（2 closure / 3 soft-jmptab / 46 soft-data）；2 已 D；剩余 49 = **33 eligible / 16 skipped**，16 个全是 S5 call site；N 贡献 0。
-- **C1a entry/target 审计**（`--c1a-audit`）：
-  - entry origins（34,161）：root 8,331；call-return 25,401；static-jcc/fallthrough 2,452；static-jmp 958；D21 6；folded jump-table-item 1,287；重叠 `1=30,340 / 2=3,379 / 3=431 / 4=11`。
-  - 旧 `candidates-uref=225` 是站点数：110 sites / 13 distinct 非 root + 115 sites / 50 distinct 未选中 root。
-  - **N0 = 76 distinct 非 root D entry**（static-tail 59 / call-return 1 / jump-table 16）；promotion 不动点 = **83 个提升 EA**（7 轮）；不动点后 8,414 components / 8,410 D roots / 168 U entries / 8,578 表行（8,495+83）。**这是模拟，不是当前形状；promotion 未实施**。
-  - C1 依赖读数：25,101 local D call-return；135 root-resume；3,018 D dynamic-call + 166 D dynamic-jmp；328 import-thunk roots（98 in shell / 230 not）；70 jump tables（46 all-local / 19 mixed / 5 no-local；65 switches emitted）；6 D21；578 folded item 组件。
-  - 默认 golden SHA-256 `C883C69F…FBE23` 不变；`out/aot` 30/30 文件未变；control audit 独立复跑字节一致；sanity 1003/329。
-- **需求树**：活节点 **93/100**；v13 父 `REQ-01M9R2K0TRR800XA2K0HMDYM10` doing；目标态 `REQ-01M9TJXABC4XETHZWK6X9H229J` open（80 行预算已满，新增内容要放子节点/文档）；C1 `REQ-01M9XM0M05N4X0D33VFP1RG3KV` doing。
-- **当前 dev `out` 产品仍未包含 C1b 入口模型**；T0/C1a 只增加 CLI 诊断，默认生成/产品产物字节一致。
+### 3.2 未提交 C1b-2+3 目标形状（当前 `out/aot`）
+- 8,327 `@lift_d_` + 4 `@u_` 定义；旧符号 0；表 **8,495** 行（8,327 D root + 168 U entries）；`LIFT_AOT_PIN_ROOTS=1332 / ENTRIES=8495 / FUNCTIONS=8331 / INSTR_HOOK_SITES=3`。
+- 8 份 `.ll` 总 **333,704,171 B**，max-part **41,737,590 B**（超 cap，见 §1-A）；ON/OFF 产物逐字节相同；boot 停在 **0x50C764**（见 §1-B）。
 
-## 3. 当前裁决（用户 / 父级）
+### 3.3 需求树
+- v13 父 `REQ-01M9R2K0TRR800XA2K0HMDYM10` doing；目标态 `REQ-01M9TJXABC4XETHZWK6X9H229J` open；C1 `REQ-01M9XM0M05N4X0D33VFP1RG3KV` doing（C1b-2+3 在需求文本里仍记为未开始；**待评审/提交后再登记**）；C2-S5 `REQ-01M9YK4RE57BMQ0KWMVCJY5J92` doing。
+- 已 done：不 promotion 决策 `REQ-01M9XM0V4ZXW7HK7TPBBHYTQXH`；C1a；C1b-1；C2-1..7 / C2-misc；C2-S5 B1/B2a/B2b/B3/B4/B6/SEH+B2 余+B5b。
+- 仍余：C2-S5 **B5a**（`EnumSystemLocalesA` / `D3DXLoadMeshHierarchyFromXInMemory`，依赖 P2/P4）与 **C3**（删 `shimShellMigrated` + `shim_shell_slots == import_slots` 结构守卫）；S5 当前 0/0，但 B5a/C3 未做。
+- C1b 相关：C1b-2+3 未提交；C1b-4 清理（旧 ABI 残留测试/注释/`--no-s7` 夹具/`--proto-dabi` 生成命令）与 C3 仍未做。
 
-1. **split 预算**：保持 `LIFT_AOT_SPLIT=8`；不用 split=1 验证；U1 实测后固定上限 **22 MiB**（后续目标态 IR 若再增长，按实测用户裁决，不做无界/动态 cap）。
-2. **测量暂停**：仍不做墙钟 A/B；结构计数可作进度尺。
-3. **sync-SEH**：SEH 仅用于退出路径；接受显式差异——SEH 后回 sync 哨兵命名响亮停，不恢复旧 resume 续延、不补执行 producer Normal 副作用；已实现。若后续实证发现正常控制流依赖 SEH 后继续，停下重审。
-4. **剩余回调 EA**：最终都成为 D ABI；按目标形式（Route C 全分量 D 化、分阶段）实现；允许破坏性改动（中间不构建也可），不设计临时兼容 / 额外选择方案；`aot/closure.txt` 不改。
-5. **C1 scope**：4 个 U 例外按当前 **4 组件 / 168 entry** 保留（soft-root/函数级拆分延后）；entry 缩表纳入 scope；诊断面（kind/miss 响亮停、点名 EA）保留；**promotion 政策仍待用户裁决**。
-6. **构建并行**：限制 4 路（用户 2026-12-16）。
-7. **push**：仍不推送，需用户点头。
+## 4. 当前裁决（用户 / 父级）
 
-## 4. 需求树（重点节点）
-
-- v13 父：`REQ-01M9R2K0TRR800XA2K0HMDYM10` **doing**；目标态：`REQ-01M9TJXABC4XETHZWK6X9H229J` **open**（80/80 行，预算满）。
-- **C1**：`REQ-01M9XM0M05N4X0D33VFP1RG3KV` **doing**（设计+复审已提交；C1a done；C1b 未实现）。
-- **promotion 决策**：`REQ-01M9XM0V4ZXW7HK7TPBBHYTQXH` **open**（需用户；C1b 的硬前置）。
-- **C1a**：`REQ-01M9XRFVJZNCS0WWZDMS8H8E7F` **done**（`--c1a-audit`；N0=76/不动点 83）。
-- **T0**：`REQ-01M9XJXHENR046WZCJRR68VP2V` **done**。
-- **U1**：`REQ-01M9V0F5MZC2J9DAV6H2BKMY1K` **done**（verify `apps/emulator-lift/CMakeLists.txt#proto-fsgs-lifted`）。
-- **U2**：`REQ-01M9XA3KMC66B6TG4GBM2S1SGJ` **done**（verify `apps/emulator-lift/CMakeLists.txt#sync-call`）。
-- **sync-SEH**：`REQ-01M9V0ENYTWBNYF4HTQW875CNJ` **done**（verify `apps/emulator-lift/CMakeLists.txt#sync-call`）。
-- **回调 EA 入口面**：`REQ-01M9TFPYF0ES3MT2QVAFP43GHA` **open**（目标形式；剩余 49 EA 33 eligible / 16 S5；不是 closure 根问题；禁止回调专用根/选择清单）。
-- **回调生产者迁移**：`REQ-01M9SD822EK0PFE2X08YWET57S` **blocked**（blocked_by 回调 EA 入口面；WndProc 5 处 + font 已完成；剩 DispatchMessageA OFF 兜底、DDraw、dshow、mesh、winmm、`EnumSystemLocalesA`）。
-- **fs/gs 残余**：`REQ-01M9X80AARHHXPTKR15KGSPVD0` **open**（LEA / rep-string 的 fs/gs 语义未实现/未声称）。
-- **split 预算**：`REQ-01M9V0EQNKQK90HRYVGVRX171T` **done**（22 MiB 已落地）。
-- 其它未收口见 `node tools/requirements.mjs plan`（93 live）。
+1. **不 promotion（C1，2026-12-16）**：`N_promoted=0`；外部进入 D 非 root / 未知 EA 视为命中未知 EA，直接响亮停并点名。8,327 D roots + 168 U entries = 8,495 表行；4 个 U 例外整组件保留。
+2. **SEH（2026-12-16）**：已知 SEH 业务路径只有 WndProc + `RaiseException`/`RtlUnwind`；`EnumFontFamiliesExA` 回调 Seh 不存在对应情况 ⇒ 直接 `shimAbort`；B5b 沿用 D 壳 status3→HANDOFF；**不做 in-place pump**。
+3. **split/cap**：固定 cap 30 MiB = 31,457,280 B、split=8；目标形状超限**未裁决**（§1-A）；不得静默改。
+4. **目标 boot 非 root 入口**：未裁决（§1-B）；不得静默 promotion/特例。
+5. **测量暂停**：仍不做墙钟 A/B；只做结构计数/指纹。
+6. **构建并行 4 路**；**不 push**（需用户点头）；不新建 `out-*`、不碰 `out-user/`；`.tmp` 大件/生成物/私有 appdata 不入库。
+7. **真相件只在 main**；本机只有单树；win32 双树规则只适用 win32。
 
 ## 5. 下一步 / 已知偏差
 
-- **首要下一步是用户裁决 promotion**：外部可达 D 非 root entry 是否提升为组件 root（C1a：N0=76，不动点 83；`8,331→~8,414`）。选项：
-  1. 提升为组件 root（C1 设计推荐；不改 closure.txt、不造多入口 D 体；但会拆分 guest 函数，与既有“不切碎”及当前分量级模型冲突）；
-  2. 重新打开 S4/function-only 折叠；
-  3. 严格保持 8,331 分量并保留非 root 表项/多入口/额外例外（或目标不闭合）。
-  C1b 在此之前不开工。
-- **C1 设计复审 must-fix**（C1b 实现前）：D host 表 writer 用 `components[].entries`；host wrapper BAIL 映射 `status & 0x7fffffff`；动态 call/jmp ladder 含 shim 桩/import thunk；SEH 落点不能只靠 BAIL 匹配；混合跳表/未 devirt case；4 个 U 例外 168 entry 与诊断 kind；`@lift_d_<root>` 替换 `lift_cc_<root>`；`@lift_call_guest_sync`/`@lift_proto_step` HANDOFF continuation 目标未显式枚举。
-- **C2 覆盖**：全分量目标仍 1,490 skipped（S5 561 / x87 560 / 其余）；目标形状在覆盖闭合前不能 boot；全分量 IR/`.ll` 大小和 22 MiB 是否足够未测（T0/C1a 只探针）。
-- **剩余回调生产者**：DDraw/dshow/mesh/winmm/locale；`0x45F6C0`（font 调用点）仍 S5 skip；`EnumFontFamiliesExA` 已迁同步但未入 `shimShellMigrated`。
-- **U1 残余**：运行期只覆盖 fs:0 32 位 mov；gs/非零 disp/回绕/SEH 异常路径未做运行期断言；`lea`/rep-string 另单。
-- **sync-SEH 残余**：真实 SEH 路由未触发（raise=0）；AotHost 两个接缝调用点代码 review-only；入口 ESP / 共享哨兵归因 / 混合旧帧按报告登记。
-- **构建/树偏差**：main `out` 陈旧（pin 3376/10510）；当前应使用 dev `out`（pin 1332/8331）。
-- **未入库的 `.tmp` 大件**：完整 `on-save10.log`（约 8.6 MB）、ON 8 份 `lift_aot.part*.ll`（约 170 MB）、`appdata` 私有存档树、`*.orig` 备份、临时 reverse patch、`golden_new.ll`/`unsupported.txt`（生成物或空文件）、重复 audit/probe 日志、`dev-diff.patch`（与 git 提交重复）、`body-*.md`（需求正文草稿）。其余相关 work papers/logs 已入库；不要把它们当第二真源。
+- **第一步：父级向用户取 §1-A 与 §1-B 的裁决**（split/cap；0x50C764 入口模型/是否接受响亮 stop）。在裁决前不继续 C1b 验证/提交；当前已暂停。
+- 裁决后：对未提交 C1b-2+3 做**独立变更复审**（非实现者）→ 修 must-fix → commit 代码+测试/守卫（父级 commit）→ 更新 C1b / v13 目标 / C2 父单与 C2-S5 需求（当前需求未反映 C1b-2+3）。
+- 后续：C1b-4 清理与验证面（旧 ABI 残留 / `--no-s7` 夹具 / `--proto-dabi` 生成命令 / docs 残留）；C2-S5 B5a（P2/P4）、C3（删显式清单、`shim_shell_slots == import_slots`）；C1b 最终 boot/SAVE 指纹在裁决后重跑。
+- 已知文档残留：`docs/03-emulator/v13/sync-seh/design.md` 的 font 行仍写旧 `kSehDispatchEa`（本轮按范围未改，归 C1b-4/清理）；`docs/03-emulator/v13/u2-font/impl.md` 等 C1b 之前的旧形状注释也留 C1b-4。
+- 未提交 C1b 代码的 `--no-s7` 旧形状夹具保持旧 U ABI（实现者明确）；这是 C1b-4 清理项，不是产品形状。
 
-## 6. 跑法（win32 · dev 树）
+## 6. 跑法（macOS · 当前树）
 
-```powershell
-cd E:\Projects\amayui-re-dev\apps\emulator-lift
-$env:CMAKE_BUILD_PARALLEL_LEVEL = '4'          # 用户要求：最多 4 路
+```bash
+cd /Users/nekosu/Documents/Projects/amayui-re
 
-# OFF 产品构建 / 具名回归（不要全量 test target / 不要全量 ctest）
-cmake --build out --target amayui-cli --parallel 4
-ctest --test-dir out -R '^(sync-call|seh-boundary|seh|guest-call|proto-fsgs-lifted)$' --output-on-failure
+# 生成器 / 具名构建（只建需要的 target；并行 4）
+cmake --build apps/emulator-lift/out --target emulator-lift-gen --parallel 4
 
-# ON / split=8（产品形状验证；用当前 closure 根）
-cmake --preset windows-x64 "-DLIFT_AOT_PROTO_DABI=" `
-  "-DLIFT_AOT_PROTO_DABI_FILE=E:\Projects\amayui-re\.tmp\v13-wndproc\roots-1332.txt" `
-  "-DLIFT_AOT_PROTO_DABI_SKIP=ON" "-DLIFT_AOT_SPLIT=8"
-cmake --build out --target emulator-lift-aot-generated --parallel 4
-.\out\emulator-lift-gen.exe --verify-split out\aot --split 8
-cmake --build out --target amayui-cli --parallel 4
+# 具名 CTest（当前未提交 C1b-2+3 的入口/控制流面）
+ctest --test-dir apps/emulator-lift/out -R '^(lift-entry-model|lift-entry-abi|proto-dabi|lift-emit-edges|lift-closure-imm32|lift-s7-contagion|lift-aot-ir-target-attrs|lift-gen-host-hook)$' --output-on-failure
 
-# boot-240 指纹（期望 stop 00498AE4 / frames 240 / arena 108595152/108595152/21 / misses 0 / shim-shell-esp-bad=0 / sync-call=18/18/0）
-.\out\amayui-cli.exe --game-dir E:\Projects\amayui-re-dev\links\install `
-  --appdata <本次私有目录> --present headless --skip-logo --audio off --max-frames 240 --time-limit 180 --log-level info
+# 源码守卫 / 台账
+node --test tools/test/lift-ud-gate.test.mjs tools/test/du-call.test.mjs tools/test/tail-handoff.test.mjs tools/test/dabi-jmp-handoff.test.mjs tools/test/root-proto-phi.test.mjs
+node tools/lift.mjs --check
+node tools/requirements.mjs --validate
 
-# SAVE10（只作指纹；插件 scenario-save10-field.ts；期望 survived / sync-call=60/60/0 / raise=0）
-.\out\amayui-cli.exe --game-dir E:\Projects\amayui-re-dev\links\install `
-  --appdata <本次私有目录> --present headless --skip-logo --audio off --time-limit 120 `
-  --log-level info --plugin scripts\plugins\routes\scenario-save10-field.ts
-
-# 收尾还原 OFF / split=8
-cmake --preset windows-x64 "-DLIFT_AOT_PROTO_DABI=" "-DLIFT_AOT_PROTO_DABI_FILE=" `
-  "-DLIFT_AOT_PROTO_DABI_SKIP=OFF" "-DLIFT_AOT_SPLIT=8"
+# 目标 ON / split=8（重配后构建生成的 8 份；注意目标形状目前会触发 cap 红）
+cmake -S apps/emulator-lift -B apps/emulator-lift/out \
+  -DLIFT_AOT_PROTO_DABI= -DLIFT_AOT_PROTO_DABI_FILE=$PWD/.tmp/v13-onmac/roots/prefix-1332.txt \
+  -DLIFT_AOT_PROTO_DABI_SKIP=ON -DLIFT_AOT_SPLIT=8
+cmake --build apps/emulator-lift/out --target emulator-lift-aot-generated --parallel 4
+apps/emulator-lift/out/emulator-lift-gen --verify-split apps/emulator-lift/out/aot --split 8
 ```
 
-- T0/C1a 诊断（只读；不写 `.ll`/pin/table）：
-  - 全分量：`out\emulator-lift-gen.exe --exe ..\..\corpus\assets\age\AGE.EXE__dumped.sectfix.EXE --roots apps\emulator-lift\aot\closure.txt --closure-gate --proto-dabi-probe`（T0）或 `--c1a-audit`（C1a），再接 `--ir-target-cpu x86-64 --ir-target-features +cmov,+cx8,+fxsr,+mmx,+sse,+sse2,+x87 --intrinsics ...` 与 U1/U2 用的 `--tick-inline --gpr-ssa --gpr-ssa-join --resume-tail --edge-tail --host-call-nonstruct --devirt-jmptab --quiet`；加 `--proto-dabi-file apps\emulator-lift\aot\closure.txt` 是 1,332-root control。完整命令见 `docs/03-emulator/v13/cb-target/t0.md` / `docs/03-emulator/v13/c1-entry/c1a.md`。
-- 进度/门禁：`node tools/requirements.mjs plan`、`node tools/requirements.mjs --validate`；只跑具名测试（AGENTS §18）；体验锁 `node tools/experience.mjs status`。
+- 探针只读（不写产物）：`--proto-dabi-probe` / `--c1a-audit`，命令见 `docs/03-emulator/v13/c1-entry/c1b/c1b-2-3-impl.md` 与 `.tmp` 日志；全量/control 的基线读数见报告 §3。
+- boot/SAVE 用私有 `.tmp` appdata，`LIFT_PROTO_DABI_STATS=1`，不写 `saves/`；目标形状当前 boot 在 `0x50C764` 停（见 §1-B），SAVE10 未跑。
 
 ## 7. 陷阱（这一阶段踩过的）
 
-1. **split=1 不是验收形状**；产品形状 = split=8。当前固定上限 **22 MiB**（`lift_gen.cpp` + `tests/cmake/lift_aot_split.cmake` 两处），不是 20 MiB。
-2. **main 的 `out` 陈旧**（pin 3376/10510）；读数一律取 dev `out`（当前 pin 1332/34161/8331，OFF/split=8）。
-3. **构建限 4 路**（`--parallel 4` / `CMAKE_BUILD_PARALLEL_LEVEL=4`）；不要 `-j1` 全量、不要一次性全量 test target（vcpkg z-applocal 可能 `Access is denied`）；只建需要 target。
-4. **T0/C1a 是诊断，不是产品选择**：`--proto-dabi-probe` / `--c1a-audit` 只读、不写产物；默认 golden 字节一致性已由 C1a 验证；不要把全分量 D 的 6,839 当成当前产品 specialized（当前仍 1,003）。
-5. **C1a 不是已实施的形状**：不动点 83 / 8,414 是模拟；当前仍 8,331 components / 34,161 entries / 5,311 multi-entry / max 242；N=76/83 待用户 promotion 裁决。
-6. **4 个 U 例外是组件级**：0x41389A / 0x513B90 / 0x4BA6B0 / 0x4BA890，合计 4 components / 168 entries（164 非 root）；没有 4 函数/10 entry 的拆分；按 C1 设计保留。
-7. **目标单预算满**：`REQ-01M9TJX...` 80/80 行；新信息写子节点 / docs，别硬加正文。
-8. **sync-SEH 真实路由未验证**（boot/SAVE raise=0）；AotHost 两行接缝调用点当前只有 code review 覆盖；若未来实证显示正常控制流依赖 SEH 后继续，按用户裁决停下重审。
-9. **U1 残余**：仅 fs:0 32 位 mov 运行期夹具；gs/非零 disp/回绕/SEH 异常路径未做运行期断言；`lea`/rep-string 未实现；`REQ-01M9X80AARHH...` open。
-10. **回调 EA 目标面**：49 剩余 EA 33 eligible/16 S5；它们已经是 component root；不要再做“扩 closure 根 / 回调专用选择清单”临时方案；等 C1/C2 目标态自然覆盖。
-11. **`.tmp` 不入 git**：长期证据已在 `docs/03-emulator/v13/{u1-fsgs,u2-font,sync-seh,cb-target,c1-entry,...}/`；剩余 `.tmp` 大件/生成物/重复日志/备份不要当第二真源（详见 §5）。
-12. **测量暂停**：没有墙钟 A/B；`insns` 不作判据；只做结构计数与指纹。
-13. **`.githooks` / 双树**：真相件只在 main 改；code 两树可改；main→dev 仅 `--ff-only`；不 amend/rebase/force；push 需用户点头。
-14. **体验锁**：本 CTX 时 INACTIVE；`--user-run` 锁只用于杀进程前认人，⛔ 宽匹配 kill（只杀本会话自己起的 pid）。
+1. **当前工作树脏**：C1b-2+3 未提交、未独立复审；不要把 `out` 的目标形状当作已入库产品，也不要先 commit 再补评审。
+2. **split=8 / cap 30 MiB 是现行值**；目标形状 `max-part=41,737,590 B` 超限是待裁决项，不是"build 坏了"；`--verify-split` / `lift-aot-split-manifest` 的唯一红因。
+3. **boot 停 0x50C764 不是 host-entry 参数错**：IR 无 `call @lift_d_50C75F`；是 D 分量 0x50C71C 的静态外部非 root 边按 §1.2 e 发的 `@lift_entry_miss`。不要用 promotion/特例"修"它。
+4. **SEH 只有已知路径**：font Seh 直接 abort；B5b status3→HANDOFF；`seh-policy-shape.test.mjs` 5 条白名单守卫；Redirect/Bail 非 SEH（font 未改，D 壳按既有 HANDOFF 收取）。
+5. **S5 0/0 不等于全部槽入壳**：B5a 2 槽（locale/mesh）未入（P2/P4），C3 未删清单；`@lift_d_` 入口/表目标 8,495 与 C3 的 `import_slots` 是两件事。
+6. **`--proto-dabi*` 在未提交 C1b 目标模式下只作 probe/audit**；ON/OFF `.ll` 相同是预期，不要用旧 selection 语义断言。C3 才删 flag。
+7. **4 个 U 例外**：0x41389A / 0x513B90 / 0x4BA6B0 / 0x4BA890，4 components / 168 entries；0x4BB51C 是 0x4BA890 的 entry，不是 root；不拆。
+8. **目标单预算满**：`REQ-01M9TJX...` 80 行；新状态写子节点/docs。
+9. **测试纪律**：只跑改动面具名用例；不跑全量 ctest/pnpm/mutation/A-B；新增守卫必须有真实红→绿证据（报告 §9 有旧源/旧 `lift_abi` 红）。
+10. **`.tmp` 不入 git**：C1b 工作稿已入库到 `docs/03-emulator/v13/c1-entry/c1b/`；剩余 `.tmp` 大件（8 份 `.ll` ≈333 MB、on-save10 完整日志、私有 appdata、red-old 等）不要当第二真源。
+11. **构建/树**：mac 单树；`out` 当前 OFF cache 但产物是目标形状（因未提交 C1b 默认 target mode）；不要新建 `out-*`；不碰 `out-user/`。
+12. **体验锁**：本 CTX 时 INACTIVE；`--user-run` 锁只用于杀进程前认人，⛔ 宽匹配 kill。
 
 ## 8. 第一条命令
 
 ```bash
-cd E:\Projects\amayui-re
-git status --porcelain                                  # 应为空
+cd /Users/nekosu/Documents/Projects/amayui-re
+git status --porcelain                  # 当前应看到 17 个未提交 C1b-2+3 项；不要误清
 git log --oneline -5
-node tools/experience.mjs status                        # ACTIVE ⇒ 先认人，别 kill
-node tools/requirements.mjs plan
-node tools/requirements.mjs show 01M9XM0V4ZXW7HK7TPBBHYTQXH # promotion 决策（当前首要待决）
-node tools/requirements.mjs show 01M9XM0M05N4X0D33VFP1RG3KV # C1 状态（C1a done，C1b 未实现）
-node tools/requirements.mjs show 01M9TJXABC4XETHZWK6X9H229J # v13 目标态
+node tools/requirements.mjs show 01M9XM0M05N4X0D33VFP1RG3KV   # C1（C1b-2+3 待评审/提交）
+node tools/requirements.mjs show 01M9TJXABC4XETHZWK6X9H229J   # v13 目标态
+node tools/requirements.mjs show 01M9YK4RE57BMQ0KWMVCJY5J92   # C2-S5（B5a/C3 余项）
+# 读交接/报告：docs/03-emulator/v13/c1-entry/c1b/{handoff,c1b-2-3-impl,plan}.md
 ```
