@@ -32,3 +32,7 @@
 ## 落地（2026-12-16）
 
 - U1 fs/gs 落地（`3e2f3ef7`）后实测 ON/split=8 `max-part=21,376,838 B`；按 `max(20 MiB, (ceil(M/1 MiB)+1)*1 MiB)` 固定新上界为 **22 MiB = 23,068,672 B**；两处同步，`--verify-split` 与手工脚本 OK。split 仍为 8，未改。
+
+## 追加裁决（2026-12-16，用户）
+
+x87 落地后 ON/split=8 实测 `max-part=23,777,452 B`，超过 22 MiB（23,068,672 B）708,780 B；用户裁决：**保持 split=8，固定上界直接放大到 30 MiB = 31,457,280 B**，不做动态 / 无界 cap；后续最终 IR 回落再处理，无需额外处理。cap 已在 `39c1b7cf` 同步（`lift_gen.cpp` / `tests/cmake/lift_aot_split.cmake` / `CMakeLists.txt` 注释）；x87 verifier 修复后的 ON `max-part=23,779,047 B`，`--verify-split` OK。split 仍 8，未改。

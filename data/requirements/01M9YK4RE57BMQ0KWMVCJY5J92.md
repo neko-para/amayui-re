@@ -31,7 +31,7 @@
 - **B6**：7 个 `fn == nullptr` 槽也入壳；trap 的 **stderr** 点名 `module!name`；**不改 `stop_why`**（`trapUnimplemented` 固定写 `"unimplemented import"`，`tests/user32_window.cpp:939` 依赖）；`def == nullptr` 保留 `(lift)`。
 - **B5b**：等壳 SEH 出口设计，不阻塞 B1–B4；不改“SEH 仅退出路径 / 显式差异”既有裁决。
 - **快速路径**：不改 `fastShimFor`、`clock_direct_sites`、`peek_direct_imports` 的构造与生成期集合；D 覆盖扩大导致运行期 fast-leaf 计数变化按**读数**登记，不作断言；`timeGetTime` / `PeekMessageA` 不顺手改通用路径。
-- **22 MiB**：每批实测 `--verify-split`/max-part；超限停下交用户裁决，不静默放宽。
+- **30 MiB**（`39c1b7cf`，用户裁决）：每批实测 `--verify-split`/max-part；超限停下交用户裁决，不静默放宽。
 - **文档/注释**：修 `docs/03-emulator/residual-api/imports.md` 的 258/43/9 与 `D3DXFrameFind` / `D3DXComputeNormals` 过时行（当前 260 add / 43 stub / 7 unimplemented）；`lift_iat.h` 头部过时判据 ④（“不写 guest 内存”）与 B1 批注；历史 `design-review.md:65` 等加时点注记；CTX 的 1003/329 / boot-240 / SAVE10 指纹 B1 后重登记（CTX 只在交接时重建）。
 - **夹具**：新增 `proto-shim-shell` 必须新建带 import 目录的合成 PE，**覆盖全部 6 槽**；不能用 `lift_shim_import` 的合成 `GenStructure` 或假 shim 绕过 PE 名字过滤；顶层无条件注册、缺 clang/node 时 77 skip。B1 前的红是**构建 `lift-proto-shim-shell` target 时生成器 S5 fail（非 0）**，不是 `ctest -R`；77 skip 不能当红证据。
 - C3 结构守卫（源码 `shimShellMigrated` / `--proto-dabi` 归零 + 生成期 `shim_shell_slots == import_slots`）；B6 测试断言 **stderr**；默认不加 mutation。`proto-shim-shell` 是构建期合同夹具（§10 三问答不全，按显式要求加）。

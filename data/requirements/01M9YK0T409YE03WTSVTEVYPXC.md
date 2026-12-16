@@ -10,11 +10,18 @@
 
 v13 目标态的「补覆盖」阶段：把 T0 全分量探针下的非例外 skip 分量按类别补齐（x87 / S5 槽 / div / atomic / D-D canonical / SSE·packed / 其余入口形状），每类只补通用能力、⛔ 不按 EA 开特例；目标是把目标形状的 D 覆盖闭合，为 C3 删过渡面与最终 boot/SAVE 做前置。
 
-## 现状（2026-12-16 T0 读数）
+## 现状（T0 首失败读数；x87 后的当前值见进展）
 
 - 全量 8,331 components：D eligible=6,839 / skipped=1,492；扣掉 4 个 U 例外后目标口径 6,837 / 1,490（8,327 分量）。
 - skip 直方图：S5 561 · x87 560 · atomic 139 · div/idiv 107 · cmpxchg 43 · D-D canonical 35 · packed 32 · SSE 5 · direct-call resume 4 · host hook 2 · segment 2 · closure-register 1 · intrinsic 1。
 - 与 C1/C3 关系：C1 入口模型与 C2 覆盖可并行准备；C2 闭合前目标形状不能最终生成/boot（C1b 缩表后非 D 非例外分量没有 U 体可退）。
+
+## 进展（2026-12-16）
+
+- **C2-x87 done**（`09ecdfb8`；前置修复 `00083d14` / `fcadda5d` / `c254420d`；cap `39c1b7cf`）：ON split=8 `specialized=1144 skipped=188`，x87 原因桶 0；ON max-part `23,779,047 B`；boot-240 / SAVE10 指纹不变（`sync-call 18/18/0`、`60/60/0`）；OFF 已还原。
+- **C2-misc 设计复审 NO-GO**（`.tmp/v13-c2/misc-design-review.md`）：C2-1..7 修 P0/P1 后可分批；**C2-8 移出 C2-misc、折进 C1b 的外部非 root 停站点**（`GenStructure` 不加 data-range 信号）；C2 余 365 按 C2-1 → C2-2 → C2-6 → C2-3 → C2-4 → C2-5 → C2-7。C2-1 可开工；C2-2/3 的 P0 已写入子单。
+- **C2-S5**：设计复审 GO-with-fixes；B1 六槽待开工（`.tmp/v13-c2/s5-analysis.md` / `s5-design-review.md`）。
+- **30 MiB cap**（`39c1b7cf`）：C2 每批仍实测 `--verify-split`；超限停下交用户。
 
 ## 判据（每类子节点各自收口）
 

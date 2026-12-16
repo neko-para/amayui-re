@@ -8,45 +8,32 @@
 
 ## 收什么
 
-补齐除 x87 / S5 之外的 D 覆盖类：div/idiv、atomic RMW、non-lock cmpxchg、D-D canonical、MMX/SSE packed、SSE、segment、closure-register、intrinsic `_memcpy`、direct-call/data-range resume。每类只补通用 D 体能力或修过宽判据，⛔ 不按 EA 开特例。
+补齐除 x87 / S5 之外的 D 覆盖类：div/idiv、atomic RMW、cmpxchg、D-D canonical、MMX/SSE packed、SSE、segment、closure-register、intrinsic `_memcpy`。每类只补通用 D 体能力或修过宽判据，⛔ 不按 EA 开特例。**direct-call / data-range resume 4 项移出本单、折进 C1b 的外部非 root 停站点**（⛔ 不设 data-range 特例，`GenStructure` 不加信号；C2 收口不再包含这 4 项）。
 
-## 现状（2026-12-16 T0 首失败口径；除 x87/S5）
+## 现状（T0 首失败口径，按 2026-12-16 设计复审修正）
 
-- **369** = atomic 139 + div/idiv 107 + cmpxchg 43 + D-D canonical 35 + packed 32 + SSE 5 + direct-call resume 4 + segment 2 + closure-register 1 + intrinsic 1；host-hook 2 是已裁 U 例外，不做。
-- 根因收敛：**4 个通用 D 体能力**（`%host → HostCtx.cpu` 状态访问、mid-block canonical spill/reload、D 形态 halt 出口、D 形态 no-return/data-range resume）+ **2 个门修正**（D-D canonical 过宽判据、intrinsic `_memcpy` D 根入口）。
-- 首失败口径：修一类后根会落到下一类；验收看**最终 skip 集合**，不拿 369/1,490 当独立缺陷数。
-- 只读设计：`.tmp/v13-c2/misc-analysis.md`（稍后入库）。
+- T0 全分量 `1,492` skip − x87 `560` − S5 `561` − host-hook `2` = `369`；移出 direct-call resume `4` 后本单 **365** = atomic 139 + div/idiv 107 + cmpxchg 43 + D-D 35 + packed 32 + SSE 5 + segment 2 + closure-register 1 + intrinsic 1。首失败口径：修一类后根会落到下一类；验收看最终 skip 集合，不拿 365/1,490 当独立缺陷数。
+- 根因：4 个通用 D 能力（`%host→HostCtx.cpu` 状态访问、mid-block canonical、D halt、D 形态 intrinsic 根入口）+ D-D 过宽判据；**intrinsic 是入口能力，不是纯门修正**；`cmpxchg 43` 混有 `lock cmpxchg`（如 `0x4EACA0`），删门后会落到 C2-4；ON SSE 根是 `0x50637E`（`0x4F111F` 是 `_memcpy` chunk）；`0x418CC0` 是 closure-root，ON 首因是 S5/B resume。`%cpu` 共享 flag owner 是 x87 已落的 `dabi_cpu_needed_` / `noteDabiCpuUse()`，C2-1 复用、不另造。
+- 只读设计：`.tmp/v13-c2/misc-analysis.md`；独立设计复审：`.tmp/v13-c2/misc-design-review.md`（**NO-GO**；C2-1..7 修 P0/P1 后可分批，C2-8 硬冲突移出）。
 
-## 批次（依赖见右）
+## 批次（父级按复审调整）
 
-| 批 | 内容 | 覆盖上限 | 依赖 |
+| 批 | 内容 | 覆盖上限 | 依赖 / 关键修法 |
 |---|---|---:|---|
-| C2-1 | D 状态访问底座（按需 `%cpu` prelude）+ segment/packed 去门 | 34 | 与 x87 共享 prelude/flag，由同一 owner 先落 |
-| C2-2 | D mid-block canonical spill/reload（cmpxchg + closure 1；含 latent shift/shld 门） | 44 | 无（C2-3/5 依赖它） |
-| C2-3 | D halt 出口 + div/idiv | 107 | C2-2 |
-| C2-4 | atomic RMW | 139 | C2-1 + C2-3 |
-| C2-5 | SSE（状态 + 对齐 halt + invalidate） | 5 | C2-1 + C2-2 + C2-3 |
-| C2-6 | D-D canonical 判据修正 | 35 | 建议 C2-2 后；与 C1b 的 `emitProtoCall` 改动协调 |
-| C2-7 | intrinsic `_memcpy` D 根入口 | 1 | 无（rebase 到 C1b 的 host entry 命名） |
-| C2-8 | direct-call/data-range resume | 4 | **C1b** resume 模型 + **S5** 目标 D 化 |
+| C2-1 | D 状态访问底座 + segment/packed 去门 | 34 | 复用 x87 共享 flag/prelude；`emitString::noteWriteAt` 已由 x87 置位；同步 `dabi-fsgs` 的段门断言/定位锚 |
+| C2-2 | D mid-block canonical（cmpxchg + closure 1；含 latent shift/shld 门） | 44 | **P0**：每个 D invalidate 站点紧前 9 槽全量 spill、invalidate 后立即恢复 9 槽（放在后续 store/flags 之前）；不能只给 `loadReg` 加 lazy reload（块出口/phi/commit 会静默入口值）；保留未 spill fail 与 rep verify 同形检查 |
+| C2-6 | D-D canonical 判据修正 | 35 | **先于 C2-3/4/5**（或隔离冷块计数）；删 touched fail，保留 `loadReg` 当前值-or-fail；真实 35 里 `0x40CD10→_memcpy` 还等 C2-7 |
+| C2-3 | D halt 出口 + div/idiv | 107 | **P0**：单独 `emitProtoHaltExit(ea,kind)`，⛔ 不能直接内联 `emitProtoStop`（`trapped_`/`pending_ticks_`/store 计数/`put` 会污染）；保存/恢复，按 kind 决定 fault_commit；保留 `halt_labels_` 断言、D 分支不 push；夹具在 halt 站点后留 guest 指令 |
+| C2-4 | atomic RMW | 139 | C2-1 + C2-3；RMW 前 gate；main/feeder 放行、其它停 |
+| C2-5 | SSE | 5 | C2-1 + C2-2 + C2-3；C2-1 fixture 不含 SSE root；SSE 状态 + 对齐 halt + 恢复 |
+| C2-7 | intrinsic `_memcpy` D 根入口 | 1 | **不依赖 C1b-2+3**（不形成环）；D 块状态复位、`used_intrinsic_memcpy`/`llvm.memmove` declare、`aot/intrinsics.txt` 注释 |
 
-顺序：C2-1 → C2-2 → C2-3 → C2-4 → C2-5 → C2-6 → C2-7 → C2-8（C2-6 可交错）。
-
-## 父级已确认的工程边界
-
-- D-D canonical 判据从“零 canonical touch”改为“live-in 非 stale / 已 restore”；未 spill 的 `closure register value lost` / `live-out value lost` / 生成期 fail 保留。
-- D halt 只开 closure D 体；单根 D 原型保留门。
-- 新 D halt 复用现有 `emitProtoStop` / `@lift_proto_stop` 口径与 fault_commit 顺序，不另起第二套。
-- data-range resume 只对 Explorer 标记的 data-range EA 放宽；非 data-range 的不可派发 resume 仍生成期 fail；`GenStructure` 新信号与 C1b 一起审。
-- `%cpu` prelude **按需**发（一个共享 flag/helper，与 x87 同一套；`storeMemAt` 的 `@lift_note_write(ptr %cpu)` 也纳入），不无条件加到所有 D 体。
-- 22 MiB：每批实测；超限停下交用户裁决。
-
-## 判据
-
-- 每批：对应 skip 原因桶归零（不等于根 eligible）；最终全分量 D 目标 skip 集合为空（只剩 2 个 U-hook 政策例外，或按例外扣除）；`eligible+skipped==requested`、无 WARNING、无静默丢行。
-- 新增具名合成夹具（按批 `proto-c2-state-lifted` / `proto-c2-midblock-lifted` / `proto-c2-halt-lifted` / `proto-c2-atomic-lifted` / `proto-c2-dcall-lifted` / `proto-c2-intrinsic-lifted` / `proto-c2-noreturn-lifted`）；改动前红、改动后绿；源码形状守卫与 `dabi-fsgs` 的段门/文案由**一个 owner** 同步更新，不各自改一次。
-- 不写当前计数进 test；默认不加 mutation 条目（C3 后若满足 §5.3 三问再议）；不跑全量 ctest / A/B。
+- 顺序：**C2-1 → C2-2 → C2-6 → C2-3 → C2-4 → C2-5 → C2-7**。C2-1 可先开工；C2-2 必须先补 P0 恢复；C2-6 提前以隔离 C2-3/4/5 的冷块计数漂移。
+- **30 MiB cap**（`39c1b7cf`，用户裁决）：每批实测 `--verify-split`/max-part；超限停下交用户；每批（或每次 ON D 集变化）跑 boot-240/SAVE10 指纹并登记（`sync-call` 数字不作 C2 硬断言）。
+- 守卫 owner：x87 guard 只守 x87（`tools/test/dabi-x87.test.mjs` 跨类别门断言已删、SSE 文案计数留给 C2-5）；C2-1 同步 `dabi-fsgs` 段门，C2-5 同步 fail 文案/定位锚；每批自己的源码/夹具断言，不互相改门。
+- 红面：改前是构建 target / 生成器非 0（不是 `ctest`）；改后 build + 具名 ctest。新 fixture 顶层 pure、缺 clang/node 77 skip、直接调 `@g_*` 前先 `lift_proto_host`；合成 PE 按字节写。
+- 不加 mutation 条目（§5.3 默认）；不跑全量 ctest / A/B。
 
 ## 不做
 
-- 不把 host-hook 2 根 D 化；不改 4 U 例外 / closure / 回调选择清单 / 快速路径；不把“跳过的是 CRT”当不做的理由。
+- 不把 host-hook 2 根 D 化；不改 4 U 例外 / closure / 回调选择清单 / 快速路径；不把“跳过的是 CRT”当不做的理由；不做 C2-8 data-range 特例（归 C1b）。
