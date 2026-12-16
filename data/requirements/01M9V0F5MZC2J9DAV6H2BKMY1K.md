@@ -9,7 +9,7 @@
 
 ## 收什么
 
-D-ABI 支持 `fs:` / `gs:` 内存操作数。已实现（2026-12-16，提交 `3e2f3ef7`）：`FnEmit::eaOf` 的 D 分叉走 `%host` → `HostCtx.cpu`（`offsetof`）→ `X86.fs_base/gs_base`（两级取址）；删除 `protoDabiNeedsCpuReason` 的 fs/gs 内存操作数拒因；保留段寄存器操作数门与 1/2/4 字节大小门；U 体 `%cpu` 路径不变。设计：`docs/03-emulator/v13/s4b/fsgs-design.md`。
+D-ABI 支持 `fs:` / `gs:` 内存操作数。已实现（2026-12-16，提交 `3e2f3ef7`）：`FnEmit::eaOf` 的 D 分叉走 `%host` → `HostCtx.cpu`（`offsetof`）→ `X86.fs_base/gs_base`（两级取址）；删除 `protoDabiNeedsCpuReason` 的 fs/gs 内存操作数拒因；当时保留段寄存器操作数门与 1/2/4 字节大小门（2026-12-16 C2-1 `c4b692e3` 已删段寄存器门；1/2/4 门仍在）；U 体 `%cpu` 路径不变。设计：`docs/03-emulator/v13/s4b/fsgs-design.md`。
 
 ## 预算（2026-12-15 用户裁决：接受边界扩大）
 

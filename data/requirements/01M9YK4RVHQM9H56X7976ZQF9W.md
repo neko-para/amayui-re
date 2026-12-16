@@ -1,8 +1,8 @@
-# C2-misc · D 覆盖其余类（div/atomic/SSE/packed/segment/D-D/intrinsic/resume）
+# C2-misc · D 覆盖其余类（div/atomic/SSE/packed/segment/D-D/intrinsic）
 
 - id: REQ-01M9YK4RVHQM9H56X7976ZQF9W
 - type: req
-- status: open
+- status: doing
 - parent: REQ-01M9YK0T409YE03WTSVTEVYPXC
 - tags: [emulator-lift, aot, coverage]
 
@@ -33,6 +33,12 @@
 - 守卫 owner：x87 guard 只守 x87（`tools/test/dabi-x87.test.mjs` 跨类别门断言已删、SSE 文案计数留给 C2-5）；C2-1 同步 `dabi-fsgs` 段门，C2-5 同步 fail 文案/定位锚；每批自己的源码/夹具断言，不互相改门。
 - 红面：改前是构建 target / 生成器非 0（不是 `ctest`）；改后 build + 具名 ctest。新 fixture 顶层 pure、缺 clang/node 77 skip、直接调 `@g_*` 前先 `lift_proto_host`；合成 PE 按字节写。
 - 不加 mutation 条目（§5.3 默认）；不跑全量 ctest / A/B。
+
+## 进展（2026-12-16）
+
+- **C2-1 done（`c4b692e3`）**：删 `Op::Packed` 与 `RegClass::Seg` 两个 D 门；共享 `%cpu` prelude/flag 未变；`proto-c2-state-lifted` 4 roots（`mov [mem],ss`、`mov ax,fs`、packed XMM/MMX）运行期 37 checks；`dabi-fsgs` 段门断言更新 + `dabi-c2-state` 源码守卫；5/5 具名 CTest、14/14 node、ledger/CMake 测试通过。
+- 读数（B1 后 → C2-1）：全分量 7,470/861 → **7,510/821**；control 1,152/180 → **1,160/172**；packed 首因 42→0（全量）/9→0（control），segment 2→0/1→0；旧 packed 2/1 落到 SSE，旧 segment 2/1 落到 S5（S5 435→437 / 104→105，SSE 5→7 / 1→2）。ON split=8 `specialized=1160 skipped=172`、`max-part=23,855,092 B`、`--verify-split`/verifier 8/8、Apple clang 产品构建通过；boot-240/SAVE10 指纹一致；默认 OFF 8 份逐字节不变。
+- 残余：夹具的 segment 是 `mov [mem],ss` + `mov ax,fs`（都是读 segment register；`writeRegValue(Seg)` 的 `mov ss,ax` 只有源码守卫，无运行期用例）；Packed 只代表 `movd` XMM/MMX 状态读写，未覆盖算术/饱和/移位族及 SSE（C2-5）；“34”是 T0 基数，B1 后该桶为 packed 42 + segment 2，按首失败迁移记录，不承诺降幅。
 
 ## 不做
 
