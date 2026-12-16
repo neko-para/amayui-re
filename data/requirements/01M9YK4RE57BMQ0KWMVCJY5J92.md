@@ -10,32 +10,37 @@
 
 把 **S5 call site** 归零：全部 310 个 import 槽进 `%ShimOut` 壳（真调用），按槽补壳、⛔ 不按 EA 开特例；最终删 `shimShellMigrated` 显式清单（删符号属 C3 时机）。
 
-## 现状（2026-12-16 只读分析）
+## 现状（2026-12-16 只读分析 + 独立复审）
 
-- T0 全分量 `S5 call site = 561`（492 个 `call [绝对 IAT 槽]` + 69 个 `call %reg` 可溯源槽；0 thunk/静态目标首因）；closure control 的 104 是不同选择口径，不可直接对账。
+- T0 全分量 `S5 call site = 561`（492 个 `call [绝对 IAT 槽]` + 69 个 `call %reg` 可溯源槽；0 个导入来源的 thunk/静态目标首因）；closure control 的 104 与 all-component closure 的 94 是不同选择口径（t0 的 10 个 S5→eligible 翻转可对账）。
 - 48 个已迁名与 310 个 import 48/48 命中；未迁 262 = **251 个机械**（215 implemented + 36 stub）+ **4 个 take_control 真阻塞**（locale/mesh 2 + SEH 2）+ **7 个 `fn == nullptr` SCOPE trap**。
-- 剩余 49 个回调 EA 的 16 个 S5 skip 首因全落在 **B1 的 6 个槽**（`GetLocaleInfoA` / `EnterCriticalSection` / `LeaveCriticalSection` / `SetEvent` / `InterlockedIncrement` / `InterlockedDecrement`）；同函数里还有首因之后才暴露的 Leave/SetEvent ⇒ B1 必须 6 槽整批，不能只迁 4 个首因槽。
-- 设计/清单（只读工作稿）：`.tmp/v13-c2/s5-analysis.md`、`.tmp/v13-c2/s5-slots.tsv`（稍后入库）。
+- 剩余 49 个回调 EA 的 16 个 S5 skip 首因全落在 **B1 的 6 个槽**（`GetLocaleInfoA` / `EnterCriticalSection` / `LeaveCriticalSection` / `SetEvent` / `InterlockedIncrement` / `InterlockedDecrement`）；同函数里还有首因之后才暴露的 Leave/SetEvent ⇒ B1 必须 6 槽整批。
+- 设计/清单：`.tmp/v13-c2/s5-analysis.md`、`.tmp/v13-c2/s5-slots.tsv`；独立设计复审：`.tmp/v13-c2/s5-design-review.md`（**GO-with-fixes，B1 可开工，无 NO-GO**）。
+- 复审核实 B1 六槽：全部 `add` / `Stdcall` / `fast=None` / 不 `take_control` / 不调 guest 回调 / 不依赖 `GuestCallStack`；D 壳与 U 体同走 `invokePrepared`，9 槽/ESP cleanup/`LastError`/EFLAGS 语义一致；`GetLocaleInfoA` 的 `LastError` 在 `ShimState`，不被 40 B 壳覆盖。
+- **157/349/24 是 T0 初始首因快照，不是总 S5 降幅**：至少 12 个 B1 根同函数还有非 B1 未迁槽（CloseHandle / ResetEvent / SetFilePointerEx 等），B1 后可能换首因；验收必须重探，⛔ 不写“下降 157”。
 
 ## 批次（建议实现顺序）
 
-- **B1** 6 槽（首因 157 根 / closure 9；含全部 16 回调 EA）；无依赖，先做。
-- **B2** 其余 implemented 首因槽 88（含 `PeekMessageA`、`EnumFontFamiliesExA`）；按模块/首因拆 2 提交（closure 74 指纹风险最大）。
-- **B4** 36 个 stub 槽；**B3** 121 个其余 implemented 槽（全槽完整性）；**B5a** 2 个生产者同步槽（依赖 P2/P4）；**B5b** 2 个 SEH 槽（等壳 SEH 出口设计）；**B6/C3** 7 个 SCOPE trap 槽 + 删清单。
+- **B1** 6 槽（T0 初始首因 157 / closure 9；含全部 16 回调 EA）；无依赖，先做；设计复审已 GO-with-fixes。
+- **B2** 其余 implemented 首因槽 88（含 `PeekMessageA`、`EnumFontFamiliesExA`）；至少按槽拆 2 提交，每提交重探（closure 74 只是初始快照）。
+- **B4** 36 个 stub 槽；**B3** 121 个其余 implemented 槽；**B5a** 2 个生产者同步槽（依赖 P2/P4）；**B5b** 2 个 SEH 槽（等壳 SEH 出口设计）；**B6/C3** 7 个 SCOPE trap 槽 + 删清单。
 
-## 父级已定边界
+## 父级已定边界（含复审修正）
 
-- **B6**：7 个 `fn == nullptr` 槽也入壳；壳 trap 必须点名 `module!name`（诊断保留），不保留显式例外。
+- **B1 scope**：只改 `shimShellMigrated` + 新夹具/CMake/tool；不改 producer/runtime、`protoDabiNeedsCpuReason`、`dabi-fsgs`、`fastShimFor` / 快速路径集合。
+- **B6**：7 个 `fn == nullptr` 槽也入壳；trap 的 **stderr** 点名 `module!name`；**不改 `stop_why`**（`trapUnimplemented` 固定写 `"unimplemented import"`，`tests/user32_window.cpp:939` 依赖）；`def == nullptr` 保留 `(lift)`。
 - **B5b**：等壳 SEH 出口设计，不阻塞 B1–B4；不改“SEH 仅退出路径 / 显式差异”既有裁决。
 - **快速路径**：不改 `fastShimFor`、`clock_direct_sites`、`peek_direct_imports` 的构造与生成期集合；D 覆盖扩大导致运行期 fast-leaf 计数变化按**读数**登记，不作断言；`timeGetTime` / `PeekMessageA` 不顺手改通用路径。
 - **22 MiB**：每批实测 `--verify-split`/max-part；超限停下交用户裁决，不静默放宽。
-- 已知文档偏差：`docs/03-emulator/residual-api/imports.md` 部分段落仍写 258+52 / 9 unimplemented（`D3DXFrameFind`/`D3DXComputeNormals` 已 `add`）；当前源码为 260 add / 43 stub / 7 unimplemented，实施时同步修正，不把旧数字当基线。
+- **文档/注释**：修 `docs/03-emulator/residual-api/imports.md` 的 258/43/9 与 `D3DXFrameFind` / `D3DXComputeNormals` 过时行（当前 260 add / 43 stub / 7 unimplemented）；`lift_iat.h` 头部过时判据 ④（“不写 guest 内存”）与 B1 批注；历史 `design-review.md:65` 等加时点注记；CTX 的 1003/329 / boot-240 / SAVE10 指纹 B1 后重登记（CTX 只在交接时重建）。
+- **夹具**：新增 `proto-shim-shell` 必须新建带 import 目录的合成 PE，**覆盖全部 6 槽**；不能用 `lift_shim_import` 的合成 `GenStructure` 或假 shim 绕过 PE 名字过滤；顶层无条件注册、缺 clang/node 时 77 skip。B1 前的红是**构建 `lift-proto-shim-shell` target 时生成器 S5 fail（非 0）**，不是 `ctest -R`；77 skip 不能当红证据。
+- C3 结构守卫（源码 `shimShellMigrated` / `--proto-dabi` 归零 + 生成期 `shim_shell_slots == import_slots`）；B6 测试断言 **stderr**；默认不加 mutation。`proto-shim-shell` 是构建期合同夹具（§10 三问答不全，按显式要求加）。
 
 ## 判据
 
-- 每批：全分量探针该批 S5 首因下降/归零、`eligible+skipped==requested`、无 WARNING；16 个回调 EA 中对应的不再以 S5 为首因；不写死 48/561/310 等当前数字进 test。
-- 守卫：新增 `proto-shim-shell` 合成夹具（B1 前 S5 fail 红 → 加槽后绿）；C3 结构守卫（源码 `shimShellMigrated`/`--proto-dabi` 归零 + 生成期 `shim_shell_slots == import_slots`）；B6 trap 点名测试；默认不加 mutation 条目。
-- 具名回归只跑改动面（`proto-shim-shell` / `lift-shim-outcome` / `sync-call` 等）；产品 ON 指纹在可构建时按具名 run 登记，不预设不变。
+- 每批：重探后该批槽不再作为首因；总 S5 按重探值记录（⛔ 不写 157/349/24 为降幅）；16 个回调 EA 中对应的不再以 S5 为首因；`eligible+skipped==requested`；无 WARNING；不写死 48/561/310 进 test。
+- 具名回归只跑改动面（`proto-shim-shell` / `lift-shim-outcome` / `sync-call` 等）；B1 后 9 个 closure 根可能变 D，ON 的 IR/`max-part`/boot-240/SAVE10 指纹在可构建时实测登记，不预设不变。
+- B1 红证据：`cmake --build <out> --target lift-proto-shim-shell` 非 0 且 stderr 含 `proto-dabi v13 S5: call site`；改后绿。
 
 ## 不做
 
