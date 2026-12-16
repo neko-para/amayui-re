@@ -93,7 +93,7 @@ namespace {
 //   （唯一一份：`runtime/x87_layout.h`）。
 //   提到 TU 顶部：`eaOf`（fs:/gs:）与 MMX/SSE 的向量读写都要用，而它们的定义在 x87 那一段之前。
 //   ★ U1：D 体没有 `%cpu` **形参**；fs/gs 基址走 `%host` → `HostCtx.cpu` → `X86`（同一组 kFsBase/kGsBase）。
-//   ★ C2-x87：D body 实际引用 `%cpu`（x87 / note_write / 段寄存器）时，`finalizeProtoV1` 按需
+//   ★ C2-x87 / C2-1：D body 实际引用 `%cpu`（x87 / note_write / 段寄存器 / Packed）时，`finalizeProtoV1` 按需
 //     从 `%host → HostCtx.cpu` 派生**局部** `%cpu`（`dabi_cpu_needed_`）；fs/gs 仍走两级取址，
 //     ⛔ 不依赖那个局部 `%cpu`。
 namespace x87l = lift::x87layout;
@@ -2414,16 +2414,10 @@ private:
             if (structure_.host_hook_eas.count(b.ea) != 0) return "host hook entry (@lift_host_hook)";
             if (structure_.plugin_init_eas.count(b.ea) != 0) return "plugin opcode init entry";
             for (const Insn& in : b.insns) {
-                // ★ P3.5（复审后新增）：**段寄存器读写仍归 out of scope**（形状门保留）——
-                //   `readRegValue` / `writeRegValue` 的 `RegClass::Seg` 分支走 `cpuGep()`（发 `%cpu`）；
-                //   D 体现在会按需派生局部 `%cpu`（`finalizeProtoV1`），但**段寄存器形状门仍保留**
-                //   （probe / skip 仍把它归为 out of scope；live-in/out 仍只有 9 槽）。
-                //   全闭包实测（U1 前）：`mov [mem], sreg` ⇒ `use of undefined value '%cpu'`。
-                for (int k = 0; k < 3; ++k) {
-                    const Operand& opn = in.ops[k];
-                    if (opn.kind == OpKind::Reg && regSpec(opn.reg).cls == RegClass::Seg)
-                        return "segment register access is out of scope";
-                }
+                // ★ C2-1：段寄存器**操作数**门已删 —— D 体的 `readRegValue` / `writeRegValue`
+                //   的 `RegClass::Seg` 分支走 `cpuGep()`，共用 x87 已落的按需 `%cpu` prelude
+                //   （`dabi_cpu_needed_` / `offsetof(HostCtx, cpu)`），读写的是活 `X86.seg`。
+                //   ⛔ 这里不得再按 `RegClass::Seg` 拒；1/2/4 字节内存大小门仍在 `unsupportedReasonOf`。
                 if (const char* why = protoDabiNeedsCpuReason(in, closure)) {
                     return std::string(why) + " @ insn 0x" + hexEa(in.ea);
                 }
@@ -11269,8 +11263,11 @@ void FnEmit::finalizeProtoV1() {
 //     HostCtx.cpu → X86` 派生局部 `%cpu`（`dabi_cpu_needed_`），复用 U 体发射器与
 //     `@lift_x87_sem`。⛔ 这里仍按"发射器会引用 `%cpu`"判形状，但 x87 的引用由 prelude 提供。
 //
+//   ★ C2-1：`Op::Packed` 与段寄存器**操作数**也不再在这里拒 —— D 状态访问由同一套按需 prelude
+//     （`cpuGep` → `noteDabiCpuUse()`）提供，读写活 `X86.xmm / X86.fpu / X86.seg`。
+//     `Op::Sse` 仍留给 C2-5（它还要 XMM state + 对齐 halt + mid-block invalidate）。
 //   判据 = 发射器对这条 insn 会引用 `%cpu`（逐条对照见 `.tmp/radical-aot/p2b-plan.md` §1.2）：
-//     `Op::Call`（lift_dyn / lift_cc / shim）· `Op::Sse` / `Op::Packed`（cpuGep kXmm/kRegs）·
+//     `Op::Call`（lift_dyn / lift_cc / shim）· `Op::Sse`（cpuGep kXmm）·
 //     停机类与 Div/Idiv/原子闸（`@lift_stop`）· rep 串操作（`@lift_rep_bulk`）。
 //     （`opIsX87` 已从本表移除；它的 `%cpu` 由 D 入口的按需 prelude 提供。）
 // =====================================================================================
@@ -11280,7 +11277,6 @@ static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure) {
         return nullptr;  // 闭包：D→D 或显式桥
     }
     if (in.op == Op::Sse) return "SSE";
-    if (in.op == Op::Packed) return "MMX/SSE packed";
     switch (in.op) {
         case Op::Hlt:
         case Op::Int3:
@@ -11319,7 +11315,9 @@ static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure) {
         return "rep string op";
     }
     // ★ U1：`fs:` / `gs:` 内存操作数不再拒 —— D 体 `eaOf` 的两级取址不引用 `%cpu`。
-    //   ⛔ 段寄存器**操作数**（`mov ax, fs`）仍由 `dabiUnsupportedReason` 的 `RegClass::Seg` 门拒；
+    // ★ C2-1：段寄存器**操作数**（`mov ax, fs` / `mov [mem], ss`）也不再拒 ——
+    //   `readRegValue` / `writeRegValue` 的 `RegClass::Seg` 分支走 `cpuGep()`，由 D 入口的
+    //   按需 prelude 提供 `%cpu`；读写活 `X86.seg`。
     //   ⛔ 1/2/4 字节内存大小门仍在 `unsupportedReasonOf`。
     return nullptr;
 }

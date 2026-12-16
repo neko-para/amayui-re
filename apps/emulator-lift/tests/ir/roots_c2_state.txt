@@ -1,0 +1,12 @@
+# C2-1 lifted fixture：合成 PE 的 4 个 root（D 状态访问：segment 读/写 + packed XMM/MMX）。
+#   · 0x401000 = mov word ptr [0x00403000], ss ; ret   （段寄存器写：值取活 X86.seg）
+#   · 0x401100 = mov ax, fs ; ret                     （段寄存器读：值取活 X86.seg）
+#   · 0x401200 = movd eax, xmm0 ; movd xmm1, eax ; ret （packed：读/写活 X86.xmm）
+#   · 0x401300 = movd eax, mm0 ; movd mm1, eax ; ret   （packed：读/写活 X86.fpu / MMX 槽）
+# 目的：给 `emulator-lift-gen --proto-dabi 0x401000,0x401100,0x401200,0x401300` 一个
+# D 体状态访问形状；root 列表 >1 ⇒ 进入 P2b closure（单 root 会走 P2a）。
+# ⛔ 不要删成单 root：单 root 走 P2a 检查，D 体状态访问不会按闭包路径生成。
+0x401000
+0x401100
+0x401200
+0x401300

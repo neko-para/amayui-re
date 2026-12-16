@@ -455,7 +455,7 @@ void usage() {
         "                        (`%%GuestRet @g_<EA>(ptr %%host, ptr %%mem, i32 %%ret_ea)` + a same-name legacy\n"
         "                        ABI wrapper). default 0 = off = byte-identical output; only single-entry /\n"
         "                        single-block / `ret`-terminated roots are accepted (else exit 1)\n"
-        "  --proto-dabi-skip-unsupported  P3.5: a selected-but-unsupported root (SSE / Packed /\n"
+        "  --proto-dabi-skip-unsupported  P3.5: a selected-but-unsupported root (SSE /\n"
         "                        shim page / host hook / plugin-init / multi-entry / non-ret ...) falls\n"
         "                        back to the plain thunk and is listed in a one-shot coverage report\n"
         "                        (`proto-dabi: specialized=N skipped=K`); default OFF = those shapes fail\n"

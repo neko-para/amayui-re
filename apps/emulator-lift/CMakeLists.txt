@@ -1735,6 +1735,59 @@ add_test(NAME proto-x87-lifted COMMAND lift-proto-x87-lifted)
 set_tests_properties(proto-x87-lifted PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
+# C2-1 lifted fixture：**生成物**的 D 体状态访问（segment 读/写 + packed XMM/MMX）。
+#   · 合成 PE（`tools/make-c2-state-pe.mjs`）有四个 root：
+#       `0x401000` = `mov word ptr [0x00403000], ss ; ret`（段寄存器写）；
+#       `0x401100` = `mov ax, fs ; ret`（段寄存器读）；
+#       `0x401200` = `movd eax, xmm0 ; movd xmm1, eax ; ret`（packed：XMM）；
+#       `0x401300` = `movd eax, mm0 ; movd mm1, eax ; ret`（packed：MMX）。
+#   · `lift-gen --proto-dabi 0x401000,0x401100,0x401200,0x401300` 生成四个 `@g_*`；测试体把
+#     `HostCtx.state.s / .x / .f` 设成陈旧哨兵、把活值放进 `X86.seg / .xmm / .fpu` ⇒ 段读/写与
+#     packed 读写都必须来自活 `X86`（补 boot-240 不能证明语义的缺口）。
+#   · 缺 clang / node 时链 `tests/ir/lift_c2_state_stub.cpp`，测试体自己 `LIFT_SKIP(77)`；
+#     `add_test` 在**最外层**（pure 档；不依赖游戏资产 / 安装树）。
+# ★ 本块必须在 `find_program(LIFT_IR_CLANG)` / `LIFT_IR_TARGET_FLAGS` 与
+#   `find_program(NODE_EXECUTABLE)` **之后**（与 fsgs / x87 夹具同一前提）。
+# =====================================================================================
+set(LIFT_C2_STATE_DIR "${CMAKE_CURRENT_BINARY_DIR}/aot")
+set(LIFT_C2_STATE_PE "${LIFT_C2_STATE_DIR}/c2_state_dabi.exe")
+set(LIFT_C2_STATE_LL "${LIFT_C2_STATE_DIR}/c2_state_dabi.ll")
+set(LIFT_C2_STATE_OBJ "${LIFT_C2_STATE_DIR}/c2_state_dabi.obj")
+if(LIFT_IR_CLANG AND NODE_EXECUTABLE)
+    add_custom_command(OUTPUT "${LIFT_C2_STATE_PE}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_C2_STATE_DIR}"
+        COMMAND ${NODE_EXECUTABLE} "${PROJECT_SOURCE_DIR}/../../tools/make-c2-state-pe.mjs" "${LIFT_C2_STATE_PE}"
+        DEPENDS "${PROJECT_SOURCE_DIR}/../../tools/make-c2-state-pe.mjs"
+        COMMENT "lift-proto-c2-state-lifted: synthetic PE (segment read/write + packed roots)")
+    add_custom_command(OUTPUT "${LIFT_C2_STATE_LL}"
+        COMMAND $<TARGET_FILE:emulator-lift-gen>
+                --exe "${LIFT_C2_STATE_PE}"
+                --roots "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_c2_state.txt"
+                --out "${LIFT_C2_STATE_LL}"
+                --no-close-calls --no-close-stores --no-close-data --no-close-jmptab
+                --proto-dabi 0x401000,0x401100,0x401200,0x401300
+                --gpr-ssa --gpr-ssa-join --tick-inline
+        DEPENDS emulator-lift-gen "${LIFT_C2_STATE_PE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_c2_state.txt"
+        COMMENT "lift-proto-c2-state-lifted: PE -> @g_401000/@g_401100/@g_401200/@g_401300 (--proto-dabi, P2b closure)")
+    add_custom_command(OUTPUT "${LIFT_C2_STATE_OBJ}"
+        COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module
+                -o "${LIFT_C2_STATE_OBJ}" "${LIFT_C2_STATE_LL}"
+        DEPENDS "${LIFT_C2_STATE_LL}"
+        COMMENT "lift-proto-c2-state-lifted: @g_401000/@g_401100/@g_401200/@g_401300 -> .obj (clang -c -O2)")
+    set(LIFT_C2_STATE_SRC "${LIFT_C2_STATE_OBJ}")
+    set(LIFT_C2_STATE_DEFINE LIFT_C2_STATE_LIFTED=1)
+else()
+    message(STATUS "lift-proto-c2-state-lifted: missing clang/node => link tests/ir/lift_c2_state_stub.cpp (test SKIPs 77)")
+    set(LIFT_C2_STATE_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_c2_state_stub.cpp")
+    set(LIFT_C2_STATE_DEFINE "")
+endif()
+add_executable(lift-proto-c2-state-lifted tests/proto_c2_state_lifted.cpp ${LIFT_C2_STATE_SRC})
+target_link_libraries(lift-proto-c2-state-lifted PRIVATE amayui-runtime)
+target_compile_definitions(lift-proto-c2-state-lifted PRIVATE ${LIFT_C2_STATE_DEFINE})
+add_test(NAME proto-c2-state-lifted COMMAND lift-proto-c2-state-lifted)
+set_tests_properties(proto-c2-state-lifted PROPERTIES SKIP_RETURN_CODE 77)
+
+# =====================================================================================
 # C2-S5 B1 lifted fixture：**生成物**的 6 个真实 kernel32 import 槽 → `%ShimOut` 薄壳。
 #   · 合成 PE（`tools/make-shim-pe.mjs`）有 6 个真实 import（KERNEL32.dll!GetLocaleInfoA /
 #     EnterCriticalSection / LeaveCriticalSection / SetEvent / InterlockedIncrement /

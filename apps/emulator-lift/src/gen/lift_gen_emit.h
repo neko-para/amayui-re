@@ -656,7 +656,7 @@ struct GenIrTarget {
     std::set<std::uint32_t> proto_dabi_eas;
     bool proto_dabi_closure = false;
     // ★ P3.5（`--proto-dabi-skip-unsupported`；CMake `LIFT_AOT_PROTO_DABI_SKIP`，**缺省 false**）：
-    //   被选中的 root 若形状不支持（SSE / Packed / shim 桩页块入口 / host hook 入口 /
+    //   被选中的 root 若形状不支持（SSE / shim 桩页块入口 / host hook 入口 /
     //   plugin-init 入口 / 非闭包的多 entry / 多 block / 非 `ret` 收尾 / intrinsic），
     //   **退回普通 thunk** 并记进覆盖报告 —— ⛔ 不再是整趟生成失败。
     //   false ⇒ 那些形状仍然 `fail()`（P2a / P2b 的既有语义与读数逐字不变）。

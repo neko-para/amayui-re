@@ -11,9 +11,11 @@
  *   （`HostCtx+52/56` = `HostCtx.state.s.fs_base/gs_base`，不是活镜像）。U 体仍走 `cpuGep(xoff)`。
  * - 段基址加到 EA 的加法仍必须是 i32（32 位回绕，与 `X86::eaOf` 逐位一致）。
  * - `protoDabiNeedsCpuReason` **不再**按 `seg_fs/seg_gs` 拒 fs:/gs 内存操作数（否则 234 根静默 skip）。
- * - 保留的门：`dabiUnsupportedReason` 的段寄存器**操作数**门（`RegClass::Seg`）与
- *   `unsupportedReasonOf` 的 1/2/4 字节内存大小门；`emitProtoBody` 的 fail 文案不再声称
+ * - 保留的门：`unsupportedReasonOf` 的 1/2/4 字节内存大小门；`emitProtoBody` 的 fail 文案不再声称
  *   `fs-gs` / `x87` 不支持。
+ * - ★ C2-1：删掉 `dabiUnsupportedReason` 的段寄存器**操作数**门（`RegClass::Seg`）与
+ *   `"segment register access is out of scope"` 文案；D 状态访问走 `%host → HostCtx.cpu → X86`
+ *   （x87 已落的共享 `%cpu` prelude / `dabi_cpu_needed_`），段寄存器读/写仍经 `cpuGep`。
  *
  * ⚠ 这是**源码形状**判据（按标识符与字面量），换写法能绕过；那是一次显式改写，不是静默回归。
  * 运行期语义由 `tests/proto_fsgs_lifted.cpp`（合成 PE CTest `proto-fsgs-lifted`）与 ON 生成物验证。
@@ -214,18 +216,20 @@ test('protoDabiNeedsCpuReason 不再拒 fs:/gs 内存操作数（gate 删除）'
   );
 });
 
-test('保留段寄存器操作数门与 1/2/4 字节内存大小门', () => {
-  // 段寄存器**操作数**（mov ax, fs）仍然拒绝：D 体的 readRegValue 走 cpuGep（无 %cpu）。
+test('D 状态访问走 %host → HostCtx.cpu / cpuGep（无段门），1/2/4 字节内存大小门保留', () => {
+  // ★ C2-1：段寄存器**操作数**（mov ax, fs / mov [mem], sreg）不再拒 —— D 体的 readRegValue /
+  //   writeRegValue 走 cpuGep，共用 x87 已落的按需 %cpu prelude（dabi_cpu_needed_ /
+  //   offsetof(HostCtx, cpu)）；⛔ 段门与旧返回文案不得回加。
   const dUnsupported = braceBody(code, 'std::string dabiUnsupportedReason(bool closure) const {');
-  assert.match(
+  assert.doesNotMatch(
     dUnsupported,
-    /regSpec\(opn\.reg\)\.cls == RegClass::Seg/,
-    'dabiUnsupportedReason 必须保留 RegClass::Seg 段寄存器操作数门',
+    /RegClass::Seg/,
+    'dabiUnsupportedReason 不得再有 RegClass::Seg 段寄存器操作数门（C2-1 已删）',
   );
-  assert.match(
+  assert.doesNotMatch(
     dUnsupported,
-    /return "segment register access is out of scope";/,
-    'dabiUnsupportedReason 必须保留段寄存器拒绝文案',
+    /segment register access is out of scope/,
+    'dabiUnsupportedReason 不得再有段寄存器拒绝文案（C2-1 已删）',
   );
   assert.match(
     dUnsupported,
