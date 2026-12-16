@@ -1365,6 +1365,11 @@ bool computeGprLiveness(const std::vector<GenComponent>& comps,
         if (b.insns.empty()) {
             esc = true;
             escape_term = true;
+        } else if (blockHasStopOp(b)) {
+            // ★ C2-x87（verifier 根因）：含停机 op 的块（含块尾 `Other`/`Invalid`）在发射器里
+            //   `emitStop` 早退，不再发声明后继边 ⇒ 与 genBlockEdges / buildSsaGraph 同源。
+            esc = true;
+            escape_term = true;
         } else if (!b.terminated) {
             resolve(b.insns.back().ea + b.insns.back().length, /*dynamic=*/false);
         } else {
@@ -1470,6 +1475,8 @@ bool computeGprLiveness(const std::vector<GenComponent>& comps,
         for (const auto& kv : block_of) {
             const auto cit = comp_of.find(kv.first);
             if (cit == comp_of.end()) continue;
+            // ★ C2-x87：含停机 op 的块不发声明边（与 buildSsaGraph / 发射器同源）。
+            if (blockHasStopOp(*kv.second)) continue;
             for (const GenEdge& e : genBlockEdges(*kv.second)) {
                 if (e.dynamic) continue;
                 if (cit->second->blocks.count(e.ea) == 0) continue;
@@ -1509,12 +1516,15 @@ bool computeGprLiveness(const std::vector<GenComponent>& comps,
         //   `free` 会放过一条"下游立刻在 join 处物化"的 store（净 0 / 菱形 +1）。
         std::map<std::uint32_t, std::set<std::uint32_t>> static_preds;
         for (const GenComponent& c : comps)
-            for (const auto& kv : c.blocks)
+            for (const auto& kv : c.blocks) {
+                // ★ C2-x87：含停机 op 的块不发声明边（与 buildSsaGraph / 发射器同源）。
+                if (blockHasStopOp(kv.second)) continue;
                 for (const GenEdge& e : genBlockEdges(kv.second)) {
                     if (e.dynamic) continue;
                     if (c.blocks.count(e.ea) == 0) continue;
                     static_preds[e.ea].insert(kv.first);
                 }
+            }
         auto singlePredOf = [&](std::uint32_t t, std::uint32_t p) {
             const auto it2 = static_preds.find(t);
             return it2 != static_preds.end() && it2->second.size() == 1 &&
@@ -3892,28 +3902,33 @@ void FnEmit::buildSsaGraph() {
     for (const auto& kv : comp_.blocks) {
         const std::uint32_t ea = kv.first;
         const GenBlock& b = kv.second;
-        for (const GenEdge& e : genBlockEdges(b)) {
-            if (e.dynamic) {
-                dynamic_src_.insert(ea);
-                continue;
+        // ★ C2-x87（verifier 根因）：含停机 op 的块在发射器里 `emitStop` 早退 ⇒ 不向 SSA 图
+        //   贡献 `genBlockEdges` 的声明边（否则目标块 phi 拿到幽灵前驱；`bb_4ECDED -> bb_4ECE14`
+        //   就是 `movlpd` = `Op::Other` 的块）。`stopped_mid_` 仍按下面的判据记。
+        if (!blockHasStopOp(b)) {
+            for (const GenEdge& e : genBlockEdges(b)) {
+                if (e.dynamic) {
+                    dynamic_src_.insert(ea);
+                    continue;
+                }
+                if (comp_.blocks.count(e.ea) == 0) {
+                    nonlocal_src_.insert(ea);
+                    continue;
+                }
+                succs_[ea].insert(e.ea);
+                preds_[e.ea].insert(ea);
             }
-            if (comp_.blocks.count(e.ea) == 0) {
-                nonlocal_src_.insert(ea);
-                continue;
-            }
-            succs_[ea].insert(e.ea);
-            preds_[e.ea].insert(ea);
-        }
-        // ★ B：D 体跳表 devirt 的 case 边。`genBlockEdges` 对非立即数 `Jmp` 只给 dynamic（默认
-        //   HANDOFF 边），但发射器对全 local 的 devirt 表会发 `switch` 直连 `%bb_<item>` ⇒ 这些
-        //   case 是**真实 SSA 边**，必须进 `preds_`（目标块 `emitProtoPhi` 的 incoming 要含它），
-        //   否则跨块值静默缺项。⛔ 不改 `genBlockEdges`（U 路径的 switch 边不在本轮改动面）。
-        if (dabi_ && !b.insns.empty() && b.insns.back().op == Op::Jmp &&
-            b.insns.back().op0().kind != OpKind::Imm) {
-            if (const std::vector<std::uint32_t>* cases = protoDevirtCases(b.insns.back().ea)) {
-                for (const std::uint32_t item : *cases) {
-                    succs_[ea].insert(item);
-                    preds_[item].insert(ea);
+            // ★ B：D 体跳表 devirt 的 case 边。`genBlockEdges` 对非立即数 `Jmp` 只给 dynamic（默认
+            //   HANDOFF 边），但发射器对全 local 的 devirt 表会发 `switch` 直连 `%bb_<item>` ⇒ 这些
+            //   case 是**真实 SSA 边**，必须进 `preds_`（目标块 `emitProtoPhi` 的 incoming 要含它），
+            //   否则跨块值静默缺项。⛔ 不改 `genBlockEdges`（U 路径的 switch 边不在本轮改动面）。
+            if (dabi_ && !b.insns.empty() && b.insns.back().op == Op::Jmp &&
+                b.insns.back().op0().kind != OpKind::Imm) {
+                if (const std::vector<std::uint32_t>* cases = protoDevirtCases(b.insns.back().ea)) {
+                    for (const std::uint32_t item : *cases) {
+                        succs_[ea].insert(item);
+                        preds_[item].insert(ea);
+                    }
                 }
             }
         }
