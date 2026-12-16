@@ -27,7 +27,8 @@ v13 目标态的「补覆盖」阶段：把 T0 全分量探针下的非例外 sk
 - **C2-4 done（`dd41d458`）**：atomic 门 closure-only + D gate/helper；全量 7,820/511、control 1,208/124；atomic 182/5→0（153/4 eligible + 29/1 S5）；实际 ON 只 +4 closure root；ON 1,208/124、max 24,315,508；U/`lift-atomic-inline` 不变。C2-5 SSE 7/2（C2-5 已落地）、C2-7 intrinsic 1（C2-7 已落地）。
 - **C2-5 done（`4f798565`）**：SSE 门 closure-only + D 对齐分支/helper/XMM/full-flag；全量 7,827/504、control 1,210/122；SSE 7/2→0 全 eligible；实际 ON 只 +2 closure root；ON 1,210/122、max 24,331,667；U/OFF 不变。C2-7 intrinsic 1、S5 493/116 仍 open。
 - **C2-7 done（`ad2cb2ca`）**：intrinsic `_memcpy` D 根入口（closure-only）；全量 7,828/503、control 1,211/121；intrinsic 1/1→0；ON 1,211/121、max 24,333,530；实际 ON +1 closure root；0x40CD10 目标 D 时 D→D。**C2-misc C2-1..7 全部落地并收口**；C2 parent 仍 doing，剩 S5 B2-B6/C1b-2+3；C2-8/C1b 入口未解锁。
-- **C2-S5 B1 done（`465a78c3`）**：六槽入壳；ON control `1,152/180`（S5 104）、全分量 `7,470/861`（S5 435）；ON max-part `23,826,809 B`；boot-240/SAVE10 指纹一致；ON 实际调用 B1 的 4/6 槽（另 2 个等 C3）。B2–B6 待。
+- **C2-S5 B1 done（`465a78c3`）**：六槽入壳；ON control `1,152/180`（S5 104）、全分量 `7,470/861`（S5 435）；ON max-part `23,826,809 B`；boot-240/SAVE10 指纹一致；ON 实际调用 B1 的 4/6 槽（另 2 个等 C3）。
+- **C2-S5 B2a done（`ddd68251`）**：44 槽入壳（B2 共 88，B2a 第一批）；全量 8,055/276（S5 266）、control 1,251/81（S5 76）；B2a 首因 269/55 中 227/40 eligible、42/15 仍 S5；ON 1,251/81、max 24,639,899、boot/SAVE 指纹一致、+40 closure root；`PeekMessageA`/`EnumFontFamiliesExA` ON 仅定义无调用点；B2b 余 44 槽、B3/B4/B5/B6 与 SEH 壳依赖仍 open。
 - **30 MiB cap**（`39c1b7cf`）：C2 每批仍实测 `--verify-split`；超限停下交用户。
 
 ## 判据（每类子节点各自收口）

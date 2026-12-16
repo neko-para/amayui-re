@@ -28,11 +28,12 @@ C1：Route C 的目标入口模型（host D entrance / entry 缩表 / 非 root e
 
 - **C2-8 已折入 C1b（2026-12-16）**：4 个 direct-call resume 根 `0x418B90`/`0x418CC0`/`0x4344A0`/`0x441DAD` 的返回 EA 为 `0x418C93`/`0x418E00`/`0x434702`/`0x441DB6`（只有 `0x418E00` 在 data-range，其余 3 个是跳表前 align）。⛔ 不做 data-range 特例、`GenStructure` 不加信号；按本单 e 规则把外部非 root / 外部 call resume 统一编译为 `@lift_entry_miss` 停站点。C1b-2+3 的 C2 闭合门只算 C2-1..7；合成夹具须覆盖 align-return（不只是表首 data-range）。
 
+- **C2-misc 收口 / S5 依赖（2026-12-16，long-horizon）**：C2-1..7 已全部落地并独立复审，`C2-misc` done（`43effb3b`）；C1b-2+3 的 C2-1..7 门已满足。但**最终目标入口表/生成/boot 仍被 C2-S5 B2-B6 阻塞**：当前 S5 266/76（B2a 后；B2b 余 44 槽、B3/B4/B5b/B6 与 B5b SEH 壳、B5a P2/P4 仍 open）。C1b-2+3 **未开始**；long-horizon 先推进 C2-S5 B2b/B3/B4 等，保持 C2-6 `loadReg` 当前值-or-fail / C1b 入口规则未动。B2a 已暴露 `EnumFontFamiliesExA` 非 Normal 需 B5b SEH 壳出口、`CreateThread` 异步 feeder 不是同步 continuation。
 - **C1b-1 落地 / §5.5 gate（2026-12-16）**：`6e666146` 新增 `lift_entry_policy.h`（4 U 例外、2 U-seh / 2 U-hook，单一来源）、`genHostDEntryName` / `genUEntryName` / `entryNameFor`、`lift-entry-model` pure CTest；`--c1a-audit`（全分量与 1,332 control）复算 `target.call.D.Local` 13 sites / 11 distinct **全部 self-root**、`local-non-root=0`（gate PASS）；`call-return→Dropped` 6 sites / 6 distinct；默认 OFF 产物逐字节不变；独立变更复审 ACCEPT-with-fixes（entry membership API 与 known key 已修）。读数：raw 全分量 7,320/1,011（target-D 7,318/1,009，`c254420d` 后；旧 7,322/1,009 为旧读数），control 1,144/188。C1b-2+3 需更新 `entry_model.cpp` 的 `genFunctionName` 旧形状断言并扩展 `lift-entry-model`。
 
 ## 阻塞 / 未决
 
-- 无 promotion 悬念。C1b-1 已 done / §5.5 gate PASS；C1b-2+3 待 C2-1..7 覆盖闭合 + 同批评审。最终生成/boot 仍依赖 C2 覆盖闭合（1,490 非例外 skip）；全分量 IR/split/30 MiB 上限未测（T0 只探针不发射）。
+- 无 promotion 悬念。C1b-1 已 done / §5.5 gate PASS；C2-misc C2-1..7 已收口，C1b-2+3 的 C2-1..7 门已满足；**最终生成/boot 仍依赖 C2-S5 B2-B6（当前 S5 266/76，B2a 后；B2b/B3/B4/B5b/B6 未完成）**。C1b-2+3 尚未开始；长程顺序先 S5 后目标切换。全分量 IR/split/30 MiB 尚未测目标形状。
 - C1a（diagnostic-only）已完成并独立复审 ACCEPT：`--c1a-audit` 只读诊断、默认 golden/`out/aot` 未变；旧 `candidates-uref=225` = 110 sites/13 distinct 非 root + 115 sites/50 distinct 未选中 root。C1a 报告勘误：51 回调 = 2 closure / 3 soft-jmptab / 46 soft-data（N 贡献 0）。
 
 ## 已决（2026-12-16）
