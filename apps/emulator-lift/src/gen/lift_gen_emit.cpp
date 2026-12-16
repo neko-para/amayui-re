@@ -2727,8 +2727,18 @@ private:
         int slot = 0;
     };
     std::vector<ProtoPhiFill> proto_phi_fills_;
+    // ★ C2-x87（verifier 根因）：回边 / self-edge 的 IR 源 label 在 phi 发射时可能还没登记
+    //   （EA 升序；x87 内联续接 label 是 `x87p_cont_*` 而不是 `bb_<p>`）。先记占位 token，全部块
+    //   发完后从 `edge_src_label_` 解析；缺失 / 多义 ⇒ 生成期硬错（⛔ 不再猜 `bb_<p>`）。
+    struct ProtoPhiLabelFill {
+        std::string token;
+        std::uint32_t block = 0;
+        std::uint32_t pred = 0;
+    };
+    std::vector<ProtoPhiLabelFill> proto_phi_label_fills_;
     // ★ 实际发过 proto phi 的块（根块必须有回边时必在其中；生成期守卫 `run()` 用它点名）。
     std::set<std::uint32_t> proto_phi_blocks_;
+    void resolveProtoPhiLabelTokens();
     void resolveProtoPhiTokens();
     // ★ P2b-3 / M2：本块写过哪些槽（bit i）。块内 `invalidateRegs()` **不清**它 —— 那正是
     //   "写过之后被清掉"的判据（review M2）；只有 `emitBlock` 的块首清。
@@ -3578,37 +3588,28 @@ void FnEmit::emitProtoPhi(std::uint32_t block_ea) {
     incoming.reserve(preds.size() + (is_root ? 1u : 0u));
     for (const std::uint32_t p : preds) {
         const auto hit = edge_src_label_.find(p);
-        if (hit == edge_src_label_.end() || hit->second.count(block_ea) == 0 ||
-            hit->second.at(block_ea).empty()) {
-            // ★ P2b-2：某些边（尾调用 / 内联续接）没有登记 IR 源 label。块的常规分支就是
-            //   `bb_<p>`；先用它，LLVM 的结构校验会在错的时候红。
-            // ★ P2b-3：前驱若以 `call` 收尾，D→D 的续接边在 `pd_d2d_ok_*` 块里
-            //   （**确定性 label**，见 `emitProtoCall`）⇒ 必须按那条边登记，
-            //   ⛔ 不能落回 `bb_<p>`（那个块以 `ret` 收尾，根本没有这条边）。
-            //   ★ S5a：非 D→D 的调用点只剩"壳（`pd_sh_ok_*`，自己登记 `edge_src_label_`）"与
-            //   "HANDOFF（本帧放弃，不产生续接块）"两条出口 ⇒ 这里不再为它猜 label。
-            std::string guess = "bb_" + hexEa(p);
-            const auto bit = comp_.blocks.find(p);
-            if (bit != comp_.blocks.end() && !bit->second.insns.empty()) {
-                const Insn& term = bit->second.insns.back();
-                if (term.op == Op::Call && term.ea + term.length == block_ea) {
-                    const Operand& op = term.op0();
-                    const std::uint32_t tgt = (op.kind == OpKind::Imm) ? genBranchTarget(term) : 0;
-                    if (tgt != 0 && ir_target_.proto_dabi_eas.count(tgt) != 0) {
-                        guess = "pd_d2d_ok_" + hexEa(p) + "_" + hexEa(block_ea);
-                    }
-                }
+        if (hit != edge_src_label_.end() && hit->second.count(block_ea) != 0 &&
+            !hit->second.at(block_ea).empty()) {
+            const std::set<std::string>& labs = hit->second.at(block_ea);
+            if (labs.size() != 1) {
+                fail("proto-dabi v1: bb_" + hexEa(block_ea) + " guest edge from bb_" + hexEa(p) +
+                     " has ambiguous IR source labels");
+                return;
             }
-            incoming.push_back(Incoming{p, guess});
+            incoming.push_back(Incoming{p, *labs.begin()});
             continue;
         }
-        const std::set<std::string>& labs = hit->second.at(block_ea);
-        if (labs.size() != 1) {
-            fail("proto-dabi v1: bb_" + hexEa(block_ea) + " guest edge from bb_" + hexEa(p) +
-                 " has ambiguous IR source labels");
-            return;
-        }
-        incoming.push_back(Incoming{p, *labs.begin()});
+        // ★ C2-x87（verifier 根因）：回边 / self-edge 的前驱在 EA 升序下还没发射（或本块的
+        //   自环出口还没发）⇒ IR 源 label 尚未登记。⛔ 不能猜 `bb_<p>`：x87 的 `x87Push`/
+        //   `x87Pop` 会把块出口放在 `x87p_cont_*`，调用续接在 `pd_d2d_ok_*`，其它内联序列也
+        //   可能是 `st_done_*` / `dv_done_*`。先记 token，全部块发完后由
+        //   `resolveProtoPhiLabelTokens()` 按真实 `edge_src_label_` 解析；缺失 / 多义 ⇒ fail。
+        ProtoPhiLabelFill f;
+        f.token = "$PDABI_PLABEL_" + hexEa(block_ea) + "_" + hexEa(p) + "$";
+        f.block = block_ea;
+        f.pred = p;
+        proto_phi_label_fills_.push_back(f);
+        incoming.push_back(Incoming{p, f.token});
     }
     // ★ 根块：`entry_pdabi:` 末尾的 `br label %bb_<root>` 是一条真实入边 ⇒ LLVM 要求 phi 的
     //   incoming **覆盖所有前驱**（含它）。值就是入口的 `%g_<root>_in` 抽取（`v1EntryValue`），
@@ -3637,6 +3638,38 @@ void FnEmit::emitProtoPhi(std::uint32_t block_ea) {
         reg_dirty_[s] = false;
     }
     proto_phi_blocks_.insert(block_ea);
+}
+
+// ★ C2-x87（verifier 根因）：把延迟 phi 的 **label** token 换成真实 IR 源 label（全部块发完后）。
+//   缺失 / 多义 ⇒ 生成期硬错（⛔ 不再落回 `bb_<p>` 猜）。与 `resolveProtoPhiTokens` 同一套
+//   “全部块发完后文本替换”纪律，但 token 前缀/结构独立（`$PDABI_PLABEL_`）。
+void FnEmit::resolveProtoPhiLabelTokens() {
+    if (proto_phi_label_fills_.empty()) return;
+    for (const ProtoPhiLabelFill& f : proto_phi_label_fills_) {
+        const auto hit = edge_src_label_.find(f.pred);
+        if (hit == edge_src_label_.end() || hit->second.count(f.block) == 0 ||
+            hit->second.at(f.block).empty()) {
+            fail("proto-dabi v1: bb_" + hexEa(f.block) + " guest edge from bb_" + hexEa(f.pred) +
+                 " has no recorded IR source label (deferred phi label)");
+            return;
+        }
+        const std::set<std::string>& labs = hit->second.at(f.block);
+        if (labs.size() != 1) {
+            std::string all;
+            for (const std::string& l : labs) all += (all.empty() ? "" : ", ") + l;
+            fail("proto-dabi v1: bb_" + hexEa(f.block) + " guest edge from bb_" + hexEa(f.pred) +
+                 " has ambiguous IR source labels (" + all + ")");
+            return;
+        }
+        const std::string label = *labs.begin();
+        std::size_t pos = 0;
+        while ((pos = body_.find(f.token, pos)) != std::string::npos) {
+            body_.replace(pos, f.token.size(), label);
+            pos += label.size();
+        }
+    }
+    if (body_.find("$PDABI_PLABEL_") != std::string::npos)
+        fail("proto-dabi v1: unresolved deferred phi label token");
 }
 
 // ★ P2b-3 / M2：把延迟 phi 的占位 token 换成前驱出口快照里的真实 SSA 名（文本替换，全部块发完后）。
@@ -11430,6 +11463,8 @@ std::string FnEmit::run() {
             // ★ P2b-3 / M2：延迟 phi 的 token 必须在插入 header / prelude **之前**替换掉
             //   （token 只出现在 specialized body 的块里 ⇒ 一定在 `v1_prelude_pos_` 之后，
             //   替换不会让已记录的插入点偏移）。
+            resolveProtoPhiLabelTokens();
+            if (failed_) return body_;
             resolveProtoPhiTokens();
             if (failed_) return body_;
             // ★ P2b-4：**跨分量 jcc / jmp 的一次性读数**（裁决依据，见 p2b4-plan §4）。
