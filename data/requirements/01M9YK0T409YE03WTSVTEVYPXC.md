@@ -30,6 +30,7 @@ v13 目标态的「补覆盖」阶段：把 T0 全分量探针下的非例外 sk
 - **C2-S5 B2b done（`642f3166`）**：B2 余 43 槽（排除 CreateFontIndirectA）；全量 8,198/133（S5 123）、control 1,275/57（S5 52）；B2 只余 CreateFontIndirectA 的 12/8 首因根；ON 1,275/57、max 24,796,317、boot/SAVE 指纹一致；B3/B4/B5b/B6 仍 open，B5b 壳 SEH 出口/B2 12 未决。
 - **C2-S5 B3 done（`373ad60f`）**：121 槽入壳（141→262）；全量 8,272/59（S5 49）、control 1,309/23（S5 18）；B3 首因 75/34→0（0x413DD0 转 B4）；ON 1,309/23、max 25,779,687；剩余 S5 B2 12/B4 31/B5b 4/B6 2；B5a 0（P2/P4）；B4/B5b/B6 仍 open。
 - **C2-S5 B4 done（`03abd911`）**：36 stub 槽入壳（262→298）；全量 8,303/28（S5 18）、control 1,317/15（S5 10）；B4 首因 31/8→0；ON 1,317/15、max 25,941,648；剩余 S5 B2 12/B5b 4/B6 2；B6 可独立做，B2/B5b 仍等壳 SEH 出口设计。
+- **C2-S5 B6 done（`7bfbeaef`）**：7 SCOPE trap 槽入壳（298→305）；shell trap stderr 点 `module!name`、`stop_why` 不变；新 `proto-shim-unimplemented-loud` 88 checks；全量 8,305/26（S5 16）、control 1,317/15（S5 10）；B6 首因 2→0；ON 1,317/15、max 25,941,248；剩余 S5 B2 12/B5b 4、B5a 0；C3 未做。B2/B5b 等壳 SEH 出口决定，C1b-2+3 仍不能开始。
 - **C2-S5 B1 done（`465a78c3`）**：六槽入壳；ON control `1,152/180`（S5 104）、全分量 `7,470/861`（S5 435）；ON max-part `23,826,809 B`；boot-240/SAVE10 指纹一致；ON 实际调用 B1 的 4/6 槽（另 2 个等 C3）。
 - **C2-S5 B2a done（`ddd68251`）**：44 槽入壳（B2 共 88，B2a 第一批）；全量 8,055/276（S5 266）、control 1,251/81（S5 76）；B2a 首因 269/55 中 227/40 eligible、42/15 仍 S5；ON 1,251/81、max 24,639,899、boot/SAVE 指纹一致、+40 closure root；`PeekMessageA`/`EnumFontFamiliesExA` ON 仅定义无调用点；B2b 余 44 槽、B3/B4/B5/B6 与 SEH 壳依赖仍 open。
 - **30 MiB cap**（`39c1b7cf`）：C2 每批仍实测 `--verify-split`；超限停下交用户。
