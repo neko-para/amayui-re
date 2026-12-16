@@ -373,7 +373,7 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //   `invokePrepared` ⇒ 9 槽 / ESP cleanup / `LastError` / EFLAGS 语义一致。写 guest 内存
     //   是**允许面**（同一个 `fn`；S0/S2 先例；见上方判据 ④ 的历史注记）。
     // ⚠ B1 只加这 6 个槽；B2a 的逐槽审计与入单见下；B2b 见再下方（B2 余 `CreateFontIndirectA`
-    //   因 B5b / 壳 SEH 出口未定而排除；B3 / B4 / B5 / B6 仍未做）。
+    //   因 B5b / 壳 SEH 出口未定而排除）；B3 见再下方（已另做）；B4 / B5 / B6 仍未做。
     if (m == "kernel32" && n == "getlocaleinfoa") return true;
     if (m == "kernel32" && n == "entercriticalsection") return true;
     if (m == "kernel32" && n == "leavecriticalsection") return true;
@@ -455,7 +455,7 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     //     它变 D，把 `EnumFontFamiliesExA` 的 `take_control` 非 Normal 出口（旧 fallback / 同步路
     //     Seh / Redirect / Bail）暴露在 D 体；壳的 status 3 当前翻成 HANDOFF，B5b 的 SEH 壳出口
     //     尚未定 ⇒ 等 B5b / 壳 SEH 设计后再做。⛔ 不“接受风险”、不改壳 SEH 出口、不按哨兵加旁路。
-    //   ⛔ 本批只加这 43 个槽；B2 余 `CreateFontIndirectA` / B3 / B4 / B5 / B6 不在本批。
+    //   ⛔ 本批只加这 43 个槽；B2 余 `CreateFontIndirectA` / B3 见下（已另做）/ B4 / B5 / B6 不在本批。
     if (m == "kernel32" && n == "widechartomultibyte") return true;
     if (m == "kernel32" && n == "virtualfree") return true;
     if (m == "kernel32" && n == "getlocaltime") return true;
@@ -499,6 +499,147 @@ inline bool shimShellMigrated(std::string_view module, std::string_view name) {
     if (m == "ole32" && n == "cocreateinstance") return true;
     if (m == "ole32" && n == "cotaskmemalloc") return true;
     if (m == "ole32" && n == "cotaskmemfree") return true;
+    // -----------------------------------------------------------------------------------
+    // ★ AOT v13 / C2-S5 B3（`REQ-01M9YK4RE57BMQ0KWMVCJY5J92`）：TSV `batch == B3` 的
+    //   **121 个其余 implemented 槽整批入壳**（`.tmp/v13-c2/s5-b3/b3-list.tsv`，121 个不同槽 /
+    //   0 重复；逐槽审计与清单见 `.tmp/v13-c2/s5-b3-impl.md`）。与 B1/B2a/B2b 同判据：
+    //   `add`（`fn != nullptr`）/ `Conv::Stdcall` / `fastShimFor` = None / 不在
+    //   `kTakeControlImports` / 不设 `call.take_control` / 不调 guest 回调 / 不依赖
+    //   `GuestCallStack`；写 guest 内存 / sret / `LastError` 由同一个 `fn` 与壳不拦截保证
+    //   （见上方判据 ④ 的历史注记）。
+    //   · `ResumeThread` 涉及 `audio->resumeFeeder()`（B2a 已登记的音频 feeder 异步 guest 上下文），
+    //     不是调用方 continuation；shim 自身不设 `take_control`、不用 `GuestCallStack`。
+    //   · `TerminateProcess` / D3DX 的 `d3dxTrap` / `d3dxResourceStop` 只置 `cpu.running=false`
+    //     （既有 Stop 出口），不 take_control（同 B2b 的 ExitProcess 口径）。
+    //   · `UnhandledExceptionFilter` 只返回 `EXCEPTION_EXECUTE_HANDLER`；`RegisterClassExA` /
+    //     `GetMessageA` / `TranslateMessage` / `WaitMessage` / `IsDialogMessageA` /
+    //     `PostThreadMessageA` / `MsgWaitForMultipleObjects` 只做窗口类 / 队列 / 宿主泵，
+    //     不回调 guest。
+    //   · 本批**不含** B5b（`RaiseException` / `RtlUnwind`）、`EnumFontFamiliesExA`（B2a）、
+    //     `EnumSystemLocalesA` / `D3DXLoadMeshHierarchyFromXInMemory`（B5a）、
+    //     `CreateFontIndirectA`（B2 剩余，等 B5b / 壳 SEH 出口）或 B4/B6 槽。
+    //   ⛔ 本批只加这 121 个槽；B2 余 `CreateFontIndirectA` / B4 / B5 / B6 不在本批。
+    if (m == "winmm" && n == "timebeginperiod") return true;
+    if (m == "winmm" && n == "timegetdevcaps") return true;
+    if (m == "winmm" && n == "mmioascend") return true;
+    if (m == "winmm" && n == "mmiodescend") return true;
+    if (m == "winmm" && n == "timeendperiod") return true;
+    if (m == "version" && n == "verqueryvaluea") return true;
+    if (m == "version" && n == "getfileversioninfoa") return true;
+    if (m == "version" && n == "getfileversioninfosizea") return true;
+    if (m == "d3dx9_43" && n == "d3dxcreateeffectfromresourcea") return true;
+    if (m == "d3dx9_43" && n == "d3dxcreatetexturefromfileinmemory") return true;
+    if (m == "d3dx9_43" && n == "d3dxmatrixtranslation") return true;
+    if (m == "d3dx9_43" && n == "d3dxmatrixrotationyawpitchroll") return true;
+    if (m == "d3dx9_43" && n == "d3dxmatrixscaling") return true;
+    if (m == "d3dx9_43" && n == "d3dxframefind") return true;
+    if (m == "d3dx9_43" && n == "d3dxcomputenormals") return true;
+    if (m == "d3dx9_43" && n == "d3dxloadsurfacefromsurface") return true;
+    if (m == "d3dx9_43" && n == "d3dxcreatetexture") return true;
+    if (m == "d3dx9_43" && n == "d3dxmatrixlookatlh") return true;
+    if (m == "d3dx9_43" && n == "d3dxvec3normalize") return true;
+    if (m == "d3dx9_43" && n == "d3dxmatrixperspectivefovlh") return true;
+    if (m == "d3dx9_43" && n == "d3dxmatrixrotationaxis") return true;
+    if (m == "d3dx9_43" && n == "d3dxmatrixdecompose") return true;
+    if (m == "d3dx9_43" && n == "d3dxcreatesprite") return true;
+    if (m == "d3dx9_43" && n == "d3dxmatrixortholh") return true;
+    if (m == "d3dx9_43" && n == "d3dxvec4transform") return true;
+    if (m == "d3dx9_43" && n == "d3dxmatrixmultiply") return true;
+    if (m == "d3d9" && n == "direct3dcreate9") return true;
+    if (m == "kernel32" && n == "getstringtypew") return true;
+    if (m == "kernel32" && n == "isvalidlocale") return true;
+    if (m == "kernel32" && n == "isvalidcodepage") return true;
+    if (m == "kernel32" && n == "getoemcp") return true;
+    if (m == "kernel32" && n == "getacp") return true;
+    if (m == "kernel32" && n == "getcpinfo") return true;
+    if (m == "kernel32" && n == "isprocessorfeaturepresent") return true;
+    if (m == "kernel32" && n == "isdebuggerpresent") return true;
+    if (m == "kernel32" && n == "unhandledexceptionfilter") return true;
+    if (m == "kernel32" && n == "terminateprocess") return true;
+    if (m == "kernel32" && n == "setlasterror") return true;
+    if (m == "kernel32" && n == "lcmapstringw") return true;
+    if (m == "kernel32" && n == "signalobjectandwait") return true;
+    if (m == "kernel32" && n == "setstdhandle") return true;
+    if (m == "kernel32" && n == "flushfilebuffers") return true;
+    if (m == "kernel32" && n == "getconsolemode") return true;
+    if (m == "kernel32" && n == "getconsolecp") return true;
+    if (m == "kernel32" && n == "getcurrentprocessid") return true;
+    if (m == "kernel32" && n == "queryperformancecounter") return true;
+    if (m == "kernel32" && n == "getfiletype") return true;
+    if (m == "kernel32" && n == "sethandlecount") return true;
+    if (m == "kernel32" && n == "findclose") return true;
+    if (m == "kernel32" && n == "findnextfilea") return true;
+    if (m == "kernel32" && n == "getcurrentdirectorya") return true;
+    if (m == "kernel32" && n == "waitforsingleobject") return true;
+    if (m == "kernel32" && n == "getcurrentthreadid") return true;
+    if (m == "kernel32" && n == "virtuallock") return true;
+    if (m == "kernel32" && n == "virtualalloc") return true;
+    if (m == "kernel32" && n == "getuserdefaultlcid") return true;
+    if (m == "kernel32" && n == "getsystemdefaultlcid") return true;
+    if (m == "kernel32" && n == "createdirectorya") return true;
+    if (m == "kernel32" && n == "lstrlena") return true;
+    if (m == "kernel32" && n == "createeventa") return true;
+    if (m == "kernel32" && n == "getcomputernamea") return true;
+    if (m == "kernel32" && n == "setfiletime") return true;
+    if (m == "kernel32" && n == "getfiletime") return true;
+    if (m == "kernel32" && n == "getmodulefilenamea") return true;
+    if (m == "kernel32" && n == "setthreadpriority") return true;
+    if (m == "kernel32" && n == "resumethread") return true;
+    if (m == "kernel32" && n == "gettempfilenamea") return true;
+    if (m == "kernel32" && n == "gettemppatha") return true;
+    if (m == "kernel32" && n == "getstartupinfoa") return true;
+    if (m == "kernel32" && n == "setcurrentdirectorya") return true;
+    if (m == "kernel32" && n == "createsemaphorea") return true;
+    if (m == "kernel32" && n == "getsystemtimeasfiletime") return true;
+    if (m == "kernel32" && n == "heapsetinformation") return true;
+    if (m == "kernel32" && n == "getcommandlinea") return true;
+    if (m == "kernel32" && n == "getthreadtimes") return true;
+    if (m == "kernel32" && n == "switchtothread") return true;
+    if (m == "kernel32" && n == "muldiv") return true;
+    if (m == "kernel32" && n == "duplicatehandle") return true;
+    if (m == "kernel32" && n == "getsysteminfo") return true;
+    if (m == "kernel32" && n == "releasesemaphore") return true;
+    if (m == "kernel32" && n == "getcurrentthread") return true;
+    if (m == "kernel32" && n == "getthreadpriority") return true;
+    if (m == "kernel32" && n == "getmodulehandlea") return true;
+    if (m == "kernel32" && n == "freeenvironmentstringsw") return true;
+    if (m == "kernel32" && n == "setthreadaffinitymask") return true;
+    if (m == "kernel32" && n == "getprocessaffinitymask") return true;
+    if (m == "kernel32" && n == "getversionexw") return true;
+    if (m == "kernel32" && n == "getstdhandle") return true;
+    if (m == "kernel32" && n == "interlockedpushentryslist") return true;
+    if (m == "user32" && n == "registerclassexa") return true;
+    if (m == "user32" && n == "getqueuestatus") return true;
+    if (m == "user32" && n == "registerwindowmessagea") return true;
+    if (m == "user32" && n == "msgwaitformultipleobjects") return true;
+    if (m == "user32" && n == "loadicona") return true;
+    if (m == "user32" && n == "getupdatergn") return true;
+    if (m == "user32" && n == "validatergn") return true;
+    if (m == "user32" && n == "postthreadmessagea") return true;
+    if (m == "user32" && n == "getmonitorinfoa") return true;
+    if (m == "user32" && n == "getmessagea") return true;
+    if (m == "user32" && n == "translatemessage") return true;
+    if (m == "user32" && n == "waitmessage") return true;
+    if (m == "user32" && n == "isdialogmessagea") return true;
+    if (m == "user32" && n == "getwindowrect") return true;
+    if (m == "gdi32" && n == "addfontmemresourceex") return true;
+    if (m == "gdi32" && n == "gettextextentpoint32a") return true;
+    if (m == "gdi32" && n == "ptinregion") return true;
+    if (m == "gdi32" && n == "removefontmemresourceex") return true;
+    if (m == "gdi32" && n == "deletedc") return true;
+    if (m == "gdi32" && n == "createica") return true;
+    if (m == "gdi32" && n == "getregiondata") return true;
+    if (m == "gdi32" && n == "getrgnbox") return true;
+    if (m == "gdi32" && n == "getstockobject") return true;
+    if (m == "gdi32" && n == "combinergn") return true;
+    if (m == "gdi32" && n == "setbkmode") return true;
+    if (m == "gdi32" && n == "textouta") return true;
+    if (m == "gdi32" && n == "settextcolor") return true;
+    if (m == "shell32" && n == "shgetspecialfolderpatha") return true;
+    if (m == "ole32" && n == "coaddrefserverprocess") return true;
+    if (m == "ole32" && n == "cofreeunusedlibraries") return true;
+    if (m == "shlwapi" && n == "pathremovefilespeca") return true;
+    if (m == "imagehlp" && n == "makesuredirectorypathexists") return true;
     return false;
 }
 
