@@ -7,13 +7,13 @@
  * - `FnEmit::eaOf` 的 fs/gs 分支：D 体（`dabi_`）必须走两级取址
  *   `%host` → `HostCtx.cpu`（偏移来源是 `offsetof(lift::proto::HostCtx, cpu)`，⛔ 裸 272）→
  *   `X86.fs_base/gs_base`（`x87l::kFsBase/kGsBase`）→ `load i32`；D 分支里**不得**出现 `cpuGep(` /
- *   `%cpu`（D 体没有 `%cpu`），也**不得**把 `%host` 直接按 52/56 取址
+ *   `%cpu`（fs/gs 不依赖 C2-x87 可能派生的局部 `%cpu`），也**不得**把 `%host` 直接按 52/56 取址
  *   （`HostCtx+52/56` = `HostCtx.state.s.fs_base/gs_base`，不是活镜像）。U 体仍走 `cpuGep(xoff)`。
  * - 段基址加到 EA 的加法仍必须是 i32（32 位回绕，与 `X86::eaOf` 逐位一致）。
  * - `protoDabiNeedsCpuReason` **不再**按 `seg_fs/seg_gs` 拒 fs:/gs 内存操作数（否则 234 根静默 skip）。
  * - 保留的门：`dabiUnsupportedReason` 的段寄存器**操作数**门（`RegClass::Seg`）与
  *   `unsupportedReasonOf` 的 1/2/4 字节内存大小门；`emitProtoBody` 的 fail 文案不再声称
- *   `fs-gs` 不支持。
+ *   `fs-gs` / `x87` 不支持。
  *
  * ⚠ 这是**源码形状**判据（按标识符与字面量），换写法能绕过；那是一次显式改写，不是静默回归。
  * 运行期语义由 `tests/proto_fsgs_lifted.cpp`（合成 PE CTest `proto-fsgs-lifted`）与 ON 生成物验证。
@@ -120,7 +120,7 @@ test('D 体 fs/gs base：%host → HostCtx.cpu（offsetof）→ X86.fs_base/gs_b
     'fs/gs 偏移必须来自 x87l::kFsBase / kGsBase',
   );
   const dAt = seg.indexOf('if (dabi_) {');
-  assert.notEqual(dAt, -1, 'fs/gs 分支必须有 dabi_ 分叉（D 体没有 %cpu）');
+  assert.notEqual(dAt, -1, 'fs/gs 分支必须有 dabi_ 分叉（D 体 fs/gs 走两级取址）');
   const d = braceAt(seg, dAt);
 
   // ① 常量来源：必须是 offsetof(lift::proto::HostCtx, cpu)，⛔ 裸 272。
@@ -167,8 +167,8 @@ test('D 体 fs/gs base：%host → HostCtx.cpu（offsetof）→ X86.fs_base/gs_b
     '两级取址次序必须是 %host GEP → load ptr → X86 GEP → load i32',
   );
 
-  // ③ ⛔ D 分支不得引用 %cpu / cpuGep（D 体作用域里没有 %cpu）。
-  assert.doesNotMatch(d, /cpuGep\(/, 'D 分支不得用 cpuGep（它发 %cpu，D 体没有 %cpu）');
+  // ③ ⛔ D 分支不得引用 %cpu / cpuGep（fs/gs 不依赖 C2-x87 可能派生的局部 %cpu）。
+  assert.doesNotMatch(d, /cpuGep\(/, 'D 分支不得用 cpuGep（fs/gs 两级取址不依赖局部 %cpu）');
   assert.doesNotMatch(d, /%cpu\b/, 'D 分支不得引用 %cpu');
 
   // ④ ⛔ 不得把 %host 直接按 52/56 取址（HostCtx+52/56 = 陈旧 canonical，不是 live X86）。
@@ -203,7 +203,8 @@ test('protoDabiNeedsCpuReason 不再拒 fs:/gs 内存操作数（gate 删除）'
     'static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure) {',
   );
   // 确认取到的是目标函数体（而不是前置声明之后别处的块）。
-  assert.match(needsCpu, /if \(opIsX87\(in\.op\)\) return "x87";/, '取到的不是 protoDabiNeedsCpuReason 函数体');
+  // ★ C2-x87：原定位锚 `if (opIsX87(in.op)) return "x87";` 已随 x87 门删除；改用函数内唯一的 SSE 行。
+  assert.match(needsCpu, /if \(in\.op == Op::Sse\) return "SSE";/, '取到的不是 protoDabiNeedsCpuReason 函数体');
   assert.doesNotMatch(needsCpu, /seg_fs|seg_gs/, 'protoDabiNeedsCpuReason 不得再按 seg_fs/seg_gs 拒 fs/gs');
   assert.doesNotMatch(needsCpu, /fs:\/gs|fs-gs/, 'protoDabiNeedsCpuReason 不得再有 fs:/gs 拒绝文案');
   assert.doesNotMatch(
@@ -246,12 +247,12 @@ test('保留段寄存器操作数门与 1/2/4 字节内存大小门', () => {
   );
 });
 
-test('emitProtoBody 的 fail 文案不再声称 fs-gs 不支持', () => {
+test('emitProtoBody 的 fail 文案不再声称 fs-gs / x87 不支持', () => {
   // 这两处 fail 是产品行为输出（哪些形状 needs full P2），不能留过时口径。
   assert.doesNotMatch(code, /guest call\/shim\/stop\/SSE\/fs-gs\/x87 is out of scope/);
   assert.equal(
-    (code.match(/guest call\/shim\/stop\/SSE\/x87 is out of scope /g) ?? []).length,
+    (code.match(/guest call\/shim\/stop\/SSE is out of scope /g) ?? []).length,
     2,
-    'emitProtoBody 的两处 fail 文案必须去掉 fs-gs（且仍覆盖 guest call/shim/stop/SSE/x87）',
+    'emitProtoBody 的两处 fail 文案必须去掉 fs-gs / x87（且仍覆盖 guest call/shim/stop/SSE）',
   );
 });

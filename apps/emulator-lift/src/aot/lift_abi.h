@@ -452,7 +452,7 @@ extern "C" void lift_proto_d2d_ok(void* host);
 //   ⛔ 这不是生产 ABI；正式 P2 的 `@in_stub_page` / `@shim_stub` / `@lift_dyn` 见 §3.7 / §4.2。
 extern "C" std::uint32_t lift_proto_in_stub_page(void* host, std::uint32_t ea);
 extern "C" std::uint32_t lift_proto_shim_stub(void* host, void* mem, std::uint32_t stub_ea);
-// ★ P2b-5：rep 快路径的 D-ABI 版本（闭包里没有 `%cpu`）—— canonical ↔ cpu 各 40 B，
+// ★ P2b-5：rep 快路径的 D-ABI 版本（D 闭包签名没有 `%cpu` 形参；局部 `%cpu` 只在按需 prelude 后存在）—— canonical ↔ cpu 各 40 B，
 //   闸门 / 执行仍是**唯一一份** `::lift_rep_bulk`；返回 true = 整段已搬完。
 extern "C" bool lift_proto_rep_bulk(void* host, std::uint32_t ea, std::uint32_t kind, std::uint32_t size);
 // ★ P2b-6：跨分量出口的真续接（`@lift_proto_step` mode 1 + 收口判定**都在 IR 里**；收口判据 =

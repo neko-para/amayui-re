@@ -1,0 +1,13 @@
+# C2-x87 lifted fixture：合成 PE 的 4 个 root。
+#   · 0x401000 = fld dword [0x403000] ; faddp st(1), st(0) ; fstp dword [0x403004] ;
+#                fnstsw ax ; ret   （inline x87）
+#   · 0x401100 = fsin ; ret          （x87 helper 族 ⇒ @lift_x87_sem）
+#   · 0x401200 = fld dword [0x403000] ; test ecx, ecx ; jnz 0x401200 ;
+#                fstp dword [0x403004] ; ret （循环 + x87 push；回边的 IR 出口 = x87p_cont_*）
+#   · 0x401300 = test eax, eax ; jz 0x401340 ; movlpd xmm0, [esp+4] ; jmp 0x401340 ; ret
+#                （停机块幽灵前驱：movlpd = Op::Other 让发射器早退，声明边不发射）
+# ⛔ 不要删成单 root：单 root 走 P2a 检查，x87 的 D body 形状不会按闭包路径生成。
+0x401000
+0x401100
+0x401200
+0x401300

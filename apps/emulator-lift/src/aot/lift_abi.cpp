@@ -1786,7 +1786,7 @@ GuestSyncResult callGuestSync(X86& cpu, const char* api, std::uint32_t callee,
     return out;
 }
 
-// ★ P2b-5：rep 快路径的 **D-ABI 版本**（v1 闭包里没有 `%cpu`）。与 `@lift_rep_bulk` 同一条
+// ★ P2b-5：rep 快路径的 **D-ABI 版本**（v1 闭包签名没有 `%cpu` 形参；局部 `%cpu` 只在按需 prelude 后存在）。与 `@lift_rep_bulk` 同一条
 //   `repBulkTry` 闸门 / 实现（⛔ 不复制第二套），只负责 canonical ↔ cpu 的同步：
 //     canonical `→ cpu` 40 B → `::lift_rep_bulk`（判 + 执行）→ `cpu → canonical` 40 B。
 //   ★ 为什么是 40 B 而不是 v14 的 2×268：本原型的 canonical 只有 40 B 是活镜像（同 ③ 的注记）；

@@ -1678,6 +1678,63 @@ add_test(NAME proto-fsgs-lifted COMMAND lift-proto-fsgs-lifted)
 set_tests_properties(proto-fsgs-lifted PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
+# C2-x87 lifted fixture：**生成物**的 D 体 x87（inline root + helper root）。
+#   · 合成 PE（`tools/make-x87-pe.mjs`）有四个 root：
+#       `0x401000` = `fld dword [0x403000] ; faddp st(1), st(0) ; fstp dword [0x403004] ;
+#                    fnstsw ax ; ret`（inline x87）；
+#       `0x401100` = `fsin ; ret`（helper 族 ⇒ `@lift_x87_sem(ptr %cpu, i32)`）。
+#   · `0x401200` = `fld dword [..] ; test ecx, ecx ; jnz 0x401200 ; fstp dword [..] ; ret`
+#     （循环 + x87 push；自环的 IR 出口落在 `x87p_cont_*`，守 proto-phi 的延迟 label）。
+#   · `0x401300` = `test eax, eax ; jz 0x401340 ; movlpd xmm0,[esp+4] ; jmp 0x401340 ; ret`
+#     （`movlpd` = `Op::Other` ⇒ emitStop 早退；声明的 jmp 边是幽灵，守 SSA preds_ 与发射器一致）。
+#   · `lift-gen --proto-dabi 0x401000,0x401100,0x401200,0x401300` 生成四个 `@g_*`；测试体
+#     把 `HostCtx.state.f` 设成陈旧哨兵、把活值放进 `cpu.fpu` ⇒ inline 的 `fstp` 结果 /
+#     `fnstsw ax` 写回 / helper 的 `fsin` 结果都必须来自活 `X86.fpu`（补 boot-240 不能
+#     证明语义的缺口）。
+#   · 缺 clang / node 时链 `tests/ir/lift_x87_stub.cpp`，测试体自己 `LIFT_SKIP(77)`；
+#     `add_test` 在**最外层**（pure 档；不依赖游戏资产 / 安装树）。
+# ★ 本块必须在 `find_program(LIFT_IR_CLANG)` / `LIFT_IR_TARGET_FLAGS` 与
+#   `find_program(NODE_EXECUTABLE)` **之后**（与 fsgs 夹具同一前提）。
+# =====================================================================================
+set(LIFT_X87_DIR "${CMAKE_CURRENT_BINARY_DIR}/aot")
+set(LIFT_X87_PE "${LIFT_X87_DIR}/x87_dabi.exe")
+set(LIFT_X87_LL "${LIFT_X87_DIR}/x87_dabi.ll")
+set(LIFT_X87_OBJ "${LIFT_X87_DIR}/x87_dabi.obj")
+if(LIFT_IR_CLANG AND NODE_EXECUTABLE)
+    add_custom_command(OUTPUT "${LIFT_X87_PE}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_X87_DIR}"
+        COMMAND ${NODE_EXECUTABLE} "${PROJECT_SOURCE_DIR}/../../tools/make-x87-pe.mjs" "${LIFT_X87_PE}"
+        DEPENDS "${PROJECT_SOURCE_DIR}/../../tools/make-x87-pe.mjs"
+        COMMENT "lift-proto-x87-lifted: synthetic PE (inline x87 @ 0x401000 + fsin @ 0x401100)")
+    add_custom_command(OUTPUT "${LIFT_X87_LL}"
+        COMMAND $<TARGET_FILE:emulator-lift-gen>
+                --exe "${LIFT_X87_PE}"
+                --roots "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_x87.txt"
+                --out "${LIFT_X87_LL}"
+                --no-close-calls --no-close-stores --no-close-data --no-close-jmptab
+                --proto-dabi 0x401000,0x401100,0x401200,0x401300
+                --gpr-ssa --gpr-ssa-join --tick-inline
+        DEPENDS emulator-lift-gen "${LIFT_X87_PE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_x87.txt"
+        COMMENT "lift-proto-x87-lifted: PE -> @g_401000/@g_401100 (--proto-dabi, P2b closure)")
+    add_custom_command(OUTPUT "${LIFT_X87_OBJ}"
+        COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module
+                -o "${LIFT_X87_OBJ}" "${LIFT_X87_LL}"
+        DEPENDS "${LIFT_X87_LL}"
+        COMMENT "lift-proto-x87-lifted: @g_401000/@g_401100 -> .obj (clang -c -O2)")
+    set(LIFT_X87_SRC "${LIFT_X87_OBJ}")
+    set(LIFT_X87_DEFINE LIFT_X87_LIFTED=1)
+else()
+    message(STATUS "lift-proto-x87-lifted: missing clang/node => link tests/ir/lift_x87_stub.cpp (test SKIPs 77)")
+    set(LIFT_X87_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_x87_stub.cpp")
+    set(LIFT_X87_DEFINE "")
+endif()
+add_executable(lift-proto-x87-lifted tests/proto_x87_lifted.cpp ${LIFT_X87_SRC})
+target_link_libraries(lift-proto-x87-lifted PRIVATE amayui-runtime)
+target_compile_definitions(lift-proto-x87-lifted PRIVATE ${LIFT_X87_DEFINE})
+add_test(NAME proto-x87-lifted COMMAND lift-proto-x87-lifted)
+set_tests_properties(proto-x87-lifted PROPERTIES SKIP_RETURN_CODE 77)
+
+# =====================================================================================
 # guest 原子 RMW 的 **inline + C2 闸** 的纯 IR 断言（`lift-atomic-inline`）
 # ★ 判据（红了意味着什么）：`tests/ir/ops_roots.txt` 里这些站点的生成 IR 里，原子 RMW
 #   必须是**内联**的（不出现 `call @lift_*` 形式的外挂），且 C2 闸只在该出现的地方出现。

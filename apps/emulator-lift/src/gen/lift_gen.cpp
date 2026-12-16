@@ -454,7 +454,7 @@ void usage() {
         "                        (`%%GuestRet @g_<EA>(ptr %%host, ptr %%mem, i32 %%ret_ea)` + a same-name legacy\n"
         "                        ABI wrapper). default 0 = off = byte-identical output; only single-entry /\n"
         "                        single-block / `ret`-terminated roots are accepted (else exit 1)\n"
-        "  --proto-dabi-skip-unsupported  P3.5: a selected-but-unsupported root (x87 / SSE /\n"
+        "  --proto-dabi-skip-unsupported  P3.5: a selected-but-unsupported root (SSE / Packed /\n"
         "                        shim page / host hook / plugin-init / multi-entry / non-ret ...) falls\n"
         "                        back to the plain thunk and is listed in a one-shot coverage report\n"
         "                        (`proto-dabi: specialized=N skipped=K`); default OFF = those shapes fail\n"
@@ -4292,7 +4292,6 @@ static std::string protoDabiSkipCategory(const std::string& reason) {
     if (has("S5/D")) return "S5/D resume";
     if (has("S1: shim-shell")) return "S5/S1 shim-shell resume";
     if (has("D-D site")) return "D-D canonical";
-    if (has("x87")) return "x87";
     if (has("div/idiv")) return "div/idiv";
     if (has("atomic RMW")) return "guest atomic RMW (C2 gate)";
     if (has("non-lock cmpxchg")) return "non-lock cmpxchg with memory destination";
@@ -4309,7 +4308,7 @@ static std::string protoDabiSkipCategory(const std::string& reason) {
     if (has("live-out value lost") || has("live-out payload lost")) return "live-out value lost";
     if (has("closure register value lost")) return "closure register value lost";
     if (has("proto-dabi tail") || has("tail transfer")) return "tail transfer";
-    if (has("guest call/shim/stop/SSE/x87")) return "guest call/shim/stop/SSE/x87 (generic)";
+    if (has("guest call/shim/stop/SSE")) return "guest call/shim/stop/SSE (generic)";
     if (has("proto-dabi rep")) return "rep string op";
     return "other";
 }
