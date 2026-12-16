@@ -53,7 +53,7 @@ roots=""
 max_frames=240
 time_limit=180
 hard_timeout=420
-split=8              # ★ LIFT_AOT_SPLIT；1 = 单份 `.ll`，N>1 = partNN（`--restore-off` 档恒为 8）
+split=16             # ★ LIFT_AOT_SPLIT；1 = 单份 `.ll`，N>1 = partNN（`--restore-off` 档恒为 16）
 stats=0
 skip_dabi=1          # ★ 1 = LIFT_AOT_PROTO_DABI_SKIP=ON（见 --skip 的说明）
 dabi_union=""        # ★ 空 = 纯根集；非空 = `-DLIFT_AOT_PROTO_DABI=<EA>` 与 `_FILE` 取并集（P3.5）
@@ -276,17 +276,17 @@ if [ "$mode" = "off" ]; then
         say "⚠ --restore-off 档忽略 --dabi-union $dabi_union（OFF 档必须把两个 DABI cache 都清空）"
         dabi_union=""
     fi
-    # ★ 产品档 = `LIFT_AOT_SPLIT=8`（与 M0/OFF 基线同一形状）⇒ ⛔ 不许被 `--split` 带偏。
-    if [ "$split" -ne 8 ]; then
-        say "⚠ --restore-off 档忽略 --split $split（产品档恒为 8）"
+    # ★ 产品档 = `LIFT_AOT_SPLIT=16`（与 M0/OFF 基线同一形状）⇒ ⛔ 不许被 `--split` 带偏。
+    if [ "$split" -ne 16 ]; then
+        say "⚠ --restore-off 档忽略 --split $split（产品档恒为 16）"
     fi
-    split=8
+    split=16
     emit roots_file ""
     emit roots_sha256 ""
     emit roots_count 0
     emit skip "n/a"
     emit dabi_union ""
-    cmake_args=("-DLIFT_AOT_PROTO_DABI=" "-DLIFT_AOT_PROTO_DABI_FILE=" "-DLIFT_AOT_PROTO_DABI_SKIP=OFF" "-DLIFT_AOT_SPLIT=8")
+    cmake_args=("-DLIFT_AOT_PROTO_DABI=" "-DLIFT_AOT_PROTO_DABI_FILE=" "-DLIFT_AOT_PROTO_DABI_SKIP=OFF" "-DLIFT_AOT_SPLIT=16")
     note_restore=1
 else
     roots_count=$(grep -c -E '^[[:space:]]*0[xX][0-9a-fA-F]+' "$roots" || true)

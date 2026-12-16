@@ -8,7 +8,7 @@
 
 ---
 
-> **2026-12-16 后续裁决/进度（父级，优先于下文旧句）**：C2-8（4 direct-call resume）已移出 C2-misc、折进本单 e 规则（外部非 root / 外部 call resume → `@lift_entry_miss` 停站点；不做 data-range 特例，`GenStructure` 不加信号）；C1b-2+3 的 C2 闭合门只算 C2-1..7。cap 已为 **30 MiB = 31,457,280 B**（`39c1b7cf`），split=8；下文 22 MiB 是历史。C2-x87 已落（`09ecdfb8` + 前置 `00083d14`/`fcadda5d`/`c254420d`），ON control 1144/188。**C1b-1 done（`6e666146`）**：Local gate PASS（13 sites / 11 distinct 全 self-root，`local-non-root=0`；6 Dropped）；raw 全分量 7,320/1,011（target-D 7,318/1,009；旧 7,322/1,009 是 `c254420d` 前读数）。C1b-2+3 仍等 C2-1..7 与同批评审。
+> **2026-12-16 后续裁决/进度（父级，优先于下文旧句）**：C2-8（4 direct-call resume）已移出 C2-misc、折进本单 e 规则（外部非 root / 外部 call resume → `@lift_entry_miss` 停站点；不做 data-range 特例，`GenStructure` 不加信号）；C1b-2+3 的 C2 闭合门只算 C2-1..7。cap 已为 **30 MiB = 31,457,280 B**（`39c1b7cf`）；split 默认后改为 **16**（2026-12-16 晚裁决，晚于本计划；下文 split=8 / 22 MiB 是历史）。C2-x87 已落（`09ecdfb8` + 前置 `00083d14`/`fcadda5d`/`c254420d`），ON control 1144/188。**C1b-1 done（`6e666146`）**：Local gate PASS（13 sites / 11 distinct 全 self-root，`local-non-root=0`；6 Dropped）；raw 全分量 7,320/1,011（target-D 7,318/1,009；旧 7,322/1,009 是 `c254420d` 前读数）。C1b-2+3 仍等 C2-1..7 与同批评审。
 
 ## 0. 输入、已核事实与历史读数
 
@@ -419,8 +419,8 @@ node --test ../../tools/test/lift-ud-gate.test.mjs \
 
 # C1b-4 / C2 闭合后（读 out/aot 的顶层 pure 用例；缺产物会 skip，C2 未闭合前不应期待绿）
 cmake --build out --target emulator-lift-aot-generated --parallel 4
-./out/emulator-lift-gen --verify-split out/aot --split 8
-./out/emulator-lift-gen --verify-ir-target out/aot --split 8 \
+./out/emulator-lift-gen --verify-split out/aot --split 16
+./out/emulator-lift-gen --verify-ir-target out/aot --split 16 \
   --ir-target-cpu x86-64 --ir-target-features +cmov,+cx8,+fxsr,+mmx,+sse,+sse2,+x87
 ./out/emulator-lift-gen --verify-host-hook out/aot
 ctest --test-dir out -R '^(lift-aot-split-manifest|lift-aot-ir-target-attrs|lift-closure-imm32|lift-gen-host-hook|lift-emit-edges|lift-s7-contagion)$' --output-on-failure
@@ -431,7 +431,7 @@ node ../../tools/mutate-check.mjs --match 'lift-emit-edges'
 
 说明：
 - `--verify-*` 和读取 `out/aot` 的 CTest 在没有目标生成物时会 skip（exit 0）；C2 未闭合时不要把它们当“绿”的证明。它们是顶层无条件 pure 档（§12.4），只是按 §18 的节奏不在每次改动都跑。
-- `--split 8` 是产品形状；不要用 split=1 验收（CTX §7）。
+- 产品形状按 `LIFT_AOT_SPLIT` 的当前默认（2026-12-16 晚裁为 **16**；下文历史 split=8 不再代表当前）；不要用 split=1 验收（CTX §7）。
 - 不跑 `pnpm test` / 全量 `ctest` / 全量 mutation；不跑 A/B（测量暂停）。
 - 新增 CTest 必须注册在顶层无条件（pure）；`lift-aot-ir-target-attrs` / `lift-closure-imm32` 等读取 `out/aot` 的用例注册位置/档位按现有，不改。
 - 既有 mutation 的 C1b 同步：`lift-aot-ir-target-attrs`（from/to 改新 host entry）、`lift-closure-imm32`（from 不变、guard 符号改）、`lift-emit-edges`（保 from/guard，测试保留本地边断言）、`lift-s7-contagion`（from 不变、guard 的 ON/OFF witness 重写后复核）。
@@ -454,7 +454,7 @@ node ../../tools/mutate-check.mjs --match 'lift-emit-edges'
 ### 5.2 22 MiB / split=8 / IR 体量
 
 - 目标全 D 会让 `emitProtoSupport` 发 8,327 个 `%g_*_in/_out` 类型、`@lookup_entry` 8,495 个 EA case（8,327 D + 168 U）、并给所有 D root 发 `@g_` thunk；support 固定在 part0。删除 old body / U 旧体 / 旧 wrapper 会省一些，但净大小未知（T0 未发射）。
-- 固定上限 30 MiB = 31,457,280 B（2026-12-16 用户裁决，`39c1b7cf`），split=8（`lift_gen.cpp` + `tests/cmake/lift_aot_split.cmake`）；C1b 不静默改 cap / split。超限由父级裁决（调 split/cap 需显式）。C2 闭合后先测 `--verify-split`/max-part，再 boot。
+- 固定上限 30 MiB = 31,457,280 B（2026-12-16 用户裁决，`39c1b7cf`）；split 默认由 8 改为 **16**（同日更晚裁决，`cmake/options.cmake`）。C1b 不静默改 cap / split。超限由父级裁决（调 split/cap 需显式）。C2 闭合后先测 `--verify-split`/max-part，再 boot。
 - U 例外 kind1 按 owner 分组可减少 support 文本，但不改变 8,495 个 case 值；仍是风险点。
 
 ### 5.3 anchor / 需求文本变更清单

@@ -342,10 +342,10 @@ ctest --test-dir out --output-on-failure
    出处：`defects.md#BUG-25`（1 处，字面量在桩页外）；对照：合成 EA `0x7FFEF004/008/010/014` 也是字面量，
    但**两臂各有一段 pump** 才没出事。
 3. **构建形状与输出默认档都是判据面，都要被断言。**
-   - IR 拆 8 份（clang 段 120.7 s → 21.6 s）**默认形状 = `split8 -c -O2 -flto`**。
+   - IR 分片（当前默认 16 份；8 份时实测 clang 段 120.7 s → 21.6 s）**默认形状 = `split16 -c -O2 -flto`**。
      ★ **2026-12-04 起 LTO 是唯一形状**：mac / win32 / linux 都是 `-c -O2 -flto`，不再有
      `LIFT_AOT_LTO` / `LIFT_AOT_LTO_ABI` 两个 option，`lift_abi.cpp` 恒编 bitcode；shape 恒带
-     `-lto-abi`（= `split8-O2-lto-abi`），启动打一行。`LIFT_AOT_LTO_RUNTIME` 是**唯一保留的
+     `-lto-abi`（= `split16-O2-lto-abi`），启动打一行。`LIFT_AOT_LTO_RUNTIME` 是**唯一保留的
      LTO 子开关**、默认 **OFF**（整个 runtime 含 shims 编 bitcode；实测只变大、无收益）。
      Linux 与 mac / win32 同形状，⛔ 不再有"未验证默认 OFF"分支 / 告警。
      configure 期 `FATAL_ERROR` 钉住：`LIFT_AOT_CLANG_FLAGS` 必须恰好 `-c -O2 -flto`，且拒
