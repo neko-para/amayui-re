@@ -69,6 +69,19 @@ std::string genUEntryName(std::uint32_t root);
 // 按 policy 选前缀：U 例外 root ⇒ `u_<root>`，其它 ⇒ `lift_d_<root>`。
 std::string entryNameFor(std::uint32_t owner_root);
 
+// ★ C1b-2+3：目标入口表行的**唯一来源**（`writeAotTable` / `writeAotPin` / `@lookup_entry` 同源）。
+//   D 分量只有 root 一行（表 fn = `@lift_d_<root>`）；U 例外组件每个 entry 一行（表 fn = `@u_<root>`）。
+struct AotEntryRow {
+    std::uint32_t ea = 0;
+    std::uint32_t owner_root = 0;
+    bool u_exception = false;
+};
+std::vector<AotEntryRow> buildAotEntryRows(const std::vector<GenComponent>& components);
+// 派发表（host 直接调用）的函数名：D root ⇒ `lift_d_<root>`，U entry ⇒ `u_<root>`。
+std::string aotTableEntryFunctionName(const AotEntryRow& row);
+// `@lookup_entry` 的 kind0/kind1 fn：D root ⇒ `g_<root>`（generic thunk），U entry ⇒ `u_<root>`。
+std::string aotLookupEntryFunctionName(const AotEntryRow& row);
+
 // 本轮不支持的 guest 指令（EA + op 名 + 原因）。**只剩 `llvm.trap`**：T1c 起"未实现的 op"
 // 一律走单指令宿主原语 `lift_one`（见 `lift_gen_emit.cpp` 的头注），所以这个清单为空是正常态；
 // 有内容 ⇒ 生成器内部不一致（控制转移掉进了默认路径）⇒ 退出码 3。
@@ -667,6 +680,12 @@ struct GenIrTarget {
     //   prologue，不写 .ll / pin / table**，随后退出。
     //   false ⇒ `emitBodies` / `emitModule*` 的既有路径与产物**逐字节不变**（⛔ 不要把这里接成 CMake 产品选择）。
     bool proto_dabi_probe_only = false;
+    // ★ C1b-2+3（2026-12-16）：**目标入口模式**（产品生成 = true；probe/audit = false）。
+    //   目标模式下 `emitBodies` 把 eff `proto_dabi_eas` 覆盖为**全部非 U 例外 component roots**
+    //   （policy 唯一来源）并强制 `proto_dabi_closure = true`；`--proto-dabi*` / selection 只作
+    //   probe/audit 对照，⛔ 不再决定产品 D 集（C3 才删 flag）。缺省 false = 旧 U ABI 形状
+    //   （直接调 API 的既有夹具 / probe 分类路径）。
+    bool proto_dabi_target_mode = false;
     // ★ 2026-12-14（D 体静态跨分量转移 / S2）：**静态环闸口**的站点集合。键 =
     //   `(源块 EA << 32) | 目标 EA`（`emitProtoTailTransfer` 的站点键，见 `lift_gen_emit.cpp`）。
     //   `emitBodies` 在发射前按"跨分量 jmp/jcc/fallthrough 的 D-root 目标边"算一次 SCC；

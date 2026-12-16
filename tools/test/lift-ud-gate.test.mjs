@@ -1,25 +1,19 @@
-/** @env pure @kind gate @why U 分量 in-frame 的 U→D 调用退回 `@lift_cc_<D-root>`（会经 `pd_go` 进 D 体并覆盖 U caller 的 in-frame 寄存器）或单 entry D 分量没有 `@lift_old_` 体 —— 两者在 ON 全闭包里都是崩溃级回归，而夹具没有 U→D 调用点、默认档抓不住 */
+/** @env pure @kind gate @why U 体 / D 体退回旧 ABI 符号（`@lift_cc_` / `@lift_old_` / `@lift_enter`）或 U→D 不走 `@lift_d_<root>` —— 目标入口模型被绕过，而默认夹具没有运行期断言能抓住 */
 /**
- * `apps/emulator-lift/src/gen/lift_gen_emit.cpp` 的 **U→D gate 源码形态守卫**
+ * `apps/emulator-lift/src/gen/lift_gen_emit.cpp` 的 **目标入口符号面 / U→D 源码形态守卫**
  * （纯文本，不构建、不跑 exe）。
  *
- * ## 它守什么
- * 父级裁决的不变量：**in-frame 的 U→D 调用必须执行 callee 的 U 体（`@lift_old_<root>`）；
- * 只有 trampoline 派发（派发表 root entry → `@lift_cc_<root>` 的 `pd_go`）才允许进 D 体。**
- * 今天的夹具 `tests/ir/roots_rep.txt` 两个 root 都是 D 分量、彼此没有调用（也没有 U→D
- * 调用点）⇒ 生成物形状里观察不到这条不变量。能红的检查只能是：
- * ① 发射器里的 `fail()`：U 分量要发 `@lift_cc_<D-root>` 时点名硬错（主判据）；
- * ② 这份源码形态守卫：①的判据与两处调用点真的接线（防止有人把 fail 留在那里、把 gate 改回
- *    `@lift_cc_`，或者把 U 体补全改回只发多 entry）。
- *
- * ## 改回 gate 时为什么它会红
- * - `uCallCallee` 的闭包分支被删成恒返 `genFunctionName` ⇒ 测试 2 的
- *   `name = "lift_old_" + hexEa(owner_root)` / `dabi_closure_` 断言红；
- * - 两个调用点绕过 helper 直发 `genFunctionName` ⇒ 测试 2 的"不许直发"断言红；
- * - `fail()` 自检被删 ⇒ 测试 2 的 `name.compare(0, 8, "lift_cc_")` + fail 文案断言红；
- * - `has_old_body_` / old-body 发射循环退回只看多 entry ⇒ 测试 1 红。
+ * ## 它守什么（C1b-2+3 目标形状）
+ * - **U→D**：U 例外 U 体的静态 call / tail call 到 D root 必须走 `@lift_d_<root>`；
+ *   U→U 走 `@u_<owner>`（`uCallCallee` 的唯一决策，⛔ 不再有 `@lift_old_` / `@lift_cc_` / 旧 gate）。
+ * - **旧符号不得再发射**：emitter 的字符串字面量里不再出现 `lift_cc_` / `lift_old_` / `lift_enter`；
+ *   也没有 `has_old_body_` / old-body 发射循环（D 分量只发 D body + host entry；U 例外发 `@u_`）。
+ * - **D 控制流内化**：`emitProtoContinuation` 把 D root → `emitProtoTailTransferDroot`、U 例外 →
+ *   `emitProtoTailTransferUref`、其余非本地目标 → `emitProtoEntryMissStop`（⛔ 不再一律 HANDOFF）。
+ * - **ILP**：`emitProtoThunk` / `emitProtoHostEntry` 仍覆盖 D root 的 `@g_` / `@lift_d_`；
+ *   D→U 真调用 `emitProtoCallGuest` 发 `@lift_call_guest` 且 fn 是 `@u_<owner>`。
  * ⚠ 这是**源码形状**判据（按标识符与字面量），换写法能绕过；那是一次显式改写，不是静默回归。
- * 它不判运行期（那要全闭包 ON 生成 + 跑，⛔ 本单不做）。
+ * 运行期 / IR 形状判据分别在 `lift-entry-abi` 与 `lift-entry-model`。
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -29,7 +23,7 @@ const ROOT = new URL('../../', import.meta.url);
 const EMIT = 'apps/emulator-lift/src/gen/lift_gen_emit.cpp';
 const source = fs.readFileSync(new URL(EMIT, ROOT), 'utf8');
 
-/** 只剥 `//` / 块注释（保留字符串字面量：下面的匹配要看到 fail 文案）。 */
+/** 只剥 `//` / 块注释（保留字符串字面量：下面的匹配要看到 IR 文本）。 */
 function stripComments(src) {
   let out = '';
   let i = 0;
@@ -104,55 +98,64 @@ function braceBody(text, signature) {
 
 const code = stripComments(source);
 
-test('U 体补全：闭包里每个 D 分量都发 @lift_old_（不再只发多 entry）', () => {
-  // 判据放宽到 dabi_ && dabi_closure_。
-  assert.ok(/has_old_body_\s*=\s*dabi_\s*&&\s*dabi_closure_\s*;/.test(code), 'has_old_body_ 必须放宽到 dabi_ && dabi_closure_');
-  assert.ok(
-    !/has_old_body_\s*=\s*dabi_\s*&&\s*dabi_closure_\s*&&\s*comp_\.entries\.size\(\)\s*>\s*1\s*;/.test(code),
-    'has_old_body_ 不许再按 comp_.entries.size() > 1 收窄',
-  );
+test('旧 ABI 符号不再发射：无 lift_cc_ / lift_old_ / lift_enter 字面量，无 old-body 发射循环', () => {
+  assert.equal((code.match(/lift_cc_/g) || []).length, 0, '⛔ emitter 仍发射 @lift_cc_');
+  assert.equal((code.match(/lift_old_/g) || []).length, 0, '⛔ emitter 仍发射 @lift_old_');
+  assert.equal((code.match(/lift_enter/g) || []).length, 0, '⛔ emitter 仍发射 @lift_enter');
+  assert.equal((code.match(/has_old_body_/g) || []).length, 0, '⛔ has_old_body_ 必须已删除');
   const bodies = braceBody(code, 'bool emitBodies(');
-  assert.match(bodies, /if\s*\(\s*closure_comp\s*\)\s*\{/, 'old body 发射循环必须对闭包里所有 D 分量发');
-  assert.doesNotMatch(
-    bodies,
-    /closure_comp\s*&&\s*comp\.entries\.size\(\)\s*>\s*1/,
-    'old body 发射循环不许再只看多 entry',
-  );
-  assert.match(bodies, /FnEmit old_emit\(/);
-  assert.match(bodies, /oldone\s*=\s*old_emit\.run\(\);/);
+  assert.doesNotMatch(bodies, /FnEmit old_emit\(/, '⛔ 不得再为闭包里的 D 分量发旧 ABI body');
 });
 
-test('U→D gate：U 体本体的 call / tail call 必须走 uCallCallee 且不直发 lift_cc', () => {
+test('uCallCallee：U→D 走 @lift_d_<root>，U→U 走 @u_<owner>，无旧 gate', () => {
   const helper = braceBody(code, 'std::string FnEmit::uCallCallee(');
-  // 判据：U 分量（!dabi_）+ 目标是 D 分量 root（target == owner_root 且 owner 在 D 选择集）。
-  assert.match(helper, /!dabi_/);
-  assert.match(helper, /target\s*==\s*owner_root/);
-  assert.match(helper, /ir_target_\.proto_dabi_eas\.count\(owner_root\)\s*!=\s*0/);
-  // 闭包档里改发 U 体（用全局闭包开关：U 分量的成员 dabi_closure_ 恒 false）。
-  assert.match(
-    helper,
-    /!dabi_\s*&&\s*d_root\s*&&\s*ir_target_\.proto_dabi_closure\s*\)\s*\n\s*name\s*=\s*"lift_old_"\s*\+\s*hexEa\(owner_root\)\s*;/,
-  );
-  assert.ok(!/\bdabi_closure_\b/.test(helper), 'uCallCallee 不许用本分量的 dabi_closure_（U 分量上恒 false）');
-  // 生成期自检：若仍要发 lift_cc_ 就点名 fail（防 gate 被改回 / 无 U 体时静默进 D 体）。
-  assert.match(helper, /name\.compare\(\s*0\s*,\s*8\s*,\s*"lift_cc_"\s*\)\s*==\s*0/);
-  assert.match(helper, /fail\("proto-dabi gate: U in-frame call\/tail call to D root 0x"/);
+  assert.match(helper, /isUExceptionRoot\(owner_root\)/);
+  assert.match(helper, /genUEntryName\(owner_root\)/);
+  assert.match(helper, /genHostDEntryName\(owner_root\)/);
+  assert.doesNotMatch(helper, /lift_old_/);
+  assert.doesNotMatch(helper, /lift_cc_/);
+  assert.doesNotMatch(helper, /proto_dabi_eas\.count\(owner_root\)/, '⛔ 旧 selection gate 已删除');
 
   const tail = braceBody(code, 'void FnEmit::emitTailCallTo(');
   assert.match(tail, /uCallCallee\(owner_root,\s*target\)/);
   assert.match(tail, /" = tail call i32 @"\s*\+\s*callee/);
-  assert.doesNotMatch(
-    tail,
-    /tail call i32 @"\s*\+\s*genFunctionName\(/,
-    'emitTailCallTo 不许直接发 genFunctionName（会绕过 gate）',
-  );
+  assert.doesNotMatch(tail, /tail call i32 @"\s*\+\s*genFunctionName\(/);
 
   const call = braceBody(code, 'void FnEmit::emitCall(');
   assert.match(call, /uCallCallee\(owner,\s*target\)/);
   assert.match(call, /" = call i32 @"\s*\+\s*callee/);
-  assert.doesNotMatch(
-    call,
-    /call i32 @"\s*\+\s*genFunctionName\(owner\)/,
-    'emitCall 的静态目标分支不许直接发 genFunctionName（会绕过 gate）',
-  );
+  assert.doesNotMatch(call, /call i32 @"\s*\+\s*genFunctionName\(owner\)/);
+});
+
+test('D 控制流内化：续接按 DRoot / UException / Boundary / 其余停站点分流', () => {
+  const cont = braceBody(code, 'void FnEmit::emitProtoContinuation(');
+  assert.match(cont, /ProtoTailKind::DRoot[\s\S]*?emitProtoTailTransferDroot\(/);
+  assert.match(cont, /ProtoTailKind::UException[\s\S]*?emitProtoTailTransferUref\(/);
+  assert.match(cont, /ProtoTailKind::Boundary[\s\S]*?emitProtoHandoff\(/);
+  assert.match(cont, /emitProtoEntryMissStop\(i32c\(ea\), 3\)/);
+  // D→U 真调用只对 U 例外 entry，fn 是 @u_<owner>。
+  const du = braceBody(code, 'void FnEmit::emitProtoCallGuest(');
+  assert.match(du, /isUExceptionRoot\(owner\)/);
+  assert.match(du, /genUEntryName\(owner\)/);
+  assert.match(du, /@lift_call_guest\(ptr %host, ptr %mem, ptr @/);
+  // D→D 尾转仍是 @g_<target>_s（D root 专用）；U ref 尾转只允许 U 例外 entry。
+  const dre = braceBody(code, 'void FnEmit::emitProtoTailTransferDroot(');
+  assert.match(dre, /"_out @g_" \+ hexEa\(target\) \+[\s\S]{0,80}"_s\(ptr %host, ptr %mem, i32 %ret_ea, %g_"/);
+  const ure = braceBody(code, 'void FnEmit::emitProtoTailTransferUref(');
+  assert.match(ure, /isUExceptionRoot\(owner\)/);
+  assert.match(ure, /genUEntryName\(owner\)/);
+  assert.doesNotMatch(ure, /@lift_cc_/);
+});
+
+test('目标模式字段与目标 D 集：emitBodies 覆盖 eff eas + closure，FnEmit 只在目标模式走 D 体', () => {
+  const bodies = braceBody(code, 'bool emitBodies(');
+  assert.match(bodies, /ir_target\.proto_dabi_target_mode/);
+  assert.match(bodies, /isUExceptionRoot\(comp\.root\)/);
+  assert.match(bodies, /eff_proto\.proto_dabi_eas = target_d;/);
+  assert.match(bodies, /eff_proto\.proto_dabi_closure = true;/);
+  const ctor = braceBody(code, 'FnEmit(');
+  assert.match(ctor, /ir_target_\.proto_dabi_target_mode \|\| probe_mode/);
+  assert.match(ctor, /!isUExceptionRoot\(comp\.root\)/);
+  // 旧 skip-unsupported 不得在目标模式把非例外分量降级成 U 体。
+  assert.match(ctor, /proto-dabi target coverage: /);
 });

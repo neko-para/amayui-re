@@ -1231,7 +1231,20 @@ extern "C" GuestOut lift_call_guest(void* host, void* mem, lift::LiftFn fn, std:
     // 出：拷 40 B（cpu → canonical，含 callee 最终 eip），与 OFF 的 `ret i32 next` 后现场一致。
     std::memcpy(&h.state, static_cast<const void*>(&cpu), sizeof(GuestRegs));
     GuestOut o{};
-    o.status = (next == ret_ea) ? 0u : kProtoHandoff;
+    // ★ C1b-2+3（M2/M4）：状态契约（D 调用点据此做 BAIL 匹配 / HANDOFF 上抛）：
+    //   next == ret_ea ⇒ status 0（正常返回）；
+    //   next == kSehDispatchEa（正数哨兵）⇒ HANDOFF + detail next（显式分支，⛔ 不能落进 BAIL）；
+    //   next 为负 ⇒ HANDOFF + detail next（halt / SEH 语义保持）；
+    //   其它非负且 != ret_ea ⇒ BAIL|next（target 在 status 低位）。
+    if (next == ret_ea) {
+        o.status = 0u;
+    } else if (next == kSehDispatchEa) {
+        o.status = kProtoHandoff;
+    } else if (static_cast<std::int32_t>(next) < 0) {
+        o.status = kProtoHandoff;
+    } else {
+        o.status = 0x80000000u | next;
+    }
     o.next = next;
     for (int s = 0; s < 8; ++s) o.r[s] = cpu.r[s];
     o.r[8] = cpu.eflags;
@@ -1871,13 +1884,25 @@ extern "C" void lift_proto_instr_hook(void* host) {
     ::lift_instr_hook(h.cpu);  // 只读契约：⛔ 不做任何同步（M45-4 判据 = canonical 逐字节相同）
 }
 
-// ★ `@lift_enter` 的 miss 臂：响亮停（`status=1` ⇒ wrapper 翻成 `kLiftHalt`）。
+// ★ C1b-2+3（M4）：D 控制流 / host entry 的未知 EA 停站点。点亮名 target EA + kind 文本，
+//   置 stop_kind = Trap，返回 `{1, target}`（本帧 status 1 结束）。
 extern "C" GuestRet lift_entry_miss(void* host, std::uint32_t target, std::uint32_t kind) {
     ProtoHost& h = *static_cast<ProtoHost*>(host);
     assert(h.cpu != nullptr);
-    h.cpu->running = false;
-    h.cpu->stop_why = "proto-dabi: @lookup_entry miss（原型只有一个 entry）";
-    (void)kind;
+    X86& cpu = *h.cpu;
+    static thread_local char buf[256];
+    const char* kind_text = "unknown";
+    switch (kind) {
+        case 2u: kind_text = "dynamic lookup miss"; break;
+        case 3u: kind_text = "static external / host-entry mismatch"; break;
+        default: kind_text = "entry target not callable"; break;
+    }
+    std::snprintf(buf, sizeof(buf),
+                  "proto-dabi: @lift_entry_miss target EA %08X (kind=%u: %s) ⇒ 响亮停（无本地调用机制）",
+                  target, kind, kind_text);
+    cpu.stop_why = buf;
+    cpu.stop_kind = HostStopKind::Trap;
+    cpu.running = false;
     return GuestRet{1u, target};
 }
 

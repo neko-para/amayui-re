@@ -673,6 +673,11 @@ add_test(NAME host-hook COMMAND lift-host-hook)
 add_executable(lift-proto-dabi tests/proto_dabi.cpp)
 target_link_libraries(lift-proto-dabi PRIVATE amayui-runtime)
 add_test(NAME proto-dabi COMMAND lift-proto-dabi)
+# ★ C1b-2+3：目标入口模型的 runtime ABI 夹具（`lift_call_guest` 状态契约 / `lift_entry_miss` 点名 /
+#   D→U→D 多层 BAIL / sync kind1 拒绝）。与 IR 形状夹具 `lift-entry-model` 分开落点。
+add_executable(lift-entry-abi tests/lift_entry_abi.cpp)
+target_link_libraries(lift-entry-abi PRIVATE amayui-runtime)
+add_test(NAME lift-entry-abi COMMAND lift-entry-abi)
 
 # ---- pure：**同步调用的 status 3 协议 + ④ 的文案分档**（S4b 批 3：⑤-1 + ④）-------------------
 # ★ 判据（红了意味着什么）见 `tests/sync_call.cpp` 的头注：

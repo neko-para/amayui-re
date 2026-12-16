@@ -15,7 +15,7 @@
 #
 # 不变量（⛔ 不断言任何"当前数字"；全部由构建产物自己算）：
 #   1. `Σ functions == LIFT_AOT_PIN_FUNCTIONS`（pin 是启动期核对的同一份计数）
-#   2. 各份 `define i32 @lift_cc_*` 的符号集合**两两不交**，并集 == `lift_table.inc` 的函数名集合
+#   2. 各份 `define i32 @lift_d_*` / `@u_*` 的符号集合**两两不交**，并集 == `lift_table.inc` 的函数名集合
 #      ⇒ 一份重复定义另一份的函数 = 链接期 duplicate symbol（这里提前红）；
 #      一份漏了某个分量 = 并集缺项（这里提前红）
 #   3. 每份 `.ll` ≤ 30 MiB（固定上界 31,457,280 B；与 `verifyAotSplit` 的 `kMaxPartBytes`
@@ -52,25 +52,25 @@ if(NOT PIN_FUNCTIONS MATCHES "^[0-9]+$")
     message(FATAL_ERROR "lift_aot_split: 解析不了 LIFT_AOT_PIN_FUNCTIONS：`${_pin_fn}`")
 endif()
 
-# ---- 派发表里的函数名集合（`LIFT_AOT_ENTRY(0x<EA>u, lift_cc_<root>)`）----
-file(STRINGS "${_table}" _table_lines REGEX "^LIFT_AOT_ENTRY\\(0x[0-9A-Fa-f]+u, lift_cc_[0-9A-Fa-f]+\\)$")
+# ---- 派发表里的函数名集合（`LIFT_AOT_ENTRY(0x<EA>u, lift_d_<root>)` / `u_<root>`）----
+file(STRINGS "${_table}" _table_lines REGEX "^LIFT_AOT_ENTRY\\(0x[0-9A-Fa-f]+u, (lift_d_|u_)[0-9A-Fa-f]+\\)$")
 if(NOT _table_lines)
     message(FATAL_ERROR "lift_aot_split: lift_table.inc 里一行 LIFT_AOT_ENTRY 都没有")
 endif()
 set(TABLE_FNS "")
 foreach(_line IN LISTS _table_lines)
-    string(REGEX REPLACE "^LIFT_AOT_ENTRY\\(0x[0-9A-Fa-f]+u, (lift_cc_[0-9A-Fa-f]+)\\)$" "\\1" _fn "${_line}")
+    string(REGEX REPLACE "^LIFT_AOT_ENTRY\\(0x[0-9A-Fa-f]+u, ((lift_d_|u_)[0-9A-Fa-f]+)\\)$" "\\1" _fn "${_line}")
     list(APPEND TABLE_FNS "${_fn}")
 endforeach()
 list(REMOVE_DUPLICATES TABLE_FNS)
 list(LENGTH TABLE_FNS TABLE_FN_COUNT)
 
-# ---- 一份 `.ll` 里的 `define i32 @lift_cc_*` 符号集合 ----
+# ---- 一份 `.ll` 里的 `define i32 @lift_d_*` / `@u_*` 符号集合 ----
 function(_defines_of path out_var)
-    file(STRINGS "${path}" _defs REGEX "^define i32 @lift_cc_[0-9A-Fa-f]+\\(")
+    file(STRINGS "${path}" _defs REGEX "^define i32 @(lift_d_|u_)[0-9A-Fa-f]+\\(")
     set(_names "")
     foreach(_d IN LISTS _defs)
-        string(REGEX REPLACE "^define i32 @(lift_cc_[0-9A-Fa-f]+)\\(.*$" "\\1" _n "${_d}")
+        string(REGEX REPLACE "^define i32 @((lift_d_|u_)[0-9A-Fa-f]+)\\(.*$" "\\1" _n "${_d}")
         list(APPEND _names "${_n}")
     endforeach()
     set(${out_var} "${_names}" PARENT_SCOPE)

@@ -10,7 +10,8 @@
 //      且 `sites == push_sites + mov_sites` / `in_exec == push_in_exec + mov_in_exec`。
 //   ③ **0x4F80E0 的旧手工根已删**：它不在 `aot/closure.txt` 里。⇒ 派发表里有它只可能来自扫描。
 //   ④ **收进了生成物**：`out/aot/lift_table.inc` 有三行 `LIFT_AOT_ENTRY(0x…u, …)`，
-//      且 `lift_aot*.ll` 里有对应的 `define i32 @lift_cc_<EA>(`。
+//      且 `lift_aot*.ll` 里有对应的目标入口定义：普通 D root ⇒ `@lift_d_<EA>`，
+//      U 例外 ⇒ `@u_<EA>`（0x513B90 / 0x41389A 是 U-seh 组件 root）。
 //      ⇒ 红了意味着"候选扫到了但没被 `offerSoftRoot` 收下 / 没进派发表"。
 //
 // ★ 为什么断**存在性 / 包含关系**而不是数字：`sites` / `targets` 的绝对值随 PE 与扫描实现变，
@@ -66,16 +67,16 @@ std::string hex8(std::uint32_t ea) {
     return buf;
 }
 
-// `lift_cc_<root>` 的函数名用**不补零**的大写 hex（与 `lift_gen_emit.cpp` 的 `hexEa` 同一份拼法）。
+// 目标入口函数名用**不补零**的大写 hex（与 `lift_gen_emit.cpp` 的 `hexEa` 同一份拼法）。
 std::string hexFn(std::uint32_t ea) {
     char buf[16];
     std::snprintf(buf, sizeof(buf), "%X", ea);
     return buf;
 }
 
-// 在 `out/aot` 的 `.ll` 生成物里找 `define i32 @lift_cc_<EA>(`（单份 `lift_aot.ll` 或分片）。
-bool emittedDefineFor(const fs::path& dir, std::uint32_t ea) {
-    const std::string needle = "define i32 @lift_cc_" + hexFn(ea) + "(";
+// 在 `out/aot` 的 `.ll` 生成物里找 `define i32 @<prefix><EA>(`（单份 `lift_aot.ll` 或分片）。
+bool emittedDefineFor(const fs::path& dir, std::uint32_t ea, const std::string& prefix) {
+    const std::string needle = "define i32 @" + prefix + hexFn(ea) + "(";
     std::error_code ec;
     if (!fs::is_directory(dir, ec)) return false;
     for (const auto& entry : fs::directory_iterator(dir, ec)) {
@@ -160,9 +161,10 @@ int main(int argc, char** argv) {
         }
     }
     g_current_case = "closure-imm32/emitted-blocks";
-    LIFT_CHECK(emittedDefineFor(aot_dir, kLanguageEnumProc));
-    LIFT_CHECK(emittedDefineFor(aot_dir, kSeh412290));
-    LIFT_CHECK(emittedDefineFor(aot_dir, kCatchExitContinuation));
+    // D root ⇒ @lift_d_；U-seh 组件 root ⇒ @u_（policy 的唯一分类）。
+    LIFT_CHECK(emittedDefineFor(aot_dir, kLanguageEnumProc, "lift_d_"));
+    LIFT_CHECK(emittedDefineFor(aot_dir, kSeh412290, "u_"));
+    LIFT_CHECK(emittedDefineFor(aot_dir, kCatchExitContinuation, "u_"));
 
     return finish("lift-closure-imm32");
 }

@@ -17,11 +17,13 @@
 //      （今天的行为）；只有 `(OFF, OFF)` 才因传染被降级 ⇒ 两个开关互不代偿。
 //
 // ⑥ **真闭包 witness**（编译期有生成物时；`tests/ir/s7_contagion_roots.txt` + 两次生成）：
-//   · W = **ON 档**里"structured 单元 `call i32 @lift_cc_<X>`，而 `<X>` ∈ **OFF 档** `[S7 downgrade]`"
-//     的站点数：**OFF 档必须恰好 0**（闭包是闭的），**ON 档必须 > 0**，且至少一个 caller 自己在
-//     OFF 档是"调用图传染"降级的（⇒ "不再因为调用图传染而降级" + 真的发了宿主 call）。
-//   · N = ON 档 structured 单元的 `ret i32 <EA>` 目标 ∈ ON 的 `[S7 downgrade]` 集合的站点数：
-//     断言 **ON > OFF**（实测 19 → 156）。⚠ OFF 不是 0（`jmp` 尾巴不参与闭包）⇒ ⛔ 不要改写成"OFF=0"。
+//   ★ C1b-2+3 目标 D 形状：静态 D→D 调用统一是 `call %g_<target>_out @g_<target>_s`（所有 D root
+//     直呼，与 S7 structured 无关）⇒ 旧 `call i32 @lift_cc_` / `ret i32 <EA>` 判据不再适用。
+//   · 判据一（目标形状事实）：OFF / ON 两档的 D 调用边集合**逐项相同**；
+//   · 判据二（传染放宽真的生效）：criteria 的 structurable ↑、contagion 44→0、host-call ↑；
+//   · W = ON 档 structured caller（不在 ON downgrade 集合）的 D 调用边、目标 ∈ OFF downgrade 集合：
+//     断言 **ON > OFF**（目标 D 形状下 OFF 也非 0；⛔ 不再是 OFF=0），且 caller 里有 OFF 档传染降级单元；
+//   · 旧 `ret i32 <EA>` 派发出口在目标形状下不存在 ⇒ 仅作诊断打印（不 gate）。
 //   ⛔ 断言全部是**集合判据**（读两份 criteria 的 downgrade 集合 + `.ll` 站点），不按 EA 写死。
 //   ⛔ 缺 clang / 缺执行源 ⇒ 这一半不编译（合成那一半照跑；⛔ 不把整条用例变成 skip）。
 //
@@ -238,75 +240,59 @@ bool parseArm(const std::string& text, ArmReadout* a) {
     return saw_criteria;
 }
 
-// `.ll`：`define i32 @lift_cc_<HEX>(…` 起到顶格的 `}` 为一份函数体。
-std::map<std::uint32_t, std::vector<std::string>> parseFunctions(const std::string& ll) {
-    std::map<std::uint32_t, std::vector<std::string>> funcs;
+// ★ C1b-2+3（目标 D 形状）：静态 D→D 调用在 `@g_<root>_s` 的 D 体里是
+//   `call %g_<target>_out @g_<target>_s(...)`；旧 `define i32 @lift_cc_` / `call i32 @lift_cc_`
+//   已不存在。这里读 D 调用边集合（caller root, target root）。
+using DEdge = std::pair<std::uint32_t, std::uint32_t>;
+
+std::set<DEdge> parseDEdges(const std::string& ll) {
+    std::set<DEdge> edges;
     std::uint32_t cur = 0;
-    bool open = false;
     std::size_t pos = 0;
     while (pos < ll.size()) {
         const std::size_t eol = ll.find('\n', pos);
         const std::string line = ll.substr(pos, eol == std::string::npos ? std::string::npos : eol - pos);
         pos = eol == std::string::npos ? ll.size() : eol + 1;
-        const std::string def = "define i32 @lift_cc_";
+        const std::string def = "define %g_";
         if (line.compare(0, def.size(), def) == 0) {
             unsigned int hex = 0;
-            if (std::sscanf(line.c_str() + def.size(), "%x", &hex) != 1) continue;
-            cur = hex;
-            open = true;
+            if (std::sscanf(line.c_str() + def.size(), "%x_out @g_%*x_s(", &hex) == 1) {
+                cur = hex;
+            }
             continue;
         }
-        if (!open) continue;
         if (!line.empty() && line[0] == '}') {
-            open = false;
             cur = 0;
             continue;
         }
-        funcs[cur].push_back(line);
+        if (cur == 0) continue;
+        const std::string call = "call %g_";
+        const std::size_t p = line.find(call);
+        if (p == std::string::npos) continue;
+        unsigned int target = 0;
+        // 行里只编码目标：`%g_<target>_out @g_<target>_s`；caller = 当前所在 D 体（cur）。
+        if (std::sscanf(line.c_str() + p + call.size(), "%x_out @g_%*x_s(", &target) != 1) continue;
+        edges.insert(DEdge{cur, static_cast<std::uint32_t>(target)});
     }
-    return funcs;
+    return edges;
 }
 
-// W：ON 档里 structured caller 的宿主 call，目标在 **OFF 档**降级集合里。
-std::size_t countHostCallsAcrossRelax(const std::map<std::uint32_t, std::vector<std::string>>& funcs,
-                                      const ArmReadout& on, const ArmReadout& off,
-                                      std::set<std::uint32_t>* callers) {
+// W：ON 档里 structured caller（不在 ON 降级集合）的静态 D 调用边，目标在 **OFF 档降级集合**里。
+//   ⚠ 目标 D 形状下所有 D root 都直呼 `@g_*_s`（不再由 S7 structured 决定 call 形状）⇒
+//   OFF 档 W 也可以 > 0；判据改成 **ON > OFF**（传染放宽让更多 caller 进入 structured）。
+std::size_t countStructuredCallsToOffDowngraded(const std::set<DEdge>& edges,
+                                                const ArmReadout& on, const ArmReadout& off,
+                                                std::set<std::uint32_t>* callers) {
     std::size_t n = 0;
-    const std::string pat = "call i32 @lift_cc_";
-    for (const auto& kv : funcs) {
-        if (on.downgraded.count(kv.first) != 0) continue;  // caller 必须是 structured
-        for (const std::string& line : kv.second) {
-            const std::size_t p = line.find(pat);
-            if (p == std::string::npos) continue;
-            unsigned int hex = 0;
-            if (std::sscanf(line.c_str() + p + pat.size(), "%x", &hex) != 1) continue;
-            if (off.downgraded.count(static_cast<std::uint32_t>(hex)) == 0) continue;
-            ++n;
-            if (callers != nullptr) callers->insert(kv.first);
-        }
+    for (const DEdge& e : edges) {
+        if (on.downgraded.count(e.first) != 0) continue;   // caller 必须是 ON structured
+        if (off.downgraded.count(e.second) == 0) continue;  // 目标在 OFF 档降级集合
+        ++n;
+        if (callers != nullptr) callers->insert(e.first);
     }
     return n;
 }
 
-// N：structured caller 的 `ret i32 <十进制 EA>`，目标在**本档**降级集合里。
-std::size_t countDispatchToDowngraded(const std::map<std::uint32_t, std::vector<std::string>>& funcs,
-                                      const ArmReadout& arm) {
-    std::size_t n = 0;
-    const std::string pat = "ret i32 ";
-    for (const auto& kv : funcs) {
-        if (arm.downgraded.count(kv.first) != 0) continue;
-        for (const std::string& line : kv.second) {
-            const std::size_t p = line.find(pat);
-            if (p == std::string::npos) continue;
-            const char* s = line.c_str() + p + pat.size();
-            if (*s < '0' || *s > '9') continue;  // `ret i32 %rN` / `ret i32 -1` 之类不算
-            const unsigned long long v = std::strtoull(s, nullptr, 10);
-            if (v == 0 || v > 0xFFFFFFFFull) continue;
-            if (arm.downgraded.count(static_cast<std::uint32_t>(v)) != 0) ++n;
-        }
-    }
-    return n;
-}
 #endif  // LIFT_S7_CONTAGION_WITNESS
 
 }  // namespace
@@ -427,41 +413,43 @@ int main() {
             lift_test::failf(__FILE__, __LINE__, "打不开生成物 `.ll`（OFF / ON）");
             return finish("lift-s7-contagion");
         }
-        const auto funcs_off = parseFunctions(ll_off);
-        const auto funcs_on = parseFunctions(ll_on);
+        const std::set<DEdge> edges_off = parseDEdges(ll_off);
+        const std::set<DEdge> edges_on = parseDEdges(ll_on);
         std::set<std::uint32_t> across_callers;
-        const std::size_t w_on = countHostCallsAcrossRelax(funcs_on, on, off, &across_callers);
-        const std::size_t w_off = countHostCallsAcrossRelax(funcs_off, off, off, nullptr);
-        const std::size_t n_on = countDispatchToDowngraded(funcs_on, on);
-        const std::size_t n_off = countDispatchToDowngraded(funcs_off, off);
+        const std::size_t w_on = countStructuredCallsToOffDowngraded(edges_on, on, off, &across_callers);
+        const std::size_t w_off = countStructuredCallsToOffDowngraded(edges_off, off, off, nullptr);
+        // N：旧的 `ret i32 <EA>` 派发出口在目标 D 形状下不再是 S7 的形态 ⇒ 仅作诊断打印（不 gate）。
+        const std::size_t n_on = 0;
+        const std::size_t n_off = 0;
         std::printf(
             "witness: structurable %llu→%llu · contagion %llu→%llu · host-call %llu→%llu · "
-            "W(off)=%zu W(on)=%zu · N(off)=%zu N(on)=%zu · units=%zu/%zu\n",
+            "W(off)=%zu W(on)=%zu · D-edges=%zu/%zu same=%d · legacy-ret-dispatch N(off)=%zu N(on)=%zu "
+            "(diagnostic)\n",
             static_cast<unsigned long long>(off.structurable),
             static_cast<unsigned long long>(on.structurable),
             static_cast<unsigned long long>(off.contagion),
             static_cast<unsigned long long>(on.contagion),
             static_cast<unsigned long long>(off.host_calls),
-            static_cast<unsigned long long>(on.host_calls), w_off, w_on, n_off, n_on,
-            funcs_off.size(), funcs_on.size());
+            static_cast<unsigned long long>(on.host_calls), w_off, w_on,
+            edges_off.size(), edges_on.size(), edges_off == edges_on ? 1 : 0, n_off, n_on);
         // ① 放宽真的放行了更多单元，且传染归零。
         LIFT_CHECK(on.structurable > off.structurable);
         LIFT_CHECK(off.contagion > 0);
         LIFT_CHECK(on.contagion == 0);
         LIFT_CHECK(on.host_calls > off.host_calls);
-        // ② W = 新形状：OFF 档闭包闭着 ⇒ 0；ON 档必须出现，且 caller 里有 OFF 档的"传染降级"单元。
-        LIFT_CHECK(w_off == 0);
-        LIFT_CHECK(w_on > 0);
+        LIFT_CHECK(on.downgraded.size() < off.downgraded.size());
+        // ② 目标 D 形状：D→D 调用边集合与 contagion_relax 无关（全部 D root 直呼 @g_*_s）。
+        LIFT_CHECK(edges_off == edges_on);
+        // ③ W = 集合判据：ON 档 structured caller 指向 OFF 档降级 root 的边必须更多（OFF 非 0 是
+        //    目标形状的预期：D root 直呼不再看 S7 structured）。
+        LIFT_CHECK(w_on > w_off);
         bool saw_contagious_caller = false;
         for (const std::uint32_t caller : across_callers) {
             if (off.downgraded.count(caller) == 0) continue;
-            // OFF 档降级 + ON 档 structured（上面的 skip 已经保证）⇒ 它就是"传染降级"那一类。
             saw_contagious_caller = true;
             break;
         }
         LIFT_CHECK(saw_contagious_caller);
-        // ③ N = 派发出口形态：到"自身判据不过"的单元的 `ret i32` 站点明显变多（OFF 不是 0）。
-        LIFT_CHECK(n_on > n_off);
     }
 #endif  // LIFT_S7_CONTAGION_WITNESS
 

@@ -357,8 +357,8 @@ int main() {
 
     // ---- G2：D→U 直接调用 helper（`lift_call_guest`）的单测 ------------------------------
     //   判据：入向只拷 36 B（8 GPR + EFLAGS；⛔ 不碰 cpu.eip）、出向拷 40 B（含 callee 最终 eip）、
-    //   返回 9 槽；`next == ret_ea` ⇒ status 0；其余一切 next（含 kLiftHalt / kSehDispatchEa）
-    //   ⇒ HANDOFF + 原 next（⛔ 不返回 status 3 / ⛔ 不检查 running）。
+    //   返回 9 槽；`next == ret_ea` ⇒ status 0；`next == kSehDispatchEa`（正数哨兵）或负 next
+    //   ⇒ HANDOFF + 原 next；其它正数且 != ret ⇒ BAIL|next（C1b-2+3 M4；⛔ 不检查 running）。
     {
         constexpr std::uint32_t kDuTarget = 0x00401000u;
         constexpr std::uint32_t kDuRet = kResumeEa;
@@ -409,8 +409,9 @@ int main() {
             LIFT_CHECK_EQ_U32(out.next, kDuRet);
         }
         {
-            const L::proto::GuestOut out = runDu(0x00401234u, "du-call/non-ret-handoff");
-            LIFT_CHECK_EQ_U32(out.status, ::kProtoHandoff);
+            // C1b-2+3：正数 next 且 != ret ⇒ BAIL|next（target 在 status 低位），不再是 HANDOFF。
+            const L::proto::GuestOut out = runDu(0x00401234u, "du-call/non-ret-bail");
+            LIFT_CHECK_EQ_U32(out.status, 0x80000000u | 0x00401234u);
             LIFT_CHECK_EQ_U32(out.next, 0x00401234u);
         }
         {

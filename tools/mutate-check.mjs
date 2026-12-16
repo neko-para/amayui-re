@@ -3061,16 +3061,16 @@ const MUTATIONS = [
   {
     file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
     from:
-      '    put("define i32 @" + genFunctionName(comp_.root) + "(ptr %cpu, ptr %mem, i32 %ea)" +\n' +
+      '    put("define i32 @" + genHostDEntryName(root) + "(ptr %cpu, ptr %mem, i32 %ea)" +\n' +
       '        (ir_target_.empty() ? "" : " #0") + " {\\n");',
     to:
-      '    put("define i32 @" + genFunctionName(comp_.root) + "(ptr %cpu, ptr %mem, i32 %ea)" +\n' +
+      '    put("define i32 @" + genHostDEntryName(root) + "(ptr %cpu, ptr %mem, i32 %ea)" +\n' +
       '        (ir_target_.empty() ? "" : "") + " {\\n");  // 变异：define 行不再挂 #0',
     guard: 'ctest:lift-aot-ir-target-attrs',
     ctest: 'lift-aot-ir-target-attrs',
     buildDir: 'apps/emulator-lift/out',
     what:
-      '`define i32 @lift_cc_*` 行不再挂 `#0`（属性组照旧发射但没人引用）⇒ 函数上没有 target-cpu / ' +
+      '`define i32 @lift_d_*` 行不再挂 `#0`（属性组照旧发射但没人引用）⇒ 函数上没有 target-cpu / ' +
       'target-features ⇒ LTO 的 areInlineCompatible 与运行库 TU 判不相容 ⇒ lift_tick / lift_note_write ' +
       '静默不内联（构建成功、语义指纹相同 ⇒ 只有收益消失）⇒ lift-aot-ir-target-attrs 的第 ② 条红',
   },
@@ -4146,16 +4146,16 @@ const MUTATIONS = [
   //   ★ 读数侧：`.tmp/emit-edges/report.md`（1,897 处同分量出口 ⇒ 0；`iter` 与 `lift` 的 A/B）。
   {
     file: 'apps/emulator-lift/src/gen/lift_gen_emit.cpp',
-    from: '    if (localBlockEdge(ea)) return "%bb_" + hexEa(ea);\n',
+    from: '            if (localBlockEdge(ea)) return "%bb_" + hexEa(ea);\n',
     to: '',
     guard: 'ctest:lift-emit-edges',
     ctest: 'lift-emit-edges',
     buildDir: 'apps/emulator-lift/out',
     buildTarget: 'lift-emit-edges',
     what:
-      '删掉 `FnEmit::labelFor` 的"同分量块 ⇒ 直连 `%bb_<EA>`"分支（D1 改回 `ret i32` 派发出口）⇒ ' +
-      '`lift-emit-edges` 的 "`jcc` 目标 = 本分量入口 ⇒ 两个臂都直连" 断言红并点名 `bb_exit_401010`。' +
-      '这条错**只影响速度**（每走一次多一圈 trampoline），guest 可见语义等价 ⇒ 只有形状断言抓得住它',
+      '删掉目标 D 体 `emitJcc` 的"同分量块 ⇒ 直连 `%bb_<EA>`"分支（本地 jcc 退化成外部停站点）⇒ ' +
+      '`lift-emit-edges` 的 "local jcc → bb_<EA>" 断言红。' +
+      '这条错**只影响速度 / 目标分类**（本地边不再直连），guest 可见语义等价 ⇒ 只有形状断言抓得住它',
   },
   // ── s7-indirect（2026-11-24 / D4）：间接 `call` 又直接判死（判据 4 收回）──────────────────
   //   ★ 这一类错长什么样：`analyzeStructure` 的 ②-a 不再"记录间接 call"，而是恢复成
@@ -4897,8 +4897,8 @@ const MUTATIONS = [
       '把传染条款放宽的判据写死（`if (!contagion_relax)` → `if (true)`）⇒ 闭包永远跑、' +
       '`--s7-contagion-relax` 的 ON 档不再生效 ⇒ `lift-s7-contagion` 的 ' +
       '`s7-contagion/on`（合成单元 F=`0x91000000` 必须 structured + `call_sites_host==1`）当场红，' +
-      '真闭包 witness 的 `W(on) > 0`（OFF 档传染单元 `4E7C41`/`4B77E0` 等发出的 81 个宿主 call 站点）' +
-      '也归零；这条错只影响 `structured` 集合（运行期语义等价 ⇒ 差分 / 五项指纹全绿）',
+      '真闭包 witness 的 structurable ↑ / contagion→0 / host-call ↑ 与 `W(on) > W(off)`（目标 D 形状：' +
+      'OFF 的 `W` 也非 0，⛔ 不再要求 OFF=0）也归零；这条错只影响 `structured` 集合（运行期语义等价 ⇒ 差分 / 五项指纹全绿）',
   },
   // ── 消息泵 + UI 硬闸（`REQ-01M8VEKNFFZZVD3T683E6Z495D` 的可分离两块；2026-12-02）───────────
   //   ★ 四条各钉一类**静默**失效：
