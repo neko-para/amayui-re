@@ -2021,6 +2021,63 @@ add_test(NAME proto-c2-atomic-lifted COMMAND lift-proto-c2-atomic-lifted)
 set_tests_properties(proto-c2-atomic-lifted PROPERTIES SKIP_RETURN_CODE 77)
 
 # =====================================================================================
+# C2-5 lifted fixture：**生成物**的 SSE D 化（gate closure-only + 对齐失败 D halt + XMM 走活 X86）。
+#   · 合成 PE（`tools/make-c2-sse-pe.mjs`）的 5 个 D root：
+#       `0x401000` = `movaps xmm0,[0x403000]`（对齐 m128 源；EA=0x401005）；
+#       `0x401100` = `cmp ecx,ecx ; movdqa [0x403010],xmm1`（对齐 m128 目的；EA=0x401107）；
+#       `0x401200` = `cmp ecx,ecx ; movdqa xmm0,[0x403004]`（**未对齐**源；EA=0x40120C）；
+#       `0x401300` = `cmp ecx,ecx ; movaps [0x403024],xmm1`（**未对齐**目的；EA=0x401307）；
+#       `0x401400` = `movsd xmm2,[0x403034]`（非对齐分支，无 16B 对齐门；EA=0x401405）。
+#     每个 root 在 SSE 后还有 `mov edi,ebp` / `ret`（抓 `trapped_` 误置导致后续静默跳过）。
+#   · `--proto-dabi 0x401000,...,0x401400`（root 数 > 1 ⇒ P2b closure）
+#     D 的 XMM 读写走 `cpuGep`（活 `X86.xmm`）；`movdqa/movaps + mem` 的失败臂走 inline
+#     `emitProtoHaltExit(..., kLiftStopSseAlign)`（真 fault ⇒ `fault_commit`）；成功臂按 C2-2
+#     spill → invalidate → reload。
+#   · 缺 clang / node 时链 `tests/ir/lift_c2_sse_stub.cpp`，测试体自己 `LIFT_SKIP(77)`；
+#     `add_test` 在**最外层**（pure 档；不依赖游戏资产 / 安装树）。
+# ★ 本块必须在 `find_program(LIFT_IR_CLANG)` / `LIFT_IR_TARGET_FLAGS` 与
+#   `find_program(NODE_EXECUTABLE)` **之后**（与 fsgs / x87 / c2-state / c2-midblock / c2-dcall /
+#   c2-halt / c2-atomic 夹具同一前提）。
+# =====================================================================================
+set(LIFT_C2_SSE_DIR "${CMAKE_CURRENT_BINARY_DIR}/aot")
+set(LIFT_C2_SSE_PE "${LIFT_C2_SSE_DIR}/c2_sse_dabi.exe")
+set(LIFT_C2_SSE_LL "${LIFT_C2_SSE_DIR}/c2_sse_dabi.ll")
+set(LIFT_C2_SSE_OBJ "${LIFT_C2_SSE_DIR}/c2_sse_dabi.obj")
+if(LIFT_IR_CLANG AND NODE_EXECUTABLE)
+    add_custom_command(OUTPUT "${LIFT_C2_SSE_PE}"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${LIFT_C2_SSE_DIR}"
+        COMMAND ${NODE_EXECUTABLE} "${PROJECT_SOURCE_DIR}/../../tools/make-c2-sse-pe.mjs" "${LIFT_C2_SSE_PE}"
+        DEPENDS "${PROJECT_SOURCE_DIR}/../../tools/make-c2-sse-pe.mjs"
+        COMMENT "lift-proto-c2-sse-lifted: synthetic PE (movaps/movdqa aligned + misaligned + movsd roots)")
+    add_custom_command(OUTPUT "${LIFT_C2_SSE_LL}"
+        COMMAND $<TARGET_FILE:emulator-lift-gen>
+                --exe "${LIFT_C2_SSE_PE}"
+                --roots "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_c2_sse.txt"
+                --out "${LIFT_C2_SSE_LL}"
+                --no-close-calls --no-close-stores --no-close-data --no-close-jmptab
+                --proto-dabi 0x401000,0x401100,0x401200,0x401300,0x401400
+                --gpr-ssa --gpr-ssa-join --tick-inline
+        DEPENDS emulator-lift-gen "${LIFT_C2_SSE_PE}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/roots_c2_sse.txt"
+        COMMENT "lift-proto-c2-sse-lifted: PE -> @g_401000..@g_401400 (--proto-dabi, P2b closure)")
+    add_custom_command(OUTPUT "${LIFT_C2_SSE_OBJ}"
+        COMMAND ${LIFT_IR_CLANG} -c -O2 ${LIFT_IR_TARGET_FLAGS} -Wno-override-module
+                -o "${LIFT_C2_SSE_OBJ}" "${LIFT_C2_SSE_LL}"
+        DEPENDS "${LIFT_C2_SSE_LL}"
+        COMMENT "lift-proto-c2-sse-lifted: @g_401000..@g_401400 -> .obj (clang -c -O2)")
+    set(LIFT_C2_SSE_SRC "${LIFT_C2_SSE_OBJ}")
+    set(LIFT_C2_SSE_DEFINE LIFT_C2_SSE_LIFTED=1 LIFT_C2_SSE_LL="${LIFT_C2_SSE_LL}")
+else()
+    message(STATUS "lift-proto-c2-sse-lifted: missing clang/node => link tests/ir/lift_c2_sse_stub.cpp (test SKIPs 77)")
+    set(LIFT_C2_SSE_SRC "${CMAKE_CURRENT_SOURCE_DIR}/tests/ir/lift_c2_sse_stub.cpp")
+    set(LIFT_C2_SSE_DEFINE "")
+endif()
+add_executable(lift-proto-c2-sse-lifted tests/proto_c2_sse_lifted.cpp ${LIFT_C2_SSE_SRC})
+target_link_libraries(lift-proto-c2-sse-lifted PRIVATE amayui-runtime)
+target_compile_definitions(lift-proto-c2-sse-lifted PRIVATE ${LIFT_C2_SSE_DEFINE})
+add_test(NAME proto-c2-sse-lifted COMMAND lift-proto-c2-sse-lifted)
+set_tests_properties(proto-c2-sse-lifted PROPERTIES SKIP_RETURN_CODE 77)
+
+# =====================================================================================
 # C2-S5 B1 lifted fixture：**生成物**的 6 个真实 kernel32 import 槽 → `%ShimOut` 薄壳。
 #   · 合成 PE（`tools/make-shim-pe.mjs`）有 6 个真实 import（KERNEL32.dll!GetLocaleInfoA /
 #     EnterCriticalSection / LeaveCriticalSection / SetEvent / InterlockedIncrement /

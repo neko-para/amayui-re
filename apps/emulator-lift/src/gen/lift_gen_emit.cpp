@@ -958,10 +958,10 @@ BlockScan backScanBlock(const GenBlock& b, std::uint8_t need_out, bool full_flag
         const Insn& in = b.insns[i];
         const FlagsRW rw = flagsRWOf(in);
         std::uint8_t r = rw.read;
-        // ★ C2-3/C2-4：D closure 的 mid-block halt（div/idiv #DE、atomic 闸冷块）会观察**完整
-        //   EFLAGS** ⇒ 该站点视为"读全部 6 位"；这只在 D 发射的专用活性表里打开（U / 旧体用原表，
-        //   产物不变）。判据与发射侧同一份：`guestAtomicKindOf`。
-        if (full_flag_observe && (in.op == Op::Div || in.op == Op::Idiv || guestAtomicKindOf(in, nullptr))) r = kAllBits;
+        // ★ C2-3/C2-4/C2-5：D closure 的 mid-block halt（div/idiv #DE、atomic 闸冷块、SSE 对齐
+        //   失败冷块）会观察**完整 EFLAGS** ⇒ 该站点视为"读全部 6 位"；这只在 D 发射的专用活性表里
+        //   打开（U / 旧体用原表，产物不变）。判据与发射侧同一份：`guestAtomicKindOf`。
+        if (full_flag_observe && (in.op == Op::Div || in.op == Op::Idiv || guestAtomicKindOf(in, nullptr) || in.op == Op::Sse)) r = kAllBits;
         if (s.fuse_from[i] >= 0) r = 0;  // 融合读者**不**从 flags 槽读任何位（§2.5）
         std::uint8_t keep = 0;
         if (rw.barrier) {
@@ -1155,8 +1155,9 @@ struct GprInsnSite {
 //     · `Shld/Shrd` 的 **mem 目的 + 寄存器计数** → `emitShldShrd`：`invalidateRegs()`（C2-2 同上）
 //     · `Cmpxchg` 的 **mem 目的** → `emitCmpxchg`：`invalidateRegs()`（C2-2 同上；lock 仍由原子门拒）
 //     · `Scas/Cmps` **+ rep** → `emitString`：循环前 9 槽 spill → 合并点 invalidate → reload（C2-2）
-//     · `Sse` 的 `Movdqa/Movaps` + mem → `emitSse`：对齐时 `invalidateRegs()`、不对齐 `sse_bad`
-//       → `lift_stop`
+//     · `Sse` 的 `Movdqa/Movaps` + mem → `emitSse`：对齐时 `invalidateRegs()`，D closure 分支前
+//       9 槽 spill → 合并点 invalidate → reload；不对齐 `sse_bad` → U `lift_stop` / D closure 的
+//       `emitProtoHaltExit(kLiftStopSseAlign)`（C2-5）
 //   ⛔ **新增 / 修改任何 `invalidateRegs()` / `lift_stop` / 宿主调用站点，必须同步改这张表**。
 //   `gprSiteOf` 只做「表 → `GprInsnSite`」的映射，⛔ 不再另写一份镜像。
 // =====================================================================================
@@ -6115,9 +6116,9 @@ void FnEmit::emitProtoCall(const Insn& in) {
 // ⛔ 不读 IAT 槽的值当目标（真调用的目标就是"这个槽的 shim"）：槽一致性由 runtime 薄壳判
 //    （`lift_proto_shim_shell` 的 `rd32(slot_ea) == def->stub_ea`；不成立 ⇒ 响亮停，⛔ 不静默改道）。
 // ⛔ `st0` / `xmm0` 字段由薄壳填好，但调用点**不消费**它们：D 体不按 shim 返回通道收浮点
-//    （x87 状态在 `X86.fpu`，D 体经按需 prelude 的局部 `%cpu` 直接读写；SSE 仍被
-//    `protoDabiNeedsCpuReason` 拒），且本镜像没有 shim 用这两个通道返回 ⇒ 值在 `cpu` 里已是真值；
-//    S3 的候选表（报告）说明为什么浮点 / sret 的返回值通道在本镜像**没有可测槽**。
+//    （x87 状态在 `X86.fpu`，SSE 的 XMM 在 `X86.xmm`，D 体都经按需 prelude 的局部 `%cpu`
+//    直接读写；C2-5 起 SSE 也已放行），且本镜像没有 shim 用这两个通道返回 ⇒ 值在 `cpu` 里
+//    已是真值；S3 的候选表（报告）说明为什么浮点 / sret 的返回值通道在本镜像**没有可测槽**。
 // =====================================================================================
 void FnEmit::emitProtoCallShell(const Insn& in, std::uint32_t slot_ea) {
     const std::uint32_t ret = in.ea + in.length;
@@ -8846,15 +8847,43 @@ void FnEmit::emitSse(const Insn& in) {
             const std::string bad = bin("icmp ne", "i32", andv(ea, 15u), "0");
             const std::string id = std::to_string(label_id_++);
             const std::string ok = "sse_ok_" + id;
-            flushRegs();  // ★ 同上
+            // ★ C2-5：D closure 的对齐失败臂走 C2-3 的 inline `emitProtoHaltExit`
+            //   （`kLiftStopSseAlign` 是真 fault ⇒ helper 提交 `fault_commit`）；分支前按 C2-2
+            //   把**当前 9 槽**全量落 canonical、并先物化 lazy flags（失败冷块写当前 EFLAGS，
+            //   ⛔ 入口旧值；D 专用 flags 活性表把 SSE 站点视为读全部 6 位）。
+            //   非 D（U / 旧体）保持原形状：`flushRegs()` + `@lift_stop(ptr %cpu)` + `ret i32 -2`。
+            const std::size_t spill_begin = body_.size();
+            if (dabi_closure_) {
+                materialize(kAllBits, /*allow_poison=*/true);
+                spillAllRegsToCanonical();
+            } else {
+                flushRegs();  // ★ 同上
+            }
+            const std::size_t spill_end = body_.size();
             add("br i1 " + bad + ", label %sse_bad_" + id + ", label %" + ok);
-            put("sse_bad_" + id + ":\n");
-            add("call void @lift_stop(ptr %cpu, i32 " + i32c(in.ea) + ", i32 " +
-                std::to_string(::kLiftStopSseAlign) + ")");
-            stats_->used_lift_stop = true;
-            add("ret i32 " + i32c(::kLiftHalt));
+            if (dabi_closure_) {
+                emitProtoHaltExit("sse_bad_" + id, in.ea,
+                                  static_cast<std::uint32_t>(::kLiftStopSseAlign));
+            } else {
+                put("sse_bad_" + id + ":\n");
+                add("call void @lift_stop(ptr %cpu, i32 " + i32c(in.ea) + ", i32 " +
+                    std::to_string(::kLiftStopSseAlign) + ")");
+                stats_->used_lift_stop = true;
+                add("ret i32 " + i32c(::kLiftHalt));
+            }
             put(ok + ":\n");
-            invalidateRegs();  // ★ 合并点之后（同上）
+            if (dabi_closure_) {
+                // ★ C2-2/C2-5：合并点 invalidate 后立即恢复 9 槽（在搬移 / 后续 storeReg / 出口之前）。
+                invalidateRegs();
+                const std::size_t reload_begin = body_.size();
+                reloadAllRegsFromCanonical();
+                const std::size_t reload_end = body_.size();
+                verifyProtoRepStoresCoverReload(in.ea, spill_begin, spill_end, reload_begin,
+                                                reload_end, "midblock");
+                if (failed_) return;
+            } else {
+                invalidateRegs();  // ★ 合并点之后（同上）
+            }
         }
         if (dst.kind == OpKind::Xmm) {
             int nb = 0;
@@ -11536,7 +11565,10 @@ void FnEmit::finalizeProtoV1() {
 //
 //   ★ C2-1：`Op::Packed` 与段寄存器**操作数**也不再在这里拒 —— D 状态访问由同一套按需 prelude
 //     （`cpuGep` → `noteDabiCpuUse()`）提供，读写活 `X86.xmm / X86.fpu / X86.seg`。
-//     `Op::Sse` 仍留给 C2-5（它还要 XMM state + 对齐 halt + mid-block invalidate）。
+//   ★ C2-5：`Op::Sse` 也改为 **closure-only 放行** —— D closure 的 XMM 读写走 `cpuGep`
+//     （活 `X86.xmm`）；`movdqa/movaps` 带 mem 的对齐分支失败走 C2-3 的 inline
+//     `emitProtoHaltExit(kLiftStopSseAlign)`（真 fault），成功臂按 C2-2 spill → invalidate →
+//     reload 覆盖；`!closure` 保留原拒因 `SSE`（单根 D 没有 closure 的 9 槽 live-out 形状）。
 //   ★ C2-2：mem 目的 + 寄存器计数的 shift / shld / shrd 与**非 lock** `cmpxchg [mem]` 也不再在这里拒
 //     —— 它们的 mid-block canonical 恢复由 D 发射器每个 invalidate 站点的 spill → invalidate →
 //     reload 覆盖；`lock cmpxchg` 仍由下一行 `guestAtomicKindOf` 归 atomic（C2-4）。
@@ -11551,7 +11583,7 @@ static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure) {
         if (!closure) return "guest call / shim / host call";
         return nullptr;  // 闭包：D→D 或显式桥
     }
-    if (in.op == Op::Sse) return "SSE";
+    if (in.op == Op::Sse) return closure ? nullptr : "SSE";
     switch (in.op) {
         case Op::Hlt:
         case Op::Int3:
@@ -11642,8 +11674,10 @@ std::string FnEmit::run() {
         // ---- P2b / M1（v13 / #78）：把"dabi 体里出现需要 %cpu 的形状"从 clang 的 undefined value
         //   （构建红）改成**点名 fail()**。与上面 5 条并列，⛔ 不静默。
         //   ★ P2b-2：闭包模式下 `Op::Call` / 停机类走显式桥（由 `emitProtoCall` / `emitProtoStop`
-        //     接管），所以扫描对这两类放行；SSE / rep / 原子闸仍拒绝。
-        //   ★ C2-x87：x87 已放行（D 入口按需派生局部 `%cpu`），扫描里不再出现 x87 口径。
+        //     接管），所以扫描对这两类放行。
+        //   ★ C2-x87 / C2-1 / C2-2 / C2-3 / C2-4 / C2-5：x87、Packed / 段、mem-dest shift/shld 与
+        //     非 lock cmpxchg、div/idiv、atomic、SSE 都已按各自批次放行；扫描仍按
+        //     `protoDabiNeedsCpuReason(in, dabi_closure_)` 判形状（SSE 是 closure-only）。
         //   ★ U1：`fs:` / `gs:` 内存操作数也已放行（`eaOf` 走 `%host → HostCtx.cpu → X86`）。
         //   `cur_ea_` 置成 root：`fail()` 会拼 `@ 0x<cur_ea_>`，不让它带上一轮/上一个块的陈旧 EA。
         cur_ea_ = comp_.root;
@@ -12236,7 +12270,7 @@ bool emitBodies(const std::vector<GenComponent>& components,
             for (const auto& bkv : c.blocks) {
                 for (const Insn& in : bkv.second.insns) {
                     if (in.op == Op::Div || in.op == Op::Idiv ||
-                        guestAtomicKindOf(in, nullptr)) {
+                        guestAtomicKindOf(in, nullptr) || in.op == Op::Sse) {
                         dabi_full_flag_observe_blocks.insert(bkv.first);
                         break;
                     }

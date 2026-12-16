@@ -205,8 +205,10 @@ test('protoDabiNeedsCpuReason 不再拒 fs:/gs 内存操作数（gate 删除）'
     'static const char* protoDabiNeedsCpuReason(const Insn& in, bool closure) {',
   );
   // 确认取到的是目标函数体（而不是前置声明之后别处的块）。
-  // ★ C2-x87：原定位锚 `if (opIsX87(in.op)) return "x87";` 已随 x87 门删除；改用函数内唯一的 SSE 行。
-  assert.match(needsCpu, /if \(in\.op == Op::Sse\) return "SSE";/, '取到的不是 protoDabiNeedsCpuReason 函数体');
+  // ★ C2-x87：原定位锚 `if (opIsX87(in.op)) return "x87";` 已随 x87 门删除；C2-5 又把 SSE
+  //   改为 closure-only 放行 ⇒ 定位锚换成函数内唯一的 SSE gate 行。
+  assert.match(needsCpu, /if \(in\.op == Op::Sse\) return closure \? nullptr : "SSE";/,
+    '取到的不是 protoDabiNeedsCpuReason 函数体');
   assert.doesNotMatch(needsCpu, /seg_fs|seg_gs/, 'protoDabiNeedsCpuReason 不得再按 seg_fs/seg_gs 拒 fs/gs');
   assert.doesNotMatch(needsCpu, /fs:\/gs|fs-gs/, 'protoDabiNeedsCpuReason 不得再有 fs:/gs 拒绝文案');
   assert.doesNotMatch(

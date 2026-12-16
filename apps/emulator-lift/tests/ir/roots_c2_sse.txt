@@ -1,0 +1,19 @@
+# C2-5 lifted fixture：合成 PE 的 root（SSE D 化：对齐成功 / 对齐失败 D halt / movsd 非对齐分支）。
+#   · 0x401000 = `mov ebp,0x11223344 ; movaps xmm0,[0x00403000] ; mov edi,ebp ; ret`
+#                 （EA=0x401005；对齐 m128 源、xmm 目的）
+#   · 0x401100 = `mov ebp,0x11223344 ; cmp ecx,ecx ; movdqa [0x00403010],xmm1 ; mov edi,ebp ; ret`
+#                 （EA=0x401107；对齐 m128 目的、xmm 源；cmp 让当前 flags ≠ 入口 flags）
+#   · 0x401200 = `mov ebp,0x11223344 ; mov ebx,0x55667788 ; cmp ecx,ecx ;
+#                 movdqa xmm0,[0x00403004] ; mov edi,ebp ; ret`
+#                 （EA=0x40120C；未对齐 m128 源 ⇒ D halt，kind=8）
+#   · 0x401300 = `mov ebp,0x11223344 ; cmp ecx,ecx ; movaps [0x00403024],xmm1 ; mov edi,ebp ; ret`
+#                 （EA=0x401307；未对齐 m128 目的 ⇒ D halt，kind=8）
+#   · 0x401400 = `mov ebp,0x11223344 ; movsd xmm2,[0x00403034] ; mov edi,ebp ; ret`
+#                 （EA=0x401405；movsd 非对齐分支：无 16B 对齐门）
+# 目的：给 `emulator-lift-gen --proto-dabi 0x401000,...,0x401400` 一个 D 体 SSE 形状；
+#       root 列表 >1 ⇒ 进入 P2b closure（D 的 SSE 只在 closure 放行）。
+0x401000
+0x401100
+0x401200
+0x401300
+0x401400

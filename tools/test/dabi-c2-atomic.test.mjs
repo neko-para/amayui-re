@@ -23,9 +23,9 @@
  * - 夹具/CMake/PE/roots/stub 注册（顶层无条件 CTest；缺 clang/node SKIP 77；PE 工具逐字节写、
  *   无 PE 签名字面量 / 无第二处节表解析）；夹具覆盖 main 放行 / feeder 豁免 / 非主非 feeder
  *   在 RMW 之前 halt / 当前 9 槽（含 lazy flags）/ 无 RMW 副作用 / `fault_state_store` 不增。
- * - ⛔ 不锁定 C2-7 intrinsic / C1b。**C2-5 交接**：C2-5 若要把 SSE 纳入 D full-flag
- *   观察，须同步扩本守卫 test 4 的两条条件（当前只要求 div/idiv/atomic 被包含，
- *   允许在同条件追加 op）；C2-3 guard 的 `kLiftStopSseAlign` true 也由 C2-5 维护。
+ * - ⛔ 不锁定 C2-7 intrinsic / C1b。**C2-5 已交接**：SSE 已追加到同一条 D full-flag
+ *   观察条件；本守卫 test 4 的两条条件已同步锁定 `Op::Sse`（追加 op 仍允许）；
+ *   C2-3 guard 的 `kLiftStopSseAlign` true 由 C2-5 维护（仍 true）。
  *
  * ⚠ 这是**源码形状**判据（按标识符与字面量），换写法能绕过；那是一次显式改写，不是静默回归。
  * 运行期语义 + 生成 IR 形状由 `tests/proto_c2_atomic_lifted.cpp`（合成 PE CTest
@@ -241,13 +241,13 @@ test('D atomic gate：%cpu bool 读取、当前 flags 物化、失败走 emitPro
 test('D-only full-flag 观察覆盖 atomic；atomic 冷块不提交 fault_commit', () => {
   assert.match(
     code,
-    /full_flag_observe[^\n]*Op::Div[^\n]*Op::Idiv[^\n]*guestAtomicKindOf\(in, nullptr\)[^\n]*r = kAllBits;/,
-    'D flags 活性必须把 atomic 站点也视为读全部 6 位（gate 冷块 EFLAGS 当前值）',
+    /full_flag_observe[^\n]*Op::Div[^\n]*Op::Idiv[^\n]*guestAtomicKindOf\(in, nullptr\)[^\n]*Op::Sse[^\n]*r = kAllBits;/,
+    'D flags 活性必须把 atomic（以及 C2-5 SSE）站点视为读全部 6 位（冷块 EFLAGS 当前值）',
   );
   assert.match(
     code,
-    /if \([\s\S]{0,80}Op::Div[\s\S]{0,80}Op::Idiv[\s\S]{0,80}guestAtomicKindOf\(in, nullptr\)[\s\S]{0,80}\{[\s\S]{0,200}dabi_full_flag_observe_blocks\.insert/,
-    'emitBodies 的 D full-flag 观察块集合必须覆盖含 atomic 的块',
+    /if \([\s\S]{0,80}Op::Div[\s\S]{0,80}Op::Idiv[\s\S]{0,80}guestAtomicKindOf\(in, nullptr\)[\s\S]{0,80}Op::Sse[\s\S]{0,80}\{[\s\S]{0,200}dabi_full_flag_observe_blocks\.insert/,
+    'emitBodies 的 D full-flag 观察块集合必须覆盖含 atomic（以及 C2-5 SSE）的块',
   );
   const fn = braceBody(code, 'static bool protoHaltExitCommitsFault(std::uint32_t kind) {');
   const trueAt = fn.indexOf('return true;');
