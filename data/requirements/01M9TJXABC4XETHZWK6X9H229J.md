@@ -23,9 +23,9 @@
    wrapper `pd_old → @lift_old_<root>`，`10878-10888`）。
 2. **运行时 ABI 判定**：`@lookup_entry` 返回 `{kind, fn}`（kind 0=D / 1=U / -1=miss，`lift_gen_emit.cpp:10309-10340`）；
    `@lift_enter` 按 kind switch；`@lift_entry_miss`；同步调用入口 `@lookup_entry.kind != 0` ⇒ `lift_proto_sync_not_dabi`（`lift_abi.cpp:1524`）。
-3. **渐进脚手架**：`shimShellMigrated` 显式 48 槽清单（S4b 后；其余 262 槽未迁）⇒ D 体 S5 call site skip 112 个函数；
+3. **渐进脚手架**：`shimShellMigrated` 显式 54 槽清单（B1 后；其余 256 槽未迁）⇒ D 体 S5 call site skip 104 个函数；
    `--proto-dabi` / `--proto-dabi-file` / `--proto-dabi-skip-unsupported` / `_SKIP`；(U→D) gate `9edc7aef` + old body。
-4. **覆盖缺口（全 D 之前必须补）**：ON 1,332 根（x87 落地后）`specialized=1144 skipped=188`：**S5 call site 112 · div/idiv 37 · D-D canonical 17 · packed 9 · atomic 4 · S5/B resume 3 · host hook 2 · SSE 1 · intrinsic 1 · cmpxchg 1 · segment 1**；全分量探针 7,320/1,011（target-D 7,318/1,009；`c254420d` 后）。全部进 D 体 = 支持这些指令形状 + 全部 shim 站点真调用（含 10 个 `kTakeControlImports` 回调生产者 → 同步调用；
+4. **覆盖缺口（全 D 之前必须补）**：ON 1,332 根（B1 后）`specialized=1152 skipped=180`：**S5 call site 104 · div/idiv 37 · D-D canonical 17 · packed 9 · atomic 4 · S5/B resume 3 · host hook 2 · SSE 1 · intrinsic 1 · cmpxchg 1 · segment 1**；全分量探针 7,470/861（target-D 7,468/859，B1 后）。全部进 D 体 = 支持这些指令形状 + 全部 shim 站点真调用（含 10 个 `kTakeControlImports` 回调生产者 → 同步调用；
    `timeGetTime`/`PeekMessageA` 的 direct 叶子按 2026-12-14 复核已不影响壳迁移）。
 5. **U-ABI 的 shim 面**：`@lift_shim_import` / `@lift_shim_reg` / `@lift_clock_ms_direct` / `@lift_peek_direct` / `@lift_dyn` 等；
    目标态要么删，要么并入新模型。
@@ -75,5 +75,5 @@
 - **U2 font done（`cc196e82`，`REQ-01M9XA3KMC66B6TG4GBM2S1SGJ`）**：`EnumFontFamiliesExA` 同步；boot-240 `sync-call=18/18/0`、SAVE10 `60/60/0`、指纹不变；`0x45F6C0` 仍 S5 skip。工作稿 `docs/03-emulator/v13/u2-font/`。
 - **sync-SEH done（`62aa5dcc`，`REQ-01M9V0ENYTWBNYF4HTQW875CNJ`）**：sync 帧按 depth 保留整链到哨兵 / run reset；SEH 后回哨兵命名 Trap（用户裁决：SEH 仅退出路径、接受显式差异）；`sync-call` 489 / `seh-boundary` 206 checks；boot/SAVE 指纹不变。工作稿 `docs/03-emulator/v13/sync-seh/`。
 - **x87 done（2026-12-16，`09ecdfb8`；前置 `00083d14` / `fcadda5d` / `c254420d`；cap `39c1b7cf`）**：ON `1144/188`、x87 桶 0、ON max-part `23,779,047 B`；boot-240 / SAVE10 指纹不变；C2-8 已折进 C1b；C2-misc 设计复审 NO-GO（C2-1..7 修后可分批）。
-- **C1b-1 done（`6e666146`）**：唯一 U 例外 policy + Local 诊断；`local-non-root=0`（gate PASS）；C1b-2+3 仍待 C2-1..7。
+- **C1b-1 done（`6e666146`）/ C2-S5 B1 done（`465a78c3`）**：C1 policy + Local 诊断（`local-non-root=0` gate PASS，C1b-2+3 仍待 C2-1..7）；B1 六槽入壳，ON `1,152/180`、S5 104、max-part `23,826,809 B`，ON 实际调用 B1 的 4/6 槽。
 - 仍 open：其余回调生产者（DispatchMessageA OFF fallback / DDraw / dshow / mesh / winmm / locale）——用户 2026-12-16 已裁按目标形式（全 D ABI；允许破坏性改动）推进，不设计临时兼容；设计/复审在 `.tmp/v13-cb-target`（待入库）。fs/gs LEA/rep-string 另单 `REQ-01M9X80AARHHXPTKR15KGSPVD0`。

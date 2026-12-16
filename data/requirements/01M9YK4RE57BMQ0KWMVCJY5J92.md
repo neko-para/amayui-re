@@ -36,10 +36,17 @@
 - **夹具**：新增 `proto-shim-shell` 必须新建带 import 目录的合成 PE，**覆盖全部 6 槽**；不能用 `lift_shim_import` 的合成 `GenStructure` 或假 shim 绕过 PE 名字过滤；顶层无条件注册、缺 clang/node 时 77 skip。B1 前的红是**构建 `lift-proto-shim-shell` target 时生成器 S5 fail（非 0）**，不是 `ctest -R`；77 skip 不能当红证据。
 - C3 结构守卫（源码 `shimShellMigrated` / `--proto-dabi` 归零 + 生成期 `shim_shell_slots == import_slots`）；B6 测试断言 **stderr**；默认不加 mutation。`proto-shim-shell` 是构建期合同夹具（§10 三问答不全，按显式要求加）。
 
+## 进展（2026-12-16）
+
+- **B1 done（`465a78c3`）**：`shimShellMigrated` 加且仅加六槽（`GetLocaleInfoA` / `EnterCriticalSection` / `LeaveCriticalSection` / `SetEvent` / `InterlockedIncrement` / `InterlockedDecrement`）；新 `make-shim-pe.mjs` + 6-root `proto-shim-shell` 夹具（真实 PE import directory；6 个 root 运行期全执行，51 checks；删任意一槽构建红）；`lift_iat.h` 判据 ④ 历史化；`imports.md` 改 260 add / 43 stub / 7 unimplemented 并修 D3DX 行；9 条具名 CTest 通过。
+- B1 后读数：全分量 7,470/861，S5 435；control 1,152/180，S5 104；B1 首因根 162（direct 153 + call-reg 9）→ 150 eligible、12 转非 B1 S5；control 10 个 closure B1 首因根 → 8 变 D、2 仍 S5；16 回调 EA 全 eligible。ON `max-part=23,826,809 B`、`--verify-split` 与 verifier 8/8、Apple clang 产品构建通过；boot-240/SAVE10 的 stop/arena/misses/sync-call 指纹与 x87 基线一致（`specialized` 1,144→1,152；shim-shell 计数随覆盖变化）。**ON boot/SAVE IR 只实际调用 B1 的 4/6 槽（GetLocaleInfoA、SetEvent 仅定义、无 call site，等 C3）**；夹具层六槽全执行。
+- OFF 已还原/重生成，默认 OFF 8 份与改前逐字节一致。CTX 未更新（交接快照，AGENTS §14.6）。
+- 残余：夹具只覆盖直接 `[IAT]` 形态（未覆盖真实语料的 call-reg/thunk 形态）；运行期未对其余 6 GPR/EFLAGS 加哨兵；`shimShellMigrated` 只按名字、`ShimDef` ABI 检查靠人工，B2+ 仍须逐槽核 `fn` / `take_control` / `fast` / 回调。
+
 ## 判据
 
 - 每批：重探后该批槽不再作为首因；总 S5 按重探值记录（⛔ 不写 157/349/24 为降幅）；16 个回调 EA 中对应的不再以 S5 为首因；`eligible+skipped==requested`；无 WARNING；不写死 48/561/310 进 test。
-- 具名回归只跑改动面（`proto-shim-shell` / `lift-shim-outcome` / `sync-call` 等）；B1 后 9 个 closure 根可能变 D，ON 的 IR/`max-part`/boot-240/SAVE10 指纹在可构建时实测登记，不预设不变。
+- 具名回归只跑改动面（`proto-shim-shell` / `lift-shim-outcome` / `sync-call` 等）；B1 后 closure 根可能变 D，ON 的 IR/`max-part`/boot-240/SAVE10 指纹在可构建时实测登记，不预设不变。
 - B1 红证据：`cmake --build <out> --target lift-proto-shim-shell` 非 0 且 stderr 含 `proto-dabi v13 S5: call site`；改后绿。
 
 ## 不做
