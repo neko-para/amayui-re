@@ -29,7 +29,8 @@ if(EXISTS "${AGE_ENGINE_REAL_AGE_PATH}")
 else()
     set(AGE_ENGINE_REAL_AGE_PRESENT FALSE)
     message(STATUS "age-engine: real AGE asset not found at ${AGE_ENGINE_REAL_AGE_PATH}; "
-                   "skipping the probe-only real V1 generator/target/CTest")
+                   "skipping the probe-only real V1 generator/target/CTest and the "
+                   "real-AGE image-map probe/target/CTest")
 endif()
 
 # FP contract (design 12 §3.4.2 / B7): no fast-math, no FMA contraction.
@@ -60,12 +61,16 @@ target_compile_definitions(age_engine_core PRIVATE
     AGE_ENGINE_VERSION="${PROJECT_VERSION}"
 )
 
-# Build-time/generation static library (design 01 L0a; plan §1.3 B0).
+# Build-time/generation static library (design 01 L0a/L1; plan §1.3 B0).
 # Product targets must not link this library; it is for analysis/read-out
-# phases and probes only. Explicit source list, no file(GLOB ...).
+# phases and probes only. It links age_engine_core PRIVATE because the 01 L1
+# fixed-base image mapping writes through the 04 Arena (S1 reserveRegion /
+# commit / protect). The product still links only age_engine_core. Explicit
+# source list, no file(GLOB ...).
 add_library(age_engine_gen STATIC
     src/loader/pe_image.cpp
     src/loader/module_roots.cpp
+    src/loader/image_map.cpp
     src/loader/sha256.cpp
     src/abi/function_table.cpp
     src/abi/abi_inference.cpp
@@ -79,6 +84,7 @@ target_include_directories(age_engine_gen PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/sr
 target_link_libraries(age_engine_gen
     PUBLIC age_engine_contracts
     PRIVATE Zydis::Zydis
+            age_engine_core
 )
 
 # Product entry. The CLI only exposes --version / --help; no guest logic.
@@ -136,6 +142,36 @@ target_link_libraries(age_engine_loader_roots_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_loader_roots_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
+
+# Module 01 L1 fixed-base image mapping probe (design 01 §2.2/§3.2/§8.4 L1;
+# design 04 §3.1-§3.3 S1). Builds its own minimal PE32 fixture; asserts the
+# Arena region/page state and byte-for-byte headers/sections/BSS, untouched
+# import-slot value, and fixed-base overlap failure without an alternate base.
+# Explicit source list, no file(GLOB ...).
+add_executable(age_engine_image_map_probe
+    tests/image_map_probe.cpp
+)
+target_link_libraries(age_engine_image_map_probe PRIVATE age_engine_gen age_engine_core)
+set_target_properties(age_engine_image_map_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 01 L1 real-AGE image mapping probe. Asset-gated: only defined when
+# AGE_ENGINE_REAL_AGE_PATH exists at configure time (missing asset => no
+# target/CTest, never a silent skip). It maps the real AGE.EXE at 0x400000 into
+# the 04 Arena and verifies headers/sections/BSS/import slots byte-for-byte;
+# it does not emit functions or claim any lift.
+if(AGE_ENGINE_REAL_AGE_PRESENT)
+    add_executable(age_engine_image_map_real_probe
+        tests/image_map_real_probe.cpp
+    )
+    target_link_libraries(age_engine_image_map_real_probe
+        PRIVATE age_engine_gen age_engine_core
+    )
+    set_target_properties(age_engine_image_map_real_probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+endif()
 
 # Module 02 slice 02-0 canonical ABI data model / minimal function table
 # probe (design 02 §4.1; plan §1.3, §2.2, §3 B1). Synthetic explicit
@@ -300,6 +336,7 @@ add_test(NAME age-engine-contracts COMMAND $<TARGET_FILE:age_engine_contracts_pr
 add_test(NAME age-engine-arena-e1 COMMAND $<TARGET_FILE:age_engine_arena_e1_probe>)
 add_test(NAME age-engine-loader-pe COMMAND $<TARGET_FILE:age_engine_pe_probe>)
 add_test(NAME age-engine-loader-roots COMMAND $<TARGET_FILE:age_engine_loader_roots_probe>)
+add_test(NAME age-engine-image-map COMMAND $<TARGET_FILE:age_engine_image_map_probe>)
 add_test(NAME age-engine-abi-table COMMAND $<TARGET_FILE:age_engine_abi_table_probe>)
 add_test(NAME age-engine-abi-inference COMMAND $<TARGET_FILE:age_engine_abi_inference_probe>)
 add_test(NAME age-engine-codegen-decode COMMAND $<TARGET_FILE:age_engine_codegen_probe>)
@@ -310,4 +347,7 @@ add_test(NAME age-engine-v1-leaf COMMAND $<TARGET_FILE:age_engine_v1_leaf_probe>
 # exists at configure time (asset-gated; missing asset registers no test).
 if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-v1-real-leaf COMMAND $<TARGET_FILE:age_engine_v1_real_leaf_probe>)
+    add_test(NAME age-engine-image-map-real
+             COMMAND $<TARGET_FILE:age_engine_image_map_real_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}")
 endif()

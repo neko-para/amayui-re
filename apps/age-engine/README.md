@@ -20,7 +20,7 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
 - **目标**：
   - `age_engine_contracts` — 手写共享契约的 INTERFACE 库，暴露 `include/`（头文件只有这一处定义）。
   - `age_engine_core` — 内部共享核心静态库（`src/core/`、`src/memory/`，命名空间 `age::engine` / `age::engine::mem`）；PUBLIC 链接 `age_engine_contracts`，消费者自动获得共享头。
-  - `age_engine_gen` — 构建期/生成期静态库（模块 01 的 PE 读取/根、模块 02 的 canonical ABI 数据/最小函数表/首个竖切的最小 ABI 形状（从 `AbiFacts` 推断的 leaf ABI）、模块 03 的解码/分类/V1 叶函数生成与 V1 直线叶 `AbiFacts` 机器事实分析；落点 `src/loader/`、`src/abi/`、`src/codegen/`）。PUBLIC 链接 `age_engine_contracts` 并暴露 `src/` 内部头；**产品 target 不链接它**，后续构建期分析/生成模块（12）加入此库。
+  - `age_engine_gen` — 构建期/生成期静态库（模块 01 的 PE 读取/根/固定基址镜像映射、模块 02 的 canonical ABI 数据/最小函数表/首个竖切的最小 ABI 形状（从 `AbiFacts` 推断的 leaf ABI）、模块 03 的解码/分类/V1 叶函数生成与 V1 直线叶 `AbiFacts` 机器事实分析；落点 `src/loader/`、`src/abi/`、`src/codegen/`）。PUBLIC 链接 `age_engine_contracts` 并暴露 `src/` 内部头；PRIVATE 链接 `age_engine_core`（仅 01 L1 映射经 04 `Arena`）与 `Zydis::Zydis`（仅 03 解码），两者都不进 PUBLIC 接口/产品；**产品 target 不链接它**，产品 `age-engine` 只链接 `age_engine_core`；后续构建期分析/生成模块（12）加入此库。
   - `age_engine_v1_probe_gen` — 模块 12 V1 探针的构建期生成器可执行文件（`tools/`），链接 `age_engine_gen`；把内存构造的合成 PE32 x86（module id/owner `65535`、ImageBase `0x70000000`、entry RVA `0x1000` → EA `0x70001000`；**SYNTHETIC probe fixture；not AGE.EXE；与 AGE 0x401000 (memcpy) 无关；无真实 AGE 字节/pin/函数发现**）依次送进 01 解析/根、03 `analyze_leaf_facts`、02 `infer_leaf_abi_from_facts`/`FunctionTable`、03 `generate_leaf_function`，只把 `v1_leaf.h`/`v1_leaf.cpp` 写到 `${CMAKE_BINARY_DIR}/gen/v1`（即 `out/gen/v1`，不入库）。不是 CTest；产品 target 不链接它，V1 探针也不链接它。
   - `age_engine_v1_real_probe_gen` — 模块 12 真实 AGE V1 叶探针的构建期生成器可执行文件（`tools/`，仅在 `AGE_ENGINE_REAL_AGE_PATH` 资产存在时定义），链接 `age_engine_gen`；只读解析真实 PE32 x86 AGE（要求 ImageBase `0x400000`、可执行且有 raw 的 `.text`），在**非 executable 节**的 raw 字节中按 4 字节对齐的小端字（4-byte aligned）看绝对 32 位值做 probe-only address-taken 候选扫描，按 EA 升序用现有 03 解码/`analyze_leaf_facts` → 02 `infer_leaf_abi_from_facts`/`FunctionTable` → 03 `generate_leaf_function` 选出最低的 V1 零返回直线叶（以通用寄存器求值确认 EAX=0，不按字节串/EA/名字特判），只把 `v1_real_leaf.h`/`v1_real_leaf.cpp` 写到 `${CMAKE_BINARY_DIR}/gen/v1_real`（即 `out/gen/v1_real`，不入库）。这是 **probe-only** 选取：不是产品函数发现/最终 root 分类；探测根用 module id/owner `1`（01 manifest/模块号分配尚未实现，`1` 不是最终 manifest 结果），`root_kind=OtherAddressTaken`。不是 CTest；产品 target 不链接它。
   - `age_engine_v1_real_leaf_probe` — 模块 12 真实 AGE V1 叶宿主探针（`tests/`，仅在资产存在时定义）：编译/链接上述生成物，调用生成的真实叶符号并断言返回 `0`（x86 整数语义手算；如选中真实 `0x4D3DA0` 的三字节 `xor eax,eax; ret`，符号为 `age::engine::generated::lift_fn_1_004d3da0`）；文件头注明 real AGE bytes/选中 EA/资产 SHA-256/probe-only address-taken selection/not product function discovery/module id 1 probe assignment；只链接 `age_engine_contracts`（include path），不链接 `age_engine_gen`/Zydis/core；产物在 `out/bin/`。
@@ -28,6 +28,8 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
   - `age_engine_arena_e1_probe` — 模块 04（memory/arena）S1 的 arena/页状态/区域分配探针（`tests/`），只断言设计不变量并打印读数，产物在 `out/bin/`。
   - `age_engine_pe_probe` — 模块 01 L0a 的 PE 读取探针（`tests/`），用自造最小 PE32 夹具断言设计不变量与坏输入拒绝原因，并打印读数；`--pe <path>` 可手工读取真实文件（不是 CTest 默认输入），产物在 `out/bin/`。
   - `age_engine_loader_roots_probe` — 模块 01 L0b 的入口/导出根探针（`tests/`），用自造最小 PE32 夹具断言 `ModuleFnDesc` 字段、EA/RVA、owner/module id、顺序/优先级/去重与失败路径；`--pe <path>` 可手工打印真实文件的根读数（不是 CTest 默认输入），产物在 `out/bin/`。
+  - `age_engine_image_map_probe` — 模块 01 L1 的固定基址 PE 镜像映射探针（`tests/`），用自造最小 PE32 夹具（PE 头、带 raw padding 的可执行 raw-backed 节、带零尾的 raw-backed 数据节、零 raw 的 BSS 节、一个导入槽与一个存在但不应用的 `.reloc` 目录）映射到 04 `Arena` 的固定 `0x400000`，断言区域/页状态与权限、头/节/`min(raw,vsize)`/BSS/尾部逐字节、导入槽保持文件原值、再次同基址映射失败且不破坏已映射区域；产物在 `out/bin/`。
+  - `age_engine_image_map_real_probe` — 模块 01 L1 的真实 AGE 映射探针（`tests/`，仅在 `AGE_ENGINE_REAL_AGE_PATH` 资产存在时定义）：用 `load_pe_file` 只读解析真实 AGE，映射到固定 `0x400000`，验证头/各节/BSS/尾部/导入槽与真实 PE 逐字节一致并打印 `0x401000` 处字节；只验证映射，不生成函数、不声称 lift；产物在 `out/bin/`。
   - `age_engine_abi_table_probe` — 模块 02 02-0 的 canonical ABI 数据模型/最小函数表探针（`tests/`），用自造 `ModuleFnDesc`/显式 `GuestAbi`/`CodeRange` 断言 `FunctionEntry` 字段与 root 来源、`guest_fn32 == ea`、FnId/AbiId 的确定性分配、表查找、重复/非法输入拒绝且不污染表；不含自动 ABI 推断/函数发现/根注册断言；产物在 `out/bin/`。
   - `age_engine_abi_inference_probe` — 模块 02 02-1 的从 `AbiFacts` 推断 leaf ABI 探针（首个竖切的最小 ABI 形状，`tests/`），先用 03 `analyze_leaf_facts` 对手写字节取事实再调 02 `infer_leaf_abi_from_facts`，断言正例的最小 ABI（0 参数、I32/EAX、`this_unused`、`writes` 记录含非 EAX 的退出写、cleanup `Caller/0`）与负例（`scope`/帧/栈参/`arg_address_taken`/`entry_live_in`（含 EAX/ECX/EDX/EBX/ESI/EDI/EBP/ST0/XMM0 位）/normal return 数量/尾跳/非 0 `ret_imm_bytes`/`EAX` 退出写/`function_ea == 0`/`out == nullptr`）的 `gen.abi_missing` 诊断与 `*out` 不被修改、成功不改 `*diagnostic`、非 0 `function_ea` 仅用于诊断；并验证推断 ABI 插入 `FunctionTable` 后分配 `AbiId`（`abi.id == abi_id`）；产物在 `out/bin/`。
   - `age_engine_codegen_probe` — 模块 03 S0a 的解码/归一化 IR/V1 分类/flags 探针（`tests/`），用**手写字节序列**（期望值由 Intel SDM 手算）断言允许指令的 EA/长度/操作数/前缀/条件码/直接目标/flags 事实，以及内存、8/16 位、call/间接、x87/SSE、rep/lock、段覆盖、截断/非法与可见操作数过多的响亮失败；产物在 `out/bin/`。
@@ -36,7 +38,7 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
   - `age_engine_v1_leaf_probe` — 模块 12 V1 单叶端到端探针（`tests/`）：**SYNTHETIC probe fixture；not AGE.EXE；与 AGE 0x401000 (memcpy) 无关；无真实 AGE 字节/pin/函数发现**；编译/链接 CMake 构建期生成的 `v1_leaf.cpp`，由 host 直接调用 `age::engine::generated::lift_fn_65535_70001000()` 并断言返回 `15`（`mov eax,7; add eax,8; ret` 的 x86 整数语义手算）；只链接 `age_engine_contracts`（include path），不链接 `age_engine_gen`/Zydis/core；产物在 `out/bin/`。
   - `age-engine` — 产品入口可执行文件（`src/entry/`），产物在 `out/bin/`。
 - **CLI 入口**：只提供 `--version` 与 `--help`；版本号取自 CMake `project(... VERSION ...)`。游戏/guest 运行逻辑不在入口实现。
-- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针；`age-engine-loader-roots` 运行模块 01 L0b 的入口/导出根夹具探针；`age-engine-abi-table` 运行模块 02 02-0 的 canonical ABI 数据/最小函数表探针；`age-engine-abi-inference` 运行模块 02 02-1 的从 `AbiFacts` 推断 leaf ABI 探针（首个竖切的最小 ABI 形状）；`age-engine-codegen-decode` 运行模块 03 S0a 的解码/分类探针；`age-engine-codegen-facts` 运行模块 03 S1b 的 V1 直线叶 `AbiFacts` 机器事实探针；`age-engine-leaf-codegen` 运行模块 03 S1a 的 V1 叶函数生成探针；`age-engine-v1-leaf` 运行模块 12 V1 的单叶生成→宿主编译→调用探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）；构建期生成器 `age_engine_v1_probe_gen` 自身不是 CTest。真实 AGE 探针 `age-engine-v1-real-leaf` 只在 `AGE_ENGINE_REAL_AGE_PATH` 指向的资产存在时注册（`if(EXISTS ...)` 内，资产条件）；缺资产时 configure 打 `STATUS` 且**不注册**该测试（不静默 skip）。构建期生成器 `age_engine_v1_real_probe_gen` 自身不是 CTest。
+- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针；`age-engine-loader-roots` 运行模块 01 L0b 的入口/导出根夹具探针；`age-engine-image-map` 运行模块 01 L1 的固定基址镜像映射夹具探针；`age-engine-abi-table` 运行模块 02 02-0 的 canonical ABI 数据/最小函数表探针；`age-engine-abi-inference` 运行模块 02 02-1 的从 `AbiFacts` 推断 leaf ABI 探针（首个竖切的最小 ABI 形状）；`age-engine-codegen-decode` 运行模块 03 S0a 的解码/分类探针；`age-engine-codegen-facts` 运行模块 03 S1b 的 V1 直线叶 `AbiFacts` 机器事实探针；`age-engine-leaf-codegen` 运行模块 03 S1a 的 V1 叶函数生成探针；`age-engine-v1-leaf` 运行模块 12 V1 的单叶生成→宿主编译→调用探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）；构建期生成器 `age_engine_v1_probe_gen` 自身不是 CTest。真实 AGE 探针 `age-engine-v1-real-leaf` 与真实 AGE 映射探针 `age-engine-image-map-real` 只在 `AGE_ENGINE_REAL_AGE_PATH` 指向的资产存在时注册（`if(EXISTS ...)` 内，资产条件）；缺资产时 configure 打 `STATUS` 且**不注册**这两个测试（不静默 skip）。构建期生成器 `age_engine_v1_real_probe_gen` 自身不是 CTest。
 
 ## 模块目录映射（01–12）
 
@@ -99,6 +101,17 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
 - `export_name` 生命周期：描述符只引用 `PeImage` 的内存，`PeImage`（含其 `exports`）必须比描述符活得久；调用方若先销毁 `PeImage` 再注册，必须自行复制名字。
 - 不做：完整 `ModuleManifest`、`ModuleScope` 过滤、`ImportBinding`/`IatSlotPlan`/pin/启动表、`InitTable`/`AtexitTarget`/`OtherAddressTaken` 发现、ABI、函数表注册、映射与运行期模块表。
 
+### 固定基址 PE 镜像映射（01 L1）
+
+`src/loader/image_map.{h,cpp}` 与 `src/loader/pe_image.{h,cpp}` 同属模块 01，编译进构建期静态库 `age_engine_gen`（该库 PRIVATE 链接 `age_engine_core` 以使用 04 `Arena`；产品 target 不链接）。命名空间 `age::engine::loader`。
+
+- `map_pe_image(arena, image, module, out, error)` 消费已由 01 L0a 校验的 `PeImage`，在 04 `Arena` 中把镜像固定映射到 `image.image_base`：`Arena::reserveRegion`（`RegionKind::Image`、`fixed=true`、`fixedBase=ImageBase`、`size=SizeOfImage`、按 guest 页对齐）、`commit`（可写、新页清零）、拷贝 PE 头（`SizeOfHeaders`）与每节 `min(SizeOfRawData, VirtualSize)` raw 字节、按节属性应用页保护元数据（可执行/只读内容 `Prot::Read`，可写数据节 `Prot::ReadWrite`；头/间隙/尾部 `Read`）。BSS/尾部/间隙保持 `commit` 的零；PE 头、目录、节头原样保留（guest self-PE 扫描依赖）。
+- 校验在触碰 `Arena` 之前完成：PE32/x86；`ImageBase` 非 0 且按 guest 页对齐；`SizeOfImage`/`SizeOfHeaders` 非 0；映射范围落在 04 用户窗口内；头字节在文件内且不超过 `SizeOfImage`；每节虚拟跨度在 `SizeOfImage` 内且不与 PE 头/其他节虚拟区间重叠；每个非空 raw 范围在文件内；映射 raw 取 `min(raw_size, vsize)`。任何校验失败返回 `false`、写出原因、`*out` 不变、不保留/提交任何页。
+- 失败语义：固定基址 `reserveRegion` 失败即返回（不换基址、不重定位）；保留后若 `commit`/写/`protect` 失败，尽量 `releaseRegion` 归还范围，`release` 自身失败会在错误文本里记录（不假装成功）。成功后才写 `*out`（`base`/`size`/`module`）。`ImageMap` 不拥有范围、不持有 `Arena`、不暴露宿主指针（宿主侧验证用 `Arena::host(base)`），范围由调用方用 `Arena::releaseRegion(base)` 释放。
+- 权限元数据记录在 04 页状态（`Arena::page`）；本片不设置 04 的 `image_code` 标志（S1 无置位接口）、不声称完成产品权限模型，也不扩 04 的用户态执行策略（宿主从不映射 arena 为可执行）。`Prot::Read` 只表示 guest 页状态，宿主仍可读。
+- 不做：根/模块表注册、IAT 写槽/导入绑定、`.reloc` 解析或重定位（`has_reloc`/`dynamic_base` 仅作为事实保留，映射后字节保持文件原样）、pin、启动包装、线程、函数发现、V1 生成器集成、产品入口。
+- 探针：`age_engine_image_map_probe`（夹具）与 `age_engine_image_map_real_probe`（真实 AGE，资产条件）见上；夹具覆盖 `raw_size > vsize` 的 raw padding 不映射与 `vsize > raw_size` 的零尾、BSS、导入槽保持文件原值、同基址二次映射返回 `RegionOverlap` 且不破坏首个映射。
+
 ## 构建
 
 构建树固定为 `apps/age-engine/out`（预设 `binaryDir` 为 `${sourceDir}/out`）；同一棵树增量重建，不新建 `out-*` 树。
@@ -111,6 +124,8 @@ cmake --build --preset macos-arm64
 ./out/bin/age-engine --help
 ./out/bin/age_engine_pe_probe
 ./out/bin/age_engine_loader_roots_probe
+./out/bin/age_engine_image_map_probe
+./out/bin/age_engine_image_map_real_probe      # 仅当真实 AGE 资产存在时构建
 ./out/bin/age_engine_abi_table_probe
 ./out/bin/age_engine_abi_inference_probe
 ./out/bin/age_engine_codegen_facts_probe
@@ -122,6 +137,8 @@ ctest --test-dir out -R age-engine-contracts --output-on-failure
 ctest --test-dir out -R age-engine-arena-e1 --output-on-failure
 ctest --test-dir out -R age-engine-loader-pe --output-on-failure
 ctest --test-dir out -R age-engine-loader-roots --output-on-failure
+ctest --test-dir out -R age-engine-image-map --output-on-failure
+ctest --test-dir out -R age-engine-image-map-real --output-on-failure   # 仅当资产存在时注册
 ctest --test-dir out -R age-engine-abi-table --output-on-failure
 ctest --test-dir out -R age-engine-abi-inference --output-on-failure
 ctest --test-dir out -R age-engine-codegen-facts --output-on-failure
