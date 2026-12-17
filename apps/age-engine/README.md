@@ -13,15 +13,17 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
 - **语言/标准**：C++20，`CXX_EXTENSIONS OFF`（不使用编译器扩展）。
 - **FP 合同**：禁止 fast-math；Clang/GNU 使用 `-ffp-contract=off -fno-fast-math`，MSVC 使用 `/fp:precise`。选项加在目录级，后续所有 runtime/生成 TU 目标一并继承（设计 12 §3.4.2 / B7）。
 - **源码列表**：CMake 中显式列出，不用 `file(GLOB ...)`；生成 `.cpp` 的槽位等生成物规则由模块 12 定义。
-- **依赖**：不引入外部库（无 vcpkg / 第三方依赖）；只用系统 C++ 工具链构建。
+- **依赖**：允许第三方库；外部依赖由 vcpkg 管理。模块 01 L0a 的 PE 读取与 SHA-256 使用系统 C++ 工具链，不新增第三方依赖；后续 shim 预期复用 SDL（与旧实现一致）。vcpkg/SDL 的接入不属于 01 L0a 的范围，也不把“禁止外部依赖”作为工程口径。
 - **目标**：
   - `age_engine_contracts` — 手写共享契约的 INTERFACE 库，暴露 `include/`（头文件只有这一处定义）。
   - `age_engine_core` — 内部共享核心静态库（`src/core/`、`src/memory/`，命名空间 `age::engine` / `age::engine::mem`）；PUBLIC 链接 `age_engine_contracts`，消费者自动获得共享头。
+  - `age_engine_gen` — 构建期/生成期静态库（模块 01 L0a 的 PE 读取、元数据抽取与 SHA-256，落点 `src/loader/`；命名空间 `age::engine::loader`）。PUBLIC 链接 `age_engine_contracts` 并暴露 `src/` 内部头；**产品 target 不链接它**，后续构建期分析/生成模块（02/03/12）加入此库。
   - `age_engine_contracts_probe` — 共享契约的编译期探针（`tests/`），不写业务断言，产物在 `out/bin/`。
   - `age_engine_arena_e1_probe` — 模块 04（memory/arena）S1 的 arena/页状态/区域分配探针（`tests/`），只断言设计不变量并打印读数，产物在 `out/bin/`。
+  - `age_engine_pe_probe` — 模块 01 L0a 的 PE 读取探针（`tests/`），用自造最小 PE32 夹具断言设计不变量与坏输入拒绝原因，并打印读数；`--pe <path>` 可手工读取真实文件（不是 CTest 默认输入），产物在 `out/bin/`。
   - `age-engine` — 产品入口可执行文件（`src/entry/`），产物在 `out/bin/`。
 - **CLI 入口**：只提供 `--version` 与 `--help`；版本号取自 CMake `project(... VERSION ...)`。游戏/guest 运行逻辑不在入口实现。
-- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针。三者都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）。
+- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）。
 
 ## 模块目录映射（01–12）
 
@@ -60,6 +62,19 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
 
 契约探针 target 为每个契约头各编译一个独立翻译单元，因此任一头的 include 依赖缺失都会让构建失败；`age_engine_core` 通过 PUBLIC 链接获得同一 `include/` 路径。
 
+### PE 读取 / 元数据抽取（01 L0a）
+
+`src/loader/pe_image.{h,cpp}` 与 `src/loader/sha256.{h,cpp}` 是模块 01 的 L0a 落点，编译进构建期静态库 `age_engine_gen`（产品 target 不链接）。公共头只放在 `src/loader/`（内部构建期头，不进 `include/age/contracts/`）；命名空间 `age::engine::loader`。
+
+- `load_pe_file(path, out, error)` 读文件并解析；`parse_pe_image(bytes, out, error)` 解析已读字节。两者都计算 SHA-256。`load_pe_file` 的 `path` 契约是 **UTF-8**（Windows 先转原生 wide path 再打开，POSIX 直接把 UTF-8 字节交给系统）。`out` 是只读模型 `PeImage`：path/bytes/sha256、PE 头字段、DataDirectory 事实（Export/Import/Resource/Security/BaseReloc/TLS/IAT）、节、导入槽、导出表。
+- 校验口径：PE32（magic 0x10B）/x86（machine 0x14C）、MZ 与 PE 签名、`NumberOfRvaAndSizes` 不超过 optional header 实际可容纳目录数、optional header/节表/节 raw 与虚拟区间、入口 RVA 落在可执行且有 raw 数据的节（设计 §2.2）、导入描述符全零终止、thunk 表零终止、DLL/函数名可读且 NUL 终止、hint/name 可读、IAT 槽落在已映射节、重复槽 EA 拒绝、导入 descriptor 的 DLL 名（ASCII 大小写不敏感）重复即报错、导出名称/序号/RVA 合理；坏输入返回 `false` 并带原因，不静默跳过。**本片附加严格约束**：非 forwarder 导出 RVA 也要求落在可执行且有 raw 数据的节（AGE/AGERC 均满足）；数据导出/非代码导出本片不支持，设计 §2.2 只对入口明确该规则。
+- 导入：从 DataDirectory[1] 遍历 descriptor 到全零；`OriginalFirstThunk == 0` 合法（此时 FirstThunk 同时承担名字数组与槽位）；名字数组按 `OFT != 0 ? OFT : FT` 选择；按名字/序号 thunk 都产出 `ImportSlot`（`slot_rva`/`slot_ea = image_base + slot_rva`/`descriptor_index`/`dll_name`/`ImportKey`/`hint`/原 thunk 值等）。DataDirectory[12]（IAT）只记录，不作为导入槽真源。
+- 导出：记录全部导出（名字 + 序号 + RVA；无名字的序号槽也记录），提供 `find_export_by_name`（区分大小写）与 `find_export_by_ordinal`。导出 RVA 落在导出目录范围内即 forwarder；本片遇到 forwarder 返回错误。
+- TLS：本版不支持静态 TLS；遇到 DataDirectory[9] 非零直接拒绝。
+- BaseReloc / DYNAMIC_BASE 只记录事实（`has_reloc`/`dynamic_base`），**不应用重定位**；`is_dll` 取自 Characteristics。
+- 查询：`section_of_rva`、`rva_to_file_offset`（头区按 RVA=文件偏移）与导出查询。节的虚拟跨度按 `VirtualSize`，节内可读 raw 窗口为 `min(SizeOfRawData, VirtualSize)`：`raw_size > vsize` 的 raw padding 不作为镜像内容可寻址；`raw_size == 0` 的 BSS 节有虚拟跨度而没有文件字节；`vsize == 0` 的节不提供虚拟跨度（按设计 §3.2，不回退到 `SizeOfRawData`）。
+- 不做：映射到 arena、完整 `ModuleManifest` 构造、根注册、pin/核对、启动表、IAT 用法判定/物化/写槽、解码、运行时 loader。
+
 ## 构建
 
 构建树固定为 `apps/age-engine/out`（预设 `binaryDir` 为 `${sourceDir}/out`）；同一棵树增量重建，不新建 `out-*` 树。
@@ -70,9 +85,11 @@ cmake --preset macos-arm64
 cmake --build --preset macos-arm64
 ./out/bin/age-engine --version
 ./out/bin/age-engine --help
+./out/bin/age_engine_pe_probe
 ctest --test-dir out -R age-engine-cli-version --output-on-failure
 ctest --test-dir out -R age-engine-contracts --output-on-failure
 ctest --test-dir out -R age-engine-arena-e1 --output-on-failure
+ctest --test-dir out -R age-engine-loader-pe --output-on-failure
 ```
 
 Windows x64：

@@ -38,6 +38,16 @@ target_compile_definitions(age_engine_core PRIVATE
     AGE_ENGINE_VERSION="${PROJECT_VERSION}"
 )
 
+# Build-time/generation static library (design 01 L0a; plan §1.3 B0).
+# Product targets must not link this library; it is for analysis/read-out
+# phases and probes only. Explicit source list, no file(GLOB ...).
+add_library(age_engine_gen STATIC
+    src/loader/pe_image.cpp
+    src/loader/sha256.cpp
+)
+target_include_directories(age_engine_gen PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(age_engine_gen PUBLIC age_engine_contracts)
+
 # Product entry. The CLI only exposes --version / --help; no guest logic.
 add_executable(age-engine
     src/entry/main.cpp
@@ -72,6 +82,17 @@ set_target_properties(age_engine_arena_e1_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 01 L0a PE read/metadata probe (design 01 §2.1-§2.4, §8.4 L0).
+# Builds its own minimal PE32 fixtures; the optional `--pe <path>` mode is a
+# manual read-out, not a CTest input. Explicit source list, no file(GLOB ...).
+add_executable(age_engine_pe_probe
+    tests/pe_l0a_probe.cpp
+)
+target_link_libraries(age_engine_pe_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_pe_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Unconditional top-level CTest registration (pure tier).
 enable_testing()
 add_test(NAME age-engine-cli-version COMMAND $<TARGET_FILE:age-engine> --version)
@@ -80,3 +101,4 @@ set_tests_properties(age-engine-cli-version PROPERTIES
 )
 add_test(NAME age-engine-contracts COMMAND $<TARGET_FILE:age_engine_contracts_probe>)
 add_test(NAME age-engine-arena-e1 COMMAND $<TARGET_FILE:age_engine_arena_e1_probe>)
+add_test(NAME age-engine-loader-pe COMMAND $<TARGET_FILE:age_engine_pe_probe>)
