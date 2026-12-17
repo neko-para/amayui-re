@@ -1094,6 +1094,18 @@ const Region* Arena::regionOf(std::uint32_t ea) const {
     return nullptr;
 }
 
+bool Arena::snapshotRegion(std::uint32_t ea, Region* out) const {
+    if (out == nullptr) return false;
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    auto it = regions_.upper_bound(ea);
+    if (it == regions_.begin()) return false;
+    --it;
+    const Region& region = it->second;
+    if (ea < region.begin || ea >= region.end) return false;
+    *out = region;
+    return true;
+}
+
 Result Arena::commit(std::uint32_t ea, std::uint64_t len, Prot prot,
                      bool zero_new) {
     if (base_ == 0) return fail(ArenaError::NotInitialized);

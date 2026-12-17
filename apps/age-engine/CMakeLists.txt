@@ -54,6 +54,7 @@ target_include_directories(age_engine_contracts INTERFACE
 add_library(age_engine_core STATIC
     src/core/version.cpp
     src/memory/arena.cpp
+    src/memory/va_manager.cpp
 )
 target_include_directories(age_engine_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_core PUBLIC age_engine_contracts)
@@ -118,6 +119,17 @@ add_executable(age_engine_arena_e1_probe
 )
 target_link_libraries(age_engine_arena_e1_probe PRIVATE age_engine_core)
 set_target_properties(age_engine_arena_e1_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 04 S2 VA manager probe (design 04 §3.7, §8.3 S2). Explicit source
+# list, no file(GLOB ...). It asserts core VA semantics and query/arena
+# consistency and prints readings.
+add_executable(age_engine_va_manager_probe
+    tests/va_manager_probe.cpp
+)
+target_link_libraries(age_engine_va_manager_probe PRIVATE age_engine_core)
+set_target_properties(age_engine_va_manager_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -334,6 +346,7 @@ set_tests_properties(age-engine-cli-version PROPERTIES
 )
 add_test(NAME age-engine-contracts COMMAND $<TARGET_FILE:age_engine_contracts_probe>)
 add_test(NAME age-engine-arena-e1 COMMAND $<TARGET_FILE:age_engine_arena_e1_probe>)
+add_test(NAME age-engine-va COMMAND $<TARGET_FILE:age_engine_va_manager_probe>)
 add_test(NAME age-engine-loader-pe COMMAND $<TARGET_FILE:age_engine_pe_probe>)
 add_test(NAME age-engine-loader-roots COMMAND $<TARGET_FILE:age_engine_loader_roots_probe>)
 add_test(NAME age-engine-image-map COMMAND $<TARGET_FILE:age_engine_image_map_probe>)

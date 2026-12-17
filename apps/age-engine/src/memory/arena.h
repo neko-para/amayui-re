@@ -155,6 +155,11 @@ public:
     // invalidated by a later reserve/release mutation; do not use in trap
     // context (design 04 §3.10).
     const Region* regionOf(std::uint32_t ea) const;
+    // Read-only copy lookup for callers that must not retain the diagnostic
+    // pointer across a later Arena mutation (04 S2 VA manager query/checks).
+    // Copies the region while holding the Arena state lock; returns false when
+    // ea is in no region. regionOf's existing semantics are unchanged.
+    bool snapshotRegion(std::uint32_t ea, Region* out) const;
 
     // Reserved API surface for a later slice. S1 has no definitions for these
     // two functions; reserveRegion still rejects overlaps with the internal

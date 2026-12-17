@@ -26,6 +26,7 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
   - `age_engine_v1_real_leaf_probe` — 模块 12 真实 AGE V1 叶宿主探针（`tests/`，仅在资产存在时定义）：编译/链接上述生成物，调用生成的真实叶符号并断言返回 `0`（x86 整数语义手算；如选中真实 `0x4D3DA0` 的三字节 `xor eax,eax; ret`，符号为 `age::engine::generated::lift_fn_1_004d3da0`）；文件头注明 real AGE bytes/选中 EA/资产 SHA-256/probe-only address-taken selection/not product function discovery/module id 1 probe assignment；只链接 `age_engine_contracts`（include path），不链接 `age_engine_gen`/Zydis/core；产物在 `out/bin/`。
   - `age_engine_contracts_probe` — 共享契约的编译期探针（`tests/`），不写业务断言，产物在 `out/bin/`。
   - `age_engine_arena_e1_probe` — 模块 04（memory/arena）S1 的 arena/页状态/区域分配探针（`tests/`），只断言设计不变量并打印读数，产物在 `out/bin/`。
+  - `age_engine_va_manager_probe` — 模块 04（memory/arena）S2 的 VA 管理器探针（`tests/`），链接 `age_engine_core`，断言 VA 保留/提交/退回/保护/查询/释放语义、失败后 Arena 状态不变，以及 `VaManager` query 与 Arena 区域/页状态一致，并打印读数；产物在 `out/bin/`。
   - `age_engine_pe_probe` — 模块 01 L0a 的 PE 读取探针（`tests/`），用自造最小 PE32 夹具断言设计不变量与坏输入拒绝原因，并打印读数；`--pe <path>` 可手工读取真实文件（不是 CTest 默认输入），产物在 `out/bin/`。
   - `age_engine_loader_roots_probe` — 模块 01 L0b 的入口/导出根探针（`tests/`），用自造最小 PE32 夹具断言 `ModuleFnDesc` 字段、EA/RVA、owner/module id、顺序/优先级/去重与失败路径；`--pe <path>` 可手工打印真实文件的根读数（不是 CTest 默认输入），产物在 `out/bin/`。
   - `age_engine_image_map_probe` — 模块 01 L1 的固定基址 PE 镜像映射探针（`tests/`），用自造最小 PE32 夹具（PE 头、带 raw padding 的可执行 raw-backed 节、带零尾的 raw-backed 数据节、零 raw 的 BSS 节、一个导入槽与一个存在但不应用的 `.reloc` 目录）映射到 04 `Arena` 的固定 `0x400000`，断言区域/页状态与权限、头/节/`min(raw,vsize)`/BSS/尾部逐字节、导入槽保持文件原值、再次同基址映射失败且不破坏已映射区域；产物在 `out/bin/`。
@@ -38,7 +39,7 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
   - `age_engine_v1_leaf_probe` — 模块 12 V1 单叶端到端探针（`tests/`）：**SYNTHETIC probe fixture; not AGE.EXE; unrelated to any real AGE function; no real AGE bytes/pin/function discovery**；编译/链接 CMake 构建期生成的 `v1_leaf.cpp`，由 host 直接调用 `age::engine::generated::lift_fn_65535_70001000()` 并断言返回 `15`（`mov eax,7; add eax,8; ret` 的 x86 整数语义手算）；只链接 `age_engine_contracts`（include path），不链接 `age_engine_gen`/Zydis/core；产物在 `out/bin/`。
   - `age-engine` — 产品入口可执行文件（`src/entry/`），产物在 `out/bin/`。
 - **CLI 入口**：只提供 `--version` 与 `--help`；版本号取自 CMake `project(... VERSION ...)`。游戏/guest 运行逻辑不在入口实现。
-- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针；`age-engine-loader-roots` 运行模块 01 L0b 的入口/导出根夹具探针；`age-engine-image-map` 运行模块 01 L1 的固定基址镜像映射夹具探针；`age-engine-abi-table` 运行模块 02 02-0 的 canonical ABI 数据/最小函数表探针；`age-engine-abi-inference` 运行模块 02 02-1 的从 `AbiFacts` 推断 leaf ABI 探针（首个竖切的最小 ABI 形状）；`age-engine-codegen-decode` 运行模块 03 S0a 的解码/分类探针；`age-engine-codegen-facts` 运行模块 03 S1b 的 V1 直线叶 `AbiFacts` 机器事实探针；`age-engine-leaf-codegen` 运行模块 03 S1a 的 V1 叶函数生成探针；`age-engine-v1-leaf` 运行模块 12 V1 的单叶生成→宿主编译→调用探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）；构建期生成器 `age_engine_v1_probe_gen` 自身不是 CTest。真实 AGE 探针 `age-engine-v1-real-leaf` 与真实 AGE 映射探针 `age-engine-image-map-real` 只在 `AGE_ENGINE_REAL_AGE_PATH` 指向的资产存在时注册（`if(EXISTS ...)` 内，资产条件）；缺资产时 configure 打 `STATUS` 且**不注册**这两个测试（不静默 skip）。构建期生成器 `age_engine_v1_real_probe_gen` 自身不是 CTest。
+- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-va` 运行模块 04 S2 的 VA 管理器探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针；`age-engine-loader-roots` 运行模块 01 L0b 的入口/导出根夹具探针；`age-engine-image-map` 运行模块 01 L1 的固定基址镜像映射夹具探针；`age-engine-abi-table` 运行模块 02 02-0 的 canonical ABI 数据/最小函数表探针；`age-engine-abi-inference` 运行模块 02 02-1 的从 `AbiFacts` 推断 leaf ABI 探针（首个竖切的最小 ABI 形状）；`age-engine-codegen-decode` 运行模块 03 S0a 的解码/分类探针；`age-engine-codegen-facts` 运行模块 03 S1b 的 V1 直线叶 `AbiFacts` 机器事实探针；`age-engine-leaf-codegen` 运行模块 03 S1a 的 V1 叶函数生成探针；`age-engine-v1-leaf` 运行模块 12 V1 的单叶生成→宿主编译→调用探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）；构建期生成器 `age_engine_v1_probe_gen` 自身不是 CTest。真实 AGE 探针 `age-engine-v1-real-leaf` 与真实 AGE 映射探针 `age-engine-image-map-real` 只在 `AGE_ENGINE_REAL_AGE_PATH` 指向的资产存在时注册（`if(EXISTS ...)` 内，资产条件）；缺资产时 configure 打 `STATUS` 且**不注册**这两个测试（不静默 skip）。构建期生成器 `age_engine_v1_real_probe_gen` 自身不是 CTest。
 
 ## 模块目录映射（01–12）
 
@@ -122,6 +123,7 @@ cmake --preset macos-arm64
 cmake --build --preset macos-arm64
 ./out/bin/age-engine --version
 ./out/bin/age-engine --help
+./out/bin/age_engine_va_manager_probe
 ./out/bin/age_engine_pe_probe
 ./out/bin/age_engine_loader_roots_probe
 ./out/bin/age_engine_image_map_probe
@@ -135,6 +137,7 @@ cmake --build --preset macos-arm64
 ctest --test-dir out -R age-engine-cli-version --output-on-failure
 ctest --test-dir out -R age-engine-contracts --output-on-failure
 ctest --test-dir out -R age-engine-arena-e1 --output-on-failure
+ctest --test-dir out -R age-engine-va --output-on-failure
 ctest --test-dir out -R age-engine-loader-pe --output-on-failure
 ctest --test-dir out -R age-engine-loader-roots --output-on-failure
 ctest --test-dir out -R age-engine-image-map --output-on-failure
@@ -235,7 +238,20 @@ out\bin\age-engine.exe --version
 
 `src/memory/arena.{h,cpp}` 是模块 04 的 S1 落点，已加入 `age_engine_core`（显式源列表）：4 GiB 对齐的 4 GiB 宿主预留、guest 4 KiB 页状态/保护/标志、区域分配（reserve/release/regionOf）与 `commit`/`decommit`/`protect`/`page` 基础。arena base 在启动时由平台空闲区候选搜索选出（macOS 用 `mach_vm_region` 枚举 + `mmap` 校验；Windows 用 `VirtualAlloc2` 优先并回退 `VirtualAlloc` 候选），**不写死固定基址**；宿主页粒度按系统查询，不硬编码。宿主保护按宿主页粗化：同一宿主页内只有**已提交** guest 页的保护一致时才施加真实宿主保护，未提交页不参与（避免只读已提交页因邻页未提交被放宽为 RW）；已提交页保护混配时宿主页保持 RW。Full 仍按 guest 4 KiB 页状态做显式检查；Stage0 接受这层宿主页粗化。探针会打印最终 base、对齐、宿主页大小与页状态读数；最终数值不是业务断言。
 
-`reserveValueRange` / `validateValueRange` 的接口与不重叠约束已在 S1 头文件中预留，但行为实现不属于 S1；`reserveStack`、VA 管理器、堆、句柄表、`mem::` 访存 helper、fault 分类不在 S1。
+`reserveValueRange` / `validateValueRange` 的接口与不重叠约束已在 S1 头文件中预留，但行为实现不属于 S1；`reserveStack`、VA 管理器、堆、句柄表、`mem::` 访存 helper、fault 分类不在 S1。为 04 S2 的 VA 管理器增加了只读 `Arena::snapshotRegion(ea, Region*)`（在 Arena 锁内拷贝 region；`regionOf` 既有语义不变）。
+
+### 虚拟地址管理（04 S2）
+
+`src/memory/va_manager.{h,cpp}` 是模块 04 的 S2 落点，已加入 `age_engine_core`（显式源列表）；命名空间 `age::engine::mem`。`VaManager` 持有 `Arena&`（不拥有 Arena，不可拷贝/移动），管理 VirtualAlloc 系的**保留记录**（allocation base / 64 KiB 取整 size）与 64 KiB 粒度规则；页状态、提交/退回/保护、区域存储与释放仍全部经现有 `Arena`（S1），**不建第二套页表**。S1 只增补一个只读 API：`Arena::snapshotRegion(ea, Region*)`（在 Arena 锁内查询并拷贝，`regionOf` 的既有诊断指针语义不变）；VaManager 用它替代跨锁保留 `regionOf` 裸指针。query 按设计 4 GiB 用户窗口与 Arena 页状态报告：`[0,0x10000)` 的 null/low 页永不映射，作为 Free gap 成功返回（4K 对齐 `base_address`、`allocation_base=0`、`type=None`），只有系统窗（`≥0x80000000`）返回 `SystemWindow`；`ArenaConfig` 若收窄用户子域，实际 reserve/commit 仍由 Arena 强制，但 S1 未暴露有效 user window 供 query 分类（列在报告的“未做/限制”）。
+
+- **reserve**：`size` 向上取整到 64 KiB，0 失败；`has_hint=false` 由管理器/Arena 选址（`top_down` 仅是摆放偏好，不承诺地址）；`has_hint=true` 必须精确等于 hint，未 64 KiB 对齐、越出用户域、与已有 Arena 区域/值域/VA 分配冲突均失败，**不静默搬家**。地址与长度用 64 位计算，不回绕；空/0、`size` 溢出、4 GiB 用户域装不下均返回 typed 错误且不留半保留。
+- **commit**：只提交**一个**由本管理器保留的范围内的页；地址/长度按 4 KiB 页取整。新页由 Arena 清零，已提交页内容保持（重复 commit 只更新保护）；未保留、跨保留、非 VA 区域（如镜像）失败且不改页状态。`commit` 不隐式 reserve（无 hint 的 MEM_COMMIT 组合留给 10 的 shim 按 Win32 合同组合；本片不提供合并路径）。
+- **decommit**：按 4 KiB 页边界退回为 Reserved + NoAccess，不释放保留记录；跨保留/非本管理器保留区失败。
+- **release**：只释放整个保留：`base` 必须等于 allocation base 且 `size==0`；非基址、跨区、空闲区、非 VA 区域失败。成功时管理器记录与 Arena 区域/页状态同步清掉；Arena 平台失败时沿用 S1 契约（可能已部分释放、保留 region 记录，本管理器也保留记录），不假装成功。
+- **protect**：作用于**已提交** guest 4 KiB 页（可跨页/跨 Arena 区域，例如镜像已提交页）；范围内有未提交或空闲页即失败，`old_out` 仅在成功时写出；`Prot` 由 Arena 归一化，执行位只是 guest 记账，宿主从不把 arena 映射为可执行；保护变化反映在 query。
+- **query**：返回核心 typed 结构 `VaQueryInfo`（不发 Win32 `MEMORY_BASIC_INFORMATION` 布局）：4 KiB 对齐的 `base_address`、`allocation_base`、`region_size`（同一 allocation 内连续且 state/protect/type 相同的页段）、`PageState`、`Prot`、`VaType`（`None`/`Private`/`Image`）。free/gap 是成功结果（`state=Free`、`allocation_base=0`、`type=None`），包括 null/low 页范围 `[0,0x10000)`（这些页永不映射，按 4K 对齐 `base_address` 报 Free gap）；系统窗（`≥0x80000000`）返回 `SystemWindow`，不是静默 0 成功；`ArenaConfig` 收窄子域的窗口分类未反映（S1 无 accessor，见报告）。查询不返回宿主指针。
+- **错误/并发**：核心定义 `VaError` typed 错误并通过 `VaResult`/`VaQueryResult` 返回；调用 Arena 失败时 `source_code` 保留原始 Arena 错误，不定义 Win32 LastError/返回码表（10 的映射）。Arena 初始化前调用返回 `NotInitialized`；不抛宿主异常越过 API。所有公开方法由内部 mutex 串行化，持锁调用 Arena；锁序固定为 `VaManager::mutex_` → Arena 内部锁，Arena 不回回调 `VaManager`（无锁内回调）；未做多线程压力验证。
+- **不做**：Win32 `VirtualAlloc/VirtualFree/VirtualProtect/VirtualQuery` API 名称、flag 解析、`MEM_TOP_DOWN` 常量与 LastError、10 shim、值域行为（S1 仍只有声明；本片不伪造 ValueRange 表/检查）、堆/句柄表、`mem::` helper、fault 分类、栈/TEB、产品入口、pin/manifest/资产校验、Stage0/Full 决策。
 
 ## 生成物规则
 
