@@ -3,9 +3,9 @@
 //
 // SYNTHETIC probe fixture only: this is a build-time executable, not a general
 // generator. It constructs one fixed synthetic PE32 x86 image in memory. It is
-// NOT AGE.EXE; it is unrelated to AGE's real 0x401000 (memcpy) function, does
-// not read or replace any real AGE bytes, and does no pin or function
-// discovery. It never reads game assets.
+// NOT AGE.EXE; it is unrelated to any real AGE function; it does not read or
+// replace any real AGE bytes and does no pin or function discovery. It never
+// reads game assets.
 //
 // The synthetic fixture walks the existing V1 slices:
 //
@@ -245,12 +245,11 @@ bool write_if_changed(const fs::path& path, const std::string& content,
 std::string input_comment(const age::engine::abi::FunctionEntry& entry,
                           const age::engine::abi::CodeRange& range) {
     // The generated file deliberately carries no real AGE address (see the
-    // README/report for the full "not AGE.EXE; unrelated to AGE 0x401000
-    // (memcpy)" statement). It states the synthetic-fixture provenance and the
+    // README/report for the full "not AGE.EXE; unrelated to any real AGE
+    // function" statement). It states the synthetic-fixture provenance and the
     // ABI provenance instead.
     return "// SYNTHETIC probe fixture; not AGE.EXE; unrelated to any real AGE\n"
-           "// function (including the real AGE memcpy); no real AGE "
-           "bytes/pin/function discovery.\n"
+           "// function; no real AGE bytes/pin/function discovery.\n"
            "// V1 single-leaf pipeline probe: synthetic PE32 x86, module " +
            std::to_string(entry.module) + ", PE entry " + hex32(entry.ea) +
            ",\n// ABI inferred by 02 from 03 AbiFacts (AbiId " +
@@ -444,8 +443,8 @@ int main(int argc, char** argv) {
     const std::string symbol_short = unqualified_symbol(result.symbol);
     std::printf(
         "v1 probe generator: generated v1_leaf.h/v1_leaf.cpp "
-        "(SYNTHETIC probe fixture; not AGE.EXE; unrelated to AGE 0x401000 "
-        "(memcpy); no real AGE bytes/pin/function discovery; "
+        "(SYNTHETIC probe fixture; not AGE.EXE; unrelated to any real AGE "
+        "function; no real AGE bytes/pin/function discovery; "
         "FnId=%u AbiId=%u root_ea=%s symbol=%s qualified_symbol=%s)\n",
         static_cast<unsigned>(entry->id), static_cast<unsigned>(entry->abi_id),
         hex32(entry->ea).c_str(), symbol_short.c_str(),

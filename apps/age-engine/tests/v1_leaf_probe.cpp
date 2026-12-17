@@ -1,8 +1,8 @@
 // Module 12 V1 probe-only pipeline probe (design 12 §3.1/§3.4.3, §5;
 // plan §2.3, §3 B1).
 //
-// SYNTHETIC probe fixture; not AGE.EXE; unrelated to any real AGE function
-// (including the real AGE memcpy); no real AGE bytes/pin/function discovery.
+// SYNTHETIC probe fixture; not AGE.EXE; unrelated to any real AGE function;
+// no real AGE bytes/pin/function discovery.
 // Calls the host function generated at build time from the synthetic PE's
 // single Entry leaf function (mov eax,7; add eax,8; ret) and asserts the
 // x86 integer-semantics result 7 + 8 = 15. No game, saves, or corpus are
