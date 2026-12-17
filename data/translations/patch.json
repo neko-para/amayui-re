@@ -7675,11 +7675,11 @@
   },
   "$5$CCINIT.BIN": {
    "baseSha": "12810ba0922214e3b4b92829b06e2957701e5b12ecb6d8aa65f429ce08d7142f",
-   "resultSha": "5845efd95491fd10d2bfdf715fe71a01ac9e696f0cd4b63ef97acc25fb48ba9a",
+   "resultSha": "a4d8068c137ba9a3571689711a11cf46be11fa1b23a19445a7847660fd902b7a",
    "ops": [
-    {"op":"replace-line","i":18,"sha8":"cc0eabe5","line":"set-string (global-string 18e3e) \"寻得幸运的精灵\""},
-    {"op":"replace-line","i":56,"sha8":"d786810f","line":"set-string (global-string 18e3e) \"被幸运选中的精灵\""},
-    {"op":"replace-line","i":95,"sha8":"a2a5ff57","line":"set-string (global-string 18e3e) \"被幸运包围的精灵\""}
+    {"op":"replace-line","i":18,"sha8":"cc0eabe5","line":"set-string (global-string 18e3e) \"寻得幸福的精灵\""},
+    {"op":"replace-line","i":56,"sha8":"d786810f","line":"set-string (global-string 18e3e) \"被幸福选中的精灵\""},
+    {"op":"replace-line","i":95,"sha8":"a2a5ff57","line":"set-string (global-string 18e3e) \"被幸福包围的精灵\""}
    ]
   },
   "$5$CDINIT2.BIN": {
@@ -7735,7 +7735,7 @@
   },
   "$5$EBINIT.BIN": {
    "baseSha": "5e161a7b688792bea992de3ad07143d93e9647f4a99d2976cdd382c7e625612e",
-   "resultSha": "1309e3a8b999ad3dda9e97e1851031c2ff1ae23d0498ac13ace8b93e81e21cc1",
+   "resultSha": "691628ab9733acdadd7381e11b868cbf740a33b698643b0a7339b5d6fef2456e",
    "ops": [
     {"op":"replace-line","i":3,"sha8":"0f278f23","line":"set-string (global-string 17ad0) \"菲亚＝伊布拉姆\""},
     {"op":"replace-line","i":4,"sha8":"b1ed33aa","line":"set-string (global-string 17eb8) \"被破灭囚禁的精灵\""},
@@ -7782,11 +7782,11 @@
   },
   "$5$ITINIT.BIN": {
    "baseSha": "571df3134a887f1bede4acd7025f588dc93bb29efe225a3a712ad1e8e0d91f54",
-   "resultSha": "0b4c42028707c7626d8185749f65b6df676d744ed9c7e3ed634d178ea02a41e5",
+   "resultSha": "a9cf2eb64360c8ac4eea5392487675a80513e0432fa88883549b344acb5a8b54",
    "ops": [
     {"op":"replace-line","i":0,"sha8":"1cd919f2","line":"set-string (global-string 18e6d) \"超越时限的纽带之证\""},
     {"op":"replace-line","i":6,"sha8":"52def961","line":"set-string (global-string 1adda) \"【重要：超越时限的纽带之证】\""},
-    {"op":"replace-line","i":7,"sha8":"10a302bc","line":"set-string (global-string 1addb) \"　本不该结缘却获得纽带之人的证明\""},
+    {"op":"replace-line","i":7,"sha8":"10a302bc","line":"set-string (global-string 1addb) \"　结下原本不可能结下的纽带之人的证明\""},
     {"op":"replace-line","i":8,"sha8":"04f86371","line":"set-string (global-string 1924c) \"铁之暗手\""},
     {"op":"replace-line","i":23,"sha8":"cdb05e10","line":"set-string (global-string 1b598) \"【拳：铁之暗手／菲亚＝伊布拉姆专用】\""},
     {"op":"replace-line","i":24,"sha8":"e6d9e0f4","line":"set-string (global-string 1b599) \"　缠绕着黑色暗气的手\""},
@@ -7796,7 +7796,7 @@
     {"op":"replace-line","i":45,"sha8":"9c85297d","line":"set-string (global-string 1a1ed) \"攻击时『麻痹Ⅱ』效果\""},
     {"op":"replace-line","i":46,"sha8":"015a733a","line":"set-string (global-string 1924e) \"暗域之暗手\""},
     {"op":"replace-line","i":63,"sha8":"397c410c","line":"set-string (global-string 1b59c) \"【拳：暗域之暗手／菲亚＝伊布拉姆专用】\""},
-    {"op":"replace-line","i":64,"sha8":"89a62a54","line":"set-string (global-string 1b59d) \"　漆黑的　附加『反击Ⅰ』\""},
+    {"op":"replace-line","i":64,"sha8":"89a62a54","line":"set-string (global-string 1b59d) \"　附加漆黑的　『反击Ⅰ』\""},
     {"op":"replace-line","i":65,"sha8":"c9401a66","line":"set-string (global-string 1a1ee) \"攻击时『恐惧Ⅱ』效果\""},
     {"op":"replace-line","i":66,"sha8":"c27a157d","line":"set-string (global-string 1924f) \"天结之暗手\""},
     {"op":"replace-line","i":88,"sha8":"fcd32852","line":"set-string (global-string 1b59e) \"【拳：天结之暗手／菲亚＝伊布拉姆专用】\""},
@@ -7837,16 +7837,16 @@
   },
   "$5$OFINIT.BIN": {
    "baseSha": "6d094dc89c0dbc9843685a9b33eeb2a9d73458d55490bfeb82d8bc9c7ca88dd1",
-   "resultSha": "07e8c49aded2214c1d36bc97c43989894cae3b8ac41332645ab2277939c87a18",
+   "resultSha": "72abc92fc0b412a209627cb84363d2ef3d47dcfcfafb5797b733cb9a95d9ba42",
    "ops": [
     {"op":"replace-line","i":0,"sha8":"8eb70130","line":"set-string (global-string 1e5ef) \"影之女神\""},
     {"op":"replace-line","i":5,"sha8":"d1930c56","line":"set-string (global-string 1ee20) \"【装备连携：影之女神】\""},
-    {"op":"replace-line","i":6,"sha8":"0da09379","line":"set-string (global-string 1ee21) \"　影之女神之型　赋予『魔术结界Ⅰ』技能\""}
+    {"op":"replace-line","i":6,"sha8":"0da09379","line":"set-string (global-string 1ee21) \"　影之女神的款式　赋予『魔术结界Ⅰ』技能\""}
    ]
   },
   "$5$PLINIT.BIN": {
    "baseSha": "8c650f98c34cb19b8ad409225d7ec1423d63d9bc9412ae8f0081829d759cb965",
-   "resultSha": "3c637c97aee9982b7cb6622584cf83aae2f8fca2c441dfafc88f989f12c0a4a9",
+   "resultSha": "aecd745c1feabf1e522f87523a9deac8a5a499190ff86e856757eef1cc9a736d",
    "ops": [
     {"op":"replace-line","i":0,"sha8":"4c298a6b","line":"set-string (global-string 1f643) \"烤芋篝火\""},
     {"op":"replace-line","i":23,"sha8":"e7fe0b7a","line":"set-string (global-string 1fa50) \"【设施：烤芋篝火】　支持『列结阵』\""},
@@ -7877,7 +7877,7 @@
     {"op":"replace-line","i":159,"sha8":"644d635e","line":"set-string (global-string 1f803) \"【特殊】技能攻击+5\""},
     {"op":"replace-line","i":160,"sha8":"fba364a5","line":"set-string (global-string 1f649) \"阿瓦罗黄金像\""},
     {"op":"replace-line","i":177,"sha8":"d23ccfeb","line":"set-string (global-string 1fa5c) \"【设施：阿瓦罗黄金像】　无结阵\""},
-    {"op":"replace-line","i":178,"sha8":"03bc0669","line":"set-string (global-string 1fa5d) \"　追加包０５全收集的证明\""},
+    {"op":"replace-line","i":178,"sha8":"03bc0669","line":"set-string (global-string 1fa5d) \"　追加包０５通关的证明\""},
     {"op":"replace-line","i":179,"sha8":"c69987bd","line":"set-string (global-string 1f804) \"【配置】无\""},
     {"op":"replace-line","i":180,"sha8":"015c6880","line":"set-string (global-string 1f805) \"【特殊】无\""}
    ]
