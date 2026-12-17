@@ -55,6 +55,7 @@ add_library(age_engine_gen STATIC
     src/codegen/ir.cpp
     src/codegen/decode.cpp
     src/codegen/classify.cpp
+    src/codegen/abi_facts.cpp
     src/codegen/leaf_codegen.cpp
 )
 target_include_directories(age_engine_gen PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -141,6 +142,17 @@ set_target_properties(age_engine_codegen_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 03 S1b V1 straight-line leaf AbiFacts machine-fact probe (design 03
+# §4.1/§5/§8.4 S1, design 02 §2.4.2). Hand-written guest bytes only; expected
+# facts come from the Intel SDM and the V1 closed table.
+add_executable(age_engine_codegen_facts_probe
+    tests/abi_facts_probe.cpp
+)
+target_link_libraries(age_engine_codegen_facts_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_codegen_facts_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 03 S1a V1 leaf function codegen probe (design 03 §3.1/§3.2/§5.1,
 # §8.4 S1). Explicit ABI + FunctionEntry + hand-written guest bytes only;
 # expected values come from the Intel SDM and the V1 closed table.
@@ -209,5 +221,6 @@ add_test(NAME age-engine-loader-pe COMMAND $<TARGET_FILE:age_engine_pe_probe>)
 add_test(NAME age-engine-loader-roots COMMAND $<TARGET_FILE:age_engine_loader_roots_probe>)
 add_test(NAME age-engine-abi-table COMMAND $<TARGET_FILE:age_engine_abi_table_probe>)
 add_test(NAME age-engine-codegen-decode COMMAND $<TARGET_FILE:age_engine_codegen_probe>)
+add_test(NAME age-engine-codegen-facts COMMAND $<TARGET_FILE:age_engine_codegen_facts_probe>)
 add_test(NAME age-engine-leaf-codegen COMMAND $<TARGET_FILE:age_engine_leaf_codegen_probe>)
 add_test(NAME age-engine-v1-leaf COMMAND $<TARGET_FILE:age_engine_v1_leaf_probe>)
