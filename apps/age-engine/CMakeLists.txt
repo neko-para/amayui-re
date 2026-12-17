@@ -20,11 +20,19 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     add_compile_options(-ffp-contract=off -fno-fast-math)
 endif()
 
+# Handwritten shared contracts (plan §1.3; design 02 §4.1, 01 §3.1, 12 §4.1).
+# Header-only INTERFACE target: exposes include/ to its consumers.
+add_library(age_engine_contracts INTERFACE)
+target_include_directories(age_engine_contracts INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/include"
+)
+
 # Internal shared core library. Source lists are explicit (no file(GLOB ...)).
 add_library(age_engine_core STATIC
     src/core/version.cpp
 )
 target_include_directories(age_engine_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(age_engine_core PUBLIC age_engine_contracts)
 target_compile_definitions(age_engine_core PRIVATE
     AGE_ENGINE_VERSION="${PROJECT_VERSION}"
 )
@@ -38,9 +46,25 @@ set_target_properties(age-engine PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Compile-time contract probe. Each contracts header also has its own
+# standalone translation unit so a missing include inside a header fails the
+# build. Explicit source list, no file(GLOB ...).
+add_executable(age_engine_contracts_probe
+    tests/contracts_compile.cpp
+    tests/contracts_types_include.cpp
+    tests/contracts_mode_include.cpp
+    tests/contracts_diagnostic_include.cpp
+    tests/contracts_module_include.cpp
+)
+target_link_libraries(age_engine_contracts_probe PRIVATE age_engine_contracts)
+set_target_properties(age_engine_contracts_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Unconditional top-level CTest registration (pure tier).
 enable_testing()
 add_test(NAME age-engine-cli-version COMMAND $<TARGET_FILE:age-engine> --version)
 set_tests_properties(age-engine-cli-version PROPERTIES
     PASS_REGULAR_EXPRESSION "age-engine ${PROJECT_VERSION}"
 )
+add_test(NAME age-engine-contracts COMMAND $<TARGET_FILE:age_engine_contracts_probe>)

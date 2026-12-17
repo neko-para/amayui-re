@@ -15,10 +15,12 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
 - **源码列表**：CMake 中显式列出，不用 `file(GLOB ...)`；生成 `.cpp` 的槽位等生成物规则由模块 12 定义。
 - **依赖**：不引入外部库（无 vcpkg / 第三方依赖）；只用系统 C++ 工具链构建。
 - **目标**：
-  - `age_engine_core` — 内部共享核心静态库（`src/core/`，命名空间 `age::engine`）。
+  - `age_engine_contracts` — 手写共享契约的 INTERFACE 库，暴露 `include/`（头文件只有这一处定义）。
+  - `age_engine_core` — 内部共享核心静态库（`src/core/`，命名空间 `age::engine`）；PUBLIC 链接 `age_engine_contracts`，消费者自动获得共享头。
+  - `age_engine_contracts_probe` — 共享契约的编译期探针（`tests/`），不写业务断言，产物在 `out/bin/`。
   - `age-engine` — 产品入口可执行文件（`src/entry/`），产物在 `out/bin/`。
 - **CLI 入口**：只提供 `--version` 与 `--help`；版本号取自 CMake `project(... VERSION ...)`。游戏/guest 运行逻辑不在入口实现。
-- **CTest**：最小 `--version` 可运行检查，注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）。
+- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针。两者都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）。
 
 ## 模块目录映射（01–12）
 
@@ -26,6 +28,7 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
 
 | 模块 | 主题 | 目录 |
 |---|---|---|
+| 共享 | 手写共享契约（跨模块基础类型） | `include/age/contracts/` |
 | 01 | 装载 / 模块 / 启动 | `src/loader/` |
 | 02 | 函数发现 / ABI 签名 / 函数表 | `src/abi/` |
 | 03 | 指令解码 / IR / 低层 C++ 生成 | `src/codegen/` |
@@ -41,6 +44,21 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
 
 模块编号与主题的权威定义见设计目录的 `README.md`；本文只落目录命名口径。
 
+### 手写共享契约（`include/age/contracts/`）
+
+`include/age/contracts/` 是**手写**的跨模块共享契约，不是 12 的生成物；生成头只能引用这里的类型，不拥有或改写它们。每个头可独立 include，不提供汇总所有头的 god header。owner 归属：
+
+| 头 | 内容 | owner / 模块归属 |
+|---|---|---|
+| `types.h` | `u8`–`u64`、`g32`、`guest_ea`、`guest_fn32`、`ModuleId`、`FnId`、`AbiId`、`RootOwnerId` | 值类型/身份为共享契约；ABI 术语与规则归 02 |
+| `mode.h` | `Mode`、`PlatformTarget`、`CheckPolicy` | 12（构建/模式/检查策略） |
+| `diagnostic.h` | `Diagnostic` | 12（统一诊断；跨模块不另建第二套） |
+| `module.h` | `RootKind`、`ModuleFnDesc`、`ModuleScope` | 01（`ModuleFnDesc` 是 01→02 的根种子；02 只消费） |
+
+`g32` 与 guest 地址/函数值均为 32 位，契约中不出现宿主指针或 64 位 guest 地址。`ModuleScope::includes` 的重载接受模块名或另一个 `ModuleScope`；以 `ModuleManifest` 为参数的包含判断由 01 提供。
+
+契约探针 target 为每个契约头各编译一个独立翻译单元，因此任一头的 include 依赖缺失都会让构建失败；`age_engine_core` 通过 PUBLIC 链接获得同一 `include/` 路径。
+
 ## 构建
 
 构建树固定为 `apps/age-engine/out`（预设 `binaryDir` 为 `${sourceDir}/out`）；同一棵树增量重建，不新建 `out-*` 树。
@@ -52,6 +70,7 @@ cmake --build --preset macos-arm64
 ./out/bin/age-engine --version
 ./out/bin/age-engine --help
 ctest --test-dir out -R age-engine-cli-version --output-on-failure
+ctest --test-dir out -R age-engine-contracts --output-on-failure
 ```
 
 Windows x64：
