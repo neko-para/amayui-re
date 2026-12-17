@@ -51,6 +51,7 @@ add_library(age_engine_gen STATIC
     src/loader/pe_image.cpp
     src/loader/module_roots.cpp
     src/loader/sha256.cpp
+    src/abi/function_table.cpp
     src/codegen/ir.cpp
     src/codegen/decode.cpp
     src/codegen/classify.cpp
@@ -117,6 +118,17 @@ set_target_properties(age_engine_loader_roots_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 02 slice 02-0 canonical ABI data model / minimal function table
+# probe (design 02 §4.1; plan §1.3, §2.2, §3 B1). Synthetic explicit
+# ModuleFnDesc/GuestAbi/CodeRange inputs only; no game, saves, or inference.
+add_executable(age_engine_abi_table_probe
+    tests/abi_table_probe.cpp
+)
+target_link_libraries(age_engine_abi_table_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_abi_table_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 03 S0a codegen decode/classify probe (design 03 §1.3/§2.2/§5.1,
 # §8.4 S0). Uses hand-written byte sequences only; expected values are derived
 # from the Intel SDM, not from the old emulator or corpus listings.
@@ -138,4 +150,5 @@ add_test(NAME age-engine-contracts COMMAND $<TARGET_FILE:age_engine_contracts_pr
 add_test(NAME age-engine-arena-e1 COMMAND $<TARGET_FILE:age_engine_arena_e1_probe>)
 add_test(NAME age-engine-loader-pe COMMAND $<TARGET_FILE:age_engine_pe_probe>)
 add_test(NAME age-engine-loader-roots COMMAND $<TARGET_FILE:age_engine_loader_roots_probe>)
+add_test(NAME age-engine-abi-table COMMAND $<TARGET_FILE:age_engine_abi_table_probe>)
 add_test(NAME age-engine-codegen-decode COMMAND $<TARGET_FILE:age_engine_codegen_probe>)

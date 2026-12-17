@@ -20,15 +20,16 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
 - **目标**：
   - `age_engine_contracts` — 手写共享契约的 INTERFACE 库，暴露 `include/`（头文件只有这一处定义）。
   - `age_engine_core` — 内部共享核心静态库（`src/core/`、`src/memory/`，命名空间 `age::engine` / `age::engine::mem`）；PUBLIC 链接 `age_engine_contracts`，消费者自动获得共享头。
-  - `age_engine_gen` — 构建期/生成期静态库（模块 01 L0a 的 PE 读取、元数据抽取与 SHA-256，落点 `src/loader/`；命名空间 `age::engine::loader`）。PUBLIC 链接 `age_engine_contracts` 并暴露 `src/` 内部头；**产品 target 不链接它**，后续构建期分析/生成模块（02/03/12）加入此库。
+  - `age_engine_gen` — 构建期/生成期静态库（模块 01 的 PE 读取/根、模块 02 的 canonical ABI 数据/最小函数表、模块 03 的解码/分类；落点 `src/loader/`、`src/abi/`、`src/codegen/`）。PUBLIC 链接 `age_engine_contracts` 并暴露 `src/` 内部头；**产品 target 不链接它**，后续构建期分析/生成模块（12）加入此库。
   - `age_engine_contracts_probe` — 共享契约的编译期探针（`tests/`），不写业务断言，产物在 `out/bin/`。
   - `age_engine_arena_e1_probe` — 模块 04（memory/arena）S1 的 arena/页状态/区域分配探针（`tests/`），只断言设计不变量并打印读数，产物在 `out/bin/`。
   - `age_engine_pe_probe` — 模块 01 L0a 的 PE 读取探针（`tests/`），用自造最小 PE32 夹具断言设计不变量与坏输入拒绝原因，并打印读数；`--pe <path>` 可手工读取真实文件（不是 CTest 默认输入），产物在 `out/bin/`。
   - `age_engine_loader_roots_probe` — 模块 01 L0b 的入口/导出根探针（`tests/`），用自造最小 PE32 夹具断言 `ModuleFnDesc` 字段、EA/RVA、owner/module id、顺序/优先级/去重与失败路径；`--pe <path>` 可手工打印真实文件的根读数（不是 CTest 默认输入），产物在 `out/bin/`。
+  - `age_engine_abi_table_probe` — 模块 02 02-0 的 canonical ABI 数据模型/最小函数表探针（`tests/`），用自造 `ModuleFnDesc`/显式 `GuestAbi`/`CodeRange` 断言 `FunctionEntry` 字段与 root 来源、`guest_fn32 == ea`、FnId/AbiId 的确定性分配、表查找、重复/非法输入拒绝且不污染表；不含自动 ABI 推断/函数发现/根注册断言；产物在 `out/bin/`。
   - `age_engine_codegen_probe` — 模块 03 S0a 的解码/归一化 IR/V1 分类/flags 探针（`tests/`），用**手写字节序列**（期望值由 Intel SDM 手算）断言允许指令的 EA/长度/操作数/前缀/条件码/直接目标/flags 事实，以及内存、8/16 位、call/间接、x87/SSE、rep/lock、段覆盖、截断/非法与可见操作数过多的响亮失败；产物在 `out/bin/`。
   - `age-engine` — 产品入口可执行文件（`src/entry/`），产物在 `out/bin/`。
 - **CLI 入口**：只提供 `--version` 与 `--help`；版本号取自 CMake `project(... VERSION ...)`。游戏/guest 运行逻辑不在入口实现。
-- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针；`age-engine-loader-roots` 运行模块 01 L0b 的入口/导出根夹具探针；`age-engine-codegen-decode` 运行模块 03 S0a 的解码/分类探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）。
+- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针；`age-engine-loader-roots` 运行模块 01 L0b 的入口/导出根夹具探针；`age-engine-abi-table` 运行模块 02 02-0 的 canonical ABI 数据/最小函数表探针；`age-engine-codegen-decode` 运行模块 03 S0a 的解码/分类探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）。
 
 ## 模块目录映射（01–12）
 
@@ -103,11 +104,13 @@ cmake --build --preset macos-arm64
 ./out/bin/age-engine --help
 ./out/bin/age_engine_pe_probe
 ./out/bin/age_engine_loader_roots_probe
+./out/bin/age_engine_abi_table_probe
 ctest --test-dir out -R age-engine-cli-version --output-on-failure
 ctest --test-dir out -R age-engine-contracts --output-on-failure
 ctest --test-dir out -R age-engine-arena-e1 --output-on-failure
 ctest --test-dir out -R age-engine-loader-pe --output-on-failure
 ctest --test-dir out -R age-engine-loader-roots --output-on-failure
+ctest --test-dir out -R age-engine-abi-table --output-on-failure
 ```
 
 Windows x64：
@@ -120,6 +123,18 @@ out\bin\age-engine.exe --version
 ```
 
 > Windows 口径：`windows-x64` 预设以 `clang-cl` 作为**初始、可改**的编译器选择；参考编译器尚未由用户冻结，且该预设尚未在 win 上实测，不得把 `clang-cl` 当成已冻结结论。冻结/实测后以预设与本节同步为准。
+
+### canonical ABI 数据模型 / 最小函数表（02-0）
+
+`src/abi/abi_model.h` 与 `src/abi/function_table.{h,cpp}` 是模块 02 的 02-0 落点，编译进构建期静态库 `age_engine_gen`（产品 target 不链接）；命名空间 `age::engine::abi`。`AbiClass`、`RetKind`、`Reg`、`Location`、`GuestParam`、`ReturnDesc`、`Cleanup`、`GuestAbi`、`CodeRange`、`RangeRole`、`FnKind`、`FunctionEntry` 按设计 02 §4.1 的字段名/语义定义 V1 子集（`RangeRole` 本片只落 `NormalBody`；`FnKind` 声明设计词汇，本片只构造 `GuestFunction`）；本片不声明、也不伪造推断来源（`Confidence`/`ParamSource`/`Evidence`）、varargs/sret/fastcall、EH 窗口、host lowering/invoker、ABI 兼容集合等未实现字段。
+
+- **显式 ABI 输入**：`GuestAbi` 由调用方显式提供（0 个参数、I32/EAX 返回、`this_unused`、cleanup/`ret_imm_bytes`、writes 均可表达）。它不是从函数体推断出的结果；自动 ABI 推断（`AbiFacts`/函数体分析）未实现。文本/名字只作诊断，不参与 ABI 选择。
+- **纯映射**：`make_function_entry(desc, abi, ranges, fn_id, abi_id, out, error)` 把 `ModuleFnDesc` 的 ea/module/rva 与 root 字段原样带入，`guest_fn32 = ea`，kind = `GuestFunction`，`is_root = true`，`this_unused = abi.this_unused`。`exported` 在 02-0 定义为“该 root 描述符本身是 Export 根”（`root_kind == Export`），不按名字文本推断；入口根兼 PE 导出的边角留给后续 manifest/export 事实。纯 `make_function_entry` 的 `export_name` 是调用方非拥有指针（调用方负责名称存活）。
+- **export_name 生命周期**：`ModuleFnDesc.export_name` 只保证注册调用期间有效；`FunctionTable::insert` 会把名字复制进表内稳定存储（`std::deque<std::string>`），表项的 `export_name` 指向该副本，不依赖 `PeImage` 活到表之后。
+- **canonical ABI 作用域**：本构建只允许一个由 02 拥有的 canonical ABI 表；`FunctionTable` 是唯一 AbiId 分配者，03/10/11 只消费 02 给出的 `AbiId`/ABI，不各自建表。本片不拆独立 `AbiTable`；若将来需要多表，必须先提取共享 canonical 表/上下文，不能各自分配 AbiId。
+- **最小确定性函数表**：`FunctionTable::insert` 按插入顺序分配 FnId（从 1 开始），按 AbiKey 结构相等首次出现顺序分配 AbiId（从 1 开始）。AbiKey 是结构比较，不是地址或哈希：包含 `arg_area_mode`、`params_count`、参数 `cls/size/is_this` 与完整 `Location`、返回 `kind/value_cls/regs`；不含 `ret.width_bits`（按设计 ret 键），比较完整 `Location`（含 `size`/`reg_hi`）是对设计键描述的保守扩展；`this_unused`/`this_loc`/cleanup/writes/`name_hint` 不进 AbiId。表内 `canonical_abis_` 只是私有的形状缓存（保存该 key 首次出现的完整 `GuestAbi`），per-target 字段不因此成为 canonical，也不对外暴露。重复 `guest_fn32`/EA 或非法输入返回 false 且不改变表；`find_by_fn32`/`find_by_ea` 精确查找，miss 返回 `nullptr`。
+- **校验**：root EA 非 0；至少一个 `CodeRange`，且每个 range 非空、属于同一模块、role 为 `NormalBody`；入口 EA 必须是一个 `NormalBody` range 的起点；`params_count == params.size()` 且 `params[i].index == i`。`rva` 原样带入；`ea == fixed base + rva` 的核对需要 01/12 的模块表，不属于本片。
+- **本片不做**：`register_module_functions` 根注册、函数发现/extent 恢复、ABI 自动推断、调用点解析、T0–T5、合成 `guest_fn32`、Invoker、运行期派发/EH/varargs/sret/fastcall 识别、跨模块 shim/CRT。`FunctionTable` 是构建期内存数据表，不是运行期注册/派发路径。`FunctionEntry.name_hint`、多值 `RangeRole`、仅存 AbiKey 形状的 canonical 存储等为后续/deferred 项；`FnId == 0` 是 02-0 实现约定（设计未定义 FnId 哨兵），`AbiId == 0` 是设计的 unknown 哨兵。
 
 ### 指令解码 / 归一化 IR（03 S0a）
 
