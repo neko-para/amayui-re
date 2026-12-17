@@ -24,10 +24,11 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
   - `age_engine_contracts_probe` — 共享契约的编译期探针（`tests/`），不写业务断言，产物在 `out/bin/`。
   - `age_engine_arena_e1_probe` — 模块 04（memory/arena）S1 的 arena/页状态/区域分配探针（`tests/`），只断言设计不变量并打印读数，产物在 `out/bin/`。
   - `age_engine_pe_probe` — 模块 01 L0a 的 PE 读取探针（`tests/`），用自造最小 PE32 夹具断言设计不变量与坏输入拒绝原因，并打印读数；`--pe <path>` 可手工读取真实文件（不是 CTest 默认输入），产物在 `out/bin/`。
+  - `age_engine_loader_roots_probe` — 模块 01 L0b 的入口/导出根探针（`tests/`），用自造最小 PE32 夹具断言 `ModuleFnDesc` 字段、EA/RVA、owner/module id、顺序/优先级/去重与失败路径；`--pe <path>` 可手工打印真实文件的根读数（不是 CTest 默认输入），产物在 `out/bin/`。
   - `age_engine_codegen_probe` — 模块 03 S0a 的解码/归一化 IR/V1 分类/flags 探针（`tests/`），用**手写字节序列**（期望值由 Intel SDM 手算）断言允许指令的 EA/长度/操作数/前缀/条件码/直接目标/flags 事实，以及内存、8/16 位、call/间接、x87/SSE、rep/lock、段覆盖、截断/非法与可见操作数过多的响亮失败；产物在 `out/bin/`。
   - `age-engine` — 产品入口可执行文件（`src/entry/`），产物在 `out/bin/`。
 - **CLI 入口**：只提供 `--version` 与 `--help`；版本号取自 CMake `project(... VERSION ...)`。游戏/guest 运行逻辑不在入口实现。
-- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针；`age-engine-codegen-decode` 运行模块 03 S0a 的解码/分类探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）。
+- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针；`age-engine-loader-roots` 运行模块 01 L0b 的入口/导出根夹具探针；`age-engine-codegen-decode` 运行模块 03 S0a 的解码/分类探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）。
 
 ## 模块目录映射（01–12）
 
@@ -79,6 +80,17 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
 - 查询：`section_of_rva`、`rva_to_file_offset`（头区按 RVA=文件偏移）与导出查询。节的虚拟跨度按 `VirtualSize`，节内可读 raw 窗口为 `min(SizeOfRawData, VirtualSize)`：`raw_size > vsize` 的 raw padding 不作为镜像内容可寻址；`raw_size == 0` 的 BSS 节有虚拟跨度而没有文件字节；`vsize == 0` 的节不提供虚拟跨度（按设计 §3.2，不回退到 `SizeOfRawData`）。
 - 不做：映射到 arena、完整 `ModuleManifest` 构造、根注册、pin/核对、启动表、IAT 用法判定/物化/写槽、解码、运行时 loader。
 
+### 入口/导出根（01 L0b）
+
+`src/loader/module_roots.{h,cpp}` 是模块 01 的 L0b 落点，编译进构建期静态库 `age_engine_gen`（产品 target 不链接）；命名空间 `age::engine::loader`。它消费已解析的 `PeImage`，产出一组共享的 `age::engine::ModuleFnDesc` 根描述符；不另造根类型，不在本片填 ABI / `guest_fn32`。
+
+- `collect_pe_roots(image, module_id, owner, out, error)`：EXE 的 PE entry → `RootKind::Entry`，DLL 的 PE entry → `RootKind::DllEntry`；每个 `PeImage.exports` 条目 → `RootKind::Export`（`ea = image_base + rva`，`export_name` 非拥有、指向 `PeImage.exports[i].name`，无名导出为 `nullptr`，`has_ordinal = true`）。entry 根 `export_name = nullptr`、`has_ordinal = false`、`ordinal = 0`。`ModuleId` 与 `RootOwnerId` 原样写入每条描述符。
+- 无 entry 且无导出的 DLL（L0a 接受的唯一无 entry 形态）不产生 entry 根；无 entry 的可执行文件、或有导出但无 entry 的模块被拒绝。
+- 同一 EA 只保留一个根，按设计 01 §3.1 的优先级 `Entry > DllEntry > Export > ...` 选择（本片只产出前三类，entry 根先于导出输出）；导出别名/同 RVA 时保留 `PeImage.exports` 顺序中的第一项。去重是通用的按 EA 去重，没有按导出或按 EA 的特例。
+- 失败语义：任何不一致（含 `image_base + rva` 超出 32 位 guest 空间、forwarder、导出 RVA 为 0）返回 `false`、在 `*error` 写明原因，并让 `*out` 为空；不静默丢根、不产出部分根列表。
+- `export_name` 生命周期：描述符只引用 `PeImage` 的内存，`PeImage`（含其 `exports`）必须比描述符活得久；调用方若先销毁 `PeImage` 再注册，必须自行复制名字。
+- 不做：完整 `ModuleManifest`、`ModuleScope` 过滤、`ImportBinding`/`IatSlotPlan`/pin/启动表、`InitTable`/`AtexitTarget`/`OtherAddressTaken` 发现、ABI、函数表注册、映射与运行期模块表。
+
 ## 构建
 
 构建树固定为 `apps/age-engine/out`（预设 `binaryDir` 为 `${sourceDir}/out`）；同一棵树增量重建，不新建 `out-*` 树。
@@ -90,10 +102,12 @@ cmake --build --preset macos-arm64
 ./out/bin/age-engine --version
 ./out/bin/age-engine --help
 ./out/bin/age_engine_pe_probe
+./out/bin/age_engine_loader_roots_probe
 ctest --test-dir out -R age-engine-cli-version --output-on-failure
 ctest --test-dir out -R age-engine-contracts --output-on-failure
 ctest --test-dir out -R age-engine-arena-e1 --output-on-failure
 ctest --test-dir out -R age-engine-loader-pe --output-on-failure
+ctest --test-dir out -R age-engine-loader-roots --output-on-failure
 ```
 
 Windows x64：
