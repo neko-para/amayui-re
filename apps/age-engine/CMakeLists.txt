@@ -178,11 +178,14 @@ set_target_properties(age_engine_leaf_codegen_probe PROPERTIES
 )
 
 # Module 12 V1 probe-only generation pipeline (design 12 §3.1/§3.4.3,
-# §5; plan §2.3/§3 B1). Build-time generator executable: in-memory synthetic
-# PE32 x86 -> 01 parse/roots -> 02 explicit ABI/function table -> 03 leaf
-# snippets. It writes only under ${CMAKE_BINARY_DIR}/gen/v1 and is not linked
-# by product targets. Not a general generator (no ABI inference/function
-# discovery/pin/image mapping/runtime table/manifest).
+# §5; plan §2.3/§3 B1). SYNTHETIC probe fixture (not AGE.EXE; no real AGE
+# bytes/pin/function discovery). Build-time generator executable: in-memory
+# synthetic PE32 x86 (module id/owner 65535, image base 0x70000000, entry EA
+# 0x70001000) -> 01 parse/roots -> 03 analyze_leaf_facts -> 02
+# infer_leaf_abi_from_facts/FunctionTable -> 03 leaf snippets. It writes only
+# under ${CMAKE_BINARY_DIR}/gen/v1 and is not linked by product targets. Not a
+# general generator (no ABI-by-hand path, no function discovery/pin/image
+# mapping/runtime table/manifest).
 add_executable(age_engine_v1_probe_gen
     tools/v1_probe_generator.cpp
 )

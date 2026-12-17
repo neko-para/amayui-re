@@ -1,17 +1,24 @@
 // Module 12 V1 probe-only generation pipeline (design 12 §3.1/§3.4.3,
 // §5; plan §2.3, §3 B1).
 //
-// This is a build-time executable, not a general generator. It constructs one
-// fixed synthetic PE32 x86 image in memory, walks the existing V1 slices
+// SYNTHETIC probe fixture only: this is a build-time executable, not a general
+// generator. It constructs one fixed synthetic PE32 x86 image in memory. It is
+// NOT AGE.EXE; it is unrelated to AGE's real 0x401000 (memcpy) function, does
+// not read or replace any real AGE bytes, and does no pin or function
+// discovery. It never reads game assets.
+//
+// The synthetic fixture walks the existing V1 slices:
 //
 //   01 parse_pe_image / collect_pe_roots
-//   02 explicit GuestAbi + FunctionTable::insert / find_by_ea
+//   03 analyze_leaf_facts (V1 AbiFacts from the fixture's .text span)
+//   02 infer_leaf_abi_from_facts -> FunctionTable::insert / find_by_ea
 //   03 generate_leaf_function
 //
-// and writes the wrapped header/source for the single generated host function
-// under the output directory given on the command line. It has no ABI
-// inference, function discovery, pin, image mapping, runtime table, or
-// manifest support, and it never reads game assets.
+// The ABI is inferred by 02 from 03 AbiFacts; this tool constructs no GuestAbi
+// fields, keeps no explicit/default ABI path, and never selects an ABI by EA
+// or name. It writes the wrapped header/source for the single generated host
+// function under the output directory given on the command line. It has no
+// function discovery, pin, image mapping, runtime table, or manifest support.
 //
 // Usage: age_engine_v1_probe_gen <output-dir>
 //
@@ -31,9 +38,11 @@
 #include <utility>
 #include <vector>
 
+#include "abi/abi_inference.h"
 #include "abi/abi_model.h"
 #include "abi/function_table.h"
 #include "age/contracts/diagnostic.h"
+#include "codegen/abi_facts.h"
 #include "codegen/leaf_codegen.h"
 #include "loader/module_roots.h"
 #include "loader/pe_image.h"
@@ -48,11 +57,14 @@ using age::engine::u16;
 using age::engine::u32;
 using age::engine::u8;
 
-// ---- synthetic PE32 x86 fixture -------------------------------------------
+// ---- synthetic PE32 x86 probe fixture -------------------------------------
 //
-// PE32 x86 EXE, ImageBase 0x400000, entry RVA 0x1000 (EA 0x401000), one
-// executable raw-backed .text section, no imports/exports/TLS. The code bytes
-// are mov eax,7; add eax,8; ret.
+// SYNTHETIC probe fixture; not AGE.EXE and unrelated to any real AGE function.
+// PE32 x86 EXE, ImageBase 0x70000000, entry RVA 0x1000 (EA 0x70001000),
+// synthetic module id and root owner 65535, one executable raw-backed .text
+// section, no imports/exports/TLS. The code bytes are mov eax,7; add eax,8;
+// ret. The image base/module id are chosen to be obviously synthetic and do
+// not identify any real AGE module, address, or function.
 
 constexpr u32 kPeOffset = 0x80;
 constexpr u32 kOptionalOffset = kPeOffset + 24;
@@ -65,11 +77,11 @@ constexpr u32 kTextVsize = 0x200;
 constexpr u32 kTextRawSize = 0x200;
 constexpr u32 kSizeOfImage = 0x2000;
 constexpr u32 kSizeOfHeaders = 0x400;
-constexpr u32 kImageBase = 0x400000;
+constexpr u32 kImageBase = 0x70000000;
 constexpr u32 kEntryRva = 0x1000;
 constexpr guest_ea kEntryEa = kImageBase + kEntryRva;
-constexpr u32 kModuleId = 1;
-constexpr u32 kRootOwner = 1;
+constexpr u32 kModuleId = 65535;
+constexpr u32 kRootOwner = 65535;
 
 constexpr u8 kCodeBytes[] = {
     0xB8, 0x07, 0x00, 0x00, 0x00,  // mov eax, 7
@@ -196,6 +208,11 @@ std::string hex32(u32 value) {
     return buffer;
 }
 
+std::string unqualified_symbol(const std::string& symbol) {
+    const std::size_t pos = symbol.rfind("::");
+    return pos == std::string::npos ? symbol : symbol.substr(pos + 2);
+}
+
 // ---- deterministic file output -------------------------------------------
 
 // Binary write with fixed LF newlines. The caller constructs the bytes; the
@@ -227,11 +244,18 @@ bool write_if_changed(const fs::path& path, const std::string& content,
 
 std::string input_comment(const age::engine::abi::FunctionEntry& entry,
                           const age::engine::abi::CodeRange& range) {
-    return "// V1 single-leaf pipeline probe: synthetic PE32 x86, module " +
+    // The generated file deliberately carries no real AGE address (see the
+    // README/report for the full "not AGE.EXE; unrelated to AGE 0x401000
+    // (memcpy)" statement). It states the synthetic-fixture provenance and the
+    // ABI provenance instead.
+    return "// SYNTHETIC probe fixture; not AGE.EXE; unrelated to any real AGE\n"
+           "// function (including the real AGE memcpy); no real AGE "
+           "bytes/pin/function discovery.\n"
+           "// V1 single-leaf pipeline probe: synthetic PE32 x86, module " +
            std::to_string(entry.module) + ", PE entry " + hex32(entry.ea) +
-           ", explicit ABI (AbiId " + std::to_string(entry.abi_id) +
-           "), code range [" + hex32(range.begin) + ", " + hex32(range.end) +
-           ").\n";
+           ",\n// ABI inferred by 02 from 03 AbiFacts (AbiId " +
+           std::to_string(entry.abi_id) + " from FunctionTable), code range [" +
+           hex32(range.begin) + ", " + hex32(range.end) + ").\n";
 }
 
 std::string make_header(const age::engine::abi::FunctionEntry& entry,
@@ -345,20 +369,25 @@ int main(int argc, char** argv) {
                                    kCodeSize);
     const guest_ea code_base = image.image_base + image.entry_rva;
 
-    // 02: explicit ABI + NormalBody range -> FunctionTable (real FnId/AbiId).
-    age::engine::abi::GuestAbi explicit_abi;
-    explicit_abi.arg_area_mode = age::engine::abi::ArgAreaMode::Direct;
-    explicit_abi.this_unused = true;
-    explicit_abi.params_count = 0;
-    explicit_abi.ret.kind = age::engine::abi::RetKind::I32;
-    explicit_abi.ret.value_cls = age::engine::abi::AbiClass::I32;
-    explicit_abi.ret.regs = age::engine::abi::RegSet::of(age::engine::abi::Reg::EAX);
-    explicit_abi.ret.width_bits = 32;
-    explicit_abi.cleanup.ret_imm_bytes = 0;
-    explicit_abi.cleanup.unique_ret = true;
-    explicit_abi.cleanup.normal_ret_count = 1;
-    explicit_abi.writes = age::engine::abi::RegSet::of(age::engine::abi::Reg::EAX);
+    Diagnostic diagnostic;
 
+    // 03: analyze the fixture's .text span into V1 AbiFacts (machine facts).
+    age::engine::codegen::AbiFacts facts;
+    if (!age::engine::codegen::analyze_leaf_facts(code, code_base, kEntryEa,
+                                                  &facts, &diagnostic)) {
+        return report_failure(diagnostic);
+    }
+
+    // 02: infer the leaf ABI from the 03 AbiFacts. Nothing here constructs a
+    // GuestAbi by hand, and there is no explicit/default ABI bypass.
+    age::engine::abi::GuestAbi inferred_abi;
+    if (!age::engine::abi::infer_leaf_abi_from_facts(facts, kEntryEa,
+                                                     &inferred_abi, &diagnostic)) {
+        return report_failure(diagnostic);
+    }
+
+    // The fixture supplies the code range explicitly; function discovery is
+    // still out of scope. The table owns FnId/AbiId/identity.
     age::engine::abi::CodeRange range;
     range.begin = kEntryEa;
     range.end = kEntryEa + kCodeSize;
@@ -366,10 +395,10 @@ int main(int argc, char** argv) {
     range.role = age::engine::abi::RangeRole::NormalBody;
 
     age::engine::abi::FunctionTable table;
-    if (!table.insert(roots[0], explicit_abi, range, &error)) {
+    if (!table.insert(roots[0], inferred_abi, range, &error)) {
         return report_failure(make_diagnostic(
             "plan", "v1_probe.abi_insert",
-            "FunctionTable::insert rejected the explicit ABI/range: " + error,
+            "FunctionTable::insert rejected the inferred ABI/range: " + error,
             kEntryEa));
     }
     const age::engine::abi::FunctionEntry* entry =
@@ -380,9 +409,9 @@ int main(int argc, char** argv) {
             "FunctionTable::find_by_ea missed the inserted entry", kEntryEa));
     }
 
-    // 03: generate the symbol/declaration/definition snippets.
+    // 03: generate the symbol/declaration/definition snippets from the table
+    // entry produced above.
     age::engine::codegen::LeafCodegenResult result;
-    Diagnostic diagnostic;
     if (!age::engine::codegen::generate_leaf_function(*entry, code, code_base,
                                                       &result, &diagnostic)) {
         return report_failure(diagnostic);
@@ -412,10 +441,14 @@ int main(int argc, char** argv) {
         return report_io_failure(error);
     }
 
+    const std::string symbol_short = unqualified_symbol(result.symbol);
     std::printf(
         "v1 probe generator: generated v1_leaf.h/v1_leaf.cpp "
-        "(FnId=%u AbiId=%u root_ea=%s symbol=%s)\n",
+        "(SYNTHETIC probe fixture; not AGE.EXE; unrelated to AGE 0x401000 "
+        "(memcpy); no real AGE bytes/pin/function discovery; "
+        "FnId=%u AbiId=%u root_ea=%s symbol=%s qualified_symbol=%s)\n",
         static_cast<unsigned>(entry->id), static_cast<unsigned>(entry->abi_id),
-        hex32(entry->ea).c_str(), result.symbol.c_str());
+        hex32(entry->ea).c_str(), symbol_short.c_str(),
+        result.symbol.c_str());
     return 0;
 }
