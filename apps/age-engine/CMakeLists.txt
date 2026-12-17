@@ -152,6 +152,51 @@ set_target_properties(age_engine_leaf_codegen_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 12 V1 probe-only generation pipeline (design 12 §3.1/§3.4.3,
+# §5; plan §2.3/§3 B1). Build-time generator executable: in-memory synthetic
+# PE32 x86 -> 01 parse/roots -> 02 explicit ABI/function table -> 03 leaf
+# snippets. It writes only under ${CMAKE_BINARY_DIR}/gen/v1 and is not linked
+# by product targets. Not a general generator (no ABI inference/function
+# discovery/pin/image mapping/runtime table/manifest).
+add_executable(age_engine_v1_probe_gen
+    tools/v1_probe_generator.cpp
+)
+target_link_libraries(age_engine_v1_probe_gen PRIVATE age_engine_gen)
+set_target_properties(age_engine_v1_probe_gen PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+set(AGE_ENGINE_V1_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v1")
+set(AGE_ENGINE_V1_HEADER "${AGE_ENGINE_V1_GEN_DIR}/v1_leaf.h")
+set(AGE_ENGINE_V1_SOURCE "${AGE_ENGINE_V1_GEN_DIR}/v1_leaf.cpp")
+add_custom_command(
+    OUTPUT "${AGE_ENGINE_V1_HEADER}" "${AGE_ENGINE_V1_SOURCE}"
+    COMMAND $<TARGET_FILE:age_engine_v1_probe_gen> "${AGE_ENGINE_V1_GEN_DIR}"
+    DEPENDS age_engine_v1_probe_gen
+    COMMENT "Generating V1 leaf probe header/source"
+    VERBATIM
+)
+add_custom_target(age_engine_v1_probe_gen_files
+    DEPENDS "${AGE_ENGINE_V1_HEADER}" "${AGE_ENGINE_V1_SOURCE}"
+)
+
+# Host-compiled V1 probe: compiles the generated source and calls the
+# generated function. Links only age_engine_contracts (include path); it does
+# not link age_engine_gen, Zydis, or age_engine_core.
+add_executable(age_engine_v1_leaf_probe
+    tests/v1_leaf_probe.cpp
+    "${AGE_ENGINE_V1_HEADER}"
+    "${AGE_ENGINE_V1_SOURCE}"
+)
+add_dependencies(age_engine_v1_leaf_probe age_engine_v1_probe_gen_files)
+target_include_directories(age_engine_v1_leaf_probe PRIVATE
+    "${AGE_ENGINE_V1_GEN_DIR}"
+)
+target_link_libraries(age_engine_v1_leaf_probe PRIVATE age_engine_contracts)
+set_target_properties(age_engine_v1_leaf_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Unconditional top-level CTest registration (pure tier).
 enable_testing()
 add_test(NAME age-engine-cli-version COMMAND $<TARGET_FILE:age-engine> --version)
@@ -165,3 +210,4 @@ add_test(NAME age-engine-loader-roots COMMAND $<TARGET_FILE:age_engine_loader_ro
 add_test(NAME age-engine-abi-table COMMAND $<TARGET_FILE:age_engine_abi_table_probe>)
 add_test(NAME age-engine-codegen-decode COMMAND $<TARGET_FILE:age_engine_codegen_probe>)
 add_test(NAME age-engine-leaf-codegen COMMAND $<TARGET_FILE:age_engine_leaf_codegen_probe>)
+add_test(NAME age-engine-v1-leaf COMMAND $<TARGET_FILE:age_engine_v1_leaf_probe>)
