@@ -1,4 +1,4 @@
-// Module 03 slice S1a: V1 leaf function (explicit ABI) -> SSA low-level C++.
+// Module 03 slice S1a: V1 leaf function (caller-supplied ABI) -> SSA low-level C++.
 //
 // See leaf_codegen.h for the closed instruction table, ABI/range requirements,
 // diagnostics, and failure/output semantics.
@@ -153,13 +153,13 @@ bool fail(Diagnostic* diagnostic, Diagnostic value) {
     return false;
 }
 
-// Validate the explicit ABI against the V1 leaf contract. No field is ever
+// Validate the caller-supplied ABI against the V1 leaf contract. No field is ever
 // inferred from the function body, name, or EA.
 bool validate_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
     const GuestAbi& abi = entry.abi;
     const guest_ea fn_ea = entry.ea;
     const char* form = "leaf_abi";
-    // ABI identity is part of the explicit input, not something this slice may
+    // ABI identity is part of the caller-supplied input, not something this slice may
     // invent. An unknown abi_id or mismatching GuestAbi.id is an incomplete
     // ABI; hand-made entries are rejected just like table-produced ones.
     if (entry.abi_id == kUnknownAbi) {

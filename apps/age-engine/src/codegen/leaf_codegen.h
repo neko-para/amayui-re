@@ -1,16 +1,17 @@
-// Module 03 slice S1a: V1 leaf function (explicit ABI) -> SSA low-level C++.
+// Module 03 slice S1a: V1 leaf function (caller-supplied ABI) -> SSA low-level C++.
 //
 // This is a build-time generator library only. It consumes a decoded guest
-// instruction byte range plus an EXPLICIT functional ABI (FunctionEntry.abi)
-// and emits two namespace-free snippets for module 12 to wrap and write:
+// instruction byte range plus a caller-supplied functional ABI (FunctionEntry.abi;
+// explicit or inferred by 02) and emits two namespace-free snippets for module
+// 12 to wrap and write:
 //
 //   declaration: "u32 lift_fn_<module_id>_<8hex>();"
 //   definition:  "u32 lift_fn_<module_id>_<8hex>() { ... return <EAX SSA value>; }"
 //
 // The symbol is derived only from the function module id and EA
 // ("age::engine::generated::lift_fn_<module_id>_<8hex>", module id in decimal,
-// EA in lowercase 8-digit hex; e.g. module=1, EA=0x401000 ->
-// "age::engine::generated::lift_fn_1_00401000"). The module component keeps
+// EA in lowercase 8-digit hex; e.g. module=42, EA=0x1234abcd ->
+// "age::engine::generated::lift_fn_42_1234abcd"). The module component keeps
 // host symbols distinct across modules whose guest EA spaces overlap. Export
 // names / name_hint are never consulted for ABI or behaviour; the ABI is read
 // strictly from the FunctionEntry fields the caller supplied.
@@ -57,7 +58,7 @@
 // remain read-modify-write and still report undefined reads. The V1 write
 // restriction is unchanged (xor edi,edi is still gen.form_unsupported).
 //
-// ABI requirement (explicit input, never inferred):
+// ABI requirement (caller-supplied ABI; this emitter never infers ABI):
 //   ABI identity must be present: FunctionEntry.abi_id must not be
 //   kUnknownAbi (0) and FunctionEntry.abi.id must equal abi_id; missing or
 //   inconsistent identity -> gen.abi_missing. Shape: zero parameters
@@ -108,10 +109,10 @@ inline constexpr const char* kDiagCodeLayoutMismatch = "gen.layout_mismatch";
 
 struct LeafCodegenResult {
     // Fully-qualified host symbol, e.g.
-    // "age::engine::generated::lift_fn_1_00401000".
+    // "age::engine::generated::lift_fn_42_1234abcd".
     std::string symbol;
     // Declaration snippet, placed by 12 inside namespace
-    // age::engine::generated, e.g. "u32 lift_fn_1_00401000();".
+    // age::engine::generated, e.g. "u32 lift_fn_42_1234abcd();".
     std::string declaration;
     // Definition snippet, placed by 12 inside the same namespace. Contains
     // the straight-line SSA body and the final `return <EAX value>;`.
