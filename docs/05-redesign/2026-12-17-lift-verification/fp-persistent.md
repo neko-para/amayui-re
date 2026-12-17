@@ -103,7 +103,7 @@
 - 其内部的 `fistp qword` 依赖默认 RC=nearest 做**初次取整**，再用残差修正到向零结果；因此**不能**把这一个 `fistp` 当普通“nearest cast”或“trunc cast”孤立 lowering。正确做法是**把 `__ftol2` 整体替换为转换 helper**（in-range 向零；NaN/越界按用户允许的自定义/crash 策略）；若坚持逐指令翻译，就必须保留“默认 nearest 初次取整 + `fild`/`fsubp` 修正”整段序列。
 - `__ftol2_sse`（0x4E82C0）用 `cvttsd2si eax, [esp]`，固定向零；`__ftol2_sse_excpt`@0x4E82E8 的 `fnstcw` 只是异常掩码检查（选择 `__ftol2_pentium4` 或 `__ftol2`），不是 cast pair。
 
-**（c）补充**：collapsed `__set_statfp` @0x505CF5 还有 1 个 `fistp dword [ebp+8]`，是 fenv 状态标志模拟（`fld xword [0x55B068]; fistp`），不是 C++ cast；若保留 CRT fenv helper，需要按状态操作识别它（见 §1.2）。展开/collapsed 的 `fistp` 总计 50 = 47 pair + 3 非成对 + 2 collapsed（0x4E8305、0x505CF5）——后 2 个都不是普通 cast。
+**（c）补充**：collapsed `__set_statfp` @0x505CF5 还有 1 个 `fistp dword [ebp+8]`，是 fenv 状态标志模拟（`fld xword [0x55B068]; fistp`），不是 C++ cast；若保留 CRT fenv helper，需要按状态操作识别它（见 §1.2）。展开/collapsed 的 `fistp` 总计 **52** = 47 pair + 3 非成对 + 2 collapsed（0x4E8305、0x505CF5）——后 2 个都不是普通 cast（2026-12-17 更正：原写“50”，为算术笔误；与 `instruction-census` 的 `fistp(50+2)` 对账：展开 50 + collapsed 2 = 52）。
 
 ---
 
