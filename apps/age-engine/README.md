@@ -22,6 +22,8 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
   - `age_engine_core` — 内部共享核心静态库（`src/core/`、`src/memory/`，命名空间 `age::engine` / `age::engine::mem`）；PUBLIC 链接 `age_engine_contracts`，消费者自动获得共享头。
   - `age_engine_gen` — 构建期/生成期静态库（模块 01 的 PE 读取/根、模块 02 的 canonical ABI 数据/最小函数表/首个竖切的最小 ABI 形状（从 `AbiFacts` 推断的 leaf ABI）、模块 03 的解码/分类/V1 叶函数生成与 V1 直线叶 `AbiFacts` 机器事实分析；落点 `src/loader/`、`src/abi/`、`src/codegen/`）。PUBLIC 链接 `age_engine_contracts` 并暴露 `src/` 内部头；**产品 target 不链接它**，后续构建期分析/生成模块（12）加入此库。
   - `age_engine_v1_probe_gen` — 模块 12 V1 探针的构建期生成器可执行文件（`tools/`），链接 `age_engine_gen`；把内存构造的合成 PE32 x86（module id/owner `65535`、ImageBase `0x70000000`、entry RVA `0x1000` → EA `0x70001000`；**SYNTHETIC probe fixture；not AGE.EXE；与 AGE 0x401000 (memcpy) 无关；无真实 AGE 字节/pin/函数发现**）依次送进 01 解析/根、03 `analyze_leaf_facts`、02 `infer_leaf_abi_from_facts`/`FunctionTable`、03 `generate_leaf_function`，只把 `v1_leaf.h`/`v1_leaf.cpp` 写到 `${CMAKE_BINARY_DIR}/gen/v1`（即 `out/gen/v1`，不入库）。不是 CTest；产品 target 不链接它，V1 探针也不链接它。
+  - `age_engine_v1_real_probe_gen` — 模块 12 真实 AGE V1 叶探针的构建期生成器可执行文件（`tools/`，仅在 `AGE_ENGINE_REAL_AGE_PATH` 资产存在时定义），链接 `age_engine_gen`；只读解析真实 PE32 x86 AGE（要求 ImageBase `0x400000`、可执行且有 raw 的 `.text`），在**非 executable 节**的 raw 字节中按 4 字节对齐的小端字（4-byte aligned）看绝对 32 位值做 probe-only address-taken 候选扫描，按 EA 升序用现有 03 解码/`analyze_leaf_facts` → 02 `infer_leaf_abi_from_facts`/`FunctionTable` → 03 `generate_leaf_function` 选出最低的 V1 零返回直线叶（以通用寄存器求值确认 EAX=0，不按字节串/EA/名字特判），只把 `v1_real_leaf.h`/`v1_real_leaf.cpp` 写到 `${CMAKE_BINARY_DIR}/gen/v1_real`（即 `out/gen/v1_real`，不入库）。这是 **probe-only** 选取：不是产品函数发现/最终 root 分类；探测根用 module id/owner `1`（01 manifest/模块号分配尚未实现，`1` 不是最终 manifest 结果），`root_kind=OtherAddressTaken`。不是 CTest；产品 target 不链接它。
+  - `age_engine_v1_real_leaf_probe` — 模块 12 真实 AGE V1 叶宿主探针（`tests/`，仅在资产存在时定义）：编译/链接上述生成物，调用生成的真实叶符号并断言返回 `0`（x86 整数语义手算；如选中真实 `0x4D3DA0` 的三字节 `xor eax,eax; ret`，符号为 `age::engine::generated::lift_fn_1_004d3da0`）；文件头注明 real AGE bytes/选中 EA/资产 SHA-256/probe-only address-taken selection/not product function discovery/module id 1 probe assignment；只链接 `age_engine_contracts`（include path），不链接 `age_engine_gen`/Zydis/core；产物在 `out/bin/`。
   - `age_engine_contracts_probe` — 共享契约的编译期探针（`tests/`），不写业务断言，产物在 `out/bin/`。
   - `age_engine_arena_e1_probe` — 模块 04（memory/arena）S1 的 arena/页状态/区域分配探针（`tests/`），只断言设计不变量并打印读数，产物在 `out/bin/`。
   - `age_engine_pe_probe` — 模块 01 L0a 的 PE 读取探针（`tests/`），用自造最小 PE32 夹具断言设计不变量与坏输入拒绝原因，并打印读数；`--pe <path>` 可手工读取真实文件（不是 CTest 默认输入），产物在 `out/bin/`。
@@ -34,7 +36,7 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
   - `age_engine_v1_leaf_probe` — 模块 12 V1 单叶端到端探针（`tests/`）：**SYNTHETIC probe fixture；not AGE.EXE；与 AGE 0x401000 (memcpy) 无关；无真实 AGE 字节/pin/函数发现**；编译/链接 CMake 构建期生成的 `v1_leaf.cpp`，由 host 直接调用 `age::engine::generated::lift_fn_65535_70001000()` 并断言返回 `15`（`mov eax,7; add eax,8; ret` 的 x86 整数语义手算）；只链接 `age_engine_contracts`（include path），不链接 `age_engine_gen`/Zydis/core；产物在 `out/bin/`。
   - `age-engine` — 产品入口可执行文件（`src/entry/`），产物在 `out/bin/`。
 - **CLI 入口**：只提供 `--version` 与 `--help`；版本号取自 CMake `project(... VERSION ...)`。游戏/guest 运行逻辑不在入口实现。
-- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针；`age-engine-loader-roots` 运行模块 01 L0b 的入口/导出根夹具探针；`age-engine-abi-table` 运行模块 02 02-0 的 canonical ABI 数据/最小函数表探针；`age-engine-abi-inference` 运行模块 02 02-1 的从 `AbiFacts` 推断 leaf ABI 探针（首个竖切的最小 ABI 形状）；`age-engine-codegen-decode` 运行模块 03 S0a 的解码/分类探针；`age-engine-codegen-facts` 运行模块 03 S1b 的 V1 直线叶 `AbiFacts` 机器事实探针；`age-engine-leaf-codegen` 运行模块 03 S1a 的 V1 叶函数生成探针；`age-engine-v1-leaf` 运行模块 12 V1 的单叶生成→宿主编译→调用探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）；构建期生成器 `age_engine_v1_probe_gen` 自身不是 CTest。
+- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针；`age-engine-loader-roots` 运行模块 01 L0b 的入口/导出根夹具探针；`age-engine-abi-table` 运行模块 02 02-0 的 canonical ABI 数据/最小函数表探针；`age-engine-abi-inference` 运行模块 02 02-1 的从 `AbiFacts` 推断 leaf ABI 探针（首个竖切的最小 ABI 形状）；`age-engine-codegen-decode` 运行模块 03 S0a 的解码/分类探针；`age-engine-codegen-facts` 运行模块 03 S1b 的 V1 直线叶 `AbiFacts` 机器事实探针；`age-engine-leaf-codegen` 运行模块 03 S1a 的 V1 叶函数生成探针；`age-engine-v1-leaf` 运行模块 12 V1 的单叶生成→宿主编译→调用探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）；构建期生成器 `age_engine_v1_probe_gen` 自身不是 CTest。真实 AGE 探针 `age-engine-v1-real-leaf` 只在 `AGE_ENGINE_REAL_AGE_PATH` 指向的资产存在时注册（`if(EXISTS ...)` 内，资产条件）；缺资产时 configure 打 `STATUS` 且**不注册**该测试（不静默 skip）。构建期生成器 `age_engine_v1_real_probe_gen` 自身不是 CTest。
 
 ## 模块目录映射（01–12）
 
@@ -114,6 +116,7 @@ cmake --build --preset macos-arm64
 ./out/bin/age_engine_codegen_facts_probe
 ./out/bin/age_engine_leaf_codegen_probe
 ./out/bin/age_engine_v1_leaf_probe
+./out/bin/age_engine_v1_real_leaf_probe          # 仅当真实 AGE 资产存在时构建
 ctest --test-dir out -R age-engine-cli-version --output-on-failure
 ctest --test-dir out -R age-engine-contracts --output-on-failure
 ctest --test-dir out -R age-engine-arena-e1 --output-on-failure
@@ -123,6 +126,7 @@ ctest --test-dir out -R age-engine-abi-table --output-on-failure
 ctest --test-dir out -R age-engine-abi-inference --output-on-failure
 ctest --test-dir out -R age-engine-codegen-facts --output-on-failure
 ctest --test-dir out -R age-engine-v1-leaf --output-on-failure
+ctest --test-dir out -R age-engine-v1-real-leaf --output-on-failure   # 仅当资产存在时注册
 ```
 
 Windows x64：
@@ -198,6 +202,17 @@ out\bin\age-engine.exe --version
 - **构建期生成/落盘**：`age_engine_v1_probe_gen` 把 `v1_leaf.h` 与 `v1_leaf.cpp` 写到 `${CMAKE_BINARY_DIR}/gen/v1`（`out/gen/v1`，不入库）；`add_custom_command` 显式依赖生成器 target，生成源同时作为 V1 探针 target 的源文件，探针 target 还显式依赖生成 target。header 带 `#pragma once`、`#include "age/contracts/types.h"` 和 `namespace age::engine::generated` 中的 declaration；source include 生成的 header，并在同 namespace 放 definition；文件头有 `Generated ... do not edit` 与 synthetic/not-AGE 声明注释，不含时间/宿主路径/随机数，二进制固定 LF 换行，内容不变时不改 mtime。生成目录在 `out/` 下，不新建 `out-*`。
 - **宿主探针**：`age_engine_v1_leaf_probe` 只链接 `age_engine_contracts`（include path），不链 `age_engine_gen`/Zydis/core；调用 `age::engine::generated::lift_fn_65535_70001000()` 断言返回 `15`（`7 + 8`，x86 整数语义手算），失败打印并 exit 非 0。CTest `age-engine-v1-leaf` 在顶层无条件注册（pure 档）。合成 PE/探针不读游戏、存档或语料。
 - **本片未做**：通用生成器、函数发现/extent、真实 AGE 字节、pin、镜像映射、运行期函数表、生成清单/manifest、Stage0/Full 产品模式、产品入口与运行期执行；ABI 推断扩展（寄存器/栈参数、I64/void/FP/EH、调用点解析）不在本片；不改变 01/02/03 既有行为，不改 vcpkg/SDL。
+
+### 真实 AGE V1 叶探针（12；probe-only）
+
+`tools/v1_real_probe_generator.cpp`（target `age_engine_v1_real_probe_gen`，链接 `age_engine_gen`，用法 `age_engine_v1_real_probe_gen <asset-path> <output-dir>`，不是 CTest）与 `tests/v1_real_leaf_probe.cpp`（target `age_engine_v1_real_leaf_probe`，只链接 `age_engine_contracts`）是真实 AGE 的单叶端到端探针；`age_engine_v1_leaf_probe` 的合成夹具说明保留不变，两套生成物互不替代。
+
+- **资产与门**：资产路径由 cache 变量 `AGE_ENGINE_REAL_AGE_PATH` 给出，默认仓库内 `corpus/assets/age/AGE.EXE__dumped.sectfix.EXE`（只读，不在本片写入 `corpus/**`）。configure 时 `if(EXISTS ...)`：存在才定义 generator/target/CTest；缺失时 `message(STATUS ...)` 且不注册 `age-engine-v1-real-leaf`（不产生“跳过即通过”）。生成器用 01 `load_pe_file` 解析真实资产，要求 PE32/x86、ImageBase `0x400000`、有 executable 且 raw-backed 的 `.text`，并打印/记录 asset SHA-256。
+- **probe-only 选取（不是产品函数发现/root 分类）**：扫描**非 executable 节**的 raw 字节，按 4 字节对齐的小端字（4-byte aligned）看绝对 32 位值，落在任一 executable 节虚拟地址范围内的值加入候选（未对齐 4 字节窗口不扫描）；去重后按 EA 升序尝试。每个候选先从真实 PE 字节线性解码到第一个 plain `ret`（遇 decode/classify 失败、分支或 `ret imm16` 即放弃该候选），再把该精确区间送进 03 `analyze_leaf_facts` → 02 `infer_leaf_abi_from_facts` → `FunctionTable::insert`/`find_by_ea` → 03 `generate_leaf_function`；并要求 03 `AbiFacts`/02 推断接受、无帧结构（`NoStackAccess`/`frame_unknown=false`）、普通 `ret`、语义上 EAX 返回 0（对 V1 32 位 GPR 做通用常量求值，涵盖 `xor/sub r,r` 清零习语与 `mov r32,0` 等，不写死字节串/EA/名字）。取**最低 EA** 满足者；无解打印共享 `Diagnostic` 并非零退出，无合成回退。该扫描/筛选是 probe-only 夹具，不是产品函数发现或最终 root 分类；不做 CFG/完整 ABI/其他根。
+- **真实 root/身份**：用 `ModuleFnDesc` 作为 probe fixture 根：`ea=选中 EA`、`rva=ea-image_base`（核对 `image_base+rva==ea`）、`module_id=1`、`owner=1`、`root_kind=OtherAddressTaken`、`export_name=nullptr`、`ordinal=0`、`has_ordinal=false`。`module_id=1` 是 probe-only 的 AGE 主模块号（01 manifest/模块号分配未实现），**不是最终 manifest 结果**。
+- **生成物**：`out/gen/v1_real/v1_real_leaf.{h,cpp}`（不入库）。symbol/declaration/definition 仍由 03 生成并包进 `namespace age::engine::generated`（如选中真实 `0x4D3DA0` 时符号为 `lift_fn_1_004d3da0`）；文件头写明 real AGE bytes、选中 EA、asset SHA-256、probe-only address-taken selection、not product function discovery、module id 1 probe assignment；不再写 synthetic/not-AGE。真实代码字节经 `PeImage::rva_to_file_offset` 取得，长度由精确 leaf 范围给出，不旁路合成字节，不用旧 emulator/AOT 语义。
+- **宿主探针**：编译/链接生成源，调用选中符号并断言 `0`（x86 语义手算；不等于旧 emulator oracle）；只链接 `age_engine_contracts`，不链 `age_engine_gen`/Zydis/core。CTest `age-engine-v1-real-leaf` 在资产条件内注册（资产档；缺资产不注册）。
+- **本片未做**：产品函数发现/最终 root 分类、CFG/完整 ABI、01 L1/pin/manifest/模块号分配、运行期表、产品入口、生成清单；不改 01/02/03 核心库、不改旧合成 V1 的 target/源、不生成 AGE `0x401000`（memcpy）。
 
 ### 内存 / arena（04）
 
