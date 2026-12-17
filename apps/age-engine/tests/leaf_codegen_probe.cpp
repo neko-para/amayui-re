@@ -1,0 +1,957 @@
+// Module 03 S1a probe: V1 leaf function (explicit ABI) -> SSA low-level C++.
+//
+// All inputs are synthetic explicit FunctionEntry/GuestAbi/CodeRange values and
+// hand-written x86-32 byte sequences. Expected SSA/definition text and
+// diagnostics are derived from the V1 closed table, the Intel SDM, and
+// src/codegen/leaf_codegen.h, never from the game, saves, corpus listings, or
+// the old emulator. No generated source is compiled by this probe (module 12
+// owns the host build); lexical/SSA/diagnostics properties are checked here.
+
+#include "abi/abi_model.h"
+#include "codegen/classify.h"
+#include "codegen/leaf_codegen.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <initializer_list>
+#include <optional>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+
+namespace abi = age::engine::abi;
+namespace codegen = age::engine::codegen;
+
+using age::engine::Diagnostic;
+using age::engine::ModuleId;
+using age::engine::guest_ea;
+using age::engine::u8;
+using codegen::LeafCodegenResult;
+
+int g_failures = 0;
+int g_checks = 0;
+
+#define CHECK(condition)                                                   \
+    do {                                                                   \
+        ++g_checks;                                                        \
+        if (!(condition)) {                                                \
+            std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__,           \
+                         #condition);                                      \
+            ++g_failures;                                                  \
+        }                                                                  \
+    } while (false)
+
+constexpr ModuleId kModule = 3;
+constexpr guest_ea kEa = 0x401000;
+
+const char* kCodeUndef = codegen::kDiagCodeUndefValueUse;      // gen.undef_value_use
+const char* kCodeAbi = codegen::kDiagCodeAbiMissing;           // gen.abi_missing
+const char* kCodeLayout = codegen::kDiagCodeLayoutMismatch;    // gen.layout_mismatch
+const char* kCodeForm = codegen::kDiagCodeFormUnsupported;     // gen.form_unsupported
+const char* kCodeDecode = codegen::kDiagCodeDecodeError;       // gen.decode_error
+const char* kCodeOpUnclassified = codegen::kDiagCodeOpUnclassified;
+
+abi::GuestAbi leaf_abi() {
+    abi::GuestAbi abi;
+    abi.id = 1;
+    abi.arg_area_mode = abi::ArgAreaMode::Direct;
+    abi.this_unused = true;
+    abi.params_count = 0;
+    abi.ret.kind = abi::RetKind::I32;
+    abi.ret.value_cls = abi::AbiClass::I32;
+    abi.ret.regs = abi::RegSet::of(abi::Reg::EAX);
+    abi.ret.width_bits = 32;
+    abi.cleanup.owner = abi::CleanupOwner::Caller;
+    abi.cleanup.ret_imm_bytes = 0;
+    abi.cleanup.unique_ret = true;
+    abi.cleanup.normal_ret_count = 1;
+    abi.writes = abi::RegSet::of(abi::Reg::EAX);
+    return abi;
+}
+
+abi::FunctionEntry make_entry(guest_ea ea, std::size_t code_size,
+                              const abi::GuestAbi& abi) {
+    abi::FunctionEntry entry;
+    entry.id = 1;
+    entry.ea = ea;
+    entry.module = kModule;
+    entry.rva = ea >= 0x400000u ? ea - 0x400000u : 0u;
+    entry.guest_fn32 = ea;
+    entry.kind = abi::FnKind::GuestFunction;
+    entry.is_root = true;
+    entry.callable = true;
+    entry.abi = abi;
+    entry.abi_id = abi.id;
+    abi::CodeRange range;
+    range.begin = ea;
+    range.end = static_cast<guest_ea>(ea + code_size);
+    range.module = kModule;
+    range.role = abi::RangeRole::NormalBody;
+    entry.ranges.push_back(range);
+    return entry;
+}
+
+bool call_generate(const abi::FunctionEntry& entry,
+                   std::initializer_list<u8> bytes, guest_ea code_base,
+                   LeafCodegenResult* out, Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::generate_leaf_function(
+        entry, std::span<const u8>(code.data(), code.size()), code_base, out,
+        diagnostic);
+}
+
+LeafCodegenResult sentinel_result() {
+    return LeafCodegenResult{"sentinel.symbol", "sentinel.declaration",
+                             "sentinel.definition"};
+}
+
+LeafCodegenResult expect_ok(const char* label,
+                            const abi::FunctionEntry& entry,
+                            std::initializer_list<u8> bytes,
+                            guest_ea code_base) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok =
+        call_generate(entry, bytes, code_base, &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected success, got code=%s reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    // On success the diagnostic is left untouched.
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(!out.symbol.empty());
+    CHECK(!out.declaration.empty());
+    CHECK(!out.definition.empty());
+    // Failure sentinel must have been replaced by a real result.
+    CHECK(out.symbol != "sentinel.symbol");
+    CHECK(out.declaration != "sentinel.declaration");
+    CHECK(out.definition != "sentinel.definition");
+    return out;
+}
+
+Diagnostic expect_failure(const char* label,
+                          const abi::FunctionEntry& entry,
+                          std::initializer_list<u8> bytes, guest_ea code_base,
+                          const char* expected_code,
+                          std::optional<guest_ea> expected_insn_ea,
+                          const char* reason_substring = nullptr) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    const bool ok =
+        call_generate(entry, bytes, code_base, &out, &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected failure code=%s, but generation "
+                     "succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    // Failure must not leave partial snippets.
+    CHECK(out.symbol == "sentinel.symbol");
+    CHECK(out.declaration == "sentinel.declaration");
+    CHECK(out.definition == "sentinel.definition");
+    CHECK(diagnostic.schema_version == 1);
+    CHECK(diagnostic.phase == "emit");
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == entry.ea);
+    }
+    CHECK(diagnostic.form.has_value());
+    if (diagnostic.form.has_value()) {
+        CHECK(!diagnostic.form->empty());
+    }
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    }
+    return diagnostic;
+}
+
+void test_basic_value_chain() {
+    const abi::FunctionEntry entry = make_entry(kEa, 9, leaf_abi());
+    // mov eax,7 ; add eax,8 ; ret
+    const LeafCodegenResult result =
+        expect_ok("mov eax,7; add eax,8; ret", entry,
+                  {0xB8, 0x07, 0x00, 0x00, 0x00, 0x83, 0xC0, 0x08, 0xC3}, kEa);
+
+    CHECK(result.symbol == "age::engine::generated::lift_fn_3_00401000");
+    CHECK(result.declaration == "u32 lift_fn_3_00401000();");
+    const std::string expected =
+        "// guest fn 0x00401000\n"
+        "u32 lift_fn_3_00401000() {\n"
+        "    const u32 v0 = 0x00000007u;\n"
+        "    const u32 v1 = (v0 + 0x00000008u);\n"
+        "    return v1;\n"
+        "}";
+    CHECK(result.definition == expected);
+
+    // Lexical invariants of the emitted snippets: no mutable guest register
+    // file, no host path, no includes, no std::/RTTI, no time/random data.
+    const std::string all = result.declaration + "\n" + result.definition;
+    for (const char* forbidden :
+         {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "std::",
+          "include", "#", "/Users", "/home", "C:\\", "time", "rand",
+          "clock"}) {
+        CHECK(all.find(forbidden) == std::string::npos);
+    }
+    // Function body is straight-line SSA: every value is a `const u32 vN`
+    // local assigned exactly once; there is no assignment to a register name.
+    CHECK(result.definition.find("const u32 v0 = 0x00000007u;") !=
+          std::string::npos);
+    CHECK(result.definition.find("return v1;") != std::string::npos);
+
+    // Determinism: same input -> byte-identical snippets.
+    LeafCodegenResult second;
+    Diagnostic diagnostic;
+    const std::vector<u8> bytes{0xB8, 0x07, 0x00, 0x00, 0x00,
+                                0x83, 0xC0, 0x08, 0xC3};
+    CHECK(codegen::generate_leaf_function(
+        entry, std::span<const u8>(bytes.data(), bytes.size()), kEa, &second,
+        &diagnostic));
+    CHECK(second.symbol == result.symbol);
+    CHECK(second.declaration == result.declaration);
+    CHECK(second.definition == result.definition);
+}
+
+void test_symbol_from_ea_only() {
+    // The symbol is derived from the EA, independent of any export/name hint.
+    const guest_ea ea = 0x00401ABC;
+    abi::FunctionEntry entry = make_entry(ea, 6, leaf_abi());
+    entry.module = 1;
+    entry.export_name = "some_unrelated_export_name";
+    // mov eax,1 ; ret
+    const LeafCodegenResult result =
+        expect_ok("symbol from EA", entry,
+                  {0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3}, ea);
+    CHECK(result.symbol == "age::engine::generated::lift_fn_1_00401abc");
+    CHECK(result.declaration == "u32 lift_fn_1_00401abc();");
+    CHECK(result.definition.find("u32 lift_fn_1_00401abc() {") !=
+          std::string::npos);
+    CHECK(result.definition.find("// guest fn 0x00401abc") !=
+          std::string::npos);
+    CHECK(result.definition.find("some_unrelated_export_name") ==
+          std::string::npos);
+}
+
+void test_structural_skips() {
+    // Standard frame prologue/epilogue plus sub esp are skipped; no guest
+    // ESP/EBP state appears in the generated definition.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 15, leaf_abi());
+        // push ebp; mov ebp,esp; sub esp,0x10; mov eax,7;
+        // mov esp,ebp; pop ebp; ret
+        const LeafCodegenResult result =
+            expect_ok("standard prologue", entry,
+                      {0x55, 0x89, 0xE5, 0x83, 0xEC, 0x10, 0xB8, 0x07,
+                       0x00, 0x00, 0x00, 0x89, 0xEC, 0x5D, 0xC3},
+                      kEa);
+        const std::string expected =
+            "// guest fn 0x00401000\n"
+            "u32 lift_fn_3_00401000() {\n"
+            "    const u32 v0 = 0x00000007u;\n"
+            "    return v0;\n"
+            "}";
+        CHECK(result.definition == expected);
+        CHECK(result.definition.find("ebp") == std::string::npos);
+        CHECK(result.definition.find("esp") == std::string::npos);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 10, leaf_abi());
+        // push ebp; mov ebp,esp; mov eax,7; leave; ret
+        const LeafCodegenResult result =
+            expect_ok("leave epilogue", entry,
+                      {0x55, 0x89, 0xE5, 0xB8, 0x07, 0x00, 0x00, 0x00,
+                       0xC9, 0xC3},
+                      kEa);
+        CHECK(result.definition.find("const u32 v0 = 0x00000007u;") !=
+              std::string::npos);
+        CHECK(result.definition.find("return v0;") != std::string::npos);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 12, leaf_abi());
+        // sub esp,0x100 (imm32); mov eax,7; ret
+        const LeafCodegenResult result =
+            expect_ok("sub esp imm32", entry,
+                      {0x81, 0xEC, 0x00, 0x01, 0x00, 0x00, 0xB8, 0x07,
+                       0x00, 0x00, 0x00, 0xC3},
+                      kEa);
+        CHECK(result.definition.find("const u32 v0 = 0x00000007u;") !=
+              std::string::npos);
+        // NOP is skipped and does not create an SSA value.
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 7, leaf_abi());
+        // nop; mov eax,7; ret
+        const LeafCodegenResult result =
+            expect_ok("nop", entry,
+                      {0x90, 0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3}, kEa);
+        CHECK(result.definition.find("const u32 v0 = 0x00000007u;") !=
+              std::string::npos);
+        CHECK(result.definition.find("v1") == std::string::npos);
+    }
+}
+
+void test_ecx_edx_allowed_and_ssa() {
+    const abi::FunctionEntry entry = make_entry(kEa, 15, leaf_abi());
+    // mov ecx,5 ; mov edx,3 ; mov eax,ecx ; add eax,edx ; ret
+    const LeafCodegenResult result =
+        expect_ok("ecx/edx writes", entry,
+                  {0xB9, 0x05, 0x00, 0x00, 0x00, 0xBA, 0x03, 0x00,
+                   0x00, 0x00, 0x89, 0xC8, 0x01, 0xD0, 0xC3},
+                  kEa);
+    const std::string expected =
+        "// guest fn 0x00401000\n"
+        "u32 lift_fn_3_00401000() {\n"
+        "    const u32 v0 = 0x00000005u;\n"
+        "    const u32 v1 = 0x00000003u;\n"
+        "    const u32 v2 = v0;\n"
+        "    const u32 v3 = (v2 + v1);\n"
+        "    return v3;\n"
+        "}";
+    CHECK(result.definition == expected);
+}
+
+void test_all_arithmetic_ops() {
+    const abi::FunctionEntry entry = make_entry(kEa, 18, leaf_abi());
+    // mov eax,0x20; sub eax,1; and eax,0xF; or eax,1; xor eax,3; ret
+    const LeafCodegenResult result =
+        expect_ok("arithmetic ops", entry,
+                  {0xB8, 0x20, 0x00, 0x00, 0x00, 0x83, 0xE8, 0x01,
+                   0x83, 0xE0, 0x0F, 0x83, 0xC8, 0x01, 0x83, 0xF0,
+                   0x03, 0xC3},
+                  kEa);
+    const std::string expected =
+        "// guest fn 0x00401000\n"
+        "u32 lift_fn_3_00401000() {\n"
+        "    const u32 v0 = 0x00000020u;\n"
+        "    const u32 v1 = (v0 - 0x00000001u);\n"
+        "    const u32 v2 = (v1 & 0x0000000fu);\n"
+        "    const u32 v3 = (v2 | 0x00000001u);\n"
+        "    const u32 v4 = (v3 ^ 0x00000003u);\n"
+        "    return v4;\n"
+        "}";
+    CHECK(result.definition == expected);
+}
+
+
+void test_immediate_sign_extension_and_wrap() {
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 9, leaf_abi());
+        // mov eax,-1 ; add eax,1 ; ret (32-bit unsigned wraparound, no UB).
+        const LeafCodegenResult result =
+            expect_ok("mov eax,-1; add eax,1; ret", entry,
+                      {0xB8, 0xFF, 0xFF, 0xFF, 0xFF, 0x83, 0xC0, 0x01, 0xC3},
+                      kEa);
+        const std::string expected =
+            "// guest fn 0x00401000\n"
+            "u32 lift_fn_3_00401000() {\n"
+            "    const u32 v0 = 0xffffffffu;\n"
+            "    const u32 v1 = (v0 + 0x00000001u);\n"
+            "    return v1;\n"
+            "}";
+        CHECK(result.definition == expected);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 11, leaf_abi());
+        // mov eax,0 ; add eax,0xfffffff0 ; ret (imm32 as unsigned u32).
+        const LeafCodegenResult result =
+            expect_ok("add eax,0xfffffff0", entry,
+                      {0xB8, 0x00, 0x00, 0x00, 0x00, 0x05, 0xF0, 0xFF,
+                       0xFF, 0xFF, 0xC3},
+                      kEa);
+        const std::string expected =
+            "// guest fn 0x00401000\n"
+            "u32 lift_fn_3_00401000() {\n"
+            "    const u32 v0 = 0x00000000u;\n"
+            "    const u32 v1 = (v0 + 0xfffffff0u);\n"
+            "    return v1;\n"
+            "}";
+        CHECK(result.definition == expected);
+    }
+}
+
+void test_ret_imm_cleanup_metadata() {
+    {
+        abi::GuestAbi abi = leaf_abi();
+        abi.cleanup.ret_imm_bytes = 4;
+        const abi::FunctionEntry entry = make_entry(kEa, 8, abi);
+        // mov eax,1; ret 4
+        const LeafCodegenResult result =
+            expect_ok("ret imm matches ABI cleanup", entry,
+                      {0xB8, 0x01, 0x00, 0x00, 0x00, 0xC2, 0x04, 0x00},
+                      kEa);
+        CHECK(result.definition.find("return v0;") != std::string::npos);
+    }
+    {
+        // ret 4 without matching ABI cleanup metadata.
+        const abi::FunctionEntry entry = make_entry(kEa, 8, leaf_abi());
+        const Diagnostic diag =
+            expect_failure("ret imm mismatch", entry,
+                           {0xB8, 0x01, 0x00, 0x00, 0x00, 0xC2, 0x04, 0x00},
+                           kEa, kCodeLayout, kEa + 5, "cleanup.ret_imm_bytes");
+        CHECK(diag.mnemonic.has_value() && diag.mnemonic.value() == "ret");
+    }
+    {
+        // Plain ret with non-zero ABI cleanup metadata.
+        abi::GuestAbi abi = leaf_abi();
+        abi.cleanup.ret_imm_bytes = 4;
+        const abi::FunctionEntry entry = make_entry(kEa, 6, abi);
+        const Diagnostic diag =
+            expect_failure("plain ret with cleanup metadata", entry,
+                           {0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3}, kEa,
+                           kCodeLayout, kEa + 5, "cleanup.ret_imm_bytes");
+        CHECK(diag.mnemonic.has_value() && diag.mnemonic.value() == "ret");
+    }
+}
+
+void test_abi_shape_rejections() {
+    const std::initializer_list<u8> body = {0xB8, 0x07, 0x00, 0x00, 0x00,
+                                            0xC3};
+    {
+        abi::GuestAbi abi = leaf_abi();
+        abi.params_count = 1;
+        abi::GuestParam param;
+        param.index = 0;
+        param.cls = abi::AbiClass::I32;
+        param.size = 4;
+        abi.params.push_back(param);
+        const abi::FunctionEntry entry = make_entry(kEa, 6, abi);
+        expect_failure("ABI with params", entry, body, kEa, kCodeAbi,
+                       std::nullopt, "zero-parameter");
+    }
+    {
+        abi::GuestAbi abi = leaf_abi();
+        abi.arg_area_mode = abi::ArgAreaMode::InMemory;
+        const abi::FunctionEntry entry = make_entry(kEa, 6, abi);
+        expect_failure("ABI InMemory arg area", entry, body, kEa, kCodeAbi,
+                       std::nullopt, "ArgAreaMode::Direct");
+    }
+    {
+        abi::GuestAbi abi = leaf_abi();
+        abi.ret.kind = abi::RetKind::Void;
+        const abi::FunctionEntry entry = make_entry(kEa, 6, abi);
+        expect_failure("ABI Void return", entry, body, kEa, kCodeAbi,
+                       std::nullopt, "RetKind::I32");
+    }
+    {
+        abi::GuestAbi abi = leaf_abi();
+        abi.ret.kind = abi::RetKind::I64;
+        const abi::FunctionEntry entry = make_entry(kEa, 6, abi);
+        expect_failure("ABI I64 return", entry, body, kEa, kCodeAbi,
+                       std::nullopt, "RetKind::I32");
+    }
+    {
+        abi::GuestAbi abi = leaf_abi();
+        abi.ret.value_cls = abi::AbiClass::I64;
+        const abi::FunctionEntry entry = make_entry(kEa, 6, abi);
+        expect_failure("ABI return value_cls", entry, body, kEa, kCodeAbi,
+                       std::nullopt, "value_cls");
+    }
+    {
+        abi::GuestAbi abi = leaf_abi();
+        abi.ret.regs = abi::RegSet::of(abi::Reg::EDX);
+        const abi::FunctionEntry entry = make_entry(kEa, 6, abi);
+        expect_failure("ABI return EDX only", entry, body, kEa, kCodeAbi,
+                       std::nullopt, "ReturnDesc.regs");
+    }
+    {
+        abi::GuestAbi abi = leaf_abi();
+        abi.ret.regs = abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::EDX);
+        const abi::FunctionEntry entry = make_entry(kEa, 6, abi);
+        expect_failure("ABI return EAX+EDX", entry, body, kEa, kCodeAbi,
+                       std::nullopt, "ReturnDesc.regs");
+    }
+    {
+        abi::GuestAbi abi = leaf_abi();
+        abi.ret.regs = abi::RegSet{};
+        const abi::FunctionEntry entry = make_entry(kEa, 6, abi);
+        expect_failure("ABI return empty regs", entry, body, kEa, kCodeAbi,
+                       std::nullopt, "ReturnDesc.regs");
+    }
+    {
+        abi::GuestAbi abi = leaf_abi();
+        abi.ret.width_bits = 16;
+        const abi::FunctionEntry entry = make_entry(kEa, 6, abi);
+        expect_failure("ABI 16-bit return width", entry, body, kEa, kCodeAbi,
+                       std::nullopt, "width_bits");
+    }
+    {
+        // A name hint never rescues an unsupported ABI shape.
+        abi::GuestAbi abi = leaf_abi();
+        abi.params_count = 1;
+        abi.params.push_back(abi::GuestParam{});
+        abi::FunctionEntry entry = make_entry(kEa, 6, abi);
+        entry.export_name = "wsprintfA";
+        expect_failure("named function with params ABI", entry, body, kEa,
+                       kCodeAbi, std::nullopt, "zero-parameter");
+    }
+}
+
+
+void test_abi_identity_and_param_count_mismatch() {
+    const std::initializer_list<u8> body = {0xB8, 0x07, 0x00, 0x00, 0x00,
+                                            0xC3};
+    {
+        // Missing identity: abi_id is the unknown sentinel.
+        abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+        entry.abi_id = abi::kUnknownAbi;
+        expect_failure("ABI identity missing", entry, body, kEa, kCodeAbi,
+                       std::nullopt, "abi_id");
+    }
+    {
+        // Embedded GuestAbi.id does not match FunctionEntry.abi_id (the old
+        // default id=0 shape).
+        abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+        entry.abi.id = 0;
+        expect_failure("ABI identity abi.id=0", entry, body, kEa, kCodeAbi,
+                       std::nullopt, "abi.id");
+    }
+    {
+        abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+        entry.abi_id = entry.abi.id + 1;
+        expect_failure("ABI identity abi_id mismatch", entry, body, kEa,
+                       kCodeAbi, std::nullopt, "abi.id");
+    }
+    {
+        // params_count says 1 but no GuestParam is present.
+        abi::GuestAbi abi = leaf_abi();
+        abi.params_count = 1;
+        const abi::FunctionEntry entry = make_entry(kEa, 6, abi);
+        expect_failure("params_count 1 with empty params", entry, body, kEa,
+                       kCodeAbi, std::nullopt, "zero-parameter");
+    }
+    {
+        // params vector has an entry but params_count says 0.
+        abi::GuestAbi abi = leaf_abi();
+        abi.params_count = 0;
+        abi.params.push_back(abi::GuestParam{});
+        const abi::FunctionEntry entry = make_entry(kEa, 6, abi);
+        expect_failure("params present with params_count 0", entry, body, kEa,
+                       kCodeAbi, std::nullopt, "zero-parameter");
+    }
+}
+
+void test_range_and_code_base_rejections() {
+    const std::initializer_list<u8> body = {0xB8, 0x07, 0x00, 0x00, 0x00,
+                                            0xC3};
+    {
+        abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+        entry.ranges.push_back(entry.ranges[0]);
+        expect_failure("two ranges", entry, body, kEa, kCodeLayout,
+                       std::nullopt, "exactly one");
+    }
+    {
+        abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+        entry.ranges.clear();
+        expect_failure("no ranges", entry, body, kEa, kCodeLayout,
+                       std::nullopt, "exactly one");
+    }
+    {
+        abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+        entry.ranges[0].begin = kEa + 1;
+        entry.ranges[0].end = kEa + 1 + 6;
+        expect_failure("range begin mismatch", entry, body, kEa, kCodeLayout,
+                       std::nullopt, "range.begin");
+    }
+    {
+        // Entry says 5 bytes, caller supplies 6 bytes of code.
+        abi::FunctionEntry entry = make_entry(kEa, 5, leaf_abi());
+        expect_failure("range size mismatch", entry, body, kEa, kCodeLayout,
+                       std::nullopt, "code.size");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+        expect_failure("code base mismatch", entry, body, kEa + 1,
+                       kCodeLayout, std::nullopt, "code_base");
+    }
+    {
+        abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+        entry.ranges[0].begin = kEa;
+        entry.ranges[0].end = kEa - 1;  // end < begin
+        expect_failure("inverted range", entry, body, kEa, kCodeLayout,
+                       std::nullopt, "range.end >= range.begin");
+    }
+    {
+        // EA 0 is the reserved null guest_fn32 and is rejected even when the
+        // range/code numbers are otherwise self-consistent.
+        abi::FunctionEntry entry = make_entry(0, 6, leaf_abi());
+        expect_failure("EA 0", entry, body, 0, kCodeLayout, std::nullopt,
+                       "non-zero function EA");
+    }
+    {
+        // RangeRole currently only defines NormalBody; a cast value must still
+        // be rejected rather than silently accepted.
+        abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+        entry.ranges[0].role = static_cast<abi::RangeRole>(1);
+        expect_failure("non-NormalBody range role", entry, body, kEa,
+                       kCodeLayout, std::nullopt, "NormalBody");
+    }
+}
+
+void test_branch_cmp_call_memory_and_wide_rejections() {
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        const Diagnostic diag =
+            expect_failure("jmp rel8", entry, {0xEB, 0x00, 0xC3}, kEa,
+                           kCodeForm, kEa, "outside the V1 leaf table");
+        CHECK(diag.mnemonic.has_value() && diag.mnemonic.value() == "jmp");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        const Diagnostic diag =
+            expect_failure("je rel8", entry, {0x74, 0x00, 0xC3}, kEa,
+                           kCodeForm, kEa, "outside the V1 leaf table");
+        CHECK(diag.mnemonic.has_value() && diag.mnemonic.value() == "jz");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+        const Diagnostic diag =
+            expect_failure("jmp rel32", entry,
+                           {0xE9, 0x00, 0x00, 0x00, 0x00, 0xC3}, kEa,
+                           kCodeForm, kEa, "outside the V1 leaf table");
+        CHECK(diag.mnemonic.has_value() && diag.mnemonic.value() == "jmp");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 4, leaf_abi());
+        const Diagnostic diag =
+            expect_failure("cmp eax,1", entry, {0x83, 0xF8, 0x01, 0xC3}, kEa,
+                           kCodeForm, kEa, "outside the V1 leaf table");
+        CHECK(diag.mnemonic.has_value() && diag.mnemonic.value() == "cmp");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        const Diagnostic diag =
+            expect_failure("test eax,eax", entry, {0x85, 0xC0, 0xC3}, kEa,
+                           kCodeForm, kEa, "outside the V1 leaf table");
+        CHECK(diag.mnemonic.has_value() && diag.mnemonic.value() == "test");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+        const Diagnostic diag =
+            expect_failure("call rel32", entry,
+                           {0xE8, 0x00, 0x00, 0x00, 0x00, 0xC3}, kEa,
+                           kCodeOpUnclassified, kEa);
+        CHECK(diag.mnemonic.has_value() && diag.mnemonic.value() == "call");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        const Diagnostic diag =
+            expect_failure("call eax", entry, {0xFF, 0xD0, 0xC3}, kEa,
+                           kCodeOpUnclassified, kEa);
+        CHECK(diag.mnemonic.has_value() && diag.mnemonic.value() == "call");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        expect_failure("mov eax,[ebx]", entry, {0x8B, 0x03, 0xC3}, kEa,
+                       kCodeForm, kEa);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        expect_failure("add eax,[ebx]", entry, {0x03, 0x03, 0xC3}, kEa,
+                       kCodeForm, kEa);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 4, leaf_abi());
+        // mov eax,[ebp+4] is an ESP/EBP use in S0a; V1 leaf reports the
+        // stricter gen.form_unsupported.
+        expect_failure("mov eax,[ebp+4]", entry, {0x8B, 0x45, 0x04, 0xC3},
+                       kEa, kCodeForm, kEa);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        expect_failure("mov al,bl", entry, {0x88, 0xD8, 0xC3}, kEa,
+                       kCodeForm, kEa);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 4, leaf_abi());
+        expect_failure("mov ax,cx", entry, {0x66, 0x89, 0xC8, 0xC3}, kEa,
+                       kCodeForm, kEa);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        const Diagnostic diag =
+            expect_failure("x87 fadd", entry, {0xD8, 0xC1, 0xC3}, kEa,
+                           kCodeOpUnclassified, kEa);
+        CHECK(diag.mnemonic.has_value() && diag.mnemonic.value() == "fadd");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        const Diagnostic diag =
+            expect_failure("x87 fldz", entry, {0xD9, 0xEE, 0xC3}, kEa,
+                           kCodeOpUnclassified, kEa);
+        CHECK(diag.mnemonic.has_value() && diag.mnemonic.value() == "fldz");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 4, leaf_abi());
+        const Diagnostic diag =
+            expect_failure("SSE xorps", entry, {0x0F, 0x57, 0xC0, 0xC3}, kEa,
+                           kCodeOpUnclassified, kEa);
+        CHECK(diag.mnemonic.has_value() && diag.mnemonic.value() == "xorps");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 4, leaf_abi());
+        expect_failure("rep mov", entry, {0xF3, 0x89, 0xC8, 0xC3}, kEa,
+                       kCodeForm, kEa);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 2, leaf_abi());
+        expect_failure("rep ret", entry, {0xF3, 0xC3}, kEa, kCodeForm, kEa);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 4, leaf_abi());
+        expect_failure("lock add", entry, {0xF0, 0x01, 0x00, 0xC3}, kEa,
+                       kCodeForm, kEa);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 4, leaf_abi());
+        expect_failure("fs segment override", entry, {0x64, 0x89, 0xC8, 0xC3},
+                       kEa, kCodeForm, kEa);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 2, leaf_abi());
+        expect_failure("push eax", entry, {0x50, 0xC3}, kEa, kCodeForm, kEa);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 2, leaf_abi());
+        expect_failure("pop eax", entry, {0x58, 0xC3}, kEa, kCodeForm, kEa);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 4, leaf_abi());
+        expect_failure("multi-byte nop", entry, {0x0F, 0x1F, 0x00, 0xC3},
+                       kEa, kCodeForm, kEa);
+    }
+}
+
+void test_undefined_reads_and_write_restrictions() {
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        // mov eax,ecx (ECX undefined at entry)
+        const Diagnostic diag =
+            expect_failure("read undefined ECX", entry, {0x89, 0xC8, 0xC3},
+                           kEa, kCodeUndef, kEa, "undefined GPR ECX");
+        CHECK(diag.mnemonic.has_value() && diag.mnemonic.value() == "mov");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 4, leaf_abi());
+        // add eax,1 with EAX undefined (destination is also a source)
+        expect_failure("read undefined EAX", entry, {0x83, 0xC0, 0x01, 0xC3},
+                       kEa, kCodeUndef, kEa, "undefined GPR EAX");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        // mov eax,esi (ESI undefined)
+        expect_failure("read undefined ESI", entry, {0x89, 0xF0, 0xC3}, kEa,
+                       kCodeUndef, kEa, "undefined GPR ESI");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        // mov eax,edx (EDX undefined)
+        expect_failure("read undefined EDX", entry, {0x89, 0xD0, 0xC3}, kEa,
+                       kCodeUndef, kEa, "undefined GPR EDX");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        // mov eax,ebx (EBX undefined)
+        expect_failure("read undefined EBX", entry, {0x89, 0xD8, 0xC3}, kEa,
+                       kCodeUndef, kEa, "undefined GPR EBX");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        // mov eax,edi (Edi undefined)
+        expect_failure("read undefined EDI", entry, {0x89, 0xF8, 0xC3}, kEa,
+                       kCodeUndef, kEa, "undefined GPR EDI");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 8, leaf_abi());
+        // mov eax,7 ; add eax,edx ; ret -> destination defined, source EDX not.
+        expect_failure("read undefined EDX as add source", entry,
+                       {0xB8, 0x07, 0x00, 0x00, 0x00, 0x01, 0xD0, 0xC3}, kEa,
+                       kCodeUndef, kEa + 5, "undefined GPR EDX");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 8, leaf_abi());
+        // mov eax,7 ; mov ebx,eax ; ret -> EBX write is a leaf restriction.
+        expect_failure("write EBX", entry,
+                       {0xB8, 0x07, 0x00, 0x00, 0x00, 0x89, 0xC3, 0xC3}, kEa,
+                       kCodeForm, kEa + 5, "EBX");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+        // mov esi,1 ; ret -> EBX/ESI/EDI are not writable.
+        expect_failure("write ESI", entry,
+                       {0xBE, 0x01, 0x00, 0x00, 0x00, 0xC3}, kEa, kCodeForm,
+                       kEa, "ESI");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+        // mov edi,1 ; ret
+        expect_failure("write EDI", entry,
+                       {0xBF, 0x01, 0x00, 0x00, 0x00, 0xC3}, kEa, kCodeForm,
+                       kEa, "EDI");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 4, leaf_abi());
+        // add ebx,1 ; ret -> write restriction is reported before the
+        // undefined-read check (EBX is also undefined at entry).
+        expect_failure("write EBX via add", entry,
+                       {0x83, 0xC3, 0x01, 0xC3}, kEa, kCodeForm, kEa, "EBX");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        // mov eax,esp -> ESP/EBP value operation in the V1 leaf.
+        expect_failure("mov eax,esp", entry, {0x89, 0xE0, 0xC3}, kEa,
+                       kCodeForm, kEa, "ESP/EBP value");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        // mov ebp,eax
+        expect_failure("mov ebp,eax", entry, {0x89, 0xC5, 0xC3}, kEa,
+                       kCodeForm, kEa, "ESP/EBP value");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        // add eax,esp
+        expect_failure("add eax,esp", entry, {0x01, 0xE0, 0xC3}, kEa,
+                       kCodeForm, kEa, "ESP/EBP value");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 4, leaf_abi());
+        // and esp,-16 -> unrecognized ESP use; V1 leaf form_unsupported.
+        expect_failure("and esp,-16", entry, {0x83, 0xE4, 0xF0, 0xC3}, kEa,
+                       kCodeForm, kEa, "ESP/EBP value");
+    }
+}
+
+void test_missing_ret_trailing_and_empty() {
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 5, leaf_abi());
+        // mov eax,7 but no ret.
+        const Diagnostic diag =
+            expect_failure("missing ret", entry,
+                           {0xB8, 0x07, 0x00, 0x00, 0x00}, kEa, kCodeForm,
+                           std::nullopt, "no ret");
+        CHECK(!diag.insn_ea.has_value());
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 1, leaf_abi());
+        // ret with EAX undefined.
+        const Diagnostic diag =
+            expect_failure("ret with undefined EAX", entry, {0xC3}, kEa,
+                           kCodeUndef, kEa, "defined EAX SSA value");
+        CHECK(diag.mnemonic.has_value() && diag.mnemonic.value() == "ret");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+        // mov ecx,5 ; ret: ECX is defined but EAX is not.
+        expect_failure("ret with only ECX defined", entry,
+                       {0xB9, 0x05, 0x00, 0x00, 0x00, 0xC3}, kEa, kCodeUndef,
+                       kEa + 5, "defined EAX SSA value");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 7, leaf_abi());
+        // mov eax,7 ; ret ; nop -> trailing reachable byte.
+        const Diagnostic diag =
+            expect_failure("trailing byte after ret", entry,
+                           {0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3, 0x90}, kEa,
+                           kCodeForm, kEa + 5, "trailing byte");
+        CHECK(diag.mnemonic.has_value() && diag.mnemonic.value() == "ret");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 0, leaf_abi());
+        // Empty code range -> decode failure at the entry EA.
+        const Diagnostic diag =
+            expect_failure("empty code", entry, {}, kEa, kCodeDecode, kEa,
+                           "no guest bytes");
+        CHECK(!diag.mnemonic.has_value());
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        // Truncated immediate: mov eax, imm32 with only 3 bytes.
+        expect_failure("truncated instruction", entry,
+                       {0xB8, 0x07, 0x00}, kEa, kCodeDecode, kEa);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+        // First instruction decodes, second is an incomplete prefix.
+        const Diagnostic diag =
+            expect_failure("decode error at second instruction", entry,
+                           {0xB8, 0x07, 0x00, 0x00, 0x00, 0x0F}, kEa,
+                           kCodeDecode, kEa + 5);
+        CHECK(diag.fn_ea.has_value() && diag.fn_ea.value() == kEa);
+    }
+}
+
+void test_null_arguments() {
+    const abi::FunctionEntry entry = make_entry(kEa, 6, leaf_abi());
+    const std::vector<u8> code{0xB8, 0x07, 0x00, 0x00, 0x00, 0xC3};
+    {
+        Diagnostic diagnostic;
+        const bool ok = codegen::generate_leaf_function(
+            entry, std::span<const u8>(code.data(), code.size()), kEa, nullptr,
+            &diagnostic);
+        CHECK(!ok);
+        CHECK(diagnostic.phase == "emit");
+        CHECK(diagnostic.code == kCodeForm);
+        CHECK(diagnostic.reason.find("output pointer") != std::string::npos);
+    }
+    {
+        // A null diagnostic pointer still reports failure without crashing.
+        LeafCodegenResult out = sentinel_result();
+        const bool ok = codegen::generate_leaf_function(
+            entry, std::span<const u8>(code.data(), code.size()), kEa, &out,
+            nullptr);
+        CHECK(ok);
+    }
+    {
+        // Invalid ABI + null diagnostic pointer: false, no crash, no output.
+        abi::GuestAbi abi = leaf_abi();
+        abi.ret.kind = abi::RetKind::Void;
+        const abi::FunctionEntry bad = make_entry(kEa, 6, abi);
+        LeafCodegenResult out = sentinel_result();
+        const bool ok = codegen::generate_leaf_function(
+            bad, std::span<const u8>(code.data(), code.size()), kEa, &out,
+            nullptr);
+        CHECK(!ok);
+        CHECK(out.symbol == "sentinel.symbol");
+    }
+}
+
+}  // namespace
+
+int main() {
+    test_basic_value_chain();
+    test_symbol_from_ea_only();
+    test_structural_skips();
+    test_ecx_edx_allowed_and_ssa();
+    test_all_arithmetic_ops();
+    test_immediate_sign_extension_and_wrap();
+    test_ret_imm_cleanup_metadata();
+    test_abi_shape_rejections();
+    test_abi_identity_and_param_count_mismatch();
+    test_range_and_code_base_rejections();
+    test_branch_cmp_call_memory_and_wide_rejections();
+    test_undefined_reads_and_write_restrictions();
+    test_missing_ret_trailing_and_empty();
+    test_null_arguments();
+
+    std::printf("leaf_codegen probe: checks=%d failures=%d\n", g_checks,
+                g_failures);
+    return g_failures == 0 ? 0 : 1;
+}

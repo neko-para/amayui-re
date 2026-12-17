@@ -20,16 +20,17 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
 - **目标**：
   - `age_engine_contracts` — 手写共享契约的 INTERFACE 库，暴露 `include/`（头文件只有这一处定义）。
   - `age_engine_core` — 内部共享核心静态库（`src/core/`、`src/memory/`，命名空间 `age::engine` / `age::engine::mem`）；PUBLIC 链接 `age_engine_contracts`，消费者自动获得共享头。
-  - `age_engine_gen` — 构建期/生成期静态库（模块 01 的 PE 读取/根、模块 02 的 canonical ABI 数据/最小函数表、模块 03 的解码/分类；落点 `src/loader/`、`src/abi/`、`src/codegen/`）。PUBLIC 链接 `age_engine_contracts` 并暴露 `src/` 内部头；**产品 target 不链接它**，后续构建期分析/生成模块（12）加入此库。
+  - `age_engine_gen` — 构建期/生成期静态库（模块 01 的 PE 读取/根、模块 02 的 canonical ABI 数据/最小函数表、模块 03 的解码/分类/V1 叶函数生成；落点 `src/loader/`、`src/abi/`、`src/codegen/`）。PUBLIC 链接 `age_engine_contracts` 并暴露 `src/` 内部头；**产品 target 不链接它**，后续构建期分析/生成模块（12）加入此库。
   - `age_engine_contracts_probe` — 共享契约的编译期探针（`tests/`），不写业务断言，产物在 `out/bin/`。
   - `age_engine_arena_e1_probe` — 模块 04（memory/arena）S1 的 arena/页状态/区域分配探针（`tests/`），只断言设计不变量并打印读数，产物在 `out/bin/`。
   - `age_engine_pe_probe` — 模块 01 L0a 的 PE 读取探针（`tests/`），用自造最小 PE32 夹具断言设计不变量与坏输入拒绝原因，并打印读数；`--pe <path>` 可手工读取真实文件（不是 CTest 默认输入），产物在 `out/bin/`。
   - `age_engine_loader_roots_probe` — 模块 01 L0b 的入口/导出根探针（`tests/`），用自造最小 PE32 夹具断言 `ModuleFnDesc` 字段、EA/RVA、owner/module id、顺序/优先级/去重与失败路径；`--pe <path>` 可手工打印真实文件的根读数（不是 CTest 默认输入），产物在 `out/bin/`。
   - `age_engine_abi_table_probe` — 模块 02 02-0 的 canonical ABI 数据模型/最小函数表探针（`tests/`），用自造 `ModuleFnDesc`/显式 `GuestAbi`/`CodeRange` 断言 `FunctionEntry` 字段与 root 来源、`guest_fn32 == ea`、FnId/AbiId 的确定性分配、表查找、重复/非法输入拒绝且不污染表；不含自动 ABI 推断/函数发现/根注册断言；产物在 `out/bin/`。
   - `age_engine_codegen_probe` — 模块 03 S0a 的解码/归一化 IR/V1 分类/flags 探针（`tests/`），用**手写字节序列**（期望值由 Intel SDM 手算）断言允许指令的 EA/长度/操作数/前缀/条件码/直接目标/flags 事实，以及内存、8/16 位、call/间接、x87/SSE、rep/lock、段覆盖、截断/非法与可见操作数过多的响亮失败；产物在 `out/bin/`。
+  - `age_engine_leaf_codegen_probe` — 模块 03 S1a 的 V1 叶函数生成探针（`tests/`），用**显式 ABI** + `FunctionEntry` + `CodeRange` + 手写字节断言 symbol/声明/定义、SSA 形态与确定性，结构 prologue/epilogue 跳过，ABI/范围校验，以及分支/cmp·test/call/内存/窄宽/x87·SSE/rep·lock·段/未定义读/受限写/缺 ret/残留字节/空 code 的诊断码、EA 与原因且失败不产半成品；产物在 `out/bin/`。
   - `age-engine` — 产品入口可执行文件（`src/entry/`），产物在 `out/bin/`。
 - **CLI 入口**：只提供 `--version` 与 `--help`；版本号取自 CMake `project(... VERSION ...)`。游戏/guest 运行逻辑不在入口实现。
-- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针；`age-engine-loader-roots` 运行模块 01 L0b 的入口/导出根夹具探针；`age-engine-abi-table` 运行模块 02 02-0 的 canonical ABI 数据/最小函数表探针；`age-engine-codegen-decode` 运行模块 03 S0a 的解码/分类探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）。
+- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针；`age-engine-loader-roots` 运行模块 01 L0b 的入口/导出根夹具探针；`age-engine-abi-table` 运行模块 02 02-0 的 canonical ABI 数据/最小函数表探针；`age-engine-codegen-decode` 运行模块 03 S0a 的解码/分类探针；`age-engine-leaf-codegen` 运行模块 03 S1a 的 V1 叶函数生成探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）。
 
 ## 模块目录映射（01–12）
 
@@ -105,6 +106,7 @@ cmake --build --preset macos-arm64
 ./out/bin/age_engine_pe_probe
 ./out/bin/age_engine_loader_roots_probe
 ./out/bin/age_engine_abi_table_probe
+./out/bin/age_engine_leaf_codegen_probe
 ctest --test-dir out -R age-engine-cli-version --output-on-failure
 ctest --test-dir out -R age-engine-contracts --output-on-failure
 ctest --test-dir out -R age-engine-arena-e1 --output-on-failure
@@ -144,6 +146,16 @@ out\bin\age-engine.exe --version
 - `classify_v1` 对 V1 闭表分类并给出 `FlagsFacts`（读/写/未定义位掩码）；未覆盖的指令/形态返回共享 `Diagnostic`（`phase="analyze"`，code 为 `gen.decode_error` / `gen.op_unclassified` / `gen.form_unsupported` / `gen.esp_unsupported`）。分类失败不静默跳过、不 no-op、不回退到任何运行期语义。
 - ESP/EBP 的读/写/取址只允许出现在已识别结构形态（`push/pop ebp`、`mov ebp,esp`、`mov esp,ebp`、`sub esp,imm8/imm32`、`leave`、`ret`）；值形态或其他未识别使用报 `gen.esp_unsupported`。`sub esp,imm` 的 guest ESP 更新由结构处理剥离，但其 `FlagsFacts` 仍记录 x86 SUB 写入的六个算术 flags，不静默清 0。
 - S0a 不做 CFG/SSA/lowering/ABI facts/函数发现；V1 允许表以 `src/codegen/classify.cpp` 的闭表为准，`tests/codegen_decode_probe.cpp` 以 SDM 手算期望覆盖允许形态与负例；期望值不取自旧 emulator、`.lst` 或 `.c`。
+
+### V1 叶函数生成（03 S1a）
+
+`src/codegen/leaf_codegen.{h,cpp}` 是模块 03 的 S1a 落点，编译进 `age_engine_gen`（产品 target 不链接，也不依赖 Zydis 头）；命名空间 `age::engine::codegen`。`generate_leaf_function(const abi::FunctionEntry&, std::span<const u8> code, guest_ea code_base, LeafCodegenResult*, Diagnostic*)` 把**显式 ABI** + 一个 guest 字节区间生成为两个供 12 包装的片段：`declaration`（`u32 lift_fn_<module_id>_<8hex>();`）与 `definition`（`u32 lift_fn_<module_id>_<8hex>() { ... return <EAX SSA 值>; }`），`symbol` 为 `age::engine::generated::lift_fn_<module_id>_<8hex>`（模块 id 十进制 + EA 小写 8 位十六进制，例 module=1、EA=0x401000 → `lift_fn_1_00401000`；多模块/EA 重叠时不撞源码符号；名字/导出名/`name_hint` 不参与 ABI 或行为选择）。片段不含 include、文件路径、namespace 包裹、时间或随机数据，只用 `u32`；当前是普通 external-linkage 函数、**不带 `static`/`noexcept` 等属性**，12 包装时统一决定并保持声明/定义一致（本片不声称片段已带 Stage0 `noexcept`）。
+
+- **V1 闭表**：结构（跳过，不生成 guest ESP/EBP 状态）`nop`、`push ebp`、`pop ebp`、`mov ebp,esp`、`mov esp,ebp`、`sub esp,imm8/imm32`、`leave`、`ret`/`ret imm16`；值 `mov r32,r32`、`mov r32,imm32`、`add/sub/and/or/xor r32,r32`/`r32,imm`。其余一律 `Diagnostic`（不 no-op）：`cmp`/`test`、所有 `jmp`/`jcc`、call/间接、内存操作数、8/16/64 位、x87/SSE/MMX、rep/lock/段覆盖、trap/int 与其他结构；V1 不建模 flags（无消费者），不把 flags 当返回/调用值。
+- **SSA/寄存器规则**：每条值指令产生一个只赋值一次的 `const u32 vN` 局部；函数体无任何可变 guest 寄存器（不生成 `eax`/`ecx` 等宿主变量或寄存器文件），算术为无符号 32 位回绕。入口八个 GPR 全部未定义；读未定义 GPR → `gen.undef_value_use`；只允许写 EAX/ECX/EDX，写 EBX/ESI/EDI 或任何 ESP/EBP 值操作 → `gen.form_unsupported`（V1 leaf 限制，不改 ABI）。
+- **ABI/范围校验**：ABI 身份必须到场且一致：`entry.abi_id != kUnknownAbi`（0）且 `entry.abi.id == entry.abi_id`，否则 `gen.abi_missing`；形状必须为 0 参数（`params_count == 0` 且 `params` 为空）、`ArgAreaMode::Direct`、`RetKind::I32`/`AbiClass::I32`、`ReturnDesc.regs == {EAX}`、`width_bits == 32`，否则 `gen.abi_missing`。`entry.ea` 必须非 0（0 是保留的 null `guest_fn32`），`FunctionEntry.ranges` 必须恰一个 `NormalBody` range、`begin == entry.ea`、`end - begin == code.size()`、`code_base == entry.ea`，否则 `gen.layout_mismatch`。`ret imm16` 与 `abi.cleanup.ret_imm_bytes` 必须一致（含 plain `ret` 的 0），否则 `gen.layout_mismatch`；`ret imm` 仅作元数据，不生成 guest 栈清理。`ret` 时必须有当前 EAX 值（否则 `gen.undef_value_use`），且范围必须止于 `ret`（残留字节 `gen.form_unsupported`）；缺 `ret` 为 `gen.form_unsupported`；空 code 为 `gen.decode_error`。
+- **诊断/失败**：用共享 `age/contracts/diagnostic.h`（`phase="emit"`，最终由 12 统一），带 `fn_ea`/`insn_ea`/`mnemonic`/`form`/`reason`；code 用设计 03 §5.1 的 `gen.decode_error`/`gen.op_unclassified`/`gen.form_unsupported`/`gen.undef_value_use`/`gen.abi_missing`/`gen.layout_mismatch`，不另建错误体系。失败时 `*out` 不修改（不产半成品），`*diagnostic`（非空时）填写；成功时 `*diagnostic` 不修改。
+- **本片不做**：12 的生成管线/文件落盘/namespace 包装/CMake/宿主编译与链接、PE/函数发现、ABI 推断/ABI facts、CFG/SSA 全量、flags 活性/计算/物化、调用/内存/x87/SSE/helper 发射；不读游戏/存档；产品 target 不链接 `age_engine_gen`/Zydis。`tests/leaf_codegen_probe.cpp` 以显式 ABI 与手写字节/结构不变量检查（不编译生成源、不设 oracle/全量）。
 
 ### 内存 / arena（04）
 

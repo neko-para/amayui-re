@@ -1,0 +1,117 @@
+// Module 03 slice S1a: V1 leaf function (explicit ABI) -> SSA low-level C++.
+//
+// This is a build-time generator library only. It consumes a decoded guest
+// instruction byte range plus an EXPLICIT functional ABI (FunctionEntry.abi)
+// and emits two namespace-free snippets for module 12 to wrap and write:
+//
+//   declaration: "u32 lift_fn_<module_id>_<8hex>();"
+//   definition:  "u32 lift_fn_<module_id>_<8hex>() { ... return <EAX SSA value>; }"
+//
+// The symbol is derived only from the function module id and EA
+// ("age::engine::generated::lift_fn_<module_id>_<8hex>", module id in decimal,
+// EA in lowercase 8-digit hex; e.g. module=1, EA=0x401000 ->
+// "age::engine::generated::lift_fn_1_00401000"). The module component keeps
+// host symbols distinct across modules whose guest EA spaces overlap. Export
+// names / name_hint are never consulted for ABI or behaviour; the ABI is read
+// strictly from the FunctionEntry fields the caller supplied.
+//
+// Linkage/attributes: the snippets are plain external-linkage functions with
+// no `static`/`noexcept` or other attributes in this slice. Module 12 owns the
+// final wrap and must add/keep linkage and attributes consistently in the
+// declaration and definition (including any Stage0 noexcept decision); this
+// slice does not claim the snippets already carry Stage0 noexcept.
+//
+// V1 leaf shape (closed table; anything else is a Diagnostic, never a no-op):
+//   structural (skipped; no guest ESP/EBP state): nop (0x90), push ebp,
+//     pop ebp, mov ebp,esp, mov esp,ebp, sub esp,imm8/imm32, leave,
+//     ret, ret imm16
+//   value (SSA u32 value of a GPR): mov r32,r32, mov r32,imm32,
+//     add/sub/and/or/xor r32,r32 and r32,imm
+//   rejected: cmp/test, all jmp/jcc, call/indirect control transfer, all
+//     memory operands, 8/16/64-bit forms, x87/SSE/MMX, rep/lock/segment
+//     overrides, trap/int, and every other structure/value form.
+//
+// The body is straight-line SSA: every value instruction introduces one
+// immutable "const u32 vN" local (v0, v1, ...); there is no mutable host copy
+// of any guest register (no eax/ecx/... variable, no register file). All
+// arithmetic is unsigned 32-bit wrap, so the generated source has no signed
+// overflow UB. Flags produced by add/sub/and/or/xor/sub esp are not modelled
+// in this slice (V1 has no flag consumers) and are never returned or treated
+// as a call value.
+//
+// Register rules:
+//   - all eight GPRs are undefined at function entry;
+//   - reading an undefined GPR -> Diagnostic gen.undef_value_use;
+//   - writes are allowed only to EAX/ECX/EDX;
+//   - writing EBX/ESI/EDI or any ESP/EBP value operation ->
+//     Diagnostic gen.form_unsupported (a V1 leaf restriction; the ABI is not
+//     changed to accommodate it).
+//
+// ABI requirement (explicit input, never inferred):
+//   ABI identity must be present: FunctionEntry.abi_id must not be
+//   kUnknownAbi (0) and FunctionEntry.abi.id must equal abi_id; missing or
+//   inconsistent identity -> gen.abi_missing. Shape: zero parameters
+//   (params_count == 0 and params empty), ArgAreaMode::Direct, RetKind::I32
+//   with AbiClass::I32, ReturnDesc.regs == {EAX}, and ReturnDesc.width_bits
+//   == 32. Unsupported ABI shapes -> gen.abi_missing.
+//   A `ret imm16` / plain `ret` must agree with abi.cleanup.ret_imm_bytes
+//   (plain ret requires 0); a mismatch -> gen.layout_mismatch. `ret imm` is
+//   metadata only: no guest stack cleanup is emitted.
+//
+// FunctionEntry/code range requirement:
+//   entry.ea must be non-zero (0 is the reserved null guest_fn32; design 02
+//   §4.1), and entry.ranges must contain exactly one NormalBody range with
+//   begin == entry.ea, end - begin == code.size(), and code_base == entry.ea;
+//   otherwise gen.layout_mismatch. The range must end at a `ret`; bytes after
+//   ret are rejected. A missing ret is gen.form_unsupported. Empty code is a
+//   decode failure (gen.decode_error).
+//
+// Diagnostic: shared age/contracts/diagnostic.h with phase "emit" (module 12
+// may unify phase spelling later), fn_ea, insn_ea/mnemonic/form/reason where
+// an instruction is involved. Codes used are design 03 §5.1 spellings:
+// gen.decode_error, gen.op_unclassified, gen.form_unsupported,
+// gen.undef_value_use, gen.abi_missing, gen.layout_mismatch. No parallel
+// diagnostic system is introduced.
+//
+// Failure semantics: on false, *out is left untouched (no partial snippets);
+// *diagnostic (when non-null) is filled. On success, *out is replaced and
+// *diagnostic is left untouched. Snippets contain no include, file path, host
+// pointer, host RTTI, timestamp or random data; `u32` is assumed visible from
+// the wrapping namespace age::engine::generated (module 12 owns the wrap,
+// header/definition placement, CMake and compilation).
+#pragma once
+
+#include <span>
+#include <string>
+
+#include "abi/abi_model.h"
+#include "age/contracts/diagnostic.h"
+#include "age/contracts/types.h"
+
+namespace age::engine::codegen {
+
+// Diagnostic codes used by this slice that are not already declared by
+// classify.h. They are the design 03 §5.1 spellings, not a new error family.
+inline constexpr const char* kDiagCodeUndefValueUse = "gen.undef_value_use";
+inline constexpr const char* kDiagCodeAbiMissing = "gen.abi_missing";
+inline constexpr const char* kDiagCodeLayoutMismatch = "gen.layout_mismatch";
+
+struct LeafCodegenResult {
+    // Fully-qualified host symbol, e.g.
+    // "age::engine::generated::lift_fn_1_00401000".
+    std::string symbol;
+    // Declaration snippet, placed by 12 inside namespace
+    // age::engine::generated, e.g. "u32 lift_fn_1_00401000();".
+    std::string declaration;
+    // Definition snippet, placed by 12 inside the same namespace. Contains
+    // the straight-line SSA body and the final `return <EAX value>;`.
+    std::string definition;
+};
+
+// Generate the V1 leaf snippets. See the header comment for the closed table,
+// ABI/range requirements, and failure semantics.
+bool generate_leaf_function(const age::engine::abi::FunctionEntry& entry,
+                            std::span<const u8> code, guest_ea code_base,
+                            LeafCodegenResult* out, Diagnostic* diagnostic);
+
+}  // namespace age::engine::codegen
