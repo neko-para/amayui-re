@@ -7,6 +7,7 @@
 | 当前技术方案汇总（x64 宿主上按 C++ 语义执行；生成目标 = 低层 C++） | `2026-12-17-lift-technical-plan.md` |
 | 方案审计（review / 目标二进制形态核实 / 原型验证 / 用户裁决） | `2026-12-17-lift-plan-audit.md` |
 | 审计后核实、成本评估与用户决策归档（2026-12-17） | `2026-12-17-lift-verification/README.md` |
+| 模块技术方案（设计文档，2026-12-17） | `2026-12-17-lift-module-design/README.md` |
 | 旧 AOT v13 / D-ABI 方案（历史，不再驱动本方案） | `../03-emulator/v13/README.md` |
 | 旧 C1 入口模型 / C1b 工作稿（历史，不再驱动本方案） | `../03-emulator/v13/c1-entry/` |
 
