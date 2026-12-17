@@ -1,0 +1,46 @@
+cmake_minimum_required(VERSION 3.24)
+
+project(age-engine
+    VERSION 0.1.0
+    DESCRIPTION "AGE engine lift: host-compiled low-level C++ lift engine"
+    LANGUAGES CXX)
+
+# C++20, no compiler-specific extensions (design 12 §3.4.2 / B7).
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# FP contract (design 12 §3.4.2 / B7): no fast-math, no FMA contraction.
+# clang-cl reports CMAKE_CXX_COMPILER_ID=Clang and MSVC=true, so it gets both
+# forms below; both mean the same thing (contract off, precise model).
+if(MSVC)
+    add_compile_options(/fp:precise)
+endif()
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    add_compile_options(-ffp-contract=off -fno-fast-math)
+endif()
+
+# Internal shared core library. Source lists are explicit (no file(GLOB ...)).
+add_library(age_engine_core STATIC
+    src/core/version.cpp
+)
+target_include_directories(age_engine_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_compile_definitions(age_engine_core PRIVATE
+    AGE_ENGINE_VERSION="${PROJECT_VERSION}"
+)
+
+# Product entry. The CLI only exposes --version / --help; no guest logic.
+add_executable(age-engine
+    src/entry/main.cpp
+)
+target_link_libraries(age-engine PRIVATE age_engine_core)
+set_target_properties(age-engine PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Unconditional top-level CTest registration (pure tier).
+enable_testing()
+add_test(NAME age-engine-cli-version COMMAND $<TARGET_FILE:age-engine> --version)
+set_tests_properties(age-engine-cli-version PROPERTIES
+    PASS_REGULAR_EXPRESSION "age-engine ${PROJECT_VERSION}"
+)

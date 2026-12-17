@@ -1,0 +1,13 @@
+# Build tree: fixed at apps/age-engine/out (design 12 §3.3 / B5).
+/out/
+
+# Generated guest artifacts, objects, binaries, reports and local scratch all
+# live under /out or /.tmp; neither is ever committed.
+/.tmp/
+
+# Per-machine CMake user presets.
+/CMakeUserPresets.json
+
+# Local tool caches / OS metadata.
+/.cache/
+.DS_Store
