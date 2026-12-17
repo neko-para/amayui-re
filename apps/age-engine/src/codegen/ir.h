@@ -1,0 +1,283 @@
+// Build-time instruction IR for module 03 (instruction decode / IR / codegen).
+//
+// This header is deliberately backend-neutral: it does not include or mention
+// any Zydis type. The Zydis-backed decoder lives in decode.cpp. All addresses
+// and register identities in this IR are normalized guest x86-32 values.
+//
+// S0a scope: the V1 closed table is only what classify_v1 accepts. The IR
+// itself is intentionally a little wider (memory operands, XMM/MM/ST register
+// classes, all x86 condition codes, ...) so later S0 slices can extend the
+// classification table without changing the normalized shape.
+#pragma once
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+
+#include "age/contracts/types.h"
+
+namespace age::engine::codegen {
+
+using FlagsMask = u32;
+
+// EFLAGS bit positions (Intel SDM Vol.1, EFLAGS): the mask uses the real bit
+// position so flags values and masks stay directly comparable.
+inline constexpr FlagsMask kFlagCf = 1u << 0;
+inline constexpr FlagsMask kFlagPf = 1u << 2;
+inline constexpr FlagsMask kFlagAf = 1u << 4;
+inline constexpr FlagsMask kFlagZf = 1u << 6;
+inline constexpr FlagsMask kFlagSf = 1u << 7;
+inline constexpr FlagsMask kFlagDf = 1u << 10;
+inline constexpr FlagsMask kFlagOf = 1u << 11;
+
+// The arithmetic flags used by the S0a value/compare/conditional forms.
+inline constexpr FlagsMask kArithmeticFlags =
+    kFlagCf | kFlagPf | kFlagAf | kFlagZf | kFlagSf | kFlagOf;
+inline constexpr FlagsMask kLogicFlags = kFlagCf | kFlagPf | kFlagZf | kFlagSf | kFlagOf;
+
+inline constexpr std::size_t kMaxInstructionLength = 15;
+
+// Independent register classes. XMM/MM/ST are first-class classes; S0a never
+// reuses an XMM index slot for MMX or x87 state. S0a may reject them, but the
+// IR does not conflate them.
+enum class RegClass : u8 {
+    None = 0,
+    Gpr8,
+    Gpr16,
+    Gpr32,
+    Gpr64,
+    Xmm,
+    Mm,
+    St,
+    Segment,
+    Flags,
+    Ip,
+    Other,
+};
+
+// 32-bit GPR index (same order as x86 encoding: EAX..EDI).
+enum class Gpr32 : u8 {
+    Eax = 0,
+    Ecx = 1,
+    Edx = 2,
+    Ebx = 3,
+    Esp = 4,
+    Ebp = 5,
+    Esi = 6,
+    Edi = 7,
+};
+
+// `Reg::index` normalization by class (Zydis/x86 register id order):
+//   Gpr8    0..3 = AL,CL,DL,BL; 4..7 = AH,CH,DH,BH. High-byte registers keep
+//           their encoding ids; 32-bit mode without REX has no SPL/BPL/SIL/DIL.
+//   Gpr16   0..7 = AX,CX,DX,BX,SP,BP,SI,DI
+//   Gpr32   0..7 = EAX,ECX,EDX,EBX,ESP,EBP,ESI,EDI
+//   Gpr64   0..15 (not accepted by S0a; present for future slices)
+//   Xmm/Mm/St 0..7 in S0a (classes are independent, never a shared "vec" slot)
+//   Segment 0..5 = ES,CS,SS,DS,FS,GS (note: differs from `SegOverride` order,
+//           which is None,Cs,Ss,Ds,Es,Fs,Gs)
+//   Other   source class/index ids for future register classes (YMM/ZMM/...)
+struct Reg {
+    RegClass cls = RegClass::None;
+    u8 index = 0;
+
+    static constexpr Reg gpr32(Gpr32 gpr) noexcept {
+        return {RegClass::Gpr32, static_cast<u8>(gpr)};
+    }
+
+    friend constexpr bool operator==(const Reg&, const Reg&) = default;
+};
+
+enum class SegOverride : u8 { None, Cs, Ss, Ds, Es, Fs, Gs };
+
+enum class Cond : u8 {
+    None = 0,
+    O,
+    No,
+    B,
+    Ae,
+    E,
+    Ne,
+    Be,
+    A,
+    S,
+    Ns,
+    P,
+    Np,
+    L,
+    Ge,
+    Le,
+    G,
+};
+
+enum class BranchKind : u8 { None, Direct, IndirectReg, IndirectMem };
+
+enum class InstructionEncoding : u8 { Legacy, ThreeDNow, Vex, Evex, Mvex, Xop, Other };
+
+enum class OperandKind : u8 { None, Reg, Imm, Mem, Pointer };
+
+enum class OperandVisibility : u8 { Explicit, Implicit, Hidden, Unknown };
+
+// Normalized memory operand (effective address = base + index*scale + disp).
+// S0a rejects any memory operand, but the model is kept so later slices do not
+// need to reinterpret the raw encoding.
+struct MemOperand {
+    bool has_base = false;
+    Reg base;
+    bool has_index = false;
+    Reg index;
+    u8 scale = 1;
+    bool has_disp = false;
+    std::int64_t disp = 0;
+    // Effective segment (a decoded fact: default DS/SS included), not just an
+    // explicit override. `DecodedInsn::seg_override` records the prefix.
+    SegOverride segment = SegOverride::None;
+    u8 address_width_bits = 32;
+};
+
+struct PointerOperand {
+    u16 segment = 0;
+    u32 offset = 0;
+};
+
+struct Operand {
+    OperandKind kind = OperandKind::None;
+    OperandVisibility visibility = OperandVisibility::Explicit;
+
+    // kind == Reg
+    Reg reg;
+
+    // kind == Implicit/Register or any visible operand: effective width in
+    // bits. For a signed immediate narrower than the instruction operand size,
+    // this is the sign-extended effective width (e.g. ADD r32, imm8 -> 32).
+    u8 width_bits = 0;
+
+    // kind == Imm
+    u64 imm = 0;             // normalized to width_bits
+    u8 imm_width_bits = 0;   // physical immediate encoding width (8/16/32/64)
+    bool imm_signed = false; // decoder sign-extends the physical immediate
+    bool imm_relative = false;
+
+    // kind == Mem
+    MemOperand mem;
+
+    // kind == Pointer (far branches; never accepted by S0a)
+    PointerOperand pointer;
+};
+
+enum class Op : u8 {
+    // Not in the S0a normalized op table. This is a loud build-time rejection
+    // marker (op_unclassified) and must never become a runtime fallback.
+    Unclassified = 0,
+
+    // Structural/control.
+    Nop,
+    Push,
+    Pop,
+    Leave,
+    Ret,
+    Jmp,
+    Jcc,
+
+    // Value / flags.
+    Mov,
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
+    Cmp,
+    Test,
+};
+
+// Decoded normalized instruction. `operands` holds the visible operands only
+// (explicit + implicit); hidden operands are decoder detail. Visible operands
+// above 3 are a decode error (UnsupportedOperandCount), never truncated.
+struct DecodedInsn {
+    guest_ea ea = 0;
+    u8 length = 0;
+    std::array<u8, kMaxInstructionLength> raw{};
+
+    Op op = Op::Unclassified;
+    std::string mnemonic;  // diagnostics only (not a semantic key)
+
+    std::array<Operand, 3> operands{};
+    u8 operand_count = 0;
+
+    u8 operand_width_bits = 32;
+    u8 address_width_bits = 32;
+    u8 stack_width_bits = 32;
+
+    u8 legacy_prefix_count = 0;
+    u8 rep = 0;  // 0 = none, 0xF2 = repne, 0xF3 = rep/repe
+    bool lock = false;
+    SegOverride seg_override = SegOverride::None;
+    bool operand_size_override = false;
+    bool address_size_override = false;
+    bool has_other_prefix = false;
+    InstructionEncoding encoding = InstructionEncoding::Legacy;
+
+    Cond cond = Cond::None;
+    BranchKind branch = BranchKind::None;
+    std::optional<guest_ea> branch_target;
+};
+
+struct FlagsFacts {
+    FlagsMask read = 0;
+    FlagsMask written = 0;
+    FlagsMask undefined = 0;
+};
+
+enum class InsnRole : u8 {
+    Direct,
+    Helper,
+    State,
+    Structural,
+    Abort,
+};
+
+// S0a structural annotations (design 03 §2.4); S0a does not yet emit frame
+// plans, so these merely name the recognized structural form.
+enum class StructuralKind : u8 {
+    None = 0,
+    PushEbp,
+    PopEbp,
+    SetFrameBase,   // mov ebp, esp
+    RestoreStack,   // mov esp, ebp
+    Leave,
+    Ret,
+    RetImm,
+    SubEspImm,      // sub esp, imm8/imm32 (standard frame allocation)
+};
+
+enum class DecodeErrorKind : u8 {
+    EmptyInput,
+    Truncated,
+    InvalidEncoding,
+    InstructionTooLong,
+    UnsupportedOperandCount,
+    BackendInitFailed,
+};
+
+// Structured decode failure. `ea`, the bytes available at that EA and a
+// human-readable reason are always populated. Zydis status is diagnostic only.
+struct DecodeError {
+    DecodeErrorKind kind = DecodeErrorKind::InvalidEncoding;
+    guest_ea ea = 0;
+    std::array<u8, kMaxInstructionLength> bytes{};
+    u8 byte_count = 0;
+    u32 backend_status = 0;
+    std::optional<std::string> mnemonic;
+    std::string reason;
+};
+
+const char* op_name(Op op) noexcept;
+const char* cond_name(Cond cond) noexcept;
+const char* decode_error_kind_name(DecodeErrorKind kind) noexcept;
+const char* branch_kind_name(BranchKind kind) noexcept;
+const char* role_name(InsnRole role) noexcept;
+const char* structural_kind_name(StructuralKind kind) noexcept;
+
+}  // namespace age::engine::codegen

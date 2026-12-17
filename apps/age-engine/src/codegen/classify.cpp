@@ -1,0 +1,569 @@
+// Module 03 S0a: V1 closed-table classification + flags facts.
+//
+// The V1 table is intentionally tiny:
+//   structural: nop (0x90 only), push ebp, pop ebp, mov ebp,esp,
+//               mov esp,ebp, sub esp,imm8/imm32, leave, ret, ret imm16
+//   value:      32-bit GPR mov r32,r32 / mov r32,imm, and
+//               add/sub/and/or/xor/cmp/test r32,r32 / r32,imm
+//   control:    direct jmp rel8/rel32, direct jcc rel8/rel32, ret
+// Everything else is rejected with a Diagnostic; nothing is silently skipped,
+// truncated, or treated as a no-op. No CFG/SSA/ABI facts/lowering is done here.
+#include "codegen/classify.h"
+
+#include <cstdio>
+#include <string>
+#include <utility>
+
+namespace age::engine::codegen {
+namespace {
+
+std::string format_ea(guest_ea ea) {
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "0x%08X", static_cast<unsigned>(ea));
+    return buffer;
+}
+
+std::string hex_bytes(const std::array<u8, kMaxInstructionLength>& bytes,
+                      u8 count) {
+    std::string text;
+    text.reserve(static_cast<std::size_t>(count) * 3);
+    for (u8 i = 0; i < count && i < kMaxInstructionLength; ++i) {
+        char buffer[4];
+        std::snprintf(buffer, sizeof(buffer), "%02X", bytes[i]);
+        if (i != 0) {
+            text.push_back(' ');
+        }
+        text += buffer;
+    }
+    return text;
+}
+
+Diagnostic base_diagnostic(std::string module, std::optional<guest_ea> fn_ea,
+                           guest_ea insn_ea) {
+    Diagnostic diagnostic;
+    diagnostic.schema_version = 1;
+    diagnostic.phase = "analyze";
+    diagnostic.severity = "error";
+    diagnostic.module = std::move(module);
+    diagnostic.fn_ea = fn_ea;
+    diagnostic.insn_ea = insn_ea;
+    return diagnostic;
+}
+
+Diagnostic diagnostic_from_decode_error_impl(const DecodeError& error,
+                                             std::string module,
+                                             std::optional<guest_ea> fn_ea) {
+    Diagnostic diagnostic =
+        base_diagnostic(std::move(module), fn_ea, error.ea);
+    if (error.kind == DecodeErrorKind::BackendInitFailed) {
+        diagnostic.code = kDiagCodeDecodeErrorBackend;
+        diagnostic.severity = "fatal";
+    } else {
+        diagnostic.code = kDiagCodeDecodeError;
+    }
+    diagnostic.mnemonic = error.mnemonic;
+    diagnostic.form = std::string("decode_error:") +
+                      decode_error_kind_name(error.kind);
+    diagnostic.reason = "decode error at " + format_ea(error.ea) +
+                        " (kind=" + decode_error_kind_name(error.kind) +
+                        ", bytes=[" + hex_bytes(error.bytes, error.byte_count) +
+                        "], zydis_status=0x";
+    char status_text[16];
+    std::snprintf(status_text, sizeof(status_text), "%08X",
+                  static_cast<unsigned>(error.backend_status));
+    diagnostic.reason += status_text;
+    diagnostic.reason += "): ";
+    diagnostic.reason += error.reason;
+    return diagnostic;
+}
+
+ClassifyResult failure(const DecodedInsn& insn, const char* code,
+                       std::string form, std::string reason,
+                       std::string module, std::optional<guest_ea> fn_ea) {
+    Diagnostic diagnostic =
+        base_diagnostic(std::move(module), fn_ea, insn.ea);
+    diagnostic.code = code;
+    if (!insn.mnemonic.empty()) {
+        diagnostic.mnemonic = insn.mnemonic;
+    }
+    if (!form.empty()) {
+        diagnostic.form = std::move(form);
+    }
+    diagnostic.reason = "[" + format_ea(insn.ea) + "] " + std::move(reason);
+    if (!insn.mnemonic.empty()) {
+        diagnostic.reason += " (mnemonic=" + insn.mnemonic + ")";
+    }
+    ClassifyResult result;
+    result.diagnostic = std::move(diagnostic);
+    return result;
+}
+
+ClassifyResult success(InsnRole role, StructuralKind structure,
+                       FlagsFacts flags = {}) {
+    ClassifyResult result;
+    result.facts = InsnFacts{role, structure, flags};
+    return result;
+}
+
+bool is_gpr32(const Operand& operand) {
+    return operand.kind == OperandKind::Reg &&
+           operand.reg.cls == RegClass::Gpr32 && operand.reg.index < 8 &&
+           operand.width_bits == 32;
+}
+
+bool is_esp(const Reg& reg) {
+    return reg.cls == RegClass::Gpr32 && reg.index == static_cast<u8>(Gpr32::Esp);
+}
+
+bool is_ebp(const Reg& reg) {
+    return reg.cls == RegClass::Gpr32 && reg.index == static_cast<u8>(Gpr32::Ebp);
+}
+
+bool is_frame_register(const Reg& reg) {
+    return is_esp(reg) || is_ebp(reg);
+}
+
+bool operand_uses_frame_register(const Operand& operand) {
+    if (operand.kind == OperandKind::Reg) {
+        return operand.reg.cls == RegClass::Gpr32 &&
+               is_frame_register(operand.reg);
+    }
+    if (operand.kind == OperandKind::Mem) {
+        const bool base_is_frame =
+            operand.mem.has_base && operand.mem.base.cls == RegClass::Gpr32 &&
+            is_frame_register(operand.mem.base);
+        const bool index_is_frame =
+            operand.mem.has_index && operand.mem.index.cls == RegClass::Gpr32 &&
+            is_frame_register(operand.mem.index);
+        return base_is_frame || index_is_frame;
+    }
+    return false;
+}
+
+bool instruction_uses_frame_register(const DecodedInsn& insn) {
+    for (u8 i = 0; i < insn.operand_count && i < 3; ++i) {
+        if (operand_uses_frame_register(insn.operands[i])) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// ESP/EBP reads/writes/addresses are allowed only in the structural forms
+// recognized here (design 03 §2.3 row 10 / §5.1). Any other visible use is
+// gen.esp_unsupported, even when the opcode itself would otherwise be a value
+// form.
+bool is_recognized_frame_structure(const DecodedInsn& insn) {
+    switch (insn.op) {
+        case Op::Push:
+            return insn.operand_count == 1 && is_gpr32(insn.operands[0]) &&
+                   is_ebp(insn.operands[0].reg);
+        case Op::Pop:
+            return insn.operand_count == 1 && is_gpr32(insn.operands[0]) &&
+                   is_ebp(insn.operands[0].reg);
+        case Op::Mov:
+            if (insn.operand_count != 2 || !is_gpr32(insn.operands[0]) ||
+                !is_gpr32(insn.operands[1])) {
+                return false;
+            }
+            return (is_ebp(insn.operands[0].reg) && is_esp(insn.operands[1].reg)) ||
+                   (is_esp(insn.operands[0].reg) && is_ebp(insn.operands[1].reg));
+        case Op::Sub: {
+            if (insn.operand_count != 2 || !is_gpr32(insn.operands[0]) ||
+                !is_esp(insn.operands[0].reg)) {
+                return false;
+            }
+            const Operand& src = insn.operands[1];
+            return src.kind == OperandKind::Imm && src.width_bits == 32 &&
+                   !src.imm_relative &&
+                   (src.imm_width_bits == 8 || src.imm_width_bits == 32);
+        }
+        case Op::Leave:
+        case Op::Ret:
+            // No visible ESP/EBP operands; their hidden frame effects are
+            // structural by definition.
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool is_logical_binary(Op op) {
+    return op == Op::And || op == Op::Or || op == Op::Xor || op == Op::Test;
+}
+
+FlagsMask condition_reads(Cond cond) {
+    switch (cond) {
+        case Cond::O:
+        case Cond::No:
+            return kFlagOf;
+        case Cond::B:
+        case Cond::Ae:
+            return kFlagCf;
+        case Cond::E:
+        case Cond::Ne:
+            return kFlagZf;
+        case Cond::Be:
+        case Cond::A:
+            return kFlagCf | kFlagZf;
+        case Cond::S:
+        case Cond::Ns:
+            return kFlagSf;
+        case Cond::P:
+        case Cond::Np:
+            return kFlagPf;
+        case Cond::L:
+        case Cond::Ge:
+            return kFlagSf | kFlagOf;
+        case Cond::Le:
+        case Cond::G:
+            return kFlagZf | kFlagSf | kFlagOf;
+        case Cond::None:
+            return 0;
+    }
+    return 0;
+}
+
+std::string prefix_reason(const DecodedInsn& insn) {
+    std::string parts;
+    auto append = [&parts](const char* part) {
+        if (!parts.empty()) {
+            parts += ", ";
+        }
+        parts += part;
+    };
+    if (insn.lock) append("lock");
+    if (insn.rep == 0xF2) append("repne");
+    if (insn.rep == 0xF3) append("rep");
+    switch (insn.seg_override) {
+        case SegOverride::Cs: append("seg:cs"); break;
+        case SegOverride::Ss: append("seg:ss"); break;
+        case SegOverride::Ds: append("seg:ds"); break;
+        case SegOverride::Es: append("seg:es"); break;
+        case SegOverride::Fs: append("seg:fs"); break;
+        case SegOverride::Gs: append("seg:gs"); break;
+        case SegOverride::None: break;
+    }
+    if (insn.operand_size_override) append("operand-size(66)");
+    if (insn.address_size_override) append("address-size(67)");
+    if (insn.has_other_prefix) append("unknown-prefix");
+    if (parts.empty() && insn.legacy_prefix_count != 0) {
+        append("legacy-prefix");
+    }
+    return parts;
+}
+
+std::string operand_form(const Operand& operand) {
+    switch (operand.kind) {
+        case OperandKind::Reg:
+            switch (operand.reg.cls) {
+                case RegClass::Gpr8: return "r8";
+                case RegClass::Gpr16: return "r16";
+                case RegClass::Gpr32: return "r32";
+                case RegClass::Gpr64: return "r64";
+                case RegClass::Xmm: return "xmm";
+                case RegClass::Mm: return "mm";
+                case RegClass::St: return "st";
+                case RegClass::Segment: return "seg";
+                case RegClass::Flags: return "flags";
+                case RegClass::Ip: return "ip";
+                default: return "reg";
+            }
+        case OperandKind::Imm: return "imm" + std::to_string(operand.imm_width_bits);
+        case OperandKind::Mem: return "mem" + std::to_string(operand.width_bits);
+        case OperandKind::Pointer: return "ptr";
+        case OperandKind::None: return "none";
+    }
+    return "unknown";
+}
+
+std::string form_summary(const DecodedInsn& insn) {
+    std::string summary = insn.mnemonic.empty() ? "instruction" : insn.mnemonic;
+    for (u8 i = 0; i < insn.operand_count && i < 3; ++i) {
+        summary += (i == 0 ? " " : ",") + operand_form(insn.operands[i]);
+    }
+    return summary;
+}
+
+}  // namespace
+
+Diagnostic diagnostic_from_decode_error(const DecodeError& error,
+                                        std::string module,
+                                        std::optional<guest_ea> fn_ea) {
+    return diagnostic_from_decode_error_impl(error, std::move(module), fn_ea);
+}
+
+ClassifyResult classify_v1(const DecodedInsn& insn, std::string module,
+                           std::optional<guest_ea> fn_ea) {
+    if (instruction_uses_frame_register(insn) &&
+        !is_recognized_frame_structure(insn)) {
+        return failure(insn, kDiagCodeEspUnsupported, form_summary(insn),
+                       "unrecognized ESP/EBP read/write/address use; ESP/EBP "
+                       "must be part of a recognized structural form (push/pop "
+                       "ebp, mov ebp,esp, mov esp,ebp, sub esp,imm, leave, ret)",
+                       std::move(module), fn_ea);
+    }
+
+    if (insn.op == Op::Unclassified) {
+        return failure(insn, kDiagCodeOpUnclassified, "op",
+                       "decoded instruction is not in the S0a normalized op table; "
+                       "no V1 role exists",
+                       std::move(module), fn_ea);
+    }
+
+    if (insn.encoding != InstructionEncoding::Legacy) {
+        return failure(insn, kDiagCodeFormUnsupported, "encoding",
+                       "non-legacy instruction encoding is not supported by S0a",
+                       std::move(module), fn_ea);
+    }
+
+    if (insn.legacy_prefix_count != 0 || insn.lock || insn.rep != 0 ||
+        insn.seg_override != SegOverride::None || insn.operand_size_override ||
+        insn.address_size_override || insn.has_other_prefix) {
+        return failure(insn, kDiagCodeFormUnsupported, "prefix",
+                       "legacy prefixes are outside the S0a table: [" +
+                           prefix_reason(insn) + "]",
+                       std::move(module), fn_ea);
+    }
+
+    if (insn.address_width_bits != 32 || insn.stack_width_bits != 32) {
+        return failure(insn, kDiagCodeFormUnsupported, "width",
+                       "S0a requires a 32-bit guest address/stack width",
+                       std::move(module), fn_ea);
+    }
+
+    switch (insn.op) {
+        case Op::Nop: {
+            if (insn.operand_count != 0 || insn.length != 1) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "only the single-byte 0x90 nop is in the S0a table; "
+                               "multi-byte/operand-bearing NOP forms are rejected",
+                               std::move(module), fn_ea);
+            }
+            return success(InsnRole::Direct, StructuralKind::None);
+        }
+
+        case Op::Push: {
+            if (insn.operand_count != 1 ||
+                !is_gpr32(insn.operands[0]) ||
+                !is_ebp(insn.operands[0].reg)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "S0a only allows push ebp (32-bit), not other "
+                               "push operands/forms",
+                               std::move(module), fn_ea);
+            }
+            return success(InsnRole::Structural, StructuralKind::PushEbp);
+        }
+
+        case Op::Pop: {
+            if (insn.operand_count != 1 ||
+                !is_gpr32(insn.operands[0]) ||
+                !is_ebp(insn.operands[0].reg)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "S0a only allows pop ebp (32-bit), not other "
+                               "pop operands/forms",
+                               std::move(module), fn_ea);
+            }
+            return success(InsnRole::Structural, StructuralKind::PopEbp);
+        }
+
+        case Op::Mov: {
+            if (insn.operand_count != 2) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "mov requires exactly two operands in S0a",
+                               std::move(module), fn_ea);
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!is_gpr32(dst)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "S0a mov destination must be a 32-bit GPR; memory "
+                               "and 8/16-bit destinations are rejected",
+                               std::move(module), fn_ea);
+            }
+            if (src.kind == OperandKind::Reg) {
+                if (!is_gpr32(src)) {
+                    return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                                   "S0a mov source register must be a 32-bit GPR",
+                                   std::move(module), fn_ea);
+                }
+                if (is_ebp(dst.reg) && is_esp(src.reg)) {
+                    return success(InsnRole::Structural,
+                                   StructuralKind::SetFrameBase);
+                }
+                if (is_esp(dst.reg) && is_ebp(src.reg)) {
+                    return success(InsnRole::Structural,
+                                   StructuralKind::RestoreStack);
+                }
+                if (is_frame_register(dst.reg) || is_frame_register(src.reg)) {
+                    return failure(insn, kDiagCodeEspUnsupported, form_summary(insn),
+                                   "unrecognized ESP/EBP value mov; only mov ebp,esp "
+                                   "and mov esp,ebp are structural forms",
+                                   std::move(module), fn_ea);
+                }
+                return success(InsnRole::Direct, StructuralKind::None);
+            }
+            if (src.kind == OperandKind::Imm) {
+                if (src.imm_width_bits != 32 || src.width_bits != 32 ||
+                    src.imm_relative) {
+                    return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                                   "S0a mov r32,imm requires a non-relative 32-bit "
+                                   "immediate normalized to 32 bits",
+                                   std::move(module), fn_ea);
+                }
+                if (is_frame_register(dst.reg)) {
+                    return failure(insn, kDiagCodeEspUnsupported, form_summary(insn),
+                                   "unrecognized ESP/EBP value mov destination",
+                                   std::move(module), fn_ea);
+                }
+                return success(InsnRole::Direct, StructuralKind::None);
+            }
+            return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                           "S0a mov accepts only r32,r32 and r32,imm; memory "
+                           "forms and other operand kinds are rejected",
+                           std::move(module), fn_ea);
+        }
+
+        case Op::Add:
+        case Op::Sub:
+        case Op::And:
+        case Op::Or:
+        case Op::Xor:
+        case Op::Cmp:
+        case Op::Test: {
+            if (insn.op == Op::Sub && is_recognized_frame_structure(insn)) {
+                // Standard frame allocation: the guest ESP update is stripped
+                // by structure handling, but x86 SUB still defines the six
+                // arithmetic flags. Record them as facts rather than silently
+                // treating the instruction as flag-free.
+                FlagsFacts flags;
+                flags.written = kArithmeticFlags;
+                return success(InsnRole::Structural, StructuralKind::SubEspImm,
+                               flags);
+            }
+            if (insn.operand_count != 2) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "S0a binary value forms require exactly two operands",
+                               std::move(module), fn_ea);
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!is_gpr32(dst)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "S0a value destination must be a 32-bit GPR; memory "
+                               "and 8/16-bit forms are rejected",
+                               std::move(module), fn_ea);
+            }
+            if (is_frame_register(dst.reg) ||
+                (src.kind == OperandKind::Reg && is_frame_register(src.reg))) {
+                return failure(insn, kDiagCodeEspUnsupported, form_summary(insn),
+                               "unrecognized ESP/EBP value operation; ESP/EBP "
+                               "reads/writes must be structural",
+                               std::move(module), fn_ea);
+            }
+            if (src.kind == OperandKind::Reg) {
+                if (!is_gpr32(src)) {
+                    return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                                   "S0a value source register must be a 32-bit GPR",
+                                   std::move(module), fn_ea);
+                }
+            } else if (src.kind == OperandKind::Imm) {
+                if (src.width_bits != 32 || src.imm_relative ||
+                    !(src.imm_width_bits == 8 || src.imm_width_bits == 32)) {
+                    return failure(insn, kDiagCodeFormUnsupported,
+                                   form_summary(insn),
+                                   "S0a r32,imm forms require an 8- or 32-bit "
+                                   "immediate normalized to 32 bits",
+                                   std::move(module), fn_ea);
+                }
+            } else {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "S0a accepts only r32,r32 and r32,imm; memory "
+                               "operands are rejected",
+                               std::move(module), fn_ea);
+            }
+
+            FlagsFacts flags;
+            if (is_logical_binary(insn.op)) {
+                flags.written = kLogicFlags;
+                flags.undefined = kFlagAf;
+            } else {
+                flags.written = kArithmeticFlags;
+            }
+            return success(InsnRole::Direct, StructuralKind::None, flags);
+        }
+
+        case Op::Leave: {
+            if (insn.operand_count != 0) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "leave must have no visible operands",
+                               std::move(module), fn_ea);
+            }
+            return success(InsnRole::Structural, StructuralKind::Leave);
+        }
+
+        case Op::Ret: {
+            if (insn.operand_count == 0) {
+                return success(InsnRole::Structural, StructuralKind::Ret);
+            }
+            if (insn.operand_count == 1) {
+                const Operand& imm = insn.operands[0];
+                if (imm.kind != OperandKind::Imm || imm.width_bits != 16 ||
+                    imm.imm_width_bits != 16 || imm.imm_relative) {
+                    return failure(insn, kDiagCodeFormUnsupported,
+                                   form_summary(insn),
+                                   "S0a accepts ret and ret imm16 only",
+                                   std::move(module), fn_ea);
+                }
+                return success(InsnRole::Structural, StructuralKind::RetImm);
+            }
+            return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                           "S0a accepts ret and ret imm16 only",
+                           std::move(module), fn_ea);
+        }
+
+        case Op::Jmp: {
+            if (insn.operand_count != 1 || insn.branch != BranchKind::Direct ||
+                !insn.branch_target.has_value() ||
+                insn.operands[0].kind != OperandKind::Imm ||
+                !insn.operands[0].imm_relative ||
+                insn.operands[0].width_bits != 32 ||
+                !(insn.operands[0].imm_width_bits == 8 ||
+                  insn.operands[0].imm_width_bits == 32)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "S0a only allows direct jmp rel8/rel32; indirect "
+                               "register/memory jumps and other forms are rejected",
+                               std::move(module), fn_ea);
+            }
+            return success(InsnRole::Direct, StructuralKind::None);
+        }
+
+        case Op::Jcc: {
+            if (insn.cond == Cond::None || insn.operand_count != 1 ||
+                insn.branch != BranchKind::Direct ||
+                !insn.branch_target.has_value() ||
+                insn.operands[0].kind != OperandKind::Imm ||
+                !insn.operands[0].imm_relative ||
+                insn.operands[0].width_bits != 32 ||
+                !(insn.operands[0].imm_width_bits == 8 ||
+                  insn.operands[0].imm_width_bits == 32)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "S0a only allows direct jcc rel8/rel32 with a known "
+                               "condition",
+                               std::move(module), fn_ea);
+            }
+            FlagsFacts flags;
+            flags.read = condition_reads(insn.cond);
+            return success(InsnRole::Direct, StructuralKind::None, flags);
+        }
+
+        case Op::Unclassified:
+            break;
+    }
+
+    return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                   "instruction form is not handled by the S0a classifier",
+                   std::move(module), fn_ea);
+}
+
+}  // namespace age::engine::codegen

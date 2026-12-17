@@ -13,7 +13,10 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
 - **语言/标准**：C++20，`CXX_EXTENSIONS OFF`（不使用编译器扩展）。
 - **FP 合同**：禁止 fast-math；Clang/GNU 使用 `-ffp-contract=off -fno-fast-math`，MSVC 使用 `/fp:precise`。选项加在目录级，后续所有 runtime/生成 TU 目标一并继承（设计 12 §3.4.2 / B7）。
 - **源码列表**：CMake 中显式列出，不用 `file(GLOB ...)`；生成 `.cpp` 的槽位等生成物规则由模块 12 定义。
-- **依赖**：允许第三方库；外部依赖由 vcpkg 管理。模块 01 L0a 的 PE 读取与 SHA-256 使用系统 C++ 工具链，不新增第三方依赖；后续 shim 预期复用 SDL（与旧实现一致）。vcpkg/SDL 的接入不属于 01 L0a 的范围，也不把“禁止外部依赖”作为工程口径。
+- **依赖**：允许第三方库；外部依赖由 vcpkg 管理（manifest 为 `apps/age-engine/vcpkg.json`，复用已入库的 `apps/vcpkg` 子模块，toolchain 由 CMake preset 注入）。
+  - 模块 01 L0a 的 PE 读取与 SHA-256 使用系统 C++ 工具链，不新增第三方依赖。
+  - 模块 03 S0a 的解码用 Zydis 4.1.1（MIT，依赖 Zycore 1.5.2），通过 vcpkg manifest 解析为 build-time 依赖；`Zydis::Zydis` 只 **PRIVATE** 链接到构建期库 `age_engine_gen`，不链接 `age_engine_core` / `age-engine`，公开头不暴露 Zydis 类型。版本、许可证与上游/vcpkg 子模块来源记录在 [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。
+  - 后续 shim 预期复用 SDL（与旧实现一致）；SDL 不属于本阶段 manifest。
 - **目标**：
   - `age_engine_contracts` — 手写共享契约的 INTERFACE 库，暴露 `include/`（头文件只有这一处定义）。
   - `age_engine_core` — 内部共享核心静态库（`src/core/`、`src/memory/`，命名空间 `age::engine` / `age::engine::mem`）；PUBLIC 链接 `age_engine_contracts`，消费者自动获得共享头。
@@ -21,9 +24,10 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
   - `age_engine_contracts_probe` — 共享契约的编译期探针（`tests/`），不写业务断言，产物在 `out/bin/`。
   - `age_engine_arena_e1_probe` — 模块 04（memory/arena）S1 的 arena/页状态/区域分配探针（`tests/`），只断言设计不变量并打印读数，产物在 `out/bin/`。
   - `age_engine_pe_probe` — 模块 01 L0a 的 PE 读取探针（`tests/`），用自造最小 PE32 夹具断言设计不变量与坏输入拒绝原因，并打印读数；`--pe <path>` 可手工读取真实文件（不是 CTest 默认输入），产物在 `out/bin/`。
+  - `age_engine_codegen_probe` — 模块 03 S0a 的解码/归一化 IR/V1 分类/flags 探针（`tests/`），用**手写字节序列**（期望值由 Intel SDM 手算）断言允许指令的 EA/长度/操作数/前缀/条件码/直接目标/flags 事实，以及内存、8/16 位、call/间接、x87/SSE、rep/lock、段覆盖、截断/非法与可见操作数过多的响亮失败；产物在 `out/bin/`。
   - `age-engine` — 产品入口可执行文件（`src/entry/`），产物在 `out/bin/`。
 - **CLI 入口**：只提供 `--version` 与 `--help`；版本号取自 CMake `project(... VERSION ...)`。游戏/guest 运行逻辑不在入口实现。
-- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）。
+- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针；`age-engine-codegen-decode` 运行模块 03 S0a 的解码/分类探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）。
 
 ## 模块目录映射（01–12）
 
@@ -102,6 +106,15 @@ out\bin\age-engine.exe --version
 ```
 
 > Windows 口径：`windows-x64` 预设以 `clang-cl` 作为**初始、可改**的编译器选择；参考编译器尚未由用户冻结，且该预设尚未在 win 上实测，不得把 `clang-cl` 当成已冻结结论。冻结/实测后以预设与本节同步为准。
+
+### 指令解码 / 归一化 IR（03 S0a）
+
+`src/codegen/` 是模块 03 的 build-time 解码/IR/分类落点，编译进 `age_engine_gen`（产品 target 不链接）；命名空间 `age::engine::codegen`。公开头（`src/codegen/*.h`）不 include / 暴露任何 Zydis 类型；只有 `decode.cpp` include Zydis 头文件。
+
+- `decode_instruction(std::span<const u8>, guest_ea)` 把一段 guest 字节解码为归一化 `DecodedInsn`（EA/length/raw/op/至多 3 个可见操作数/操作数与地址宽度/rep·lock·段覆盖/条件码/BranchKind 与直接目标），或返回结构化 `DecodeError`（含 EA、可用字节、Zydis 状态与原因）。Zydis 模式固定为 `ZYDIS_MACHINE_MODE_LEGACY_32` + `ZYDIS_STACK_WIDTH_32`（真正的 x86-32，不是 long-mode 兼容子模式）。空输入、截断、非法编码、超过 15 字节、可见操作数 >3 都显式失败，不补 0、不截断操作数。
+- `classify_v1` 对 V1 闭表分类并给出 `FlagsFacts`（读/写/未定义位掩码）；未覆盖的指令/形态返回共享 `Diagnostic`（`phase="analyze"`，code 为 `gen.decode_error` / `gen.op_unclassified` / `gen.form_unsupported` / `gen.esp_unsupported`）。分类失败不静默跳过、不 no-op、不回退到任何运行期语义。
+- ESP/EBP 的读/写/取址只允许出现在已识别结构形态（`push/pop ebp`、`mov ebp,esp`、`mov esp,ebp`、`sub esp,imm8/imm32`、`leave`、`ret`）；值形态或其他未识别使用报 `gen.esp_unsupported`。`sub esp,imm` 的 guest ESP 更新由结构处理剥离，但其 `FlagsFacts` 仍记录 x86 SUB 写入的六个算术 flags，不静默清 0。
+- S0a 不做 CFG/SSA/lowering/ABI facts/函数发现；V1 允许表以 `src/codegen/classify.cpp` 的闭表为准，`tests/codegen_decode_probe.cpp` 以 SDM 手算期望覆盖允许形态与负例；期望值不取自旧 emulator、`.lst` 或 `.c`。
 
 ### 内存 / arena（04）
 

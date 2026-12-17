@@ -1,0 +1,421 @@
+// Module 03 S0a: Zydis-backed x86-32 decoder.
+//
+// Mode is ZYDIS_MACHINE_MODE_LEGACY_32 / ZYDIS_STACK_WIDTH_32: the guest is a
+// standalone 32-bit PE image, not a 32-bit compatibility sub-mode of long mode.
+// Zydis is a build-time dependency only; no Zydis type appears in the IR or in
+// any public header.
+#include "codegen/decode.h"
+
+#include <Zydis/Zydis.h>
+
+#include <algorithm>
+#include <cstdio>
+#include <cstring>
+#include <string>
+
+namespace age::engine::codegen {
+namespace {
+
+constexpr ZydisMachineMode kMachineMode = ZYDIS_MACHINE_MODE_LEGACY_32;
+constexpr ZydisStackWidth kStackWidth = ZYDIS_STACK_WIDTH_32;
+
+Reg map_register(ZydisRegister reg) {
+    if (reg == ZYDIS_REGISTER_NONE) {
+        return {};
+    }
+    const ZydisRegisterClass cls = ZydisRegisterGetClass(reg);
+    const ZyanI8 id = ZydisRegisterGetId(reg);
+    const u8 index = id >= 0 ? static_cast<u8>(id) : 0;
+    switch (cls) {
+        case ZYDIS_REGCLASS_GPR8: return {RegClass::Gpr8, index};
+        case ZYDIS_REGCLASS_GPR16: return {RegClass::Gpr16, index};
+        case ZYDIS_REGCLASS_GPR32: return {RegClass::Gpr32, index};
+        case ZYDIS_REGCLASS_GPR64: return {RegClass::Gpr64, index};
+        case ZYDIS_REGCLASS_X87: return {RegClass::St, index};
+        case ZYDIS_REGCLASS_MMX: return {RegClass::Mm, index};
+        case ZYDIS_REGCLASS_XMM: return {RegClass::Xmm, index};
+        case ZYDIS_REGCLASS_SEGMENT: return {RegClass::Segment, index};
+        case ZYDIS_REGCLASS_FLAGS: return {RegClass::Flags, index};
+        case ZYDIS_REGCLASS_IP: return {RegClass::Ip, index};
+        default: return {RegClass::Other, index};
+    }
+}
+
+SegOverride map_segment(ZydisRegister reg) {
+    if (reg == ZYDIS_REGISTER_NONE) {
+        return SegOverride::None;
+    }
+    if (ZydisRegisterGetClass(reg) != ZYDIS_REGCLASS_SEGMENT) {
+        return SegOverride::None;
+    }
+    switch (ZydisRegisterGetId(reg)) {
+        case 0: return SegOverride::Es;
+        case 1: return SegOverride::Cs;
+        case 2: return SegOverride::Ss;
+        case 3: return SegOverride::Ds;
+        case 4: return SegOverride::Fs;
+        case 5: return SegOverride::Gs;
+        default: return SegOverride::None;
+    }
+}
+
+OperandVisibility map_visibility(ZydisOperandVisibility visibility) {
+    switch (visibility) {
+        case ZYDIS_OPERAND_VISIBILITY_EXPLICIT: return OperandVisibility::Explicit;
+        case ZYDIS_OPERAND_VISIBILITY_IMPLICIT: return OperandVisibility::Implicit;
+        case ZYDIS_OPERAND_VISIBILITY_HIDDEN: return OperandVisibility::Hidden;
+        default: return OperandVisibility::Unknown;
+    }
+}
+
+InstructionEncoding map_encoding(ZydisInstructionEncoding encoding) {
+    switch (encoding) {
+        case ZYDIS_INSTRUCTION_ENCODING_LEGACY: return InstructionEncoding::Legacy;
+        case ZYDIS_INSTRUCTION_ENCODING_3DNOW: return InstructionEncoding::ThreeDNow;
+        case ZYDIS_INSTRUCTION_ENCODING_XOP: return InstructionEncoding::Xop;
+        case ZYDIS_INSTRUCTION_ENCODING_VEX: return InstructionEncoding::Vex;
+        case ZYDIS_INSTRUCTION_ENCODING_EVEX: return InstructionEncoding::Evex;
+        case ZYDIS_INSTRUCTION_ENCODING_MVEX: return InstructionEncoding::Mvex;
+        default: return InstructionEncoding::Other;
+    }
+}
+
+u8 immediate_encoding_width(ZydisOperandEncoding encoding) {
+    switch (encoding) {
+        case ZYDIS_OPERAND_ENCODING_UIMM8:
+        case ZYDIS_OPERAND_ENCODING_SIMM8:
+        case ZYDIS_OPERAND_ENCODING_JIMM8:
+            return 8;
+        case ZYDIS_OPERAND_ENCODING_UIMM16:
+        case ZYDIS_OPERAND_ENCODING_SIMM16:
+        case ZYDIS_OPERAND_ENCODING_JIMM16:
+            return 16;
+        case ZYDIS_OPERAND_ENCODING_UIMM32:
+        case ZYDIS_OPERAND_ENCODING_SIMM32:
+        case ZYDIS_OPERAND_ENCODING_JIMM32:
+            return 32;
+        case ZYDIS_OPERAND_ENCODING_UIMM64:
+        case ZYDIS_OPERAND_ENCODING_SIMM64:
+        case ZYDIS_OPERAND_ENCODING_JIMM64:
+            return 64;
+        default:
+            return 0;
+    }
+}
+
+// Conditional-branch mnemonics as emitted by Zydis (Intel spelling aliases:
+// JZ/JNZ, JNB, JNBE, JNL, JNLE).
+Cond map_condition(ZydisMnemonic mnemonic) {
+    switch (mnemonic) {
+        case ZYDIS_MNEMONIC_JO: return Cond::O;
+        case ZYDIS_MNEMONIC_JNO: return Cond::No;
+        case ZYDIS_MNEMONIC_JB: return Cond::B;
+        case ZYDIS_MNEMONIC_JNB: return Cond::Ae;
+        case ZYDIS_MNEMONIC_JZ: return Cond::E;
+        case ZYDIS_MNEMONIC_JNZ: return Cond::Ne;
+        case ZYDIS_MNEMONIC_JBE: return Cond::Be;
+        case ZYDIS_MNEMONIC_JNBE: return Cond::A;
+        case ZYDIS_MNEMONIC_JS: return Cond::S;
+        case ZYDIS_MNEMONIC_JNS: return Cond::Ns;
+        case ZYDIS_MNEMONIC_JP: return Cond::P;
+        case ZYDIS_MNEMONIC_JNP: return Cond::Np;
+        case ZYDIS_MNEMONIC_JL: return Cond::L;
+        case ZYDIS_MNEMONIC_JNL: return Cond::Ge;
+        case ZYDIS_MNEMONIC_JLE: return Cond::Le;
+        case ZYDIS_MNEMONIC_JNLE: return Cond::G;
+        default: return Cond::None;
+    }
+}
+
+Op map_op(const ZydisDecodedInstruction& instruction) {
+    if (map_condition(instruction.mnemonic) != Cond::None) {
+        return Op::Jcc;
+    }
+    switch (instruction.mnemonic) {
+        case ZYDIS_MNEMONIC_NOP: return Op::Nop;
+        case ZYDIS_MNEMONIC_PUSH: return Op::Push;
+        case ZYDIS_MNEMONIC_POP: return Op::Pop;
+        case ZYDIS_MNEMONIC_MOV: return Op::Mov;
+        case ZYDIS_MNEMONIC_ADD: return Op::Add;
+        case ZYDIS_MNEMONIC_SUB: return Op::Sub;
+        case ZYDIS_MNEMONIC_AND: return Op::And;
+        case ZYDIS_MNEMONIC_OR: return Op::Or;
+        case ZYDIS_MNEMONIC_XOR: return Op::Xor;
+        case ZYDIS_MNEMONIC_CMP: return Op::Cmp;
+        case ZYDIS_MNEMONIC_TEST: return Op::Test;
+        case ZYDIS_MNEMONIC_LEAVE: return Op::Leave;
+        case ZYDIS_MNEMONIC_JMP: return Op::Jmp;
+        case ZYDIS_MNEMONIC_RET:
+            // Zydis uses the same RET mnemonic for near and far returns; only
+            // the near forms 0xC2/0xC3 are in the S0a table. Far returns stay
+            // unclassified (loud rejection, not a silently mistaken ret).
+            return (instruction.opcode == 0xCA || instruction.opcode == 0xCB)
+                       ? Op::Unclassified
+                       : Op::Ret;
+        default: return Op::Unclassified;
+    }
+}
+
+void copy_bytes(const std::span<const u8> bytes, DecodeError* error) {
+    const std::size_t count =
+        std::min<std::size_t>(bytes.size(), kMaxInstructionLength);
+    error->byte_count = static_cast<u8>(count);
+    if (count != 0) {
+        std::memcpy(error->bytes.data(), bytes.data(), count);
+    }
+}
+
+DecodeResult make_error(const DecodeErrorKind kind, guest_ea ea,
+                        const std::span<const u8> bytes, u32 status,
+                        std::optional<std::string> mnemonic, std::string reason) {
+    DecodeError error;
+    error.kind = kind;
+    error.ea = ea;
+    error.backend_status = status;
+    error.mnemonic = std::move(mnemonic);
+    error.reason = std::move(reason);
+    copy_bytes(bytes, &error);
+    DecodeResult result;
+    result.error = std::move(error);
+    return result;
+}
+
+}  // namespace
+
+DecodeResult decode_instruction(std::span<const u8> bytes, guest_ea ea) {
+    if (bytes.empty()) {
+        return make_error(DecodeErrorKind::EmptyInput, ea, bytes, 0, std::nullopt,
+                          "no guest bytes available at instruction EA");
+    }
+
+    ZydisDecoder decoder;
+    const ZyanStatus init_status =
+        ZydisDecoderInit(&decoder, kMachineMode, kStackWidth);
+    if (ZYAN_FAILED(init_status)) {
+        return make_error(DecodeErrorKind::BackendInitFailed, ea, bytes, init_status,
+                          std::nullopt,
+                          "ZydisDecoderInit(LEGACY_32, STACK_WIDTH_32) failed; "
+                          "this is a build-tool/configuration failure, not an instruction error");
+    }
+
+    ZydisDecodedInstruction instruction{};
+    ZydisDecodedOperand zoperands[ZYDIS_MAX_OPERAND_COUNT] = {};
+    const ZyanStatus status =
+        ZydisDecoderDecodeFull(&decoder, bytes.data(), bytes.size(), &instruction,
+                               zoperands);
+    if (ZYAN_FAILED(status)) {
+        DecodeErrorKind kind = DecodeErrorKind::InvalidEncoding;
+        if (status == ZYDIS_STATUS_NO_MORE_DATA) {
+            kind = DecodeErrorKind::Truncated;
+        } else if (status == ZYDIS_STATUS_INSTRUCTION_TOO_LONG) {
+            kind = DecodeErrorKind::InstructionTooLong;
+        }
+        char ea_text[16];
+        std::snprintf(ea_text, sizeof(ea_text), "%08X",
+                      static_cast<unsigned>(ea));
+        std::string reason =
+            std::string("instruction decode failed at 0x") + ea_text +
+            " (kind=" + decode_error_kind_name(kind) +
+            "); available bytes are insufficient, invalid, or longer than the x86 maximum";
+        DecodeResult result = make_error(kind, ea, bytes, status, std::nullopt,
+                                         std::move(reason));
+        result.error->reason += " (zydis_status=0x";
+        char status_text[16];
+        std::snprintf(status_text, sizeof(status_text), "%08X",
+                      static_cast<unsigned>(status));
+        result.error->reason += status_text;
+        result.error->reason += ")";
+        return result;
+    }
+
+    if (instruction.length == 0 ||
+        instruction.length > kMaxInstructionLength ||
+        instruction.length > bytes.size()) {
+        return make_error(DecodeErrorKind::Truncated, ea, bytes, status, std::nullopt,
+                          "decoder returned an invalid instruction length for the "
+                          "supplied buffer");
+    }
+
+    const char* mnemonic_text = ZydisMnemonicGetString(instruction.mnemonic);
+    std::optional<std::string> mnemonic;
+    if (mnemonic_text != nullptr) {
+        mnemonic = mnemonic_text;
+    }
+
+    if (instruction.operand_count_visible > 3) {
+        std::string reason =
+            "instruction has " +
+            std::to_string(static_cast<unsigned>(instruction.operand_count_visible)) +
+            " visible operands; the S0a IR holds at most 3 and refuses to truncate";
+        return make_error(DecodeErrorKind::UnsupportedOperandCount, ea, bytes, status,
+                          mnemonic, std::move(reason));
+    }
+
+    DecodedInsn out;
+    out.ea = ea;
+    out.length = instruction.length;
+    std::memcpy(out.raw.data(), bytes.data(), instruction.length);
+    out.op = map_op(instruction);
+    if (mnemonic) {
+        out.mnemonic = *mnemonic;
+    }
+    out.operand_width_bits = instruction.operand_width;
+    out.address_width_bits = instruction.address_width;
+    out.stack_width_bits = instruction.stack_width;
+    out.encoding = map_encoding(instruction.encoding);
+
+    out.legacy_prefix_count = instruction.raw.prefix_count;
+    for (u8 i = 0; i < instruction.raw.prefix_count; ++i) {
+        const u8 value = instruction.raw.prefixes[i].value;
+        switch (value) {
+            case 0xF0: out.lock = true; break;
+            case 0xF2: out.rep = 0xF2; break;
+            case 0xF3: out.rep = 0xF3; break;
+            case 0x2E: out.seg_override = SegOverride::Cs; break;
+            case 0x36: out.seg_override = SegOverride::Ss; break;
+            case 0x3E: out.seg_override = SegOverride::Ds; break;
+            case 0x26: out.seg_override = SegOverride::Es; break;
+            case 0x64: out.seg_override = SegOverride::Fs; break;
+            case 0x65: out.seg_override = SegOverride::Gs; break;
+            case 0x66: out.operand_size_override = true; break;
+            case 0x67: out.address_size_override = true; break;
+            default: out.has_other_prefix = true; break;
+        }
+    }
+
+    // Attribute fallbacks (raw prefix bytes above are the primary source).
+    if (instruction.attributes & ZYDIS_ATTRIB_HAS_LOCK) {
+        out.lock = true;
+    }
+    if (out.rep == 0) {
+        if (instruction.attributes & ZYDIS_ATTRIB_HAS_REP) {
+            out.rep = 0xF3;
+        } else if (instruction.attributes & ZYDIS_ATTRIB_HAS_REPE) {
+            out.rep = 0xF3;
+        } else if (instruction.attributes & ZYDIS_ATTRIB_HAS_REPNE) {
+            out.rep = 0xF2;
+        }
+    }
+    if (out.seg_override == SegOverride::None) {
+        if (instruction.attributes & ZYDIS_ATTRIB_HAS_SEGMENT_CS) {
+            out.seg_override = SegOverride::Cs;
+        } else if (instruction.attributes & ZYDIS_ATTRIB_HAS_SEGMENT_SS) {
+            out.seg_override = SegOverride::Ss;
+        } else if (instruction.attributes & ZYDIS_ATTRIB_HAS_SEGMENT_DS) {
+            out.seg_override = SegOverride::Ds;
+        } else if (instruction.attributes & ZYDIS_ATTRIB_HAS_SEGMENT_ES) {
+            out.seg_override = SegOverride::Es;
+        } else if (instruction.attributes & ZYDIS_ATTRIB_HAS_SEGMENT_FS) {
+            out.seg_override = SegOverride::Fs;
+        } else if (instruction.attributes & ZYDIS_ATTRIB_HAS_SEGMENT_GS) {
+            out.seg_override = SegOverride::Gs;
+        }
+    }
+    if (instruction.attributes & ZYDIS_ATTRIB_HAS_OPERANDSIZE) {
+        out.operand_size_override = true;
+    }
+    if (instruction.attributes & ZYDIS_ATTRIB_HAS_ADDRESSSIZE) {
+        out.address_size_override = true;
+    }
+
+    const u8 visible = instruction.operand_count_visible;
+    out.operand_count = visible;
+    for (u8 i = 0; i < visible; ++i) {
+        const ZydisDecodedOperand& source = zoperands[i];
+        Operand& target = out.operands[i];
+        target.visibility = map_visibility(source.visibility);
+        target.width_bits = static_cast<u8>(source.size);
+        switch (source.type) {
+            case ZYDIS_OPERAND_TYPE_REGISTER:
+                target.kind = OperandKind::Reg;
+                target.reg = map_register(source.reg.value);
+                break;
+            case ZYDIS_OPERAND_TYPE_MEMORY: {
+                target.kind = OperandKind::Mem;
+                target.mem.has_base = source.mem.base != ZYDIS_REGISTER_NONE;
+                target.mem.base = map_register(source.mem.base);
+                target.mem.has_index = source.mem.index != ZYDIS_REGISTER_NONE;
+                target.mem.index = map_register(source.mem.index);
+                target.mem.scale = target.mem.has_index ? source.mem.scale : 1;
+                if (target.mem.scale == 0) {
+                    target.mem.scale = 1;
+                }
+                target.mem.has_disp = source.mem.disp.has_displacement;
+                target.mem.disp = source.mem.disp.value;
+                target.mem.segment = map_segment(source.mem.segment);
+                target.mem.address_width_bits = instruction.address_width;
+                break;
+            }
+            case ZYDIS_OPERAND_TYPE_IMMEDIATE: {
+                target.kind = OperandKind::Imm;
+                target.imm_signed = source.imm.is_signed;
+                target.imm_relative = source.imm.is_relative;
+                target.imm_width_bits = immediate_encoding_width(source.encoding);
+                if (target.imm_width_bits == 0) {
+                    target.imm_width_bits = static_cast<u8>(source.size);
+                }
+                const u64 raw_value = source.imm.is_signed
+                                          ? static_cast<u64>(source.imm.value.s)
+                                          : source.imm.value.u;
+                // A signed immediate narrower than the instruction operand size
+                // is sign-extended to that operand size (e.g. ADD r32, imm8).
+                u8 logical_width = static_cast<u8>(source.size);
+                if (source.imm.is_signed &&
+                    logical_width < instruction.operand_width) {
+                    logical_width = instruction.operand_width;
+                }
+                target.width_bits = logical_width;
+                const u64 mask = logical_width >= 64
+                                     ? ~u64{0}
+                                     : ((u64{1} << logical_width) - 1);
+                target.imm = raw_value & mask;
+                break;
+            }
+            case ZYDIS_OPERAND_TYPE_POINTER:
+                target.kind = OperandKind::Pointer;
+                target.pointer.segment = source.ptr.segment;
+                target.pointer.offset = source.ptr.offset;
+                break;
+            default:
+                target.kind = OperandKind::None;
+                break;
+        }
+    }
+
+    out.cond = map_condition(instruction.mnemonic);
+    const bool is_branch = instruction.mnemonic == ZYDIS_MNEMONIC_JMP ||
+                           instruction.mnemonic == ZYDIS_MNEMONIC_CALL ||
+                           out.cond != Cond::None;
+    if (is_branch) {
+        for (u8 i = 0; i < visible; ++i) {
+            const Operand& operand = out.operands[i];
+            if (operand.kind == OperandKind::Imm && operand.imm_relative) {
+                out.branch = BranchKind::Direct;
+                // Relative signed immediates are normalized to the effective
+                // operand width. A 16-bit operand-size near branch (0x66)
+                // truncates the target IP to 16 bits; the normal 32-bit form
+                // wraps at 32 bits.
+                const u32 displacement = static_cast<u32>(operand.imm);
+                const u32 raw_target =
+                    static_cast<u32>(ea + instruction.length + displacement);
+                out.branch_target = static_cast<guest_ea>(
+                    operand.width_bits == 16 ? (raw_target & 0xFFFFu) : raw_target);
+                break;
+            }
+            if (operand.kind == OperandKind::Reg) {
+                out.branch = BranchKind::IndirectReg;
+                break;
+            }
+            if (operand.kind == OperandKind::Mem) {
+                out.branch = BranchKind::IndirectMem;
+                break;
+            }
+        }
+    }
+
+    DecodeResult result;
+    result.insn = std::move(out);
+    return result;
+}
+
+}  // namespace age::engine::codegen

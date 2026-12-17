@@ -10,6 +10,12 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 
+# Build-time decoder dependency (design 03 §1.4, §8.4 S0; design 12 §3.7).
+# Zydis is resolved by vcpkg (manifest: vcpkg.json, toolchain: CMakePresets)
+# and is linked PRIVATE to the build-time/generation library only. Product
+# targets and public headers must not depend on it.
+find_package(Zydis CONFIG REQUIRED)
+
 # FP contract (design 12 §3.4.2 / B7): no fast-math, no FMA contraction.
 # clang-cl reports CMAKE_CXX_COMPILER_ID=Clang and MSVC=true, so it gets both
 # forms below; both mean the same thing (contract off, precise model).
@@ -44,9 +50,15 @@ target_compile_definitions(age_engine_core PRIVATE
 add_library(age_engine_gen STATIC
     src/loader/pe_image.cpp
     src/loader/sha256.cpp
+    src/codegen/ir.cpp
+    src/codegen/decode.cpp
+    src/codegen/classify.cpp
 )
 target_include_directories(age_engine_gen PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(age_engine_gen PUBLIC age_engine_contracts)
+target_link_libraries(age_engine_gen
+    PUBLIC age_engine_contracts
+    PRIVATE Zydis::Zydis
+)
 
 # Product entry. The CLI only exposes --version / --help; no guest logic.
 add_executable(age-engine
@@ -93,6 +105,17 @@ set_target_properties(age_engine_pe_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 03 S0a codegen decode/classify probe (design 03 §1.3/§2.2/§5.1,
+# §8.4 S0). Uses hand-written byte sequences only; expected values are derived
+# from the Intel SDM, not from the old emulator or corpus listings.
+add_executable(age_engine_codegen_probe
+    tests/codegen_decode_probe.cpp
+)
+target_link_libraries(age_engine_codegen_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_codegen_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Unconditional top-level CTest registration (pure tier).
 enable_testing()
 add_test(NAME age-engine-cli-version COMMAND $<TARGET_FILE:age-engine> --version)
@@ -102,3 +125,4 @@ set_tests_properties(age-engine-cli-version PROPERTIES
 add_test(NAME age-engine-contracts COMMAND $<TARGET_FILE:age_engine_contracts_probe>)
 add_test(NAME age-engine-arena-e1 COMMAND $<TARGET_FILE:age_engine_arena_e1_probe>)
 add_test(NAME age-engine-loader-pe COMMAND $<TARGET_FILE:age_engine_pe_probe>)
+add_test(NAME age-engine-codegen-decode COMMAND $<TARGET_FILE:age_engine_codegen_probe>)
