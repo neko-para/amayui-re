@@ -16,11 +16,12 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
 - **依赖**：不引入外部库（无 vcpkg / 第三方依赖）；只用系统 C++ 工具链构建。
 - **目标**：
   - `age_engine_contracts` — 手写共享契约的 INTERFACE 库，暴露 `include/`（头文件只有这一处定义）。
-  - `age_engine_core` — 内部共享核心静态库（`src/core/`，命名空间 `age::engine`）；PUBLIC 链接 `age_engine_contracts`，消费者自动获得共享头。
+  - `age_engine_core` — 内部共享核心静态库（`src/core/`、`src/memory/`，命名空间 `age::engine` / `age::engine::mem`）；PUBLIC 链接 `age_engine_contracts`，消费者自动获得共享头。
   - `age_engine_contracts_probe` — 共享契约的编译期探针（`tests/`），不写业务断言，产物在 `out/bin/`。
+  - `age_engine_arena_e1_probe` — 模块 04（memory/arena）S1 的 arena/页状态/区域分配探针（`tests/`），只断言设计不变量并打印读数，产物在 `out/bin/`。
   - `age-engine` — 产品入口可执行文件（`src/entry/`），产物在 `out/bin/`。
 - **CLI 入口**：只提供 `--version` 与 `--help`；版本号取自 CMake `project(... VERSION ...)`。游戏/guest 运行逻辑不在入口实现。
-- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针。两者都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）。
+- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针。三者都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）。
 
 ## 模块目录映射（01–12）
 
@@ -71,6 +72,7 @@ cmake --build --preset macos-arm64
 ./out/bin/age-engine --help
 ctest --test-dir out -R age-engine-cli-version --output-on-failure
 ctest --test-dir out -R age-engine-contracts --output-on-failure
+ctest --test-dir out -R age-engine-arena-e1 --output-on-failure
 ```
 
 Windows x64：
@@ -83,6 +85,12 @@ out\bin\age-engine.exe --version
 ```
 
 > Windows 口径：`windows-x64` 预设以 `clang-cl` 作为**初始、可改**的编译器选择；参考编译器尚未由用户冻结，且该预设尚未在 win 上实测，不得把 `clang-cl` 当成已冻结结论。冻结/实测后以预设与本节同步为准。
+
+### 内存 / arena（04）
+
+`src/memory/arena.{h,cpp}` 是模块 04 的 S1 落点，已加入 `age_engine_core`（显式源列表）：4 GiB 对齐的 4 GiB 宿主预留、guest 4 KiB 页状态/保护/标志、区域分配（reserve/release/regionOf）与 `commit`/`decommit`/`protect`/`page` 基础。arena base 在启动时由平台空闲区候选搜索选出（macOS 用 `mach_vm_region` 枚举 + `mmap` 校验；Windows 用 `VirtualAlloc2` 优先并回退 `VirtualAlloc` 候选），**不写死固定基址**；宿主页粒度按系统查询，不硬编码。宿主保护按宿主页粗化：同一宿主页内只有**已提交** guest 页的保护一致时才施加真实宿主保护，未提交页不参与（避免只读已提交页因邻页未提交被放宽为 RW）；已提交页保护混配时宿主页保持 RW。Full 仍按 guest 4 KiB 页状态做显式检查；Stage0 接受这层宿主页粗化。探针会打印最终 base、对齐、宿主页大小与页状态读数；最终数值不是业务断言。
+
+`reserveValueRange` / `validateValueRange` 的接口与不重叠约束已在 S1 头文件中预留，但行为实现不属于 S1；`reserveStack`、VA 管理器、堆、句柄表、`mem::` 访存 helper、fault 分类不在 S1。
 
 ## 生成物规则
 

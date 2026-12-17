@@ -30,6 +30,7 @@ target_include_directories(age_engine_contracts INTERFACE
 # Internal shared core library. Source lists are explicit (no file(GLOB ...)).
 add_library(age_engine_core STATIC
     src/core/version.cpp
+    src/memory/arena.cpp
 )
 target_include_directories(age_engine_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_core PUBLIC age_engine_contracts)
@@ -61,6 +62,16 @@ set_target_properties(age_engine_contracts_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 04 S1 arena probe (design 04 §3.1-§3.3, §8.3 S1). Explicit source
+# list, no file(GLOB ...). It asserts design invariants and prints readings.
+add_executable(age_engine_arena_e1_probe
+    tests/arena_e1_probe.cpp
+)
+target_link_libraries(age_engine_arena_e1_probe PRIVATE age_engine_core)
+set_target_properties(age_engine_arena_e1_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Unconditional top-level CTest registration (pure tier).
 enable_testing()
 add_test(NAME age-engine-cli-version COMMAND $<TARGET_FILE:age-engine> --version)
@@ -68,3 +79,4 @@ set_tests_properties(age-engine-cli-version PROPERTIES
     PASS_REGULAR_EXPRESSION "age-engine ${PROJECT_VERSION}"
 )
 add_test(NAME age-engine-contracts COMMAND $<TARGET_FILE:age_engine_contracts_probe>)
+add_test(NAME age-engine-arena-e1 COMMAND $<TARGET_FILE:age_engine_arena_e1_probe>)
