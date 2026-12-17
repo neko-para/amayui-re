@@ -3,14 +3,16 @@
 // This header owns the canonical ABI vocabulary/data that design 02 §4.1
 // defines for module 02. It is a build-time data layer only:
 //
-//  - Every GuestAbi handed to this slice is an EXPLICIT caller input (a probe
-//    or a later integration step). Storing it is not evidence that any ABI
-//    inference happened; automated ABI inference (AbiFacts / body analysis) is
-//    NOT implemented here.
-//  - Function discovery/extent recovery, root registration
+//  - A GuestAbi stored here is caller-supplied: either an explicit ABI (this
+//    02-0 slice, a probe, or a later integration step) or the minimal V1 leaf
+//    ABI inferred from 03's AbiFacts by 02-1 (src/abi/abi_inference.*).
+//    FunctionTable does not care where a GuestAbi came from, and storing one
+//    is not itself evidence that it was inferred.
+//  - Function discovery/extent recovery, ABI inference (02-1 lives in
+//    src/abi/abi_inference.*), root registration
 //    (register_module_functions), call-site resolution, EH/varargs/sret/
 //    fastcall detection, T0–T5, synthetic guest_fn32 values, invokers, and
-//    runtime dispatch are NOT part of this slice.
+//    runtime dispatch are NOT part of this data model slice.
 //  - Fields that belong to inference provenance (Confidence/ParamSource/
 //    Evidence/variants), varargs/sret/fastcall, EH windows, host lowering
 //    (HostTypeSpec), runtime entry (host_fn/invoker), ABI compatibility

@@ -1,0 +1,188 @@
+// Module 02 slice 02-1: minimal leaf ABI inference for the first vertical
+// slice.
+//
+// See abi_inference.h for the closed precondition table, the inferred fields,
+// the diagnostics, and the failure/output semantics.
+#include "abi/abi_inference.h"
+
+#include <string>
+#include <utility>
+
+namespace age::engine::abi {
+namespace {
+
+// Design 03 §5.1 / 02 §5 spelling; the only code this slice emits. Kept local
+// so 02 does not depend on the 03 codegen headers just for a diagnostic string.
+inline constexpr const char* kDiagCodeAbiMissing = "gen.abi_missing";
+
+Diagnostic make_diagnostic(std::string form, std::string reason,
+                           guest_ea fn_ea) {
+    Diagnostic diagnostic;
+    diagnostic.schema_version = 1;
+    diagnostic.phase = "analyze";
+    diagnostic.code = kDiagCodeAbiMissing;
+    diagnostic.severity = "error";
+    diagnostic.fn_ea = fn_ea;
+    diagnostic.form = std::move(form);
+    diagnostic.reason = std::move(reason);
+    return diagnostic;
+}
+
+// Caller must already have a non-null `out`; on failure `*out` stays intact.
+bool fail(Diagnostic* diagnostic, Diagnostic value) {
+    if (diagnostic != nullptr) {
+        *diagnostic = std::move(value);
+    }
+    return false;
+}
+
+}  // namespace
+
+bool infer_leaf_abi_from_facts(const codegen::AbiFacts& facts, guest_ea function_ea,
+                       GuestAbi* out, Diagnostic* diagnostic) {
+    if (out == nullptr) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        "abi_result",
+                        "infer_leaf_abi_from_facts requires a non-null output pointer",
+                        function_ea));
+    }
+    if (function_ea == 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "function_ea",
+                "infer_leaf_abi_from_facts requires a non-zero function EA; 0 is the "
+                "reserved null guest_fn32",
+                function_ea));
+    }
+    if (facts.scope != codegen::AbiFactsScope::V1StraightLineLeaf) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_scope",
+                "AbiFacts.scope is not V1StraightLineLeaf; 02-1 only consumes "
+                "analyzed V1 straight-line leaf facts",
+                function_ea));
+    }
+    if (facts.frame_unknown) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_frame_unknown",
+                "AbiFacts.frame_unknown is true; the frame/parameter base is "
+                "not analyzed, so 02-1 does not guess parameters or an ABI",
+                function_ea));
+    }
+    if (facts.stack_base_model != codegen::StackBaseModel::NoStackAccess) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_stack_base_model",
+                "AbiFacts.stack_base_model is not NoStackAccess; 02-1 only "
+                "infers ABIs for leaves with no stack access",
+                function_ea));
+    }
+    if (!facts.stack_arg_reads.empty()) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_stack_arg_reads",
+                "AbiFacts.stack_arg_reads has " +
+                    std::to_string(facts.stack_arg_reads.size()) +
+                    " entr(y/ies); 02-1 does not infer stack parameters or "
+                    "arg-area layout",
+                function_ea));
+    }
+    if (!facts.arg_address_taken.empty()) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_arg_address_taken",
+                "AbiFacts.arg_address_taken has " +
+                    std::to_string(facts.arg_address_taken.size()) +
+                    " entr(y/ies); 02-1 does not infer address-taken/arg_area "
+                    "parameters",
+                function_ea));
+    }
+    if (facts.entry_live_in.mask() != 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_entry_live_in",
+                "AbiFacts.entry_live_in is non-empty; 02-1 does not infer "
+                "register parameters (ECX/EDX/etc.) and EBP is never a "
+                "parameter",
+                function_ea));
+    }
+    if (facts.normal_returns.size() != 1) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_normal_returns",
+                "AbiFacts.normal_returns has " +
+                    std::to_string(facts.normal_returns.size()) +
+                    " entr(y/ies); 02-1 requires exactly one normal return",
+                function_ea));
+    }
+    const codegen::NormalReturn& normal_return = facts.normal_returns[0];
+    if (normal_return.tail_jump) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_tail_jump",
+                "AbiFacts.normal_returns[0].tail_jump is true; 02-1 does not "
+                "infer tail-jump/forwarder ABIs",
+                function_ea));
+    }
+    if (normal_return.ret_imm_bytes != 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_ret_imm_bytes",
+                "AbiFacts.normal_returns[0].ret_imm_bytes is " +
+                    std::to_string(normal_return.ret_imm_bytes) +
+                    "; 02-1 has no stack_arg_bytes facts to cross-check "
+                    "callee-cleanup stack parameters (design 02 §2.4.3), so a "
+                    "non-zero ret imm is rejected rather than guessed as a "
+                    "Callee cleanup or a conflict",
+                function_ea));
+    }
+    if (!facts.exit_writes.contains(Reg::EAX)) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_exit_writes",
+                "AbiFacts.exit_writes does not contain EAX; 02-1 only infers "
+                "the slice's I32/EAX return and does not infer Void or other "
+                "return kinds",
+                function_ea));
+    }
+
+    // All preconditions hold. Build the result locally and assign it only at
+    // the end so a failed call can never leave a half-built ABI behind.
+    GuestAbi result;
+    result.id = kUnknownAbi;  // FunctionTable assigns the real AbiId.
+    result.arg_area_mode = ArgAreaMode::Direct;
+    result.this_loc = Location{};
+    result.this_unused = true;
+    result.params_count = 0;
+    result.params.clear();
+    result.ret.kind = RetKind::I32;
+    result.ret.value_cls = AbiClass::I32;
+    result.ret.regs = RegSet::of(Reg::EAX);
+    result.ret.width_bits = 32;
+    // The ret_imm_bytes == 0 precondition above guarantees plain-ret Caller
+    // cleanup; non-zero ret imm was rejected instead of guessing Callee
+    // cleanup without stack_arg_bytes cross-check facts.
+    result.cleanup.owner = CleanupOwner::Caller;
+    result.cleanup.ret_imm_bytes = normal_return.ret_imm_bytes;
+    result.cleanup.unique_ret = true;
+    result.cleanup.normal_ret_count = 1;
+    result.writes = facts.exit_writes;
+
+    *out = std::move(result);
+    return true;
+}
+
+}  // namespace age::engine::abi

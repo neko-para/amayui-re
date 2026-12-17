@@ -52,6 +52,7 @@ add_library(age_engine_gen STATIC
     src/loader/module_roots.cpp
     src/loader/sha256.cpp
     src/abi/function_table.cpp
+    src/abi/abi_inference.cpp
     src/codegen/ir.cpp
     src/codegen/decode.cpp
     src/codegen/classify.cpp
@@ -128,6 +129,18 @@ add_executable(age_engine_abi_table_probe
 )
 target_link_libraries(age_engine_abi_table_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_abi_table_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 02 slice 02-1 minimal leaf ABI inference probe (first vertical slice;
+# design 02 §2.4.2/§2.4.3/§4.1; design 03 S1b AbiFacts). Uses 03 analyze_leaf_facts on hand-written
+# guest bytes, then 02 infer_leaf_abi_from_facts, plus hand-built negative facts and
+# an optional FunctionTable insert read-back. No game/saves/corpus inputs.
+add_executable(age_engine_abi_inference_probe
+    tests/abi_inference_probe.cpp
+)
+target_link_libraries(age_engine_abi_inference_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_abi_inference_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -220,6 +233,7 @@ add_test(NAME age-engine-arena-e1 COMMAND $<TARGET_FILE:age_engine_arena_e1_prob
 add_test(NAME age-engine-loader-pe COMMAND $<TARGET_FILE:age_engine_pe_probe>)
 add_test(NAME age-engine-loader-roots COMMAND $<TARGET_FILE:age_engine_loader_roots_probe>)
 add_test(NAME age-engine-abi-table COMMAND $<TARGET_FILE:age_engine_abi_table_probe>)
+add_test(NAME age-engine-abi-inference COMMAND $<TARGET_FILE:age_engine_abi_inference_probe>)
 add_test(NAME age-engine-codegen-decode COMMAND $<TARGET_FILE:age_engine_codegen_probe>)
 add_test(NAME age-engine-codegen-facts COMMAND $<TARGET_FILE:age_engine_codegen_facts_probe>)
 add_test(NAME age-engine-leaf-codegen COMMAND $<TARGET_FILE:age_engine_leaf_codegen_probe>)

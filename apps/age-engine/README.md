@@ -20,20 +20,21 @@ AGE 原机器码的 lift 引擎项目。按 `docs/05-redesign/2026-12-17-lift-mo
 - **目标**：
   - `age_engine_contracts` — 手写共享契约的 INTERFACE 库，暴露 `include/`（头文件只有这一处定义）。
   - `age_engine_core` — 内部共享核心静态库（`src/core/`、`src/memory/`，命名空间 `age::engine` / `age::engine::mem`）；PUBLIC 链接 `age_engine_contracts`，消费者自动获得共享头。
-  - `age_engine_gen` — 构建期/生成期静态库（模块 01 的 PE 读取/根、模块 02 的 canonical ABI 数据/最小函数表、模块 03 的解码/分类/V1 叶函数生成与 V1 直线叶 `AbiFacts` 机器事实分析；落点 `src/loader/`、`src/abi/`、`src/codegen/`）。PUBLIC 链接 `age_engine_contracts` 并暴露 `src/` 内部头；**产品 target 不链接它**，后续构建期分析/生成模块（12）加入此库。
+  - `age_engine_gen` — 构建期/生成期静态库（模块 01 的 PE 读取/根、模块 02 的 canonical ABI 数据/最小函数表/首个竖切的最小 ABI 形状（从 `AbiFacts` 推断的 leaf ABI）、模块 03 的解码/分类/V1 叶函数生成与 V1 直线叶 `AbiFacts` 机器事实分析；落点 `src/loader/`、`src/abi/`、`src/codegen/`）。PUBLIC 链接 `age_engine_contracts` 并暴露 `src/` 内部头；**产品 target 不链接它**，后续构建期分析/生成模块（12）加入此库。
   - `age_engine_v1_probe_gen` — 模块 12 V1 探针的构建期生成器可执行文件（`tools/`），链接 `age_engine_gen`；把内存构造的合成 PE32 x86 依次送进 01 解析/根、02 显式 ABI/函数表、03 `generate_leaf_function`，只把 `v1_leaf.h`/`v1_leaf.cpp` 写到 `${CMAKE_BINARY_DIR}/gen/v1`（即 `out/gen/v1`，不入库）。不是 CTest；产品 target 不链接它，V1 探针也不链接它。
   - `age_engine_contracts_probe` — 共享契约的编译期探针（`tests/`），不写业务断言，产物在 `out/bin/`。
   - `age_engine_arena_e1_probe` — 模块 04（memory/arena）S1 的 arena/页状态/区域分配探针（`tests/`），只断言设计不变量并打印读数，产物在 `out/bin/`。
   - `age_engine_pe_probe` — 模块 01 L0a 的 PE 读取探针（`tests/`），用自造最小 PE32 夹具断言设计不变量与坏输入拒绝原因，并打印读数；`--pe <path>` 可手工读取真实文件（不是 CTest 默认输入），产物在 `out/bin/`。
   - `age_engine_loader_roots_probe` — 模块 01 L0b 的入口/导出根探针（`tests/`），用自造最小 PE32 夹具断言 `ModuleFnDesc` 字段、EA/RVA、owner/module id、顺序/优先级/去重与失败路径；`--pe <path>` 可手工打印真实文件的根读数（不是 CTest 默认输入），产物在 `out/bin/`。
   - `age_engine_abi_table_probe` — 模块 02 02-0 的 canonical ABI 数据模型/最小函数表探针（`tests/`），用自造 `ModuleFnDesc`/显式 `GuestAbi`/`CodeRange` 断言 `FunctionEntry` 字段与 root 来源、`guest_fn32 == ea`、FnId/AbiId 的确定性分配、表查找、重复/非法输入拒绝且不污染表；不含自动 ABI 推断/函数发现/根注册断言；产物在 `out/bin/`。
+  - `age_engine_abi_inference_probe` — 模块 02 02-1 的从 `AbiFacts` 推断 leaf ABI 探针（首个竖切的最小 ABI 形状，`tests/`），先用 03 `analyze_leaf_facts` 对手写字节取事实再调 02 `infer_leaf_abi_from_facts`，断言正例的最小 ABI（0 参数、I32/EAX、`this_unused`、`writes` 记录含非 EAX 的退出写、cleanup `Caller/0`）与负例（`scope`/帧/栈参/`arg_address_taken`/`entry_live_in`（含 EAX/ECX/EDX/EBX/ESI/EDI/EBP/ST0/XMM0 位）/normal return 数量/尾跳/非 0 `ret_imm_bytes`/`EAX` 退出写/`function_ea == 0`/`out == nullptr`）的 `gen.abi_missing` 诊断与 `*out` 不被修改、成功不改 `*diagnostic`、非 0 `function_ea` 仅用于诊断；并验证推断 ABI 插入 `FunctionTable` 后分配 `AbiId`（`abi.id == abi_id`）；产物在 `out/bin/`。
   - `age_engine_codegen_probe` — 模块 03 S0a 的解码/归一化 IR/V1 分类/flags 探针（`tests/`），用**手写字节序列**（期望值由 Intel SDM 手算）断言允许指令的 EA/长度/操作数/前缀/条件码/直接目标/flags 事实，以及内存、8/16 位、call/间接、x87/SSE、rep/lock、段覆盖、截断/非法与可见操作数过多的响亮失败；产物在 `out/bin/`。
   - `age_engine_codegen_facts_probe` — 模块 03 S1b 的 V1 直线叶 `AbiFacts` 机器事实探针（`tests/`），用**手写字节序列**断言入口 live-in（`xor r,r`/`sub r,r` 清零习语不记 live-in）、正常返回路径的 exit-writes（含 EBX/ESI/EDI/EDX 等非 EAX 写）、normal return 的 EA/`ret_imm_bytes`、纯值/nop+ret 的 `NoStackAccess`/`frame_unknown=false` 与含结构帧形态的 `Unknown`/`frame_unknown=true`、空 `stack_arg_reads`/`arg_address_taken`，并断言分支/cmp·test/call/内存/窄宽/x87·SSE·MMX/int3/rep·lock·段/空/缺 ret/ret 后残留/`code_base != function_ea`/`function_ea == 0` 的诊断码、EA 与原因且失败不修改 `*out`；`push/pop ebx` 与 `esp_unsupported` 形态也在闭表负例中；产物在 `out/bin/`。
   - `age_engine_leaf_codegen_probe` — 模块 03 S1a 的 V1 叶函数生成探针（`tests/`），用**显式 ABI** + `FunctionEntry` + `CodeRange` + 手写字节断言 symbol/声明/定义、SSA 形态（含零值习语 `xor r,r`/`sub r,r`）与确定性，结构 prologue/epilogue 跳过，ABI/范围校验，以及分支/cmp·test/call/内存/窄宽/x87·SSE/rep·lock·段/未定义读/受限写/缺 ret/残留字节/空 code 的诊断码、EA 与原因且失败不产半成品；产物在 `out/bin/`。
   - `age_engine_v1_leaf_probe` — 模块 12 V1 单叶端到端探针（`tests/`）：编译/链接 CMake 构建期生成的 `v1_leaf.cpp`，由 host 直接调用 `age::engine::generated::lift_fn_1_00401000()` 并断言返回 `15`（`mov eax,7; add eax,8; ret` 的 x86 整数语义手算）；只链接 `age_engine_contracts`（include path），不链接 `age_engine_gen`/Zydis/core；产物在 `out/bin/`。
   - `age-engine` — 产品入口可执行文件（`src/entry/`），产物在 `out/bin/`。
 - **CLI 入口**：只提供 `--version` 与 `--help`；版本号取自 CMake `project(... VERSION ...)`。游戏/guest 运行逻辑不在入口实现。
-- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针；`age-engine-loader-roots` 运行模块 01 L0b 的入口/导出根夹具探针；`age-engine-abi-table` 运行模块 02 02-0 的 canonical ABI 数据/最小函数表探针；`age-engine-codegen-decode` 运行模块 03 S0a 的解码/分类探针；`age-engine-codegen-facts` 运行模块 03 S1b 的 V1 直线叶 `AbiFacts` 机器事实探针；`age-engine-leaf-codegen` 运行模块 03 S1a 的 V1 叶函数生成探针；`age-engine-v1-leaf` 运行模块 12 V1 的单叶生成→宿主编译→调用探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）；构建期生成器 `age_engine_v1_probe_gen` 自身不是 CTest。
+- **CTest**：`age-engine-cli-version` 是最小 `--version` 可运行检查；`age-engine-contracts` 运行编译期契约探针；`age-engine-arena-e1` 运行模块 04 S1 的 arena 探针；`age-engine-loader-pe` 运行模块 01 L0a 的 PE 读取夹具探针；`age-engine-loader-roots` 运行模块 01 L0b 的入口/导出根夹具探针；`age-engine-abi-table` 运行模块 02 02-0 的 canonical ABI 数据/最小函数表探针；`age-engine-abi-inference` 运行模块 02 02-1 的从 `AbiFacts` 推断 leaf ABI 探针（首个竖切的最小 ABI 形状）；`age-engine-codegen-decode` 运行模块 03 S0a 的解码/分类探针；`age-engine-codegen-facts` 运行模块 03 S1b 的 V1 直线叶 `AbiFacts` 机器事实探针；`age-engine-leaf-codegen` 运行模块 03 S1a 的 V1 叶函数生成探针；`age-engine-v1-leaf` 运行模块 12 V1 的单叶生成→宿主编译→调用探针。它们都注册在根 `CMakeLists.txt` 最外层无条件位置（pure 档）；构建期生成器 `age_engine_v1_probe_gen` 自身不是 CTest。
 
 ## 模块目录映射（01–12）
 
@@ -109,6 +110,7 @@ cmake --build --preset macos-arm64
 ./out/bin/age_engine_pe_probe
 ./out/bin/age_engine_loader_roots_probe
 ./out/bin/age_engine_abi_table_probe
+./out/bin/age_engine_abi_inference_probe
 ./out/bin/age_engine_codegen_facts_probe
 ./out/bin/age_engine_leaf_codegen_probe
 ./out/bin/age_engine_v1_leaf_probe
@@ -118,6 +120,7 @@ ctest --test-dir out -R age-engine-arena-e1 --output-on-failure
 ctest --test-dir out -R age-engine-loader-pe --output-on-failure
 ctest --test-dir out -R age-engine-loader-roots --output-on-failure
 ctest --test-dir out -R age-engine-abi-table --output-on-failure
+ctest --test-dir out -R age-engine-abi-inference --output-on-failure
 ctest --test-dir out -R age-engine-codegen-facts --output-on-failure
 ctest --test-dir out -R age-engine-v1-leaf --output-on-failure
 ```
@@ -137,13 +140,23 @@ out\bin\age-engine.exe --version
 
 `src/abi/abi_model.h` 与 `src/abi/function_table.{h,cpp}` 是模块 02 的 02-0 落点，编译进构建期静态库 `age_engine_gen`（产品 target 不链接）；命名空间 `age::engine::abi`。`AbiClass`、`RetKind`、`Reg`、`Location`、`GuestParam`、`ReturnDesc`、`Cleanup`、`GuestAbi`、`CodeRange`、`RangeRole`、`FnKind`、`FunctionEntry` 按设计 02 §4.1 的字段名/语义定义 V1 子集（`RangeRole` 本片只落 `NormalBody`；`FnKind` 声明设计词汇，本片只构造 `GuestFunction`）；本片不声明、也不伪造推断来源（`Confidence`/`ParamSource`/`Evidence`）、varargs/sret/fastcall、EH 窗口、host lowering/invoker、ABI 兼容集合等未实现字段。
 
-- **显式 ABI 输入**：`GuestAbi` 由调用方显式提供（0 个参数、I32/EAX 返回、`this_unused`、cleanup/`ret_imm_bytes`、writes 均可表达）。它不是从函数体推断出的结果；自动 ABI 推断（`AbiFacts`/函数体分析）未实现。文本/名字只作诊断，不参与 ABI 选择。
+- **调用方提供的 ABI**：`GuestAbi` 由调用方提供：可以是显式 ABI（02-0/探针/后续集成步骤构造），也可以是 02-1 从 03 `AbiFacts` 推断出的 leaf ABI（首个竖切的最小 ABI 形状）；`FunctionTable` 不关心来源、自身不推断。0 个参数、I32/EAX 返回、`this_unused`、cleanup/`ret_imm_bytes`、writes 均可表达。文本/名字只作诊断，不参与 ABI 选择。
 - **纯映射**：`make_function_entry(desc, abi, ranges, fn_id, abi_id, out, error)` 把 `ModuleFnDesc` 的 ea/module/rva 与 root 字段原样带入，`guest_fn32 = ea`，kind = `GuestFunction`，`is_root = true`，`this_unused = abi.this_unused`。`exported` 在 02-0 定义为“该 root 描述符本身是 Export 根”（`root_kind == Export`），不按名字文本推断；入口根兼 PE 导出的边角留给后续 manifest/export 事实。纯 `make_function_entry` 的 `export_name` 是调用方非拥有指针（调用方负责名称存活）。
 - **export_name 生命周期**：`ModuleFnDesc.export_name` 只保证注册调用期间有效；`FunctionTable::insert` 会把名字复制进表内稳定存储（`std::deque<std::string>`），表项的 `export_name` 指向该副本，不依赖 `PeImage` 活到表之后。
 - **canonical ABI 作用域**：本构建只允许一个由 02 拥有的 canonical ABI 表；`FunctionTable` 是唯一 AbiId 分配者，03/10/11 只消费 02 给出的 `AbiId`/ABI，不各自建表。本片不拆独立 `AbiTable`；若将来需要多表，必须先提取共享 canonical 表/上下文，不能各自分配 AbiId。
 - **最小确定性函数表**：`FunctionTable::insert` 按插入顺序分配 FnId（从 1 开始），按 AbiKey 结构相等首次出现顺序分配 AbiId（从 1 开始）。AbiKey 是结构比较，不是地址或哈希：包含 `arg_area_mode`、`params_count`、参数 `cls/size/is_this` 与完整 `Location`、返回 `kind/value_cls/regs`；不含 `ret.width_bits`（按设计 ret 键），比较完整 `Location`（含 `size`/`reg_hi`）是对设计键描述的保守扩展；`this_unused`/`this_loc`/cleanup/writes/`name_hint` 不进 AbiId。表内 `canonical_abis_` 只是私有的形状缓存（保存该 key 首次出现的完整 `GuestAbi`），per-target 字段不因此成为 canonical，也不对外暴露。重复 `guest_fn32`/EA 或非法输入返回 false 且不改变表；`find_by_fn32`/`find_by_ea` 精确查找，miss 返回 `nullptr`。
 - **校验**：root EA 非 0；至少一个 `CodeRange`，且每个 range 非空、属于同一模块、role 为 `NormalBody`；入口 EA 必须是一个 `NormalBody` range 的起点；`params_count == params.size()` 且 `params[i].index == i`。`rva` 原样带入；`ea == fixed base + rva` 的核对需要 01/12 的模块表，不属于本片。
-- **本片不做**：`register_module_functions` 根注册、函数发现/extent 恢复、ABI 自动推断、调用点解析、T0–T5、合成 `guest_fn32`、Invoker、运行期派发/EH/varargs/sret/fastcall 识别、跨模块 shim/CRT。`FunctionTable` 是构建期内存数据表，不是运行期注册/派发路径。`FunctionEntry.name_hint`、多值 `RangeRole`、仅存 AbiKey 形状的 canonical 存储等为后续/deferred 项；`FnId == 0` 是 02-0 实现约定（设计未定义 FnId 哨兵），`AbiId == 0` 是设计的 unknown 哨兵。
+- **本片不做**：`register_module_functions` 根注册、函数发现/extent 恢复、ABI 自动推断（02-1，见下节）、调用点解析、T0–T5、合成 `guest_fn32`、Invoker、运行期派发/EH/varargs/sret/fastcall 识别、跨模块 shim/CRT。`FunctionTable` 是构建期内存数据表，不是运行期注册/派发路径。`FunctionEntry.name_hint`、多值 `RangeRole`、仅存 AbiKey 形状的 canonical 存储等为后续/deferred 项；`FnId == 0` 是 02-0 实现约定（设计未定义 FnId 哨兵），`AbiId == 0` 是设计的 unknown 哨兵。
+
+### 从 `AbiFacts` 推断 leaf ABI（02-1；首个竖切的最小 ABI 形状）
+
+`src/abi/abi_inference.{h,cpp}` 是模块 02 的 02-1 落点，编译进构建期静态库 `age_engine_gen`（产品 target 不链接）；命名空间 `age::engine::abi`。`infer_leaf_abi_from_facts(const codegen::AbiFacts&, guest_ea function_ea, GuestAbi* out, Diagnostic* diagnostic)` 只消费 03 S1b 已分析的 V1 `AbiFacts`（`src/codegen/abi_facts.h`），不重解码、不做函数发现/CFG/flags/完整 ABI/代码生成，也不建函数表项。输出是 **body-only inferred**（设计 02 §2.4.3 第 6 步的 body-only `inferred`，不是 `confirmed`）：只来自 V1 `AbiFacts` 子集，没有调用点/原型/接口佐证，本切片的 `GuestAbi` 也没有 `Confidence`/`ParamSource`/`Evidence` 字段，不能当作 `confirmed` 或完整 ABI。`function_ea` 只写进诊断 `fn_ea` 并做保留值 0 的身份防御（与 03/`FunctionTable` 一致）；非 0 EA 不改变推断规则或产出的 ABI，不把函数名/导出名/EA 当 ABI 来源。
+
+- **输入前提（全部由 facts/身份验证，不猜）**：`function_ea != 0`（0 是保留的 null `guest_fn32`）；`scope == V1StraightLineLeaf`；`frame_unknown == false` 且 `stack_base_model == NoStackAccess`；`stack_arg_reads`、`arg_address_taken` 为空；`entry_live_in` 为空（本片不推断 ECX/EDX/其他寄存器参数，EBP 永不当参数）；`normal_returns` 恰一条、`tail_jump == false` 且 `ret_imm_bytes == 0`（非 0 只说明 callee 弹 N 字节；本片没有 `stack_arg_bytes` 事实做设计 02 §2.4.3 的栈参交叉校验，因此拒绝而不是猜 `Callee` cleanup 或 `stack_bytes_conflict`）；`exit_writes` 含 `EAX`（该切片的 I32/EAX 返回标记）。任何一条不满足即失败。
+- **输出 ABI**：`id = 0`（`FunctionTable` 分配）；`arg_area_mode = Direct`；`this_loc = Location{}`（`Kind::None`）；`this_unused = true`；`params_count = 0`、`params` 空；`ret = {I32, I32, {EAX}}`、`width_bits = 32`；`cleanup = {Caller, 0, unique_ret=true, normal_ret_count=1}`（plain `ret`；非 0 ret imm 已拒绝）；`writes = facts.exit_writes`（原样复制，含非 EAX GPR）。非 EAX 写只记 `writes`，不据 EDX 等推断 I64/其他返回类。
+- **未分析字段**：`AbiFacts` 未声明的 `saved_restored`/`call_sites`/`tail_targets`/`byval_copy_shape`/`frame_local_aliases`/`eh_region`/`flags_cross_call`/`address_taken`/`function_pointer_uses`、`NormalReturn` 的返回输出位置/定义来源、`NoStackAccess` 之外的帧模型均不当作事实；`exit_writes` 只用于 EAX 返回存在性与 `writes`，不是完整返回输出/定义来源的替代。
+- **诊断/失败**：共享 `age/contracts/diagnostic.h`，`phase="analyze"`、`code="gen.abi_missing"`、`severity="error"`、`fn_ea=function_ea`，`form`/`reason` 点明失败前提（`abi_result`/`function_ea`/`facts_scope`/`facts_frame_unknown`/`facts_stack_base_model`/`facts_stack_arg_reads`/`facts_arg_address_taken`/`facts_entry_live_in`/`facts_normal_returns`/`facts_tail_jump`/`facts_ret_imm_bytes`/`facts_exit_writes`）。`out == nullptr` 被拒绝；失败时 `*out` 完全不变（不产半成品），成功时 `*diagnostic` 不变。
+- **本片不做**：函数发现/extent/CFG/SSA/flags、栈参/寄存器参/`this` 推断、`void`/`I64`/FP/其他返回类、尾跳/透传、非 0 `ret_imm`/`stack_arg_bytes` 交叉校验、varargs/sret/fastcall/usercall、EH 窗口、调用点解析、`Confidence`/来源字段、12 生成器/工具接入（不把 V1 生成器切到推断）、修改 `abi_facts.{h,cpp}` 或 03 codegen、产品 target 链接 `age_engine_gen`/Zydis。`tests/abi_inference_probe.cpp` 只用 03 事实/手写字节/结构不变量（不设 oracle、不读游戏/存档、不跑全量）。
 
 ### 指令解码 / 归一化 IR（03 S0a）
 

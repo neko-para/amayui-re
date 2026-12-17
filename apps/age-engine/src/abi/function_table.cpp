@@ -173,7 +173,7 @@ bool make_function_entry(const ModuleFnDesc& desc, const GuestAbi& abi,
                                fn_id, abi_id, out, error);
 }
 
-bool FunctionTable::insert(const ModuleFnDesc& desc, const GuestAbi& explicit_abi,
+bool FunctionTable::insert(const ModuleFnDesc& desc, const GuestAbi& abi,
                            std::span<const CodeRange> ranges, std::string* error) {
     if (error != nullptr) {
         error->clear();
@@ -181,7 +181,7 @@ bool FunctionTable::insert(const ModuleFnDesc& desc, const GuestAbi& explicit_ab
 
     // Validate everything and reject duplicates before mutating any state, so
     // a failed insert cannot allocate an id or intern an ABI shape.
-    if (!validate_inputs(desc, explicit_abi, ranges, error)) {
+    if (!validate_inputs(desc, abi, ranges, error)) {
         return false;
     }
     const bool dup_fn32 = by_fn32_.find(desc.ea) != by_fn32_.end();
@@ -203,7 +203,7 @@ bool FunctionTable::insert(const ModuleFnDesc& desc, const GuestAbi& explicit_ab
 
     std::size_t abi_index = canonical_abis_.size();
     for (std::size_t i = 0; i < canonical_abis_.size(); ++i) {
-        if (abi_shape_equal(canonical_abis_[i], explicit_abi)) {
+        if (abi_shape_equal(canonical_abis_[i], abi)) {
             abi_index = i;
             break;
         }
@@ -219,7 +219,7 @@ bool FunctionTable::insert(const ModuleFnDesc& desc, const GuestAbi& explicit_ab
     // The pure helper re-validates and produces the entry; it does not touch
     // table state. Nothing below can fail after this point.
     FunctionEntry entry;
-    if (!make_function_entry(desc, explicit_abi, ranges, fn_id, abi_id, &entry,
+    if (!make_function_entry(desc, abi, ranges, fn_id, abi_id, &entry,
                              error)) {
         return false;
     }
@@ -234,7 +234,7 @@ bool FunctionTable::insert(const ModuleFnDesc& desc, const GuestAbi& explicit_ab
     }
 
     if (new_abi) {
-        GuestAbi canonical = explicit_abi;
+        GuestAbi canonical = abi;
         canonical.id = abi_id;
         canonical_abis_.push_back(std::move(canonical));
     }
@@ -246,9 +246,9 @@ bool FunctionTable::insert(const ModuleFnDesc& desc, const GuestAbi& explicit_ab
     return true;
 }
 
-bool FunctionTable::insert(const ModuleFnDesc& desc, const GuestAbi& explicit_abi,
+bool FunctionTable::insert(const ModuleFnDesc& desc, const GuestAbi& abi,
                            const CodeRange& range, std::string* error) {
-    return insert(desc, explicit_abi, std::span<const CodeRange>(&range, 1), error);
+    return insert(desc, abi, std::span<const CodeRange>(&range, 1), error);
 }
 
 const FunctionEntry* FunctionTable::find_by_fn32(guest_fn32 value) const noexcept {

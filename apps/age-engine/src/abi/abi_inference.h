@@ -1,0 +1,83 @@
+// Module 02 slice 02-1: minimal leaf ABI inference for the first vertical
+// slice, from the module 03 S1b AbiFacts machine facts.
+//
+// This is a build-time analysis library only. It consumes the explicit V1
+// AbiFacts subset (src/codegen/abi_facts.h) produced by 03's
+// analyze_leaf_facts and produces the minimal canonical GuestAbi that the
+// first vertical slice's leaf path can represent. It does not decode guest bytes, discover
+// functions/extents, build a CFG/SSA, analyze flags, emit code, or create a
+// function table entry.
+//
+// The result is BODY-ONLY INFERRED (design 02 §2.4.3 step 6's body-only
+// "inferred" class, not "confirmed"): it comes only from the V1 AbiFacts
+// subset, has no call-site/prototype/interface corroboration, and the
+// GuestAbi model in this slice has no Confidence/ParamSource/Evidence fields.
+// Callers must not treat this output as a confirmed ABI or as a complete ABI;
+// it is only the straight-line leaf subset of this slice described below.
+//
+// Scope (closed; every precondition is checked against the facts, never
+// guessed):
+//   - function_ea != 0 (0 is the reserved null guest_fn32; the same invalid
+//     identity defense as 03/FunctionTable);
+//   - facts.scope == AbiFactsScope::V1StraightLineLeaf;
+//   - facts.frame_unknown == false and
+//     facts.stack_base_model == StackBaseModel::NoStackAccess;
+//   - facts.stack_arg_reads and facts.arg_address_taken are empty;
+//   - facts.entry_live_in is empty (no ECX/EDX/other register parameters;
+//     EBP is never a parameter here);
+//   - facts.normal_returns has exactly one entry, tail_jump == false, and
+//     ret_imm_bytes == 0. A non-zero ret imm only proves the callee pops N
+//     bytes; this slice has no stack_arg_bytes/stack_arg_reads facts to
+//     cross-check the callee-cleanup stack parameters required by design 02
+//     §2.4.3, so it rejects rather than guessing a Callee cleanup or a
+//     stack_bytes_conflict;
+//   - facts.exit_writes contains EAX (the slice's I32/EAX return marker).
+// Anything else is a Diagnostic; no partial or defaulted ABI is produced.
+//
+// Inferred GuestAbi (id left at kUnknownAbi == 0; FunctionTable allocates it):
+//   arg_area_mode = Direct, this_loc = Location{} (Kind::None),
+//   this_unused = true, params_count = 0, params empty,
+//   ret = {kind=I32, value_cls=I32, regs={EAX}, width_bits=32},
+//   cleanup = {owner=Caller, ret_imm_bytes=0, unique_ret=true,
+//              normal_ret_count=1} (non-zero ret imm is rejected above),
+//   writes = facts.exit_writes (copied verbatim, including non-EAX GPRs).
+// No parameters are inferred: stack parameters need stack_arg_reads/frame
+// facts this slice cannot validate, and register parameters are explicitly
+// out of scope. EDX/other GPR writes are recorded in `writes` but do not
+// imply an I64/other return; the return is always I32/EAX.
+//
+// Not treated as facts: the AbiFacts fields this V1 subset deliberately does
+// not declare/analyze (saved_restored, call_sites, tail_targets,
+// byval_copy_shape, frame_local_aliases, eh_region, flags_cross_call,
+// address_taken, function_pointer_uses, NormalReturn's return-output location
+// and definition source, and every frame model other than NoStackAccess).
+// exit_writes is used only for the EAX-return existence check and as the
+// `writes` set; it is not a complete return-output/definition-source fact.
+// Function names and export names are never ABI sources. function_ea is used
+// only for the diagnostic fn_ea and the reserved-0 identity check; any other
+// function_ea does not change the rules or the inferred ABI.
+//
+// Diagnostics: shared age/contracts/diagnostic.h, phase="analyze",
+// code="gen.abi_missing" (the only code this slice uses), fn_ea=function_ea,
+// with form/reason identifying the failed precondition. On false, *out is
+// left completely unchanged (no half-built ABI) and *diagnostic (when
+// non-null) is filled. On success, *out is replaced and *diagnostic is left
+// untouched. A null `out` is rejected defensively in the same style as the
+// other analysis libraries (the diagnostic still names function_ea).
+#pragma once
+
+#include "abi/abi_model.h"
+#include "age/contracts/diagnostic.h"
+#include "age/contracts/types.h"
+#include "codegen/abi_facts.h"
+
+namespace age::engine::abi {
+
+// Infer the minimal leaf GuestAbi (the first vertical slice's minimal ABI
+// shape) from 03's straight-line leaf AbiFacts.
+// See the header comment for the closed precondition table, the inferred
+// fields, the diagnostic shape, and the failure/success output semantics.
+bool infer_leaf_abi_from_facts(const codegen::AbiFacts& facts, guest_ea function_ea,
+                       GuestAbi* out, Diagnostic* diagnostic);
+
+}  // namespace age::engine::abi

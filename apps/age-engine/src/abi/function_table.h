@@ -3,10 +3,12 @@
 //
 // Boundary of this slice:
 //
-//  - `ModuleFnDesc` is the 01 root seed. `GuestAbi` is supplied EXPLICITLY by
-//    the caller; it is never inferred from a function body. This slice has no
-//    ABI inference, no AbiFacts consumption, no function/extent discovery, no
-//    call-site resolution, no T0–T5, no invoker, and no runtime dispatch.
+//  - `ModuleFnDesc` is the 01 root seed. `GuestAbi` is caller-supplied: an
+//    explicit ABI (this 02-0 slice) or the leaf ABI inferred from 03's
+//    AbiFacts by 02-1 (src/abi/abi_inference.*). The table does not care how
+//    the ABI was obtained and never infers one itself; it has no AbiFacts
+//    consumption, no function/extent discovery, no call-site resolution, no
+//    T0–T5, no invoker, and no runtime dispatch.
 //  - There is no `register_module_functions` root registration here. The
 //    function table below is a minimal in-memory table (insert + exact lookup
 //    by guest_fn32/EA), not the later runtime table or root-registration API.
@@ -109,7 +111,7 @@
 
 namespace age::engine::abi {
 
-// Pure mapping helper: validate and map the root seed + explicit ABI + ranges
+// Pure mapping helper: validate and map the root seed + caller-supplied ABI + ranges
 // to a FunctionEntry using the caller-provided ids. It does not allocate ids,
 // touch any table, or infer anything. `out` must be non-null; on failure `out`
 // is left untouched and `*error` (if non-null) explains why. `export_name` is
@@ -128,14 +130,14 @@ bool make_function_entry(const ModuleFnDesc& desc, const GuestAbi& abi,
 // and failure semantics.
 class FunctionTable {
 public:
-    // Insert one explicit guest-mirror root. Allocates FnId and (if this
-    // structural ABI is new) AbiId, copies desc.export_name into table-owned
-    // storage, then stores the mapped FunctionEntry.
-    bool insert(const ModuleFnDesc& desc, const GuestAbi& explicit_abi,
+    // Insert one guest-mirror root with a caller-supplied ABI. Allocates FnId
+    // and (if this structural ABI is new) AbiId, copies desc.export_name into
+    // table-owned storage, then stores the mapped FunctionEntry.
+    bool insert(const ModuleFnDesc& desc, const GuestAbi& abi,
                 std::span<const CodeRange> ranges, std::string* error = nullptr);
 
     // Single-range convenience form of insert.
-    bool insert(const ModuleFnDesc& desc, const GuestAbi& explicit_abi,
+    bool insert(const ModuleFnDesc& desc, const GuestAbi& abi,
                 const CodeRange& range, std::string* error = nullptr);
 
     // Exact lookups. Return nullptr on a miss. If guest_fn32 and EA both map
