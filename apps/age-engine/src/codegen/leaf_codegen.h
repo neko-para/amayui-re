@@ -37,15 +37,25 @@
 // arithmetic is unsigned 32-bit wrap, so the generated source has no signed
 // overflow UB. Flags produced by add/sub/and/or/xor/sub esp are not modelled
 // in this slice (V1 has no flag consumers) and are never returned or treated
-// as a call value.
+// as a call value. The zeroing idiom below is a value fact only; it does not
+// model flags.
 //
 // Register rules:
 //   - all eight GPRs are undefined at function entry;
-//   - reading an undefined GPR -> Diagnostic gen.undef_value_use;
+//   - reading an undefined GPR -> Diagnostic gen.undef_value_use (except for
+//     the zeroing idiom below, which reads neither operand);
 //   - writes are allowed only to EAX/ECX/EDX;
 //   - writing EBX/ESI/EDI or any ESP/EBP value operation ->
 //     Diagnostic gen.form_unsupported (a V1 leaf restriction; the ABI is not
 //     changed to accommodate it).
+//
+// Zeroing idioms (aligned with abi_facts' is_zeroing_idiom / design 02
+// §2.4.3): xor r,r and sub r,r with the same non-ESP/EBP 32-bit GPR on both
+// sides read neither operand, do not require the GPR to be defined, emit a
+// zero SSA value ("const u32 vN = 0u;") and write the destination. All other
+// XOR/SUB forms (different registers such as xor eax,ecx, or immediates)
+// remain read-modify-write and still report undefined reads. The V1 write
+// restriction is unchanged (xor edi,edi is still gen.form_unsupported).
 //
 // ABI requirement (explicit input, never inferred):
 //   ABI identity must be present: FunctionEntry.abi_id must not be

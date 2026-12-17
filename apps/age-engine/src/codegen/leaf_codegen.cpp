@@ -61,6 +61,39 @@ bool is_frame_gpr(u8 index) {
            index == static_cast<u8>(Gpr32::Ebp);
 }
 
+bool is_value_gpr32(const Operand& operand, u8* index) {
+    if (operand.kind != OperandKind::Reg ||
+        operand.reg.cls != RegClass::Gpr32 || operand.reg.index >= kGprCount) {
+        return false;
+    }
+    if (is_frame_gpr(operand.reg.index)) {
+        return false;
+    }
+    *index = operand.reg.index;
+    return true;
+}
+
+// xor r,r and sub r,r with the same non-ESP/EBP 32-bit GPR are zeroing
+// idioms (design 02 §2.4.3; same predicate as abi_facts' is_zeroing_idiom).
+// They read neither operand and define the destination as zero. Different
+// registers (xor eax,ecx) and immediate forms remain read-modify-write.
+bool is_zeroing_idiom(const DecodedInsn& insn, const Operand& dst,
+                      const Operand& src) {
+    if (insn.op != Op::Xor && insn.op != Op::Sub) {
+        return false;
+    }
+    if (src.kind != OperandKind::Reg) {
+        return false;
+    }
+    u8 dst_index = 0;
+    u8 src_index = 0;
+    if (!is_value_gpr32(dst, &dst_index) ||
+        !is_value_gpr32(src, &src_index)) {
+        return false;
+    }
+    return dst_index == src_index;
+}
+
 const char* ret_kind_name(RetKind kind) {
     switch (kind) {
         case RetKind::Void: return "Void";
@@ -558,8 +591,17 @@ bool generate_leaf_function(const FunctionEntry& entry,
             if (!require_value_dst(insn.operands[0], &dst_index)) {
                 return false;
             }
-            // The destination is also a source (read-modify-write); a write
-            // restriction is reported first, then undefined reads.
+            // xor r,r / sub r,r (same non-ESP/EBP 32-bit GPR) are zeroing
+            // idioms: they read neither operand, do not require a defined
+            // GPR, and write the destination to a zero SSA value. Still use
+            // the V1 write restriction checked above. Flags remain unmodelled.
+            if (is_zeroing_idiom(insn, insn.operands[0], insn.operands[1])) {
+                regs[dst_index] = emit_value("0u");
+                offset += insn.length;
+                continue;
+            }
+            // Other arithmetic forms are read-modify-write: the destination is
+            // also a source (a write restriction was reported first).
             std::string lhs_value;
             if (!read_value_reg(insn.operands[0], &lhs_value)) {
                 return false;

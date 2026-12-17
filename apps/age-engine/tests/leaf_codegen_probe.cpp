@@ -387,6 +387,76 @@ void test_immediate_sign_extension_and_wrap() {
     }
 }
 
+
+void test_zeroing_idioms() {
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        // xor eax,eax ; ret: EAX is not defined at entry, but the zeroing
+        // idiom reads neither operand and writes EAX to a zero SSA value.
+        const LeafCodegenResult result =
+            expect_ok("xor eax,eax; ret", entry, {0x31, 0xC0, 0xC3}, kEa);
+        const std::string expected =
+            "// guest fn 0x00401000\n"
+            "u32 lift_fn_3_00401000() {\n"
+            "    const u32 v0 = 0u;\n"
+            "    return v0;\n"
+            "}";
+        CHECK(result.definition == expected);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        // sub eax,eax ; ret is the other zeroing idiom form.
+        const LeafCodegenResult result =
+            expect_ok("sub eax,eax; ret", entry, {0x29, 0xC0, 0xC3}, kEa);
+        const std::string expected =
+            "// guest fn 0x00401000\n"
+            "u32 lift_fn_3_00401000() {\n"
+            "    const u32 v0 = 0u;\n"
+            "    return v0;\n"
+            "}";
+        CHECK(result.definition == expected);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 10, leaf_abi());
+        // mov ecx,1; xor ecx,ecx; mov eax,ecx; ret -> returns the zeroed ECX.
+        const LeafCodegenResult result =
+            expect_ok("xor ecx,ecx then mov eax,ecx", entry,
+                      {0xB9, 0x01, 0x00, 0x00, 0x00, 0x31, 0xC9, 0x89,
+                       0xC8, 0xC3},
+                      kEa);
+        const std::string expected =
+            "// guest fn 0x00401000\n"
+            "u32 lift_fn_3_00401000() {\n"
+            "    const u32 v0 = 0x00000001u;\n"
+            "    const u32 v1 = 0u;\n"
+            "    const u32 v2 = v1;\n"
+            "    return v2;\n"
+            "}";
+        CHECK(result.definition == expected);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 8, leaf_abi());
+        // mov eax,1; xor eax,ecx; ret: different registers are NOT a zeroing
+        // idiom, so the undefined ECX read is still an error.
+        expect_failure("xor eax,ecx is not a zeroing idiom", entry,
+                       {0xB8, 0x01, 0x00, 0x00, 0x00, 0x31, 0xC8, 0xC3},
+                       kEa, kCodeUndef, kEa + 5, "undefined GPR ECX");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 8, leaf_abi());
+        // mov eax,1; sub eax,ecx; ret: same RMW rule for SUB.
+        expect_failure("sub eax,ecx is not a zeroing idiom", entry,
+                       {0xB8, 0x01, 0x00, 0x00, 0x00, 0x29, 0xC8, 0xC3},
+                       kEa, kCodeUndef, kEa + 5, "undefined GPR ECX");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 3, leaf_abi());
+        // xor edi,edi; ret: zeroing does not relax the V1 leaf write set.
+        expect_failure("xor edi,edi write restriction", entry,
+                       {0x31, 0xFF, 0xC3}, kEa, kCodeForm, kEa, "EDI");
+    }
+}
+
 void test_ret_imm_cleanup_metadata() {
     {
         abi::GuestAbi abi = leaf_abi();
@@ -942,6 +1012,7 @@ int main() {
     test_ecx_edx_allowed_and_ssa();
     test_all_arithmetic_ops();
     test_immediate_sign_extension_and_wrap();
+    test_zeroing_idioms();
     test_ret_imm_cleanup_metadata();
     test_abi_shape_rejections();
     test_abi_identity_and_param_count_mismatch();
