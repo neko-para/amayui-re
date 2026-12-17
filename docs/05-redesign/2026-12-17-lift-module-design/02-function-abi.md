@@ -72,7 +72,8 @@
 | A4、review-a H3 | **固定基址、本版不重定位**：AGE `0x400000`、AGERC `0x10000000`；冲突启动 abort；函数表/导出/代码常量 `EA = 固定 base + RVA`；删除“可重定位/由 01 处理 `.reloc`”措辞；重定位是未来独立设计 | §1.2/§1.3、§2.6.1、§3.4.1、§3.4.3、§4.2、§4.2.1、§6.4、§8.1 |
 | A5、review-a H4 | **02 消费 03 的 `AbiFacts`**（02 §2.4.2 字段由 03 落地并正在补）；`stack_base_model` = 03 帧分析 + 05 `FramePlan`；`frame_unknown` 显式传出；02 不直接向 05 要帧模型；离线工具只用于核实/夹具，不进入生产接口 | §2.4.2、§4.2、§4.2.1、§8.1 |
 | A7、review-a H8、review-b H4 | **02 是 canonical ABI 术语来源**（`GuestAbi`/`AbiId`/`GuestParam`/`ReturnDesc`/`CallSiteAbi`/`GuestCallFrame`/`GuestRetBuf`/`InvokerFn`/`VarargBlock`）；**guest/T varargs 用 `g32 arg_area`（可选显式 `u32 slot_count`）**；**host-owned varargs 例外（A7/A24）**：`wsprintfA` 等 10/11 host 入口可用 host C++ `...`（guest 4 字节槽→host `u32` vararg、host `va_list`；不走 guest `arg_area`），函数表标 `host-varargs`、不套固定 `InvokerFn`；禁止 `VarArgSpan`/按值 host 聚合；10 的 `AbiDesc`/`GuestCall`/`CallResult`/`HostFnRef` 改为引用/映射；03 的 `CallPlan`/`ArgSource`/`ReturnPlan`/`AbiVariantId` 归 03 生成期 plan；07 的 trap/fault API 用 07 名字，02 不另定义 | 关键裁决 3/4、§1.3、§2.4.6、§3.1、§3.3、§3.5、§4.2.2、§5 |
-| **A24** | `wsprintfA` 可见点 **68（61 direct + 7 IAT）**、**每调用点固定 vararg 槽数 0–7（固定前缀 2，见 `HostVarargsEntry`）**、均静态 T1；host C++ 变参入口（10）用 `FormatService`（11）读 host `va_list`/`u32` 槽；`_sprintf_s`/`_printf` 当前 T/R：T→guest `arg_area`，R/F→host varargs；上限 1024 字符归 10/11/12 | §2.4.6、§2.6.3、§3.3、§4.2、§4.2.2、§6.1、§9 |
+| **A24** | `wsprintfA` 可见点 **68（61 direct + 7 IAT）**、**每调用点固定 vararg 槽数 0–7（固定前缀 2，见 `HostVarargsEntry`）**、均静态 T1；host C++ 变参入口（10）用 `FormatService`（11）读 host `va_list`/`u32` 槽；**`_sprintf_s`/`_printf` 已裁决 T（A35）**，走 guest varargs/guest `arg_area`/guest `va_list`，**不调用 `FormatService`**；上限 1024 字符归 10/11/12 | §2.4.6、§2.6.3、§3.3、§4.2、§4.2.2、§6.1、§9 |
+| **A35（D14）** | **`_sprintf_s`（365）/`_printf`（5）保持 T，最终裁决**：guest varargs、`g32 arg_area`、guest `va_list`；**不走 R/F、F 不用、不调用 `FormatService`**；`wsprintfA` 68 点仍 **host-varargs S（10）**；`_vsprintf_s` 等显式 guest `va_list` 仍 T；**guest varargs 调用点 = 6 guest 自定义 252 + 365 + 5 = 622**（wsprintfA 68 点另计 host，不加总） | §2.4.6、§2.6.3、§3.3、§4.2、§4.2.1、§4.2.2、§5、§6.1、§8.1、§8.2、§9.4 |
 | **review-2（ABI 兼容/共享 return-0）** | **ABI 兼容关系不只 `abi_id` 相等**：`GuestAbi` 增加 `this_unused`，`FunctionEntry`/`FnTableEntry` 增加 `accepted_abi_ids`/`AbiCompat`（exact/ThisUnused/UnusedInputs + 每 HostTypeId 适配）；`sub_4D3DA0`（`xor eax,eax; retn`）一个 EA 一个表项/一个 guest_fn32，对 25 个 vtable 槽逐槽检查 expected AbiId（兼容者入 accepted；不兼容槽 report/abort）；不造 25 个入口/AbiId；T3 只按兼容关系生成，不兼容槽 report/abort（不默认 T4）；03/10/12 引用同一 accepted set | §2.4.2/§2.4.3、§2.6.1/§2.6.2/§2.6.4、§3.2/§3.5、§4.1、§4.2/§4.2.1/§4.2.2、§5、§6.1、§8.1、§9.5 |
 | **生成器身份边界（review-2 补充）** | **EA/函数名不是 ABI 来源**：`AbiFacts`/`this_unused`/参数/返回/vararg 由通用分析产生；`FunctionEntry`/`FnTableEntry`/`accepted_abi_ids` 是数据，不是 codegen per-EA 分支。identity-aware 仅限外部 PE import/export/shim/CRT 契约、模块根/函数表数据、带证据的显式批准/覆盖、诊断/日志；`sub_4D3DA0` 只作样例，规则为通用兼容关系；12 检查无 per-EA 分支 | §2.4.10、§2.6.4、§3.4.1、§4.1、§4.2、§6.1、§8.1、§9.6 |
 | **IAT 直接展开（补充）** | T1 的 `call [IAT]` 与唯一 `mov reg,[IAT]; call reg` 由 03 直接生成 host 调用，**不生成 `lookup_fn32`/IAT load/invoker**；`guest_fn32`/表项只按 guest 数据读、取址、真正未知间接调用按需物化；全部折叠且无数据读不写 IAT 合成值/不建表。`IatSlotPlan` 与 01/03/10/12 对齐；T3/T5 只用于不可静态证明的间接目标，A33 不变 | §2.6.1、§3.4.1/§3.4.3、§4.1、§4.2、§5、§6.1、§8.1、§9.7 |
@@ -138,6 +139,7 @@
 | **模块基址固定、本版不重定位**：AGE `0x400000`、AGERC `0x10000000`；冲突启动 abort；函数/导出/代码常量的 guest 地址 = `固定 base + RVA`；`.reloc` 事实保留但不应用 | `RESOLUTIONS.md` A4；01 §0/§3.2；12 fixed pin |
 | 静态 IAT 目标编译期已知；T1 直接绑定精确 host 函数（`call [IAT]`/唯一 `mov reg,[IAT]; call reg` 不查表），`guest_fn32` 仅在数据读/取址/未知间接调用时按需物化 | D7；§2.6.1/§3.4 |
 | 02 是 ABI/函数表 canonical owner（`GuestAbi`/`AbiId`/…/`VarargBlock`）；**guest/T varargs** 用 `g32 arg_area`（可选 `u32 slot_count`），禁止 `VarArgSpan`/按值 host 聚合/把 host `va_list` 当 guest `va_list`；**host-owned varargs 例外（A7/A24）**：`wsprintfA` 等 10/11 host 入口可用 host C++ `...`（guest 4 字节槽→host `u32` vararg，host `va_list`；不走 guest `arg_area`）；`wsprintfA` 可见点 68（61 direct + 7 IAT），**每点固定 vararg 槽数 0–7（固定前缀 2）**，均静态 T1 | `RESOLUTIONS.md` A7/A24/A11/A31；plan §1.2 |
+| **A35（D14）**：`_sprintf_s`/`_printf` 已裁决 **T**（guest varargs/guest `arg_area`/guest `va_list`；不走 R/F、F 不用、不调用 `FormatService`）；`wsprintfA` 68 点仍 host-varargs S；guest varargs 调用点 622（252+365+5） | `RESOLUTIONS.md` A35/D14；§2.4.6/§4.2.2 |
 | **T4 例外审批（A33）**：T4 不是默认/兜底；只有批准清单 `T4ApprovalManifest`（默认空）里的站点可生成/使用；T1/T2/T3 tag/ABI 不兼容 → trap/abort（不自动 T4）；ABI 未知 → T5/trap | `RESOLUTIONS.md` A33；§2.6/§4.1 |
 | **ABI 兼容关系（review-2）**：`this_unused` + `accepted_abi_ids`/`AbiCompat`；T3 按兼容关系（不是 tag 相等）；`sub_4D3DA0` 25 vtable 共享 return-0 目标仍一个表项；不兼容槽 report/abort，不默认 T4 | §2.6.4；§4.1 |
 | EH 窗口的发现/归属归 02（handler/chunk/funclet/owner/parent/alias）；06 只消费并补语义计划；两表按 EA 关联 | `RESOLUTIONS.md` A15；`eh-patterns.md` |
@@ -146,7 +148,7 @@
 | EFLAGS 跨函数按 CRT/标准库 helper 内部约定处理；`__CIsqrt` 链 ZF 可手动标识，不影响业务代码生成 | D8；`abi-signature.md` §1.1.9 |
 | 输入事实：proc 3813 + collapsed 1683 = 5496；`START OF FUNCTION CHUNK` 502（97 个多 parent，最多 17；`0x401C90` 13 parents）；collapsed CHUNK 122；非 proc 入口与 21 个 proc 外真代码块；中段直接 `call` 0、跨 proc 中段 `jmp` 仅 3（均在 `sub_412290` 同一逻辑函数的 EH 路径） | 审计 §2.6；`startup-loading.md`；`eh-patterns.md` |
 | 间接目标规模（审计读数；本次只复核总数）：20,491 个 call；`call sub` 11752、`call j_` 398、import 1457、其它直接符号 3828、`call reg` 3028、内存间接 15、`call ds:全局` 13；vtable 323 个/约 2411–2427 项；`call reg` 来源细分 2631 对象/vtable、167 IAT、36 call 返回值、182 回看无写者、12 其它（审计读数，不当作本次独立读数） | `abi-signature.md` §1.2；审计 §2.6 |
-| 签名事实：`retn` 展开 5588（含 imm 2971）+ collapsed 1547（imm 447）；`ret imm` 不能直接当正常返回（EH catch/continuation 混入；14 个 mixed 函数）；varargs 真实调用点下界 **683**；`.c` 定义 3802（thiscall 2842/stdcall 421/cdecl 321/usercall 60/userpurge 20/fastcall 9/none 129）；sret 无确认实例 | `abi-signature.md` §0/§1.1/§1.3 |
+| 签名事实：`retn` 展开 5588（含 imm 2971）+ collapsed 1547（imm 447）；`ret imm` 不能直接当正常返回（EH catch/continuation 混入；14 个 mixed 函数）；**guest varargs 调用点 622 = 6 guest 自定义 252 + `_sprintf_s` 365 + `_printf` 5；`wsprintfA` 68 点另计 host**；`.c` 定义 3802（thiscall 2842/stdcall 421/cdecl 321/usercall 60/userpurge 20/fastcall 9/none 129）；sret 无确认实例 | `abi-signature.md` §0/§1.1/§1.3 |
 | FP/helper：`__CIsqrt`=0x4E7F70 → `__checkTOS_withFB`=0x4F2808 → `start_0`=0x4E7F8D 跨调用传 ZF；`__ftol2_sse`=0x4E82C0 等 `__CI*`/`__ftol2*` 485 个调用点是 helper 内部 ST0 约定 | `abi-signature.md` §1.1.9；`instruction-census.md` §1.5；审计 §2.5 |
 | 已知 `.c` 错标例：`sub_4CF190`（void 实为 ST0 double）、`sub_407540`（EDX:EAX + 假 `@<ebx>/@<edi>`）、`sub_4B87B0`（264 B byval/`retn 108h`）、`sub_407CD0`（.c 1 参、4 个调用点都推 8 B）、`sub_4D6D90`（1 参 cdecl vs stdcall 2 参函数指针）、`sub_4DCD50`（fastcall 标签但调用方清 8 B）、`sub_4BF8D0`/`sub_4D7100`（EDX:EAX） | `abi-signature.md` §1.1.3–§1.1.7 |
 | 入口/地址事实：入口 `0x4EDBDE`（start）→ `__tmainCRTStartup` `0x4EDA71` → `_WinMain@16` `0x4BA890`；AGE 唯一导出 `_GetClassObject@4` `0x4B52F0`；AGERC 导出 `_GetInstance@0` `0x10033121→0x10034D50`、`_ShowDialog@12` `0x10033446→0x10034D90`、`_OperateMenu@16` `0x10032A69→0x10034DF0`；AGERC `_DllMain@12` `0x10034CA0` 反向 `GetProcAddress("_GetClassObject@4")` | `startup-loading.md` §0/§1.1/§1.4 |
@@ -604,20 +606,20 @@ host 函数，不进可调用地址表。共享 FI 的 stub 也按 parent 复制
 
 #### 2.4.6 varargs / `va_list` / byval / sret / 特殊返回
 
-**varargs**（**guest/T 与 host-owned 两类**，A7/A24）：
+**varargs**（**guest/T 与 host-owned 两类**，A7/A24/A35）：
 
 - 识别：
   - 函数体把某栈参数槽的**地址**（`lea reg,[frame+off]`，如 `sub_4BFD50` 的
     `0x4BFD66 lea eax,[ebp+ArgList]`，`ArgList=byte ptr 0Ch`）作为 `va_list` 传给
     `_vsprintf_s`/`__vsprintf_s_l` 一类，或沿该指针对栈参数做变长读取；
   - 或接口原型（`wsprintfA`、`_sprintf_s`、`_printf`、`_vsprintf_s` 等）明确为 `...`/`va_list`；
-  - `.c` 的 `...` 数只是线索（`.c` 68 行含注释/cast，不是 68 个站点；报告 direct-call 下界 683 =
-    252 guest varargs + 365 `_sprintf_s` + 5 `_printf` + 61 `wsprintfA` direct；`wsprintfA` 另有 7 个
-    IAT 点，合计 **68 个可见点（61 direct + 7 IAT）**；另有 7 个 `va_list` 型）。
+  - `.c` 的 `...` 数只是线索（`.c` 68 行含注释/cast，不是 68 个站点）；**guest varargs 调用点 =
+    6 个 guest 自定义函数 252 + `_sprintf_s` 365 + `_printf` 5 = 622**；`wsprintfA` **68 个 host-owned
+    可见点（61 direct + 7 IAT）另计**，不与 622 相加；另有 7 个 `va_list` 型。
 - **guest/T varargs 记录**：`varargs=true`、`host_varargs=false`、`fixed_stack_bytes`（首个变参槽之前的
   固定栈参数字节）、`first_vararg_stack_off`、`va_list_repr = g32`（指向首个变参槽的 32 位 guest 指针）、
   `va_block_materialized=true`；可选 `vararg_slot_count=true`（仅当该入口需要显式槽数）。
-- **host-owned varargs 记录（10/11 的 shim/CRT，如 `wsprintfA`）**：`varargs=true`、`host_varargs=true`；
+- **host-owned varargs 记录（10/11 host-owned shim，如 `wsprintfA`；不含 T 的 `_sprintf_s`/`_printf`）**：`varargs=true`、`host_varargs=true`；
   固定前缀参数/返回按 `GuestAbi`；**函数表标 `HostVarargs`（§4.1），不套固定 `InvokerFn`**；调用点的
   **每点固定 vararg 槽数 0–7（静态已知）** 是 guest 4 字节槽数，生成调用把它作为 host `u32` vararg 传入；
   不走 guest `arg_area`/guest `va_list`；不生成 per-arity wrapper。
@@ -639,19 +641,20 @@ host 函数，不进可调用地址表。共享 FI 的 stub 也按 parent 复制
      `sub_4BFE00`/`sub_4C8EE0`）：由 03 从 guest 机器码生成，按 `ArgAreaMode::InMemory` 签名
      （固定+可变栈参数都在 `arg_area`）；`va_list` 是 `g32`；可选 `u32 slot_count` 不传给普通
      guest 函数体（除非函数体本身需要）。
-  2. **T 的 CRT 变参**（`_sprintf_s` 365、`_printf` 5 等，当前 T/R）：若 **T** → guest varargs
-     （`g32 arg_area`/guest `va_list`，同 1）；若改 **R/F** → host-owned varargs（host `...`/host
-     `va_list`，同 3）。`_vsprintf_s` 等是 `va_list` 参数（不是 `...`），仍按 guest `g32 va_list`。
-  3. **host-owned 入口**（`wsprintfA` 68 点；10 的 shim；11 若把 `_sprintf_s`/`_printf` 改 R/F）：
+  2. **T 的 CRT 变参**（`_sprintf_s` 365、`_printf` 5；**A35 已裁决 T**）：按 guest varargs
+     （`g32 arg_area`/guest `va_list`，同 1）；**不走 R/F、F 不用、不调用 `FormatService`**；
+     `_vsprintf_s` 等是显式 `va_list` 参数（不是 `...`），仍按 guest `g32 va_list`（T）。
+  3. **host-owned 入口**（`wsprintfA` 68 点；10 的 shim；**不含 A35 的 `_sprintf_s`/`_printf`**）：
      host 函数直接 C++ `...`；生成调用按静态 arity 把 guest 4 字节槽作为 host `u32` vararg 传入；
      shim 用 host `va_list`；**不生成 per-arity wrapper**；函数表标 `HostVarargs`、无固定 `InvokerFn`；
-     `FormatService` 接受 host 槽读取器/`va_list`（A24）。
+     `FormatService` 接受 host 槽读取器/`va_list`（A24，仅 host-owned 入口如 wsprintfA）。
   - 10 的 `VarArgSpan` 删除；**guest/T 的 `CrtVarargsContract`/`CrtArgReader` 以 `arg_area`/`g32 va_list`
-    为输入**；**host R/F 的 `FormatService` 以 host `va_list`/槽读取器为输入**；不另立 host 聚合结构（N3）。
+    为输入**；**host-owned 入口（`wsprintfA` 等；不含 A35 的 `_sprintf_s`/`_printf`）的 `FormatService`
+    以 host `va_list`/槽读取器为输入**；不另立 host 聚合结构（N3）。
 - `sub_4BFD50`/`sub_4BFDA0`/`sub_4BFE00`/`sub_4C8EE0`/`sub_408050`/`sub_4A1C50` 六个 guest varargs 定义，
-  252 个直接调用点；`_sprintf_s`（365）、`_printf`（5）、`wsprintfA`（**68 可见 = 61 direct + 7 IAT**）
-  是 CRT/Win32 侧；`_vsprintf_s` 等是 `va_list` 参数（不是 `...`）。683 是报告 direct-call 口径的下界
-  （含 61 wsprintfA direct）；68 是 wsprintfA 的可见点（含 7 IAT），不要把 IAT 7 与 683 重复相加。
+  252 个直接调用点；`_sprintf_s`（365）、`_printf`（5）是 **T 的 guest CRT 变参**；**6 guest 自定义 252
+  + 365 + 5 = 622 个 guest varargs 调用点**。`wsprintfA`（**68 可见 = 61 direct + 7 IAT**）是 **host-owned
+  host-varargs**（10），另计、不与 622 相加；`_vsprintf_s` 等是显式 `va_list`（T/guest `g32`）。
 - `.c` 的 `wsprintfA` 多种 cast（`int (*)(_DWORD,const char*,...)`、`void (*)(CHAR*,const char*,...)`、
   `void (*)(int,const char*,...)`）不产生多个目标 ABI：以 10 的 Win32 原型为 canonical，cast 之间
   的返回忽略/首参类型差异按 2.4.8 记录为 variants。
@@ -939,7 +942,8 @@ host 函数，不进可调用地址表。共享 FI 的 stub 也按 parent 复制
   （+可选 `u32 slot_count`），`CrtAbi::VaListPtr`/`VarargsGuest` 的映射在 §4.2.2；**host-owned**
   的 `wsprintfA`（68 可见点：61 direct + 7 IAT，静态 T1、每点 vararg 槽数 0–7）是 host C++ `...` 入口，
   shim 用 host `va_list`/`FormatService` 读 host `u32` 槽（不是 guest `arg_area`/guest `va_list`）；
-  `_sprintf_s`/`_printf` T→guest `arg_area`，R/F→host-owned `...`（A7/A24）。
+  `_sprintf_s`/`_printf` **A35 已裁决 T**：guest `arg_area`/guest `va_list`，不调用 `FormatService`；
+  host-varargs 仅 `wsprintfA` 等 host-owned 入口（A7/A24）。
 - **`__CxxThrowException` 的 `@8` 名称不改变 cdecl 2 参结论**（L2/11 §3.11.1）；该函数体不生成（R(06)），
   但 02 的表项/ABI 可供取址/间接调用/检查使用；06 的 stage0/full 入口由 `CrtEntry`/`CrtManifest` 关联。
 - **回调入口的 ABI 校验**：10/07/11 在注册回调时必须带 `AbiId`；02 的表项按该 `AbiId` 校验；不匹配
@@ -1166,15 +1170,14 @@ struct GuestRetBuf {
   布局/生命周期合同（§4 待确认项）。
 
 **guest/T varargs 的函数内部**：03/05 把 `lea [ebp+ArgList]`/`va_start` 映射到"`arg_area + first_vararg_off`
-的 `g32` 值"；`va_list` 变量是 `g32`；`va_arg` 按 4 字节槽/类型大小推进。`_sprintf_s`/`_printf` 若
-为 T，按此 guest 路径；`_vsprintf_s` 等 `va_list` 参数也按 guest `g32 va_list`。
+的 `g32` 值"；`va_list` 变量是 `g32`；`va_arg` 按 4 字节槽/类型大小推进。`_sprintf_s`/`_printf`
+**A35 已裁决 T**，按此 guest 路径；`_vsprintf_s` 等显式 `va_list` 参数也按 guest `g32 va_list`（T）。
 
 **host-owned varargs（10/11 例外，A7/A24）**：`wsprintfA` 等 host 入口直接是 host C++ `...`。生成
 调用点按**静态 arity 0–7** 把每个 guest 4 字节栈槽作为 host `u32` vararg 传入（64-bit/double 两槽），
 shim 用 host `va_list` 读取 `u32` 槽后按格式重建（`FormatService`）；**不走 guest `arg_area`/guest
 `va_list`**，不生成 per-arity wrapper；函数表标 `HostVarargs`（§4.1）、无固定 `InvokerFn`；IAT 槽/
-合成 `guest_fn32` 按 `IatSlotPlan` 需要时物化（物化值不变）。`wsprintfA` 68 可见点（61 direct + 7 IAT）均静态 T1；`_sprintf_s`/`_printf`
-当前 T/R：T → guest `arg_area`/guest `va_list`，R/F → host-owned varargs。
+合成 `guest_fn32` 按 `IatSlotPlan` 需要时物化（物化值不变）。`wsprintfA` 68 可见点（61 direct + 7 IAT）均静态 T1；`_sprintf_s`/`_printf` 为 **A35 T**（guest `arg_area`/guest `va_list`，不调用 `FormatService`），host-owned varargs 仅 `wsprintfA` 等。
 
 ### 3.4 `guest_fn32` 函数地址表与运行时注册
 
@@ -1324,8 +1327,8 @@ LookupResult lookup_fn32(guest_fn32);    // 精确；带诊断分类
   /`HostVarargsEntry`（无固定 `InvokerFn`；`is_host_varargs=true`），不是 guest `VarargBlock`. 只有静态
   解析的 T1 调用点（`wsprintfA` 68 点：61 direct + 7 IAT，每点 vararg 槽数 0–7；固定前缀 2）按已知 arity 生成 host `...`
   调用；IAT 槽/合成 `guest_fn32` 按 `IatSlotPlan` 按需物化。它不能作为 T4/frame/tag 校验目标；运行期目标为 HostVarargs 但
-  站点非静态解析 → T5/trap。`_sprintf_s`/`_printf` 若为 T 用 guest `arg_area`，若 R/F 用同一 host-varargs
-  形态。
+  站点非静态解析 → T5/trap。`_sprintf_s`/`_printf` **A35 已裁决 T**：guest `arg_area`/guest `va_list`，
+  不调用 `FormatService`；host-varargs 仅 `wsprintfA` 等 host-owned 入口。
 
 - **静态 IAT（按需）**：`call [IAT]` 与唯一 `mov reg,[IAT]; call reg` 在 T1 下直接生成 host 调用（不查表）；
   只有 `IatSlotPlan` 的 `DataRead`/`AddressTaken`/`UnknownIndirect`/`IatWrite`/`Mixed` 才由 01 写 `alloc_synthetic_fn_value(key)`
@@ -1865,7 +1868,7 @@ struct AbiConflict { ConflictKind kind; guest_ea fn_ea, site_ea; std::string det
 | 08 RTTI | RTTI 语义/TypeDescriptor/ThrowInfo 类型匹配、RTTI 根清单/`RttiModuleManifest`、RTTI 函数的 T/R 路由 | 02 函数表/ABI 条目（RTTI 运行时/折叠 helper 的根与入口）；**TypeDescriptor/ThrowInfo 等数据不是入口**；vtable 扫描不依赖 RTTI 类型 | RTTI 根清单/折叠 helper 补根；`___TypeMatch` 等 T/R 归属（08/11，不双实现）；host RTTI off 由 12 校验 |
 | 09 FP/SSE | ST0/XMM 的 lowering、x87→double、`__m128`/向量处理、helper ST0 入/出、FP 值类型 | `GuestAbi` 的 F32/F64/V128 返回类/位置、显式输出槽请求、helper 标注接口 | 向量/`__m128` 是显式输出槽还是 host 类型；`long double`/F32 映射；helper 的 `st0_in`/flags 合同（11/09） |
 | 10 Win32 shim/COM | 310 导入的原型/ABI 需求、COM 接口槽/ABI、回调 API/CallbackSpec、`LoadLibrary`/`GetProcAddress`/`EncodePointer` 语义、vtable 物化、未知/未实现 API 策略；**host-owned varargs 入口（`wsprintfA` 等）的 host `...` 原型** | 02 canonical ABI/`AbiId`/函数表、合成值（02 发号）、typed/invoker、回调 ABI 校验（expected=`accepted_abi_ids` 兼容）、**IAT 值/句柄按需物化（IatSlotPlan）**、API→guest 接口；`HostVarargs` 表项/标记；`this_unused`/`accepted_abi_ids`/`AbiCompat`；10 的 `AbiDesc`/`GuestCall`/`CallResult`/`HostFnRef` 按 §4.2.2 映射 | 310 导入原型与失败码；COM 描述来源；未实现 API 返回/trap；回调 ABI 不匹配；`VarArgSpan` 删除；**guest/T `g32 arg_area` vs host-owned `...`（wsprintfA 68 点）**；Encode data/function 边界；动态句柄 |
-| 11 CRT/STL/helper | 11 的 `CrtAbi`/`CrtCallRequirement`/`CrtEntry`/`CrtManifest`/`CrtRoute`、CRT 原型/替换清单、varargs CRT、`_atexit`/`_onexit`、`__CxxThrowException`、`__CI*`/`__ftol2*` helper、`_set_new_handler`/`_set_se_translator`、`host_symbol`/`host_signature`/`address_taken_ok`；**`_sprintf_s`/`_printf` 若 R/F 走 host-owned varargs**、`FormatService` host `va_list`/槽读取器 | 02 的 `GuestAbi`/`AbiId`/`CallSiteAbi`/`FunctionEntry`/函数表（`CrtAbi` 等映射/别名见 §4.2.2）；02 的 runtime/callback canonical ABI 条目（§2.6.3）；`HostVarargs` 表项 | `CrtAbi`↔`AbiId` 逐项映射；`CrtEntry`/`CrtManifest` 的 02 视图字段；03 消费 `CrtManifest`；helper ST0/flags；`EncodePointer` sentinel；guest/T `VarargBlock`/arg_area vs host-owned host `...`（`_sprintf_s`/`_printf` T/R 分歧） |
+| 11 CRT/STL/helper | 11 的 `CrtAbi`/`CrtCallRequirement`/`CrtEntry`/`CrtManifest`/`CrtRoute`、CRT 原型/替换清单、varargs CRT、`_atexit`/`_onexit`、`__CxxThrowException`、`__CI*`/`__ftol2*` helper、`_set_new_handler`/`_set_se_translator`、`host_symbol`/`host_signature`/`address_taken_ok`；**`_sprintf_s`/`_printf` A35 T（guest varargs/guest `arg_area`/guest `va_list`，不调用 `FormatService`）**；`FormatService` host `va_list`/槽读取器仅服务 `wsprintfA` 等 host-owned 入口 | 02 的 `GuestAbi`/`AbiId`/`CallSiteAbi`/`FunctionEntry`/函数表（`CrtAbi` 等映射/别名见 §4.2.2）；02 的 runtime/callback canonical ABI 条目（§2.6.3）；`HostVarargs` 表项 | `CrtAbi`↔`AbiId` 逐项映射；`CrtEntry`/`CrtManifest` 的 02 视图字段；03 消费 `CrtManifest`；helper ST0/flags；`EncodePointer` sentinel；guest/T `VarargBlock`/arg_area vs host-owned host `...`（`wsprintfA` 68 点）；`_sprintf_s`/`_printf` 按 A35 T 走 guest `arg_area`/guest `va_list` |
 | 12 构建/验证 | 生成管线、`ModuleScope`/根清单、strict/trap 选项、host RTTI 关闭/符号检查、报告/符号/退出码、pin | 入口/ABI/表/冲突/overrides 报告、`AbiId`/`HostTypeSpec`、`ModuleFnDesc`/`register_module_functions` 输入、合成值唯一性/pin 校验、生成形状需求、`T4ApprovalManifest`/`HostVarargs` 校验输入 | strict 默认/可配置；生成哪些表（全函数 vs 可达）；报告 schema；12 校验 `CrtManifest`/表/禁 host RTTI；**拒绝未批准 T4 站点（默认清单空）**；校验 `HostVarargs` 标记/无固定 InvokerFn；**校验 `accepted_abi_ids`/`this_unused`/`AbiCompat` 冲突（25 槽共享 return-0 只有一个 entry/值；不兼容槽 report/abort，不默认 T4）**；**检查生成器无 per-EA/函数名 ABI/arity/行为分支（§2.4.10；identity_branch_forbidden）**；**校验 `IatSlotPlan`：T1 直接调用无 load/lookup/invoker；CallOnlyFolded 无合成值/表/槽写入；01/10/02 同值；不无计划地读 IAT**；两端验证矩阵 |
 | 02 自身 | — | `FunctionEntry`/`GuestAbi`/`AbiId`/`CallSiteAbi`/`FnTable`/`GuestCallFrame`/`GuestRetBuf`/`InvokerFn`/`EhWindow`/`VarargBlock`/`HostVarargsEntry`/`T4ApprovalManifest`/`AbiCompat`/`this_unused`/`accepted_abi_ids`/`IatSlotPlan`（canonical ABI terms） | — |
 
@@ -1904,12 +1907,13 @@ struct AbiConflict { ConflictKind kind; guest_ea fn_ea, site_ea; std::string det
    `AbiDesc`/`GuestCall`/`CallResult`/`HostFnRef` 按 §4.2.2 映射；**25 个 vtable 槽的 expected `AbiId`
    清单与 `sub_4D3DA0` 兼容报告**（`abi_compat_conflict` 不得默认 T4）。
 10. **11**：CRT 替换/翻译清单、helper 原型/内部 flags/ST0、varargs CRT 的 guest/T `arg_area` 合同、
-    `_sprintf_s`/`_printf` 当前 T/R（T guest `arg_area`；R/F host `...`/`FormatService`；11 的
-    `CrtAbi`/`CrtEntry` 若走 R/F 需 host-varargs marker/枚举）、`_atexit`
-    回调、`__CxxThrowException`/EH runtime 入口、`host_symbol`/`host_signature`/`address_taken_ok`
-    与 02 表对齐、Encode sentinel；`CrtManifest` 由 03 消费、02 提供 ABI 视图。
+    **`_sprintf_s`/`_printf` A35 已裁决 T（guest `arg_area`/guest `va_list`；不调用 `FormatService`；
+    不走 R/F，无需 host-varargs marker）**、`_atexit` 回调、`__CxxThrowException`/EH runtime 入口、
+    `host_symbol`/`host_signature`/`address_taken_ok` 与 02 表对齐、Encode sentinel；`CrtManifest` 由 03
+    消费、02 提供 ABI 视图；`_vsprintf_s` 等显式 `va_list` 仍 T/guest `g32`。
 11. **12**：strict/quarantine 默认；`ModuleScope`/生成范围（全函数 vs 可达)；报告/符号/退出码；host
-    RTTI 关闭/符号检查；合成值唯一性/pin；**拒绝未批准 T4（默认 `T4ApprovalManifest` 空）/校验
+    RTTI 关闭/符号检查；合成值唯一性/pin；**验证 `_sprintf_s`/`_printf` A35 T（guest varargs，无 R/F/
+    FormatService；622 guest 计数 + wsprintfA 68 host 单列）**；**拒绝未批准 T4（默认 `T4ApprovalManifest` 空）/校验
     `HostVarargs` 标记；校验 `accepted_abi_ids`/`this_unused`/`AbiCompat` 冲突（25 槽共享 stub 一个
     entry/值，不兼容槽 report/abort，不默认 T4）**；**校验 `IatSlotPlan`/T1 无多余 load·lookup·invoker、
     CallOnlyFolded 无合成值/表/槽写入、01/02/10 同值、12 无未计划 IAT 读**；**检查无 per-EA/函数名 ABI/arity/行为分支（§2.4.10；
@@ -1947,8 +1951,8 @@ struct AbiConflict { ConflictKind kind; guest_ea fn_ea, site_ea; std::string det
 | `CrtAbi::St0ToSt0` | `GuestAbi` 返回 F64/ST0 + `HelperAnnotation.st0_in` | host 值 `double -> double`；ST0 入/出是 helper 合同（A 类 ABI）；调用点由 03/09 降值 |
 | `CrtAbi::St0ToI32` / `St0ToI64` | `GuestAbi` 返回 I32 / I64（EDX:EAX） + `HelperAnnotation.st0_in` | host `double -> int32` / `double -> int64`；helper 内部 |
 | `CrtAbi::VaListPtr` | `GuestAbi` 的 `AbiClass::VaListPtr` 参数（host `g32`；`va_list_repr=g32`） | 指向首个变参槽的 32 位 guest 指针；不是 host va_list |
-| `CrtAbi::VarargsGuest` | `GuestAbi.varargs=true` + `g32 arg_area`（+可选 `u32 slot_count`） | guest/T 变参函数/参数块；03 物化，02 描述；host-owned（`wsprintfA` / R-F `_sprintf_s`）用 `HostVarargs`，不是本项 |
-| host-owned varargs R/F CRT（`_sprintf_s`/`_printf` 若 R/F；`wsprintfA` 属 10） | `GuestAbi.varargs=true` + `host_varargs=true` + `HostVarargsEntry` | **不得**映射到 `CrtAbi::VarargsGuest`（那是 guest arg_area）；11 若在 R/F 路线使用，应在 `CrtEntry` 标 host-varargs（`CrtAbi::HostVarargs` 或等价字段），02 提供同一 marker；待 11 定枚举/字段 |
+| `CrtAbi::VarargsGuest` | `GuestAbi.varargs=true` + `g32 arg_area`（+可选 `u32 slot_count`） | guest/T 变参函数/参数块；03 物化，02 描述；`_sprintf_s`/`_printf` 按 A35 T 属本项；host-owned（仅 `wsprintfA` 等）用 `HostVarargs`，不是本项 |
+| host-owned varargs（仅 `wsprintfA` 等；**A35 的 `_sprintf_s`/`_printf` 不在此**） | `GuestAbi.varargs=true` + `host_varargs=true` + `HostVarargsEntry` | 不是 `CrtAbi::VarargsGuest`（那是 guest arg_area）；`wsprintfA` 由 10 的 shim/`HostVarargs` 处理；通用 host-varargs 机制保留，但不用于 A35 T 函数 |
 | `CrtAbi::FlagsOut` | **不是业务 ABI**；`HelperAnnotation.flags_contract`（A 类 helper 内部约定） | D8：flags 不进入业务签名；11 默认不使用；`__CIsqrt` ZF 手动标注 |
 | `CrtAbi::Win32Shim` | 10 的 shim `GuestAbi` + 02 合成 `guest_fn32`/表项 | IAT 导入的是 shim；不是 guest CRT body；`wsprintfA` 等 host-owned varargs 用 `HostVarargs`（A7/A24） |
 | `CrtCallRequirement` | 02 `CallSiteAbi`/`CallShape` + `HelperAnnotation` | `require_st0_input` = caller 的 ST0 输入/`st0_in`；`require_eax_result`/`require_edx_eax_result` = `return_consumed`；`require_va_list` = `g32 va_list` 参数；`require_guest_arg_block` = `varargs/arg_area`；`forbid_flags_use` = `flags_contract`；`expected_arg_bytes` = `provided_stack_bytes` |
@@ -1993,6 +1997,7 @@ host RTTI 关闭由 12 校验。03/09/11 的生成期 trap 包装映射到 07 �
 | sret 候选、`ret_imm_conflict`、`stack_bytes_conflict` | 构建诊断/冲突；sret 仅候选；`ret_imm` 冲突可用 body 推断，不单独 abort（除非参数区无法建立） |
 | `.c` 与机器不一致（`cfile_mismatch`）、调用点 surplus、cleanup variant、`.lst` 不一致 | **诊断/信息**；不阻塞（除非导致上面的冲突） |
 | guest/T varargs/`arg_area` 原型未给出（11/10 未提供替换签名） | 构建错误（待接口补齐） |
+| **A35 T** 的 `_sprintf_s`/`_printf` 被标 `HostVarargs`/走 R/F/调用 `FormatService` | **构建错误**（`a35_route_violation`）；必须是 T guest varargs/`g32 arg_area`/guest `va_list`；622 guest varargs 口径见 A35；`wsprintfA` 68 点才走 host |
 | host-owned varargs（`wsprintfA` 等）缺 `HostVarargs`/`HostVarargsEntry`、套固定 `InvokerFn`、或调用点非静态/arity>7 | **构建错误**（`host_varargs_invalid`/`host_varargs_arity`）；`wsprintfA` 68 可见点必须静态 T1；不是 T4 |
 | EH handler stub/funclet 被当作正常目标 | 构建错误/不生成正常入口；若正常代码直接 call 它，按 06 接口处理 |
 | 解码不完整（`_memcpy` 等） | 03 负责；02 报告 `decode_incomplete`；不能用不完整指令推 ABI |
@@ -2047,6 +2052,8 @@ host RTTI 关闭由 12 校验。03/09/11 的生成期 trap 包装映射到 07 �
 - **ABI 兼容不是 tag 相等/不是多入口**：`this_unused`/`accepted_abi_ids`/`AbiCompat` 只扩展同一 entry
   的兼容集合；25 个 vtable 槽共享 return-0 目标仍一个 EA/entry/`guest_fn32`；不兼容槽 report/abort，
   不自动 T4；不得用 25 个复制入口/25 个目标 AbiId 代替兼容关系（§2.6.4）。
+- **A35 T 不是 host-varargs**：`_sprintf_s`/`_printf` 为 T guest varargs（`g32 arg_area`/guest `va_list`），
+  不走 R/F/F、不调用 `FormatService`；host-owned varargs 只服务 `wsprintfA` 等入口。
 - **host-owned varargs 不是 guest varargs**：`wsprintfA` 等 `HostVarargs` 入口的 host `...`/host
   `va_list` 只在 10/11 内部；guest 4 字节槽作为 host `u32` vararg 传入；不把 host `va_list` 当 guest
   `va_list`、不走 guest `arg_area`、不生成 per-arity wrapper；`HostVarargs` 不套固定 `InvokerFn`，
@@ -2129,8 +2136,8 @@ host RTTI 关闭由 12 校验。03/09/11 的生成期 trap 包装映射到 07 �
    按 EA 与 02 窗口对齐（02 不保存 role/exit/state/try）。
 8. 复现报告读数（同一 EA/日期/命令口径）：proc 3813、collapsed 1683、chunks 502、collapsed chunks
    122、非 proc/21、vtable/表项、94 shared FI/367 funcs、handler stub 544、`retn`/`ret imm` 口径、
-   varargs 683 direct-call 下界 + `wsprintfA` 68 可见点（61 direct + 7 IAT）——只作为"识别没漏"的读数，
-   不作为实现对等证明；683 不含 7 IAT 的重复相加。
+   **guest varargs 622（252+365+5）+ `wsprintfA` 68 host 可见点（61 direct + 7 IAT）**——只作为
+   "识别没漏"的读数，不作为实现对等证明；622 与 68 不重复相加。
 9. 两端生成的 host 类型/ABI key 相同（同一输入下 `AbiId`/`HostTypeId` 集合一致；无 per-target ABI
    差异）；guest/T 生成源不含 host `...`/host sret/host 聚合返回/long double（host-owned `HostVarargs`
    例外按 10/11 声明）；host RTTI 关闭（12 校验）。
@@ -2188,8 +2195,8 @@ host RTTI 关闭由 12 校验。03/09/11 的生成期 trap 包装映射到 07 �
 - `sub_4BFD50`（`ArgList=0Ch`/`0x4BFD66`）→ varargs + `va_list=g32`；`sub_408050`/`sub_4A1C50`/
   `sub_4BFDA0`/`sub_4BFE00`/`sub_4C8EE0`；`_sprintf_s@0x4E8A19`/`_vsprintf_s@0x4ED2E2` 的 arg_area 原型。
 - `wsprintfA` casts → 单 canonical host-varargs 原型 + variants；**可见点 68（61 direct + 7 IAT）**、
-  每点 vararg 槽数 0–7、静态 T1、`HostVarargs`/无固定 `InvokerFn`；`_sprintf_s` 365/`_printf` 5 按 T→guest
-  `arg_area`/R-F→host `...` 区分；报告 683 为 direct-call 下界。
+  每点 vararg 槽数 0–7、静态 T1、`HostVarargs`/无固定 `InvokerFn`；`_sprintf_s` 365/`_printf` 5 为 **A35 T**
+  （guest `arg_area`/guest `va_list`，不调用 `FormatService`）；guest varargs 622 + wsprintfA 68 host 单列。
 - `sub_4B5A30` 的 `0x4B5A51` 调用点：候选 vtable/期望 ABI → T3 typed trampoline/兼容校验，**不是
   默认 T4**；只有列入 `T4ApprovalManifest` 才可 T4。
 - IAT 直接展开夹具：`wsprintfA` 的 7 个 IAT 调用点与 `RaiseException` 的 IAT 调用点均 T1 直接 host
@@ -2223,8 +2230,9 @@ host RTTI 关闭由 12 校验。03/09/11 的生成期 trap 包装映射到 07 �
   `CrtManifest` 映射与 11 一致；不生成业务函数体。
 - Crt/varargs 夹具：`CrtAbi` 每个取值 → `GuestAbi`/`HelperAnnotation` 的投影；`CrtCallRequirement`
   → `CallSiteAbi`/`CallShape`；`VarArgSpan` 不存在；**`wsprintfA` 走 `HostVarargs`/host `...`（68 点）**；
-  guest/T varargs（6 个 guest 定义、`_sprintf_s`/`_printf` 若 T）用 `g32 arg_area`（+可选 `u32 slot_count`）；
-  `_sprintf_s`/`_printf` 若 R/F 走 host-owned varargs；`CrtEntry` 与 02 表一致；03 消费 `CrtManifest`。
+  guest/T varargs（6 个 guest 定义、`_sprintf_s`/`_printf` 为 A35 T）用 `g32 arg_area`（+可选
+  `u32 slot_count`）；`_sprintf_s`/`_printf` 不走 R/F、不调用 `FormatService`；`CrtEntry` 与 02 表一致；
+  03 消费 `CrtManifest`。
 
 ### 6.2 运行期 / 存档已知路径（D6）
 
@@ -2237,7 +2245,7 @@ host RTTI 关闭由 12 校验。03/09/11 的生成期 trap 包装映射到 07 �
     已拒）。对经过的路径，从启动读取函数表规模、静态/动态条目、invoker 调用、临时 arg_area 次数等**读数**；
     只作观测/归因，不作阈值断言（AGENTS §12.6/§18）。
   - 重点路径应覆盖已知反例相关的代码（例如 `sub_4CF190` 所在调用链、`sub_407540` 的类/COM 路径、
-    `sub_4B87B0` 的大 byval 调用、`_sprintf_s`/`wsprintfA` 的 varargs（wsprintfA host-owned 68 点）、`_GetClassObject@4`/
+    `sub_4B87B0` 的大 byval 调用、`_sprintf_s` 的 A35 T guest varargs 与 `wsprintfA` host-owned 68 点、`_GetClassObject@4`/
     AGERC 导出、WndProc 回调、DirectSound feeder 线程回调/入口、Live2D RTTI 的
     `___RTtypeid`/`___RTDynamicCast`、`__CxxThrowException` 的正常/错误路径、`_set_se_translator`
     安装/复位、UEF 回调），确认没有 ABI trap/错误入口。
@@ -2340,7 +2348,7 @@ host RTTI 关闭由 12 校验。03/09/11 的生成期 trap 包装映射到 07 �
 | R3 | `call reg` 来源细分（2631/167/36/182/12）是审计读数未独立复核；vtable 表项/尾部口径 2411 vs 2427 | 间接目标/ABI 覆盖漏 | 用 03 的来源证据完整分类；未解析默认 T5/trap（T4 仅批准）；报告未分类数 |
 | R4 | 1546 个"无直接调用点"是上界；address-taken 分类可能漏/多 | 漏函数/多假入口 | T-FNPTR 上下文规则、suspect 列表、人工复核；所有正常入口表项；不要靠 `.c` |
 | R5 | sret 无确认实例（只保留字段/算法）；若后续出现自动推断困难 | 隐藏返回指针/参数错 | 默认不启用；候选走 override/人工；不因 `.c` 无 `__return_ptr` 就删字段 |
-| R6 | varargs 683 是 direct-call 下界；collapsed/间接/寄存器调用未计；guest/T `arg_area` vs host-owned `...`；`wsprintfA` 68 点/arity 0–7 | `_sprintf_s`/`wsprintfA` 路径 | guest/T `g32 arg_area`(+可选 `u32 slot_count`)；host-owned `HostVarargs`/host `...`（wsprintfA 68=61 direct+7 IAT，静态 T1）；10/11 确认原型；已知路径观测（A7/A24/N3） |
+| R6 | guest varargs 622（252+365+5）是当前计数；collapsed/间接/寄存器调用未计；guest/T `arg_area` vs host-owned `...`；`wsprintfA` 68 点/arity 0–7 | `_sprintf_s`/`_printf`/`wsprintfA` 路径 | `_sprintf_s`/`_printf` A35 T→guest `g32 arg_area`/guest `va_list`（不调用 FormatService）；host-owned `HostVarargs`/host `...`（wsprintfA 68=61 direct+7 IAT，静态 T1）；10/11 确认原型；已知路径观测（A7/A24/N3/A35） |
 | R7 | EH chunk/funclet/shared 归属**已归 02**，但 06 语义计划可能按不同 EA/粒度绑定；直接 call cleanup chunk | 窗口/语义对不上/误当正常入口 | 02 拥有 `EhWindow` 发现/归属；R-2/R-5；06 的 `EhFunctionPlan`/`FuncletPlan`/`Seh4FramePlan` 按 EA 关联；02 不保存语义字段；`NonCallableEh` |
 | R8 | 宿主不建模 caller-saved clobber/隐藏输出；与旧机器不同 | 依赖隐藏输出/UB 的代码行为差 | 记录 `hidden_output_candidate`；只确认 ZF helper；按 C++ UB/不模拟 |
 | R9 | Stage 0 首阶段/正常退出特判未定；若所有 throw terminate 正常退出 abort | 验证路径含退出 | 06/user 裁决；02 不设 ABI 特判；表/ABI 不变；`NormalExitSpecial` 归 06 |
@@ -2382,8 +2390,9 @@ host RTTI 关闭由 12 校验。03/09/11 的生成期 trap 包装映射到 07 �
 10. **10/11 的 canonical 术语映射最终采用**：§4.2.2 为 02 侧冻结内容；10/11 若发现字段缺项，
     向 02 提补充，不私造平行 ABI。trap/fault API 最终签名由 07 定（A7）。
 11. **T4 审批/`HostVarargs`**：`T4ApprovalManifest` 的批准/维护 owner 与最终 manifest 形态（03 生成/
-    12 校验）；`HostVarargs` 各入口的 arity/固定前缀原型（10/11）与 `_sprintf_s`/`_printf` 的 T/R 路线
-    （11）；`CrtAbi`/`CrtEntry` 若走 host R/F varargs 的 marker/枚举。
+    12 校验）；`HostVarargs` 各入口的 arity/固定前缀原型（10/11）；**`_sprintf_s`/`_printf` 已按 A35 T
+    裁定，无 R/F/host-varargs 路线**；`CrtAbi`/`CrtEntry` 只需覆盖仍存在的 host-owned 入口（`wsprintfA`
+    等），不用于 A35 T 函数。
 12. **共享 return-0 / 25 槽 ABI 兼容清单**：25 个 vtable 槽的 expected `AbiId`/签名与不兼容槽清单
     （vtable/10 证据 + 12 报告）；`sub_4D3DA0` 的 `this_unused`/`accepted_abi_ids` 最终集合；03 的
     `compat_host_fn` 生成/命名；除 `sub_4D3DA0` 外共享空输入/return-constant stub 的清点。
@@ -2444,16 +2453,16 @@ host RTTI 关闭由 12 校验。03/09/11 的生成期 trap 包装映射到 07 �
 
 - 不保证 `.c` 签名；不保证按 `.c` 的 3 千多个 thiscall 直接生成；不保证 `__return_ptr` 0 就无 sret。
 - 不保证未确认的 `sret`/varargs 间接调用/未知 `.c` 注解在无人工证据时自动正确；默认响亮的 build/trap。
-- 不以 1546/3028/683 等读数为精度，它们只是已知下界/上界；实现按真实 EA 扫描/分类为准。
+- 不以 1546/3028/622（guest varargs）+68（wsprintfA host）等读数为精度，它们只是已知下界/上界；实现按真实 EA 扫描/分类为准。
 - 不把旧 AOT 的运行期状态机/入口派发表/`Conv` 三值/`%st`/canonical 当新设计前提；不把旧实现
   “看起来能跑”当新设计验证。
 
 ---
 
-## 9. 2026-12-17 复核修订（post-review：P6 / B2 / B3 / A33 / A7 / A24 / review-2 / 身份边界 / IAT 直接展开）
+## 9. 2026-12-17 复核修订（post-review：P6 / B2 / B3 / A33 / A7 / A24 / A35 / review-2 / 身份边界 / IAT 直接展开）
 
 > 只改本文件；不改 06/07/08 的搜索/匹配实现，也不改 01 的实现。`review-a-post P6`、
-> `review-b-post B2/B3`、**A33/A7/A24**、**review-2（共享 return-0 ABI 兼容）**、**生成器身份边界**与
+> `review-b-post B2/B3`、**A33/A7/A24/A35**、**review-2（共享 return-0 ABI 兼容）**、**生成器身份边界**与
 > **IAT 直接展开**在 02 的落实如下；
 > A4/A5/A11/A15/A27/A29/A31/L2 的既有修订不变（A7/A24 的 varargs 例外见 §9.4）。
 
@@ -2501,7 +2510,8 @@ host RTTI 关闭由 12 校验。03/09/11 的生成期 trap 包装映射到 07 �
   合成值分配）、
   A15（02 EH 窗口发现/归属、06 消费语义计划）、A27（EncodePointer 数据/函数边界）、A29（`ModuleScope`）、
   A31（CrtAbi/CrtCallRequirement/CrtEntry/CrtManifest 映射）、L2（runtime/callback canonical ABI 条目）、
-  A24（host-owned `wsprintfA` varargs 68 点/T1）、A33（T4 例外审批/默认空 manifest）、**review-2**
+  A24（host-owned `wsprintfA` varargs 68 点/T1）、**A35**（`_sprintf_s`/`_printf` T；guest varargs 622；
+  wsprintfA 68 host 单列）、A33（T4 例外审批/默认空 manifest）、**review-2**
   （`this_unused`/`accepted_abi_ids`/`AbiCompat`；共享 return-0 一个 entry/值，§9.5）、**identity boundary**
   （EA/函数名不是 ABI 来源；§2.4.10/§9.6）、**IAT 直接展开/按需物化**（§9.7）。
 - 仍待确认：01 实现层按本 `ModuleFnDesc` 字段构造并调用（01 文档同步）；04/01 的保留值域窗口接口
@@ -2510,7 +2520,7 @@ host RTTI 关闭由 12 校验。03/09/11 的生成期 trap 包装映射到 07 �
   **25 个 vtable 槽的 expected AbiId/签名与不兼容槽清单（vtable/10 证据 + 12 报告；§9.5）**；
   12 对 `ModuleFnDesc`/表/`CrtManifest`/host RTTI 的校验与 pin。以上不改变 P6 的唯一根路径/字段冻结。
 
-### 9.4 A33 T4 例外审批与 A7/A24 host-owned varargs（2026-12-17 更新）
+### 9.4 A33 T4 例外审批与 A7/A24/A35 varargs（2026-12-17 更新）
 
 - **A33 T4 政策**：T4 不再是默认/兜底；**只有 `T4ApprovalManifest`（默认空）中按 `site_ea`/`function_ea`/
   owner/reason/evidence/`abi_id` 批准的站点**才可生成/使用 T4。T1/T2/T3 运行时 tag/ABI 不兼容 → **T3
@@ -2524,13 +2534,17 @@ host RTTI 关闭由 12 校验。03/09/11 的生成期 trap 包装映射到 07 �
   wrapper。`wsprintfA` 可见点 **68（61 direct + 7 IAT）**、**每点固定 vararg 槽数 0–7（固定前缀 2）**、均静态 T1；IAT/合成
   `guest_fn32` 按 `IatSlotPlan` 按需物化。函数表用 `FnKind::HostVarargs`/`HostVarargsEntry`，**不套固定 `InvokerFn`**，不能
   作为 T4/frame 目标（非静态目标 → T5/trap）。
+- **A35（D14）**：`_sprintf_s`（365）/`_printf`（5）**保持 T**：guest varargs、`g32 arg_area`、guest
+  `va_list`；不走 R/F、F 不用、不调用 `FormatService`；`wsprintfA` 68 点仍 host-varargs S（10）；
+  `_vsprintf_s` 等显式 guest `va_list` 仍 T；guest varargs 调用点 **622**（252+365+5），wsprintfA 68
+  host 单列、不合并。
 - **guest/T varargs 不变**：6 个 guest 自定义 varargs、T 的 CRT 变参仍 `g32 arg_area`/guest `va_list`；
-  `_sprintf_s`/`_printf` 当前 T/R：T → guest `arg_area`，R/F → host-owned varargs；`_vsprintf_s` 等
-  `va_list` 参数仍 guest `g32`。`VarArgSpan` 删除；`12` 生成头区分 guest-varargs 与 host-varargs。
+  `_sprintf_s`/`_printf` **A35 已裁决 T**：guest `arg_area`/guest `va_list`，不调用 `FormatService`；
+  `_vsprintf_s` 等 `va_list` 参数仍 guest `g32`（T）；host-varargs 仅 `wsprintfA` 等 host-owned 入口。`VarArgSpan` 删除；`12` 生成头区分 guest-varargs 与 host-varargs。
 - **更新落点**：§2.4.6/§2.6.1/§2.6.2/§2.6.3、§3.1/§3.2/§3.3/§3.4/§3.5/§3.7、§4.1（`T4Approval`/
   `HostVarargsEntry`/`HostVarargs`）、§4.2/§4.2.1/§4.2.2、§5.1/§5.2、§6.1、§8.1（R23/R24）、§9。
 - **仍待确认**：`T4ApprovalManifest` 的批准/维护流程与 owner；`HostVarargs` 各入口的 arity 上限/原型
-  由 10/11 最终确认；`_sprintf_s`/`_printf` 的 T/R 路线由 11 定；`wsprintfA` 68 点/IAT 7 点为当前报告
+  由 10/11 最终确认；`_sprintf_s`/`_printf` **A35 T 已定**（无 R/F）；`wsprintfA` 68 点/IAT 7 点为当前报告
   口径；`T4Approval` 站点由 03 生成、12 校验的最终 manifest 形状。
 
 ### 9.5 review-2：共享 return-0 / ABI 兼容关系（2026-12-17）

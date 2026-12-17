@@ -42,7 +42,7 @@
 - **A7 ABI 术语与 varargs（02/03/10/11/12）**
   - **02 拥有 canonical ABI 术语**：`GuestAbi`/`AbiId`/`GuestParam`/`ReturnDesc`/`CallSiteAbi`/`GuestCallFrame`/`GuestRetBuf`/`InvokerFn`（以及 02 的 `VarargBlock`）；10 的 `AbiDesc` 改为 `GuestAbi`/`AbiId`，10 的 `GuestCall`/`CallResult`/`HostFnRef` 映射到 02 的 `GuestCallFrame`/`GuestRetBuf`/`InvokerFn`（或明确 shim 适配别名）；11 的 `CrtAbi` 引用同一 `AbiId`；12 只生成头/校验。
   - **guest 自定义 varargs / guest T**：采用 **`g32 arg_area`**（指向 guest 32 位参数块，和 02 `GuestCallFrame.arg_area` 一致）；若需要长度，用第二个**显式标量** `u32 slot_count`。**禁止按值 host 结构体/`VarArgSpan` 冒充 guest 参数块，也不把 host `va_list` 当 guest `va_list`**；03 的 guest 变参函数调用和 T 的 CRT 变参仍按此物化。
-  - **host-owned varargs 例外（10 shim / 11 R/F host 实现）**：`wsprintfA` 等由 10/11 自己实现的 host 入口**可以直接是 host C++ 变参函数**（`...`）。生成调用点把每个 guest 4 字节栈槽作为 host `u32` vararg 传入（64-bit/double 占两槽）；shim 用 host `va_list` 读 `u32` 槽，再按格式串重建；**不走 guest `arg_area`/guest `va_list`**。函数表标 `host-varargs`，不能套固定 `InvokerFn`；本版 `wsprintfA` 的 68 个可见点（61 direct + 7 IAT）都是静态 direct/IAT，可按 T1 直接调用。`_sprintf_s`/`_printf` 当前若仍为 T 则按 guest varargs；若改 R/F 则可用同一 host-varargs 形态。
+  - **host-owned varargs 例外（10 shim / 11 R/F host 实现）**：`wsprintfA` 等由 10/11 自己实现的 host 入口**可以直接是 host C++ 变参函数**（`...`）。生成调用点把每个 guest 4 字节栈槽作为 host `u32` vararg 传入（64-bit/double 占两槽）；shim 用 host `va_list` 读 `u32` 槽，再按格式串重建；**不走 guest `arg_area`/guest `va_list`**。函数表标 `host-varargs`，不能套固定 `InvokerFn`；本版 `wsprintfA` 的 68 个可见点（61 direct + 7 IAT）都是静态 direct/IAT，可按 T1 直接调用。**`_sprintf_s`/`_printf` 已裁决为 T**（A35）：按 guest varargs/`g32 arg_area`/guest `va_list`，不使用 host-varargs；不再保留 R/F 待决。
   - 10 的 `VarArgSpan` 删除；12 生成头区分 guest-varargs 与 host-varargs 入口。
   - 03 的 `CallPlan`/`ArgSource`/`ReturnPlan`/`AbiVariantId` 归 **03 的生成期 plan**（消费 02 的 ABI 事实），不再标为“02 提供”；02/03 的接口以 02 ABI 类型为输入。
   - **trap/fault API 统一归 07**：`fault_bridge_raise`/`terminate_guest_fault`/`guest_unhandled` 是 07 的 API；03/09/11 的 `guest_trap`/`kTrap*`/`guest_terminate` 是生成期/helper 包装，映射到 07（或删除重复定义）；12 生成公共声明。
@@ -96,7 +96,7 @@
   - `__ExceptionPtr` 是用 `CT.copyFunction` 独立复制的 **guest 对象**，与 06 的 thrown-object/`ExceptionState` 不是同一对象；06 不得替它释放；08/11 的 guest 对象模型/析构保持独立。06 的 `on_exception_copy/release` hooks 仅用于 `current_exception` G/H（若支持）或显式 host exception_ptr 引用；启动 Keep 对象模型不变。
 - **A24 FormatService / `wsprintfA` 上限（10/11/12）**
   - 11 拥有 `FormatService`；10 的 `wsprintfA` 强制使用；`wsprintfA` 按 Win32 文档的 **1024 字符上限**；`_sprintf_s` 等各自按标准/文档；旧 4096 护栏不是新方案合同；`%n` 政策由 10 的 API 合同明确（默认不支持/拒绝），11 实现；10/11/12 对齐。
-  - **`wsprintfA` 是 host C++ 变参入口**（A7 例外）：10 的声明/实现直接 `...`；生成调用把 guest 4 字节槽作为 host `u32` vararg；`FormatService` 必须接受 **host 槽读取器/`va_list`**（不再强制 `g32 guest arg_area`）；若 `_sprintf_s`/`_printf` 改 R/F 也走 host；T 仍走 guest `arg_area`/`va_list`。
+  - **`wsprintfA` 是 host C++ 变参入口**（A7 例外）：10 的声明/实现直接 `...`；生成调用把 guest 4 字节槽作为 host `u32` vararg；`FormatService` 必须接受 **host 槽读取器/`va_list`**（不再强制 `g32 guest arg_area`）；`_sprintf_s`/`_printf` 已裁决 T（A35），仍走 guest `arg_area`/`va_list`；只有 `wsprintfA` 等 host-owned 入口走 host。
 - **A25 shim 帧异常边界（05/10/06/07）**
   - 05 “shim 帧 noexcept”只适用于**不在 guest 异常传播路径**上的帧；完整集同线程可传播 guest 异常的 shim 帧必须可展开、不得 `noexcept`、不得 `catch(...)`；异线程/线程入口/FLS 边界终止；Stage 0 全 terminate。10 的 `ShimBoundary` 与 06/07 规则统一。
 - **A26 内存 helper 名称/重叠语义（03/04/11）**
@@ -120,6 +120,12 @@
   - `guest_fn32`/IAT 槽/函数表项按需物化：仅当存在 guest-visible 数据读、取址或未被折叠的未知间接调用时才分配/写入/建表；`IatSlotPlan.use=CallOnlyFolded` 时 `materialize_value=false`、`materialize_entry=false`，01 不写槽、02 不建表、10/11 catalog 仍保留外部契约。
   - 当前 `wsprintfA` 68 个可见点（61 direct + 7 IAT）全部折叠、无调用外 IAT 读/取址，因此**不生成 `wsprintfA_fn32`、不写 IAT 槽、不建 `wsprintfA` FnTableEntry**；`ShimCatalog` 的 `HostVarargsEntry`/`is_host_varargs`/`int`/`fixed_arity=2`/`max_vararg_slots=7` 保留。T3 vtable 动态调用仍按 `lookup_fn32`；T4 仍按 A33。
   - 01 提供 `IatSlotPlan` 消费/按需写槽；02 提供 `IatUseClass`/`IatSlotPlan`；03 按 T1 折叠；12 校验 plan 与写槽/表一致，且不得把 `CallOnlyFolded` 的省略判错。
+
+- **A35 `_sprintf_s`/`_printf` route = T（02/03/10/11/12）**
+  - 用户 2026-12-17 确认：`_sprintf_s`（365 个调用点）与 `_printf`（5 个）**保持 T**，翻译 guest CRT；不使用 R/F；F 本来就不用于格式化族。
+  - T 路线：调用点物化 guest `g32 arg_area`/guest `va_list`，不调用 `FormatService`；保留 guest MSVC secure CRT 语义（size/无效参数/返回 -1/终止符/`%n`/locale/CP932）。`_printf` 的 SEH4 正常帧继续由 06 处理。
+  - 影响：guest varargs 调用点 = 6 个 guest 自定义函数 252 + `_sprintf_s` 365 + `_printf` 5 = **622**；`wsprintfA` 68 点仍是 host-varargs S（10），`FormatService` host 槽/`va_list` 只服务 `wsprintfA` 等 host-owned 入口；`_vsprintf_s` 等显式 `g32 va_list` 保持 T/guest `va_list`。
+  - 02/03/10/11/12 删除“T vs R/F 未决”/“R 备”/“若改 R/F”措辞，按 T 的 guest varargs 合同与验证门更新；12 的 U20 关闭；11 的 route 表/成本/风险/探针按 T 更新。
 
 - **A33 T4 例外审批（02/03/12）**
   - **T4 不是默认/兜底**：只有显式评估并列入批准清单（按站点/EA：`site_ea`、`function_ea`、owner、reason、evidence、`abi_id`）的调用点才可生成/使用 T4；默认清单为空。
