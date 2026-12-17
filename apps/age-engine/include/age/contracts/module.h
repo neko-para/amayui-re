@@ -10,8 +10,8 @@ namespace age::engine {
 
 // Root category of a module root (design 02 §4.1; 01 §3.1 uses the same set).
 enum class RootKind : u8 {
-    Entry,              // PE entry (start / DllEntryPoint)
-    DllEntry,           // DLL entry / DllMain related
+    Entry,              // PE entry of an executable image (not a DLL entry)
+    DllEntry,           // DLL PE entry / DllMain-related (design 01 §3.1)
     Export,             // PE export RVA (name/ordinal optional)
     InitTable,          // C/C++ init table / initterm target
     AtexitTarget,       // atexit/onexit/pre-termination target
