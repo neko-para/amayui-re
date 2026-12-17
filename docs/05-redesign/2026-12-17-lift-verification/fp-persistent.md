@@ -5,12 +5,14 @@
 > 时间：2026-12-17（Asia/Shanghai）。平台口径：**win x64 与 macOS arm64 同等重要**。
 > 本报告只写 `.tmp/redesign-verify/fp-persistent.md`；一次性脚本/产物在 `.tmp/redesign-verify/fp-persistent/`。
 > 引用缩写：`OBS-20261114-14` = `docs/03-emulator/observations.md` 的浮点条目；`fp-rounding` = 同目录的 `fp-rounding.md`；`seh-bridge` = 同目录的 `seh-bridge.md`。
+>
+> **2026-12-17 FP 宽度更正（依据 `fp-width-audit.md`）**：47 对 `fistp` = **39 qword + 8 dword**（原写 41 int32 + 6 int64 错）；16 个 `+0.5` 站点 = **14 qword + 2 dword**（原写 12+4 错）；全部 `fistp` **52 = 40 qword + 12 dword**（展开 50 = 39 qword + 11 dword；collapsed 2 = 1 qword + 1 dword），3 个非成对全 dword；宽度只按 PE 字节（`DF /7`=qword、`DB /3`=dword），旧脚本按 `.lst` 文本 `'qword'` 判定（仅 6 行带 `qword ptr`）所致；consumer 的 32/8 位读取不能反推宽度。以下计数按此更正，结论方向不变。
 
 ## 0. 结论摘要（先看这个）
 
 | 待确认问题 | 结论 | 关键证据 |
 |---|---|---|
-| **1. 47 个 `fnstcw; or eax,0C00h; fldcw; fistp; fldcw` 序列是不是标准 C++ 强转样板？** | **[已核机器形态 / 推断源码语义] 是。** 47 个 `or eax,0C00h` 站点、47 对“临时置 RC=向零 → `fistp` → 恢复旧 CW”；分布在 **16 个业务 `sub_*` 函数**。`fistp` 宽度：**41 个 dword（int32）、6 个 qword（int64）**。全部是**向零截断**的整数转换；其中 **16 个站点**（12 个 int32 + 4 个 int64）的源码表达式先加 `0.5`，但 `+0.5` 的加法在 `fldcw` **之前**、按默认 nearest/PC=53 执行，窗口内只把 `fistp` 置于 RC=向零。**窗口内除该 `fistp` 外没有任何其他 x87/SSE/调用**（47/47 满足）；部分窗口内夹有整数指令。若按默认 nearest 执行，43 个非整数型站点会出现 1 或更多偏差（例：`(int)2.9`: 2 vs 3；`(int)(255*0.2+0.5)`: 51 vs 52；`(int)(0.5*255.0f)`: 127 vs 128），4 个 `sub_488070` 站点（`modf` 后的整数部分）正常范围内两者同值。 | 独立复建：`or sites 47 pairs 47 bad []`；`width Counter({'dword': 41, 'qword': 6})`；`pair-reconstruct.out`。窗口检查：`windows.out` `TOTAL pairs 47 ... BAD []`。逐函数/EA 表见 §1.1；完整 save/or/set/fistp/restore 地址在 `fp-rounding/pair-cw.out`，本报告 Tsv 在 `pair-classification.tsv`。 |
+| **1. 47 个 `fnstcw; or eax,0C00h; fldcw; fistp; fldcw` 序列是不是标准 C++ 强转样板？** | **[已核机器形态 / 推断源码语义] 是。** 47 个 `or eax,0C00h` 站点、47 对“临时置 RC=向零 → `fistp` → 恢复旧 CW”；分布在 **16 个业务 `sub_*` 函数**。`fistp` 宽度：**39 个 qword（int64）、8 个 dword（int32）**。全部是**向零截断**的整数转换；其中 **16 个站点**（14 个 int64 + 2 个 int32）的源码表达式先加 `0.5`，但 `+0.5` 的加法在 `fldcw` **之前**、按默认 nearest/PC=53 执行，窗口内只把 `fistp` 置于 RC=向零。**窗口内除该 `fistp` 外没有任何其他 x87/SSE/调用**（47/47 满足）；部分窗口内夹有整数指令。若按默认 nearest 执行，43 个非整数型站点会出现 1 或更多偏差（例：`(int)2.9`: 2 vs 3；`(int)(255*0.2+0.5)`: 51 vs 52；`(int)(0.5*255.0f)`: 127 vs 128），4 个 `sub_488070` 站点（`modf` 后的整数部分）正常范围内两者同值。 | 独立复建：`or sites 47 pairs 47 bad []`；宽度按 PE 字节 `width Counter({'qword': 39, 'dword': 8})`（`fp-width-audit.md`；旧 `pair-reconstruct.out` 按 `.lst` 文本给 41/6，已过期）。窗口检查：`windows.out` `TOTAL pairs 47 ... BAD []`。逐函数/EA 表见 §1.1；完整 save/or/set/fistp/restore 地址在 `fp-rounding/pair-cw.out`，本报告 Tsv 在 `pair-classification.tsv`。 |
 | **2. 真正“持久”的 x87 CW/MXCSR/fenv 改动在做什么？** | **[已核] 运行期持久项只有启动时的“PC=53 + 清 FP 状态字”**：`__cinit(1)` @0x4EDB57/59 → `__fpmath` 0x4E7F38（间接槽 `[0x52FDA0]=0x4E7F38`）→ `__setdefaultprecision` 0x4F2525 → `__controlfp_s(0,0x10000,0x30000)` @0x506F28 → `__control87` 0x510D62，把 x87 CW 的 PC 设为 **53 位**（结果 0x027F）；随后 `__fpmath` 的 `fnclex` @0x4E7F4D 清异常标志。**MXCSR 启动时不改**：`__control87` 的 MXCSR 掩码 `mask & 0x308031F` 在 `mask=0x30000` 时为 0，比较相等后跳过 `___set_fpsr_sse2`。其余所有 `fldcw` 都是：47 个 cast 窗口、CRT 数学 helper 的临时窗口（全部恢复）、错误/NaN 路径（恢复调用者 CW）。**业务函数里没有第二个持久 CW 站点；没有任何业务代码调用 fenv API。** | 启动链：`__cinit` 0x4EE174 `call dword ptr [0x52FDA0]`；`__fpmath` 0x4E7F48 call 0x4F2525；0x4F2528/0x4F252D push 0x30000/0x10000；`__control87` 0x510EE2 `and edi,0x308031F`；0x510F9F `cmp edx,esi`、0x510FA1 `jne`，相等时 0x510FA5 `jmp` 0x51105A（跳过 `___set_fpsr_sse2`）。展开 `fldcw` 94/16 函数（47 设置+47 恢复）、`fnstcw` 48/17（47 保存+0x4E82E8 的 mask 检查）；展开 `fldenv/fstenv/finit/fstcw` 全 0。collapsed：`fldcw 16`、`fnstcw 32`、`fnsave/frstor/fnclex` 各 2、`ldmxcsr 3`/`stmxcsr 19`；无 `fstcw/fldenv/fstenv/finit`。 |
 | **3. PC=53 是什么？PC=64 是什么？和 2^53 什么关系？** | **[已核] PC 是 x87 CW 位 8-9**：`00=24 位 significand`、`01=保留`、`10=53 位`、`11=64 位`。**53 是 binary64 的 significand 位数（52 个显式位 + 1 个隐含位）；2^53 只是其数值后果**（binary64 能连续精确表示整数的上界；通常说最大安全整数为 2^53-1）。**PC=64 是 x87 80-bit 格式的 64 位 significand，不是 2^64，也不是“double 能存的最大整数”**。PC=53 不会把指数变成 11 位；x87 仍用 15 位指数（80-bit 指数范围），这是 x87→double 的另一个偏差面。**在本二进制，PC=64 窗口在 collapsed CRT 数学 helper 内**：`start_11`（`or dx,0x300` @0x5061D0→fldcw @0x5061D9，恢复 @0x506237）、`__trandisp1/2`（0x4F2572/0x4F25D9 写 0x133F；本二进制 exp/fmod 表类型字节 `[table+0xE]=0x14/0x16`，不走 PC=53 分支）、`_ldexp`/`_frexp`/`_fabs`（写 0x133F）、`__ceil_default`/`__floor_default`（0x1B3F/0x173F）、**`__modf_default`（0x1F3F，fp-rounding 未列，本次补出）**。若忽略这些窗口，结果只在那些 helper 内由 64 位 significand 退化为 double 的 53 位；常见有限值上的差异通常很小，但**未做运行期 A/B，不能保证同值**；若把这些数学入口整体替换/转发 host helper，这些窗口随 guest 代码一起消失（PC=64 不再出现）。 | PC 编码与值：`0x027F`（PC=53/RC=nearest/mask 全 1）、`0x133F`（PC=64/nearest）、`0x1B3F`（PC=64/up）、`0x173F`（PC=64/down）、`0x1F3F`（PC=64/trunc）。常量字节：`0x530508=0x027F`、`0x55AD10=0x1B3F`、`0x55AF00=0x173F`、`0x55A3B0=0x1F3F`。表类型字节：`0x533ECA+0xE=0x14`、`0x52FE10+0xE=0x16`。 |
 | **4. 标准/文档接口能否逐个实现/转发 host helper？** | **[已核事实 + 选项]** AGE **没有** C 标准 `fenv.h`（`fesetround/fegetround/feclearexcept/...` 在 `.lst`/`.c` 均 0 命中）也没有公共 `_control87`/`_controlfp`/`_controlfp_s`/`_fpreset`/`_statusfp`/`_clearfp` 符号；只有 CRT 内部 `__control87`/`__controlfp_s`/`__ctrlfp`/`__load_CW`/`__statfp`/`__clrfp`/`__set_statfp`/`__setdefaultprecision` 等。标准数学入口（`__CI*`/`_ceil`/`_floor`/`_modf`/`_ldexp`/`_frexp`/`_fabs` 等）**可在 x87→double 下逐个替换/转发 host CRT helper**；但 host `long double` 在 win x64 与 macOS arm64 都是 8 字节，二者都无 80-bit x87；host libm 的 `sin/cos/exp/log/pow` 可能逐位不同（跨两个宿主也可能不同），且 `errno`/`_matherr`/signal/FP 异常标志不是 guest 语义。`__ftol2`/`__ftol2_sse` 是 MSVC 内部 ABI helper，不能用裸 host C cast 代替（但用户允许 UB 自定义/crash；至少用显式 helper 定义边界）。 | 数学入口调用计数（expanded/collapsed 直接调用）：`__CIsqrt` 35/0、`__CIsin` 15/0、`__CIcos` 11/0、`__CIlog` 13/0、`__CIatan` 11/0、`__CIexp` 7/0、`__CIpow` 4/0、`__CIfmod` 1/0、`_ceil` 4/0、`_floor` 21/0、`_modf` 2/0、`_ldexp` 1/0、`_frexp` 1/0、`_fabs` 0/4、`_sqrt` 0/3、`_exp` 0/1、`__ftol2_sse` 386/0、`__ftol2` 2/3。`math-callers.tsv` / `mathowners.py`。本机 arm64 实测：`sizeof(long double)=8, LDBL_MANT_DIG=53`；host cast 饱和/NaN→0：`(int)1e30=0x7fffffff`、`(int)NaN=0`。 |
@@ -31,7 +33,7 @@
 - **独立复建 47 对**（`pair_reconstruct.py`：每个 `or eax,0C00h` 向前找最近 `fnstcw`、向后找 `fldcw`/`fistp`/`fldcw`）：
   ```
   or sites 47 pairs 47 bad []
-  total width Counter({'dword': 41, 'qword': 6})
+  total width Counter({'qword': 39, 'dword': 8})   # 按 PE 字节（fp-width-audit.md）；旧脚本按 .lst 文本为 41/6，已过期
   ```
 - 函数分布（16 函数）：`sub_404610` 1、`sub_4081B0` 1、`sub_44A630` 1、`sub_462040` 1、`sub_4634B0` 1、`sub_466000` 1、`sub_4675A0` 1、`sub_46F2D0` 1、`sub_471180` 3、`sub_4734F0` 2、`sub_488070` 4、`sub_499DF0` 8、`sub_4B06D0` 1、`sub_4B5A30` 1、`sub_4C1EA0` 10、`sub_4C3290` 10 = **47**。
 - **保存/恢复槽**：47/47 的 restore `fldcw` 槽与 save `fnstcw` 槽相同（`pair-reconstruct.out` `CHK` 行、`pair-classification.tsv`）。
@@ -46,30 +48,30 @@
 
 #### 1.1.2 逐函数 / EA 对照 `.c`（转换类型、目标宽度）
 
-说明：`.c` 是 Hex-Rays 改写，**不能按 `.c` 的 `(__int64)` 判定目标宽度**。本二进制里很多 dword 站点 `.c` 仍显示 `(__int64)`（如 `sub_4081B0`、`sub_499DF0`、`sub_4C1EA0`），但机器码明确是 `fistp dword`；以机器宽度为准。下表的“源码表达式”为 `.c` + `.lst` 对照的 **[推断]**；“宽度/窗口”是 **[已核]**。
+说明：`.c` 是 Hex-Rays 改写，**不能按 `.c` 的 `(__int64)` 判定目标宽度**。2026-12-17 按 PE 字节复核（`fp-width-audit.md`）：旧稿所称“dword 站点 `.c` 仍显示 `(__int64)`”的例子（`sub_4081B0`、`sub_44A630`、`sub_499DF0`、`sub_4C1EA0` 等）实际都是 **qword** 站点（`DF /7`），`.c` 的 `(__int64)` 与机器一致；宽度判定仍**只以 PE 字节为准**（`DF /7`=qword、`DB /3`=dword）。`.lst` 的 `qword ptr` 限定符只在 6 行出现，不能用来计数——本二进制实际 **39 qword + 8 dword**。下表的“源码表达式”为 `.c` + `.lst` 对照的 **[推断]**；“宽度/窗口”是 **[已核]**。
 
 | 函数 | 对数 | `fistp` 目标 | 源码表达式 / 语义（[推断]） | `+0.5` | `fistp` EAs |
 |---|---:|---|---|---|---|
 | `sub_404610` | 1 | **int64** | `float v18`（`v18 = (double)a2/dbl_51DD10 * v11`，先 `fstp dword` 再 `fld`）；`.c: v16=(__int64)v18`；mixer 参数缩放 | 否 | `0x4046B5` |
-| `sub_4081B0` | 1 | int32 | `double a2`；`.c` 把 `(__int64)a2` 作实参，但机器是 `fistp dword`；给虚函数传 int 参数 | 否 | `0x408209` |
-| `sub_44A630` | 1 | int32 | `float v14 / dbl_525A40(≈√3)`；`.c` 写 `(__int64)` 但机器 dword；查表构造 | 否 | `0x44A6DE` |
+| `sub_4081B0` | 1 | **int64** | `double a2`；`.c` 把 `(__int64)a2` 作实参，机器是 `fistp qword`（`DF 7D F8`，consumer 读低 32 位）；给虚函数传 int 参数 | 否 | `0x408209` |
+| `sub_44A630` | 1 | **int64** | `float v14 / dbl_525A40(≈√3)`；`.c` 写 `(__int64)`，机器是 `fistp qword`（`DF 7D F4`）；查表构造 | 否 | `0x44A6DE` |
 | `sub_462040` | 1 | **int64** | `(double)(float * int) + 0.5`；`.c: *(_QWORD*)v158=(__int64)(v40+0.5)` | 是 | `0x462370` |
 | `sub_4634B0` | 1 | **int64** | `(double)(int * float) + 0.5`；`.c: (__int64)(v26+0.5)` | 是 | `0x4636BE` |
 | `sub_466000` | 1 | **int64** | `(double)(float * int) + 0.5`；`.c: (__int64)(v40+0.5)` | 是 | `0x466349` |
 | `sub_4675A0` | 1 | **int64** | `(double)(int * float) + 0.5`；`.c: (__int64)(v25+0.5)` | 是 | `0x4677A4` |
-| `sub_46F2D0` | 1 | int32 | `v27 * (double)(unsigned int field) + 0.5`；`.c: v65=(__int64)(v27*v28+0.5)`；机器 dword | 是 | `0x46F725` |
-| `sub_471180` | 3 | int32 | ① `(double)int201684 * float` ② `(double)int218584 * float + 0.5` ③ `(double)short / float + 0.5`（`.c: a3 += (int)(v58+0.5)`） | ①②/③: 否/是/是 | `0x4713F8`, `0x471457`, `0x4719A3` |
+| `sub_46F2D0` | 1 | **int64** | `v27 * (double)(unsigned int field) + 0.5`；`.c: v65=(__int64)(v27*v28+0.5)`；机器 `fistp qword`（`DF 7D A4`） | 是 | `0x46F725` |
+| `sub_471180` | 3 | **int32 ×2 + int64 ×1**（`0x4713F8`/`0x471457` dword；`0x4719A3` qword） | ① `(double)int201684 * float` ② `(double)int218584 * float + 0.5` ③ `(double)short / float + 0.5`（`.c: a3 += (int)(v58+0.5)`） | ①②/③: 否/是/是 | `0x4713F8`, `0x471457`, `0x4719A3` |
 | `sub_4734F0` | 2 | int32 | ① `(double)int201684 * float` ② `(double)int218584 * float + 0.5` | 否/是 | `0x473829`, `0x473894` |
 | `sub_488070` | 4 | int32 | `(int)Y`；`Y` 是 `modf` 后的整数部分（`Y = modf(...,&Y)`），同一循环两分支共 4 站；正常范围数值为整数 | 否 | `0x4881CF`, `0x4881EC`, `0x4882F6`, `0x488313` |
-| `sub_499DF0` | 8 | int32 | `(float * 255.0 + 0.5)`；`.c` 全部 `(__int64)`，机器全部 dword；颜色 0..1→0..255 | 是 | `0x499E41`, `0x499E82`, `0x499EC7`, `0x499F0A`, `0x499F6F`, `0x499FB5`, `0x499FF7`, `0x49A045` |
-| `sub_4B06D0` | 1 | int32 | `float * 255.0`（alpha 字节）；`.c: (__int64)(*(float*)&v383*255.0)`，机器 dword | 否 | `0x4B3F2C` |
+| `sub_499DF0` | 8 | **int64 ×8** | `(float * 255.0 + 0.5)`；`.c` 全部 `(__int64)`，机器全部 `fistp qword`（`DF /7`）；颜色 0..1→0..255 | 是 | `0x499E41`, `0x499E82`, `0x499EC7`, `0x499F0A`, `0x499F6F`, `0x499FB5`, `0x499FF7`, `0x49A045` |
+| `sub_4B06D0` | 1 | **int64** | `float * 255.0`（alpha 字节）；`.c: (__int64)(*(float*)&v383*255.0)`，机器 `fistp qword`（`DF BD 24 FF FF FF`） | 否 | `0x4B3F2C` |
 | `sub_4B5A30` | 1 | **int64** | `(double)(unsigned int)v4 * a2 / 1000.0`；`.c: this[2331]=(__int64)(...)` | 否 | `0x4B5A80` |
-| `sub_4C1EA0` | 10 | int32 | float 表达式 `* flt_52EBFC(255.0f)`；源类型 float，但 x87 以 PC=53 求值；`.c` 多处 `(__int64)`，机器 dword | 否 | `0x4C2087`, `0x4C20AF`, `0x4C20D3`, `0x4C20F4`, `0x4C2114`, `0x4C2134`, `0x4C21A0`, `0x4C21E4`, `0x4C220D`, `0x4C2235` |
-| `sub_4C3290` | 10 | int32 | 同上（同型颜色/缩放代码） | 否 | `0x4C3495`, `0x4C34BD`, `0x4C34E1`, `0x4C3502`, `0x4C3522`, `0x4C3542`, `0x4C35AE`, `0x4C35F2`, `0x4C361B`, `0x4C3643` |
+| `sub_4C1EA0` | 10 | **int64 ×10** | float 表达式 `* flt_52EBFC(255.0f)`；源类型 float，但 x87 以 PC=53 求值；`.c` 多处 `(__int64)`，机器 `fistp qword`（`DF /7`） | 否 | `0x4C2087`, `0x4C20AF`, `0x4C20D3`, `0x4C20F4`, `0x4C2114`, `0x4C2134`, `0x4C21A0`, `0x4C21E4`, `0x4C220D`, `0x4C2235` |
+| `sub_4C3290` | 10 | **int64 ×10** | 同上（同型颜色/缩放代码） | 否 | `0x4C3495`, `0x4C34BD`, `0x4C34E1`, `0x4C3502`, `0x4C3522`, `0x4C3542`, `0x4C35AE`, `0x4C35F2`, `0x4C361B`, `0x4C3643` |
 
 **统计**：
-- 16 函数、47 对；**41× int32（dword）+ 6× int64（qword）**；全部为**有符号**整数转换（源操作数里出现的 unsigned 字段是先用 `fild/fadd 2^32` 转成 double，再转 signed，不是 unsigned target）。
-- **16 个 `+0.5` 站点**（4 个 qword + 12 个 dword）；**31 个 plain**。plain 中 4 个是 `sub_488070` 的 `modf` 整数部分（正常范围与 nearest 同值）。
+- 16 函数、47 对；**8× int32（dword）+ 39× int64（qword）**（按 PE 字节，见 `fp-width-audit.md`）；全部为**有符号**整数转换（源操作数里出现的 unsigned 字段是先用 `fild/fadd 2^32` 转成 double，再转 signed，不是 unsigned target）。
+- **16 个 `+0.5` 站点**（14 个 qword + 2 个 dword）；**31 个 plain**（25 qword + 6 dword）。plain 中 4 个是 `sub_488070` 的 `modf` 整数部分（正常范围与 nearest 同值）。
 - 源类型：大多数为 double（float 实参/表达式被提升）；`sub_404610` 的源值先写回 **float**（`fstp dword`、`fstp dword [var_4]` 后 `fld dword`），`sub_44A630` 有 float 值，`sub_4C1EA0`/`sub_4C3290` 的表达式按 C++ 是 float 运算；但机器码在 PC=53 下用 x87（53-bit）算，**不应在 lowering 时强行把中间量降成 24-bit float**（除非原指令确实 `fstp dword`）。
 
 #### 1.1.3 若按“默认 nearest”执行会得到什么错值
@@ -86,6 +88,7 @@
 注意：
 - `+0.5` 站点（16 个）如果全局用 nearest，错误不只发生在“小数部分 ≥0.5”时；它把原本“先 +0.5 再截断”的语义变成“对 `x+0.5` 再 nearest”，会产生半整数/偶数舍入差异。`p=0.2` 是明确反例。
 - `sub_488070` 的 4 个站点在正常输入下 `Y` 已是整数，差异只在 NaN/Inf/越界（x86 `fistp` 不定值，C++ UB；用户已允许自定义/crash）——**但它们的源码类型仍是 truncating cast，不能把它们并入“全部 fistp 都是 nearest”**。
+- 宽度（PE 字节复核）：plain 31 = **25 qword + 6 dword**（39 qword + 8 dword 减去 16 个 `+0.5` 站点的 14+2）；上表示例对 int32/int64 两类宽度同样成立。
 - **不能把“所有 `fistp` 都降成 nearest”或“都降成截断”**；必须按站点语义。
 
 #### 1.1.4 三个非成对 `fistp` 与 `__ftol2` 的 nearest 初次取整
@@ -103,7 +106,7 @@
 - 其内部的 `fistp qword` 依赖默认 RC=nearest 做**初次取整**，再用残差修正到向零结果；因此**不能**把这一个 `fistp` 当普通“nearest cast”或“trunc cast”孤立 lowering。正确做法是**把 `__ftol2` 整体替换为转换 helper**（in-range 向零；NaN/越界按用户允许的自定义/crash 策略）；若坚持逐指令翻译，就必须保留“默认 nearest 初次取整 + `fild`/`fsubp` 修正”整段序列。
 - `__ftol2_sse`（0x4E82C0）用 `cvttsd2si eax, [esp]`，固定向零；`__ftol2_sse_excpt`@0x4E82E8 的 `fnstcw` 只是异常掩码检查（选择 `__ftol2_pentium4` 或 `__ftol2`），不是 cast pair。
 
-**（c）补充**：collapsed `__set_statfp` @0x505CF5 还有 1 个 `fistp dword [ebp+8]`，是 fenv 状态标志模拟（`fld xword [0x55B068]; fistp`），不是 C++ cast；若保留 CRT fenv helper，需要按状态操作识别它（见 §1.2）。展开/collapsed 的 `fistp` 总计 **52** = 47 pair + 3 非成对 + 2 collapsed（0x4E8305、0x505CF5）——后 2 个都不是普通 cast（2026-12-17 更正：原写“50”，为算术笔误；与 `instruction-census` 的 `fistp(50+2)` 对账：展开 50 + collapsed 2 = 52）。
+**（c）补充**：collapsed `__set_statfp` @0x505CF5 还有 1 个 `fistp dword [ebp+8]`，是 fenv 状态标志模拟（`fld xword [0x55B068]; fistp`），不是 C++ cast；若保留 CRT fenv helper，需要按状态操作识别它（见 §1.2）。展开/collapsed 的 `fistp` 总计 **52 = 40 qword + 12 dword**（展开 50 = 39 qword + 11 dword；collapsed 2 = 1 qword + 1 dword）= 47 pair（39 qword + 8 dword）+ 3 非成对（全 dword）+ 2 collapsed（`0x4E8305` `__ftol2` qword、`0x505CF5` `__set_statpf` dword）——后 2 个都不是普通 cast（2026-12-17 更正：原写“50”，为算术笔误；与 `instruction-census` 的 `fistp(50+2)` 对账：展开 50 + collapsed 2 = 52；宽度按 PE 字节，见 `fp-width-audit.md`）。
 
 ---
 
@@ -434,7 +437,7 @@ awk -F'\t' '$3=="fldcw"{n++} $3=="fnstcw"{m++} END{print n,m}' \
 python3 .tmp/redesign-verify/fp-persistent/pair_reconstruct.py > .tmp/redesign-verify/fp-persistent/pair-reconstruct.out
 head -5 .tmp/redesign-verify/fp-persistent/pair-reconstruct.out
 # or sites 47 pairs 47 bad []
-# total width Counter({'dword': 41, 'qword': 6})
+# total width Counter({'qword': 39, 'dword': 8})   ← PE 字节口径（fp-width-audit.md）；旧脚本按 .lst 文本仍会打 41/6（已过期）
 grep -c '^CHK' .tmp/redesign-verify/fp-persistent/pair-reconstruct.out
 # 47
 
@@ -444,10 +447,11 @@ tail -3 .tmp/redesign-verify/fp-persistent/windows.out
 # TOTAL pairs 47 distinct inner-op signatures 10
 # BAD []
 
-# 分类表（基于 .c + 机器宽度；生成脚本）
+# 分类表（基于 .c + PE 字节宽度；生成脚本）
 python3 .tmp/redesign-verify/fp-persistent/pair_class.py \
   > .tmp/redesign-verify/fp-persistent/pair-classification.tsv
-# 47 数据行；width qword 6 / dword 41；half 16 / plain 31
+# 47 数据行；width qword 39 / dword 8；half 16 / plain 31
+# ⚠ pair_class.py 的 width 列仍同源于 .lst 文本（旧值 41/6，已过期），需重生成；宽度以 fp-width-audit.md 为准
 
 # 关键 .c 对照命令（例）
 node tools/disasm.mjs --at --ea 0x4E6B20 --lines 18
@@ -531,7 +535,7 @@ python3 .tmp/redesign-verify/fp-persistent/dump.py 0x4FA18A 0x4FA2D4 xcptfilter
 
 - `extract_fn.py`：按函数提取 `.c`/`.lst` 段落（`fn_<fn>.txt`）
 - `pairctx.py` / `pair-classification.tsv`：47 pair 窗口上下文与分类（`pair_class.py`）
-- `pair_reconstruct.py` / `pair-reconstruct.out`：从 `.lst` 独立复建 47 对、宽度、槽
+- `pair_reconstruct.py` / `pair-reconstruct.out`：从 `.lst` 独立复建 47 对、宽度、槽（**`width` 读 `.lst` 操作数文本，2026-12-17 已证过期；宽度以 PE 字节审计 `fp-width-audit.md` 为准**）
 - `windows.py` / `windows.out`：set→restore 窗口内容检查
 - `cwsites.py` / `cw-sites-collapsed.tsv`；`cwsites_exp.py` / `cw-sites-expanded.tsv`
 - `fenv_list.py` / `fenv-list.out`：所有 CW/MXCSR 指令的上下文
@@ -554,4 +558,4 @@ python3 .tmp/redesign-verify/fp-persistent/dump.py 0x4FA18A 0x4FA2D4 xcptfilter
 
 ---
 
-**一句话给父级**：47 个 `or 0C00h` 序列是 MSVC 对 C/C++ 浮点→整数（int32 41 个、int64 6 个，全部向零；16 个源码先 `+0.5`）的 cast 样板，窗口内只有对应 `fistp` 使用临时 RC；真正持久的 fenv 只有启动 `__setdefaultprecision`→`__control87` 把 x87 PC 设为 53（0x027F）以及 `fnclex`，MXCSR 启动不写，业务没有持久 CW/MXCSR；PC=53 是 53 位 significand（不是 2^53 本身），PC=64 是 64 位 significand、只出现在 collapsed CRT 数学 helper（含本次补出的 `__modf_default`）；在 x87→double 下可把标准数学入口替换/转发 host helper、把 47 pair/3 nearest/`__ftol2*` 作为必须识别的 idiom，M1 替换方案不需要 per-thread CW/MXCSR（保留 guest 数学代码则需要）；FP/fenv 部分粗估约 10–20 人日（若保留并模拟 guest x87/SSE 数学代码再追加约 15–35 人日），均不含 SEH 成本。
+**一句话给父级**：47 个 `or 0C00h` 序列是 MSVC 对 C/C++ 浮点→整数（int32 8 个、int64 39 个，全部向零；16 个源码先 `+0.5`）的 cast 样板，窗口内只有对应 `fistp` 使用临时 RC；真正持久的 fenv 只有启动 `__setdefaultprecision`→`__control87` 把 x87 PC 设为 53（0x027F）以及 `fnclex`，MXCSR 启动不写，业务没有持久 CW/MXCSR；PC=53 是 53 位 significand（不是 2^53 本身），PC=64 是 64 位 significand、只出现在 collapsed CRT 数学 helper（含本次补出的 `__modf_default`）；在 x87→double 下可把标准数学入口替换/转发 host helper、把 47 pair/3 nearest/`__ftol2*` 作为必须识别的 idiom，M1 替换方案不需要 per-thread CW/MXCSR（保留 guest 数学代码则需要）；FP/fenv 部分粗估约 10–20 人日（若保留并模拟 guest x87/SSE 数学代码再追加约 15–35 人日），均不含 SEH 成本。

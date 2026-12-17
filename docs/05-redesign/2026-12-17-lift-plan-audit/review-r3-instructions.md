@@ -1,6 +1,8 @@
 # review-r3-instructions —— 目标代码指令形态 + C++ 生成可行性核实
 
 > 注：报告中的一次性分析脚本、工作上下文与生成物是 2026-12-17 的临时验证资料，未入库；相关路径仅记录当时使用位置。
+>
+> **2026-12-17 FP 宽度更正（依据 `../2026-12-17-lift-verification/fp-width-audit.md`）**：`fistp` 宽度按 PE 字节为展开 50 = **39 qword + 11 dword**（旧 `fistp: qword 6 · 其他 44` 是按 `.lst` 文本限定符计数，仅 6 行带 `qword ptr`）；47 对 = 39 qword + 8 dword；3 个非成对全 dword；collapsed 2 = 1 qword + 1 dword（`__ftol2` qword、`__set_statpf` dword），合计 52 = 40 qword + 12 dword。宽度以 PE 字节 `DF /7`=qword、`DB /3`=dword 为准；结论方向不变。
 
 - 日期：2026-12-17（win32，`E:\Projects\amayui-re`，只读）
 - 目标输入：
@@ -153,7 +155,7 @@ python docs/05-redesign/2026-12-17-lift-plan-audit/tools/14-collapsed-specific.p
   - `fld`: dword 1792 · qword 6 · tbyte 4 · st(i) 543 · 其他栈/内存 1888 · symbol 286
   - `fstp`: dword 1209 · qword 40 · tbyte 4 · st(i) 630 · 其他栈/内存 2854
   - `fst`: dword 1012 · qword 4；`fild`: dword 244 · 其他 686；
-  - `fistp`: qword 6 · 其他 44。
+  - `fistp`（按 PE 字节复核）：qword **39** · dword **11**（展开 50；旧 `qword 6 · 其他 44` 是按 `.lst` 文本限定符，仅 6 行带 `qword ptr`；见 `../2026-12-17-lift-verification/fp-width-audit.md`）。
 - **80 位扩展精度依赖（静态判据，[已核] 计数 / [待核] 运行期影响）**：
   - AGE：`含 x87 算术+落 4/8 字节内存` = **200 functions**；`x87 算术≥2 且落内存（候选扩展精度中间值）` = **177 functions**；
     `x87 算术+比较` = 54 functions。
@@ -163,7 +165,7 @@ python docs/05-redesign/2026-12-17-lift-plan-audit/tools/14-collapsed-specific.p
   - `.c` 里出现的 `long double`（如 `sub_4C8D00` 返回 `long double`）是 Hex-Rays 对 x87 `st0` 的推断，不代表 10 字节存储；
     真正的长生命周期/内存对象是 4/8 字节（`fld/fstp` 宽度见上）。
 - 控制字读写：
-  - AGE 94 条 `fldcw`/16 函数**全部**是 `fnstcw; movzx; or eax,0C00h; mov; fldcw; fistp; fldcw`（或同型）的 float→int64 截断序列
+  - AGE 94 条 `fldcw`/16 函数**全部**是 `fnstcw; movzx; or eax,0C00h; mov; fldcw; fistp; fldcw`（或同型）的 float→int32/int64 截断序列（47 对 = 39 qword + 8 dword）
     （92 条在 12 条窗口内直接命中 `fnstcw+or 0C00h`；其余 2 条 0x4636D1 / 0x4677B7 为同型长窗口，如 0x46367C `fnstcw` → 0x4636D1 `fldcw` → `fistp qword`）。
     ⇒ 展开代码没有“用户改精度/舍入模式”的 `fldcw`，只有编译器生成的截断（RC=11）。
   - 展开 AGE 里 `call/jmp` 到 `control87/controlfp/statusfp/clearfp/fpreset` 等 fenv 例程 = **0**（`09-fenv.mjs`）。

@@ -4,6 +4,8 @@
 > （macOS arm64，`main`，HEAD `75ba08b7`）。只写本文件（以及本文件所在 `.tmp` 目录），
 > 未改任何 tracked 文件、未改其它报告、未构建产品、未跑全量测试/ctest、未 commit、未起子代理。
 > 本报告的时间：2026-12-17（Asia/Shanghai）；所有“本次读数”均为该日复跑。
+>
+> **2026-12-17 FP 宽度更正（依据 `fp-width-audit.md`）**：`fistp` 宽度按 PE 字节为 47 对 = **39 qword + 8 dword**（旧转述 OBS 的“fistp qword 6”是按 `.lst` 文本限定符的旧值，仅 6 行带 `qword ptr`）；展开 50 = 39 qword + 11 dword，collapsed 2 = 1 qword + 1 dword，合计 52 = 40 qword + 12 dword；3 个非成对全 dword。宽度以 PE 字节 `DF /7`=qword、`DB /3`=dword 为准；consumer 的 32/8 位读取不能反推宽度。
 > 标签：`[已核]` = 本次独立读到/机械复核；`[推断]` = 由已核事实推出；`[待核]` = 本次未核到。
 >
 > 复核输入：`.tmp/redesign-verify/` 下 stack-arena、seh-bridge、startup-loading、threads、
@@ -245,7 +247,7 @@ PY
   - `start_11`：0x5061D0 `or dx,0x300`、0x5061D9 `fldcw [esp]`；0x506237 还原。
   - `__trandisp1/2`：0x4F2572 / 0x4F25D9 `fldcw [ebp-0xA2]`（表中 `bx=0x133F`）。
   - 业务调用点：`_ldexp` @ `0x4D925F`（`call _ldexp`）；`__CIfmod` @ `0x430C0F`（`call __CIfmod`）— 本次 `.lst` 复读吻合。
-- `OBS` 的“fild qword 0 / fistp qword 6”也是展开 only；collapsed `__ftol2` 有 1 `fild qword` + 1 `fistp qword`（fp-rounding）；`tbyte` 32（14 expanded + 18 collapsed xword）。
+- `OBS` 的“fild qword 0”是展开 only；“fistp qword 6”与 PE 字节不符（那是 `.lst` 只打印 6 行 `qword ptr` 的结果）——PE 字节审计（`fp-width-audit.md`）为 47 对 **39 qword + 8 dword**、展开 50 = **39 qword + 11 dword**；collapsed `__ftol2` 有 1 `fild qword` + 1 `fistp qword`；`tbyte` 32（14 expanded + 18 collapsed xword）。
 - `OBS` 的 47 个截断站本身正确；但“全 `.text`/PC 从不改”被 collapsed 的 PC=64 窗口反证（start_11/\_\_trandisp/\_ldexp/\_frexp/\_fabs/\_\_ceil_default/\_\_floor_default）。这说明 OBS 的“PC 固定 53”是 **expanded-only** 陈述。
 
 **与用户裁决的关系**

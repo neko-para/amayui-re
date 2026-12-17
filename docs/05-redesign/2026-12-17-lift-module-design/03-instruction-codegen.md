@@ -56,14 +56,14 @@
 | 输入 | 提供方 | 用途 | 备注 |
 |---|---|---|---|
 | PE 节/原始字节、入口/函数边界、符号名 hints | 01/02、PE | 构建期解码与目标识别 | `.lst`/`.c` 只作线索；**不**从 `.c` 取语义/签名 |
-| 函数表、`GuestAbi`/`AbiId`/`GuestParam`/`ReturnDesc`/`CallSiteAbi`/`HostTypeSpec`、`GuestCallFrame`/`GuestRetBuf`/`InvokerFn`、多签名单、间接目标解析 | 02 | 函数签名/参数位置/返回类/调用、flags helper 注释 | 03 不重推 ABI；02 的 canonical 术语是 `GuestAbi`/`AbiId`（不是 `FunctionAbi`/`AbiVariantId`），03 的 `CallPlan` 是生成期内部计划（§3.8） |
+| 函数表、`GuestAbi`/`AbiId`/`GuestParam`/`ReturnDesc`/`CallSiteAbi`/`HostTypeSpec`、`GuestCallFrame`/`GuestRetBuf`/`InvokerFn`、T0–T5 分类、`T4Approval`（默认空）、通用 Codegen facts、`host-varargs` 标记、多签名单、间接目标解析 | 02 | 函数签名/参数位置/返回类/调用、flags helper 注释、ABI/tag 与 T4 审批 | 03 不重推 ABI；02 的 canonical 术语是 `GuestAbi`/`AbiId`（不是 `FunctionAbi`/`AbiVariantId`），03 的 `CallPlan` 是生成期内部计划（§3.8）；T4 仅批准站点（A33） |
 | 内存/原子/bulk helper、fault 分类与检查策略（Mode） | 04 | 生成代码的访存/x86 原子/`mem::*` | 03 只发调用；Full 默认显式检查、Stage0 可 trap/terminate（A19） |
 | `FramePlan`（frame 存储、稳定 handle、动态栈、对齐、参数物化） | 05 | 帧/prologue/epilogue/alloca；也是 03 `AbiFacts.stack_base_model` 的输入 | 主方案 host 栈在 arena；fallback 形态由 05 给 |
 | `EhEmitPlan`（Stage 0 保/弃区块、SEH4 cleanup、完整 EH landing pad/funclet，含 prologue/epilogue 规格） | 06 | 结构处理与生成属性 | 03 生成帧 shape；06 负责语义/保弃/route（A17、H4/L4） |
 | 故障记录/终止 API（`FaultRecord`/`FaultSiteDesc`/`GuestStateSnapshot`/`state_thunk`、`fault_bridge_raise`/`terminate_guest_fault`） | 07 | trap、故障点、15 字段快照 | 03 生成 site/state thunk；07 消费；05 提供栈界/派生 SP（A5） |
 | FP/x87/SSE/MMX helper 合同、`MathEntry`/`FpPlan` | 09 | 生成代码的浮点/向量语义 | 含 M1/M2 选择；helper 名以 09 为准（`fp_*`/`x87_*`/`packed_*`） |
-| RTTI/CRT/STL 函数接口与替换清单、`CrtManifest`/`CrtEntry`/`CrtCallRequirement`/`CrtCallOverride` | 08/11 | 被替换函数仍是 host 函数；03 按 route 发 body/host call/终止桩 | 11 的 route 真源；03 不重复 route；语义归 08/11（A31） |
-| shim/COM/回调签名 | 10 | 调用点目标解析 | 03 只按 02 的调用描述发 host call |
+| RTTI/CRT/STL 函数接口与替换清单、`CrtManifest`/`CrtEntry`/`CrtCallRequirement`/`CrtCallOverride`、`host-varargs` 标记 | 08/11 | 被替换函数仍是 host 函数；03 按 route 发 body/host call/终止桩；host-varargs R/F 可走 host `...` | 11 的 route 真源；03 不重复 route；语义归 08/11（A31） |
+| shim/COM/回调签名、`wsprintfA` 等 host-owned 入口的 host C++ 变参声明 | 10 | 调用点目标解析；68 点/arity 0–7（均 static direct/IAT） | 03 只按 02/10 的调用描述发 host call；host-varargs 不走 guest `arg_area`（A7） |
 | 构建 Mode（`stage0`/`full`）、检查策略、编译/分片/诊断出口码 | 12 | 产物与构建 | Stage0 生成 TU 关闭 host C++ EH（B8）；S0-6B 为显式子配置；Full 不得 `-fno-exceptions` |
 
 **输出**：每个 guest 函数一份低层 C++ 定义（或整模块分片）、生成头、结构化清单/诊断（EA、函数、失败码/原因）、helper 调用点表、生成期自检读数；以及给 02 的 **`AbiFacts`**（§4.1）和给 07 的 **`FaultSiteDesc`/`GuestStateSnapshot`/`state_thunk`/host PC→guest EA 表**（§4.1；Stage0 可按 Mode 省略 state thunk，但类型/接口保留）。清单/分片的具体文件落点由 12 决定。**本模块不产出运行时解码器**。
@@ -232,7 +232,7 @@ enum class InsnRole : uint8_t {
 
 ### 2.8 要求的元数据（输入/输出）
 
-- **输入（提供方）**：模块/节/PE 哈希与入口；函数入口/名字/边界/取址；chunk/funclet/handler 入口及父函数（02/06）；`GuestAbi`/`AbiId`/`CallSiteAbi`/`HostTypeSpec`/`ReturnDesc`/`Cleanup`/`GuestCallFrame`/`GuestRetBuf`/`InvokerFn`（02）；FuncInfo/TryBlockMap/HandlerType/UnwindMap 的解析结果、Stage 0 保/弃 plan、状态槽/handler cleanup 依赖、`EhEmitPlan`/prologue 规格（06）；`FramePlan`（05）；helper 原型/`MemCheck`/Mode（04）、`MathEntry`/FP helper（09）、`CrtManifest`/`CrtEntry`/`CrtCallRequirement`/`CrtCallOverride`（11）、shim 签名（10）；CPU 特性/CPUID 值（01）；`stage0|full`、`T-FP/T-EH`、平台编译合同（12）。
+- **输入（提供方）**：模块/节/PE 哈希与入口；函数入口/名字/边界/取址；chunk/funclet/handler 入口及父函数（02/06）；`GuestAbi`/`AbiId`/`CallSiteAbi`/`HostTypeSpec`/`ReturnDesc`/`Cleanup`/`GuestCallFrame`/`GuestRetBuf`/`InvokerFn`、T0–T5/`T4Approval`/`host-varargs` 标记、通用 Codegen facts（02）；FuncInfo/TryBlockMap/HandlerType/UnwindMap 的解析结果、Stage 0 保/弃 plan、状态槽/handler cleanup 依赖、`EhEmitPlan`/prologue 规格（06）；`FramePlan`（05）；helper 原型/`MemCheck`/Mode（04）、`MathEntry`/FP helper（09）、`CrtManifest`/`CrtEntry`/`CrtCallRequirement`/`CrtCallOverride`（11；含 `host-varargs` 标记）、shim 签名（10；含 `wsprintfA` host C++ 变参声明）；CPU 特性/CPUID 值（01）；`stage0|full`、`T-FP/T-EH`、平台编译合同（12）。
 - **输出（03 提供）**：`AbiFacts`（§4.1，给 02）；`FaultSiteDesc`/`GuestStateSnapshot`/`state_thunk`/host PC→guest EA 表（§4.1，给 07；Stage0 可按 Mode 省略 state thunk）；生成清单/覆盖/结构/帧/flags/ABI 自检读数（给 12/07/02）。
 - `stack_base_model` 由 03 的帧分析 + 05 `FramePlan` 共同产生，`frame_unknown` 显式（§4.1）；02 消费 03 的 `AbiFacts`，03 不自行猜帧基址。
 
@@ -244,6 +244,14 @@ enum class InsnRole : uint8_t {
 - **产物**：生成头（类型/helper 声明/函数声明）、生成源（函数定义）、生成清单（§4）。分片/文件组织/是否多 TU 由 12；生成源必须满足：无平台条件编译、无宿主标准库容器、无宿主指针进 guest 值。
 - **确定性**：输入相同 → 输出逐字节确定；排序按 EA/名字；不依赖 hash 容器迭代顺序。
 - **可编译性**：只依赖语言核心 + runtime helper 头；Stage 0 不依赖 host C++ EH 语义（宿主展开表是否生成由 12/工具链定）；完整集由 06 决定是否启用 host EH/RTTI 语义。具体标准/选项（`-ffp-contract=off`、禁 fast-math、`/EH`、LTO 等）由 12 定，且必须满足 §3.12 的约束。
+
+### 3.1.1 生成器边界与 identity-aware 例外（硬不变量）
+
+- **阶段分离**：**设计/分析阶段**可以人工分析 guest 代码以决定支持哪些形态（例如识别某 `fldcw` 簇、某 alloca 站、某 varargs 入口）；**生成阶段**只消费 02 的通用 ABI facts/函数表/**Codegen facts**（通用分析输出，不是按名字的人工结论）、03 Pass A 的通用解码/CFG/栈分析、10/11 的外部契约/catalog/manifest、01 的模块根/函数表数据和显式批准清单。生成器**不得按函数名/EA 选择 ABI、arity、FP 宽度或行为**（禁止“人工分析 `sub_abc` 是 ABI2 → 生成 ABI2”；`sub_4D3DA0`/`wsprintfA` 只作例子/数据来源，不写成生成器 `if (ea==...)`）。
+- **允许的 identity-aware 来源（穷举）**：① 外部 PE import/export/shim/CRT 契约（10 `ShimCatalog`/import 契约、11 `CrtManifest`/`CrtEntry`）；② 模块根/函数表数据（01/02 通用分析输出）；③ 显式批准/覆盖清单（`T4Approval` 等，带 site/EA/owner/reason/evidence/abi_id）；④ 诊断/日志的 site EA（不驱动 ABI/行为）。除此之外，生成的 ABI/行为选择不得以函数/调用点 EA 或名字为条件。
+- **host-varargs**：`wsprintfA` 的目标身份来自 10 `ShimCatalog`/import 契约；**每个调用点的 vararg 槽数由通用栈/CFG 分析产生**，不能硬编码 68 点的 arity；guest 自定义 varargs 的 `arg_area` 同样由通用分析产生。68 点/arity 分布只是当前语料诊断事实，不是生成器表。
+- **T3/T4**：T3 查表/typed trampoline 依据 entry 的通用 ABI facts/兼容集合（`expected_abi`/tag），不按目标函数名或“AI 记忆”；T4 仅显式 `T4Approval` 清单。
+- **生成物不变量**：生成代码不得含 per-EA 的 ABI/行为分支（除诊断/外部契约）；不得以 guest 函数/调用点 EA 为条件选择 ABI、arity、FP 宽度或实现路径；生成器里不写 `if (ea == ...)`。外部契约的选择必须来自 10/11 catalog/manifest 的**表项**，而不是按 EA 的生成器特判。违反即 `prohibited_ea_abi_branch`（§5.1）并拒绝生成。
 
 ### 3.2 函数形状
 
@@ -403,41 +411,65 @@ int  compare(g32 a, g32 b, std::size_t n);
 **`CallPlan` 形状**（**03 的生成期内部计划**，消费 02 的 `GuestAbi`/`AbiId`/`CallSiteAbi`/`HostTypeSpec`/`ReturnDesc`/`GuestCallFrame`/`GuestRetBuf`/`InvokerFn`；02 不再提供 `CallPlan`/`ArgSource`/`ReturnPlan`/`AbiVariantId` 这些类型）：
 
 ```cpp
-// 03 内部；A7（RESOLUTIONS）
+// 03 内部；A7/A33（RESOLUTIONS）
+enum class VarargsKind : uint8_t { None, GuestArgArea, HostVarargs };
+enum class ResolutionClass : uint8_t { T0, T1, T2, T3, T4, T5 }; // 02 的 rclass；T4 需批准
+enum class IatFold : uint8_t { None, DirectMem, RegThrough }; // T1 两种静态 IAT 形态
+
 struct CallPlan {
-  enum Kind { Direct, IndirectTable, Shim, Tail, FallbackGeneric } kind;
+  enum Kind { DirectTyped, TypedTrampoline, ApprovedT4Invoker, TrapT5, ShimDirect, Tail } kind;
   g32 callee_ea;          // 直接/尾跳目标；间接时为目标句柄表达式由 03 求值
   AbiId abi_id;           // 02 的 AbiId；03 内部曾称 AbiVariantId，不再作为跨模块类型
   const GuestAbi* abi;    // 02 的 canonical ABI（参数/返回/cleanup/varargs/写集）
   const CallSiteAbi* site; // 02 的调用点事实（provided/return_consumed/varargs）
+  ResolutionClass rclass; // 02 的 T0..T5；03 不重分类
+  IatFold iat_fold;       // T1：DirectMem=`call [IAT]`；RegThrough=`mov reg,[IAT]; call reg`（数据流已证明）
+  bool t4_approved; T4ApprovalId t4_approval; // 仅 T4；默认空/不批准（A33）
   vector<ArgSource> args; // 03 内部：由 02 CallShape.provided + Pass A 栈/CFG 值构造
-  ReturnPlan ret;         // 03 内部：由 02 ReturnDesc 派生（not a 02 type）
+  ReturnPlan ret;         // 03 内部：由 02 ReturnDesc 派生；varargs_kind 原样带入
   bool may_throw;         // 06 的语义
   bool callee_pops;       // 仅作分析（02 Cleanup）；不生成 guest 栈清理
-  bool uses_arg_area;     // 02 GuestAbi.arg_area_mode / varargs
-  g32 arg_area;           // 02 的 g32 arg_area（guest 参数块）；0 = 未物化
+  VarargsKind varargs_kind; // 区分 guest arg_area 与 host varargs
+  // GuestArgArea（guest 自定义 varargs / T 的 CRT varargs）：
+  g32 arg_area;           // 02 的 g32 arg_area（guest 32 位参数块）；0 = 未物化
   bool has_slot_count; u32 slot_count; // 仅当 02/10/11 接口显式需要长度时
+  // HostVarargs（host-owned 入口，如 wsprintfA；A7 例外）：
+  vector<ArgSource> host_varargs; // ArgSource.kind=HostU32Slot；每项是一个 guest 4 字节栈槽
+  u32 host_vararg_words;          // 传入的 host u32 实参个数 = guest 4 字节槽数
+  bool host_varargs_direct;       // 当前 wsprintfA 68 点均为 T1 direct/IAT；不可套固定 InvokerFn
 };
 ```
+`ArgSource` 增加 `kind = Reg | GuestStack | GuestArgArea | HostU32Slot`；`ReturnPlan` 携带 `varargs_kind`，但返回类/位置仍由 02 `ReturnDesc` 派生（host-varargs 不改变返回类）。`T4Approval` 由 02 提供（§4.1；字段按 A33，默认空表）。
 
 生成：
 
 ```cpp
-// 直接、已知变体（02 HostTypeSpec 的 typed host 签名）：
+// T0/T1：02 HostTypeSpec 的 typed host 签名；T1 静态 IAT/import 直接绑定
+//   T1a `call [IAT]` / T1b `mov reg,[IAT]; call reg`（唯一来源+IAT+仅 call target）
+//   ⇒ 直接 host 函数调用；不生成 IAT load/lookup_fn32/invoker 中转，不把合成 guest_fn32 当调用中转
 g32 r = lift_fn_target(args...);             // host ABI typed call
-// 间接、变体已知：02 的函数表/tag 校验；typed trampoline 或 type-erased
-// GuestCallFrame + InvokerFn（void(*)(const void*, const GuestCallFrame*, GuestRetBuf*)）
-g32 r = /* 通过 02 的 GuestCallFrame + InvokerFn + GuestRetBuf 调用 */;
-// 无法类型化或 T4 fallback：02 的 GuestCallFrame/InvokerFn；03 不在生成源里 cast void*
+// T2/T3：运行期查表 + expected ABI 校验的 typed trampoline；tag/ABI 不匹配 → trap/abort
+// （若 expected ABI 不存在 → T5/trap/abort；⛔ 不自动降级 T4）
+g32 r = /* 02 typed trampoline（tag==expected_abi）*/;
+// T4：仅对已批准的 T4Approval 站点生成；构建期清单未批准 ⇒ 生成期失败
+GuestRetBuf ret; GuestCallFrame frame = /* 由 site 的 provided_locations/arg_area 构造 */;
+g32 r = /* invoker(host_fn, &frame, &ret) */; // 仅 ApprovedT4Invoker
+// T5 / 未批准 T4：不生成 T4；运行期 abi_mismatch/表 miss → 03 local wrapper → 07 trap
+// host-varargs T1（wsprintfA 等 host-owned 入口）：直接 host C++ 变参调用（无 per-arity wrapper）
+g32 r = /* host 入口(固定参数..., (u32)guest_slot0, (u32)guest_slot1, ...) */;
 ```
 
+
 - **参数读取**：guest 栈槽/寄存器来源由 02 的 `CallSiteAbi.shape.provided` 与 Pass A 的栈/CFG 数据给出；03 把值整理成 02 `HostTypeSpec` 的 host 参数或 `GuestCallFrame`。03 不把 `push` 序列当 guest 栈。参数表达式中的副作用必须保序；只有纯参数物化的栈写被删。
-- **varargs/`va_list`（A7/H8）**：guest `va_list` 是 32 位 guest 指针（指向连续 32 位槽）；host `...`/host `va_list` 不用于 guest 变参，**也不使用按值 host 聚合/`VarArgSpan`**。统一用 02 的 **`g32 arg_area`**（指向 guest 32 位参数块；`GuestCallFrame.arg_area` 一致）+ **可选的显式标量 `u32 slot_count`**（仅当 10/11/02 的接口明确需要长度）。固定/变参栈槽、byval 复制、取地址参数和 `va_start` 的布局按 02 §3.3/§4.1；03 生成参数块写入（经 05/04）并传 guest handle。`wsprintfA`/`_sprintf_s` 等由 10/11 的签名与参数读取合同处理。
+- **T0–T5 与 T4 审批（A33）**：03 只按 02 的 `rclass`/`expected_abi` 生成，不自行把 T2/T3 降级 T4。T1 的静态 IAT/import 槽被改写/目标变更时按 02 的规则重分类（有 expected ABI → T3 typed trampoline；无 → T5/trap）；**T2/T3 运行期 tag/ABI 不匹配**：有 expected ABI → T3 typed trampoline 校验（不匹配 trap/abort），无 expected ABI → T5/trap/abort。T3 的查表/兼容性依据 entry 的通用 ABI facts/兼容集合，不按目标函数名或“AI 记忆”。**T4 仅对构建期 `T4Approval` 清单中的 site 生成**（`site_ea`/`function_ea`/owner/`reason`/`evidence`/`abi_id`；默认清单为空）；未批准 T4 站点 → 生成期 `t4_unapproved`（12 也 fail/report）；T4 只用 `GuestCallFrame`+`InvokerFn`，不靠“未知 ABI 兜底”。
+- **varargs/`va_list`（A7/H8，guest 侧）**：guest 自定义 varargs（6 个函数）与 T 的 CRT varargs 继续按 `ArgAreaMode::InMemory` 物化 **`g32 arg_area`**（指向 guest 32 位参数块；与 `GuestCallFrame.arg_area` 一致）+ **可选显式 `u32 slot_count`**；guest `va_list` 是 32 位 guest 指针。**不使用 host `...`/host `va_list` 冒充 guest varargs，也不使用按值 host 聚合/`VarArgSpan`**。固定/变参栈槽、byval 复制、取地址参数和 `va_start` 的布局按 02 §3.3/§4.1；03 生成参数块写入（经 05/04）并传 guest handle。CRT 的 T 路线按此；若 11 把 `_sprintf_s`/`_printf` 改 R/F，则它们按 host-varargs 例外（见下）。
+- **T1 静态 IAT 直接折叠（用户补充）**：T1 覆盖两种形态：① `call [IAT]`；② `mov reg,[IAT]; call reg`（Pass A 数据流证明该寄存器唯一来源是 IAT、只作 call target）。二者都**直接生成 host 函数调用**；**不得**生成 IAT load → `lookup_fn32` → invoker 链，也不把合成 `guest_fn32` 当作调用中转。IAT 槽/合成值只用于 **guest-visible 数据读/取址/未被折叠的未知间接调用**；若所有 IAT 使用都静态折叠且无数据读，则**不物化合成值/IAT 写入**。函数表项只为真正 address-taken/未知间接调用需要（T2/T3/批准的 T4/T5）。若该寄存器还有数据用途/逃逸：call 仍可折叠直调，值只作数据；无法证明时才保留动态路径（T3/T5，按 A33，无默认 T4）。IAT 绑定/合成值的物化由 01/02 按需决定，03 不改写 IAT；12 校验直接调用形状。
+- **host-owned varargs 例外（A7/A24）**：`wsprintfA` 等由 10/11 自己实现的 host 入口可直接是 **host C++ 变参函数**；生成调用点把每个 guest **4 字节栈槽**作为一个 host **`u32`** 实参（64-bit/double 占两槽），**不走 guest `arg_area`/guest `va_list`，不生成 per-arity wrapper**。`wsprintfA` 本版 **68 点（61 direct + 7 IAT）**，arity 0–7（0:16、1:31、2:17、3:2、4:1、7:1），**全部是静态 direct/IAT**，按 T1 直接调用；**每点 vararg 槽数由该点通用栈/CFG 分析产生**，68 点/arity 分布只是诊断事实，不是生成器表；IAT 槽/合成 `guest_fn32` 由 01/02 按需物化（仅 guest 数据读/取址/未知间接需要；全部 IAT 使用折叠且无数据读则不物化/不写 IAT），03 不改写 IAT。函数表标 **`host-varargs`**，**不能套固定 `InvokerFn`**；若未来出现非 direct/IAT 的 host-varargs 目标，03 不自行造 frame/invoker，按 02/10 的新接口或 T5/trap/abort 处理。host-varargs 调用的 `CallPlan.varargs_kind=HostVarargs`，`ArgSource.kind=HostU32Slot`；返回类仍按 02 `ReturnDesc`。
 - **sret/聚合**：按 02 选择（显式 `g32 sret` 参数或 host 返回 + 写回）；byval 聚合走 `arg_area` 的 guest 内存，不按值 host 聚合；03 不假设 host 聚合返回等于 guest 聚合内存布局。
-- **返回**：按 02 `ReturnDesc` 派生 03 的 `ReturnPlan`（如 EDX:EAX 组合成 `uint64_t`、ST0 值作为 `double`、sret 写 guest 缓冲）；`ret n` 的 guest 栈清理不发射。
+- **返回**：按 02 `ReturnDesc` 派生 03 的 `ReturnPlan`（如 EDX:EAX 组合成 `uint64_t`、ST0 值作为 `double`、sret 写 guest 缓冲）；`ReturnPlan.varargs_kind` 区分 `GuestArgArea`/`HostVarargs`，但 host-varargs 不改变返回类/位置；`ret n` 的 guest 栈清理不发射。
 - **11 route 消费（A31）**：03 消费 11 的 `CrtManifest`/`CrtEntry`/`CrtCallRequirement`/`CrtCallOverride` 作为 route 真源；T 生成 guest body，R/F/S 发 host call/helper，Abort 发 07/06 终止桩（见 §3.11）；route 真源不复制进 03。`CrtEntry.host_signature` 必须与 02 `GuestAbi`/`HostTypeSpec` 一致。
 - **尾跳**：`jmp` 到已知 guest 函数入口且 ABI 变体兼容 → 尽量 `return callee(args)` 以便编译器尾调用；若 12 平台不支持保证尾调用或变体不兼容 → 普通 call+return（语义正确，栈用量可能增长；见风险）。**不能**因省栈就猜 ABI；不能对未知变体作函数指针强转。
-- **间接调用/间接跳转**：02 的函数表/ABI tag 校验；运行期 miss → 03 local wrapper → 07 trap（不调用宿主地址、不把 guest handle 直接当 host 指针）。返回地址/续延不是 guest 函数入口；没有派发表/trampoline（旧模型）。
+- **间接调用/间接跳转**：02 的函数表/ABI tag 校验；T2/T3 的 tag/ABI 不匹配只走 T3 typed trampoline 或 T5/trap/abort，**不降级 T4**；T4 只对已批准站点构 `GuestCallFrame`；host-varargs 入口不可套固定 `InvokerFn`。运行期 miss → 03 local wrapper → 07 trap（不调用宿主地址、不把 guest handle 直接当 host 指针）。返回地址/续延不是 guest 函数入口；没有派发表/trampoline（旧模型）。
 - **回调/shim**：shim 是真正 host call；回调 guest 经 02 的函数表 + 06/05 的回调栈约束；03 只按 02 的签名发调用，不建 trampoline。
 - **函数身份/优化**：生成函数的地址必须稳定可被 02 的函数表引用；不因内联而丢失定义。12 若允许跨函数优化，须保留函数入口符号/表项与 EH/fault 所需映射。
 
@@ -468,12 +500,15 @@ enum class SlotKind { Ssa, Materialized, ArgMaterialized };
 
 - **生成源中立**：不在生成源里直接写 x86 SSE/MMX intrinsics 或 NEON/scalar 条件代码；统一调用 09 的平台无关 helper。平台实现（win x64：intrinsics；macOS arm64：scalar/NEON；或用 C++ 可移植实现）在 runtime 库中，由 09/12 编译。这样两端共用同一份生成源。
 - **x87 值**：默认 M1：值级 `double`，无 per-thread x87 栈/控制字；算术用 host double 表达式（顺序/舍入由 12 的 FP 合同与 09 策略约束）。M2 若被裁决为保留 guest x87 状态：03 发 09 的状态 helper，不在函数内自造状态。
+- **T1 IAT 与 FP/SSE**：静态 IAT 指向的 FP/SSE/数学 host 入口同样直接 typed host call；不因 FP 身份/宽度做 IAT load → `lookup_fn32`；FP 宽度/模型仍由指令、02 ABI facts、09 `FpPlan`/`MathEntry` 决定。7 个 `wsprintfA` IAT 点是直接调用形状的验证样例/读数，不是生成器常量。
+- **FP 宽度/行为不由函数身份选择**：FP 宽度（REAL4/REAL8/x87/打包宽度）来自指令/操作数、02 ABI facts、09 `FpPlan`/`MathEntry`/`CrtRoute`；不得按函数名/EA 选择 FP 模型或宽度（`sub_4D3DA0` 之类只作例子/数据来源）。
 - **x87 栈拓扑**：每基本块跟踪 x87 栈深度/TOP（`fld/fild/fldz/...` 上推、`fstp/fstp st(i)` 下压/弹出、`fxch` 交换、二元运算的 pop）；块间 join 必须一致；函数内没有 per-thread x87 栈。跨函数 ST0 参数/返回只按 02 的 ABI（例如 `__CI*`/`__ftol2*`），其内部拓扑由替换/翻译方负责；`fnsave/frstor` 等整栈状态不属值级 SSA，走 09 的 M1/M2 决策。
 - **x87 比较**：09 的 `x87_cmp(a,b,quiet)` 返回 `FpCmp`（lt/eq/gt/unordered），03 转成 `fnstsw` 的 AH 位；不由 03 解释 NaN 策略（09 给）。
 - **转换/`fldcw`**：47 对按 09 的 `lift_rt::fp_to_i32_trunc`/`fp_to_i64_trunc`；3 个非成对 nearest 用 `fp_to_i32_near`/`fp_to_i64_near`；`__ftol2*` 由 11 整函数替换为 09 的转换 helper。03 识别簇并删除 CW 指令；不直接用 host `(int)`。`fistp/cvttsd2si` 的 NaN/越界结果由 09 的 UB 政策（D9：可自定义/crash）定义。
 - **SSE/MMX**：标量 double 可 inline；打包整数/位/转换/比较用 `lift_rt::packed_*`/`sse_*` helper（64/128 位值结构）；`emms` 按 helper 实现决定 no-op/调用；MXCSR 读/写用 09 的 `mxcsr_*` helper（默认返回确定性默认值；M2 才保留状态）。`stmxcsr/fnstcw` 快速路径检查若要保留 guest CRT，由 09/11 的替换或 M2 处理。
 - **特殊指令**：`fsin/fcos/fpatan/fyl2x/f2xm1/fscale/fprem...` 用 09 的 `fp_x87_*`/`fp_*`/`math_*` helper 映射；`fnsave/frstor/fnclex/fxam` 按 M1/M2 处理；`tbyte/xword` 80 位内存操作数只可能在 CRT（32 条），交 11/09；业务 10 字节异常用 07/09。
 - **FP 异常/状态（A17）**：默认 M1 不模拟 host/guest FP 异常标志/PE；业务只读 AH 条件码。`__except1/2`/`__raise_exc*`/`__XcptFilter`/`___set_fpsr_sse2` 的生成/保弃/route 只引用 06/09/11 的 per-owner/route 表（M1 默认不生成数学错误 helper，若直接到达则 trap/terminate；M2/其它按 route），03 不自行保留或删除。`__ftol2_sse_excpt` 的 CW 检查同样交 09/11。
+- **host-varargs 槽宽（A7）**：64-bit/double 的 guest 栈实参占两个 guest 4 字节槽；host-varargs 调用（如 `wsprintfA`）把每槽作为 host `u32` vararg 传出，**不把它合并成 host `double`/`u64` 单参**，也不做额外 FP 舍入/收缩；10/11 的 host 实现从 host `va_list` 用 u32 槽重建。03 的 SSA/内存宽度仍按 guest（64-bit/double 两槽），不因 host varargs 改变。
 
 ### 3.11 Stage 0 的结构化处理（与 06/05/11）
 
@@ -516,8 +551,11 @@ enum class SlotKind { Ssa, Materialized, ArgMaterialized };
 - **RTTI/exception_ptr（M19）**：生成源不发射宿主 `typeid`/`dynamic_cast`/宿主 RTTI 类型匹配；guest RTTI 函数按 11 route T/R，RTTI/ThrowInfo/TypeDescriptor/exception_ptr 数据不是函数入口；`push imm` 类型实参只是 `g32` 数据；类型匹配/CTA/HT 语义归 06/08。03 不把 RTTI 数据当函数目标或函数表入口。
 - 生成源不假设 host 与 guest 的位宽/对齐/字节序相同：只通过 `g8..g64` 与 helper；host 页/栈/信号差异在 05/07。
 - **两端差异隔离**：win x64/macOS arm64 的差异只在 helper 实现/平台编译/06/07 运行时；生成源同一份。SSE/MMX 用 09 的中性 helper；FMA/舍入/`-ffp-contract` 等交 12/09（按 L6 覆盖生成 TU **和** helper/runtime 编译单元）；x87 80 位/PC=64 偏差登记见 09。
+- **host-varargs**：生成源直接写 host C++ `...` 调用（`wsprintfA` 等），host ABI 差异由宿主编译器/10/11 实现承担；03 不生成 per-arity wrapper/平台条件代码；10/11 用 host `va_list` 读 `u32` 槽并重建（A7）。
 - **host C++ EH 编译合同（A30 / 12 B8）**：普通 Stage0 生成 TU 关闭 host C++ EH（`-fno-exceptions`/不传 `/EH*`），无 guest landing pad/catch/cleanup；S0-6B 的唯一窄 host try 是显式单函数/TU 子配置并由清单标记；Full/可传播 guest 异常的生成函数不得 `-fno-exceptions`；03 不自行改编译 flags。
 - 生成源要允许 12 的 LTO/分片优化：函数定义可被外部表引用；helper 调用语义不被 inline 破坏；不得依赖生成 TU 内的静态初始化顺序（guest 初始化由 01/11 执行）。
+- **生成物不变量**：生成源不得含以 guest 函数/调用点 EA 为条件选择 ABI、arity、FP 宽度或行为的代码（除诊断/外部契约）；身份只允许来自外部契约表项（10/11 catalog）、模块根/函数表、`T4Approval`、诊断 site EA（§3.1.1）。
+
 
 ### 3.13 生成物、清单与可编译性检查
 
@@ -530,6 +568,8 @@ enum class SlotKind { Ssa, Materialized, ArgMaterialized };
 ### 4.1 内部数据结构（建议；最终命名由实现定）
 
 **ABI 术语（A7/H4）**：02 的 canonical 类型是 `GuestAbi`/`AbiId`/`GuestParam`/`ReturnDesc`/`CallSiteAbi`/`HostTypeSpec`/`GuestCallFrame`/`GuestRetBuf`/`InvokerFn`；03 的 `CallPlan`/`ArgSource`/`ReturnPlan`/`AbiVariantId` 只是**生成期内部计划**（`AbiVariantId` 并入/别名到 `AbiId`），不是跨模块提供项。`FunctionAbi` 不再使用，统一 `GuestAbi`。
+
+**生成器输入边界（用户补充；与 §3.1.1 同源）**：生成阶段只消费 02 的通用 ABI facts/函数表/**Codegen facts**、10/11 外部契约/catalog/manifest、01 模块根/函数表数据和显式批准清单；不得按函数名/EA 选择 ABI、arity、FP 宽度或行为。允许的 identity-aware：外部 import/export/shim/CRT 契约（10/11 `ShimCatalog`/`CrtManifest`）、模块根/函数表（01/02 通用输出）、`T4Approval` 等显式批准/覆盖、诊断/日志 site EA。`sub_4D3DA0`/`wsprintfA` 是例子/数据来源，不是生成器条件。
 
 ```cpp
 enum class InsnRole : uint8_t { Direct, Helper, State, Structural, Abort };
@@ -578,6 +618,18 @@ struct AbiFacts {
   vector<FlagsCrossCall> flags_cross_call;     // 仅 helper 内部诊断，不进业务 ABI
   RegSet address_taken;                        // 取址集合
   vector<FunctionPointerUse> function_pointer_uses; // 函数地址用途（若 03 已做）
+};
+
+// ---- A33：02 的 T4 例外审批（03 只读/校验，不自行批准；默认空）----
+using T4ApprovalId = uint32_t;
+struct T4Approval {
+  T4ApprovalId id;         // 清单项 id；CallPlan.t4_approval 引用
+  g32 site_ea;             // 被批准的调用点
+  g32 function_ea;
+  string owner;            // 02/10/11/12 的责任 owner
+  string reason;
+  string evidence;
+  AbiId abi_id;            // 该站点使用的 ABI
 };
 
 // ---- A5：07 消费的故障站点/状态（07 §4.1/§4.5；字段与质量标签以 07 为准）----
@@ -645,7 +697,7 @@ struct GenFailure {
 };
 ```
 
-模块级：`GModule { pe_hash, functions, abi_facts, fault_sites, state_thunks, host_pc_map_source, entries, replaced_functions, helper_decls, failures }`。共享 IR 只读；02 消费 `AbiFacts`，05 提供 `FramePlan` 作为 `stack_base_model` 输入，06/07 消费区块/故障信息，12 补齐 host PC 表；不得回写（除 interface 字段）。
+模块级：`GModule { pe_hash, functions, abi_facts, fault_sites, state_thunks, host_pc_map_source, t4_approvals, entries, replaced_functions, helper_decls, failures }`。`t4_approvals` 是 02 的批准清单的 03 侧只读视图（默认空）；共享 IR 只读；02 消费 `AbiFacts`，05 提供 `FramePlan` 作为 `stack_base_model` 输入，06/07 消费区块/故障信息，12 补齐 host PC 表；不得回写（除 interface 字段）。
 
 ### 4.2 Helper 清单（03 发射；实现方如下）
 
@@ -660,9 +712,9 @@ struct GenFailure {
 | 系统 | `cpu_id()`, `rdtsc()`, `pause()` | 01/12（CPU 语义）/09 | guest 可见值策略 |
 | 陷阱/终止 | 03 local wrapper `trap_site(site_id)`/`terminate_site(site_id)` → 07 `fault_bridge_raise`/`terminate_guest_fault`；06 的 `__CxxThrowException` Stage0 terminate | 07/06（Stage 0 最小/完整） | 不静默；退出码/日志由 12；03 不自造平行 trap API |
 | 故障站点/状态 | `FaultSiteDesc`（`FaultSiteId site_id`）/`GuestStateSnapshot`/`StateThunkDesc`/`state_thunk(FaultSiteId, GuestStateSnapshot*)`/`HostPcRange` | 03 生成（dispatcher/每站点 thunk/site 表/映射源）；07 按 site_id 消费；05 提供栈界/派生 SP；12 补最终 host PC | Full 精确；Stage0 可按 Mode 设 `state_thunk_id=0`、不生成 dispatcher/thunk，类型/接口保留（A5/P5）；07 的 `FaultSiteInfo.site_id`/`state_fields`/`state_thunk_id` 与此对齐 |
-| 调度/函数表 | 02 的 `GuestCallFrame`/`GuestRetBuf`/`InvokerFn`（type-erased）；typed trampoline/函数表 | 02（+07 miss/trap） | 03 不 cast `void*`；miss→07 trap |
+| 调度/函数表 | 02 的 `GuestCallFrame`/`GuestRetBuf`/`InvokerFn`（仅已批准 T4）；typed trampoline（T2/T3）；`T4Approval` 清单；`host-varargs` 入口；T1 静态 IAT 直接绑定 | 02（+07 miss/trap） | 03 不 cast `void*`；T4 仅批准站点；T2/T3 不匹配不降级 T4；host-varargs 不可套固定 `InvokerFn`（A33/A7）；**T1 IAT 直接 host call、无 IAT load/lookup_fn32/invoker 链**；合成值/函数表仅按需（A33/IAT 用户补充）；miss→07 trap |
 | EH | 完整集 landing pad/cleanup 调用的 host 入口；Stage 0 终止桩 | 06/07 | 03 不实现语义；按 `EhEmitPlan` |
-| CRT/STL/RTTI/shim | 11 的 `CrtManifest`/`CrtEntry`/`CrtCallRequirement` route；09 `MathEntry`；08/10/11 入口 | 08/09/10/11 | 03 按 route T/R/F/S/Abort 发 body/host call/终止桩，不复制 route 表（A31） |
+| CRT/STL/RTTI/shim | 11 的 `CrtManifest`/`CrtEntry`/`CrtCallRequirement` route、`host-varargs` 标记；10 shim catalog（`wsprintfA` 68 点）；09 `MathEntry`；08/10/11 入口 | 08/09/10/11 | 03 按 route T/R/F/S/Abort 发 body/host call/终止桩，不复制 route 表（A31）；host-varargs 直接 host C++ 变参调用（A7）；guest/T varargs 走 `arg_area` |
 
 **命名/调用约定**：helper 统一按 04 的 `mem::*`、09 的 `lift_rt::*`（`fp_*`/`x87_*`/`packed_*`/`sse_*`/`mxcsr_*`）命名，固定非重载符号（最终名字以 04/05/07/09/12 为准）；参数/返回只用固定宽度标量/值结构/`g32` handle 及宿主局部值/缓冲区/引用（如 `rd128` 的本地 16 B 缓冲、`expected` 引用），不把 guest 地址变成 host 指针解引用。调用约定用宿主默认 C++ 约定并由 12 固定（生成源与 helper 共用声明头）。Stage 0 的 helper 不抛 host 异常；“可抛/可恢复”只由 06 的完整 EH 接口定义。生成 guest 函数的符号/ABI 变体前缀由 02/12 定。trap/terminate 的生成调用若不在 07 直接 API 形态上，统一走 03 local wrapper 并只转 `FaultRecord` 到 07（不新建平行 API/枚举）。
 
@@ -670,21 +722,21 @@ struct GenFailure {
 
 | 提供方 | 给 03 的内容 | 03 给回 | 状态 |
 |---|---|---|---|
-| 01 | 模块/入口集合、CPU 特性/CPUID 值（消费 09 的 `CpuFeature`）、动态模块范围、TEB/TLS/FLS 映射接口 | Pass A 的函数/指令/目标信息 | CPUID 值 owner 09；01 只记录/启动 |
-| 02 | 函数表、`GuestAbi`/`AbiId`/`GuestParam`/`ReturnDesc`/`CallSiteAbi`/`HostTypeSpec`/`Cleanup`/`GuestCallFrame`/`GuestRetBuf`/`InvokerFn`、多签名单、间接解析、flags 注释 | Pass A 指令/CFG/可达目标；**`AbiFacts`（§4.1）**；helper 站点 | **主要依赖**；A5/A7；03 的 `CallPlan` 是内部计划（§3.8） |
+| 01 | 模块/入口集合、CPU 特性/CPUID 值（消费 09 的 `CpuFeature`）、动态模块范围、TEB/TLS/FLS 映射接口、**IAT 绑定/合成 `guest_fn32` 物化策略** | Pass A 的函数/指令/目标信息；T1 两形态 IAT 站点/折叠需求 | CPUID 值 owner 09；IAT 绑定/写入由 01/02 按需；03 不改写 IAT |
+| 02 | 函数表、`GuestAbi`/`AbiId`/`GuestParam`/`ReturnDesc`/`CallSiteAbi`/`HostTypeSpec`/`Cleanup`/`GuestCallFrame`/`GuestRetBuf`/`InvokerFn`、T0–T5 分类（含 T1 两形态 IAT）、`T4Approval` 清单（默认空）、**通用 Codegen facts**（函数/调用点/栈/CFG 分析输出）、多签名单、间接解析、flags 注释、`host-varargs` 函数表标记 | Pass A 指令/CFG/可达目标；**`AbiFacts`（§4.1）**；helper 站点；`t4_unapproved`/host-varargs 映射问题；T1 折叠/合成值需求 | **主要依赖**；A5/A7/A33；03 的 `CallPlan` 是内部计划（§3.8） |
 | 04 | `mem::*`/原子/bulk/volatile helper、fault 分类、`MemCheck`/Mode 策略 | 访存宽度/float 落盘/原子站点/`FaultSiteDesc`/检查 helper 需求 | A19/A26；04 需补 atomicOr/And、vol8/16、rep 方向入口（M1） |
 | 05 | `FramePlan`/帧 handle/动态栈/对齐/物化/平台栈策略 | 帧槽访问/EBP/ESP 偏移/alloca 站点；`stack_base_model` 输入 | **主要依赖**；`stack_base_model` 由 03 帧分析 + 05 FramePlan 产生（A5） |
 | 06 | `EhEmitPlan`/prologue 规格（Stage 0 保/弃、cleanup、full EH landing pad/funclet、`NormalExitSpecial` override、throw 语义） | 区块/指令/帧槽/状态写访问、终止桩调用点、帧 shape | 03 生成 frame shape；06 语义/保弃/route（L4）；A12/A17 |
 | 07 | `FaultRecord`/`FaultSiteInfo`/`FaultSiteDesc`/`GuestStateSnapshot`/`state_thunk(FaultSiteId, GuestStateSnapshot*)`、`fault_bridge_raise`/`terminate_guest_fault`/`guest_unhandled`、`int 3`/除零/越界语义 | `FaultSiteDesc`/site 表、`StateThunkDesc`、`state_thunk` 调度器/每站点 thunk、host PC 映射源、trap 站点 | A5/P5；Full 精确，Stage0 可省略 dispatcher/thunk；03 只做 local wrapper（A7）；03 不复制 `FaultClass`/`FaultAccessClass` |
 | 08 | RTTI/exception_ptr 替换或翻译接口、route | 正常调用/数据引用；RTTI 数据不作函数入口 | 03 不发射 host RTTI/typeid/dynamic_cast（M19） |
 | 09 | FP/x87/SSE/MMX helper 合同、`MathEntry`/`FpPlan`、M1/M2、47 簇语义、UB 策略、`IsProcessorFeaturePresent` 相关 | 簇/指令站点/所需 helper | **主要依赖**；A17；helper 名以 09 §4.2 为准 |
-| 10 | shim 原型/回调/COM/动态目标、varargs `arg_area` 合同 | 调用点/站点的 ABI 需求 | 02/10 联合；A7 |
-| 11 | `CrtManifest`/`CrtEntry`/`CrtCallRequirement`/`CrtCallOverride`、`__CIsqrt`/`__ftol2*`/`__CI*` 等 route 与函数体 | 调用点/函数体需求/route 消费摘要 | **route 真源在 11**；03 不复制（A31） |
-| 12 | `stage0 / full`、`CheckPolicy`（`Auto`/`Checked`/`Unchecked`；投影到 07 `FaultPolicy`，03 只接收投影）、`T-FP/T-EH`、编译目标/参数/分片/LTO/诊断出口码/平台 helper 库、link map | 生成源/清单/自检读数、`AbiFacts`/`FaultSiteDesc`/`StateThunkDesc`/host PC 映射源 | 构建合同；A30；P5；host PC 最终表由 12 补 |
+| 10 | shim 原型/回调/COM/动态目标、varargs 合同；`wsprintfA` 等 host-owned 入口声明为 host C++ 变参 `...`（68 点、arity 0–7、均 static direct/IAT）；其它 guest varargs 仍 `arg_area` | 调用点/站点的 ABI 需求；host-varargs 站点 68 点清单/arity；guest arg_area 站点清单 | A7/A33；host-varargs 不走 guest `arg_area`/guest `va_list` |
+| 11 | `CrtManifest`/`CrtEntry`/`CrtCallRequirement`/`CrtCallOverride`、`__CIsqrt`/`__ftol2*`/`__CI*` 等 route 与函数体；`CrtEntry` 的 `host-varargs` 标记（R/F 可 host varargs；T 走 guest `arg_area`） | 调用点/函数体需求/route 消费摘要；host-varargs vs guest-varargs 站点 | **route 真源在 11**；03 不复制（A31）；`_sprintf_s`/`_printf` 若 T→guest arg_area，若 R/F→host varargs |
+| 12 | `stage0 / full`、`CheckPolicy`（`Auto`/`Checked`/`Unchecked`；投影到 07 `FaultPolicy`，03 只接收投影）、`T-FP/T-EH`、编译目标/参数/分片/LTO/诊断出口码/平台 helper 库、link map；T4Approval 构建期门、host-varargs 生成头、**IAT 直接调用/合成值按需/IAT 写入校验** | 生成源/清单/自检读数、`AbiFacts`/`FaultSiteDesc`/`StateThunkDesc`/host PC 映射源、T4 未批准/ varargs 分类问题、IAT 直接调用形状/合成值需求 | 构建合同；A30/P5/A33；host PC 最终表由 12 补；12 发现未批准 T4 站点失败；校验 T1 IAT 无 lookup_fn32/invoker 链、无多余合成值 |
 
-### 4.4 待其他模块确认（已按 A5/A7/A12/A17/A19/A26/A30/A31 冻结的见括号）
+### 4.4 待其他模块确认（已按 A5/A7/A12/A17/A19/A26/A30/A31/A33 冻结的见括号）
 
-1. **02（A5/A7）**：确认消费 03 的 `AbiFacts`（字段按 02 §2.4.2；`stack_base_model` 由 03 帧分析+05 `FramePlan` 产生、`frame_unknown` 显式）；确认 `CallSiteAbi`/`GuestCallFrame`/`InvokerFn` 的具体字段映射与 `arg_area`/可选 `slot_count` 的形状；确认 sret/varargs/byval 的 host lowering 与 `ret n` 只作元数据；`CallPlan`/`ArgSource`/`ReturnPlan`/`AbiVariantId` 是 03 内部 plan，不再是 02 提供项。
+1. **02（A5/A7/A33）**：确认消费 03 的 `AbiFacts`（字段按 02 §2.4.2；`stack_base_model` 由 03 帧分析+05 `FramePlan` 产生、`frame_unknown` 显式）；**确认通用 Codegen facts 的聚合/字段与 T3 兼容集合来源（不按函数名/AI 记忆）**；确认 `CallSiteAbi`/`GuestCallFrame`/`InvokerFn` 的具体字段映射与 `arg_area`/可选 `slot_count` 的形状；确认 sret/varargs/byval 的 host lowering 与 `ret n` 只作元数据；**确认 T0–T5 分类、`T4Approval` 清单字段/默认空、`host-varargs` 函数表标记、T1 两形态 IAT 折叠/合成值按需（01/02/12 对齐）**；`CallPlan`/`ArgSource`/`ReturnPlan`/`AbiVariantId` 是 03 内部 plan，不再是 02 提供项。
 2. **02/11/09**：`__CIsqrt` 等跨函数 flags 链是整体替换还是 `HelperAnnotation.flags_contract` 注释；若注释，host 函数如何表达 flags 返回（不能改业务 ABI）；`__ftol2*`/`__CI*` 的替换签名与数据流（03 只按 `CrtManifest`/ABI 发调用）。
 3. **04（A19/A26）**：`mem::*` 最终签名与 03 需要的补齐项（`atomicOr`/`atomicAnd`、`volRd/Wr8/16`、方向 `rep` 入口）；Full 默认显式检查的 checked helper 名称/返回形状、Stage0 的 trap/terminate 路线；`MemCheck`/`FaultRecord`/`FaultSink` 的最终接口（07 消费）；LTO/内联屏障。03 只发调用并携带 `FaultSiteDesc`。
 4. **05（A5）**：host 栈在 arena 能否按 W1–W17 通过（尤其 win64）；fallback 的显式物化接口；稳定 `fh` 的获取；`FramePlan` 的 extent/对齐/入口参数物化；`__alloca_probe_16`/`_alloca_probe` 运行时 helper；GS cookie frame handle；host stack/fault 捕获交互；`FramePlan` 与 03 `stack_base_model`/`frame_unknown` 的迭代收敛。**若 05 选 fallback，§3.9 的物化槽/句柄仍是共同接口。**
@@ -692,9 +744,9 @@ struct GenFailure {
 6. **07（A5/A7/P5）**：`FaultSiteDesc.op_kind` 值域、`GuestStateSnapshot` 字段/`state_fields` 质量、**07 的 `FaultSiteDesc`/`FaultSiteInfo` 使用同一 `FaultSiteId site_id`，并与 03 的 `state_fields`/`state_thunk_id` 对齐**、**`state_thunk(FaultSiteId, GuestStateSnapshot*)` 调度器/每站点 thunk** 的最终符号与 host PC→guest EA 表 schema（03 出调度器/映射源/12 补 host 地址/07 按 site_id 消费）；`FaultPolicy` 由 07 定义、03 只引用/投影（Mode/CheckPolicy→FaultPolicy 见 §5.4）；`FaultClass` 归 07、04 的页/访问分类为 `FaultAccessClass`，03 只引用 `FaultRecord`/`FaultSiteDesc`、不复制分类类型；`int 3`（真实 1 条）/除零/商溢出/栈探针越界的语义；Stage 0 两端 fault 捕获与 `terminate_guest_fault`；Full exact 字段的 P0-1 验证；03 local wrapper `trap_site`/`terminate_site` 与 07 `fault_bridge_raise`/`terminate_guest_fault` 的映射。**不再向 07 要 `guest_trap`/`guest_terminate` 平行 API。** 03 不引用搜索/descriptor 接口；若后续需要，统一 `guest_dispatch_search(view)`（06 生成描述符、07 驱动），03 只提供 frame shape/描述符的 03 侧部分；不引用 3 参 `call_filter`/`handler.pType`。
 7. **08（M19）**：`___RTtypeid`/`___RTDynamicCast`/`type_info::operator==` 的 T/R route 与数据引用；RTTI/TypeDescriptor/ThrowInfo 数据不作函数入口；exception_ptr 启动对象模型（`StartupExceptionPtrRoute`）；03 不发射 host RTTI/typeid/dynamic_cast；类型匹配/CTA/HT 归 06/08。
 8. **09（A17）**：FP 模型 M1/M2 最终裁决；`lift_rt::fp_*`/`x87_*`/`packed_*`/`mxcsr_*` 最终 helper 名与值表示；47 簇、3 nearest、`__ftol2*` 的 helper 合同；`MathEntry`/`FpPlan`/`FpRoute` 与 11 `CrtRoute` 的映射；`__except1/2`/`__XcptFilter`/`___set_fpsr_sse2` route；`REAL4` 落盘、NaN/UB、`IsProcessorFeaturePresent(10)`；03 只按 route/09 合同发调用，不保留或删除数学错误 helper。
-9. **10（A7）**：shim 调用/回调/COM/动态目标的 ABI 与句柄；`wsprintfA` 等 varargs 用 `g32 arg_area`（+可选 `slot_count`）而非 `VarArgSpan`/host `...`；回调 guest 的栈/异常边界；不把宿主地址当 guest handle。
-10. **11（A31、A12）**：`CrtManifest`/`CrtEntry`/`CrtCallRequirement`/`CrtCallOverride` 与 02 `GuestAbi`/`CallSiteAbi` 的映射；`__CxxThrowException`/`__CxxFrameHandler3`/`__CIsqrt`/`__ftol2*`/`__CI*`/`_memcpy`/`_memmove`/`_memset`/`__security_check_cookie`/`___report_gsfailure`/`_set_se_translator`/`_InitBadAllocException`/`__ExceptionPtr`/`__ArrayUnwind` 等 route/函数体；`CrtEntry.host_signature` 与 02 一致；`CrtCallOverride` 引用 06 `NormalExitSpecial`；**route 真源在 11，03 不复制**。
-11. **12（A30、A5、P5）**：生成文件/分片/清单 schema（含 `AbiFacts`/`FaultSiteDesc`/`StateThunkDesc`/`state_thunk`/host PC 源/route 消费摘要）；`stage0 / full`、`eh_mode`、`T-FP/T-EH/T-SOURCE`；**`CheckPolicy`（12）→ 07 `FaultPolicy` 投影**（Stage0 `Unchecked`/`Stage0_Terminate`；Full `Checked`/07 完整桥值，最终名以 07 定义为准；03 只接收投影，不定义 `FaultPolicy`）；Stage0 生成 TU 关闭 host C++ EH（B8）；S0-6B 显式子配置；Full 可传播异常函数不得 `-fno-exceptions`；LTO/helper 屏障/符号可见性；生成源/头文件落点；诊断出口码/`--emit-manifest`；host PC 最终表由 link map/line 表补齐；两端编译/运行验证。
+9. **10（A7/A33）**：shim 调用/回调/COM/动态目标的 ABI 与句柄；**`wsprintfA` 的目标身份来自 10 `ShimCatalog`/import 契约；host-owned 入口用 host C++ 变参 `...`**（68 点、arity 0–7、均 static direct/IAT 是诊断事实；每点 vararg 槽数由通用栈/CFG 分析产生，生成调用把 guest 4 字节槽作为 host `u32`）；其它 guest varargs 仍 `arg_area`；回调 guest 的栈/异常边界；不把宿主地址当 guest handle。
+10. **11（A31、A12、A7/A33）**：`CrtManifest`/`CrtEntry`/`CrtCallRequirement`/`CrtCallOverride` 与 02 `GuestAbi`/`CallSiteAbi` 的映射；**`CrtEntry` 的 `host-varargs` 标记**（R/F 可用 host varargs；T 仍 guest `arg_area`/`va_list`）；`__CxxThrowException`/`__CxxFrameHandler3`/`__CIsqrt`/`__ftol2*`/`__CI*`/`_memcpy`/`_memmove`/`_memset`/`__security_check_cookie`/`___report_gsfailure`/`_set_se_translator`/`_InitBadAllocException`/`__ExceptionPtr`/`__ArrayUnwind` 等 route/函数体；`CrtEntry.host_signature` 与 02 一致；`CrtCallOverride` 引用 06 `NormalExitSpecial`；**route 真源在 11，03 不复制**。
+11. **12（A30、A5、P5、A33、IAT）**：生成文件/分片/清单 schema（含 `AbiFacts`/`FaultSiteDesc`/`StateThunkDesc`/`state_thunk`/host PC 源/route 消费摘要、`T4Approval` 与 host-varargs 生成头/清单）；**T4Approval 构建期门（未批准 T4 站点失败/报告）**；**T1 IAT 直接调用校验（无 `lookup_fn32`/IAT load/invoker 链；合成 `guest_fn32`/IAT 写入仅数据读/取址/未知间接需要；7 个 `wsprintfA` IAT 点是样例）**；`stage0 / full`、`eh_mode`、`T-FP/T-EH/T-SOURCE`；**`CheckPolicy`（12）→ 07 `FaultPolicy` 投影**（Stage0 `Unchecked`/`Stage0_Terminate`；Full `Checked`/07 完整桥值，最终名以 07 定义为准；03 只接收投影，不定义 `FaultPolicy`）；Stage0 生成 TU 关闭 host C++ EH（B8）；S0-6B 显式子配置；Full 可传播异常函数不得 `-fno-exceptions`；LTO/helper 屏障/符号可见性；生成源/头文件落点；诊断出口码/`--emit-manifest`；host PC 最终表由 link map/line 表补齐；两端编译/运行验证。
 
 ## 5. 错误 / UB / abort / 分阶段
 
@@ -717,6 +769,12 @@ struct GenFailure {
 | `fault_site_missing` | Full 下可能 fault 的指令/helper 无 `FaultSiteDesc`/`site_id` | A5；07 要求 `guest_instr_ea`/方向/大小/质量 |
 | `state_thunk_missing` | Full 下 site 声明精确字段但无 `state_thunk` 或质量 bitmask 不完整 | A5；Stage0 可按 Mode 省略，Full 不得静默近似 |
 | `crt_route_missing` | 11 `CrtManifest`/`CrtEntry` 未覆盖目标/调用点，或 route 与 02 ABI 矛盾 | A31；03 不自行补 route |
+| `t4_unapproved` | 02 `rclass=T4` 但站点不在 `T4Approval`（默认空） | A33；03 不生成 T4、不自动从 T2/T3 降级；12 也 fail/report |
+| `host_varargs_unsupported` | host-varargs 入口被非 T1 direct/IAT 调用、缺 10/11 host 声明，或试图套固定 `InvokerFn` | A7/A33；03 不造 per-arity wrapper/frame；按 02/10 新接口或 T5/trap/abort |
+| `prohibited_ea_abi_branch` | 生成器/生成代码以 guest 函数/调用点 EA（或函数名）为条件选择 ABI、arity、FP 宽度或行为（诊断/外部契约除外） | 用户补充；生成期拒绝；身份只允许 10/11 catalog/manifest 表项、模块根/函数表、`T4Approval`、诊断 site EA |
+| `host_varargs_arity_hardcoded` | host-varargs 调用点的 vararg 槽数未由通用栈/CFG 分析产生，而硬编码 68 点/arity 分布 | A7/A33；68 点/arity 分布是诊断事实，不是生成器表 |
+| `iat_direct_not_folded` | T1 静态 IAT 调用点（`call [IAT]` 或已证明的 `mov reg,[IAT]; call reg`）生成 IAT load/`lookup_fn32`/invoker 链，或把合成 `guest_fn32` 当调用中转 | 用户补充；应直接 host 调用；12 也校验 |
+| `iat_unneeded_materialization` | 全部 IAT 使用已静态折叠且无 guest 数据读/取址/未知间接，仍物化合成 `guest_fn32`/IAT 写入 | 用户补充；01/02 按需；03 不改写 IAT |
 | `target_unresolved` | 函数内静态跳转目标不是本函数块；调用目标不是 02 函数入口 | 中段跳转、数据区目标 |
 | `eh_emit_plan_mismatch` | 06 `EhEmitPlan` 保/弃区块与正常入边/函数入口矛盾；cleanup 被丢但有正常引用 | Stage 0 误删 33 个 cleanup |
 | `layout_mismatch` | 函数入口/帧/参数布局与 02/05 不一致 | `ret n` 与 ABI 栈参字节、varargs 首槽不一致 |
@@ -729,6 +787,9 @@ struct GenFailure {
 | 情况 | 生成形状 | 语义 |
 |---|---|---|
 | 函数表/ABI 变体 miss | 03 local wrapper `lift_rt::trap_site(<site_id>, ...)` → 07 `fault_bridge_raise(FaultRecord)`（Full）/ `terminate_guest_fault`（Stage0） | 未知目标/中段地址/变体不符；不猜；`FaultOrigin` 由 07 的 `FaultRecord` 承载 |
+| T2/T3 expected ABI 不匹配（无 T4） | T3 typed trampoline 校验失败 → trap/abort；无 expected ABI → T5/trap/abort；**不生成 T4** | A33；03 不在生成期/运行期自动转 T4 |
+| T4 站点未批准 | 生成期 `t4_unapproved`（不是运行期 fallback）；不生成 frame/invoker | A33；`T4Approval` 默认空；12 构建期也拦截 |
+| host-varargs 间接/缺声明 | T5/trap/abort 或 `host_varargs_unsupported`；不套固定 `InvokerFn` | A7/A33；`wsprintfA` 68 点均 T1 direct/IAT |
 | 跳转表 miss | 同上 local wrapper + `FaultSiteDesc` | 目标不在静态集合 |
 | 可达 `int 3`（`0x4EF312`） | `trap_site`（`op_kind=Int3`/`FaultOrigin::GuestBreakpoint` 或 07 约定） | Stage 0 terminate；完整集 07 决定 |
 | 除零/商溢出 | helper 内显式检查 → `FaultRecord`/07 | guest #DE；不依赖 host 除零 |
@@ -740,6 +801,10 @@ struct GenFailure {
 | host/guest 边界异常 | 06/07；生成函数不吞 | 不把 host 异常当 guest catch |
 
 运行期 trap 必须写日志（字段/出口码由 12/07 定）并终止，不允许静默继续；trap 原因必须可由 EA 映射回函数/指令（生成清单/映射）。03 的 local wrapper 只转 `FaultRecord`（或 `FaultSiteDesc` + 故障 EA）到 07；**不再定义 `guest_trap`/`kTrap*`/`guest_terminate` 平行 API**（A7）。`FaultSiteDesc`/`GuestStateSnapshot`/`state_thunk` 的定义与 Full/Stage0 差异见 §4.1、§5.4。
+
+**IAT 直接调用（用户补充）**：T1 的 `call [IAT]` 与已证明的 `mov reg,[IAT]; call reg` 在运行期直接进入 host 函数；不得出现 IAT load→`lookup_fn32`→invoker 链；合成 `guest_fn32`/函数表只用于数据读、取址、未知间接或批准的 T4；未证明来源的动态路径走 T3/T5，不默认 T4。
+
+**身份边界（用户补充）**：生成的 ABI/arity/FP 宽度/行为选择不得以 guest 函数/调用点 EA 或函数名作条件；运行期只有 02 的函数表/tag、10/11 外部契约表项、`T4Approval` 和诊断 site EA 可以出现身份信息。生成期扫描到 per-EA ABI/行为分支即 `prohibited_ea_abi_branch`，不得生成。
 
 ### 5.3 UB 口径
 
@@ -798,13 +863,17 @@ Stage 0 **不是**完整集的子集（含丢弃策略/桩/帧处理）；完整
 1. **闭世界覆盖**：所有可达指令有唯一角色/lowering 规则；按族计数对账（可与 `instruction-census.md` 的族系计数比较，但要声明口径）；未知 op=错误。
 2. **结构与簇**：所有识别出的 prologue/EH/SEH/alloca/fuzzy-sp/cookie/GS/47 pair 有结果；无部分匹配残留；无 `fs:0`/ESP 写遗漏；chunk/region 与 06 `EhEmitPlan` 一致；`NormalExitSpecial` override 若存在则对应已知 `call_ea`/owner。
 3. **帧**：所有被发射 region 的 EBP/ESP 访问进 `FramePlan`；`extent` 包络；物化槽/参数/对齐/动态栈；不硬编码 frame_size/`-4`。
-4. **ABI/调用**：所有调用点有 02 的 `GuestAbi`/`CallSiteAbi`/参数源/返回类；`ArgAreaMode`/varargs 用 `g32 arg_area`（+可选 `slot_count`）；函数表入口有定义/桩/替换；间接目标有解析接口；`ret n`/清理不进入生成栈。
+4. **ABI/调用（A7/A33/IAT）**：所有调用点有 02 的 `GuestAbi`/`CallSiteAbi`/参数源/返回类；T1 静态 IAT（`call [IAT]`/已证明的 `mov reg,[IAT]; call reg`）直接 host 调用；guest varargs/T 用 `g32 arg_area`（+可选 `slot_count`）；host-varargs（`wsprintfA` 等）用 host C++ `...`、slot→`u32`、不走 arg_area/guest va_list；T0–T5 分类正确；T2/T3 不匹配不降级 T4；T4 只在 `T4Approval` 清单中；host-varargs 不套固定 `InvokerFn`；函数表入口有定义/桩/替换；间接目标有解析接口；`ret n`/清理不进入生成栈；IAT 绑定/合成 `guest_fn32` 由 01/02 按需物化；全部折叠且无数据读不物化，03 不改写 IAT。
 5. **flags**：所有 live 位有定义；undefined 位 live=错误；跨函数无注释 live=错误；DF 契约检查。
 6. **SSA**：确定赋值；无 guest UB 被转成 host UB；无宿主指针泄漏进 guest 值（宿主局部缓冲/引用按 §3.6 规则）。
 7. **机器事实/故障（A5）**：`AbiFacts` 全部字段可回填（`stack_base_model` 来自 03 帧分析+05 FramePlan，`frame_unknown` 显式）；每个可能 fault 的指令/helper 有 `FaultSiteDesc`；Full 下声明精确字段有 `state_thunk(FaultSiteId, GuestStateSnapshot*)` dispatcher/每站点 thunk 且 `state_fields` 位图/质量完整，Stage0 可按 Mode 省略但标记清楚；host PC 映射源覆盖所有生成函数/站点，交 12 补最终地址。
 8. **route/清单（A31/A12）**：03 消费的 `CrtManifest`/`CrtEntry`/`CrtCallRequirement`/`CrtCallOverride` 覆盖所有相关目标/调用点；route T/R/F/S/Abort 与 02 ABI 一致；不生成第二份 route 真源；清单 `eh_mode` 与 12 Mode 一致。
 9. **生成源约束**：无 host `alloca`/VLA/intrinsics/平台条件编译/宿主标准库；helper 原型齐全；Stage0 无 host C++ EH landing pad（S0-6B 子配置标记），Full 可传播异常函数不 `-fno-exceptions`；两端目标都能编译（编译本身由 12 做，自检可做词法/声明检查）。
 10. **确定性**：同输入同输出（排序、计数、文件名）。
+11. **身份边界（用户补充）**：扫描生成源/清单的 ABI/arity/FP 宽度/行为选择逻辑，不得出现 guest 函数/调用点 EA 常量（或函数名）作为条件；只允许 10/11 catalog/manifest 表项、模块根/函数表、`T4Approval`、诊断 site EA。
+12. **IAT 直接折叠（用户补充）**：T1 两形态（`call [IAT]`/已证明的 `mov reg,[IAT]; call reg`）生成直接 host 调用；生成物无 IAT load/`lookup_fn32`/invoker 链；合成 `guest_fn32`/IAT 写入只在 guest 数据读/取址/未知间接需要时物化，全部折叠且无数据读则不物化；函数表只对 address-taken/未知间接调用需要。7 个 `wsprintfA` IAT 点为验证样例，不是生成器常量。
+`wsprintfA` 每个调用点的 vararg 槽数必须由通用栈/CFG 分析复算并一致，不能硬编码 68 点/arity 分布；T3 来自 entry 通用 ABI facts/兼容集合；T4 全在批准清单。
+
 
 自检失败必须暴露 EA/函数/原因；读数写入清单/诊断；不是“看起来差不多”。
 
@@ -812,6 +881,8 @@ Stage 0 **不是**完整集的子集（含丢弃策略/桩/帧处理）；完整
 
 - 对**公式/形状**做小范围单元探针：flags 公式（add/sub/adc/sbb/inc/dec/移位/rotate/bit）、8/16/32 位写合并、符号扩展、`div/idiv` 边界（转 helper）、`REP` 方向/计数、原子 old/结果与 flags（03 算）、`fnstsw` AH 位映射、`fcom` predicate 到 AH 位、frame 映射、call/return 形状、47 pair 簇识别、prologue/`__SEH_prolog4` extent。
 - **机器事实/故障探针**：`AbiFacts` 的 `stack_base_model`/`frame_unknown` 在 FramePlan 有/无时都显式；`FaultSiteDesc` 覆盖每个可能 fault 的站点；Full `state_thunk(site_id, snapshot)` 填的字段/`valid_mask`（不精确字段显式 Unknown）与 `GuestStateSnapshot` 一致；Stage0 不生成 dispatcher/thunk 时 `state_thunk_id=0`；host PC 源表能由 12 补齐并映射回 guest EA。
+- **IAT 直接调用探针**：覆盖 7 个 `wsprintfA` IAT 点（样例，非生成器常量）与其它 T1 IAT 点；检查生成物/反汇编无 IAT load→`lookup_fn32`→invoker 链；覆盖 `mov reg,[IAT]; call reg` 折叠、reg 另有数据用途（call 折叠、值仅作数据）、无法证明时走 T3/T5、全折叠无数据读不物化合成值/IAT。
+- **identity 边界探针**：扫描生成源/清单中 ABI/arity/FP 宽度/行为选择是否出现函数/调用点 EA 常量或函数名；对 `wsprintfA` 各点用通用栈/CFG 复算 vararg 槽数并比对 68 点/arity 诊断事实；构造 `if (ea == ...)` 选择 ABI 的负例，确认 `prohibited_ea_abi_branch` 失败；T3 只看 entry facts/tag，T4 只看 `T4Approval`。
 - **route 探针**：11 `CrtManifest` T/R/F/S/Abort 与 03 生成的 body/host call/终止桩一一对应；`CrtCallOverride` 只改指定调用点；不出现 03 自建 route 表。
 - 探针输入是可手算的已知指令序列/小模块；期望值来自 SDM/已知常量的独立推导（可用旧 `exec_*`/独立 x86-32 小探针交叉核对，但**旧实现不是新方案的需求来源/oracle**）。不要求整机状态一致。
 - 重点探针： 
@@ -853,7 +924,7 @@ Stage 0 **不是**完整集的子集（含丢弃策略/桩/帧处理）；完整
 - 09：M1/M2 裁决；47 簇/3 nearest/`__ftol2`/SSE/MMX helper 的数值；helper 名（`fp_*`/`x87_*`）；PC=64、x87→double 偏差（登记）；`__except1/2`/`__XcptFilter`/`___set_fpsr_sse2` route。
 - 11：`CrtManifest`/`CrtEntry`/`CrtCallRequirement`/`CrtCallOverride` 与 02 ABI 对齐、route 消费。
 - 12：编译器 flags（FMA 收缩/`/fp`/`T-EH`/`stage0|full`）、B8/S0-6B 子配置、分片/LTO、两端构建、host PC 最终表。
-- 本模块实现实验（见 §8.3）：解码覆盖、帧 extent、`AbiFacts`、flags 活性、簇识别、`FaultSiteDesc`/`state_thunk`、trap 响应。
+- 本模块实现实验（见 §8.3）：解码覆盖、帧 extent、`AbiFacts`、flags 活性、簇识别、`FaultSiteDesc`/`state_thunk`、trap 响应；生成器身份边界（ABI/arity/FP 宽度/行为无 per-EA/名字条件）扫描；T1 IAT 直接调用/无 lookup_fn32/invoker 链、合成值按需物化。
 
 ### 6.6 观测/日志口径
 
@@ -911,6 +982,8 @@ Stage 0 **不是**完整集的子集（含丢弃策略/桩/帧处理）；完整
 | 风险 | 触发/影响 | 缓解 / 归属 |
 |---|---|---|
 | 单 EA 特判/隐式捷径回潮 | 语义分叉、静默错 | 识别规则只按形态/目标类别；清单/测试检查；review 禁止 EA 条件 |
+| 身份泄漏到生成器（按函数 EA/名字选 ABI/arity/FP 宽度/行为） | 语义分叉、人工结论固化、覆盖盲区 | 生成阶段只消费通用 facts；`prohibited_ea_abi_branch`；identity 扫描；只允许 10/11 catalog、模块根/函数表、`T4Approval`、诊断 site EA |
+| T1 IAT 调用被无意义中转（IAT load→lookup_fn32→invoker）或合成值多余物化 | 调用形状错/性能与语义偏差 | 直接 host 调用（两形态）；`iat_direct_not_folded`/`iat_unneeded_materialization`；IAT 扫描；合成值/函数表按需 |
 | 未覆盖指令/形态被静默跳过 | 运行错但不报 | 闭世界覆盖门；生成期失败；不 no-op/不解释器回退 |
 | 结构识别误判（正常指令 vs prologue/ESP/EH） | 帧错、栈错、正常 cleanup 丢失 | 先结构后 SSA；部分匹配即报错；06 `EhEmitPlan`；明确列出 Stage 0 保/弃 |
 | frame extent 漏（frame_size 小于实际 `[ebp-]`） | 越界/写坏 | 全 region 访问包络；EH 函数物化；探针 `_setlocale`/`_printf` |
@@ -920,6 +993,9 @@ Stage 0 **不是**完整集的子集（含丢弃策略/桩/帧处理）；完整
 | 47 cast/3 nearest/`__ftol2` 语义误判 | 整数索引/颜色错 | 09 语义 + 11 替换；簇识别探针；不把全部 `fistp` 当截断 |
 | call/ABI lowering 错（varargs/sret/EDX:EAX/ST0/栈清理） | 参数/返回值错、静默 | 02 主导；类型化 host 函数；探针/负例；不 cast `void*` |
 | 间接目标/跳转表 miss | 运行 trap/无法执行 | 02 函数表/tag；静态可恢复表；miss 显式 trap |
+| T2/T3 自动降级 T4 / 未批准 T4 | 语义/覆盖/安全；T4 无授权 | A33 禁止自动；`T4Approval` 默认空；`t4_unapproved` 生成期/12 门 |
+| host-varargs 误走 guest arg_area 或固定 InvokerFn | `wsprintfA` 参数错/无实现 | A7 例外：host C++ `...`、guest 4B 槽→u32、无 per-arity wrapper/无固定 invoker；68 点 T1 direct/IAT |
+| host-varargs 槽宽/arity 错（64/double 两槽） | 参数错位 | 每 guest 4B 槽一个 u32；64-bit/double 两槽；arity 0–7 探针（0:16,1:31,2:17,3:2,4:1,7:1） |
 | 尾跳/深递归栈 | host 栈增长/溢出 | host tail call 可行时；否则登记栈用量；05 栈界/07 |
 | 动态 alloca/循环/对齐/fuzzy-sp | 栈错/对齐错/音频路径失败 | 05 helper；不合并 alloca；FramePlan 对齐；`sub_4B0360` 探针 |
 | EH/SEH prologue 展开漏栈效应/寄存器 | 帧错、cleanup 错 | variant 元数据（06/11）；全访问 extent；不使用 frame_size 当总大小 |
@@ -946,6 +1022,9 @@ Stage 0 **不是**完整集的子集（含丢弃策略/桩/帧处理）；完整
 - **06 的 `EhEmitPlan` 字段/命名**与 `__EH_prolog3*`/`__SEH_prolog4` prologue 规格（L4 已定分工，字段名以 06 为准）。
 - **AGERC/动态模块**（D13 延后）→ 不阻塞本模块 Stage 0。
 - **共享 Pass A IR 所有权**（03/02/05/06）→ 需确认只读接口/版本。
+- **T1 IAT 折叠（01/02/12）**：01 的 IAT 绑定/合成 `guest_fn32` 按需物化、02 的 T1 两形态与数据流证明规则、12 的直接调用校验；全部 IAT 使用折叠且无数据读时不物化/不写 IAT；7 个 `wsprintfA` IAT 点仅作验证样例。
+- **02 通用 Codegen facts**：聚合形态/字段（函数/调用点/栈/CFG 事实）与 03 `AbiFacts` 的关系；生成器不得按函数名/EA 选 ABI/arity/FP 宽度/行为；只消费通用输出+外部契约+批准清单。
+- **A33 `T4Approval` 清单/`host-varargs` 标记**：02 的 T0–T5 字段/默认空清单、10/11 的 host-varargs 声明/68 点 arity 与 IAT 站点、12 的未批准 T4 构建期门；`T4Approval` 默认空时所有 T4 站点生成期失败，无自动兜底。
 - **Full 的 `state_thunk` 精确字段实现可行性**（07 P0-1）→ 若 03 不能生成某些字段，必须在 `state_fields`/07 `valid_mask` 显式 Unknown，不能静默；是否接受此偏差由 07/用户裁决。
 
 ### 8.3 需要的实验（与 03 直接相关）
@@ -955,11 +1034,13 @@ Stage 0 **不是**完整集的子集（含丢弃策略/桩/帧处理）；完整
 3. 帧/地址实验：`[ebp-disp]` 非取址 SSA vs 取址物化；`&arg`、16 字节对齐、动态 alloca 循环、GS cookie frame handle；05 的 host 栈 arena 两种模式；`AbiFacts.stack_base_model`/`frame_unknown` 与 `FramePlan` 的迭代。
 4. 结构实验：标准 EH/`__EH_prolog3*`/`__SEH_prolog4`/fuzzy-sp/probe/cookie 的识别与 extent；`_setlocale`/`_printf` 及其 cleanup 的帧覆盖；按 06 `EhEmitPlan`/prologue 规格生成 frame shape。
 5. flags 实验：算术/移位/rotate/ADC/SBB/bit/`sahf`/`fnstsw` 位公式与活性；undefined 位/跨函数检测的负例。
-6. 调用 lowering 实验：03 内部 `CallPlan`（由 02 `GuestAbi`/`CallSiteAbi` 派生）、`g32 arg_area`+可选 `slot_count`、sret/EDX:EAX/ST0、间接目标/变体 miss、`GuestCallFrame`/`InvokerFn`；`ret n` 不进生成栈。
+6. 调用 lowering 实验：03 内部 `CallPlan`（由 02 `GuestAbi`/`CallSiteAbi` 派生）、`g32 arg_area`+可选 `slot_count`（guest 自定义 varargs 6 函数/T CRT）、sret/EDX:EAX/ST0、T2/T3 typed trampoline/不匹配 trap（无 T4）、T4Approval 未批准 gate/已批准 frame、host-varargs `wsprintfA` 68 点 arity 0–7（61 direct+7 IAT，slot→u32，无 per-arity wrapper/无固定 InvokerFn）、`ret n` 不进生成栈。
 7. helper 实验：`mem::atomic*` old/结果 + flags（真线程）、`mem::copy/move/fill` 与 `rep` 方向/重叠、`atomicOr/And`、vol8/16；SSE/MMX/FP 在两端（09/12 协同）；x87 值级/`fistp` 边界。
 8. 故障站点实验：`FaultSiteDesc`/`GuestStateSnapshot`/`state_thunk`（Full）与 Stage0 省略；host PC 源表→12 最终表→07 查表；A19 checked helper/Mode。
 9. Stage 0/route 实验：`__CxxThrowException` 桩、`int 3` trap、SEH4 filter 丢弃、cleanup 保留、`NormalExitSpecial`、11 `CrtManifest`/`CrtCallOverride` 消费；S0-6A/B 分支。
 10. 编译器合同实验：`-ffp-contract=off`/禁 fast-math、Stage0 无 host C++ EH vs Full 异常表、S0-6B 窄 try、LTO/分片、`noexcept`/EH 属性、helper 屏障/内联剥离；两端汇编检查（09/12）。
+11. 生成器边界实验：扫描生成源/清单的 ABI/arity/FP 宽度/行为选择是否以函数/调用点 EA 常量或函数名作条件；只允许 10/11 catalog 表项、模块根/函数表、`T4Approval`、诊断 site EA；`wsprintfA` 68 点 vararg 槽数由通用栈/CFG 复算而非硬编码；构造 `if (ea==...)` 负例确认 `prohibited_ea_abi_branch`。
+12. IAT 直接折叠实验：覆盖 7 个 `wsprintfA` IAT 点（样例）+ 其它 T1 IAT 点；`call [IAT]` 与 `mov reg,[IAT]; call reg` 两形态直接 host 调用；生成物/反汇编无 IAT load→`lookup_fn32`→invoker 链；reg 数据用途/逃逸、无法证明→T3/T5、全部折叠无数据读不物化合成值/IAT、函数表仅 address-taken/未知间接。
 
 ### 8.4 实现顺序与切片（`[估]`，本模块自身增量；不含 02/04/05/06/07/09/11/12 的实现）
 
@@ -969,7 +1050,7 @@ Stage 0 **不是**完整集的子集（含丢弃策略/桩/帧处理）；完整
 |---|---|---:|---|
 | S0 解码/IR/分类门 | 归一化 IR、闭世界角色表、结构注解字段、覆盖清单；复用/改造旧解码器 | 4–8 | 需 01/02 的入口集合；需 PE/字节视图 |
 | S1 值/CFG/SSA/flags | 函数内 SSA、块/标签、flags 活性、整数/控制/位/乘除 lowering、帧槽/局部判定（分析部分）；`AbiFacts` 非栈事实 | 8–14 | 需 02/05 接口；探针 |
-| S2 帧/栈/调用 | `FramePlan` 消费、EBP/ESP 映射、prologue/epilogue、固定/动态 probe、fuzzy-sp、GS cookie、`AbiFacts.stack_base_model`/`frame_unknown`、内部 `CallPlan`/返回/间接/尾跳 | 8–14 | **主要依赖 02/05**；与 Stage 0 帧工作重叠 |
+| S2 帧/栈/调用 | `FramePlan` 消费、EBP/ESP 映射、prologue/epilogue、固定/动态 probe、fuzzy-sp、GS cookie、`AbiFacts.stack_base_model`/`frame_unknown`、内部 `CallPlan`（T0–T5/`T4Approval`/host-varargs/guest arg_area）/返回/间接/尾跳 | 8–14 | **主要依赖 02/05**；与 Stage 0 帧工作重叠；A7/A33 |
 | S3 helper 边界 | 内存/原子/字符串/位/系统/陷阱 helper 站点与接口；`int 3`/div/fault 终止路径；`FaultSiteDesc`/`state_thunk`/host PC 映射源 | 5–9 | 04/07；helper 语义在别模块；A5/A19 |
 | S4 FP/SIMD 接线 | x87 值/比较/47 簇/3 nearest/`__ftol2` 站点、SSE/MMX/MXCSR helper 调用 | 4–8 | 09 政策；不做数值/替换策略 |
 | S5 Stage 0 结构 | 标准 EH/SEH 注册剥离、按 06 `EhEmitPlan`/prologue 规格生成 `__EH_prolog3*`/`__SEH_prolog4` 帧 shape、cleanup 保留、`__CxxThrowException` 桩、handler/filter 保弃、`NormalExitSpecial` 消费 | 5–10 | 06 `EhEmitPlan`；与 S2 重叠；S0-6B 可能另需最小 try |
@@ -981,23 +1062,26 @@ Stage 0 **不是**完整集的子集（含丢弃策略/桩/帧处理）；完整
 
 ### 8.5 本模块完成判据（建议）
 
-1. 对指定模块的所有函数入口，所有可达指令有唯一角色并有 lowering/结构结果；无未解释的 `Op::Other`/ESP/`fs:0`/prologue/alloca/fuzzy-sp/cookie 残留；`AbiFacts` 完整（`stack_base_model`/`frame_unknown` 显式）；Full 的 `FaultSiteDesc`/`state_thunk` 覆盖（Stage0 可按 Mode 省略 thunk）；11 `CrtManifest` route 覆盖消费点；`NormalExitSpecial` override 按 06/11 表达。
+1. 对指定模块的所有函数入口，所有可达指令有唯一角色并有 lowering/结构结果；无未解释的 `Op::Other`/ESP/`fs:0`/prologue/alloca/fuzzy-sp/cookie 残留；`AbiFacts` 完整（`stack_base_model`/`frame_unknown` 显式）；Full 的 `FaultSiteDesc`/`state_thunk` 覆盖（Stage0 可按 Mode 省略 thunk）；11 `CrtManifest` route 覆盖消费点；`NormalExitSpecial` override 按 06/11 表达；T2/T3 不自动 T4、T4 全在 `T4Approval` 中、host-varargs 走 host C++ `...` 且不套固定 InvokerFn；ABI/arity/FP 宽度/行为选择无 per-EA/名字条件（除允许身份源）；T1 IAT 直接 host 调用、无 lookup_fn32/invoker 链，合成值/函数表按需。
 2. 生成源可在 win x64 与 macOS arm64 编译（12 编译合同下），无 guest 的 host 指针解引用/`alloca`/VLA/平台 intrinsics 进入生成源；helper 原型/ABI 引用完整；宿主局部缓冲/引用仅按 §3.6/§4.2 的 helper 形状出现。
 3. 至少一个可运行的已知路径（Stage 0）通过正常路径：启动/已知场景/退出（退出行为按 06 `NormalExitSpecial`/S0-6 决定）；无意外 trap/terminate；注入 throw/fault 走 terminate；Stage0/S0-6B/Full 的 host EH 形态与 12 Mode 一致。
 4. 失败面可验证：未覆盖/歧义/缺接口/缺 `FaultSiteDesc`/缺 route 的注入会产生带 EA/函数/原因或 site 的生成期失败；运行期 miss/可达 `int 3`/除零等经 03 local wrapper→07 trap/terminate，不 no-op。
 5. 生成形状满足 §3.12 的约束；清单/自检/两端编译记录可复现（不写死状态数字在 README；读数来自命令）；host PC 映射源可由 12 补齐为 07 可查表。
-6. 不修改/不依赖旧归档/方案/代码作为前提；旧复用项有逐条新方案论证（§7）；不继承 §7.3 的旧假设；A5/A7/A12/A17/A19/A26/A30/A31 与 §9 的复核修订一致。
+6. 不修改/不依赖旧归档/方案/代码作为前提；旧复用项有逐条新方案论证（§7）；不继承 §7.3 的旧假设；A5/A7/A12/A17/A19/A26/A30/A31/A33 与 §9 的复核修订一致。
 
 ## 9. 2026-12-17 复核修订（本模块）
 
-> 依据 `RESOLUTIONS.md` A1–A32、`review-a.md`、`review-b.md`；只修订本文件；不改其它模块/归档/方案/代码；未构建、未测试、未 commit、未起子代理。以下为本模块的处理/裁决引用/仍待确认项。
+> 依据 `RESOLUTIONS.md` A1–A33、`review-a.md`、`review-b.md` 与后续澄清（A7 host-varargs 例外、A33 T4Approval、IAT 直接调用、生成器边界）；只修订本文件；不改其它模块/归档/方案/代码；未构建、未测试、未 commit、未起子代理。以下为本模块的处理/裁决引用/仍待确认项。
 
 ### 9.1 已处理的复核条目与落点
 
 | 条目 | 处理（本文件落点） |
 |---|---|
 | **A5 / review-a H4,H5 / review-b H5** | §4.1 增加 02 消费的 `AbiFacts`（entry live-in、saved/restored、`stack_base_model`、`frame_unknown`、stack arg reads、arg address-taken、normal returns、exit writes、tail targets、call sites、byval copy shape、frame local aliases、EH region、flags cross call、address-taken/function pointer uses；call-site 事实）；`stack_base_model` 由 03 帧分析+05 `FramePlan` 产生、`frame_unknown` 显式、02 消费。增加 `FaultSiteDesc`/`GuestStateSnapshot`/`state_thunk`/host PC→guest EA 映射源（03 出、12 补 host 地址、07 消费；Full 精确、Stage0 可省略 thunk 但接口保留）。同步 §1.4/§2.8/§4.2/§4.3/§5.1/§5.2/§5.4/§6.1/§6.2/§8.2。 |
-| **A7 / review-b H4 / review-a N2,N3** | §3.8 的 `CallPlan`/`ArgSource`/`ReturnPlan`/`AbiVariantId` 改为 **03 生成期内部计划**（消费 02 `GuestAbi`/`AbiId`/`CallSiteAbi`/`HostTypeSpec`/`ReturnDesc`/`GuestCallFrame`/`GuestRetBuf`/`InvokerFn`）；`FunctionAbi` 统一为 `GuestAbi`；varargs 统一 `g32 arg_area`（+可选 `u32 slot_count`），不用 host `...`/按值聚合/`VarArgSpan`。trap/terminate 改为 03 local wrapper `trap_site`/`terminate_site` → 07 `fault_bridge_raise`/`terminate_guest_fault`，删除 `guest_trap`/`kTrap*`/`guest_terminate` 平行定义（§4.2/§5.2）。 |
+| **A7 / review-b H4 / review-a N2,N3** | §3.8 的 `CallPlan`/`ArgSource`/`ReturnPlan`/`AbiVariantId` 改为 **03 生成期内部计划**（消费 02 `GuestAbi`/`AbiId`/`CallSiteAbi`/`HostTypeSpec`/`ReturnDesc`/`GuestCallFrame`/`GuestRetBuf`/`InvokerFn`）；`FunctionAbi` 统一为 `GuestAbi`；guest 自定义 varargs / T 用 `g32 arg_area`（+可选 `u32 slot_count`），不用按值聚合/`VarArgSpan`；**host-owned 例外（A7）用 host C++ `...`**。trap/terminate 改为 03 local wrapper `trap_site`/`terminate_site` → 07 `fault_bridge_raise`/`terminate_guest_fault`，删除 `guest_trap`/`kTrap*`/`guest_terminate` 平行定义（§4.2/§5.2）。 |
+| **A33 T4 例外审批 / A7 host-varargs** | §3.8/§3.10/§4.2/§4.4/§5：T2/T3 不自动 T4；T1/T2/T3 运行时不匹配按 expected ABI→T3 typed trampoline，否则 T5/trap/abort；T4 只生成 `T4Approval` 批准的 site（默认空，未批准→`t4_unapproved`/12 门）；`CallPlan` 增加 `VarargsKind`/`T4ApprovalId`，去除未知 ABI T4 兜底。host-owned `wsprintfA` 68 点（61 direct+7 IAT，arity 0–7，均 static direct/IAT）生成 host C++ 变参调用：guest 4 字节槽→host `u32`（64-bit/double 两槽），不走 guest `arg_area`/guest `va_list`，无 per-arity wrapper；函数表标 `host-varargs`、不套固定 `InvokerFn`，IAT/合成 `guest_fn32` 不变；guest 6 函数/T CRT 仍 `arg_area`，CRT R/F 可用 host varargs。 |
+| **IAT 直接调用（用户补充）** | §3.8/§3.10/§4.2/§4.3/§4.4/§5/§6/§8：T1 覆盖 `call [IAT]` 与已证明的 `mov reg,[IAT]; call reg`，均直接 host 函数调用，**无 IAT load→`lookup_fn32`→invoker 链/不把合成 `guest_fn32` 当调用中转**；IAT 槽/合成值仅数据读/取址/未知间接需要，全部折叠且无数据读不物化；函数表仅真正 address-taken/未知间接；reg 有数据用途仍折叠 call、值仅数据；无法证明→T3/T5（A33 无默认 T4）；7 个 `wsprintfA` IAT 点为验证样例/读数，不是生成器常量；与 02 T1、01 IAT 绑定、12 校验对齐。 |
+| **生成器边界 / identity-aware（用户补充）** | §3.1.1/§3.8/§3.10/§3.12/§4.1/§4.4/§5.1/§5.2/§6.1/§6.2/§8：设计/分析阶段可人工决定支持形态；生成阶段只消费 02 通用 ABI facts/函数表/Codegen facts、10/11 外部契约、模块根/函数表、`T4Approval`、诊断 site EA；**禁止按函数名/EA 选择 ABI/arity/FP 宽度/行为**（`sub_4D3DA0`/`wsprintfA` 只作例子/数据来源）；host-varargs 目标身份来自 10 `ShimCatalog`/import 契约，每点 vararg 槽数由通用栈/CFG 分析（不硬编码 68 点/arity）；T3 依据 entry 通用 ABI facts/兼容集合，T4 仅批准清单；生成物不变量 `prohibited_ea_abi_branch` + identity 扫描。 |
 | **P5（review-a-post）** | §4.1 增加 `FaultSiteId`/`StateThunkId`、`FaultSiteDesc.site_id`、`StateThunkDesc{id,site_id,guest...}`；统一调度器 `state_thunk(FaultSiteId, GuestStateSnapshot*)`、每站点内部 `lift_site_thunk_<StateThunkId>(FaultSiteId, GuestStateSnapshot*)`，07 按 site_id 调用、不直接调每站点函数；`FaultSiteInfo`/`FaultSiteDesc` 的 `site_id`/`state_fields`/`state_thunk_id` 对齐；`FaultClass` 归 07、04 为 `FaultAccessClass`，03 只引用不复制。§5.4 增加 12 `Mode`/`CheckPolicy`→07 `FaultPolicy` 投影（Stage0 `Unchecked`/`Stage0_Terminate`；Full `Checked`/07 完整桥值，`FaultPolicy` 由 07 定义、03 只投影）。**保留 A5/A7/A12/A17/A19/A26/A30/A31。** |
 | **A12 / review-a M8** | §3.11/§5.4：06 定义唯一 `NormalExitSpecial` call-site override（`call_ea=0x4123C4`+owner+Stage0 disposition）；11 `CrtCallOverride` 引用；03 消费生成分支；12 验证；01 只接退出接缝。S0-6A/B 仍由 06/用户裁；03 不再写“只提供 hook”。 |
 | **B3 / R8（review-b-post）** | 03 不引用搜索/descriptor 接口；若后续引用统一 `guest_dispatch_search(view)`（06 生成描述符、07 驱动），03 只生成 frame shape/描述符的 03 侧部分；§5.5 旧节号改为 `AGENTS.md §12.8`；03 未引用 3 参 `call_filter`/`handler.pType`。 |
@@ -1021,6 +1105,9 @@ Stage 0 **不是**完整集的子集（含丢弃策略/桩/帧处理）；完整
 - **05**：`FramePlan`/`AbiFacts.stack_base_model`/`frame_unknown` 的迭代收敛；host 栈在 arena 的 W 实验。
 - **09/11**：M1/M2 与 helper 名（`fp_*`/`x87_*`）、`MathEntry`/`FpPlan` 到 `CrtRoute` 的映射、`__except1/2`/`__XcptFilter`/`___set_fpsr_sse2` route、`CrtManifest`/`CrtCallOverride` 最终表。
 - **08**：RTTI/TypeDescriptor/exception_ptr 的 T/R route 与数据边界（03 只消费正常调用/不作函数入口）。
+- **T1 IAT 折叠（01/02/12）**：01 的 IAT 绑定/合成 `guest_fn32` 按需物化、02 的 T1 两形态与数据流证明、12 的直接调用/无 lookup_fn32/invoker 链校验；全部 IAT 使用折叠且无数据读不物化/不写 IAT；7 个 `wsprintfA` IAT 点仅作验证样例。
+- **02 通用 Codegen facts / identity 来源**：聚合字段与 03 `AbiFacts` 的关系；生成器身份边界（ABI/arity/FP 宽度/行为选择不得按函数/调用点 EA 或名字）由 12 的生成物扫描/清单校验；外部契约表项来自 10/11 catalog/manifest。
+- **A33 `T4Approval` 清单与 host-varargs 标记**：02 的 T0–T5 字段/默认空清单、10/11 的 host-varargs 声明/68 点 arity 与 IAT 站点、12 的未批准 T4 构建期门；`T4Approval` 默认空时所有 T4 站点生成期失败，无自动兜底。
 - **AGERC/动态模块**（D13 延后）→ 不阻塞本模块 Stage 0；运行时新代码仍不提供运行时解码，按 01/12 增量生成或 trap。
 
 ### 9.3 明确不处理（非本模块 owner）

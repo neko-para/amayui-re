@@ -43,6 +43,8 @@
 | `instruction-census.md` | 完整指令清点/分类（非 A 并集 6.35%、D 仅 `int 3`、E 类两口径） |
 | `fp-rounding.md` | x87 CW/MXCSR、47/94、PC=53/64、tbyte/xword、原型/平台差异 |
 | `fp-persistent.md` | 47 对 cast 样板确认、真正持久 fenv、标准接口/helper、PC 语义、FP 最小方案估算 |
+| `fp-width-audit.md` | 独立 PE 字节审计 47 对 `fistp` 宽度（39 qword/8 dword；`+0.5` 14/2；全部 52=40/12）；纠正 41/6 的旧文本口径 |
+| `fp-width-correction.md` | 上述审计对归档文本的 old→new 修正记录；列出未改的传播位置 |
 | `cross-review.md` | 独立交叉复核；§6 为 author-corrections 后的 post-review |
 | `cost-eh.md` | C++ EH + SEH4 完整语义成本（50–90 人日）、最小集、Stage 0（16–30 人日） |
 | `cost-fault-bridge.md` | 硬件异常/translator/每线程异常运行时成本（完整 40–71 人日；最小 11–19） |

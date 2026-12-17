@@ -23,7 +23,7 @@
 | L2 | **本版固定基址、不重定位**：AGE `0x400000`（必须；无 `.reloc`、无 `DYNAMIC_BASE`，且 CRT 把 hInstance=`0x400000` 写进 `_WinMain` 参数）；AGERC `0x10000000`。运行期与构建期都**不做** `.reloc` 重定位；范围冲突 = 启动失败（exit 2），不做旧式 fallback。 | `startup-loading.md` §1.1、§1.2.2、§1.8.2 A；AGERC `objdump -p`（DYNAMIC_BASE / `.reloc` 只作事实记录）；A4。重定位是未来独立设计，必须同时改 `.reloc`、生成代码地址物化、函数表/RTTI/pin。 | 04、02/03、08、12 |
 | L3 | **4G arena 的宿主基址运行期决定，guest 基址是 32 位偏移**。装载器从不出现宿主地址字面量；`guest_ea`、模块 handle、`guest_fn32` 全是 32 位；模块/堆/栈/TEB 都由 04 在同一个 4G 区域内排布。 | 方案 §1.1/§1.3；`stack-arena.md` §0“基址不能硬编码（macOS `0x100000000` 不可用）”。 | 04、全部 |
 | L4 | **模块表是模块/句柄的唯一真源**。模块句柄是**值**，不是 04 handle-table 条目：有 guest 镜像的模块 handle = 映射基址（AGE `0x400000`、AGERC `0x10000000`）；没有镜像的 shim 系统模块 handle 取独立**值域**（04 提供值域保留/校验，不提交页、不是 `reserveRegion`；01 发号/维护）。API 一律经模块表解析；不要求 shim handle 可解引用。 | 核实 §1.5.2：hInstance/HMODULE 被当 32 位值存/传，AGERC 的 handle 还被传进 `LoadIconA`；A8：模块句柄不是 handle-table 条目，`ShimHandleWindow` 改为值域保留。 | 04、10、11 |
-| L5 | **静态 IAT 编译期绑定**：构建期由 import descriptor 求出槽位与导入身份；**合成 `guest_fn32` 由 02 分配**（`alloc_synthetic_fn_value` 等），`10` 的 shim catalog **引用** 02 的值，`01` 把同一值写进 `slot_ea → guest_fn32 / Trap` 的绑定表；01 不自行发号。运行期只把表写进 guest 镜像。文件里 IAT 的 hint/name RVA 只在构建期读名字，运行时绝不保留。**DataDirectory[12] 不作为槽集合真源。** | `startup-loading.md` §1.1；`call-sites-iat.md` §1；D7；A11（02 拥有命名空间/分配算法，04/01 提供值域窗口与不重叠校验）。 | 02、03、10、12 |
+| L5 | **静态 IAT 编译期目标解析 + 按需物化**：构建期由 import descriptor 求出槽位与导入身份，静态目标仍编译期确定（D7 不变）；`03` 的 T1 折叠分析给出每槽 `IatSlotPlan`（`IatUseClass`/`folded_call_sites`/`materialize_value`/`materialize_entry`）。**全部使用都能折叠为直接 host 调用且无数据读/取址/未知间接 → 01 不写 IAT 槽、02 不建 value/entry**；否则由 02 分配/注册合成值，01 写同一值，该值只作 guest 数据、**不是调用中转**。01 不自行发号。**DataDirectory[12] 不作为槽集合真源。** | `startup-loading.md` §1.1；`call-sites-iat.md` §1；D7；A11、用户 2026-12-17 IAT 意见；02 `IatSlotPlan`、03 T1 折叠、12 校验。 | 02、03、10、12 |
 | L6 | **动态目标才走运行期注册**：`LoadLibrary`/`GetProcAddress` 只解析“已构建的 guest module manifest”与 `10` 的“已知 shim 模块 catalog”；不运行期 lift 任意 PE。动态目标经 02 的 `register_host_function`/`register_alias` 承接；静态 IAT 不使用该接口。 | D7、D13；旧 `platform-effort.md` 的“脚本指名 DLL”属 `[待核]`；A11/M7。 | 02、10 |
 | L7 | **DllMain = 调模块 PE entry**（AGERC entry 是 `0x10032C08` 的 `DllEntryPoint`，不是直接找 `_DllMain@12`）；attach/detach 有引用计数；只有 guest 镜像模块有 DllMain。 | `startup-loading.md` §1.4.2；AGERC `.lst` 的 `DllEntryPoint` 与 `_DllMain@12` 两个不同 EA。 | 10、02 |
 | L8 | **FLS 由 `GuestEnvProfile.fls_exports` 决定，默认 `Present`（4 个 `Fls*` 导出并真实实现）**；`05`/`11` 给每线程值/线程退出回调，`10` catalog 按 profile 回答。显式 `AbsentXp` profile 变体才走 TLS 回退，并由 `11`/`05`/`12` 登记 `__mtinit` 回退、`_freefls` 不执行、PTD 释放差异。 | `tls-lifecycle.md` §1.1.3/§1.6；A10（默认 profile 导出 4 个 Fls*；XP/缺 FLS 只作显式变体）；H11/M6/M15。 | 05、10、11、12 |
@@ -43,7 +43,7 @@
 - PE 读取与镜像映射：头、节、BSS、权限元数据；固定基址/`.reloc` 事实的识别（本版不重定位）；执行源 pin。
 - 模块表与模块句柄：主镜像、guest 镜像 DLL（AGERC 及其他 manifest 模块）、shim 系统模块；
   loaded/attaching/attached/detached、引用计数、名字归一化、依赖加载。
-- 导入表 / 导出表识别；**静态 IAT 的构建期绑定表**与装载期填充；`Trap` 目标。
+- 导入表 / 导出表识别；**静态 IAT 的构建期目标表与按 import/IAT 槽用途的按需物化**（`IatSlotPlan.materialize_value`）；`Trap` 目标。
 - 动态模块 API 的机制：`LoadLibraryA/W`、`GetProcAddress`、`GetModuleHandleA/W`、
   `FreeLibrary`；模块 PE entry 的 attach/detach/线程通知；AGERC 的 3 个入口与反向回调。
 - 启动包装：进程/模块环境、入口参数的环境来源、**PEB 的创建/初始化**、**guest 段选择子常量**、
@@ -70,7 +70,7 @@
 
 - 平台：**win x64 与 macOS arm64 同等重要**（D1）；所有 guest 可见 Win32 接口由 shim 实现、**不透传宿主系统**（D2）。
 - guest 函数是 host ABI 函数；guest 内存/句柄是 32 位；4G arena + handle（方案 §1.1/§1.2/§1.8）；guest CRT 可被翻译或被 handle-aware 运行时替换。
-- 静态 IAT 目标编译期已知（D7）；运行时注册只给 `LoadLibrary`/`GetProcAddress`/COM 等动态目标。
+- 静态 IAT 目标编译期已知（D7）；运行时注册只给 `LoadLibrary`/`GetProcAddress`/COM 等动态目标。**按需物化不改变 D7**：每个静态导入的 host 目标仍在编译期确定，只决定是否在 guest IAT 内存里物化一个 guest 数据值；调用点直接展开为真实 host 调用，不生成 IAT load→`lookup_fn32`→invoker 中转。
 - **本版模块基址固定、不重定位**（A4）；**PEB 归 01、05 只存 PEB handle、guest 段选择子常量归 01**（A3）；**默认 `GuestEnvProfile` 导出并真实实现 `Fls*`**（A10）；**CPU 特征唯一来源 09**（A14）；**AGERC 生成范围由 `ModuleScope` 参数化**（A29）。
 - 旧实现只作素材，不能因“旧 AOT 这样写/依赖了某物”成为前提（D10）；每条复用按新方案重新论证（§7）。
 - AGERC 暂不研究，但方案不能默认为纯 stub（D13）；本模块保证其装载/导出/反向回调/资源契约，不在 Stage 0 假设它只是几个 no-op。
@@ -92,7 +92,7 @@
 | AGERC 的 `_DllMain@12` 在 `DLL_PROCESS_ATTACH` 里 `GetModuleHandleA(NULL)` + `GetProcAddress("_GetClassObject@4")`，之后 `_OperateMenu`/`_ShowDialog` 用 `"AGE:reg"`/`"AGE:IAGEService"` 回调 AGE 导出 | 构成 AGE↔AGERC 双向依赖；main 模块的 PE 导出必须可查 | `startup-loading.md` §1.4.2 |
 | AGE 无 PE TLS 目录/回调；`fs:` 全在 `fs:0`（无 `fs:2C`）；CRT `__mtinit` 优先解析 FLS（4 个 Fls*），失败回退 Tls*；CRT 两个 OS 索引 `0x55A234`/`0x55A230` | `0x55EF58` 是 ConcRT 索引，不是 CRT PTD | `tls-lifecycle.md` §1.1；`startup-loading.md` §1.6 |
 | `IsProcessorFeaturePresent` IAT 槽 `0x51D0B0`；C 初始化器 #4/#5（`0x4F110F`/`0x4F1644`）各调用一次，参数 0x0A | C init 的调用点；本设计未发现其它直接调用者（下界） | 本设计 2026-12-17 读 `.lst`（`grep` 结果） |
-| `argc`/`retn` 等签名问题、call `[IAT]` 1450 / `mov` 135 / `jmp` 3；旧文档另有 202 处 `mov reg,[槽]` 读 | 不是本模块的签名结论；只用于说明 slot 必须物化为可调用 guest_fn32 | `call-sites-iat.md` §1; `abi-signature.md` §0 |
+| `argc`/`retn` 等签名问题、call `[IAT]` 1450 / `mov` 135 / `jmp` 3；旧文档另有 202 处 `mov reg,[槽]` 读 | 不是本模块的签名结论；说明不能假设“所有 IAT 都可折叠不物化”，必须由 03 的逐槽 use plan 分类（用户 2026-12-17 IAT 意见） | `call-sites-iat.md` §1; `abi-signature.md` §0 |
 
 ---
 
@@ -102,8 +102,8 @@
 
 - **真源 = 被 pin 的 PE 字节与 PE 元数据**。`.lst`/`.c` 只作线索；折叠区（COLLAPSED）按 PE 字节重解码，不能因为 `.lst` 看不见就漏（`startup-loading.md` §1.5、`threads.md` §1.1）。
 - 识别分两层：
-  1. **构建期**：读 PE → 模块清单、导入身份、导出表、启动表、函数根、sha/entry、基址规划、静态 IAT 绑定。
-  2. **运行期**：把 guest 镜像按清单映射、把 IAT 写进 guest、按 guest 调用展开模块加载/查询、执行 PE entry；
+  1. **构建期**：读 PE → 模块清单、导入身份、导出表、启动表、函数根、sha/entry、基址规划、静态 IAT 目标解析与 `IatSlotPlan`/按需物化决定。
+  2. **运行期**：把 guest 镜像按清单映射、**按 `IatSlotPlan.materialize_value` 只写需要物化的 IAT 槽**、按 guest 调用展开模块加载/查询、执行 PE entry；
      只有名字来自运行期数据的动态解析才在运行期决策。
 - 所有找不到/不一致都**显式**：构建期失败、生成 `Trap`、运行期 API 失败码或 abort，见 §5。
 - 不假设固定计数（7/16/21 等）；从 PE 数据与启动代码的实际引用读数生成，形状不符即报错。
@@ -141,12 +141,13 @@
    - 该目录在 AGE 上既漏前 0x80 又越过后 0x80（压到 `0x51D520` 的 C++ 初始化表）；它只能作为诊断字段记录。
 5. 校验：每个读出的 RVA 必须落在有 raw 数据的节或 PE 头；hint/name 必须 NUL 终止；槽位必须落在已映射的节范围内；同一 EA 不得被两个 descriptor 同时占用；同名描述符合并/明确报错；descriptor 数与槽数按遍历实际值，不写死。
 6. 产出 `ImportSlot`：`{slot_rva, descriptor_index, dll_name, key={name|ordinal}, hint, slot_ea}`。`hint` 只作诊断。AGE 的 3 个按序号导入（OLEAUT32 #8/#7/#9）要求 `10` 的 catalog 支持按 ordinal 解析；ordinal 值不参与 hint 换算。
+7. **用途判定（03/02/12 对齐）**：`03` 的 T1 折叠分析对每个槽给出 `IatSlotPlan`（02 定义；§3.4）：`IatUseClass use`、`folded_call_sites`、`materialize_value`、`materialize_entry`。`01` 只消费 `materialize_value` 决定是否写槽，不重新从字节猜用途；缺 `IatSlotPlan` 的槽是构建错误。`wsprintfA` 的 68 个可见点（61 direct + 7 IAT；均静态 T1）是“全部折叠且无数据读 → 不物化”的候选例（用户 2026-12-17 要求；具体以 03 的最终清单为准）。
 
-**归并到绑定表**：每条 `ImportSlot` 的 `(dll_name, key)` 必须在 `10` 的 shim catalog 中有身份；`10` 给出目标（实现或 `Trap`）与 ABI/guest_fn32 规则（具体由 `10`/`02` 定，见 §4）。`01` 不相信 `hint`/`hint name` 本身。
+**归并到绑定表**：每条 `ImportSlot` 的 `(dll_name, key)` 必须在 `10` 的 shim catalog 中有身份；`10` 给出目标（实现或 `Trap`）与 ABI/guest_fn32 规则（具体由 `10`/`02` 定，见 §4）；`01` 一律按 `IatSlotPlan.materialize_value` 决定是否写 `guest_fn32`。`01` 不相信 `hint`/`hint name` 本身。
 
-**时序要求**：文件 IAT 在映射后、第一条 guest 指令前被绑定表覆盖；任何未覆盖的槽（含落到 DataDirectory[12] 但不在 descriptor 集合的槽）都不能被当成导入目标使用。
+**时序要求**：文件 IAT 映射后、第一条 guest 指令前，只对 `materialize_value=true` 的槽写绑定值；`materialize_value=false` 的槽**不写**（保留 PE 映射的文件内容；不把它当函数指针使用）。任何落到 DataDirectory[12] 但不在 descriptor 集合的槽都不属于导入槽，不得当成导入目标使用。
 
-**不做的**：不按原 IAT（`.idata` 中 0x5C1024 等）查导入；`call-sites-iat.md` 已指出那里是 descriptor 字段；不把 IAT 值写宿主地址；不在运行时重新解析名字（只读构建 manifest）。
+**不做的**：不按原 IAT（`.idata` 中 0x5C1024 等）查导入；`call-sites-iat.md` 已指出那里是 descriptor 字段；不把 IAT 值写宿主地址；不在运行时重新解析名字（只读构建 manifest）；不把 `materialize_value=false` 的 IAT 槽当调用目标/函数指针。
 
 ### 2.4 导出表与导出函数根识别
 
@@ -182,7 +183,7 @@ PE entry 0x4EDBDE (start)
 - **为什么必须调 entry**：C/C++ 初始化顺序、`__initterm_e` 的早停、`atexit` 登记、`__setargv`/`__setenvp` 的副作用、`_WinMain` 返回码到 `_exit` 的路径都在 guest CRT 代码里；宿主复制一份顺序等于把 CRT 语义搬进 loader，且会与 `11` 的替换策略冲突。这也符合方案“CRT/STL 翻译或等价运行时”，本设计选“执行 guest 入口，CRT 函数可替换”。
 - **loader 需要提前准备好的环境**（由对应模块提供）：
   - 主模块已在模块表；静态导入的 shim 模块（18 个 DLL，含 `KERNEL32.DLL`）处于已加载；
-  - IAT 已绑定；主镜像头/节已映射（CLR 自检读头）；
+  - IAT 按 `IatSlotPlan.materialize_value` 完成按需物化（未物化槽保持文件内容）；主镜像头/节已映射（CLR 自检读头）；
   - 命令行/环境块/STARTUPINFO（`10`/`11`）；
   - `09` 的 `CpuFeature` 取值（`10` 的 `IsProcessorFeaturePresent` shim 转发；§2.8）；
   - **PEB（01 创建/初始化）**；`05` 提供的 `GuestThreadCtx`/guest TEB 数据对象 + arena 栈（**不要求 guest FS/GS 基址**，A3）；
@@ -244,7 +245,7 @@ PE entry 0x4EDBDE (start)
 |---|---|---|
 | PE 解析 / sha / entry | 读文件、校验、产出 manifest；pin | 启动/装载时校验 manifest 与文件；不重新猜结构 |
 | 模块基址 | manifest 固定；范围预留计划 | 按固定基址映射；不选 fallback、不重定位 |
-| 导入身份 / IAT 槽 | 遍历 descriptor；关联 shim catalog；产出 binding table | 只写 `guest_fn32`；不解析 hint/name、不查 shim catalog 名字 |
+| 导入身份 / IAT 槽 | 遍历 descriptor；关联 shim catalog；消费 03 的 `IatSlotPlan`；产出 binding table（含 `materialize_value`） | 只对 `materialize_value=true` 的槽写 `guest_fn32`；fold-only 槽不写/保持文件内容；不解析 hint/name、不查 shim catalog 名字 |
 | 导出表 | 解析 PE export；建 name/ordinal 表；`ModuleScope` 内的导出作为 03 根/`ModuleFnDesc`；scope 外的导出保留 manifest 回答 | 随模块装载注册激活；只查已装载模块的导出；scope 外由 01/10 回答 |
 | 启动表/atexit | 从启动代码抽取；in-scope 根交给 02；给 11 对照；`StartupExceptionPtrRoute` 派生标记 | guest 自己按原顺序执行 |
 | CPU 特征 | 读取 `09` 的 `CpuFeature` 定义（不复制）；`10` 转发 | 调用返回 09 的同一值 |
@@ -286,10 +287,12 @@ struct ImportBinding {
     std::string dll_name;
     ImportKey key;
     uint16_t hint;             // 仅诊断
+    uint32_t original_thunk_value; // PE 文件里的 hint/name RVA 或 ordinal 标志；仅 fold-only 自检/诊断
     ImportTargetKind kind;
     uint32_t shim_symbol_id;   // kind==Shim 时有效
-    uint32_t guest_fn32;       // 02 分配的合成值；10 catalog 引用同一值；写进 guest IAT
-    uint32_t abi_id;           // AbiId（02/10）；02 从机器事实派生的 ABI 描述符 id
+    IatSlotPlan plan;          // 02 定义 / 03 用途分析输出（materialize_value/entry、folded_call_sites）
+    uint32_t guest_fn32;       // 02 分配的合成值；仅在 plan.materialize_value 时写入 guest IAT
+    uint32_t abi_id;           // AbiId（02/10）；直接 host 调用所需（不等于写 IAT 槽）
 };
 
 // 01 的根记录；与 02 的 ModuleFnDesc 字段 1:1（P6）
@@ -462,7 +465,7 @@ Result<ModuleRecord*> ModuleTable::load(const std::string& guest_name) {
     for (dep : imported_modules(*rec->manifest))          // import 依赖先加载，并给 dep 加 static_refs
         if (!ensure_loaded(dep) || !add_static_ref(dep)) { rollback; return Error::ModuleNotFound; }
     map_image_fresh(rec, *bytes);                        // 头/节/BSS；旧内容作废
-    bind_static_iat(*rec);                               // 写 manifest.imports；见 §3.4
+    materialize_iat(*rec);                               // 仅 plan.materialize_value 的槽写；见 §3.4
     // in_codegen_scope：01 由 FunctionRoot 构造 ModuleFnDesc → 02 register_module_functions(span)；
     // 02 由此派生 ABI/guest_fn32；01 不提供 ABI/guest_fn32。scope 外不注册 03 根。
     if (rec->manifest->in_codegen_scope) register_module_roots(rec);
@@ -500,45 +503,58 @@ bool ModuleTable::free(uint32_t handle) {
 - **进程退出**：`ExitProcess` shim（10）不返回；是否对仍加载的 guest DLL 调 `DLL_PROCESS_DETACH` 作为显式边界：正常路径中 AGERC 已在 `_WinMain` 清理段被 `FreeLibrary`，所以本版**不**在 `ExitProcess` 里再遍历执行 DllMain，避免退出时执行 guest 代码；如未来发现其它 guest DLL 依赖进程 detach，再补并实验（§8）。`ExitProcess` 退出码/日志收尾与 `07`/`12` 统一（§5）。
 - **模块表查询**：`GetModuleHandle*` 只返回 state=Loaded/Attaching 的模块（Attaching 允许 DllMain 内查询）；manifest 已知但未装载的返回 0。`GetProcAddress` 对 Detached/未知句柄失败。`FreeLibrary` 对主模块返回失败（由 10 映射错误码）。这些状态与旧实现“预映射但 loaded 标志”的不同处见 §7。
 
-### 3.4 静态 IAT 的绑定
+### 3.4 静态 IAT：编译期目标解析与按需物化
 
-**构建期 binding table**（最终由 `12` 生成、`01` 在运行期消费；`10` 的 catalog 提供导出身份/实现，**合成 guest_fn32 由 02 分配**；01 只引用同一值，不自行发号；A11）。**这里的 `guest_fn32`/`abi_id` 是 02/10 的输出/引用，不是 01 交给 02 的根输入**；根注册用的 `ModuleFnDesc` 不含 ABI/`guest_fn32`（P6，§3.1/§4.2）。
+**D7 不变**：每个静态导入的 host 目标仍在编译期确定；本节的“按需”只决定**是否在 guest IAT 内存里物化一个 guest 数据值**，不改变目标/ABI 的静态解析。**调用点直接展开为真实 host 函数调用**（T1），不生成 `IAT load → lookup_fn32 → invoker` 链；合成 `guest_fn32` 只在 guest-visible 数据读/取址/无法静态证明的间接调用时存在，**不是调用中转**。
 
-```text
-build:
-  for each ModuleManifest m:
-    for each ImportBinding b in m.imports:
-      t = shim_catalog.resolve_import(b.dll_name, b.key, profile) // 10：实现/Trap（按 profile）
-      if t is Shim:
-        b.shim_symbol_id = t.symbol_id
-        b.guest_fn32     = t.guest_fn32             // 02 分配的值；catalog 引用它
-        b.abi_id         = t.abi_id                 // AbiId（02/10 输出/引用）
-      else:
-        b.kind = Trap; b.guest_fn32 = t.guest_fn32 // 02 分配的 trap 值；调用即 abort
-```
-
-**运行期填充**（attach 时，见 §3.3）：
+**输入：`IatSlotPlan`（02 定义形状；03 的 T1 折叠/数据流分析填；12 校验；01 消费）**
 
 ```cpp
-for (const auto& b : rec.manifest->imports) {
-    // 写 guest 内存；不是写宿主指针
-    guest_write32(arena_base + rec.base + b.slot_rva, b.guest_fn32);
-}
-// 自检：所有 descriptor 槽都必须等于表值；不得残留文件 hint/name RVA 或 0
-verify_all_import_slots_bound(rec);
+// 02 §4.1 的 canonical 形状（01 不另定义/不重算）
+enum class IatUseClass : u8 {
+  CallOnlyFolded,   // 所有使用均为 T1 直接折叠（call [IAT] / 唯一 mov reg,[IAT]; call reg 且只作 call target）
+  DataRead,         // guest 读槽值（比较/传数据/存值）
+  AddressTaken,     // 槽/值地址被取
+  UnknownIndirect,  // 值进入不能静态证明的间接调用
+  Mixed             // 折叠调用 + 数据/取址/未知间接
+};
+struct IatSlotPlan {
+  guest_ea slot_ea;
+  ModuleId module;
+  const char* import_key;
+  IatUseClass use;
+  bool materialize_value = false;   // 需要 guest 可见的合成 guest_fn32
+  bool materialize_entry = false;   // 需要 FunctionEntry/FnTableEntry
+  std::vector<guest_ea> folded_call_sites; // T1 直接折叠点
+};
 ```
 
-- 绑定表按 **slot**（`slot_rva/slot_ea`）索引，不按 import 身份去重；同一身份多个槽各自写。
-- 写入时序：IAT 绑定发生在镜像映射之后、guest 入口之前；若 `04` 对镜像页按 section 建了保护，装载器必须能在绑定时写入（或先映射可写、绑定后再设保护）。不得因“`.idata`/`.data` 只读”让绑定失败。
-- `slot_ea = base + slot_rva` 对主模块是 `0x51Dxxx`；对 AGERC 是 `0x10154xxx`；运行时不重新读 hint/name。
-- **直接调用 vs 读槽**：
-  - `call [IAT slot]` / import thunk 的调用点，`03` 可以用 binding table 直接生成为 shim host 调用（带 `abi_id`），不必再从 guest 内存取函数指针；这是“静态目标编译期已知”的收益。
-  - 但 slot 的**内存值仍必须写入**（`call-sites-iat.md` §1：310 个槽；同文记录代码里还有 202 处 `mov reg,[槽]` 读），供 `mov reg,[slot]; call reg`、比较、存字段使用。不得因为能直呼就省掉槽内容。
-  - 若 `call reg` 的寄存器被死代码消除等改写成直接 `call [slot]`，由 `02/03` 的 liveness/优化处理；`01` 不负责站点分类。
-- `Trap`：静态导入在构建期没有 shim 实现但身份/槽已知时，写一个 02 分配的 trap guest_fn32；`03` 的直接调用或间接调用路径识别到 Trap 时必须**在进入宿主 shim 前**记录 `module!export`/slot EA/线程，并按 07 的 guest trap/terminate 合同终止（不需要解释参数/ABI，因为不返回）。构建报告列出所有 trap；这不等于“未绑定”，是显式的“目标未实现”。
-- **不得**：把 IAT 槽写成宿主 dll/函数指针；按原 IAT 查导入；在运行时调用中把 hint/name RVA 当代码地址；用 DataDirectory[12] 决定覆盖范围。
-- 动态目标（`LoadLibrary`/`GetProcAddress`/COM）不写静态 IAT 槽；它们返回 guest_fn32（§3.5/§4）。若 guest 自己写 IAT 槽，它是 guest 对可写内存的普通行为（原镜像 `.data` 可写），loader 不拦截；随后调用可能因函数表 miss 而 abort（见 05/03）。
+| `IatUseClass` | `materialize_value` | 01 的装载行为 | 02/03 |
+|---|---|---|---|
+| `CallOnlyFolded` | **false** | **不写 IAT 槽**；槽保持 PE 映射的文件内容；**不作为函数指针使用** | 03 直接 host 调用；02 不要求 value/entry；`folded_call_sites` 是验证读数 |
+| `DataRead` / `AddressTaken` / `UnknownIndirect` / `Mixed` | **true** | 写 02 分配的合成 `guest_fn32` 到 `slot_ea`；值只作 guest 数据（后续若被 guest 当函数指针调用，走 02 正常函数表解析，不是 loader 的中转） | 02 分配/注册 value（`materialize_entry` 时建表项）；03 对可证明的调用点仍直接 host 调用 |
 
+```cpp
+// 01 的装载/写入接口；只消费 plan，不重算用途
+void materialize_iat(ModuleRecord& rec) {
+    for (const ImportBinding& b : rec.manifest->imports) {
+        if (!b.plan.materialize_value) continue;      // fold-only：不写，保留 PE 文件值
+        guest_write32(rec.base + b.slot_rva, b.guest_fn32); // 02 输出的合成值（guest 数据）
+    }
+    verify_iat_materialization(rec);                  // 逐槽检查 write/no-write
+}
+```
+
+- **01 只按 `plan.materialize_value` 写槽**；它不读取/重算 03 的数据流，也不自己从 `mov reg,[槽]` 猜用途。`plan` 缺失/与 `slot_ea` 不对应/`materialize_value=false` 但 03 报告 data/address/unknown 使用 = 构建错误（§5.1）。
+- **同一 import 多槽**：`IatSlotPlan` 按槽给出（与“某 import 的全部使用”语义一致：该 import 的任一槽若有不折叠/数据/取址/未知间接使用，则该槽 `materialize_value=true`）；01 逐槽执行，03/12 可汇总为 import 级报告。
+- `materialize_entry` 归 02 的函数表；01 不建表项。直接 host 调用需要的是 10/02 的目标/ABI（`shim_symbol_id`/`abi_id`），**不是 IAT 槽里的值**。
+- **T1 两形态**：`call [IAT]` 与唯一来源为 IAT、只作 call target 的 `mov reg,[IAT]; call reg` 都由 03 直接生成 host 调用；**不得**生成 IAT load→`lookup_fn32`→invoker 链。若同一寄存器还有数据用途/逃逸，调用点仍可折叠直调，槽的值只作数据（03 的 `Mixed`/`DataRead` 会物化）。
+- **`wsprintfA` 例**：68 个可见点（61 direct + 7 IAT；均静态 T1；02/03 的当前读数）。若 03 的最终 `IatSlotPlan` 全部为 `CallOnlyFolded` 且无数据读，则 `materialize_value=false`——**样例/测试验证 IAT 槽不写**；68 点/arity 是诊断/验证数据，不是生成器常量。若实际出现数据读/取址，必须按 `Mixed`/对应类物化，不得为了“省写”牺牲语义。
+- **`Trap`**：无 shim 实现的目标仍按同一 `IatSlotPlan`：03 能直接折叠为 host trap/abort 则不写槽；存在数据/未知间接使用则写 02 分配的 trap 值。调用点按 07 的 guest trap/terminate 处理，不在进入宿主 shim 前解释参数/ABI。
+- **时序/自检**：写入发生在镜像映射之后、第一条 guest 指令前；若 04 对镜像页设保护，装载器必须能写（或先映射可写、写后设保护）。自检 `verify_iat_materialization(rec)` 按每个槽分别检查：`materialize_value=true` → 槽 == `guest_fn32`；`false` → 槽 == 原始 PE 文件值且 loader 未写（构建期把原始 thunk 值/PE 字节 pin 进 manifest 供校验）。违反 = exit 4（loader 内部不变量）。
+- **原始值/诊断**：我们保留 PE 原始 thunk 值（hint/name RVA/ordinal 标志）作为 fold-only 的自检/读数用途；它**绝不**被当作函数地址。`01` 不按原 IAT（`.idata` 的 0x5C1024 等）查导入，不用 DataDirectory[12] 决定槽集合，不把 IAT 值写成宿主指针。
+- **动态目标**（`LoadLibrary`/`GetProcAddress`/COM）不写静态 IAT 槽；它们返回 `guest_fn32`（§3.5/§4）。若 guest 自己写 IAT 槽，它是 guest 对可写内存的普通行为，loader 不拦截；随后调用可能因函数表 miss 而 abort（见 05/03）。
+- **不做的**：不把 `materialize_value=false` 的槽当调用目标；不把 hint/name RVA 当代码地址；不用 IAT 槽/合成值做调用中转；不改变 D7 的“静态目标编译期已知”。
 ### 3.5 动态模块 API 的机制（`10` 的 shim 外壳调用 `01` 的机制）
 
 `01` 提供名字/句柄解析与生命周期；`10` 负责 guest 参数读取（`stdcall`/`cdecl` 的实际 ABI 由 `02`）、字符串转换、LastError、返回给 guest 的 32 位值。以下为 `10` 调用 `01` 时的语义。
@@ -600,7 +616,7 @@ LookupResult lookup_fn32(guest_fn32);                                      // �
 - 已知 **in-scope guest 镜像导出**：`01` 由 `FunctionRoot` 构造 `ModuleFnDesc`（不填 ABI/`guest_fn32`），一次调用 `register_module_functions(span<const ModuleFnDesc>)`；`02` 从机器事实派生 ABI/`guest_fn32`/表项。`LoadLibrary` 只是把已注册导出激活进模块表；这是“模块/导出运行期激活”，不是 target 创建。**根 EA 只能经 `ModuleFnDesc` 进入**；根 EA 若只经 `register_module_function` 注册 → `root_not_declared` 构建错误。
 - 已知 **shim 导出**：构建期 `10` 的 catalog 引用 `02` 分配的合成值；`GetProcAddress` 只查询。`10` 的 `ShimCatalog::resolve_import`/`resolve_dynamic_export` 返回同一个值。
 - 真正需要 `register_host_function`（或 `register_alias`）的是 host 侧动态构造的对象/回调（如 shim 创建的 COM 对象表、shim 回调）——由 `10`/`02` 在对象创建时注册；本设计不要求它在 Stage 0 被静态 IAT 或已知导出使用。`01` 不调用 `alloc_synthetic_fn_value`，也不定义任何旧的运行时 target 注册 API。
-- 目标值分配必须**确定性**（02 按符号/对象偏移等定义，不按第一次调用顺序）；`01` 的 IAT 绑定只引用 `10` catalog/`02` 表中的同一值。这样两端和不同运行的启动读数可比。
+- 目标值分配必须**确定性**（02 按符号/对象偏移等定义，不按第一次调用顺序）；`01` 只对 `IatSlotPlan.materialize_value=true` 的槽引用 `10` catalog/`02` 表中的同一值；直接调用仍用 target/ABI，不读 IAT 槽。这样两端和不同运行的启动读数可比。
 
 ### 3.6 启动包装与 CRT 启动链
 
@@ -614,7 +630,7 @@ run_process(launch_cfg):
   2. 01: 校验主 manifest 与主镜像文件（sha/entry）；注册主模块 handle=0x400000；
          注册 shim catalog 中与主镜像静态导入相关的模块为 loaded，并对每个 import DLL 加 static_refs
          （含 KERNEL32）；不装载 AGERC（它等 guest LoadLibrary）。
-  3. 01: 映射主镜像（头/节/BSS）；绑定主 IAT（§3.4）；把主模块 in-scope 根（Entry/Export/InitTable/
+  3. 01: 映射主镜像（头/节/BSS）；按 `IatSlotPlan.materialize_value` 物化主 IAT（§3.4）；把主模块 in-scope 根（Entry/Export/InitTable/
          AtexitTarget/OtherAddressTaken）由 FunctionRoot 转为 ModuleFnDesc，一次调用 02 的
          register_module_functions(span<const ModuleFnDesc>)；02 派生 ABI/guest_fn32；激活主导出
          （只有 _GetClassObject@4）。
@@ -674,7 +690,7 @@ run_process(launch_cfg):
 ### 3.9 两端（win x64 / macOS arm64）实现
 
 **共同部分（两端同代码、同 guest 可见值）**：
-- PE 解析/映射、manifest、IAT binding、模块表、导出解析、名字归一化、错误类别、启动包装、pin、结构校验。这些是平台无关的宿主 C++ 代码；它们不调用宿主 `LoadLibrary`/`GetModuleHandle`/`GetProcAddress` 来回答 guest，不把 guest 的 32 位 handle 交给宿主 API。
+- PE 解析/映射、manifest、IAT 目标/按需物化（`IatSlotPlan`）、模块表、导出解析、名字归一化、错误类别、启动包装、pin、结构校验。这些是平台无关的宿主 C++ 代码；它们不调用宿主 `LoadLibrary`/`GetModuleHandle`/`GetProcAddress` 来回答 guest，不把 guest 的 32 位 handle 交给宿主 API。
 - guest 可见模块基址/句柄/`guest_fn32`、动态导出值、启动读数中的 guest 值两端相同；构建期 catalog 定值。
 
 **平台差异只出现在接口背后（由 04/05/10 的内部实现）**：
@@ -707,16 +723,16 @@ run_process(launch_cfg):
 | 模块 | 向 01 提供 | 从 01 消费 |
 |---|---|---|
 | `04` 地址空间/arena | `arena_base`（运行期）；`reserveRegion(fixedBase=ImageBase)`/`commit`/`protect`；`Arena::base()/host()`/`guestOf`；guest 读/写；**值域保留/校验**（模块 handle 值、02 合成函数值；不提交页）；堆/栈/TEB/PEB/其它区域必须避开固定镜像/值域 | 模块固定镜像范围（manifest 基址/SizeOfImage）；01 负责的 shim handle 值域、02 负责的合成函数值域请求；PEB 区域请求；镜像映射写入顺序（N6） |
-| `02` 函数发现/ABI/函数表 | **唯一根路径** `register_module_functions(span<const ModuleFnDesc>)`；由 `ModuleFnDesc` 派生 `FunctionEntry`/ABI；`register_module_function` 仅非根；`register_host_function`/`register_alias`/`mark_module_unloaded`/`lookup_fn32`；**合成 `guest_fn32` 的值域/分配算法归 02**（`alloc_synthetic_fn_value`）；entry/DllEntry 的 typed 调用；间接调用查表 | 01 构造的 in-scope `FunctionRoot`→`ModuleFnDesc`（`ea`/`module_id`/`root_kind`/可选 export_name/ordinal/owner/rva；**不含** ABI/guest_fn32）；IAT 绑定只引用 02 输出的 ABI/`guest_fn32`；不替 02 发号（A11/M7/P6） |
-| `03` 指令/codegen | 解析出的函数/调用点/可达性（构建期） | manifest、IAT binding table（直接调用目标）、函数表；不重定义 ABI；`fs:0`/其它段访问的识别/改写；`ModuleScope` |
+| `02` 函数发现/ABI/函数表 | **唯一根路径** `register_module_functions(span<const ModuleFnDesc>)`；由 `ModuleFnDesc` 派生 `FunctionEntry`/ABI；`register_module_function` 仅非根；`register_host_function`/`register_alias`/`mark_module_unloaded`/`lookup_fn32`；**合成 `guest_fn32` 的值域/分配算法归 02**（`alloc_synthetic_fn_value`）；`IatSlotPlan` 形状；entry/DllEntry 的 typed 调用；间接调用查表 | 01 构造的 in-scope `FunctionRoot`→`ModuleFnDesc`；IAT 直接 host 调用所需 target/ABI；按 `IatSlotPlan.materialize_value` 的 `guest_fn32`（仅数据用途时写）；02 只为 `materialize_entry` 建表项；不替 02 发号（A11/M7/P6） |
+| `03` 指令/codegen | 解析出的函数/调用点/可达性；**每槽 `IatSlotPlan`（`IatUseClass`/`folded_call_sites`/`materialize_value`/`materialize_entry`；T1 直接折叠/数据读/取址/未知间接的用途分析）**；T1 两形态直接 host 调用的生成需求 | manifest、IAT binding table（直接调用目标/ABI）、函数表；不重定义 ABI；`fs:0`/其它段访问的识别/改写；`ModuleScope`；03 不改写 IAT |
 | `05` 栈/线程/TLS | `GuestThreadCtx`/guest TEB 数据对象 + arena 栈；`acquireMainThread`、`run_on_guest_stack`；PEB handle（`GuestThreadCtx.peb_handle=01.peb`）；TLS/FLS 每线程值；线程创建/退出钩子；**不提供 guest FS/GS 基址** | 线程通知钩子（DllMain THREAD_ATTACH/DETACH）；主入口必须在该上下文中调用；PEB handle（01 建） |
 | `06` EH/SEH | 启动/退出帧 lowering；`Command_Exit_Exception` 的唯一 `NormalExitSpecial` call-site override（owner 06）；loader entry/DllMain 异常边界规则（A20）；`_InitBadAllocException` 的语义决定 | 启动表 manifest；entry 必须可调用；Stage0/full 的 loader 边界（§5.5） |
 | `07` fault/桥 | 宿主 fault 终止/退出码/诊断格式（含 0/2/3/4 的归属）；`ExitProcess` 的宿主终止接缝；`CONTEXT` 段选择子从 01 取常量 | 装载级 abort（非 guest fault）的分类；01 的 2/4 映射；进程退出码 |
 | `08` RTTI/exception_ptr | 唯一 `StartupExceptionPtrRoute { Keep, Stub }`（默认 Keep）；`_InitBadAllocException` 对象模型的保留/替换意见；RTTI 数据校验结果 | `StartupTableManifest`、`init_bad_alloc_site`、`has_init_bad_alloc_exception`（route 派生）、模块固定基址/`ModuleScope`（只读）；不执行 RTTI/异常逻辑 |
 | `09` FP/fenv/CPU | **`CpuFeature` 的唯一来源**（含 `IsProcessorFeaturePresent(10)=1`）；启动 FP 环境选择 | 启动期 CPU 特征调用点/时序（消费、记录、不复制） |
 | `10` shim | `ShimCatalog`（已知模块/导出/ABI/实现/absent/trap；按 `GuestEnvProfile` 回答）；`resolve_import`/`resolve_dynamic_export`；`IsProcessorFeaturePresent` 转发 09；命令行/环境/STARTUPINFO、文件/VFS、资源/版本、LastError、`ExitProcess` 等 API 实现 | `GuestEnvProfile` 启动字段（`fls_exports`、段选择子等）；`Loader` API 结果；模块表查询；in-scope/out-of-scope 导出回答所需的 manifest 元数据；线程通知 |
-| `11` CRT/STL | CRT 函数的翻译/替换；若替换 `___tmainCRTStartup`/`__cinit`/`__mtinit`/`doexit` 的等价实现；PTD/FLS callback 的 guest 语义；`StartupExceptionPtrRoute` 的共同 owner | 启动表/atexit manifest；IAT 已绑定/入口可调用的保证；`ModuleScope` 与 `_InitBadAllocException` 结构标记 |
-| `12` 构建/验证 | 生成 manifest/binding/catalog 的管线；**`ModuleScope` 参数化**；pin；`GuestEnvProfile`/FLS profile 的 pin/验证；错误策略/退出码/诊断 | schema 需求；根/ABI/trap 报告；启动读数接口；`ModuleScope`/profile 字段 |
+| `11` CRT/STL | CRT 函数的翻译/替换；若替换 `___tmainCRTStartup`/`__cinit`/`__mtinit`/`doexit` 的等价实现；PTD/FLS callback 的 guest 语义；`StartupExceptionPtrRoute` 的共同 owner | 启动表/atexit manifest；IAT 按需物化完成/入口可调用的保证；`ModuleScope` 与 `_InitBadAllocException` 结构标记 |
+| `12` 构建/验证 | 生成 manifest/binding/catalog 的管线；**`ModuleScope` 参数化**；pin；`GuestEnvProfile`/FLS profile 的 pin/验证；**`IatSlotPlan`/`materialize_value` 的校验（03 用途 vs 01 写槽；直接 host 调用无 lookup 链；fold-only 槽不写）**；错误策略/退出码/诊断 | schema 需求；根/ABI/trap 报告；启动读数接口；`ModuleScope`/profile 字段；`IatSlotPlan`/物化摘要 |
 
 ### 4.2 关键接口（建议签名；实现语言/命名由 12 定）
 
@@ -757,6 +773,14 @@ LookupResult lookup_fn32(guest_fn32);      // 精确查找/诊断分类
 
 - `01` 把 §2.4/§2.5/§2.6 的 **in-scope** 根由 `FunctionRoot` 转成 `ModuleFnDesc`（`ea`/`module_id`/`root_kind`/可选 `export_name`/`ordinal`/`owner`/`rva`；**不含** ABI/`guest_fn32`），一次调用 `register_module_functions(span<const ModuleFnDesc>)`；`02` 派生 `FunctionEntry`/ABI/`guest_fn32`。缺字段/重复根/`ea != 固定 base + rva`/根 EA 仅经 `register_module_function` → `root_invalid`/`root_duplicate`/`root_not_declared` 构建错误。scope 外模块不向 02 注册 03 body；其导出由 10 的 catalog/answer 指向 02 表中的 host/trap 目标。
 - `EntryInvoker` 是 **01 自己** 对 05 `run_on_guest_stack` 的调用门面，不是 02 的接口名（05 的引用保留该名）；内部必须调用 02/03 生成的 typed entry/DllEntry（entry 无参、DllEntry/DllMain 已知 Win32 原型），loader 不写 `reinterpret_cast`/不猜 host 调用约定。02/03 的 typed entry/DllEntry wrapper 名称仍待确认（不是根注册 API）。
+
+**03/12 → 01（IAT 用途/物化决定；与 02 `IatSlotPlan` 对齐）**
+
+- **唯一数据模型**：`IatSlotPlan`（02 §4.1）——`slot_ea`/`module`/`import_key`/`IatUseClass use`/`materialize_value`/`materialize_entry`/`folded_call_sites`。`03` 的 T1 折叠与数据流分析填 `use`/`folded_call_sites`；`12` 校验并写入 manifest/binding；`01` 只按 `materialize_value` 写槽。
+- **策略**：`materialize_value = (use != CallOnlyFolded)`（即 `DataRead`/`AddressTaken`/`UnknownIndirect`/`Mixed` 均需写）；`materialize_entry` 供 02 建表项。`01` 不重算；若 03/12 的结果与用途矛盾（如 data read 但 `materialize_value=false`），构建失败。
+- **02**：仅 `materialize_entry` 时建 `FunctionEntry`/FnTableEntry；全部折叠且无数据读时不分配/不建表；直接 host 调用仍按 10/02 的目标/ABI，不查 IAT 槽。
+- **03**：`call [IAT]` 及唯一 `mov reg,[IAT]; call reg`（只作 call target）直接生成 host 调用；不生成 IAT load→`lookup_fn32`→invoker；不改写 IAT；数据读/取址/未知间接交由 `IatUseClass` 表示。
+- **12**：校验 `IatSlotPlan` 与调用点/数据用途一致、`folded_call_sites` 为 T1 直接调用形状、`materialize_value=false` 时无 data/address/unknown 使用、01 的写槽集合与 plan 一致；`wsprintfA` 68 点（61 direct + 7 IAT）全部折叠且无数据读时作为“IAT 不写”的样例/测试（68 点是验证读数，不是生成器常量）。
 
 **01 → 10（模块查询机制；10 的 shim 外壳调用）**
 
@@ -799,13 +823,13 @@ const ModuleRecord*  Loader::find_loaded(ModuleHandle);
 
 - **04**：`arena_base` 运行期选取 API；4G 对齐/保留能力（win64/macos）；**值域保留/校验 API 的正式名称/语义**（A8/A11；不提交页、不是 `reserveRegion`）；`reserveRegion(fixedBase=ImageBase)` 先于堆/栈；`commit`/`BSS`/页权限；模块 handle 值域与 02 合成函数值域互不交/不碰系统句柄；栈/TEB/PEB 区域；host 地址不得泄漏。
 - **02**：`DllEntry`/`DllMain` 的 typed entry wrapper 名称/形状、entry 无参调用；合成 `guest_fn32` 的 `alloc_synthetic_fn_value(const SyntheticFnKey&)` 键形状/值域；导出 EA 上 shim override、`register_alias`、`mark_module_unloaded`；Trap 的表示/调用路径；`@N` 名字仅作线索（D5）；间接调用/函数表 miss 的 abort 行为。
-- **03**：`call [IAT]` 直接生成为 host shim 调用时如何仍保留 slot 写值；Trap 调用；函数根发现（entry 尾跳、导出 5 字节 jmp 目标）；与 02 的 ABI 分工。
+- **03**：每槽 `IatSlotPlan`（`IatUseClass`/`folded_call_sites`/`materialize_value`/`materialize_entry`）必须由 03 的 T1 折叠/数据流分析产出；`call [IAT]` 与唯一 `mov reg,[IAT]; call reg` 直接 host 调用，不改写 IAT，不生成 lookup/invoker 链；Trap 调用；函数根发现（entry 尾跳、导出 5 字节 jmp 目标）；与 02 的 ABI 分工。
 - **05**：`notify_thread_attach`/`notify_thread_detach` 与 FLS 回调/`DllMain` 的先后顺序（05 U13）；`run_on_guest_stack` 的调用方顺序（01 `EntryInvoker`/02 回调/10 回调）。其余已定：`GuestThreadCtx`/guest TEB 数据对象/arena 栈、`eh_state`/`fault_state` 两个独立槽、PTD 归 11/guest CRT、不提供 guest FS/GS（A3/A9/review-b-post）；PEB handle 按 `GuestThreadCtx.peb_handle=01.peb` 交接。
 - **06**：`___tmainCRTStartup`/`doexit`/`_WinMain` 的启动帧 lowering；`Command_Exit_Exception` 的唯一 `NormalExitSpecial` call-site override（A12）；loader 调 entry/DllMain 的异常边界规则（A20：完整集不 catch、Stage0 terminate）；`_InitBadAllocException` route 的 Stage0 disposition（A13）；entry 在 Stage 0 是否可调用。
 - **07**：装载 abort 与 guest fault 的分类；退出码 2/3/4 的归属（A28；01 负责启动/pin/配置 2）；`ExitProcess` 的宿主终止接缝；故障时 loader 状态不算 guest 异常。
 - **10**：`ShimCatalog` 的完整导出/ABI（至少覆盖 18 个静态导入 DLL；AGERC 21 个导出的 shim-only 回答/`resolve_dynamic_export`）；`GuestEnvProfile` 的 `fls_exports` 默认 `Present`（4 个 `Fls*`）/`AbsentXp` 变体；错误码与 LastError；LoadLibrary 搜索/名字规则；资源/版本/文件 VFS；`ExitProcess`；DllMain 失败的错误码；`GetProcAddress` 序号细节；`PEB.ProcessParameters` 的交接。
 - **11**：CRT 函数/入口替换范围；C/C++ 初始化与 atexit/前终止/退出顺序保持；`StartupExceptionPtrRoute` 的共同 owner 与 `_InitBadAllocException` 保留/替换（A13）；**`ModuleScope` 与 `_InitBadAlloc` 的 manifest 消费/无 manifest 拒绝**（A29）；启动包装调用 entry 的假设（entry 必须可由 host typed 调用）。
-- **12**：manifest/binding/catalog 生成顺序；pin 校验与错误（exit 2）；`ModuleScope` 参数化与 AGERC 生成范围；`GuestEnvProfile`/`fls_exports` pin/验证；`Trap` 构建报告；构建期失败/警告策略；启动读数/诊断输出；退出码 0/2/3/4；两端构建相同的 guest 值。
+- **12**：manifest/binding/catalog 生成顺序；pin 校验与错误（exit 2）；`ModuleScope` 参数化与 AGERC 生成范围；`GuestEnvProfile`/`fls_exports` pin/验证；**`IatSlotPlan` 与 01 写槽集合的校验、`wsprintfA` 68 点“IAT 不写”样例/测试**；`Trap` 构建报告；构建期失败/警告策略；启动读数/诊断输出；退出码 0/2/3/4；两端构建相同的 guest 值。
 
 ---
 
@@ -827,7 +851,8 @@ const ModuleRecord*  Loader::find_loaded(ModuleHandle);
 | manifest 与源文件 sha/entry 不一致 | 构建失败（生成期）；运行期 pin 不符 exit 2 |
 | `ModuleScope` 与 manifest 不一致（scope 未含 main、scope 外模块却要求 03 根、scope 外导出无 10 答案） | 构建失败；点名字段/模块（A29/M12） |
 | `GuestEnvProfile` 的 FLS 导出面不一致（默认 Present 但 catalog 缺 Fls* / 05/11 未登记回调） | 构建失败；`AbsentXp` 必须作为显式变体并登记差异（A10/H11） |
-| 某静态导入缺实现 | **不失败**：写 `Trap` + 构建报告（可选的未用导入不应阻塞）；运行期调用按 07 的 guest trap/terminate 合同处理 |
+| 某静态导入缺实现 | **不失败**：写 `Trap` + 构建报告（可选的未用导入不应阻塞）；运行期调用按 07 的 guest trap/terminate 合同处理；是否写槽仍看 `IatSlotPlan.materialize_value` |
+| `IatSlotPlan` 缺失/与槽不对应；`materialize_value=false` 但 03 报告 data/address/unknown 使用；`materialize_entry` 与 02 表项不一致；`folded_call_sites` 不是 T1 直接调用 | 构建失败；点名字段/槽 EA（03 用途分析/12 校验；用户 2026-12-17 IAT 意见） |
 
 ### 5.2 装配 / 装载期错误（guest 代码执行前；或 attach 时）
 
@@ -841,7 +866,7 @@ const ModuleRecord*  Loader::find_loaded(ModuleHandle);
 | guest DLL 镜像映射/校验失败（损坏） | `LoadLibrary` 失败（10 按 Windows 错误码，典型 193/126）；不启动该模块 |
 | attach entry 返回 FALSE | `LoadLibrary` 失败，回滚；不标记 Loaded（错误码由 10 核定；DETACH 是否调用[待核]） |
 | 模块 entry 是 Trap/无实现 | guest DLL：`LoadLibrary` 失败 + 诊断（不调 entry、不假装 DllMain 成功）；主模块：**fatal（exit 4，loader 内部/构建缺陷防御）** |
-| IAT 槽绑定后仍有 hint/name RVA/0/非表值 | **fatal（exit 4）**（loader 自检；内部错误） |
+| `materialize_value=true` 槽未写成 `guest_fn32`/写成非表值；`materialize_value=false` 槽被 loader 写或≠原始 PE thunk 值 | **fatal（exit 4）**（loader 自检；内部错误；按 `IatSlotPlan.materialize_value` 逐槽检查） |
 | 主模块未注册就尝试加载/查询 | **fatal（exit 4）**（装配顺序/内部不变量） |
 | 04/05 未满足前置（无主线程 ctx、TEB 数据对象/PEB 未建） | **fatal（exit 4）**（装配顺序/内部不变量） |
 
@@ -916,12 +941,13 @@ const ModuleRecord*  Loader::find_loaded(ModuleHandle);
 ### 6.1 构建期静态检查（可重复、无运行）
 
 1. **PE/模块清单**：对 AGE 重跑 manifest 生成，核对 §1.4 的已知结构（入口/节/导入/导出/无 reloc/TLS）与生成结果一致；AGERC 的 ImageBase/entry/21 导出/7 DLL/150 槽一致。镜像字节 pin 与文件一致。
-2. **IAT 槽覆盖**：从 descriptor 遍历得到的槽集合 ⊆ binding table 且全部绑定；不存在“表里没槽”或“槽没表”；`DataDirectory[12]` 不参与覆盖；原始 hint/name RVA 不被写进输出 guest 镜像。
+2. **IAT 槽覆盖/按需物化**：从 descriptor 遍历得到的槽集合 ⊆ binding table；每个槽都有 `IatSlotPlan`（`materialize_value`/`materialize_entry`/`folded_call_sites`）；不存在“表里没槽”或“槽没表”；`materialize_value=true` 的槽必须写成 02 输出 `guest_fn32`，`false` 的槽不写且保持原 PE 值；`DataDirectory[12]` 不参与覆盖；原始 hint/name RVA 只留在 fold-only 槽作数据，不被当函数指针。
 3. **根/ABI（按 `ModuleScope`）**：main 的 entry 必在；**in-scope** 模块（AGE 恒在；AGERC 仅当 scope 含它）的 DLL entry、全部导出、7+16 个启动表条目、可观察的 atexit 目标都在函数根集合中且 ABI 已定义；导出 thunk 的 jmp 目标可达；缺一即构建失败。scope 外 AGERC 不生成 03 根/body，但 21 个导出必须有 10 的显式 answer（实现或 trap）。故意删除一条根/ABI 的变异测试应由 12 做。
 4. **启动表形状**（in-scope）：C/C++ 表零哨兵、条目在代码节内；两个空循环识别为空；不把 `0x543B80..` 当表；`init_bad_alloc_site` 存在；派生 `has_init_bad_alloc_exception` 与 08/11 的 `StartupExceptionPtrRoute` 一致（A13）。
 5. **装配范围/值域**：模块固定镜像范围与 04 临时布局占用不交；**值域**（模块 handle、02 合成函数值）不与镜像/堆/栈/TEB/系统句柄重叠（A8/A11）；模块基址 = ImageBase（本版不重定位，A4）；TLS 目录为 0；AGERC `.reloc` 只记录、不应用。
 6. **Profile/FLS/退出码**：默认 `GuestEnvProfile.fls_exports=Present` 时 catalog 包含 4 个 Fls*，`05/11` 登记每线程值/回调；`AbsentXp` 必须作为显式变体并有差异登记；`IsProcessorFeaturePresent` 值来自 09（01 不复制）；01 的终止映射 2/4 与 07/12 一致（A10/A14/A28）。
-7. **平台静态守卫**：01 的装载库不调用宿主 `LoadLibrary`/`GetProcAddress`/`GetFileVersionInfo` 来回答 guest（可做符号/import 检查或代码审查；这是用户可见语义的正确性，不是“读数”）；`guest_fn32`/模块 handle 不写宿主指针。PEB/段常量不是宿主值。
+7. **IAT 直接展开/不写校验（12）**：直接调用必须是无 `lookup_fn32`/IAT load/invoker 的 host 调用；`materialize_value=false` 的槽无 data/address/unknown 使用；`wsprintfA` 68 点（61 direct+7 IAT，若最终均为 T1 且无数据读）作为“IAT 不写”样例/测试；`materialize_entry` 与 02 表项一致。
+8. **平台静态守卫**：01 的装载库不调用宿主 `LoadLibrary`/`GetProcAddress`/`GetFileVersionInfo` 来回答 guest（可做符号/import 检查或代码审查；这是用户可见语义的正确性，不是“读数”）；`guest_fn32`/模块 handle 不写宿主指针。PEB/段常量不是宿主值。
 
 ### 6.2 启动期一次性读数（诊断，不是断言）
 
@@ -929,7 +955,7 @@ const ModuleRecord*  Loader::find_loaded(ModuleHandle);
 
 - manifest 身份：主镜像 pin（sha/entry）、模块集合 id/版本；**不打印宿主指针/时间戳/cookie**。
 - guest 值：主 handle `0x400000`；AGERC 若装载则 handle `0x10000000`；各 guest 模块基址/大小；shim 模块 loaded 集合（名字 + handle 值）；PEB handle（01 建）/段选择子模型常量（启动 profile）。
-- 静态 IAT：绑定槽总数、trap 数、binding table 摘要（如按 (slot_ea, target_id) 的稳定哈希；不把 hint/name RVA 当值）。
+- 静态 IAT：`materialize_value=true` 的槽数、fold-only 槽数、02 表项（`materialize_entry`）计数、trap 数、binding table/计划摘要（不把 hint/name RVA 当调用目标）；`wsprintfA` 等样例可报告“未写 IAT 槽”。
 - 启动面：`GuestEnvProfile.fls_exports` 与 Fls* 四元组是否响应（默认 Present/4 个；AbsentXp 才 TLS 回退）；`IsProcessorFeaturePresent(0x0A)` 的实际返回值（09 的 `CpuFeature`）；08/11 的 `StartupExceptionPtrRoute` 与 01 派生的 `has_init_bad_alloc_exception`；`ModuleScope`（AGERC 是否生成）；startup 表条目数；`Command_Exit` 的安装点是否已到（可选）。
 - 启动链 checkpoint（可选 debug 级；只在不同 EA 处各打一次）：`entry`、`___tmainCRTStartup`、`_WinMain`、`doexit`、`ExitProcess`；用于定位“启动到哪一步”，不用于语义等价比对。
 
@@ -939,9 +965,9 @@ const ModuleRecord*  Loader::find_loaded(ModuleHandle);
 
 | # | 场景 | 观察 / 期望（不是真机绝对地址） | 覆盖 |
 |---|---|---|---|
-| V1 | 启动主镜像 | 模块表 main=0x400000（Loaded）；PE 头可读；entry 可调用；无绑定残留；启动读数一致 | 2.2/2.5/3.2/3.4 |
+| V1 | 启动主镜像 | 模块表 main=0x400000（Loaded）；PE 头可读；entry 可调用；IAT 物化摘要（materialize/fold-only）一致；启动读数一致 | 2.2/2.5/3.2/3.4 |
 | V2 | 静态导入就绪/FLS profile | `GetModuleHandleW("KERNEL32.DLL")` 非 0；默认 profile 下 `__mtinit` 走 FLS（4 个 Fls* 回答且 05/11 有回调）；`AbsentXp` 变体才走 TLS 并登记差异；heap/CRT 启动调用成功 | 2.5/3.6/L8/A10 |
-| V3 | IAT 两种用法 | CRT/业务的关键导入调用正确；`mov reg,[slot]` 取出的值可被 `call reg` 调用（至少用 `__mtinit` 的 Fls/GetModuleHandleW 路径或等价探针）；直接调用与槽值一致 | 3.4 |
+| V3 | IAT 两种用法 | 直接折叠的 T1 调用是真实 host 调用；存在数据读/取址/未知间接的槽已写入可用的合成 `guest_fn32`（`call reg` 能经函数表解析）；fold-only 槽不写、函数指针不被取用；至少用 `__mtinit` 的 Fls/GetModuleHandleW 路径或等价探针验证 | 3.4 |
 | V4 | 启动链 | 启动读数显示 `_WinMain` 被调用；C 7/C++ 16 初始化器的可观察副作用（如 `SetUnhandledExceptionFilter` 安装、`InitializeSListHead`、std::string 构造/析构）在 guest 中发生；atexit 在退出时按 guest 顺序运行（用已知路径/退出验证） | 1.4/2.6/3.7 |
 | V5 | 启动期异常对象项 | `StartupExceptionPtrRoute`（08/11）为 Keep（默认）时 `_InitBadAllocException` 保留 guest 代码；为 Stub 时 11 替换/跳过并有差异记录；01 manifest 的派生布尔随之变化；不因 loader 丢失入口 | 2.6/3.7/A13 |
 | V6 | AGERC LoadLibrary（按 `ModuleScope`） | 返回 0x10000000（本版固定）；装载前 `GetModuleHandle("AGERC.DLL")==0`；装载后非 0；DllMain 内 `GetModuleHandleA(NULL)==0x400000` 且 `GetProcAddress("_GetClassObject@4")` 非 0；21 个导出均可按名/序号查询（in-scope=03 根；shim-only=10 answer，非默认 stub）；3 个 AGE 用导出可调用（`_GetInstance@0` 返回低 32 位 handle；返回值可被 `LoadIconA` 接受） | 2.7/4.3/A29 |
@@ -954,6 +980,7 @@ const ModuleRecord*  Loader::find_loaded(ModuleHandle);
 | V13 | pin/缺失 | 临时改 AGERC 副本、不匹配 manifest：有 lifted 代码时进程终止 exit 2（A28）；AGE 缺失/不匹配 exit 2；AGERC 缺失 → 126（guest 的错误路径）；loader 内部不变量/前置违反为 exit 4 | L10/5 |
 | V14 | Stage 0/full | 同一条已知路径在两种异常策略下的启动/退出行为符合 06 文档；Stage 0 不因 loader 自身引入 guest 异常；完整集同线程 guest 异常沿 guest 调用链传播、loader 不 catch（A20） | 5.6 |
 | V15 | profile 变体/范围开关 | 默认 profile（Fls* Present）与显式 `AbsentXp` 的启动/PTD 差异按 05/11/12 登记；`ModuleScope` 开关改变 AGERC 的 03 根/body 而不改变装载/导出查询契约（A10/A29） | 3.10/A10/A29 |
+| V16 | IAT 按需物化样例 | `wsprintfA` 68 个可见点（61 direct + 7 IAT；以 03 最终清单为准）若全部 `CallOnlyFolded` 且无数据读 → IAT 槽不写；构造一个带 `mov reg,[槽]` 数据读的 import → 写入合成 `guest_fn32` 且值只作数据；两者直接调用仍走 host 函数、无 lookup/invoker 中转 | 3.4/用户 2026-12-17 IAT 意见 |
 
 - **如何读**：V6/V7 需要 AGERC.DLL 在场；V12 的“关闭窗口”依赖 06 的裁决；V13 需在临时副本上改，不动原文件。V4 的副作用探针可以用已有 shim 日志/一次性启动读数/调试计数，不引入每帧日志。
 - **失败时**：首先看 6.2 启动读数（模块/IAT/FLS/根）；再核对 04/05 的范围与环境；再核对 02/03 的根/ABI；不用“全量测试绿”替代这一条。
@@ -966,7 +993,7 @@ const ModuleRecord*  Loader::find_loaded(ModuleHandle);
 
 ### 6.5 观测的边界
 
-- 不把启动读数当永久断言（观察进文档/日志，不进 test 常量）；不硬编码 7/16/21 等计数进断言；判据是“该不变量是否成立”（如所有槽已绑定、导出根有 ABI、FLS/TLS 选路确定、pin 拒绝）。
+- 不把启动读数当永久断言（观察进文档/日志，不进 test 常量）；不硬编码 7/16/21 等计数进断言；判据是“该不变量是否成立”（如 `IatSlotPlan` 与写集合一致、导出根有 ABI、FLS/TLS 选路确定、pin 拒绝）。
 - 不设独立 oracle；不比较真机绝对地址；不把 `IsProcessorFeaturePresent` 的模型值当“真机等价”证据。
 
 ---
@@ -983,7 +1010,7 @@ const ModuleRecord*  Loader::find_loaded(ModuleHandle);
 | `src/core/agerc_load.cpp/.h`（AGERC 读取、冲突表、选基址） | PE 读取；冲突检查/范围不交的思路；AGERC ImageBase/SizeOfImage/资源/导出事实 | “优先 ImageBase，冲突就 fallback 且不应用 `.reloc`”的路径（旧 layout bug）；`agerc_fallback_base`；把 AGERC 预映射但 `agerc_loaded` 标志；旧 fake handle 空间；按 3 个导出/4 个实现/17 个 trap 的产品范围；把 AGERC 当纯 shim 运行的旧策略（新设计按 `ModuleScope` 显式选择 lift 或 shim-only，仍须回答 21 个导出/entry） |
 | `src/win32-shim/kernel32_process.cpp`（模块 API 语义、fake 句柄、GetProcAddress 导出源） | Windows 语义事实与注释：GetModuleHandle 的“已加载”vs LoadLibrary 的“可装载”；126/127 的区分（按 10 重新核）；系统模块假句柄不可解引用；对 AGERC 查真实 PE 导出的做法；按名字/序号槽的解析 | 句柄来源（`cpu.shim.module_handle`/fake `0x7F000000+…`）；导出真源=ShimRegistry（新设计 guest 模块导出来自 PE manifest）；FreeLibrary 恒 TRUE/不建模引用；无 DllMain/无模块表；预映射 AGERC 的逻辑；旧“系统中有没有”表当新 catalog |
 | `src/win32-shim/kernel32_agerc.cpp` | AGERC PE export directory 是导出真源的证据；3 个实际导出及 18 个地图导出；AGERC handle 被 `LoadIconA` 使用的证据；导出名字带 `@N` 的线索 | 4 实现/17 trap 的旧产品清单；把 handle 当“真实模块基址”同时 AGERC 不 lift 的组合；旧 `_ShowDialog` 返回 1 / `_OperateMenu` no-op 的 de-scope（D13 延后，不继承）；旧 shim 桩页/`ShimRegistry::bind` 发射地址 |
-| `docs/03-emulator/call-sites-iat.md` | 静态 IAT 事实：310 槽、区间、17 个空隙、OFT/重建 IAT、`call [IAT]`/`mov`/`jmp` 计数、`mov reg,[槽]; call reg` 的存在（说明 slot 值必须可调用） | 旧“生成期直呼 + lift_shim_import 闸门”的实现；旧 ShimRegistry 绑定/桩页；`--no-shim-import`；把“无写槽”当永远保证（只作静态读数） |
+| `docs/03-emulator/call-sites-iat.md` | 静态 IAT 事实：310 槽、区间、17 个空隙、OFT/重建 IAT、`call [IAT]`/`mov`/`jmp` 计数、`mov reg,[槽]; call reg` 的存在（说明存在数据/间接使用，不能一律不物化） | 旧“生成期直呼 + lift_shim_import 闸门”的实现；旧 ShimRegistry 绑定/桩页；`--no-shim-import`；把“无写槽”当永远保证（只作静态读数；按 IatSlotPlan 逐槽判定） |
 | `src/aot/aot_host.cpp`（entry/pin/启动读 AGERC） | pin 原则（sha + entry 是启动前置）；从 entry 执行 guest 的想法（本设计直接采用）；启动日志/一次读数的做法 | AOT 的入口派发/closure/`AotHost::prepare` 机制；AGERC 预映射/fallback；旧 `ShimRegistry` 三格；`--exe` 作为执行源替代 pin；旧 AOT 的 `%st`/canonical/入口表/trampoline（方案 §2 已弃） |
 | `docs/03-emulator/address-space.md` | “模块/堆/栈/arena 互不相交、确定性”的布局要求；旧假地址是模型选择而非 Windows 语义 | 具体旧布局数字/区域划分；旧 heap 压在 AGERC ImageBase 上的模型；把 layout 常量当协议 |
 | `docs/03-emulator/platform-effort.md` §3.9、`agerc-image.md` | AGERC 的 21 导出/资源/版本事实；动态名字调用的运行期读数（仅文档证据）；AGERC 版本比较链 | “AGERC 应原生 shim、不 lift”的旧建议；“脚本指名 DLL”的运行期结论（未复跑）；任何“默认 stub” |
@@ -1006,7 +1033,7 @@ const ModuleRecord*  Loader::find_loaded(ModuleHandle);
    - 旧 `Conv {Stdcall,Cdecl,Varargs}` 三值 + `ShimCall::u32` / 旧 ABI 合同：本模块不把“调用约定三值”当 shim 的 ABI 描述；ABI 由 `02`/`10` 按标准 x86 ABI 与新模型重做（`abi-signature.md` §1.4）。
    - 旧 VEH/signal“只做诊断不转 guest SEH”：不当作新方案的异常边界前提；guest 硬件 fault 的语义归 `07`，装载失败与 guest fault 在本模块分开（§5）。
    - `docs/03-emulator/entry-binary.md` 是发行二进制的配置界面，不是 guest 入口；不得拿它解释 AGE 的 `0x4EDBDE`/`_WinMain`（`startup-loading.md` §1.7.2）。
-11. **`--no-shim-import` / IAT 是否直呼作为编译开关**：新设计静态 IAT 的目标与槽值都是绑定表的一部分；直接调用是 03 的生成选择，不是“运行时可有可无的闸门”。
+11. **`--no-shim-import` / IAT 是否直呼作为编译开关**：新设计静态 IAT 的目标编译期确定（D7 不变）；T1 直接 host 调用是 03 的生成结果；**是否物化 IAT 合成值由 03 的 `IatSlotPlan` + 12 校验决定，不是运行期开关，也不是“所有槽都写”**。
 12. **旧 `GetProcAddress` 的句柄值/假句柄编号、旧 `GetFileVersionInfo` 等宿主策略**：新设计按模块表/guest 镜像/VFS；`10` 的错误码按文档重新核。
 13. **旧 AGERC 版本/资源读取的实现细节**（如“从磁盘读、版本 39”）：事实可参考，但新设计必须让镜像与磁盘版本来自同一个 pin 文件，不能默认回退。
 
@@ -1037,7 +1064,8 @@ const ModuleRecord*  Loader::find_loaded(ModuleHandle);
 | AGERC 的实现被暂缓/部分 shim | 正常路径缺 `_SetNameLenMax` 等；资源/菜单/对话框 | `ModuleScope` 显式选择；loader 暴露全部 21 导出/entry/DllMain/资源；shim-only 仍须显式 answer（不是 pure stub）；V6/V7 |
 | AGERC 换基址时的绝对引用 bug | 写向错误地址、静默数据破坏 | 本版固定 `0x10000000`、不重定位（A4）；禁止旧 fallback |
 | 导出根遗漏（in-scope 的 21 个中） | `GetProcAddress` 返回但调用 miss/abort | in-scope 全导出为根 + ABI 构建期检查；scope 外必须有 10 的显式 answer；二次动态点的实际名字做运行期探针 |
-| 静态导入缺 shim（可选 API） | 第一次调用才 abort | Trap 构建报告；正常路径验证覆盖 CRT/业务关键导入；可选导入返回 0 路径（10） |
+| 静态导入缺 shim（可选 API） | 第一次调用才 abort | Trap 构建报告；正常路径验证覆盖 CRT/业务关键导入；可选导入返回 0 路径（10）；是否写槽仍按 `IatSlotPlan.materialize_value` |
+| IAT 按需物化误判（数据读/取址/未知间接被 03 错判为 `CallOnlyFolded`） | 槽未写、后续 guest 数据/间接调用错/abort | 03 的 T1 折叠/数据流分析 + 12 逐槽校验（data/address/unknown ⇒ `materialize_value=true`）+ V3/V16；`wsprintfA` 68 点样例只在全部 T1 且无数据读时验证“不写”；构建期失败而非运行期猜 |
 | FLS/TLS profile 不一致 | PTD 不释放/线程状态错 | 默认 profile 强制 Present + 4 个 Fls*；`AbsentXp` 显式登记；05/11 实现回调；启动读数记录 profile/选路；V2/V15 |
 | DllMain 边界异常/回滚/锁重入 | 启动/退出在异常路径表现不同；潜在死锁 | 06 决异常边界；递归锁；只对 DETACH 等明确路径调 guest；V8/V12；不做进程退出额外 DllMain |
 | 模块句柄值域/语义偏差 | guest 若解引用 shim handle/做差/读 PE 头会失败 | A8 值域不是页区；guest 模块 handle=base；文档化偏差；若发现依赖则扩展设计 |
@@ -1057,6 +1085,7 @@ const ModuleRecord*  Loader::find_loaded(ModuleHandle);
 8. **CPU 特征**：两端 `09` 的 `CpuFeature`/`IsProcessorFeaturePresent(10)` 值、C init 分支、FP 选择；本模块只消费/记录启动结果。
 9. **导出 ABI（按 scope）**：in-scope AGERC 21 个导出的 stdcall 参数/返回值（尤其 18 个动态地图导出）与 `_GetClassObject@4` 的 stdcall 1 参；scope 外由 10 的 answer 给出；02 的 ABI 推断需用此语料验证（不是 loader 自证）。
 10. **pin 错误体验**：主模块缺失/哈希不符 = exit 2；guest DLL 缺失 = 126；有 lifted 代码的 guest DLL 哈希不符 = exit 2（A28/L10）；产品可再裁决 guest DLL 缺失的提示，但不能静默执行错误字节。
+11. **IAT 按需物化**：`wsprintfA` 68 个可见点若全部 `CallOnlyFolded` 且无数据读 → IAT 槽不写（样例/测试）；构造 data read/address-taken/unknown indirect 样例 → 写合成值且仅作 guest 数据；直接 T1 调用无 lookup/invoker 中转。
 
 ### 8.4 实现顺序 / 工作量切片（[估]，单工程师，含实现+自测，不含 04/10/11 的语义工作）
 
@@ -1064,7 +1093,7 @@ const ModuleRecord*  Loader::find_loaded(ModuleHandle);
 |---|---|---:|---|
 | L0 | PE/manifest 读取：AGE/AGERC 头/节/导入/导出/启动表抽取；sha/entry；`ModuleScope` 检查；`GuestEnvProfile` 启动字段/FLS 面 | 1.5–3 | 02 的 `ModuleFnDesc`/ABI 接口（P6 已定义）、10 的 profile |
 | L1 | 固定镜像范围 + 04 `reserveRegion`；值域请求/校验（模块 handle、02 合成函数）；镜像映射（头/节/BSS/PE 头保留）；pin 文件读取；主模块注册 | 1–2 | 04 范围/值域接口 |
-| L2 | IAT descriptor 遍历 + binding table（引用 02 值/10 catalog）+ 运行期填充/自检 + Trap | 1–2 | 10 catalog、02 目标表/分配 API |
+| L2 | IAT descriptor 遍历 + `IatSlotPlan` 消费 + 按需写槽/自检 + Trap（fold-only 不写；wsprintfA 样例） | 1–2 | 10 catalog、02 目标表/分配 API、03 用途分析、12 校验 |
 | L3 | 模块表/句柄值域/名字/导出查询（scope）；LoadLibrary/GetProcAddress/GetModuleHandle/FreeLibrary；依赖与引用；DllMain attach/detach；线程通知钩子 | 2.5–5 | 02 typed entry/`register_module_functions`、10 外壳/`resolve_dynamic_export`、05 线程钩子 |
 | L4 | 启动包装：launch 环境、PEB（01 建）、段常量/profile、05 `acquireMainThread`/PEB handle `peb_handle=01.peb`、`run_on_guest_stack`、entry 调用、退出接缝；启动读数 | 1–2.5 | 04/05/07/09/10/11 |
 | L5 | CPU 消费 09/FLS profile/启动时序验证；AGERC（按 ModuleScope）反向回调与资源探针；两端 bring-up | 1.5–3 | 05/09/10/11 |
@@ -1101,6 +1130,7 @@ const ModuleRecord*  Loader::find_loaded(ModuleHandle);
 | review-a **H11 / A10 / review-b M6**：FLS 默认导出面 | 新增 `GuestEnvProfile.fls_exports`，**默认 `Present`**（4 个 `Fls*` 导出/实现）；`05`/`11` 每线程值/退出回调；`10` catalog 按 profile；`AbsentXp` 仅作显式变体并登记 `__mtinit` TLS 回退、`_freefls` 不执行、PTD 释放差异；L8 改为引用 profile 字段。 | L8、§2.7、§3.6、§3.10、§4.1/§4.4、§5.1、§6、§8.1/§8.2/§8.3/§8.5 |
 | review-a **H12 / A11 / M7 / N7**：合成 `guest_fn32` 与 02 API | 合成 `guest_fn32` **由 02 分配**（`alloc_synthetic_fn_value` 等）；10 catalog 引用 02 值；01 的绑定表只取同一值，不自行发号；移除旧根/运行时注册 API 名（不保留兼容别名），改引 `register_module_functions`/`register_host_function`/`register_alias`/`lookup_fn32`；`EntryInvoker` 仅作 01 对 05 门面，内部走 02/03 typed entry。 | L5/L6、§2.4、§3.1/§3.4/§3.5、§4.1/§4.2/§4.4、§5.1、§8.1 |
 | **review-a-post P6**：`ModuleFnDesc` 与唯一根路径 | `FunctionRoot` 字段改为与 02 `ModuleFnDesc` 1:1（`ea`/`module_id`/`root_kind`/可选 `export_name`/`ordinal`/`owner`/`rva`；**不含 ABI/`guest_fn32`**）；01 **只**构造 `ModuleFnDesc` 并调用 `register_module_functions(span<const ModuleFnDesc>)`；`register_module_function` 仅非根（根 EA 仅经它注册 → `root_not_declared`）；删除已废弃根 API 与旧“形状待定”措辞；`ModuleScope` 归 01/12、02 只消费 in-scope descriptors。 | §3.1、§3.3、§3.6、§4.1/§4.2/§4.4、§5.1、§8.1/§8.5、§9.3 |
+| **用户 2026-12-17 IAT 意见**：调用点直接 host 调用、IAT 按需物化 | IAT 目标仍在构建期确定（D7 不变）；`03` 的 T1 折叠/用途分析产出 02 `IatSlotPlan`（`IatUseClass`/`folded_call_sites`/`materialize_value`/`materialize_entry`）。`CallOnlyFolded` 且无数据读/取址/未知间接 → **01 不写槽、02 不建 value/entry**；有数据读/取址/未知间接 → 02 分配、01 写合成 `guest_fn32`，该值只作 guest 数据、**不是调用中转**。`wsprintfA` 68 点（61 direct+7 IAT）作为“若全部折叠且无数据读则不写”的样例/测试。直接 T1 调用不生成 IAT load→`lookup_fn32`→invoker。 | L5、§1.1/§1.3、§2.3/§2.5/§2.9、§3.1/§3.3/§3.4、§4.1/§4.2/§4.4、§5.1/§5.2、§6.1/§6.2/§6.3、§7.1/§7.2、§8.2/§8.3 |
 | review-a **M12 / A8**：模块句柄与句柄窗口 | 模块句柄是**值**、不是 04 handle-table 条目；guest 镜像 = base；shim 模块 handle 取独立**值域**（04 提供值域保留/校验，不提交页、不是 `reserveRegion`）；删除 `FixedGuestRange`/`ShimHandleWindow` 的页区含义；01 发号/维护模块 handle 值域，02 发号合成函数值域。 | L4、§3.1、§3.2、§3.3、§4.1/§4.2、§5.2、§6.1、§7.2、§8.1/§8.2 |
 | review-a **M5 / A12 / A20**：正常退出 override 与 loader 异常边界 | 正常退出唯一数据项改为 06 的 `NormalExitSpecial` call-site override（`call_ea=0x4123C4` + owner + Stage0 disposition）；01 只接退出接缝；loader 调 entry/DllMain = 普通 host 调用：完整集同线程 guest 异常沿 guest 调用链传播（loader 不 catch），Stage0 terminate；06 边界规则为 owner；锁 RAII。 | L11、§3.3、§3.5、§4.1、§4.4、§5.5、§5.6、§5.7、§6.3/§6.4 |
 | review-a **M9 / A13**：启动 `exception_ptr` route | 采用 08/11 的 **`StartupExceptionPtrRoute { Keep, Stub }`**（默认 Keep）作为唯一来源；01 manifest 记结构站点 `init_bad_alloc_site`（0x51C2A9/0x51C423）并派生 `has_init_bad_alloc_exception = (route==Keep)`；01 不裁决。 | §2.6、§3.1、§3.7、§4.1/§4.4、§5.6、§6.1/§6.2/§6.3、§8.1/§8.5 |

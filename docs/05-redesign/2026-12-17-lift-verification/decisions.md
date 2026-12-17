@@ -3,6 +3,8 @@
 > 本文件只记录**用户明确给出的口径/裁决/澄清**，以及由这些口径产生的边界。
 > 不是评估正文：评估结论在 `summary.md` 与各报告；“评估结论/待定”另列，不冒充已定决策。
 > 日期均为 2026-12-17（Asia/Shanghai）。
+>
+> **2026-12-17 FP 宽度更正（依据 `fp-width-audit.md`）**：下引 `fp-persistent.md` 事实行的 47 对 `fistp` 宽度应为 **8×int32 + 39×int64**（原写 41×int32 + 6×int64 错）；16 个 `+0.5` 站点为 **2 int32 + 14 int64**。D9 的口径/裁决本身不变。
 
 ## A. 已确定的用户口径/裁决
 
@@ -37,7 +39,7 @@
   - `cost-fault` 的 translator/ER/CONTEXT/`SE_Exception`/per-thread translator 在 Stage 0 不需要；只需两端最小宿主 fault 捕获（安全 terminate）约 2–5 人日（接受裸崩溃可 0–2）。
   - **是否把 Stage 0 作为首阶段实现**：待方案设计/排期确认（本文件只记录评估结论与方向）。
 - **FP 持久设置/接口**（`fp-persistent.md`）：
-  - 47 对 = 16 个业务 `sub_*` 的 C++ FP→int 强制转换样板（41×int32 + 6×int64，均向零）；不是持久 fenv。
+  - 47 对 = 16 个业务 `sub_*` 的 C++ FP→int 强制转换样板（8×int32 + 39×int64，均向零）；不是持久 fenv。
   - 真正持久的 fenv 只有启动项：`__cinit` → `__setdefaultprecision` → `__control87` 把 x87 PC 设为 53（CW=0x027F）；启动时不写 MXCSR。
   - PC=64 窗口全在 collapsed CRT 数学 helper（`start_11`、`__trandisp1/2`、`_ldexp`/`_frexp`/`_fabs`、`__ceil_default`/`__floor_default`、`__modf_default`）；若替换这些数学入口则窗口消失，否则登记为 64→53 精度偏差。
   - 标准接口：AGE 没有公共 C `fenv.h`/`_control87`/`_controlfp` 符号，只有内部 helper；业务直接调用标准数学入口约 126 处（`__CI*` 97 + `_ceil`/`_floor`/`_modf`/`_ldexp`/`_frexp` 29），另有 `__ftol2_sse` 386、`__ftol2` 5。可逐个替换/转发 host helper。
