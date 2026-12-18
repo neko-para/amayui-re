@@ -1,2 +1,2 @@
 [[rules]]
-compile_commands = ["apps/emulator-lift/out"]
+compile_commands = ["apps/age-engine/out"]
