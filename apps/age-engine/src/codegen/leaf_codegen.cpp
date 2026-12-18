@@ -16,6 +16,8 @@
 #include "codegen/abi_facts.h"
 #include "codegen/classify.h"
 #include "codegen/decode.h"
+#include "codegen/emit_util.h"
+#include "codegen/straight_line_emitter.h"
 #include "codegen/v2_fastcall_cfg.h"
 #include "codegen/v3_cfg.h"
 #include "codegen/validator.h"
@@ -40,72 +42,14 @@ using age::engine::abi::Reg;
 using age::engine::abi::RegSet;
 using age::engine::abi::RetKind;
 
-constexpr std::size_t kGprCount = 8;
-
-std::string format_ea(guest_ea ea) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "0x%08x", static_cast<unsigned>(ea));
-    return buffer;
-}
-
-std::string format_u32_literal(u32 value) {
-    char buffer[16];
-    std::snprintf(buffer, sizeof(buffer), "0x%08xu", static_cast<unsigned>(value));
-    return buffer;
-}
-
-const char* gpr32_name(u8 index) {
-    static constexpr const char* kNames[kGprCount] = {
-        "EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI",
-    };
-    return index < kGprCount ? kNames[index] : "?";
-}
-
-bool is_leaf_writable_gpr(u8 index) {
-    return index == static_cast<u8>(Gpr32::Eax) ||
-           index == static_cast<u8>(Gpr32::Ecx) ||
-           index == static_cast<u8>(Gpr32::Edx);
-}
-
-bool is_frame_gpr(u8 index) {
-    return index == static_cast<u8>(Gpr32::Esp) ||
-           index == static_cast<u8>(Gpr32::Ebp);
-}
-
-bool is_value_gpr32(const Operand& operand, u8* index) {
-    if (operand.kind != OperandKind::Reg ||
-        operand.reg.cls != RegClass::Gpr32 || operand.reg.index >= kGprCount) {
-        return false;
-    }
-    if (is_frame_gpr(operand.reg.index)) {
-        return false;
-    }
-    if (index != nullptr) {
-        *index = operand.reg.index;
-    }
-    return true;
-}
-
-// xor r,r and sub r,r with the same non-ESP/EBP 32-bit GPR are zeroing
-// idioms (design 02 §2.4.3; same predicate as abi_facts' is_zeroing_idiom).
-// They read neither operand and define the destination as zero. Different
-// registers (xor eax,ecx) and immediate forms remain read-modify-write.
-bool is_zeroing_idiom(const DecodedInsn& insn, const Operand& dst,
-                      const Operand& src) {
-    if (insn.op != Op::Xor && insn.op != Op::Sub) {
-        return false;
-    }
-    if (src.kind != OperandKind::Reg) {
-        return false;
-    }
-    u8 dst_index = 0;
-    u8 src_index = 0;
-    if (!is_value_gpr32(dst, &dst_index) ||
-        !is_value_gpr32(src, &src_index)) {
-        return false;
-    }
-    return dst_index == src_index;
-}
+using detail::format_ea;
+using detail::format_u32_literal;
+using detail::gpr32_name;
+using detail::is_frame_gpr;
+using detail::is_leaf_writable_gpr;
+using detail::is_value_gpr32;
+using detail::is_zeroing_idiom;
+using detail::kGprCount;
 
 const char* ret_kind_name(RetKind kind) {
     switch (kind) {
@@ -1132,6 +1076,285 @@ bool validate_range(const FunctionEntry& entry, std::span<const u8> code,
     }
     return true;
 }
+// Map the shared straight-line emitter's structured failures back to the
+// legacy V1 leaf Diagnostic text. The emitter never sees this vocabulary.
+bool map_leaf_emit_error(const StraightLineEmitError& error, guest_ea fn_ea,
+                         Diagnostic* diagnostic) {
+    auto fail_at = [&](const char* code, std::string form,
+                       std::string reason) {
+        return fail(diagnostic,
+                    make_diagnostic(code, std::move(form), std::move(reason),
+                                    fn_ea, error.insn_ea, error.mnemonic));
+    };
+    switch (error.kind) {
+        case StraightLineErrorKind::kStructuralUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, "leaf_structure",
+                           "structural form is outside the V1 leaf table");
+        case StraightLineErrorKind::kRoleUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, "leaf_role",
+                           "instruction role is outside the V1 leaf table");
+        case StraightLineErrorKind::kReturnValueUndefined:
+            return fail_at(kDiagCodeUndefValueUse, "ret_return_value",
+                           "ret at " + format_ea(error.insn_ea) +
+                               " reached without a defined EAX SSA value");
+        case StraightLineErrorKind::kRetImmMismatch:
+            return fail_at(
+                kDiagCodeLayoutMismatch, "ret_imm",
+                "ret immediate does not match ABI cleanup.ret_imm_bytes; "
+                "ret_imm=" +
+                    std::to_string(error.ret_imm) +
+                    " abi.cleanup.ret_imm_bytes=" +
+                    std::to_string(error.abi_ret_imm));
+        case StraightLineErrorKind::kTrailingBytes:
+            return fail_at(
+                kDiagCodeFormUnsupported, "ret_trailing_bytes",
+                "ret at " + format_ea(error.insn_ea) + " leaves " +
+                    std::to_string(error.trailing_bytes) +
+                    " trailing byte(s) at " + format_ea(error.trailing_ea) +
+                    "; the V1 leaf range must end at ret");
+        case StraightLineErrorKind::kReadSourceNotGpr:
+        case StraightLineErrorKind::kReadRegisterIndexInvalid:
+            return fail_at(kDiagCodeFormUnsupported, "leaf_operand",
+                           "V1 leaf value source must be a 32-bit GPR");
+        case StraightLineErrorKind::kReadFrameRegister:
+            return fail_at(kDiagCodeFormUnsupported, "leaf_frame_register",
+                           "V1 leaf does not allow guest ESP/EBP value "
+                           "operations (structure-only)");
+        case StraightLineErrorKind::kReadUndefinedGpr:
+            return fail_at(kDiagCodeUndefValueUse, "read_undef_reg",
+                           "read of undefined GPR " +
+                               std::string(gpr32_name(error.gpr)) + " at " +
+                               format_ea(error.insn_ea) +
+                               "; all GPRs are undefined at V1 leaf entry");
+        case StraightLineErrorKind::kWriteDestinationNotGpr:
+            return fail_at(kDiagCodeFormUnsupported, "leaf_operand",
+                           "V1 leaf value destination must be a 32-bit GPR");
+        case StraightLineErrorKind::kWriteRegisterRestriction:
+            return fail_at(
+                kDiagCodeFormUnsupported, "leaf_register_restriction",
+                "V1 leaf allows writes only to EAX/ECX/EDX; destination " +
+                    std::string(gpr32_name(error.gpr)) +
+                    " is outside the leaf restriction");
+        case StraightLineErrorKind::kMovArity:
+            return fail_at(kDiagCodeFormUnsupported, "leaf_mov",
+                           "mov requires exactly two operands");
+        case StraightLineErrorKind::kMovSourceUnsupported:
+        case StraightLineErrorKind::kMovMemorySourceUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, "leaf_mov",
+                           "V1 leaf mov accepts only r32,r32 and r32,imm; "
+                           "memory and other operand kinds are rejected");
+        case StraightLineErrorKind::kArithmeticArity:
+            return fail_at(kDiagCodeFormUnsupported, "leaf_arithmetic",
+                           "V1 leaf arithmetic requires exactly two operands");
+        case StraightLineErrorKind::kArithmeticSourceUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, "leaf_arithmetic",
+                           "V1 leaf arithmetic accepts only r32,r32 and "
+                           "r32,imm; memory operands are rejected");
+        case StraightLineErrorKind::kUnknownOp: {
+            std::string form = "leaf_op";
+            if (error.mnemonic.has_value() && !error.mnemonic->empty()) {
+                form += ":" + *error.mnemonic;
+            }
+            return fail_at(
+                kDiagCodeFormUnsupported, form,
+                "instruction is outside the V1 leaf table (only nop/structural "
+                "frame forms, 32-bit GPR mov, and 32-bit GPR add/sub/and/or/xor "
+                "are supported; branches, cmp/test, calls, memory, narrow/wide "
+                "forms, x87/SSE/MMX, rep/lock/segment prefixes are rejected)");
+        }
+        default:
+            return fail_at(kDiagCodeFormUnsupported, "leaf_operand",
+                           "V1 leaf rejected the straight-line body");
+    }
+}
+
+// Map the shared straight-line emitter's structured failures back to the
+// legacy V2 simple-frame/memory Diagnostic text. The emitter never sees the
+// scope name or the legacy memory_scope selector; the wrapper owns both here.
+bool map_v2_emit_error(const StraightLineEmitError& error, guest_ea fn_ea,
+                       const char* scope_name, bool memory_scope,
+                       Diagnostic* diagnostic) {
+    const std::string scope = scope_name;
+    auto fail_at = [&](const char* code, std::string form,
+                       std::string reason) {
+        return fail(diagnostic,
+                    make_diagnostic(code, std::move(form), std::move(reason),
+                                    fn_ea, error.insn_ea, error.mnemonic));
+    };
+    switch (error.kind) {
+        case StraightLineErrorKind::kStructuralUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, "v2_frame_structure",
+                           scope + " rejects this structural form");
+        case StraightLineErrorKind::kRoleUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, "v2_leaf_role",
+                           scope +
+                               " rejects instructions outside its facts role");
+        case StraightLineErrorKind::kReturnValueUndefined:
+            return fail_at(kDiagCodeUndefValueUse, "ret_return_value",
+                           "ret at " + format_ea(error.insn_ea) +
+                               " reached without a defined EAX SSA value");
+        case StraightLineErrorKind::kRetImmMismatch:
+            return fail_at(
+                kDiagCodeLayoutMismatch, "ret_imm",
+                "ret immediate does not match ABI cleanup.ret_imm_bytes; "
+                "ret_imm=" +
+                    std::to_string(error.ret_imm) +
+                    " abi.cleanup.ret_imm_bytes=" +
+                    std::to_string(error.abi_ret_imm));
+        case StraightLineErrorKind::kTrailingBytes:
+            return fail_at(
+                kDiagCodeFormUnsupported, "ret_trailing_bytes",
+                "ret at " + format_ea(error.insn_ea) + " leaves " +
+                    std::to_string(error.trailing_bytes) +
+                    " trailing byte(s) at " + format_ea(error.trailing_ea) +
+                    scope + " requires the range to end at ret");
+        case StraightLineErrorKind::kFramePushNotFirst:
+            return fail_at(kDiagCodeFormUnsupported, "v2_frame_prologue",
+                           scope + " requires push ebp as the first instruction");
+        case StraightLineErrorKind::kFrameSetBaseOutOfOrder:
+            return fail_at(kDiagCodeFormUnsupported, "v2_frame_prologue",
+                           scope + " requires mov ebp,esp immediately after push "
+                                   "ebp");
+        case StraightLineErrorKind::kFramePopOutOfOrder:
+            return fail_at(kDiagCodeFormUnsupported, "v2_frame_epilogue",
+                           scope + " allows exactly one pop ebp, after the body");
+        case StraightLineErrorKind::kFrameRetWithoutPop:
+            return fail_at(kDiagCodeFormUnsupported, "v2_frame_epilogue",
+                           scope + " requires pop ebp immediately before the "
+                                   "return");
+        case StraightLineErrorKind::kFramePrologueMissing:
+            return fail_at(kDiagCodeFormUnsupported, "v2_frame_prologue",
+                           scope + " requires push ebp; mov ebp,esp before the "
+                                   "body");
+        case StraightLineErrorKind::kFrameInstructionAfterEpilogue:
+            return fail_at(kDiagCodeFormUnsupported, "v2_frame_epilogue",
+                           "instruction appears after the pop ebp epilogue");
+        case StraightLineErrorKind::kReadSourceNotGpr:
+            return fail_at(kDiagCodeFormUnsupported, "v2_leaf_operand",
+                           scope + " value source must be a 32-bit GPR");
+        case StraightLineErrorKind::kReadRegisterIndexInvalid:
+            return fail_at(kDiagCodeFormUnsupported, "v2_leaf_operand",
+                           "V2 value source register index is invalid");
+        case StraightLineErrorKind::kReadFrameRegister:
+            return fail_at(kDiagCodeFormUnsupported, "v2_frame_register",
+                           scope + " does not allow guest ESP/EBP value "
+                                   "operations");
+        case StraightLineErrorKind::kReadUndefinedGpr:
+            return fail_at(kDiagCodeUndefValueUse, "read_undef_reg",
+                           "read of undefined GPR " +
+                               std::string(gpr32_name(error.gpr)) + " at " +
+                               format_ea(error.insn_ea) +
+                               "; all GPRs are undefined at " + scope +
+                               " entry");
+        case StraightLineErrorKind::kWriteDestinationNotGpr:
+            return fail_at(kDiagCodeFormUnsupported, "v2_leaf_operand",
+                           scope + " value destination must be a 32-bit GPR");
+        case StraightLineErrorKind::kWriteRegisterRestriction:
+            return fail_at(kDiagCodeFormUnsupported, "v2_register_restriction",
+                           scope + " allows writes only to EAX/ECX/EDX; "
+                                   "destination " +
+                               std::string(gpr32_name(error.gpr)) +
+                               " is outside the restriction");
+        case StraightLineErrorKind::kMovArity:
+            return fail_at(kDiagCodeFormUnsupported, "v2_mov",
+                           scope + " mov requires exactly two operands");
+        case StraightLineErrorKind::kMovSourceUnsupported:
+            return fail_at(
+                kDiagCodeFormUnsupported, "v2_mov",
+                memory_scope
+                    ? "V2 memory mov accepts only r32,r32, r32,imm, "
+                      "r32,[ebp+positive] stack-argument reads and "
+                      "r32,[base+disp] guest memory reads"
+                    : "V2 mov accepts only r32,r32, r32,imm and "
+                      "r32,[ebp+positive] stack-argument reads");
+        case StraightLineErrorKind::kMovMemorySourceUnsupported:
+            return fail_at(
+                kDiagCodeFormUnsupported, "v2_stack_arg",
+                memory_scope
+                    ? "V2 memory mov source must be a 32-bit [ebp+positive] "
+                      "stack-argument slot or a 32-bit [base+disp] guest "
+                      "memory read"
+                    : "V2 simple frame only allows mov r32,[ebp+positive] "
+                      "stack-argument reads");
+        case StraightLineErrorKind::kArithmeticArity:
+            return fail_at(kDiagCodeFormUnsupported, "v2_arithmetic",
+                           scope + " arithmetic requires exactly two operands");
+        case StraightLineErrorKind::kArithmeticSourceUnsupported:
+            return fail_at(
+                kDiagCodeFormUnsupported, "v2_arithmetic",
+                memory_scope
+                    ? "V2 memory arithmetic accepts only r32,r32, r32,imm "
+                      "and r32,[base+disp] guest memory reads"
+                    : "V2 arithmetic accepts only r32,r32 and r32,imm");
+        case StraightLineErrorKind::kStackArgUnmapped:
+            return fail_at(kDiagCodeLayoutMismatch, "v2_stack_arg",
+                           "stack-argument read [ebp+" +
+                               std::to_string(error.stack_disp) +
+                               "] does not map to a declared V2 ABI stack "
+                               "parameter");
+        case StraightLineErrorKind::kDivStackArgUnmapped:
+            return fail_at(kDiagCodeLayoutMismatch, "v2_stack_arg",
+                           "div divisor [ebp+" +
+                               std::to_string(error.stack_disp) +
+                               "] does not map to a declared V2 ABI stack "
+                               "parameter");
+        case StraightLineErrorKind::kMemoryReadUnsupported32:
+            return fail_at(kDiagCodeFormUnsupported, "v2_memory",
+                           scope + " requires a 32-bit [base+disp] guest memory "
+                                   "read with a non-frame base GPR and no "
+                                   "index");
+        case StraightLineErrorKind::kMemoryReadUnsupported8:
+            return fail_at(kDiagCodeFormUnsupported, "v2_memory",
+                           scope + " requires an 8-bit [base+disp] guest memory "
+                                   "read with a non-frame base GPR and no "
+                                   "index");
+        case StraightLineErrorKind::kMovzxArity:
+        case StraightLineErrorKind::kMovzxShape:
+            if (!memory_scope) {
+                return fail_at(
+                    kDiagCodeFormUnsupported, "v2_movzx",
+                    "V2 simple frame does not support movzx; the byte movzx "
+                    "form belongs to the V2 memory/V2 I64/V2 Shift/V3 CFG "
+                    "scopes");
+            }
+            if (error.kind == StraightLineErrorKind::kMovzxArity) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_movzx",
+                               "V2 memory movzx requires exactly two operands");
+            }
+            return fail_at(kDiagCodeFormUnsupported, "v2_movzx",
+                           "V2 memory movzx only accepts movzx r32, byte ptr "
+                           "[base+disp] with a non-frame 32-bit base and no "
+                           "index");
+        case StraightLineErrorKind::kDivOperandShape:
+            return fail_at(kDiagCodeFormUnsupported, "v2_div",
+                           "V2 div requires a 32-bit [ebp+positive] "
+                           "stack-argument divisor");
+        case StraightLineErrorKind::kDivDivisorNotStackArg:
+            return fail_at(kDiagCodeFormUnsupported, "v2_div",
+                           "V2 div divisor is not a 32-bit [ebp+positive] "
+                           "stack-argument slot");
+        case StraightLineErrorKind::kDivOperandUndefined:
+            return fail_at(kDiagCodeUndefValueUse, "v2_div_operand",
+                           "V2 div requires defined EAX and EDX SSA values for "
+                           "the EDX:EAX dividend");
+        case StraightLineErrorKind::kDivEdxNotZero:
+            return fail_at(kDiagCodeFormUnsupported, "v2_div_edx_zero",
+                           "V2 div requires EDX to be provably zero "
+                           "(xor edx,edx / mov edx,0) at the div site");
+        case StraightLineErrorKind::kUnknownOp: {
+            std::string form = "v2_leaf_op";
+            if (error.mnemonic.has_value() && !error.mnemonic->empty()) {
+                form += ":" + *error.mnemonic;
+            }
+            return fail_at(kDiagCodeFormUnsupported, form,
+                           scope + " rejects this instruction form");
+        }
+        default:
+            return fail_at(kDiagCodeFormUnsupported, "v2_leaf_op",
+                           scope + " rejects this instruction form");
+    }
+}
+
 }  // namespace
 
 bool generate_leaf_function(const FunctionEntry& entry,
@@ -1150,18 +1373,11 @@ bool generate_leaf_function(const FunctionEntry& entry,
     if (!validate_abi(entry, diagnostic)) {
         return false;
     }
-
-    const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
-                                "_" + format_ea(entry.ea).substr(2);
-    const std::string symbol = "age::engine::generated::" + fn_name;
     HostSignature host_signature;
     if (!lower_host_signature(entry, "leaf_abi", &host_signature,
                               diagnostic)) {
         return false;
     }
-    const std::string signature =
-        age::engine::abi::host_signature_text(fn_name, host_signature);
-    const std::string declaration = signature + ";";
 
     if (code.empty()) {
         // Empty guest code is a decode failure (EmptyInput); produce the same
@@ -1180,15 +1396,9 @@ bool generate_leaf_function(const FunctionEntry& entry,
                                     entry.ea, entry.ea, std::nullopt));
     }
 
-    std::array<std::optional<std::string>, kGprCount> regs;
-    std::vector<std::string> body_lines;
-    u32 next_value = 0;
-
-    auto emit_value = [&](std::string expression) -> std::string {
-        std::string name = "v" + std::to_string(next_value++);
-        body_lines.push_back("    const u32 " + name + " = " + expression + ";");
-        return name;
-    };
+    StraightLineDefinitionComment comment;
+    StraightLineEmitter emitter(entry, host_signature, code.size(),
+                                StraightLineFrame::None, comment);
 
     std::size_t offset = 0;
     while (offset < code.size()) {
@@ -1234,249 +1444,32 @@ bool generate_leaf_function(const FunctionEntry& entry,
             }
             return fail(diagnostic, std::move(value));
         }
-        const InsnFacts& facts = *classified.facts;
 
-        auto fail_at = [&](const char* code, std::string form,
-                           std::string reason) {
-            return fail(diagnostic,
-                        make_diagnostic(
-                            code, std::move(form), std::move(reason), entry.ea,
-                            insn.ea,
-                            insn.mnemonic.empty()
-                                ? std::nullopt
-                                : std::optional<std::string>(insn.mnemonic)));
-        };
-
-        // Structural forms are skipped: there is no guest ESP/EBP state in
-        // the output and no guest stack operation is emitted.
-        if (facts.role == InsnRole::Structural) {
-            switch (facts.structure) {
-                case StructuralKind::PushEbp:
-                case StructuralKind::PopEbp:
-                case StructuralKind::SetFrameBase:
-                case StructuralKind::RestoreStack:
-                case StructuralKind::Leave:
-                case StructuralKind::SubEspImm:
-                    offset += insn.length;
-                    continue;
-                case StructuralKind::Ret:
-                case StructuralKind::RetImm:
-                    break;
-                case StructuralKind::None:
-                default:
-                    return fail_at(kDiagCodeFormUnsupported,
-                                   "leaf_structure",
-                                   "structural form is outside the V1 leaf table");
-            }
-        } else if (facts.role != InsnRole::Direct) {
-            return fail_at(kDiagCodeFormUnsupported, "leaf_role",
-                           "instruction role is outside the V1 leaf table");
+        StraightLineEmitError emit_error;
+        const StraightLineInsn item{insn, *classified.facts};
+        if (!emitter.emit(item, &emit_error)) {
+            return map_leaf_emit_error(emit_error, entry.ea, diagnostic);
         }
-
-        if (facts.structure == StructuralKind::Ret ||
-            facts.structure == StructuralKind::RetImm) {
-            if (!regs[static_cast<u8>(Gpr32::Eax)].has_value()) {
-                return fail_at(kDiagCodeUndefValueUse, "ret_return_value",
-                               "ret at " + format_ea(insn.ea) +
-                                   " reached without a defined EAX SSA value");
-            }
-            const u32 ret_imm =
-                facts.structure == StructuralKind::RetImm
-                    ? static_cast<u32>(insn.operands[0].imm & 0xFFFFu)
-                    : 0;
-            if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
-                return fail_at(
-                    kDiagCodeLayoutMismatch, "ret_imm",
-                    "ret immediate does not match ABI cleanup.ret_imm_bytes; "
-                    "ret_imm=" +
-                        std::to_string(ret_imm) +
-                        " abi.cleanup.ret_imm_bytes=" +
-                        std::to_string(entry.abi.cleanup.ret_imm_bytes));
-            }
-            if (offset + insn.length != code.size()) {
-                const std::size_t trailing =
-                    code.size() - (offset + insn.length);
-                return fail_at(
-                    kDiagCodeFormUnsupported, "ret_trailing_bytes",
-                    "ret at " + format_ea(insn.ea) + " leaves " +
-                        std::to_string(trailing) + " trailing byte(s) at " +
-                        format_ea(insn.ea + static_cast<guest_ea>(insn.length)) +
-                        "; the V1 leaf range must end at ret");
-            }
-
-            std::string definition;
-            definition += "// guest fn " + format_ea(entry.ea) + "\n";
-            definition += signature + " {\n";
-            for (const std::string& line : body_lines) {
-                definition += line;
-                definition += "\n";
-            }
-            definition +=
-                "    return " + regs[static_cast<u8>(Gpr32::Eax)].value() +
-                ";\n";
-            definition += "}";
-
-            LeafCodegenResult result;
-            result.symbol = symbol;
-            result.declaration = declaration;
-            result.definition = std::move(definition);
-            *out = std::move(result);
-            return true;
+        offset += insn.length;
+        if (emitter.done()) {
+            break;
         }
-
-        if (insn.op == Op::Nop) {
-            offset += insn.length;
-            continue;
-        }
-
-        auto read_value_reg = [&](const Operand& operand,
-                                  std::string* value_out) -> bool {
-            if (operand.kind != OperandKind::Reg ||
-                operand.reg.cls != RegClass::Gpr32 ||
-                operand.reg.index >= kGprCount) {
-                return fail_at(kDiagCodeFormUnsupported, "leaf_operand",
-                               "V1 leaf value source must be a 32-bit GPR");
-            }
-            const u8 index = operand.reg.index;
-            if (is_frame_gpr(index)) {
-                return fail_at(kDiagCodeFormUnsupported,
-                               "leaf_frame_register",
-                               "V1 leaf does not allow guest ESP/EBP value "
-                               "operations (structure-only)");
-            }
-            if (!regs[index].has_value()) {
-                return fail_at(kDiagCodeUndefValueUse, "read_undef_reg",
-                               "read of undefined GPR " +
-                                   std::string(gpr32_name(index)) +
-                                   " at " + format_ea(insn.ea) +
-                                   "; all GPRs are undefined at V1 leaf entry");
-            }
-            *value_out = regs[index].value();
-            return true;
-        };
-
-        auto require_value_dst = [&](const Operand& operand, u8* index_out) -> bool {
-            if (operand.kind != OperandKind::Reg ||
-                operand.reg.cls != RegClass::Gpr32 ||
-                operand.reg.index >= kGprCount) {
-                return fail_at(kDiagCodeFormUnsupported, "leaf_operand",
-                               "V1 leaf value destination must be a 32-bit GPR");
-            }
-            if (!is_leaf_writable_gpr(operand.reg.index)) {
-                return fail_at(
-                    kDiagCodeFormUnsupported, "leaf_register_restriction",
-                    "V1 leaf allows writes only to EAX/ECX/EDX; destination " +
-                        std::string(gpr32_name(operand.reg.index)) +
-                        " is outside the leaf restriction");
-            }
-            *index_out = operand.reg.index;
-            return true;
-        };
-
-        const char* arithmetic_op = nullptr;
-        switch (insn.op) {
-            case Op::Add: arithmetic_op = "+"; break;
-            case Op::Sub: arithmetic_op = "-"; break;
-            case Op::And: arithmetic_op = "&"; break;
-            case Op::Or: arithmetic_op = "|"; break;
-            case Op::Xor: arithmetic_op = "^"; break;
-            default: break;
-        }
-
-        if (insn.op == Op::Mov) {
-            if (insn.operand_count != 2) {
-                return fail_at(kDiagCodeFormUnsupported, "leaf_mov",
-                               "mov requires exactly two operands");
-            }
-            u8 dst_index = 0;
-            if (!require_value_dst(insn.operands[0], &dst_index)) {
-                return false;
-            }
-            const Operand& src = insn.operands[1];
-            std::string value_name;
-            if (src.kind == OperandKind::Imm) {
-                value_name =
-                    emit_value(format_u32_literal(static_cast<u32>(src.imm)));
-            } else if (src.kind == OperandKind::Reg) {
-                std::string source_value;
-                if (!read_value_reg(src, &source_value)) {
-                    return false;
-                }
-                value_name = emit_value(std::move(source_value));
-            } else {
-                return fail_at(kDiagCodeFormUnsupported, "leaf_mov",
-                               "V1 leaf mov accepts only r32,r32 and r32,imm; "
-                               "memory and other operand kinds are rejected");
-            }
-            regs[dst_index] = std::move(value_name);
-            offset += insn.length;
-            continue;
-        }
-
-        if (arithmetic_op != nullptr) {
-            if (insn.operand_count != 2) {
-                return fail_at(kDiagCodeFormUnsupported, "leaf_arithmetic",
-                               "V1 leaf arithmetic requires exactly two operands");
-            }
-            u8 dst_index = 0;
-            if (!require_value_dst(insn.operands[0], &dst_index)) {
-                return false;
-            }
-            // xor r,r / sub r,r (same non-ESP/EBP 32-bit GPR) are zeroing
-            // idioms: they read neither operand, do not require a defined
-            // GPR, and write the destination to a zero SSA value. Still use
-            // the V1 write restriction checked above. Flags remain unmodelled.
-            if (is_zeroing_idiom(insn, insn.operands[0], insn.operands[1])) {
-                regs[dst_index] = emit_value("0u");
-                offset += insn.length;
-                continue;
-            }
-            // Other arithmetic forms are read-modify-write: the destination is
-            // also a source (a write restriction was reported first).
-            std::string lhs_value;
-            if (!read_value_reg(insn.operands[0], &lhs_value)) {
-                return false;
-            }
-            const Operand& src = insn.operands[1];
-            std::string rhs_value;
-            if (src.kind == OperandKind::Imm) {
-                rhs_value = format_u32_literal(static_cast<u32>(src.imm));
-            } else if (src.kind == OperandKind::Reg) {
-                if (!read_value_reg(src, &rhs_value)) {
-                    return false;
-                }
-            } else {
-                return fail_at(kDiagCodeFormUnsupported, "leaf_arithmetic",
-                               "V1 leaf arithmetic accepts only r32,r32 and "
-                               "r32,imm; memory operands are rejected");
-            }
-            std::string value_name = emit_value("(" + lhs_value + " " +
-                                                arithmetic_op + " " +
-                                                rhs_value + ")");
-            regs[dst_index] = std::move(value_name);
-            offset += insn.length;
-            continue;
-        }
-
-        std::string form = "leaf_op";
-        if (!insn.mnemonic.empty()) {
-            form += ":" + insn.mnemonic;
-        }
-        return fail_at(
-            kDiagCodeFormUnsupported, form,
-            "instruction is outside the V1 leaf table (only nop/structural "
-            "frame forms, 32-bit GPR mov, and 32-bit GPR add/sub/and/or/xor "
-            "are supported; branches, cmp/test, calls, memory, narrow/wide "
-            "forms, x87/SSE/MMX, rep/lock/segment prefixes are rejected)");
     }
 
-    return fail(diagnostic,
-                make_diagnostic(kDiagCodeFormUnsupported, "leaf_epilogue",
-                                "V1 leaf function has no ret within its code "
-                                "range",
-                                entry.ea, std::nullopt, std::nullopt));
+    StraightLineEmitError emit_error;
+    if (!emitter.finish(out, &emit_error)) {
+        if (emit_error.kind == StraightLineErrorKind::kNoReturn) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeFormUnsupported,
+                                        "leaf_epilogue",
+                                        "V1 leaf function has no ret within its "
+                                        "code range",
+                                        entry.ea, std::nullopt, std::nullopt));
+        }
+        return map_leaf_emit_error(emit_error, entry.ea, diagnostic);
+    }
+    return true;
 }
-
 
 namespace {
 
@@ -1501,9 +1494,6 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
         return false;
     }
 
-    const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
-                                "_" + format_ea(entry.ea).substr(2);
-    const std::string symbol = "age::engine::generated::" + fn_name;
     // Every generated guest function has the host ABI base first (a host
     // pointer, not a guest parameter), then the guest ABI parameters. The
     // base is not counted in GuestAbi and does not change guest order/value/
@@ -1512,9 +1502,6 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
     if (!lower_host_signature(entry, "v2_abi", &host_signature, diagnostic)) {
         return false;
     }
-    const std::string signature =
-        age::engine::abi::host_signature_text(fn_name, host_signature);
-    const std::string declaration = signature + ";";
 
     if (code.empty()) {
         DecodeResult decoded = decode_instruction(code, entry.ea);
@@ -1531,43 +1518,22 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
                                     entry.ea, entry.ea, std::nullopt));
     }
 
-    std::array<std::optional<std::string>, kGprCount> regs;
-    std::array<bool, kGprCount> known_zero{};
-    std::vector<std::string> body_lines;
-    u32 next_value = 0;
-    bool used_rd32 = false;
-    bool used_rd8 = false;
+    StraightLineDefinitionComment comment;
+    if (memory_scope) {
+        comment.before_read_helpers =
+            " (probe-only V2 memory simple-frame leaf; host params from stack "
+            "args; guest memory reads via ";
+        comment.after_read_helpers = "; no guest stack)";
+        comment.include_read_helpers = true;
+    } else {
+        comment.before_read_helpers =
+            " (probe-only V2 simple-frame leaf; host params from stack args; "
+            "no guest stack)";
+    }
+    StraightLineEmitter emitter(entry, host_signature, code.size(),
+                                StraightLineFrame::StandardEbp, comment);
 
-    auto emit_value = [&](std::string expression) -> std::string {
-        std::string name = "v" + std::to_string(next_value++);
-        body_lines.push_back("    const u32 " + name + " = " + expression + ";");
-        return name;
-    };
-
-    auto param_for_disp = [&](u32 disp) -> std::optional<std::size_t> {
-        if (disp < 8 || ((disp - 8) % 4) != 0) {
-            return std::nullopt;
-        }
-        const u32 off = disp - 8;
-        for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
-            const GuestParam& p = entry.abi.params[i];
-            if (p.loc.kind == Location::Kind::Stack &&
-                p.loc.stack_off == off) {
-                return i;
-            }
-        }
-        return std::nullopt;
-    };
-
-    auto param_expr = [&](std::size_t index) -> std::string {
-        return host_signature.params[1 + index].name;
-    };
-
-    bool saw_push_ebp = false;
-    bool saw_frame_base = false;
-    bool in_epilogue = false;
     std::size_t offset = 0;
-
     while (offset < code.size()) {
         const guest_ea insn_ea = entry.ea + static_cast<guest_ea>(offset);
         DecodeResult decoded =
@@ -1601,513 +1567,34 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
             value.fn_ea = entry.ea;
             return fail(diagnostic, std::move(value));
         }
-        const InsnFacts& facts = *classified.facts;
 
-        auto fail_at = [&](const char* code_name, std::string form,
-                           std::string reason) {
-            return fail(diagnostic,
-                        make_diagnostic(
-                            code_name, std::move(form), std::move(reason),
-                            entry.ea, insn.ea,
-                            insn.mnemonic.empty()
-                                ? std::nullopt
-                                : std::optional<std::string>(insn.mnemonic)));
-        };
-
-        if (facts.role == InsnRole::Structural) {
-            switch (facts.structure) {
-                case StructuralKind::PushEbp:
-                    if (offset != 0 || saw_push_ebp) {
-                        return fail_at(
-                            kDiagCodeFormUnsupported, "v2_frame_prologue",
-                            std::string(scope_name) +
-                                " requires push ebp as the first instruction");
-                    }
-                    saw_push_ebp = true;
-                    offset += insn.length;
-                    continue;
-                case StructuralKind::SetFrameBase:
-                    if (!saw_push_ebp || saw_frame_base || in_epilogue) {
-                        return fail_at(
-                            kDiagCodeFormUnsupported, "v2_frame_prologue",
-                            std::string(scope_name) +
-                                " requires mov ebp,esp immediately after push "
-                                "ebp");
-                    }
-                    saw_frame_base = true;
-                    offset += insn.length;
-                    continue;
-                case StructuralKind::PopEbp:
-                    if (!saw_frame_base || in_epilogue) {
-                        return fail_at(
-                            kDiagCodeFormUnsupported, "v2_frame_epilogue",
-                            std::string(scope_name) +
-                                " allows exactly one pop ebp, after the body");
-                    }
-                    in_epilogue = true;
-                    offset += insn.length;
-                    continue;
-                case StructuralKind::Ret:
-                case StructuralKind::RetImm: {
-                    if (!in_epilogue) {
-                        return fail_at(
-                            kDiagCodeFormUnsupported, "v2_frame_epilogue",
-                            std::string(scope_name) +
-                                " requires pop ebp immediately before the "
-                                "return");
-                    }
-                    if (!regs[static_cast<u8>(Gpr32::Eax)].has_value()) {
-                        return fail_at(
-                            kDiagCodeUndefValueUse, "ret_return_value",
-                            "ret at " + format_ea(insn.ea) +
-                                " reached without a defined EAX SSA value");
-                    }
-                    const u32 ret_imm =
-                        facts.structure == StructuralKind::RetImm
-                            ? static_cast<u32>(insn.operands[0].imm & 0xFFFFu)
-                            : 0;
-                    if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
-                        return fail_at(
-                            kDiagCodeLayoutMismatch, "ret_imm",
-                            "ret immediate does not match ABI "
-                            "cleanup.ret_imm_bytes; ret_imm=" +
-                                std::to_string(ret_imm) +
-                                " abi.cleanup.ret_imm_bytes=" +
-                                std::to_string(
-                                    entry.abi.cleanup.ret_imm_bytes));
-                    }
-                    if (offset + insn.length != code.size()) {
-                        const std::size_t trailing =
-                            code.size() - (offset + insn.length);
-                        return fail_at(
-                            kDiagCodeFormUnsupported, "ret_trailing_bytes",
-                            "ret at " + format_ea(insn.ea) + " leaves " +
-                                std::to_string(trailing) +
-                                " trailing byte(s) at " +
-                                format_ea(insn.ea +
-                                          static_cast<guest_ea>(insn.length)) +
-                                std::string(scope_name) +
-                                " requires the range to end at ret");
-                    }
-
-                    std::string definition;
-                    definition += "// guest fn " + format_ea(entry.ea);
-                    if (memory_scope) {
-                        std::string read_helpers =
-                            "age::engine::mem::rd32";
-                        if (used_rd32 && used_rd8) {
-                            read_helpers = "age::engine::mem::rd32/rd8";
-                        } else if (used_rd8) {
-                            read_helpers = "age::engine::mem::rd8";
-                        }
-                        definition +=
-                            " (probe-only V2 memory simple-frame leaf; host "
-                            "params from stack args; guest memory reads via " +
-                            read_helpers + "; no guest stack)\n";
-                    } else {
-                        definition +=
-                            " (probe-only V2 simple-frame leaf; host params "
-                            "from stack args; no guest stack)\n";
-                    }
-                    definition += signature + " {\n";
-                    for (const std::string& line : body_lines) {
-                        definition += line;
-                        definition += "\n";
-                    }
-                    definition += "    return " +
-                                  regs[static_cast<u8>(Gpr32::Eax)].value() +
-                                  ";\n";
-                    definition += "}";
-
-                    LeafCodegenResult result;
-                    result.symbol = symbol;
-                    result.declaration = declaration;
-                    result.definition = std::move(definition);
-                    *out = std::move(result);
-                    return true;
-                }
-                case StructuralKind::SubEspImm:
-                case StructuralKind::RestoreStack:
-                case StructuralKind::Leave:
-                case StructuralKind::None:
-                default:
-                    return fail_at(
-                        kDiagCodeFormUnsupported, "v2_frame_structure",
-                        std::string(scope_name) +
-                            " rejects this structural form");
-            }
+        StraightLineEmitError emit_error;
+        const StraightLineInsn item{insn, *classified.facts};
+        if (!emitter.emit(item, &emit_error)) {
+            return map_v2_emit_error(emit_error, entry.ea, scope_name,
+                                     memory_scope, diagnostic);
         }
-
-        if (!saw_push_ebp || !saw_frame_base) {
-            return fail_at(kDiagCodeFormUnsupported, "v2_frame_prologue",
-                           std::string(scope_name) +
-                               " requires push ebp; mov ebp,esp before the "
-                               "body");
+        offset += insn.length;
+        if (emitter.done()) {
+            break;
         }
-        if (in_epilogue) {
-            return fail_at(kDiagCodeFormUnsupported, "v2_frame_epilogue",
-                           "instruction appears after the pop ebp epilogue");
-        }
-        if (facts.role != InsnRole::Direct) {
-            return fail_at(kDiagCodeFormUnsupported, "v2_leaf_role",
-                           std::string(scope_name) +
-                               " rejects instructions outside its facts role");
-        }
-        if (insn.op == Op::Nop) {
-            offset += insn.length;
-            continue;
-        }
-
-        auto read_gpr_value = [&](u8 index, std::string* value_out) -> bool {
-            if (index >= kGprCount) {
-                return fail_at(kDiagCodeFormUnsupported, "v2_leaf_operand",
-                               "V2 value source register index is invalid");
-            }
-            if (is_frame_gpr(index)) {
-                return fail_at(kDiagCodeFormUnsupported,
-                               "v2_frame_register",
-                               std::string(scope_name) +
-                                   " does not allow guest ESP/EBP value "
-                                   "operations");
-            }
-            if (!regs[index].has_value()) {
-                return fail_at(kDiagCodeUndefValueUse, "read_undef_reg",
-                               "read of undefined GPR " +
-                                   std::string(gpr32_name(index)) + " at " +
-                                   format_ea(insn.ea) +
-                                   "; all GPRs are undefined at " +
-                                   std::string(scope_name) + " entry");
-            }
-            *value_out = regs[index].value();
-            return true;
-        };
-
-        auto read_value_reg = [&](const Operand& operand,
-                                  std::string* value_out) -> bool {
-            if (operand.kind != OperandKind::Reg ||
-                operand.reg.cls != RegClass::Gpr32 ||
-                operand.reg.index >= kGprCount) {
-                return fail_at(kDiagCodeFormUnsupported, "v2_leaf_operand",
-                               std::string(scope_name) +
-                                   " value source must be a 32-bit GPR");
-            }
-            return read_gpr_value(operand.reg.index, value_out);
-        };
-
-        // Emit an unchecked 32-bit guest memory read through the 04 helper.
-        // The EA is kept in the u32 guest domain: base SSA + disp (u32 wrap);
-        // no host pointer is ever computed in generated code.
-        auto read_memory_u32 = [&](const Operand& operand,
-                                   std::string* value_out) -> bool {
-            u32 disp = 0;
-            if (!v2_memory_read_operand(operand, &disp)) {
-                return fail_at(
-                    kDiagCodeFormUnsupported, "v2_memory",
-                    std::string(scope_name) +
-                        " requires a 32-bit [base+disp] guest memory read "
-                        "with a non-frame base GPR and no index");
-            }
-            std::string base_value;
-            if (!read_gpr_value(operand.mem.base.index, &base_value)) {
-                return false;
-            }
-            std::string ea_value = base_value;
-            if (disp != 0u) {
-                ea_value = emit_value("(" + base_value + " + " +
-                                      format_u32_literal(disp) + ")");
-            }
-            *value_out =
-                emit_value("age::engine::mem::rd32(base, " + ea_value + ")");
-            used_rd32 = true;
-            return true;
-        };
-
-        // Emit an unchecked 8-bit guest memory read (movzx source) through
-        // the 04 helper, with an explicit u32 conversion for the x86 zero
-        // extension. The EA stays in the u32 guest domain.
-        auto read_memory_u8 = [&](const Operand& operand,
-                                  std::string* value_out) -> bool {
-            u32 disp = 0;
-            if (!v2_memory_read8_operand(operand, &disp)) {
-                return fail_at(
-                    kDiagCodeFormUnsupported, "v2_memory",
-                    std::string(scope_name) +
-                        " requires an 8-bit [base+disp] guest memory read "
-                        "with a non-frame base GPR and no index");
-            }
-            std::string base_value;
-            if (!read_gpr_value(operand.mem.base.index, &base_value)) {
-                return false;
-            }
-            std::string ea_value = base_value;
-            if (disp != 0u) {
-                ea_value = emit_value("(" + base_value + " + " +
-                                      format_u32_literal(disp) + ")");
-            }
-            *value_out = emit_value(
-                "static_cast<u32>(age::engine::mem::rd8(base, " +
-                ea_value + "))");
-            used_rd8 = true;
-            return true;
-        };
-
-        auto require_value_dst = [&](const Operand& operand, u8* index_out) -> bool {
-            if (operand.kind != OperandKind::Reg ||
-                operand.reg.cls != RegClass::Gpr32 ||
-                operand.reg.index >= kGprCount) {
-                return fail_at(kDiagCodeFormUnsupported, "v2_leaf_operand",
-                               std::string(scope_name) +
-                                   " value destination must be a 32-bit GPR");
-            }
-            if (!is_leaf_writable_gpr(operand.reg.index)) {
-                return fail_at(kDiagCodeFormUnsupported,
-                               "v2_register_restriction",
-                               std::string(scope_name) +
-                                   " allows writes only to EAX/ECX/EDX; "
-                                   "destination " +
-                                   std::string(gpr32_name(operand.reg.index)) +
-                                   " is outside the restriction");
-            }
-            *index_out = operand.reg.index;
-            return true;
-        };
-
-        const char* arithmetic_op = nullptr;
-        switch (insn.op) {
-            case Op::Add: arithmetic_op = "+"; break;
-            case Op::Sub: arithmetic_op = "-"; break;
-            case Op::And: arithmetic_op = "&"; break;
-            case Op::Or: arithmetic_op = "|"; break;
-            case Op::Xor: arithmetic_op = "^"; break;
-            default: break;
-        }
-
-        if (insn.op == Op::Mov) {
-            if (insn.operand_count != 2) {
-                return fail_at(kDiagCodeFormUnsupported, "v2_mov",
-                               std::string(scope_name) +
-                                   " mov requires exactly two operands");
-            }
-            u8 dst_index = 0;
-            if (!require_value_dst(insn.operands[0], &dst_index)) {
-                return false;
-            }
-            const Operand& src = insn.operands[1];
-            std::string value_name;
-            if (src.kind == OperandKind::Reg) {
-                std::string source_value;
-                if (!read_value_reg(src, &source_value)) {
-                    return false;
-                }
-                const u8 src_index = src.reg.index;
-                value_name = emit_value(std::move(source_value));
-                known_zero[dst_index] = known_zero[src_index];
-            } else if (src.kind == OperandKind::Imm) {
-                value_name =
-                    emit_value(format_u32_literal(static_cast<u32>(src.imm)));
-                known_zero[dst_index] = static_cast<u32>(src.imm) == 0u;
-            } else if (src.kind == OperandKind::Mem) {
-                u32 disp = 0;
-                if (v2_simple_frame_arg_slot(src, &disp)) {
-                    const std::optional<std::size_t> index =
-                        param_for_disp(disp);
-                    if (!index.has_value()) {
-                        return fail_at(kDiagCodeLayoutMismatch, "v2_stack_arg",
-                                       "stack-argument read [ebp+" +
-                                           std::to_string(disp) +
-                                           "] does not map to a declared V2 "
-                                           "ABI stack parameter");
-                    }
-                    value_name = emit_value(param_expr(*index));
-                    known_zero[dst_index] = false;
-                } else if (memory_scope &&
-                           v2_memory_read_operand(src, nullptr)) {
-                    if (!read_memory_u32(src, &value_name)) {
-                        return false;
-                    }
-                    known_zero[dst_index] = false;
-                } else {
-                    return fail_at(
-                        kDiagCodeFormUnsupported, "v2_stack_arg",
-                        memory_scope
-                            ? "V2 memory mov source must be a 32-bit "
-                              "[ebp+positive] stack-argument slot or a "
-                              "32-bit [base+disp] guest memory read"
-                            : "V2 simple frame only allows mov "
-                              "r32,[ebp+positive] stack-argument reads");
-                }
-            } else {
-                return fail_at(
-                    kDiagCodeFormUnsupported, "v2_mov",
-                    memory_scope
-                        ? "V2 memory mov accepts only r32,r32, r32,imm, "
-                          "r32,[ebp+positive] stack-argument reads and "
-                          "r32,[base+disp] guest memory reads"
-                        : "V2 mov accepts only r32,r32, r32,imm and "
-                          "r32,[ebp+positive] stack-argument reads");
-            }
-            regs[dst_index] = std::move(value_name);
-            offset += insn.length;
-            continue;
-        }
-
-        if (insn.op == Op::Movzx) {
-            if (!memory_scope) {
-                return fail_at(
-                    kDiagCodeFormUnsupported, "v2_movzx",
-                    "V2 simple frame does not support movzx; the byte movzx "
-                    "form belongs to the V2 memory/V2 I64/V2 Shift/V3 CFG "
-                    "scopes");
-            }
-            if (insn.operand_count != 2) {
-                return fail_at(kDiagCodeFormUnsupported, "v2_movzx",
-                               "V2 memory movzx requires exactly two operands");
-            }
-            u8 dst_index = 0;
-            if (!require_value_dst(insn.operands[0], &dst_index)) {
-                return false;
-            }
-            const Operand& src = insn.operands[1];
-            if (src.kind != OperandKind::Mem ||
-                !v2_memory_read8_operand(src, nullptr)) {
-                return fail_at(
-                    kDiagCodeFormUnsupported, "v2_movzx",
-                    "V2 memory movzx only accepts movzx r32, byte ptr "
-                    "[base+disp] with a non-frame 32-bit base and no index");
-            }
-            std::string value_name;
-            if (!read_memory_u8(src, &value_name)) {
-                return false;
-            }
-            known_zero[dst_index] = false;
-            regs[dst_index] = std::move(value_name);
-            offset += insn.length;
-            continue;
-        }
-
-        if (arithmetic_op != nullptr) {
-            if (insn.operand_count != 2) {
-                return fail_at(kDiagCodeFormUnsupported, "v2_arithmetic",
-                               std::string(scope_name) +
-                                   " arithmetic requires exactly two operands");
-            }
-            u8 dst_index = 0;
-            if (!require_value_dst(insn.operands[0], &dst_index)) {
-                return false;
-            }
-            if (is_zeroing_idiom(insn, insn.operands[0], insn.operands[1])) {
-                regs[dst_index] = emit_value("0u");
-                known_zero[dst_index] = true;
-                offset += insn.length;
-                continue;
-            }
-            std::string lhs_value;
-            if (!read_value_reg(insn.operands[0], &lhs_value)) {
-                return false;
-            }
-            const Operand& src = insn.operands[1];
-            std::string rhs_value;
-            if (src.kind == OperandKind::Imm) {
-                rhs_value = format_u32_literal(static_cast<u32>(src.imm));
-            } else if (src.kind == OperandKind::Reg) {
-                if (!read_value_reg(src, &rhs_value)) {
-                    return false;
-                }
-            } else if (src.kind == OperandKind::Mem && memory_scope &&
-                       v2_memory_read_operand(src, nullptr)) {
-                if (!read_memory_u32(src, &rhs_value)) {
-                    return false;
-                }
-            } else {
-                return fail_at(
-                    kDiagCodeFormUnsupported, "v2_arithmetic",
-                    memory_scope
-                        ? "V2 memory arithmetic accepts only r32,r32, r32,imm "
-                          "and r32,[base+disp] guest memory reads"
-                        : "V2 arithmetic accepts only r32,r32 and r32,imm");
-            }
-            std::string value_name = emit_value("(" + lhs_value + " " +
-                                                arithmetic_op + " " +
-                                                rhs_value + ")");
-            regs[dst_index] = std::move(value_name);
-            known_zero[dst_index] = false;
-            offset += insn.length;
-            continue;
-        }
-
-        if (insn.op == Op::Div) {
-            if (memory_scope) {
-                return fail_at(kDiagCodeFormUnsupported, "v2_div",
-                               "V2 memory does not support div; its closed "
-                               "table has only guest memory reads");
-            }
-            if (insn.operand_count != 1 ||
-                insn.operands[0].kind != OperandKind::Mem) {
-                return fail_at(kDiagCodeFormUnsupported, "v2_div",
-                               "V2 div requires a 32-bit [ebp+positive] "
-                               "stack-argument divisor");
-            }
-            u32 disp = 0;
-            if (!v2_simple_frame_arg_slot(insn.operands[0], &disp)) {
-                return fail_at(kDiagCodeFormUnsupported, "v2_div",
-                               "V2 div divisor is not a 32-bit "
-                               "[ebp+positive] stack-argument slot");
-            }
-            const std::optional<std::size_t> index = param_for_disp(disp);
-            if (!index.has_value()) {
-                return fail_at(kDiagCodeLayoutMismatch, "v2_stack_arg",
-                               "div divisor [ebp+" + std::to_string(disp) +
-                                   "] does not map to a declared V2 ABI "
-                                   "stack parameter");
-            }
-            const std::optional<std::string>& eax_value =
-                regs[static_cast<u8>(Gpr32::Eax)];
-            const std::optional<std::string>& edx_value =
-                regs[static_cast<u8>(Gpr32::Edx)];
-            if (!eax_value.has_value() || !edx_value.has_value()) {
-                return fail_at(kDiagCodeUndefValueUse, "v2_div_operand",
-                               "V2 div requires defined EAX and EDX SSA "
-                               "values for the EDX:EAX dividend");
-            }
-            if (!known_zero[static_cast<u8>(Gpr32::Edx)]) {
-                return fail_at(kDiagCodeFormUnsupported, "v2_div_edx_zero",
-                               "V2 div requires EDX to be provably zero "
-                               "(xor edx,edx / mov edx,0) at the div site");
-            }
-            const std::string div_value = "v" + std::to_string(next_value++);
-            body_lines.push_back(
-                "    const age::engine::rt::U32DivResult " + div_value +
-                " = age::engine::rt::div_u32_zero_edx(" + eax_value.value() +
-                ", " + param_expr(*index) + ");");
-            const std::string quotient = "v" + std::to_string(next_value++);
-            body_lines.push_back("    const u32 " + quotient + " = " +
-                                 div_value + ".quotient;");
-            const std::string remainder = "v" + std::to_string(next_value++);
-            body_lines.push_back("    const u32 " + remainder + " = " +
-                                 div_value + ".remainder;");
-            regs[static_cast<u8>(Gpr32::Eax)] = quotient;
-            regs[static_cast<u8>(Gpr32::Edx)] = remainder;
-            known_zero[static_cast<u8>(Gpr32::Eax)] = false;
-            known_zero[static_cast<u8>(Gpr32::Edx)] = false;
-            offset += insn.length;
-            continue;
-        }
-
-        std::string form = "v2_leaf_op";
-        if (!insn.mnemonic.empty()) {
-            form += ":" + insn.mnemonic;
-        }
-        return fail_at(kDiagCodeFormUnsupported, form,
-                       std::string(scope_name) +
-                           " rejects this instruction form");
     }
 
-    return fail(diagnostic,
-                make_diagnostic(kDiagCodeFormUnsupported, "v2_leaf_epilogue",
-                                std::string(scope_name) +
-                                    " function has no ret within its code "
-                                    "range",
-                                entry.ea, std::nullopt, std::nullopt));
+    StraightLineEmitError emit_error;
+    if (!emitter.finish(out, &emit_error)) {
+        if (emit_error.kind == StraightLineErrorKind::kNoReturn) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeFormUnsupported,
+                                        "v2_leaf_epilogue",
+                                        std::string(scope_name) +
+                                            " function has no ret within its "
+                                            "code range",
+                                        entry.ea, std::nullopt, std::nullopt));
+        }
+        return map_v2_emit_error(emit_error, entry.ea, scope_name,
+                                 memory_scope, diagnostic);
+    }
+    return true;
 }
 
 }  // namespace
