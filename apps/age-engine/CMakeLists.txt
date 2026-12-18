@@ -109,6 +109,7 @@ add_library(age_engine_gen STATIC
     src/abi/function_table.cpp
     src/abi/abi_inference.cpp
     src/abi/abi_lowering.cpp
+    src/analysis/function_discovery.cpp
     src/codegen/ir.cpp
     src/codegen/decode.cpp
     src/codegen/classify.cpp
@@ -347,6 +348,20 @@ add_executable(age_engine_abi_inference_probe
 )
 target_link_libraries(age_engine_abi_inference_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_abi_inference_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 02 discovery slice S2 probe: direct call/jmp target root candidates
+# (design 02 §2.2.1 S2; §2.3). Build-time probe-only scan over decoded direct
+# instructions landing in executable sections; it records per-EA evidence and
+# rejected-target reasons. No ABI/registration/FunctionTable/invoker/S3-S8.
+# Synthetic PE fixture always runs; an optional asset path adds the real-AGE
+# reading and known-root comparison (verification only).
+add_executable(age_engine_02_direct_call_roots_probe
+    tests/direct_call_roots_probe.cpp
+)
+target_link_libraries(age_engine_02_direct_call_roots_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_02_direct_call_roots_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1403,4 +1418,11 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-image-map-real
              COMMAND $<TARGET_FILE:age_engine_image_map_real_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
+    # Module 02 S2 direct call/jmp root discovery (probe-only, linear decode).
+    # Asset-gated like the other real-AGE probes; synthetic fixture coverage
+    # lives in the same binary. Old CTest names/gates are unchanged.
+    add_test(NAME age-engine-02-direct-call-roots
+             COMMAND $<TARGET_FILE:age_engine_02_direct_call_roots_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/../emulator-lift/aot/closure.txt")
 endif()
