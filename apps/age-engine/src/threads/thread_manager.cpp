@@ -18,6 +18,39 @@ constexpr std::uint32_t kFirstThreadControlId = 1;
 std::atomic<std::uint32_t> g_next_thread_tid{kFirstThreadTid};
 std::atomic<std::uint32_t> g_next_thread_control_id{kFirstThreadControlId};
 
+// The process main ctx is unique. This lock serializes acquireMain/releaseMain
+// and guards the single active-main pointer; no guest code runs under it.
+std::mutex g_main_mutex;
+MainThreadControl* g_active_main = nullptr;
+
+bool main_control_is_cleared(const MainThreadControl& control) noexcept {
+    return !control.active && control.context == nullptr &&
+           control.id == 0 && control.tid == 0 &&
+           control.arena == nullptr &&
+           control.owner_thread == std::thread::id{} &&
+           control.context_storage.teb == 0 &&
+           control.context_storage.tls_array == 0 &&
+           control.context_storage.stack.region_low == 0 &&
+           control.context_storage.owner == nullptr;
+}
+
+void clear_main_control(MainThreadControl& control) noexcept {
+    control.active = false;
+    control.context = nullptr;
+    control.id = 0;
+    control.tid = 0;
+    control.arena = nullptr;
+    control.owner_thread = std::thread::id{};
+    control.context_storage = GuestThreadCtx{};
+}
+
+ThreadManagerStatus fail_stack_reserve(mem::Arena& arena,
+                                       const mem::StackRegion& region,
+                                       ThreadManagerStatus failure) {
+    return arena.releaseStack(region).ok ? failure
+                                         : ThreadManagerStatus::CleanupFailed;
+}
+
 // Process-wide monotonic id allocation. Returns 0 when the u32 space would
 // wrap (no reuse, no fake id).
 std::uint32_t allocateMonotonic(std::atomic<std::uint32_t>& counter,
@@ -86,6 +119,114 @@ void guestThreadMain(ThreadControl* control) noexcept {
 
 GuestThreadCtx* currentThreadCtx() noexcept {
     return t_current_thread_ctx;
+}
+
+GuestThreadCtx* currentGuestThreadCtx() noexcept {
+    return t_current_thread_ctx;
+}
+
+ThreadManagerStatus ThreadManager::acquireMain(mem::Arena& arena,
+                                               const MainThreadRequest& request,
+                                               MainThreadControl* out) {
+    if (out == nullptr) return ThreadManagerStatus::InvalidArgument;
+    if (!kThreadManagerSupported) return ThreadManagerStatus::Unsupported;
+
+    std::lock_guard<std::mutex> lock(g_main_mutex);
+    if (!main_control_is_cleared(*out)) return ThreadManagerStatus::InvalidState;
+    if (request.process_id == 0 || request.stack_usable_bytes == 0 ||
+        request.stack_guard_bytes == 0 || request.stack_align == 0) {
+        return ThreadManagerStatus::InvalidArgument;
+    }
+    if (arena.base() == 0) return ThreadManagerStatus::InvalidArgument;
+    if (g_active_main != nullptr) return ThreadManagerStatus::InvalidState;
+    if (t_current_thread_ctx != nullptr) return ThreadManagerStatus::InvalidState;
+
+    mem::StackRequest stack_request;
+    stack_request.usable_bytes = request.stack_usable_bytes;
+    stack_request.guard_bytes = request.stack_guard_bytes;
+    stack_request.align = request.stack_align;
+    mem::StackRegion region;
+    if (!arena.reserveStack(stack_request, &region).ok) {
+        return ThreadManagerStatus::StackReserveFailed;
+    }
+
+    StackDesc stack;
+    if (!makeStackDesc(region, &stack)) {
+        return fail_stack_reserve(arena, region,
+                                  ThreadManagerStatus::StackReserveFailed);
+    }
+
+    const std::uint32_t tid =
+        allocateMonotonic(g_next_thread_tid, kThreadTidStep);
+    const std::uint32_t id =
+        allocateMonotonic(g_next_thread_control_id, 1);
+    if (tid == 0 || id == 0) {
+        return fail_stack_reserve(arena, region, ThreadManagerStatus::OutOfMemory);
+    }
+
+    GuestThreadCtxInit init;
+    init.tid = tid;
+    init.process_id = request.process_id;
+    init.is_main = true;
+    init.kind = ThreadKind::Main;
+    init.peb_handle = request.peb_handle;
+    if (!initGuestThreadCtx(arena, stack, init, &out->context_storage)) {
+        return fail_stack_reserve(arena, region,
+                                  ThreadManagerStatus::ContextInitFailed);
+    }
+
+    out->id = id;
+    out->tid = tid;
+    out->context = &out->context_storage;
+    out->arena = &arena;
+    out->owner_thread = std::this_thread::get_id();
+    out->active = true;
+    g_active_main = out;
+    // Binding is last: until every allocation succeeded the calling thread's
+    // previous (null) binding is unchanged.
+    t_current_thread_ctx = out->context;
+    return ThreadManagerStatus::Ok;
+}
+
+ThreadManagerStatus ThreadManager::releaseMain(mem::Arena& arena,
+                                               MainThreadControl* control) {
+    if (!kThreadManagerSupported) return ThreadManagerStatus::Unsupported;
+    if (control == nullptr) return ThreadManagerStatus::InvalidArgument;
+
+    std::lock_guard<std::mutex> lock(g_main_mutex);
+    if (main_control_is_cleared(*control)) {
+        // Idempotent on an already-released/never-acquired empty control, but
+        // never claim success while some other main is active.
+        return g_active_main == nullptr ? ThreadManagerStatus::Ok
+                                        : ThreadManagerStatus::InvalidState;
+    }
+    if (!control->active || control->context == nullptr ||
+        control->context != &control->context_storage ||
+        control->arena != &arena || control->id == 0 ||
+        control->tid == 0) {
+        return ThreadManagerStatus::InvalidState;
+    }
+    if (g_active_main != control) return ThreadManagerStatus::InvalidState;
+    if (control->owner_thread != std::this_thread::get_id()) {
+        return ThreadManagerStatus::InvalidState;
+    }
+    if (t_current_thread_ctx != control->context) {
+        return ThreadManagerStatus::InvalidState;
+    }
+    if (control->context_storage.owner != &arena) {
+        return ThreadManagerStatus::InvalidState;
+    }
+
+    // Destroy before unbinding so a failed release leaves the binding and the
+    // active control intact for a retry (destroy keeps remaining handles).
+    if (!destroyGuestThreadCtx(arena, &control->context_storage)) {
+        return ThreadManagerStatus::CleanupFailed;
+    }
+
+    t_current_thread_ctx = nullptr;
+    g_active_main = nullptr;
+    clear_main_control(*control);
+    return ThreadManagerStatus::Ok;
 }
 
 ThreadManagerStatus ThreadManager::prepareGuestThread(

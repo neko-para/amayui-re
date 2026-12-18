@@ -20,6 +20,12 @@
 // A ThreadControl is host data (not a guest handle). The caller releases it
 // with releaseThreadControl() after rollbackPreparedThread() (or a failed
 // start, which rolls back) or after joinGuestThread().
+//
+// The main-thread slice is data/binding only: acquireMain creates and binds a
+// main GuestThreadCtx (is_main=true, kind Main) on the calling host thread and
+// releaseMain unbinds and releases it. It creates no OS thread, performs no
+// host stack switch and enters no guest code; 01 still drives the stack switch
+// and guest entry later.
 
 #include <atomic>
 #include <condition_variable>
@@ -123,10 +129,50 @@ struct ThreadControl {
     std::condition_variable cv;
 };
 
-// Per-OS-thread bound GuestThreadCtx, bound only while its own callback runs
-// on the arena stack (not a TLS/FLS shim, never shared between contexts). The
-// main thread is not bound by this slice; returns nullptr on unbound threads.
+// Main-thread creation request. process_id is 01's PID (must be non-zero);
+// peb_handle is 01's PEB handle (05 stores it, never creates a PEB). Stack
+// sizes/alignment follow the same 04 reserveStack contract as prepare.
+struct MainThreadRequest {
+    std::uint32_t process_id = 0;
+    std::uint32_t peb_handle = 0;  // stored in ctx/TEB only; 01 owns the PEB
+    std::uint64_t stack_usable_bytes = 512 * 1024;
+    std::uint64_t stack_guard_bytes = 64 * 1024;
+    std::uint32_t stack_align = 0x10000;
+};
+
+// Caller-owned main-thread control/context holder (host data, not a guest
+// handle and not a ThreadControl: there is no OS thread, exit code, wait or
+// join state). `context` points at the embedded ctx while active. The object
+// must stay at a stable address while active; acquireMain/releaseMain never
+// heap-allocate it. releaseMain clears every field and destroys the ctx.
+struct MainThreadControl {
+    MainThreadControl() noexcept = default;
+    ~MainThreadControl() = default;
+    MainThreadControl(const MainThreadControl&) = delete;
+    MainThreadControl& operator=(const MainThreadControl&) = delete;
+    MainThreadControl(MainThreadControl&&) = delete;
+    MainThreadControl& operator=(MainThreadControl&&) = delete;
+
+    std::uint32_t id = 0;      // process-wide monotonic host control id
+    std::uint32_t tid = 0;     // process-wide monotonic guest tid
+    GuestThreadCtx* context = nullptr;  // &context_storage while active
+    bool active = false;
+
+    // Internals (host-only; not guest data). `context_storage` is returned to
+    // zero by releaseMain; `owner_thread` is the host thread that acquired it.
+    GuestThreadCtx context_storage{};
+    mem::Arena* arena = nullptr;
+    std::thread::id owner_thread{};
+};
+
+// Per-OS-thread bound GuestThreadCtx: the main bind (acquireMain until
+// releaseMain) or a worker callback's own ctx while that callback runs. Not a
+// TLS/FLS shim, never shared between contexts. currentGuestThreadCtx() is the
+// same binding under the name used by design 05 §4.2.3/10 shim callers;
+// currentThreadCtx() keeps the §4.3 API name. Both return nullptr on unbound
+// threads.
 GuestThreadCtx* currentThreadCtx() noexcept;
+GuestThreadCtx* currentGuestThreadCtx() noexcept;
 
 class ThreadManager {
 public:
@@ -168,6 +214,30 @@ public:
     // and returns CleanupFailed rather than deleting a leaking control. The
     // caller must not use the pointer after Ok.
     ThreadManagerStatus releaseThreadControl(ThreadControl* control);
+
+    // Main-thread data/binding slice (design 05 §3.7/§4.2.1). On the calling
+    // host thread: allocates the process-wide main tid/id, reserves a 04
+    // StackRegion, builds its 05 StackDesc, initializes a GuestCreate-like
+    // ctx with is_main=true/kind Main (TEB/TLS pages, zero TLS/FLS truth),
+    // binds it as the thread's current ctx and fills `out`. No OS thread is
+    // created and no stack switch/guest entry occurs. `out` must be empty; a
+    // second main (or an already-bound host thread) returns InvalidState
+    // without touching existing resources/binding. Any failure leaves `out`
+    // untouched (null/empty for a fresh out) and releases all allocations.
+    ThreadManagerStatus acquireMain(mem::Arena& arena,
+                                    const MainThreadRequest& request,
+                                    MainThreadControl* out);
+
+    // Releases the main ctx bound to the calling host thread: validates the
+    // control is the active process main, belongs to this host thread and is
+    // the current thread_local binding, then destroys its TEB/TLS/stack,
+    // clears the binding and zeroes the control. Wrong owner/binding/state is
+    // rejected without changing anything. Releasing an already-released (or
+    // never-acquired) empty control is a no-op Ok while no other main is
+    // active; a cleanup failure returns CleanupFailed and keeps the binding
+    // for a retry.
+    ThreadManagerStatus releaseMain(mem::Arena& arena,
+                                    MainThreadControl* control);
 };
 
 }  // namespace age::engine::threads

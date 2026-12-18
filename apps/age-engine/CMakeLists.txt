@@ -223,6 +223,19 @@ set_target_properties(age_engine_thread_manager_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 05 main-thread data/binding probe (design 05 §3.7/§4.2.1): creates
+# and binds the main GuestThreadCtx (is_main, tid/pid, StackDesc, TEB/TLS/FLS)
+# on the current host thread and releases it. Data/binding only: no OS thread,
+# no host stack switch, no guest entry, no Win32 API/shim, FLS callback, PTD,
+# host TEB, exception/guard or Windows implementation. Explicit source list.
+add_executable(age_engine_main_thread_probe
+    tests/main_thread_probe.cpp
+)
+target_link_libraries(age_engine_main_thread_probe PRIVATE age_engine_core)
+set_target_properties(age_engine_main_thread_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 04 S2 VA manager probe (design 04 §3.7, §8.3 S2). Explicit source
 # list, no file(GLOB ...). It asserts core VA semantics and query/arena
 # consistency and prints readings.
@@ -1333,6 +1346,7 @@ add_test(NAME age-engine-05-teb-context COMMAND $<TARGET_FILE:age_engine_guest_t
 add_test(NAME age-engine-05-tls-fls-data COMMAND $<TARGET_FILE:age_engine_tls_fls_data_probe>)
 add_test(NAME age-engine-05-host-stack-switch COMMAND $<TARGET_FILE:age_engine_host_stack_switch_probe>)
 add_test(NAME age-engine-05-thread-manager COMMAND $<TARGET_FILE:age_engine_thread_manager_probe>)
+add_test(NAME age-engine-05-main-thread COMMAND $<TARGET_FILE:age_engine_main_thread_probe>)
 add_test(NAME age-engine-va COMMAND $<TARGET_FILE:age_engine_va_manager_probe>)
 add_test(NAME age-engine-mem-helper COMMAND $<TARGET_FILE:age_engine_mem_helper_probe>)
 add_test(NAME age-engine-loader-pe COMMAND $<TARGET_FILE:age_engine_pe_probe>)
