@@ -1020,6 +1020,213 @@ Result Arena::reserveRegion(const ReserveRequest& req,
     }
 }
 
+Result Arena::reserveStack(const StackRequest& req, StackRegion* out) {
+    if (out != nullptr) *out = StackRegion{};
+    if (base_ == 0) return fail(ArenaError::NotInitialized);
+    if (out == nullptr) return fail(ArenaError::InvalidArgument);
+    if (req.usable_bytes == 0 || req.guard_bytes == 0 || req.align == 0 ||
+        !is_power_of_two(req.align)) {
+        return fail(ArenaError::InvalidArgument);
+    }
+    // The caller (05) selects sizes; 04 only accepts page-valid values. The
+    // usable area is guest-page-granular; the guard is host-page-granular and
+    // at least one OS page (design 04 §4.2; design 05 §3.2).
+    if ((req.usable_bytes % kGuestPageSize) != 0) {
+        return fail(ArenaError::InvalidArgument);
+    }
+    if (req.guard_bytes < host_page_size_ ||
+        (req.guard_bytes % host_page_size_) != 0) {
+        return fail(ArenaError::InvalidArgument);
+    }
+    if (req.usable_bytes > kGuestArenaSize ||
+        req.guard_bytes > kGuestArenaSize ||
+        req.guard_bytes > kGuestArenaSize - req.usable_bytes) {
+        return fail(ArenaError::OutOfRange);
+    }
+    const std::uint64_t total = req.guard_bytes + req.usable_bytes;
+    if (total == 0 || total > kGuestArenaSize) {
+        return fail(ArenaError::OutOfRange);
+    }
+    const std::uint64_t effective_align =
+        std::max<std::uint64_t>(req.align, host_page_size_);
+    if (!is_power_of_two(effective_align)) {
+        return fail(ArenaError::InvalidArgument);
+    }
+
+    ReserveRequest stack_request;
+    stack_request.size = total;
+    stack_request.align = static_cast<std::uint32_t>(effective_align);
+    stack_request.kind = RegionKind::Stack;
+    stack_request.fixed = false;
+    stack_request.preferHigh = true;
+    std::uint32_t base = 0;
+    Result result = reserveRegion(stack_request, &base);
+    if (!result.ok) return result;
+
+    const std::uint64_t usable_low64 =
+        static_cast<std::uint64_t>(base) + req.guard_bytes;
+    const std::uint64_t top64 =
+        static_cast<std::uint64_t>(base) + total;
+    if (usable_low64 > std::numeric_limits<std::uint32_t>::max() ||
+        top64 > std::numeric_limits<std::uint32_t>::max()) {
+        releaseRegion(base);
+        return fail(ArenaError::OutOfRange);
+    }
+    const std::uint32_t usable_low =
+        static_cast<std::uint32_t>(usable_low64);
+    const std::uint32_t top = static_cast<std::uint32_t>(top64);
+
+    result = splitStackRegions(base, req.guard_bytes, req.usable_bytes);
+    if (!result.ok) {
+        releaseRegion(base);
+        return result;
+    }
+
+    auto rollback = [&]() {
+        // Both region records now exist. Rollback is best-effort; the error
+        // returned to the caller is the original platform/validation error.
+        releaseRegion(base);
+        releaseRegion(usable_low);
+    };
+
+    // The arena reservation starts PROT_NONE, but an unrelated partial
+    // release can leave a free host page accessible. Force the guard's host
+    // pages to be really NOACCESS: temporarily commit the guard pages as
+    // NoAccess (host page becomes PROT_NONE), then decommit them so the
+    // final page state is Reserved + NoAccess + guard flag (design 04 §3.3,
+    // §3.9; design 05 §3.2).
+    result = commit(base, req.guard_bytes, Prot::NoAccess, false);
+    if (result.ok) result = decommit(base, req.guard_bytes);
+    if (!result.ok) {
+        rollback();
+        return result;
+    }
+
+    result = commit(usable_low, req.usable_bytes, Prot::ReadWrite, true);
+    if (!result.ok) {
+        rollback();
+        return result;
+    }
+
+    StackRegion region;
+    region.base = base;
+    region.guard_base = base;
+    region.usable_low = usable_low;
+    region.top = top;
+    region.usable_bytes = req.usable_bytes;
+    region.guard_bytes = req.guard_bytes;
+    region.host_base = reinterpret_cast<std::uintptr_t>(host(base));
+    region.host_top = reinterpret_cast<std::uintptr_t>(host(top));
+    *out = region;
+    return Result{true, 0};
+}
+
+Result Arena::releaseStack(const StackRegion& region) {
+    if (base_ == 0) return fail(ArenaError::NotInitialized);
+    if (region.base == 0 || region.guard_base != region.base ||
+        region.guard_bytes == 0 || region.usable_bytes == 0 ||
+        region.usable_low <= region.base ||
+        region.top <= region.usable_low) {
+        return fail(ArenaError::InvalidArgument);
+    }
+    if (region.guard_bytes > kGuestArenaSize ||
+        region.usable_bytes > kGuestArenaSize ||
+        region.guard_bytes > kGuestArenaSize - region.usable_bytes) {
+        return fail(ArenaError::InvalidArgument);
+    }
+    const std::uint64_t guard_end =
+        static_cast<std::uint64_t>(region.base) + region.guard_bytes;
+    const std::uint64_t top64 = guard_end + region.usable_bytes;
+    if (guard_end > kGuestArenaSize || top64 > kGuestArenaSize ||
+        guard_end != region.usable_low || top64 != region.top) {
+        return fail(ArenaError::InvalidArgument);
+    }
+    if (region.host_base !=
+            reinterpret_cast<std::uintptr_t>(host(region.base)) ||
+        region.host_top !=
+            reinterpret_cast<std::uintptr_t>(host(region.top))) {
+        return fail(ArenaError::InvalidArgument);
+    }
+    Region guard;
+    if (!snapshotRegion(region.base, &guard) ||
+        guard.kind != RegionKind::StackGuard ||
+        guard.begin != region.base || guard.end != region.usable_low) {
+        return fail(ArenaError::RegionNotFound);
+    }
+    Region usable;
+    if (!snapshotRegion(region.usable_low, &usable) ||
+        usable.kind != RegionKind::Stack ||
+        usable.begin != region.usable_low || usable.end != region.top) {
+        return fail(ArenaError::RegionNotFound);
+    }
+    Result result = releaseRegion(region.base);
+    if (!result.ok) return result;
+    return releaseRegion(region.usable_low);
+}
+
+Result Arena::splitStackRegions(std::uint32_t base,
+                                std::uint64_t guard_bytes,
+                                std::uint64_t usable_bytes) {
+    if (guard_bytes == 0 || usable_bytes == 0) {
+        return fail(ArenaError::InvalidArgument);
+    }
+    const std::uint64_t usable_low64 =
+        static_cast<std::uint64_t>(base) + guard_bytes;
+    const std::uint64_t top64 = usable_low64 + usable_bytes;
+    if (usable_low64 > std::numeric_limits<std::uint32_t>::max() ||
+        top64 > std::numeric_limits<std::uint32_t>::max()) {
+        return fail(ArenaError::OutOfRange);
+    }
+    const std::uint32_t usable_low =
+        static_cast<std::uint32_t>(usable_low64);
+    const std::uint32_t top = static_cast<std::uint32_t>(top64);
+
+    std::lock_guard<std::mutex> lock(state_mutex_);
+    auto it = regions_.find(base);
+    if (it == regions_.end()) return fail(ArenaError::RegionNotFound);
+    const Region whole = it->second;
+    if (whole.kind != RegionKind::Stack || whole.begin != base ||
+        whole.end != top) {
+        return fail(ArenaError::InvalidArgument);
+    }
+    Region guard = whole;
+    guard.end = usable_low;
+    guard.kind = RegionKind::StackGuard;
+    guard.name = nullptr;
+    Region usable = whole;
+    usable.begin = usable_low;
+    usable.kind = RegionKind::Stack;
+    usable.name = nullptr;
+
+    bool inserted = false;
+    try {
+        auto inserted_result = regions_.emplace(usable_low, usable);
+        inserted = inserted_result.second;
+        if (!inserted) return fail(ArenaError::RegionOverlap);
+        it->second = guard;
+    } catch (const std::bad_alloc&) {
+        if (inserted) regions_.erase(usable_low);
+        return fail(ArenaError::OutOfMemory);
+    }
+
+    const std::uint64_t first_page =
+        static_cast<std::uint64_t>(base) / kGuestPageSize;
+    const std::uint64_t last_page =
+        static_cast<std::uint64_t>(usable_low) / kGuestPageSize;
+    for (std::uint64_t page_index = first_page; page_index < last_page;
+         ++page_index) {
+        const std::uint32_t old_word =
+            pages_[page_index].load(std::memory_order_relaxed);
+        const std::uint32_t new_word =
+            (old_word & ~(kRegionMask | kGuardBit)) |
+            ((static_cast<std::uint32_t>(RegionKind::StackGuard) & 0xFu)
+             << kRegionShift) |
+            kGuardBit;
+        pages_[page_index].store(new_word, std::memory_order_release);
+    }
+    return Result{true, 0};
+}
+
 Result Arena::releaseRegion(std::uint32_t base) {
     if (base_ == 0) return fail(ArenaError::NotInitialized);
     try {

@@ -4,10 +4,13 @@
 // page state, and the region allocator / commit / decommit / protect basics.
 // Design 04 §3.1, §3.2, §3.3, §3.10, §4.1-§4.3, §8.3 S1.
 //
-// S1 deliberately does not implement: value range behavior
+// S1 deliberately did not implement value range behavior
 // (reserveValueRange/validateValueRange), reserveStack, the VA manager, the
 // heap, the handle table, mem:: helpers, fault classification, threads/TLS,
-// module loading, or Stage0/Full policy selection.
+// module loading, or Stage0/Full policy selection. The stack section below
+// (StackRequest/StackRegion/reserveStack/releaseStack) is the S6/A8 minimum;
+// value-range behavior, heap, handle table, mem:: helpers, fault
+// classification, threads/TLS and module loading remain out of scope here.
 
 #include <atomic>
 #include <cstddef>
@@ -97,6 +100,34 @@ struct ValueRange {
     std::uint32_t end = 0;              // [begin, end)
 };
 
+// Stack region request/result (design 04 §4.2/§4.8, A8; consumed by 05
+// StackDesc). The request's sizes must already obey the guest/host page
+// contract: usable_bytes is a non-zero multiple of the guest 4 KiB page;
+// guard_bytes is a non-zero multiple of the host page and at least one host
+// page. The base is aligned to max(align, host page). On success the returned
+// sizes are the request's (unrounded) values.
+struct StackRequest {
+    std::uint64_t usable_bytes = 0;      // usable stack area, excluding guard
+    std::uint64_t guard_bytes = 0;       // bottom NOACCESS guard (>= 1 OS page)
+    std::uint32_t align = 0x10000;       // region base alignment
+};
+
+// Stack region description (design 04 §4.2/§4.8, A8/P4). base/guard_base are
+// the guard-start address (region_low); usable_low = base + guard_bytes is the
+// usable start (TEB StackLimit), never base; top = usable_low + usable_bytes
+// (TEB StackBase). host_base/host_top are host pointers for the host-only
+// StackDesc, never guest-visible data.
+struct StackRegion {
+    std::uint32_t base = 0;              // region_low (guard start)
+    std::uint32_t guard_base = 0;        // == base
+    std::uint32_t usable_low = 0;        // base + guard_bytes
+    std::uint32_t top = 0;               // usable_low + usable_bytes
+    std::uint64_t usable_bytes = 0;
+    std::uint64_t guard_bytes = 0;
+    std::uintptr_t host_base = 0;        // host(base); host-only, not in guest data
+    std::uintptr_t host_top = 0;         // host(top)
+};
+
 struct ArenaConfig {
     std::uint64_t alignment = kGuestArenaSize;   // must be 4 GiB
     std::uint32_t user_base = kUserBase;
@@ -146,6 +177,18 @@ public:
     // Region reservation (address range only, not committed). Overlapping an
     // existing region or a value range fails; fixed requests are exact.
     Result reserveRegion(const ReserveRequest& req, std::uint32_t* base_out);
+    // Stack region (04 S6/A8): reserve one contiguous block, mark the bottom
+    // guard_bytes as RegionKind::StackGuard with a true host NOACCESS guard,
+    // and pre-commit the usable area as RegionKind::Stack/ReadWrite. On failure
+    // *out is cleared and no region remains (validation/platform failures are
+    // rolled back on a best-effort basis; see releaseStack for the non-atomic
+    // platform-failure caveat).
+    Result reserveStack(const StackRequest& req, StackRegion* out);
+    // Release exactly the guard + usable regions described by a StackRegion
+    // returned by reserveStack. Structural mismatch fails without releasing.
+    // If a platform release fails after the guard region was released, the
+    // remaining usable region stays (Arena releases are not atomic).
+    Result releaseStack(const StackRegion& region);
     // On a platform release failure this returns the real platform error; the
     // region's pages/host protections may already be partially released, and
     // the region record is intentionally kept (no rollback). Treat a failed
@@ -191,6 +234,11 @@ public:
 private:
     Result fail(ArenaError error) const noexcept;
     PageInfo pageInfoAtGuestPage(std::uint64_t page_index) const noexcept;
+    // Split the single Stack reservation returned by reserveRegion into the
+    // guard (StackGuard) and usable (Stack) region records and mark the guard
+    // pages. Called only by reserveStack.
+    Result splitStackRegions(std::uint32_t base, std::uint64_t guard_bytes,
+                             std::uint64_t usable_bytes);
 
     std::uintptr_t base_ = 0;
     std::uint32_t user_base_ = kUserBase;

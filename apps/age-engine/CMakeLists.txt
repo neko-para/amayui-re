@@ -60,6 +60,7 @@ add_library(age_engine_core STATIC
     src/core/version.cpp
     src/memory/arena.cpp
     src/memory/va_manager.cpp
+    src/threads/stack_desc.cpp
 )
 target_include_directories(age_engine_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_core PUBLIC age_engine_contracts)
@@ -131,6 +132,17 @@ add_executable(age_engine_arena_e1_probe
 )
 target_link_libraries(age_engine_arena_e1_probe PRIVATE age_engine_core)
 set_target_properties(age_engine_arena_e1_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 05 S1 minimal stack slice probe: 04 reserveStack/StackRegion + 05
+# StackDesc/guest-TEB field mapping. Assert design invariants only; no host
+# switch/thread/TLS (not implemented), no game/save/corpus data.
+add_executable(age_engine_stack_region_probe
+    tests/stack_region_probe.cpp
+)
+target_link_libraries(age_engine_stack_region_probe PRIVATE age_engine_core)
+set_target_properties(age_engine_stack_region_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1239,6 +1251,7 @@ set_tests_properties(age-engine-cli-version PROPERTIES
 )
 add_test(NAME age-engine-contracts COMMAND $<TARGET_FILE:age_engine_contracts_probe>)
 add_test(NAME age-engine-arena-e1 COMMAND $<TARGET_FILE:age_engine_arena_e1_probe>)
+add_test(NAME age-engine-05-stack-region COMMAND $<TARGET_FILE:age_engine_stack_region_probe>)
 add_test(NAME age-engine-va COMMAND $<TARGET_FILE:age_engine_va_manager_probe>)
 add_test(NAME age-engine-mem-helper COMMAND $<TARGET_FILE:age_engine_mem_helper_probe>)
 add_test(NAME age-engine-loader-pe COMMAND $<TARGET_FILE:age_engine_pe_probe>)
