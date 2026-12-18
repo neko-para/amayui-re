@@ -1,7 +1,8 @@
 #pragma once
 
-// Module 02 discovery, slices S2 (direct call/jmp target root candidates) and
-// S3 (address-taken code pointer candidates).
+// Module 02 discovery, slices S2 (direct call/jmp target root candidates),
+// S3 (address-taken code pointer candidates), and S6 (.lst function
+// candidate / boundary hints).
 //
 // Design 02 §2.2.1 S2: "the targets of all direct `call rel32` / `jmp rel32`
 // decoded by 03, when they land in an executable section". This slice is a
@@ -37,6 +38,7 @@
 #include <array>
 #include <cstddef>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "age/contracts/types.h"
@@ -290,5 +292,193 @@ struct AddressTakenDiscovery {
 bool discover_address_taken_targets(const loader::PeImage& image,
                                     AddressTakenDiscovery* out,
                                     std::string* error);
+
+
+// ---------------------------------------------------------------------------
+// Slice S6: `.lst` function candidates / boundary hints (design 02 §2.2.1 S6,
+// §2.3, §2.5). Probe-only build-time discovery. The `.lst` text is a
+// read-only corpus/IDA view, not a product input and not an ABI/function-table
+// oracle. It contributes candidate starts and boundary hints only; every marker
+// EA is re-validated against the PE image.
+//
+// Parsed markers: `proc near`, `COLLAPSED FUNCTION`, `START OF FUNCTION CHUNK`,
+// `COLLAPSED CHUNK`, additional chunk-parent lines, chunk-end/endp marker EAs,
+// and `loc_*` labels. A marker line must carry an 8-hex-digit EA after a
+// `<segment>:` prefix; malformed marker lines are recorded as parse issues, not
+// silently dropped.
+//
+// PE re-validation (design 02 §2.5): the EA must be inside the image, inside a
+// section with IMAGE_SCN_MEM_EXECUTE, raw-backed by the loaded file bytes,
+// decodable as one instruction at that EA, and a start EA in a linear decode
+// sweep of that executable section (so an EA inside another instruction is not
+// accepted). The sweep uses the same raw-backed span and one-byte resync as
+// S2/S3.
+//
+// Disposition (design 02 §2.3):
+//  - `proc near` / `COLLAPSED FUNCTION` -> EntryCandidate (still only a hint;
+//    this slice does not own final entry/ABI/registration decisions);
+//  - `START OF FUNCTION CHUNK` / `COLLAPSED CHUNK` -> ChunkHint, never a normal
+//    entry by default (R-2/R-5: upgrade needs independent call/address-taken
+//    evidence, which this slice does not invent);
+//  - `loc_*` -> BoundaryHint, never a function entry.
+// Names and parent names are diagnostic strings only and never select ABI or
+// semantics. No `.c`, closure list, EA table, known-root list, or hash is
+// consulted. `loc_*` jump-table/switch targets are not synthesized into
+// entries: only actual `.lst` label lines become BoundaryHint records.
+//
+// Candidates are deduplicated by EA and keep every marker at that EA. A
+// function-start marker and a chunk marker at the same EA are kept together and
+// flagged `overlap_conflict`; duplicate function-start markers are flagged
+// `duplicate_function_start`. These conflicts are reported, not resolved here.
+
+enum class LstMarkerKind : u8 {
+    ProcNear,
+    CollapsedFunction,
+    StartOfFunctionChunk,
+    CollapsedChunk,
+    LocationLabel,
+};
+
+enum class LstEntryDisposition : u8 {
+    EntryCandidate,  // proc near / collapsed FUNCTION (hint, not final)
+    ChunkHint,       // START/COLLAPSED CHUNK: non-callable chunk by default
+    BoundaryHint,    // loc_* label: boundary only, not an entry
+};
+
+// How a declared `.lst` range hint was terminated. The range is a hint only;
+// the PE/CFG (later slice) owns actual function extents.
+enum class LstRangeEndKind : u8 {
+    None,
+    EndpMarker,          // `name endp`; end marker EA is the last instruction
+    EndOfChunkMarker,    // `END OF FUNCTION CHUNK FOR name`
+    CollapsedByteSize,   // `[NN BYTES: COLLAPSED ...]`
+};
+
+// Why a marker EA did not pass PE re-validation.
+enum class LstRejectionReason : u8 {
+    OutsideImage,
+    NotInSection,
+    NotExecutable,
+    NotRawBacked,
+    DecodeFailed,
+    NotInstructionBoundary,
+};
+
+// Declared range hint from `.lst` (not a function extent). For marker-derived
+// ends, `end_is_exclusive` is true only if the end marker instruction was
+// decoded and its length added; otherwise `end_ea` is the end marker EA.
+struct LstRangeHint {
+    guest_ea start_ea = 0;
+    guest_ea end_ea = 0;
+    bool has_end = false;
+    bool end_is_exclusive = false;
+    LstRangeEndKind end_kind = LstRangeEndKind::None;
+    u32 declared_byte_size = 0;
+};
+
+// One `.lst` marker line at a candidate EA. `source_line` is the trimmed
+// listing line (evidence), `name` / `parent_names` are IDA labels only.
+struct LstEvidence {
+    LstMarkerKind kind = LstMarkerKind::ProcNear;
+    guest_ea ea = 0;
+    std::size_t line_no = 0;
+    std::string source_line;
+    std::string name;
+    std::vector<std::string> parent_names;
+    LstRangeHint range;
+};
+
+// PE re-validation details. For a rejected marker the fields stop becoming true
+// at the failing check; `reason` is stored separately in LstRejectedMarker.
+struct LstPeCheck {
+    u32 rva = 0;
+    u32 section_index = 0;
+    std::string section_name;
+    bool in_image = false;
+    bool in_section = false;
+    bool executable_section = false;
+    bool raw_backed = false;
+    bool decodable = false;
+    bool instruction_boundary = false;
+    u8 instruction_length = 0;
+    std::string mnemonic;
+    std::array<u8, 15> bytes{};
+    u8 byte_count = 0;
+};
+
+// A distinct PE-validated marker EA (deduplicated by EA) with every marker.
+struct LstCandidate {
+    guest_ea ea = 0;
+    u32 rva = 0;
+    u32 section_index = 0;
+    std::string section_name;
+    LstMarkerKind strongest_kind = LstMarkerKind::ProcNear;
+    LstEntryDisposition disposition = LstEntryDisposition::EntryCandidate;
+    // True only for proc near / collapsed FUNCTION. False for chunks/loc.
+    bool normal_entry_candidate = false;
+    // True for chunks/loc: an independent call/address-taken/CFG hint is needed
+    // before R-5 would even consider an entry. This slice supplies no such hint.
+    bool upgrade_requires_peer_evidence = false;
+    bool overlap_conflict = false;          // function start + chunk at same EA
+    bool duplicate_function_start = false;  // >1 function-start marker at EA
+    std::vector<LstEvidence> evidence;
+    LstRangeHint range;  // copied from the strongest-kind evidence
+    LstPeCheck pe;
+};
+
+// A `.lst` marker whose EA failed PE re-validation. Evidence and the partial PE
+// check are preserved; nothing is silently dropped.
+struct LstRejectedMarker {
+    LstEvidence evidence;
+    LstRejectionReason reason = LstRejectionReason::OutsideImage;
+    LstPeCheck pe;
+};
+
+// A marker line that could not even yield an EA (malformed prefix/hex). Kept
+// verbatim as a textual parse issue (not a candidate).
+struct LstParseIssue {
+    std::size_t line_no = 0;
+    std::string source_line;
+    std::string reason;
+};
+
+// Result of the S6 scan. Counters are read-only readings for the probe; they
+// are not part of candidate identity.
+struct LstCandidateDiscovery {
+    std::vector<LstCandidate> candidates;  // ascending EA, PE-validated
+    std::vector<LstRejectedMarker> rejected;  // asc EA, then line
+    std::vector<LstParseIssue> parse_issues;  // asc line
+    std::size_t lines_scanned = 0;
+    std::size_t executable_sections_scanned = 0;
+    std::size_t instruction_boundaries = 0;
+    std::size_t proc_markers = 0;
+    std::size_t collapsed_function_markers = 0;
+    std::size_t start_chunk_markers = 0;
+    std::size_t collapsed_chunk_markers = 0;
+    std::size_t loc_label_markers = 0;
+    std::size_t additional_parent_lines = 0;
+    std::size_t end_chunk_lines = 0;
+    std::size_t endp_lines = 0;
+    std::size_t accepted_evidence = 0;
+    std::size_t rejected_evidence = 0;
+    std::size_t entry_candidates = 0;
+    std::size_t chunk_hints = 0;
+    std::size_t boundary_hints = 0;
+    std::size_t overlap_conflicts = 0;
+    std::size_t duplicate_function_starts = 0;
+};
+
+// Discover S6 `.lst` candidates/boundary hints from `.lst` text and an already
+// parsed PE32 image. The text is consumed only for marker lines; names are
+// recorded as evidence, never interpreted. Every accepted EA has been
+// re-decoded from PE bytes and is an instruction boundary of the section's
+// linear sweep. Chunks and `loc_*` labels are never normal entries here.
+//
+// Null `out` is an error. On error `*out` is cleared and `*error` (if non-null)
+// explains why; there is no partial result. `*error` is cleared on success.
+bool discover_lst_function_candidates(const loader::PeImage& image,
+                                      std::string_view lst_text,
+                                      LstCandidateDiscovery* out,
+                                      std::string* error);
 
 }  // namespace age::engine::analysis

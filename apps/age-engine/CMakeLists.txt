@@ -44,6 +44,21 @@ else()
                    "target/CTest")
 endif()
 
+# Read-only real AGE .lst view for the S6 probe. It is a gitignored local
+# corpus extract (not a product input); the S6 CTest is registered only when
+# both the PE asset and this view exist. Old CTest names/gates are unchanged.
+set(AGE_ENGINE_REAL_AGE_LST_PATH
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../corpus/disasm/files/AGE.EXE__dumped.sectfix.EXE.lst"
+    CACHE FILEPATH "Read-only real AGE .lst view for the S6 probe")
+if(EXISTS "${AGE_ENGINE_REAL_AGE_LST_PATH}")
+    set(AGE_ENGINE_REAL_AGE_LST_PRESENT TRUE)
+else()
+    set(AGE_ENGINE_REAL_AGE_LST_PRESENT FALSE)
+    message(STATUS "age-engine: real AGE .lst view not found at "
+                   "${AGE_ENGINE_REAL_AGE_LST_PATH}; skipping the S6 "
+                   "real-AGE .lst/closure CTest")
+endif()
+
 # FP contract (design 12 §3.4.2 / B7): no fast-math, no FMA contraction.
 # clang-cl reports CMAKE_CXX_COMPILER_ID=Clang and MSVC=true, so it gets both
 # forms below; both mean the same thing (contract off, precise model).
@@ -388,6 +403,19 @@ add_executable(age_engine_02_address_taken_roots_probe
 )
 target_link_libraries(age_engine_02_address_taken_roots_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_02_address_taken_roots_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 02 discovery slice S6 probe: .lst function candidates / boundary hints
+# (design 02 §2.2.1 S6, §2.3, §2.5). Probe-only; `.lst` markers are candidate
+# hints re-validated against PE bytes. Synthetic PE/.lst fixture always runs;
+# the asset-gated CTest adds the real-AGE .lst + S2/S3/AOT-closure comparison.
+# No ABI/registration/FunctionTable/invoker/S1/S4/S5/S7/S8.
+add_executable(age_engine_02_lst_candidates_probe
+    tests/lst_candidates_probe.cpp
+)
+target_link_libraries(age_engine_02_lst_candidates_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_02_lst_candidates_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1462,4 +1490,14 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
              COMMAND $<TARGET_FILE:age_engine_02_address_taken_roots_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}"
                      "${CMAKE_CURRENT_SOURCE_DIR}/../emulator-lift/aot/closure.txt")
+    # Module 02 S6 .lst candidate/boundary-hint discovery (probe-only).
+    # Registered only when both the real AGE asset and its local .lst view
+    # exist. Old CTest names/gates are unchanged.
+    if(AGE_ENGINE_REAL_AGE_LST_PRESENT)
+        add_test(NAME age-engine-02-lst-candidates
+                 COMMAND $<TARGET_FILE:age_engine_02_lst_candidates_probe>
+                         "${AGE_ENGINE_REAL_AGE_PATH}"
+                         "${AGE_ENGINE_REAL_AGE_LST_PATH}"
+                         "${CMAKE_CURRENT_SOURCE_DIR}/../emulator-lift/aot/closure.txt")
+    endif()
 endif()
