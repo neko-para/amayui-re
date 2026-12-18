@@ -288,6 +288,37 @@ bool generate_v2_i64_function(const age::engine::abi::FunctionEntry& entry,
                               LeafCodegenResult* out,
                               Diagnostic* diagnostic);
 
+// Probe-only V2 memory+shift straight-line leaf codegen. This is a separate
+// closed scope; the generators above are unchanged.
+//
+// Accepts the V2 memory+shift facts shape (analyze_v2_shift_facts): standard
+// EBP frame, exactly one [ebp+8] I32 stack-argument read, read-only 32-bit
+// [base+disp] and 8-bit movzx byte [base+disp] guest memory reads, 32-bit GPR
+// mov/movzx/shl r32,imm8/or, and one plain return. No branches/calls/memory
+// writes/div/locals/LEA/address-taking/FP/SSE/MMX/prefixes/EH. The
+// caller-supplied ABI must be the inferred V2 shift shape (1xI32 Direct stack
+// param, I32/EAX return, Caller cleanup ret_imm 0 with normal_ret_count 1,
+// this_unused) and abi.writes must equal facts.exit_writes.
+//
+// The emitted host function is base-first: `u32 lift_fn_...(const
+// std::uint8_t* base, u32 a0)`. base is the caller-supplied host arena
+// pointer (not a guest parameter); no global base is ever read. Guest
+// registers are function-local mutable u32 values (there is no host register
+// file); shl is a 32-bit wrapping shift with the x86 imm8 count masked by
+// 0x1F (masked count 0 emits no assignment), or is 32-bit wrapping; guest
+// memory reads lower to age::engine::mem::rd32(base, ea)/rd8(base, ea) from
+// src/core/mem_helper.h (header-only, base-first, unchecked; no 07 fault
+// bridge). Flags written by shl/or are facts only (no consumer) and are not
+// materialized or returned. The return value is the EAX u32.
+//
+// Failure semantics: on false *out is untouched (no partial snippets) and
+// *diagnostic is filled. Codes are the shared design 03 §5.1 spellings; phase
+// is "emit".
+bool generate_v2_shift_function(const age::engine::abi::FunctionEntry& entry,
+                                std::span<const u8> code, guest_ea code_base,
+                                LeafCodegenResult* out,
+                                Diagnostic* diagnostic);
+
 // Probe-only V3 CFG leaf codegen. This is a separate closed scope; V1/V2
 // generators above are unchanged.
 //

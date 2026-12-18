@@ -41,8 +41,9 @@ namespace age::engine::codegen {
 // a successful analyze_leaf_facts call sets V1StraightLineLeaf, only a
 // successful analyze_v2_simple_frame_facts call sets V2SimpleFrameLeaf, only
 // analyze_v2_memory_facts sets V2MemoryLeaf, only analyze_v2_flag_facts sets
-// V2FlagLeaf, only analyze_v2_i64_facts sets V2I64Leaf, and only
-// analyze_v3_cfg_facts sets V3CfgLeaf.
+// V2FlagLeaf, only analyze_v2_i64_facts sets V2I64Leaf, only
+// analyze_v2_shift_facts sets V2ShiftLeaf, and only analyze_v3_cfg_facts sets
+// V3CfgLeaf.
 enum class AbiFactsScope : u8 {
     Unanalyzed = 0,
     V1StraightLineLeaf,
@@ -90,6 +91,15 @@ enum class AbiFactsScope : u8 {
     // taking, FP/SSE/MMX, rep/lock/segment prefixes, EH or 05 FramePlan.
     // This is a narrow probe-only CFG scope, NOT a complete 03 S2/S3.
     V3CfgLeaf,
+    // Probe-only V2 memory+shift straight-line leaf: the standard EBP frame
+    // with exactly one 32-bit EBP-relative stack-argument read ([ebp+8]),
+    // read-only 32-bit [base+disp] and 8-bit movzx byte [base+disp] guest
+    // memory reads, 32-bit GPR mov/movzx/shl (imm8 count, masked by 0x1F)/or,
+    // and one plain I32/EAX return. Writes are limited to EAX/ECX/EDX. No
+    // branches/calls/memory writes/div/FP/SSE/MMX/prefixes/EH or 05 FramePlan.
+    // Flags written by shl/or are facts only and are never consumed by this
+    // scope. This is a narrow probe-only scope, NOT general 03 S2/S3.
+    V2ShiftLeaf,
 };
 
 // Frame model facts. V1 only produces NoStackAccess/Unknown; V2 produces
@@ -407,5 +417,29 @@ bool analyze_v3_cfg_facts(std::span<const u8> code, guest_ea code_base,
 bool analyze_v2_i64_facts(std::span<const u8> code, guest_ea code_base,
                           guest_ea function_ea, AbiFacts* out,
                           Diagnostic* diagnostic);
+
+// Probe-only V2 memory+shift straight-line leaf facts (a distinct closed
+// scope).
+//
+// Accepts the standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp;
+// ret`), exactly one 32-bit EBP-relative stack-argument read at [ebp+8],
+// read-only 32-bit [base+disp] and 8-bit `movzx r32, byte ptr [base+disp]`
+// guest memory reads, 32-bit GPR mov/movzx/shl/or (shl is `shl r32, imm8`;
+// count is masked with 0x1F), and one plain return. Writes are limited to
+// EAX/ECX/EDX. There are no branches/calls/memory writes/locals/LEA/
+// address-taking/div/FP/SSE/MMX/prefixes/EH and no 05 FramePlan. shl/or flags
+// are recorded in flags_written (shl with masked count 0 writes no flags) but
+// no accepted instruction reads flags; the return is I32/EAX (EAX must be
+// defined at the return).
+//
+// On success: scope=V2ShiftLeaf, stack_base_model=EbpFrame, frame_unknown=false,
+// entry_live_in/exit_writes from actual non-frame GPR reads/writes,
+// normal_returns = the single plain ret, stack_arg_reads = the [ebp+8] read,
+// arg_address_taken empty, flags_read = 0, flags_written from shl/or. Failure
+// leaves *out untouched; success leaves *diagnostic untouched. Diagnostics use
+// the shared shape and design 03 §5.1 codes.
+bool analyze_v2_shift_facts(std::span<const u8> code, guest_ea code_base,
+                            guest_ea function_ea, AbiFacts* out,
+                            Diagnostic* diagnostic);
 
 }  // namespace age::engine::codegen

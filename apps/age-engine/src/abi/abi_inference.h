@@ -151,6 +151,28 @@ bool infer_v2_flag_abi_from_facts(const codegen::AbiFacts& facts,
                                   guest_ea function_ea, GuestAbi* out,
                                   Diagnostic* diagnostic);
 
+// Probe-only V2 memory+shift straight-line ABI inference (one I32 stack
+// parameter, I32/EAX return, one normal return), from
+// AbiFactsScope::V2ShiftLeaf.
+//
+// Closed preconditions, all derived only from facts: standard EBP frame, no
+// entry live-ins (this_unused; no register parameters), no arg_address_taken,
+// exactly one plain 32-bit read-before-write EBP stack-argument read at
+// [ebp+8] (params[0].loc = Stack(off 0, size 4)), exactly one normal return
+// (tail_jump=false, plain ret), and exit_writes contains EAX. shl/or flag
+// facts are not parameters and not a return value: flags_read/flags_written
+// never affect the inferred ABI. The result is one I32 stack param,
+// ArgAreaMode::Direct, this_unused=true, Return I32/I32/{EAX}/32,
+// Cleanup{Caller,0,unique,1}, writes copied from facts.exit_writes. Function
+// name/EA/bytes never select the ABI (function_ea is only the diagnostic
+// identity and the reserved-0 check). Diagnostics: phase="analyze",
+// code="gen.abi_missing", form names the failed precondition; on false *out is
+// untouched, on success *diagnostic is untouched. This is probe-only, not
+// product function discovery or general ABI inference.
+bool infer_v2_shift_abi_from_facts(const codegen::AbiFacts& facts,
+                                   guest_ea function_ea, GuestAbi* out,
+                                   Diagnostic* diagnostic);
+
 // Probe-only V2 I64 straight-line ABI inference (one I32 stack parameter,
 // I64/EDX:EAX return, one normal return), from AbiFactsScope::V2I64Leaf.
 //

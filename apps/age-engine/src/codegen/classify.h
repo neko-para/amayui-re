@@ -112,6 +112,21 @@ ClassifyResult classify_v2_i64(const DecodedInsn& insn,
                                std::string module = {},
                                std::optional<guest_ea> fn_ea = std::nullopt);
 
+// Probe-only V2 memory+shift straight-line closed table (a distinct scope;
+// V1/V2 simple-frame/V2 memory/V2 flag/V2 I64/V3 behavior is unchanged).
+// Accepts the standard EBP frame, 32-bit GPR mov/movzx/shl r32,imm8/or,
+// read-only 32-bit [ebp+positive] stack-argument reads, read-only 32-bit
+// [base+disp] general reads, 8-bit movzx byte [base+disp] reads, nop and
+// ret/ret imm16. Writes are limited to EAX/ECX/EDX (no EBX/ESP/EBP value
+// writes, no callee-saved save/restore). There are no branches/calls/div/
+// memory writes/locals/LEA/address-taking, no FP/SSE/MMX, no prefixes, and no
+// EH. Flags written by shl/or are recorded as facts but this scope has no flag
+// consumer (no instruction reads flags). This is a narrow probe-only scope,
+// NOT general 03 S2/S3.
+ClassifyResult classify_v2_shift(const DecodedInsn& insn,
+                                 std::string module = {},
+                                 std::optional<guest_ea> fn_ea = std::nullopt);
+
 // Probe-only V3 CFG closed table (a distinct scope; V1/V2 behavior unchanged).
 // Accepts the standard EBP frame, callee-saved push/pop esi/edi, 32-bit GPR
 // mov/add/sub/and/or/xor and cmp/test with register/immediate/read-only

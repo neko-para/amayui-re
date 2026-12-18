@@ -183,8 +183,9 @@ enum class Op : u8 {
 
     // Value / flags.
     Mov,
-    // movzx r32, r/m8 / r/m16 zero-extension (V2 memory accepts only
-    // r32, byte ptr [base+disp]; V1 and V2 simple-frame reject it).
+    // movzx r32, r/m8 / r/m16 zero-extension (V2 memory, V2 I64, V2 Shift and
+    // V3 CFG accept only r32, byte ptr [base+disp]; V1/V2 simple-frame/V2 flag
+    // reject it).
     Movzx,
     Add,
     Sub,
@@ -194,8 +195,8 @@ enum class Op : u8 {
     // Arithmetic right shift by an immediate (V3 CFG probe scope only;
     // V1/V2 reject it).
     Sar,
-    // Logical left shift by an immediate (probe-only V2 I64 leaf scope only;
-    // V1/V2/V2-flag/V3 reject it).
+    // Logical left shift by an immediate (probe-only V2 I64 and V2 Shift
+    // scopes; V1/V2 simple-frame/V2 memory/V2 flag/V3 reject it).
     Shl,
     // Double-precision shift left by an immediate (probe-only V2 I64 leaf
     // scope only; V1/V2/V2-flag/V3 reject it).

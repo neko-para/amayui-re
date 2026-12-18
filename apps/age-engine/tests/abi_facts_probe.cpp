@@ -1410,6 +1410,302 @@ void test_v2_i64_facts() {
                              {0x0F, 0xA4, 0xC2, 0x08});
 }
 
+
+// ---- Probe-only V2 memory+shift scope helpers ------------------------------
+
+bool call_analyze_v2_shift(std::initializer_list<u8> bytes, guest_ea code_base,
+                           guest_ea function_ea, AbiFacts* out,
+                           Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::analyze_v2_shift_facts(
+        std::span<const u8>(code.data(), code.size()), code_base, function_ea,
+        out, diagnostic);
+}
+
+AbiFacts expect_v2_shift_ok(const char* label,
+                            std::initializer_list<u8> bytes) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok = call_analyze_v2_shift(bytes, kBase, kBase, &out,
+                                          &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 shift success, got code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(out.scope == AbiFactsScope::V2ShiftLeaf);
+    CHECK(out.stack_base_model == StackBaseModel::EbpFrame);
+    CHECK(!out.frame_unknown);
+    CHECK(out.arg_address_taken.empty());
+    CHECK(out.cfg_blocks.empty());
+    CHECK(out.branches.empty());
+    CHECK(out.saved_restored.empty());
+    CHECK(out.normal_returns.size() == 1);
+    CHECK(out.flags_read == 0);
+    return out;
+}
+
+Diagnostic expect_v2_shift_failure(const char* label,
+                                   std::initializer_list<u8> bytes,
+                                   const char* expected_code,
+                                   std::optional<guest_ea> expected_insn_ea,
+                                   const char* reason_substring = nullptr) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    const bool ok = call_analyze_v2_shift(bytes, kBase, kBase, &out,
+                                          &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 shift failure code=%s, but analysis "
+                     "succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(same_facts(out, sentinel_facts()));
+    CHECK(diagnostic.phase == "analyze");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 shift code=%s, got code=%s form=%s "
+                     "reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value() ? diagnostic.form->c_str()
+                                                 : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == kBase);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    }
+    return diagnostic;
+}
+
+const std::initializer_list<u8> kV2ShiftTargetBytes = {
+    0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x08,
+    0x0F, 0xB6, 0x41, 0x11, 0x0F, 0xB6, 0x51, 0x10,
+    0xC1, 0xE0, 0x08, 0x0B, 0xC2, 0x0F, 0xB6, 0x51,
+    0x0F, 0x0F, 0xB6, 0x49, 0x0E, 0xC1, 0xE0, 0x08,
+    0x0B, 0xC2, 0xC1, 0xE0, 0x08, 0x0B, 0xC1, 0x5D,
+    0xC3,
+};
+
+void expect_v2_shift_classify_ok(const char* label,
+                                 std::initializer_list<u8> bytes) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_shift(decoded.insn.value(), {}, kBase);
+    if (!result.ok()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 shift classify success, got code=%s "
+                     "reason=%s\n",
+                     label, result.diagnostic->code.c_str(),
+                     result.diagnostic->reason.c_str());
+        ++g_failures;
+        return;
+    }
+    CHECK(result.facts.has_value());
+}
+
+void expect_v2_shift_classify_fail(const char* label,
+                                   std::initializer_list<u8> bytes,
+                                   const char* expected_code) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_shift(decoded.insn.value(), {}, kBase);
+    if (result.ok() || !result.diagnostic.has_value()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 shift classify failure code=%s\n",
+                     label, expected_code);
+        ++g_failures;
+        return;
+    }
+    CHECK(result.diagnostic->code == expected_code);
+}
+
+void test_v2_shift_classifier() {
+    expect_v2_shift_classify_ok("V2 shift push ebp", {0x55});
+    expect_v2_shift_classify_ok("V2 shift pop ebp", {0x5D});
+    expect_v2_shift_classify_ok("V2 shift mov ebp,esp", {0x8B, 0xEC});
+    expect_v2_shift_classify_ok("V2 shift shl eax,8", {0xC1, 0xE0, 0x08});
+    expect_v2_shift_classify_ok("V2 shift or eax,edx", {0x0B, 0xC2});
+    expect_v2_shift_classify_ok("V2 shift or eax,imm8", {0x83, 0xC8, 0x08});
+    expect_v2_shift_classify_ok("V2 shift movzx eax,byte [ecx+11h]",
+                                {0x0F, 0xB6, 0x41, 0x11});
+    expect_v2_shift_classify_ok("V2 shift mov ecx,[eax]", {0x8B, 0x08});
+    expect_v2_shift_classify_ok("V2 shift mov eax,[ebp+8]",
+                                {0x8B, 0x45, 0x08});
+
+    expect_v2_shift_classify_fail("V2 shift memory write", {0x89, 0x08},
+                                  kCodeForm);
+    expect_v2_shift_classify_fail("V2 shift branch", {0xEB, 0x00},
+                                  kCodeForm);
+    expect_v2_shift_classify_fail("V2 shift call",
+                                  {0xE8, 0x00, 0x00, 0x00, 0x00},
+                                  kCodeOpUnclassified);
+    expect_v2_shift_classify_fail("V2 shift unknown op imul",
+                                  {0x0F, 0xAF, 0xC1}, kCodeOpUnclassified);
+    expect_v2_shift_classify_fail("V2 shift div", {0xF7, 0xF1}, kCodeForm);
+    expect_v2_shift_classify_fail("V2 shift shl by cl", {0xD3, 0xE0},
+                                  kCodeForm);
+    expect_v2_shift_classify_fail("V2 shift push esi", {0x56}, kCodeForm);
+    expect_v2_shift_classify_fail("V2 shift write ebx", {0x8B, 0xD8},
+                                  kCodeForm);
+    expect_v2_shift_classify_fail("V2 shift add", {0x01, 0xC8}, kCodeForm);
+    expect_v2_shift_classify_fail("V2 shift cmp", {0x39, 0xC1}, kCodeForm);
+    expect_v2_shift_classify_fail("V2 shift local read", {0x8B, 0x45, 0xFC},
+                                  kCodeEsp);
+}
+
+void test_v2_shift_facts() {
+    // Positive: the real 41-byte target. One [ebp+8] arg, EAX/ECX/EDX
+    // written, no other writes, flags written by shl/or but never read.
+    {
+        const AbiFacts facts =
+            expect_v2_shift_ok("V2 shift real target", kV2ShiftTargetBytes);
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX)
+                   .with(abi::Reg::ECX)
+                   .with(abi::Reg::EDX)));
+        CHECK(facts.normal_returns.size() == 1);
+        if (facts.normal_returns.size() == 1) {
+            CHECK(facts.normal_returns[0].ea == kBase + 0x28u);
+            CHECK(facts.normal_returns[0].ret_imm_bytes == 0);
+            CHECK(!facts.normal_returns[0].tail_jump);
+        }
+        CHECK(facts.stack_arg_reads.size() == 1);
+        if (facts.stack_arg_reads.size() == 1) {
+            CHECK(facts.stack_arg_reads[0].ebp_relative);
+            CHECK(facts.stack_arg_reads[0].ebp_disp == 8);
+            CHECK(facts.stack_arg_reads[0].width_bits == 32);
+            CHECK(facts.stack_arg_reads[0].address == 0);
+            CHECK(!facts.stack_arg_reads[0].written_before_read);
+        }
+        CHECK(facts.flags_read == 0);
+        CHECK(facts.flags_written == codegen::kLogicFlags);
+    }
+
+    // Positive: a read before write is recorded in entry_live_in (the ABI
+    // inference/codegen then reject it; facts itself does not guess inputs).
+    {
+        const AbiFacts facts = expect_v2_shift_ok(
+            "V2 shift entry live-in ECX",
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0xC1, 0x5D, 0xC3});
+        CHECK(facts.entry_live_in == abi::RegSet::of(abi::Reg::ECX));
+    }
+
+    // Positive: shl with a masked count of zero writes no flags (no-op
+    // destination write) while the instruction is still accepted.
+    {
+        const AbiFacts facts = expect_v2_shift_ok(
+            "V2 shift shl by 0x20 masks to zero",
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xC1, 0xE0, 0x20, 0x5D,
+             0xC3});
+        CHECK(facts.flags_read == 0);
+        CHECK(facts.flags_written == 0);
+    }
+
+    // Negative: the I32 return requires EAX at ret.
+    expect_v2_shift_failure(
+        "V2 shift ret lacks EAX",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x4D, 0x08, 0x5D, 0xC3}, kCodeUndef,
+        kBase + 7, "EAX");
+    // Negative: two stack-argument reads (the closed shape is exactly one).
+    expect_v2_shift_failure(
+        "V2 shift two stack args",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x5D,
+         0xC3},
+        kCodeForm, std::nullopt, "exactly one");
+    // Negative: unsupported memory write / branch / call / div / EBX write /
+    // shl by CL / cmp / unknown op.
+    expect_v2_shift_failure(
+        "V2 shift memory write",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x89, 0x08, 0x5D, 0xC3},
+        kCodeForm, kBase + 6, "memory writes");
+    expect_v2_shift_failure(
+        "V2 shift branch",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xEB, 0x00, 0x5D, 0xC3},
+        kCodeForm, kBase + 6, "branches");
+    expect_v2_shift_failure(
+        "V2 shift call",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xE8, 0x00, 0x00, 0x00, 0x00,
+         0x5D, 0xC3},
+        kCodeOpUnclassified, kBase + 6);
+    expect_v2_shift_failure(
+        "V2 shift unknown op",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x0F, 0xAF, 0xC1, 0x5D, 0xC3},
+        kCodeOpUnclassified, kBase + 6);
+    expect_v2_shift_failure(
+        "V2 shift div",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xF7, 0xF1, 0x5D, 0xC3},
+        kCodeForm, kBase + 6);
+    expect_v2_shift_failure(
+        "V2 shift write EBX",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0xD8, 0x5D, 0xC3},
+        kCodeForm, kBase + 6);
+    expect_v2_shift_failure(
+        "V2 shift shl by CL",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xD3, 0xE0, 0x5D, 0xC3},
+        kCodeForm, kBase + 6);
+    expect_v2_shift_failure(
+        "V2 shift cmp (flags consumed)",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x39, 0xC1, 0x5D, 0xC3},
+        kCodeForm, kBase + 6);
+    // Negative: missing ret and code_base mismatch.
+    expect_v2_shift_failure(
+        "V2 shift missing ret",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x5D}, kCodeForm, std::nullopt,
+        "no ret");
+    {
+        AbiFacts out = sentinel_facts();
+        Diagnostic diagnostic;
+        const std::vector<u8> code{0x55, 0x8B, 0xEC, 0x5D, 0xC3};
+        const bool ok = codegen::analyze_v2_shift_facts(
+            std::span<const u8>(code.data(), code.size()), kBase + 0x10, kBase,
+            &out, &diagnostic);
+        CHECK(!ok);
+        CHECK(same_facts(out, sentinel_facts()));
+        CHECK(diagnostic.code == kCodeLayout);
+    }
+
+    // Old scopes keep rejecting the shift/new IR op (V2 shift owns the
+    // memory+shift shape; old scopes are unchanged).
+    expect_old_scope_rejects("old scopes reject shift shl", {0xC1, 0xE0, 0x08});
+}
+
 }  // namespace
 
 int main() {
@@ -1782,6 +2078,8 @@ int main() {
     test_v2_flag_facts();
     test_v2_i64_classifier();
     test_v2_i64_facts();
+    test_v2_shift_classifier();
+    test_v2_shift_facts();
 
     std::printf("abi facts probe: %d checks, %d failures\n", g_checks,
                 g_failures);

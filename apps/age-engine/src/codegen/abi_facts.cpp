@@ -1894,4 +1894,418 @@ bool analyze_v2_i64_facts(std::span<const u8> code, guest_ea code_base,
     return true;
 }
 
+bool analyze_v2_shift_facts(std::span<const u8> code, guest_ea code_base,
+                            guest_ea function_ea, AbiFacts* out,
+                            Diagnostic* diagnostic) {
+    const char* scope_name = "V2 shift";
+    if (out == nullptr) {
+        return fail(
+            diagnostic,
+            make_diagnostic(kDiagCodeFormUnsupported, "facts_result",
+                            std::string(scope_name) +
+                                " facts analysis requires a non-null output "
+                                "pointer",
+                            function_ea, std::nullopt, std::nullopt));
+    }
+    if (function_ea == 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                kFactsCodeLayoutMismatch, "function_ea",
+                std::string(scope_name) +
+                    " facts require a non-zero function EA; 0 is the reserved "
+                    "null guest_fn32",
+                function_ea, std::nullopt, std::nullopt));
+    }
+    if (code_base != function_ea) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                kFactsCodeLayoutMismatch, "code_base",
+                std::string(scope_name) +
+                    " facts require code_base == function_ea; code_base=" +
+                    format_ea(code_base) +
+                    " function_ea=" + format_ea(function_ea),
+                function_ea, std::nullopt, std::nullopt));
+    }
+    if (code.empty()) {
+        DecodeResult decoded = decode_instruction(code, function_ea);
+        if (decoded.error.has_value()) {
+            return fail(diagnostic, diagnostic_from_decode_error(
+                                        *decoded.error, {}, function_ea));
+        }
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeDecodeError, "facts_code",
+                                    "empty guest code range produced no "
+                                    "instruction",
+                                    function_ea, function_ea, std::nullopt));
+    }
+
+    AbiFacts result;
+    result.scope = AbiFactsScope::V2ShiftLeaf;
+
+    std::array<bool, 8> live_in{};
+    std::array<bool, 8> written{};
+
+    bool saw_push_ebp = false;
+    bool saw_frame_base = false;
+    bool in_epilogue = false;
+    bool saw_ret = false;
+    std::size_t offset = 0;
+
+    while (offset < code.size()) {
+        const guest_ea insn_ea = function_ea + static_cast<guest_ea>(offset);
+        DecodeResult decoded =
+            decode_instruction(code.subspan(offset), insn_ea);
+        if (!decoded.ok()) {
+            return fail(diagnostic, diagnostic_from_decode_error(
+                                        *decoded.error, {}, function_ea));
+        }
+        const DecodedInsn& insn = decoded.insn.value();
+        if (insn.length == 0 || insn.length > code.size() - offset) {
+            return fail(
+                diagnostic,
+                make_diagnostic(
+                    kDiagCodeFormUnsupported, "facts_instruction",
+                    "decoder returned an invalid instruction length",
+                    function_ea, insn.ea,
+                    insn.mnemonic.empty()
+                        ? std::nullopt
+                        : std::optional<std::string>(insn.mnemonic)));
+        }
+
+        ClassifyResult classified = classify_v2_shift(insn, {}, function_ea);
+        if (!classified.ok()) {
+            return fail(diagnostic, *classified.diagnostic);
+        }
+        const InsnFacts& facts = *classified.facts;
+
+        auto fail_at = [&](const char* code_name, std::string form,
+                           std::string reason) {
+            return fail(
+                diagnostic,
+                make_diagnostic(
+                    code_name, std::move(form), std::move(reason),
+                    function_ea, insn.ea,
+                    insn.mnemonic.empty()
+                        ? std::nullopt
+                        : std::optional<std::string>(insn.mnemonic)));
+        };
+
+        if (facts.flags.read != 0) {
+            return fail_at(kDiagCodeFormUnsupported, "v2_shift_flags",
+                           "V2 shift consumes flags; this straight-line scope "
+                           "has no flag consumer");
+        }
+        result.flags_written |= facts.flags.written;
+
+        auto read_gpr = [&](u8 index) -> bool {
+            if (!written[index]) {
+                live_in[index] = true;
+            }
+            return true;
+        };
+        auto write_gpr = [&](u8 index) -> bool {
+            written[index] = true;
+            return true;
+        };
+        auto record_stack_read = [&](const Operand& operand) -> bool {
+            u32 disp = 0;
+            if (!v2_simple_frame_arg_slot(operand, &disp)) {
+                return fail_at(
+                    kDiagCodeFormUnsupported, "v2_shift_stack_arg",
+                    "V2 shift stack-argument read is not a 32-bit "
+                    "[ebp+positive] slot");
+            }
+            for (const StackArgRead& existing : result.stack_arg_reads) {
+                if (existing.ebp_relative && existing.ebp_disp == disp &&
+                    existing.width_bits == operand.width_bits) {
+                    return true;
+                }
+            }
+            StackArgRead read;
+            read.address = 0;
+            read.width_bits = operand.width_bits;
+            read.written_before_read = false;
+            read.byval_copy = false;
+            read.object_field = false;
+            read.ebp_relative = true;
+            read.ebp_disp = disp;
+            result.stack_arg_reads.push_back(read);
+            return true;
+        };
+
+        if (facts.role == InsnRole::Structural) {
+            switch (facts.structure) {
+                case StructuralKind::PushEbp:
+                    if (offset != 0 || saw_push_ebp) {
+                        return fail_at(
+                            kDiagCodeFormUnsupported, "v2_shift_frame_prologue",
+                            "V2 shift requires push ebp as the first "
+                            "instruction");
+                    }
+                    saw_push_ebp = true;
+                    break;
+                case StructuralKind::SetFrameBase:
+                    if (!saw_push_ebp || saw_frame_base || in_epilogue) {
+                        return fail_at(
+                            kDiagCodeFormUnsupported, "v2_shift_frame_prologue",
+                            "V2 shift requires mov ebp,esp immediately after "
+                            "push ebp");
+                    }
+                    saw_frame_base = true;
+                    break;
+                case StructuralKind::PopEbp:
+                    if (!saw_frame_base || in_epilogue) {
+                        return fail_at(
+                            kDiagCodeFormUnsupported, "v2_shift_frame_epilogue",
+                            "V2 shift allows exactly one pop ebp after the body");
+                    }
+                    in_epilogue = true;
+                    break;
+                case StructuralKind::Ret:
+                case StructuralKind::RetImm: {
+                    if (!in_epilogue) {
+                        return fail_at(
+                            kDiagCodeFormUnsupported, "v2_shift_frame_epilogue",
+                            "V2 shift requires pop ebp immediately before the "
+                            "return");
+                    }
+                    if (offset + insn.length != code.size()) {
+                        const std::size_t trailing =
+                            code.size() - (offset + insn.length);
+                        return fail_at(
+                            kDiagCodeFormUnsupported, "ret_trailing_bytes",
+                            "ret at " + format_ea(insn.ea) + " leaves " +
+                                std::to_string(trailing) +
+                                " trailing byte(s) at " +
+                                format_ea(insn.ea +
+                                          static_cast<guest_ea>(insn.length)) +
+                                "; the V2 shift facts range must end at ret");
+                    }
+                    if (!written[static_cast<u8>(Gpr32::Eax)]) {
+                        return fail_at(
+                            kCodeUndefValueUse, "ret_return_value",
+                            "V2 shift ret requires EAX to be defined "
+                            "(I32/EAX return)");
+                    }
+                    NormalReturn normal_return;
+                    normal_return.ea = insn.ea;
+                    normal_return.ret_imm_bytes =
+                        facts.structure == StructuralKind::RetImm
+                            ? static_cast<u16>(insn.operands[0].imm & 0xFFFFu)
+                            : 0;
+                    normal_return.tail_jump = false;
+                    result.normal_returns.push_back(normal_return);
+                    saw_ret = true;
+                    break;
+                }
+                case StructuralKind::PushCalleeSaved:
+                case StructuralKind::PopCalleeSaved:
+                case StructuralKind::SubEspImm:
+                case StructuralKind::RestoreStack:
+                case StructuralKind::Leave:
+                case StructuralKind::None:
+                default:
+                    return fail_at(
+                        kDiagCodeFormUnsupported, "v2_shift_frame_structure",
+                        "V2 shift rejects this structural form");
+            }
+            offset += insn.length;
+            continue;
+        }
+
+        if (!saw_push_ebp || !saw_frame_base) {
+            return fail_at(kDiagCodeFormUnsupported,
+                           "v2_shift_frame_prologue",
+                           "V2 shift requires push ebp; mov ebp,esp before the "
+                           "body");
+        }
+        if (in_epilogue) {
+            return fail_at(kDiagCodeFormUnsupported,
+                           "v2_shift_frame_epilogue",
+                           "instruction appears after the pop ebp epilogue");
+        }
+        if (facts.role != InsnRole::Direct) {
+            return fail_at(kDiagCodeFormUnsupported, "facts_role",
+                           "V2 shift rejects instructions outside its facts "
+                           "role");
+        }
+
+        if (insn.op == Op::Nop) {
+            offset += insn.length;
+            continue;
+        }
+
+        if (insn.op == Op::Mov) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!is_value_gpr32(dst, nullptr)) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_shift_mov",
+                               "V2 shift mov destination must be a 32-bit "
+                               "non-frame GPR");
+            }
+            if (src.kind == OperandKind::Reg) {
+                if (!is_value_gpr32(src, nullptr)) {
+                    return fail_at(kDiagCodeFormUnsupported, "v2_shift_mov",
+                                   "V2 shift mov source must be a 32-bit "
+                                   "non-frame GPR");
+                }
+                if (!read_gpr(src.reg.index)) {
+                    return false;
+                }
+            } else if (src.kind == OperandKind::Mem) {
+                u32 disp = 0;
+                if (v2_simple_frame_arg_slot(src, &disp)) {
+                    if (!record_stack_read(src)) {
+                        return false;
+                    }
+                } else if (v2_memory_read_operand(src, nullptr)) {
+                    if (!read_gpr(src.mem.base.index)) {
+                        return false;
+                    }
+                } else {
+                    return fail_at(
+                        kDiagCodeFormUnsupported, "v2_shift_mov",
+                        "V2 shift mov source memory is outside the read-only "
+                        "32-bit [ebp+positive] / [base+disp] shapes");
+                }
+            } else if (src.kind != OperandKind::Imm) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_shift_mov",
+                               "V2 shift rejects this mov source");
+            }
+            if (!write_gpr(dst.reg.index)) {
+                return false;
+            }
+            offset += insn.length;
+            continue;
+        }
+
+        if (insn.op == Op::Movzx) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!is_value_gpr32(dst, nullptr)) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_shift_movzx",
+                               "V2 shift movzx destination must be a 32-bit "
+                               "non-frame GPR");
+            }
+            if (src.kind != OperandKind::Mem ||
+                !v2_memory_read8_operand(src, nullptr)) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_shift_movzx",
+                               "V2 shift movzx source is not a byte "
+                               "[base+disp] guest read");
+            }
+            if (!read_gpr(src.mem.base.index)) {
+                return false;
+            }
+            if (!write_gpr(dst.reg.index)) {
+                return false;
+            }
+            offset += insn.length;
+            continue;
+        }
+
+        if (insn.op == Op::Shl) {
+            const Operand& dst = insn.operands[0];
+            if (!is_value_gpr32(dst, nullptr)) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_shift_shl",
+                               "V2 shift shl destination must be a 32-bit "
+                               "non-frame GPR");
+            }
+            if (!read_gpr(dst.reg.index)) {
+                return false;
+            }
+            if (!write_gpr(dst.reg.index)) {
+                return false;
+            }
+            offset += insn.length;
+            continue;
+        }
+
+        if (insn.op == Op::Or) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!is_value_gpr32(dst, nullptr)) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_shift_or",
+                               "V2 shift or destination must be a 32-bit "
+                               "non-frame GPR");
+            }
+            if (src.kind == OperandKind::Reg) {
+                if (!is_value_gpr32(src, nullptr)) {
+                    return fail_at(kDiagCodeFormUnsupported, "v2_shift_or",
+                                   "V2 shift or source register must be a "
+                                   "32-bit non-frame GPR");
+                }
+                if (!read_gpr(src.reg.index)) {
+                    return false;
+                }
+            } else if (src.kind != OperandKind::Imm) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_shift_or",
+                               "V2 shift or accepts only r32,r32 and r32,imm");
+            }
+            if (!read_gpr(dst.reg.index)) {
+                return false;
+            }
+            if (!write_gpr(dst.reg.index)) {
+                return false;
+            }
+            offset += insn.length;
+            continue;
+        }
+
+        return fail_at(kDiagCodeFormUnsupported, "v2_shift_op",
+                       "instruction form is outside the V2 shift closed table");
+    }
+
+    if (!saw_ret) {
+        return fail(
+            diagnostic,
+            make_diagnostic(kDiagCodeFormUnsupported, "facts_epilogue",
+                            "V2 shift facts analysis found no ret within the "
+                            "code range",
+                            function_ea, std::nullopt, std::nullopt));
+    }
+
+    if (result.stack_arg_reads.size() != 1) {
+        return fail(
+            diagnostic,
+            make_diagnostic(kDiagCodeFormUnsupported, "v2_shift_stack_args",
+                            "V2 shift requires exactly one 32-bit [ebp+8] "
+                            "stack-argument read; got " +
+                                std::to_string(result.stack_arg_reads.size()),
+                            function_ea, std::nullopt, std::nullopt));
+    }
+    for (const StackArgRead& read : result.stack_arg_reads) {
+        if (!read.ebp_relative || read.written_before_read ||
+            read.byval_copy || read.object_field || read.width_bits != 32 ||
+            read.ebp_disp != 8) {
+            return fail(
+                diagnostic,
+                make_diagnostic(kDiagCodeFormUnsupported, "v2_shift_stack_args",
+                                "V2 shift requires the plain 32-bit [ebp+8] "
+                                "stack-argument read",
+                                function_ea, std::nullopt, std::nullopt));
+        }
+    }
+
+    for (u8 index = 0; index < 8; ++index) {
+        const std::optional<abi::Reg> reg = abi_reg_for_gpr32(index);
+        if (!reg.has_value()) {
+            continue;
+        }
+        if (live_in[index]) {
+            result.entry_live_in.add(*reg);
+        }
+        if (written[index]) {
+            result.exit_writes.add(*reg);
+        }
+    }
+
+    result.stack_base_model = StackBaseModel::EbpFrame;
+    result.frame_unknown = false;
+
+    *out = std::move(result);
+    return true;
+}
+
 }  // namespace age::engine::codegen
