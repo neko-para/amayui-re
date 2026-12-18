@@ -163,6 +163,9 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
         case ZYDIS_MNEMONIC_FLD: return Op::Fld;
         case ZYDIS_MNEMONIC_LEAVE: return Op::Leave;
         case ZYDIS_MNEMONIC_JMP: return Op::Jmp;
+        // 03-S2a: CALL is normalized; the shared validator accepts only the
+        // direct 32-bit relative form and rejects indirect/far calls loudly.
+        case ZYDIS_MNEMONIC_CALL: return Op::Call;
         case ZYDIS_MNEMONIC_RET:
             // Zydis uses the same RET mnemonic for near and far returns; only
             // the near forms 0xC2/0xC3 are in the S0a table. Far returns stay

@@ -1074,20 +1074,43 @@ bool validate_instruction(const DecodedInsn& insn, ValidatedInsn* out,
             break;
         }
         case Op::Push: {
-            if (insn.operand_count != 1 ||
-                !shared_is_gpr32(insn.operands[0])) {
+            if (insn.operand_count != 1) {
                 return fail(kDiagCodeFormUnsupported,
-                            "push requires a 32-bit GPR operand");
+                            "push requires one operand");
             }
-            const u8 index = insn.operands[0].reg.index;
+            const Operand& source = insn.operands[0];
+            if (source.kind == OperandKind::Imm) {
+                if (!shared_immediate_matches(source, 32)) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "push call-argument immediate must be a "
+                                "32-bit non-relative immediate");
+                }
+                structural(StructuralKind::PushCallArg);
+                break;
+            }
+            if (!shared_is_gpr32(source)) {
+                return fail(kDiagCodeFormUnsupported,
+                            "push requires a 32-bit GPR or 32-bit immediate "
+                            "operand");
+            }
+            const u8 index = source.reg.index;
             if (index == static_cast<u8>(Gpr32::Ebp)) {
                 structural(StructuralKind::PushEbp);
             } else if (shared_is_callee_saved_index(index)) {
                 structural(StructuralKind::PushCalleeSaved);
+            } else if (index == static_cast<u8>(Gpr32::Eax) ||
+                       index == static_cast<u8>(Gpr32::Ecx) ||
+                       index == static_cast<u8>(Gpr32::Edx)) {
+                structural(StructuralKind::PushCallArg);
+                if (!read_register(source)) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "unsupported push call-argument register");
+                }
             } else {
                 return fail(kDiagCodeFormUnsupported,
-                            "push is only supported for EBP and callee-saved "
-                            "EBX/ESI/EDI");
+                            "push is only supported for EBP, callee-saved "
+                            "EBX/ESI/EDI, call-argument EAX/ECX/EDX and "
+                            "32-bit immediates");
             }
             break;
         }
@@ -1158,7 +1181,34 @@ bool validate_instruction(const DecodedInsn& insn, ValidatedInsn* out,
             direct();
             break;
         }
-        case Op::Add:
+        case Op::Add: {
+            if (insn.operand_count == 2 &&
+                shared_is_gpr32(insn.operands[0]) &&
+                insn.operands[0].reg.index ==
+                    static_cast<u8>(Gpr32::Esp) &&
+                shared_immediate_matches(insn.operands[1], 32)) {
+                structural(StructuralKind::AddEspImm);
+                // add esp,imm writes guest arithmetic flags, but the shared
+                // CFG body emits no guest ESP value/flags for this structural
+                // marker (same rule as sub esp,imm). Mark the tracked flags
+                // undefined so a consumer cannot reuse prior flags across it.
+                result.flags.undefined = kSharedTrackedFlags;
+                break;
+            }
+            if (insn.operand_count == 2 &&
+                shared_is_gpr32(insn.operands[0]) &&
+                insn.operands[0].reg.index ==
+                    static_cast<u8>(Gpr32::Esp)) {
+                return fail(kDiagCodeFormUnsupported,
+                            "add esp with a non-immediate source is outside "
+                            "the shared call-cleanup table");
+            }
+            if (!handle_binary()) {
+                return false;
+            }
+            direct();
+            break;
+        }
         case Op::And:
         case Op::Or:
         case Op::Xor:
@@ -1216,6 +1266,19 @@ bool validate_instruction(const DecodedInsn& insn, ValidatedInsn* out,
             direct();
             break;
         }
+        case Op::Call: {
+            if (!shared_direct_branch_form(insn)) {
+                return fail(kDiagCodeFormUnsupported,
+                            "only a direct call rel32 target is in the shared "
+                            "call table; indirect and far calls are outside");
+            }
+            structural(StructuralKind::CallDirect);
+            // The fixed 03-S2a I32/EAX call-result assumption clears the
+            // tracked flags at a call boundary; consuming them after the call
+            // without a redefinition is detected by the shared dataflow.
+            result.flags.undefined = kSharedTrackedFlags;
+            break;
+        }
         case Op::Ret: {
             if (insn.operand_count == 0) {
                 structural(StructuralKind::Ret);
@@ -1255,6 +1318,11 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             diagnostic, shared_function_diagnostic(code_name, std::move(form),
                                                    std::move(reason),
                                                    function_ea));
+    };
+    auto fail_insn = [&](const ValidatedInsn& validated, std::string reason) {
+        return shared_fail(
+            diagnostic, shared_diagnostic(validated.insn, kDiagCodeFormUnsupported,
+                                          std::move(reason), {}, function_ea));
     };
     if (out == nullptr) {
         return fail_function(kDiagCodeFormUnsupported, "function_analysis",
@@ -1300,6 +1368,83 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         return fail_function(kDiagCodeFormUnsupported, "frame_prologue",
                              "the shared function table requires the standard "
                              "EBP frame beginning with push ebp; mov ebp,esp");
+    }
+
+    // 03-S2a function-level call cluster validation. Each CallDirect consumes
+    // the immediately preceding same-block run of PushCallArg instructions
+    // (args[0] = last push = stack_off 0) and at most one immediately
+    // following AddEspImm cleanup. Any push/add esp not consumed this way is
+    // rejected: the new structural forms must not become arbitrary guest
+    // stack writes.
+    std::vector<DirectCallFact> direct_calls;
+    for (const CfgBlock& block : result.cfg.blocks) {
+        const std::vector<std::size_t>& indices = block.insn_indices;
+        std::vector<u8> consumed(indices.size(), 0);
+        for (std::size_t pos = 0; pos < indices.size(); ++pos) {
+            const ValidatedInsn& call_validated = result.insns[indices[pos]];
+            if (call_validated.structure != StructuralKind::CallDirect) {
+                continue;
+            }
+            DirectCallFact fact;
+            fact.call_ea = call_validated.insn.ea;
+            fact.target_ea = call_validated.insn.branch_target.value_or(0);
+            // Walk backwards over the adjacent PushCallArg run. The first push
+            // seen is the last push executed = args[0].
+            for (std::size_t back = pos; back > 0; --back) {
+                const std::size_t push_pos = back - 1;
+                const ValidatedInsn& push_validated =
+                    result.insns[indices[push_pos]];
+                if (push_validated.structure != StructuralKind::PushCallArg) {
+                    break;
+                }
+                const Operand& source = push_validated.insn.operands[0];
+                CallArgSource arg;
+                arg.push_ea = push_validated.insn.ea;
+                if (source.kind == OperandKind::Reg && shared_is_gpr32(source)) {
+                    arg.kind = CallArgSource::Kind::Gpr;
+                    arg.gpr = static_cast<Gpr32>(source.reg.index);
+                } else if (source.kind == OperandKind::Imm) {
+                    arg.kind = CallArgSource::Kind::Imm32;
+                    arg.imm = static_cast<u32>(source.imm);
+                } else {
+                    return fail_insn(push_validated,
+                                     "call-argument push has an unsupported "
+                                     "source");
+                }
+                fact.args.push_back(arg);
+                consumed[push_pos] = 1;
+            }
+            if (pos + 1 < indices.size() &&
+                result.insns[indices[pos + 1]].structure ==
+                    StructuralKind::AddEspImm) {
+                const ValidatedInsn& add_validated =
+                    result.insns[indices[pos + 1]];
+                fact.has_cleanup = true;
+                fact.cleanup_ea = add_validated.insn.ea;
+                fact.cleanup_bytes =
+                    static_cast<u32>(add_validated.insn.operands[1].imm);
+                consumed[pos + 1] = 1;
+            }
+            direct_calls.push_back(std::move(fact));
+        }
+        for (std::size_t pos = 0; pos < indices.size(); ++pos) {
+            if (consumed[pos] != 0) {
+                continue;
+            }
+            const ValidatedInsn& validated = result.insns[indices[pos]];
+            if (validated.structure == StructuralKind::PushCallArg) {
+                return fail_insn(
+                    validated,
+                    "call-argument push is not part of the adjacent push run "
+                    "immediately before a direct call in this basic block");
+            }
+            if (validated.structure == StructuralKind::AddEspImm) {
+                return fail_insn(
+                    validated,
+                    "add esp,imm is not the single cleanup immediately after a "
+                    "direct call in this basic block");
+            }
+        }
     }
 
     std::vector<LocalSlotFact> local_slots;
@@ -1417,6 +1562,52 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                         if (!state.frame_ready || state.frame_popped) {
                             return fail_at(validated, kDiagCodeFormUnsupported,
                                            "sub esp,imm appears outside the "
+                                           "standard frame body");
+                        }
+                        break;
+                    case StructuralKind::PushCallArg: {
+                        if (!state.frame_ready || state.frame_popped) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "call-argument push appears outside "
+                                           "the standard frame body");
+                        }
+                        const Operand& source = insn.operands[0];
+                        if (source.kind == OperandKind::Reg &&
+                            shared_is_gpr32(source)) {
+                            const u8 reg = source.reg.index;
+                            if (state.restored[reg] != 0) {
+                                return fail_at(
+                                    validated, kSharedUndefValueUse,
+                                    "read of callee-saved register " +
+                                        std::string(shared_gpr_name(reg)) +
+                                        " after its pop restore");
+                            }
+                            if (live_in != nullptr &&
+                                (state.defined[reg] & 0x0Fu) != 0x0Fu) {
+                                (*live_in)[reg] = true;
+                            }
+                        }
+                        break;
+                    }
+                    case StructuralKind::CallDirect: {
+                        if (!state.frame_ready || state.frame_popped) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "call appears outside the standard "
+                                           "frame body");
+                        }
+                        // Fixed 03-S2a closed-table assumption: the callee
+                        // returns I32 in EAX. Other GPRs' defined/written state
+                        // is left unchanged: 02 does not simulate caller-saved
+                        // clobber, and the S2a-2 generator verifies the target
+                        // ABI (return I32/{EAX}, writes == {EAX}).
+                        state.defined[static_cast<u8>(Gpr32::Eax)] = 0x0Fu;
+                        state.written[static_cast<u8>(Gpr32::Eax)] = 1;
+                        break;
+                    }
+                    case StructuralKind::AddEspImm:
+                        if (!state.frame_ready || state.frame_popped) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "add esp,imm appears outside the "
                                            "standard frame body");
                         }
                         break;
@@ -1713,6 +1904,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
 
     FunctionFacts facts;
     facts.local_slots = std::move(local_slots);
+    facts.direct_calls = std::move(direct_calls);
     facts.stack_base_model = StackBaseModel::EbpFrame;
     facts.frame_unknown = false;
 

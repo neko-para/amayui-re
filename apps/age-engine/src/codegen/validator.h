@@ -21,6 +21,7 @@
 #include "abi/abi_model.h"
 #include "age/contracts/types.h"
 #include "codegen/abi_facts.h"
+#include "codegen/call_facts.h"
 #include "codegen/cfg.h"
 
 namespace age::engine::codegen {
@@ -219,6 +220,19 @@ struct LocalSlotFact {
 // only the interface subset (entry_live_in, stack_arg_reads, saved_restored,
 // normal_returns, exit_writes, arg_address_taken); locals/memory/flags/CFG are
 // body facts and do not select an ABI.
+//
+// S2a direct-call assumption (NOT ABI evidence): when `direct_calls` is
+// non-empty, analyze_function treats each direct call as returning I32 in EAX
+// (`CallDirect` defines/writes EAX and clears the tracked CFG flags). That is a
+// fixed convention assumption of the 03-S2a closed table, not a fact inferred
+// for the target, so consumers must not read the EAX definition as ABI/return
+// evidence. The S2a-2 generator verifies the target FunctionEntry ABI (return
+// I32/{EAX}, width 32, writes == {EAX}, cleanup) before emitting. 02 does not
+// simulate caller-saved-register clobber: local SSA values stay live across a
+// call and other GPRs' defined/written state is deliberately left unchanged;
+// `writes == {EAX}` is the generator's conservative closed-table check that
+// forbids hidden output (e.g. ECX/EDX results), not something needed to keep
+// the caller's registers intact.
 struct FunctionFacts {
     StackBaseModel stack_base_model = StackBaseModel::Unknown;
     bool frame_unknown = true;
@@ -237,6 +251,13 @@ struct FunctionFacts {
     std::vector<BranchFact> branches;
     std::vector<CfgBlockFact> cfg_blocks;
     std::vector<guest_ea> arg_address_taken;
+    // 03-S2a direct-call clusters (populated from the adjacent push/call/add
+    // esp cluster). Each entry is a 03-internal provisional fact, not a 02
+    // CallSiteAbi and not ABI evidence. Non-empty means the EAX definitions and
+    // cleared flags above include the fixed I32/EAX call-result assumption
+    // documented on FunctionFacts; a consumer that does not verify the target
+    // ABI must not rely on those call results.
+    std::vector<DirectCallFact> direct_calls;
     FlagsMask flags_read = 0;
     FlagsMask flags_written = 0;
     FlagsMask flags_undefined = 0;
@@ -252,15 +273,23 @@ struct FunctionAnalysis {
 // shared CFG emitter implements: standard EBP frame structure, callee-saved
 // EBX/ESI/EDI push/pop, 32-bit value ops, 8-bit mov and cmp/test, EBP-relative
 // locals and stack-argument reads, general read-only memory including indexed
-// addressing, CF/ZF/SF/OF flag facts, direct branches and multi-return.
-// Unsupported forms produce gen.op_unclassified/gen.form_unsupported. No
-// scope/ABI name/capability profile is consulted. On false *out is untouched.
+// addressing, CF/ZF/SF/OF flag facts, direct branches and multi-return. S2a
+// also accepts the call-cluster markers PushCallArg (push EAX/ECX/EDX or a
+// 32-bit non-relative immediate), CallDirect (direct rel32 call) and AddEspImm
+// (add esp,32-bit immediate); the function-level cluster rule lives in
+// analyze_function. Unsupported forms produce gen.op_unclassified/
+// gen.form_unsupported. No scope/ABI name/capability profile is consulted. On
+// false *out is untouched.
 bool validate_instruction(const DecodedInsn& insn, ValidatedInsn* out,
                           Diagnostic* diagnostic, std::string module = {},
                           std::optional<guest_ea> fn_ea = std::nullopt);
 
 // Build the shared CFG and machine facts for `code` starting at function_ea.
-// No ABI is inferred here. On false *out is untouched and *diagnostic filled.
+// No ABI is inferred here. S2a direct-call clusters are validated across the
+// function (adjacent push arguments in the same block, immediate cleanup
+// add esp) and recorded in facts.direct_calls; their CallDirect EAX definition
+// is the fixed I32/EAX assumption documented on FunctionFacts. On false *out
+// is untouched and *diagnostic filled.
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                       FunctionAnalysis* out, Diagnostic* diagnostic);
 

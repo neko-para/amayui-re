@@ -90,12 +90,11 @@ DirectBranchEvidence make_evidence(const codegen::DecodedInsn& insn,
 }
 
 bool is_direct_call(const codegen::DecodedInsn& insn) {
-    // The S0a normalized op table has no Op::Call yet, so the decoder leaves
-    // direct `call` as Unclassified while still naming the decoded branch.
-    // Require both the decoded direct-branch fact and the decoder's mnemonic;
-    // do not accept an opcode byte or an indirect operand.
+    // 03-S2a normalizes CALL as Op::Call. Keep requiring the decoded direct
+    // branch fact (which carries the branch target); do not accept an opcode
+    // byte or an indirect operand.
     return insn.branch == codegen::BranchKind::Direct &&
-           insn.op == codegen::Op::Unclassified && insn.mnemonic == "call";
+           insn.op == codegen::Op::Call;
 }
 
 bool is_direct_jmp(const codegen::DecodedInsn& insn) {

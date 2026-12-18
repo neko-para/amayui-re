@@ -772,7 +772,7 @@ void test_negative_forms() {
         auto insn = must_decode("call rel32", {0xE8, 0x00, 0x00, 0x00, 0x00});
         CHECK(insn);
         if (insn) {
-            CHECK(insn->op == Op::Unclassified);
+            CHECK(insn->op == Op::Call);
             CHECK(insn->mnemonic == "call");
             CHECK(insn->branch == BranchKind::Direct);
             CHECK(insn->branch_target.has_value());
@@ -785,7 +785,7 @@ void test_negative_forms() {
         auto insn = must_decode("call eax", {0xFF, 0xD0});
         CHECK(insn);
         if (insn) {
-            CHECK(insn->op == Op::Unclassified);
+            CHECK(insn->op == Op::Call);
             CHECK(insn->mnemonic == "call");
             CHECK(insn->branch == BranchKind::IndirectReg);
             expect_reg(insn->operands[0], Gpr32::Eax, 32);

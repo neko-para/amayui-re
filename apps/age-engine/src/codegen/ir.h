@@ -180,6 +180,11 @@ enum class Op : u8 {
     Ret,
     Jmp,
     Jcc,
+    // Direct/indirect call. The decoder fills DecodedInsn::branch/branch_target
+    // for CALL; only the shared validator decides which call forms have a role
+    // (direct call in an argument cluster -> StructuralKind::CallDirect).
+    // Old closed tables keep rejecting Op::Call as op_unclassified.
+    Call,
 
     // Value / flags.
     Mov,
@@ -289,6 +294,13 @@ enum class StructuralKind : u8 {
     SubEspImm,      // sub esp, imm8/imm32 (standard frame allocation)
     PushCalleeSaved, // push esi/edi (V3 CFG probe scope; guest save)
     PopCalleeSaved,  // pop esi/edi (V3 CFG probe scope; guest restore)
+    // 03-S2a direct-call cluster (shared table): push eax/ecx/edx/imm32 as a
+    // call argument, a direct call, and the caller-cleanup add esp,imm32.
+    // These markers are accepted only in a well-formed call cluster; the guest
+    // stack itself is not materialized by the shared CFG emitter.
+    PushCallArg,
+    CallDirect,
+    AddEspImm,
 };
 
 enum class DecodeErrorKind : u8 {

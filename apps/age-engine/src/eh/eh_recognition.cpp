@@ -188,10 +188,10 @@ bool read_u32(const loader::PeImage& image, guest_ea ea, u32* value) {
 }
 
 bool is_direct_call(const DecodedInsn& insn) {
-    // The S0a normalized table has no Op::Call; direct call is the decoded
-    // direct-branch fact plus the decoder's mnemonic (same rule as 02 S2).
+    // 03-S2a normalizes CALL as Op::Call. A direct call is that normalized op
+    // plus the decoded direct-branch fact (same rule as 02 S2).
     return insn.branch == BranchKind::Direct &&
-           insn.op == Op::Unclassified && insn.mnemonic == "call";
+           insn.op == Op::Call;
 }
 
 bool is_direct_jmp(const DecodedInsn& insn) {

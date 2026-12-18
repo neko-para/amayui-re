@@ -1,0 +1,515 @@
+// Module 03 S2a-1 probe: direct-call analysis/IR/dataflow facts (no codegen).
+//
+// Synthetic byte fixtures only. Expected values come from the x86 encodings
+// and the S2a design (Op::Call -> CallDirect cluster with PushCallArg and
+// AddEspImm; CallDirect's fixed I32/EAX return assumption). No AGE asset, old
+// emulator, AOT or .lst is used as an oracle.
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <initializer_list>
+#include <optional>
+#include <span>
+#include <string>
+
+#include "abi/abi_model.h"
+#include "age/contracts/diagnostic.h"
+#include "codegen/call_facts.h"
+#include "codegen/decode.h"
+#include "codegen/ir.h"
+#include "codegen/validator.h"
+
+namespace {
+
+using age::engine::Diagnostic;
+using age::engine::guest_ea;
+using age::engine::u8;
+using age::engine::abi::Reg;
+using age::engine::abi::RegSet;
+using age::engine::codegen::CallArgSource;
+using age::engine::codegen::DirectCallFact;
+using age::engine::codegen::FunctionAnalysis;
+using age::engine::codegen::Gpr32;
+using age::engine::codegen::Operand;
+using age::engine::codegen::OperandKind;
+using age::engine::codegen::Op;
+using age::engine::codegen::StructuralKind;
+using age::engine::codegen::ValidatedInsn;
+using age::engine::codegen::kFlagCf;
+using age::engine::codegen::kFlagOf;
+using age::engine::codegen::kFlagSf;
+using age::engine::codegen::kFlagZf;
+
+constexpr age::engine::codegen::FlagsMask kTrackedFlags =
+    kFlagCf | kFlagZf | kFlagSf | kFlagOf;
+
+int g_failures = 0;
+int g_checks = 0;
+
+#define CHECK(condition)                                                   \
+    do {                                                                   \
+        ++g_checks;                                                        \
+        if (!(condition)) {                                                \
+            std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__,           \
+                         #condition);                                      \
+            ++g_failures;                                                  \
+        }                                                                  \
+    } while (false)
+
+std::span<const u8> code_of(std::initializer_list<u8> bytes) {
+    return std::span<const u8>(bytes.begin(), bytes.size());
+}
+
+bool analyze_bytes(std::initializer_list<u8> bytes, guest_ea ea,
+                   FunctionAnalysis* analysis, Diagnostic* diagnostic) {
+    return age::engine::codegen::analyze_function(code_of(bytes), ea, analysis,
+                                                  diagnostic);
+}
+
+std::optional<ValidatedInsn> decode_validate(std::initializer_list<u8> bytes,
+                                             guest_ea ea, Diagnostic* diagnostic) {
+    const auto decoded = age::engine::codegen::decode_instruction(code_of(bytes), ea);
+    if (!decoded.ok()) {
+        return std::nullopt;
+    }
+    ValidatedInsn validated;
+    if (!age::engine::codegen::validate_instruction(*decoded.insn, &validated,
+                                                    diagnostic)) {
+        return std::nullopt;
+    }
+    return validated;
+}
+
+void expect_severity(const Diagnostic& diagnostic, const char* label) {
+    CHECK(diagnostic.schema_version == 1);
+    CHECK(diagnostic.phase == "analyze");
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.form.has_value());
+    CHECK(!diagnostic.form.has_value() || !diagnostic.form->empty());
+    if (diagnostic.phase != "analyze" || diagnostic.severity != "error") {
+        std::fprintf(stderr, "FAIL %s: phase=%s severity=%s\n", label,
+                     diagnostic.phase.c_str(), diagnostic.severity.c_str());
+    }
+}
+
+bool expect_analysis_failure(std::initializer_list<u8> bytes, guest_ea ea,
+                             const char* expected_code,
+                             guest_ea expected_insn_ea, const char* label) {
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    if (analyze_bytes(bytes, ea, &analysis, &diagnostic)) {
+        std::fprintf(stderr,
+                     "FAIL %s: analysis was accepted; expected %s at 0x%08x\n",
+                     label, expected_code, static_cast<unsigned>(expected_insn_ea));
+        ++g_failures;
+        return false;
+    }
+    if (diagnostic.code != expected_code || !diagnostic.insn_ea.has_value() ||
+        diagnostic.insn_ea.value() != expected_insn_ea) {
+        std::fprintf(stderr,
+                     "FAIL %s: code=%s insn_ea=", label,
+                     diagnostic.code.c_str());
+        if (diagnostic.insn_ea.has_value()) {
+            std::fprintf(stderr, "0x%08x",
+                         static_cast<unsigned>(diagnostic.insn_ea.value()));
+        } else {
+            std::fprintf(stderr, "<none>");
+        }
+        std::fprintf(stderr, ", expected code=%s insn_ea=0x%08x (reason=%s)\n",
+                     expected_code, static_cast<unsigned>(expected_insn_ea),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return false;
+    }
+    expect_severity(diagnostic, label);
+    return true;
+}
+
+bool expect_validate_failure(std::initializer_list<u8> bytes, guest_ea ea,
+                             const char* expected_code, const char* label) {
+    const auto decoded =
+        age::engine::codegen::decode_instruction(code_of(bytes), ea);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: fixture failed to decode\n", label);
+        ++g_failures;
+        return false;
+    }
+    ValidatedInsn validated;
+    Diagnostic diagnostic;
+    if (age::engine::codegen::validate_instruction(*decoded.insn, &validated,
+                                                   &diagnostic)) {
+        std::fprintf(stderr,
+                     "FAIL %s: validate_instruction accepted; expected %s\n",
+                     label, expected_code);
+        ++g_failures;
+        return false;
+    }
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr, "FAIL %s: code=%s expected=%s (reason=%s)\n",
+                     label, diagnostic.code.c_str(), expected_code,
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return false;
+    }
+    expect_severity(diagnostic, label);
+    return true;
+}
+
+const ValidatedInsn* find_insn(const FunctionAnalysis& analysis, guest_ea ea) {
+    for (const ValidatedInsn& validated : analysis.insns) {
+        if (validated.insn.ea == ea) {
+            return &validated;
+        }
+    }
+    return nullptr;
+}
+
+}  // namespace
+
+int main() {
+    // --- Positive caller fixture (design S2a caller bytes) ----------------
+    // 55 8B EC               push ebp; mov ebp,esp
+    // 8B 45 08               mov eax,[ebp+8]
+    // 8B 4D 0C               mov ecx,[ebp+0Ch]
+    // 51                     push ecx
+    // 50                     push eax
+    // E8 F0 0F 00 00         call 0x70002000 (call site 0x7000100B)
+    // 83 C4 08               add esp,8
+    // 5D C3                  pop ebp; ret
+    {
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D,
+                             0x0C, 0x51, 0x50, 0xE8, 0xF0, 0x0F, 0x00, 0x00,
+                             0x83, 0xC4, 0x08, 0x5D, 0xC3},
+                            0x70001000u, &analysis, &diagnostic));
+        CHECK(analysis.facts.direct_calls.size() == 1);
+        if (analysis.facts.direct_calls.size() == 1) {
+            const DirectCallFact& call = analysis.facts.direct_calls[0];
+            CHECK(call.call_ea == 0x7000100Bu);
+            CHECK(call.target_ea == 0x70002000u);
+            CHECK(call.args.size() == 2);
+            if (call.args.size() == 2) {
+                // args[0] is the last push (EAX, [esp] at callee entry).
+                CHECK(call.args[0].kind == CallArgSource::Kind::Gpr);
+                CHECK(call.args[0].gpr == Gpr32::Eax);
+                CHECK(call.args[0].push_ea == 0x7000100Au);
+                CHECK(call.args[1].kind == CallArgSource::Kind::Gpr);
+                CHECK(call.args[1].gpr == Gpr32::Ecx);
+                CHECK(call.args[1].push_ea == 0x70001009u);
+            }
+            CHECK(call.has_cleanup);
+            CHECK(call.cleanup_ea == 0x70001010u);
+            CHECK(call.cleanup_bytes == 8u);
+        }
+        CHECK(analysis.facts.entry_live_in.mask() == 0);
+        CHECK(analysis.facts.exit_writes ==
+              RegSet::of(Reg::EAX).with(Reg::ECX));
+        CHECK(analysis.facts.return_defs ==
+              RegSet::of(Reg::EAX).with(Reg::ECX));
+        CHECK(analysis.facts.flags_undefined == kTrackedFlags);
+        CHECK(analysis.facts.flags_read == 0);
+        CHECK(analysis.facts.stack_arg_reads.size() == 2);
+
+        const ValidatedInsn* push_ecx = find_insn(analysis, 0x70001009u);
+        const ValidatedInsn* push_eax = find_insn(analysis, 0x7000100Au);
+        const ValidatedInsn* call_insn = find_insn(analysis, 0x7000100Bu);
+        const ValidatedInsn* add_insn = find_insn(analysis, 0x70001010u);
+        CHECK(push_ecx != nullptr && push_ecx->structure ==
+                                         StructuralKind::PushCallArg);
+        CHECK(push_eax != nullptr && push_eax->structure ==
+                                         StructuralKind::PushCallArg);
+        CHECK(call_insn != nullptr &&
+              call_insn->structure == StructuralKind::CallDirect);
+        CHECK(call_insn != nullptr &&
+              call_insn->insn.op == Op::Call);
+        CHECK(call_insn != nullptr &&
+              call_insn->flags.undefined == kTrackedFlags);
+        CHECK(add_insn != nullptr &&
+              add_insn->structure == StructuralKind::AddEspImm);
+        CHECK(add_insn != nullptr && add_insn->flags.undefined == kTrackedFlags);
+    }
+
+    // --- Positive: a 0-arg call defines EAX (fixed I32/EAX assumption) -----
+    {
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0xE8, 0x00, 0x00, 0x00, 0x00,
+                             0x5D, 0xC3},
+                            0x70003000u, &analysis, &diagnostic));
+        CHECK(analysis.facts.direct_calls.size() == 1);
+        if (analysis.facts.direct_calls.size() == 1) {
+            const DirectCallFact& call = analysis.facts.direct_calls[0];
+            CHECK(call.call_ea == 0x70003003u);
+            CHECK(call.target_ea == 0x70003008u);
+            CHECK(call.args.empty());
+            CHECK(!call.has_cleanup);
+        }
+        CHECK(analysis.facts.entry_live_in.mask() == 0);
+        CHECK(analysis.facts.exit_writes == RegSet::of(Reg::EAX));
+        CHECK(analysis.facts.return_defs == RegSet::of(Reg::EAX));
+        CHECK(analysis.facts.flags_undefined == kTrackedFlags);
+    }
+
+    // --- Positive: push imm8 (0x6A, sign-extended) and push imm32 ----------
+    {
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x6A, 0x07, 0x68, 0x03, 0x00,
+                             0x00, 0x00, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x83,
+                             0xC4, 0x08, 0x5D, 0xC3},
+                            0x70005000u, &analysis, &diagnostic));
+        CHECK(analysis.facts.direct_calls.size() == 1);
+        if (analysis.facts.direct_calls.size() == 1) {
+            const DirectCallFact& call = analysis.facts.direct_calls[0];
+            CHECK(call.call_ea == 0x7000500Au);
+            CHECK(call.args.size() == 2);
+            if (call.args.size() == 2) {
+                CHECK(call.args[0].kind == CallArgSource::Kind::Imm32);
+                CHECK(call.args[0].imm == 3u);
+                CHECK(call.args[0].push_ea == 0x70005005u);
+                CHECK(call.args[1].kind == CallArgSource::Kind::Imm32);
+                CHECK(call.args[1].imm == 7u);
+                CHECK(call.args[1].push_ea == 0x70005003u);
+            }
+            CHECK(call.has_cleanup && call.cleanup_bytes == 8u);
+            CHECK(call.cleanup_ea == 0x7000500Fu);
+        }
+        CHECK(analysis.facts.entry_live_in.mask() == 0);
+        CHECK(analysis.facts.exit_writes == RegSet::of(Reg::EAX));
+    }
+
+    // --- Positive: push ebx is a callee-saved save, not a call argument ----
+    {
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x53, 0xE8, 0x00, 0x00, 0x00,
+                             0x00, 0x5B, 0x5D, 0xC3},
+                            0x70006000u, &analysis, &diagnostic));
+        CHECK(analysis.facts.direct_calls.size() == 1);
+        if (analysis.facts.direct_calls.size() == 1) {
+            CHECK(analysis.facts.direct_calls[0].call_ea == 0x70006004u);
+            CHECK(analysis.facts.direct_calls[0].args.empty());
+            CHECK(!analysis.facts.direct_calls[0].has_cleanup);
+        }
+        CHECK(analysis.facts.saved_restored.size() == 1);
+        if (analysis.facts.saved_restored.size() == 1) {
+            CHECK(analysis.facts.saved_restored[0].reg == Reg::EBX);
+            CHECK(analysis.facts.saved_restored[0].save_ea == 0x70006003u);
+            CHECK(analysis.facts.saved_restored[0].restore_eas.size() == 1);
+            if (analysis.facts.saved_restored[0].restore_eas.size() == 1) {
+                CHECK(analysis.facts.saved_restored[0].restore_eas[0] ==
+                      0x70006009u);
+            }
+        }
+        CHECK(analysis.facts.entry_live_in.mask() == 0);
+        CHECK(analysis.facts.exit_writes == RegSet::of(Reg::EAX));
+    }
+
+    // --- Positive: push reads an undefined GPR -> entry_live_in -----------
+    // Same as the caller fixture minus `mov ecx,[ebp+0Ch]`; ECX is read by
+    // `push ecx` before any definition and must appear in entry_live_in.
+    {
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x51, 0x50,
+                             0xE8, 0x00, 0x00, 0x00, 0x00, 0x83, 0xC4, 0x08,
+                             0x5D, 0xC3},
+                            0x7000B000u, &analysis, &diagnostic));
+        CHECK(analysis.facts.entry_live_in == RegSet::of(Reg::ECX));
+        CHECK(analysis.facts.direct_calls.size() == 1);
+        if (analysis.facts.direct_calls.size() == 1) {
+            const DirectCallFact& call = analysis.facts.direct_calls[0];
+            CHECK(call.call_ea == 0x7000B008u);
+            CHECK(call.args.size() == 2);
+            if (call.args.size() == 2) {
+                CHECK(call.args[0].kind == CallArgSource::Kind::Gpr);
+                CHECK(call.args[0].gpr == Gpr32::Eax);
+                CHECK(call.args[1].kind == CallArgSource::Kind::Gpr);
+                CHECK(call.args[1].gpr == Gpr32::Ecx);
+            }
+            CHECK(call.has_cleanup && call.cleanup_bytes == 8u);
+            CHECK(call.cleanup_ea == 0x7000B00Du);
+        }
+        CHECK(analysis.facts.exit_writes == RegSet::of(Reg::EAX));
+    }
+
+    // --- Positive: multiple calls with their own cleanup -------------------
+    {
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0xE8, 0x10, 0x00, 0x00, 0x00,
+                             0x83, 0xC4, 0x08, 0xE8, 0x10, 0x00, 0x00, 0x00,
+                             0x83, 0xC4, 0x04, 0x5D, 0xC3},
+                            0x7000C000u, &analysis, &diagnostic));
+        CHECK(analysis.facts.direct_calls.size() == 2);
+        if (analysis.facts.direct_calls.size() == 2) {
+            const DirectCallFact& first = analysis.facts.direct_calls[0];
+            const DirectCallFact& second = analysis.facts.direct_calls[1];
+            CHECK(first.call_ea == 0x7000C003u);
+            CHECK(first.target_ea == 0x7000C018u);
+            CHECK(first.has_cleanup && first.cleanup_bytes == 8u);
+            CHECK(first.cleanup_ea == 0x7000C008u);
+            CHECK(second.call_ea == 0x7000C00Bu);
+            CHECK(second.target_ea == 0x7000C020u);
+            CHECK(second.has_cleanup && second.cleanup_bytes == 4u);
+            CHECK(second.cleanup_ea == 0x7000C010u);
+        }
+        CHECK(analysis.facts.entry_live_in.mask() == 0);
+        CHECK(analysis.facts.exit_writes == RegSet::of(Reg::EAX));
+    }
+
+    // --- validate_instruction: new structural forms and flag disclosure -----
+    {
+        Diagnostic diagnostic;
+        const std::optional<ValidatedInsn> call =
+            decode_validate({0xE8, 0x00, 0x00, 0x00, 0x00}, 0x7000D000u,
+                            &diagnostic);
+        CHECK(call.has_value());
+        if (call.has_value()) {
+            CHECK(call->insn.op == Op::Call);
+            CHECK(call->structure == StructuralKind::CallDirect);
+            CHECK(call->flags.undefined == kTrackedFlags);
+        }
+        const std::optional<ValidatedInsn> push_reg =
+            decode_validate({0x51}, 0x7000D000u, &diagnostic);
+        CHECK(push_reg.has_value());
+        if (push_reg.has_value()) {
+            CHECK(push_reg->insn.op == Op::Push);
+            CHECK(push_reg->structure == StructuralKind::PushCallArg);
+            bool read_ecx = false;
+            for (const auto& effect : push_reg->regs) {
+                if (effect.gpr == Gpr32::Ecx && effect.width_bits == 32 &&
+                    effect.read && !effect.write) {
+                    read_ecx = true;
+                }
+            }
+            CHECK(read_ecx);
+        }
+        const std::optional<ValidatedInsn> push_imm =
+            decode_validate({0x68, 0x34, 0x12, 0x00, 0x00}, 0x7000D000u,
+                            &diagnostic);
+        CHECK(push_imm.has_value());
+        if (push_imm.has_value()) {
+            CHECK(push_imm->insn.op == Op::Push);
+            CHECK(push_imm->structure == StructuralKind::PushCallArg);
+            CHECK(push_imm->regs.empty());
+        }
+        const std::optional<ValidatedInsn> add_esp =
+            decode_validate({0x83, 0xC4, 0x08}, 0x7000D000u, &diagnostic);
+        CHECK(add_esp.has_value());
+        if (add_esp.has_value()) {
+            CHECK(add_esp->insn.op == Op::Add);
+            CHECK(add_esp->structure == StructuralKind::AddEspImm);
+            CHECK(add_esp->flags.undefined == kTrackedFlags);
+        }
+    }
+    expect_validate_failure({0xFF, 0xD0}, 0x7000D000u, "gen.form_unsupported",
+                            "call eax");
+    expect_validate_failure({0xFF, 0x10}, 0x7000D000u, "gen.form_unsupported",
+                            "call [eax]");
+    expect_validate_failure({0x9A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
+                            0x7000D000u, "gen.form_unsupported", "call far");
+    expect_validate_failure({0xFF, 0x75, 0x08}, 0x7000D000u,
+                            "gen.form_unsupported", "push [ebp+8]");
+    expect_validate_failure({0x54}, 0x7000D000u, "gen.form_unsupported",
+                            "push esp");
+    expect_validate_failure({0x01, 0xC4}, 0x7000D000u, "gen.form_unsupported",
+                            "add esp,eax");
+
+    // --- Negatives at analyze_function level ------------------------------
+    // Indirect calls remain outside the shared call table.
+    expect_analysis_failure({0x55, 0x8B, 0xEC, 0xFF, 0xD0, 0x5D, 0xC3},
+                            0x70007000u, "gen.form_unsupported", 0x70007003u,
+                            "call eax");
+    expect_analysis_failure({0x55, 0x8B, 0xEC, 0xFF, 0x10, 0x5D, 0xC3},
+                            0x70007000u, "gen.form_unsupported", 0x70007003u,
+                            "call [eax]");
+    expect_analysis_failure(
+        {0x55, 0x8B, 0xEC, 0x9A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3},
+        0x70007000u, "gen.form_unsupported", 0x70007003u, "call far");
+    // push memory / unsupported push register.
+    expect_analysis_failure({0x55, 0x8B, 0xEC, 0xFF, 0x75, 0x08, 0x5D, 0xC3},
+                            0x70007000u, "gen.form_unsupported", 0x70007003u,
+                            "push [ebp+8]");
+    expect_analysis_failure({0x55, 0x8B, 0xEC, 0x54, 0x5D, 0xC3},
+                            0x70007000u, "gen.form_unsupported", 0x70007003u,
+                            "push esp");
+    // A push outside any call cluster is rejected.
+    expect_analysis_failure({0x55, 0x8B, 0xEC, 0x50, 0x5D, 0xC3},
+                            0x70007000u, "gen.form_unsupported", 0x70007003u,
+                            "push outside call cluster");
+    // add esp,imm outside any call cluster is rejected.
+    expect_analysis_failure({0x55, 0x8B, 0xEC, 0x83, 0xC4, 0x08, 0x5D, 0xC3},
+                            0x70007000u, "gen.form_unsupported", 0x70007003u,
+                            "add esp outside call cluster");
+    // An argument push separated from the call by another instruction.
+    expect_analysis_failure(
+        {0x55, 0x8B, 0xEC, 0x50, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xE8, 0x00,
+         0x00, 0x00, 0x00, 0x5D, 0xC3},
+        0x70008000u, "gen.form_unsupported", 0x70008003u,
+        "push separated by mov");
+    // An argument push in a different basic block from the call.
+    expect_analysis_failure(
+        {0x55, 0x8B, 0xEC, 0x39, 0xC9, 0x50, 0x74, 0x00, 0xE8, 0x00, 0x00,
+         0x00, 0x00, 0x5D, 0xC3},
+        0x70009000u, "gen.form_unsupported", 0x70009005u,
+        "push across block");
+    // The cleanup add esp must immediately follow the call.
+    expect_analysis_failure(
+        {0x55, 0x8B, 0xEC, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x90, 0x83, 0xC4,
+         0x08, 0x5D, 0xC3},
+        0x7000A000u, "gen.form_unsupported", 0x7000A009u,
+        "cleanup separated by nop");
+    // Only one cleanup add esp may follow a call.
+    expect_analysis_failure(
+        {0x55, 0x8B, 0xEC, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x83, 0xC4, 0x08,
+         0x83, 0xC4, 0x08, 0x5D, 0xC3},
+        0x7000A000u, "gen.form_unsupported", 0x7000A00Bu,
+        "duplicate cleanup");
+    // A call clears the tracked flags: a jz right after the call must not
+    // reuse the cmp flags.
+    expect_analysis_failure(
+        {0x55, 0x8B, 0xEC, 0x39, 0xC9, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x74,
+         0x01, 0x5D, 0xC3},
+        0x7000A000u, "gen.undef_value_use", 0x7000A00Au,
+        "flags consumed after call");
+    // A direct call outside the standard EBP frame body is rejected.
+    expect_analysis_failure({0x55, 0x8B, 0xEC, 0x5D, 0xE8, 0x00, 0x00, 0x00,
+                             0x00, 0xC3},
+                            0x7000A000u, "gen.form_unsupported", 0x7000A004u,
+                            "call after pop ebp");
+    // A push-argument read of an undefined GPR is a live-in, not an error.
+    {
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x50, 0xE8, 0x00, 0x00, 0x00,
+                             0x00, 0x83, 0xC4, 0x04, 0x5D, 0xC3},
+                            0x7000B000u, &analysis, &diagnostic));
+        CHECK(analysis.facts.entry_live_in == RegSet::of(Reg::EAX));
+        CHECK(analysis.facts.direct_calls.size() == 1);
+        if (analysis.facts.direct_calls.size() == 1) {
+            CHECK(analysis.facts.direct_calls[0].args.size() == 1);
+            if (analysis.facts.direct_calls[0].args.size() == 1) {
+                CHECK(analysis.facts.direct_calls[0].args[0].kind ==
+                      CallArgSource::Kind::Gpr);
+                CHECK(analysis.facts.direct_calls[0].args[0].gpr ==
+                      Gpr32::Eax);
+            }
+            CHECK(analysis.facts.direct_calls[0].has_cleanup);
+            CHECK(analysis.facts.direct_calls[0].cleanup_bytes == 4u);
+        }
+    }
+
+    if (g_failures != 0) {
+        std::fprintf(stderr,
+                     "direct_call_facts_probe: %d failure(s) in %d checks\n",
+                     g_failures, g_checks);
+        return 1;
+    }
+    std::printf(
+        "direct_call_facts_probe: OK (%d checks; direct call facts, args "
+        "order, cleanup, EAX assumption, flags clearing, negatives)\n",
+        g_checks);
+    return 0;
+}

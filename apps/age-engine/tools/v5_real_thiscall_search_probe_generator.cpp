@@ -356,6 +356,14 @@ bool verify_facts(const age::engine::codegen::FunctionFacts& facts,
                   const char*& what) {
     using namespace age::engine;
     using namespace age::engine::codegen;
+    if (!facts.direct_calls.empty()) {
+        // 03-S2a: direct-call FunctionFacts carry the fixed I32/EAX call-result
+        // assumption, which this probe's ABI shape does not verify. Its pinned
+        // body has no calls; reject loudly if that ever changes.
+        what = "direct_calls is non-empty; the v5 thiscall ABI shape does not "
+               "cover calls";
+        return false;
+    }
     const age::engine::abi::RegSet expected_live =
         age::engine::abi::RegSet::of(age::engine::abi::Reg::ECX);
     if (facts.entry_live_in != expected_live) {

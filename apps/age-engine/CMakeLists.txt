@@ -582,6 +582,19 @@ set_target_properties(age_engine_v3_cfg_codegen_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 03 S2a-1 probe: direct-call analysis/IR/dataflow facts (Op::Call,
+# PushCallArg/CallDirect/AddEspImm clusters, FunctionFacts.direct_calls, the
+# fixed I32/EAX call-result assumption and cleared tracked flags). Pure
+# synthetic fixtures; no generator/emitter and no AGE asset. Links
+# age_engine_gen.
+add_executable(age_engine_03_direct_call_facts_probe
+    tests/direct_call_facts_probe.cpp
+)
+target_link_libraries(age_engine_03_direct_call_facts_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_direct_call_facts_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 12 V1 probe-only generation pipeline (design 12 §3.1/§3.4.3,
 # §5; plan §2.3/§3 B1). SYNTHETIC probe fixture (not AGE.EXE; no real AGE
 # bytes/pin/function discovery). Build-time generator executable: in-memory
@@ -1546,6 +1559,7 @@ add_test(NAME age-engine-v5-subesp-undefined-flags
          COMMAND $<TARGET_FILE:age_engine_v5_shared_semantics_probe> subesp)
 add_test(NAME age-engine-v3-cfg-facts COMMAND $<TARGET_FILE:age_engine_v3_cfg_facts_probe>)
 add_test(NAME age-engine-v3-cfg-codegen COMMAND $<TARGET_FILE:age_engine_v3_cfg_codegen_probe>)
+add_test(NAME age-engine-03-direct-call-facts COMMAND $<TARGET_FILE:age_engine_03_direct_call_facts_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 add_test(NAME age-engine-v1-leaf COMMAND $<TARGET_FILE:age_engine_v1_leaf_probe>)
 # Probe-only real-AGE V1 leaf probe. Registered only when the real AGE asset

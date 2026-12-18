@@ -12,6 +12,7 @@ const char* op_name(Op op) noexcept {
         case Op::Ret: return "ret";
         case Op::Jmp: return "jmp";
         case Op::Jcc: return "jcc";
+        case Op::Call: return "call";
         case Op::Mov: return "mov";
         case Op::Movzx: return "movzx";
         case Op::Add: return "add";
@@ -105,6 +106,9 @@ const char* structural_kind_name(StructuralKind kind) noexcept {
         case StructuralKind::SubEspImm: return "sub_esp_imm";
         case StructuralKind::PushCalleeSaved: return "push_callee_saved";
         case StructuralKind::PopCalleeSaved: return "pop_callee_saved";
+        case StructuralKind::PushCallArg: return "push_call_arg";
+        case StructuralKind::CallDirect: return "call_direct";
+        case StructuralKind::AddEspImm: return "add_esp_imm";
     }
     return "none";
 }

@@ -403,7 +403,7 @@ ClassifyResult classify_v1(const DecodedInsn& insn, std::string module,
                        std::move(module), fn_ea);
     }
 
-    if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
+    if (insn.op == Op::Fld || insn.op == Op::Unclassified || insn.op == Op::Call ||
         insn.op == Op::Sbb || insn.op == Op::Neg || insn.op == Op::Lea ||
         insn.op == Op::Shl || insn.op == Op::Shr || insn.op == Op::Inc ||
         insn.op == Op::Shld ||
@@ -689,6 +689,7 @@ ClassifyResult classify_v1(const DecodedInsn& insn, std::string module,
         case Op::Shr:
         case Op::Inc:
         case Op::Unclassified:
+        case Op::Call:
             break;
     }
 
@@ -721,7 +722,7 @@ ClassifyResult classify_v2_impl(const DecodedInsn& insn, std::string module,
                        std::move(module), fn_ea);
     }
 
-    if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
+    if (insn.op == Op::Fld || insn.op == Op::Unclassified || insn.op == Op::Call ||
         insn.op == Op::Sbb || insn.op == Op::Neg || insn.op == Op::Lea ||
         insn.op == Op::Shl || insn.op == Op::Shr || insn.op == Op::Inc ||
         insn.op == Op::Shld ||
@@ -1083,6 +1084,7 @@ ClassifyResult classify_v2_impl(const DecodedInsn& insn, std::string module,
         case Op::Shr:
         case Op::Inc:
         case Op::Unclassified:
+        case Op::Call:
             break;
     }
 
@@ -1217,7 +1219,7 @@ ClassifyResult classify_v2_flag(const DecodedInsn& insn, std::string module,
                            "argument uses are allowed",
                        std::move(module), fn_ea);
     }
-    if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
+    if (insn.op == Op::Fld || insn.op == Op::Unclassified || insn.op == Op::Call ||
         insn.op == Op::Shl || insn.op == Op::Shr || insn.op == Op::Inc ||
         insn.op == Op::Shld ||
         insn.op == Op::Cdq) {
@@ -1539,6 +1541,7 @@ ClassifyResult classify_v2_flag(const DecodedInsn& insn, std::string module,
         case Op::Shr:
         case Op::Inc:
         case Op::Unclassified:
+        case Op::Call:
             break;
     }
 
@@ -1621,7 +1624,7 @@ ClassifyResult classify_v2_i64(const DecodedInsn& insn, std::string module,
                            "argument uses are allowed",
                        std::move(module), fn_ea);
     }
-    if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
+    if (insn.op == Op::Fld || insn.op == Op::Unclassified || insn.op == Op::Call ||
         insn.op == Op::Shr || insn.op == Op::Inc) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
@@ -1932,6 +1935,7 @@ ClassifyResult classify_v2_i64(const DecodedInsn& insn, std::string module,
         case Op::Shr:
         case Op::Inc:
         case Op::Unclassified:
+        case Op::Call:
             break;
     }
 
@@ -1956,7 +1960,7 @@ ClassifyResult classify_v2_shift(const DecodedInsn& insn, std::string module,
                            "argument uses are allowed",
                        std::move(module), fn_ea);
     }
-    if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
+    if (insn.op == Op::Fld || insn.op == Op::Unclassified || insn.op == Op::Call ||
         insn.op == Op::Shr || insn.op == Op::Inc) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
@@ -2206,6 +2210,7 @@ ClassifyResult classify_v2_shift(const DecodedInsn& insn, std::string module,
         case Op::Shr:
         case Op::Inc:
         case Op::Unclassified:
+        case Op::Call:
             break;
     }
 
@@ -2261,7 +2266,7 @@ ClassifyResult classify_v2_fp(const DecodedInsn& insn, std::string module,
                            "reads/writes plus fld dword [ebp+arg] are allowed",
                        std::move(module), fn_ea);
     }
-    if (insn.op == Op::Unclassified || insn.op == Op::Shr ||
+    if (insn.op == Op::Unclassified || insn.op == Op::Call || insn.op == Op::Shr ||
         insn.op == Op::Inc) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
@@ -2487,6 +2492,7 @@ ClassifyResult classify_v2_fp(const DecodedInsn& insn, std::string module,
         case Op::Shr:
         case Op::Inc:
         case Op::Unclassified:
+        case Op::Call:
             break;
     }
 
@@ -2532,7 +2538,7 @@ ClassifyResult classify_v2_write(const DecodedInsn& insn, std::string module,
                            "argument read are allowed",
                        std::move(module), fn_ea);
     }
-    if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
+    if (insn.op == Op::Fld || insn.op == Op::Unclassified || insn.op == Op::Call ||
         insn.op == Op::Shr || insn.op == Op::Inc) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
@@ -2725,6 +2731,7 @@ ClassifyResult classify_v2_write(const DecodedInsn& insn, std::string module,
         case Op::Shr:
         case Op::Inc:
         case Op::Unclassified:
+        case Op::Call:
             break;
     }
 
@@ -2749,7 +2756,7 @@ ClassifyResult classify_v2_write_read(const DecodedInsn& insn,
                            "argument read are allowed",
                        std::move(module), fn_ea);
     }
-    if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
+    if (insn.op == Op::Fld || insn.op == Op::Unclassified || insn.op == Op::Call ||
         insn.op == Op::Shr || insn.op == Op::Inc) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
@@ -2944,6 +2951,7 @@ ClassifyResult classify_v2_write_read(const DecodedInsn& insn,
         case Op::Shr:
         case Op::Inc:
         case Op::Unclassified:
+        case Op::Call:
             break;
     }
 
@@ -2968,7 +2976,7 @@ ClassifyResult classify_v2_this(const DecodedInsn& insn, std::string module,
                            "argument read are allowed",
                        std::move(module), fn_ea);
     }
-    if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
+    if (insn.op == Op::Fld || insn.op == Op::Unclassified || insn.op == Op::Call ||
         insn.op == Op::Shr || insn.op == Op::Inc) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
@@ -3139,6 +3147,7 @@ ClassifyResult classify_v2_this(const DecodedInsn& insn, std::string module,
         case Op::Shr:
         case Op::Inc:
         case Op::Unclassified:
+        case Op::Call:
             break;
     }
 
@@ -3164,7 +3173,7 @@ ClassifyResult classify_v2_fastcall(const DecodedInsn& insn,
                            "are rejected",
                        std::move(module), fn_ea);
     }
-    if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
+    if (insn.op == Op::Fld || insn.op == Op::Unclassified || insn.op == Op::Call ||
         insn.op == Op::Sbb || insn.op == Op::Neg || insn.op == Op::Lea ||
         insn.op == Op::Shl || insn.op == Op::Shld || insn.op == Op::Cdq) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
@@ -3476,6 +3485,7 @@ ClassifyResult classify_v2_fastcall(const DecodedInsn& insn,
         case Op::Lea:
         case Op::Fld:
         case Op::Unclassified:
+        case Op::Call:
             break;
     }
 
