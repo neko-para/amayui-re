@@ -128,6 +128,7 @@ add_library(age_engine_gen STATIC
     src/analysis/function_discovery.cpp
     src/eh/eh_recognition.cpp
     src/eh/eh_metadata.cpp
+    src/eh/eh_seh4_scopes.cpp
     src/codegen/ir.cpp
     src/codegen/decode.cpp
     src/codegen/classify.cpp
@@ -449,6 +450,22 @@ add_executable(age_engine_06_eh_metadata_probe
 )
 target_link_libraries(age_engine_06_eh_metadata_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_06_eh_metadata_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 06 C++ EH + SEH4 SEH4 scope-table metadata first slice (design 06
+# §8.4 E1/S0-1 precursor). Probe-only parse of the scope table header and
+# {EnclosingLevel, FilterFunc, HandlerFunc} records for accepted SEH4 frames;
+# frames stay separate from C++ EH FuncInfo metadata. No 02 ownership proof,
+# EhFunctionPlan/FunctionEntry/ABI/FunctionTable, Stage 0, lowering, SEH4
+# T/E6, filter execution, C++ EH runtime or product. Synthetic fixture always
+# runs; the asset-gated CTest adds the real-AGE reading. Old CTest names/gates
+# unchanged.
+add_executable(age_engine_06_eh_seh4_scopes_probe
+    tests/eh_seh4_scopes_probe.cpp
+)
+target_link_libraries(age_engine_06_eh_seh4_scopes_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_06_eh_seh4_scopes_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1543,5 +1560,11 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # unchanged.
     add_test(NAME age-engine-06-eh-metadata
              COMMAND $<TARGET_FILE:age_engine_06_eh_metadata_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}")
+    # Module 06 C++ EH + SEH4 scope-table metadata first slice (asset-gated;
+    # synthetic coverage lives in the same binary). Old CTest names/gates are
+    # unchanged.
+    add_test(NAME age-engine-06-seh4-scopes
+             COMMAND $<TARGET_FILE:age_engine_06_eh_seh4_scopes_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
 endif()
