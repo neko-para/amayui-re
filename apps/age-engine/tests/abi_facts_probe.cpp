@@ -405,6 +405,10 @@ void test_v2_memory_classifier() {
                                  {0x2B, 0x08});  // sub ecx,[eax]
     expect_v2_memory_classify_ok("V2 memory mov r32,[ebp+8]",
                                  {0x8B, 0x45, 0x08});
+    expect_v2_memory_classify_ok("V2 memory movzx byte [base+disp]",
+                                 {0x0F, 0xB6, 0x41, 0x04});
+    expect_v2_memory_classify_ok("V2 memory movzx byte [base]",
+                                 {0x0F, 0xB6, 0x01});
     // Negative: writes, div, indexed/narrow/segment forms, and calls.
     expect_v2_memory_classify_fail("V2 memory memory write",
                                    {0x89, 0x08}, kCodeForm);  // mov [eax],ecx
@@ -422,6 +426,12 @@ void test_v2_memory_classifier() {
                                    kCodeOpUnclassified);
     expect_v2_memory_classify_fail("V2 memory local read",
                                    {0x8B, 0x4D, 0xFC}, kCodeEsp);
+    // Negative: movzx is byte-[base+disp] only; word and register sources are
+    // outside the V2 memory closed table.
+    expect_v2_memory_classify_fail("V2 memory movzx word read",
+                                   {0x0F, 0xB7, 0x41, 0x04}, kCodeForm);
+    expect_v2_memory_classify_fail("V2 memory movzx register source",
+                                   {0x0F, 0xB6, 0xC1}, kCodeForm);
 }
 
 void test_v2_simple_frame_facts() {
@@ -499,6 +509,10 @@ void test_v2_simple_frame_facts() {
     expect_v2_failure("V2 div register divisor",
                       {0x55, 0x89, 0xE5, 0x31, 0xD2, 0xF7, 0xF0, 0x5D, 0xC3},
                       kCodeForm, kBase + 5);
+    // Negative: byte movzx belongs only to the V2 memory scope.
+    expect_v2_failure("V2 simple frame rejects movzx",
+                      {0x55, 0x8B, 0xEC, 0x0F, 0xB6, 0x41, 0x04, 0x5D, 0xC3},
+                      kCodeForm, kBase + 3);
     // Negative: div with an 8-bit divisor (F6 /6 [ebp+0Ch]).
     expect_v2_failure("V2 div 8-bit divisor",
                       {0x55, 0x89, 0xE5, 0x31, 0xD2, 0xF6, 0x75, 0x0C, 0x5D,
@@ -607,6 +621,34 @@ void test_v2_memory_facts() {
         CHECK(facts.stack_arg_reads.size() == 2);
     }
 
+    // Positive: the real getter target 0x4D7090 sequence (synthetic EA here):
+    // push ebp; mov ebp,esp; mov eax,[ebp+8]; mov ecx,[eax];
+    // movzx eax, byte ptr [ecx+4]; pop ebp; ret
+    // One stack arg at [ebp+8], a 32-bit general read and an 8-bit movzx read;
+    // neither general read is recorded as a stack argument.
+    {
+        const AbiFacts facts = expect_v2_memory_ok(
+            "V2 memory getter target: one stack arg + rd32 + movzx byte",
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x08, 0x0F, 0xB6,
+             0x41, 0x04, 0x5D, 0xC3});
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX)));
+        CHECK(facts.normal_returns.size() == 1);
+        if (facts.normal_returns.size() == 1) {
+            CHECK(facts.normal_returns[0].ea == kBase + 13);
+        }
+        CHECK(facts.stack_arg_reads.size() == 1);
+        if (facts.stack_arg_reads.size() == 1) {
+            const StackArgRead& r0 = facts.stack_arg_reads[0];
+            CHECK(r0.ebp_relative);
+            CHECK(r0.ebp_disp == 8);
+            CHECK(r0.width_bits == 32);
+            CHECK(r0.address == 0);
+            CHECK(!r0.written_before_read);
+        }
+    }
+
     // Negative: memory writes are outside the V2 memory table.
     expect_v2_memory_failure("V2 memory general memory write",
                              {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x89, 0x08,
@@ -640,6 +682,10 @@ void test_v2_memory_facts() {
                              {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x8A, 0x08,
                               0x5D, 0xC3},
                              kCodeForm, kBase + 6);
+    expect_v2_memory_failure("V2 memory movzx word read",
+                             {0x55, 0x8B, 0xEC, 0x0F, 0xB7, 0x41, 0x04, 0x5D,
+                              0xC3},
+                             kCodeForm, kBase + 3);
     expect_v2_memory_failure("V2 memory segment read",
                              {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x64, 0x8B,
                               0x08, 0x5D, 0xC3},

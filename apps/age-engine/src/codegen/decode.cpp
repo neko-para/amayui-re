@@ -136,6 +136,7 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
         case ZYDIS_MNEMONIC_PUSH: return Op::Push;
         case ZYDIS_MNEMONIC_POP: return Op::Pop;
         case ZYDIS_MNEMONIC_MOV: return Op::Mov;
+        case ZYDIS_MNEMONIC_MOVZX: return Op::Movzx;
         case ZYDIS_MNEMONIC_ADD: return Op::Add;
         case ZYDIS_MNEMONIC_SUB: return Op::Sub;
         case ZYDIS_MNEMONIC_AND: return Op::And;

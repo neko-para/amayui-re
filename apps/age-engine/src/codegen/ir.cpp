@@ -13,6 +13,7 @@ const char* op_name(Op op) noexcept {
         case Op::Jmp: return "jmp";
         case Op::Jcc: return "jcc";
         case Op::Mov: return "mov";
+        case Op::Movzx: return "movzx";
         case Op::Add: return "add";
         case Op::Sub: return "sub";
         case Op::And: return "and";

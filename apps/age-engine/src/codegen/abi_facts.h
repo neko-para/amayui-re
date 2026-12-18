@@ -48,11 +48,14 @@ enum class AbiFactsScope : u8 {
     // This is NOT a general EBP frame analysis and NOT a 05 FramePlan.
     V2SimpleFrameLeaf,
     // Probe-only V2 memory simple frame: the same standard EBP frame and
-    // stack-argument reads, plus read-only 32-bit general guest memory reads
+    // stack-argument reads (one [ebp+8] or two [ebp+8]/[ebp+0Ch] slots),
+    // plus read-only general guest memory reads: 32-bit
     // (mov r32,[base+disp] and add/sub/and/or/xor r32,[base+disp] with a
-    // non-frame base GPR, no index). No div, no memory writes, no branches/
-    // calls, no locals/LEA/address-taking, no 05 FramePlan. This is a narrow
-    // probe-only extension, NOT general guest memory or a complete 03 S2/S3.
+    // non-frame base GPR, no index) and 8-bit
+    // (movzx r32, byte ptr [base+disp] with the same base shape). No div, no
+    // memory writes, no branches/calls, no locals/LEA/address-taking, no 05
+    // FramePlan. This is a narrow probe-only extension, NOT general guest
+    // memory or a complete 03 S2/S3.
     V2MemoryLeaf,
 };
 
@@ -221,14 +224,15 @@ bool analyze_v2_simple_frame_facts(std::span<const u8> code,
 // Probe-only V2 memory simple-frame facts (a distinct closed scope).
 //
 // Same standard EBP frame, stack-argument slots and write restriction as
-// analyze_v2_simple_frame_facts, plus read-only 32-bit general guest memory
-// reads through classify_v2_memory: `mov r32,[base+disp]` and
-// `add/sub/and/or/xor r32,[base+disp]` where base is a non-frame 32-bit GPR,
-// there is no index, the address width is 32 bits and the element width is
-// 32 bits. A [base+disp] read is NOT a stack argument: only the closed
-// [ebp+positive] slots are recorded in stack_arg_reads. The base GPR is
-// recorded as a read (entry_live_in if not yet written); the destination is
-// recorded as written. div is rejected in this scope (the V2 simple-frame
+// analyze_v2_simple_frame_facts, plus read-only general guest memory reads
+// through classify_v2_memory: 32-bit `mov r32,[base+disp]` and
+// `add/sub/and/or/xor r32,[base+disp]`, and the 8-bit zero-extension form
+// `movzx r32, byte ptr [base+disp]`, where base is a non-frame 32-bit GPR,
+// there is no index, and the address width is 32 bits. A [base+disp] read is
+// NOT a stack argument: only the closed [ebp+positive] slots are recorded in
+// stack_arg_reads (one [ebp+8] slot or both [ebp+8]/[ebp+0Ch]). The base GPR
+// is recorded as a read (entry_live_in if not yet written); the destination
+// is recorded as written. div is rejected in this scope (the V2 simple-frame
 // scope owns div); memory writes, locals, indexed/segment/narrow forms,
 // branches/calls and FP/SSE/MMX are rejected. General memory reads are
 // accepted but are not represented as a separate fact field in this subset

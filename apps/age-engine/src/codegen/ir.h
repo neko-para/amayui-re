@@ -183,6 +183,9 @@ enum class Op : u8 {
 
     // Value / flags.
     Mov,
+    // movzx r32, r/m8 / r/m16 zero-extension (V2 memory accepts only
+    // r32, byte ptr [base+disp]; V1 and V2 simple-frame reject it).
+    Movzx,
     Add,
     Sub,
     And,

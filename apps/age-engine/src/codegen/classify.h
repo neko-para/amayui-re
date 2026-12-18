@@ -65,17 +65,18 @@ ClassifyResult classify_v2_simple_frame(const DecodedInsn& insn,
 // Probe-only V2 memory simple-frame closed table (a distinct scope; V1 and
 // V2 simple-frame behavior are unchanged). It accepts the standard EBP frame
 // and 32-bit GPR mov/add/sub/and/or/xor, nop, the V2 simple-frame stack
-// argument reads mov r32,[ebp+positive], and 32-bit general guest memory
-// reads of the form [base+disp] where base is a non-frame 32-bit GPR, there
-// is no index register, the address width is 32 bits, and the element width
-// is 32 bits. Both an r32 destination read (mov r32,[base+disp]) and a memory
-// source in add/sub/and/or/xor (e.g. sub r32,[base+disp]) are accepted.
-// Memory reads are read-only: there are no memory writes, no div (the simple
-// frame handles div), no locals/LEA/address-taking, no branches/calls/CFG,
-// and no FP/SSE/MMX/x87/EH. Explicit prefixes are rejected before the
-// normalized memory shape is examined. [base+disp] is not a stack argument
-// and is never recorded as one. Everything else is a Diagnostic, never a
-// no-op.
+// argument reads mov r32,[ebp+positive], 32-bit general guest memory reads
+// of the form [base+disp] where base is a non-frame 32-bit GPR, there is no
+// index register, the address width is 32 bits, and the element width is 32
+// bits, and byte zero-extension reads `movzx r32, byte ptr [base+disp]` with
+// the same base/index/address-width shape. Both an r32 destination read
+// (mov r32,[base+disp]) and a memory source in add/sub/and/or/xor (e.g.
+// sub r32,[base+disp]) are accepted. Memory reads are read-only: there are no
+// memory writes, no div (the simple frame handles div), no locals/LEA/
+// address-taking, no branches/calls/CFG, and no FP/SSE/MMX/x87/EH. Explicit
+// prefixes are rejected before the normalized memory shape is examined.
+// [base+disp] is not a stack argument and is never recorded as one.
+// Everything else is a Diagnostic, never a no-op.
 ClassifyResult classify_v2_memory(const DecodedInsn& insn,
                                   std::string module = {},
                                   std::optional<guest_ea> fn_ea = std::nullopt);
@@ -97,5 +98,13 @@ bool v2_simple_frame_arg_slot(const Operand& operand, u32* ebp_disp = nullptr);
 // prefixes and non-frame uses before applying it. It deliberately excludes
 // ESP/EBP bases so EBP-relative stack arguments stay stack-argument reads.
 bool v2_memory_read_operand(const Operand& operand, u32* disp = nullptr);
+
+// True iff `operand` is the V2 memory-scope byte guest memory read used by
+// `movzx r32, byte ptr [base+disp]`: same non-frame 32-bit base, no index,
+// 32-bit address width and signed 32-bit displacement as
+// v2_memory_read_operand, but with an 8-bit element width. `disp` (when
+// non-null) receives the same u32-normalized displacement. This is the
+// read-only zero-extension source shape; it never becomes a stack argument.
+bool v2_memory_read8_operand(const Operand& operand, u32* disp = nullptr);
 
 }  // namespace age::engine::codegen

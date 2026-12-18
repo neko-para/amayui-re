@@ -103,6 +103,14 @@ abi::GuestAbi v2_abi() {
     return abi;
 }
 
+abi::GuestAbi v2_memory_one_abi() {
+    abi::GuestAbi abi = v2_abi();
+    abi.params_count = 1;
+    abi.params.resize(1);
+    abi.writes = abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX);
+    return abi;
+}
+
 abi::FunctionEntry make_entry(guest_ea ea, std::size_t code_size,
                               const abi::GuestAbi& abi) {
     abi::FunctionEntry entry;
@@ -1347,6 +1355,14 @@ void test_v2_simple_frame_codegen() {
                           {0x55, 0x89, 0xE5, 0x89, 0x45, 0x08, 0x5D, 0xC3},
                           kEa, kCodeEsp, kEa + 3);
     }
+    // Negative: byte movzx belongs only to the V2 memory scope.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 9, v2_abi());
+        expect_failure_v2("V2 simple frame movzx", entry,
+                          {0x55, 0x8B, 0xEC, 0x0F, 0xB6, 0x41, 0x04, 0x5D,
+                           0xC3},
+                          kEa, kCodeForm, kEa + 3);
+    }
     // Negative: div with a defined but non-zero EDX high half.
     {
         const abi::FunctionEntry entry = make_entry(kEa, 16, v2_abi());
@@ -1501,6 +1517,79 @@ void test_v2_memory_codegen() {
               std::string::npos);
     }
 
+    // Positive: the real getter target 0x4D7090 sequence (synthetic EA):
+    // push ebp; mov ebp,esp; mov eax,[ebp+8]; mov ecx,[eax];
+    // movzx eax, byte ptr [ecx+4]; pop ebp; ret
+    // One host u32 parameter; the 32-bit read uses rd32 and the movzx byte
+    // read uses rd8 with an explicit u32 zero extension.
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 14, v2_memory_one_abi());
+        const LeafCodegenResult result = expect_ok_v2_memory(
+            "V2 memory getter target sequence", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x08, 0x0F, 0xB6,
+             0x41, 0x04, 0x5D, 0xC3},
+            kEa);
+        CHECK(result.symbol == "age::engine::generated::lift_fn_3_00401000");
+        CHECK(result.declaration ==
+              "u32 lift_fn_3_00401000(u32 a0);");
+        const std::string expected =
+            "// guest fn 0x00401000 (probe-only V2 memory simple-frame leaf; "
+            "host params from stack args; guest memory reads via "
+            "age::engine::mem::rd32/rd8; no guest stack)\n"
+            "u32 lift_fn_3_00401000(u32 a0) {\n"
+            "    const u32 v0 = a0;\n"
+            "    const u32 v1 = age::engine::mem::rd32(v0);\n"
+            "    const u32 v2 = (v1 + 0x00000004u);\n"
+            "    const u32 v3 = static_cast<u32>(age::engine::mem::rd8(v2));\n"
+            "    return v3;\n"
+            "}";
+        CHECK(result.definition == expected);
+        CHECK(result.definition.find("ebp") == std::string::npos);
+        CHECK(result.definition.find("esp") == std::string::npos);
+        CHECK(result.definition.find("a1") == std::string::npos);
+        CHECK(result.definition.find("age::engine::mem::rd8(") !=
+              std::string::npos);
+        CHECK(result.definition.find("age::engine::mem::rd32(") !=
+              std::string::npos);
+        CHECK(result.definition.find("flags") == std::string::npos);
+
+        // Determinism.
+        LeafCodegenResult second;
+        Diagnostic diagnostic;
+        const std::vector<u8> bytes = {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08,
+                                       0x8B, 0x08, 0x0F, 0xB6, 0x41, 0x04,
+                                       0x5D, 0xC3};
+        CHECK(codegen::generate_v2_memory_function(
+            entry, std::span<const u8>(bytes.data(), bytes.size()), kEa,
+            &second, &diagnostic));
+        CHECK(second.symbol == result.symbol);
+        CHECK(second.declaration == result.declaration);
+        CHECK(second.definition == result.definition);
+    }
+
+    // Positive: movzx with a zero displacement and no 32-bit general read;
+    // only rd8 is mentioned in the generated comment.
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 11, v2_memory_one_abi());
+        const LeafCodegenResult result = expect_ok_v2_memory(
+            "V2 memory movzx byte [base]", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x0F, 0xB6, 0x00, 0x5D,
+             0xC3},
+            kEa);
+        const std::string expected =
+            "// guest fn 0x00401000 (probe-only V2 memory simple-frame leaf; "
+            "host params from stack args; guest memory reads via "
+            "age::engine::mem::rd8; no guest stack)\n"
+            "u32 lift_fn_3_00401000(u32 a0) {\n"
+            "    const u32 v0 = a0;\n"
+            "    const u32 v1 = static_cast<u32>(age::engine::mem::rd8(v0));\n"
+            "    return v1;\n"
+            "}";
+        CHECK(result.definition == expected);
+    }
+
     // Negative: the V2 memory scope has no div, memory writes, branches,
     // calls, indexed/narrow reads, or writes outside EAX/ECX/EDX.
     {
@@ -1545,6 +1634,22 @@ void test_v2_memory_codegen() {
                                  {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x8A,
                                   0x08, 0x5D, 0xC3},
                                  kEa, kCodeForm, kEa + 6);
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 9, v2_memory_one_abi());
+        expect_failure_v2_memory(
+            "V2 memory movzx word read", entry,
+            {0x55, 0x8B, 0xEC, 0x0F, 0xB7, 0x41, 0x04, 0x5D, 0xC3}, kEa,
+            kCodeForm, kEa + 3);
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 8, v2_memory_one_abi());
+        expect_failure_v2_memory(
+            "V2 memory movzx into EBX", entry,
+            {0x55, 0x8B, 0xEC, 0x0F, 0xB6, 0x18, 0x5D, 0xC3}, kEa,
+            kCodeForm, kEa + 3);
     }
     {
         const abi::FunctionEntry entry = make_entry(kEa, 8, v2_abi());

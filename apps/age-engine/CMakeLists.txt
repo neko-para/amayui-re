@@ -29,8 +29,9 @@ if(EXISTS "${AGE_ENGINE_REAL_AGE_PATH}")
 else()
     set(AGE_ENGINE_REAL_AGE_PRESENT FALSE)
     message(STATUS "age-engine: real AGE asset not found at ${AGE_ENGINE_REAL_AGE_PATH}; "
-                   "skipping the probe-only real V1/V2/V2-memory generator/target/CTest "
-                   "targets and the real-AGE image-map probe/target/CTest")
+                   "skipping the probe-only real V1/V2/V2-memory/V2-getter "
+                   "generator/target/CTest targets and the real-AGE image-map "
+                   "probe/target/CTest")
 endif()
 
 # FP contract (design 12 §3.4.2 / B7): no fast-math, no FMA contraction.
@@ -421,6 +422,59 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     set_target_properties(age_engine_v2_real_memory_probe PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
+
+    # Probe-only real-AGE V2 memory getter generator. Targets the parent-
+    # selected real function EA 0x4D7090 through a probe-only root seed
+    # (module/owner 1, OtherAddressTaken as a placeholder only; the target has
+    # direct-call evidence at .text:0x4D7650 and is NOT address-taken): 03 V2
+    # memory facts -> 02 V2 memory ABI inference (1xI32 stack param) -> 03 V2
+    # memory codegen. It writes only v2_getter_leaf.{h,cpp} under
+    # ${CMAKE_BINARY_DIR}/gen/v2_getter. The generated host function takes one
+    # u32 stack parameter, reads the 32-bit pointer via rd32 and the movzx byte
+    # via rd8 from header-only src/core/mem_helper.h, and does not link the
+    # generator/decoder into the host probe.
+    add_executable(age_engine_v2_real_getter_probe_gen
+        tools/v2_real_getter_probe_generator.cpp
+    )
+    target_link_libraries(age_engine_v2_real_getter_probe_gen PRIVATE age_engine_gen)
+    set_target_properties(age_engine_v2_real_getter_probe_gen PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    set(AGE_ENGINE_V2_GETTER_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_getter")
+    set(AGE_ENGINE_V2_GETTER_HEADER "${AGE_ENGINE_V2_GETTER_GEN_DIR}/v2_getter_leaf.h")
+    set(AGE_ENGINE_V2_GETTER_SOURCE "${AGE_ENGINE_V2_GETTER_GEN_DIR}/v2_getter_leaf.cpp")
+    add_custom_command(
+        OUTPUT "${AGE_ENGINE_V2_GETTER_HEADER}" "${AGE_ENGINE_V2_GETTER_SOURCE}"
+        COMMAND $<TARGET_FILE:age_engine_v2_real_getter_probe_gen>
+                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_GETTER_GEN_DIR}"
+        DEPENDS age_engine_v2_real_getter_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
+        COMMENT "Generating real-AGE V2 memory getter probe header/source"
+        VERBATIM
+    )
+    add_custom_target(age_engine_v2_real_getter_probe_gen_files
+        DEPENDS "${AGE_ENGINE_V2_GETTER_HEADER}" "${AGE_ENGINE_V2_GETTER_SOURCE}"
+    )
+
+    # Host-compiled real-AGE V2 memory getter probe: compiles the generated
+    # source, initializes the 04 Arena, commits a real guest page, binds the
+    # mem helper base, prepares a0 -> [a0] -> block and the block+4 byte, then
+    # calls lift_fn_1_004d7090(a0). It links age_engine_core (Arena); it does
+    # not link age_engine_gen or Zydis.
+    add_executable(age_engine_v2_real_getter_probe
+        tests/v2_real_getter_probe.cpp
+        "${AGE_ENGINE_V2_GETTER_HEADER}"
+        "${AGE_ENGINE_V2_GETTER_SOURCE}"
+    )
+    add_dependencies(age_engine_v2_real_getter_probe age_engine_v2_real_getter_probe_gen_files)
+    target_include_directories(age_engine_v2_real_getter_probe PRIVATE
+        "${AGE_ENGINE_V2_GETTER_GEN_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_link_libraries(age_engine_v2_real_getter_probe PRIVATE age_engine_core)
+    set_target_properties(age_engine_v2_real_getter_probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
 endif()
 
 set(AGE_ENGINE_V1_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v1")
@@ -479,6 +533,7 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-v1-real-leaf COMMAND $<TARGET_FILE:age_engine_v1_real_leaf_probe>)
     add_test(NAME age-engine-v2-real-leaf COMMAND $<TARGET_FILE:age_engine_v2_real_leaf_probe>)
     add_test(NAME age-engine-v2-real-memory COMMAND $<TARGET_FILE:age_engine_v2_real_memory_probe>)
+    add_test(NAME age-engine-v2-real-getter COMMAND $<TARGET_FILE:age_engine_v2_real_getter_probe>)
     add_test(NAME age-engine-image-map-real
              COMMAND $<TARGET_FILE:age_engine_image_map_real_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")

@@ -317,12 +317,16 @@ bool v2_arg_slot_operand(const Operand& operand, u32* out_disp) {
     return true;
 }
 
-// V2 memory-scope general 32-bit guest memory read: [base+disp] with a
-// non-frame 32-bit GPR base, no index register, 32-bit address width, and a
-// signed 32-bit displacement (0 when absent). The displacement is returned
-// normalized as a u32 so generated code does 32-bit wrapping EA arithmetic.
-bool v2_memory_read_operand_impl(const Operand& operand, u32* out_disp) {
-    if (operand.kind != OperandKind::Mem || operand.width_bits != 32) {
+// V2 memory-scope general guest memory read: [base+disp] with a non-frame
+// 32-bit GPR base, no index register, 32-bit address width, a signed 32-bit
+// displacement (0 when absent), and the requested element width (32 for
+// mov/arithmetic, 8 for the byte-only movzx form). The displacement is
+// returned normalized as a u32 so generated code does 32-bit wrapping EA
+// arithmetic.
+bool v2_memory_read_operand_width(const Operand& operand, u32* out_disp,
+                                  u8 element_width_bits) {
+    if (operand.kind != OperandKind::Mem ||
+        operand.width_bits != element_width_bits) {
         return false;
     }
     const MemOperand& mem = operand.mem;
@@ -347,6 +351,14 @@ bool v2_memory_read_operand_impl(const Operand& operand, u32* out_disp) {
         *out_disp = static_cast<u32>(static_cast<std::int32_t>(disp));
     }
     return true;
+}
+
+bool v2_memory_read_operand_impl(const Operand& operand, u32* out_disp) {
+    return v2_memory_read_operand_width(operand, out_disp, 32);
+}
+
+bool v2_memory_read8_operand_impl(const Operand& operand, u32* out_disp) {
+    return v2_memory_read_operand_width(operand, out_disp, 8);
 }
 
 // V2 memory uses: mov r32,[ebp+arg] and div [ebp+arg] only. A memory write
@@ -510,6 +522,12 @@ ClassifyResult classify_v1(const DecodedInsn& insn, std::string module,
                            "forms and other operand kinds are rejected",
                            std::move(module), fn_ea);
         }
+
+        case Op::Movzx:
+            return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                           "movzx is outside the V1 table (only the V2 memory "
+                           "scope accepts movzx r32, byte ptr [base+disp])",
+                           std::move(module), fn_ea);
 
         case Op::Div:
             return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
@@ -853,6 +871,43 @@ ClassifyResult classify_v2_impl(const DecodedInsn& insn, std::string module,
                            std::move(module), fn_ea);
         }
 
+        case Op::Movzx: {
+            if (!memory_scope) {
+                return failure(insn, kDiagCodeFormUnsupported,
+                               form_summary(insn),
+                               "V2 simple frame does not support movzx; the "
+                               "byte movzx form belongs only to the V2 memory "
+                               "scope",
+                               std::move(module), fn_ea);
+            }
+            if (insn.operand_count != 2) {
+                return failure(insn, kDiagCodeFormUnsupported,
+                               form_summary(insn),
+                               "V2 memory movzx requires exactly two operands",
+                               std::move(module), fn_ea);
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!is_v2_writable_value_gpr(dst)) {
+                return failure(insn, kDiagCodeFormUnsupported,
+                               form_summary(insn),
+                               "V2 memory movzx destination must be a 32-bit "
+                               "EAX/ECX/EDX GPR",
+                               std::move(module), fn_ea);
+            }
+            if (src.kind != OperandKind::Mem ||
+                !v2_memory_read8_operand_impl(src, nullptr)) {
+                return failure(
+                    insn, kDiagCodeFormUnsupported, form_summary(insn),
+                    "V2 memory only allows movzx r32, byte ptr [base+disp] "
+                    "with a non-frame 32-bit base and no index; other movzx "
+                    "element widths, register sources and other bases are "
+                    "rejected",
+                    std::move(module), fn_ea);
+            }
+            return success(InsnRole::Direct, StructuralKind::None);
+        }
+
         case Op::Add:
         case Op::Sub:
         case Op::And:
@@ -1004,6 +1059,10 @@ ClassifyResult classify_v2_impl(const DecodedInsn& insn, std::string module,
 
 bool v2_memory_read_operand(const Operand& operand, u32* disp) {
     return v2_memory_read_operand_impl(operand, disp);
+}
+
+bool v2_memory_read8_operand(const Operand& operand, u32* disp) {
+    return v2_memory_read8_operand_impl(operand, disp);
 }
 
 ClassifyResult classify_v2_simple_frame(const DecodedInsn& insn,

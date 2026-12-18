@@ -762,7 +762,8 @@ abi::GuestAbi infer_v2_ok(const char* label, const codegen::AbiFacts& facts,
     return out;
 }
 
-void expect_v2_abi(const abi::GuestAbi& abi, const abi::RegSet& writes) {
+void expect_v2_abi_n(const abi::GuestAbi& abi, const abi::RegSet& writes,
+                     std::size_t expected_params) {
     CHECK(abi.id == abi::kUnknownAbi);
     CHECK(abi.arg_area_mode == abi::ArgAreaMode::Direct);
     CHECK(abi.this_loc.kind == abi::Location::Kind::None);
@@ -770,8 +771,8 @@ void expect_v2_abi(const abi::GuestAbi& abi, const abi::RegSet& writes) {
     CHECK(abi.this_loc.reg_hi == abi::Reg::NONE);
     CHECK(abi.this_loc.reg_width == 32);
     CHECK(abi.this_unused);
-    CHECK(abi.params_count == 2);
-    CHECK(abi.params.size() == 2);
+    CHECK(abi.params_count == expected_params);
+    CHECK(abi.params.size() == expected_params);
     for (std::size_t i = 0; i < abi.params.size(); ++i) {
         const abi::GuestParam& p = abi.params[i];
         CHECK(p.index == i);
@@ -795,6 +796,10 @@ void expect_v2_abi(const abi::GuestAbi& abi, const abi::RegSet& writes) {
     CHECK(abi.cleanup.unique_ret);
     CHECK(abi.cleanup.normal_ret_count == 1);
     CHECK(abi.writes == writes);
+}
+
+void expect_v2_abi(const abi::GuestAbi& abi, const abi::RegSet& writes) {
+    expect_v2_abi_n(abi, writes, 2);
 }
 
 Diagnostic expect_infer_v2_failure(const char* label,
@@ -984,11 +989,48 @@ void test_v2_memory_inference() {
             "V2 memory inference entry live-in", live, kBase,
             "facts_entry_live_in");
     }
+    // One stack argument: the real getter target shape. One [ebp+8] read
+    // yields one I32 stack param at Stack(0); the general 32-bit and byte
+    // movzx reads do not change the ABI.
     {
-        codegen::AbiFacts wrong = facts;
-        wrong.stack_arg_reads.resize(1);
+        const codegen::AbiFacts getter_facts = analyze_v2_memory_ok(
+            "V2 memory getter target",
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x08, 0x0F, 0xB6,
+             0x41, 0x04, 0x5D, 0xC3});
+        CHECK(getter_facts.scope == codegen::AbiFactsScope::V2MemoryLeaf);
+        CHECK(getter_facts.entry_live_in.mask() == 0);
+        CHECK(getter_facts.stack_arg_reads.size() == 1);
+        if (getter_facts.stack_arg_reads.size() == 1) {
+            CHECK(getter_facts.stack_arg_reads[0].ebp_disp == 8);
+            CHECK(getter_facts.stack_arg_reads[0].width_bits == 32);
+        }
+        CHECK(getter_facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX)));
+        const abi::GuestAbi getter_abi =
+            infer_v2_memory_ok("V2 memory getter one stack param",
+                               getter_facts);
+        expect_v2_abi_n(getter_abi,
+                        abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX),
+                        1);
+    }
+    // A lone [ebp+0Ch] read is not a one-parameter cdecl shape.
+    {
+        const codegen::AbiFacts lone_arg1 = analyze_v2_memory_ok(
+            "V2 memory lone [ebp+0Ch]",
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x0C, 0x5D, 0xC3});
+        CHECK(lone_arg1.stack_arg_reads.size() == 1);
         expect_infer_v2_memory_failure(
-            "V2 memory inference one stack arg", wrong, kBase,
+            "V2 memory inference lone arg1", lone_arg1, kBase,
+            "facts_stack_arg_slots");
+    }
+    // More than two stack-argument reads is outside the closed V2 memory
+    // shape (03 facts would not produce this, but hand-built facts must not
+    // become an invented ABI).
+    {
+        codegen::AbiFacts too_many = facts;
+        too_many.stack_arg_reads.push_back(too_many.stack_arg_reads[0]);
+        expect_infer_v2_memory_failure(
+            "V2 memory inference three stack args", too_many, kBase,
             "facts_stack_arg_reads");
     }
 }

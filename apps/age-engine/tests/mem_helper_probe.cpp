@@ -1,12 +1,12 @@
 // Module 04 S5 minimal mem helper probe: the probe-only unchecked
-// age::engine::mem::rd32 helper and the global arena-base binding.
+// age::engine::mem::rd8/rd32 helpers and the global arena-base binding.
 //
 // This checks only the minimal 04 S5 increment used by V2 memory codegen:
 // Arena::init -> fixed reserve/commit of guest pages -> set_base ->
-// mem::rd32. Expected values are hand-written (x86 little-endian 32-bit
+// mem::rd8/rd32. Expected values are hand-written (x86 little-endian 8/32-bit
 // loads) and come from the Intel SDM and src/core/mem_helper.h, never from
-// the old emulator/AOT or a .lst. The helper is intentionally unchecked: this
-// probe does not test fault/page-state behavior (module 07 is later).
+// the old emulator/AOT or a .lst. The helpers are intentionally unchecked:
+// this probe does not test fault/page-state behavior (module 07 is later).
 
 #include "core/mem_helper.h"
 #include "memory/arena.h"
@@ -75,6 +75,12 @@ void write_bytes(mem::Arena* arena, u32 ea, const unsigned char* bytes,
     std::memcpy(arena->host(ea), bytes, count);
 }
 
+const unsigned char kZeroBytes[1] = {0x00};
+const unsigned char kAlignedByte[1] = {0xAB};
+const unsigned char kHighBitByte[1] = {0x80};
+const unsigned char kLastByte[1] = {0xFF};
+const unsigned char kAdjacentBytes[4] = {0x01, 0x02, 0x80, 0x04};
+
 }  // namespace
 
 int main() {
@@ -134,6 +140,31 @@ int main() {
     CHECK(mem::rd32(kHighBase + static_cast<u32>(kHighSize) - 4u) ==
           0xCAFEBABEu);
 
+    // rd8: zero byte, aligned byte, high-bit byte and adjacent bytes. The
+    // high-bit byte 0x80 must come back as the u8 0x80 (zero-extended, not
+    // sign-extended to 0xFFFFFF80).
+    write_bytes(&arena, kLowBase + 0x30u, kZeroBytes, sizeof(kZeroBytes));
+    CHECK(mem::rd8(kLowBase + 0x30u) == 0u);
+    write_bytes(&arena, kLowBase + 0x31u, kAlignedByte, sizeof(kAlignedByte));
+    CHECK(mem::rd8(kLowBase + 0x31u) == 0xABu);
+    write_bytes(&arena, kLowBase + 0x32u, kHighBitByte, sizeof(kHighBitByte));
+    CHECK(mem::rd8(kLowBase + 0x32u) == 0x80u);
+    write_bytes(&arena, kLowBase + 0x40u, kAdjacentBytes,
+                sizeof(kAdjacentBytes));
+    CHECK(mem::rd8(kLowBase + 0x40u) == 0x01u);
+    CHECK(mem::rd8(kLowBase + 0x41u) == 0x02u);
+    CHECK(mem::rd8(kLowBase + 0x42u) == 0x80u);
+    CHECK(mem::rd8(kLowBase + 0x43u) == 0x04u);
+
+    // rd8 boundary: the last byte of the low region and the last byte below
+    // the user limit 0x80000000.
+    write_bytes(&arena, kLowBase + static_cast<u32>(kLowSize) - 1u,
+                kLastByte, sizeof(kLastByte));
+    CHECK(mem::rd8(kLowBase + static_cast<u32>(kLowSize) - 1u) == 0xFFu);
+    write_bytes(&arena, kHighBase + static_cast<u32>(kHighSize) - 1u,
+                kLastByte, sizeof(kLastByte));
+    CHECK(mem::rd8(kHighBase + static_cast<u32>(kHighSize) - 1u) == 0xFFu);
+
     // The helper's host mapping is base + zero-extended guest EA, matching
     // Arena::host for the same EA.
     CHECK(mem::host(kLowBase + 0x10u) == arena.host(kLowBase + 0x10u));
@@ -141,8 +172,9 @@ int main() {
           arena.host(kHighBase + static_cast<u32>(kHighSize) - 4u));
 
     std::printf(
-        "mem helper probe: %d checks, %d failures (rd32 zero/aligned/unaligned/"
-        "large/page+user-limit boundary; base=0x%llx)\n",
+        "mem helper probe: %d checks, %d failures (rd8 zero/aligned/high-bit/"
+        "adjacent/page+user-limit boundary; rd32 zero/aligned/unaligned/large/"
+        "page+user-limit boundary; base=0x%llx)\n",
         g_checks, g_failures,
         static_cast<unsigned long long>(arena.base()));
     return g_failures == 0 ? 0 : 1;

@@ -243,7 +243,7 @@ bool validate_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
 // Validate the caller-supplied V2 simple-frame ABI. No field is inferred from
 // the function body, name, or EA.
 bool validate_v2_abi(const FunctionEntry& entry, const char* scope_name,
-                     Diagnostic* diagnostic) {
+                     bool allow_single_param, Diagnostic* diagnostic) {
     const std::string v2_scope = scope_name;
     const GuestAbi& abi = entry.abi;
     const guest_ea fn_ea = entry.ea;
@@ -285,12 +285,20 @@ bool validate_v2_abi(const FunctionEntry& entry, const char* scope_name,
                         "location",
                         fn_ea, std::nullopt, std::nullopt));
     }
-    if (abi.params_count != 2 || abi.params.size() != 2) {
+    const bool param_count_ok =
+        allow_single_param
+            ? (abi.params.size() == 1 || abi.params.size() == 2)
+            : abi.params.size() == 2;
+    if (abi.params_count != abi.params.size() || !param_count_ok) {
         return fail(diagnostic,
                     make_diagnostic(
                         kDiagCodeAbiMissing, form,
-                        v2_scope + " requires exactly two I32 stack "
-                        "parameters; got params_count=" +
+                        v2_scope +
+                            (allow_single_param
+                                 ? " requires one or two I32 stack parameters; "
+                                   "got params_count="
+                                 : " requires exactly two I32 stack "
+                                   "parameters; got params_count=") +
                             std::to_string(abi.params_count) + " with " +
                             std::to_string(abi.params.size()) +
                             " declared parameter(s)",
@@ -792,7 +800,7 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
     if (!validate_range(entry, code, code_base, scope_name, diagnostic)) {
         return false;
     }
-    if (!validate_v2_abi(entry, scope_name, diagnostic)) {
+    if (!validate_v2_abi(entry, scope_name, memory_scope, diagnostic)) {
         return false;
     }
 
@@ -828,6 +836,8 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
     std::array<bool, kGprCount> known_zero{};
     std::vector<std::string> body_lines;
     u32 next_value = 0;
+    bool used_rd32 = false;
+    bool used_rd8 = false;
 
     auto emit_value = [&](std::string expression) -> std::string {
         std::string name = "v" + std::to_string(next_value++);
@@ -984,10 +994,17 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
                     std::string definition;
                     definition += "// guest fn " + format_ea(entry.ea);
                     if (memory_scope) {
+                        std::string read_helpers =
+                            "age::engine::mem::rd32";
+                        if (used_rd32 && used_rd8) {
+                            read_helpers = "age::engine::mem::rd32/rd8";
+                        } else if (used_rd8) {
+                            read_helpers = "age::engine::mem::rd8";
+                        }
                         definition +=
                             " (probe-only V2 memory simple-frame leaf; host "
-                            "params from stack args; guest memory reads via "
-                            "age::engine::mem::rd32; no guest stack)\n";
+                            "params from stack args; guest memory reads via " +
+                            read_helpers + "; no guest stack)\n";
                     } else {
                         definition +=
                             " (probe-only V2 simple-frame leaf; host params "
@@ -1102,6 +1119,35 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
             }
             *value_out =
                 emit_value("age::engine::mem::rd32(" + ea_value + ")");
+            used_rd32 = true;
+            return true;
+        };
+
+        // Emit an unchecked 8-bit guest memory read (movzx source) through
+        // the 04 helper, with an explicit u32 conversion for the x86 zero
+        // extension. The EA stays in the u32 guest domain.
+        auto read_memory_u8 = [&](const Operand& operand,
+                                  std::string* value_out) -> bool {
+            u32 disp = 0;
+            if (!v2_memory_read8_operand(operand, &disp)) {
+                return fail_at(
+                    kDiagCodeFormUnsupported, "v2_memory",
+                    std::string(scope_name) +
+                        " requires an 8-bit [base+disp] guest memory read "
+                        "with a non-frame base GPR and no index");
+            }
+            std::string base_value;
+            if (!read_gpr_value(operand.mem.base.index, &base_value)) {
+                return false;
+            }
+            std::string ea_value = base_value;
+            if (disp != 0u) {
+                ea_value = emit_value("(" + base_value + " + " +
+                                      format_u32_literal(disp) + ")");
+            }
+            *value_out = emit_value(
+                "static_cast<u32>(age::engine::mem::rd8(" + ea_value + "))");
+            used_rd8 = true;
             return true;
         };
 
@@ -1200,6 +1246,39 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
                         : "V2 mov accepts only r32,r32, r32,imm and "
                           "r32,[ebp+positive] stack-argument reads");
             }
+            regs[dst_index] = std::move(value_name);
+            offset += insn.length;
+            continue;
+        }
+
+        if (insn.op == Op::Movzx) {
+            if (!memory_scope) {
+                return fail_at(
+                    kDiagCodeFormUnsupported, "v2_movzx",
+                    "V2 simple frame does not support movzx; the byte movzx "
+                    "form belongs only to the V2 memory scope");
+            }
+            if (insn.operand_count != 2) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_movzx",
+                               "V2 memory movzx requires exactly two operands");
+            }
+            u8 dst_index = 0;
+            if (!require_value_dst(insn.operands[0], &dst_index)) {
+                return false;
+            }
+            const Operand& src = insn.operands[1];
+            if (src.kind != OperandKind::Mem ||
+                !v2_memory_read8_operand(src, nullptr)) {
+                return fail_at(
+                    kDiagCodeFormUnsupported, "v2_movzx",
+                    "V2 memory movzx only accepts movzx r32, byte ptr "
+                    "[base+disp] with a non-frame 32-bit base and no index");
+            }
+            std::string value_name;
+            if (!read_memory_u8(src, &value_name)) {
+                return false;
+            }
+            known_zero[dst_index] = false;
             regs[dst_index] = std::move(value_name);
             offset += insn.length;
             continue;

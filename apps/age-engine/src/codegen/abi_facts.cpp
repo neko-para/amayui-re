@@ -717,6 +717,41 @@ bool analyze_v2_impl(std::span<const u8> code, guest_ea code_base,
             continue;
         }
 
+        if (insn.op == Op::Movzx) {
+            if (!memory_scope) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_movzx",
+                               scope_name + " does not support movzx");
+            }
+            if (insn.operand_count != 2) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_movzx",
+                               scope_name +
+                                   " movzx requires exactly two operands");
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            u8 dst_index = 0;
+            if (!is_value_gpr32(dst, &dst_index)) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_movzx",
+                               scope_name +
+                                   " movzx destination must be a 32-bit "
+                                   "non-ESP/EBP GPR");
+            }
+            if (src.kind != OperandKind::Mem ||
+                !v2_memory_read8_operand(src, nullptr)) {
+                return fail_at(
+                    kDiagCodeFormUnsupported, "v2_movzx",
+                    "V2 memory movzx accepts only movzx r32, byte ptr "
+                    "[base+disp] with a non-frame 32-bit base and no index");
+            }
+            // Byte general memory read: the base GPR is a register read,
+            // never a stack argument.
+            read_gpr(src.mem.base.index);
+            write_gpr(dst_index);
+            known_zero[dst_index] = false;
+            offset += insn.length;
+            continue;
+        }
+
         if (insn.op == Op::Div) {
             if (memory_scope) {
                 return fail_at(kDiagCodeFormUnsupported, "v2_div",

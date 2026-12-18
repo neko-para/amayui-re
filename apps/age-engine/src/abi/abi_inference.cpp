@@ -191,8 +191,8 @@ namespace {
 bool infer_v2_impl(const codegen::AbiFacts& facts, guest_ea function_ea,
                    codegen::AbiFactsScope expected_scope,
                    const char* expected_scope_name,
-                   const char* function_name, GuestAbi* out,
-                   Diagnostic* diagnostic) {
+                   const char* function_name, bool allow_single_stack_arg,
+                   GuestAbi* out, Diagnostic* diagnostic) {
     if (out == nullptr) {
         return fail(diagnostic,
                     make_diagnostic(
@@ -259,15 +259,22 @@ bool infer_v2_impl(const codegen::AbiFacts& facts, guest_ea function_ea,
                     "parameters",
                 function_ea));
     }
-    if (facts.stack_arg_reads.size() != 2) {
+    const std::size_t stack_arg_count = facts.stack_arg_reads.size();
+    const bool count_ok =
+        allow_single_stack_arg ? (stack_arg_count == 1 || stack_arg_count == 2)
+                               : stack_arg_count == 2;
+    if (!count_ok) {
         return fail(
             diagnostic,
             make_diagnostic(
                 "facts_stack_arg_reads",
                 "AbiFacts.stack_arg_reads has " +
-                    std::to_string(facts.stack_arg_reads.size()) +
-                    " entr(y/ies); 02 V2 closed shape requires exactly two "
-                    "32-bit stack-argument reads",
+                    std::to_string(stack_arg_count) + " entr(y/ies); " +
+                    (allow_single_stack_arg
+                         ? "02 V2 memory inference requires one or two "
+                           "32-bit stack-argument reads"
+                         : "02 V2 closed shape requires exactly two 32-bit "
+                           "stack-argument reads"),
                 function_ea));
     }
     for (const codegen::StackArgRead& read : facts.stack_arg_reads) {
@@ -284,18 +291,32 @@ bool infer_v2_impl(const codegen::AbiFacts& facts, guest_ea function_ea,
                     function_ea));
         }
     }
-    // The two reads must be exactly [ebp+8] and [ebp+0Ch] in either order.
-    const bool first_is_arg0 = facts.stack_arg_reads[0].ebp_disp == 8 &&
-                               facts.stack_arg_reads[1].ebp_disp == 12;
-    const bool reversed = facts.stack_arg_reads[0].ebp_disp == 12 &&
-                          facts.stack_arg_reads[1].ebp_disp == 8;
-    if (!first_is_arg0 && !reversed) {
+    // Accepted slot sets: two reads at [ebp+8] and [ebp+0Ch] in either
+    // order (both scopes), or a single [ebp+8] read (V2 memory only). A lone
+    // [ebp+0Ch] read is not a 1-parameter cdecl shape and is rejected.
+    bool slots_ok = false;
+    if (stack_arg_count == 1) {
+        slots_ok = allow_single_stack_arg &&
+                   facts.stack_arg_reads[0].ebp_disp == 8;
+    } else {
+        const bool first_is_arg0 = facts.stack_arg_reads[0].ebp_disp == 8 &&
+                                   facts.stack_arg_reads[1].ebp_disp == 12;
+        const bool reversed = facts.stack_arg_reads[0].ebp_disp == 12 &&
+                              facts.stack_arg_reads[1].ebp_disp == 8;
+        slots_ok = first_is_arg0 || reversed;
+    }
+    if (!slots_ok) {
         return fail(
             diagnostic,
             make_diagnostic(
                 "facts_stack_arg_slots",
-                "AbiFacts.stack_arg_reads must be exactly [ebp+8] and "
-                "[ebp+0Ch]; the V2 closed shape does not infer other offsets",
+                allow_single_stack_arg
+                    ? "AbiFacts.stack_arg_reads must be [ebp+8] alone or "
+                      "exactly [ebp+8] and [ebp+0Ch]; the V2 memory closed "
+                      "shape does not infer other offsets"
+                    : "AbiFacts.stack_arg_reads must be exactly [ebp+8] and "
+                      "[ebp+0Ch]; the V2 closed shape does not infer other "
+                      "offsets",
                 function_ea));
     }
     if (facts.normal_returns.size() != 1) {
@@ -343,10 +364,11 @@ bool infer_v2_impl(const codegen::AbiFacts& facts, guest_ea function_ea,
     result.arg_area_mode = ArgAreaMode::Direct;
     result.this_loc = Location{};
     result.this_unused = true;
-    result.params_count = 2;
+    const u16 param_count = static_cast<u16>(stack_arg_count);
+    result.params_count = param_count;
     result.params.clear();
-    result.params.reserve(2);
-    for (u16 i = 0; i < 2; ++i) {
+    result.params.reserve(param_count);
+    for (u16 i = 0; i < param_count; ++i) {
         GuestParam param;
         param.index = i;
         param.cls = AbiClass::I32;
@@ -383,8 +405,8 @@ bool infer_v2_simple_frame_abi_from_facts(const codegen::AbiFacts& facts,
     return infer_v2_impl(facts, function_ea,
                          codegen::AbiFactsScope::V2SimpleFrameLeaf,
                          "V2SimpleFrameLeaf",
-                         "infer_v2_simple_frame_abi_from_facts", out,
-                         diagnostic);
+                         "infer_v2_simple_frame_abi_from_facts",
+                         /*allow_single_stack_arg=*/false, out, diagnostic);
 }
 
 bool infer_v2_memory_abi_from_facts(const codegen::AbiFacts& facts,
@@ -392,7 +414,8 @@ bool infer_v2_memory_abi_from_facts(const codegen::AbiFacts& facts,
                                     Diagnostic* diagnostic) {
     return infer_v2_impl(facts, function_ea,
                          codegen::AbiFactsScope::V2MemoryLeaf, "V2MemoryLeaf",
-                         "infer_v2_memory_abi_from_facts", out, diagnostic);
+                         "infer_v2_memory_abi_from_facts",
+                         /*allow_single_stack_arg=*/true, out, diagnostic);
 }
 
 }  // namespace age::engine::abi

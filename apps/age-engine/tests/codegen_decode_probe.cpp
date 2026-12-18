@@ -209,6 +209,25 @@ void test_structural() {
         }
     }
     {
+        auto insn = must_decode("movzx eax,byte ptr [ecx+4]",
+                                {0x0F, 0xB6, 0x41, 0x04});
+        CHECK(insn);
+        if (insn) {
+            CHECK(insn->op == Op::Movzx);
+            CHECK(insn->length == 4);
+            CHECK(insn->mnemonic == "movzx");
+            expect_reg(insn->operands[0], Gpr32::Eax, 32);
+            CHECK(insn->operands[1].kind == OperandKind::Mem);
+            CHECK(insn->operands[1].width_bits == 8);
+            CHECK(insn->operands[1].mem.has_base);
+            CHECK(insn->operands[1].mem.base == Reg::gpr32(Gpr32::Ecx));
+            CHECK(insn->operands[1].mem.has_disp);
+            CHECK(insn->operands[1].mem.disp == 4);
+            expect_classify_failure("movzx in V1", *insn,
+                                    "gen.form_unsupported");
+        }
+    }
+    {
         auto insn = must_decode("sub esp,8", {0x83, 0xEC, 0x08});
         CHECK(insn);
         if (insn) {
