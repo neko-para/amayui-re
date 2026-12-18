@@ -529,6 +529,12 @@ ClassifyResult classify_v1(const DecodedInsn& insn, std::string module,
                            "scope accepts movzx r32, byte ptr [base+disp])",
                            std::move(module), fn_ea);
 
+        case Op::Sar:
+            return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                           "sar is outside the V1 table (only the V3 CFG "
+                           "probe scope accepts sar r32, imm8)",
+                           std::move(module), fn_ea);
+
         case Op::Div:
             return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
                            "div is outside the V1 table (V2 simple-frame "
@@ -868,6 +874,14 @@ ClassifyResult classify_v2_impl(const DecodedInsn& insn, std::string module,
                                  "r32,[base+disp] guest memory reads"
                                : "V2 mov accepts only r32,r32, r32,imm and "
                                  "r32,[ebp+positive] stack-argument reads",
+                           std::move(module), fn_ea);
+        }
+
+        case Op::Sar: {
+            return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                           scope_name +
+                               " does not support sar; the V3 CFG probe scope "
+                               "owns it",
                            std::move(module), fn_ea);
         }
 

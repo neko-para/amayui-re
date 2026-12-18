@@ -345,6 +345,10 @@ bool eax_returns_zero(std::span<const u8> code, guest_ea code_base) {
                 }
                 case StructuralKind::RetImm:
                 case StructuralKind::None:
+                case StructuralKind::PushCalleeSaved:
+                case StructuralKind::PopCalleeSaved:
+                    // The V3-only callee-saved structures are outside the V1
+                    // set; classify_v1 never yields them. Kept exhaustive.
                     return false;
                 case StructuralKind::PushEbp:
                 case StructuralKind::PopEbp:

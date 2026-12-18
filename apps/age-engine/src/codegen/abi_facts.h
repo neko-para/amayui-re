@@ -32,6 +32,7 @@
 #include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
+#include "codegen/ir.h"
 
 namespace age::engine::codegen {
 
@@ -57,6 +58,15 @@ enum class AbiFactsScope : u8 {
     // FramePlan. This is a narrow probe-only extension, NOT general guest
     // memory or a complete 03 S2/S3.
     V2MemoryLeaf,
+    // Probe-only V3 CFG leaf: a standard EBP frame with three 32-bit
+    // EBP-relative stack-argument reads, callee-saved ESI/EDI guest
+    // save/restore, general read-only 32-bit and 8-bit guest memory reads,
+    // integer value/flags forms (mov/movzx/add/sub/and/or/xor/cmp/test/sar),
+    // direct in-function conditional/unconditional branches, loops, and
+    // multiple normal returns. No calls, memory writes, locals, LEA/address
+    // taking, FP/SSE/MMX, rep/lock/segment prefixes, EH or 05 FramePlan.
+    // This is a narrow probe-only CFG scope, NOT a complete 03 S2/S3.
+    V3CfgLeaf,
 };
 
 // Frame model facts. V1 only produces NoStackAccess/Unknown; V2 produces
@@ -108,6 +118,41 @@ struct StackArgRead {
     friend bool operator==(const StackArgRead&, const StackArgRead&) = default;
 };
 
+// A callee-saved guest register saved by `push` and restored by `pop` on
+// normal paths. V1/V2 leave saved_restored empty (not analyzed). In V3 the
+// save must happen before any write to the register, and the restored register
+// must not be used again; such registers are NOT listed in exit_writes.
+struct SavedRestored {
+    abi::Reg reg = abi::Reg::NONE;
+    guest_ea save_ea = 0;
+    std::vector<guest_ea> restore_eas;
+
+    friend bool operator==(const SavedRestored&, const SavedRestored&) = default;
+};
+
+// One V3 CFG basic block. begin/end are guest EAs (half-open); successors are
+// the EAs of successor block begins (all inside the function). V1/V2 leave
+// cfg_blocks empty (CFG not analyzed).
+struct CfgBlockFact {
+    guest_ea begin = 0;
+    guest_ea end = 0;
+    std::vector<guest_ea> successors;
+
+    friend bool operator==(const CfgBlockFact&, const CfgBlockFact&) = default;
+};
+
+// One V3 direct control-transfer instruction. conditional=false for a direct
+// jmp; cond is Cond::None for an unconditional branch. V1/V2 leave branches
+// empty.
+struct BranchFact {
+    guest_ea ea = 0;
+    guest_ea target = 0;
+    bool conditional = false;
+    Cond condition = Cond::None;
+
+    friend bool operator==(const BranchFact&, const BranchFact&) = default;
+};
+
 struct AbiFacts {
     AbiFactsScope scope = AbiFactsScope::Unanalyzed;
 
@@ -131,10 +176,21 @@ struct AbiFacts {
     // analyzed); false only for a pure value/nop + ret leaf.
     bool frame_unknown = true;
 
-    // Always empty in this slice; the structure is retained for 02.
+    // V1: always empty. V2/V3: EBP-relative stack-argument reads.
     std::vector<StackArgRead> stack_arg_reads;
-    // Always empty in this slice.
+    // V1/V2/V3: address-taken stack arguments/arg area (always empty in the
+    // closed scopes: no lea/address-taking is accepted).
     std::vector<guest_ea> arg_address_taken;
+
+    // V3 CFG facts; V1/V2 leave these empty/zero (CFG not analyzed).
+    std::vector<SavedRestored> saved_restored;
+    std::vector<CfgBlockFact> cfg_blocks;
+    std::vector<BranchFact> branches;
+    // Flags consumed by V3 direct jcc instructions (CF/ZF only in this
+    // closed scope) and flags defined by accepted integer forms. CFG not
+    // analyzed in V1/V2 => both 0.
+    FlagsMask flags_read = 0;
+    FlagsMask flags_written = 0;
 };
 
 // Analyze the raw guest bytes of one V1 straight-line leaf function.
@@ -247,5 +303,33 @@ bool analyze_v2_simple_frame_facts(std::span<const u8> code,
 bool analyze_v2_memory_facts(std::span<const u8> code, guest_ea code_base,
                              guest_ea function_ea, AbiFacts* out,
                              Diagnostic* diagnostic);
+
+// Probe-only V3 CFG leaf facts (a distinct closed scope).
+//
+// Accepts the standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp;
+// ret`), exactly three 32-bit EBP-relative stack-argument reads at
+// [ebp+8]/[ebp+0Ch]/[ebp+10h], callee-saved ESI/EDI guest save/restore
+// (`push esi/edi` before any write, `pop edi/esi` restoring them and no later
+// use), read-only general 32-bit and 8-bit guest memory reads, integer value
+// and flags forms (mov/movzx/add/sub/and/or/xor/cmp/test/sar), and direct
+// in-function jcc (B/Ae/E/Ne/Be/A only; flags CF/ZF) plus direct in-function
+// jmp. There are two normal returns (both plain ret with ret_imm 0), both
+// reachable. Calls, memory writes, locals/LEA/address-taking, other
+// structures, FP/SSE/MMX, rep/lock/segment prefixes, EH, out-of-range or
+// non-instruction branch targets, unreachable code, unknown jcc conditions and
+// unsupported forms are loud Diagnostics.
+//
+// On success: scope=V3CfgLeaf, stack_base_model=EbpFrame, frame_unknown=false,
+// entry_live_in empty (saved callee-saved pushes are saves, not incoming
+// parameter uses), exit_writes = EAX/ECX/EDX for the probe target (saved/
+// restored ESI/EDI excluded), normal_returns = the two ret sites,
+// stack_arg_reads = the three slots in first-read order, saved_restored =
+// ESI/EDI with their save/restore EAs, cfg_blocks/branches, and flags_read/
+// flags_written. The V3 CFG is built from direct branch targets inside the
+// function; every code byte must decode and every block must be reachable.
+// Failure leaves *out untouched; success leaves *diagnostic untouched.
+bool analyze_v3_cfg_facts(std::span<const u8> code, guest_ea code_base,
+                          guest_ea function_ea, AbiFacts* out,
+                          Diagnostic* diagnostic);
 
 }  // namespace age::engine::codegen

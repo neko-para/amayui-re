@@ -191,6 +191,9 @@ enum class Op : u8 {
     And,
     Or,
     Xor,
+    // Arithmetic right shift by an immediate (V3 CFG probe scope only;
+    // V1/V2 reject it).
+    Sar,
     Div,
     Cmp,
     Test,
@@ -254,6 +257,8 @@ enum class StructuralKind : u8 {
     Ret,
     RetImm,
     SubEspImm,      // sub esp, imm8/imm32 (standard frame allocation)
+    PushCalleeSaved, // push esi/edi (V3 CFG probe scope; guest save)
+    PopCalleeSaved,  // pop esi/edi (V3 CFG probe scope; guest restore)
 };
 
 enum class DecodeErrorKind : u8 {

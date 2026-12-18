@@ -12,8 +12,10 @@
 #include <utility>
 #include <vector>
 
+#include "codegen/abi_facts.h"
 #include "codegen/classify.h"
 #include "codegen/decode.h"
+#include "codegen/v3_cfg.h"
 
 namespace age::engine::codegen {
 namespace {
@@ -1424,6 +1426,684 @@ bool generate_v2_memory_function(const FunctionEntry& entry,
                                  LeafCodegenResult* out,
                                  Diagnostic* diagnostic) {
     return generate_v2_impl(entry, code, code_base, true, out, diagnostic);
+}
+
+
+namespace {
+
+bool validate_v3_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
+    const GuestAbi& abi = entry.abi;
+    const guest_ea fn_ea = entry.ea;
+    const char* form = "v3_abi";
+    if (entry.abi_id == kUnknownAbi) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        "V3 CFG requires an ABI identity: "
+                        "FunctionEntry.abi_id is kUnknownAbi (0)",
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.id != entry.abi_id) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        "V3 CFG requires entry.abi.id == entry.abi_id; got "
+                        "abi.id=" +
+                            std::to_string(abi.id) + " entry.abi_id=" +
+                            std::to_string(entry.abi_id),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.arg_area_mode != ArgAreaMode::Direct) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing, form,
+                                    "V3 CFG requires ArgAreaMode::Direct",
+                                    fn_ea, std::nullopt, std::nullopt));
+    }
+    if (!abi.this_unused || abi.this_loc.kind != Location::Kind::None) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing, form,
+                                    "V3 CFG requires this_unused and no this "
+                                    "location",
+                                    fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.params_count != 3 || abi.params.size() != 3) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing, form,
+                                    "V3 CFG requires exactly three I32 stack "
+                                    "parameters; got params_count=" +
+                                        std::to_string(abi.params_count) +
+                                        " with " +
+                                        std::to_string(abi.params.size()) +
+                                        " declared parameter(s)",
+                                    fn_ea, std::nullopt, std::nullopt));
+    }
+    for (std::size_t i = 0; i < abi.params.size(); ++i) {
+        const GuestParam& p = abi.params[i];
+        const u16 expected_off = static_cast<u16>(i * 4);
+        if (p.index != static_cast<u16>(i) || p.cls != AbiClass::I32 ||
+            p.size != 4 || p.is_this ||
+            p.loc.kind != Location::Kind::Stack ||
+            p.loc.stack_off != expected_off || p.loc.size != 4 ||
+            p.loc.reg != Reg::NONE || p.loc.reg_hi != Reg::NONE ||
+            p.loc.reg_width != 32) {
+            return fail(diagnostic,
+                        make_diagnostic(
+                            kDiagCodeAbiMissing, form,
+                            "V3 CFG parameter " + std::to_string(i) +
+                                " must be I32 size 4 at Stack(stack_off " +
+                                std::to_string(expected_off) +
+                                ", size 4), is_this=false",
+                            fn_ea, std::nullopt, std::nullopt));
+        }
+    }
+    if (abi.ret.kind != RetKind::I32) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing, form,
+                                    "V3 CFG requires RetKind::I32",
+                                    fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.ret.value_cls != AbiClass::I32) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing, form,
+                                    "V3 CFG requires ReturnDesc.value_cls == "
+                                    "AbiClass::I32",
+                                    fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.ret.regs != RegSet::of(Reg::EAX)) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing, form,
+                                    "V3 CFG requires ReturnDesc.regs == {EAX}",
+                                    fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.ret.width_bits != 32) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing, form,
+                                    "V3 CFG requires a 32-bit I32 return",
+                                    fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.cleanup.owner != CleanupOwner::Caller ||
+        abi.cleanup.ret_imm_bytes != 0 ||
+        abi.cleanup.normal_ret_count != 2 || !abi.cleanup.unique_ret) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing, form,
+                                    "V3 CFG requires Caller cleanup with "
+                                    "ret_imm_bytes 0, unique_ret, and "
+                                    "normal_ret_count 2",
+                                    fn_ea, std::nullopt, std::nullopt));
+    }
+    return true;
+}
+
+
+bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
+                      guest_ea code_base, LeafCodegenResult* out,
+                      Diagnostic* diagnostic) {
+    const char* scope_name = "V3 CFG";
+    if (out == nullptr) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeFormUnsupported, "v3_leaf_result",
+                                    "V3 CFG codegen requires a non-null output "
+                                    "pointer",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    if (!validate_range(entry, code, code_base, scope_name, diagnostic)) {
+        return false;
+    }
+    if (!validate_v3_abi(entry, diagnostic)) {
+        return false;
+    }
+
+    AbiFacts facts;
+    if (!analyze_v3_cfg_facts(code, entry.ea, entry.ea, &facts,
+                              diagnostic)) {
+        if (diagnostic != nullptr) {
+            diagnostic->phase = "emit";
+            diagnostic->fn_ea = entry.ea;
+        }
+        return false;
+    }
+    if (facts.entry_live_in.mask() != 0) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeUndefValueUse, "v3_entry_live_in",
+                                    "V3 CFG has a GPR read before write; the "
+                                    "three-parameter stack ABI has no register "
+                                    "parameters",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    if (entry.abi.writes != facts.exit_writes) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing, "v3_abi_writes",
+                                    "V3 CFG requires GuestAbi.writes to equal "
+                                    "the analyzed exit_writes (saved/restored "
+                                    "callee-saved registers are not listed as "
+                                    "clobbers); abi.writes mask=" +
+                                        format_u32_literal(
+                                            entry.abi.writes.mask()) +
+                                        " facts.exit_writes mask=" +
+                                        format_u32_literal(
+                                            facts.exit_writes.mask()),
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+
+    auto param_for_disp = [&](u32 disp) -> std::optional<std::size_t> {
+        if (disp < 8 || ((disp - 8) % 4) != 0) {
+            return std::nullopt;
+        }
+        const u32 off = disp - 8;
+        for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
+            const GuestParam& p = entry.abi.params[i];
+            if (p.loc.kind == Location::Kind::Stack &&
+                p.loc.stack_off == off) {
+                return i;
+            }
+        }
+        return std::nullopt;
+    };
+    for (const StackArgRead& read : facts.stack_arg_reads) {
+        if (!read.ebp_relative || read.width_bits != 32 ||
+            !param_for_disp(read.ebp_disp).has_value()) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeLayoutMismatch,
+                                        "v3_stack_arg",
+                                        "V3 stack-argument read [ebp+" +
+                                            std::to_string(read.ebp_disp) +
+                                            "] does not map to a declared V3 "
+                                            "ABI stack parameter",
+                                        entry.ea, std::nullopt, std::nullopt));
+        }
+    }
+    if (facts.normal_returns.size() != 2) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeLayoutMismatch, "v3_returns",
+                                    "V3 codegen requires two normal returns",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+
+    V3Cfg cfg;
+    if (!build_v3_cfg(code, entry.ea, &cfg, diagnostic)) {
+        if (diagnostic != nullptr) {
+            diagnostic->phase = "emit";
+            diagnostic->fn_ea = entry.ea;
+        }
+        return false;
+    }
+    const FlagsMask kConditionFlags = kFlagCf | kFlagZf;
+
+    // Flags liveness over the CFG (CF/ZF only). live_after[i] is the set the
+    // next instructions consume before redefining, so only those bits are
+    // materialized at instruction i.
+    std::vector<FlagsMask> live_after(cfg.insns.size(), 0);
+    std::vector<FlagsMask> block_live_in(cfg.blocks.size(), 0);
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (std::size_t bi = 0; bi < cfg.blocks.size(); ++bi) {
+            FlagsMask live_out = 0;
+            for (std::size_t successor : cfg.blocks[bi].successors) {
+                live_out |= block_live_in[successor];
+            }
+            FlagsMask live = live_out & kConditionFlags;
+            for (auto it = cfg.blocks[bi].insn_indices.rbegin();
+                 it != cfg.blocks[bi].insn_indices.rend(); ++it) {
+                const std::size_t index = *it;
+                live_after[index] = live;
+                const FlagsFacts& flags = cfg.insns[index].facts.flags;
+                const FlagsMask written = flags.written & kConditionFlags;
+                const FlagsMask read = flags.read & kConditionFlags;
+                live = (read | (live & ~written)) & kConditionFlags;
+            }
+            if (live != block_live_in[bi]) {
+                block_live_in[bi] = live;
+                changed = true;
+            }
+        }
+    }
+    if ((block_live_in[cfg.entry_block] & kConditionFlags) != 0) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeUndefValueUse, "v3_entry_flags",
+                                    "V3 CFG consumes CF/ZF before any definition "
+                                    "on entry",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    bool cf_used = false;
+    bool zf_used = false;
+    for (FlagsMask live : live_after) {
+        cf_used = cf_used || ((live & kFlagCf) != 0);
+        zf_used = zf_used || ((live & kFlagZf) != 0);
+    }
+    cf_used = cf_used || ((block_live_in[cfg.entry_block] & kFlagCf) != 0);
+    zf_used = zf_used || ((block_live_in[cfg.entry_block] & kFlagZf) != 0);
+
+    bool saved_esi = false;
+    bool saved_edi = false;
+    for (const SavedRestored& saved : facts.saved_restored) {
+        if (saved.reg == Reg::ESI) {
+            saved_esi = true;
+        } else if (saved.reg == Reg::EDI) {
+            saved_edi = true;
+        } else {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeFormUnsupported,
+                                        "v3_saved_restored",
+                                        "V3 codegen only supports saved/restored "
+                                        "ESI/EDI (a closed V3 callee-saved set)",
+                                        entry.ea, std::nullopt, std::nullopt));
+        }
+    }
+
+    const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
+                                "_" + format_ea(entry.ea).substr(2);
+    const std::string symbol = "age::engine::generated::" + fn_name;
+    const std::string signature =
+        "u32 " + fn_name + "(u32 a0, u32 a1, u32 a2)";
+    const std::string declaration = signature + ";";
+
+    auto reg_name = [](u8 index) -> std::string {
+        static constexpr const char* kNames[8] = {
+            "r_eax", "r_ecx", "r_edx", "r_ebx",
+            "r_esp", "r_ebp", "r_esi", "r_edi",
+        };
+        return index < 8 ? kNames[index] : "r_unknown";
+    };
+
+    std::string definition;
+    definition += "// guest fn " + format_ea(entry.ea) +
+                  " (probe-only V3 CFG leaf; host params from stack args; "
+                  "guest memory reads via age::engine::mem::rd32/rd8; no guest "
+                  "stack)\n";
+    definition += "// Guest callee-saved ESI/EDI have no host register state: "
+                  "they are function-local u32s initialized to 0; push saves "
+                  "and pop restores the local, preserving the guest save/"
+                  "restore without a guest stack. Both ret sites return r_eax.\n";
+    definition += signature + " {\n";
+    definition += "    u32 r_eax = 0u;\n";
+    definition += "    u32 r_ecx = 0u;\n";
+    definition += "    u32 r_edx = 0u;\n";
+    definition += "    u32 r_ebx = 0u;\n";
+    definition += "    u32 r_esi = 0u;\n";
+    definition += "    u32 r_edi = 0u;\n";
+    if (saved_esi) {
+        definition += "    u32 saved_esi = 0u;\n";
+    }
+    if (saved_edi) {
+        definition += "    u32 saved_edi = 0u;\n";
+    }
+    if (cf_used) {
+        definition += "    bool f_cf = false;\n";
+    }
+    if (zf_used) {
+        definition += "    bool f_zf = false;\n";
+    }
+
+    u32 next_temp = 0;
+    auto append_line = [&](std::string line) {
+        definition += "        ";
+        definition += line;
+        definition += "\n";
+    };
+    auto new_temp = [&](std::string expression) -> std::string {
+        const std::string name = "t" + std::to_string(next_temp++);
+        append_line("const u32 " + name + " = " + expression + ";");
+        return name;
+    };
+    auto label_for_ea = [](guest_ea ea) {
+        return "L_" + format_ea(ea).substr(2);
+    };
+    auto ea_expression = [&](const Operand& mem) -> std::string {
+        // The classifier already validated the [base+disp] shape and its
+        // signed 32-bit displacement. Read it directly here so both the
+        // 32-bit rd32 and the 8-bit rd8 source forms keep their displacement.
+        u32 disp = 0;
+        if (mem.mem.has_disp) {
+            disp = static_cast<u32>(static_cast<std::int32_t>(mem.mem.disp));
+        }
+        const std::string base = reg_name(mem.mem.base.index);
+        if (disp == 0u) {
+            return base;
+        }
+        return "(" + base + " + " + format_u32_literal(disp) + ")";
+    };
+
+    bool saw_error = false;
+    Diagnostic error;
+    auto fail_insn = [&](const V3CfgInsn& insn_entry, const char* code_name,
+                         const char* form, std::string reason) {
+        error = make_diagnostic(
+            code_name, form, std::move(reason), entry.ea,
+            insn_entry.insn.ea,
+            insn_entry.insn.mnemonic.empty()
+                ? std::nullopt
+                : std::optional<std::string>(insn_entry.insn.mnemonic));
+        saw_error = true;
+    };
+
+    auto source_expression = [&](const V3CfgInsn& insn_entry,
+                                 const Operand& src,
+                                 std::string* value_out) -> bool {
+        if (src.kind == OperandKind::Reg) {
+            *value_out = reg_name(src.reg.index);
+            return true;
+        }
+        if (src.kind == OperandKind::Imm) {
+            *value_out = format_u32_literal(static_cast<u32>(src.imm));
+            return true;
+        }
+        if (src.kind == OperandKind::Mem &&
+            v2_memory_read_operand(src, nullptr)) {
+            *value_out = new_temp(
+                "age::engine::mem::rd32(" + ea_expression(src) + ")");
+            return true;
+        }
+        fail_insn(insn_entry, kDiagCodeFormUnsupported, "v3_source",
+                  "source operand is not a V3 value source");
+        return false;
+    };
+
+    for (std::size_t bi = 0; bi < cfg.blocks.size(); ++bi) {
+        const V3CfgBlock& block = cfg.blocks[bi];
+        definition += label_for_ea(block.begin) + ":\n{\n";
+        for (std::size_t index : block.insn_indices) {
+            if (saw_error) {
+                return fail(diagnostic, std::move(error));
+            }
+            const V3CfgInsn& insn_entry = cfg.insns[index];
+            const DecodedInsn& insn = insn_entry.insn;
+            const InsnFacts& insn_facts = insn_entry.facts;
+            const FlagsMask needed = live_after[index] & kConditionFlags;
+
+            if (insn_facts.role == InsnRole::Structural) {
+                switch (insn_facts.structure) {
+                    case StructuralKind::PushEbp:
+                    case StructuralKind::SetFrameBase:
+                    case StructuralKind::PopEbp:
+                        break;
+                    case StructuralKind::PushCalleeSaved: {
+                        const u8 reg = insn.operands[0].reg.index;
+                        if (reg == static_cast<u8>(Gpr32::Esi) && saved_esi) {
+                            append_line("saved_esi = r_esi;");
+                        } else if (reg == static_cast<u8>(Gpr32::Edi) &&
+                                   saved_edi) {
+                            append_line("saved_edi = r_edi;");
+                        } else {
+                            fail_insn(insn_entry, kDiagCodeFormUnsupported,
+                                      "v3_save",
+                                      "V3 push of callee-saved register has no "
+                                      "save slot");
+                            return fail(diagnostic, std::move(error));
+                        }
+                        break;
+                    }
+                    case StructuralKind::PopCalleeSaved: {
+                        const u8 reg = insn.operands[0].reg.index;
+                        if (reg == static_cast<u8>(Gpr32::Esi) && saved_esi) {
+                            append_line("r_esi = saved_esi;");
+                        } else if (reg == static_cast<u8>(Gpr32::Edi) &&
+                                   saved_edi) {
+                            append_line("r_edi = saved_edi;");
+                        } else {
+                            fail_insn(insn_entry, kDiagCodeFormUnsupported,
+                                      "v3_restore",
+                                      "V3 pop of callee-saved register has no "
+                                      "save slot");
+                            return fail(diagnostic, std::move(error));
+                        }
+                        break;
+                    }
+                    case StructuralKind::Ret:
+                    case StructuralKind::RetImm: {
+                        const u32 ret_imm =
+                            insn_facts.structure == StructuralKind::RetImm
+                                ? static_cast<u32>(insn.operands[0].imm &
+                                                   0xFFFFu)
+                                : 0u;
+                        if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
+                            fail_insn(insn_entry, kDiagCodeLayoutMismatch,
+                                      "v3_ret_imm",
+                                      "ret immediate does not match ABI "
+                                      "cleanup.ret_imm_bytes");
+                            return fail(diagnostic, std::move(error));
+                        }
+                        append_line("return r_eax;");
+                        break;
+                    }
+                    case StructuralKind::SubEspImm:
+                    case StructuralKind::RestoreStack:
+                    case StructuralKind::Leave:
+                    case StructuralKind::None:
+                    default:
+                        fail_insn(insn_entry, kDiagCodeFormUnsupported,
+                                  "v3_structure",
+                                  "structural form is outside the V3 table");
+                        return fail(diagnostic, std::move(error));
+                }
+                continue;
+            }
+
+            if (insn_facts.role != InsnRole::Direct) {
+                fail_insn(insn_entry, kDiagCodeFormUnsupported, "v3_role",
+                          "instruction role is outside the V3 table");
+                return fail(diagnostic, std::move(error));
+            }
+
+            if (insn.op == Op::Nop) {
+                continue;
+            }
+
+            if (insn.op == Op::Mov) {
+                const Operand& dst = insn.operands[0];
+                const Operand& src = insn.operands[1];
+                if (src.kind == OperandKind::Mem &&
+                    v2_simple_frame_arg_slot(src, nullptr)) {
+                    u32 disp = 0;
+                    v2_simple_frame_arg_slot(src, &disp);
+                    const std::optional<std::size_t> param =
+                        param_for_disp(disp);
+                    if (!param.has_value()) {
+                        fail_insn(insn_entry, kDiagCodeLayoutMismatch,
+                                  "v3_stack_arg",
+                                  "stack-argument read does not map to a "
+                                  "declared V3 ABI parameter");
+                        return fail(diagnostic, std::move(error));
+                    }
+                    append_line(reg_name(dst.reg.index) + " = a" +
+                                std::to_string(*param) + ";");
+                } else if (src.kind == OperandKind::Mem &&
+                           v2_memory_read_operand(src, nullptr)) {
+                    append_line(reg_name(dst.reg.index) +
+                                " = age::engine::mem::rd32(" +
+                                ea_expression(src) + ");");
+                } else if (src.kind == OperandKind::Reg) {
+                    append_line(reg_name(dst.reg.index) + " = " +
+                                reg_name(src.reg.index) + ";");
+                } else if (src.kind == OperandKind::Imm) {
+                    append_line(reg_name(dst.reg.index) + " = " +
+                                format_u32_literal(static_cast<u32>(src.imm)) +
+                                ";");
+                } else {
+                    fail_insn(insn_entry, kDiagCodeFormUnsupported, "v3_mov",
+                              "mov source is outside the V3 table");
+                    return fail(diagnostic, std::move(error));
+                }
+                continue;
+            }
+
+            if (insn.op == Op::Movzx) {
+                const Operand& dst = insn.operands[0];
+                const Operand& src = insn.operands[1];
+                append_line(reg_name(dst.reg.index) +
+                            " = static_cast<u32>(age::engine::mem::rd8(" +
+                            ea_expression(src) + "));");
+                continue;
+            }
+
+            if (insn.op == Op::Sar) {
+                const u8 dst_index = insn.operands[0].reg.index;
+                const std::string dst = reg_name(dst_index);
+                const u32 count =
+                    static_cast<u32>(insn.operands[1].imm) & 0x1Fu;
+                if (count == 0u) {
+                    continue;
+                }
+                const std::string count_text = std::to_string(count);
+                const std::string shift_text =
+                    std::to_string(32u - count);
+                const std::string sar_expression =
+                    "((" + dst + " >> 31) != 0u ? ((" + dst + " >> " +
+                    count_text + ") | (0xffffffffu << " + shift_text +
+                    ")) : (" + dst + " >> " + count_text + "))";
+                if (needed == 0u) {
+                    // Preserve the original dead-flags emission (no extra
+                    // temporary) when no CF/ZF consumer exists.
+                    append_line(dst + " = " + sar_expression + ";");
+                    continue;
+                }
+                const std::string result = new_temp(sar_expression);
+                if ((needed & kFlagCf) != 0 && cf_used) {
+                    append_line("f_cf = (((" + dst + " >> " +
+                                std::to_string(count - 1) +
+                                ") & 1u) != 0u);");
+                }
+                if ((needed & kFlagZf) != 0 && zf_used) {
+                    append_line("f_zf = (" + result + " == 0u);");
+                }
+                append_line(dst + " = " + result + ";");
+                continue;
+            }
+
+            if (insn.op == Op::Add || insn.op == Op::Sub ||
+                insn.op == Op::And || insn.op == Op::Or ||
+                insn.op == Op::Xor || insn.op == Op::Cmp ||
+                insn.op == Op::Test) {
+                const Operand& dst_op = insn.operands[0];
+                const Operand& src_op = insn.operands[1];
+                const bool compare_only =
+                    insn.op == Op::Cmp || insn.op == Op::Test;
+                const bool zeroing = !compare_only &&
+                                     is_zeroing_idiom(insn, dst_op, src_op);
+                const std::string dst = reg_name(dst_op.reg.index);
+
+                if (compare_only) {
+                    std::string rhs;
+                    if (!source_expression(insn_entry, src_op, &rhs)) {
+                        return fail(diagnostic, std::move(error));
+                    }
+                    if (insn.op == Op::Cmp) {
+                        if ((needed & kFlagCf) != 0 && cf_used) {
+                            append_line("f_cf = (" + dst + " < " + rhs +
+                                        ");");
+                        }
+                        if ((needed & kFlagZf) != 0 && zf_used) {
+                            append_line("f_zf = (" + dst + " == " + rhs +
+                                        ");");
+                        }
+                    } else {
+                        if ((needed & kFlagCf) != 0 && cf_used) {
+                            append_line("f_cf = false;");
+                        }
+                        if ((needed & kFlagZf) != 0 && zf_used) {
+                            append_line("f_zf = ((" + dst + " & " + rhs +
+                                        ") == 0u);");
+                        }
+                    }
+                    continue;
+                }
+
+                if (zeroing) {
+                    append_line(dst + " = 0u;");
+                    if ((needed & kFlagCf) != 0 && cf_used) {
+                        append_line("f_cf = false;");
+                    }
+                    if ((needed & kFlagZf) != 0 && zf_used) {
+                        append_line("f_zf = true;");
+                    }
+                    continue;
+                }
+
+                std::string rhs;
+                if (!source_expression(insn_entry, src_op, &rhs)) {
+                    return fail(diagnostic, std::move(error));
+                }
+                const char* op_text = "+";
+                switch (insn.op) {
+                    case Op::Add: op_text = "+"; break;
+                    case Op::Sub: op_text = "-"; break;
+                    case Op::And: op_text = "&"; break;
+                    case Op::Or: op_text = "|"; break;
+                    case Op::Xor: op_text = "^"; break;
+                    default: break;
+                }
+                if (needed == 0u) {
+                    append_line(dst + " = (" + dst + " " + op_text + " " +
+                                rhs + ");");
+                } else {
+                    const std::string result = new_temp(
+                        "(" + dst + " " + op_text + " " + rhs + ")");
+                    if ((needed & kFlagCf) != 0 && cf_used) {
+                        if (insn.op == Op::Add) {
+                            append_line("f_cf = (" + result + " < " + dst +
+                                        ");");
+                        } else if (insn.op == Op::Sub) {
+                            append_line("f_cf = (" + dst + " < " + rhs +
+                                        ");");
+                        } else {
+                            append_line("f_cf = false;");
+                        }
+                    }
+                    if ((needed & kFlagZf) != 0 && zf_used) {
+                        append_line("f_zf = (" + result + " == 0u);");
+                    }
+                    append_line(dst + " = " + result + ";");
+                }
+                continue;
+            }
+
+            if (insn.op == Op::Jmp) {
+                append_line("goto " +
+                            label_for_ea(insn.branch_target.value_or(0)) + ";");
+                continue;
+            }
+            if (insn.op == Op::Jcc) {
+                std::string condition;
+                switch (insn.cond) {
+                    case Cond::B: condition = "f_cf"; break;
+                    case Cond::Ae: condition = "!f_cf"; break;
+                    case Cond::E: condition = "f_zf"; break;
+                    case Cond::Ne: condition = "!f_zf"; break;
+                    case Cond::Be: condition = "(f_cf || f_zf)"; break;
+                    case Cond::A: condition = "(!f_cf && !f_zf)"; break;
+                    default:
+                        fail_insn(insn_entry, kDiagCodeFormUnsupported,
+                                  "v3_jcc",
+                                  "jcc condition is outside the V3 table");
+                        return fail(diagnostic, std::move(error));
+                }
+                append_line("if (" + condition + ") goto " +
+                            label_for_ea(insn.branch_target.value_or(0)) + ";");
+                continue;
+            }
+
+            fail_insn(insn_entry, kDiagCodeFormUnsupported, "v3_emit",
+                      "instruction form is outside the V3 emission table");
+            return fail(diagnostic, std::move(error));
+        }
+        definition += "}\n";
+    }
+    definition += "}";
+
+    LeafCodegenResult result;
+    result.symbol = symbol;
+    result.declaration = declaration;
+    result.definition = std::move(definition);
+    *out = std::move(result);
+    return true;
+}
+
+}  // namespace
+
+bool generate_v3_cfg_function(const FunctionEntry& entry,
+                              std::span<const u8> code, guest_ea code_base,
+                              LeafCodegenResult* out, Diagnostic* diagnostic) {
+    return generate_v3_impl(entry, code, code_base, out, diagnostic);
 }
 
 }  // namespace age::engine::codegen

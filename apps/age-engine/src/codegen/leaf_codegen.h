@@ -203,4 +203,37 @@ bool generate_v2_memory_function(const age::engine::abi::FunctionEntry& entry,
                                  LeafCodegenResult* out,
                                  Diagnostic* diagnostic);
 
+// Probe-only V3 CFG leaf codegen. This is a separate closed scope; V1/V2
+// generators above are unchanged.
+//
+// Accepts the V3 CFG closed table (analyze_v3_cfg_facts): standard EBP frame,
+// three 32-bit EBP stack-argument reads, ESI/EDI guest save/restore, read-only
+// 32-bit/8-bit guest memory reads, mov/add/sub/and/or/xor/cmp/test/sar,
+// direct in-function jmp/jcc with CF/ZF conditions, and two normal returns.
+// The caller-supplied ABI must be the V3 shape: three I32 stack parameters in
+// Direct mode (Stack 0/4/8), I32/{EAX} return, Caller cleanup ret_imm 0 with
+// normal_ret_count=2, this_unused, and writes that must equal the analyzed
+// facts.exit_writes (so saved/restored callee-saved registers are not listed
+// as clobbers). The ABI writes equality is validated by codegen. No host
+// pointer, no guest stack/ESP/EBP state.
+//
+// Host lowering: `u32 lift_fn_<module>_<ea>(u32 a0, u32 a1, u32 a2)`. Guest
+// stack arguments map to host parameters; guest ESI/EDI are function-local
+// u32 locals (initialized to 0; there is no guest register file), and the
+// push/pop guest save/restore is emitted as local assignments so a saved
+// register is restored on return and never becomes a guest push/pop stack.
+// Guest memory reads become age::engine::mem::rd32/rd8 (unchecked probe-only
+// helpers). Control flow uses labels and labeled block scopes with goto/if;
+// flags are materialized only when a later CFG consumer needs CF/ZF (flag
+// liveness), with x86 CF/ZF semantics. Both ret sites emit their own return.
+//
+// This is a probe-only V3 CFG scope, not a complete 03 S2/S3 (no calls,
+// memory writes, locals/LEA/address-taking, FP/SSE/MMX, EH, 05 FramePlan or
+// disabled branches). Failure leaves *out untouched and *diagnostic filled;
+// on success *out is replaced and *diagnostic untouched.
+bool generate_v3_cfg_function(const age::engine::abi::FunctionEntry& entry,
+                              std::span<const u8> code, guest_ea code_base,
+                              LeafCodegenResult* out,
+                              Diagnostic* diagnostic);
+
 }  // namespace age::engine::codegen

@@ -29,9 +29,9 @@ if(EXISTS "${AGE_ENGINE_REAL_AGE_PATH}")
 else()
     set(AGE_ENGINE_REAL_AGE_PRESENT FALSE)
     message(STATUS "age-engine: real AGE asset not found at ${AGE_ENGINE_REAL_AGE_PATH}; "
-                   "skipping the probe-only real V1/V2/V2-memory/V2-getter "
-                   "generator/target/CTest targets and the real-AGE image-map "
-                   "probe/target/CTest")
+                   "skipping the probe-only real V1/V2/V2-memory/V2-getter/"
+                   "V3-compare generator/target/CTest targets and the "
+                   "real-AGE image-map probe/target/CTest")
 endif()
 
 # FP contract (design 12 §3.4.2 / B7): no fast-math, no FMA contraction.
@@ -81,6 +81,7 @@ add_library(age_engine_gen STATIC
     src/codegen/classify.cpp
     src/codegen/abi_facts.cpp
     src/codegen/leaf_codegen.cpp
+    src/codegen/v3_cfg.cpp
 )
 target_include_directories(age_engine_gen PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_gen
@@ -251,6 +252,28 @@ add_executable(age_engine_leaf_codegen_probe
 )
 target_link_libraries(age_engine_leaf_codegen_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_leaf_codegen_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 03/02 V3 CFG facts + ABI inference probe. Hand-embedded V3 closed
+# shape (the real compare body as a fixture) and small negative fixtures; no
+# game/saves/corpus input. Links age_engine_gen.
+add_executable(age_engine_v3_cfg_facts_probe
+    tests/v3_cfg_facts_probe.cpp
+)
+target_link_libraries(age_engine_v3_cfg_facts_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_v3_cfg_facts_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 03 V3 CFG codegen probe. Checks generated source shape, two returns,
+# flag liveness, local save/restore, mem helpers, determinism and negative
+# cases without linking a generated TU (the real probe does compile/call it).
+add_executable(age_engine_v3_cfg_codegen_probe
+    tests/v3_cfg_codegen_probe.cpp
+)
+target_link_libraries(age_engine_v3_cfg_codegen_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_v3_cfg_codegen_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -475,6 +498,55 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     set_target_properties(age_engine_v2_real_getter_probe PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
+
+    # Probe-only real-AGE V3 CFG compare generator. Targets the parent-selected
+    # real function EA 0x401000 (length-limited signed comparator at .text
+    # start, NOT memcpy/Entry) through a probe-only root seed (direct call
+    # evidence at .text:0x401584; OtherAddressTaken is a placeholder only):
+    # 03 V3 CFG facts -> 02 V3 ABI inference -> FunctionTable -> 03 V3 CFG
+    # codegen. It writes only v3_compare_leaf.{h,cpp} under
+    # ${CMAKE_BINARY_DIR}/gen/v3_compare.
+    add_executable(age_engine_v3_real_compare_probe_gen
+        tools/v3_real_compare_probe_generator.cpp
+    )
+    target_link_libraries(age_engine_v3_real_compare_probe_gen PRIVATE age_engine_gen)
+    set_target_properties(age_engine_v3_real_compare_probe_gen PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    set(AGE_ENGINE_V3_COMPARE_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v3_compare")
+    set(AGE_ENGINE_V3_COMPARE_HEADER "${AGE_ENGINE_V3_COMPARE_GEN_DIR}/v3_compare_leaf.h")
+    set(AGE_ENGINE_V3_COMPARE_SOURCE "${AGE_ENGINE_V3_COMPARE_GEN_DIR}/v3_compare_leaf.cpp")
+    add_custom_command(
+        OUTPUT "${AGE_ENGINE_V3_COMPARE_HEADER}" "${AGE_ENGINE_V3_COMPARE_SOURCE}"
+        COMMAND $<TARGET_FILE:age_engine_v3_real_compare_probe_gen>
+                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V3_COMPARE_GEN_DIR}"
+        DEPENDS age_engine_v3_real_compare_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
+        COMMENT "Generating real-AGE V3 CFG compare probe header/source"
+        VERBATIM
+    )
+    add_custom_target(age_engine_v3_real_compare_probe_gen_files
+        DEPENDS "${AGE_ENGINE_V3_COMPARE_HEADER}" "${AGE_ENGINE_V3_COMPARE_SOURCE}"
+    )
+
+    # Host-compiled real-AGE V3 compare probe: compiles the generated source,
+    # initializes the 04 Arena, commits a real guest page, binds the mem helper
+    # base, prepares arrays and calls lift_fn_1_00401000(a0,a1,a2). It links
+    # age_engine_core (Arena); it does not link age_engine_gen or Zydis.
+    add_executable(age_engine_v3_real_compare_probe
+        tests/v3_real_compare_probe.cpp
+        "${AGE_ENGINE_V3_COMPARE_HEADER}"
+        "${AGE_ENGINE_V3_COMPARE_SOURCE}"
+    )
+    add_dependencies(age_engine_v3_real_compare_probe age_engine_v3_real_compare_probe_gen_files)
+    target_include_directories(age_engine_v3_real_compare_probe PRIVATE
+        "${AGE_ENGINE_V3_COMPARE_GEN_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_link_libraries(age_engine_v3_real_compare_probe PRIVATE age_engine_core)
+    set_target_properties(age_engine_v3_real_compare_probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
 endif()
 
 set(AGE_ENGINE_V1_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v1")
@@ -508,6 +580,54 @@ set_target_properties(age_engine_v1_leaf_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 12 synthetic V3 CFG SAR-ZF probe pipeline (design 03 V3 closed
+# scope). SYNTHETIC fixture; not AGE.EXE; unrelated to any real AGE function;
+# no real AGE bytes/pin/function discovery. Build-time generator: in-memory
+# fixture bytes -> 03 analyze_v3_cfg_facts -> 02 infer_v3_cfg_abi_from_facts
+# -> FunctionTable -> 03 generate_v3_cfg_function. It writes only
+# v3_sar_leaf.{h,cpp} under ${CMAKE_BINARY_DIR}/gen/v3_sar.
+add_executable(age_engine_v3_cfg_sar_probe_gen
+    tools/v3_cfg_sar_probe_generator.cpp
+)
+target_link_libraries(age_engine_v3_cfg_sar_probe_gen PRIVATE age_engine_gen)
+set_target_properties(age_engine_v3_cfg_sar_probe_gen PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+set(AGE_ENGINE_V3_SAR_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v3_sar")
+set(AGE_ENGINE_V3_SAR_HEADER "${AGE_ENGINE_V3_SAR_GEN_DIR}/v3_sar_leaf.h")
+set(AGE_ENGINE_V3_SAR_SOURCE "${AGE_ENGINE_V3_SAR_GEN_DIR}/v3_sar_leaf.cpp")
+add_custom_command(
+    OUTPUT "${AGE_ENGINE_V3_SAR_HEADER}" "${AGE_ENGINE_V3_SAR_SOURCE}"
+    COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe_gen> "${AGE_ENGINE_V3_SAR_GEN_DIR}"
+    DEPENDS age_engine_v3_cfg_sar_probe_gen
+    COMMENT "Generating synthetic V3 CFG SAR-ZF probe header/source"
+    VERBATIM
+)
+add_custom_target(age_engine_v3_cfg_sar_probe_gen_files
+    DEPENDS "${AGE_ENGINE_V3_SAR_HEADER}" "${AGE_ENGINE_V3_SAR_SOURCE}"
+)
+
+# Host-compiled synthetic V3 SAR-ZF probe: compiles the generated fixture
+# source and calls lift_fn_65535_70002000(x, ecx, unused) for x=5/0/
+# 0x7fffffff/0x80000000/0xffffffff. Links only age_engine_contracts plus the
+# src include path for the generated source's mem_helper include; no
+# generator/Zydis/core linkage.
+add_executable(age_engine_v3_cfg_sar_probe
+    tests/v3_cfg_sar_probe.cpp
+    "${AGE_ENGINE_V3_SAR_HEADER}"
+    "${AGE_ENGINE_V3_SAR_SOURCE}"
+)
+add_dependencies(age_engine_v3_cfg_sar_probe age_engine_v3_cfg_sar_probe_gen_files)
+target_include_directories(age_engine_v3_cfg_sar_probe PRIVATE
+    "${AGE_ENGINE_V3_SAR_GEN_DIR}"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(age_engine_v3_cfg_sar_probe PRIVATE age_engine_contracts)
+set_target_properties(age_engine_v3_cfg_sar_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Unconditional top-level CTest registration (pure tier).
 enable_testing()
 add_test(NAME age-engine-cli-version COMMAND $<TARGET_FILE:age-engine> --version)
@@ -526,6 +646,9 @@ add_test(NAME age-engine-abi-inference COMMAND $<TARGET_FILE:age_engine_abi_infe
 add_test(NAME age-engine-codegen-decode COMMAND $<TARGET_FILE:age_engine_codegen_probe>)
 add_test(NAME age-engine-codegen-facts COMMAND $<TARGET_FILE:age_engine_codegen_facts_probe>)
 add_test(NAME age-engine-leaf-codegen COMMAND $<TARGET_FILE:age_engine_leaf_codegen_probe>)
+add_test(NAME age-engine-v3-cfg-facts COMMAND $<TARGET_FILE:age_engine_v3_cfg_facts_probe>)
+add_test(NAME age-engine-v3-cfg-codegen COMMAND $<TARGET_FILE:age_engine_v3_cfg_codegen_probe>)
+add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 add_test(NAME age-engine-v1-leaf COMMAND $<TARGET_FILE:age_engine_v1_leaf_probe>)
 # Probe-only real-AGE V1 leaf probe. Registered only when the real AGE asset
 # exists at configure time (asset-gated; missing asset registers no test).
@@ -534,6 +657,7 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-v2-real-leaf COMMAND $<TARGET_FILE:age_engine_v2_real_leaf_probe>)
     add_test(NAME age-engine-v2-real-memory COMMAND $<TARGET_FILE:age_engine_v2_real_memory_probe>)
     add_test(NAME age-engine-v2-real-getter COMMAND $<TARGET_FILE:age_engine_v2_real_getter_probe>)
+    add_test(NAME age-engine-v3-real-compare COMMAND $<TARGET_FILE:age_engine_v3_real_compare_probe>)
     add_test(NAME age-engine-image-map-real
              COMMAND $<TARGET_FILE:age_engine_image_map_real_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")

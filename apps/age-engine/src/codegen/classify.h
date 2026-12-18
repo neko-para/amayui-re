@@ -81,6 +81,19 @@ ClassifyResult classify_v2_memory(const DecodedInsn& insn,
                                   std::string module = {},
                                   std::optional<guest_ea> fn_ea = std::nullopt);
 
+// Probe-only V3 CFG closed table (a distinct scope; V1/V2 behavior unchanged).
+// Accepts the standard EBP frame, callee-saved push/pop esi/edi, 32-bit GPR
+// mov/add/sub/and/or/xor and cmp/test with register/immediate/read-only
+// memory sources, `mov r32,[ebp+positive]` stack-argument reads, general
+// 32-bit `[base+disp]` reads, `movzx r32, byte ptr [base+disp]`, `sar r32,
+// imm8`, direct in-function jmp/jcc with CF/ZF-only conditions (B/Ae/E/Ne/Be/
+// A), and ret/ret imm16. No calls, memory writes, locals/LEA/address taking,
+// other structures, narrow writes, FP/SSE/MMX, prefixes or EH. Everything
+// else is a Diagnostic, never a no-op.
+ClassifyResult classify_v3_cfg(const DecodedInsn& insn,
+                               std::string module = {},
+                               std::optional<guest_ea> fn_ea = std::nullopt);
+
 // True iff `operand` is the V2 simple-frame stack-argument memory operand
 // [ebp+disp] with a 32-bit element width, no index register, and a positive
 // 4-byte-aligned displacement of at least 8 (EBP+4 is the return address).

@@ -132,4 +132,29 @@ bool infer_v2_memory_abi_from_facts(const codegen::AbiFacts& facts,
                                     guest_ea function_ea, GuestAbi* out,
                                     Diagnostic* diagnostic);
 
+// Probe-only V3 CFG ABI inference (three I32 stack parameters, I32/EAX,
+// two normal returns), from AbiFactsScope::V3CfgLeaf.
+//
+// Closed preconditions, all derived only from facts:
+//   - standard EBP frame (EbFrame, frame_unknown=false), no entry live-ins
+//     (this_unused; no register parameters), no arg_address_taken;
+//   - exactly three plain 32-bit read-before-write EBP stack-argument reads
+//     at [ebp+8]/[ebp+0Ch]/[ebp+10h] (any order; sorted by address into
+//     params at Stack(0/4/8));
+//   - exactly two normal returns, both tail_jump=false and plain ret
+//     (ret_imm_bytes == 0) => Caller cleanup, normal_ret_count=2, unique_ret;
+//   - exit_writes contains EAX (I32/EAX return);
+//   - every saved/restored callee-saved register (ESI/EDI) is NOT listed in
+//     exit_writes (a saved/restored register is not a callee clobber) and has
+//     at least one restore site.
+// The result is 3x I32 stack params, ArgAreaMode::Direct, this_unused=true,
+// Return I32/I32/{EAX}/32, Cleanup{Caller,0,unique,2}, writes copied from
+// facts.exit_writes. function name/EA/bytes never select the ABI. Diagnostics:
+// phase="analyze", code="gen.abi_missing", form names the failed precondition.
+// On false *out is untouched; on success *out is replaced and *diagnostic is
+// untouched.
+bool infer_v3_cfg_abi_from_facts(const codegen::AbiFacts& facts,
+                                 guest_ea function_ea, GuestAbi* out,
+                                 Diagnostic* diagnostic);
+
 }  // namespace age::engine::abi
