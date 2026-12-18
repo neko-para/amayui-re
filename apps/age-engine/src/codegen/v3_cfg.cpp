@@ -1,9 +1,12 @@
-// Probe-only V3 CFG leaf: classifier, CFG builder and AbiFacts analysis.
+// Probe-only V3 CFG leaf: classifier, CFG wrapper and AbiFacts analysis.
 //
 // This is a distinct closed scope; V1/V2 classification, facts and codegen
-// are unchanged. It is not a general 03 S2/S3 implementation: no calls,
-// memory writes, locals/LEA/address-taking, FP/SSE/MMX, prefixes, EH or 05
-// FramePlan. See v3_cfg.h / abi_facts.h for the exact closed table.
+// are unchanged. The structural CFG containers/builder are the shared
+// Cfg/CfgInsn/CfgBlock/build_cfg in codegen/cfg.h; this scope supplies only
+// its own V3 classifier callback and legacy diagnostic form names. It is not
+// a general 03 S2/S3 implementation: no calls, memory writes,
+// locals/LEA/address-taking, FP/SSE/MMX, prefixes, EH or 05 FramePlan. See
+// v3_cfg.h / abi_facts.h for the exact closed table.
 #include "codegen/v3_cfg.h"
 
 #include <algorithm>
@@ -17,7 +20,6 @@
 
 #include "codegen/abi_facts.h"
 #include "codegen/classify.h"
-#include "codegen/decode.h"
 
 namespace age::engine::codegen {
 namespace {
@@ -560,26 +562,8 @@ ClassifyResult classify_v3_cfg(const DecodedInsn& insn, std::string module,
 }
 
 // ---------------------------------------------------------------------------
-// V3 CFG builder
+// V3 CFG entry point: thin wrapper over the common CFG builder.
 // ---------------------------------------------------------------------------
-
-namespace {
-
-struct DecodedV3 {
-    std::vector<V3CfgInsn> insns;
-};
-
-std::optional<std::size_t> instruction_index_for_ea(
-    const std::vector<V3CfgInsn>& insns, guest_ea ea) {
-    for (std::size_t i = 0; i < insns.size(); ++i) {
-        if (insns[i].insn.ea == ea) {
-            return i;
-        }
-    }
-    return std::nullopt;
-}
-
-}  // namespace
 
 bool build_v3_cfg(std::span<const u8> code, guest_ea function_ea, V3Cfg* out,
                   Diagnostic* diagnostic) {
@@ -606,237 +590,12 @@ bool build_v3_cfg(std::span<const u8> code, guest_ea function_ea, V3Cfg* out,
                             "empty guest code range produced no instruction",
                             function_ea, function_ea));
     }
-
-    V3Cfg result;
-    std::size_t offset = 0;
-    while (offset < code.size()) {
-        const guest_ea insn_ea =
-            function_ea + static_cast<guest_ea>(offset);
-        DecodeResult decoded = decode_instruction(code.subspan(offset), insn_ea);
-        if (!decoded.ok()) {
-            Diagnostic diagnostic_value =
-                diagnostic_from_decode_error(*decoded.error, {}, function_ea);
-            diagnostic_value.phase = "analyze";
-            return fail(diagnostic, std::move(diagnostic_value));
-        }
-        const DecodedInsn& insn = decoded.insn.value();
-        if (insn.length == 0 || insn.length > code.size() - offset) {
-            return fail(diagnostic,
-                        make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                        "v3_cfg_instruction",
-                                        "decoder returned an invalid "
-                                        "instruction length",
-                                        function_ea, insn.ea,
-                                        insn.mnemonic.empty()
-                                            ? std::nullopt
-                                            : std::optional<std::string>(
-                                                  insn.mnemonic)));
-        }
-        ClassifyResult classified = classify_v3_cfg(insn, {}, function_ea);
-        if (!classified.ok()) {
-            return fail(diagnostic, *classified.diagnostic);
-        }
-        V3CfgInsn entry;
-        entry.insn = insn;
-        entry.facts = *classified.facts;
-        result.insns.push_back(std::move(entry));
-        offset += insn.length;
-    }
-
-    // Validate every branch target before splitting blocks.
-    for (const V3CfgInsn& entry : result.insns) {
-        const DecodedInsn& insn = entry.insn;
-        if (insn.op != Op::Jmp && insn.op != Op::Jcc) {
-            continue;
-        }
-        const guest_ea target = insn.branch_target.value_or(0);
-        const guest_ea end =
-            function_ea + static_cast<guest_ea>(code.size());
-        if (target < function_ea || target >= end) {
-            return fail(
-                diagnostic,
-                make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                "v3_branch_target",
-                                "branch target " + format_ea(target) +
-                                    " is outside the function body [" +
-                                    format_ea(function_ea) + ", " +
-                                    format_ea(end) + ")",
-                                function_ea, insn.ea,
-                                insn.mnemonic.empty()
-                                    ? std::nullopt
-                                    : std::optional<std::string>(
-                                          insn.mnemonic)));
-        }
-        if (!instruction_index_for_ea(result.insns, target).has_value()) {
-            return fail(
-                diagnostic,
-                make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                "v3_branch_target",
-                                "branch target " + format_ea(target) +
-                                    " is not an instruction boundary",
-                                function_ea, insn.ea,
-                                insn.mnemonic.empty()
-                                    ? std::nullopt
-                                    : std::optional<std::string>(
-                                          insn.mnemonic)));
-        }
-    }
-
-    // Leaders: entry, every branch target, and every instruction after a
-    // control-transfer instruction.
-    std::vector<bool> leader(result.insns.size(), false);
-    leader[0] = true;
-    for (std::size_t i = 0; i < result.insns.size(); ++i) {
-        const DecodedInsn& insn = result.insns[i].insn;
-        if (insn.op == Op::Jmp || insn.op == Op::Jcc) {
-            const guest_ea target = insn.branch_target.value_or(0);
-            const std::optional<std::size_t> target_index =
-                instruction_index_for_ea(result.insns, target);
-            if (!target_index.has_value()) {
-                return fail(
-                    diagnostic,
-                    make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                    "v3_branch_target",
-                                    "branch target disappeared while building "
-                                    "the CFG",
-                                    function_ea, insn.ea));
-            }
-            leader[*target_index] = true;
-        }
-        if ((insn.op == Op::Jmp || insn.op == Op::Jcc || insn.op == Op::Ret ||
-             result.insns[i].facts.structure == StructuralKind::Ret ||
-             result.insns[i].facts.structure == StructuralKind::RetImm) &&
-            i + 1 < result.insns.size()) {
-            leader[i + 1] = true;
-        }
-    }
-
-    std::vector<std::size_t> leader_indices;
-    for (std::size_t i = 0; i < result.insns.size(); ++i) {
-        if (leader[i]) {
-            leader_indices.push_back(i);
-        }
-    }
-    for (std::size_t li = 0; li < leader_indices.size(); ++li) {
-        V3CfgBlock block;
-        const std::size_t begin_index = leader_indices[li];
-        const std::size_t end_index =
-            (li + 1 < leader_indices.size()) ? leader_indices[li + 1]
-                                             : result.insns.size();
-        block.begin = result.insns[begin_index].insn.ea;
-        for (std::size_t i = begin_index; i < end_index; ++i) {
-            block.insn_indices.push_back(i);
-        }
-        const DecodedInsn& last = result.insns[end_index - 1].insn;
-        block.end =
-            last.ea + static_cast<guest_ea>(last.length);
-        result.blocks.push_back(std::move(block));
-    }
-
-    auto block_index_for_ea = [&result](guest_ea ea) -> std::optional<std::size_t> {
-        for (std::size_t i = 0; i < result.blocks.size(); ++i) {
-            if (result.blocks[i].begin == ea) {
-                return i;
-            }
-        }
-        return std::nullopt;
-    };
-
-    for (std::size_t bi = 0; bi < result.blocks.size(); ++bi) {
-        V3CfgBlock& block = result.blocks[bi];
-        const DecodedInsn& last =
-            result.insns[block.insn_indices.back()].insn;
-        if (last.op == Op::Ret ||
-            result.insns[block.insn_indices.back()].facts.structure ==
-                StructuralKind::Ret ||
-            result.insns[block.insn_indices.back()].facts.structure ==
-                StructuralKind::RetImm) {
-            // Return has no successors.
-            continue;
-        }
-        if (last.op == Op::Jmp) {
-            const std::optional<std::size_t> target =
-                block_index_for_ea(last.branch_target.value_or(0));
-            if (!target.has_value()) {
-                return fail(
-                    diagnostic,
-                    make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                    "v3_branch_target",
-                                    "jmp target did not map to a CFG block",
-                                    function_ea, last.ea));
-            }
-            block.successors.push_back(*target);
-            continue;
-        }
-        if (last.op == Op::Jcc) {
-            const std::optional<std::size_t> target =
-                block_index_for_ea(last.branch_target.value_or(0));
-            if (!target.has_value()) {
-                return fail(
-                    diagnostic,
-                    make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                    "v3_branch_target",
-                                    "jcc target did not map to a CFG block",
-                                    function_ea, last.ea));
-            }
-            block.successors.push_back(*target);
-            if (bi + 1 >= result.blocks.size()) {
-                return fail(
-                    diagnostic,
-                    make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                    "v3_branch_fallthrough",
-                                    "jcc at the end of the code range has no "
-                                    "fallthrough block",
-                                    function_ea, last.ea));
-            }
-            block.successors.push_back(bi + 1);
-            continue;
-        }
-        // A block can also end because a branch target splits straight-line
-        // code; its fallthrough is the next block.
-        if (bi + 1 >= result.blocks.size()) {
-            return fail(
-                diagnostic,
-                make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                "v3_cfg_terminator",
-                                "code range does not end in a control transfer",
-                                function_ea, last.ea));
-        }
-        block.successors.push_back(bi + 1);
-    }
-
-    // Every block must be reachable from entry; unreachable code/padding is
-    // outside the closed scope (never silently skipped).
-    std::vector<bool> reachable(result.blocks.size(), false);
-    std::vector<std::size_t> worklist{0};
-    reachable[0] = true;
-    while (!worklist.empty()) {
-        const std::size_t bi = worklist.back();
-        worklist.pop_back();
-        for (std::size_t successor : result.blocks[bi].successors) {
-            if (!reachable[successor]) {
-                reachable[successor] = true;
-                worklist.push_back(successor);
-            }
-        }
-    }
-    for (std::size_t bi = 0; bi < result.blocks.size(); ++bi) {
-        if (!reachable[bi]) {
-            return fail(
-                diagnostic,
-                make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                "v3_cfg_unreachable",
-                                "unreachable basic block at " +
-                                    format_ea(result.blocks[bi].begin),
-                                function_ea, result.blocks[bi].begin));
-        }
-    }
-
-    result.entry_block = 0;
-    *out = std::move(result);
-    return true;
+    static constexpr CfgDiagnosticForms kForms{
+        "v3_cfg_instruction", "v3_branch_target", "v3_branch_fallthrough",
+        "v3_cfg_terminator", "v3_cfg_unreachable"};
+    return build_cfg(code, function_ea, &classify_v3_cfg, kForms, out,
+                     diagnostic);
 }
-
 
 bool analyze_v3_cfg_facts(std::span<const u8> code, guest_ea code_base,
                           guest_ea function_ea, AbiFacts* out,

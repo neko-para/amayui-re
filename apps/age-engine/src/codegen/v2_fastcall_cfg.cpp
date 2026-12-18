@@ -1,13 +1,16 @@
-// Probe-only V2 single-ECX frameless CFG: builder and AbiFacts analysis.
+// Probe-only V2 single-ECX frameless CFG: CFG wrapper and AbiFacts analysis.
 //
 // This is a distinct closed scope; V1/V2/V3 classification, facts and codegen
-// are unchanged. It reuses the generic V3Cfg containers but not V3's EBP
-// frame, three stack arguments, two returns or ESI/EDI assumptions. See
-// classify.h / abi_facts.h for the exact closed table. This probe-only scope is
-// the single Register ECX parameter equivalence class: a single-argument
-// fastcall and a zero-stack thiscall are behavior-equivalent and are not
-// distinguished; no general fastcall/call-site/method-slot classification is
-// implemented (the corpus 0x4DCD50 two-register special case is out of scope).
+// are unchanged. Its structural CFG containers/builder are the shared
+// Cfg/CfgInsn/CfgBlock/build_cfg in codegen/cfg.h; this scope supplies only its
+// own single-ECX classifier callback and legacy diagnostic form names. It has
+// no V3 EBP frame, three stack arguments, two returns or ESI/EDI assumptions.
+// See classify.h / abi_facts.h for the exact closed table. This probe-only
+// scope is the single Register ECX parameter equivalence class: a
+// single-argument fastcall and a zero-stack thiscall are behavior-equivalent
+// and are not distinguished; no general fastcall/call-site/method-slot
+// classification is implemented (the corpus 0x4DCD50 two-register special case
+// is out of scope).
 #include "codegen/v2_fastcall_cfg.h"
 
 #include <algorithm>
@@ -21,7 +24,6 @@
 
 #include "codegen/abi_facts.h"
 #include "codegen/classify.h"
-#include "codegen/decode.h"
 
 namespace age::engine::codegen {
 namespace {
@@ -75,16 +77,6 @@ std::string form_summary(const DecodedInsn& insn) {
     return insn.mnemonic.empty() ? std::string("form") : insn.mnemonic;
 }
 
-std::optional<std::size_t> instruction_index_for_ea(
-    const std::vector<V3CfgInsn>& insns, guest_ea ea) {
-    for (std::size_t i = 0; i < insns.size(); ++i) {
-        if (insns[i].insn.ea == ea) {
-            return i;
-        }
-    }
-    return std::nullopt;
-}
-
 std::optional<abi::Reg> abi_reg_for_gpr32(u8 index) {
     switch (index) {
         case static_cast<u8>(Gpr32::Eax): return abi::Reg::EAX;
@@ -117,7 +109,7 @@ bool is_fastcall_writable_gpr32(const Operand& operand, u8* index) {
 }  // namespace
 
 bool build_v2_fastcall_cfg(std::span<const u8> code, guest_ea function_ea,
-                           V3Cfg* out, Diagnostic* diagnostic) {
+                           Cfg* out, Diagnostic* diagnostic) {
     if (out == nullptr) {
         return fail(diagnostic,
                     make_diagnostic("analyze", kDiagCodeFormUnsupported,
@@ -142,227 +134,12 @@ bool build_v2_fastcall_cfg(std::span<const u8> code, guest_ea function_ea,
                             "empty guest code range produced no instruction",
                             function_ea, function_ea));
     }
-
-    V3Cfg result;
-    std::size_t offset = 0;
-    while (offset < code.size()) {
-        const guest_ea insn_ea =
-            function_ea + static_cast<guest_ea>(offset);
-        DecodeResult decoded = decode_instruction(code.subspan(offset), insn_ea);
-        if (!decoded.ok()) {
-            Diagnostic diagnostic_value =
-                diagnostic_from_decode_error(*decoded.error, {}, function_ea);
-            diagnostic_value.phase = "analyze";
-            return fail(diagnostic, std::move(diagnostic_value));
-        }
-        const DecodedInsn& insn = decoded.insn.value();
-        if (insn.length == 0 || insn.length > code.size() - offset) {
-            return fail(diagnostic,
-                        make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                        "v2_fastcall_cfg_instruction",
-                                        "decoder returned an invalid "
-                                        "instruction length",
-                                        function_ea, insn.ea,
-                                        insn.mnemonic.empty()
-                                            ? std::nullopt
-                                            : std::optional<std::string>(
-                                                  insn.mnemonic)));
-        }
-        ClassifyResult classified =
-            classify_v2_fastcall(insn, {}, function_ea);
-        if (!classified.ok()) {
-            return fail(diagnostic, *classified.diagnostic);
-        }
-        V3CfgInsn entry;
-        entry.insn = insn;
-        entry.facts = *classified.facts;
-        result.insns.push_back(std::move(entry));
-        offset += insn.length;
-    }
-
-    for (const V3CfgInsn& entry : result.insns) {
-        const DecodedInsn& insn = entry.insn;
-        if (insn.op != Op::Jmp && insn.op != Op::Jcc) {
-            continue;
-        }
-        const guest_ea target = insn.branch_target.value_or(0);
-        const guest_ea end =
-            function_ea + static_cast<guest_ea>(code.size());
-        if (target < function_ea || target >= end) {
-            return fail(
-                diagnostic,
-                make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                "v2_fastcall_branch_target",
-                                "branch target " + format_ea(target) +
-                                    " is outside the function body [" +
-                                    format_ea(function_ea) + ", " +
-                                    format_ea(end) + ")",
-                                function_ea, insn.ea,
-                                insn.mnemonic.empty()
-                                    ? std::nullopt
-                                    : std::optional<std::string>(
-                                          insn.mnemonic)));
-        }
-        if (!instruction_index_for_ea(result.insns, target).has_value()) {
-            return fail(
-                diagnostic,
-                make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                "v2_fastcall_branch_target",
-                                "branch target " + format_ea(target) +
-                                    " is not an instruction boundary",
-                                function_ea, insn.ea,
-                                insn.mnemonic.empty()
-                                    ? std::nullopt
-                                    : std::optional<std::string>(
-                                          insn.mnemonic)));
-        }
-    }
-
-    std::vector<bool> leader(result.insns.size(), false);
-    leader[0] = true;
-    for (std::size_t i = 0; i < result.insns.size(); ++i) {
-        const DecodedInsn& insn = result.insns[i].insn;
-        if (insn.op == Op::Jmp || insn.op == Op::Jcc) {
-            const guest_ea target = insn.branch_target.value_or(0);
-            const std::optional<std::size_t> target_index =
-                instruction_index_for_ea(result.insns, target);
-            if (!target_index.has_value()) {
-                return fail(
-                    diagnostic,
-                    make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                    "v2_fastcall_branch_target",
-                                    "branch target disappeared while building "
-                                    "the CFG",
-                                    function_ea, insn.ea));
-            }
-            leader[*target_index] = true;
-        }
-        if ((insn.op == Op::Jmp || insn.op == Op::Jcc || insn.op == Op::Ret ||
-             result.insns[i].facts.structure == StructuralKind::Ret ||
-             result.insns[i].facts.structure == StructuralKind::RetImm) &&
-            i + 1 < result.insns.size()) {
-            leader[i + 1] = true;
-        }
-    }
-
-    std::vector<std::size_t> leader_indices;
-    for (std::size_t i = 0; i < result.insns.size(); ++i) {
-        if (leader[i]) {
-            leader_indices.push_back(i);
-        }
-    }
-    for (std::size_t li = 0; li < leader_indices.size(); ++li) {
-        V3CfgBlock block;
-        const std::size_t begin_index = leader_indices[li];
-        const std::size_t end_index =
-            (li + 1 < leader_indices.size()) ? leader_indices[li + 1]
-                                             : result.insns.size();
-        block.begin = result.insns[begin_index].insn.ea;
-        for (std::size_t i = begin_index; i < end_index; ++i) {
-            block.insn_indices.push_back(i);
-        }
-        const DecodedInsn& last = result.insns[end_index - 1].insn;
-        block.end = last.ea + static_cast<guest_ea>(last.length);
-        result.blocks.push_back(std::move(block));
-    }
-
-    auto block_index_for_ea = [&result](guest_ea ea) -> std::optional<std::size_t> {
-        for (std::size_t i = 0; i < result.blocks.size(); ++i) {
-            if (result.blocks[i].begin == ea) {
-                return i;
-            }
-        }
-        return std::nullopt;
-    };
-
-    for (std::size_t bi = 0; bi < result.blocks.size(); ++bi) {
-        V3CfgBlock& block = result.blocks[bi];
-        const DecodedInsn& last =
-            result.insns[block.insn_indices.back()].insn;
-        if (last.op == Op::Ret ||
-            result.insns[block.insn_indices.back()].facts.structure ==
-                StructuralKind::Ret ||
-            result.insns[block.insn_indices.back()].facts.structure ==
-                StructuralKind::RetImm) {
-            continue;
-        }
-        if (last.op == Op::Jmp) {
-            const std::optional<std::size_t> target =
-                block_index_for_ea(last.branch_target.value_or(0));
-            if (!target.has_value()) {
-                return fail(
-                    diagnostic,
-                    make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                    "v2_fastcall_branch_target",
-                                    "jmp target did not map to a CFG block",
-                                    function_ea, last.ea));
-            }
-            block.successors.push_back(*target);
-            continue;
-        }
-        if (last.op == Op::Jcc) {
-            const std::optional<std::size_t> target =
-                block_index_for_ea(last.branch_target.value_or(0));
-            if (!target.has_value()) {
-                return fail(
-                    diagnostic,
-                    make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                    "v2_fastcall_branch_target",
-                                    "jcc target did not map to a CFG block",
-                                    function_ea, last.ea));
-            }
-            block.successors.push_back(*target);
-            if (bi + 1 >= result.blocks.size()) {
-                return fail(
-                    diagnostic,
-                    make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                    "v2_fastcall_branch_fallthrough",
-                                    "jcc at the end of the code range has no "
-                                    "fallthrough block",
-                                    function_ea, last.ea));
-            }
-            block.successors.push_back(bi + 1);
-            continue;
-        }
-        if (bi + 1 >= result.blocks.size()) {
-            return fail(
-                diagnostic,
-                make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                "v2_fastcall_cfg_terminator",
-                                "code range does not end in a control transfer",
-                                function_ea, last.ea));
-        }
-        block.successors.push_back(bi + 1);
-    }
-
-    std::vector<bool> reachable(result.blocks.size(), false);
-    std::vector<std::size_t> worklist{0};
-    reachable[0] = true;
-    while (!worklist.empty()) {
-        const std::size_t bi = worklist.back();
-        worklist.pop_back();
-        for (std::size_t successor : result.blocks[bi].successors) {
-            if (!reachable[successor]) {
-                reachable[successor] = true;
-                worklist.push_back(successor);
-            }
-        }
-    }
-    for (std::size_t bi = 0; bi < result.blocks.size(); ++bi) {
-        if (!reachable[bi]) {
-            return fail(
-                diagnostic,
-                make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                "v2_fastcall_cfg_unreachable",
-                                "unreachable basic block at " +
-                                    format_ea(result.blocks[bi].begin),
-                                function_ea, result.blocks[bi].begin));
-        }
-    }
-
-    result.entry_block = 0;
-    *out = std::move(result);
-    return true;
+    static constexpr CfgDiagnosticForms kForms{
+        "v2_fastcall_cfg_instruction", "v2_fastcall_branch_target",
+        "v2_fastcall_branch_fallthrough", "v2_fastcall_cfg_terminator",
+        "v2_fastcall_cfg_unreachable"};
+    return build_cfg(code, function_ea, &classify_v2_fastcall, kForms, out,
+                     diagnostic);
 }
 
 bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
@@ -395,12 +172,12 @@ bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
                             function_ea));
     }
 
-    V3Cfg cfg;
+    Cfg cfg;
     if (!build_v2_fastcall_cfg(code, function_ea, &cfg, diagnostic)) {
         return false;
     }
 
-    auto make_at = [&](const V3CfgInsn& entry, const char* code_name,
+    auto make_at = [&](const CfgInsn& entry, const char* code_name,
                        std::string form, std::string reason) {
         return make_diagnostic(
             "analyze", code_name, std::move(form), std::move(reason),
@@ -429,10 +206,10 @@ bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
 
     const FlagsMask kConditionFlags = kFlagCf | kFlagZf;
 
-    auto process_block = [&](const V3CfgBlock& block, State state,
+    auto process_block = [&](const CfgBlock& block, State state,
                              std::array<bool, 8>* live_in,
                              Diagnostic* error) -> std::optional<State> {
-        auto fail_at = [&](const V3CfgInsn& entry, const char* code_name,
+        auto fail_at = [&](const CfgInsn& entry, const char* code_name,
                            std::string reason) {
             if (error != nullptr) {
                 *error = make_at(entry, code_name, form_summary(entry.insn),
@@ -440,12 +217,12 @@ bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
             }
             return false;
         };
-        auto fail_state = [&](const V3CfgInsn& entry, const char* code_name,
+        auto fail_state = [&](const CfgInsn& entry, const char* code_name,
                               std::string reason) -> std::optional<State> {
             fail_at(entry, code_name, std::move(reason));
             return std::nullopt;
         };
-        auto read_gpr = [&](const V3CfgInsn& entry, u8 index) {
+        auto read_gpr = [&](const CfgInsn& entry, u8 index) {
             if (index >= 8) {
                 return fail_at(entry, kDiagCodeFormUnsupported,
                                "V2 fastcall GPR index is invalid");
@@ -455,7 +232,7 @@ bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
             }
             return true;
         };
-        auto write_gpr = [&](const V3CfgInsn& entry, u8 index) {
+        auto write_gpr = [&](const CfgInsn& entry, u8 index) {
             if (index >= 8) {
                 return fail_at(entry, kDiagCodeFormUnsupported,
                                "V2 fastcall GPR index is invalid");
@@ -463,7 +240,7 @@ bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
             state.written[index] = 1;
             return true;
         };
-        auto read_source = [&](const V3CfgInsn& entry, const Operand& src) {
+        auto read_source = [&](const CfgInsn& entry, const Operand& src) {
             if (src.kind == OperandKind::Reg) {
                 return read_gpr(entry, src.reg.index);
             }
@@ -476,7 +253,7 @@ bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
         };
 
         for (std::size_t idx : block.insn_indices) {
-            const V3CfgInsn& entry = cfg.insns[idx];
+            const CfgInsn& entry = cfg.insns[idx];
             const DecodedInsn& insn = entry.insn;
             const InsnFacts& facts = entry.facts;
 
@@ -693,7 +470,7 @@ bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
     // Collect branch/CFG/flag/return facts and the may-write clobber set.
     AbiFacts result;
     result.scope = AbiFactsScope::V2FastcallLeaf;
-    for (const V3CfgBlock& block : cfg.blocks) {
+    for (const CfgBlock& block : cfg.blocks) {
         CfgBlockFact block_fact;
         block_fact.begin = block.begin;
         block_fact.end = block.end;
@@ -703,7 +480,7 @@ bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
         result.cfg_blocks.push_back(std::move(block_fact));
     }
     std::array<bool, 8> may_writes{};
-    for (const V3CfgInsn& entry : cfg.insns) {
+    for (const CfgInsn& entry : cfg.insns) {
         const DecodedInsn& insn = entry.insn;
         if (insn.op == Op::Jmp || insn.op == Op::Jcc) {
             BranchFact branch;

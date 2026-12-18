@@ -1,43 +1,23 @@
-// Internal V3 CFG builder shared by the V3 facts analyzer and V3 codegen.
+// V3 CFG leaf entry points over the common CFG builder.
 //
-// It decodes the caller-supplied guest interval linearly, classifies every
-// instruction with the V3 closed table, validates direct branch targets
-// (inside the function and on instruction boundaries), and splits the
-// instruction stream into basic blocks. It does not analyze ABI/values/flags
-// and is not a general CFG builder; it is scoped to the probe-only V3 CFG
-// leaf and rejects anything outside that closed table.
+// The V3 closed table is supplied to the common builder as a classifier
+// callback; the CFG containers are the shared Cfg/CfgInsn/CfgBlock structures.
+// The V3* names are retained as compatibility aliases for the existing V3
+// facts analyzer, emitter and probes. V3 classification/facts semantics are
+// unchanged and remain a probe-only narrow closed scope.
 #pragma once
 
-#include <cstddef>
 #include <span>
-#include <vector>
 
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
-#include "codegen/classify.h"
-#include "codegen/ir.h"
+#include "codegen/cfg.h"
 
 namespace age::engine::codegen {
 
-struct V3CfgInsn {
-    DecodedInsn insn;
-    InsnFacts facts;
-};
-
-struct V3CfgBlock {
-    guest_ea begin = 0;
-    guest_ea end = 0;  // exclusive
-    // Indices into V3Cfg::insns (in ascending EA order).
-    std::vector<std::size_t> insn_indices;
-    // Indices into V3Cfg::blocks.
-    std::vector<std::size_t> successors;
-};
-
-struct V3Cfg {
-    std::vector<V3CfgInsn> insns;
-    std::vector<V3CfgBlock> blocks;
-    std::size_t entry_block = 0;
-};
+using V3CfgInsn = CfgInsn;
+using V3CfgBlock = CfgBlock;
+using V3Cfg = Cfg;
 
 // Build the V3 CFG for `code` (whose first byte is at function_ea). Requires
 // function_ea != 0 and non-empty code; the caller has already validated the
