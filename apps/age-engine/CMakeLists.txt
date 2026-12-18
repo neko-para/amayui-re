@@ -29,8 +29,8 @@ if(EXISTS "${AGE_ENGINE_REAL_AGE_PATH}")
 else()
     set(AGE_ENGINE_REAL_AGE_PRESENT FALSE)
     message(STATUS "age-engine: real AGE asset not found at ${AGE_ENGINE_REAL_AGE_PATH}; "
-                   "skipping the probe-only real V1/V2 generator/target/CTest targets and "
-                   "the real-AGE image-map probe/target/CTest")
+                   "skipping the probe-only real V1/V2/V2-memory generator/target/CTest "
+                   "targets and the real-AGE image-map probe/target/CTest")
 endif()
 
 # FP contract (design 12 §3.4.2 / B7): no fast-math, no FMA contraction.
@@ -130,6 +130,18 @@ add_executable(age_engine_va_manager_probe
 )
 target_link_libraries(age_engine_va_manager_probe PRIVATE age_engine_core)
 set_target_properties(age_engine_va_manager_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 04 S5 minimal guest memory helper probe (design 04 §3.4/§4.6;
+# plan §2.3). Tests the probe-only unchecked age::engine::mem::rd32 and the
+# global arena-base binding against a real 04 Arena. Links age_engine_core
+# (Arena); no generator/Zydis linkage. Explicit source list, no file(GLOB ...).
+add_executable(age_engine_mem_helper_probe
+    tests/mem_helper_probe.cpp
+)
+target_link_libraries(age_engine_mem_helper_probe PRIVATE age_engine_core)
+set_target_properties(age_engine_mem_helper_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -356,6 +368,59 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     set_target_properties(age_engine_v2_real_leaf_probe PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
+
+    # Probe-only real-AGE V2 memory simple-frame generator. Targets the
+    # parent-selected real function EA 0x4E4BD0 through the same kind of
+    # probe-only root seed (module/owner 1, OtherAddressTaken backed by the
+    # push-offset address-taken evidence at .text:0x4E4CAF): 03 V2 memory
+    # facts -> 02 V2 memory ABI inference -> FunctionTable -> 03 V2 memory
+    # codegen. It writes only v2_mem_leaf.{h,cpp} under
+    # ${CMAKE_BINARY_DIR}/gen/v2_mem. The generated host function takes two
+    # u32 stack parameters (not guest stack), reads general 32-bit guest
+    # memory via the header-only mem helper src/core/mem_helper.h, and does
+    # not link the generator/decoder into the host probe.
+    add_executable(age_engine_v2_real_memory_probe_gen
+        tools/v2_real_memory_probe_generator.cpp
+    )
+    target_link_libraries(age_engine_v2_real_memory_probe_gen PRIVATE age_engine_gen)
+    set_target_properties(age_engine_v2_real_memory_probe_gen PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    set(AGE_ENGINE_V2_MEM_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_mem")
+    set(AGE_ENGINE_V2_MEM_HEADER "${AGE_ENGINE_V2_MEM_GEN_DIR}/v2_mem_leaf.h")
+    set(AGE_ENGINE_V2_MEM_SOURCE "${AGE_ENGINE_V2_MEM_GEN_DIR}/v2_mem_leaf.cpp")
+    add_custom_command(
+        OUTPUT "${AGE_ENGINE_V2_MEM_HEADER}" "${AGE_ENGINE_V2_MEM_SOURCE}"
+        COMMAND $<TARGET_FILE:age_engine_v2_real_memory_probe_gen>
+                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_MEM_GEN_DIR}"
+        DEPENDS age_engine_v2_real_memory_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
+        COMMENT "Generating real-AGE V2 memory simple-frame leaf probe header/source"
+        VERBATIM
+    )
+    add_custom_target(age_engine_v2_real_memory_probe_gen_files
+        DEPENDS "${AGE_ENGINE_V2_MEM_HEADER}" "${AGE_ENGINE_V2_MEM_SOURCE}"
+    )
+
+    # Host-compiled real-AGE V2 memory probe: compiles the generated source,
+    # initializes the 04 Arena, commits real guest pages, binds the mem helper
+    # base, prepares the two-level pointer data and calls the generated
+    # function. Unlike the V1/V2 arithmetic probes it links age_engine_core
+    # (for Arena); it still does not link age_engine_gen or Zydis.
+    add_executable(age_engine_v2_real_memory_probe
+        tests/v2_real_memory_probe.cpp
+        "${AGE_ENGINE_V2_MEM_HEADER}"
+        "${AGE_ENGINE_V2_MEM_SOURCE}"
+    )
+    add_dependencies(age_engine_v2_real_memory_probe age_engine_v2_real_memory_probe_gen_files)
+    target_include_directories(age_engine_v2_real_memory_probe PRIVATE
+        "${AGE_ENGINE_V2_MEM_GEN_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_link_libraries(age_engine_v2_real_memory_probe PRIVATE age_engine_core)
+    set_target_properties(age_engine_v2_real_memory_probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
 endif()
 
 set(AGE_ENGINE_V1_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v1")
@@ -398,6 +463,7 @@ set_tests_properties(age-engine-cli-version PROPERTIES
 add_test(NAME age-engine-contracts COMMAND $<TARGET_FILE:age_engine_contracts_probe>)
 add_test(NAME age-engine-arena-e1 COMMAND $<TARGET_FILE:age_engine_arena_e1_probe>)
 add_test(NAME age-engine-va COMMAND $<TARGET_FILE:age_engine_va_manager_probe>)
+add_test(NAME age-engine-mem-helper COMMAND $<TARGET_FILE:age_engine_mem_helper_probe>)
 add_test(NAME age-engine-loader-pe COMMAND $<TARGET_FILE:age_engine_pe_probe>)
 add_test(NAME age-engine-loader-roots COMMAND $<TARGET_FILE:age_engine_loader_roots_probe>)
 add_test(NAME age-engine-image-map COMMAND $<TARGET_FILE:age_engine_image_map_probe>)
@@ -412,6 +478,7 @@ add_test(NAME age-engine-v1-leaf COMMAND $<TARGET_FILE:age_engine_v1_leaf_probe>
 if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-v1-real-leaf COMMAND $<TARGET_FILE:age_engine_v1_real_leaf_probe>)
     add_test(NAME age-engine-v2-real-leaf COMMAND $<TARGET_FILE:age_engine_v2_real_leaf_probe>)
+    add_test(NAME age-engine-v2-real-memory COMMAND $<TARGET_FILE:age_engine_v2_real_memory_probe>)
     add_test(NAME age-engine-image-map-real
              COMMAND $<TARGET_FILE:age_engine_image_map_real_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")

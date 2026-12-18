@@ -242,7 +242,9 @@ bool validate_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
 
 // Validate the caller-supplied V2 simple-frame ABI. No field is inferred from
 // the function body, name, or EA.
-bool validate_v2_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
+bool validate_v2_abi(const FunctionEntry& entry, const char* scope_name,
+                     Diagnostic* diagnostic) {
+    const std::string v2_scope = scope_name;
     const GuestAbi& abi = entry.abi;
     const guest_ea fn_ea = entry.ea;
     const char* form = "v2_abi";
@@ -250,7 +252,7 @@ bool validate_v2_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
         return fail(diagnostic,
                     make_diagnostic(
                         kDiagCodeAbiMissing, form,
-                        "V2 simple-frame requires an ABI identity: "
+                        v2_scope + " requires an ABI identity: "
                         "FunctionEntry.abi_id is kUnknownAbi (0)",
                         fn_ea, std::nullopt, std::nullopt));
     }
@@ -258,7 +260,7 @@ bool validate_v2_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
         return fail(diagnostic,
                     make_diagnostic(
                         kDiagCodeAbiMissing, form,
-                        "V2 simple-frame requires entry.abi.id == "
+                        v2_scope + " requires entry.abi.id == "
                         "entry.abi_id; got abi.id=" +
                             std::to_string(abi.id) + " entry.abi_id=" +
                             std::to_string(entry.abi_id),
@@ -268,7 +270,7 @@ bool validate_v2_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
         return fail(diagnostic,
                     make_diagnostic(
                         kDiagCodeAbiMissing, form,
-                        "V2 simple-frame requires ArgAreaMode::Direct; got " +
+                        v2_scope + " requires ArgAreaMode::Direct; got " +
                             std::string(abi.arg_area_mode ==
                                                 ArgAreaMode::InMemory
                                             ? "InMemory"
@@ -279,7 +281,7 @@ bool validate_v2_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
         return fail(diagnostic,
                     make_diagnostic(
                         kDiagCodeAbiMissing, form,
-                        "V2 simple-frame requires this_unused and no this "
+                        v2_scope + " requires this_unused and no this "
                         "location",
                         fn_ea, std::nullopt, std::nullopt));
     }
@@ -287,7 +289,7 @@ bool validate_v2_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
         return fail(diagnostic,
                     make_diagnostic(
                         kDiagCodeAbiMissing, form,
-                        "V2 simple-frame requires exactly two I32 stack "
+                        v2_scope + " requires exactly two I32 stack "
                         "parameters; got params_count=" +
                             std::to_string(abi.params_count) + " with " +
                             std::to_string(abi.params.size()) +
@@ -306,7 +308,7 @@ bool validate_v2_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
             return fail(diagnostic,
                         make_diagnostic(
                             kDiagCodeAbiMissing, form,
-                            "V2 simple-frame parameter " +
+                            v2_scope + " parameter " +
                                 std::to_string(i) +
                                 " must be I32 size 4 at Stack(stack_off " +
                                 std::to_string(expected_off) +
@@ -318,7 +320,7 @@ bool validate_v2_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
         return fail(diagnostic,
                     make_diagnostic(
                         kDiagCodeAbiMissing, form,
-                        "V2 simple-frame requires RetKind::I32; got " +
+                        v2_scope + " requires RetKind::I32; got " +
                             std::string(ret_kind_name(abi.ret.kind)),
                         fn_ea, std::nullopt, std::nullopt));
     }
@@ -326,7 +328,7 @@ bool validate_v2_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
         return fail(diagnostic,
                     make_diagnostic(
                         kDiagCodeAbiMissing, form,
-                        "V2 simple-frame requires ReturnDesc.value_cls == "
+                        v2_scope + " requires ReturnDesc.value_cls == "
                         "AbiClass::I32; got " +
                             std::string(abi_class_name(abi.ret.value_cls)),
                         fn_ea, std::nullopt, std::nullopt));
@@ -335,7 +337,7 @@ bool validate_v2_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
         return fail(diagnostic,
                     make_diagnostic(
                         kDiagCodeAbiMissing, form,
-                        "V2 simple-frame requires ReturnDesc.regs == {EAX}; "
+                        v2_scope + " requires ReturnDesc.regs == {EAX}; "
                         "got mask " +
                             format_u32_literal(abi.ret.regs.mask()),
                         fn_ea, std::nullopt, std::nullopt));
@@ -344,7 +346,7 @@ bool validate_v2_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
         return fail(diagnostic,
                     make_diagnostic(
                         kDiagCodeAbiMissing, form,
-                        "V2 simple-frame requires a 32-bit I32 return; got "
+                        v2_scope + " requires a 32-bit I32 return; got "
                         "width_bits=" +
                             std::to_string(abi.ret.width_bits),
                         fn_ea, std::nullopt, std::nullopt));
@@ -354,7 +356,7 @@ bool validate_v2_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
         return fail(diagnostic,
                     make_diagnostic(
                         kDiagCodeAbiMissing, form,
-                        "V2 simple-frame requires Caller cleanup with "
+                        v2_scope + " requires Caller cleanup with "
                         "ret_imm_bytes == 0 (cdecl)",
                         fn_ea, std::nullopt, std::nullopt));
     }
@@ -772,22 +774,25 @@ bool generate_leaf_function(const FunctionEntry& entry,
 }
 
 
-bool generate_v2_simple_frame_function(const FunctionEntry& entry,
-                                       std::span<const u8> code,
-                                       guest_ea code_base,
-                                       LeafCodegenResult* out,
-                                       Diagnostic* diagnostic) {
+namespace {
+
+bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
+                      guest_ea code_base, bool memory_scope,
+                      LeafCodegenResult* out, Diagnostic* diagnostic) {
+    const char* scope_name =
+        memory_scope ? "V2 memory" : "V2 simple-frame";
     if (out == nullptr) {
         return fail(diagnostic,
                     make_diagnostic(kDiagCodeFormUnsupported, "v2_leaf_result",
-                                    "generate_v2_simple_frame_function requires "
-                                    "a non-null output pointer",
+                                    std::string(scope_name) +
+                                        " codegen requires a non-null output "
+                                        "pointer",
                                     entry.ea, std::nullopt, std::nullopt));
     }
-    if (!validate_range(entry, code, code_base, "V2 simple-frame", diagnostic)) {
+    if (!validate_range(entry, code, code_base, scope_name, diagnostic)) {
         return false;
     }
-    if (!validate_v2_abi(entry, diagnostic)) {
+    if (!validate_v2_abi(entry, scope_name, diagnostic)) {
         return false;
     }
 
@@ -879,7 +884,8 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
         }
 
         ClassifyResult classified =
-            classify_v2_simple_frame(insn, {}, entry.ea);
+            memory_scope ? classify_v2_memory(insn, {}, entry.ea)
+                         : classify_v2_simple_frame(insn, {}, entry.ea);
         if (!classified.ok()) {
             Diagnostic value = *classified.diagnostic;
             value.phase = "emit";
@@ -905,8 +911,8 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
                     if (offset != 0 || saw_push_ebp) {
                         return fail_at(
                             kDiagCodeFormUnsupported, "v2_frame_prologue",
-                            "V2 simple frame requires push ebp as the first "
-                            "instruction");
+                            std::string(scope_name) +
+                                " requires push ebp as the first instruction");
                     }
                     saw_push_ebp = true;
                     offset += insn.length;
@@ -915,8 +921,9 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
                     if (!saw_push_ebp || saw_frame_base || in_epilogue) {
                         return fail_at(
                             kDiagCodeFormUnsupported, "v2_frame_prologue",
-                            "V2 simple frame requires mov ebp,esp immediately "
-                            "after push ebp");
+                            std::string(scope_name) +
+                                " requires mov ebp,esp immediately after push "
+                                "ebp");
                     }
                     saw_frame_base = true;
                     offset += insn.length;
@@ -925,8 +932,8 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
                     if (!saw_frame_base || in_epilogue) {
                         return fail_at(
                             kDiagCodeFormUnsupported, "v2_frame_epilogue",
-                            "V2 simple frame allows exactly one pop ebp, "
-                            "after the body");
+                            std::string(scope_name) +
+                                " allows exactly one pop ebp, after the body");
                     }
                     in_epilogue = true;
                     offset += insn.length;
@@ -936,8 +943,9 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
                     if (!in_epilogue) {
                         return fail_at(
                             kDiagCodeFormUnsupported, "v2_frame_epilogue",
-                            "V2 simple frame requires pop ebp immediately "
-                            "before the return");
+                            std::string(scope_name) +
+                                " requires pop ebp immediately before the "
+                                "return");
                     }
                     if (!regs[static_cast<u8>(Gpr32::Eax)].has_value()) {
                         return fail_at(
@@ -969,14 +977,22 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
                                 " trailing byte(s) at " +
                                 format_ea(insn.ea +
                                           static_cast<guest_ea>(insn.length)) +
-                                "; the V2 simple-frame range must end at ret");
+                                std::string(scope_name) +
+                                " requires the range to end at ret");
                     }
 
                     std::string definition;
-                    definition += "// guest fn " + format_ea(entry.ea) +
-                                  " (probe-only V2 simple-frame leaf; host "
-                                  "params from stack args; no guest "
-                                  "stack)\n";
+                    definition += "// guest fn " + format_ea(entry.ea);
+                    if (memory_scope) {
+                        definition +=
+                            " (probe-only V2 memory simple-frame leaf; host "
+                            "params from stack args; guest memory reads via "
+                            "age::engine::mem::rd32; no guest stack)\n";
+                    } else {
+                        definition +=
+                            " (probe-only V2 simple-frame leaf; host params "
+                            "from stack args; no guest stack)\n";
+                    }
                     definition += signature + " {\n";
                     for (const std::string& line : body_lines) {
                         definition += line;
@@ -1001,15 +1017,16 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
                 default:
                     return fail_at(
                         kDiagCodeFormUnsupported, "v2_frame_structure",
-                        "structural form is outside the V2 simple-frame "
-                        "table");
+                        std::string(scope_name) +
+                            " rejects this structural form");
             }
         }
 
         if (!saw_push_ebp || !saw_frame_base) {
             return fail_at(kDiagCodeFormUnsupported, "v2_frame_prologue",
-                           "V2 simple frame requires push ebp; mov ebp,esp "
-                           "before the body");
+                           std::string(scope_name) +
+                               " requires push ebp; mov ebp,esp before the "
+                               "body");
         }
         if (in_epilogue) {
             return fail_at(kDiagCodeFormUnsupported, "v2_frame_epilogue",
@@ -1017,13 +1034,37 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
         }
         if (facts.role != InsnRole::Direct) {
             return fail_at(kDiagCodeFormUnsupported, "v2_leaf_role",
-                           "instruction role is outside the V2 simple-frame "
-                           "table");
+                           std::string(scope_name) +
+                               " rejects instructions outside its facts role");
         }
         if (insn.op == Op::Nop) {
             offset += insn.length;
             continue;
         }
+
+        auto read_gpr_value = [&](u8 index, std::string* value_out) -> bool {
+            if (index >= kGprCount) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_leaf_operand",
+                               "V2 value source register index is invalid");
+            }
+            if (is_frame_gpr(index)) {
+                return fail_at(kDiagCodeFormUnsupported,
+                               "v2_frame_register",
+                               std::string(scope_name) +
+                                   " does not allow guest ESP/EBP value "
+                                   "operations");
+            }
+            if (!regs[index].has_value()) {
+                return fail_at(kDiagCodeUndefValueUse, "read_undef_reg",
+                               "read of undefined GPR " +
+                                   std::string(gpr32_name(index)) + " at " +
+                                   format_ea(insn.ea) +
+                                   "; all GPRs are undefined at " +
+                                   std::string(scope_name) + " entry");
+            }
+            *value_out = regs[index].value();
+            return true;
+        };
 
         auto read_value_reg = [&](const Operand& operand,
                                   std::string* value_out) -> bool {
@@ -1031,25 +1072,36 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
                 operand.reg.cls != RegClass::Gpr32 ||
                 operand.reg.index >= kGprCount) {
                 return fail_at(kDiagCodeFormUnsupported, "v2_leaf_operand",
-                               "V2 simple-frame value source must be a 32-bit "
-                               "GPR");
+                               std::string(scope_name) +
+                                   " value source must be a 32-bit GPR");
             }
-            const u8 index = operand.reg.index;
-            if (is_frame_gpr(index)) {
-                return fail_at(kDiagCodeFormUnsupported,
-                               "v2_frame_register",
-                               "V2 simple frame does not allow guest ESP/EBP "
-                               "value operations");
+            return read_gpr_value(operand.reg.index, value_out);
+        };
+
+        // Emit an unchecked 32-bit guest memory read through the 04 helper.
+        // The EA is kept in the u32 guest domain: base SSA + disp (u32 wrap);
+        // no host pointer is ever computed in generated code.
+        auto read_memory_u32 = [&](const Operand& operand,
+                                   std::string* value_out) -> bool {
+            u32 disp = 0;
+            if (!v2_memory_read_operand(operand, &disp)) {
+                return fail_at(
+                    kDiagCodeFormUnsupported, "v2_memory",
+                    std::string(scope_name) +
+                        " requires a 32-bit [base+disp] guest memory read "
+                        "with a non-frame base GPR and no index");
             }
-            if (!regs[index].has_value()) {
-                return fail_at(kDiagCodeUndefValueUse, "read_undef_reg",
-                               "read of undefined GPR " +
-                                   std::string(gpr32_name(index)) + " at " +
-                                   format_ea(insn.ea) +
-                                   "; all GPRs are undefined at V2 "
-                                   "simple-frame entry");
+            std::string base_value;
+            if (!read_gpr_value(operand.mem.base.index, &base_value)) {
+                return false;
             }
-            *value_out = regs[index].value();
+            std::string ea_value = base_value;
+            if (disp != 0u) {
+                ea_value = emit_value("(" + base_value + " + " +
+                                      format_u32_literal(disp) + ")");
+            }
+            *value_out =
+                emit_value("age::engine::mem::rd32(" + ea_value + ")");
             return true;
         };
 
@@ -1058,16 +1110,17 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
                 operand.reg.cls != RegClass::Gpr32 ||
                 operand.reg.index >= kGprCount) {
                 return fail_at(kDiagCodeFormUnsupported, "v2_leaf_operand",
-                               "V2 simple-frame value destination must be a "
-                               "32-bit GPR");
+                               std::string(scope_name) +
+                                   " value destination must be a 32-bit GPR");
             }
             if (!is_leaf_writable_gpr(operand.reg.index)) {
                 return fail_at(kDiagCodeFormUnsupported,
                                "v2_register_restriction",
-                               "V2 simple frame allows writes only to "
-                               "EAX/ECX/EDX; destination " +
+                               std::string(scope_name) +
+                                   " allows writes only to EAX/ECX/EDX; "
+                                   "destination " +
                                    std::string(gpr32_name(operand.reg.index)) +
-                                   " is outside the V2 restriction");
+                                   " is outside the restriction");
             }
             *index_out = operand.reg.index;
             return true;
@@ -1086,7 +1139,8 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
         if (insn.op == Op::Mov) {
             if (insn.operand_count != 2) {
                 return fail_at(kDiagCodeFormUnsupported, "v2_mov",
-                               "V2 mov requires exactly two operands");
+                               std::string(scope_name) +
+                                   " mov requires exactly two operands");
             }
             u8 dst_index = 0;
             if (!require_value_dst(insn.operands[0], &dst_index)) {
@@ -1108,25 +1162,43 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
                 known_zero[dst_index] = static_cast<u32>(src.imm) == 0u;
             } else if (src.kind == OperandKind::Mem) {
                 u32 disp = 0;
-                if (!v2_simple_frame_arg_slot(src, &disp)) {
-                    return fail_at(kDiagCodeFormUnsupported, "v2_stack_arg",
-                                   "V2 simple frame only allows mov "
-                                   "r32,[ebp+positive] stack-argument reads");
+                if (v2_simple_frame_arg_slot(src, &disp)) {
+                    const std::optional<std::size_t> index =
+                        param_for_disp(disp);
+                    if (!index.has_value()) {
+                        return fail_at(kDiagCodeLayoutMismatch, "v2_stack_arg",
+                                       "stack-argument read [ebp+" +
+                                           std::to_string(disp) +
+                                           "] does not map to a declared V2 "
+                                           "ABI stack parameter");
+                    }
+                    value_name = emit_value(param_expr(*index));
+                    known_zero[dst_index] = false;
+                } else if (memory_scope &&
+                           v2_memory_read_operand(src, nullptr)) {
+                    if (!read_memory_u32(src, &value_name)) {
+                        return false;
+                    }
+                    known_zero[dst_index] = false;
+                } else {
+                    return fail_at(
+                        kDiagCodeFormUnsupported, "v2_stack_arg",
+                        memory_scope
+                            ? "V2 memory mov source must be a 32-bit "
+                              "[ebp+positive] stack-argument slot or a "
+                              "32-bit [base+disp] guest memory read"
+                            : "V2 simple frame only allows mov "
+                              "r32,[ebp+positive] stack-argument reads");
                 }
-                const std::optional<std::size_t> index = param_for_disp(disp);
-                if (!index.has_value()) {
-                    return fail_at(kDiagCodeLayoutMismatch, "v2_stack_arg",
-                                   "stack-argument read [ebp+" +
-                                       std::to_string(disp) +
-                                       "] does not map to a declared V2 ABI "
-                                       "stack parameter");
-                }
-                value_name = emit_value(param_expr(*index));
-                known_zero[dst_index] = false;
             } else {
-                return fail_at(kDiagCodeFormUnsupported, "v2_mov",
-                               "V2 mov accepts only r32,r32, r32,imm and "
-                               "r32,[ebp+positive] stack-argument reads");
+                return fail_at(
+                    kDiagCodeFormUnsupported, "v2_mov",
+                    memory_scope
+                        ? "V2 memory mov accepts only r32,r32, r32,imm, "
+                          "r32,[ebp+positive] stack-argument reads and "
+                          "r32,[base+disp] guest memory reads"
+                        : "V2 mov accepts only r32,r32, r32,imm and "
+                          "r32,[ebp+positive] stack-argument reads");
             }
             regs[dst_index] = std::move(value_name);
             offset += insn.length;
@@ -1136,7 +1208,8 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
         if (arithmetic_op != nullptr) {
             if (insn.operand_count != 2) {
                 return fail_at(kDiagCodeFormUnsupported, "v2_arithmetic",
-                               "V2 arithmetic requires exactly two operands");
+                               std::string(scope_name) +
+                                   " arithmetic requires exactly two operands");
             }
             u8 dst_index = 0;
             if (!require_value_dst(insn.operands[0], &dst_index)) {
@@ -1160,10 +1233,18 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
                 if (!read_value_reg(src, &rhs_value)) {
                     return false;
                 }
+            } else if (src.kind == OperandKind::Mem && memory_scope &&
+                       v2_memory_read_operand(src, nullptr)) {
+                if (!read_memory_u32(src, &rhs_value)) {
+                    return false;
+                }
             } else {
-                return fail_at(kDiagCodeFormUnsupported, "v2_arithmetic",
-                               "V2 arithmetic accepts only r32,r32 and "
-                               "r32,imm");
+                return fail_at(
+                    kDiagCodeFormUnsupported, "v2_arithmetic",
+                    memory_scope
+                        ? "V2 memory arithmetic accepts only r32,r32, r32,imm "
+                          "and r32,[base+disp] guest memory reads"
+                        : "V2 arithmetic accepts only r32,r32 and r32,imm");
             }
             std::string value_name = emit_value("(" + lhs_value + " " +
                                                 arithmetic_op + " " +
@@ -1175,6 +1256,11 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
         }
 
         if (insn.op == Op::Div) {
+            if (memory_scope) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_div",
+                               "V2 memory does not support div; its closed "
+                               "table has only guest memory reads");
+            }
             if (insn.operand_count != 1 ||
                 insn.operands[0].kind != OperandKind::Mem) {
                 return fail_at(kDiagCodeFormUnsupported, "v2_div",
@@ -1231,16 +1317,34 @@ bool generate_v2_simple_frame_function(const FunctionEntry& entry,
         if (!insn.mnemonic.empty()) {
             form += ":" + insn.mnemonic;
         }
-        return fail_at(
-            kDiagCodeFormUnsupported, form,
-            "instruction is outside the V2 simple-frame table");
+        return fail_at(kDiagCodeFormUnsupported, form,
+                       std::string(scope_name) +
+                           " rejects this instruction form");
     }
 
     return fail(diagnostic,
                 make_diagnostic(kDiagCodeFormUnsupported, "v2_leaf_epilogue",
-                                "V2 simple-frame function has no ret within "
-                                "its code range",
+                                std::string(scope_name) +
+                                    " function has no ret within its code "
+                                    "range",
                                 entry.ea, std::nullopt, std::nullopt));
+}
+
+}  // namespace
+
+bool generate_v2_simple_frame_function(const FunctionEntry& entry,
+                                       std::span<const u8> code,
+                                       guest_ea code_base,
+                                       LeafCodegenResult* out,
+                                       Diagnostic* diagnostic) {
+    return generate_v2_impl(entry, code, code_base, false, out, diagnostic);
+}
+
+bool generate_v2_memory_function(const FunctionEntry& entry,
+                                 std::span<const u8> code, guest_ea code_base,
+                                 LeafCodegenResult* out,
+                                 Diagnostic* diagnostic) {
+    return generate_v2_impl(entry, code, code_base, true, out, diagnostic);
 }
 
 }  // namespace age::engine::codegen

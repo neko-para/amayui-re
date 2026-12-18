@@ -162,4 +162,41 @@ bool generate_v2_simple_frame_function(const age::engine::abi::FunctionEntry& en
                                        LeafCodegenResult* out,
                                        Diagnostic* diagnostic);
 
+// Probe-only V2 memory simple-frame codegen. This is a separate closed scope;
+// V1 and V2 simple-frame codegen above are unchanged.
+//
+// Accepts the standard EBP frame from classify_v2_memory: 32-bit GPR
+// mov/add/sub/and/or/xor, nop, mov r32,[ebp+positive] stack-argument reads,
+// and read-only 32-bit general guest memory forms `[base+disp]` (base is a
+// non-frame 32-bit GPR, no index): `mov r32,[base+disp]` and
+// `add/sub/and/or/xor r32,[base+disp]`. There is no div, no memory write, no
+// local/LEA/address-taking, no branch/call/CFG, no FP/SSE/MMX/EH. The
+// caller-supplied ABI must be the same V2 shape: exactly two I32 stack
+// parameters in Direct mode, a 32-bit I32/{EAX} return, Caller cleanup with
+// ret_imm 0, this_unused true.
+//
+// The emitted host function takes the stack parameters as C++ `u32` arguments
+// (`u32 a0, u32 a1`); [ebp+8]/[ebp+0Ch] map to a0/a1. Guest stack/EBP/ESP
+// are never emitted and no host pointer is generated. General memory reads
+// are emitted as `age::engine::mem::rd32(<32-bit EA SSA>)` from
+// src/core/mem_helper.h, which is header-only and unchecked (the module-12
+// wrapper supplies `#include "core/mem_helper.h"` in the generated source).
+// The EA is computed with u32 wrapping `(base + disp)`; no host pointer enters
+// the guest value domain. Memory-source arithmetic uses the loaded u32 value
+// as the right operand; sub flags are not materialized, returned or treated
+// as values. The body is straight-line const SSA like V1/V2 simple-frame.
+//
+// This is a probe-only scope, not a complete 03 S2/S3 and not general guest
+// memory: no 05 FramePlan/alloca, no checked helper/fault site, no 07 fault
+// bridge.
+//
+// Failure semantics: on false *out is untouched (no partial snippets) and
+// *diagnostic is filled. Codes are the shared design 03 §5.1 spellings
+// (gen.decode_error, gen.form_unsupported, gen.undef_value_use,
+// gen.abi_missing, gen.layout_mismatch); phase is "emit".
+bool generate_v2_memory_function(const age::engine::abi::FunctionEntry& entry,
+                                 std::span<const u8> code, guest_ea code_base,
+                                 LeafCodegenResult* out,
+                                 Diagnostic* diagnostic);
+
 }  // namespace age::engine::codegen

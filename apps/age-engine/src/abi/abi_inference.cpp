@@ -186,15 +186,19 @@ bool infer_leaf_abi_from_facts(const codegen::AbiFacts& facts, guest_ea function
 }
 
 
-bool infer_v2_simple_frame_abi_from_facts(const codegen::AbiFacts& facts,
-                                          guest_ea function_ea, GuestAbi* out,
-                                          Diagnostic* diagnostic) {
+namespace {
+
+bool infer_v2_impl(const codegen::AbiFacts& facts, guest_ea function_ea,
+                   codegen::AbiFactsScope expected_scope,
+                   const char* expected_scope_name,
+                   const char* function_name, GuestAbi* out,
+                   Diagnostic* diagnostic) {
     if (out == nullptr) {
         return fail(diagnostic,
                     make_diagnostic(
                         "abi_result",
-                        "infer_v2_simple_frame_abi_from_facts requires a "
-                        "non-null output pointer",
+                        std::string(function_name) +
+                            " requires a non-null output pointer",
                         function_ea));
     }
     if (function_ea == 0) {
@@ -202,17 +206,19 @@ bool infer_v2_simple_frame_abi_from_facts(const codegen::AbiFacts& facts,
             diagnostic,
             make_diagnostic(
                 "function_ea",
-                "infer_v2_simple_frame_abi_from_facts requires a non-zero "
-                "function EA; 0 is the reserved null guest_fn32",
+                std::string(function_name) +
+                    " requires a non-zero function EA; 0 is the reserved null "
+                    "guest_fn32",
                 function_ea));
     }
-    if (facts.scope != codegen::AbiFactsScope::V2SimpleFrameLeaf) {
+    if (facts.scope != expected_scope) {
         return fail(
             diagnostic,
             make_diagnostic(
                 "facts_scope",
-                "AbiFacts.scope is not V2SimpleFrameLeaf; 02 V2 inference only "
-                "consumes analyzed V2 simple-frame facts",
+                std::string("AbiFacts.scope is not ") + expected_scope_name +
+                    "; 02 V2 inference only consumes analyzed " +
+                    expected_scope_name + " facts",
                 function_ea));
     }
     if (facts.frame_unknown) {
@@ -367,6 +373,26 @@ bool infer_v2_simple_frame_abi_from_facts(const codegen::AbiFacts& facts,
 
     *out = std::move(result);
     return true;
+}
+
+}  // namespace
+
+bool infer_v2_simple_frame_abi_from_facts(const codegen::AbiFacts& facts,
+                                          guest_ea function_ea, GuestAbi* out,
+                                          Diagnostic* diagnostic) {
+    return infer_v2_impl(facts, function_ea,
+                         codegen::AbiFactsScope::V2SimpleFrameLeaf,
+                         "V2SimpleFrameLeaf",
+                         "infer_v2_simple_frame_abi_from_facts", out,
+                         diagnostic);
+}
+
+bool infer_v2_memory_abi_from_facts(const codegen::AbiFacts& facts,
+                                    guest_ea function_ea, GuestAbi* out,
+                                    Diagnostic* diagnostic) {
+    return infer_v2_impl(facts, function_ea,
+                         codegen::AbiFactsScope::V2MemoryLeaf, "V2MemoryLeaf",
+                         "infer_v2_memory_abi_from_facts", out, diagnostic);
 }
 
 }  // namespace age::engine::abi

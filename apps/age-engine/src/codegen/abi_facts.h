@@ -14,15 +14,16 @@
 //   function_pointer_uses; NormalReturn's return-output location and
 //   definition-source fields (and per-return definition-source facts).
 // V1 supports only NoStackAccess/Unknown (and rejects memory operands); the
-// V2 probe-only scope adds EbpFrame for a standard EBP frame with positive
-// [ebp+disp] stack-argument reads. No other frame model is analyzed. V1
-// rejects all forms that would require the absent facts (calls,
-// branches/tail jumps, memory operands, EH/trap/FP/SSE/MMX, etc.); V2
-// accepts only its own closed table and is not a general frame/memory
-// analysis. Consumers must treat absent facts as unanalyzed/unknown, never
-// as evidence of absence. In particular, exit_writes is not a substitute for
-// the full per-return return-output/definition-source facts of a complete S1
-// AbiFacts.
+// V2 probe-only scopes add EbpFrame for a standard EBP frame with positive
+// [ebp+disp] stack-argument reads, and the V2 memory scope additionally
+// accepts read-only general 32-bit [base+disp] reads (still not a general
+// memory analysis). No other frame model is analyzed. V1 rejects all forms
+// that would require the absent facts (calls, branches/tail jumps, memory
+// operands, EH/trap/FP/SSE/MMX, etc.); V2 accepts only its own closed table
+// and is not a general frame/memory analysis. Consumers must treat absent
+// facts as unanalyzed/unknown, never as evidence of absence. In particular,
+// exit_writes is not a substitute for the full per-return
+// return-output/definition-source facts of a complete S1 AbiFacts.
 #pragma once
 
 #include <span>
@@ -46,6 +47,13 @@ enum class AbiFactsScope : u8 {
     // and div with a stack-argument divisor (EDX high half provably zero).
     // This is NOT a general EBP frame analysis and NOT a 05 FramePlan.
     V2SimpleFrameLeaf,
+    // Probe-only V2 memory simple frame: the same standard EBP frame and
+    // stack-argument reads, plus read-only 32-bit general guest memory reads
+    // (mov r32,[base+disp] and add/sub/and/or/xor r32,[base+disp] with a
+    // non-frame base GPR, no index). No div, no memory writes, no branches/
+    // calls, no locals/LEA/address-taking, no 05 FramePlan. This is a narrow
+    // probe-only extension, NOT general guest memory or a complete 03 S2/S3.
+    V2MemoryLeaf,
 };
 
 // Frame model facts. V1 only produces NoStackAccess/Unknown; V2 produces
@@ -209,5 +217,31 @@ bool analyze_leaf_facts(std::span<const u8> code, guest_ea code_base,
 bool analyze_v2_simple_frame_facts(std::span<const u8> code,
                                    guest_ea code_base, guest_ea function_ea,
                                    AbiFacts* out, Diagnostic* diagnostic);
+
+// Probe-only V2 memory simple-frame facts (a distinct closed scope).
+//
+// Same standard EBP frame, stack-argument slots and write restriction as
+// analyze_v2_simple_frame_facts, plus read-only 32-bit general guest memory
+// reads through classify_v2_memory: `mov r32,[base+disp]` and
+// `add/sub/and/or/xor r32,[base+disp]` where base is a non-frame 32-bit GPR,
+// there is no index, the address width is 32 bits and the element width is
+// 32 bits. A [base+disp] read is NOT a stack argument: only the closed
+// [ebp+positive] slots are recorded in stack_arg_reads. The base GPR is
+// recorded as a read (entry_live_in if not yet written); the destination is
+// recorded as written. div is rejected in this scope (the V2 simple-frame
+// scope owns div); memory writes, locals, indexed/segment/narrow forms,
+// branches/calls and FP/SSE/MMX are rejected. General memory reads are
+// accepted but are not represented as a separate fact field in this subset
+// (like div in the simple-frame scope); codegen re-decodes the same bytes.
+//
+// On success: scope=V2MemoryLeaf, stack_base_model=EbpFrame,
+// frame_unknown=false, entry_live_in/exit_writes from the actual register
+// reads/writes, one normal return with its plain ret imm, stack_arg_reads
+// with only the EBP-relative slots. On failure *out is untouched; on success
+// *diagnostic is untouched. Diagnostics use the same shared shape/codes as
+// the V2 simple-frame analyzer.
+bool analyze_v2_memory_facts(std::span<const u8> code, guest_ea code_base,
+                             guest_ea function_ea, AbiFacts* out,
+                             Diagnostic* diagnostic);
 
 }  // namespace age::engine::codegen

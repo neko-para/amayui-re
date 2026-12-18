@@ -9,6 +9,7 @@
 #include "abi/abi_model.h"
 #include "codegen/abi_facts.h"
 #include "codegen/classify.h"
+#include "codegen/decode.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -256,6 +257,173 @@ Diagnostic expect_v2_failure(const char* label,
     return diagnostic;
 }
 
+bool call_analyze_v2_memory(std::initializer_list<u8> bytes, guest_ea code_base,
+                            guest_ea function_ea, AbiFacts* out,
+                            Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::analyze_v2_memory_facts(
+        std::span<const u8>(code.data(), code.size()), code_base, function_ea,
+        out, diagnostic);
+}
+
+AbiFacts expect_v2_memory_ok(const char* label,
+                             std::initializer_list<u8> bytes) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok = call_analyze_v2_memory(bytes, kBase, kBase, &out,
+                                           &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 memory success, got code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(out.scope == AbiFactsScope::V2MemoryLeaf);
+    CHECK(out.stack_base_model == StackBaseModel::EbpFrame);
+    CHECK(!out.frame_unknown);
+    CHECK(out.arg_address_taken.empty());
+    CHECK(out.normal_returns.size() == 1);
+    return out;
+}
+
+Diagnostic expect_v2_memory_failure(const char* label,
+                                    std::initializer_list<u8> bytes,
+                                    const char* expected_code,
+                                    std::optional<guest_ea> expected_insn_ea,
+                                    const char* reason_substring = nullptr) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    const bool ok = call_analyze_v2_memory(bytes, kBase, kBase, &out,
+                                           &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 memory failure code=%s, but "
+                     "analysis succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(same_facts(out, sentinel_facts()));
+    CHECK(diagnostic.phase == "analyze");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 memory code=%s, got code=%s "
+                     "form=%s reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value() ? diagnostic.form->c_str()
+                                                 : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == kBase);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    } else {
+        CHECK(!diagnostic.insn_ea.has_value());
+    }
+    return diagnostic;
+}
+
+void expect_v2_memory_classify_ok(const char* label,
+                                  std::initializer_list<u8> bytes) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_memory(decoded.insn.value(), {}, kBase);
+    if (!result.ok()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 memory classify success, got "
+                     "code=%s reason=%s\n",
+                     label, result.diagnostic->code.c_str(),
+                     result.diagnostic->reason.c_str());
+        ++g_failures;
+        return;
+    }
+    CHECK(result.facts.has_value());
+}
+
+void expect_v2_memory_classify_fail(const char* label,
+                                    std::initializer_list<u8> bytes,
+                                    const char* expected_code) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_memory(decoded.insn.value(), {}, kBase);
+    if (result.ok() || !result.diagnostic.has_value()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 memory classify failure code=%s\n",
+                     label, expected_code);
+        ++g_failures;
+        return;
+    }
+    if (result.diagnostic->code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected classify code=%s, got code=%s "
+                     "reason=%s\n",
+                     label, expected_code, result.diagnostic->code.c_str(),
+                     result.diagnostic->reason.c_str());
+    }
+    CHECK(result.diagnostic->code == expected_code);
+}
+
+void test_v2_memory_classifier() {
+    // Positive: the target's general memory reads and stack-argument reads.
+    expect_v2_memory_classify_ok("V2 memory mov r32,[base]",
+                                 {0x8B, 0x08});  // mov ecx,[eax]
+    expect_v2_memory_classify_ok("V2 memory mov r32,[base+disp]",
+                                 {0x8B, 0x48, 0x04});  // mov ecx,[eax+4]
+    expect_v2_memory_classify_ok("V2 memory sub r32,[base]",
+                                 {0x2B, 0x08});  // sub ecx,[eax]
+    expect_v2_memory_classify_ok("V2 memory mov r32,[ebp+8]",
+                                 {0x8B, 0x45, 0x08});
+    // Negative: writes, div, indexed/narrow/segment forms, and calls.
+    expect_v2_memory_classify_fail("V2 memory memory write",
+                                   {0x89, 0x08}, kCodeForm);  // mov [eax],ecx
+    expect_v2_memory_classify_fail("V2 memory memory write to arg",
+                                   {0x89, 0x45, 0x08}, kCodeEsp);
+    expect_v2_memory_classify_fail("V2 memory div", {0xF7, 0x75, 0x0C},
+                                   kCodeForm);
+    expect_v2_memory_classify_fail("V2 memory indexed read",
+                                   {0x8B, 0x4C, 0x88, 0x04}, kCodeForm);
+    expect_v2_memory_classify_fail("V2 memory narrow read",
+                                   {0x8A, 0x08}, kCodeForm);  // mov cl,[eax]
+    expect_v2_memory_classify_fail("V2 memory segment read",
+                                   {0x64, 0x8B, 0x08}, kCodeForm);
+    expect_v2_memory_classify_fail("V2 memory call", {0xE8, 0, 0, 0, 0},
+                                   kCodeOpUnclassified);
+    expect_v2_memory_classify_fail("V2 memory local read",
+                                   {0x8B, 0x4D, 0xFC}, kCodeEsp);
+}
+
 void test_v2_simple_frame_facts() {
     // Positive: the real target's instruction sequence (synthetic EA here).
     // push ebp; mov ebp,esp; mov eax,[ebp+8]; add eax,0xFFFFFFA0;
@@ -370,6 +538,132 @@ void test_v2_simple_frame_facts() {
         CHECK(same_facts(out, sentinel_facts()));
         CHECK(diagnostic.code == kCodeLayout);
     }
+}
+
+void test_v2_memory_facts() {
+    // Positive: the real target's 21-byte sequence (synthetic EA here).
+    // push ebp; mov ebp,esp; mov eax,[ebp+8]; mov ecx,[eax];
+    // mov edx,[ebp+0Ch]; mov eax,[edx]; mov ecx,[ecx]; sub ecx,[eax];
+    // mov eax,ecx; pop ebp; ret
+    {
+        const AbiFacts facts = expect_v2_memory_ok(
+            "V2 memory target: two stack args + general memory reads",
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x08, 0x8B, 0x55, 0x0C,
+             0x8B, 0x02, 0x8B, 0x09, 0x2B, 0x08, 0x8B, 0xC1, 0x5D, 0xC3});
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX)
+                   .with(abi::Reg::ECX)
+                   .with(abi::Reg::EDX)));
+        CHECK(facts.normal_returns.size() == 1);
+        if (facts.normal_returns.size() == 1) {
+            CHECK(facts.normal_returns[0].ea == kBase + 20);
+            CHECK(facts.normal_returns[0].ret_imm_bytes == 0);
+            CHECK(!facts.normal_returns[0].tail_jump);
+        }
+        // General [eax]/[ecx]/[edx] reads are NOT stack-argument reads; only
+        // [ebp+8] and [ebp+0Ch] are recorded.
+        CHECK(facts.stack_arg_reads.size() == 2);
+        if (facts.stack_arg_reads.size() == 2) {
+            const StackArgRead& r0 = facts.stack_arg_reads[0];
+            const StackArgRead& r1 = facts.stack_arg_reads[1];
+            CHECK(r0.ebp_relative);
+            CHECK(r0.ebp_disp == 8);
+            CHECK(r0.width_bits == 32);
+            CHECK(r0.address == 0);
+            CHECK(!r0.written_before_read);
+            CHECK(r1.ebp_relative);
+            CHECK(r1.ebp_disp == 12);
+            CHECK(r1.width_bits == 32);
+            CHECK(r1.address == 0);
+        }
+    }
+
+    // Positive: general base+disp read (disp != 0) and a memory-source
+    // arithmetic form; the general read does not become a stack argument.
+    {
+        const AbiFacts facts = expect_v2_memory_ok(
+            "V2 memory base+disp read",
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x48, 0x04, 0x5D,
+             0xC3});  // mov eax,[ebp+8]; mov ecx,[eax+4]; pop ebp; ret
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX)));
+        CHECK(facts.stack_arg_reads.size() == 1);
+        if (facts.stack_arg_reads.size() == 1) {
+            CHECK(facts.stack_arg_reads[0].ebp_disp == 8);
+        }
+    }
+    {
+        const AbiFacts facts = expect_v2_memory_ok(
+            "V2 memory sub r32,[base+disp]",
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x2B,
+             0x48, 0x04, 0x8B, 0xC1, 0x5D,
+             0xC3});  // mov eax,[ebp+8]; mov ecx,[ebp+0Ch]; sub ecx,[eax+4];
+                      // mov eax,ecx; pop ebp; ret
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX)));
+        CHECK(facts.stack_arg_reads.size() == 2);
+    }
+
+    // Negative: memory writes are outside the V2 memory table.
+    expect_v2_memory_failure("V2 memory general memory write",
+                             {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x89, 0x08,
+                              0x5D, 0xC3},
+                             kCodeForm, kBase + 6, "memory writes");
+    expect_v2_memory_failure("V2 memory arg memory write",
+                             {0x55, 0x89, 0xE5, 0x89, 0x45, 0x08, 0x5D, 0xC3},
+                             kCodeEsp, kBase + 3);
+    // Negative: a branch.
+    expect_v2_memory_failure("V2 memory branch",
+                             {0x55, 0x89, 0xE5, 0xEB, 0x00, 0x5D, 0xC3},
+                             kCodeForm, kBase + 3);
+    // Negative: a call is not in the normalized op table.
+    expect_v2_memory_failure(
+        "V2 memory call",
+        {0x55, 0x89, 0xE5, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3},
+        kCodeOpUnclassified, kBase + 3);
+    // Negative: div belongs to the V2 simple-frame scope, not the memory scope.
+    expect_v2_memory_failure("V2 memory div",
+                             {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x31, 0xD2,
+                              0xF7, 0x75, 0x0C, 0x5D, 0xC3},
+                             kCodeForm, kBase + 8, "div");
+    // Negative: indexed, narrow and segment-prefixed reads are outside the
+    // normalized [base+disp] shape.
+    expect_v2_memory_failure(
+        "V2 memory indexed read",
+        {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x8B, 0x4C, 0x88, 0x04, 0x5D,
+         0xC3},
+        kCodeForm, kBase + 6);
+    expect_v2_memory_failure("V2 memory narrow read",
+                             {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x8A, 0x08,
+                              0x5D, 0xC3},
+                             kCodeForm, kBase + 6);
+    expect_v2_memory_failure("V2 memory segment read",
+                             {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x64, 0x8B,
+                              0x08, 0x5D, 0xC3},
+                             kCodeForm, kBase + 6);
+    // Negative: a local [ebp-4] read is not a stack argument or a general
+    // non-frame-base read.
+    expect_v2_memory_failure("V2 memory local read",
+                             {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0xFC, 0x5D, 0xC3},
+                             kCodeEsp, kBase + 3);
+    // Negative: code_base mismatch and no ret.
+    {
+        AbiFacts out = sentinel_facts();
+        Diagnostic diagnostic;
+        const std::vector<u8> code{0x55, 0x89, 0xE5, 0x5D, 0xC3};
+        const bool ok = codegen::analyze_v2_memory_facts(
+            std::span<const u8>(code.data(), code.size()), kBase + 0x10, kBase,
+            &out, &diagnostic);
+        CHECK(!ok);
+        CHECK(same_facts(out, sentinel_facts()));
+        CHECK(diagnostic.code == kCodeLayout);
+    }
+    expect_v2_memory_failure("V2 memory missing ret",
+                             {0x55, 0x89, 0xE5, 0x5D}, kCodeForm,
+                             std::nullopt, "no ret");
 }
 
 }  // namespace
@@ -738,6 +1032,8 @@ int main() {
     }
 
     test_v2_simple_frame_facts();
+    test_v2_memory_classifier();
+    test_v2_memory_facts();
 
     std::printf("abi facts probe: %d checks, %d failures\n", g_checks,
                 g_failures);

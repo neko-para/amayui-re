@@ -1144,6 +1144,95 @@ Diagnostic expect_failure_v2(const char* label,
     return diagnostic;
 }
 
+bool call_generate_v2_memory(const abi::FunctionEntry& entry,
+                             std::initializer_list<u8> bytes,
+                             guest_ea code_base, LeafCodegenResult* out,
+                             Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::generate_v2_memory_function(
+        entry, std::span<const u8>(code.data(), code.size()), code_base, out,
+        diagnostic);
+}
+
+LeafCodegenResult expect_ok_v2_memory(const char* label,
+                                      const abi::FunctionEntry& entry,
+                                      std::initializer_list<u8> bytes,
+                                      guest_ea code_base) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok =
+        call_generate_v2_memory(entry, bytes, code_base, &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 memory success, got code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(!out.symbol.empty());
+    CHECK(!out.declaration.empty());
+    CHECK(!out.definition.empty());
+    CHECK(out.symbol != "sentinel.symbol");
+    CHECK(out.declaration != "sentinel.declaration");
+    CHECK(out.definition != "sentinel.definition");
+    return out;
+}
+
+Diagnostic expect_failure_v2_memory(
+    const char* label, const abi::FunctionEntry& entry,
+    std::initializer_list<u8> bytes, guest_ea code_base,
+    const char* expected_code, std::optional<guest_ea> expected_insn_ea,
+    const char* reason_substring = nullptr) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    const bool ok =
+        call_generate_v2_memory(entry, bytes, code_base, &out, &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 memory failure code=%s, but "
+                     "generation succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(out.symbol == "sentinel.symbol");
+    CHECK(out.declaration == "sentinel.declaration");
+    CHECK(out.definition == "sentinel.definition");
+    CHECK(diagnostic.schema_version == 1);
+    CHECK(diagnostic.phase == "emit");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 memory code=%s, got code=%s "
+                     "form=%s reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value() ? diagnostic.form->c_str()
+                                                 : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == entry.ea);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    }
+    return diagnostic;
+}
+
 void test_v2_simple_frame_codegen() {
     const std::initializer_list<u8> target = {
         0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x83, 0xC0, 0xA0, 0x33,
@@ -1311,6 +1400,184 @@ void test_v2_simple_frame_codegen() {
     }
 }
 
+void test_v2_memory_codegen() {
+    const std::initializer_list<u8> target = {
+        0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x08, 0x8B, 0x55,
+        0x0C, 0x8B, 0x02, 0x8B, 0x09, 0x2B, 0x08, 0x8B, 0xC1, 0x5D,
+        0xC3};
+
+    // Positive: the real target's 21-byte sequence. General reads must go
+    // through the 04 memory helper; no guest stack/pointer is emitted.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 21, v2_abi());
+        const LeafCodegenResult result =
+            expect_ok_v2_memory("V2 memory target sequence", entry, target,
+                                kEa);
+        CHECK(result.symbol == "age::engine::generated::lift_fn_3_00401000");
+        CHECK(result.declaration ==
+              "u32 lift_fn_3_00401000(u32 a0, u32 a1);");
+        const std::string expected =
+            "// guest fn 0x00401000 (probe-only V2 memory simple-frame leaf; "
+            "host params from stack args; guest memory reads via "
+            "age::engine::mem::rd32; no guest stack)\n"
+            "u32 lift_fn_3_00401000(u32 a0, u32 a1) {\n"
+            "    const u32 v0 = a0;\n"
+            "    const u32 v1 = age::engine::mem::rd32(v0);\n"
+            "    const u32 v2 = a1;\n"
+            "    const u32 v3 = age::engine::mem::rd32(v2);\n"
+            "    const u32 v4 = age::engine::mem::rd32(v1);\n"
+            "    const u32 v5 = age::engine::mem::rd32(v3);\n"
+            "    const u32 v6 = (v4 - v5);\n"
+            "    const u32 v7 = v6;\n"
+            "    return v7;\n"
+            "}";
+        CHECK(result.definition == expected);
+        CHECK(result.definition.find("ebp") == std::string::npos);
+        CHECK(result.definition.find("esp") == std::string::npos);
+        CHECK(result.definition.find("reinterpret_cast") ==
+              std::string::npos);
+        CHECK(result.definition.find("memcpy") == std::string::npos);
+        CHECK(result.definition.find("flags") == std::string::npos);
+        CHECK(result.definition.find("age::engine::mem::rd32(") !=
+              std::string::npos);
+
+        // Determinism.
+        LeafCodegenResult second;
+        Diagnostic diagnostic;
+        const std::vector<u8> bytes(target);
+        CHECK(codegen::generate_v2_memory_function(
+            entry, std::span<const u8>(bytes.data(), bytes.size()), kEa,
+            &second, &diagnostic));
+        CHECK(second.symbol == result.symbol);
+        CHECK(second.declaration == result.declaration);
+        CHECK(second.definition == result.definition);
+    }
+
+    // Positive: non-zero base+disp EA and a wrapped negative displacement.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 11, v2_abi());
+        const LeafCodegenResult result = expect_ok_v2_memory(
+            "V2 memory base+disp read", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x40, 0x04, 0x5D,
+             0xC3},
+            kEa);
+        const std::string expected =
+            "// guest fn 0x00401000 (probe-only V2 memory simple-frame leaf; "
+            "host params from stack args; guest memory reads via "
+            "age::engine::mem::rd32; no guest stack)\n"
+            "u32 lift_fn_3_00401000(u32 a0, u32 a1) {\n"
+            "    const u32 v0 = a0;\n"
+            "    const u32 v1 = (v0 + 0x00000004u);\n"
+            "    const u32 v2 = age::engine::mem::rd32(v1);\n"
+            "    return v2;\n"
+            "}";
+        CHECK(result.definition == expected);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 11, v2_abi());
+        const LeafCodegenResult result = expect_ok_v2_memory(
+            "V2 memory negative disp wraps as u32", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x40, 0xFC, 0x5D,
+             0xC3},
+            kEa);
+        CHECK(result.definition.find("(v0 + 0xfffffffcu)") !=
+              std::string::npos);
+    }
+
+    // Positive: memory-source arithmetic (sub ecx,[eax+4]).
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 16, v2_abi());
+        const LeafCodegenResult result = expect_ok_v2_memory(
+            "V2 memory-source sub", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x2B,
+             0x48, 0x04, 0x8B, 0xC1, 0x5D, 0xC3},
+            kEa);
+        CHECK(result.definition.find("age::engine::mem::rd32(") !=
+              std::string::npos);
+        CHECK(result.definition.find(
+                  "const u32 v3 = age::engine::mem::rd32(v2);") !=
+              std::string::npos);
+        CHECK(result.definition.find("const u32 v4 = (v1 - v3);") !=
+              std::string::npos);
+    }
+
+    // Negative: the V2 memory scope has no div, memory writes, branches,
+    // calls, indexed/narrow reads, or writes outside EAX/ECX/EDX.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 16, v2_abi());
+        expect_failure_v2_memory(
+            "V2 memory div", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x31,
+             0xD2, 0xF7, 0x75, 0x0C, 0x5D, 0xC3},
+            kEa, kCodeForm, kEa + 11, "div");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 10, v2_abi());
+        expect_failure_v2_memory("V2 memory memory write", entry,
+                                 {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x89,
+                                  0x08, 0x5D, 0xC3},
+                                 kEa, kCodeForm, kEa + 6, "memory writes");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 7, v2_abi());
+        expect_failure_v2_memory("V2 memory branch", entry,
+                                 {0x55, 0x89, 0xE5, 0xEB, 0x00, 0x5D, 0xC3},
+                                 kEa, kCodeForm, kEa + 3);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 10, v2_abi());
+        expect_failure_v2_memory(
+            "V2 memory call", entry,
+            {0x55, 0x89, 0xE5, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3},
+            kEa, kCodeOpUnclassified, kEa + 3);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 12, v2_abi());
+        expect_failure_v2_memory(
+            "V2 memory indexed read", entry,
+            {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x8B, 0x4C, 0x88, 0x04,
+             0x5D, 0xC3},
+            kEa, kCodeForm, kEa + 6);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 10, v2_abi());
+        expect_failure_v2_memory("V2 memory narrow read", entry,
+                                 {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x8A,
+                                  0x08, 0x5D, 0xC3},
+                                 kEa, kCodeForm, kEa + 6);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 8, v2_abi());
+        expect_failure_v2_memory("V2 memory write EBX in memory form", entry,
+                                 {0x55, 0x89, 0xE5, 0x8B, 0x5D, 0x08, 0x5D,
+                                  0xC3},
+                                 kEa, kCodeForm, kEa + 3);
+    }
+    // Negative: general memory read base must be defined.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 10, v2_abi());
+        expect_failure_v2_memory(
+            "V2 memory undefined base", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x4D, 0x0C, 0x8B, 0x08, 0x5D, 0xC3},
+            kEa, kCodeUndef, kEa + 6, "EAX");
+    }
+    // Negative: stack read outside the declared ABI.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 8, v2_abi());
+        expect_failure_v2_memory("V2 memory stack read outside ABI", entry,
+                                 {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x10, 0x5D,
+                                  0xC3},
+                                 kEa, kCodeLayout, kEa + 3, "does not map");
+    }
+    // Negative: V1 zero-param ABI is not the V2 memory shape.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 21, leaf_abi());
+        expect_failure_v2_memory("V2 memory ABI with zero params", entry,
+                                 target, kEa, kCodeAbi, std::nullopt,
+                                 "two I32 stack");
+    }
+}
+
 void test_div_helper() {
     using age::engine::rt::U32DivResult;
     U32DivResult r{0xDEADBEEFu, 0xDEADBEEFu};
@@ -1361,6 +1628,7 @@ int main() {
     test_missing_ret_trailing_and_empty();
     test_null_arguments();
     test_v2_simple_frame_codegen();
+    test_v2_memory_codegen();
     test_div_helper();
 
     std::printf("leaf_codegen probe: checks=%d failures=%d\n", g_checks,

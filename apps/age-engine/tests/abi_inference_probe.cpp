@@ -739,6 +739,10 @@ const std::initializer_list<u8> kV2TargetBytes = {
     0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x83, 0xC0, 0xA0, 0x33,
     0xD2, 0xF7, 0x75, 0x0C, 0x5D, 0xC3};
 
+const std::initializer_list<u8> kV2MemoryTargetBytes = {
+    0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x08, 0x8B, 0x55, 0x0C,
+    0x8B, 0x02, 0x8B, 0x09, 0x2B, 0x08, 0x8B, 0xC1, 0x5D, 0xC3};
+
 abi::GuestAbi infer_v2_ok(const char* label, const codegen::AbiFacts& facts,
                           guest_ea function_ea = kBase) {
     abi::GuestAbi out = sentinel_abi();
@@ -834,6 +838,159 @@ Diagnostic expect_infer_v2_failure(const char* label,
     CHECK(!diagnostic.reason.empty());
     CHECK(same_abi(out, sentinel_abi()));
     return diagnostic;
+}
+
+codegen::AbiFacts analyze_v2_memory_ok(const char* label,
+                                      std::initializer_list<u8> bytes) {
+    codegen::AbiFacts facts = base_facts();
+    Diagnostic diagnostic;
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    if (!codegen::analyze_v2_memory_facts(
+            std::span<const u8>(code.data(), code.size()), kBase, kBase, &facts,
+            &diagnostic)) {
+        std::fprintf(stderr,
+                     "FAIL %s: analyze_v2_memory_facts failed code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+    }
+    return facts;
+}
+
+abi::GuestAbi infer_v2_memory_ok(const char* label,
+                                 const codegen::AbiFacts& facts,
+                                 guest_ea function_ea = kBase) {
+    abi::GuestAbi out = sentinel_abi();
+    Diagnostic diagnostic = sentinel_diagnostic();
+    const bool ok = abi::infer_v2_memory_abi_from_facts(facts, function_ea,
+                                                        &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: infer_v2_memory_abi_from_facts failed code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(same_diagnostic(diagnostic, sentinel_diagnostic()));
+    return out;
+}
+
+Diagnostic expect_infer_v2_memory_failure(const char* label,
+                                          const codegen::AbiFacts& facts,
+                                          guest_ea function_ea,
+                                          const char* expected_form) {
+    abi::GuestAbi out = sentinel_abi();
+    Diagnostic diagnostic;
+    const bool ok = abi::infer_v2_memory_abi_from_facts(facts, function_ea,
+                                                        &out, &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 memory inference failure, got "
+                     "success\n",
+                     label);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(diagnostic.schema_version == 1);
+    CHECK(diagnostic.phase == "analyze");
+    CHECK(diagnostic.code == kCodeAbiMissing);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(*diagnostic.fn_ea == function_ea);
+    }
+    CHECK(!diagnostic.insn_ea.has_value());
+    CHECK(!diagnostic.mnemonic.has_value());
+    CHECK(diagnostic.form.has_value());
+    if (diagnostic.form.has_value()) {
+        CHECK(!diagnostic.form->empty());
+        if (expected_form != nullptr) {
+            if (*diagnostic.form != expected_form) {
+                std::fprintf(stderr,
+                             "FAIL %s: expected form '%s', got '%s'\n", label,
+                             expected_form, diagnostic.form->c_str());
+                ++g_failures;
+            }
+            CHECK(*diagnostic.form == expected_form);
+        }
+    }
+    CHECK(!diagnostic.reason.empty());
+    CHECK(same_abi(out, sentinel_abi()));
+    return diagnostic;
+}
+
+void test_v2_memory_inference() {
+    const codegen::AbiFacts facts =
+        analyze_v2_memory_ok("V2 memory target", kV2MemoryTargetBytes);
+    CHECK(facts.scope == codegen::AbiFactsScope::V2MemoryLeaf);
+    CHECK(facts.stack_base_model == codegen::StackBaseModel::EbpFrame);
+    CHECK(!facts.frame_unknown);
+    CHECK(facts.entry_live_in.mask() == 0);
+    CHECK(facts.exit_writes ==
+          (abi::RegSet::of(abi::Reg::EAX)
+               .with(abi::Reg::ECX)
+               .with(abi::Reg::EDX)));
+    CHECK(facts.stack_arg_reads.size() == 2);
+    // General guest memory reads do not change the ABI: still two I32 stack
+    // parameters, I32/EAX return, Caller cleanup, this_unused.
+    const abi::GuestAbi abi =
+        infer_v2_memory_ok("V2 memory two stack params", facts);
+    expect_v2_abi(abi,
+                  abi::RegSet::of(abi::Reg::EAX)
+                      .with(abi::Reg::ECX)
+                      .with(abi::Reg::EDX));
+
+    // Scope is closed in both directions: simple facts are not accepted by
+    // the memory inference and memory facts are not accepted by the simple
+    // inference.
+    {
+        abi::GuestAbi out = sentinel_abi();
+        Diagnostic diagnostic;
+        const bool ok = abi::infer_v2_simple_frame_abi_from_facts(
+            facts, kBase, &out, &diagnostic);
+        CHECK(!ok);
+        CHECK(diagnostic.code == kCodeAbiMissing);
+        CHECK(diagnostic.form.has_value() &&
+              diagnostic.form.value() == "facts_scope");
+        CHECK(same_abi(out, sentinel_abi()));
+    }
+    {
+        abi::GuestAbi out = sentinel_abi();
+        Diagnostic diagnostic;
+        const bool ok = abi::infer_v2_memory_abi_from_facts(
+            facts, 0, &out, &diagnostic);
+        CHECK(!ok);
+        CHECK(diagnostic.code == kCodeAbiMissing);
+        CHECK(diagnostic.form.has_value() &&
+              diagnostic.form.value() == "function_ea");
+        CHECK(same_abi(out, sentinel_abi()));
+    }
+    {
+        const codegen::AbiFacts simple =
+            analyze_v2_ok("V2 simple baseline", kV2TargetBytes);
+        expect_infer_v2_memory_failure(
+            "V2 memory inference rejects simple scope", simple, kBase,
+            "facts_scope");
+    }
+    // Same precondition checks as V2 simple-frame inference: a live-in
+    // register in memory facts is still not a stack parameter.
+    {
+        codegen::AbiFacts live = facts;
+        live.entry_live_in = abi::RegSet::of(abi::Reg::ECX);
+        expect_infer_v2_memory_failure(
+            "V2 memory inference entry live-in", live, kBase,
+            "facts_entry_live_in");
+    }
+    {
+        codegen::AbiFacts wrong = facts;
+        wrong.stack_arg_reads.resize(1);
+        expect_infer_v2_memory_failure(
+            "V2 memory inference one stack arg", wrong, kBase,
+            "facts_stack_arg_reads");
+    }
 }
 
 void test_v2_inference() {
@@ -975,6 +1132,7 @@ int main() {
     test_function_ea_is_diagnostic_only();
     test_function_table_insert();
     test_v2_inference();
+    test_v2_memory_inference();
 
     std::printf("abi inference probe: %d checks, %d failures\n", g_checks,
                 g_failures);

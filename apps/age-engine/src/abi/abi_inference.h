@@ -110,4 +110,22 @@ bool infer_v2_simple_frame_abi_from_facts(const codegen::AbiFacts& facts,
                                           guest_ea function_ea, GuestAbi* out,
                                           Diagnostic* diagnostic);
 
+// Probe-only V2 memory simple-frame ABI inference (same 2xI32 stack-parameter
+// shape as the V2 simple-frame inference, from AbiFactsScope::V2MemoryLeaf).
+//
+// This is a distinct closed scope: it consumes only V2MemoryLeaf facts and
+// applies the same strict stack-argument/frame/return preconditions (standard
+// EBP frame, no entry live-ins, no arg_address_taken, exactly the two plain
+// 32-bit EBP-relative [ebp+8]/[ebp+0Ch] reads, one plain normal return with
+// ret_imm_bytes == 0, exit_writes contains EAX). General guest memory reads
+// are not parameters and do not change the inferred ABI: the result is still
+// GuestAbi with two I32 stack params at Stack(0/4, size 4), ArgAreaMode::Direct,
+// this_unused, return I32/I32/{EAX}/32, Cleanup{Caller, 0}, and writes copied
+// from facts.exit_writes (the target writes EAX/ECX/EDX). This is NOT a
+// general ABI inference and not product discovery; function name/EA/bytes
+// never select the ABI.
+bool infer_v2_memory_abi_from_facts(const codegen::AbiFacts& facts,
+                                    guest_ea function_ea, GuestAbi* out,
+                                    Diagnostic* diagnostic);
+
 }  // namespace age::engine::abi
