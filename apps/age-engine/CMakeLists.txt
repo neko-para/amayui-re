@@ -55,6 +55,19 @@ target_include_directories(age_engine_contracts INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
 
+# Module 05 host stack switch: the macOS arm64 assembly stub is compiled only
+# for that target. Other platforms compile the C++ entry point, which returns
+# an explicit Unsupported status (no C++ fake stack switch). The probe gets a
+# test-only assembly helper only on the same target.
+if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
+    enable_language(ASM)
+    set(AGE_ENGINE_HOST_STACK_SWITCH_ASM src/threads/host_stack_switch_arm64.S)
+    set(AGE_ENGINE_HOST_STACK_SWITCH_TEST_ASM tests/host_stack_switch_probe_arm64.S)
+else()
+    set(AGE_ENGINE_HOST_STACK_SWITCH_ASM)
+    set(AGE_ENGINE_HOST_STACK_SWITCH_TEST_ASM)
+endif()
+
 # Internal shared core library. Source lists are explicit (no file(GLOB ...)).
 add_library(age_engine_core STATIC
     src/core/version.cpp
@@ -62,6 +75,8 @@ add_library(age_engine_core STATIC
     src/memory/va_manager.cpp
     src/threads/stack_desc.cpp
     src/threads/guest_thread_ctx.cpp
+    src/threads/host_stack_switch.cpp
+    ${AGE_ENGINE_HOST_STACK_SWITCH_ASM}
 )
 target_include_directories(age_engine_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_core PUBLIC age_engine_contracts)
@@ -169,6 +184,19 @@ add_executable(age_engine_tls_fls_data_probe
 )
 target_link_libraries(age_engine_tls_fls_data_probe PRIVATE age_engine_core)
 set_target_properties(age_engine_tls_fls_data_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 05 host stack switch probe (design 05 §3.3; macOS arm64 assembly
+# stub). Switches OS stack -> StackDesc.host_top -> host C++ callback -> OS
+# stack. Not a guest entry, OS thread, TLS/FLS/PTD, win64 host TEB or
+# exception/guard implementation. Explicit source list, no file(GLOB ...).
+add_executable(age_engine_host_stack_switch_probe
+    tests/host_stack_switch_probe.cpp
+    ${AGE_ENGINE_HOST_STACK_SWITCH_TEST_ASM}
+)
+target_link_libraries(age_engine_host_stack_switch_probe PRIVATE age_engine_core)
+set_target_properties(age_engine_host_stack_switch_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1280,6 +1308,7 @@ add_test(NAME age-engine-arena-e1 COMMAND $<TARGET_FILE:age_engine_arena_e1_prob
 add_test(NAME age-engine-05-stack-region COMMAND $<TARGET_FILE:age_engine_stack_region_probe>)
 add_test(NAME age-engine-05-teb-context COMMAND $<TARGET_FILE:age_engine_guest_thread_ctx_probe>)
 add_test(NAME age-engine-05-tls-fls-data COMMAND $<TARGET_FILE:age_engine_tls_fls_data_probe>)
+add_test(NAME age-engine-05-host-stack-switch COMMAND $<TARGET_FILE:age_engine_host_stack_switch_probe>)
 add_test(NAME age-engine-va COMMAND $<TARGET_FILE:age_engine_va_manager_probe>)
 add_test(NAME age-engine-mem-helper COMMAND $<TARGET_FILE:age_engine_mem_helper_probe>)
 add_test(NAME age-engine-loader-pe COMMAND $<TARGET_FILE:age_engine_pe_probe>)
