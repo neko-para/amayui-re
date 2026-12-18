@@ -1,14 +1,16 @@
 // Module 04 S5 minimal mem helper probe: the probe-only unchecked
-// age::engine::mem::rd8/rd32 helpers with the base passed as the first
+// age::engine::mem::rd8/rd32/wr32 helpers with the base passed as the first
 // argument (no global base binding).
 //
-// This checks only the minimal 04 S5 increment used by V2 memory codegen:
-// Arena::init -> fixed reserve/commit of guest pages -> cache the arena base
-// in a local pointer -> mem::rd8(base, ea)/rd32(base, ea). Expected values
-// are hand-written (x86 little-endian 8/32-bit loads) and come from the Intel
-// SDM and src/core/mem_helper.h, never from the old emulator/AOT or a .lst.
-// The helpers are intentionally unchecked: this probe does not test fault/
-// page-state behavior (module 07 is later).
+// This checks only the minimal 04 S5 increment used by V2 memory/write codegen:
+// Arena::init -> fixed reserve/commit of guest pages -> cache the mutable
+// arena base in a local pointer -> mem::rd8(base, ea)/rd32(base, ea)/
+// wr32(base, ea, value). Expected values are hand-written (x86 little-endian
+// 8/32-bit loads and 32-bit stores) and come from the Intel SDM and
+// src/core/mem_helper.h, never from the old emulator/AOT or a .lst. Read
+// helpers keep accepting a const base; the mutable base from Arena converts
+// implicitly. The helpers are intentionally unchecked: this probe does not
+// test fault/page-state behavior (module 07 is later).
 
 #include "core/mem_helper.h"
 #include "memory/arena.h"
@@ -110,8 +112,8 @@ int main() {
 
     // Cache the arena base locally (host pointer, not a guest value) and pass
     // it as the first argument to every helper.
-    const std::uint8_t* base =
-        reinterpret_cast<const std::uint8_t*>(arena.base());
+    std::uint8_t* base =
+        reinterpret_cast<std::uint8_t*>(arena.base());
 
     // Guest address zero value.
     write_u32(&arena, kLowBase, 0u);
@@ -170,6 +172,37 @@ int main() {
                 kLastByte, sizeof(kLastByte));
     CHECK(mem::rd8(base, kHighBase + static_cast<u32>(kHighSize) - 1u) == 0xFFu);
 
+    // wr32: aligned/zero/large values, unaligned bytes (memcpy, no host
+    // alignment UB) and page/user-limit boundaries. A surrounding guard byte
+    // pattern verifies the store writes exactly 4 guest bytes and no more.
+    write_u32(&arena, kLowBase + 0x50u, 0xFFFFFFFFu);
+    mem::wr32(base, kLowBase + 0x50u, 0u);
+    CHECK(mem::rd32(base, kLowBase + 0x50u) == 0u);
+    write_u32(&arena, kLowBase + 0x54u, 0x11111111u);
+    mem::wr32(base, kLowBase + 0x54u, 0x89ABCDEFu);
+    CHECK(mem::rd32(base, kLowBase + 0x54u) == 0x89ABCDEFu);
+    // Unaligned store at +0x61 with zero guards on both sides: bytes become
+    // 00 | 44 33 22 11 | 00; the guards stay untouched.
+    const unsigned char kGuardBytes[8] = {0x00, 0x00, 0x00, 0x00,
+                                          0x00, 0x00, 0x00, 0x00};
+    write_bytes(&arena, kLowBase + 0x60u, kGuardBytes, sizeof(kGuardBytes));
+    mem::wr32(base, kLowBase + 0x61u, 0x11223344u);
+    CHECK(mem::rd8(base, kLowBase + 0x60u) == 0x00u);
+    CHECK(mem::rd8(base, kLowBase + 0x61u) == 0x44u);
+    CHECK(mem::rd8(base, kLowBase + 0x62u) == 0x33u);
+    CHECK(mem::rd8(base, kLowBase + 0x63u) == 0x22u);
+    CHECK(mem::rd8(base, kLowBase + 0x64u) == 0x11u);
+    CHECK(mem::rd8(base, kLowBase + 0x65u) == 0x00u);
+    // Page/region boundary: last 4 bytes of the low region and last 4 bytes
+    // below the user limit 0x80000000; no write past either end.
+    mem::wr32(base, kLowBase + static_cast<u32>(kLowSize) - 4u, 0xDEADBEEFu);
+    CHECK(mem::rd32(base, kLowBase + static_cast<u32>(kLowSize) - 4u) ==
+          0xDEADBEEFu);
+    mem::wr32(base, kHighBase + static_cast<u32>(kHighSize) - 4u,
+              0xCAFEBABEu);
+    CHECK(mem::rd32(base, kHighBase + static_cast<u32>(kHighSize) - 4u) ==
+          0xCAFEBABEu);
+
     // The helper's host mapping is base + zero-extended guest EA, matching
     // Arena::host for the same EA.
     CHECK(mem::host(base, kLowBase + 0x10u) == arena.host(kLowBase + 0x10u));
@@ -179,7 +212,8 @@ int main() {
     std::printf(
         "mem helper probe: %d checks, %d failures (rd8 zero/aligned/high-bit/"
         "adjacent/page+user-limit boundary; rd32 zero/aligned/unaligned/large/"
-        "page+user-limit boundary; base-first helper; base=0x%llx)\n",
+        "page+user-limit boundary; wr32 zero/aligned/unaligned/large/page+"
+        "user-limit boundary with guard bytes; base-first helper; base=0x%llx)\n",
         g_checks, g_failures,
         static_cast<unsigned long long>(arena.base()));
     return g_failures == 0 ? 0 : 1;

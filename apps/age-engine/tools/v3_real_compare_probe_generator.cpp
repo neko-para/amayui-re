@@ -28,7 +28,7 @@
 //
 // Pipeline: 03 analyze_v3_cfg_facts -> 02 infer_v3_cfg_abi_from_facts ->
 // FunctionTable -> 03 generate_v3_cfg_function. The generated host signature
-// is base-first: u32 lift_fn_<module>_<ea>(const std::uint8_t* base, u32 a0,
+// is base-first: u32 lift_fn_<module>_<ea>(std::uint8_t* base, u32 a0,
 // u32 a1, u32 a2); the base is a host pointer supplied by the caller (not a
 // guest parameter) and does not enter the guest value domain. General
 // 32-bit/8-bit guest memory reads are lowered to the probe-only unchecked
@@ -240,7 +240,7 @@ std::string make_input_comment(const age::engine::loader::PeImage& image,
     text += "// Semantics: length-limited signed comparison; equal -> 0, not "
             "equal -> (diff >> 31) | 1 (1 or -1).\n";
     text += "// Probe-only V3 CFG leaf: standard EBP frame, three stack "
-            "arguments [ebp+8]/[ebp+0Ch]/[ebp+10h], base-first host ABI (const "
+            "arguments [ebp+8]/[ebp+0Ch]/[ebp+10h], base-first mutable host ABI ("
             "std::uint8_t* base, then host u32 parameters; base is a host "
             "pointer, not a guest parameter), no guest stack; callee-saved "
             "push esi/edi and pop edi/esi modeled as function-local save/"

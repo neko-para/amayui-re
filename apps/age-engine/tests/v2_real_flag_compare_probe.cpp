@@ -117,8 +117,8 @@ int main() {
     // of the generated function (not a guest parameter; not reloaded per
     // call). Guest EAs are 32-bit values in the guest domain; the helper
     // converts them with the supplied base at the read site.
-    const std::uint8_t* base =
-        reinterpret_cast<const std::uint8_t*>(arena.base());
+    std::uint8_t* base =
+        reinterpret_cast<std::uint8_t*>(arena.base());
 
     // Guest memory layout inside the committed page:
     //   0x00100010 -> 0x00100040 (first value cell pointer)

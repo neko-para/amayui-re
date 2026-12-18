@@ -8,7 +8,7 @@
 // deliberately overwritten by SAR: (x=5, ecx=6) and (x=0x80000000,
 // ecx=0x80000000) would expose a missing/wrong SAR ZF definition.
 // The generated function has the base-first host ABI
-// lift_fn_65535_70002000(const std::uint8_t* base, u32 a0, u32 a1, u32 a2);
+// lift_fn_65535_70002000(std::uint8_t* base, u32 a0, u32 a1, u32 a2);
 // this fixture performs no guest memory read, so the base is passed as
 // nullptr (unused; not a guest parameter).
 #include <cstdint>

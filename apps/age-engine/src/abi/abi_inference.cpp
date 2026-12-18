@@ -192,7 +192,8 @@ bool infer_v2_impl(const codegen::AbiFacts& facts, guest_ea function_ea,
                    codegen::AbiFactsScope expected_scope,
                    const char* expected_scope_name,
                    const char* function_name, bool allow_single_stack_arg,
-                   bool require_single_stack_arg, GuestAbi* out,
+                   bool require_single_stack_arg,
+                   const char* single_arg_scope_name, GuestAbi* out,
                    Diagnostic* diagnostic) {
     if (out == nullptr) {
         return fail(diagnostic,
@@ -268,20 +269,26 @@ bool infer_v2_impl(const codegen::AbiFacts& facts, guest_ea function_ea,
                                          stack_arg_count == 2)
                                       : stack_arg_count == 2);
     if (!count_ok) {
+        const std::string single_scope =
+            single_arg_scope_name != nullptr ? single_arg_scope_name
+                                             : "V2 shift";
+        const std::string count_reason =
+            require_single_stack_arg
+                ? "02 " + single_scope +
+                      " inference requires exactly one 32-bit stack-argument "
+                      "read"
+                : (allow_single_stack_arg
+                       ? "02 V2 memory inference requires one or two 32-bit "
+                         "stack-argument reads"
+                       : "02 V2 closed shape requires exactly two 32-bit "
+                         "stack-argument reads");
         return fail(
             diagnostic,
             make_diagnostic(
                 "facts_stack_arg_reads",
                 "AbiFacts.stack_arg_reads has " +
                     std::to_string(stack_arg_count) + " entr(y/ies); " +
-                    (require_single_stack_arg
-                         ? "02 V2 shift inference requires exactly one "
-                           "32-bit stack-argument read"
-                         : (allow_single_stack_arg
-                                ? "02 V2 memory inference requires one or two "
-                                  "32-bit stack-argument reads"
-                                : "02 V2 closed shape requires exactly two "
-                                  "32-bit stack-argument reads")),
+                    count_reason,
                 function_ea));
     }
     for (const codegen::StackArgRead& read : facts.stack_arg_reads) {
@@ -319,8 +326,12 @@ bool infer_v2_impl(const codegen::AbiFacts& facts, guest_ea function_ea,
             make_diagnostic(
                 "facts_stack_arg_slots",
                 require_single_stack_arg
-                    ? "AbiFacts.stack_arg_reads must be exactly [ebp+8]; the "
-                      "V2 shift closed shape does not infer other offsets"
+                    ? std::string("AbiFacts.stack_arg_reads must be exactly "
+                                  "[ebp+8]; the ") +
+                          (single_arg_scope_name != nullptr
+                               ? single_arg_scope_name
+                               : "V2 shift") +
+                          " closed shape does not infer other offsets"
                     : (allow_single_stack_arg
                            ? "AbiFacts.stack_arg_reads must be [ebp+8] alone "
                              "or exactly [ebp+8] and [ebp+0Ch]; the V2 memory "
@@ -418,7 +429,7 @@ bool infer_v2_simple_frame_abi_from_facts(const codegen::AbiFacts& facts,
                          "V2SimpleFrameLeaf",
                          "infer_v2_simple_frame_abi_from_facts",
                          /*allow_single_stack_arg=*/false,
-                         /*require_single_stack_arg=*/false, out, diagnostic);
+                         /*require_single_stack_arg=*/false, nullptr, out, diagnostic);
 }
 
 bool infer_v2_memory_abi_from_facts(const codegen::AbiFacts& facts,
@@ -428,7 +439,7 @@ bool infer_v2_memory_abi_from_facts(const codegen::AbiFacts& facts,
                          codegen::AbiFactsScope::V2MemoryLeaf, "V2MemoryLeaf",
                          "infer_v2_memory_abi_from_facts",
                          /*allow_single_stack_arg=*/true,
-                         /*require_single_stack_arg=*/false, out, diagnostic);
+                         /*require_single_stack_arg=*/false, nullptr, out, diagnostic);
 }
 
 bool infer_v2_flag_abi_from_facts(const codegen::AbiFacts& facts,
@@ -438,7 +449,7 @@ bool infer_v2_flag_abi_from_facts(const codegen::AbiFacts& facts,
                          codegen::AbiFactsScope::V2FlagLeaf, "V2FlagLeaf",
                          "infer_v2_flag_abi_from_facts",
                          /*allow_single_stack_arg=*/false,
-                         /*require_single_stack_arg=*/false, out, diagnostic);
+                         /*require_single_stack_arg=*/false, nullptr, out, diagnostic);
 }
 
 bool infer_v2_shift_abi_from_facts(const codegen::AbiFacts& facts,
@@ -448,7 +459,18 @@ bool infer_v2_shift_abi_from_facts(const codegen::AbiFacts& facts,
                          codegen::AbiFactsScope::V2ShiftLeaf, "V2ShiftLeaf",
                          "infer_v2_shift_abi_from_facts",
                          /*allow_single_stack_arg=*/true,
-                         /*require_single_stack_arg=*/true, out, diagnostic);
+                         /*require_single_stack_arg=*/true, "V2 shift", out, diagnostic);
+}
+
+bool infer_v2_write_abi_from_facts(const codegen::AbiFacts& facts,
+                                   guest_ea function_ea, GuestAbi* out,
+                                   Diagnostic* diagnostic) {
+    return infer_v2_impl(facts, function_ea,
+                         codegen::AbiFactsScope::V2WriteLeaf, "V2WriteLeaf",
+                         "infer_v2_write_abi_from_facts",
+                         /*allow_single_stack_arg=*/true,
+                         /*require_single_stack_arg=*/true, "V2 write", out,
+                         diagnostic);
 }
 
 

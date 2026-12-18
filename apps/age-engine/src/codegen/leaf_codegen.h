@@ -5,20 +5,22 @@
 // explicit or inferred by 02) and emits two namespace-free snippets for module
 // 12 to wrap and write:
 //
-//   declaration: "u32 lift_fn_<module_id>_<8hex>(const std::uint8_t* base);"
-//   definition:  "u32 lift_fn_<module_id>_<8hex>(const std::uint8_t* base) {
+//   declaration: "u32 lift_fn_<module_id>_<8hex>(std::uint8_t* base);"
+//   definition:  "u32 lift_fn_<module_id>_<8hex>(std::uint8_t* base) {
 //                 ... return <EAX SSA value>; }"
 //
 // Host signature contract (all generators in this file): the first host
-// parameter is `const std::uint8_t* base`, the arena base supplied by the
+// parameter is `std::uint8_t* base`, the arena base supplied by the
 // caller; the guest ABI parameters follow. `base` is a host pointer, NOT a
 // guest parameter: it is not counted in GuestAbi/GuestParam, does not enter
 // guest value/EA arithmetic, and does not change guest stack order, return
 // value or cleanup. Generated bodies never read a global base; memory helpers
-// take base as their first argument (`rd32(base, ea)`/`rd8(base, ea)`). The
-// caller owns base lifetime and should cache it across calls; the base is not
-// assumed to survive a call (current targets are leaves; future non-leaf
-// codegen must save/re-pass it).
+// take base as their first argument (`rd32(base, ea)`/`rd8(base, ea)`/
+// `wr32(base, ea, value)`). The base is mutable because the write path needs
+// to store guest memory; memory-free generated functions still take the same
+// mutable base type. The caller owns base lifetime and should cache it across
+// calls; the base is not assumed to survive a call (current targets are
+// leaves; future non-leaf codegen must save/re-pass it).
 //
 // The symbol is derived only from the function module id and EA
 // ("age::engine::generated::lift_fn_<module_id>_<8hex>", module id in decimal,
@@ -125,7 +127,7 @@ struct LeafCodegenResult {
     std::string symbol;
     // Declaration snippet, placed by 12 inside namespace
     // age::engine::generated, e.g.
-    // "u32 lift_fn_42_1234abcd(const std::uint8_t* base);".
+    // "u32 lift_fn_42_1234abcd(std::uint8_t* base);".
     std::string declaration;
     // Definition snippet, placed by 12 inside the same namespace. Contains
     // the straight-line SSA body and the final `return <EAX value>;`.
@@ -269,7 +271,7 @@ bool generate_v2_flag_function(const age::engine::abi::FunctionEntry& entry,
 // this_unused) and abi.writes must equal facts.exit_writes.
 //
 // The emitted host function is base-first and returns the guest EDX:EAX pair
-// as host u64: `u64 lift_fn_...(const std::uint8_t* base, u32 a0)`. base is
+// as host u64: `u64 lift_fn_...(std::uint8_t* base, u32 a0)`. base is
 // the caller-supplied host arena pointer (not a guest parameter); no global
 // base is ever read. Guest registers are function-local mutable u32 values
 // (there is no host register file); cdq writes EDX from the sign of EAX;
@@ -335,7 +337,7 @@ bool generate_v2_shift_function(const age::engine::abi::FunctionEntry& entry,
 // (EAX+ST0 for the target; the arg-slot write is not a guest write).
 //
 // The emitted host function is base-first and returns host double:
-// `double lift_fn_...(const std::uint8_t* base, u32 a0)`. base is the
+// `double lift_fn_...(std::uint8_t* base, u32 a0)`. base is the
 // caller-supplied host pointer (not a guest parameter); [ebp+8] is a local
 // `u32 arg_slot_0 = a0` (guest stack/EBP/ESP are not emitted). Guest GPRs are
 // function-local mutable u32 values (no host register file). The `fld dword`
@@ -355,6 +357,40 @@ bool generate_v2_fp_function(const age::engine::abi::FunctionEntry& entry,
                              std::span<const u8> code, guest_ea code_base,
                              LeafCodegenResult* out, Diagnostic* diagnostic);
 
+// Probe-only V2 write/zeroing straight-line leaf codegen. This is a separate
+// closed scope; the generators above are unchanged.
+//
+// Accepts the V2 write facts shape (analyze_v2_write_facts): standard EBP
+// frame, exactly one [ebp+8] I32 stack-argument read, 32-bit GPR
+// mov r32,r32/imm, the zeroing idiom xor r,r, general 32-bit guest memory
+// writes `mov [base+disp], r32` with a non-frame 32-bit base and no index,
+// and one plain return. Writes are limited to EAX/ECX/EDX plus guest memory;
+// there are no general guest memory reads, branches/calls/CFG/div/locals/LEA/
+// address-taking/FP/SSE/MMX/prefixes/EH. The caller-supplied ABI must be the
+// inferred V2 write shape (1xI32 Direct stack param, I32/EAX return, Caller
+// cleanup ret_imm 0 with normal_ret_count 1, this_unused) and abi.writes must
+// equal facts.exit_writes.
+//
+// The emitted host function is base-first: `u32 lift_fn_...(std::uint8_t*
+// base, u32 a0)`. base is the caller-supplied mutable host arena pointer (not
+// a guest parameter); no global base is ever read. Guest registers are
+// function-local mutable u32 values (there is no host register file); the
+// zeroing idiom emits `r_dst = 0u;`. Guest stores lower to
+// `age::engine::mem::wr32(base, static_cast<u32>(r_base + disp), r_src)` from
+// src/core/mem_helper.h (header-only, base-first, unchecked; no 07 fault
+// bridge). The EA is computed with u32 wrapping `(base + disp)`; no host
+// pointer enters that guest-domain EA computation. Flags written by xor are
+// facts only (no consumer) and are not materialized or returned. The return
+// value is the EAX u32; the target zeroes 16 bytes at a0 and returns 0.
+//
+// Failure semantics: on false *out is untouched (no partial snippets) and
+// *diagnostic is filled. Codes are the shared design 03 §5.1 spellings; phase
+// is "emit".
+bool generate_v2_write_function(const age::engine::abi::FunctionEntry& entry,
+                                std::span<const u8> code, guest_ea code_base,
+                                LeafCodegenResult* out,
+                                Diagnostic* diagnostic);
+
 // Probe-only V3 CFG leaf codegen. This is a separate closed scope; V1/V2
 // generators above are unchanged.
 //
@@ -369,7 +405,7 @@ bool generate_v2_fp_function(const age::engine::abi::FunctionEntry& entry,
 // as clobbers). The ABI writes equality is validated by codegen. No host
 // pointer enters the guest value domain; no guest stack/ESP/EBP state.
 //
-// Host lowering: `u32 lift_fn_<module>_<ea>(const std::uint8_t* base, u32 a0,
+// Host lowering: `u32 lift_fn_<module>_<ea>(std::uint8_t* base, u32 a0,
 // u32 a1, u32 a2)`. `base` is the caller-supplied host arena pointer (not a
 // guest parameter); guest stack arguments map to the following host
 // parameters; guest ESI/EDI are function-local

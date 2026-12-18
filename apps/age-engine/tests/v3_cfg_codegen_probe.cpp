@@ -152,7 +152,7 @@ int main() {
     CHECK(result.symbol ==
           "age::engine::generated::lift_fn_1_00401000");
     CHECK(result.declaration ==
-          "u32 lift_fn_1_00401000(const std::uint8_t* base, u32 a0, u32 a1, "
+          "u32 lift_fn_1_00401000(std::uint8_t* base, u32 a0, u32 a1, "
           "u32 a2);");
     CHECK(result.definition.find("L_00401000:") != std::string::npos);
     CHECK(result.definition.find("L_00401070:") != std::string::npos);
@@ -173,7 +173,7 @@ int main() {
     // Base-first host ABI: base is the first host parameter and the body never
     // reads a global base; every memory helper call passes that base first.
     CHECK(result.definition.find(
-              "u32 lift_fn_1_00401000(const std::uint8_t* base, u32 a0, u32 "
+              "u32 lift_fn_1_00401000(std::uint8_t* base, u32 a0, u32 "
               "a1, u32 a2) {") != std::string::npos);
     CHECK(result.definition.find("g_base") == std::string::npos);
     CHECK(result.definition.find("set_base") == std::string::npos);

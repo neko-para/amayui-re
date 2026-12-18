@@ -56,12 +56,12 @@ using age::engine::u8;
 
 // The generated host signature is base-first and returns the guest EAX value
 // as host u32.
-using LiftFn = u32 (*)(const std::uint8_t* base, u32 a0);
+using LiftFn = u32 (*)(std::uint8_t* base, u32 a0);
 static_assert(std::is_same_v<
                   decltype(&age::engine::generated::lift_fn_1_004d7190),
                   LiftFn>,
               "generated V2 shift lift function must be "
-              "u32(const std::uint8_t*, u32)");
+              "u32(std::uint8_t*, u32)");
 
 int g_failures = 0;
 
@@ -127,8 +127,8 @@ int main() {
     // Cache the 04 Arena base locally and pass it as the first host argument
     // of the generated function (not a guest parameter; not reloaded per
     // call).
-    const std::uint8_t* base =
-        reinterpret_cast<const std::uint8_t*>(arena.base());
+    std::uint8_t* base =
+        reinterpret_cast<std::uint8_t*>(arena.base());
 
     // Guest memory layout inside the committed page:
     //   0x00100010 -> 0x00100040 (block pointer)

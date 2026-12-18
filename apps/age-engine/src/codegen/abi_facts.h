@@ -43,7 +43,8 @@ namespace age::engine::codegen {
 // analyze_v2_memory_facts sets V2MemoryLeaf, only analyze_v2_flag_facts sets
 // V2FlagLeaf, only analyze_v2_i64_facts sets V2I64Leaf, only
 // analyze_v2_shift_facts sets V2ShiftLeaf, only analyze_v2_fp_facts sets
-// V2FpLeaf, and only analyze_v3_cfg_facts sets V3CfgLeaf.
+// V2FpLeaf, only analyze_v2_write_facts sets V2WriteLeaf, and only
+// analyze_v3_cfg_facts sets V3CfgLeaf.
 enum class AbiFactsScope : u8 {
     Unanalyzed = 0,
     V1StraightLineLeaf,
@@ -114,6 +115,17 @@ enum class AbiFactsScope : u8 {
     // rounding control; this is a narrow probe-only scope, NOT general 03
     // S2/S3 and NOT a complete 09 FP/x87 model.
     V2FpLeaf,
+    // Probe-only V2 write/zeroing straight-line leaf: the standard EBP frame
+    // with exactly one 32-bit EBP-relative stack-argument read ([ebp+8]),
+    // 32-bit GPR mov r32,r32/imm, the zeroing idiom xor r,r, and 32-bit
+    // general guest memory writes `mov [base+disp], r32` (non-frame 32-bit
+    // base, no index). Writes are limited to EAX/ECX/EDX plus guest memory;
+    // memory_writes records each store (base GPR, u32-normalized displacement,
+    // width, instruction EA). No general guest memory reads, branches/calls/
+    // CFG/div/locals/LEA/address-taking/FP/SSE/MMX/prefixes/EH or 05
+    // FramePlan. Flags written by xor are facts only and never consumed.
+    // This is a narrow probe-only scope, NOT general 03 S2/S3.
+    V2WriteLeaf,
 };
 
 // Frame model facts. V1 only produces NoStackAccess/Unknown; V2 produces
@@ -163,6 +175,21 @@ struct StackArgRead {
     u32 ebp_disp = 0;
 
     friend bool operator==(const StackArgRead&, const StackArgRead&) = default;
+};
+
+// One probe-only V2 general guest memory write fact (`mov [base+disp], r32`).
+// `base` is a non-frame 32-bit GPR read by the instruction (not an immediate
+// concrete EA); `disp` is the signed 32-bit displacement normalized as a u32
+// (negative displacements wrap, matching the generated 32-bit EA arithmetic).
+// `width_bits` is the store width (32 in this closed scope). V1/V2 other scopes
+// leave memory_writes empty (general guest memory writes are rejected there).
+struct MemoryWrite {
+    guest_ea ea = 0;       // instruction EA
+    abi::Reg base = abi::Reg::NONE;
+    u32 disp = 0;
+    u8 width_bits = 0;
+
+    friend bool operator==(const MemoryWrite&, const MemoryWrite&) = default;
 };
 
 // A callee-saved guest register saved by `push` and restored by `pop` on
@@ -225,6 +252,10 @@ struct AbiFacts {
 
     // V1: always empty. V2/V3: EBP-relative stack-argument reads.
     std::vector<StackArgRead> stack_arg_reads;
+    // V2 write scope: general guest memory writes in instruction order. V1 and
+    // the other V2/V3 scopes reject general guest memory writes, so they leave
+    // this empty.
+    std::vector<MemoryWrite> memory_writes;
     // V1/V2/V3: address-taken stack arguments/arg area (always empty in the
     // closed scopes: no lea/address-taking is accepted).
     std::vector<guest_ea> arg_address_taken;
@@ -483,5 +514,32 @@ bool analyze_v2_shift_facts(std::span<const u8> code, guest_ea code_base,
 bool analyze_v2_fp_facts(std::span<const u8> code, guest_ea code_base,
                          guest_ea function_ea, AbiFacts* out,
                          Diagnostic* diagnostic);
+
+// Probe-only V2 write/zeroing straight-line leaf facts (a distinct closed
+// scope).
+//
+// Accepts the standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp;
+// ret`), exactly one 32-bit read-before-write EBP stack-argument read at
+// [ebp+8], 32-bit GPR mov r32,r32 / mov r32,imm32, the zeroing idiom xor r,r
+// (reads neither operand; writes flags CF/PF/ZF/SF/OF, AF undefined), and
+// 32-bit general guest memory writes `mov [base+disp], r32` with a non-frame
+// 32-bit base GPR and no index. Writes are limited to EAX/ECX/EDX plus guest
+// memory. There are no general guest memory reads, branches/calls/CFG/div/
+// locals/LEA/address-taking/FP/SSE/MMX/prefixes/EH and no 05 FramePlan.
+// Flags written by xor are recorded in flags_written but no accepted
+// instruction reads flags (flags_read == 0). The base GPR and stored value GPR
+// are recorded as reads (entry_live_in if read before written).
+//
+// On success: scope=V2WriteLeaf, stack_base_model=EbpFrame, frame_unknown=false,
+// entry_live_in/exit_writes from actual non-frame GPR reads/writes,
+// normal_returns = the single plain ret, stack_arg_reads = the [ebp+8] read,
+// memory_writes = each store in instruction order (base GPR, u32-normalized
+// displacement, 32-bit width, instruction EA), arg_address_taken empty,
+// flags_read = 0, flags_written from xor. Failure leaves *out untouched;
+// success leaves *diagnostic untouched. Diagnostics use the shared shape and
+// design 03 §5.1 codes.
+bool analyze_v2_write_facts(std::span<const u8> code, guest_ea code_base,
+                            guest_ea function_ea, AbiFacts* out,
+                            Diagnostic* diagnostic);
 
 }  // namespace age::engine::codegen

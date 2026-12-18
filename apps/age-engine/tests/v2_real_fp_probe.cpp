@@ -49,12 +49,12 @@ using age::engine::u32;
 
 // The generated host signature is base-first and returns the guest ST0/F64
 // value as host double.
-using LiftFn = double (*)(const std::uint8_t* base, u32 a0);
+using LiftFn = double (*)(std::uint8_t* base, u32 a0);
 static_assert(std::is_same_v<
                   decltype(&age::engine::generated::lift_fn_1_004d9e30),
                   LiftFn>,
               "generated V2 FP lift function must be "
-              "double(const std::uint8_t*, u32)");
+              "double(std::uint8_t*, u32)");
 
 int g_failures = 0;
 

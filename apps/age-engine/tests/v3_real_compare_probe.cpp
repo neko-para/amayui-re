@@ -117,8 +117,8 @@ int main() {
     // Cache the 04 Arena base locally and pass it as the first host argument
     // of the generated function (not a guest parameter; not reloaded per
     // call).
-    const std::uint8_t* base =
-        reinterpret_cast<const std::uint8_t*>(arena.base());
+    std::uint8_t* base =
+        reinterpret_cast<std::uint8_t*>(arena.base());
 
     const u32 a = kGuestPage + 0x100u;
     const u32 b = kGuestPage + 0x140u;

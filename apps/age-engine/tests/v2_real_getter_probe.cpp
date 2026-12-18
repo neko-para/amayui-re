@@ -114,8 +114,8 @@ int main() {
     // of the generated function (not a guest parameter; not reloaded per
     // call). Guest EAs stay 32-bit guest values; the helpers add them to the
     // supplied base at the read sites.
-    const std::uint8_t* base =
-        reinterpret_cast<const std::uint8_t*>(arena.base());
+    std::uint8_t* base =
+        reinterpret_cast<std::uint8_t*>(arena.base());
 
     // Case 1: a0 -> [a0] = block; byte at block+4 = 0xAB. The three following
     // bytes are non-zero so a 32-bit load would give 0x01EFCDAB, not 0xAB.

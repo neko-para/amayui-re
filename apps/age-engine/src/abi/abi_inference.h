@@ -225,6 +225,27 @@ bool infer_v2_i64_abi_from_facts(const codegen::AbiFacts& facts,
                                  guest_ea function_ea, GuestAbi* out,
                                  Diagnostic* diagnostic);
 
+// Probe-only V2 write/zeroing straight-line ABI inference (one I32 stack
+// parameter, I32/EAX return, one normal return), from
+// AbiFactsScope::V2WriteLeaf.
+//
+// Closed preconditions, all derived only from facts: standard EBP frame, no
+// entry live-ins (this_unused; no register parameters), no arg_address_taken,
+// exactly one plain 32-bit read-before-write EBP stack-argument read at
+// [ebp+8] (params[0].loc = Stack(off 0, size 4)), exactly one normal return
+// (tail_jump=false, plain ret), and exit_writes contains EAX. Guest memory
+// writes (facts.memory_writes) are outputs of the body, not parameters or a
+// return value, and do not change the inferred ABI; writes are copied from
+// facts.exit_writes (the target is EAX+ECX). Function name/EA/bytes never
+// select the ABI (function_ea is only the diagnostic identity and the
+// reserved-0 check). Diagnostics: phase="analyze", code="gen.abi_missing",
+// form names the failed precondition; on false *out is untouched, on success
+// *diagnostic is untouched. This is probe-only, not product function discovery
+// or general ABI inference.
+bool infer_v2_write_abi_from_facts(const codegen::AbiFacts& facts,
+                                   guest_ea function_ea, GuestAbi* out,
+                                   Diagnostic* diagnostic);
+
 // Probe-only V3 CFG ABI inference (three I32 stack parameters, I32/EAX,
 // two normal returns), from AbiFactsScope::V3CfgLeaf.
 //

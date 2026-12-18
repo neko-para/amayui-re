@@ -31,7 +31,7 @@
 // The pipeline is: 03 analyze_v2_shift_facts -> 02
 // infer_v2_shift_abi_from_facts -> FunctionTable -> 03
 // generate_v2_shift_function. The generated host signature is base-first:
-// u32 lift_fn_<module>_<ea>(const std::uint8_t* base, u32 a0); the base is a
+// u32 lift_fn_<module>_<ea>(std::uint8_t* base, u32 a0); the base is a
 // host pointer supplied by the caller (not a guest parameter) and does not
 // enter the guest value domain. Read-only 32-bit/8-bit guest memory reads
 // lower to the probe-only unchecked age::engine::mem::rd32(base, ea)/
@@ -251,7 +251,7 @@ std::string make_input_comment(const age::engine::loader::PeImage& image,
             "b0E..b11 = 0x11,0x22,0x33,0x44 gives 0x44332211.\n";
     text += "// Probe-only V2 memory+shift straight-line leaf: standard EBP "
             "frame, one I32 stack argument read at [ebp+8], base-first host ABI "
-            "(u32 lift_fn_...(const std::uint8_t* base, u32 a0); base is a host "
+            "(u32 lift_fn_...(std::uint8_t* base, u32 a0); base is a host "
             "pointer, not a guest parameter), no guest stack; guest EAX is "
             "returned directly; mov/movzx/shl r32,imm8/or are 32-bit wrapping "
             "operations with the shl imm8 count masked by 0x1F (masked count 0 "

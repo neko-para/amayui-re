@@ -30,7 +30,8 @@ else()
     set(AGE_ENGINE_REAL_AGE_PRESENT FALSE)
     message(STATUS "age-engine: real AGE asset not found at ${AGE_ENGINE_REAL_AGE_PATH}; "
                    "skipping the probe-only real V1/V2/V2-memory/V2-getter/"
-                   "V3-compare/V2-flag-compare/V2-I64/V2-shift/V2-FP generator/"
+                   "V3-compare/V2-flag-compare/V2-I64/V2-shift/V2-FP/"
+                   "V2-write generator/"
                    "target/CTest targets and the real-AGE image-map probe/"
                    "target/CTest")
 endif()
@@ -350,7 +351,7 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # seed: 03 V2 facts -> 02 V2 ABI inference -> FunctionTable -> 03 V2
     # codegen. It writes only v2_real_leaf.{h,cpp} under
     # ${CMAKE_BINARY_DIR}/gen/v2_real. The generated host function is
-    # base-first: const std::uint8_t* base (unused by this memory-free leaf),
+    # base-first mutable: std::uint8_t* base (unused by this memory-free leaf),
     # then two u32 stack parameters (not guest stack). It uses the header-only
     # div helper src/core/div_helper.h, and does not link the
     # generator/decoder into the host probe.
@@ -404,7 +405,7 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # facts -> 02 V2 memory ABI inference -> FunctionTable -> 03 V2 memory
     # codegen. It writes only v2_mem_leaf.{h,cpp} under
     # ${CMAKE_BINARY_DIR}/gen/v2_mem. The generated host function is
-    # base-first: const std::uint8_t* base (host pointer, not a guest
+    # base-first mutable: std::uint8_t* base (host pointer, not a guest
     # parameter), then two u32 stack parameters (not guest stack). It reads
     # general 32-bit guest memory via the header-only base-first mem helper
     # src/core/mem_helper.h, and does not link the generator/decoder into the
@@ -460,7 +461,7 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # memory facts -> 02 V2 memory ABI inference (1xI32 stack param) -> 03 V2
     # memory codegen. It writes only v2_getter_leaf.{h,cpp} under
     # ${CMAKE_BINARY_DIR}/gen/v2_getter. The generated host function is
-    # base-first: const std::uint8_t* base (host pointer, not a guest
+    # base-first mutable: std::uint8_t* base (host pointer, not a guest
     # parameter), then one u32 stack parameter. It reads the 32-bit pointer via
     # rd32(base, ea) and the movzx byte via rd8(base, ea) from header-only
     # src/core/mem_helper.h, and does not link the generator/decoder into the
@@ -567,7 +568,7 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # infer_v2_flag_abi_from_facts -> FunctionTable -> 03
     # generate_v2_flag_function. It writes only v2_flag_compare_leaf.{h,cpp}
     # under ${CMAKE_BINARY_DIR}/gen/v2_flag_compare. The generated host
-    # function is base-first: const std::uint8_t* base (host pointer, not a
+    # function is base-first mutable: std::uint8_t* base (host pointer, not a
     # guest parameter), then two u32 stack parameters. Read-only 32-bit guest
     # memory uses the header-only base-first mem helper; CF is materialized
     # only for the sbb consumer; lea is arithmetic.
@@ -624,7 +625,7 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # FunctionTable -> 03 generate_v2_i64_function. It writes only
     # v2_i64_leaf.{h,cpp} under ${CMAKE_BINARY_DIR}/gen/v2_i64. The generated
     # host function is base-first and returns the guest EDX:EAX pair as host
-    # u64: u64 lift_fn_...(const std::uint8_t* base, u32 a0). It also verifies
+    # u64: u64 lift_fn_...(std::uint8_t* base, u32 a0). It also verifies
     # the direct-caller bytes at .text:0x4D7674/0x4D767A/0x4D767D as
     # return-value evidence (EAX and EDX are both stored by the caller).
     add_executable(age_engine_v2_real_i64_probe_gen
@@ -681,7 +682,7 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # FunctionTable -> 03 generate_v2_shift_function. It writes only
     # v2_shift_leaf.{h,cpp} under ${CMAKE_BINARY_DIR}/gen/v2_shift. The
     # generated host function is base-first and returns I32/EAX:
-    # u32 lift_fn_...(const std::uint8_t* base, u32 a0). shl r32,imm8 uses the
+    # u32 lift_fn_...(std::uint8_t* base, u32 a0). shl r32,imm8 uses the
     # x86 count mask; flags are facts only; read-only 32/8-bit guest memory
     # uses the header-only base-first mem helper.
     add_executable(age_engine_v2_real_shift_probe_gen
@@ -740,7 +741,7 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # 02 infer_v2_fp_abi_from_facts -> FunctionTable -> 03
     # generate_v2_fp_function; it writes only v2_fp_leaf.{h,cpp} under
     # ${CMAKE_BINARY_DIR}/gen/v2_fp. The generated host function is base-first
-    # and returns host double: double lift_fn_...(const std::uint8_t* base,
+    # and returns host double: double lift_fn_...(std::uint8_t* base,
     # u32 a0); guest ST0 is mapped to host double, the arg-slot write is a
     # local, and no guest memory/helper/fenv/07 fault bridge is used.
     add_executable(age_engine_v2_real_fp_probe_gen
@@ -782,6 +783,63 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     )
     target_link_libraries(age_engine_v2_real_fp_probe PRIVATE age_engine_contracts)
     set_target_properties(age_engine_v2_real_fp_probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    # Probe-only real-AGE V2 write/zeroing leaf generator. Targets the
+    # parent-selected real function EA 0x4D88B0 (21-byte body; not Entry/
+    # Export, no address-taken evidence) through a probe-only root seed
+    # (module/owner 1, OtherAddressTaken is a PLACEHOLDER only): the direct
+    # calls at .text:0x48CA3D and .text:0x48D09A are seed/identity evidence
+    # only. Pipeline: 03 analyze_v2_write_facts -> 02
+    # infer_v2_write_abi_from_facts -> FunctionTable -> 03
+    # generate_v2_write_function. It writes only v2_write_leaf.{h,cpp} under
+    # ${CMAKE_BINARY_DIR}/gen/v2_write. The generated host function is
+    # base-first with a mutable base: u32 lift_fn_...(std::uint8_t* base, u32
+    # a0); it zeroes 16 bytes at a0 through age::engine::mem::wr32 and returns
+    # EAX=0. It does not link the generator/decoder into the host probe.
+    add_executable(age_engine_v2_real_write_probe_gen
+        tools/v2_real_write_probe_generator.cpp
+    )
+    target_link_libraries(age_engine_v2_real_write_probe_gen PRIVATE age_engine_gen)
+    set_target_properties(age_engine_v2_real_write_probe_gen PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    set(AGE_ENGINE_V2_WRITE_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_write")
+    set(AGE_ENGINE_V2_WRITE_HEADER "${AGE_ENGINE_V2_WRITE_GEN_DIR}/v2_write_leaf.h")
+    set(AGE_ENGINE_V2_WRITE_SOURCE "${AGE_ENGINE_V2_WRITE_GEN_DIR}/v2_write_leaf.cpp")
+    add_custom_command(
+        OUTPUT "${AGE_ENGINE_V2_WRITE_HEADER}" "${AGE_ENGINE_V2_WRITE_SOURCE}"
+        COMMAND $<TARGET_FILE:age_engine_v2_real_write_probe_gen>
+                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_WRITE_GEN_DIR}"
+        DEPENDS age_engine_v2_real_write_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
+        COMMENT "Generating real-AGE V2 write/zeroing leaf probe header/source"
+        VERBATIM
+    )
+    add_custom_target(age_engine_v2_real_write_probe_gen_files
+        DEPENDS "${AGE_ENGINE_V2_WRITE_HEADER}" "${AGE_ENGINE_V2_WRITE_SOURCE}"
+    )
+
+    # Host-compiled real-AGE V2 write probe: compiles the generated source,
+    # initializes the 04 Arena, commits a real guest page, caches the mutable
+    # arena base locally, pre-fills guest memory with non-zero patterns and
+    # calls lift_fn_1_004d88b0(base, a0) for two groups (interior and
+    # page-end boundary), asserting return 0 and the 16 zeroed bytes. It links
+    # age_engine_core (Arena) + the header-only mem helper include; it does
+    # not link age_engine_gen or Zydis.
+    add_executable(age_engine_v2_real_write_probe
+        tests/v2_real_write_probe.cpp
+        "${AGE_ENGINE_V2_WRITE_HEADER}"
+        "${AGE_ENGINE_V2_WRITE_SOURCE}"
+    )
+    add_dependencies(age_engine_v2_real_write_probe age_engine_v2_real_write_probe_gen_files)
+    target_include_directories(age_engine_v2_real_write_probe PRIVATE
+        "${AGE_ENGINE_V2_WRITE_GEN_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_link_libraries(age_engine_v2_real_write_probe PRIVATE age_engine_core)
+    set_target_properties(age_engine_v2_real_write_probe PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 endif()
@@ -900,6 +958,7 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-v2-real-i64 COMMAND $<TARGET_FILE:age_engine_v2_real_i64_probe>)
     add_test(NAME age-engine-v2-real-shift COMMAND $<TARGET_FILE:age_engine_v2_real_shift_probe>)
     add_test(NAME age-engine-v2-real-fp COMMAND $<TARGET_FILE:age_engine_v2_real_fp_probe>)
+    add_test(NAME age-engine-v2-real-write COMMAND $<TARGET_FILE:age_engine_v2_real_write_probe>)
     add_test(NAME age-engine-image-map-real
              COMMAND $<TARGET_FILE:age_engine_image_map_real_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")

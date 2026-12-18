@@ -146,6 +146,23 @@ ClassifyResult classify_v2_fp(const DecodedInsn& insn,
                               std::string module = {},
                               std::optional<guest_ea> fn_ea = std::nullopt);
 
+// Probe-only V2 write/zeroing straight-line closed table (a distinct scope;
+// V1/V2 simple-frame/V2 memory/V2 flag/V3/V2 I64/V2 shift/V2 FP behavior is
+// unchanged). Accepts the standard EBP frame, exactly one 32-bit EBP-relative
+// stack-argument read at [ebp+8], 32-bit GPR `mov r32,r32`/`mov r32,imm32`,
+// the zeroing idiom `xor r,r`, and 32-bit general guest memory writes
+// `mov [base+disp], r32` where base is a non-frame 32-bit GPR, there is no
+// index register and the address width is 32 bits. Writes are limited to
+// EAX/ECX/EDX (the memory-write destination is guest memory, not a register).
+// There are no general guest memory reads, calls/branches/CFG, div/locals/
+// LEA/address-taking, FP/SSE/MMX/x87/EH or prefixes. Flags written by xor are
+// recorded as facts but no accepted instruction reads flags. Everything else
+// is a Diagnostic, never a no-op. This is a narrow probe-only scope, NOT
+// general 03 S2/S3.
+ClassifyResult classify_v2_write(const DecodedInsn& insn,
+                                 std::string module = {},
+                                 std::optional<guest_ea> fn_ea = std::nullopt);
+
 // Probe-only V3 CFG closed table (a distinct scope; V1/V2 behavior unchanged).
 // Accepts the standard EBP frame, callee-saved push/pop esi/edi, 32-bit GPR
 // mov/add/sub/and/or/xor and cmp/test with register/immediate/read-only

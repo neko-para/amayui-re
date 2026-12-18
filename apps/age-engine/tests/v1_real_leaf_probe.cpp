@@ -16,7 +16,7 @@
 // out/gen/v1_real and are not committed.
 //
 // The generated host function has the base-first ABI
-// lift_fn_1_004d3da0(const std::uint8_t* base); this V1 straight-line leaf
+// lift_fn_1_004d3da0(std::uint8_t* base); this V1 straight-line leaf
 // performs no guest memory read, so the probe passes a null base (unused; not
 // a guest parameter). The probe links only age_engine_contracts (for the
 // shared include path); it does not link age_engine_gen, Zydis, or

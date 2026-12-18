@@ -10,7 +10,7 @@
 // committed.
 //
 // The generated host function has the base-first ABI
-// lift_fn_65535_70001000(const std::uint8_t* base); this synthetic leaf performs
+// lift_fn_65535_70001000(std::uint8_t* base); this synthetic leaf performs
 // no guest memory read, so the probe passes a null base (unused; not a guest
 // parameter). The probe links only age_engine_contracts (for the shared
 // include path); it does not link age_engine_gen, Zydis, or age_engine_core.

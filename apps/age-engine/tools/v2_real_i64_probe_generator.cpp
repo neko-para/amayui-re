@@ -33,7 +33,7 @@
 // The pipeline is: 03 analyze_v2_i64_facts -> 02
 // infer_v2_i64_abi_from_facts -> FunctionTable -> 03
 // generate_v2_i64_function. The generated host signature is base-first:
-// u64 lift_fn_<module>_<ea>(const std::uint8_t* base, u32 a0); the base is a
+// u64 lift_fn_<module>_<ea>(std::uint8_t* base, u32 a0); the base is a
 // host pointer supplied by the caller (not a guest parameter) and does not
 // enter the guest value domain. Read-only 32-bit/8-bit guest memory reads
 // lower to the probe-only unchecked age::engine::mem::rd32(base, ea)/
@@ -279,7 +279,7 @@ std::string make_input_comment(const age::engine::loader::PeImage& image,
             "not int; the .c prototype is not used as an ABI source.\n";
     text += "// Probe-only V2 I64 straight-line leaf: standard EBP frame, one "
             "I32 stack argument read at [ebp+8], base-first host ABI "
-            "(u64 lift_fn_...(const std::uint8_t* base, u32 a0); base is a "
+            "(u64 lift_fn_...(std::uint8_t* base, u32 a0); base is a "
             "host pointer, not a guest parameter), no guest stack; guest "
             "EDX:EAX is mapped to the host u64 return; cdq sign-extends EAX "
             "into EDX; shl/shld/or are 32-bit wrapping operations with x86 "

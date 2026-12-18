@@ -17,7 +17,7 @@
 // semantics, not from the old emulator/AOT or an old .lst oracle.
 //
 // The generated host function has the base-first ABI
-// lift_fn_1_004cc2d0(const std::uint8_t* base, u32 a0, u32 a1); this V2
+// lift_fn_1_004cc2d0(std::uint8_t* base, u32 a0, u32 a1); this V2
 // arithmetic leaf performs no guest memory read, so the probe passes a null
 // base (it is not used and is not a guest parameter). The probe links only
 // age_engine_contracts (shared include path). The div helper is header-only

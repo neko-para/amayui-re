@@ -37,7 +37,7 @@
 // The pipeline is: 03 analyze_v2_fp_facts -> 02
 // infer_v2_fp_abi_from_facts -> FunctionTable -> 03 generate_v2_fp_function.
 // The generated host signature is base-first:
-// double lift_fn_<module>_<ea>(const std::uint8_t* base, u32 a0); base is a
+// double lift_fn_<module>_<ea>(std::uint8_t* base, u32 a0); base is a
 // host pointer supplied by the caller (not a guest parameter, unused by this
 // target and allowed to be nullptr) and does not enter the guest value domain.
 // Guest [ebp+8] is a local u32 initialized from a0; `mov [ebp+8],eax` updates
@@ -268,7 +268,7 @@ std::string make_input_comment(const age::engine::loader::PeImage& image,
             "frame, one I32 stack argument read at [ebp+8], 32-bit "
             "mov/and/or, the arg-slot write [ebp+8] modeled as a local (not "
             "guest memory), one x87 fld dword [ebp+8], base-first host ABI "
-            "(double lift_fn_...(const std::uint8_t* base, u32 a0); base is a "
+            "(double lift_fn_...(std::uint8_t* base, u32 a0); base is a "
             "host pointer, not a guest parameter, unused here and may be "
             "nullptr), no guest stack; guest ST0 return mapped to host double. "
             "This is the narrow probe-only mapping: no fenv/MXCSR/x87 stack "

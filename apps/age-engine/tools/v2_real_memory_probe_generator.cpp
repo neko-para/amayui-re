@@ -25,7 +25,7 @@
 // The pipeline is: 03 analyze_v2_memory_facts -> 02
 // infer_v2_memory_abi_from_facts -> FunctionTable -> 03
 // generate_v2_memory_function. The generated host signature is base-first:
-// u32 lift_fn_<module>_<ea>(const std::uint8_t* base, u32 a0, u32 a1); the
+// u32 lift_fn_<module>_<ea>(std::uint8_t* base, u32 a0, u32 a1); the
 // base is a host pointer supplied by the caller (not a guest parameter). The
 // base is not a guest parameter and does not enter the guest value domain.
 // General guest memory reads are lowered to the probe-only unchecked
@@ -239,7 +239,7 @@ std::string make_input_comment(const age::engine::loader::PeImage& image,
     text += "// Semantics: u32 (**a1 - **a2); flags are not consumed.\n";
     text += "// Probe-only V2 memory simple-frame leaf: standard EBP frame, "
             "two stack arguments read at [ebp+8]/[ebp+0Ch], base-first host "
-            "ABI (const std::uint8_t* base, then host u32 parameters; base is "
+            "ABI (std::uint8_t* base, then host u32 parameters; base is "
             "a host pointer, not a guest parameter), no guest stack; read-only "
             "32-bit general guest memory reads lowered to "
             "age::engine::mem::rd32(base, ea) (caller-cached arena base; no "
