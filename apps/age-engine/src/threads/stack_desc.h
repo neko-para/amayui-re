@@ -1,13 +1,14 @@
 #pragma once
 
-// Module 05 (stack/threads/TLS), minimal S1 stack slice: the 05 StackDesc
-// consumes the 04 StackRegion and maps the guest x86 TEB stack fields.
+// Module 05 (stack/threads/TLS): the 05 StackDesc consumes the 04 StackRegion
+// and the guest x86 TEB layout table.
 //
-// Scope of this slice: descriptor mapping only. It does NOT implement host SP
-// switching, thread entry, a GuestThreadCtx/thread table, TLS/FLS/PTD, or any
-// actual TEB/guest-memory write. The guest TEB offsets below are the x86 guest
-// TEB fields (+0x04 StackBase, +0x08 StackLimit), not the host TEB fields
-// (+0x08/+0x10/+0x1478) from design 05 §3.3.3.
+// This header owns the descriptor mapping and the single guest x86 TEB offset
+// table. Actual TEB/TLS page allocation and guest-memory writes live in
+// guest_thread_ctx.{h,cpp}; host SP switching, thread entry, TLS/FLS APIs/PTD
+// and host TEB fields are not part of these slices. The offsets below are the
+// x86 guest TEB fields (+0x04 StackBase, +0x08 StackLimit), never the host TEB
+// fields (+0x08/+0x10/+0x1478) from design 05 §3.3.3.
 //
 // A8/P4 mapping: StackDesc.region_low = StackRegion.base (guard start),
 // StackDesc.usable_low = StackRegion.usable_low (= base + guard_bytes, NOT
@@ -20,12 +21,34 @@
 
 namespace age::engine::threads {
 
-// Guest x86 TEB (arena object, not host TEB) stack-field offsets.
-inline constexpr std::uint32_t kGuestTebStackBaseOffset = 0x04;
-inline constexpr std::uint32_t kGuestTebStackLimitOffset = 0x08;
+// Guest x86 TEB (arena object, not host TEB) layout, design 05 §3.9.2/§4.1.6.
+// This is the single offset table; the two stack-field aliases below keep the
+// first-slice API stable. Host TEB offsets belong in a separate table/type.
+struct GuestTebOffsets {
+    static constexpr std::uint32_t ExceptionList = 0x00;
+    static constexpr std::uint32_t StackBase = 0x04;
+    static constexpr std::uint32_t StackLimit = 0x08;
+    static constexpr std::uint32_t SubSystemTib = 0x0C;
+    static constexpr std::uint32_t FiberData = 0x10;
+    static constexpr std::uint32_t ArbitraryUserPointer = 0x14;
+    static constexpr std::uint32_t Self = 0x18;
+    static constexpr std::uint32_t EnvironmentPointer = 0x1C;
+    static constexpr std::uint32_t UniqueProcess = 0x20;
+    static constexpr std::uint32_t UniqueThread = 0x24;
+    static constexpr std::uint32_t ActiveRpcHandle = 0x28;
+    static constexpr std::uint32_t ThreadLocalStoragePointer = 0x2C;
+    static constexpr std::uint32_t ProcessEnvironmentBlock = 0x30;
+    static constexpr std::uint32_t LastErrorValue = 0x34;
+    static constexpr std::uint32_t FieldsEnd = 0x38;
+};
 
-// GuestThreadCtx is owned by a later module-05 slice; only the diagnostic
-// owner pointer is represented here (always null in this slice).
+inline constexpr std::uint32_t kGuestTebStackBaseOffset =
+    GuestTebOffsets::StackBase;
+inline constexpr std::uint32_t kGuestTebStackLimitOffset =
+    GuestTebOffsets::StackLimit;
+
+// Defined in guest_thread_ctx.h (this slice); referenced only as a diagnostic
+// owner pointer by StackDesc.
 struct GuestThreadCtx;
 
 // Design 05 §4.1.1. Fields not derived from StackRegion: guarantee_bytes is
