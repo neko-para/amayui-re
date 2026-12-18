@@ -59,6 +59,37 @@ bool fail_at(CfgEmitError* out, CfgEmitErrorKind kind,
     return set_error(out, make_error(kind, insn));
 }
 
+// A CfgCallEmit symbol must be the fully qualified leaf_codegen convention:
+// "age::engine::generated::lift_fn_<decimal module>_<8 lowercase hex EA>".
+// Symbols are identity/diagnostic data, never a behaviour selector.
+bool is_fully_qualified_call_symbol(const std::string& symbol) {
+    const std::string prefix = "age::engine::generated::lift_fn_";
+    if (symbol.compare(0, prefix.size(), prefix) != 0) {
+        return false;
+    }
+    const std::string rest = symbol.substr(prefix.size());
+    const std::size_t separator = rest.find('_');
+    if (separator == std::string::npos || separator == 0) {
+        return false;
+    }
+    for (std::size_t i = 0; i < separator; ++i) {
+        const char c = rest[i];
+        if (c < '0' || c > '9') {
+            return false;
+        }
+    }
+    const std::string ea = rest.substr(separator + 1);
+    if (ea.size() != 8) {
+        return false;
+    }
+    for (char c : ea) {
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 CfgFlagsPlan analyze_cfg_flags(const Cfg& cfg) {
@@ -358,6 +389,66 @@ void CfgEmitter::append_line(std::string line) {
     body_ += "\n";
 }
 
+bool CfgEmitter::local_register_available(u8 index) const {
+    for (u8 reg : config_.local_registers) {
+        if (reg == index) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool CfgEmitter::emit_call(const CfgInsn& entry, CfgEmitError* error) {
+    const DecodedInsn& insn = entry.insn;
+    const CfgCallEmit* plan = nullptr;
+    for (const CfgCallEmit& candidate : config_.calls) {
+        if (candidate.call_ea == insn.ea) {
+            plan = &candidate;
+            break;
+        }
+    }
+    if (plan == nullptr || !is_fully_qualified_call_symbol(plan->symbol)) {
+        return fail_at(error, CfgEmitErrorKind::kCallPlanMissing, insn);
+    }
+    if (!local_register_available(static_cast<u8>(Gpr32::Eax))) {
+        return fail_at(error, CfgEmitErrorKind::kCallReturnRegisterMissing,
+                       insn);
+    }
+    std::string args_text;
+    for (const CallArgSource& arg : plan->args) {
+        std::string text;
+        if (arg.kind == CallArgSource::Kind::Gpr) {
+            const u8 index = static_cast<u8>(arg.gpr);
+            if (index >= detail::kGprCount ||
+                !local_register_available(index)) {
+                return fail_at(error, CfgEmitErrorKind::kCallArgUnsupported,
+                               insn);
+            }
+            text = reg_var(index);
+        } else {
+            text = detail::format_u32_literal(arg.imm);
+        }
+        if (!args_text.empty()) {
+            args_text += ", ";
+        }
+        args_text += text;
+    }
+    std::string base_name = "base";
+    for (const HostParam& param : signature_.params) {
+        if (param.origin == HostParam::Origin::Base) {
+            base_name = param.name;
+            break;
+        }
+    }
+    std::string call_text = plan->symbol + "(" + base_name;
+    if (!args_text.empty()) {
+        call_text += ", " + args_text;
+    }
+    call_text += ");";
+    append_line(reg_var(static_cast<u8>(Gpr32::Eax)) + " = " + call_text);
+    return true;
+}
+
 std::string CfgEmitter::return_expression(CfgEmitErrorKind* failure) const {
     if (failure != nullptr) {
         *failure = CfgEmitErrorKind::kNone;
@@ -462,6 +553,13 @@ bool CfgEmitter::emit_insn(const CfgInsn& entry, FlagsMask needed,
             case StructuralKind::Ret:
             case StructuralKind::RetImm:
                 return emit_return(entry, error);
+            // 03-S2a call cluster: guest argument pushes and the immediate
+            // `add esp` cleanup are ABI metadata; the host has no guest stack.
+            case StructuralKind::PushCallArg:
+            case StructuralKind::AddEspImm:
+                return true;
+            case StructuralKind::CallDirect:
+                return emit_call(entry, error);
             default:
                 return fail_at(error, CfgEmitErrorKind::kStructuralUnsupported,
                                insn);

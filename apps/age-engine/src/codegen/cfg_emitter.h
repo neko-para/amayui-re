@@ -40,6 +40,7 @@
 #include "abi/abi_lowering.h"
 #include "abi/abi_model.h"
 #include "age/contracts/types.h"
+#include "codegen/call_facts.h"
 #include "codegen/cfg.h"
 #include "codegen/classify.h"
 #include "codegen/leaf_codegen.h"
@@ -80,6 +81,13 @@ enum class CfgEmitErrorKind : u8 {
     kJccConditionUnsupported,
     kMovzxShape,
     kUnknownOp,
+    // 03-S2a-2 direct-call emission failures. Added at the end so the legacy
+    // wrappers' existing cases/defaults and generated text are unchanged when
+    // config.calls is empty.
+    kCallPlanMissing,          // no CfgCallEmit for this CallDirect call_ea,
+                               // or its symbol is not fully qualified
+    kCallArgUnsupported,       // call argument source/register not available
+    kCallReturnRegisterMissing // r_eax is not a configured local register
 };
 
 // Structured failure data. The emitter never builds legacy Diagnostic text;
@@ -101,6 +109,19 @@ struct CfgLocalSlot {
     u8 width_bits = 32;
 };
 
+// One typed host call to emit at a CallDirect site. The caller (the 03-S2a-2
+// generator) has already resolved the target FunctionEntry, validated its
+// per-entry ABI and mapped the adjacent push arguments positionally
+// (args[0] = last push = target stack_off 0). `symbol` must be fully
+// qualified ("age::engine::generated::lift_fn_<module>_<ea8>"); it is
+// emitted verbatim as the callee. The guest argument pushes and the immediate
+// `add esp` cleanup are metadata only and produce no host code.
+struct CfgCallEmit {
+    guest_ea call_ea = 0;
+    std::string symbol;
+    std::vector<CallArgSource> args;
+};
+
 // Output-representation data and literal legacy strings. None of these select
 // which instructions are accepted; the scope's classifier/facts own that.
 struct CfgEmitterConfig {
@@ -120,6 +141,9 @@ struct CfgEmitterConfig {
     std::vector<u8> saved_slot_registers;
     // Host-local EBP-relative slots, in declaration order.
     std::vector<CfgLocalSlot> local_slots;
+    // Direct-call emission plans, keyed by CallDirect call_ea. Empty for every
+    // legacy scope (old generated text is unchanged).
+    std::vector<CfgCallEmit> calls;
 };
 
 class CfgEmitter {
@@ -144,6 +168,8 @@ private:
     std::string new_temp(std::string expression);
     void append_line(std::string line);
     std::string return_expression(CfgEmitErrorKind* failure) const;
+    bool local_register_available(u8 index) const;
+    bool emit_call(const CfgInsn& entry, CfgEmitError* error);
 
     // P5 shared subregister/host-local helpers.
     bool reg8_parts(const Reg& reg, u8* parent, u8* byte_offset) const;

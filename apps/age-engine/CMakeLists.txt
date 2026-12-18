@@ -137,6 +137,7 @@ add_library(age_engine_gen STATIC
     src/codegen/leaf_codegen.cpp
     src/codegen/straight_line_emitter.cpp
     src/codegen/cfg_emitter.cpp
+    src/codegen/direct_call_codegen.cpp
     src/codegen/cfg.cpp
     src/codegen/validator.cpp
     src/codegen/v2_fastcall_cfg.cpp
@@ -592,6 +593,19 @@ add_executable(age_engine_03_direct_call_facts_probe
 )
 target_link_libraries(age_engine_03_direct_call_facts_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_03_direct_call_facts_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 03 S2a-2 probe: direct-call codegen shape/negatives (typed host
+# call emission, target exact lookup, per-entry target GuestAbi, caller/target
+# ABI shape, call-site argument/cleanup checks, ranges and whole-function
+# checks). Pure synthetic fixtures; no generator/emitter link into a probe and
+# no AGE asset. Links age_engine_gen.
+add_executable(age_engine_03_direct_call_codegen_probe
+    tests/direct_call_codegen_probe.cpp
+)
+target_link_libraries(age_engine_03_direct_call_codegen_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_direct_call_codegen_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1525,6 +1539,51 @@ set_target_properties(age_engine_v3_cfg_sar_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 12 synthetic 03-S2a-2 direct-call probe pipeline (pure, no AGE
+# asset). SYNTHETIC fixture; not AGE.EXE; no real AGE bytes/pin/function
+# discovery. Build-time generator: hand-built FunctionEntry/GuestAbi records
+# in a 02 FunctionTable -> 03 analyze_function (S2a-1 DirectCallFact) ->
+# generate_direct_call_function -> writes direct_call_leaf.{h,cpp} under
+# ${CMAKE_BINARY_DIR}/gen/direct_call.
+add_executable(age_engine_03_direct_call_probe_gen
+    tools/direct_call_probe_generator.cpp
+)
+target_link_libraries(age_engine_03_direct_call_probe_gen PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_direct_call_probe_gen PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+set(AGE_ENGINE_DIRECT_CALL_GEN_DIR "${CMAKE_BINARY_DIR}/gen/direct_call")
+set(AGE_ENGINE_DIRECT_CALL_HEADER "${AGE_ENGINE_DIRECT_CALL_GEN_DIR}/direct_call_leaf.h")
+set(AGE_ENGINE_DIRECT_CALL_SOURCE "${AGE_ENGINE_DIRECT_CALL_GEN_DIR}/direct_call_leaf.cpp")
+add_custom_command(
+    OUTPUT "${AGE_ENGINE_DIRECT_CALL_HEADER}" "${AGE_ENGINE_DIRECT_CALL_SOURCE}"
+    COMMAND $<TARGET_FILE:age_engine_03_direct_call_probe_gen> "${AGE_ENGINE_DIRECT_CALL_GEN_DIR}"
+    DEPENDS age_engine_03_direct_call_probe_gen
+    COMMENT "Generating synthetic 03-S2a-2 direct-call probe header/source"
+    VERBATIM
+)
+add_custom_target(age_engine_03_direct_call_probe_gen_files
+    DEPENDS "${AGE_ENGINE_DIRECT_CALL_HEADER}" "${AGE_ENGINE_DIRECT_CALL_SOURCE}"
+)
+
+# Host-compiled synthetic 03-S2a-2 probe: compiles the generated caller and
+# callee and calls lift_fn_1_70001000(nullptr, 10, 3) / (nullptr, 3, 10).
+# Links only age_engine_contracts (the include path).
+add_executable(age_engine_03_direct_call_run_probe
+    tests/direct_call_run_probe.cpp
+    "${AGE_ENGINE_DIRECT_CALL_HEADER}"
+    "${AGE_ENGINE_DIRECT_CALL_SOURCE}"
+)
+add_dependencies(age_engine_03_direct_call_run_probe age_engine_03_direct_call_probe_gen_files)
+target_include_directories(age_engine_03_direct_call_run_probe PRIVATE
+    "${AGE_ENGINE_DIRECT_CALL_GEN_DIR}"
+)
+target_link_libraries(age_engine_03_direct_call_run_probe PRIVATE age_engine_contracts)
+set_target_properties(age_engine_03_direct_call_run_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Unconditional top-level CTest registration (pure tier).
 enable_testing()
 add_test(NAME age-engine-cli-version COMMAND $<TARGET_FILE:age-engine> --version)
@@ -1560,6 +1619,8 @@ add_test(NAME age-engine-v5-subesp-undefined-flags
 add_test(NAME age-engine-v3-cfg-facts COMMAND $<TARGET_FILE:age_engine_v3_cfg_facts_probe>)
 add_test(NAME age-engine-v3-cfg-codegen COMMAND $<TARGET_FILE:age_engine_v3_cfg_codegen_probe>)
 add_test(NAME age-engine-03-direct-call-facts COMMAND $<TARGET_FILE:age_engine_03_direct_call_facts_probe>)
+add_test(NAME age-engine-03-direct-call-codegen COMMAND $<TARGET_FILE:age_engine_03_direct_call_codegen_probe>)
+add_test(NAME age-engine-03-direct-call-run COMMAND $<TARGET_FILE:age_engine_03_direct_call_run_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 add_test(NAME age-engine-v1-leaf COMMAND $<TARGET_FILE:age_engine_v1_leaf_probe>)
 # Probe-only real-AGE V1 leaf probe. Registered only when the real AGE asset
