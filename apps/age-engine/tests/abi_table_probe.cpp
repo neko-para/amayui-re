@@ -8,6 +8,7 @@
 // documented in src/abi/function_table.h, not from the game, saves, corpus, or
 // the old emulator.
 
+#include "abi/abi_lowering.h"
 #include "abi/function_table.h"
 
 #include <cstdint>
@@ -895,6 +896,206 @@ void test_single_ecx_equivalence_vs_two_stack() {
     }
 }
 
+// Pure GuestAbi -> HostSignature lowering: all existing host signatures,
+// base-first, this/stack mapping, I64/FP returns, and cleanup/ret_imm
+// invariance. No 03 facts, body bytes, EA, or ABI name is involved.
+void test_abi_lowering_host_signatures() {
+    const abi::HostAbiContract contract;
+    abi::HostSignature sig;
+    abi::AbiLoweringError error;
+
+    // Zero-parameter I32 cdecl (V1): base only, mutable host base first.
+    {
+        const abi::GuestAbi abi0 = zero_param_i32_abi();
+        CHECK(abi::lower_guest_abi(abi0, contract, &sig, &error));
+        CHECK(sig.ret == abi::HostValueType::U32);
+        CHECK(sig.params.size() == 1);
+        if (sig.params.size() == 1) {
+            const abi::HostParam& p = sig.params[0];
+            CHECK(p.type == abi::HostValueType::Ptr);
+            CHECK(p.name == "base");
+            CHECK(p.origin == abi::HostParam::Origin::Base);
+            CHECK(p.guest_param_index == 0);
+        }
+        CHECK(abi::host_signature_text("f", sig) ==
+              "u32 f(std::uint8_t* base)");
+    }
+
+    // One I32 stack parameter: Callee/ret_imm 4 and Caller/0 lower to the
+    // same host signature (cleanup is ABI metadata, not a host parameter).
+    {
+        const abi::GuestAbi callee = one_param_i32_callee_cleanup_abi();
+        CHECK(callee.cleanup.owner == abi::CleanupOwner::Callee);
+        CHECK(callee.cleanup.ret_imm_bytes == 4);
+        CHECK(abi::lower_guest_abi(callee, contract, &sig, &error));
+        const std::string callee_text = abi::host_signature_text("f", sig);
+        CHECK(callee_text == "u32 f(std::uint8_t* base, u32 a0)");
+        CHECK(sig.params.size() == 2);
+        if (sig.params.size() == 2) {
+            CHECK(sig.params[1].type == abi::HostValueType::U32);
+            CHECK(sig.params[1].name == "a0");
+            CHECK(sig.params[1].origin == abi::HostParam::Origin::Param);
+            CHECK(sig.params[1].guest_param_index == 0);
+        }
+        abi::GuestAbi caller = callee;
+        caller.cleanup.owner = abi::CleanupOwner::Caller;
+        caller.cleanup.ret_imm_bytes = 0;
+        abi::HostSignature caller_sig;
+        CHECK(abi::lower_guest_abi(caller, contract, &caller_sig, &error));
+        CHECK(abi::host_signature_text("f", caller_sig) == callee_text);
+    }
+
+    // Two I32 stack parameters (stdcall Callee/ret_imm 8 and V2/V3 cdecl).
+    {
+        const abi::GuestAbi abi2 = two_stack_stdcall_abi();
+        CHECK(abi::lower_guest_abi(abi2, contract, &sig, &error));
+        CHECK(sig.params.size() == 3);
+        CHECK(abi::host_signature_text("f", sig) ==
+              "u32 f(std::uint8_t* base, u32 a0, u32 a1)");
+        if (sig.params.size() == 3) {
+            CHECK(sig.params[1].name == "a0");
+            CHECK(sig.params[1].guest_param_index == 0);
+            CHECK(sig.params[2].name == "a1");
+            CHECK(sig.params[2].guest_param_index == 1);
+        }
+    }
+
+    // Three I32 stack parameters (V3 CFG cdecl): all follow the base in guest
+    // canonical order.
+    {
+        abi::GuestAbi abi3 = two_stack_stdcall_abi();
+        abi3.cleanup.owner = abi::CleanupOwner::Caller;
+        abi3.cleanup.ret_imm_bytes = 0;
+        abi3.params_count = 3;
+        abi::GuestParam third;
+        third.index = 2;
+        third.cls = abi::AbiClass::I32;
+        third.size = 4;
+        third.loc.kind = abi::Location::Kind::Stack;
+        third.loc.stack_off = 8;
+        third.loc.size = 4;
+        third.is_this = false;
+        abi3.params.push_back(third);
+        CHECK(abi::lower_guest_abi(abi3, contract, &sig, &error));
+        CHECK(sig.params.size() == 4);
+        CHECK(abi::host_signature_text("f", sig) ==
+              "u32 f(std::uint8_t* base, u32 a0, u32 a1, u32 a2)");
+        if (sig.params.size() == 4) {
+            CHECK(sig.params[1].name == "a0");
+            CHECK(sig.params[1].guest_param_index == 0);
+            CHECK(sig.params[2].name == "a1");
+            CHECK(sig.params[2].guest_param_index == 1);
+            CHECK(sig.params[3].name == "a2");
+            CHECK(sig.params[3].guest_param_index == 2);
+        }
+    }
+
+    // thiscall: ECX this comes from params[0] (is_this=true); the guest stack
+    // params follow, named a0/a1 (not a1/a2).
+    {
+        const abi::GuestAbi abi3 = two_stack_thiscall_abi();
+        CHECK(abi::lower_guest_abi(abi3, contract, &sig, &error));
+        CHECK(sig.params.size() == 4);
+        CHECK(abi::host_signature_text("f", sig) ==
+              "u32 f(std::uint8_t* base, u32 this_ptr, u32 a0, u32 a1)");
+        if (sig.params.size() == 4) {
+            CHECK(sig.params[1].origin == abi::HostParam::Origin::This);
+            CHECK(sig.params[1].name == "this_ptr");
+            CHECK(sig.params[1].guest_param_index == 0);
+            CHECK(sig.params[2].origin == abi::HostParam::Origin::Param);
+            CHECK(sig.params[2].name == "a0");
+            CHECK(sig.params[2].guest_param_index == 1);
+            CHECK(sig.params[3].name == "a1");
+            CHECK(sig.params[3].guest_param_index == 2);
+        }
+    }
+
+    // single-ECX: the register ECX parameter is a normal host param (a0), and
+    // informational this_loc metadata never adds this_ptr.
+    {
+        abi::GuestAbi abi4 = one_register_param_abi(abi::Reg::ECX);
+        CHECK(abi::lower_guest_abi(abi4, contract, &sig, &error));
+        CHECK(sig.params.size() == 2);
+        CHECK(abi::host_signature_text("f", sig) ==
+              "u32 f(std::uint8_t* base, u32 a0)");
+        if (sig.params.size() == 2) {
+            CHECK(sig.params[1].origin == abi::HostParam::Origin::Param);
+            CHECK(sig.params[1].name == "a0");
+            CHECK(sig.params[1].guest_param_index == 0);
+        }
+        abi4.this_loc.kind = abi::Location::Kind::Reg;
+        abi4.this_loc.reg = abi::Reg::ECX;
+        abi4.this_loc.reg_hi = abi::Reg::NONE;
+        abi4.this_loc.reg_width = 32;
+        abi4.this_loc.stack_off = 0;
+        abi4.this_loc.size = 4;
+        abi::HostSignature metadata_sig;
+        CHECK(abi::lower_guest_abi(abi4, contract, &metadata_sig, &error));
+        CHECK(abi::host_signature_text("f", metadata_sig) ==
+              "u32 f(std::uint8_t* base, u32 a0)");
+        CHECK(metadata_sig.params.size() == 2);
+        if (metadata_sig.params.size() == 2) {
+            CHECK(metadata_sig.params[1].origin ==
+                  abi::HostParam::Origin::Param);
+        }
+    }
+
+    // I64 return EDX:EAX -> host u64; F64 ST0 return -> host double.
+    {
+        abi::GuestAbi i64 = one_param_i32_callee_cleanup_abi();
+        i64.ret.kind = abi::RetKind::I64;
+        i64.ret.value_cls = abi::AbiClass::I64;
+        i64.ret.regs = abi::RegSet::of(abi::Reg::EDX).with(abi::Reg::EAX);
+        i64.ret.width_bits = 64;
+        CHECK(abi::lower_guest_abi(i64, contract, &sig, &error));
+        CHECK(sig.ret == abi::HostValueType::U64);
+        CHECK(abi::host_signature_text("f", sig) ==
+              "u64 f(std::uint8_t* base, u32 a0)");
+
+        abi::GuestAbi f64 = one_param_i32_callee_cleanup_abi();
+        f64.ret.kind = abi::RetKind::F64;
+        f64.ret.value_cls = abi::AbiClass::F64;
+        f64.ret.regs = abi::RegSet::of(abi::Reg::ST0);
+        f64.ret.width_bits = 64;
+        CHECK(abi::lower_guest_abi(f64, contract, &sig, &error));
+        CHECK(sig.ret == abi::HostValueType::F64);
+        CHECK(abi::host_signature_text("f", sig) ==
+              "double f(std::uint8_t* base, u32 a0)");
+    }
+
+    // Unrepresentable shapes fail explicitly and leave *out untouched; there
+    // is no ABI-name or EA-based fallback.
+    {
+        abi::HostSignature untouched;
+        untouched.ret = abi::HostValueType::F32;
+        untouched.params.push_back(abi::HostParam{});
+        abi::GuestAbi bad_location = one_param_i32_callee_cleanup_abi();
+        bad_location.params[0].loc.kind = abi::Location::Kind::SretPtr;
+        CHECK(!abi::lower_guest_abi(bad_location, contract, &untouched,
+                                    &error));
+        CHECK(untouched.ret == abi::HostValueType::F32);
+        CHECK(untouched.params.size() == 1);
+        CHECK(!error.code.empty());
+
+        abi::GuestAbi in_memory = zero_param_i32_abi();
+        in_memory.arg_area_mode = abi::ArgAreaMode::InMemory;
+        abi::HostSignature in_memory_sig;
+        CHECK(!abi::lower_guest_abi(in_memory, contract, &in_memory_sig,
+                                    &error));
+
+        abi::GuestAbi bad_count = zero_param_i32_abi();
+        bad_count.params_count = 1;
+        abi::HostSignature bad_count_sig;
+        CHECK(!abi::lower_guest_abi(bad_count, contract, &bad_count_sig,
+                                    &error));
+
+        abi::GuestAbi bad_ret = zero_param_i32_abi();
+        bad_ret.ret.kind = abi::RetKind::Sret;
+        abi::HostSignature bad_ret_sig;
+        CHECK(!abi::lower_guest_abi(bad_ret, contract, &bad_ret_sig, &error));
+    }
+}
+
 
 }  // namespace
 
@@ -909,6 +1110,7 @@ int main() {
     test_range_and_abi_validation();
     test_thiscall_vs_stdcall_abi_identity();
     test_single_ecx_equivalence_vs_two_stack();
+    test_abi_lowering_host_signatures();
 
     if (g_failures == 0) {
         std::printf("age-engine-abi-table: PASS (%d checks)\n", g_checks);

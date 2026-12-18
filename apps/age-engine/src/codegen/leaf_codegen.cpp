@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+#include "abi/abi_lowering.h"
 #include "codegen/abi_facts.h"
 #include "codegen/classify.h"
 #include "codegen/decode.h"
@@ -28,6 +29,9 @@ using age::engine::abi::CodeRange;
 using age::engine::abi::FunctionEntry;
 using age::engine::abi::GuestAbi;
 using age::engine::abi::GuestParam;
+using age::engine::abi::HostAbiContract;
+using age::engine::abi::HostParam;
+using age::engine::abi::HostSignature;
 using age::engine::abi::kUnknownAbi;
 using age::engine::abi::Location;
 using age::engine::abi::RangeRole;
@@ -159,6 +163,26 @@ bool fail(Diagnostic* diagnostic, Diagnostic value) {
         *diagnostic = std::move(value);
     }
     return false;
+}
+
+// Single host-signature lowering for every generator in this file. The
+// per-scope shape checks above/below stay as they are in P1; this helper only
+// turns the validated GuestAbi data into the shared base-first host signature
+// and parameter names. No ABI name, EA, or body byte is consulted.
+bool lower_host_signature(const FunctionEntry& entry, const char* form,
+                          HostSignature* signature, Diagnostic* diagnostic) {
+    HostAbiContract contract;
+    age::engine::abi::AbiLoweringError error;
+    if (!age::engine::abi::lower_guest_abi(entry.abi, contract, signature,
+                                           &error)) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing,
+                                    error.form.empty() ? form : error.form,
+                                    "host ABI lowering failed: " +
+                                        error.reason,
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    return true;
 }
 
 // Validate the caller-supplied ABI against the V1 leaf contract. No field is ever
@@ -1182,8 +1206,14 @@ bool generate_leaf_function(const FunctionEntry& entry,
     const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
                                 "_" + format_ea(entry.ea).substr(2);
     const std::string symbol = "age::engine::generated::" + fn_name;
-    const std::string declaration =
-        "u32 " + fn_name + "(std::uint8_t* base);";
+    HostSignature host_signature;
+    if (!lower_host_signature(entry, "leaf_abi", &host_signature,
+                              diagnostic)) {
+        return false;
+    }
+    const std::string signature =
+        age::engine::abi::host_signature_text(fn_name, host_signature);
+    const std::string declaration = signature + ";";
 
     if (code.empty()) {
         // Empty guest code is a decode failure (EmptyInput); produce the same
@@ -1328,8 +1358,7 @@ bool generate_leaf_function(const FunctionEntry& entry,
 
             std::string definition;
             definition += "// guest fn " + format_ea(entry.ea) + "\n";
-            definition += "u32 " + fn_name +
-                          "(std::uint8_t* base) {\n";
+            definition += signature + " {\n";
             for (const std::string& line : body_lines) {
                 definition += line;
                 definition += "\n";
@@ -1530,12 +1559,12 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
     // pointer, not a guest parameter), then the guest ABI parameters. The
     // base is not counted in GuestAbi and does not change guest order/value/
     // cleanup.
-    std::string signature =
-        "u32 " + fn_name + "(std::uint8_t* base";
-    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
-        signature += ", u32 a" + std::to_string(i);
+    HostSignature host_signature;
+    if (!lower_host_signature(entry, "v2_abi", &host_signature, diagnostic)) {
+        return false;
     }
-    signature += ")";
+    const std::string signature =
+        age::engine::abi::host_signature_text(fn_name, host_signature);
     const std::string declaration = signature + ";";
 
     if (code.empty()) {
@@ -1581,8 +1610,8 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
         return std::nullopt;
     };
 
-    auto param_expr = [](std::size_t index) {
-        return std::string("a") + std::to_string(index);
+    auto param_expr = [&](std::size_t index) -> std::string {
+        return host_signature.params[1 + index].name;
     };
 
     bool saw_push_ebp = false;
@@ -2312,12 +2341,12 @@ bool generate_v2_flag_function(const FunctionEntry& entry,
     const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
                                 "_" + format_ea(entry.ea).substr(2);
     const std::string symbol = "age::engine::generated::" + fn_name;
-    std::string signature =
-        "u32 " + fn_name + "(std::uint8_t* base";
-    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
-        signature += ", u32 a" + std::to_string(i);
+    HostSignature host_signature;
+    if (!lower_host_signature(entry, "v2_abi", &host_signature, diagnostic)) {
+        return false;
     }
-    signature += ")";
+    const std::string signature =
+        age::engine::abi::host_signature_text(fn_name, host_signature);
     const std::string declaration = signature + ";";
 
     std::array<std::optional<std::string>, kGprCount> regs;
@@ -2328,8 +2357,8 @@ bool generate_v2_flag_function(const FunctionEntry& entry,
         body_lines.push_back("    const u32 " + name + " = " + expression + ";");
         return name;
     };
-    auto param_expr = [](std::size_t index) {
-        return std::string("a") + std::to_string(index);
+    auto param_expr = [&](std::size_t index) -> std::string {
+        return host_signature.params[1 + index].name;
     };
     auto fail_insn = [&](const DecodedInsn& insn, const char* code_name,
                          const char* form, std::string reason) {
@@ -2979,10 +3008,13 @@ bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
                                 "_" + format_ea(entry.ea).substr(2);
     const std::string symbol = "age::engine::generated::" + fn_name;
     // Base-first host ABI: base is a host pointer argument, not a guest
-    // parameter; guest a0/a1/a2 follow.
+    // parameter; the guest parameters follow from the shared lowering.
+    HostSignature host_signature;
+    if (!lower_host_signature(entry, "v3_abi", &host_signature, diagnostic)) {
+        return false;
+    }
     const std::string signature =
-        "u32 " + fn_name +
-        "(std::uint8_t* base, u32 a0, u32 a1, u32 a2)";
+        age::engine::abi::host_signature_text(fn_name, host_signature);
     const std::string declaration = signature + ";";
 
     auto reg_name = [](u8 index) -> std::string {
@@ -3192,8 +3224,8 @@ bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
                                   "declared V3 ABI parameter");
                         return fail(diagnostic, std::move(error));
                     }
-                    append_line(reg_name(dst.reg.index) + " = a" +
-                                std::to_string(*param) + ";");
+                    append_line(reg_name(dst.reg.index) + " = " +
+                                host_signature.params[1 + *param].name + ";");
                 } else if (src.kind == OperandKind::Mem &&
                            v2_memory_read_operand(src, nullptr)) {
                     append_line(reg_name(dst.reg.index) +
@@ -3559,12 +3591,13 @@ bool generate_v2_i64_function(const FunctionEntry& entry,
     const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
                                 "_" + format_ea(entry.ea).substr(2);
     const std::string symbol = "age::engine::generated::" + fn_name;
-    std::string signature =
-        "u64 " + fn_name + "(std::uint8_t* base";
-    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
-        signature += ", u32 a" + std::to_string(i);
+    HostSignature host_signature;
+    if (!lower_host_signature(entry, "v2_i64_abi", &host_signature,
+                              diagnostic)) {
+        return false;
     }
-    signature += ")";
+    const std::string signature =
+        age::engine::abi::host_signature_text(fn_name, host_signature);
     const std::string declaration = signature + ";";
 
     auto reg_name = [](u8 index) -> std::string {
@@ -3779,8 +3812,8 @@ bool generate_v2_i64_function(const FunctionEntry& entry,
                     if (!write_reg(insn, dst_index, "v2_i64_mov")) {
                         return false;
                     }
-                    append_line(reg_name(dst_index) + " = a" +
-                                std::to_string(*param) + ";");
+                    append_line(reg_name(dst_index) + " = " +
+                                host_signature.params[1 + *param].name + ";");
                 } else if (v2_memory_read_operand(src, nullptr)) {
                     if (!read_reg(insn, src.mem.base.index, "v2_i64_mov")) {
                         return false;
@@ -4073,12 +4106,13 @@ bool generate_v2_shift_function(const FunctionEntry& entry,
     const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
                                 "_" + format_ea(entry.ea).substr(2);
     const std::string symbol = "age::engine::generated::" + fn_name;
-    std::string signature =
-        "u32 " + fn_name + "(std::uint8_t* base";
-    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
-        signature += ", u32 a" + std::to_string(i);
+    HostSignature host_signature;
+    if (!lower_host_signature(entry, "v2_shift_abi", &host_signature,
+                              diagnostic)) {
+        return false;
     }
-    signature += ")";
+    const std::string signature =
+        age::engine::abi::host_signature_text(fn_name, host_signature);
     const std::string declaration = signature + ";";
 
     auto reg_name = [](u8 index) -> std::string {
@@ -4249,8 +4283,8 @@ bool generate_v2_shift_function(const FunctionEntry& entry,
                     if (!write_reg(insn, dst_index, "v2_shift_mov")) {
                         return false;
                     }
-                    append_line(reg_name(dst_index) + " = a" +
-                                std::to_string(*param) + ";");
+                    append_line(reg_name(dst_index) + " = " +
+                                host_signature.params[1 + *param].name + ";");
                 } else if (v2_memory_read_operand(src, nullptr)) {
                     if (!read_reg(insn, src.mem.base.index, "v2_shift_mov")) {
                         return false;
@@ -4508,12 +4542,13 @@ bool generate_v2_fp_function(const FunctionEntry& entry,
     const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
                                 "_" + format_ea(entry.ea).substr(2);
     const std::string symbol = "age::engine::generated::" + fn_name;
-    std::string signature =
-        "double " + fn_name + "(std::uint8_t* base";
-    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
-        signature += ", u32 a" + std::to_string(i);
+    HostSignature host_signature;
+    if (!lower_host_signature(entry, "v2_fp_abi", &host_signature,
+                              diagnostic)) {
+        return false;
     }
-    signature += ")";
+    const std::string signature =
+        age::engine::abi::host_signature_text(fn_name, host_signature);
     const std::string declaration = signature + ";";
 
     auto reg_name = [](u8 index) -> std::string {
@@ -4546,8 +4581,8 @@ bool generate_v2_fp_function(const FunctionEntry& entry,
     definition += "    u32 r_ecx = 0u;\n";
     definition += "    u32 r_edx = 0u;\n";
     for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
-        definition += "    u32 arg_slot_" + std::to_string(i) + " = a" +
-                      std::to_string(i) + ";\n";
+        definition += "    u32 arg_slot_" + std::to_string(i) + " = " +
+                      host_signature.params[1 + i].name + ";\n";
     }
     definition += "    double st0 = 0.0;\n";
 
@@ -4948,12 +4983,13 @@ bool generate_v2_write_function(const FunctionEntry& entry,
     const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
                                 "_" + format_ea(entry.ea).substr(2);
     const std::string symbol = "age::engine::generated::" + fn_name;
-    std::string signature =
-        "u32 " + fn_name + "(std::uint8_t* base";
-    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
-        signature += ", u32 a" + std::to_string(i);
+    HostSignature host_signature;
+    if (!lower_host_signature(entry, "v2_write_abi", &host_signature,
+                              diagnostic)) {
+        return false;
     }
-    signature += ")";
+    const std::string signature =
+        age::engine::abi::host_signature_text(fn_name, host_signature);
     const std::string declaration = signature + ";";
 
     auto reg_name = [](u8 index) -> std::string {
@@ -5166,8 +5202,8 @@ bool generate_v2_write_function(const FunctionEntry& entry,
                 if (!write_reg(insn, dst_index, "v2_write_mov")) {
                     return false;
                 }
-                append_line(reg_name(dst_index) + " = a" +
-                            std::to_string(*param) + ";");
+                append_line(reg_name(dst_index) + " = " +
+                            host_signature.params[1 + *param].name + ";");
             } else {
                 return fail_insn(insn, kDiagCodeFormUnsupported, "v2_write_mov",
                                  "mov source is outside the V2 write table");
@@ -5362,12 +5398,13 @@ bool generate_v2_write_read_function(const FunctionEntry& entry,
     const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
                                 "_" + format_ea(entry.ea).substr(2);
     const std::string symbol = "age::engine::generated::" + fn_name;
-    std::string signature =
-        "u32 " + fn_name + "(std::uint8_t* base";
-    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
-        signature += ", u32 a" + std::to_string(i);
+    HostSignature host_signature;
+    if (!lower_host_signature(entry, "v2_write_read_abi", &host_signature,
+                              diagnostic)) {
+        return false;
     }
-    signature += ")";
+    const std::string signature =
+        age::engine::abi::host_signature_text(fn_name, host_signature);
     const std::string declaration = signature + ";";
 
     auto reg_name = [](u8 index) -> std::string {
@@ -5588,8 +5625,8 @@ bool generate_v2_write_read_function(const FunctionEntry& entry,
                     if (!write_reg(insn, dst_index, "v2_write_read_mov")) {
                         return false;
                     }
-                    append_line(reg_name(dst_index) + " = a" +
-                                std::to_string(*param) + ";");
+                    append_line(reg_name(dst_index) + " = " +
+                                host_signature.params[1 + *param].name + ";");
                 } else if (v2_memory_read_operand(src, &disp)) {
                     if (!read_reg(insn, src.mem.base.index,
                                   "v2_write_read_mov")) {
@@ -5813,22 +5850,11 @@ bool generate_v2_this_function(const FunctionEntry& entry,
     const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
                                 "_" + format_ea(entry.ea).substr(2);
     const std::string symbol = "age::engine::generated::" + fn_name;
-    // Host parameters are derived from GuestAbi.params in canonical order:
-    // params[0] (is_this) becomes this_ptr, the remaining fixed params become
-    // a0/a1. The signature is not hardcoded: base is prepended, then every
-    // declared param in order.
-    auto host_arg_name = [&](std::size_t index) -> std::string {
-        if (entry.abi.params[index].is_this) {
-            return "this_ptr";
-        }
-        std::size_t ordinal = 0;
-        for (std::size_t j = 0; j < index; ++j) {
-            if (!entry.abi.params[j].is_this) {
-                ++ordinal;
-            }
-        }
-        return "a" + std::to_string(ordinal);
-    };
+    HostSignature host_signature;
+    if (!lower_host_signature(entry, "v2_this_abi", &host_signature,
+                              diagnostic)) {
+        return false;
+    }
     auto gpr_index_for_abi_reg = [](abi::Reg reg) -> std::optional<u8> {
         switch (reg) {
             case abi::Reg::EAX: return static_cast<u8>(Gpr32::Eax);
@@ -5839,11 +5865,11 @@ bool generate_v2_this_function(const FunctionEntry& entry,
     };
     std::string this_host_arg;
     std::optional<u8> this_reg_index;
-    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
-        if (entry.abi.params[i].is_this) {
-            this_host_arg = host_arg_name(i);
-            this_reg_index =
-                gpr_index_for_abi_reg(entry.abi.params[i].loc.reg);
+    for (const HostParam& host_param : host_signature.params) {
+        if (host_param.origin == HostParam::Origin::This) {
+            this_host_arg = host_param.name;
+            this_reg_index = gpr_index_for_abi_reg(
+                entry.abi.params[host_param.guest_param_index].loc.reg);
         }
     }
     if (this_host_arg.empty() || !this_reg_index.has_value()) {
@@ -5854,11 +5880,8 @@ bool generate_v2_this_function(const FunctionEntry& entry,
                         "Location is a host GPR",
                         entry.ea, std::nullopt, std::nullopt));
     }
-    std::string signature = "u32 " + fn_name + "(std::uint8_t* base";
-    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
-        signature += ", u32 " + host_arg_name(i);
-    }
-    signature += ")";
+    const std::string signature =
+        age::engine::abi::host_signature_text(fn_name, host_signature);
     const std::string declaration = signature + ";";
 
     auto reg_name = [](u8 index) -> std::string {
@@ -6075,7 +6098,7 @@ bool generate_v2_this_function(const FunctionEntry& entry,
                     return false;
                 }
                 append_line(reg_name(dst_index) + " = " +
-                            host_arg_name(*param) + ";");
+                            host_signature.params[1 + *param].name + ";");
             } else {
                 return fail_insn(insn, kDiagCodeFormUnsupported,
                                  "v2_this_mov",
@@ -6379,14 +6402,21 @@ bool generate_v2_fastcall_function(const FunctionEntry& entry,
     const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
                                 "_" + format_ea(entry.ea).substr(2);
     const std::string symbol = "age::engine::generated::" + fn_name;
-    auto host_arg_name = [](std::size_t index) {
-        return "a" + std::to_string(index);
-    };
+    HostSignature host_signature;
+    if (!lower_host_signature(entry, "v2_fastcall_abi", &host_signature,
+                              diagnostic)) {
+        return false;
+    }
     std::string ecx_host_arg;
-    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
-        if (entry.abi.params[i].loc.kind == Location::Kind::Reg &&
-            entry.abi.params[i].loc.reg == abi::Reg::ECX) {
-            ecx_host_arg = host_arg_name(i);
+    for (const HostParam& host_param : host_signature.params) {
+        if (host_param.origin != HostParam::Origin::Param) {
+            continue;
+        }
+        const GuestParam& guest_param =
+            entry.abi.params[host_param.guest_param_index];
+        if (guest_param.loc.kind == Location::Kind::Reg &&
+            guest_param.loc.reg == abi::Reg::ECX) {
+            ecx_host_arg = host_param.name;
         }
     }
     if (ecx_host_arg.empty()) {
@@ -6397,12 +6427,10 @@ bool generate_v2_fastcall_function(const FunctionEntry& entry,
                                     entry.ea, std::nullopt, std::nullopt));
     }
     // Base-first host ABI: base is a host pointer argument, not a guest
-    // parameter; the one ECX register parameter follows as a0.
-    std::string signature = "u32 " + fn_name + "(std::uint8_t* base";
-    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
-        signature += ", u32 " + host_arg_name(i);
-    }
-    signature += ")";
+    // parameter; the one ECX register parameter follows from the shared
+    // lowering.
+    const std::string signature =
+        age::engine::abi::host_signature_text(fn_name, host_signature);
     const std::string declaration = signature + ";";
 
     auto reg_name = [](u8 index) -> std::string {

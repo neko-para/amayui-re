@@ -79,6 +79,7 @@ add_library(age_engine_gen STATIC
     src/loader/sha256.cpp
     src/abi/function_table.cpp
     src/abi/abi_inference.cpp
+    src/abi/abi_lowering.cpp
     src/codegen/ir.cpp
     src/codegen/decode.cpp
     src/codegen/classify.cpp
