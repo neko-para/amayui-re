@@ -1,6 +1,7 @@
 #pragma once
 
-// Module 02 discovery, slice S2: direct call/jmp target root candidates.
+// Module 02 discovery, slices S2 (direct call/jmp target root candidates) and
+// S3 (address-taken code pointer candidates).
 //
 // Design 02 §2.2.1 S2: "the targets of all direct `call rel32` / `jmp rel32`
 // decoded by 03, when they land in an executable section". This slice is a
@@ -10,9 +11,10 @@
 // CFG, does not decode function bodies from roots, does not resolve indirect
 // targets, and does not classify thunks/wrappers.
 //
-// Explicitly OUT of this slice:
+// Explicitly OUT of the S2 slice:
 //  - S1 PE entry/export roots (module 01 owns them);
-//  - S3 address-taken immediates, S4 data tables/vtables/EH metadata;
+//  - S3 address-taken immediates (implemented by the S3 section below),
+//    S4 data tables/vtables/EH metadata;
 //  - S5 API registration, S6 .lst hints, S7 non-proc blocks, S8 tail/thunk
 //    chains;
 //  - executable-vs-data classification of targets beyond the PE section
@@ -141,5 +143,152 @@ struct DirectCallRootDiscovery {
 bool discover_direct_call_jmp_targets(const loader::PeImage& image,
                                       DirectCallRootDiscovery* out,
                                       std::string* error);
+
+// ---------------------------------------------------------------------------
+// Slice S3: address-taken code pointer candidates (design 02 §2.2.1 S3,
+// §2.2.3). Probe-only build-time discovery. It consumes module 01's parsed PE
+// image and module 03's decoded instructions; it does not parse RTTI/EH
+// metadata, resolve imports, prove dataflow, build a CFG, or decide function
+// extents. No `.c`, `.lst`, EA, name, known-root, or hash input is consulted.
+
+// Where the raw code address value was observed.
+enum class AddressTakenSourceKind : u8 {
+    // A decoded instruction operand with kind Imm, 32-bit encoding width and
+    // not PC-relative (mov/push and any other immediate operand). Relative
+    // branch displacements (call/jmp/jcc rel32) are never S3 values.
+    CodeImmediate,
+    // A decoded `lea` memory operand with no base/index and an absolute
+    // displacement (e.g. `lea eax, [0x4E4BD0]`). Non-lea absolute memory
+    // operands are data accesses, not address-taking, and are not recorded.
+    CodeLeaAbsolute,
+    // A 4-byte-aligned 32-bit word in a non-executable, raw-backed section.
+    DataWord,
+};
+
+// Mechanical candidate classification (design 02 §2.2.3). It is deliberately
+// incomplete: T-FNPTR is only assigned by the structural table rule below,
+// T-DATA by the isolated-data-word rule, and code immediates stay Pending
+// because function-pointer use requires 03 dataflow / 05 API prototypes /
+// 08/11 context that this slice does not consume.
+enum class AddressTakenClassification : u8 {
+    T_FNPTR,  // run of >= 2 consecutive aligned code-pointer data words
+    T_DATA,   // isolated data word; code_pointer_suspect, not an entry
+    Pending,  // code immediate/lea whose function-pointer use is unproven
+};
+
+// Why a potential image address value was rejected. A value that falls outside
+// the image is only counted (never stored as a rejected target);
+// `OutsideImage` is retained for classification parity with S2 and is not
+// emitted by this slice.
+enum class AddressTakenRejection : u8 {
+    OutsideImage,
+    NotInSection,
+    NotExecutable,
+};
+
+struct AddressTakenEvidence {
+    AddressTakenSourceKind source_kind = AddressTakenSourceKind::CodeImmediate;
+    // Classification of this evidence edge. A candidate's classification is
+    // the strongest edge classification (T-FNPTR > Pending > T_DATA).
+    AddressTakenClassification classification = AddressTakenClassification::Pending;
+    bool source_is_code = true;
+    guest_ea source_ea = 0;
+    u32 source_rva = 0;
+    u32 source_section_index = 0;
+    std::string source_section_name;
+    guest_ea target_ea = 0;
+    u32 raw_value = 0;  // normalized 32-bit immediate/displacement/word
+    std::string mnemonic;  // decoder spelling for code sources; empty for data
+    u8 operand_index = 0;  // 0-based visible operand index for code sources
+    u8 length = 0;
+    std::array<u8, 15> bytes{};
+    u8 byte_count = 0;
+    // Data-word shape used by the structural T-FNPTR rule (0 for code sources).
+    u32 data_run_length = 0;  // consecutive aligned code-pointer words
+    guest_ea data_run_start_ea = 0;
+};
+
+// A distinct executable target (deduplicated by target EA) with every S3
+// evidence edge seen. Classification is the strongest edge classification.
+struct AddressTakenCandidate {
+    guest_ea ea = 0;
+    u32 rva = 0;
+    u32 section_index = 0;
+    std::string section_name;
+    AddressTakenClassification classification = AddressTakenClassification::Pending;
+    std::vector<AddressTakenEvidence> evidence;
+};
+
+struct RejectedAddressTakenTarget {
+    AddressTakenEvidence evidence;
+    AddressTakenRejection reason = AddressTakenRejection::NotExecutable;
+};
+
+// Result of the S3 scan. Counters are read-only readings for the probe; they
+// are not part of candidate identity.
+struct AddressTakenDiscovery {
+    std::vector<AddressTakenCandidate> candidates;  // ascending target EA
+    std::vector<RejectedAddressTakenTarget> rejected;  // ascending source EA
+    // Code pass (executable sections).
+    std::size_t executable_sections_scanned = 0;
+    std::size_t instructions_decoded = 0;
+    std::size_t decode_failures = 0;
+    std::size_t resync_bytes = 0;
+    std::size_t code_immediate_operands = 0;
+    std::size_t code_lea_absolute_operands = 0;
+    std::size_t code_values_outside_image = 0;
+    // Data pass (non-executable sections).
+    std::size_t non_executable_sections_scanned = 0;
+    std::size_t data_words_scanned = 0;
+    std::size_t data_words_in_image = 0;
+    std::size_t data_words_outside_image = 0;
+    std::size_t data_words_resource_skipped = 0;
+    // Edge outcomes.
+    std::size_t accepted_edges = 0;
+    std::size_t rejected_edges = 0;
+    std::size_t rejected_outside_image = 0;
+    std::size_t rejected_not_in_section = 0;
+    std::size_t rejected_not_executable = 0;
+    // Classification counters (accepted evidence edges).
+    std::size_t fnptr_edges = 0;
+    std::size_t data_edges = 0;
+    std::size_t pending_edges = 0;
+};
+
+// Discover S3 address-taken code pointer candidates from an already parsed
+// PE32 image. Both passes use the same raw-backed image visibility as module
+// 01 (only min(vsize, raw_size) bytes; no virtual tail). The code pass
+// linearly decodes every executable section from its first raw-backed byte and
+// advances one byte after a decoder failure (counted), exactly like S2. The
+// data pass scans 4-byte-aligned words of non-executable sections only;
+// executable-section bytes are never swept as data (switch jump tables live
+// there and are module 03's to classify). Words inside the PE resource
+// directory (01's `resource_rva` / `resource_size`) are resource data, not
+// function-pointer tables, and are skipped (counted in
+// `data_words_resource_skipped`); resource bytes that happen to look like a
+// pair of code addresses therefore do not become T-FNPTR.
+//
+// A value becomes a candidate only when its target EA maps to a section whose
+// executable bit is set. Code immediates/lea values that target an image
+// non-executable section or an image gap are recorded as rejected; values
+// outside the image are counted (`code_values_outside_image`) and not stored.
+// Data words that target an image non-executable section/gap are recorded as
+// rejected; data words outside the image are ordinary data constants and are
+// only counted. `rejected_outside_image` stays zero for S3; the reason enum
+// retains OutsideImage for parity with S2 and any future refined scan.
+//
+// Data-word classification: a run of >= 2 consecutive aligned code-pointer
+// words in one non-exec section is T-FNPTR (vtable / function-pointer table
+// shape); an isolated word is T_DATA. This slice does not identify named
+// CRT-init/atexit tables, RTTI COL ownership, API callbacks, or allocated
+// objects: those need 01/05/08/11 context and remain unclassified. Code
+// immediate/lea edges are always Pending. No mid-function/tail split is
+// attempted; the target is just an EA.
+//
+// Null `out` is an error. On error `*out` is cleared and `*error` (if non-null)
+// explains why; there is no partial result. `*error` is cleared on success.
+bool discover_address_taken_targets(const loader::PeImage& image,
+                                    AddressTakenDiscovery* out,
+                                    std::string* error);
 
 }  // namespace age::engine::analysis

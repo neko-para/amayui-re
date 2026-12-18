@@ -365,6 +365,19 @@ set_target_properties(age_engine_02_direct_call_roots_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 02 discovery slice S3 probe: address-taken code pointer candidates
+# (design 02 §2.2.1 S3, §2.2.3). Build-time probe-only scan over decoded code
+# immediates/absolute lea values and aligned data words; synthetic fixture
+# always runs, the asset-gated CTest adds the real-AGE reading, S2+S3 dedup and
+# closure comparison. No ABI/registration/FunctionTable/invoker/S1/S4-S8.
+add_executable(age_engine_02_address_taken_roots_probe
+    tests/address_taken_roots_probe.cpp
+)
+target_link_libraries(age_engine_02_address_taken_roots_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_02_address_taken_roots_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 03 S0a codegen decode/classify probe (design 03 §1.3/§2.2/§5.1,
 # §8.4 S0). Uses hand-written byte sequences only; expected values are derived
 # from the Intel SDM, not from the old emulator or corpus listings.
@@ -1423,6 +1436,14 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # lives in the same binary. Old CTest names/gates are unchanged.
     add_test(NAME age-engine-02-direct-call-roots
              COMMAND $<TARGET_FILE:age_engine_02_direct_call_roots_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/../emulator-lift/aot/closure.txt")
+    # Module 02 S3 address-taken code pointer discovery (probe-only; decoded
+    # code immediates/absolute lea + aligned data words). Asset-gated like the
+    # other real-AGE probes; synthetic fixture coverage lives in the same
+    # binary. Old CTest names/gates are unchanged.
+    add_test(NAME age-engine-02-address-taken-roots
+             COMMAND $<TARGET_FILE:age_engine_02_address_taken_roots_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}"
                      "${CMAKE_CURRENT_SOURCE_DIR}/../emulator-lift/aot/closure.txt")
 endif()
