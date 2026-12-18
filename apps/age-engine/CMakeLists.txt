@@ -16,6 +16,11 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 # targets and public headers must not depend on it.
 find_package(Zydis CONFIG REQUIRED)
 
+# Module 05 ThreadManager uses std::thread (macOS arm64 only at runtime; other
+# platforms compile it to the explicit Unsupported path). Link the host thread
+# library explicitly for the C++ thread runtime.
+find_package(Threads REQUIRED)
+
 # Real AGE asset for the probe-only real-leaf slice. Default is the in-repo
 # corpus asset; override with -DAGE_ENGINE_REAL_AGE_PATH=<path>. The file is
 # read-only input. The real generator/target/CTest are only defined when the
@@ -76,10 +81,14 @@ add_library(age_engine_core STATIC
     src/threads/stack_desc.cpp
     src/threads/guest_thread_ctx.cpp
     src/threads/host_stack_switch.cpp
+    src/threads/thread_manager.cpp
     ${AGE_ENGINE_HOST_STACK_SWITCH_ASM}
 )
 target_include_directories(age_engine_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(age_engine_core PUBLIC age_engine_contracts)
+target_link_libraries(age_engine_core
+    PUBLIC age_engine_contracts
+    PRIVATE Threads::Threads
+)
 target_compile_definitions(age_engine_core PRIVATE
     AGE_ENGINE_VERSION="${PROJECT_VERSION}"
 )
@@ -197,6 +206,20 @@ add_executable(age_engine_host_stack_switch_probe
 )
 target_link_libraries(age_engine_host_stack_switch_probe PRIVATE age_engine_core)
 set_target_properties(age_engine_host_stack_switch_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 05 minimal ThreadManager probe (design 05 §3.7/§4.2.1, A16; macOS
+# arm64). Real OS threads run a host callback on their own arena stack through
+# HostStackSwitch, with independent GuestThreadCtx/TEB/TLS/FLS and join/cleanup
+# lifecycle. Not a guest ABI call, Win32 CreateThread/handle/wait, ThreadWait,
+# FLS callback/PTD, TLS/FLS shim, host TEB, exception/guard or Windows
+# implementation. Explicit source list, no file(GLOB ...).
+add_executable(age_engine_thread_manager_probe
+    tests/thread_manager_probe.cpp
+)
+target_link_libraries(age_engine_thread_manager_probe PRIVATE age_engine_core)
+set_target_properties(age_engine_thread_manager_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1309,6 +1332,7 @@ add_test(NAME age-engine-05-stack-region COMMAND $<TARGET_FILE:age_engine_stack_
 add_test(NAME age-engine-05-teb-context COMMAND $<TARGET_FILE:age_engine_guest_thread_ctx_probe>)
 add_test(NAME age-engine-05-tls-fls-data COMMAND $<TARGET_FILE:age_engine_tls_fls_data_probe>)
 add_test(NAME age-engine-05-host-stack-switch COMMAND $<TARGET_FILE:age_engine_host_stack_switch_probe>)
+add_test(NAME age-engine-05-thread-manager COMMAND $<TARGET_FILE:age_engine_thread_manager_probe>)
 add_test(NAME age-engine-va COMMAND $<TARGET_FILE:age_engine_va_manager_probe>)
 add_test(NAME age-engine-mem-helper COMMAND $<TARGET_FILE:age_engine_mem_helper_probe>)
 add_test(NAME age-engine-loader-pe COMMAND $<TARGET_FILE:age_engine_pe_probe>)
