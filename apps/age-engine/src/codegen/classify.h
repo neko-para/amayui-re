@@ -179,6 +179,23 @@ ClassifyResult classify_v2_write_read(
     const DecodedInsn& insn, std::string module = {},
     std::optional<guest_ea> fn_ea = std::nullopt);
 
+// Probe-only V2 thiscall straight-line closed table (a distinct scope;
+// V1/V2 simple-frame/V2 memory/V2 flag/V3/V2 I64/V2 shift/V2 FP/V2 write/
+// write-read behavior is unchanged). Accepts the standard EBP frame, 32-bit
+// GPR `mov r32,r32`/`mov r32,imm32`, read-only stack-argument reads at
+// [ebp+positive], 32-bit general guest memory writes `mov [base+disp],r32`
+// with a non-frame 32-bit base and no index, nop and ret/ret imm16 (the
+// V2This facts scope requires ret imm16 == 8). The incoming this pointer
+// (ECX) is read as the store base and is not treated as
+// an undefined register by this closed scope. Writes are limited to
+// EAX/ECX/EDX; there are no general guest memory reads, branches/calls/CFG/
+// div/locals/LEA/address-taking/FP/SSE/MMX/x87/EH or prefixes. No accepted
+// instruction writes flags. Everything else is a Diagnostic, never a no-op.
+// This is a narrow probe-only scope, NOT general 03 S2/S3.
+ClassifyResult classify_v2_this(const DecodedInsn& insn,
+                                std::string module = {},
+                                std::optional<guest_ea> fn_ea = std::nullopt);
+
 // Probe-only V3 CFG closed table (a distinct scope; V1/V2 behavior unchanged).
 // Accepts the standard EBP frame, callee-saved push/pop esi/edi, 32-bit GPR
 // mov/add/sub/and/or/xor and cmp/test with register/immediate/read-only

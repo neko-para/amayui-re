@@ -729,6 +729,271 @@ bool infer_v2_write_read_abi_from_facts(const codegen::AbiFacts& facts,
 }
 
 
+bool infer_v2_this_abi_from_facts(const codegen::AbiFacts& facts,
+                                  guest_ea function_ea, GuestAbi* out,
+                                  Diagnostic* diagnostic) {
+    const char* function_name = "infer_v2_this_abi_from_facts";
+    if (out == nullptr) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        "abi_result",
+                        std::string(function_name) +
+                            " requires a non-null output pointer",
+                        function_ea));
+    }
+    if (function_ea == 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "function_ea",
+                std::string(function_name) +
+                    " requires a non-zero function EA; 0 is the reserved null "
+                    "guest_fn32",
+                function_ea));
+    }
+    if (facts.scope != codegen::AbiFactsScope::V2ThisLeaf) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_scope",
+                "AbiFacts.scope is not V2ThisLeaf; 02 V2 thiscall inference "
+                "only consumes analyzed V2ThisLeaf facts",
+                function_ea));
+    }
+    if (facts.frame_unknown) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_frame_unknown",
+                "AbiFacts.frame_unknown is true; the frame/parameter base is "
+                "not analyzed, so 02 V2 thiscall does not guess stack "
+                "parameters",
+                function_ea));
+    }
+    if (facts.stack_base_model != codegen::StackBaseModel::EbpFrame) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_stack_base_model",
+                "AbiFacts.stack_base_model is not EbpFrame; 02 V2 thiscall "
+                "only infers the standard EBP-frame stack-parameter shape",
+                function_ea));
+    }
+    if (facts.entry_live_in != RegSet::of(Reg::ECX)) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_entry_live_in",
+                "AbiFacts.entry_live_in is not exactly {ECX}; 02 V2 thiscall "
+                "infers ECX this and rejects missing this or extra register "
+                "parameters",
+                function_ea));
+    }
+    if (!facts.arg_address_taken.empty()) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_arg_address_taken",
+                "AbiFacts.arg_address_taken has " +
+                    std::to_string(facts.arg_address_taken.size()) +
+                    " entr(y/ies); 02 V2 thiscall does not infer "
+                    "address-taken/arg_area parameters",
+                function_ea));
+    }
+    if (!facts.saved_restored.empty()) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_saved_restored",
+                "AbiFacts.saved_restored is non-empty; 02 V2 thiscall does "
+                "not infer callee-saved save/restore shapes",
+                function_ea));
+    }
+    if (facts.stack_arg_reads.size() != 2) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_stack_arg_reads",
+                "AbiFacts.stack_arg_reads has " +
+                    std::to_string(facts.stack_arg_reads.size()) +
+                    " entr(y/ies); 02 V2 thiscall closed shape requires "
+                    "exactly two 32-bit stack-argument reads",
+                function_ea));
+    }
+    for (const codegen::StackArgRead& read : facts.stack_arg_reads) {
+        if (!read.ebp_relative || read.written_before_read ||
+            read.byval_copy || read.object_field || read.width_bits != 32) {
+            return fail(
+                diagnostic,
+                make_diagnostic(
+                    "facts_stack_arg_slots",
+                    "AbiFacts.stack_arg_reads contains a read that is not a "
+                    "plain 32-bit read-before-write EBP-relative stack "
+                    "argument",
+                    function_ea));
+        }
+    }
+    {
+        const bool forward = facts.stack_arg_reads[0].ebp_disp == 8 &&
+                             facts.stack_arg_reads[1].ebp_disp == 12;
+        const bool reversed = facts.stack_arg_reads[0].ebp_disp == 12 &&
+                              facts.stack_arg_reads[1].ebp_disp == 8;
+        if (!forward && !reversed) {
+            return fail(
+                diagnostic,
+                make_diagnostic(
+                    "facts_stack_arg_slots",
+                    "AbiFacts.stack_arg_reads must be exactly [ebp+8] and "
+                    "[ebp+0Ch]; the V2 thiscall closed shape does not infer "
+                    "other offsets",
+                    function_ea));
+        }
+    }
+    if (!facts.memory_reads.empty()) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_memory_reads",
+                "AbiFacts.memory_reads is non-empty; the V2 thiscall closed "
+                "shape has no general guest memory reads",
+                function_ea));
+    }
+    if (facts.memory_writes.size() != 2) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_memory_writes",
+                "AbiFacts.memory_writes has " +
+                    std::to_string(facts.memory_writes.size()) +
+                    " entr(y/ies); the V2 thiscall closed shape requires "
+                    "exactly two 32-bit ECX-based guest memory writes",
+                function_ea));
+    }
+    for (const codegen::MemoryWrite& write : facts.memory_writes) {
+        if (write.base != Reg::ECX || write.width_bits != 32) {
+            return fail(
+                diagnostic,
+                make_diagnostic(
+                    "facts_memory_writes",
+                    "AbiFacts.memory_writes contains a write that is not a "
+                    "32-bit guest write based on the ECX this pointer",
+                    function_ea));
+        }
+    }
+    if (facts.normal_returns.size() != 1) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_normal_returns",
+                "AbiFacts.normal_returns has " +
+                    std::to_string(facts.normal_returns.size()) +
+                    " entr(y/ies); 02 V2 thiscall requires exactly one normal "
+                    "return",
+                function_ea));
+    }
+    const codegen::NormalReturn& normal_return = facts.normal_returns[0];
+    if (normal_return.tail_jump) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_tail_jump",
+                "AbiFacts.normal_returns[0].tail_jump is true; 02 V2 thiscall "
+                "does not infer tail-jump/forwarder ABIs",
+                function_ea));
+    }
+    if (normal_return.ret_imm_bytes != 8) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_ret_imm_bytes",
+                "AbiFacts.normal_returns[0].ret_imm_bytes is " +
+                    std::to_string(normal_return.ret_imm_bytes) +
+                    "; 02 V2 thiscall infers Callee cleanup with ret_imm_bytes "
+                    "8 (two 32-bit I32 stack parameters occupy 8 bytes) and "
+                    "rejects a mismatch rather than guessing",
+                function_ea));
+    }
+    if (!facts.exit_writes.contains(Reg::EAX)) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_exit_writes",
+                "AbiFacts.exit_writes does not contain EAX; 02 V2 thiscall "
+                "only infers the I32/EAX return",
+                function_ea));
+    }
+    const RegSet allowed_writes = RegSet::of(Reg::EAX)
+                                      .with(Reg::ECX)
+                                      .with(Reg::EDX);
+    if ((facts.exit_writes.mask() & ~allowed_writes.mask()) != 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_exit_writes",
+                "AbiFacts.exit_writes contains a register outside the "
+                "EAX/ECX/EDX write set of the V2 thiscall closed scope",
+                function_ea));
+    }
+
+    GuestAbi result;
+    result.id = kUnknownAbi;  // FunctionTable assigns the real AbiId.
+    result.arg_area_mode = ArgAreaMode::Direct;
+    result.this_loc.kind = Location::Kind::Reg;
+    result.this_loc.reg = Reg::ECX;
+    result.this_loc.reg_hi = Reg::NONE;
+    result.this_loc.reg_width = 32;
+    result.this_loc.stack_off = 0;
+    result.this_loc.size = 4;
+    result.this_unused = false;
+    result.params_count = 3;
+    result.params.clear();
+    result.params.reserve(3);
+    // Design 02 §2.4.3 step 3 / §4.1: the ECX this is first in host
+    // parameter order and is written into GuestAbi.params (is_this=true,
+    // location Register ECX), not only recorded in this_loc. The two guest
+    // stack parameters follow at params[1]/params[2].
+    GuestParam this_param;
+    this_param.index = 0;
+    this_param.cls = AbiClass::I32;
+    this_param.size = 4;
+    this_param.loc.kind = Location::Kind::Reg;
+    this_param.loc.reg = Reg::ECX;
+    this_param.loc.reg_hi = Reg::NONE;
+    this_param.loc.reg_width = 32;
+    this_param.loc.stack_off = 0;
+    this_param.loc.size = 4;
+    this_param.is_this = true;
+    this_param.name_hint = nullptr;
+    result.params.push_back(this_param);
+    for (u16 i = 0; i < 2; ++i) {
+        GuestParam param;
+        param.index = static_cast<u16>(i + 1);
+        param.cls = AbiClass::I32;
+        param.size = 4;
+        param.loc.kind = Location::Kind::Stack;
+        param.loc.reg = Reg::NONE;
+        param.loc.reg_hi = Reg::NONE;
+        param.loc.reg_width = 32;
+        param.loc.stack_off = static_cast<u16>(i * 4);
+        param.loc.size = 4;
+        param.is_this = false;
+        param.name_hint = nullptr;
+        result.params.push_back(param);
+    }
+    result.ret.kind = RetKind::I32;
+    result.ret.value_cls = AbiClass::I32;
+    result.ret.regs = RegSet::of(Reg::EAX);
+    result.ret.width_bits = 32;
+    result.cleanup.owner = CleanupOwner::Callee;
+    result.cleanup.ret_imm_bytes = normal_return.ret_imm_bytes;
+    result.cleanup.unique_ret = true;
+    result.cleanup.normal_ret_count = 1;
+    result.writes = facts.exit_writes;
+
+    *out = std::move(result);
+    return true;
+}
+
 namespace {
 
 bool infer_v3_impl(const codegen::AbiFacts& facts, guest_ea function_ea,

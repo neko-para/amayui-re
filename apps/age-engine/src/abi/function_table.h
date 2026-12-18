@@ -40,8 +40,10 @@
 //    treated as different ABIs rather than ignored.
 //    `GuestAbi.id`, `this_unused`, `this_loc`, `cleanup`, `writes`, and
 //    `name_hint` are NOT part of the AbiKey, so different compatibility/
-//    cleanup/diagnostic metadata shares one AbiId. No address, pointer value,
-//    or hash is used as ABI identity.
+//    cleanup/diagnostic metadata shares one AbiId. The this parameter itself
+//    IS in params (is_this + Location) and therefore in the key; this_loc is
+//    informational. No address, pointer value, or hash is used as ABI
+//    identity.
 //  - `canonical_abis_` is a private shape cache holding the first full GuestAbi
 //    seen for each key. Only the identity fields above define the shape;
 //    per-target fields (this_unused/this_loc/cleanup/writes/name_hint) from

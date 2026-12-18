@@ -2770,6 +2770,370 @@ void test_v2_write_read_facts() {
     }
 }
 
+// ---- Probe-only V2 thiscall scope helpers --------------------------------
+
+bool call_analyze_v2_this(std::initializer_list<u8> bytes, guest_ea code_base,
+                          guest_ea function_ea, AbiFacts* out,
+                          Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::analyze_v2_this_facts(
+        std::span<const u8>(code.data(), code.size()), code_base, function_ea,
+        out, diagnostic);
+}
+
+AbiFacts expect_v2_this_ok(const char* label,
+                           std::initializer_list<u8> bytes) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok =
+        call_analyze_v2_this(bytes, kBase, kBase, &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 this success, got code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(out.scope == AbiFactsScope::V2ThisLeaf);
+    CHECK(out.stack_base_model == StackBaseModel::EbpFrame);
+    CHECK(!out.frame_unknown);
+    CHECK(out.arg_address_taken.empty());
+    CHECK(out.cfg_blocks.empty());
+    CHECK(out.branches.empty());
+    CHECK(out.saved_restored.empty());
+    CHECK(out.normal_returns.size() == 1);
+    CHECK(out.flags_read == 0);
+    CHECK(out.flags_written == 0);
+    CHECK(out.memory_reads.empty());
+    return out;
+}
+
+Diagnostic expect_v2_this_failure(
+    const char* label, std::initializer_list<u8> bytes,
+    const char* expected_code, std::optional<guest_ea> expected_insn_ea,
+    const char* reason_substring = nullptr) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    const bool ok =
+        call_analyze_v2_this(bytes, kBase, kBase, &out, &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 this failure code=%s, but analysis "
+                     "succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(same_facts(out, sentinel_facts()));
+    CHECK(diagnostic.phase == "analyze");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 this code=%s, got code=%s form=%s "
+                     "reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value() ? diagnostic.form->c_str()
+                                                 : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == kBase);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        if (diagnostic.reason.find(reason_substring) == std::string::npos) {
+            std::fprintf(stderr,
+                         "FAIL %s: reason '%s' does not contain '%s'\n", label,
+                         diagnostic.reason.c_str(), reason_substring);
+        }
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    }
+    return diagnostic;
+}
+
+void expect_v2_this_classify_ok(const char* label,
+                                std::initializer_list<u8> bytes) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_this(decoded.insn.value(), {}, kBase);
+    if (!result.ok()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 this classify success, got code=%s "
+                     "reason=%s\n",
+                     label, result.diagnostic->code.c_str(),
+                     result.diagnostic->reason.c_str());
+        ++g_failures;
+        return;
+    }
+    CHECK(result.facts.has_value());
+}
+
+void expect_v2_this_classify_fail(const char* label,
+                                  std::initializer_list<u8> bytes,
+                                  const char* expected_code) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_this(decoded.insn.value(), {}, kBase);
+    if (result.ok() || !result.diagnostic.has_value()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 this classify failure code=%s\n",
+                     label, expected_code);
+        ++g_failures;
+        return;
+    }
+    CHECK(result.diagnostic->code == expected_code);
+}
+
+void test_v2_this_classifier() {
+    expect_v2_this_classify_ok("V2 this push ebp", {0x55});
+    expect_v2_this_classify_ok("V2 this pop ebp", {0x5D});
+    expect_v2_this_classify_ok("V2 this mov ebp,esp", {0x8B, 0xEC});
+    expect_v2_this_classify_ok("V2 this mov eax,[ebp+8]",
+                               {0x8B, 0x45, 0x08});
+    expect_v2_this_classify_ok("V2 this mov edx,[ebp+0Ch]",
+                               {0x8B, 0x55, 0x0C});
+    expect_v2_this_classify_ok("V2 this mov [ecx+150h],eax",
+                               {0x89, 0x81, 0x50, 0x01, 0x00, 0x00});
+    expect_v2_this_classify_ok("V2 this mov [ecx+154h],edx",
+                               {0x89, 0x91, 0x54, 0x01, 0x00, 0x00});
+    expect_v2_this_classify_ok("V2 this mov eax,imm32",
+                               {0xB8, 0x05, 0x00, 0x00, 0x00});
+    expect_v2_this_classify_ok("V2 this nop", {0x90});
+    expect_v2_this_classify_ok("V2 this ret", {0xC3});
+    expect_v2_this_classify_ok("V2 this ret imm16",
+                               {0xC2, 0x08, 0x00});
+
+    expect_v2_this_classify_fail("V2 this branch", {0xEB, 0x00}, kCodeForm);
+    expect_v2_this_classify_fail("V2 this call",
+                                 {0xE8, 0x00, 0x00, 0x00, 0x00},
+                                 kCodeOpUnclassified);
+    expect_v2_this_classify_fail("V2 this unknown op imul",
+                                 {0x0F, 0xAF, 0xC1}, kCodeOpUnclassified);
+    expect_v2_this_classify_fail("V2 this div", {0xF7, 0xF1}, kCodeForm);
+    expect_v2_this_classify_fail("V2 this add", {0x01, 0xC8}, kCodeForm);
+    expect_v2_this_classify_fail("V2 this cmp", {0x39, 0xC8}, kCodeForm);
+    expect_v2_this_classify_fail("V2 this general memory read",
+                                 {0x8B, 0x08}, kCodeForm);
+    expect_v2_this_classify_fail("V2 this write EBX", {0x8B, 0xD8},
+                                 kCodeForm);
+    expect_v2_this_classify_fail("V2 this push esi", {0x56}, kCodeForm);
+    expect_v2_this_classify_fail("V2 this indexed read",
+                                 {0x8B, 0x0C, 0x01}, kCodeForm);
+    expect_v2_this_classify_fail("V2 this local read", {0x8B, 0x45, 0xFC},
+                                 kCodeEsp);
+    expect_v2_this_classify_fail("V2 this arg slot store",
+                                 {0x89, 0x45, 0x08}, kCodeEsp);
+    expect_v2_this_classify_fail("V2 this fld", {0xD9, 0x00},
+                                 kCodeOpUnclassified);
+    expect_v2_this_classify_fail("V2 this operand-size prefix",
+                                 {0x66, 0x89, 0x81, 0x50, 0x01, 0x00, 0x00},
+                                 kCodeForm);
+}
+
+void test_v2_this_facts() {
+    const std::initializer_list<u8> target = {
+        0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x55, 0x0C, 0x89, 0x81,
+        0x50, 0x01, 0x00, 0x00, 0x89, 0x91, 0x54, 0x01, 0x00, 0x00, 0x5D,
+        0xC2, 0x08, 0x00,
+    };
+
+    // Positive: real 25-byte thiscall setter target: ECX is the incoming this
+    // pointer (and only entry live-in), two [ebp+8]/[ebp+0Ch] stack args, two
+    // 32-bit stores at ECX+0x150/0x154, EAX/EDX written, ret imm 8.
+    {
+        const AbiFacts facts = expect_v2_this_ok("V2 this real target", target);
+        CHECK(facts.entry_live_in == abi::RegSet::of(abi::Reg::ECX));
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::EDX)));
+        CHECK(!facts.exit_writes.contains(abi::Reg::ECX));
+        CHECK(facts.stack_arg_reads.size() == 2);
+        if (facts.stack_arg_reads.size() == 2) {
+            CHECK(facts.stack_arg_reads[0].ebp_relative);
+            CHECK(facts.stack_arg_reads[0].ebp_disp == 8);
+            CHECK(facts.stack_arg_reads[0].width_bits == 32);
+            CHECK(facts.stack_arg_reads[1].ebp_relative);
+            CHECK(facts.stack_arg_reads[1].ebp_disp == 12);
+            CHECK(facts.stack_arg_reads[1].width_bits == 32);
+        }
+        CHECK(facts.normal_returns.size() == 1);
+        if (facts.normal_returns.size() == 1) {
+            CHECK(facts.normal_returns[0].ea == kBase + 22u);
+            CHECK(facts.normal_returns[0].ret_imm_bytes == 8);
+            CHECK(!facts.normal_returns[0].tail_jump);
+        }
+        CHECK(facts.memory_reads.empty());
+        CHECK(facts.memory_writes.size() == 2);
+        if (facts.memory_writes.size() == 2) {
+            CHECK(facts.memory_writes[0].ea == kBase + 9u);
+            CHECK(facts.memory_writes[0].base == abi::Reg::ECX);
+            CHECK(facts.memory_writes[0].disp == 0x150u);
+            CHECK(facts.memory_writes[0].width_bits == 32);
+            CHECK(facts.memory_writes[1].ea == kBase + 15u);
+            CHECK(facts.memory_writes[1].base == abi::Reg::ECX);
+            CHECK(facts.memory_writes[1].disp == 0x154u);
+            CHECK(facts.memory_writes[1].width_bits == 32);
+        }
+    }
+
+    // Positive: swapped stack-arg read order still records both slots and the
+    // ECX stores.
+    {
+        const AbiFacts facts = expect_v2_this_ok(
+            "V2 this swapped stack args",
+            {0x55, 0x8B, 0xEC, 0x8B, 0x55, 0x0C, 0x8B, 0x45, 0x08, 0x89, 0x81,
+             0x50, 0x01, 0x00, 0x00, 0x89, 0x91, 0x54, 0x01, 0x00, 0x00, 0x5D,
+             0xC2, 0x08, 0x00});
+        CHECK(facts.stack_arg_reads.size() == 2);
+        if (facts.stack_arg_reads.size() == 2) {
+            CHECK(facts.stack_arg_reads[0].ebp_disp == 12);
+            CHECK(facts.stack_arg_reads[1].ebp_disp == 8);
+        }
+    }
+
+    // Negative: no ECX this base (stores use EAX) is rejected.
+    expect_v2_this_failure(
+        "V2 this no this base",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x55, 0x0C, 0x89, 0x80,
+         0x50, 0x01, 0x00, 0x00, 0x89, 0x82, 0x54, 0x01, 0x00, 0x00, 0x5D,
+         0xC2, 0x08, 0x00},
+        kCodeForm, std::nullopt, "ECX this pointer");
+    // Negative: an additional entry live-in (EBX) is a second register input,
+    // not part of this closed thiscall shape.
+    expect_v2_this_failure(
+        "V2 this extra EBX live-in",
+        {0x55, 0x8B, 0xEC, 0x8B, 0xC3, 0x8B, 0x45, 0x08, 0x8B, 0x55, 0x0C,
+         0x89, 0x81, 0x50, 0x01, 0x00, 0x00, 0x89, 0x91, 0x54, 0x01, 0x00,
+         0x00, 0x5D, 0xC2, 0x08, 0x00},
+        kCodeForm, std::nullopt, "ECX as the only GPR read before write");
+    // Negative: ECX is read (mov ecx,ecx) but the stores are based on EDX
+    // instead of this; rejected by the facts write-base check.
+    expect_v2_this_failure(
+        "V2 this store base EDX",
+        {0x55, 0x8B, 0xEC, 0x8B, 0xC9, 0x8B, 0x45, 0x08, 0x8B, 0x55, 0x0C,
+         0x89, 0x82, 0x50, 0x01, 0x00, 0x00, 0x89, 0x92, 0x54, 0x01, 0x00,
+         0x00, 0x5D, 0xC2, 0x08, 0x00},
+        kCodeForm, std::nullopt, "ECX this pointer");
+    // Negative: wrong ret immediate (ret 4 / plain ret).
+    expect_v2_this_failure(
+        "V2 this ret 4",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x55, 0x0C, 0x89, 0x81,
+         0x50, 0x01, 0x00, 0x00, 0x89, 0x91, 0x54, 0x01, 0x00, 0x00, 0x5D,
+         0xC2, 0x04, 0x00},
+        kCodeForm, kBase + 22u, "ret_imm_bytes == 8");
+    expect_v2_this_failure(
+        "V2 this plain ret",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x55, 0x0C, 0x89, 0x81,
+         0x50, 0x01, 0x00, 0x00, 0x89, 0x91, 0x54, 0x01, 0x00, 0x00, 0x5D,
+         0xC3},
+        kCodeForm, kBase + 22u, "ret_imm_bytes == 8");
+    // Negative: exactly two stack args [ebp+8]/[ebp+0Ch] are required.
+    expect_v2_this_failure(
+        "V2 this only one stack arg",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x89, 0x81, 0x50, 0x01, 0x00,
+         0x00, 0x89, 0x81, 0x54, 0x01, 0x00, 0x00, 0x5D, 0xC2, 0x08, 0x00},
+        kCodeForm, std::nullopt, "exactly two");
+    expect_v2_this_failure(
+        "V2 this third stack arg",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x55, 0x0C, 0x8B, 0x4D,
+         0x10, 0x89, 0x81, 0x50, 0x01, 0x00, 0x00, 0x89, 0x91, 0x54, 0x01,
+         0x00, 0x00, 0x5D, 0xC2, 0x08, 0x00},
+        kCodeForm, std::nullopt, "exactly two");
+    // Negative: exactly two ECX-based stores are required.
+    expect_v2_this_failure(
+        "V2 this one store",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x55, 0x0C, 0x89, 0x81,
+         0x50, 0x01, 0x00, 0x00, 0x5D, 0xC2, 0x08, 0x00},
+        kCodeForm, std::nullopt, "exactly two 32-bit general guest memory writes");
+    expect_v2_this_failure(
+        "V2 this three stores",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x55, 0x0C, 0x89, 0x81,
+         0x50, 0x01, 0x00, 0x00, 0x89, 0x91, 0x54, 0x01, 0x00, 0x00, 0x89,
+         0x91, 0x58, 0x01, 0x00, 0x00, 0x5D, 0xC2, 0x08, 0x00},
+        kCodeForm, std::nullopt, "exactly two 32-bit general guest memory writes");
+    // Negative: call/branch/unknown op/general read are rejected.
+    expect_v2_this_failure(
+        "V2 this branch",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xEB, 0x00, 0x5D, 0xC2, 0x08,
+         0x00},
+        kCodeForm, kBase + 6u);
+    expect_v2_this_failure(
+        "V2 this call",
+        {0x55, 0x8B, 0xEC, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x5D, 0xC2, 0x08,
+         0x00},
+        kCodeOpUnclassified, kBase + 3u);
+    expect_v2_this_failure(
+        "V2 this unknown op",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x0F, 0xAF, 0xC1, 0x5D, 0xC2,
+         0x08, 0x00},
+        kCodeOpUnclassified, kBase + 6u);
+    expect_v2_this_failure(
+        "V2 this general memory read",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x08, 0x5D, 0xC2, 0x08,
+         0x00},
+        kCodeForm, kBase + 6u, "general guest memory reads are rejected");
+    // Negative: EBX destination and prefixes are rejected.
+    expect_v2_this_failure(
+        "V2 this EBX destination",
+        {0x55, 0x8B, 0xEC, 0x8B, 0xD8, 0x5D, 0xC2, 0x08, 0x00},
+        kCodeForm, kBase + 3u);
+    expect_v2_this_failure(
+        "V2 this operand-size prefix",
+        {0x55, 0x8B, 0xEC, 0x66, 0x89, 0x81, 0x50, 0x01, 0x00, 0x00, 0x5D,
+         0xC2, 0x08, 0x00},
+        kCodeForm, kBase + 3u);
+    // Negative: EAX must be defined for the I32/EAX return.
+    expect_v2_this_failure(
+        "V2 this EAX undefined",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x55, 0x08, 0x8B, 0x55, 0x0C, 0x89, 0x91,
+         0x50, 0x01, 0x00, 0x00, 0x89, 0x91, 0x54, 0x01, 0x00, 0x00, 0x5D,
+         0xC2, 0x08, 0x00},
+        kCodeUndef, kBase + 22u, "EAX");
+    // Negative: missing ret and code_base mismatch.
+    expect_v2_this_failure(
+        "V2 this missing ret",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x55, 0x0C, 0x89, 0x81,
+         0x50, 0x01, 0x00, 0x00, 0x89, 0x91, 0x54, 0x01, 0x00, 0x00, 0x5D},
+        kCodeForm, std::nullopt, "no ret");
+    {
+        AbiFacts out = sentinel_facts();
+        Diagnostic diagnostic;
+        const std::vector<u8> code{0x55, 0x8B, 0xEC, 0x5D, 0xC3};
+        const bool ok = codegen::analyze_v2_this_facts(
+            std::span<const u8>(code.data(), code.size()), kBase + 0x10, kBase,
+            &out, &diagnostic);
+        CHECK(!ok);
+        CHECK(same_facts(out, sentinel_facts()));
+        CHECK(diagnostic.code == kCodeLayout);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -3150,6 +3514,8 @@ int main() {
     test_v2_write_facts();
     test_v2_write_read_classifier();
     test_v2_write_read_facts();
+    test_v2_this_classifier();
+    test_v2_this_facts();
 
     std::printf("abi facts probe: %d checks, %d failures\n", g_checks,
                 g_failures);

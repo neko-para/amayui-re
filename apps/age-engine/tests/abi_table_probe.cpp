@@ -24,6 +24,7 @@ using age::engine::ModuleFnDesc;
 using age::engine::ModuleId;
 using age::engine::RootKind;
 using age::engine::RootOwnerId;
+using age::engine::u16;
 using age::engine::u32;
 using age::engine::guest_ea;
 
@@ -125,6 +126,61 @@ abi::GuestAbi one_register_param_abi(abi::Reg reg) {
     abi.cleanup.unique_ret = true;
     abi.cleanup.normal_ret_count = 1;
     abi.writes = abi::RegSet::of(abi::Reg::EAX);
+    return abi;
+}
+
+// Explicit 2x I32 stack stdcall shape (no this): used to prove the thiscall
+// shape does not share its AbiId just because it also has two stack params.
+abi::GuestAbi two_stack_stdcall_abi() {
+    abi::GuestAbi abi = one_param_i32_callee_cleanup_abi();
+    abi.this_unused = true;
+    abi.this_loc = abi::Location{};
+    abi.cleanup.owner = abi::CleanupOwner::Callee;
+    abi.cleanup.ret_imm_bytes = 8;
+    abi.params_count = 2;
+    abi.params.clear();
+    for (std::size_t i = 0; i < 2; ++i) {
+        abi::GuestParam param;
+        param.index = static_cast<u16>(i);
+        param.cls = abi::AbiClass::I32;
+        param.size = 4;
+        param.loc.kind = abi::Location::Kind::Stack;
+        param.loc.stack_off = static_cast<u16>(i * 4);
+        param.loc.size = 4;
+        param.is_this = false;
+        abi.params.push_back(param);
+    }
+    abi.writes = abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::EDX);
+    return abi;
+}
+
+// Explicit thiscall shape per design 02 §2.4.3/§4.1: ECX this is params[0]
+// (is_this=true, Register ECX), followed by the two stack params[1]/[2].
+abi::GuestAbi two_stack_thiscall_abi() {
+    abi::GuestAbi abi = two_stack_stdcall_abi();
+    abi.this_unused = false;
+    abi.this_loc.kind = abi::Location::Kind::Reg;
+    abi.this_loc.reg = abi::Reg::ECX;
+    abi.this_loc.reg_hi = abi::Reg::NONE;
+    abi.this_loc.reg_width = 32;
+    abi.this_loc.stack_off = 0;
+    abi.this_loc.size = 4;
+    abi.params_count = 3;
+    abi::GuestParam this_param;
+    this_param.index = 0;
+    this_param.cls = abi::AbiClass::I32;
+    this_param.size = 4;
+    this_param.loc.kind = abi::Location::Kind::Reg;
+    this_param.loc.reg = abi::Reg::ECX;
+    this_param.loc.reg_hi = abi::Reg::NONE;
+    this_param.loc.reg_width = 32;
+    this_param.loc.stack_off = 0;
+    this_param.loc.size = 4;
+    this_param.is_this = true;
+    abi.params.insert(abi.params.begin(), this_param);
+    for (std::size_t i = 0; i < abi.params.size(); ++i) {
+        abi.params[i].index = static_cast<u16>(i);
+    }
     return abi;
 }
 
@@ -697,6 +753,71 @@ void test_abikey_included_fields_and_first_ids() {
     }
 }
 
+void test_thiscall_vs_stdcall_abi_identity() {
+    abi::FunctionTable table;
+    std::string error;
+
+    const ModuleFnDesc stdcall_desc = export_root(kEa0, kRva0);
+    const abi::GuestAbi stdcall_abi = two_stack_stdcall_abi();
+    CHECK(table.insert(stdcall_desc, stdcall_abi, body(stdcall_desc.ea, 0x10),
+                       &error));
+    CHECK(error.empty());
+    const abi::FunctionEntry* stdcall_entry =
+        table.find_by_ea(stdcall_desc.ea);
+    CHECK(stdcall_entry != nullptr);
+    const auto stdcall_abi_id =
+        stdcall_entry != nullptr ? stdcall_entry->abi_id : abi::kUnknownAbi;
+    CHECK(stdcall_abi_id != abi::kUnknownAbi);
+    if (stdcall_entry != nullptr) {
+        CHECK(stdcall_entry->abi.params_count == 2);
+        CHECK(stdcall_entry->abi.params.size() == 2);
+        CHECK(!stdcall_entry->abi.params[0].is_this);
+    }
+
+    const ModuleFnDesc this_desc = export_root(kEa0 + 0x100, kRva0 + 0x100);
+    const abi::GuestAbi this_abi = two_stack_thiscall_abi();
+    CHECK(table.insert(this_desc, this_abi, body(this_desc.ea, 0x10), &error));
+    CHECK(error.empty());
+    const abi::FunctionEntry* this_entry = table.find_by_ea(this_desc.ea);
+    CHECK(this_entry != nullptr);
+    const auto this_abi_id =
+        this_entry != nullptr ? this_entry->abi_id : abi::kUnknownAbi;
+    const auto this_fn_id =
+        this_entry != nullptr ? this_entry->id : abi::kInvalidFnId;
+    if (this_entry != nullptr) {
+        // Same two I32 stack params, but the this param (is_this + Register
+        // ECX, params_count=3) is in the AbiKey, so the AbiId must differ from
+        // the 2-stack stdcall shape.
+        CHECK(this_abi_id != abi::kUnknownAbi);
+        CHECK(this_abi_id != stdcall_abi_id);
+        CHECK(this_entry->abi.params_count == 3);
+        CHECK(this_entry->abi.params.size() == 3);
+        CHECK(this_entry->abi.params[0].is_this);
+        CHECK(this_entry->abi.params[0].loc.kind ==
+              abi::Location::Kind::Reg);
+        CHECK(this_entry->abi.params[0].loc.reg == abi::Reg::ECX);
+        CHECK(this_entry->abi.params[1].index == 1);
+        CHECK(!this_entry->abi.params[1].is_this);
+        CHECK(this_entry->abi.params[1].loc.stack_off == 0);
+        CHECK(this_entry->abi.params[2].index == 2);
+        CHECK(this_entry->abi.params[2].loc.stack_off == 4);
+        CHECK(!this_entry->abi.this_unused);
+        CHECK(this_entry->abi.this_loc.reg == abi::Reg::ECX);
+    }
+
+    // The same thiscall shape at another EA shares its AbiId.
+    const ModuleFnDesc this_desc2 = export_root(kEa0 + 0x200, kRva0 + 0x200);
+    CHECK(table.insert(this_desc2, this_abi, body(this_desc2.ea, 0x10),
+                       &error));
+    CHECK(error.empty());
+    const abi::FunctionEntry* this_entry2 = table.find_by_ea(this_desc2.ea);
+    CHECK(this_entry2 != nullptr);
+    if (this_entry2 != nullptr) {
+        CHECK(this_entry2->abi_id == this_abi_id);
+        CHECK(this_entry2->id != this_fn_id);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -708,6 +829,7 @@ int main() {
     test_abi_identity_ignores_non_identity_metadata();
     test_duplicate_and_failure_no_pollution();
     test_range_and_abi_validation();
+    test_thiscall_vs_stdcall_abi_identity();
 
     if (g_failures == 0) {
         std::printf("age-engine-abi-table: PASS (%d checks)\n", g_checks);

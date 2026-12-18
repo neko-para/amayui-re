@@ -274,6 +274,41 @@ bool infer_v2_write_read_abi_from_facts(const codegen::AbiFacts& facts,
                                         guest_ea function_ea, GuestAbi* out,
                                         Diagnostic* diagnostic);
 
+// Probe-only V2 thiscall straight-line ABI inference (ECX this + two I32 stack
+// parameters, I32/EAX return, Callee cleanup with ret_imm_bytes 8), from
+// AbiFactsScope::V2ThisLeaf.
+//
+// Closed preconditions, all derived only from facts: standard EBP frame
+// (EbpFrame, frame_unknown=false); entry_live_in == {ECX} exactly (the
+// incoming ECX this pointer; any other register parameter or EBX/ESI/EDI
+// read-before-write is rejected); no arg_address_taken; no saved/restored
+// callee-saved registers; exactly two plain 32-bit read-before-write
+// EBP-relative stack-argument reads at [ebp+8]/[ebp+0Ch] (any order, sorted by
+// address into params at Stack(0/4)); no general guest memory reads; exactly
+// two 32-bit general guest memory write facts, both based on ECX; exactly one
+// normal return with ret_imm_bytes == 8 (the two I32 stack parameters occupy 8
+// bytes; a mismatching ret_imm is rejected rather than guessed); exit_writes
+// contains EAX and no register outside EAX/ECX/EDX. The result is
+// params_count=3: params[0] is I32/size 4 at Register ECX (width 32, size 4),
+// is_this=true (the guest this in host canonical order), params[1]/params[2]
+// are I32 at Stack(0/4) with index 1/2 and is_this=false. this_loc is also
+// Register ECX (width 32, size 4) and this_unused=false. ArgAreaMode::Direct,
+// Return I32/I32/{EAX}/32, Cleanup{owner=Callee, ret_imm_bytes=8,
+// unique_ret=true, normal_ret_count=1}, and writes copied from
+// facts.exit_writes (the target is EAX+EDX; ECX is read as this and not
+// written). This is guest ABI/function-table metadata only: no guest stack
+// operations are synthesized (there is no 05 stack). Host parameter order is
+// base, params[0] this (guest ECX), then params[1]/params[2] stack
+// parameters (design 02 §2.4.3). Function name/EA/bytes never select the ABI
+// (function_ea is only the diagnostic identity and the reserved-0 check).
+// Diagnostics: phase="analyze", code="gen.abi_missing", form names the failed
+// precondition; on failure *out is untouched, on success *diagnostic is
+// untouched. This is probe-only, not product function discovery or general ABI
+// inference.
+bool infer_v2_this_abi_from_facts(const codegen::AbiFacts& facts,
+                                  guest_ea function_ea, GuestAbi* out,
+                                  Diagnostic* diagnostic);
+
 // Probe-only V3 CFG ABI inference (three I32 stack parameters, I32/EAX,
 // two normal returns), from AbiFactsScope::V3CfgLeaf.
 //

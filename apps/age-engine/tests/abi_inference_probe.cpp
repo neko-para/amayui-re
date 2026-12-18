@@ -28,6 +28,7 @@ namespace {
 namespace abi = age::engine::abi;
 namespace codegen = age::engine::codegen;
 
+using age::engine::AbiId;
 using age::engine::Diagnostic;
 using age::engine::guest_ea;
 using age::engine::ModuleFnDesc;
@@ -2593,6 +2594,360 @@ void test_v2_write_read_inference() {
     }
 }
 
+// ---- Probe-only V2 thiscall inference helpers -----------------------------
+
+codegen::AbiFacts analyze_v2_this_ok(const char* label,
+                                     std::initializer_list<u8> bytes) {
+    codegen::AbiFacts facts;
+    Diagnostic diagnostic;
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    if (!codegen::analyze_v2_this_facts(
+            std::span<const u8>(code.data(), code.size()), kBase, kBase, &facts,
+            &diagnostic)) {
+        std::fprintf(stderr,
+                     "FAIL %s: analyze_v2_this_facts failed code=%s reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+    }
+    return facts;
+}
+
+abi::GuestAbi infer_v2_this_ok(const char* label,
+                               const codegen::AbiFacts& facts,
+                               guest_ea function_ea = kBase) {
+    abi::GuestAbi out = sentinel_abi();
+    Diagnostic diagnostic = sentinel_diagnostic();
+    const bool ok =
+        abi::infer_v2_this_abi_from_facts(facts, function_ea, &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: infer_v2_this_abi_from_facts failed code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(same_diagnostic(diagnostic, sentinel_diagnostic()));
+    return out;
+}
+
+Diagnostic expect_infer_v2_this_failure(const char* label,
+                                        const codegen::AbiFacts& facts,
+                                        guest_ea function_ea,
+                                        const char* expected_form) {
+    abi::GuestAbi out = sentinel_abi();
+    Diagnostic diagnostic;
+    const bool ok =
+        abi::infer_v2_this_abi_from_facts(facts, function_ea, &out, &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 this inference failure, got "
+                     "success\n",
+                     label);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(diagnostic.schema_version == 1);
+    CHECK(diagnostic.phase == "analyze");
+    CHECK(diagnostic.code == kCodeAbiMissing);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(*diagnostic.fn_ea == function_ea);
+    }
+    CHECK(diagnostic.form.has_value());
+    if (diagnostic.form.has_value()) {
+        CHECK(!diagnostic.form->empty());
+        if (expected_form != nullptr) {
+            if (*diagnostic.form != expected_form) {
+                std::fprintf(stderr,
+                             "FAIL %s: expected form '%s', got '%s'\n", label,
+                             expected_form, diagnostic.form->c_str());
+                ++g_failures;
+            }
+            CHECK(*diagnostic.form == expected_form);
+        }
+    }
+    CHECK(!diagnostic.reason.empty());
+    CHECK(same_abi(out, sentinel_abi()));
+    return diagnostic;
+}
+
+void test_v2_this_inference() {
+    const std::initializer_list<u8> target = {
+        0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x55, 0x0C, 0x89, 0x81,
+        0x50, 0x01, 0x00, 0x00, 0x89, 0x91, 0x54, 0x01, 0x00, 0x00, 0x5D,
+        0xC2, 0x08, 0x00,
+    };
+
+    {
+        const codegen::AbiFacts facts =
+            analyze_v2_this_ok("V2 this target", target);
+        CHECK(facts.scope == codegen::AbiFactsScope::V2ThisLeaf);
+        CHECK(facts.entry_live_in == abi::RegSet::of(abi::Reg::ECX));
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::EDX)));
+        CHECK(facts.memory_writes.size() == 2);
+        const abi::GuestAbi inferred = infer_v2_this_ok("V2 this target", facts);
+        CHECK(!inferred.this_unused);
+        CHECK(inferred.this_loc.kind == abi::Location::Kind::Reg);
+        CHECK(inferred.this_loc.reg == abi::Reg::ECX);
+        CHECK(inferred.this_loc.reg_hi == abi::Reg::NONE);
+        CHECK(inferred.this_loc.reg_width == 32);
+        CHECK(inferred.this_loc.stack_off == 0);
+        CHECK(inferred.this_loc.size == 4);
+        CHECK(inferred.params_count == 3);
+        CHECK(inferred.params.size() == 3);
+        if (inferred.params.size() == 3) {
+            const abi::GuestParam& this_param = inferred.params[0];
+            CHECK(this_param.index == 0);
+            CHECK(this_param.cls == abi::AbiClass::I32);
+            CHECK(this_param.size == 4);
+            CHECK(this_param.is_this);
+            CHECK(this_param.loc.kind == abi::Location::Kind::Reg);
+            CHECK(this_param.loc.reg == abi::Reg::ECX);
+            CHECK(this_param.loc.reg_hi == abi::Reg::NONE);
+            CHECK(this_param.loc.reg_width == 32);
+            CHECK(this_param.loc.size == 4);
+            for (std::size_t i = 0; i < 2; ++i) {
+                const abi::GuestParam& p = inferred.params[i + 1];
+                CHECK(p.index == static_cast<u16>(i + 1));
+                CHECK(p.cls == abi::AbiClass::I32);
+                CHECK(p.size == 4);
+                CHECK(!p.is_this);
+                CHECK(p.loc.kind == abi::Location::Kind::Stack);
+                CHECK(p.loc.stack_off == static_cast<u16>(i * 4));
+            }
+        }
+        CHECK(inferred.arg_area_mode == abi::ArgAreaMode::Direct);
+        CHECK(inferred.ret.kind == abi::RetKind::I32);
+        CHECK(inferred.ret.value_cls == abi::AbiClass::I32);
+        CHECK(inferred.ret.regs == abi::RegSet::of(abi::Reg::EAX));
+        CHECK(inferred.ret.width_bits == 32);
+        CHECK(inferred.cleanup.owner == abi::CleanupOwner::Callee);
+        CHECK(inferred.cleanup.ret_imm_bytes == 8);
+        CHECK(inferred.cleanup.unique_ret);
+        CHECK(inferred.cleanup.normal_ret_count == 1);
+        CHECK(inferred.writes ==
+              (abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::EDX)));
+        CHECK(!inferred.writes.contains(abi::Reg::ECX));
+
+        // Flags are facts only and do not change the inferred ABI.
+        codegen::AbiFacts no_flags = facts;
+        no_flags.flags_written = 0;
+        const abi::GuestAbi inferred_no_flags =
+            infer_v2_this_ok("V2 this no flags", no_flags);
+        CHECK(same_abi(inferred, inferred_no_flags));
+
+        // Same-table guard: the thiscall (params[0] this + 2 stack params,
+        // params_count=3) and the 2-stack stdcall shape (params_count=2) must
+        // not share an AbiId even though both have 2x I32 stack params.
+        constexpr ModuleId kTableModule = 2;
+        constexpr RootOwnerId kTableOwner = 5;
+        ModuleFnDesc desc{};
+        desc.ea = kBase;
+        desc.module_id = kTableModule;
+        desc.root_kind = RootKind::Entry;
+        desc.owner = kTableOwner;
+        desc.rva = 0x1000;
+        abi::CodeRange range;
+        range.begin = kBase;
+        range.end = kBase + static_cast<guest_ea>(target.size());
+        range.module = kTableModule;
+        range.role = abi::RangeRole::NormalBody;
+        abi::FunctionTable table;
+        std::string error;
+        CHECK(table.insert(desc, inferred, range, &error));
+        CHECK(error.empty());
+        const abi::FunctionEntry* this_entry = table.find_by_ea(kBase);
+        CHECK(this_entry != nullptr);
+        AbiId this_abi_id = abi::kUnknownAbi;
+        if (this_entry != nullptr) {
+            this_abi_id = this_entry->abi_id;
+            CHECK(this_abi_id != abi::kUnknownAbi);
+            CHECK(this_entry->abi.params_count == 3);
+            CHECK(this_entry->abi.params.size() == 3);
+            CHECK(this_entry->abi.params[0].is_this);
+            CHECK(this_entry->abi.this_loc.reg == abi::Reg::ECX);
+            CHECK(!this_entry->abi.this_unused);
+        }
+        abi::GuestAbi stdcall_abi = inferred;
+        stdcall_abi.params.erase(stdcall_abi.params.begin());
+        stdcall_abi.params_count = 2;
+        for (std::size_t i = 0; i < stdcall_abi.params.size(); ++i) {
+            stdcall_abi.params[i].index = static_cast<u16>(i);
+            stdcall_abi.params[i].is_this = false;
+        }
+        stdcall_abi.this_loc = abi::Location{};
+        stdcall_abi.this_unused = true;
+        ModuleFnDesc desc2 = desc;
+        desc2.ea = kBase + 0x100;
+        desc2.rva = 0x1100;
+        abi::CodeRange range2 = range;
+        range2.begin = desc2.ea;
+        range2.end = desc2.ea + static_cast<guest_ea>(target.size());
+        CHECK(table.insert(desc2, stdcall_abi, range2, &error));
+        CHECK(error.empty());
+        const abi::FunctionEntry* stdcall_entry = table.find_by_ea(desc2.ea);
+        CHECK(stdcall_entry != nullptr);
+        if (stdcall_entry != nullptr) {
+            CHECK(stdcall_entry->abi_id != abi::kUnknownAbi);
+            CHECK(stdcall_entry->abi_id != this_abi_id);
+            CHECK(stdcall_entry->abi.params_count == 2);
+            CHECK(!stdcall_entry->abi.params[0].is_this);
+        }
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.scope = codegen::AbiFactsScope::V2WriteReadLeaf;
+        expect_infer_v2_this_failure("V2 this wrong scope", facts, kBase,
+                                     "facts_scope");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.entry_live_in = abi::RegSet{};
+        expect_infer_v2_this_failure("V2 this missing this", facts, kBase,
+                                     "facts_entry_live_in");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.entry_live_in = facts.entry_live_in.with(abi::Reg::EBX);
+        expect_infer_v2_this_failure("V2 this extra EBX live-in", facts, kBase,
+                                     "facts_entry_live_in");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.entry_live_in = abi::RegSet::of(abi::Reg::EAX);
+        expect_infer_v2_this_failure("V2 this wrong this reg", facts, kBase,
+                                     "facts_entry_live_in");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.arg_address_taken.push_back(kBase + 8);
+        expect_infer_v2_this_failure("V2 this arg address taken", facts, kBase,
+                                     "facts_arg_address_taken");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        codegen::SavedRestored saved;
+        saved.reg = abi::Reg::ESI;
+        saved.save_ea = kBase + 3;
+        saved.restore_eas.push_back(kBase + 18);
+        facts.saved_restored.push_back(saved);
+        expect_infer_v2_this_failure("V2 this saved_restored", facts, kBase,
+                                     "facts_saved_restored");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.stack_arg_reads.pop_back();
+        expect_infer_v2_this_failure("V2 this one stack arg", facts, kBase,
+                                     "facts_stack_arg_reads");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.stack_arg_reads.push_back(facts.stack_arg_reads[0]);
+        expect_infer_v2_this_failure("V2 this three stack args", facts, kBase,
+                                     "facts_stack_arg_reads");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.stack_arg_reads[1].ebp_disp = 16;
+        expect_infer_v2_this_failure("V2 this bad stack slot", facts, kBase,
+                                     "facts_stack_arg_slots");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.stack_arg_reads[0].written_before_read = true;
+        expect_infer_v2_this_failure("V2 this written-before-read", facts, kBase,
+                                     "facts_stack_arg_slots");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        codegen::MemoryRead read;
+        read.ea = kBase + 3;
+        read.base = abi::Reg::ECX;
+        read.disp = 0;
+        read.width_bits = 32;
+        facts.memory_reads.push_back(read);
+        expect_infer_v2_this_failure("V2 this memory read present", facts,
+                                     kBase, "facts_memory_reads");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.memory_writes.pop_back();
+        expect_infer_v2_this_failure("V2 this one memory write", facts, kBase,
+                                     "facts_memory_writes");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.memory_writes.push_back(facts.memory_writes[0]);
+        expect_infer_v2_this_failure("V2 this three memory writes", facts,
+                                     kBase, "facts_memory_writes");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.memory_writes[0].base = abi::Reg::EDX;
+        expect_infer_v2_this_failure("V2 this write base EDX", facts, kBase,
+                                     "facts_memory_writes");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.memory_writes[0].width_bits = 16;
+        expect_infer_v2_this_failure("V2 this 16-bit write", facts, kBase,
+                                     "facts_memory_writes");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.normal_returns[0].tail_jump = true;
+        expect_infer_v2_this_failure("V2 this tail jump", facts, kBase,
+                                     "facts_tail_jump");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.normal_returns[0].ret_imm_bytes = 4;
+        expect_infer_v2_this_failure("V2 this ret imm 4", facts, kBase,
+                                     "facts_ret_imm_bytes");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.normal_returns.clear();
+        expect_infer_v2_this_failure("V2 this no returns", facts, kBase,
+                                     "facts_normal_returns");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.exit_writes = abi::RegSet::of(abi::Reg::EDX);
+        expect_infer_v2_this_failure("V2 this exit lacks EAX", facts, kBase,
+                                     "facts_exit_writes");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.exit_writes = facts.exit_writes.with(abi::Reg::EBX);
+        expect_infer_v2_this_failure("V2 this exit has EBX", facts, kBase,
+                                     "facts_exit_writes");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        expect_infer_v2_this_failure("V2 this function_ea zero", facts, 0,
+                                     "function_ea");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.stack_base_model = codegen::StackBaseModel::Unknown;
+        facts.frame_unknown = true;
+        expect_infer_v2_this_failure("V2 this frame unknown", facts, kBase,
+                                     "facts_frame_unknown");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_this_ok("V2 this baseline", target);
+        facts.stack_base_model = codegen::StackBaseModel::NoStackAccess;
+        expect_infer_v2_this_failure("V2 this stack model", facts, kBase,
+                                     "facts_stack_base_model");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2613,6 +2968,7 @@ int main() {
     test_v2_fp_inference();
     test_v2_write_inference();
     test_v2_write_read_inference();
+    test_v2_this_inference();
 
     std::printf("abi inference probe: %d checks, %d failures\n", g_checks,
                 g_failures);

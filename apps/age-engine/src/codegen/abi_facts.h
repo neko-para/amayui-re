@@ -142,6 +142,19 @@ enum class AbiFactsScope : u8 {
     // CleanupOwner::Callee from the ret_imm and the two 32-bit stack
     // parameters. This is a narrow probe-only scope, NOT general 03 S2/S3.
     V2WriteReadLeaf,
+    // Probe-only V2 thiscall straight-line leaf: the standard EBP frame with
+    // exactly two 32-bit EBP-relative stack-argument reads
+    // ([ebp+8]/[ebp+0Ch]), ECX as the incoming this pointer used as the base
+    // of exactly two 32-bit general guest memory writes
+    // `mov [ecx+disp],r32` (ECX is the only entry live-in; no other register
+    // parameter), no general guest memory read, no branches/calls/CFG/div/
+    // locals/LEA/address-taking/FP/SSE/MMX/prefixes/EH and no 05 FramePlan.
+    // Writes are limited to EAX/ECX/EDX plus guest memory. The ret imm16 is
+    // 8 (thiscall Callee cleanup metadata; no guest stack operations are
+    // generated). memory_writes records the two stores; normal return has
+    // ret_imm_bytes 8. This is a narrow probe-only scope, NOT general 03
+    // S2/S3.
+    V2ThisLeaf,
 };
 
 // Frame model facts. V1 only produces NoStackAccess/Unknown; V2 produces
@@ -605,5 +618,34 @@ bool analyze_v2_write_facts(std::span<const u8> code, guest_ea code_base,
 bool analyze_v2_write_read_facts(std::span<const u8> code, guest_ea code_base,
                                  guest_ea function_ea, AbiFacts* out,
                                  Diagnostic* diagnostic);
+
+// Probe-only V2 thiscall straight-line leaf facts (a distinct closed scope).
+//
+// Accepts the standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp;
+// ret imm16`), exactly two 32-bit EBP-relative stack-argument reads at
+// [ebp+8]/[ebp+0Ch] (both required, no other slot), 32-bit GPR mov
+// r32,r32/imm32, exactly two 32-bit general guest memory writes
+// `mov [base+disp],r32` whose base is ECX (the incoming this pointer), one
+// `ret imm16` with ret_imm_bytes == 8, and no general guest memory reads.
+// Writes are limited to EAX/ECX/EDX plus guest memory. The only accepted
+// entry live-in is ECX: it is the this pointer read before any write (this is
+// a real incoming value, not an undefined GPR); any other register read
+// before write, including EBX/ESI/EDI, is rejected. There are no branches/
+// calls/CFG/div/locals/LEA/address-taking/FP/SSE/MMX/prefixes/EH and no 05
+// FramePlan. flags_read and flags_written are 0 (the closed table contains no
+// flag reader and no flag-writing instruction).
+//
+// On success: scope=V2ThisLeaf, stack_base_model=EbpFrame, frame_unknown=false,
+// entry_live_in={ECX}, exit_writes from actual non-frame GPR writes,
+// normal_returns = the single ret (ret_imm_bytes 8), stack_arg_reads = the two
+// EBP slots in first-read order, memory_reads empty, memory_writes = the two
+// stores in instruction order (base ECX, u32-normalized displacement, 32-bit
+// width, instruction EA), arg_address_taken empty, flags_read = 0. Failure
+// leaves *out untouched; success leaves *diagnostic untouched. Diagnostics use
+// the shared shape and design 03 §5.1 codes. This is a narrow probe-only
+// scope, NOT general 03 S2/S3.
+bool analyze_v2_this_facts(std::span<const u8> code, guest_ea code_base,
+                           guest_ea function_ea, AbiFacts* out,
+                           Diagnostic* diagnostic);
 
 }  // namespace age::engine::codegen

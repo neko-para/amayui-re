@@ -31,7 +31,9 @@ std::string hex32(u32 value) {
 // `GuestAbi::id`, `this_unused`, `this_loc`, `cleanup`, `writes`, and
 // `name_hint` are deliberately excluded: `this_unused` is compatibility
 // metadata, cleanup/writes are per-target observations, and name_hint is
-// diagnostic only. No address or hash is used.
+// diagnostic only. The this parameter itself IS part of the key: design 02
+// §2.4.3/§4.1 puts it in GuestAbi.params (is_this + Location), which is
+// compared below; this_loc is informational. No address or hash is used.
 bool abi_shape_equal(const GuestAbi& a, const GuestAbi& b) {
     if (a.arg_area_mode != b.arg_area_mode || a.params_count != b.params_count ||
         a.params.size() != b.params.size()) {

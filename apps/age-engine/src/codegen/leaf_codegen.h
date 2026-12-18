@@ -427,6 +427,47 @@ bool generate_v2_write_read_function(
     const age::engine::abi::FunctionEntry& entry, std::span<const u8> code,
     guest_ea code_base, LeafCodegenResult* out, Diagnostic* diagnostic);
 
+// Probe-only V2 thiscall straight-line leaf codegen. This is a separate closed
+// scope; the generators above are unchanged.
+//
+// Accepts the V2 thiscall facts shape (analyze_v2_this_facts): standard EBP
+// frame, exactly two [ebp+8]/[ebp+0Ch] I32 stack-argument reads, ECX as the
+// incoming this pointer (the only entry live-in), exactly two 32-bit general
+// guest memory writes `mov [ecx+disp],r32`, 32-bit GPR mov r32,r32/imm, and one
+// `ret imm16` with ret_imm_bytes 8. Writes are limited to EAX/ECX/EDX plus
+// guest memory; no general guest memory reads/branches/calls/CFG/div/locals/
+// LEA/address-taking/FP/SSE/MMX/prefixes/EH. The caller-supplied ABI must be
+// the inferred V2 thiscall shape: params_count=3 with params[0] the ECX this
+// (I32/size 4 at Register ECX, width 32, size 4, is_this=true),
+// params[1]/params[2] I32 stack params at Stack(0/4) with index 1/2, this_loc
+// also Register ECX (width 32, size 4), this_unused=false, I32/EAX return,
+// Callee cleanup ret_imm_bytes 8 with normal_ret_count 1, and abi.writes must
+// equal facts.exit_writes. The host signature is derived from GuestAbi.params
+// in order (base is prepended): the is_this param becomes this_ptr and the
+// remaining fixed params become a0/a1; the emitter does not hardcode this_ptr.
+//
+// The emitted host function is base-first with the guest this argument next,
+// then the guest stack parameters:
+//   u32 lift_fn_...(std::uint8_t* base, u32 this_ptr, u32 a0, u32 a1);
+// base is the caller-supplied mutable host arena pointer (not a guest
+// parameter); this_ptr is params[0] (the guest ECX this pointer) mapped to
+// the function-local r_ecx; a0/a1 are params[1]/params[2] guest stack
+// arguments. No guest stack
+// cleanup is emitted: Callee/ret_imm 8 is guest ABI/function-table metadata
+// (there is no 05 stack). Guest GPRs are function-local u32 values (no host
+// register state). Each store lowers to age::engine::mem::wr32(base,
+// static_cast<u32>(r_ecx + disp), value) from src/core/mem_helper.h
+// (header-only, base-first, unchecked; no 07 fault bridge). There is no
+// global base and no host pointer enters the guest value domain. The return is
+// the EAX u32 (the target returns a0). No branches/CFG, no flags local.
+//
+// Failure semantics: on false *out is untouched (no partial snippets) and
+// *diagnostic is filled. Codes are the shared design 03 §5.1 spellings; phase
+// is "emit".
+bool generate_v2_this_function(const age::engine::abi::FunctionEntry& entry,
+                               std::span<const u8> code, guest_ea code_base,
+                               LeafCodegenResult* out, Diagnostic* diagnostic);
+
 // Probe-only V3 CFG leaf codegen. This is a separate closed scope; V1/V2
 // generators above are unchanged.
 //

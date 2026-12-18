@@ -156,6 +156,49 @@ abi::GuestAbi v2_write_read_abi() {
     return abi;
 }
 
+abi::GuestAbi v2_this_abi() {
+    abi::GuestAbi abi = v2_write_read_abi();
+    abi.writes = abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::EDX);
+    abi.this_unused = false;
+    abi.this_loc.kind = abi::Location::Kind::Reg;
+    abi.this_loc.reg = abi::Reg::ECX;
+    abi.this_loc.reg_hi = abi::Reg::NONE;
+    abi.this_loc.reg_width = 32;
+    abi.this_loc.stack_off = 0;
+    abi.this_loc.size = 4;
+    // Design 02 §2.4.3/§4.1: the ECX this is GuestAbi.params[0]
+    // (is_this=true, Register ECX); the two stack params are params[1]/[2].
+    abi.params_count = 3;
+    abi.params.clear();
+    abi::GuestParam this_param;
+    this_param.index = 0;
+    this_param.cls = abi::AbiClass::I32;
+    this_param.size = 4;
+    this_param.loc.kind = abi::Location::Kind::Reg;
+    this_param.loc.reg = abi::Reg::ECX;
+    this_param.loc.reg_hi = abi::Reg::NONE;
+    this_param.loc.reg_width = 32;
+    this_param.loc.stack_off = 0;
+    this_param.loc.size = 4;
+    this_param.is_this = true;
+    abi.params.push_back(this_param);
+    for (std::size_t i = 0; i < 2; ++i) {
+        abi::GuestParam param;
+        param.index = static_cast<unsigned short>(i + 1);
+        param.cls = abi::AbiClass::I32;
+        param.size = 4;
+        param.loc.kind = abi::Location::Kind::Stack;
+        param.loc.reg = abi::Reg::NONE;
+        param.loc.reg_hi = abi::Reg::NONE;
+        param.loc.reg_width = 32;
+        param.loc.stack_off = static_cast<unsigned short>(i * 4);
+        param.loc.size = 4;
+        param.is_this = false;
+        abi.params.push_back(param);
+    }
+    return abi;
+}
+
 abi::GuestAbi v2_fp_abi() {
     abi::GuestAbi abi = v2_abi();
     abi.params_count = 1;
@@ -3406,6 +3449,351 @@ void test_div_helper() {
     CHECK(normal.remainder == 0u);
 }
 
+bool call_generate_v2_this(const abi::FunctionEntry& entry,
+                           std::initializer_list<u8> bytes, guest_ea code_base,
+                           LeafCodegenResult* out, Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::generate_v2_this_function(
+        entry, std::span<const u8>(code.data(), code.size()), code_base, out,
+        diagnostic);
+}
+
+LeafCodegenResult expect_ok_v2_this(const char* label,
+                                    const abi::FunctionEntry& entry,
+                                    std::initializer_list<u8> bytes,
+                                    guest_ea code_base) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok =
+        call_generate_v2_this(entry, bytes, code_base, &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 this success, got code=%s reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(!out.symbol.empty());
+    CHECK(!out.declaration.empty());
+    CHECK(!out.definition.empty());
+    CHECK(out.definition.find("g_base") == std::string::npos);
+    CHECK(out.definition.find("set_base") == std::string::npos);
+    return out;
+}
+
+Diagnostic expect_failure_v2_this(const char* label,
+                                  const abi::FunctionEntry& entry,
+                                  std::initializer_list<u8> bytes,
+                                  guest_ea code_base, const char* expected_code,
+                                  std::optional<guest_ea> expected_insn_ea,
+                                  const char* reason_substring = nullptr) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    const bool ok =
+        call_generate_v2_this(entry, bytes, code_base, &out, &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 this failure code=%s, but generation "
+                     "succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(out.symbol == "sentinel.symbol");
+    CHECK(out.declaration == "sentinel.declaration");
+    CHECK(out.definition == "sentinel.definition");
+    CHECK(diagnostic.schema_version == 1);
+    CHECK(diagnostic.phase == "emit");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 this code=%s, got code=%s form=%s "
+                     "reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value() ? diagnostic.form->c_str()
+                                                 : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == entry.ea);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    }
+    return diagnostic;
+}
+
+void test_v2_this_codegen() {
+    const std::initializer_list<u8> target = {
+        0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x55, 0x0C, 0x89, 0x81,
+        0x50, 0x01, 0x00, 0x00, 0x89, 0x91, 0x54, 0x01, 0x00, 0x00, 0x5D,
+        0xC2, 0x08, 0x00,
+    };
+
+    // Positive: real 25-byte thiscall setter target. Base-first mutable
+    // signature with the guest this pointer next (this_ptr), then the two host
+    // guest stack arguments. Two wr32 stores at this+0x150/0x154 based on
+    // r_ecx, return a0 (r_eax). No guest stack/cleanup emission, no guest
+    // memory reads, no flags local, no branches.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 25, v2_this_abi());
+        CHECK(entry.abi.params_count == 3);
+        CHECK(entry.abi.params.size() == 3);
+        if (entry.abi.params.size() == 3) {
+            CHECK(entry.abi.params[0].index == 0);
+            CHECK(entry.abi.params[0].is_this);
+            CHECK(entry.abi.params[0].cls == abi::AbiClass::I32);
+            CHECK(entry.abi.params[0].size == 4);
+            CHECK(entry.abi.params[0].loc.kind == abi::Location::Kind::Reg);
+            CHECK(entry.abi.params[0].loc.reg == abi::Reg::ECX);
+            CHECK(entry.abi.params[0].loc.reg_width == 32);
+            CHECK(entry.abi.params[0].loc.size == 4);
+            CHECK(!entry.abi.params[1].is_this);
+            CHECK(entry.abi.params[1].index == 1);
+            CHECK(entry.abi.params[1].loc.stack_off == 0);
+            CHECK(!entry.abi.params[2].is_this);
+            CHECK(entry.abi.params[2].index == 2);
+            CHECK(entry.abi.params[2].loc.stack_off == 4);
+        }
+        CHECK(entry.abi.this_loc.kind == abi::Location::Kind::Reg);
+        CHECK(entry.abi.this_loc.reg == abi::Reg::ECX);
+        CHECK(!entry.abi.this_unused);
+        const LeafCodegenResult result =
+            expect_ok_v2_this("V2 this target sequence", entry, target, kEa);
+        CHECK(result.symbol == "age::engine::generated::lift_fn_3_00401000");
+        CHECK(result.declaration ==
+              "u32 lift_fn_3_00401000(std::uint8_t* base, u32 this_ptr, u32 "
+              "a0, u32 a1);");
+        CHECK(result.definition.find(
+                  "u32 lift_fn_3_00401000(std::uint8_t* base, u32 this_ptr, "
+                  "u32 a0, u32 a1) {") != std::string::npos);
+        CHECK(result.definition.find("    u32 r_ecx = this_ptr;\n") !=
+              std::string::npos);
+        CHECK(result.definition.find("    r_eax = a0;\n") !=
+              std::string::npos);
+        CHECK(result.definition.find("    r_edx = a1;\n") !=
+              std::string::npos);
+        CHECK(result.definition.find(
+                  "    age::engine::mem::wr32(base, (r_ecx + "
+                  "0x00000150u), r_eax);\n") != std::string::npos);
+        CHECK(result.definition.find(
+                  "    age::engine::mem::wr32(base, (r_ecx + "
+                  "0x00000154u), r_edx);\n") != std::string::npos);
+        CHECK(result.definition.find("std::uint8_t* base") !=
+              std::string::npos);
+        CHECK(result.definition.find("const std::uint8_t*") ==
+              std::string::npos);
+        CHECK(result.definition.find("age::engine::mem::wr32") !=
+              std::string::npos);
+        CHECK(result.definition.find("rd32") == std::string::npos);
+        CHECK(result.definition.find("rd8") == std::string::npos);
+        CHECK(result.definition.find("thiscall") != std::string::npos);
+        CHECK(result.definition.find("Callee cleanup") != std::string::npos);
+        CHECK(result.definition.find("this_ptr") != std::string::npos);
+        CHECK(result.definition.find("ebp") == std::string::npos);
+        CHECK(result.definition.find("esp") == std::string::npos);
+        CHECK(result.definition.find("f_cf") == std::string::npos);
+        CHECK(result.definition.find("f_zf") == std::string::npos);
+        CHECK(result.definition.find("if (") == std::string::npos);
+        CHECK(result.definition.find("goto") == std::string::npos);
+        const std::size_t return_pos = result.definition.find("return r_eax;");
+        CHECK(return_pos != std::string::npos);
+        CHECK(result.definition.find("return r_eax;", return_pos + 1) ==
+              std::string::npos);
+
+        // Determinism.
+        LeafCodegenResult second;
+        Diagnostic diagnostic;
+        const std::vector<u8> bytes(target);
+        CHECK(codegen::generate_v2_this_function(
+            entry, std::span<const u8>(bytes.data(), bytes.size()), kEa,
+            &second, &diagnostic));
+        CHECK(second.symbol == result.symbol);
+        CHECK(second.declaration == result.declaration);
+        CHECK(second.definition == result.definition);
+    }
+
+    // Negative: ABI writes must equal facts.exit_writes.
+    {
+        abi::GuestAbi abi = v2_this_abi();
+        abi.writes = abi::RegSet::of(abi::Reg::EAX)
+                         .with(abi::Reg::ECX)
+                         .with(abi::Reg::EDX);
+        const abi::FunctionEntry entry = make_entry(kEa, 25, abi);
+        expect_failure_v2_this("V2 this ABI writes mismatch", entry, target,
+                               kEa, kCodeAbi, std::nullopt, "writes");
+    }
+    // Negative: this must be a live ECX register parameter, not unused and
+    // not a stack parameter / another register.
+    {
+        abi::GuestAbi abi = v2_this_abi();
+        abi.this_unused = true;
+        abi.this_loc = abi::Location{};
+        const abi::FunctionEntry entry = make_entry(kEa, 25, abi);
+        expect_failure_v2_this("V2 this rejects this_unused", entry, target,
+                               kEa, kCodeAbi, std::nullopt, "this_loc");
+    }
+    {
+        abi::GuestAbi abi = v2_this_abi();
+        abi.this_loc.reg = abi::Reg::EDX;
+        const abi::FunctionEntry entry = make_entry(kEa, 25, abi);
+        expect_failure_v2_this("V2 this rejects EDX this", entry, target, kEa,
+                               kCodeAbi, std::nullopt, "ECX");
+    }
+    {
+        abi::GuestAbi abi = v2_this_abi();
+        abi.this_loc.reg_width = 16;
+        const abi::FunctionEntry entry = make_entry(kEa, 25, abi);
+        expect_failure_v2_this("V2 this rejects 16-bit this", entry, target,
+                               kEa, kCodeAbi, std::nullopt, "ECX");
+    }
+    // Negative: cleanup must be Callee with ret_imm 8 and one return.
+    {
+        abi::GuestAbi abi = v2_this_abi();
+        abi.cleanup.owner = abi::CleanupOwner::Caller;
+        abi.cleanup.ret_imm_bytes = 0;
+        const abi::FunctionEntry entry = make_entry(kEa, 25, abi);
+        expect_failure_v2_this("V2 this rejects Caller cleanup", entry, target,
+                               kEa, kCodeAbi, std::nullopt, "Callee cleanup");
+    }
+    {
+        abi::GuestAbi abi = v2_this_abi();
+        abi.cleanup.ret_imm_bytes = 4;
+        const abi::FunctionEntry entry = make_entry(kEa, 25, abi);
+        expect_failure_v2_this("V2 this rejects ret_imm 4", entry, target, kEa,
+                               kCodeAbi, std::nullopt, "Callee cleanup");
+    }
+    {
+        abi::GuestAbi abi = v2_this_abi();
+        abi.cleanup.normal_ret_count = 2;
+        const abi::FunctionEntry entry = make_entry(kEa, 25, abi);
+        expect_failure_v2_this("V2 this rejects two returns", entry, target,
+                               kEa, kCodeAbi, std::nullopt, "normal_ret_count");
+    }
+    // Negative: ABI must declare the ECX this param plus two I32 stack params
+    // (params_count=3); a 2-param shape is the stdcall shape and is rejected.
+    {
+        abi::GuestAbi abi = v2_this_abi();
+        abi.params.resize(2);
+        abi.params_count = 2;
+        const abi::FunctionEntry entry = make_entry(kEa, 25, abi);
+        expect_failure_v2_this("V2 this rejects one stack param", entry, target,
+                               kEa, kCodeAbi, std::nullopt, "params_count=3");
+    }
+    // Negative: params[0] must actually be the this param (is_this=true and
+    // Register ECX), not merely this_loc.
+    {
+        abi::GuestAbi abi = v2_this_abi();
+        abi.params[0].is_this = false;
+        const abi::FunctionEntry entry = make_entry(kEa, 25, abi);
+        expect_failure_v2_this("V2 this rejects params[0] not this", entry,
+                               target, kEa, kCodeAbi, std::nullopt,
+                               "params[0] must be the ECX this");
+    }
+    {
+        abi::GuestAbi abi = v2_this_abi();
+        abi.params[0].loc.reg = abi::Reg::EDX;
+        const abi::FunctionEntry entry = make_entry(kEa, 25, abi);
+        expect_failure_v2_this("V2 this rejects params[0] non-ECX", entry,
+                               target, kEa, kCodeAbi, std::nullopt,
+                               "params[0] must be the ECX this");
+    }
+    // Negative: code ret_imm must agree with the ABI (ret 4 vs 8).
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 25, v2_this_abi());
+        expect_failure_v2_this(
+            "V2 this code ret 4", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x55, 0x0C, 0x89,
+             0x81, 0x50, 0x01, 0x00, 0x00, 0x89, 0x91, 0x54, 0x01, 0x00,
+             0x00, 0x5D, 0xC2, 0x04, 0x00},
+            kEa, kCodeForm, kEa + 22u, "ret_imm_bytes == 8");
+    }
+    // Negative: branch, call, unknown op, general read, EBX, missing ret.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 12, v2_this_abi());
+        expect_failure_v2_this(
+            "V2 this branch", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xEB, 0x00, 0x5D, 0xC2,
+             0x08, 0x00},
+            kEa, kCodeForm, kEa + 6u, "branches");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 12, v2_this_abi());
+        expect_failure_v2_this(
+            "V2 this call", entry,
+            {0x55, 0x8B, 0xEC, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x5D, 0xC2,
+             0x08, 0x00},
+            kEa, kCodeOpUnclassified, kEa + 3u);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 13, v2_this_abi());
+        expect_failure_v2_this(
+            "V2 this unknown op", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x0F, 0xAF, 0xC1, 0x5D, 0xC2,
+             0x08, 0x00},
+            kEa, kCodeOpUnclassified, kEa + 6u);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 12, v2_this_abi());
+        expect_failure_v2_this(
+            "V2 this general read", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x08, 0x5D, 0xC2,
+             0x08, 0x00},
+            kEa, kCodeForm, kEa + 6u, "general guest memory reads are rejected");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 9, v2_this_abi());
+        expect_failure_v2_this(
+            "V2 this EBX destination", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0xD8, 0x5D, 0xC2, 0x08, 0x00}, kEa,
+            kCodeForm, kEa + 3u);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 22, v2_this_abi());
+        expect_failure_v2_this(
+            "V2 this missing ret", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x55, 0x0C, 0x89,
+             0x81, 0x50, 0x01, 0x00, 0x00, 0x89, 0x91, 0x54, 0x01, 0x00,
+             0x00, 0x5D},
+            kEa, kCodeForm, std::nullopt, "no ret");
+    }
+    // Negative: the body must use ECX (this) as the store base and have two
+    // ECX-based stores; codegen re-runs the facts analyzer.
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 27, v2_this_abi());
+        expect_failure_v2_this(
+            "V2 this store base EDX", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0xC9, 0x8B, 0x45, 0x08, 0x8B, 0x55,
+             0x0C, 0x89, 0x82, 0x50, 0x01, 0x00, 0x00, 0x89, 0x92, 0x54,
+             0x01, 0x00, 0x00, 0x5D, 0xC2, 0x08, 0x00},
+            kEa, kCodeForm, std::nullopt, "ECX this pointer");
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 19, v2_this_abi());
+        expect_failure_v2_this(
+            "V2 this one store", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x55, 0x0C, 0x89,
+             0x81, 0x50, 0x01, 0x00, 0x00, 0x5D, 0xC2, 0x08, 0x00},
+            kEa, kCodeForm, std::nullopt,
+            "exactly two 32-bit general guest memory writes");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -3432,6 +3820,7 @@ int main() {
     test_v2_fp_codegen();
     test_v2_write_codegen();
     test_v2_write_read_codegen();
+    test_v2_this_codegen();
     test_div_helper();
 
     std::printf("leaf_codegen probe: checks=%d failures=%d\n", g_checks,
