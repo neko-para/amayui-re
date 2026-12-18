@@ -12,7 +12,10 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
+#include <span>
+#include <string>
 #include <vector>
 
 #include "abi/abi_model.h"
@@ -159,5 +162,106 @@ struct AbiShapeViolation {
 bool validate_abi_shape(const abi::FunctionEntry& entry,
                         const AbiShapeConstraints& constraints,
                         AbiShapeViolation* violation);
+
+// ---------------------------------------------------------------------------
+// P5 shared function semantics (design 03 §2.3.1-§2.3.2).
+//
+// These types/APIs are the scope-neutral body layer used by the generic CFG
+// path. They are not a new scope or capability profile: validate_instruction
+// is one closed table over decoded forms, and analyze_function builds the
+// shared Cfg plus machine facts. No EA/name/bytes/ABI-name selector is an
+// input; ABI inference consumes the resulting interface evidence separately.
+// ---------------------------------------------------------------------------
+
+// One register effect of an instruction. Gpr8 operands map to their parent
+// 32-bit GPR with a byte offset (0 = low 8 bits, 1 = high 8 bits) so the
+// analysis can track byte-granular definedness and parent-preserving writes.
+struct ValidatedRegEffect {
+    Gpr32 gpr = Gpr32::Eax;
+    u8 width_bits = 32;
+    u8 byte_offset = 0;
+    bool read = false;
+    bool write = false;
+};
+
+enum class ValidatedMemKind : u8 { StackArg, StackLocal, General };
+
+struct ValidatedMemAccess {
+    ValidatedMemKind kind = ValidatedMemKind::General;
+    u8 width_bits = 0;
+    bool has_base = false;
+    Gpr32 base = Gpr32::Eax;
+    bool has_index = false;
+    Gpr32 index = Gpr32::Eax;
+    u8 scale = 1;
+    std::int32_t disp = 0;
+    bool write = false;
+};
+
+struct ValidatedInsn {
+    DecodedInsn insn;
+    InsnRole role = InsnRole::Abort;
+    StructuralKind structure = StructuralKind::None;
+    FlagsFacts flags;
+    std::vector<ValidatedRegEffect> regs;
+    std::optional<ValidatedMemAccess> mem;
+};
+
+// One EBP-relative host-local slot fact (negative displacement from EBP).
+// Locals are host locals until the 05 FramePlan exists; nothing here makes a
+// guest stack access.
+struct LocalSlotFact {
+    std::int32_t ebp_disp = 0;
+    u8 width_bits = 32;
+};
+
+// Shared machine facts produced by analyze_function. ABI inference consumes
+// only the interface subset (entry_live_in, stack_arg_reads, saved_restored,
+// normal_returns, exit_writes, arg_address_taken); locals/memory/flags/CFG are
+// body facts and do not select an ABI.
+struct FunctionFacts {
+    StackBaseModel stack_base_model = StackBaseModel::Unknown;
+    bool frame_unknown = true;
+    abi::RegSet entry_live_in;
+    abi::RegSet exit_writes;
+    // Registers written on every normal return path (intersection). This is
+    // body return-definition evidence; ABI inference decides the return
+    // contract separately, so this is not used as an ABI selector here.
+    abi::RegSet return_defs;
+    std::vector<StackArgRead> stack_arg_reads;
+    std::vector<LocalSlotFact> local_slots;
+    std::vector<MemoryRead> memory_reads;
+    std::vector<MemoryWrite> memory_writes;
+    std::vector<SavedRestored> saved_restored;
+    std::vector<NormalReturn> normal_returns;
+    std::vector<BranchFact> branches;
+    std::vector<CfgBlockFact> cfg_blocks;
+    std::vector<guest_ea> arg_address_taken;
+    FlagsMask flags_read = 0;
+    FlagsMask flags_written = 0;
+    FlagsMask flags_undefined = 0;
+};
+
+struct FunctionAnalysis {
+    Cfg cfg;
+    std::vector<ValidatedInsn> insns;
+    FunctionFacts facts;
+};
+
+// Shared instruction closed table over the decoded IR. Accepts the forms the
+// shared CFG emitter implements: standard EBP frame structure, callee-saved
+// EBX/ESI/EDI push/pop, 32-bit value ops, 8-bit mov and cmp/test, EBP-relative
+// locals and stack-argument reads, general read-only memory including indexed
+// addressing, CF/ZF/SF/OF flag facts, direct branches and multi-return.
+// Unsupported forms produce gen.op_unclassified/gen.form_unsupported. No
+// scope/ABI name/capability profile is consulted. On false *out is untouched.
+bool validate_instruction(const DecodedInsn& insn, ValidatedInsn* out,
+                          Diagnostic* diagnostic, std::string module = {},
+                          std::optional<guest_ea> fn_ea = std::nullopt);
+
+// Build the shared CFG and machine facts for `code` starting at function_ea.
+// No ABI is inferred here. On false *out is untouched and *diagnostic filled.
+bool analyze_function(std::span<const u8> code, guest_ea function_ea,
+                      FunctionAnalysis* out, Diagnostic* diagnostic);
 
 }  // namespace age::engine::codegen

@@ -32,6 +32,7 @@
 // by branching on a scope, ABI name, function EA or capability profile.
 #pragma once
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -45,8 +46,11 @@
 
 namespace age::engine::codegen {
 
-// Condition flags the shared CFG emitter materializes from CFG liveness.
-inline constexpr FlagsMask kCfgMaterializableFlags = kFlagCf | kFlagZf;
+// Condition flags the shared CFG emitter materializes from CFG liveness. The
+// P5 generic body table adds SF/OF; the older scopes only read CF/ZF, so their
+// liveness plans stay exactly CF/ZF and their generated text is unchanged.
+inline constexpr FlagsMask kCfgMaterializableFlags =
+    kFlagCf | kFlagZf | kFlagSf | kFlagOf;
 
 // Backward CF/ZF liveness over a validated CFG. `live_after[i]` is the set
 // of CF/ZF bits the successors/next instructions consume before redefining
@@ -89,6 +93,14 @@ struct CfgEmitError {
     u32 abi_ret_imm = 0;
 };
 
+// One host-local EBP-relative slot (negative displacement). Locals stay host
+// u32 locals; no guest stack access is emitted. This is the same shared
+// semantic data for every CFG function, not a scope/capability selector.
+struct CfgLocalSlot {
+    std::int32_t ebp_disp = 0;
+    u8 width_bits = 32;
+};
+
 // Output-representation data and literal legacy strings. None of these select
 // which instructions are accepted; the scope's classifier/facts own that.
 struct CfgEmitterConfig {
@@ -106,6 +118,8 @@ struct CfgEmitterConfig {
     // Callee-saved save slots available to push/pop, in declaration order.
     // Supplied from the scope's validated facts.
     std::vector<u8> saved_slot_registers;
+    // Host-local EBP-relative slots, in declaration order.
+    std::vector<CfgLocalSlot> local_slots;
 };
 
 class CfgEmitter {
@@ -131,6 +145,18 @@ private:
     void append_line(std::string line);
     std::string return_expression(CfgEmitErrorKind* failure) const;
 
+    // P5 shared subregister/host-local helpers.
+    bool reg8_parts(const Reg& reg, u8* parent, u8* byte_offset) const;
+    std::string reg8_read_expr(const Reg& reg) const;
+    void append_reg8_write(const Reg& reg, const std::string& value);
+    std::optional<std::size_t> local_for_disp(std::int32_t disp) const;
+    std::string local_var(std::int32_t disp) const;
+    std::string local_read_expr(std::int32_t disp, u8 width_bits) const;
+    void append_local_write(std::int32_t disp, u8 width_bits,
+                            const std::string& value);
+    bool is_local_mem(const Operand& operand, std::int32_t* disp) const;
+    bool is_general_mem_read(const Operand& operand) const;
+
     bool emit_insn(const CfgInsn& entry, FlagsMask needed,
                    CfgEmitError* error);
     bool emit_return(const CfgInsn& entry, CfgEmitError* error);
@@ -140,6 +166,8 @@ private:
     bool emit_movzx(const CfgInsn& entry, CfgEmitError* error);
     bool emit_binary(const CfgInsn& entry, FlagsMask needed,
                      CfgEmitError* error);
+    bool emit_sbb(const CfgInsn& entry, FlagsMask needed,
+                  CfgEmitError* error);
     bool emit_shift(const CfgInsn& entry, FlagsMask needed,
                     CfgEmitError* error);
     bool emit_inc(const CfgInsn& entry, FlagsMask needed,

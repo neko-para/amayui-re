@@ -236,6 +236,12 @@ struct MemoryWrite {
     abi::Reg base = abi::Reg::NONE;
     u32 disp = 0;
     u8 width_bits = 0;
+    // P5 shared index addressing facts: false/NONE/1 for the older fixed
+    // [base+disp] scopes. When true, the effective address is
+    // base + index*scale + disp with u32-wrapping arithmetic.
+    bool has_index = false;
+    abi::Reg index = abi::Reg::NONE;
+    u8 scale = 1;
 
     friend bool operator==(const MemoryWrite&, const MemoryWrite&) = default;
 };
@@ -252,6 +258,12 @@ struct MemoryRead {
     abi::Reg base = abi::Reg::NONE;
     u32 disp = 0;
     u8 width_bits = 0;
+    // P5 shared index addressing facts: false/NONE/1 for the older fixed
+    // [base+disp] scopes. When true, the effective address is
+    // base + index*scale + disp with u32-wrapping arithmetic.
+    bool has_index = false;
+    abi::Reg index = abi::Reg::NONE;
+    u8 scale = 1;
 
     friend bool operator==(const MemoryRead&, const MemoryRead&) = default;
 };

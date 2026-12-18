@@ -180,6 +180,12 @@ struct AbiInferenceCheck {
     Reg required_base = Reg::NONE;
     bool require_non_none_base = false;
     u8 width_bits = 32;
+
+    // SavedRestoredValid: the legacy wrappers accept the two ESI/EDI slots
+    // with at most two entries. The shared policy can widen this to the x86
+    // callee-saved set EBX/ESI/EDI and max_saved_count 3. Data only.
+    RegSet saved_allowed = RegSet::of(Reg::ESI).with(Reg::EDI);
+    u8 max_saved_count = 2;
 };
 
 // Data policy for infer_guest_abi. `checks` are evaluated in order and the
@@ -210,6 +216,17 @@ struct AbiInferenceError {
 [[nodiscard]] bool infer_guest_abi(const AbiEvidence& evidence,
                                    const AbiInferencePolicy& policy,
                                    GuestAbi* out, AbiInferenceError* error);
+
+// Shared policy data for the generic EBP-frame CFG path (P5). It performs no
+// per-target count/slot/return-immediate assertions: stack parameters, the
+// cleanup ret_imm/normal_ret_count/unique_ret and writes are all derived from
+// AbiEvidence by infer_guest_abi. The checks only state generic interface
+// invariants: a known EBP frame, ECX role according to the caller's interface
+// evidence, plain 32-bit stack-argument reads, no address-taken arguments,
+// no tail-jump return, EAX in the exit-write set (I32/EAX return contract),
+// and saved/restored callee-saved registers from the EBX/ESI/EDI set. There is
+// no scope, ABI name, function EA or byte selector here.
+[[nodiscard]] AbiInferencePolicy make_shared_cfg_abi_policy(EcxRole ecx_role);
 
 // Infer the minimal leaf GuestAbi (the first vertical slice's minimal ABI
 // shape) from 03's straight-line leaf AbiFacts.

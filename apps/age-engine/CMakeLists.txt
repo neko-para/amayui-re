@@ -31,7 +31,8 @@ else()
     message(STATUS "age-engine: real AGE asset not found at ${AGE_ENGINE_REAL_AGE_PATH}; "
                    "skipping the probe-only real V1/V2/V2-memory/V2-getter/"
                    "V3-compare/V2-flag-compare/V2-I64/V2-shift/V2-FP/"
-                   "V2-write/V2-stdcall/V2-thiscall/V2-fastcall/V2-bitlength "
+                   "V2-write/V2-stdcall/V2-thiscall/V2-fastcall/V2-bitlength/"
+                   "P5-thiscall-search "
                    "generator/target/CTest targets and the real-AGE image-map "
                    "probe/"
                    "target/CTest")
@@ -262,6 +263,19 @@ add_executable(age_engine_leaf_codegen_probe
 )
 target_link_libraries(age_engine_leaf_codegen_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_leaf_codegen_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# P5 shared-body flag negative fixtures (pure; no asset). Two cases:
+#   shift  : cmp ecx,ecx; shr eax,1; jl   -> SF/OF undefined after the shift
+#   subesp : cmp ecx,ecx; sub esp,8; jl   -> structural sub esp does not
+#            materialize guest flags, so the previous flags cannot cross it
+# Both must be rejected by the shared validator/dataflow. Links age_engine_gen.
+add_executable(age_engine_v5_shared_semantics_probe
+    tests/v5_shared_semantics_probe.cpp
+)
+target_link_libraries(age_engine_v5_shared_semantics_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_v5_shared_semantics_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1084,6 +1098,57 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     set_target_properties(age_engine_v2_real_bitlength_probe PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
+
+    # P5 real-AGE thiscall string-search probe: targets the parent-selected
+    # real function EA 0x476970 (not Entry/Export; thunk 0x4769F0 is seed
+    # evidence only). The pipeline uses the shared P5 body/ABI layer:
+    # analyze_function -> AbiEvidence + make_shared_cfg_abi_policy ->
+    # infer_guest_abi -> FunctionTable -> lower_guest_abi -> CfgEmitter. It
+    # writes only v5_thiscall_search_leaf.{h,cpp} under
+    # ${CMAKE_BINARY_DIR}/gen/v5_thiscall_search. The host signature is
+    # u32 lift_fn_1_00476970(std::uint8_t* base, u32 this_ptr, u32 a0).
+    add_executable(age_engine_v5_real_thiscall_search_probe_gen
+        tools/v5_real_thiscall_search_probe_generator.cpp
+    )
+    target_link_libraries(age_engine_v5_real_thiscall_search_probe_gen PRIVATE age_engine_gen)
+    set_target_properties(age_engine_v5_real_thiscall_search_probe_gen PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    set(AGE_ENGINE_V5_THISCALL_SEARCH_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v5_thiscall_search")
+    set(AGE_ENGINE_V5_THISCALL_SEARCH_HEADER "${AGE_ENGINE_V5_THISCALL_SEARCH_GEN_DIR}/v5_thiscall_search_leaf.h")
+    set(AGE_ENGINE_V5_THISCALL_SEARCH_SOURCE "${AGE_ENGINE_V5_THISCALL_SEARCH_GEN_DIR}/v5_thiscall_search_leaf.cpp")
+    add_custom_command(
+        OUTPUT "${AGE_ENGINE_V5_THISCALL_SEARCH_HEADER}" "${AGE_ENGINE_V5_THISCALL_SEARCH_SOURCE}"
+        COMMAND $<TARGET_FILE:age_engine_v5_real_thiscall_search_probe_gen>
+                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V5_THISCALL_SEARCH_GEN_DIR}"
+        DEPENDS age_engine_v5_real_thiscall_search_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
+        COMMENT "Generating real-AGE P5 thiscall string-search probe header/source"
+        VERBATIM
+    )
+    add_custom_target(age_engine_v5_real_thiscall_search_probe_gen_files
+        DEPENDS "${AGE_ENGINE_V5_THISCALL_SEARCH_HEADER}" "${AGE_ENGINE_V5_THISCALL_SEARCH_SOURCE}"
+    )
+
+    # Host-compiled real-AGE P5 probe: compiles the generated source,
+    # initializes the 04 Arena, commits a real guest page, caches the mutable
+    # arena base locally, prepares object/table/string data (host test setup
+    # only) and calls lift_fn_1_00476970(base, this_ptr, a0). It links
+    # age_engine_core (Arena); it does not link age_engine_gen or Zydis.
+    add_executable(age_engine_v5_real_thiscall_search_probe
+        tests/v5_real_thiscall_search_probe.cpp
+        "${AGE_ENGINE_V5_THISCALL_SEARCH_HEADER}"
+        "${AGE_ENGINE_V5_THISCALL_SEARCH_SOURCE}"
+    )
+    add_dependencies(age_engine_v5_real_thiscall_search_probe age_engine_v5_real_thiscall_search_probe_gen_files)
+    target_include_directories(age_engine_v5_real_thiscall_search_probe PRIVATE
+        "${AGE_ENGINE_V5_THISCALL_SEARCH_GEN_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_link_libraries(age_engine_v5_real_thiscall_search_probe PRIVATE age_engine_core)
+    set_target_properties(age_engine_v5_real_thiscall_search_probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
 endif()
 
 set(AGE_ENGINE_V1_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v1")
@@ -1184,6 +1249,10 @@ add_test(NAME age-engine-abi-inference COMMAND $<TARGET_FILE:age_engine_abi_infe
 add_test(NAME age-engine-codegen-decode COMMAND $<TARGET_FILE:age_engine_codegen_probe>)
 add_test(NAME age-engine-codegen-facts COMMAND $<TARGET_FILE:age_engine_codegen_facts_probe>)
 add_test(NAME age-engine-leaf-codegen COMMAND $<TARGET_FILE:age_engine_leaf_codegen_probe>)
+add_test(NAME age-engine-v5-shift-undefined-flags
+         COMMAND $<TARGET_FILE:age_engine_v5_shared_semantics_probe> shift)
+add_test(NAME age-engine-v5-subesp-undefined-flags
+         COMMAND $<TARGET_FILE:age_engine_v5_shared_semantics_probe> subesp)
 add_test(NAME age-engine-v3-cfg-facts COMMAND $<TARGET_FILE:age_engine_v3_cfg_facts_probe>)
 add_test(NAME age-engine-v3-cfg-codegen COMMAND $<TARGET_FILE:age_engine_v3_cfg_codegen_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
@@ -1205,6 +1274,7 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-v2-real-thiscall COMMAND $<TARGET_FILE:age_engine_v2_real_thiscall_probe>)
     add_test(NAME age-engine-v2-real-fastcall COMMAND $<TARGET_FILE:age_engine_v2_real_fastcall_probe>)
     add_test(NAME age-engine-v2-real-bitlength COMMAND $<TARGET_FILE:age_engine_v2_real_bitlength_probe>)
+    add_test(NAME age-engine-v5-real-thiscall-search COMMAND $<TARGET_FILE:age_engine_v5_real_thiscall_search_probe>)
     add_test(NAME age-engine-image-map-real
              COMMAND $<TARGET_FILE:age_engine_image_map_real_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")

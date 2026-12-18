@@ -1,8 +1,18 @@
 // Shared whole-function constraints over a built CFG / AbiFacts.
 #include "codegen/validator.h"
 
+#include <algorithm>
+#include <array>
 #include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <optional>
+#include <string>
+#include <utility>
 #include <vector>
+
+#include "codegen/emit_util.h"
 
 namespace age::engine::codegen {
 namespace {
@@ -234,6 +244,1585 @@ bool validate_abi_shape(const abi::FunctionEntry& entry,
     if (violation != nullptr) {
         *violation = result;
     }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// P5 shared function semantics.
+// ---------------------------------------------------------------------------
+
+namespace {
+
+constexpr const char* kSharedUndefValueUse = "gen.undef_value_use";
+constexpr FlagsMask kSharedTrackedFlags =
+    kFlagCf | kFlagZf | kFlagSf | kFlagOf;
+
+std::string shared_format_ea(guest_ea ea) {
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "0x%08x", static_cast<unsigned>(ea));
+    return buffer;
+}
+
+const char* shared_gpr_name(u8 index) {
+    static constexpr const char* kNames[8] = {
+        "EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI",
+    };
+    return index < 8 ? kNames[index] : "?";
+}
+
+Diagnostic shared_diagnostic(const DecodedInsn& insn, const char* code,
+                             std::string reason, std::string module,
+                             std::optional<guest_ea> fn_ea) {
+    Diagnostic diagnostic;
+    diagnostic.schema_version = 1;
+    diagnostic.phase = "analyze";
+    diagnostic.code = code;
+    diagnostic.severity = "error";
+    diagnostic.module = std::move(module);
+    diagnostic.fn_ea = fn_ea.value_or(0);
+    diagnostic.insn_ea = insn.ea;
+    if (!insn.mnemonic.empty()) {
+        diagnostic.mnemonic = insn.mnemonic;
+    }
+    diagnostic.form = insn.mnemonic.empty() ? std::string("form")
+                                            : insn.mnemonic;
+    diagnostic.reason =
+        "[" + shared_format_ea(insn.ea) + "] " + std::move(reason);
+    return diagnostic;
+}
+
+bool shared_fail(Diagnostic* diagnostic, Diagnostic value) {
+    if (diagnostic != nullptr) {
+        *diagnostic = std::move(value);
+    }
+    return false;
+}
+
+Diagnostic shared_function_diagnostic(const char* code, std::string form,
+                                      std::string reason, guest_ea fn_ea) {
+    Diagnostic diagnostic;
+    diagnostic.schema_version = 1;
+    diagnostic.phase = "analyze";
+    diagnostic.code = code;
+    diagnostic.severity = "error";
+    diagnostic.fn_ea = fn_ea;
+    diagnostic.form = std::move(form);
+    diagnostic.reason = std::move(reason);
+    return diagnostic;
+}
+
+bool shared_has_prefix(const DecodedInsn& insn) {
+    return insn.legacy_prefix_count != 0 || insn.lock || insn.rep != 0 ||
+           insn.seg_override != SegOverride::None ||
+           insn.operand_size_override || insn.address_size_override ||
+           insn.has_other_prefix;
+}
+
+bool shared_is_esp(const Reg& reg) {
+    return reg.cls == RegClass::Gpr32 &&
+           reg.index == static_cast<u8>(Gpr32::Esp);
+}
+
+bool shared_is_ebp(const Reg& reg) {
+    return reg.cls == RegClass::Gpr32 &&
+           reg.index == static_cast<u8>(Gpr32::Ebp);
+}
+
+bool shared_is_gpr32(const Operand& op, u8* index = nullptr) {
+    if (op.kind != OperandKind::Reg || op.reg.cls != RegClass::Gpr32 ||
+        op.reg.index >= 8 || op.width_bits != 32) {
+        return false;
+    }
+    if (index != nullptr) {
+        *index = op.reg.index;
+    }
+    return true;
+}
+
+bool shared_is_nonframe_gpr32(const Operand& op, u8* index = nullptr) {
+    if (!shared_is_gpr32(op, index)) {
+        return false;
+    }
+    return !shared_is_esp(op.reg) && !shared_is_ebp(op.reg);
+}
+
+bool shared_is_gpr8(const Operand& op, u8* parent = nullptr,
+                    u8* byte_offset = nullptr) {
+    if (op.kind != OperandKind::Reg || op.reg.cls != RegClass::Gpr8 ||
+        op.reg.index >= 8 || op.width_bits != 8) {
+        return false;
+    }
+    const u8 index = op.reg.index;
+    if (index < 4) {
+        if (parent != nullptr) {
+            *parent = index;
+        }
+        if (byte_offset != nullptr) {
+            *byte_offset = 0;
+        }
+    } else {
+        if (parent != nullptr) {
+            *parent = static_cast<u8>(index - 4);
+        }
+        if (byte_offset != nullptr) {
+            *byte_offset = 1;
+        }
+    }
+    return true;
+}
+
+bool shared_is_callee_saved_index(u8 index) {
+    return index == static_cast<u8>(Gpr32::Ebx) ||
+           index == static_cast<u8>(Gpr32::Esi) ||
+           index == static_cast<u8>(Gpr32::Edi);
+}
+
+std::optional<abi::Reg> shared_abi_reg_for_gpr32(u8 index) {
+    switch (index) {
+        case static_cast<u8>(Gpr32::Eax): return abi::Reg::EAX;
+        case static_cast<u8>(Gpr32::Ecx): return abi::Reg::ECX;
+        case static_cast<u8>(Gpr32::Edx): return abi::Reg::EDX;
+        case static_cast<u8>(Gpr32::Ebx): return abi::Reg::EBX;
+        case static_cast<u8>(Gpr32::Esi): return abi::Reg::ESI;
+        case static_cast<u8>(Gpr32::Edi): return abi::Reg::EDI;
+        default: return std::nullopt;
+    }
+}
+
+bool shared_direct_branch_form(const DecodedInsn& insn) {
+    if (insn.operand_count != 1 || insn.branch != BranchKind::Direct ||
+        !insn.branch_target.has_value() ||
+        insn.operands[0].kind != OperandKind::Imm ||
+        !insn.operands[0].imm_relative ||
+        insn.operands[0].width_bits != 32 ||
+        !(insn.operands[0].imm_width_bits == 8 ||
+          insn.operands[0].imm_width_bits == 32)) {
+        return false;
+    }
+    return true;
+}
+
+FlagsMask shared_condition_reads(Cond cond, bool* supported) {
+    if (supported != nullptr) {
+        *supported = true;
+    }
+    switch (cond) {
+        case Cond::O:
+        case Cond::No:
+            return kFlagOf;
+        case Cond::B:
+        case Cond::Ae:
+            return kFlagCf;
+        case Cond::E:
+        case Cond::Ne:
+            return kFlagZf;
+        case Cond::Be:
+        case Cond::A:
+            return kFlagCf | kFlagZf;
+        case Cond::S:
+        case Cond::Ns:
+            return kFlagSf;
+        case Cond::L:
+        case Cond::Ge:
+            return kFlagSf | kFlagOf;
+        case Cond::Le:
+        case Cond::G:
+            return kFlagZf | kFlagSf | kFlagOf;
+        default:
+            if (supported != nullptr) {
+                *supported = false;
+            }
+            return 0;
+    }
+}
+
+bool shared_classify_memory(const Operand& op, ValidatedMemAccess* out,
+                            std::string* reason) {
+    if (op.kind != OperandKind::Mem) {
+        *reason = "expected a memory operand";
+        return false;
+    }
+    const MemOperand& mem = op.mem;
+    if (mem.address_width_bits != 32) {
+        *reason = "memory address width must be 32 bits";
+        return false;
+    }
+    if (op.width_bits != 8 && op.width_bits != 32) {
+        *reason = "only 8-bit and 32-bit memory operands are in the shared table";
+        return false;
+    }
+    if (!mem.has_base || mem.base.cls != RegClass::Gpr32 ||
+        mem.base.index >= 8) {
+        *reason = "memory operand needs a 32-bit base GPR";
+        return false;
+    }
+    const std::int64_t raw_disp = mem.has_disp ? mem.disp : 0;
+    if (raw_disp < static_cast<std::int64_t>(
+                       std::numeric_limits<std::int32_t>::min()) ||
+        raw_disp > static_cast<std::int64_t>(
+                       std::numeric_limits<std::int32_t>::max())) {
+        *reason = "memory displacement is outside the signed 32-bit range";
+        return false;
+    }
+    if (mem.has_index) {
+        if (mem.index.cls != RegClass::Gpr32 || mem.index.index >= 8) {
+            *reason = "memory index must be a 32-bit GPR";
+            return false;
+        }
+        if (mem.index.index == static_cast<u8>(Gpr32::Esp) ||
+            mem.index.index == static_cast<u8>(Gpr32::Ebp)) {
+            *reason = "ESP/EBP cannot be a memory index";
+            return false;
+        }
+        if (mem.scale != 1 && mem.scale != 2 && mem.scale != 4 &&
+            mem.scale != 8) {
+            *reason = "memory index scale must be 1/2/4/8";
+            return false;
+        }
+    }
+
+    ValidatedMemAccess access;
+    access.width_bits = op.width_bits;
+    access.has_base = true;
+    access.base = static_cast<Gpr32>(mem.base.index);
+    access.disp = static_cast<std::int32_t>(raw_disp);
+
+    if (mem.base.index == static_cast<u8>(Gpr32::Esp)) {
+        *reason = "ESP-relative memory is a guest stack form outside the "
+                  "shared body table (no 05 FramePlan)";
+        return false;
+    }
+    if (mem.base.index == static_cast<u8>(Gpr32::Ebp)) {
+        if (mem.has_index) {
+            *reason = "EBP-relative memory with an index is not a local or "
+                      "stack-argument form";
+            return false;
+        }
+        if (access.disp < 0) {
+            access.kind = ValidatedMemKind::StackLocal;
+            *out = access;
+            return true;
+        }
+        if (access.disp >= 8) {
+            if (access.width_bits != 32) {
+                *reason = "stack-argument reads must be 32-bit";
+                return false;
+            }
+            if (((access.disp - 8) % 4) != 0) {
+                *reason = "stack-argument displacement must be 4-byte aligned";
+                return false;
+            }
+            access.kind = ValidatedMemKind::StackArg;
+            *out = access;
+            return true;
+        }
+        *reason = "EBP-relative memory must be a local (disp < 0) or stack "
+                  "argument (disp >= 8)";
+        return false;
+    }
+
+    access.kind = ValidatedMemKind::General;
+    access.has_index = mem.has_index;
+    if (mem.has_index) {
+        access.index = static_cast<Gpr32>(mem.index.index);
+        access.scale = mem.scale;
+    }
+    *out = access;
+    return true;
+}
+
+void shared_add_effect(ValidatedInsn& result, Gpr32 gpr, u8 width_bits,
+                       u8 byte_offset, bool read, bool write) {
+    ValidatedRegEffect effect;
+    effect.gpr = gpr;
+    effect.width_bits = width_bits;
+    effect.byte_offset = byte_offset;
+    effect.read = read;
+    effect.write = write;
+    result.regs.push_back(effect);
+}
+
+bool shared_add_operand_effect(ValidatedInsn& result, const Operand& op,
+                               bool read, bool write) {
+    if (op.kind != OperandKind::Reg) {
+        return false;
+    }
+    if (op.reg.cls == RegClass::Gpr32 && op.reg.index < 8 &&
+        op.width_bits == 32) {
+        shared_add_effect(result, static_cast<Gpr32>(op.reg.index), 32, 0, read,
+                          write);
+        return true;
+    }
+    u8 parent = 0;
+    u8 byte_offset = 0;
+    if (shared_is_gpr8(op, &parent, &byte_offset)) {
+        shared_add_effect(result, static_cast<Gpr32>(parent), 8, byte_offset,
+                          read, write);
+        return true;
+    }
+    return false;
+}
+
+void shared_add_memory_effects(ValidatedInsn& result,
+                               const ValidatedMemAccess& access) {
+    if (access.kind != ValidatedMemKind::General) {
+        return;
+    }
+    if (access.has_base) {
+        shared_add_effect(result, access.base, 32, 0, true, false);
+    }
+    if (access.has_index) {
+        shared_add_effect(result, access.index, 32, 0, true, false);
+    }
+}
+
+bool shared_immediate_matches(const Operand& src, u8 width_bits) {
+    if (src.kind != OperandKind::Imm || src.imm_relative ||
+        src.width_bits != width_bits) {
+        return false;
+    }
+    if (width_bits == 32) {
+        return src.imm_width_bits == 8 || src.imm_width_bits == 32;
+    }
+    return src.imm_width_bits == width_bits;
+}
+
+bool shared_constant_result_binary(const DecodedInsn& insn,
+                                   const Operand& src) {
+    if (src.kind != OperandKind::Imm || src.width_bits != 32 ||
+        src.imm_relative) {
+        return false;
+    }
+    const u32 value = static_cast<u32>(src.imm);
+    if (insn.op == Op::Or) {
+        return value == 0xFFFFFFFFu;
+    }
+    if (insn.op == Op::And) {
+        return value == 0u;
+    }
+    return false;
+}
+
+u8 shared_local_mask(u8 width_bits) {
+    if (width_bits == 8) {
+        return 0x01u;
+    }
+    if (width_bits == 16) {
+        return 0x03u;
+    }
+    return 0x0Fu;
+}
+
+u8 shared_reg_mask(u8 width_bits, u8 byte_offset) {
+    const u8 mask = shared_local_mask(width_bits);
+    return static_cast<u8>((mask << byte_offset) & 0x0Fu);
+}
+
+ClassifyResult classify_shared_instruction(const DecodedInsn& insn,
+                                           std::string module,
+                                           std::optional<guest_ea> fn_ea) {
+    ValidatedInsn validated;
+    Diagnostic diagnostic;
+    ClassifyResult result;
+    if (!validate_instruction(insn, &validated, &diagnostic, std::move(module),
+                              fn_ea)) {
+        result.diagnostic = std::move(diagnostic);
+        return result;
+    }
+    result.facts = InsnFacts{validated.role, validated.structure,
+                             validated.flags};
+    return result;
+}
+
+}  // namespace
+
+bool validate_instruction(const DecodedInsn& insn, ValidatedInsn* out,
+                          Diagnostic* diagnostic, std::string module,
+                          std::optional<guest_ea> fn_ea) {
+    auto fail = [&](const char* code, std::string reason) {
+        return shared_fail(
+            diagnostic,
+            shared_diagnostic(insn, code, std::move(reason),
+                              std::move(module), fn_ea));
+    };
+    if (out == nullptr) {
+        return fail(kDiagCodeFormUnsupported,
+                    "validate_instruction requires a non-null output pointer");
+    }
+    if (insn.encoding != InstructionEncoding::Legacy) {
+        return fail(kDiagCodeFormUnsupported,
+                    "non-legacy instruction encoding is not in the shared "
+                    "body table");
+    }
+    if (shared_has_prefix(insn)) {
+        return fail(kDiagCodeFormUnsupported,
+                    "legacy prefixes are outside the shared body table");
+    }
+    if (insn.address_width_bits != 32 || insn.stack_width_bits != 32) {
+        return fail(kDiagCodeFormUnsupported,
+                    "the shared body table requires 32-bit guest address and "
+                    "stack widths");
+    }
+
+    ValidatedInsn result;
+    result.insn = insn;
+    auto direct = [&]() {
+        result.role = InsnRole::Direct;
+        result.structure = StructuralKind::None;
+    };
+    auto structural = [&](StructuralKind kind) {
+        result.role = InsnRole::Structural;
+        result.structure = kind;
+    };
+    auto record_memory = [&](const ValidatedMemAccess& access) {
+        result.mem = access;
+    };
+    auto read_register = [&](const Operand& op) {
+        return shared_add_operand_effect(result, op, true, false);
+    };
+    auto write_register = [&](const Operand& op) {
+        return shared_add_operand_effect(result, op, false, true);
+    };
+
+    auto handle_value_mov = [&]() -> bool {
+        if (insn.operand_count != 2) {
+            return fail(kDiagCodeFormUnsupported,
+                        "mov value forms need exactly two operands");
+        }
+        const Operand& dst = insn.operands[0];
+        const Operand& src = insn.operands[1];
+        if (dst.kind == OperandKind::Reg && dst.width_bits == 32 &&
+            shared_is_gpr32(dst)) {
+            if (shared_is_esp(dst.reg) || shared_is_ebp(dst.reg)) {
+                return fail(kDiagCodeFormUnsupported,
+                            "ESP/EBP cannot be a value-register destination");
+            }
+            if (src.kind == OperandKind::Reg) {
+                if (!shared_is_gpr32(src) ||
+                    shared_is_esp(src.reg) || shared_is_ebp(src.reg)) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "mov r32,r32 requires a non-frame 32-bit GPR "
+                                "source");
+                }
+                if (!read_register(src) || !write_register(dst)) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "unsupported mov r32 register operands");
+                }
+                return true;
+            }
+            if (src.kind == OperandKind::Imm) {
+                if (!shared_immediate_matches(src, 32)) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "mov r32,imm requires an 8/32-bit immediate "
+                                "normalized to 32 bits");
+                }
+                if (!write_register(dst)) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "unsupported mov r32 destination");
+                }
+                return true;
+            }
+            if (src.kind == OperandKind::Mem) {
+                if (src.width_bits != 32) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "mov r32 source memory must be 32-bit");
+                }
+                ValidatedMemAccess access;
+                std::string reason;
+                if (!shared_classify_memory(src, &access, &reason)) {
+                    return fail(kDiagCodeFormUnsupported, std::move(reason));
+                }
+                if (access.kind == ValidatedMemKind::StackArg &&
+                    access.width_bits != 32) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "stack-argument read must be 32-bit");
+                }
+                record_memory(access);
+                shared_add_memory_effects(result, access);
+                if (!write_register(dst)) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "unsupported mov r32 destination");
+                }
+                return true;
+            }
+            return fail(kDiagCodeFormUnsupported,
+                        "mov r32 source is outside the shared value table");
+        }
+
+        if (dst.kind == OperandKind::Reg && dst.width_bits == 8 &&
+            dst.reg.cls == RegClass::Gpr8) {
+            if (src.kind == OperandKind::Reg) {
+                if (src.reg.cls != RegClass::Gpr8) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "mov r8,r8 requires an 8-bit register source");
+                }
+                if (src.width_bits != 8) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "mov r8,r8 requires matching 8-bit widths");
+                }
+                if (!read_register(src) || !write_register(dst)) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "unsupported mov r8 register operands");
+                }
+                return true;
+            }
+            if (src.kind == OperandKind::Imm) {
+                if (!shared_immediate_matches(src, 8)) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "mov r8,imm requires an 8-bit immediate");
+                }
+                if (!write_register(dst)) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "unsupported mov r8 destination");
+                }
+                return true;
+            }
+            if (src.kind == OperandKind::Mem) {
+                if (src.width_bits != 8) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "mov r8 source memory must be 8-bit");
+                }
+                ValidatedMemAccess access;
+                std::string reason;
+                if (!shared_classify_memory(src, &access, &reason)) {
+                    return fail(kDiagCodeFormUnsupported, std::move(reason));
+                }
+                if (access.kind == ValidatedMemKind::StackArg) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "8-bit stack-argument reads are not in the "
+                                "shared table");
+                }
+                record_memory(access);
+                shared_add_memory_effects(result, access);
+                if (!write_register(dst)) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "unsupported mov r8 destination");
+                }
+                return true;
+            }
+            return fail(kDiagCodeFormUnsupported,
+                        "mov r8 source is outside the shared value table");
+        }
+
+        if (dst.kind == OperandKind::Mem) {
+            ValidatedMemAccess access;
+            std::string reason;
+            if (!shared_classify_memory(dst, &access, &reason)) {
+                return fail(kDiagCodeFormUnsupported, std::move(reason));
+            }
+            if (access.kind != ValidatedMemKind::StackLocal) {
+                return fail(kDiagCodeFormUnsupported,
+                            "only EBP-relative host-local slots are writable; "
+                            "general guest memory writes are outside the "
+                            "shared CFG body table");
+            }
+            access.write = true;
+            if (access.width_bits != 32 && access.width_bits != 8) {
+                return fail(kDiagCodeFormUnsupported,
+                            "host-local writes are 32-bit or 8-bit");
+            }
+            if (src.kind == OperandKind::Reg) {
+                if (access.width_bits == 32) {
+                    if (!shared_is_nonframe_gpr32(src)) {
+                        return fail(kDiagCodeFormUnsupported,
+                                    "mov [local],r32 requires a non-frame "
+                                    "32-bit GPR source");
+                    }
+                } else {
+                    if (src.reg.cls != RegClass::Gpr8 ||
+                        src.width_bits != 8) {
+                        return fail(kDiagCodeFormUnsupported,
+                                    "mov [local],r8 requires an 8-bit "
+                                    "register source");
+                    }
+                }
+                if (!read_register(src)) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "unsupported local write source");
+                }
+            } else if (src.kind == OperandKind::Imm) {
+                if (!shared_immediate_matches(src, access.width_bits)) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "mov [local],imm width does not match the "
+                                "local slot");
+                }
+            } else {
+                return fail(kDiagCodeFormUnsupported,
+                            "mov [local] source must be a register or "
+                            "immediate");
+            }
+            record_memory(access);
+            return true;
+        }
+
+        return fail(kDiagCodeFormUnsupported,
+                    "mov destination/source is outside the shared body table");
+    };
+
+    auto handle_binary = [&]() -> bool {
+        if (insn.operand_count != 2) {
+            return fail(kDiagCodeFormUnsupported,
+                        "binary value forms need exactly two operands");
+        }
+        const Operand& dst = insn.operands[0];
+        const Operand& src = insn.operands[1];
+        const bool compare_only =
+            insn.op == Op::Cmp || insn.op == Op::Test;
+        const bool zeroing =
+            !compare_only && detail::is_zeroing_idiom(insn, dst, src);
+
+        u8 width = 0;
+        if (dst.kind == OperandKind::Reg && dst.reg.cls == RegClass::Gpr32 &&
+            dst.width_bits == 32) {
+            if (shared_is_esp(dst.reg) || shared_is_ebp(dst.reg)) {
+                return fail(kDiagCodeFormUnsupported,
+                            "ESP/EBP cannot be a value-register destination");
+            }
+            width = 32;
+        } else if (dst.kind == OperandKind::Reg &&
+                   dst.reg.cls == RegClass::Gpr8 && dst.width_bits == 8) {
+            width = 8;
+        } else {
+            return fail(kDiagCodeFormUnsupported,
+                        "binary value destination must be a 32-bit GPR");
+        }
+
+        if (width == 8 && insn.op != Op::Cmp && insn.op != Op::Test) {
+            return fail(kDiagCodeFormUnsupported,
+                        "8-bit ALU forms are limited to cmp/test in the "
+                        "shared body table; 8-bit mov and subregister writes "
+                        "are supported through mov");
+        }
+        const FlagsMask written =
+            kFlagCf | kFlagZf | kFlagSf | kFlagOf;
+        if (zeroing) {
+            if (!write_register(dst)) {
+                return fail(kDiagCodeFormUnsupported,
+                            "unsupported zeroing destination");
+            }
+            result.flags.written = written;
+            return true;
+        }
+        const bool constant_result =
+            shared_constant_result_binary(insn, src);
+
+        if (!constant_result && !read_register(dst)) {
+            return fail(kDiagCodeFormUnsupported,
+                        "unsupported binary destination register");
+        }
+        if (src.kind == OperandKind::Reg) {
+            if (width == 32) {
+                if (!shared_is_gpr32(src) || shared_is_esp(src.reg) ||
+                    shared_is_ebp(src.reg)) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "binary r32 source must be a non-frame "
+                                "32-bit GPR");
+                }
+            } else {
+                if (src.reg.cls != RegClass::Gpr8 || src.width_bits != 8) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "binary r8 source must be an 8-bit register");
+                }
+            }
+            if (!read_register(src)) {
+                return fail(kDiagCodeFormUnsupported,
+                            "unsupported binary source register");
+            }
+        } else if (src.kind == OperandKind::Imm) {
+            if (!shared_immediate_matches(src, width)) {
+                return fail(kDiagCodeFormUnsupported,
+                            "binary immediate width does not match the "
+                            "destination");
+            }
+        } else if (src.kind == OperandKind::Mem) {
+            if (src.width_bits != width) {
+                return fail(kDiagCodeFormUnsupported,
+                            "binary memory operand width does not match the "
+                            "destination");
+            }
+            ValidatedMemAccess access;
+            std::string reason;
+            if (!shared_classify_memory(src, &access, &reason)) {
+                return fail(kDiagCodeFormUnsupported, std::move(reason));
+            }
+            if (access.kind == ValidatedMemKind::StackArg &&
+                access.width_bits != 32) {
+                return fail(kDiagCodeFormUnsupported,
+                            "stack-argument reads must be 32-bit");
+            }
+            record_memory(access);
+            shared_add_memory_effects(result, access);
+        } else {
+            return fail(kDiagCodeFormUnsupported,
+                        "binary source is outside the shared value table");
+        }
+
+        if (!compare_only) {
+            if (!write_register(dst)) {
+                return fail(kDiagCodeFormUnsupported,
+                            "unsupported binary destination register");
+            }
+        }
+        result.flags.written = written;
+        return true;
+    };
+
+    auto handle_sbb = [&]() -> bool {
+        if (insn.operand_count != 2) {
+            return fail(kDiagCodeFormUnsupported,
+                        "sbb needs exactly two operands");
+        }
+        const Operand& dst = insn.operands[0];
+        const Operand& src = insn.operands[1];
+        if (!shared_is_nonframe_gpr32(dst)) {
+            return fail(kDiagCodeFormUnsupported,
+                        "sbb destination must be a non-frame 32-bit GPR");
+        }
+        if (!read_register(dst)) {
+            return fail(kDiagCodeFormUnsupported,
+                        "unsupported sbb destination");
+        }
+        if (src.kind == OperandKind::Reg) {
+            if (!shared_is_nonframe_gpr32(src)) {
+                return fail(kDiagCodeFormUnsupported,
+                            "sbb r32 source must be a non-frame 32-bit GPR");
+            }
+            if (!read_register(src)) {
+                return fail(kDiagCodeFormUnsupported,
+                            "unsupported sbb source register");
+            }
+        } else if (src.kind == OperandKind::Imm) {
+            if (!shared_immediate_matches(src, 32)) {
+                return fail(kDiagCodeFormUnsupported,
+                            "sbb r32,imm requires an 8/32-bit immediate");
+            }
+        } else if (src.kind == OperandKind::Mem) {
+            if (src.width_bits != 32) {
+                return fail(kDiagCodeFormUnsupported,
+                            "sbb memory source must be 32-bit");
+            }
+            ValidatedMemAccess access;
+            std::string reason;
+            if (!shared_classify_memory(src, &access, &reason)) {
+                return fail(kDiagCodeFormUnsupported, std::move(reason));
+            }
+            record_memory(access);
+            shared_add_memory_effects(result, access);
+        } else {
+            return fail(kDiagCodeFormUnsupported,
+                        "sbb source is outside the shared value table");
+        }
+        if (!write_register(dst)) {
+            return fail(kDiagCodeFormUnsupported,
+                        "unsupported sbb destination register");
+        }
+        result.flags.read = kFlagCf;
+        result.flags.written = kFlagCf | kFlagZf | kFlagSf | kFlagOf;
+        return true;
+    };
+
+    auto handle_inc = [&]() -> bool {
+        if (insn.operand_count != 1 || !shared_is_nonframe_gpr32(insn.operands[0])) {
+            return fail(kDiagCodeFormUnsupported,
+                        "inc requires a non-frame 32-bit GPR operand");
+        }
+        if (!read_register(insn.operands[0]) ||
+            !write_register(insn.operands[0])) {
+            return fail(kDiagCodeFormUnsupported,
+                        "unsupported inc destination");
+        }
+        result.flags.written = kFlagZf | kFlagSf | kFlagOf;
+        return true;
+    };
+
+    auto handle_shift = [&]() -> bool {
+        if (insn.operand_count != 2 ||
+            !shared_is_nonframe_gpr32(insn.operands[0])) {
+            return fail(kDiagCodeFormUnsupported,
+                        "shift requires a non-frame 32-bit GPR destination and "
+                        "an immediate count");
+        }
+        const Operand& count = insn.operands[1];
+        if (count.kind != OperandKind::Imm || count.imm_relative ||
+            count.imm_width_bits != 8) {
+            return fail(kDiagCodeFormUnsupported,
+                        "shift count must be an 8-bit immediate");
+        }
+        if (!read_register(insn.operands[0]) ||
+            !write_register(insn.operands[0])) {
+            return fail(kDiagCodeFormUnsupported,
+                        "unsupported shift destination");
+        }
+        const u32 masked = static_cast<u32>(count.imm) & 0x1Fu;
+        if (masked != 0) {
+            result.flags.written = kFlagCf | kFlagZf;
+            // The shared emitter only materializes CF/ZF for shifts. SF/OF
+            // are therefore made undefined after a nonzero masked count so a
+            // later flag consumer cannot reuse a stale value.
+            result.flags.undefined = kFlagSf | kFlagOf;
+        }
+        return true;
+    };
+
+    switch (insn.op) {
+        case Op::Nop: {
+            if (insn.operand_count != 0 || insn.length != 1) {
+                return fail(kDiagCodeFormUnsupported,
+                            "only the single-byte nop is in the shared table");
+            }
+            direct();
+            break;
+        }
+        case Op::Push: {
+            if (insn.operand_count != 1 ||
+                !shared_is_gpr32(insn.operands[0])) {
+                return fail(kDiagCodeFormUnsupported,
+                            "push requires a 32-bit GPR operand");
+            }
+            const u8 index = insn.operands[0].reg.index;
+            if (index == static_cast<u8>(Gpr32::Ebp)) {
+                structural(StructuralKind::PushEbp);
+            } else if (shared_is_callee_saved_index(index)) {
+                structural(StructuralKind::PushCalleeSaved);
+            } else {
+                return fail(kDiagCodeFormUnsupported,
+                            "push is only supported for EBP and callee-saved "
+                            "EBX/ESI/EDI");
+            }
+            break;
+        }
+        case Op::Pop: {
+            if (insn.operand_count != 1 ||
+                !shared_is_gpr32(insn.operands[0])) {
+                return fail(kDiagCodeFormUnsupported,
+                            "pop requires a 32-bit GPR operand");
+            }
+            const u8 index = insn.operands[0].reg.index;
+            if (index == static_cast<u8>(Gpr32::Ebp)) {
+                structural(StructuralKind::PopEbp);
+            } else if (shared_is_callee_saved_index(index)) {
+                structural(StructuralKind::PopCalleeSaved);
+            } else {
+                return fail(kDiagCodeFormUnsupported,
+                            "pop is only supported for EBP and callee-saved "
+                            "EBX/ESI/EDI");
+            }
+            break;
+        }
+        case Op::Mov: {
+            if (insn.operand_count == 2 &&
+                shared_is_gpr32(insn.operands[0]) &&
+                insn.operands[0].reg.index ==
+                    static_cast<u8>(Gpr32::Ebp) &&
+                insn.operands[1].kind == OperandKind::Reg &&
+                shared_is_gpr32(insn.operands[1]) &&
+                insn.operands[1].reg.index ==
+                    static_cast<u8>(Gpr32::Esp)) {
+                structural(StructuralKind::SetFrameBase);
+                break;
+            }
+            if (insn.operand_count == 2 &&
+                shared_is_gpr32(insn.operands[0]) &&
+                insn.operands[0].reg.index ==
+                    static_cast<u8>(Gpr32::Esp) &&
+                insn.operands[1].kind == OperandKind::Reg &&
+                shared_is_gpr32(insn.operands[1]) &&
+                insn.operands[1].reg.index ==
+                    static_cast<u8>(Gpr32::Ebp)) {
+                structural(StructuralKind::RestoreStack);
+                break;
+            }
+            if (!handle_value_mov()) {
+                return false;
+            }
+            direct();
+            break;
+        }
+        case Op::Sub: {
+            if (insn.operand_count == 2 &&
+                shared_is_gpr32(insn.operands[0]) &&
+                insn.operands[0].reg.index ==
+                    static_cast<u8>(Gpr32::Esp) &&
+                shared_immediate_matches(insn.operands[1], 32)) {
+                structural(StructuralKind::SubEspImm);
+                // sub esp,imm writes guest arithmetic flags, but the shared
+                // CFG body emits no guest ESP value/flags for this structural
+                // marker. Mark the tracked flags undefined so a consumer
+                // cannot reuse the previous instruction's flags across it.
+                result.flags.undefined = kSharedTrackedFlags;
+                break;
+            }
+            if (!handle_binary()) {
+                return false;
+            }
+            direct();
+            break;
+        }
+        case Op::Add:
+        case Op::And:
+        case Op::Or:
+        case Op::Xor:
+        case Op::Cmp:
+        case Op::Test: {
+            if (!handle_binary()) {
+                return false;
+            }
+            direct();
+            break;
+        }
+        case Op::Sbb: {
+            if (!handle_sbb()) {
+                return false;
+            }
+            direct();
+            break;
+        }
+        case Op::Inc: {
+            if (!handle_inc()) {
+                return false;
+            }
+            direct();
+            break;
+        }
+        case Op::Sar:
+        case Op::Shr: {
+            if (!handle_shift()) {
+                return false;
+            }
+            direct();
+            break;
+        }
+        case Op::Jmp: {
+            if (!shared_direct_branch_form(insn)) {
+                return fail(kDiagCodeFormUnsupported,
+                            "only a direct in-function jmp is supported");
+            }
+            direct();
+            break;
+        }
+        case Op::Jcc: {
+            if (!shared_direct_branch_form(insn)) {
+                return fail(kDiagCodeFormUnsupported,
+                            "only a direct in-function jcc is supported");
+            }
+            bool supported = false;
+            const FlagsMask read = shared_condition_reads(insn.cond, &supported);
+            if (!supported) {
+                return fail(kDiagCodeFormUnsupported,
+                            "conditional branch condition is not in the "
+                            "shared CF/ZF/SF/OF table");
+            }
+            result.flags.read = read;
+            direct();
+            break;
+        }
+        case Op::Ret: {
+            if (insn.operand_count == 0) {
+                structural(StructuralKind::Ret);
+                break;
+            }
+            if (insn.operand_count == 1) {
+                const Operand& imm = insn.operands[0];
+                if (imm.kind != OperandKind::Imm || imm.width_bits != 16 ||
+                    imm.imm_width_bits != 16 || imm.imm_relative) {
+                    return fail(kDiagCodeFormUnsupported,
+                                "only ret and ret imm16 are supported");
+                }
+                structural(StructuralKind::RetImm);
+                break;
+            }
+            return fail(kDiagCodeFormUnsupported,
+                        "only ret and ret imm16 are supported");
+        }
+        case Op::Unclassified:
+            return fail(kDiagCodeOpUnclassified,
+                        "decoded instruction is not in the shared normalized "
+                        "op table");
+        default:
+            return fail(kDiagCodeFormUnsupported,
+                        "instruction form is outside the shared body table");
+    }
+
+    *out = std::move(result);
+    return true;
+}
+
+bool analyze_function(std::span<const u8> code, guest_ea function_ea,
+                      FunctionAnalysis* out, Diagnostic* diagnostic) {
+    auto fail_function = [&](const char* code_name, std::string form,
+                             std::string reason) {
+        return shared_fail(
+            diagnostic, shared_function_diagnostic(code_name, std::move(form),
+                                                   std::move(reason),
+                                                   function_ea));
+    };
+    if (out == nullptr) {
+        return fail_function(kDiagCodeFormUnsupported, "function_analysis",
+                             "analyze_function requires a non-null output "
+                             "pointer");
+    }
+    if (function_ea == 0) {
+        return fail_function(kDiagCodeFormUnsupported, "function_ea",
+                             "analyze_function requires a non-zero function "
+                             "EA; 0 is the reserved null guest_fn32");
+    }
+    if (code.empty()) {
+        return fail_function(kDiagCodeDecodeError, "decode_error",
+                             "empty guest code range produced no instruction");
+    }
+
+    FunctionAnalysis result;
+    static constexpr CfgDiagnosticForms kForms{
+        "gen_instruction", "gen_branch_target", "gen_branch_fallthrough",
+        "gen_terminator", "gen_unreachable"};
+    if (!build_cfg(code, function_ea, &classify_shared_instruction, kForms,
+                   &result.cfg, diagnostic)) {
+        return false;
+    }
+
+    result.insns.reserve(result.cfg.insns.size());
+    for (const CfgInsn& entry : result.cfg.insns) {
+        ValidatedInsn validated;
+        Diagnostic error;
+        if (!validate_instruction(entry.insn, &validated, &error, {},
+                                  function_ea)) {
+            if (diagnostic != nullptr) {
+                *diagnostic = std::move(error);
+            }
+            return false;
+        }
+        result.insns.push_back(std::move(validated));
+    }
+
+    if (result.insns.size() < 2 ||
+        result.insns[0].structure != StructuralKind::PushEbp ||
+        result.insns[1].structure != StructuralKind::SetFrameBase) {
+        return fail_function(kDiagCodeFormUnsupported, "frame_prologue",
+                             "the shared function table requires the standard "
+                             "EBP frame beginning with push ebp; mov ebp,esp");
+    }
+
+    std::vector<LocalSlotFact> local_slots;
+    auto find_local = [&](std::int32_t disp) -> std::optional<std::size_t> {
+        for (std::size_t i = 0; i < local_slots.size(); ++i) {
+            if (local_slots[i].ebp_disp == disp) {
+                return i;
+            }
+        }
+        return std::nullopt;
+    };
+    for (const ValidatedInsn& validated : result.insns) {
+        if (!validated.mem.has_value() ||
+            validated.mem->kind != ValidatedMemKind::StackLocal) {
+            continue;
+        }
+        const std::int32_t disp = validated.mem->disp;
+        const u8 width = validated.mem->width_bits;
+        const std::optional<std::size_t> existing = find_local(disp);
+        if (!existing.has_value()) {
+            LocalSlotFact fact;
+            fact.ebp_disp = disp;
+            fact.width_bits = width;
+            local_slots.push_back(fact);
+        } else if (width > local_slots[*existing].width_bits) {
+            local_slots[*existing].width_bits = width;
+        }
+    }
+
+    struct State {
+        std::array<u8, 8> defined{};
+        std::array<u8, 8> written{};
+        std::array<u8, 8> restored{};
+        std::vector<u8> saved;
+        bool frame_pushed = false;
+        bool frame_ready = false;
+        bool frame_popped = false;
+        FlagsMask flags_defined = 0;
+        std::vector<u8> local_defined;
+    };
+
+    auto same_state = [](const State& a, const State& b) {
+        return a.defined == b.defined && a.written == b.written &&
+               a.restored == b.restored && a.saved == b.saved &&
+               a.frame_pushed == b.frame_pushed &&
+               a.frame_ready == b.frame_ready &&
+               a.frame_popped == b.frame_popped &&
+               a.flags_defined == b.flags_defined &&
+               a.local_defined == b.local_defined;
+    };
+    auto meet_state = [](const State& a, const State& b, State* merged) {
+        if (a.frame_pushed != b.frame_pushed ||
+            a.frame_ready != b.frame_ready ||
+            a.frame_popped != b.frame_popped || a.saved != b.saved) {
+            return false;
+        }
+        State result_state;
+        for (std::size_t i = 0; i < 8; ++i) {
+            result_state.defined[i] =
+                static_cast<u8>(a.defined[i] & b.defined[i]);
+            result_state.written[i] =
+                static_cast<u8>(a.written[i] & b.written[i]);
+            result_state.restored[i] =
+                static_cast<u8>(a.restored[i] & b.restored[i]);
+        }
+        result_state.saved = a.saved;
+        result_state.frame_pushed = a.frame_pushed;
+        result_state.frame_ready = a.frame_ready;
+        result_state.frame_popped = a.frame_popped;
+        result_state.flags_defined = a.flags_defined & b.flags_defined;
+        result_state.local_defined.resize(a.local_defined.size());
+        for (std::size_t i = 0; i < a.local_defined.size(); ++i) {
+            result_state.local_defined[i] =
+                static_cast<u8>(a.local_defined[i] & b.local_defined[i]);
+        }
+        *merged = std::move(result_state);
+        return true;
+    };
+
+    auto process_block = [&](const CfgBlock& block, State state,
+                             std::array<bool, 8>* live_in,
+                             Diagnostic* error) -> std::optional<State> {
+        auto fail_at = [&](const ValidatedInsn& validated,
+                           const char* code_name, std::string reason) {
+            if (error != nullptr) {
+                *error = shared_diagnostic(validated.insn, code_name,
+                                           std::move(reason), {}, function_ea);
+            }
+            return std::nullopt;
+        };
+        for (std::size_t idx : block.insn_indices) {
+            const ValidatedInsn& validated = result.insns[idx];
+            const DecodedInsn& insn = validated.insn;
+            if (validated.role == InsnRole::Structural) {
+                switch (validated.structure) {
+                    case StructuralKind::PushEbp:
+                        if (state.frame_pushed || state.frame_ready ||
+                            state.frame_popped) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "push ebp appears outside the "
+                                           "standard frame prologue");
+                        }
+                        state.frame_pushed = true;
+                        break;
+                    case StructuralKind::SetFrameBase:
+                        if (!state.frame_pushed || state.frame_ready ||
+                            state.frame_popped) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "mov ebp,esp appears outside the "
+                                           "standard frame prologue");
+                        }
+                        state.frame_ready = true;
+                        break;
+                    case StructuralKind::SubEspImm:
+                        if (!state.frame_ready || state.frame_popped) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "sub esp,imm appears outside the "
+                                           "standard frame body");
+                        }
+                        break;
+                    case StructuralKind::PushCalleeSaved: {
+                        if (!state.frame_ready || state.frame_popped) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "callee-saved save appears outside "
+                                           "the standard frame body");
+                        }
+                        const u8 reg = insn.operands[0].reg.index;
+                        if (!shared_is_callee_saved_index(reg)) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "push is not a supported "
+                                           "callee-saved register");
+                        }
+                        if (state.restored[reg] != 0) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "callee-saved register is saved "
+                                           "again after its restore");
+                        }
+                        if (state.written[reg] != 0) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "callee-saved register is saved "
+                                           "after a write; the shared table "
+                                           "saves the incoming value first");
+                        }
+                        if (std::find(state.saved.begin(), state.saved.end(),
+                                      reg) != state.saved.end()) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "callee-saved register is saved "
+                                           "twice");
+                        }
+                        state.saved.push_back(reg);
+                        break;
+                    }
+                    case StructuralKind::PopCalleeSaved: {
+                        if (!state.frame_ready || state.frame_popped) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "callee-saved restore appears "
+                                           "outside the standard frame body");
+                        }
+                        const u8 reg = insn.operands[0].reg.index;
+                        if (!shared_is_callee_saved_index(reg)) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "pop is not a supported "
+                                           "callee-saved register");
+                        }
+                        if (state.saved.empty() ||
+                            state.saved.back() != reg) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "callee-saved restore does not "
+                                           "match the LIFO save order");
+                        }
+                        state.saved.pop_back();
+                        state.restored[reg] = 1;
+                        state.written[reg] = 1;
+                        state.defined[reg] = 0x0Fu;
+                        break;
+                    }
+                    case StructuralKind::RestoreStack:
+                        if (!state.frame_ready || state.frame_popped ||
+                            !state.saved.empty()) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "mov esp,ebp appears before all "
+                                           "callee-saved registers are "
+                                           "restored or outside the epilogue");
+                        }
+                        break;
+                    case StructuralKind::PopEbp:
+                        if (!state.frame_ready || state.frame_popped ||
+                            !state.saved.empty()) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "pop ebp appears before all "
+                                           "callee-saved registers are "
+                                           "restored or outside the epilogue");
+                        }
+                        state.frame_popped = true;
+                        break;
+                    case StructuralKind::Ret:
+                    case StructuralKind::RetImm:
+                        if (!state.frame_ready || !state.frame_popped) {
+                            return fail_at(validated, kDiagCodeFormUnsupported,
+                                           "ret appears outside the standard "
+                                           "pop ebp epilogue");
+                        }
+                        break;
+                    default:
+                        return fail_at(validated, kDiagCodeFormUnsupported,
+                                       "structural form is outside the shared "
+                                       "frame table");
+                }
+                state.flags_defined |=
+                    validated.flags.written & kSharedTrackedFlags;
+                state.flags_defined &=
+                    ~(validated.flags.undefined & kSharedTrackedFlags);
+                continue;
+            }
+            if (validated.role != InsnRole::Direct) {
+                return fail_at(validated, kDiagCodeFormUnsupported,
+                               "instruction role is outside the shared "
+                               "direct table");
+            }
+            if (!state.frame_ready || state.frame_popped) {
+                return fail_at(validated, kDiagCodeFormUnsupported,
+                               "instruction appears outside the standard EBP "
+                               "frame body");
+            }
+            if (insn.op == Op::Nop) {
+                continue;
+            }
+
+            const FlagsMask required =
+                validated.flags.read & kSharedTrackedFlags;
+            if ((required & ~state.flags_defined) != 0) {
+                return fail_at(validated, kSharedUndefValueUse,
+                               "instruction consumes a CF/ZF/SF/OF flag that "
+                               "is not must-defined on this path");
+            }
+
+            for (const ValidatedRegEffect& effect : validated.regs) {
+                const u8 index = static_cast<u8>(effect.gpr);
+                if (index >= 8) {
+                    return fail_at(validated, kDiagCodeFormUnsupported,
+                                   "register effect names an invalid GPR");
+                }
+                const u8 mask =
+                    shared_reg_mask(effect.width_bits, effect.byte_offset);
+                if (effect.read) {
+                    if (state.restored[index] != 0) {
+                        return fail_at(
+                            validated, kSharedUndefValueUse,
+                            "read of callee-saved register " +
+                                std::string(shared_gpr_name(index)) +
+                                " after its pop restore");
+                    }
+                    if (live_in != nullptr &&
+                        (state.defined[index] & mask) != mask) {
+                        (*live_in)[index] = true;
+                    }
+                }
+                if (effect.write) {
+                    if (state.restored[index] != 0) {
+                        return fail_at(
+                            validated, kDiagCodeFormUnsupported,
+                            "write to callee-saved register " +
+                                std::string(shared_gpr_name(index)) +
+                                " after its pop restore");
+                    }
+                    state.defined[index] =
+                        static_cast<u8>(state.defined[index] | mask);
+                    state.written[index] = 1;
+                }
+            }
+
+            if (validated.mem.has_value() &&
+                validated.mem->kind == ValidatedMemKind::StackLocal) {
+                const std::optional<std::size_t> local =
+                    find_local(validated.mem->disp);
+                if (!local.has_value()) {
+                    return fail_at(validated, kDiagCodeFormUnsupported,
+                                   "host-local slot was not collected");
+                }
+                const u8 mask = shared_local_mask(validated.mem->width_bits);
+                if (validated.mem->write) {
+                    state.local_defined[*local] = static_cast<u8>(
+                        state.local_defined[*local] | mask);
+                } else if ((state.local_defined[*local] & mask) != mask) {
+                    return fail_at(validated, kSharedUndefValueUse,
+                                   "host-local slot read before any write on "
+                                   "this path");
+                }
+            }
+
+            state.flags_defined |= validated.flags.written & kSharedTrackedFlags;
+            state.flags_defined &=
+                ~(validated.flags.undefined & kSharedTrackedFlags);
+        }
+        return state;
+    };
+
+    std::vector<std::optional<State>> in_states(result.cfg.blocks.size());
+    if (result.cfg.entry_block >= in_states.size()) {
+        return fail_function(kDiagCodeFormUnsupported, "cfg_entry",
+                             "CFG entry block is out of range");
+    }
+    State initial;
+    initial.local_defined.assign(local_slots.size(), 0);
+    in_states[result.cfg.entry_block] = initial;
+    std::vector<std::size_t> worklist{result.cfg.entry_block};
+    std::vector<bool> queued(result.cfg.blocks.size(), false);
+    queued[result.cfg.entry_block] = true;
+    std::size_t iterations = 0;
+    while (!worklist.empty()) {
+        if (++iterations > 100000) {
+            return fail_function(kDiagCodeFormUnsupported, "cfg_dataflow",
+                                 "shared CFG dataflow did not converge");
+        }
+        const std::size_t block_index = worklist.back();
+        worklist.pop_back();
+        queued[block_index] = false;
+        Diagnostic error;
+        const std::optional<State> out_state = process_block(
+            result.cfg.blocks[block_index], *in_states[block_index], nullptr,
+            &error);
+        if (!out_state.has_value()) {
+            if (diagnostic != nullptr) {
+                *diagnostic = std::move(error);
+            }
+            return false;
+        }
+        for (std::size_t successor : result.cfg.blocks[block_index].successors) {
+            if (!in_states[successor].has_value()) {
+                in_states[successor] = *out_state;
+                if (!queued[successor]) {
+                    queued[successor] = true;
+                    worklist.push_back(successor);
+                }
+            } else {
+                State merged;
+                if (!meet_state(*in_states[successor], *out_state, &merged)) {
+                    return fail_function(
+                        kDiagCodeFormUnsupported, "cfg_join",
+                        "CFG paths join with different frame/callee-saved "
+                        "state at " +
+                            shared_format_ea(
+                                result.cfg.blocks[successor].begin));
+                }
+                if (!same_state(merged, *in_states[successor])) {
+                    in_states[successor] = std::move(merged);
+                    if (!queued[successor]) {
+                        queued[successor] = true;
+                        worklist.push_back(successor);
+                    }
+                }
+            }
+        }
+    }
+
+    std::array<bool, 8> live_in{};
+    std::array<bool, 8> written_at_ret_union{};
+    std::array<bool, 8> written_at_ret_intersection{};
+    bool have_return = false;
+    for (std::size_t block_index = 0; block_index < result.cfg.blocks.size();
+         ++block_index) {
+        if (!in_states[block_index].has_value()) {
+            return fail_function(kDiagCodeFormUnsupported, "cfg_state",
+                                 "reachable block has no dataflow state at " +
+                                     shared_format_ea(
+                                         result.cfg.blocks[block_index].begin));
+        }
+        Diagnostic error;
+        const std::optional<State> out_state = process_block(
+            result.cfg.blocks[block_index], *in_states[block_index], &live_in,
+            &error);
+        if (!out_state.has_value()) {
+            if (diagnostic != nullptr) {
+                *diagnostic = std::move(error);
+            }
+            return false;
+        }
+        if (result.cfg.blocks[block_index].insn_indices.empty()) {
+            continue;
+        }
+        const std::size_t last_index =
+            result.cfg.blocks[block_index].insn_indices.back();
+        const StructuralKind structure = result.insns[last_index].structure;
+        if (structure != StructuralKind::Ret &&
+            structure != StructuralKind::RetImm) {
+            continue;
+        }
+        for (std::size_t i = 0; i < 8; ++i) {
+            if (out_state->written[i] == 0) {
+                continue;
+            }
+            written_at_ret_union[i] = true;
+            if (!have_return) {
+                written_at_ret_intersection[i] = true;
+            }
+        }
+        if (have_return) {
+            for (std::size_t i = 0; i < 8; ++i) {
+                written_at_ret_intersection[i] =
+                    static_cast<bool>(written_at_ret_intersection[i] &&
+                                      out_state->written[i] != 0);
+            }
+        }
+        have_return = true;
+    }
+    if (!have_return) {
+        return fail_function(kDiagCodeFormUnsupported, "normal_returns",
+                             "the shared function table requires at least "
+                             "one normal return");
+    }
+
+    FunctionFacts facts;
+    facts.local_slots = std::move(local_slots);
+    facts.stack_base_model = StackBaseModel::EbpFrame;
+    facts.frame_unknown = false;
+
+    for (const ValidatedInsn& validated : result.insns) {
+        if (validated.structure == StructuralKind::PushCalleeSaved) {
+            SavedRestored saved;
+            const u8 reg_index = validated.insn.operands[0].reg.index;
+            saved.reg =
+                shared_abi_reg_for_gpr32(reg_index).value_or(abi::Reg::NONE);
+            saved.save_ea = validated.insn.ea;
+            for (const ValidatedInsn& other : result.insns) {
+                if (other.structure == StructuralKind::PopCalleeSaved &&
+                    other.insn.operands[0].reg.index == reg_index) {
+                    saved.restore_eas.push_back(other.insn.ea);
+                }
+            }
+            facts.saved_restored.push_back(std::move(saved));
+        }
+        if (validated.mem.has_value()) {
+            if (validated.mem->kind == ValidatedMemKind::StackArg &&
+                !validated.mem->write) {
+                bool duplicate = false;
+                for (const StackArgRead& existing : facts.stack_arg_reads) {
+                    if (existing.ebp_relative &&
+                        existing.ebp_disp ==
+                            static_cast<u32>(validated.mem->disp) &&
+                        existing.width_bits == validated.mem->width_bits) {
+                        duplicate = true;
+                        break;
+                    }
+                }
+                if (!duplicate) {
+                    StackArgRead read;
+                    read.address = 0;
+                    read.width_bits = validated.mem->width_bits;
+                    read.written_before_read = false;
+                    read.byval_copy = false;
+                    read.object_field = false;
+                    read.ebp_relative = true;
+                    read.ebp_disp = static_cast<u32>(validated.mem->disp);
+                    facts.stack_arg_reads.push_back(read);
+                }
+            }
+            if (validated.mem->kind == ValidatedMemKind::General &&
+                !validated.mem->write) {
+                MemoryRead read;
+                read.ea = validated.insn.ea;
+                read.base = shared_abi_reg_for_gpr32(
+                                static_cast<u8>(validated.mem->base))
+                                .value_or(abi::Reg::NONE);
+                read.disp = static_cast<u32>(validated.mem->disp);
+                read.width_bits = validated.mem->width_bits;
+                read.has_index = validated.mem->has_index;
+                if (validated.mem->has_index) {
+                    read.index = shared_abi_reg_for_gpr32(
+                                     static_cast<u8>(validated.mem->index))
+                                     .value_or(abi::Reg::NONE);
+                    read.scale = validated.mem->scale;
+                }
+                facts.memory_reads.push_back(read);
+            }
+        }
+        facts.flags_read |= validated.flags.read;
+        facts.flags_written |= validated.flags.written;
+        facts.flags_undefined |= validated.flags.undefined;
+        if (validated.insn.op == Op::Jmp || validated.insn.op == Op::Jcc) {
+            BranchFact branch;
+            branch.ea = validated.insn.ea;
+            branch.target = validated.insn.branch_target.value_or(0);
+            branch.conditional = validated.insn.op == Op::Jcc;
+            branch.condition = validated.insn.cond;
+            facts.branches.push_back(branch);
+        }
+    }
+
+    for (const CfgBlock& block : result.cfg.blocks) {
+        CfgBlockFact block_fact;
+        block_fact.begin = block.begin;
+        block_fact.end = block.end;
+        for (std::size_t successor : block.successors) {
+            block_fact.successors.push_back(
+                result.cfg.blocks[successor].begin);
+        }
+        facts.cfg_blocks.push_back(std::move(block_fact));
+    }
+    facts.normal_returns = collect_normal_returns(result.cfg);
+
+    abi::RegSet saved_regs;
+    for (const SavedRestored& saved : facts.saved_restored) {
+        saved_regs.add(saved.reg);
+    }
+    for (std::size_t i = 0; i < 8; ++i) {
+        const std::optional<abi::Reg> reg =
+            shared_abi_reg_for_gpr32(static_cast<u8>(i));
+        if (!reg.has_value()) {
+            continue;
+        }
+        if (live_in[i]) {
+            facts.entry_live_in.add(*reg);
+        }
+        if (written_at_ret_union[i] && !saved_regs.contains(*reg)) {
+            facts.exit_writes.add(*reg);
+        }
+        if (written_at_ret_intersection[i] && !saved_regs.contains(*reg)) {
+            facts.return_defs.add(*reg);
+        }
+    }
+
+    result.facts = std::move(facts);
+    *out = std::move(result);
     return true;
 }
 

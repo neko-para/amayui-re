@@ -460,11 +460,12 @@ bool eval_check(const AbiInferenceCheck& check, const AbiEvidence& evidence,
             }
             return true;
         case Kind::SavedRestoredValid: {
-            Reg saved_regs[2] = {Reg::NONE, Reg::NONE};
-            std::size_t saved_count = 0;
+            std::vector<Reg> saved_regs;
+            saved_regs.reserve(evidence.saved_restored.size());
             for (const codegen::SavedRestored& saved :
                  evidence.saved_restored) {
-                if (saved.reg != Reg::ESI && saved.reg != Reg::EDI) {
+                if (saved.reg == Reg::NONE ||
+                    !check.saved_allowed.contains(saved.reg)) {
                     return fail_error(
                         error, "facts_saved_restored",
                         format_reason(message_or(check, 0)));
@@ -479,19 +480,19 @@ bool eval_check(const AbiInferenceCheck& check, const AbiEvidence& evidence,
                         error, "facts_saved_restored",
                         format_reason(message_or(check, 2)));
                 }
-                for (std::size_t i = 0; i < saved_count; ++i) {
-                    if (saved_regs[i] == saved.reg) {
+                for (Reg existing : saved_regs) {
+                    if (existing == saved.reg) {
                         return fail_error(
                             error, "facts_saved_restored",
                             format_reason(message_or(check, 3)));
                     }
                 }
-                if (saved_count >= 2) {
+                if (saved_regs.size() >= check.max_saved_count) {
                     return fail_error(
                         error, "facts_saved_restored",
                         format_reason(message_or(check, 4)));
                 }
-                saved_regs[saved_count++] = saved.reg;
+                saved_regs.push_back(saved.reg);
             }
             return true;
         }
@@ -961,6 +962,11 @@ bool infer_guest_abi(const AbiEvidence& evidence,
             return false;
         }
     }
+    if (evidence.normal_returns.empty()) {
+        return fail_error(error, "facts_normal_returns",
+                          "AbiEvidence.normal_returns is empty; an ABI "
+                          "requires at least one normal return");
+    }
 
     GuestAbi result;
     result.id = kUnknownAbi;  // FunctionTable assigns the real AbiId.
@@ -1036,6 +1042,22 @@ bool infer_guest_abi(const AbiEvidence& evidence,
             unique_ret = false;
         }
     }
+    if (!unique_ret) {
+        return fail_error(error, "facts_ret_imm_bytes",
+                          "AbiEvidence.normal_returns has conflicting ret imm "
+                          "values; cleanup metadata needs one unique ret imm");
+    }
+    const u32 stack_arg_bytes =
+        static_cast<u32>(stack_disps.size()) * 4u;
+    if (ret_imm != 0 && static_cast<u32>(ret_imm) != stack_arg_bytes) {
+        return fail_error(
+            error, "facts_ret_imm_bytes",
+            "Callee cleanup ret_imm " + std::to_string(ret_imm) +
+                " does not equal the stack-argument bytes " +
+                std::to_string(stack_arg_bytes) +
+                " (the ABI cleanup is derived from the inferred stack "
+                "parameters, not guessed)");
+    }
     result.cleanup.owner =
         ret_imm == 0 ? CleanupOwner::Caller : CleanupOwner::Callee;
     result.cleanup.ret_imm_bytes = ret_imm;
@@ -1046,6 +1068,52 @@ bool infer_guest_abi(const AbiEvidence& evidence,
 
     *out = std::move(result);
     return true;
+}
+
+AbiInferencePolicy make_shared_cfg_abi_policy(EcxRole ecx_role) {
+    AbiInferencePolicy policy;
+    policy.ret = i32_eax_return();
+    policy.ecx_role = ecx_role;
+    policy.checks = {
+        ck_frame_known("the generic CFG facts do not have a known EBP frame"),
+        ck_stack_base(codegen::StackBaseModel::EbpFrame,
+                      "the generic CFG facts are not the standard EBP frame"),
+        ecx_role == EcxRole::NotAParameter
+            ? ck_entry_empty("the generic CFG policy with no ECX parameter "
+                             "requires an empty entry live-in set")
+            : ck_entry_equals(
+                  RegSet::of(Reg::ECX),
+                  "the generic CFG policy with an ECX parameter requires "
+                  "entry_live_in == {ECX}"),
+        ck_arg_address_taken_empty(
+            "the generic CFG policy does not infer address-taken/arg-area "
+            "parameters"),
+        ck_stack_plain(
+            "AbiEvidence.stack_arg_reads contains a read that is not a plain "
+            "32-bit read-before-write EBP-relative stack argument"),
+        ck_normal_no_tail("AbiEvidence.normal_returns contains a tail jump; "
+                          "the generic CFG policy does not infer tail-jump/"
+                          "forwarder ABIs"),
+        ck_exit_contains(RegSet::of(Reg::EAX),
+                         "AbiEvidence.exit_writes does not contain EAX; the "
+                         "generic CFG policy uses the I32/EAX return "
+                         "contract"),
+        [&] {
+            AbiInferenceCheck saved = ck_saved_valid(
+                {"AbiEvidence.saved_restored contains a register outside "
+                 "the x86 callee-saved EBX/ESI/EDI set",
+                 kSavedNoRestoreReason, kSavedInExitWritesReason,
+                 kSavedDuplicateReason,
+                 "AbiEvidence.saved_restored contains more than the three "
+                 "callee-saved EBX/ESI/EDI registers"});
+            saved.saved_allowed = RegSet::of(Reg::EBX)
+                                      .with(Reg::ESI)
+                                      .with(Reg::EDI);
+            saved.max_saved_count = 3;
+            return saved;
+        }(),
+    };
+    return policy;
 }
 
 bool infer_leaf_abi_from_facts(const codegen::AbiFacts& facts,
