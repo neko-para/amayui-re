@@ -273,6 +273,24 @@ int main() {
         CHECK(d.code == "gen.abi_missing");
         CHECK(d.form.has_value() && d.form.value() == "facts_entry_live_in");
     }
+    // Multi-fault diagnostic order: each normal return is checked tail_jump
+    // first then ret_imm, so the earlier non-zero ret_imm (return 0) wins over
+    // the later tail_jump (return 1), matching the old per-return loop.
+    {
+        AbiFacts order_facts = target_facts;
+        CHECK(order_facts.normal_returns.size() == 2);
+        if (order_facts.normal_returns.size() == 2) {
+            order_facts.normal_returns[0].ret_imm_bytes = 4;
+            order_facts.normal_returns[1].tail_jump = true;
+            GuestAbi order_abi;
+            Diagnostic d;
+            CHECK(!age::engine::abi::infer_v3_cfg_abi_from_facts(
+                order_facts, 0x00401000u, &order_abi, &d));
+            CHECK(d.code == "gen.abi_missing");
+            CHECK(d.form.has_value() &&
+                  d.form.value() == "facts_ret_imm_bytes");
+        }
+    }
     CHECK(insert_fixture(&table, 0x00403000u, kLiveInBody.size(), target_abi));
     const FunctionEntry* livein_entry = table.find_by_ea(0x00403000u);
     CHECK(livein_entry != nullptr);

@@ -1,12 +1,19 @@
 // Module 02 slice 02-1: minimal leaf ABI inference for the first vertical
-// slice.
+// slice, plus the P3 generic ABI inference.
 //
-// See abi_inference.h for the closed precondition table, the inferred fields,
-// the diagnostics, and the failure/output semantics.
+// See abi_inference.h for the closed precondition table of each legacy entry
+// point, the inferred fields, the diagnostics, and the failure/output
+// semantics. All 12 legacy infer_* entry points below are behavior-preserving
+// wrappers over infer_guest_abi: the per-shape check order and diagnostic
+// prose live in static data policies; the derivation itself is one generic
+// function and contains no ABI-name/scope/capability branch.
 #include "abi/abi_inference.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace age::engine::abi {
 namespace {
@@ -36,170 +43,880 @@ bool fail(Diagnostic* diagnostic, Diagnostic value) {
     return false;
 }
 
-}  // namespace
+bool fail_error(AbiInferenceError* error, const char* form,
+                std::string reason) {
+    if (error != nullptr) {
+        error->form = form;
+        error->reason = std::move(reason);
+    }
+    return false;
+}
 
-bool infer_leaf_abi_from_facts(const codegen::AbiFacts& facts, guest_ea function_ea,
-                       GuestAbi* out, Diagnostic* diagnostic) {
-    if (out == nullptr) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        "abi_result",
-                        "infer_leaf_abi_from_facts requires a non-null output pointer",
-                        function_ea));
+void replace_all(std::string& text, const char* needle,
+                 const std::string& value) {
+    const std::string from(needle);
+    std::size_t pos = 0;
+    while ((pos = text.find(from, pos)) != std::string::npos) {
+        text.replace(pos, from.size(), value);
+        pos += value.size();
     }
-    if (function_ea == 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "function_ea",
-                "infer_leaf_abi_from_facts requires a non-zero function EA; 0 is the "
-                "reserved null guest_fn32",
-                function_ea));
-    }
-    if (facts.scope != codegen::AbiFactsScope::V1StraightLineLeaf) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_scope",
-                "AbiFacts.scope is not V1StraightLineLeaf; 02-1 only consumes "
-                "analyzed V1 straight-line leaf facts",
-                function_ea));
-    }
-    if (facts.frame_unknown) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_frame_unknown",
-                "AbiFacts.frame_unknown is true; the frame/parameter base is "
-                "not analyzed, so 02-1 does not guess parameters or an ABI",
-                function_ea));
-    }
-    if (facts.stack_base_model != codegen::StackBaseModel::NoStackAccess) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_base_model",
-                "AbiFacts.stack_base_model is not NoStackAccess; 02-1 only "
-                "infers ABIs for leaves with no stack access",
-                function_ea));
-    }
-    if (!facts.stack_arg_reads.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_arg_reads",
-                "AbiFacts.stack_arg_reads has " +
-                    std::to_string(facts.stack_arg_reads.size()) +
-                    " entr(y/ies); 02-1 does not infer stack parameters or "
-                    "arg-area layout",
-                function_ea));
-    }
-    if (!facts.arg_address_taken.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_arg_address_taken",
-                "AbiFacts.arg_address_taken has " +
-                    std::to_string(facts.arg_address_taken.size()) +
-                    " entr(y/ies); 02-1 does not infer address-taken/arg_area "
-                    "parameters",
-                function_ea));
-    }
-    if (facts.entry_live_in.mask() != 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_entry_live_in",
-                "AbiFacts.entry_live_in is non-empty; 02-1 does not infer "
-                "register parameters (ECX/EDX/etc.) and EBP is never a "
-                "parameter",
-                function_ea));
-    }
-    if (facts.normal_returns.size() != 1) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_normal_returns",
-                "AbiFacts.normal_returns has " +
-                    std::to_string(facts.normal_returns.size()) +
-                    " entr(y/ies); 02-1 requires exactly one normal return",
-                function_ea));
-    }
-    const codegen::NormalReturn& normal_return = facts.normal_returns[0];
-    if (normal_return.tail_jump) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_tail_jump",
-                "AbiFacts.normal_returns[0].tail_jump is true; 02-1 does not "
-                "infer tail-jump/forwarder ABIs",
-                function_ea));
-    }
-    if (normal_return.ret_imm_bytes != 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_ret_imm_bytes",
-                "AbiFacts.normal_returns[0].ret_imm_bytes is " +
-                    std::to_string(normal_return.ret_imm_bytes) +
-                    "; 02-1 has no stack_arg_bytes facts to cross-check "
-                    "callee-cleanup stack parameters (design 02 §2.4.3), so a "
-                    "non-zero ret imm is rejected rather than guessed as a "
-                    "Callee cleanup or a conflict",
-                function_ea));
-    }
-    if (!facts.exit_writes.contains(Reg::EAX)) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_exit_writes",
-                "AbiFacts.exit_writes does not contain EAX; 02-1 only infers "
-                "the slice's I32/EAX return and does not infer Void or other "
-                "return kinds",
-                function_ea));
-    }
+}
 
-    // All preconditions hold. Build the result locally and assign it only at
-    // the end so a failed call can never leave a half-built ABI behind.
-    GuestAbi result;
-    result.id = kUnknownAbi;  // FunctionTable assigns the real AbiId.
-    result.arg_area_mode = ArgAreaMode::Direct;
-    result.this_loc = Location{};
-    result.this_unused = true;
-    result.params_count = 0;
-    result.params.clear();
-    result.ret.kind = RetKind::I32;
-    result.ret.value_cls = AbiClass::I32;
-    result.ret.regs = RegSet::of(Reg::EAX);
-    result.ret.width_bits = 32;
-    // The ret_imm_bytes == 0 precondition above guarantees plain-ret Caller
-    // cleanup; non-zero ret imm was rejected instead of guessing Callee
-    // cleanup without stack_arg_bytes cross-check facts.
-    result.cleanup.owner = CleanupOwner::Caller;
-    result.cleanup.ret_imm_bytes = normal_return.ret_imm_bytes;
-    result.cleanup.unique_ret = true;
-    result.cleanup.normal_ret_count = 1;
-    result.writes = facts.exit_writes;
+// `reason` templates may contain {count} and {ret_imm}; all other text is
+// copied verbatim (the legacy prose).
+std::string format_reason(std::string text, std::size_t count = 0,
+                          unsigned ret_imm = 0) {
+    replace_all(text, "{count}", std::to_string(count));
+    replace_all(text, "{ret_imm}", std::to_string(ret_imm));
+    return text;
+}
 
-    *out = std::move(result);
+const std::string& message_or(const AbiInferenceCheck& check, std::size_t index) {
+    if (index < check.messages.size()) {
+        return check.messages[index];
+    }
+    return check.reason;
+}
+
+// --- generic check constructors (data only; no ABI-name branch) -----------
+
+AbiInferenceCheck ck_frame_known(std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::FrameKnown;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_stack_base(codegen::StackBaseModel model,
+                                std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::StackBaseModel;
+    check.stack_base_model = model;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_entry_empty(std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::EntryLiveInEmpty;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_entry_equals(RegSet regs, std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::EntryLiveInEquals;
+    check.regs = regs;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_arg_address_taken_empty(std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::ArgAddressTakenEmpty;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_stack_count(u16 min_count, u16 max_count,
+                                 std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::StackArgReadsCount;
+    check.min_count = min_count;
+    check.max_count = max_count;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_stack_plain(std::string reason,
+                                 bool allow_written_before_read = false,
+                                 bool require_disp = false, u16 disp = 0,
+                                 bool reject_duplicate_read_before_write = false,
+                                 std::string duplicate_reason = {}) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::StackArgPlainReads;
+    check.reason = std::move(reason);
+    check.allow_written_before_read = allow_written_before_read;
+    check.require_disp = require_disp;
+    check.disp = disp;
+    check.reject_duplicate_read_before_write =
+        reject_duplicate_read_before_write;
+    if (!duplicate_reason.empty()) {
+        check.messages.push_back(std::move(duplicate_reason));
+    }
+    return check;
+}
+
+AbiInferenceCheck ck_stack_slots(std::vector<std::vector<u16>> slot_sets,
+                                 std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::StackArgSlotSets;
+    check.slot_sets = std::move(slot_sets);
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_stack_rbr_at_least(u16 min_count, std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::StackArgReadBeforeWriteAtLeast;
+    check.min_count = min_count;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_normal_count(u16 min_count, u16 max_count,
+                                  std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::NormalReturnCount;
+    check.min_count = min_count;
+    check.max_count = max_count;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_normal_no_tail(std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::NormalReturnNoTailJump;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_normal_ret_imm(u16 ret_imm_bytes, std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::NormalReturnRetImm;
+    check.ret_imm_bytes = ret_imm_bytes;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_normal_shape(u16 ret_imm_bytes,
+                                  std::string tail_reason,
+                                  std::string ret_imm_reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::NormalReturnShape;
+    check.ret_imm_bytes = ret_imm_bytes;
+    check.reason = std::move(tail_reason);
+    check.messages.push_back(std::move(ret_imm_reason));
+    return check;
+}
+
+AbiInferenceCheck ck_exit_contains(RegSet regs, std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::ExitWritesContains;
+    check.regs = regs;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_exit_allowed(RegSet regs, std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::ExitWritesAllowedMask;
+    check.regs = regs;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_saved_empty(std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::SavedRestoredEmpty;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_saved_valid(std::vector<std::string> messages) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::SavedRestoredValid;
+    check.messages = std::move(messages);
+    return check;
+}
+
+AbiInferenceCheck ck_memory_reads_count(u16 min_count, u16 max_count,
+                                        std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::MemoryReadsCount;
+    check.min_count = min_count;
+    check.max_count = max_count;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_memory_reads_valid(u8 width_bits, std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::MemoryReadsValid;
+    check.width_bits = width_bits;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_memory_writes_count(u16 min_count, u16 max_count,
+                                         std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::MemoryWritesCount;
+    check.min_count = min_count;
+    check.max_count = max_count;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_memory_writes_valid(Reg required_base,
+                                         bool require_non_none_base,
+                                         u8 width_bits, std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::MemoryWritesValid;
+    check.required_base = required_base;
+    check.require_non_none_base = require_non_none_base;
+    check.width_bits = width_bits;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_memory_empty(std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::MemoryReadsWritesEmpty;
+    check.reason = std::move(reason);
+    return check;
+}
+
+AbiInferenceCheck ck_flags_read_zero(std::string reason) {
+    AbiInferenceCheck check;
+    check.kind = AbiInferenceCheck::Kind::FlagsReadZero;
+    check.reason = std::move(reason);
+    return check;
+}
+
+// Evaluate one policy constraint over the evidence. The constraint kind is
+// the only branch; no ABI name/scope/capability is consulted.
+bool eval_check(const AbiInferenceCheck& check, const AbiEvidence& evidence,
+                AbiInferenceError* error) {
+    using Kind = AbiInferenceCheck::Kind;
+    switch (check.kind) {
+        case Kind::FrameKnown:
+            if (!evidence.frame_known) {
+                return fail_error(error, "facts_frame_unknown",
+                                  format_reason(check.reason));
+            }
+            return true;
+        case Kind::StackBaseModel:
+            if (evidence.stack_base_model != check.stack_base_model) {
+                return fail_error(error, "facts_stack_base_model",
+                                  format_reason(check.reason));
+            }
+            return true;
+        case Kind::EntryLiveInEmpty:
+            if (evidence.entry_live_in.mask() != 0) {
+                return fail_error(error, "facts_entry_live_in",
+                                  format_reason(check.reason));
+            }
+            return true;
+        case Kind::EntryLiveInEquals:
+            if (!(evidence.entry_live_in == check.regs)) {
+                return fail_error(error, "facts_entry_live_in",
+                                  format_reason(check.reason));
+            }
+            return true;
+        case Kind::ArgAddressTakenEmpty:
+            if (!evidence.arg_address_taken.empty()) {
+                return fail_error(
+                    error, "facts_arg_address_taken",
+                    format_reason(check.reason,
+                                  evidence.arg_address_taken.size()));
+            }
+            return true;
+        case Kind::StackArgReadsCount:
+            if (evidence.stack_arg_reads.size() < check.min_count ||
+                evidence.stack_arg_reads.size() > check.max_count) {
+                return fail_error(
+                    error, "facts_stack_arg_reads",
+                    format_reason(check.reason,
+                                  evidence.stack_arg_reads.size()));
+            }
+            return true;
+        case Kind::StackArgPlainReads: {
+            bool saw_read_before_write = false;
+            for (const codegen::StackArgRead& read :
+                 evidence.stack_arg_reads) {
+                const bool plain =
+                    read.ebp_relative && !read.byval_copy &&
+                    !read.object_field && read.width_bits == 32 &&
+                    (check.allow_written_before_read ||
+                     !read.written_before_read) &&
+                    (!check.require_disp || read.ebp_disp == check.disp);
+                if (!plain) {
+                    return fail_error(error, "facts_stack_arg_slots",
+                                      format_reason(check.reason));
+                }
+                if (check.reject_duplicate_read_before_write &&
+                    !read.written_before_read) {
+                    if (saw_read_before_write) {
+                        return fail_error(
+                            error, "facts_stack_arg_slots",
+                            format_reason(message_or(check, 0)));
+                    }
+                    saw_read_before_write = true;
+                }
+            }
+            return true;
+        }
+        case Kind::StackArgSlotSets: {
+            std::vector<u16> disps;
+            disps.reserve(evidence.stack_arg_reads.size());
+            for (const codegen::StackArgRead& read :
+                 evidence.stack_arg_reads) {
+                disps.push_back(static_cast<u16>(read.ebp_disp));
+            }
+            std::sort(disps.begin(), disps.end());
+            bool matched = false;
+            for (const std::vector<u16>& accepted : check.slot_sets) {
+                if (disps == accepted) {
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                return fail_error(error, "facts_stack_arg_slots",
+                                  format_reason(check.reason));
+            }
+            return true;
+        }
+        case Kind::StackArgReadBeforeWriteAtLeast: {
+            std::size_t read_before_write = 0;
+            for (const codegen::StackArgRead& read :
+                 evidence.stack_arg_reads) {
+                if (!read.written_before_read) {
+                    ++read_before_write;
+                }
+            }
+            if (read_before_write < check.min_count) {
+                return fail_error(
+                    error, "facts_stack_arg_reads",
+                    format_reason(check.reason, read_before_write));
+            }
+            return true;
+        }
+        case Kind::NormalReturnCount:
+            if (evidence.normal_returns.size() < check.min_count ||
+                evidence.normal_returns.size() > check.max_count) {
+                return fail_error(
+                    error, "facts_normal_returns",
+                    format_reason(check.reason,
+                                  evidence.normal_returns.size()));
+            }
+            return true;
+        case Kind::NormalReturnNoTailJump:
+            for (const codegen::NormalReturn& normal_return :
+                 evidence.normal_returns) {
+                if (normal_return.tail_jump) {
+                    return fail_error(error, "facts_tail_jump",
+                                      format_reason(check.reason));
+                }
+            }
+            return true;
+        case Kind::NormalReturnRetImm:
+            for (const codegen::NormalReturn& normal_return :
+                 evidence.normal_returns) {
+                if (normal_return.ret_imm_bytes != check.ret_imm_bytes) {
+                    return fail_error(
+                        error, "facts_ret_imm_bytes",
+                        format_reason(check.reason, 0,
+                                      normal_return.ret_imm_bytes));
+                }
+            }
+            return true;
+        case Kind::NormalReturnShape:
+            for (const codegen::NormalReturn& normal_return :
+                 evidence.normal_returns) {
+                if (normal_return.tail_jump) {
+                    return fail_error(error, "facts_tail_jump",
+                                      format_reason(check.reason));
+                }
+                if (normal_return.ret_imm_bytes != check.ret_imm_bytes) {
+                    return fail_error(
+                        error, "facts_ret_imm_bytes",
+                        format_reason(message_or(check, 0), 0,
+                                      normal_return.ret_imm_bytes));
+                }
+            }
+            return true;
+        case Kind::ExitWritesContains:
+            for (u8 raw = 0; raw < static_cast<u8>(Reg::NONE); ++raw) {
+                const Reg reg = static_cast<Reg>(raw);
+                if (check.regs.contains(reg) &&
+                    !evidence.exit_writes.contains(reg)) {
+                    return fail_error(error, "facts_exit_writes",
+                                      format_reason(check.reason));
+                }
+            }
+            return true;
+        case Kind::ExitWritesAllowedMask:
+            if ((evidence.exit_writes.mask() & ~check.regs.mask()) != 0) {
+                return fail_error(error, "facts_exit_writes",
+                                  format_reason(check.reason));
+            }
+            return true;
+        case Kind::SavedRestoredEmpty:
+            if (!evidence.saved_restored.empty()) {
+                return fail_error(error, "facts_saved_restored",
+                                  format_reason(check.reason));
+            }
+            return true;
+        case Kind::SavedRestoredValid: {
+            Reg saved_regs[2] = {Reg::NONE, Reg::NONE};
+            std::size_t saved_count = 0;
+            for (const codegen::SavedRestored& saved :
+                 evidence.saved_restored) {
+                if (saved.reg != Reg::ESI && saved.reg != Reg::EDI) {
+                    return fail_error(
+                        error, "facts_saved_restored",
+                        format_reason(message_or(check, 0)));
+                }
+                if (saved.restore_eas.empty()) {
+                    return fail_error(
+                        error, "facts_saved_restored",
+                        format_reason(message_or(check, 1)));
+                }
+                if (evidence.exit_writes.contains(saved.reg)) {
+                    return fail_error(
+                        error, "facts_saved_restored",
+                        format_reason(message_or(check, 2)));
+                }
+                for (std::size_t i = 0; i < saved_count; ++i) {
+                    if (saved_regs[i] == saved.reg) {
+                        return fail_error(
+                            error, "facts_saved_restored",
+                            format_reason(message_or(check, 3)));
+                    }
+                }
+                if (saved_count >= 2) {
+                    return fail_error(
+                        error, "facts_saved_restored",
+                        format_reason(message_or(check, 4)));
+                }
+                saved_regs[saved_count++] = saved.reg;
+            }
+            return true;
+        }
+        case Kind::MemoryReadsCount:
+            if (evidence.memory_reads.size() < check.min_count ||
+                evidence.memory_reads.size() > check.max_count) {
+                return fail_error(
+                    error, "facts_memory_reads",
+                    format_reason(check.reason, evidence.memory_reads.size()));
+            }
+            return true;
+        case Kind::MemoryReadsValid:
+            for (const codegen::MemoryRead& read : evidence.memory_reads) {
+                if (read.base == Reg::NONE ||
+                    read.width_bits != check.width_bits) {
+                    return fail_error(error, "facts_memory_reads",
+                                      format_reason(check.reason));
+                }
+            }
+            return true;
+        case Kind::MemoryWritesCount:
+            if (evidence.memory_writes.size() < check.min_count ||
+                evidence.memory_writes.size() > check.max_count) {
+                return fail_error(
+                    error, "facts_memory_writes",
+                    format_reason(check.reason,
+                                  evidence.memory_writes.size()));
+            }
+            return true;
+        case Kind::MemoryWritesValid:
+            for (const codegen::MemoryWrite& write : evidence.memory_writes) {
+                const bool bad =
+                    write.width_bits != check.width_bits ||
+                    (check.require_non_none_base && write.base == Reg::NONE) ||
+                    (check.required_base != Reg::NONE &&
+                     write.base != check.required_base);
+                if (bad) {
+                    return fail_error(error, "facts_memory_writes",
+                                      format_reason(check.reason));
+                }
+            }
+            return true;
+        case Kind::MemoryReadsWritesEmpty:
+            if (!evidence.memory_reads.empty() ||
+                !evidence.memory_writes.empty()) {
+                return fail_error(error, "facts_memory",
+                                  format_reason(check.reason));
+            }
+            return true;
+        case Kind::FlagsReadZero:
+            if (evidence.flags_read != 0) {
+                return fail_error(error, "facts_flags_read",
+                                  format_reason(check.reason));
+            }
+            return true;
+    }
     return true;
 }
 
+ReturnDesc i32_eax_return() {
+    ReturnDesc ret;
+    ret.kind = RetKind::I32;
+    ret.value_cls = AbiClass::I32;
+    ret.regs = RegSet::of(Reg::EAX);
+    ret.width_bits = 32;
+    return ret;
+}
 
-namespace {
+ReturnDesc i64_edx_eax_return() {
+    ReturnDesc ret;
+    ret.kind = RetKind::I64;
+    ret.value_cls = AbiClass::I64;
+    ret.regs = RegSet::of(Reg::EAX).with(Reg::EDX);
+    ret.width_bits = 64;
+    return ret;
+}
 
-bool infer_v2_impl(const codegen::AbiFacts& facts, guest_ea function_ea,
-                   codegen::AbiFactsScope expected_scope,
-                   const char* expected_scope_name,
-                   const char* function_name, bool allow_single_stack_arg,
-                   bool require_single_stack_arg,
-                   const char* single_arg_scope_name, GuestAbi* out,
-                   Diagnostic* diagnostic) {
+ReturnDesc f64_st0_return() {
+    ReturnDesc ret;
+    ret.kind = RetKind::F64;
+    ret.value_cls = AbiClass::F64;
+    ret.regs = RegSet::of(Reg::ST0);
+    ret.width_bits = 64;
+    return ret;
+}
+
+// A legacy entry point: identity/scope defense (kept in the wrapper, not in
+// policy) plus one static data policy.
+struct LegacyShape {
+    const char* function_name = "";
+    codegen::AbiFactsScope scope = codegen::AbiFactsScope::Unanalyzed;
+    const char* scope_reason = "";
+    AbiInferencePolicy policy;
+};
+
+AbiEvidence evidence_from_facts(const codegen::AbiFacts& facts) {
+    AbiEvidence evidence;
+    evidence.stack_base_model = facts.stack_base_model;
+    evidence.frame_known = !facts.frame_unknown;
+    evidence.entry_live_in = facts.entry_live_in;
+    evidence.exit_writes = facts.exit_writes;
+    evidence.normal_returns = facts.normal_returns;
+    evidence.stack_arg_reads = facts.stack_arg_reads;
+    evidence.arg_address_taken = facts.arg_address_taken;
+    evidence.saved_restored = facts.saved_restored;
+    evidence.memory_reads = facts.memory_reads;
+    evidence.memory_writes = facts.memory_writes;
+    evidence.flags_read = facts.flags_read;
+    return evidence;
+}
+
+constexpr const char* kPlainStackArgReadReason =
+    "AbiFacts.stack_arg_reads contains a read that is not a plain 32-bit read-before-write EBP-relative stack argument";
+constexpr const char* kSavedNoRestoreReason =
+    "AbiFacts.saved_restored entry has no restore site";
+constexpr const char* kSavedInExitWritesReason =
+    "AbiFacts.saved_restored lists a saved/restored register in exit_writes; a saved/restored callee-saved register is not a callee clobber";
+constexpr const char* kSavedDuplicateReason =
+    "AbiFacts.saved_restored contains a duplicate register";
+
+// --- static per-shape policy data -----------------------------------------
+
+LegacyShape make_v2_stack_shape(
+    const char* function_name, codegen::AbiFactsScope scope,
+    const char* scope_reason, const char* stack_count_reason,
+    std::vector<std::vector<u16>> slot_sets, const char* slot_reason,
+    u16 min_stack_args, u16 max_stack_args) {
+    LegacyShape shape;
+    shape.function_name = function_name;
+    shape.scope = scope;
+    shape.scope_reason = scope_reason;
+    shape.policy.ret = i32_eax_return();
+    shape.policy.ecx_role = EcxRole::NotAParameter;
+    shape.policy.checks = {
+        ck_frame_known("AbiFacts.frame_unknown is true; the frame/parameter base is not analyzed, so 02 V2 does not guess stack parameters"),
+        ck_stack_base(codegen::StackBaseModel::EbpFrame, "AbiFacts.stack_base_model is not EbpFrame; 02 V2 only infers the standard EBP-frame stack-parameter shape"),
+        ck_entry_empty("AbiFacts.entry_live_in is non-empty; 02 V2 does not infer register parameters (ECX this, EDX, etc.)"),
+        ck_arg_address_taken_empty("AbiFacts.arg_address_taken has {count} entr(y/ies); 02 V2 does not infer address-taken/arg_area parameters"),
+        ck_stack_count(min_stack_args, max_stack_args, stack_count_reason),
+        ck_stack_plain(kPlainStackArgReadReason),
+        ck_stack_slots(std::move(slot_sets), slot_reason),
+        ck_normal_count(1, 1, "AbiFacts.normal_returns has {count} entr(y/ies); 02 V2 requires exactly one normal return"),
+        ck_normal_no_tail("AbiFacts.normal_returns[0].tail_jump is true; 02 V2 does not infer tail-jump/forwarder ABIs"),
+        ck_normal_ret_imm(0, "AbiFacts.normal_returns[0].ret_imm_bytes is {ret_imm}; 02 V2 infers only plain-ret Caller cleanup (cdecl)"),
+        ck_exit_contains(RegSet::of(Reg::EAX), "AbiFacts.exit_writes does not contain EAX; 02 V2 only infers the I32/EAX return"),
+    };
+    return shape;
+}
+
+const LegacyShape& shape_v1() {
+    static const LegacyShape shape = [] {
+        LegacyShape s;
+        s.function_name = "infer_leaf_abi_from_facts";
+        s.scope = codegen::AbiFactsScope::V1StraightLineLeaf;
+        s.scope_reason = "AbiFacts.scope is not V1StraightLineLeaf; 02-1 only consumes analyzed V1 straight-line leaf facts";
+        s.policy.ret = i32_eax_return();
+        s.policy.ecx_role = EcxRole::NotAParameter;
+        s.policy.checks = {
+            ck_frame_known("AbiFacts.frame_unknown is true; the frame/parameter base is not analyzed, so 02-1 does not guess parameters or an ABI"),
+            ck_stack_base(codegen::StackBaseModel::NoStackAccess, "AbiFacts.stack_base_model is not NoStackAccess; 02-1 only infers ABIs for leaves with no stack access"),
+            ck_stack_count(0, 0, "AbiFacts.stack_arg_reads has {count} entr(y/ies); 02-1 does not infer stack parameters or arg-area layout"),
+            ck_arg_address_taken_empty("AbiFacts.arg_address_taken has {count} entr(y/ies); 02-1 does not infer address-taken/arg_area parameters"),
+            ck_entry_empty("AbiFacts.entry_live_in is non-empty; 02-1 does not infer register parameters (ECX/EDX/etc.) and EBP is never a parameter"),
+            ck_normal_count(1, 1, "AbiFacts.normal_returns has {count} entr(y/ies); 02-1 requires exactly one normal return"),
+            ck_normal_no_tail("AbiFacts.normal_returns[0].tail_jump is true; 02-1 does not infer tail-jump/forwarder ABIs"),
+            ck_normal_ret_imm(0, "AbiFacts.normal_returns[0].ret_imm_bytes is {ret_imm}; 02-1 has no stack_arg_bytes facts to cross-check callee-cleanup stack parameters (design 02 §2.4.3), so a non-zero ret imm is rejected rather than guessed as a Callee cleanup or a conflict"),
+            ck_exit_contains(RegSet::of(Reg::EAX), "AbiFacts.exit_writes does not contain EAX; 02-1 only infers the slice's I32/EAX return and does not infer Void or other return kinds"),
+        };
+        return s;
+    }();
+    return shape;
+}
+
+const LegacyShape& shape_v2_simple() {
+    static const LegacyShape shape = [] {
+        return make_v2_stack_shape(
+            "infer_v2_simple_frame_abi_from_facts",
+            codegen::AbiFactsScope::V2SimpleFrameLeaf,
+            "AbiFacts.scope is not V2SimpleFrameLeaf; 02 V2 inference only consumes analyzed V2SimpleFrameLeaf facts",
+            "AbiFacts.stack_arg_reads has {count} entr(y/ies); 02 V2 closed shape requires exactly two 32-bit stack-argument reads",
+            std::vector<std::vector<u16>>{{8, 12}},
+            "AbiFacts.stack_arg_reads must be exactly [ebp+8] and [ebp+0Ch]; the V2 closed shape does not infer other offsets",
+            2, 2);
+    }();
+    return shape;
+}
+
+const LegacyShape& shape_v2_memory() {
+    static const LegacyShape shape = [] {
+        return make_v2_stack_shape(
+            "infer_v2_memory_abi_from_facts",
+            codegen::AbiFactsScope::V2MemoryLeaf,
+            "AbiFacts.scope is not V2MemoryLeaf; 02 V2 inference only consumes analyzed V2MemoryLeaf facts",
+            "AbiFacts.stack_arg_reads has {count} entr(y/ies); 02 V2 memory inference requires one or two 32-bit stack-argument reads",
+            std::vector<std::vector<u16>>{{8}, {8, 12}},
+            "AbiFacts.stack_arg_reads must be [ebp+8] alone or exactly [ebp+8] and [ebp+0Ch]; the V2 memory closed shape does not infer other offsets",
+            1, 2);
+    }();
+    return shape;
+}
+
+const LegacyShape& shape_v2_flag() {
+    static const LegacyShape shape = [] {
+        return make_v2_stack_shape(
+            "infer_v2_flag_abi_from_facts",
+            codegen::AbiFactsScope::V2FlagLeaf,
+            "AbiFacts.scope is not V2FlagLeaf; 02 V2 inference only consumes analyzed V2FlagLeaf facts",
+            "AbiFacts.stack_arg_reads has {count} entr(y/ies); 02 V2 closed shape requires exactly two 32-bit stack-argument reads",
+            std::vector<std::vector<u16>>{{8, 12}},
+            "AbiFacts.stack_arg_reads must be exactly [ebp+8] and [ebp+0Ch]; the V2 closed shape does not infer other offsets",
+            2, 2);
+    }();
+    return shape;
+}
+
+const LegacyShape& shape_v2_shift() {
+    static const LegacyShape shape = [] {
+        return make_v2_stack_shape(
+            "infer_v2_shift_abi_from_facts",
+            codegen::AbiFactsScope::V2ShiftLeaf,
+            "AbiFacts.scope is not V2ShiftLeaf; 02 V2 inference only consumes analyzed V2ShiftLeaf facts",
+            "AbiFacts.stack_arg_reads has {count} entr(y/ies); 02 V2 shift inference requires exactly one 32-bit stack-argument read",
+            std::vector<std::vector<u16>>{{8}},
+            "AbiFacts.stack_arg_reads must be exactly [ebp+8]; the V2 shift closed shape does not infer other offsets",
+            1, 1);
+    }();
+    return shape;
+}
+
+const LegacyShape& shape_v2_write() {
+    static const LegacyShape shape = [] {
+        return make_v2_stack_shape(
+            "infer_v2_write_abi_from_facts",
+            codegen::AbiFactsScope::V2WriteLeaf,
+            "AbiFacts.scope is not V2WriteLeaf; 02 V2 inference only consumes analyzed V2WriteLeaf facts",
+            "AbiFacts.stack_arg_reads has {count} entr(y/ies); 02 V2 write inference requires exactly one 32-bit stack-argument read",
+            std::vector<std::vector<u16>>{{8}},
+            "AbiFacts.stack_arg_reads must be exactly [ebp+8]; the V2 write closed shape does not infer other offsets",
+            1, 1);
+    }();
+    return shape;
+}
+
+const LegacyShape& shape_v2_write_read() {
+    static const LegacyShape shape = [] {
+        LegacyShape s;
+        s.function_name = "infer_v2_write_read_abi_from_facts";
+        s.scope = codegen::AbiFactsScope::V2WriteReadLeaf;
+        s.scope_reason = "AbiFacts.scope is not V2WriteReadLeaf; 02 V2 write-read inference only consumes analyzed V2WriteReadLeaf facts";
+        s.policy.ret = i32_eax_return();
+        s.policy.ecx_role = EcxRole::NotAParameter;
+        s.policy.checks = {
+            ck_frame_known("AbiFacts.frame_unknown is true; the frame/parameter base is not analyzed, so 02 V2 write-read does not guess stack parameters"),
+            ck_stack_base(codegen::StackBaseModel::EbpFrame, "AbiFacts.stack_base_model is not EbpFrame; 02 V2 write-read only infers the standard EBP-frame stack-parameter shape"),
+            ck_entry_empty("AbiFacts.entry_live_in is non-empty; 02 V2 write-read does not infer register parameters (ECX this, EDX, etc.)"),
+            ck_arg_address_taken_empty("AbiFacts.arg_address_taken has {count} entr(y/ies); 02 V2 write-read does not infer address-taken/arg_area parameters"),
+            ck_saved_empty("AbiFacts.saved_restored is non-empty; 02 V2 write-read does not infer callee-saved save/restore shapes"),
+            ck_stack_count(2, 2, "AbiFacts.stack_arg_reads has {count} entr(y/ies); 02 V2 write-read closed shape requires exactly two 32-bit stack-argument reads"),
+            ck_stack_plain(kPlainStackArgReadReason),
+            ck_stack_slots(std::vector<std::vector<u16>>{{8, 12}}, "AbiFacts.stack_arg_reads must be exactly [ebp+8] and [ebp+0Ch]; the V2 write-read closed shape does not infer other offsets"),
+            ck_memory_reads_count(1, 1, "AbiFacts.memory_reads has {count} entr(y/ies); 02 V2 write-read closed shape requires exactly one 32-bit general guest memory read"),
+            ck_memory_reads_valid(32, "AbiFacts.memory_reads contains a read that is not a 32-bit general guest memory read with a non-frame base"),
+            ck_memory_writes_count(1, 1, "AbiFacts.memory_writes has {count} entr(y/ies); 02 V2 write-read closed shape requires exactly one 32-bit general guest memory write"),
+            ck_memory_writes_valid(Reg::NONE, true, 32, "AbiFacts.memory_writes contains a write that is not a 32-bit general guest memory write with a non-frame base"),
+            ck_normal_count(1, 1, "AbiFacts.normal_returns has {count} entr(y/ies); 02 V2 write-read requires exactly one normal return"),
+            ck_normal_no_tail("AbiFacts.normal_returns[0].tail_jump is true; 02 V2 write-read does not infer tail-jump/forwarder ABIs"),
+            ck_normal_ret_imm(8, "AbiFacts.normal_returns[0].ret_imm_bytes is {ret_imm}; 02 V2 write-read infers Callee cleanup with ret_imm_bytes 8 (two 32-bit I32 stack parameters occupy 8 bytes) and rejects a mismatch rather than guessing"),
+            ck_exit_contains(RegSet::of(Reg::EAX), "AbiFacts.exit_writes does not contain EAX; 02 V2 write-read only infers the I32/EAX return"),
+            ck_exit_allowed(RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX), "AbiFacts.exit_writes contains a register outside the EAX/ECX/EDX write set of the V2 write-read closed scope"),
+        };
+        return s;
+    }();
+    return shape;
+}
+
+const LegacyShape& shape_v2_this() {
+    static const LegacyShape shape = [] {
+        LegacyShape s;
+        s.function_name = "infer_v2_this_abi_from_facts";
+        s.scope = codegen::AbiFactsScope::V2ThisLeaf;
+        s.scope_reason = "AbiFacts.scope is not V2ThisLeaf; 02 V2 thiscall inference only consumes analyzed V2ThisLeaf facts";
+        s.policy.ret = i32_eax_return();
+        s.policy.ecx_role = EcxRole::ThisParameter;
+        s.policy.checks = {
+            ck_frame_known("AbiFacts.frame_unknown is true; the frame/parameter base is not analyzed, so 02 V2 thiscall does not guess stack parameters"),
+            ck_stack_base(codegen::StackBaseModel::EbpFrame, "AbiFacts.stack_base_model is not EbpFrame; 02 V2 thiscall only infers the standard EBP-frame stack-parameter shape"),
+            ck_entry_equals(RegSet::of(Reg::ECX), "AbiFacts.entry_live_in is not exactly {ECX}; 02 V2 thiscall infers ECX this and rejects missing this or extra register parameters"),
+            ck_arg_address_taken_empty("AbiFacts.arg_address_taken has {count} entr(y/ies); 02 V2 thiscall does not infer address-taken/arg_area parameters"),
+            ck_saved_empty("AbiFacts.saved_restored is non-empty; 02 V2 thiscall does not infer callee-saved save/restore shapes"),
+            ck_stack_count(2, 2, "AbiFacts.stack_arg_reads has {count} entr(y/ies); 02 V2 thiscall closed shape requires exactly two 32-bit stack-argument reads"),
+            ck_stack_plain(kPlainStackArgReadReason),
+            ck_stack_slots(std::vector<std::vector<u16>>{{8, 12}}, "AbiFacts.stack_arg_reads must be exactly [ebp+8] and [ebp+0Ch]; the V2 thiscall closed shape does not infer other offsets"),
+            ck_memory_reads_count(0, 0, "AbiFacts.memory_reads is non-empty; the V2 thiscall closed shape has no general guest memory reads"),
+            ck_memory_writes_count(2, 2, "AbiFacts.memory_writes has {count} entr(y/ies); the V2 thiscall closed shape requires exactly two 32-bit ECX-based guest memory writes"),
+            ck_memory_writes_valid(Reg::ECX, false, 32, "AbiFacts.memory_writes contains a write that is not a 32-bit guest write based on the ECX this pointer"),
+            ck_normal_count(1, 1, "AbiFacts.normal_returns has {count} entr(y/ies); 02 V2 thiscall requires exactly one normal return"),
+            ck_normal_no_tail("AbiFacts.normal_returns[0].tail_jump is true; 02 V2 thiscall does not infer tail-jump/forwarder ABIs"),
+            ck_normal_ret_imm(8, "AbiFacts.normal_returns[0].ret_imm_bytes is {ret_imm}; 02 V2 thiscall infers Callee cleanup with ret_imm_bytes 8 (two 32-bit I32 stack parameters occupy 8 bytes) and rejects a mismatch rather than guessing"),
+            ck_exit_contains(RegSet::of(Reg::EAX), "AbiFacts.exit_writes does not contain EAX; 02 V2 thiscall only infers the I32/EAX return"),
+            ck_exit_allowed(RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX), "AbiFacts.exit_writes contains a register outside the EAX/ECX/EDX write set of the V2 thiscall closed scope"),
+        };
+        return s;
+    }();
+    return shape;
+}
+
+const LegacyShape& shape_v2_fastcall() {
+    static const LegacyShape shape = [] {
+        LegacyShape s;
+        s.function_name = "infer_v2_fastcall_abi_from_facts";
+        s.scope = codegen::AbiFactsScope::V2FastcallLeaf;
+        s.scope_reason = "AbiFacts.scope is not V2FastcallLeaf; 02 V2 fastcall inference only consumes analyzed V2FastcallLeaf facts";
+        s.policy.ret = i32_eax_return();
+        s.policy.ecx_role = EcxRole::RegisterParameter;
+        s.policy.checks = {
+            ck_frame_known("AbiFacts.frame_unknown is true; the frame/parameter base is not analyzed, so 02 V2 fastcall does not guess parameters"),
+            ck_stack_base(codegen::StackBaseModel::NoStackAccess, "AbiFacts.stack_base_model is not NoStackAccess; the V2 fastcall closed scope is frameless with no stack access"),
+            ck_entry_equals(RegSet::of(Reg::ECX), "AbiFacts.entry_live_in is not exactly {ECX}; V2 single-ECX probe inference treats ECX as the one Register ECX parameter and rejects missing or extra register parameters"),
+            ck_arg_address_taken_empty("AbiFacts.arg_address_taken has {count} entr(y/ies); V2 fastcall does not infer address-taken/arg_area parameters"),
+            ck_stack_count(0, 0, "AbiFacts.stack_arg_reads is non-empty; the V2 fastcall closed scope has no stack parameters"),
+            ck_memory_empty("AbiFacts has guest memory reads/writes; the V2 fastcall closed scope has no guest memory"),
+            ck_saved_empty("AbiFacts.saved_restored is non-empty; V2 fastcall does not infer callee-saved save/restore shapes"),
+            ck_normal_count(1, 1, "AbiFacts.normal_returns has {count} entr(y/ies); V2 fastcall requires exactly one normal return"),
+            ck_normal_no_tail("AbiFacts.normal_returns[0].tail_jump is true; V2 fastcall does not infer tail-jump/forwarder ABIs"),
+            ck_normal_ret_imm(0, "AbiFacts.normal_returns[0].ret_imm_bytes is {ret_imm}; V2 fastcall infers Caller cleanup with ret_imm_bytes 0 and rejects a nonzero ret imm rather than guessing"),
+            ck_exit_contains(RegSet::of(Reg::EAX), "AbiFacts.exit_writes does not contain EAX; V2 fastcall only infers the I32/EAX return"),
+            ck_exit_allowed(RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX), "AbiFacts.exit_writes contains a register outside the EAX/ECX/EDX write set of the V2 fastcall closed scope"),
+        };
+        return s;
+    }();
+    return shape;
+}
+
+const LegacyShape& shape_v2_i64() {
+    static const LegacyShape shape = [] {
+        LegacyShape s;
+        s.function_name = "infer_v2_i64_abi_from_facts";
+        s.scope = codegen::AbiFactsScope::V2I64Leaf;
+        s.scope_reason = "AbiFacts.scope is not V2I64Leaf; 02 V2 I64 inference only consumes analyzed V2 I64 straight-line facts";
+        s.policy.ret = i64_edx_eax_return();
+        s.policy.ecx_role = EcxRole::NotAParameter;
+        s.policy.checks = {
+            ck_frame_known("AbiFacts.frame_unknown is true; the frame/parameter base is not analyzed, so 02 V2 I64 does not guess stack parameters"),
+            ck_stack_base(codegen::StackBaseModel::EbpFrame, "AbiFacts.stack_base_model is not EbpFrame; 02 V2 I64 only infers the standard EBP-frame stack-parameter shape"),
+            ck_entry_empty("AbiFacts.entry_live_in is non-empty; 02 V2 I64 does not infer register parameters (ECX this, EDX, etc.)"),
+            ck_arg_address_taken_empty("AbiFacts.arg_address_taken has {count} entr(y/ies); 02 V2 I64 does not infer address-taken/arg_area parameters"),
+            ck_stack_count(1, 1, "AbiFacts.stack_arg_reads has {count} entr(y/ies); 02 V2 I64 closed shape requires exactly one 32-bit stack-argument read"),
+            ck_stack_plain(kPlainStackArgReadReason),
+            ck_stack_slots(std::vector<std::vector<u16>>{{8}}, "AbiFacts.stack_arg_reads must be exactly [ebp+8]; 02 V2 I64 closed shape does not infer other offsets"),
+            ck_normal_count(1, 1, "AbiFacts.normal_returns has {count} entr(y/ies); 02 V2 I64 requires exactly one normal return"),
+            ck_normal_no_tail("AbiFacts.normal_returns contains a tail jump; 02 V2 I64 does not infer tail-jump/forwarder ABIs"),
+            ck_normal_ret_imm(0, "AbiFacts.normal_returns contains a non-zero ret imm; 02 V2 I64 infers only plain-ret Caller cleanup (cdecl)"),
+            ck_exit_contains(RegSet::of(Reg::EAX).with(Reg::EDX), "AbiFacts.exit_writes does not contain both EAX and EDX; 02 V2 I64 only infers the EDX:EAX / I64 return"),
+            ck_saved_valid({"AbiFacts.saved_restored contains a register that is not one of the V2 I64 callee-saved registers ESI/EDI", kSavedNoRestoreReason, kSavedInExitWritesReason, kSavedDuplicateReason, "AbiFacts.saved_restored contains more than the two V2 I64 callee-saved registers"}),
+        };
+        return s;
+    }();
+    return shape;
+}
+
+const LegacyShape& shape_v2_fp() {
+    static const LegacyShape shape = [] {
+        LegacyShape s;
+        s.function_name = "infer_v2_fp_abi_from_facts";
+        s.scope = codegen::AbiFactsScope::V2FpLeaf;
+        s.scope_reason = "AbiFacts.scope is not V2FpLeaf; 02 V2 FP inference only consumes analyzed V2 FP straight-line facts";
+        s.policy.ret = f64_st0_return();
+        s.policy.ecx_role = EcxRole::NotAParameter;
+        s.policy.checks = {
+            ck_frame_known("AbiFacts.frame_unknown is true; the frame/parameter base is not analyzed, so 02 V2 FP does not guess stack parameters"),
+            ck_stack_base(codegen::StackBaseModel::EbpFrame, "AbiFacts.stack_base_model is not EbpFrame; 02 V2 FP only infers the standard EBP-frame stack-parameter shape"),
+            ck_entry_empty("AbiFacts.entry_live_in is non-empty; 02 V2 FP does not infer register parameters (ECX this, EDX, ST0, etc.)"),
+            ck_arg_address_taken_empty("AbiFacts.arg_address_taken has {count} entr(y/ies); 02 V2 FP does not infer address-taken/arg_area parameters"),
+            ck_saved_empty("AbiFacts.saved_restored is non-empty; the V2 FP closed scope has no callee-saved save/restore and does not infer it"),
+            ck_flags_read_zero("AbiFacts.flags_read is non-zero; the V2 FP closed scope has no flag consumer"),
+            ck_stack_plain("AbiFacts.stack_arg_reads contains a read that is not a plain 32-bit EBP-relative [ebp+8] stack-argument read", true, true, 8, true, "AbiFacts.stack_arg_reads contains more than one read-before-write [ebp+8] parameter read; 02 V2 FP infers exactly one I32 stack parameter"),
+            ck_stack_rbr_at_least(1, "AbiFacts.stack_arg_reads has no read-before-write [ebp+8] entry; the V2 FP scope requires one I32 stack parameter"),
+            ck_normal_count(1, 1, "AbiFacts.normal_returns has {count} entr(y/ies); 02 V2 FP requires exactly one normal return"),
+            ck_normal_no_tail("AbiFacts.normal_returns contains a tail jump; 02 V2 FP does not infer tail-jump/forwarder ABIs"),
+            ck_normal_ret_imm(0, "AbiFacts.normal_returns contains a non-zero ret imm; 02 V2 FP infers only plain-ret Caller cleanup (cdecl)"),
+            ck_exit_contains(RegSet::of(Reg::ST0), "AbiFacts.exit_writes does not contain ST0; 02 V2 FP only infers the F64/ST0 return"),
+            ck_exit_allowed(RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX).with(Reg::ST0), "AbiFacts.exit_writes contains a location outside the V2 FP closed scope's allowed writes EAX/ECX/EDX/ST0"),
+        };
+        return s;
+    }();
+    return shape;
+}
+
+const LegacyShape& shape_v3() {
+    static const LegacyShape shape = [] {
+        LegacyShape s;
+        s.function_name = "infer_v3_cfg_abi_from_facts";
+        s.scope = codegen::AbiFactsScope::V3CfgLeaf;
+        s.scope_reason = "AbiFacts.scope is not V3CfgLeaf; 02 V3 inference only consumes analyzed V3 CFG facts";
+        s.policy.ret = i32_eax_return();
+        s.policy.ecx_role = EcxRole::NotAParameter;
+        s.policy.checks = {
+            ck_frame_known("AbiFacts.frame_unknown is true; the frame/parameter base is not analyzed, so 02 V3 does not guess stack parameters"),
+            ck_stack_base(codegen::StackBaseModel::EbpFrame, "AbiFacts.stack_base_model is not EbpFrame; 02 V3 only infers the standard EBP-frame stack-parameter shape"),
+            ck_entry_empty("AbiFacts.entry_live_in is non-empty; 02 V3 does not infer register parameters (ECX this, EDX, etc.)"),
+            ck_arg_address_taken_empty("AbiFacts.arg_address_taken has {count} entr(y/ies); 02 V3 does not infer address-taken/arg_area parameters"),
+            ck_stack_count(3, 3, "AbiFacts.stack_arg_reads has {count} entr(y/ies); 02 V3 closed shape requires exactly three 32-bit stack-argument reads"),
+            ck_stack_plain(kPlainStackArgReadReason),
+            ck_stack_slots(std::vector<std::vector<u16>>{{8, 12, 16}}, "AbiFacts.stack_arg_reads must be exactly [ebp+8], [ebp+0Ch] and [ebp+10h]; the V3 closed shape does not infer other offsets"),
+            ck_normal_count(2, 2, "AbiFacts.normal_returns has {count} entr(y/ies); 02 V3 requires exactly two normal returns"),
+            ck_normal_shape(0, "AbiFacts.normal_returns contains a tail jump; 02 V3 does not infer tail-jump/forwarder ABIs", "AbiFacts.normal_returns contains a non-zero ret imm; 02 V3 infers only plain-ret Caller cleanup (cdecl)"),
+            ck_exit_contains(RegSet::of(Reg::EAX), "AbiFacts.exit_writes does not contain EAX; 02 V3 only infers the I32/EAX return"),
+            ck_saved_valid({"AbiFacts.saved_restored contains a register that is not one of the V3 callee-saved registers ESI/EDI", kSavedNoRestoreReason, kSavedInExitWritesReason, kSavedDuplicateReason, "AbiFacts.saved_restored contains more than the two V3 callee-saved registers"}),
+        };
+        return s;
+    }();
+    return shape;
+}
+
+// Shared behavior-preserving wrapper. Identity/scope defense first (the
+// legacy diagnostics), then evidence + static policy through the generic
+// inference; the structured failure is wrapped into the existing Diagnostic.
+bool infer_legacy_abi(const codegen::AbiFacts& facts, guest_ea function_ea,
+                      const LegacyShape& shape, GuestAbi* out,
+                      Diagnostic* diagnostic) {
     if (out == nullptr) {
         return fail(diagnostic,
                     make_diagnostic(
                         "abi_result",
-                        std::string(function_name) +
+                        std::string(shape.function_name) +
                             " requires a non-null output pointer",
                         function_ea));
     }
@@ -208,191 +925,90 @@ bool infer_v2_impl(const codegen::AbiFacts& facts, guest_ea function_ea,
             diagnostic,
             make_diagnostic(
                 "function_ea",
-                std::string(function_name) +
+                std::string(shape.function_name) +
                     " requires a non-zero function EA; 0 is the reserved null "
                     "guest_fn32",
                 function_ea));
     }
-    if (facts.scope != expected_scope) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_scope",
-                std::string("AbiFacts.scope is not ") + expected_scope_name +
-                    "; 02 V2 inference only consumes analyzed " +
-                    expected_scope_name + " facts",
-                function_ea));
+    if (facts.scope != shape.scope) {
+        return fail(diagnostic,
+                    make_diagnostic("facts_scope", shape.scope_reason,
+                                    function_ea));
     }
-    if (facts.frame_unknown) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_frame_unknown",
-                "AbiFacts.frame_unknown is true; the frame/parameter base is "
-                "not analyzed, so 02 V2 does not guess stack parameters",
-                function_ea));
+
+    const AbiEvidence evidence = evidence_from_facts(facts);
+    AbiInferenceError error;
+    GuestAbi result;
+    if (!infer_guest_abi(evidence, shape.policy, &result, &error)) {
+        return fail(diagnostic,
+                    make_diagnostic(error.form, error.reason, function_ea));
     }
-    if (facts.stack_base_model != codegen::StackBaseModel::EbpFrame) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_base_model",
-                "AbiFacts.stack_base_model is not EbpFrame; 02 V2 only infers "
-                "the standard EBP-frame stack-parameter shape",
-                function_ea));
+    *out = std::move(result);
+    return true;
+}
+
+}  // namespace
+
+bool infer_guest_abi(const AbiEvidence& evidence,
+                     const AbiInferencePolicy& policy, GuestAbi* out,
+                     AbiInferenceError* error) {
+    if (out == nullptr) {
+        return fail_error(error, "abi_result",
+                          "infer_guest_abi requires a non-null output pointer");
     }
-    if (facts.entry_live_in.mask() != 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_entry_live_in",
-                "AbiFacts.entry_live_in is non-empty; 02 V2 does not infer "
-                "register parameters (ECX this, EDX, etc.)",
-                function_ea));
-    }
-    if (!facts.arg_address_taken.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_arg_address_taken",
-                "AbiFacts.arg_address_taken has " +
-                    std::to_string(facts.arg_address_taken.size()) +
-                    " entr(y/ies); 02 V2 does not infer address-taken/arg_area "
-                    "parameters",
-                function_ea));
-    }
-    const std::size_t stack_arg_count = facts.stack_arg_reads.size();
-    const bool count_ok =
-        require_single_stack_arg
-            ? stack_arg_count == 1
-            : (allow_single_stack_arg ? (stack_arg_count == 1 ||
-                                         stack_arg_count == 2)
-                                      : stack_arg_count == 2);
-    if (!count_ok) {
-        const std::string single_scope =
-            single_arg_scope_name != nullptr ? single_arg_scope_name
-                                             : "V2 shift";
-        const std::string count_reason =
-            require_single_stack_arg
-                ? "02 " + single_scope +
-                      " inference requires exactly one 32-bit stack-argument "
-                      "read"
-                : (allow_single_stack_arg
-                       ? "02 V2 memory inference requires one or two 32-bit "
-                         "stack-argument reads"
-                       : "02 V2 closed shape requires exactly two 32-bit "
-                         "stack-argument reads");
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_arg_reads",
-                "AbiFacts.stack_arg_reads has " +
-                    std::to_string(stack_arg_count) + " entr(y/ies); " +
-                    count_reason,
-                function_ea));
-    }
-    for (const codegen::StackArgRead& read : facts.stack_arg_reads) {
-        if (!read.ebp_relative || read.written_before_read ||
-            read.byval_copy || read.object_field ||
-            read.width_bits != 32) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_stack_arg_slots",
-                    "AbiFacts.stack_arg_reads contains a read that is not a "
-                    "plain 32-bit read-before-write EBP-relative stack "
-                    "argument",
-                    function_ea));
+    for (const AbiInferenceCheck& check : policy.checks) {
+        if (!eval_check(check, evidence, error)) {
+            return false;
         }
-    }
-    // Accepted slot sets: two reads at [ebp+8] and [ebp+0Ch] in either
-    // order (V2 simple-frame/flag/memory), or a single [ebp+8] read (V2 memory
-    // or V2 shift only). A lone [ebp+0Ch] read is not a 1-parameter cdecl
-    // shape and is rejected.
-    bool slots_ok = false;
-    if (stack_arg_count == 1) {
-        slots_ok = (allow_single_stack_arg || require_single_stack_arg) &&
-                   facts.stack_arg_reads[0].ebp_disp == 8;
-    } else {
-        const bool first_is_arg0 = facts.stack_arg_reads[0].ebp_disp == 8 &&
-                                   facts.stack_arg_reads[1].ebp_disp == 12;
-        const bool reversed = facts.stack_arg_reads[0].ebp_disp == 12 &&
-                              facts.stack_arg_reads[1].ebp_disp == 8;
-        slots_ok = first_is_arg0 || reversed;
-    }
-    if (!slots_ok) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_arg_slots",
-                require_single_stack_arg
-                    ? std::string("AbiFacts.stack_arg_reads must be exactly "
-                                  "[ebp+8]; the ") +
-                          (single_arg_scope_name != nullptr
-                               ? single_arg_scope_name
-                               : "V2 shift") +
-                          " closed shape does not infer other offsets"
-                    : (allow_single_stack_arg
-                           ? "AbiFacts.stack_arg_reads must be [ebp+8] alone "
-                             "or exactly [ebp+8] and [ebp+0Ch]; the V2 memory "
-                             "closed shape does not infer other offsets"
-                           : "AbiFacts.stack_arg_reads must be exactly "
-                             "[ebp+8] and [ebp+0Ch]; the V2 closed shape does "
-                             "not infer other offsets"),
-                function_ea));
-    }
-    if (facts.normal_returns.size() != 1) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_normal_returns",
-                "AbiFacts.normal_returns has " +
-                    std::to_string(facts.normal_returns.size()) +
-                    " entr(y/ies); 02 V2 requires exactly one normal return",
-                function_ea));
-    }
-    const codegen::NormalReturn& normal_return = facts.normal_returns[0];
-    if (normal_return.tail_jump) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_tail_jump",
-                "AbiFacts.normal_returns[0].tail_jump is true; 02 V2 does not "
-                "infer tail-jump/forwarder ABIs",
-                function_ea));
-    }
-    if (normal_return.ret_imm_bytes != 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_ret_imm_bytes",
-                "AbiFacts.normal_returns[0].ret_imm_bytes is " +
-                    std::to_string(normal_return.ret_imm_bytes) +
-                    "; 02 V2 infers only plain-ret Caller cleanup (cdecl)",
-                function_ea));
-    }
-    if (!facts.exit_writes.contains(Reg::EAX)) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_exit_writes",
-                "AbiFacts.exit_writes does not contain EAX; 02 V2 only infers "
-                "the I32/EAX return",
-                function_ea));
     }
 
     GuestAbi result;
     result.id = kUnknownAbi;  // FunctionTable assigns the real AbiId.
     result.arg_area_mode = ArgAreaMode::Direct;
-    result.this_loc = Location{};
-    result.this_unused = true;
-    const u16 param_count = static_cast<u16>(stack_arg_count);
-    result.params_count = param_count;
+
+    const bool has_ecx_param =
+        policy.ecx_role == EcxRole::RegisterParameter ||
+        policy.ecx_role == EcxRole::ThisParameter;
+    if (policy.ecx_role == EcxRole::ThisParameter) {
+        result.this_loc.kind = Location::Kind::Reg;
+        result.this_loc.reg = Reg::ECX;
+    }
+    result.this_unused = !evidence.entry_live_in.contains(Reg::ECX);
+
+    // Stack parameters are the distinct read-before-write stack slots in
+    // ascending address order (the policy has already accepted the layout).
+    std::vector<u16> stack_disps;
+    stack_disps.reserve(evidence.stack_arg_reads.size());
+    for (const codegen::StackArgRead& read : evidence.stack_arg_reads) {
+        if (!read.written_before_read) {
+            stack_disps.push_back(static_cast<u16>(read.ebp_disp));
+        }
+    }
+    std::sort(stack_disps.begin(), stack_disps.end());
+    stack_disps.erase(std::unique(stack_disps.begin(), stack_disps.end()),
+                      stack_disps.end());
+
     result.params.clear();
-    result.params.reserve(param_count);
-    for (u16 i = 0; i < param_count; ++i) {
+    result.params.reserve((has_ecx_param ? 1u : 0u) + stack_disps.size());
+    if (has_ecx_param) {
         GuestParam param;
-        param.index = i;
+        param.index = 0;
+        param.cls = AbiClass::I32;
+        param.size = 4;
+        param.loc.kind = Location::Kind::Reg;
+        param.loc.reg = Reg::ECX;
+        param.loc.reg_hi = Reg::NONE;
+        param.loc.reg_width = 32;
+        param.loc.stack_off = 0;
+        param.loc.size = 4;
+        param.is_this = policy.ecx_role == EcxRole::ThisParameter;
+        param.name_hint = nullptr;
+        result.params.push_back(param);
+    }
+    const u16 stack_param_base = has_ecx_param ? 1 : 0;
+    for (std::size_t i = 0; i < stack_disps.size(); ++i) {
+        GuestParam param;
+        param.index = static_cast<u16>(stack_param_base + i);
         param.cls = AbiClass::I32;
         param.size = 4;
         param.loc.kind = Location::Kind::Stack;
@@ -405,1509 +1021,113 @@ bool infer_v2_impl(const codegen::AbiFacts& facts, guest_ea function_ea,
         param.name_hint = nullptr;
         result.params.push_back(param);
     }
-    result.ret.kind = RetKind::I32;
-    result.ret.value_cls = AbiClass::I32;
-    result.ret.regs = RegSet::of(Reg::EAX);
-    result.ret.width_bits = 32;
-    result.cleanup.owner = CleanupOwner::Caller;
-    result.cleanup.ret_imm_bytes = 0;
-    result.cleanup.unique_ret = true;
-    result.cleanup.normal_ret_count = 1;
-    result.writes = facts.exit_writes;
+    result.params_count = static_cast<u16>(result.params.size());
+
+    result.ret = policy.ret;
+
+    const u16 ret_imm =
+        evidence.normal_returns.empty()
+            ? 0
+            : evidence.normal_returns[0].ret_imm_bytes;
+    bool unique_ret = true;
+    for (const codegen::NormalReturn& normal_return :
+         evidence.normal_returns) {
+        if (normal_return.ret_imm_bytes != ret_imm) {
+            unique_ret = false;
+        }
+    }
+    result.cleanup.owner =
+        ret_imm == 0 ? CleanupOwner::Caller : CleanupOwner::Callee;
+    result.cleanup.ret_imm_bytes = ret_imm;
+    result.cleanup.unique_ret = unique_ret;
+    result.cleanup.normal_ret_count =
+        static_cast<u8>(evidence.normal_returns.size());
+    result.writes = evidence.exit_writes;
 
     *out = std::move(result);
     return true;
 }
 
-}  // namespace
+bool infer_leaf_abi_from_facts(const codegen::AbiFacts& facts,
+                               guest_ea function_ea, GuestAbi* out,
+                               Diagnostic* diagnostic) {
+    return infer_legacy_abi(facts, function_ea, shape_v1(), out, diagnostic);
+}
 
 bool infer_v2_simple_frame_abi_from_facts(const codegen::AbiFacts& facts,
                                           guest_ea function_ea, GuestAbi* out,
                                           Diagnostic* diagnostic) {
-    return infer_v2_impl(facts, function_ea,
-                         codegen::AbiFactsScope::V2SimpleFrameLeaf,
-                         "V2SimpleFrameLeaf",
-                         "infer_v2_simple_frame_abi_from_facts",
-                         /*allow_single_stack_arg=*/false,
-                         /*require_single_stack_arg=*/false, nullptr, out, diagnostic);
+    return infer_legacy_abi(facts, function_ea, shape_v2_simple(), out,
+                            diagnostic);
 }
 
 bool infer_v2_memory_abi_from_facts(const codegen::AbiFacts& facts,
                                     guest_ea function_ea, GuestAbi* out,
                                     Diagnostic* diagnostic) {
-    return infer_v2_impl(facts, function_ea,
-                         codegen::AbiFactsScope::V2MemoryLeaf, "V2MemoryLeaf",
-                         "infer_v2_memory_abi_from_facts",
-                         /*allow_single_stack_arg=*/true,
-                         /*require_single_stack_arg=*/false, nullptr, out, diagnostic);
+    return infer_legacy_abi(facts, function_ea, shape_v2_memory(), out,
+                            diagnostic);
 }
 
 bool infer_v2_flag_abi_from_facts(const codegen::AbiFacts& facts,
                                   guest_ea function_ea, GuestAbi* out,
                                   Diagnostic* diagnostic) {
-    return infer_v2_impl(facts, function_ea,
-                         codegen::AbiFactsScope::V2FlagLeaf, "V2FlagLeaf",
-                         "infer_v2_flag_abi_from_facts",
-                         /*allow_single_stack_arg=*/false,
-                         /*require_single_stack_arg=*/false, nullptr, out, diagnostic);
+    return infer_legacy_abi(facts, function_ea, shape_v2_flag(), out,
+                            diagnostic);
 }
 
 bool infer_v2_shift_abi_from_facts(const codegen::AbiFacts& facts,
                                    guest_ea function_ea, GuestAbi* out,
                                    Diagnostic* diagnostic) {
-    return infer_v2_impl(facts, function_ea,
-                         codegen::AbiFactsScope::V2ShiftLeaf, "V2ShiftLeaf",
-                         "infer_v2_shift_abi_from_facts",
-                         /*allow_single_stack_arg=*/true,
-                         /*require_single_stack_arg=*/true, "V2 shift", out, diagnostic);
+    return infer_legacy_abi(facts, function_ea, shape_v2_shift(), out,
+                            diagnostic);
+}
+
+bool infer_v2_fp_abi_from_facts(const codegen::AbiFacts& facts,
+                                guest_ea function_ea, GuestAbi* out,
+                                Diagnostic* diagnostic) {
+    return infer_legacy_abi(facts, function_ea, shape_v2_fp(), out,
+                            diagnostic);
+}
+
+bool infer_v2_i64_abi_from_facts(const codegen::AbiFacts& facts,
+                                 guest_ea function_ea, GuestAbi* out,
+                                 Diagnostic* diagnostic) {
+    return infer_legacy_abi(facts, function_ea, shape_v2_i64(), out,
+                            diagnostic);
 }
 
 bool infer_v2_write_abi_from_facts(const codegen::AbiFacts& facts,
                                    guest_ea function_ea, GuestAbi* out,
                                    Diagnostic* diagnostic) {
-    return infer_v2_impl(facts, function_ea,
-                         codegen::AbiFactsScope::V2WriteLeaf, "V2WriteLeaf",
-                         "infer_v2_write_abi_from_facts",
-                         /*allow_single_stack_arg=*/true,
-                         /*require_single_stack_arg=*/true, "V2 write", out,
-                         diagnostic);
+    return infer_legacy_abi(facts, function_ea, shape_v2_write(), out,
+                            diagnostic);
 }
 
 bool infer_v2_write_read_abi_from_facts(const codegen::AbiFacts& facts,
                                         guest_ea function_ea, GuestAbi* out,
                                         Diagnostic* diagnostic) {
-    const char* function_name = "infer_v2_write_read_abi_from_facts";
-    if (out == nullptr) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        "abi_result",
-                        std::string(function_name) +
-                            " requires a non-null output pointer",
-                        function_ea));
-    }
-    if (function_ea == 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "function_ea",
-                std::string(function_name) +
-                    " requires a non-zero function EA; 0 is the reserved null "
-                    "guest_fn32",
-                function_ea));
-    }
-    if (facts.scope != codegen::AbiFactsScope::V2WriteReadLeaf) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_scope",
-                "AbiFacts.scope is not V2WriteReadLeaf; 02 V2 write-read "
-                "inference only consumes analyzed V2WriteReadLeaf facts",
-                function_ea));
-    }
-    if (facts.frame_unknown) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_frame_unknown",
-                "AbiFacts.frame_unknown is true; the frame/parameter base is "
-                "not analyzed, so 02 V2 write-read does not guess stack "
-                "parameters",
-                function_ea));
-    }
-    if (facts.stack_base_model != codegen::StackBaseModel::EbpFrame) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_base_model",
-                "AbiFacts.stack_base_model is not EbpFrame; 02 V2 write-read "
-                "only infers the standard EBP-frame stack-parameter shape",
-                function_ea));
-    }
-    if (facts.entry_live_in.mask() != 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_entry_live_in",
-                "AbiFacts.entry_live_in is non-empty; 02 V2 write-read does "
-                "not infer register parameters (ECX this, EDX, etc.)",
-                function_ea));
-    }
-    if (!facts.arg_address_taken.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_arg_address_taken",
-                "AbiFacts.arg_address_taken has " +
-                    std::to_string(facts.arg_address_taken.size()) +
-                    " entr(y/ies); 02 V2 write-read does not infer "
-                    "address-taken/arg_area parameters",
-                function_ea));
-    }
-    if (!facts.saved_restored.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_saved_restored",
-                "AbiFacts.saved_restored is non-empty; 02 V2 write-read does "
-                "not infer callee-saved save/restore shapes",
-                function_ea));
-    }
-    if (facts.stack_arg_reads.size() != 2) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_arg_reads",
-                "AbiFacts.stack_arg_reads has " +
-                    std::to_string(facts.stack_arg_reads.size()) +
-                    " entr(y/ies); 02 V2 write-read closed shape requires "
-                    "exactly two 32-bit stack-argument reads",
-                function_ea));
-    }
-    for (const codegen::StackArgRead& read : facts.stack_arg_reads) {
-        if (!read.ebp_relative || read.written_before_read ||
-            read.byval_copy || read.object_field || read.width_bits != 32) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_stack_arg_slots",
-                    "AbiFacts.stack_arg_reads contains a read that is not a "
-                    "plain 32-bit read-before-write EBP-relative stack "
-                    "argument",
-                    function_ea));
-        }
-    }
-    {
-        const bool forward = facts.stack_arg_reads[0].ebp_disp == 8 &&
-                             facts.stack_arg_reads[1].ebp_disp == 12;
-        const bool reversed = facts.stack_arg_reads[0].ebp_disp == 12 &&
-                              facts.stack_arg_reads[1].ebp_disp == 8;
-        if (!forward && !reversed) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_stack_arg_slots",
-                    "AbiFacts.stack_arg_reads must be exactly [ebp+8] and "
-                    "[ebp+0Ch]; the V2 write-read closed shape does not infer "
-                    "other offsets",
-                    function_ea));
-        }
-    }
-    if (facts.memory_reads.size() != 1) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_memory_reads",
-                "AbiFacts.memory_reads has " +
-                    std::to_string(facts.memory_reads.size()) +
-                    " entr(y/ies); 02 V2 write-read closed shape requires "
-                    "exactly one 32-bit general guest memory read",
-                function_ea));
-    }
-    for (const codegen::MemoryRead& read : facts.memory_reads) {
-        if (read.base == Reg::NONE || read.width_bits != 32) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_memory_reads",
-                    "AbiFacts.memory_reads contains a read that is not a "
-                    "32-bit general guest memory read with a non-frame base",
-                    function_ea));
-        }
-    }
-    if (facts.memory_writes.size() != 1) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_memory_writes",
-                "AbiFacts.memory_writes has " +
-                    std::to_string(facts.memory_writes.size()) +
-                    " entr(y/ies); 02 V2 write-read closed shape requires "
-                    "exactly one 32-bit general guest memory write",
-                function_ea));
-    }
-    for (const codegen::MemoryWrite& write : facts.memory_writes) {
-        if (write.base == Reg::NONE || write.width_bits != 32) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_memory_writes",
-                    "AbiFacts.memory_writes contains a write that is not a "
-                    "32-bit general guest memory write with a non-frame base",
-                    function_ea));
-        }
-    }
-    if (facts.normal_returns.size() != 1) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_normal_returns",
-                "AbiFacts.normal_returns has " +
-                    std::to_string(facts.normal_returns.size()) +
-                    " entr(y/ies); 02 V2 write-read requires exactly one normal "
-                    "return",
-                function_ea));
-    }
-    const codegen::NormalReturn& normal_return = facts.normal_returns[0];
-    if (normal_return.tail_jump) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_tail_jump",
-                "AbiFacts.normal_returns[0].tail_jump is true; 02 V2 "
-                "write-read does not infer tail-jump/forwarder ABIs",
-                function_ea));
-    }
-    if (normal_return.ret_imm_bytes != 8) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_ret_imm_bytes",
-                "AbiFacts.normal_returns[0].ret_imm_bytes is " +
-                    std::to_string(normal_return.ret_imm_bytes) +
-                    "; 02 V2 write-read infers Callee cleanup with ret_imm_bytes "
-                    "8 (two 32-bit I32 stack parameters occupy 8 bytes) and "
-                    "rejects a mismatch rather than guessing",
-                function_ea));
-    }
-    if (!facts.exit_writes.contains(Reg::EAX)) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_exit_writes",
-                "AbiFacts.exit_writes does not contain EAX; 02 V2 write-read "
-                "only infers the I32/EAX return",
-                function_ea));
-    }
-    const RegSet allowed_writes = RegSet::of(Reg::EAX)
-                                      .with(Reg::ECX)
-                                      .with(Reg::EDX);
-    if ((facts.exit_writes.mask() & ~allowed_writes.mask()) != 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_exit_writes",
-                "AbiFacts.exit_writes contains a register outside the "
-                "EAX/ECX/EDX write set of the V2 write-read closed scope",
-                function_ea));
-    }
-
-    GuestAbi result;
-    result.id = kUnknownAbi;  // FunctionTable assigns the real AbiId.
-    result.arg_area_mode = ArgAreaMode::Direct;
-    result.this_loc = Location{};
-    result.this_unused = true;
-    result.params_count = 2;
-    result.params.clear();
-    result.params.reserve(2);
-    for (u16 i = 0; i < 2; ++i) {
-        GuestParam param;
-        param.index = i;
-        param.cls = AbiClass::I32;
-        param.size = 4;
-        param.loc.kind = Location::Kind::Stack;
-        param.loc.reg = Reg::NONE;
-        param.loc.reg_hi = Reg::NONE;
-        param.loc.reg_width = 32;
-        param.loc.stack_off = static_cast<u16>(i * 4);
-        param.loc.size = 4;
-        param.is_this = false;
-        param.name_hint = nullptr;
-        result.params.push_back(param);
-    }
-    result.ret.kind = RetKind::I32;
-    result.ret.value_cls = AbiClass::I32;
-    result.ret.regs = RegSet::of(Reg::EAX);
-    result.ret.width_bits = 32;
-    result.cleanup.owner = CleanupOwner::Callee;
-    result.cleanup.ret_imm_bytes = normal_return.ret_imm_bytes;
-    result.cleanup.unique_ret = true;
-    result.cleanup.normal_ret_count = 1;
-    result.writes = facts.exit_writes;
-
-    *out = std::move(result);
-    return true;
+    return infer_legacy_abi(facts, function_ea, shape_v2_write_read(), out,
+                            diagnostic);
 }
-
 
 bool infer_v2_this_abi_from_facts(const codegen::AbiFacts& facts,
                                   guest_ea function_ea, GuestAbi* out,
                                   Diagnostic* diagnostic) {
-    const char* function_name = "infer_v2_this_abi_from_facts";
-    if (out == nullptr) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        "abi_result",
-                        std::string(function_name) +
-                            " requires a non-null output pointer",
-                        function_ea));
-    }
-    if (function_ea == 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "function_ea",
-                std::string(function_name) +
-                    " requires a non-zero function EA; 0 is the reserved null "
-                    "guest_fn32",
-                function_ea));
-    }
-    if (facts.scope != codegen::AbiFactsScope::V2ThisLeaf) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_scope",
-                "AbiFacts.scope is not V2ThisLeaf; 02 V2 thiscall inference "
-                "only consumes analyzed V2ThisLeaf facts",
-                function_ea));
-    }
-    if (facts.frame_unknown) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_frame_unknown",
-                "AbiFacts.frame_unknown is true; the frame/parameter base is "
-                "not analyzed, so 02 V2 thiscall does not guess stack "
-                "parameters",
-                function_ea));
-    }
-    if (facts.stack_base_model != codegen::StackBaseModel::EbpFrame) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_base_model",
-                "AbiFacts.stack_base_model is not EbpFrame; 02 V2 thiscall "
-                "only infers the standard EBP-frame stack-parameter shape",
-                function_ea));
-    }
-    if (facts.entry_live_in != RegSet::of(Reg::ECX)) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_entry_live_in",
-                "AbiFacts.entry_live_in is not exactly {ECX}; 02 V2 thiscall "
-                "infers ECX this and rejects missing this or extra register "
-                "parameters",
-                function_ea));
-    }
-    if (!facts.arg_address_taken.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_arg_address_taken",
-                "AbiFacts.arg_address_taken has " +
-                    std::to_string(facts.arg_address_taken.size()) +
-                    " entr(y/ies); 02 V2 thiscall does not infer "
-                    "address-taken/arg_area parameters",
-                function_ea));
-    }
-    if (!facts.saved_restored.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_saved_restored",
-                "AbiFacts.saved_restored is non-empty; 02 V2 thiscall does "
-                "not infer callee-saved save/restore shapes",
-                function_ea));
-    }
-    if (facts.stack_arg_reads.size() != 2) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_arg_reads",
-                "AbiFacts.stack_arg_reads has " +
-                    std::to_string(facts.stack_arg_reads.size()) +
-                    " entr(y/ies); 02 V2 thiscall closed shape requires "
-                    "exactly two 32-bit stack-argument reads",
-                function_ea));
-    }
-    for (const codegen::StackArgRead& read : facts.stack_arg_reads) {
-        if (!read.ebp_relative || read.written_before_read ||
-            read.byval_copy || read.object_field || read.width_bits != 32) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_stack_arg_slots",
-                    "AbiFacts.stack_arg_reads contains a read that is not a "
-                    "plain 32-bit read-before-write EBP-relative stack "
-                    "argument",
-                    function_ea));
-        }
-    }
-    {
-        const bool forward = facts.stack_arg_reads[0].ebp_disp == 8 &&
-                             facts.stack_arg_reads[1].ebp_disp == 12;
-        const bool reversed = facts.stack_arg_reads[0].ebp_disp == 12 &&
-                              facts.stack_arg_reads[1].ebp_disp == 8;
-        if (!forward && !reversed) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_stack_arg_slots",
-                    "AbiFacts.stack_arg_reads must be exactly [ebp+8] and "
-                    "[ebp+0Ch]; the V2 thiscall closed shape does not infer "
-                    "other offsets",
-                    function_ea));
-        }
-    }
-    if (!facts.memory_reads.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_memory_reads",
-                "AbiFacts.memory_reads is non-empty; the V2 thiscall closed "
-                "shape has no general guest memory reads",
-                function_ea));
-    }
-    if (facts.memory_writes.size() != 2) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_memory_writes",
-                "AbiFacts.memory_writes has " +
-                    std::to_string(facts.memory_writes.size()) +
-                    " entr(y/ies); the V2 thiscall closed shape requires "
-                    "exactly two 32-bit ECX-based guest memory writes",
-                function_ea));
-    }
-    for (const codegen::MemoryWrite& write : facts.memory_writes) {
-        if (write.base != Reg::ECX || write.width_bits != 32) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_memory_writes",
-                    "AbiFacts.memory_writes contains a write that is not a "
-                    "32-bit guest write based on the ECX this pointer",
-                    function_ea));
-        }
-    }
-    if (facts.normal_returns.size() != 1) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_normal_returns",
-                "AbiFacts.normal_returns has " +
-                    std::to_string(facts.normal_returns.size()) +
-                    " entr(y/ies); 02 V2 thiscall requires exactly one normal "
-                    "return",
-                function_ea));
-    }
-    const codegen::NormalReturn& normal_return = facts.normal_returns[0];
-    if (normal_return.tail_jump) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_tail_jump",
-                "AbiFacts.normal_returns[0].tail_jump is true; 02 V2 thiscall "
-                "does not infer tail-jump/forwarder ABIs",
-                function_ea));
-    }
-    if (normal_return.ret_imm_bytes != 8) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_ret_imm_bytes",
-                "AbiFacts.normal_returns[0].ret_imm_bytes is " +
-                    std::to_string(normal_return.ret_imm_bytes) +
-                    "; 02 V2 thiscall infers Callee cleanup with ret_imm_bytes "
-                    "8 (two 32-bit I32 stack parameters occupy 8 bytes) and "
-                    "rejects a mismatch rather than guessing",
-                function_ea));
-    }
-    if (!facts.exit_writes.contains(Reg::EAX)) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_exit_writes",
-                "AbiFacts.exit_writes does not contain EAX; 02 V2 thiscall "
-                "only infers the I32/EAX return",
-                function_ea));
-    }
-    const RegSet allowed_writes = RegSet::of(Reg::EAX)
-                                      .with(Reg::ECX)
-                                      .with(Reg::EDX);
-    if ((facts.exit_writes.mask() & ~allowed_writes.mask()) != 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_exit_writes",
-                "AbiFacts.exit_writes contains a register outside the "
-                "EAX/ECX/EDX write set of the V2 thiscall closed scope",
-                function_ea));
-    }
-
-    GuestAbi result;
-    result.id = kUnknownAbi;  // FunctionTable assigns the real AbiId.
-    result.arg_area_mode = ArgAreaMode::Direct;
-    result.this_loc.kind = Location::Kind::Reg;
-    result.this_loc.reg = Reg::ECX;
-    result.this_loc.reg_hi = Reg::NONE;
-    result.this_loc.reg_width = 32;
-    result.this_loc.stack_off = 0;
-    result.this_loc.size = 4;
-    result.this_unused = false;
-    result.params_count = 3;
-    result.params.clear();
-    result.params.reserve(3);
-    // Design 02 §2.4.3 step 3 / §4.1: the ECX this is first in host
-    // parameter order and is written into GuestAbi.params (is_this=true,
-    // location Register ECX), not only recorded in this_loc. The two guest
-    // stack parameters follow at params[1]/params[2].
-    GuestParam this_param;
-    this_param.index = 0;
-    this_param.cls = AbiClass::I32;
-    this_param.size = 4;
-    this_param.loc.kind = Location::Kind::Reg;
-    this_param.loc.reg = Reg::ECX;
-    this_param.loc.reg_hi = Reg::NONE;
-    this_param.loc.reg_width = 32;
-    this_param.loc.stack_off = 0;
-    this_param.loc.size = 4;
-    this_param.is_this = true;
-    this_param.name_hint = nullptr;
-    result.params.push_back(this_param);
-    for (u16 i = 0; i < 2; ++i) {
-        GuestParam param;
-        param.index = static_cast<u16>(i + 1);
-        param.cls = AbiClass::I32;
-        param.size = 4;
-        param.loc.kind = Location::Kind::Stack;
-        param.loc.reg = Reg::NONE;
-        param.loc.reg_hi = Reg::NONE;
-        param.loc.reg_width = 32;
-        param.loc.stack_off = static_cast<u16>(i * 4);
-        param.loc.size = 4;
-        param.is_this = false;
-        param.name_hint = nullptr;
-        result.params.push_back(param);
-    }
-    result.ret.kind = RetKind::I32;
-    result.ret.value_cls = AbiClass::I32;
-    result.ret.regs = RegSet::of(Reg::EAX);
-    result.ret.width_bits = 32;
-    result.cleanup.owner = CleanupOwner::Callee;
-    result.cleanup.ret_imm_bytes = normal_return.ret_imm_bytes;
-    result.cleanup.unique_ret = true;
-    result.cleanup.normal_ret_count = 1;
-    result.writes = facts.exit_writes;
-
-    *out = std::move(result);
-    return true;
-}
-
-namespace {
-
-bool infer_v3_impl(const codegen::AbiFacts& facts, guest_ea function_ea,
-                   GuestAbi* out, Diagnostic* diagnostic) {
-    const char* function_name = "infer_v3_cfg_abi_from_facts";
-    if (out == nullptr) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        "abi_result",
-                        std::string(function_name) +
-                            " requires a non-null output pointer",
-                        function_ea));
-    }
-    if (function_ea == 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "function_ea",
-                std::string(function_name) +
-                    " requires a non-zero function EA; 0 is the reserved null "
-                    "guest_fn32",
-                function_ea));
-    }
-    if (facts.scope != codegen::AbiFactsScope::V3CfgLeaf) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_scope",
-                "AbiFacts.scope is not V3CfgLeaf; 02 V3 inference only consumes "
-                "analyzed V3 CFG facts",
-                function_ea));
-    }
-    if (facts.frame_unknown) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_frame_unknown",
-                "AbiFacts.frame_unknown is true; the frame/parameter base is "
-                "not analyzed, so 02 V3 does not guess stack parameters",
-                function_ea));
-    }
-    if (facts.stack_base_model != codegen::StackBaseModel::EbpFrame) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_base_model",
-                "AbiFacts.stack_base_model is not EbpFrame; 02 V3 only infers "
-                "the standard EBP-frame stack-parameter shape",
-                function_ea));
-    }
-    if (facts.entry_live_in.mask() != 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_entry_live_in",
-                "AbiFacts.entry_live_in is non-empty; 02 V3 does not infer "
-                "register parameters (ECX this, EDX, etc.)",
-                function_ea));
-    }
-    if (!facts.arg_address_taken.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_arg_address_taken",
-                "AbiFacts.arg_address_taken has " +
-                    std::to_string(facts.arg_address_taken.size()) +
-                    " entr(y/ies); 02 V3 does not infer address-taken/arg_area "
-                    "parameters",
-                function_ea));
-    }
-    if (facts.stack_arg_reads.size() != 3) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_arg_reads",
-                "AbiFacts.stack_arg_reads has " +
-                    std::to_string(facts.stack_arg_reads.size()) +
-                    " entr(y/ies); 02 V3 closed shape requires exactly three "
-                    "32-bit stack-argument reads",
-                function_ea));
-    }
-    for (const codegen::StackArgRead& read : facts.stack_arg_reads) {
-        if (!read.ebp_relative || read.written_before_read ||
-            read.byval_copy || read.object_field || read.width_bits != 32) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_stack_arg_slots",
-                    "AbiFacts.stack_arg_reads contains a read that is not a "
-                    "plain 32-bit read-before-write EBP-relative stack "
-                    "argument",
-                    function_ea));
-        }
-    }
-    bool slots_ok = true;
-    bool seen[3] = {false, false, false};
-    for (const codegen::StackArgRead& read : facts.stack_arg_reads) {
-        if (read.ebp_disp == 8) {
-            seen[0] = true;
-        } else if (read.ebp_disp == 12) {
-            seen[1] = true;
-        } else if (read.ebp_disp == 16) {
-            seen[2] = true;
-        } else {
-            slots_ok = false;
-        }
-    }
-    slots_ok = slots_ok && seen[0] && seen[1] && seen[2];
-    if (!slots_ok) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_arg_slots",
-                "AbiFacts.stack_arg_reads must be exactly [ebp+8], [ebp+0Ch] "
-                "and [ebp+10h]; the V3 closed shape does not infer other "
-                "offsets",
-                function_ea));
-    }
-    if (facts.normal_returns.size() != 2) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_normal_returns",
-                "AbiFacts.normal_returns has " +
-                    std::to_string(facts.normal_returns.size()) +
-                    " entr(y/ies); 02 V3 requires exactly two normal returns",
-                function_ea));
-    }
-    for (const codegen::NormalReturn& normal_return : facts.normal_returns) {
-        if (normal_return.tail_jump) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_tail_jump",
-                    "AbiFacts.normal_returns contains a tail jump; 02 V3 does "
-                    "not infer tail-jump/forwarder ABIs",
-                    function_ea));
-        }
-        if (normal_return.ret_imm_bytes != 0) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_ret_imm_bytes",
-                    "AbiFacts.normal_returns contains a non-zero ret imm; 02 "
-                    "V3 infers only plain-ret Caller cleanup (cdecl)",
-                    function_ea));
-        }
-    }
-    if (!facts.exit_writes.contains(Reg::EAX)) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_exit_writes",
-                "AbiFacts.exit_writes does not contain EAX; 02 V3 only infers "
-                "the I32/EAX return",
-                function_ea));
-    }
-
-    // Consume the saved/restored facts: a saved+restored callee-saved
-    // register must not be reported as a callee clobber, and each save must
-    // have at least one restore site.
-    Reg saved_regs[2] = {Reg::NONE, Reg::NONE};
-    std::size_t saved_count = 0;
-    for (const codegen::SavedRestored& saved : facts.saved_restored) {
-        if (saved.reg != Reg::ESI && saved.reg != Reg::EDI) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_saved_restored",
-                    "AbiFacts.saved_restored contains a register that is not "
-                    "one of the V3 callee-saved registers ESI/EDI",
-                    function_ea));
-        }
-        if (saved.restore_eas.empty()) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_saved_restored",
-                    "AbiFacts.saved_restored entry has no restore site",
-                    function_ea));
-        }
-        if (facts.exit_writes.contains(saved.reg)) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_saved_restored",
-                    "AbiFacts.saved_restored lists a saved/restored register "
-                    "in exit_writes; a saved/restored callee-saved register "
-                    "is not a callee clobber",
-                    function_ea));
-        }
-        for (std::size_t i = 0; i < saved_count; ++i) {
-            if (saved_regs[i] == saved.reg) {
-                return fail(
-                    diagnostic,
-                    make_diagnostic(
-                        "facts_saved_restored",
-                        "AbiFacts.saved_restored contains a duplicate register",
-                        function_ea));
-            }
-        }
-        if (saved_count >= 2) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_saved_restored",
-                    "AbiFacts.saved_restored contains more than the two V3 "
-                    "callee-saved registers",
-                    function_ea));
-        }
-        saved_regs[saved_count++] = saved.reg;
-    }
-
-    GuestAbi result;
-    result.id = kUnknownAbi;  // FunctionTable assigns the real AbiId.
-    result.arg_area_mode = ArgAreaMode::Direct;
-    result.this_loc = Location{};
-    result.this_unused = true;
-    result.params_count = 3;
-    result.params.clear();
-    result.params.reserve(3);
-    for (u16 i = 0; i < 3; ++i) {
-        GuestParam param;
-        param.index = i;
-        param.cls = AbiClass::I32;
-        param.size = 4;
-        param.loc.kind = Location::Kind::Stack;
-        param.loc.reg = Reg::NONE;
-        param.loc.reg_hi = Reg::NONE;
-        param.loc.reg_width = 32;
-        param.loc.stack_off = static_cast<u16>(i * 4);
-        param.loc.size = 4;
-        param.is_this = false;
-        param.name_hint = nullptr;
-        result.params.push_back(param);
-    }
-    result.ret.kind = RetKind::I32;
-    result.ret.value_cls = AbiClass::I32;
-    result.ret.regs = RegSet::of(Reg::EAX);
-    result.ret.width_bits = 32;
-    result.cleanup.owner = CleanupOwner::Caller;
-    result.cleanup.ret_imm_bytes = 0;
-    result.cleanup.unique_ret = true;
-    result.cleanup.normal_ret_count = 2;
-    result.writes = facts.exit_writes;
-
-    *out = std::move(result);
-    return true;
-}
-
-}  // namespace
-
-bool infer_v3_cfg_abi_from_facts(const codegen::AbiFacts& facts,
-                                 guest_ea function_ea, GuestAbi* out,
-                                 Diagnostic* diagnostic) {
-    return infer_v3_impl(facts, function_ea, out, diagnostic);
-}
-
-
-namespace {
-
-bool infer_v2_i64_impl(const codegen::AbiFacts& facts, guest_ea function_ea,
-                       GuestAbi* out, Diagnostic* diagnostic) {
-    const char* function_name = "infer_v2_i64_abi_from_facts";
-    if (out == nullptr) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        "abi_result",
-                        std::string(function_name) +
-                            " requires a non-null output pointer",
-                        function_ea));
-    }
-    if (function_ea == 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "function_ea",
-                std::string(function_name) +
-                    " requires a non-zero function EA; 0 is the reserved null "
-                    "guest_fn32",
-                function_ea));
-    }
-    if (facts.scope != codegen::AbiFactsScope::V2I64Leaf) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_scope",
-                "AbiFacts.scope is not V2I64Leaf; 02 V2 I64 inference only "
-                "consumes analyzed V2 I64 straight-line facts",
-                function_ea));
-    }
-    if (facts.frame_unknown) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_frame_unknown",
-                "AbiFacts.frame_unknown is true; the frame/parameter base is "
-                "not analyzed, so 02 V2 I64 does not guess stack parameters",
-                function_ea));
-    }
-    if (facts.stack_base_model != codegen::StackBaseModel::EbpFrame) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_base_model",
-                "AbiFacts.stack_base_model is not EbpFrame; 02 V2 I64 only "
-                "infers the standard EBP-frame stack-parameter shape",
-                function_ea));
-    }
-    if (facts.entry_live_in.mask() != 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_entry_live_in",
-                "AbiFacts.entry_live_in is non-empty; 02 V2 I64 does not infer "
-                "register parameters (ECX this, EDX, etc.)",
-                function_ea));
-    }
-    if (!facts.arg_address_taken.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_arg_address_taken",
-                "AbiFacts.arg_address_taken has " +
-                    std::to_string(facts.arg_address_taken.size()) +
-                    " entr(y/ies); 02 V2 I64 does not infer address-taken/"
-                    "arg_area parameters",
-                function_ea));
-    }
-    if (facts.stack_arg_reads.size() != 1) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_arg_reads",
-                "AbiFacts.stack_arg_reads has " +
-                    std::to_string(facts.stack_arg_reads.size()) +
-                    " entr(y/ies); 02 V2 I64 closed shape requires exactly one "
-                    "32-bit stack-argument read",
-                function_ea));
-    }
-    for (const codegen::StackArgRead& read : facts.stack_arg_reads) {
-        if (!read.ebp_relative || read.written_before_read ||
-            read.byval_copy || read.object_field || read.width_bits != 32) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_stack_arg_slots",
-                    "AbiFacts.stack_arg_reads contains a read that is not a "
-                    "plain 32-bit read-before-write EBP-relative stack "
-                    "argument",
-                    function_ea));
-        }
-        if (read.ebp_disp != 8) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_stack_arg_slots",
-                    "AbiFacts.stack_arg_reads must be exactly [ebp+8]; 02 V2 "
-                    "I64 closed shape does not infer other offsets",
-                    function_ea));
-        }
-    }
-    if (facts.normal_returns.size() != 1) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_normal_returns",
-                "AbiFacts.normal_returns has " +
-                    std::to_string(facts.normal_returns.size()) +
-                    " entr(y/ies); 02 V2 I64 requires exactly one normal return",
-                function_ea));
-    }
-    for (const codegen::NormalReturn& normal_return : facts.normal_returns) {
-        if (normal_return.tail_jump) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_tail_jump",
-                    "AbiFacts.normal_returns contains a tail jump; 02 V2 I64 "
-                    "does not infer tail-jump/forwarder ABIs",
-                    function_ea));
-        }
-        if (normal_return.ret_imm_bytes != 0) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_ret_imm_bytes",
-                    "AbiFacts.normal_returns contains a non-zero ret imm; 02 "
-                    "V2 I64 infers only plain-ret Caller cleanup (cdecl)",
-                    function_ea));
-        }
-    }
-    if (!facts.exit_writes.contains(Reg::EAX) ||
-        !facts.exit_writes.contains(Reg::EDX)) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_exit_writes",
-                "AbiFacts.exit_writes does not contain both EAX and EDX; 02 "
-                "V2 I64 only infers the EDX:EAX / I64 return",
-                function_ea));
-    }
-
-    // Consume the saved/restored facts: a saved+restored callee-saved
-    // register must not be reported as a callee clobber, and each save must
-    // have at least one restore site.
-    Reg saved_regs[2] = {Reg::NONE, Reg::NONE};
-    std::size_t saved_count = 0;
-    for (const codegen::SavedRestored& saved : facts.saved_restored) {
-        if (saved.reg != Reg::ESI && saved.reg != Reg::EDI) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_saved_restored",
-                    "AbiFacts.saved_restored contains a register that is not "
-                    "one of the V2 I64 callee-saved registers ESI/EDI",
-                    function_ea));
-        }
-        if (saved.restore_eas.empty()) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_saved_restored",
-                    "AbiFacts.saved_restored entry has no restore site",
-                    function_ea));
-        }
-        if (facts.exit_writes.contains(saved.reg)) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_saved_restored",
-                    "AbiFacts.saved_restored lists a saved/restored register "
-                    "in exit_writes; a saved/restored callee-saved register "
-                    "is not a callee clobber",
-                    function_ea));
-        }
-        for (std::size_t i = 0; i < saved_count; ++i) {
-            if (saved_regs[i] == saved.reg) {
-                return fail(
-                    diagnostic,
-                    make_diagnostic(
-                        "facts_saved_restored",
-                        "AbiFacts.saved_restored contains a duplicate register",
-                        function_ea));
-            }
-        }
-        if (saved_count >= 2) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_saved_restored",
-                    "AbiFacts.saved_restored contains more than the two V2 "
-                    "I64 callee-saved registers",
-                    function_ea));
-        }
-        saved_regs[saved_count++] = saved.reg;
-    }
-
-    GuestAbi result;
-    result.id = kUnknownAbi;  // FunctionTable assigns the real AbiId.
-    result.arg_area_mode = ArgAreaMode::Direct;
-    result.this_loc = Location{};
-    result.this_unused = true;
-    result.params_count = 1;
-    result.params.clear();
-    result.params.reserve(1);
-    for (u16 i = 0; i < 1; ++i) {
-        GuestParam param;
-        param.index = i;
-        param.cls = AbiClass::I32;
-        param.size = 4;
-        param.loc.kind = Location::Kind::Stack;
-        param.loc.reg = Reg::NONE;
-        param.loc.reg_hi = Reg::NONE;
-        param.loc.reg_width = 32;
-        param.loc.stack_off = static_cast<u16>(i * 4);
-        param.loc.size = 4;
-        param.is_this = false;
-        param.name_hint = nullptr;
-        result.params.push_back(param);
-    }
-    result.ret.kind = RetKind::I64;
-    result.ret.value_cls = AbiClass::I64;
-    result.ret.regs = RegSet::of(Reg::EAX).with(Reg::EDX);
-    result.ret.width_bits = 64;
-    result.cleanup.owner = CleanupOwner::Caller;
-    result.cleanup.ret_imm_bytes = 0;
-    result.cleanup.unique_ret = true;
-    result.cleanup.normal_ret_count = 1;
-    result.writes = facts.exit_writes;
-
-    *out = std::move(result);
-    return true;
-}
-
-}  // namespace
-
-bool infer_v2_i64_abi_from_facts(const codegen::AbiFacts& facts,
-                                 guest_ea function_ea, GuestAbi* out,
-                                 Diagnostic* diagnostic) {
-    return infer_v2_i64_impl(facts, function_ea, out, diagnostic);
-}
-
-
-namespace {
-
-bool infer_v2_fp_impl(const codegen::AbiFacts& facts, guest_ea function_ea,
-                      GuestAbi* out, Diagnostic* diagnostic) {
-    const char* function_name = "infer_v2_fp_abi_from_facts";
-    if (out == nullptr) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        "abi_result",
-                        std::string(function_name) +
-                            " requires a non-null output pointer",
-                        function_ea));
-    }
-    if (function_ea == 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "function_ea",
-                std::string(function_name) +
-                    " requires a non-zero function EA; 0 is the reserved null "
-                    "guest_fn32",
-                function_ea));
-    }
-    if (facts.scope != codegen::AbiFactsScope::V2FpLeaf) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_scope",
-                "AbiFacts.scope is not V2FpLeaf; 02 V2 FP inference only "
-                "consumes analyzed V2 FP straight-line facts",
-                function_ea));
-    }
-    if (facts.frame_unknown) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_frame_unknown",
-                "AbiFacts.frame_unknown is true; the frame/parameter base is "
-                "not analyzed, so 02 V2 FP does not guess stack parameters",
-                function_ea));
-    }
-    if (facts.stack_base_model != codegen::StackBaseModel::EbpFrame) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_base_model",
-                "AbiFacts.stack_base_model is not EbpFrame; 02 V2 FP only "
-                "infers the standard EBP-frame stack-parameter shape",
-                function_ea));
-    }
-    if (facts.entry_live_in.mask() != 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_entry_live_in",
-                "AbiFacts.entry_live_in is non-empty; 02 V2 FP does not infer "
-                "register parameters (ECX this, EDX, ST0, etc.)",
-                function_ea));
-    }
-    if (!facts.arg_address_taken.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_arg_address_taken",
-                "AbiFacts.arg_address_taken has " +
-                    std::to_string(facts.arg_address_taken.size()) +
-                    " entr(y/ies); 02 V2 FP does not infer address-taken/"
-                    "arg_area parameters",
-                function_ea));
-    }
-    if (!facts.saved_restored.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_saved_restored",
-                "AbiFacts.saved_restored is non-empty; the V2 FP closed scope "
-                "has no callee-saved save/restore and does not infer it",
-                function_ea));
-    }
-    if (facts.flags_read != 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_flags_read",
-                "AbiFacts.flags_read is non-zero; the V2 FP closed scope has "
-                "no flag consumer",
-                function_ea));
-    }
-    bool saw_read_before_write = false;
-    for (const codegen::StackArgRead& read : facts.stack_arg_reads) {
-        if (!read.ebp_relative || read.byval_copy || read.object_field ||
-            read.width_bits != 32 || read.ebp_disp != 8) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_stack_arg_slots",
-                    "AbiFacts.stack_arg_reads contains a read that is not a "
-                    "plain 32-bit EBP-relative [ebp+8] stack-argument read",
-                    function_ea));
-        }
-        if (!read.written_before_read) {
-            if (saw_read_before_write) {
-                return fail(
-                    diagnostic,
-                    make_diagnostic(
-                        "facts_stack_arg_slots",
-                        "AbiFacts.stack_arg_reads contains more than one "
-                        "read-before-write [ebp+8] parameter read; 02 V2 FP "
-                        "infers exactly one I32 stack parameter",
-                        function_ea));
-            }
-            saw_read_before_write = true;
-        }
-    }
-    if (!saw_read_before_write) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_arg_reads",
-                "AbiFacts.stack_arg_reads has no read-before-write [ebp+8] "
-                "entry; the V2 FP scope requires one I32 stack parameter",
-                function_ea));
-    }
-    if (facts.normal_returns.size() != 1) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_normal_returns",
-                "AbiFacts.normal_returns has " +
-                    std::to_string(facts.normal_returns.size()) +
-                    " entr(y/ies); 02 V2 FP requires exactly one normal return",
-                function_ea));
-    }
-    for (const codegen::NormalReturn& normal_return : facts.normal_returns) {
-        if (normal_return.tail_jump) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_tail_jump",
-                    "AbiFacts.normal_returns contains a tail jump; 02 V2 FP "
-                    "does not infer tail-jump/forwarder ABIs",
-                    function_ea));
-        }
-        if (normal_return.ret_imm_bytes != 0) {
-            return fail(
-                diagnostic,
-                make_diagnostic(
-                    "facts_ret_imm_bytes",
-                    "AbiFacts.normal_returns contains a non-zero ret imm; 02 "
-                    "V2 FP infers only plain-ret Caller cleanup (cdecl)",
-                    function_ea));
-        }
-    }
-    if (!facts.exit_writes.contains(Reg::ST0)) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_exit_writes",
-                "AbiFacts.exit_writes does not contain ST0; 02 V2 FP only "
-                "infers the F64/ST0 return",
-                function_ea));
-    }
-    const RegSet allowed_writes =
-        RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX).with(Reg::ST0);
-    if ((facts.exit_writes.mask() & ~allowed_writes.mask()) != 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_exit_writes",
-                "AbiFacts.exit_writes contains a location outside the V2 FP "
-                "closed scope's allowed writes EAX/ECX/EDX/ST0",
-                function_ea));
-    }
-
-    GuestAbi result;
-    result.id = kUnknownAbi;  // FunctionTable assigns the real AbiId.
-    result.arg_area_mode = ArgAreaMode::Direct;
-    result.this_loc = Location{};
-    result.this_unused = true;
-    result.params_count = 1;
-    result.params.clear();
-    result.params.reserve(1);
-    GuestParam param;
-    param.index = 0;
-    param.cls = AbiClass::I32;
-    param.size = 4;
-    param.loc.kind = Location::Kind::Stack;
-    param.loc.reg = Reg::NONE;
-    param.loc.reg_hi = Reg::NONE;
-    param.loc.reg_width = 32;
-    param.loc.stack_off = 0;
-    param.loc.size = 4;
-    param.is_this = false;
-    param.name_hint = nullptr;
-    result.params.push_back(param);
-    result.ret.kind = RetKind::F64;
-    result.ret.value_cls = AbiClass::F64;
-    result.ret.regs = RegSet::of(Reg::ST0);
-    result.ret.width_bits = 64;
-    result.cleanup.owner = CleanupOwner::Caller;
-    result.cleanup.ret_imm_bytes = 0;
-    result.cleanup.unique_ret = true;
-    result.cleanup.normal_ret_count = 1;
-    result.writes = facts.exit_writes;
-
-    *out = std::move(result);
-    return true;
-}
-
-}  // namespace
-
-bool infer_v2_fp_abi_from_facts(const codegen::AbiFacts& facts,
-                                guest_ea function_ea, GuestAbi* out,
-                                Diagnostic* diagnostic) {
-    return infer_v2_fp_impl(facts, function_ea, out, diagnostic);
+    return infer_legacy_abi(facts, function_ea, shape_v2_this(), out,
+                            diagnostic);
 }
 
 bool infer_v2_fastcall_abi_from_facts(const codegen::AbiFacts& facts,
                                       guest_ea function_ea, GuestAbi* out,
                                       Diagnostic* diagnostic) {
-    const char* function_name = "infer_v2_fastcall_abi_from_facts";
-    if (out == nullptr) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        "abi_result",
-                        std::string(function_name) +
-                            " requires a non-null output pointer",
-                        function_ea));
-    }
-    if (function_ea == 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "function_ea",
-                std::string(function_name) +
-                    " requires a non-zero function EA; 0 is the reserved null "
-                    "guest_fn32",
-                function_ea));
-    }
-    if (facts.scope != codegen::AbiFactsScope::V2FastcallLeaf) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_scope",
-                "AbiFacts.scope is not V2FastcallLeaf; 02 V2 fastcall "
-                "inference only consumes analyzed V2FastcallLeaf facts",
-                function_ea));
-    }
-    if (facts.frame_unknown) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_frame_unknown",
-                "AbiFacts.frame_unknown is true; the frame/parameter base is "
-                "not analyzed, so 02 V2 fastcall does not guess parameters",
-                function_ea));
-    }
-    if (facts.stack_base_model != codegen::StackBaseModel::NoStackAccess) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_base_model",
-                "AbiFacts.stack_base_model is not NoStackAccess; the V2 "
-                "fastcall closed scope is frameless with no stack access",
-                function_ea));
-    }
-    if (facts.entry_live_in != RegSet::of(Reg::ECX)) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_entry_live_in",
-                "AbiFacts.entry_live_in is not exactly {ECX}; V2 single-ECX "
-                "probe inference treats ECX as the one Register ECX parameter "
-                "and rejects missing or extra register parameters",
-                function_ea));
-    }
-    if (!facts.arg_address_taken.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_arg_address_taken",
-                "AbiFacts.arg_address_taken has " +
-                    std::to_string(facts.arg_address_taken.size()) +
-                    " entr(y/ies); V2 fastcall does not infer address-taken/"
-                    "arg_area parameters",
-                function_ea));
-    }
-    if (!facts.stack_arg_reads.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_stack_arg_reads",
-                "AbiFacts.stack_arg_reads is non-empty; the V2 fastcall "
-                "closed scope has no stack parameters",
-                function_ea));
-    }
-    if (!facts.memory_reads.empty() || !facts.memory_writes.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_memory",
-                "AbiFacts has guest memory reads/writes; the V2 fastcall "
-                "closed scope has no guest memory",
-                function_ea));
-    }
-    if (!facts.saved_restored.empty()) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_saved_restored",
-                "AbiFacts.saved_restored is non-empty; V2 fastcall does not "
-                "infer callee-saved save/restore shapes",
-                function_ea));
-    }
-    if (facts.normal_returns.size() != 1) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_normal_returns",
-                "AbiFacts.normal_returns has " +
-                    std::to_string(facts.normal_returns.size()) +
-                    " entr(y/ies); V2 fastcall requires exactly one normal "
-                    "return",
-                function_ea));
-    }
-    const codegen::NormalReturn& normal_return = facts.normal_returns[0];
-    if (normal_return.tail_jump) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_tail_jump",
-                "AbiFacts.normal_returns[0].tail_jump is true; V2 fastcall "
-                "does not infer tail-jump/forwarder ABIs",
-                function_ea));
-    }
-    if (normal_return.ret_imm_bytes != 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_ret_imm_bytes",
-                "AbiFacts.normal_returns[0].ret_imm_bytes is " +
-                    std::to_string(normal_return.ret_imm_bytes) +
-                    "; V2 fastcall infers Caller cleanup with ret_imm_bytes 0 "
-                    "and rejects a nonzero ret imm rather than guessing",
-                function_ea));
-    }
-    if (!facts.exit_writes.contains(Reg::EAX)) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_exit_writes",
-                "AbiFacts.exit_writes does not contain EAX; V2 fastcall only "
-                "infers the I32/EAX return",
-                function_ea));
-    }
-    const RegSet allowed_writes = RegSet::of(Reg::EAX)
-                                      .with(Reg::ECX)
-                                      .with(Reg::EDX);
-    if ((facts.exit_writes.mask() & ~allowed_writes.mask()) != 0) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "facts_exit_writes",
-                "AbiFacts.exit_writes contains a register outside the "
-                "EAX/ECX/EDX write set of the V2 fastcall closed scope",
-                function_ea));
-    }
+    return infer_legacy_abi(facts, function_ea, shape_v2_fastcall(), out,
+                            diagnostic);
+}
 
-    // All preconditions hold. Build the result locally and assign it only at
-    // the end so a failed call can never leave a half-built ABI behind.
-    GuestAbi result;
-    result.id = kUnknownAbi;  // FunctionTable assigns the real AbiId.
-    result.arg_area_mode = ArgAreaMode::Direct;
-    // Canonical probe-only single-ECX shape: this_loc is absent (informational
-    // only, not in AbiKey). The target reads ECX at entry (entry_live_in ==
-    // {ECX}), so the design's target property this_unused is false. This is
-    // the unified single-ECX equivalence class shared by a single-argument
-    // fastcall and a zero-stack-argument thiscall; it is not a call-site or
-    // method-slot classification and does not implement general fastcall
-    // inference (the corpus 0x4DCD50 two-register case is out of scope).
-    result.this_loc = Location{};
-    result.this_unused = false;
-    result.params_count = 1;
-    result.params.clear();
-    result.params.reserve(1);
-    GuestParam param;
-    param.index = 0;
-    param.cls = AbiClass::I32;
-    param.size = 4;
-    param.loc.kind = Location::Kind::Reg;
-    param.loc.reg = Reg::ECX;
-    param.loc.reg_hi = Reg::NONE;
-    param.loc.reg_width = 32;
-    param.loc.stack_off = 0;
-    param.loc.size = 4;
-    param.is_this = false;
-    param.name_hint = nullptr;
-    result.params.push_back(param);
-    result.ret.kind = RetKind::I32;
-    result.ret.value_cls = AbiClass::I32;
-    result.ret.regs = RegSet::of(Reg::EAX);
-    result.ret.width_bits = 32;
-    result.cleanup.owner = CleanupOwner::Caller;
-    result.cleanup.ret_imm_bytes = normal_return.ret_imm_bytes;
-    result.cleanup.unique_ret = true;
-    result.cleanup.normal_ret_count = 1;
-    result.writes = facts.exit_writes;
-
-    *out = std::move(result);
-    return true;
+bool infer_v3_cfg_abi_from_facts(const codegen::AbiFacts& facts,
+                                 guest_ea function_ea, GuestAbi* out,
+                                 Diagnostic* diagnostic) {
+    return infer_legacy_abi(facts, function_ea, shape_v3(), out, diagnostic);
 }
 
 }  // namespace age::engine::abi

@@ -66,12 +66,150 @@
 // other analysis libraries (the diagnostic still names function_ea).
 #pragma once
 
+#include <string>
+#include <vector>
+
 #include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
 #include "codegen/abi_facts.h"
 
 namespace age::engine::abi {
+
+// P3: one generic ABI inference over interface evidence and data policy.
+//
+// The 12 infer_*_abi_from_facts entry points below are behavior-preserving
+// compatibility wrappers over infer_guest_abi: each converts 03's AbiFacts to
+// the interface evidence below, applies its legacy Function identity/scope
+// defense in the wrapper (function scope is deliberately NOT policy data),
+// then runs the same generic algorithm with one static data policy. That
+// shared algorithm derives params/this/ret/cleanup/ret_imm/this_unused/writes/
+// normal_ret_count from the evidence; it never dispatches on a scope, an ABI
+// name, a capability profile, a function name/EA, or guest bytes.
+//
+// The policy is pure data: an ordered list of generic constraints (with the
+// legacy diagnostic prose attached) plus the return contract and the ECX
+// role. It contains no function scope, function name, EA, or byte pattern.
+// A policy constraint list may differ per legacy shape (the old closed-scope
+// rejection boundary and its diagnostic order are preserved verbatim), but
+// there is no per-shape inference logic and no ABI-name branch in the generic
+// algorithm.
+
+enum class EcxRole : u8 {
+    NotAParameter,
+    RegisterParameter,  // single-ECX equivalence class: normal param, is_this=false
+    ThisParameter,      // this is params[0] with is_this=true and this_loc=ECX
+};
+
+// Interface evidence. The first group is the ABI interface evidence; the
+// second group carries the legacy closed-scope body facts that the
+// compatibility policies must still reject. The second group never
+// influences the inferred GuestAbi fields.
+struct AbiEvidence {
+    codegen::StackBaseModel stack_base_model = codegen::StackBaseModel::Unknown;
+    bool frame_known = false;
+    RegSet entry_live_in;
+    RegSet exit_writes;
+    std::vector<codegen::NormalReturn> normal_returns;
+    std::vector<codegen::StackArgRead> stack_arg_reads;
+    std::vector<guest_ea> arg_address_taken;
+    std::vector<codegen::SavedRestored> saved_restored;
+
+    // Legacy closed-scope gate evidence (old body-shape rejection boundary
+    // only; these do not select or derive ABI data).
+    std::vector<codegen::MemoryRead> memory_reads;
+    std::vector<codegen::MemoryWrite> memory_writes;
+    codegen::FlagsMask flags_read = 0;
+};
+
+// One generic constraint over AbiEvidence. `reason` (and `messages`, for the
+// multi-failure checks) are diagnostic templates; `{count}` and `{ret_imm}`
+// are substituted by the generic evaluator. Only the fields documented for
+// `kind` are read.
+struct AbiInferenceCheck {
+    enum class Kind : u8 {
+        FrameKnown,
+        StackBaseModel,
+        EntryLiveInEmpty,
+        EntryLiveInEquals,
+        ArgAddressTakenEmpty,
+        StackArgReadsCount,
+        StackArgPlainReads,
+        StackArgSlotSets,
+        StackArgReadBeforeWriteAtLeast,
+        NormalReturnCount,
+        NormalReturnNoTailJump,
+        NormalReturnRetImm,
+        // Per-return composite: for each normal return check tail_jump first
+        // (reason), then ret_imm_bytes (messages[0], supports {ret_imm}).
+        NormalReturnShape,
+        ExitWritesContains,
+        ExitWritesAllowedMask,
+        SavedRestoredEmpty,
+        SavedRestoredValid,
+        MemoryReadsCount,
+        MemoryReadsValid,
+        MemoryWritesCount,
+        MemoryWritesValid,
+        MemoryReadsWritesEmpty,
+        FlagsReadZero,
+    };
+
+    Kind kind = Kind::FrameKnown;
+    std::string reason;
+    // SavedRestoredValid: {bad register, no restore site, listed in
+    // exit_writes, duplicate, too many}. StackArgPlainReads with
+    // reject_duplicate_read_before_write: {duplicate read-before-write}.
+    // NormalReturnShape: {per-return ret_imm message}; `reason` is the
+    // per-return tail-jump message.
+    std::vector<std::string> messages;
+
+    // Generic parameters (only the fields for `kind` are read).
+    u16 min_count = 0;
+    u16 max_count = 0;
+    codegen::StackBaseModel stack_base_model = codegen::StackBaseModel::Unknown;
+    RegSet regs;
+    u16 ret_imm_bytes = 0;
+    bool allow_written_before_read = false;
+    bool require_disp = false;
+    bool reject_duplicate_read_before_write = false;
+    u16 disp = 0;
+    // Accepted sorted stack-slot displacement lists (e.g. {{8,12}} means the
+    // exactly-two-read [ebp+8]/[ebp+0Ch] layout in any source order).
+    std::vector<std::vector<u16>> slot_sets;
+    Reg required_base = Reg::NONE;
+    bool require_non_none_base = false;
+    u8 width_bits = 32;
+};
+
+// Data policy for infer_guest_abi. `checks` are evaluated in order and the
+// first violation fails the inference; `ret` is stamped into the result;
+// `ecx_role` describes whether ECX is ignored, a normal register parameter,
+// or the this pointer. Cleanup owner/ret_imm/unique_ret/normal_ret_count and
+// writes are derived generically from the evidence: owner is Caller for
+// ret_imm==0 else Callee, ret_imm is the evidence return immediate,
+// normal_ret_count is the normal-return count, unique_ret records that all
+// return immediates agree, and writes copies exit_writes (the checked
+// saved/restored registers are already absent from the facts exit_writes).
+struct AbiInferencePolicy {
+    std::vector<AbiInferenceCheck> checks;
+    ReturnDesc ret;
+    EcxRole ecx_role = EcxRole::NotAParameter;
+};
+
+// Structured failure. The compatibility wrappers turn this into the existing
+// Diagnostic (phase=analyze, code=gen.abi_missing, fn_ea from the wrapper).
+struct AbiInferenceError {
+    std::string form;
+    std::string reason;
+};
+
+// Generic evidence + data policy -> GuestAbi. On failure *out is untouched
+// and *error (when non-null) is filled; on success *error is left untouched.
+// This function has no scope/name/EA/byte input and no ABI-name branch.
+[[nodiscard]] bool infer_guest_abi(const AbiEvidence& evidence,
+                                   const AbiInferencePolicy& policy,
+                                   GuestAbi* out, AbiInferenceError* error);
 
 // Infer the minimal leaf GuestAbi (the first vertical slice's minimal ABI
 // shape) from 03's straight-line leaf AbiFacts.
