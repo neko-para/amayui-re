@@ -129,6 +129,7 @@ add_library(age_engine_gen STATIC
     src/eh/eh_recognition.cpp
     src/eh/eh_metadata.cpp
     src/eh/eh_seh4_scopes.cpp
+    src/eh/eh_windows.cpp
     src/codegen/ir.cpp
     src/codegen/decode.cpp
     src/codegen/classify.cpp
@@ -466,6 +467,24 @@ add_executable(age_engine_06_eh_seh4_scopes_probe
 )
 target_link_libraries(age_engine_06_eh_seh4_scopes_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_06_eh_seh4_scopes_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 06 C++ EH + SEH4 EH window / owner candidate manifest first slice
+# (design 06 §8.4 E1/S0-1 precursor). Consumes the 01 L0b Entry/Export roots,
+# 02 S2/S3/S6 candidate manifests and the 06 recognition/metadata/SEH4-scope
+# manifests; maps FuncInfo registration anchors and SEH4 frame anchors to
+# candidate starts with an explicit exact/nearest-preceding/missing rule. It is
+# not 02 ownership proof, EhFunctionPlan/FunctionPlan, FunctionEntry, ABI,
+# FunctionTable, Stage 0, lowering, runtime, SEH4 T/E6, or product. Synthetic
+# fixture always runs; the asset-gated CTest adds the real-AGE reading. The 06
+# builder never reads `.lst`; the probe only calls the existing 02 S6 API when
+# the local `.lst` view exists. Old CTest names/gates are unchanged.
+add_executable(age_engine_06_eh_windows_probe
+    tests/eh_windows_probe.cpp
+)
+target_link_libraries(age_engine_06_eh_windows_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_06_eh_windows_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1567,4 +1586,19 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-06-seh4-scopes
              COMMAND $<TARGET_FILE:age_engine_06_eh_seh4_scopes_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
+    # Module 06 EH window/owner candidate manifest first slice (asset-gated;
+    # synthetic coverage lives in the same binary). The S6 candidate manifest
+    # is assembled through the existing 02 API only when the local .lst view
+    # exists; the 06 window builder itself never reads .lst. Old CTest
+    # names/gates are unchanged.
+    if(AGE_ENGINE_REAL_AGE_LST_PRESENT)
+        add_test(NAME age-engine-06-eh-windows
+                 COMMAND $<TARGET_FILE:age_engine_06_eh_windows_probe>
+                         "${AGE_ENGINE_REAL_AGE_PATH}"
+                         "${AGE_ENGINE_REAL_AGE_LST_PATH}")
+    else()
+        add_test(NAME age-engine-06-eh-windows
+                 COMMAND $<TARGET_FILE:age_engine_06_eh_windows_probe>
+                         "${AGE_ENGINE_REAL_AGE_PATH}")
+    endif()
 endif()
