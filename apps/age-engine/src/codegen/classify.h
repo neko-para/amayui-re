@@ -81,6 +81,22 @@ ClassifyResult classify_v2_memory(const DecodedInsn& insn,
                                   std::string module = {},
                                   std::optional<guest_ea> fn_ea = std::nullopt);
 
+// Probe-only V2 flag straight-line closed table (a distinct scope; V1, V2
+// simple-frame and V2 memory behavior is unchanged). Accepts the standard EBP
+// frame, 32-bit GPR mov r32,r32/imm and stack-argument/general memory reads,
+// read-only 32-bit memory operands in cmp/test (including `cmp [base+disp],
+// r32`), sbb with a register/immediate source (CF consumer), neg,
+// 32-bit LEA arithmetic with non-frame GPR base/index and a signed 32-bit
+// constant displacement, nop, and ret/ret imm16. Writes are limited to
+// EAX/ECX/EDX. No movzx, add/sub/and/or/xor, div, calls, memory writes,
+// branches/CFG, locals, indexed general reads, FP/SSE/MMX/x87, prefixes or
+// EH. LEA is arithmetic only and is never classified as a memory read or an
+// address-taken argument. Flags: cmp/test/sbb/neg write CF/ZF in this scope;
+// sbb reads CF. Everything else is a Diagnostic, never a no-op.
+ClassifyResult classify_v2_flag(const DecodedInsn& insn,
+                                std::string module = {},
+                                std::optional<guest_ea> fn_ea = std::nullopt);
+
 // Probe-only V3 CFG closed table (a distinct scope; V1/V2 behavior unchanged).
 // Accepts the standard EBP frame, callee-saved push/pop esi/edi, 32-bit GPR
 // mov/add/sub/and/or/xor and cmp/test with register/immediate/read-only

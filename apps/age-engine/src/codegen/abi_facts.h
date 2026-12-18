@@ -38,8 +38,10 @@ namespace age::engine::codegen {
 
 // The analyzed scope is explicit so a consumer cannot mistake this subset for
 // the complete S1 AbiFacts. A default-constructed AbiFacts is Unanalyzed; only
-// a successful analyze_leaf_facts call sets V1StraightLineLeaf, and only a
-// successful analyze_v2_simple_frame_facts call sets V2SimpleFrameLeaf.
+// a successful analyze_leaf_facts call sets V1StraightLineLeaf, only a
+// successful analyze_v2_simple_frame_facts call sets V2SimpleFrameLeaf, only
+// analyze_v2_memory_facts sets V2MemoryLeaf, only analyze_v2_flag_facts sets
+// V2FlagLeaf, and only analyze_v3_cfg_facts sets V3CfgLeaf.
 enum class AbiFactsScope : u8 {
     Unanalyzed = 0,
     V1StraightLineLeaf,
@@ -58,6 +60,16 @@ enum class AbiFactsScope : u8 {
     // FramePlan. This is a narrow probe-only extension, NOT general guest
     // memory or a complete 03 S2/S3.
     V2MemoryLeaf,
+    // Probe-only V2 flag straight-line leaf: the standard EBP frame with
+    // exactly two 32-bit EBP-relative stack-argument reads ([ebp+8]/[ebp+0Ch]),
+    // read-only 32-bit guest memory reads (mov r32,[base+disp] and cmp/test
+    // with a read-only memory operand), mov/cmp/test/sbb/neg/lea, and one plain
+    // return. Only CF/ZF are tracked: sbb reads CF and cmp/test/sbb/neg write
+    // CF/ZF. No branches/CFG, calls, memory writes, locals, movzx,
+    // add/sub/and/or/xor, div, FP/SSE/MMX, prefixes, EH or 05 FramePlan. LEA
+    // is 32-bit arithmetic only (base + index*scale + disp) and never produces
+    // a memory read or an address-taken fact.
+    V2FlagLeaf,
     // Probe-only V3 CFG leaf: a standard EBP frame with three 32-bit
     // EBP-relative stack-argument reads, callee-saved ESI/EDI guest
     // save/restore, general read-only 32-bit and 8-bit guest memory reads,
@@ -303,6 +315,32 @@ bool analyze_v2_simple_frame_facts(std::span<const u8> code,
 bool analyze_v2_memory_facts(std::span<const u8> code, guest_ea code_base,
                              guest_ea function_ea, AbiFacts* out,
                              Diagnostic* diagnostic);
+
+// Probe-only V2 flag straight-line leaf facts (a distinct closed scope).
+//
+// Accepts the standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp;
+// ret`) with exactly two 32-bit EBP-relative stack-argument reads at
+// [ebp+8]/[ebp+0Ch] (both required, no other slot), read-only 32-bit guest
+// memory reads (`mov r32,[base+disp]`, and cmp/test with a memory operand),
+// 32-bit GPR mov/cmp/test/sbb/neg, and 32-bit LEA arithmetic
+// (`base + index*scale + disp`, no guest memory read). Writes are limited to
+// EAX/ECX/EDX. Only CF/ZF are tracked: cmp/test/sbb/neg define CF/ZF, sbb
+// reads CF (which must be must-defined earlier on the straight-line path),
+// and there are no conditional branches. The scope rejects calls, memory
+// writes, branches/CFG, movzx, add/sub/and/or/xor, div, locals, address-taken
+// arguments, FP/SSE/MMX/x87, prefixes, EH and 05 FramePlan. LEA never
+// produces a memory read/address-taken fact.
+//
+// On success: scope=V2FlagLeaf, stack_base_model=EbpFrame,
+// frame_unknown=false, entry_live_in/exit_writes from actual non-frame GPR
+// reads/writes, exactly one normal return at the final ret, stack_arg_reads
+// = the two EBP slots, arg_address_taken empty, flags_read = CF for sbb,
+// flags_written = CF/ZF for cmp/test/sbb/neg. Failure leaves *out untouched;
+// success leaves *diagnostic untouched. Diagnostics use the shared shape and
+// design 03 §5.1 codes.
+bool analyze_v2_flag_facts(std::span<const u8> code, guest_ea code_base,
+                           guest_ea function_ea, AbiFacts* out,
+                           Diagnostic* diagnostic);
 
 // Probe-only V3 CFG leaf facts (a distinct closed scope).
 //

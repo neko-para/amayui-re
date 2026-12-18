@@ -132,6 +132,25 @@ bool infer_v2_memory_abi_from_facts(const codegen::AbiFacts& facts,
                                     guest_ea function_ea, GuestAbi* out,
                                     Diagnostic* diagnostic);
 
+// Probe-only V2 flag straight-line ABI inference (two I32 stack parameters,
+// I32/EAX, one normal return), from AbiFactsScope::V2FlagLeaf.
+//
+// Closed preconditions: standard EBP frame, no entry live-ins, no
+// arg_address_taken, exactly two plain 32-bit EBP-relative stack-argument
+// reads at [ebp+8] and [ebp+0Ch] (any order), one plain normal return
+// (tail_jump=false, ret_imm_bytes=0 -> Caller cleanup), and exit_writes
+// contains EAX. Flags are NOT parameters and NOT a return value: flags_read/
+// flags_written never affect the inferred ABI. The result is exactly two I32
+// stack params at Stack(0/4), ArgAreaMode::Direct, this_unused=true, Return
+// I32/I32/{EAX}/32, Cleanup{Caller,0,unique,1}, and writes copied from
+// facts.exit_writes (the probe target is EAX/ECX/EDX). Function name/EA/bytes
+// never select the ABI. Diagnostics: phase="analyze",
+// code="gen.abi_missing", form names the failed precondition; on failure *out
+// is untouched, on success *diagnostic is untouched.
+bool infer_v2_flag_abi_from_facts(const codegen::AbiFacts& facts,
+                                  guest_ea function_ea, GuestAbi* out,
+                                  Diagnostic* diagnostic);
+
 // Probe-only V3 CFG ABI inference (three I32 stack parameters, I32/EAX,
 // two normal returns), from AbiFactsScope::V3CfgLeaf.
 //

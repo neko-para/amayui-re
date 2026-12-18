@@ -1434,6 +1434,569 @@ bool generate_v2_memory_function(const FunctionEntry& entry,
 }
 
 
+bool generate_v2_flag_function(const FunctionEntry& entry,
+                               std::span<const u8> code, guest_ea code_base,
+                               LeafCodegenResult* out,
+                               Diagnostic* diagnostic) {
+    const char* scope_name = "V2 flag";
+    if (out == nullptr) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeFormUnsupported, "v2_flag_result",
+                                    "V2 flag codegen requires a non-null output "
+                                    "pointer",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    if (!validate_range(entry, code, code_base, scope_name, diagnostic)) {
+        return false;
+    }
+    if (!validate_v2_abi(entry, scope_name, false, diagnostic)) {
+        return false;
+    }
+    if (!entry.abi.cleanup.unique_ret ||
+        entry.abi.cleanup.normal_ret_count != 1) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing, "v2_flag_abi",
+                                    "V2 flag requires Caller cleanup with "
+                                    "unique_ret and normal_ret_count 1",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+
+    AbiFacts facts;
+    if (!analyze_v2_flag_facts(code, entry.ea, entry.ea, &facts,
+                               diagnostic)) {
+        if (diagnostic != nullptr) {
+            diagnostic->phase = "emit";
+            diagnostic->fn_ea = entry.ea;
+        }
+        return false;
+    }
+    if (facts.entry_live_in.mask() != 0) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeUndefValueUse,
+                                    "v2_flag_entry_live_in",
+                                    "V2 flag has a GPR read before write; the "
+                                    "two-parameter stack ABI has no register "
+                                    "parameters",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    if (entry.abi.writes != facts.exit_writes) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing, "v2_flag_abi_writes",
+                                    "V2 flag requires GuestAbi.writes to equal "
+                                    "the analyzed exit_writes; abi.writes "
+                                    "mask=" +
+                                        format_u32_literal(
+                                            entry.abi.writes.mask()) +
+                                        " facts.exit_writes mask=" +
+                                        format_u32_literal(
+                                            facts.exit_writes.mask()),
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+
+    auto param_for_disp = [&](u32 disp) -> std::optional<std::size_t> {
+        if (disp < 8 || ((disp - 8) % 4) != 0) {
+            return std::nullopt;
+        }
+        const u32 off = disp - 8;
+        for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
+            const GuestParam& p = entry.abi.params[i];
+            if (p.loc.kind == Location::Kind::Stack &&
+                p.loc.stack_off == off) {
+                return i;
+            }
+        }
+        return std::nullopt;
+    };
+    for (const StackArgRead& read : facts.stack_arg_reads) {
+        if (!read.ebp_relative || read.width_bits != 32 ||
+            !param_for_disp(read.ebp_disp).has_value()) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeLayoutMismatch,
+                                        "v2_flag_stack_arg",
+                                        "V2 flag stack-argument read [ebp+" +
+                                            std::to_string(read.ebp_disp) +
+                                            "] does not map to a declared V2 "
+                                            "flag ABI stack parameter",
+                                        entry.ea, std::nullopt, std::nullopt));
+        }
+    }
+    if (facts.normal_returns.size() != 1) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeLayoutMismatch, "v2_flag_returns",
+                                    "V2 flag codegen requires one normal return",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+
+    struct FlagInsn {
+        DecodedInsn insn;
+        InsnFacts facts;
+    };
+    std::vector<FlagInsn> insns;
+    std::size_t offset = 0;
+    while (offset < code.size()) {
+        const guest_ea insn_ea = entry.ea + static_cast<guest_ea>(offset);
+        DecodeResult decoded =
+            decode_instruction(code.subspan(offset), insn_ea);
+        if (!decoded.ok()) {
+            Diagnostic value =
+                diagnostic_from_decode_error(*decoded.error, {}, entry.ea);
+            value.phase = "emit";
+            return fail(diagnostic, std::move(value));
+        }
+        const DecodedInsn& insn = decoded.insn.value();
+        if (insn.length == 0 || insn.length > code.size() - offset) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeFormUnsupported,
+                                        "v2_flag_instruction",
+                                        "decoder returned an invalid "
+                                        "instruction length",
+                                        entry.ea, insn.ea,
+                                        insn.mnemonic.empty()
+                                            ? std::nullopt
+                                            : std::optional<std::string>(
+                                                  insn.mnemonic)));
+        }
+        ClassifyResult classified = classify_v2_flag(insn, {}, entry.ea);
+        if (!classified.ok()) {
+            Diagnostic value = *classified.diagnostic;
+            value.phase = "emit";
+            value.fn_ea = entry.ea;
+            return fail(diagnostic, std::move(value));
+        }
+        FlagInsn entry_insn;
+        entry_insn.insn = insn;
+        entry_insn.facts = *classified.facts;
+        insns.push_back(std::move(entry_insn));
+        offset += insn.length;
+    }
+
+    const FlagsMask kFlagMask = kFlagCf | kFlagZf;
+    std::vector<FlagsMask> live_after(insns.size(), 0);
+    FlagsMask live = 0;
+    for (std::size_t i = insns.size(); i-- > 0;) {
+        live_after[i] = live;
+        const FlagsMask written = insns[i].facts.flags.written & kFlagMask;
+        const FlagsMask read = insns[i].facts.flags.read & kFlagMask;
+        live = (read | (live & ~written)) & kFlagMask;
+    }
+    if (live != 0) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeUndefValueUse, "v2_flag_entry_flags",
+                                    "V2 flag consumes CF/ZF before any definition "
+                                    "on entry",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    bool cf_used = false;
+    bool zf_used = false;
+    for (FlagsMask mask : live_after) {
+        cf_used = cf_used || ((mask & kFlagCf) != 0);
+        zf_used = zf_used || ((mask & kFlagZf) != 0);
+    }
+
+    const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
+                                "_" + format_ea(entry.ea).substr(2);
+    const std::string symbol = "age::engine::generated::" + fn_name;
+    std::string signature =
+        "u32 " + fn_name + "(const std::uint8_t* base";
+    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
+        signature += ", u32 a" + std::to_string(i);
+    }
+    signature += ")";
+    const std::string declaration = signature + ";";
+
+    std::array<std::optional<std::string>, kGprCount> regs;
+    std::vector<std::string> body_lines;
+    u32 next_value = 0;
+    auto emit_value = [&](std::string expression) -> std::string {
+        std::string name = "v" + std::to_string(next_value++);
+        body_lines.push_back("    const u32 " + name + " = " + expression + ";");
+        return name;
+    };
+    auto param_expr = [](std::size_t index) {
+        return std::string("a") + std::to_string(index);
+    };
+    auto fail_insn = [&](const DecodedInsn& insn, const char* code_name,
+                         const char* form, std::string reason) {
+        return fail(diagnostic,
+                    make_diagnostic(code_name, form, std::move(reason),
+                                    entry.ea, insn.ea,
+                                    insn.mnemonic.empty()
+                                        ? std::nullopt
+                                        : std::optional<std::string>(
+                                              insn.mnemonic)));
+    };
+    auto read_gpr_value = [&](const DecodedInsn& insn, u8 index,
+                              std::string* value_out) -> bool {
+        if (index >= kGprCount || is_frame_gpr(index)) {
+            return fail_insn(insn, kDiagCodeFormUnsupported,
+                             "v2_flag_register",
+                             "V2 flag register index is invalid");
+        }
+        if (!regs[index].has_value()) {
+            return fail_insn(insn, kDiagCodeUndefValueUse, "read_undef_reg",
+                             "read of undefined GPR " +
+                                 std::string(gpr32_name(index)) + " at " +
+                                 format_ea(insn.ea));
+        }
+        *value_out = regs[index].value();
+        return true;
+    };
+    auto read_operand_expr = [&](const DecodedInsn& insn,
+                                 const Operand& operand,
+                                 std::string* value_out) -> bool {
+        if (operand.kind == OperandKind::Reg) {
+            return read_gpr_value(insn, operand.reg.index, value_out);
+        }
+        if (operand.kind == OperandKind::Imm) {
+            *value_out = format_u32_literal(static_cast<u32>(operand.imm));
+            return true;
+        }
+        if (operand.kind == OperandKind::Mem) {
+            u32 disp = 0;
+            if (v2_simple_frame_arg_slot(operand, &disp)) {
+                const std::optional<std::size_t> index =
+                    param_for_disp(disp);
+                if (!index.has_value()) {
+                    return fail_insn(insn, kDiagCodeLayoutMismatch,
+                                     "v2_flag_stack_arg",
+                                     "stack-argument read [ebp+" +
+                                         std::to_string(disp) +
+                                         "] does not map to a declared V2 "
+                                         "flag ABI stack parameter");
+                }
+                *value_out = param_expr(*index);
+                return true;
+            }
+            if (!v2_memory_read_operand(operand, &disp)) {
+                return fail_insn(insn, kDiagCodeFormUnsupported,
+                                 "v2_flag_memory",
+                                 "memory operand is outside the V2 flag "
+                                 "read-only 32-bit [base+disp] shape");
+            }
+            std::string base_value;
+            if (!read_gpr_value(insn, operand.mem.base.index, &base_value)) {
+                return false;
+            }
+            std::string ea_value = base_value;
+            if (disp != 0u) {
+                ea_value = emit_value("(" + base_value + " + " +
+                                      format_u32_literal(disp) + ")");
+            }
+            *value_out = emit_value(
+                "age::engine::mem::rd32(base, " + ea_value + ")");
+            return true;
+        }
+        return fail_insn(insn, kDiagCodeFormUnsupported, "v2_flag_operand",
+                         "operand is not a V2 flag value source");
+    };
+    auto require_writable_dst = [&](const DecodedInsn& insn,
+                                    const Operand& operand,
+                                    u8* index_out) -> bool {
+        if (operand.kind != OperandKind::Reg ||
+            operand.reg.cls != RegClass::Gpr32 ||
+            operand.reg.index >= kGprCount ||
+            !is_leaf_writable_gpr(operand.reg.index)) {
+            return fail_insn(insn, kDiagCodeFormUnsupported,
+                             "v2_flag_register",
+                             "V2 flag writes are limited to 32-bit EAX/ECX/EDX");
+        }
+        *index_out = operand.reg.index;
+        return true;
+    };
+
+    bool emitted_return = false;
+    for (std::size_t i = 0; i < insns.size(); ++i) {
+        const DecodedInsn& insn = insns[i].insn;
+        const InsnFacts& insn_facts = insns[i].facts;
+        const FlagsMask needed = live_after[i] & kFlagMask;
+        if (insn_facts.role == InsnRole::Structural) {
+            switch (insn_facts.structure) {
+                case StructuralKind::PushEbp:
+                case StructuralKind::SetFrameBase:
+                case StructuralKind::PopEbp:
+                    break;
+                case StructuralKind::Ret:
+                case StructuralKind::RetImm: {
+                    const u32 ret_imm =
+                        insn_facts.structure == StructuralKind::RetImm
+                            ? static_cast<u32>(insn.operands[0].imm & 0xFFFFu)
+                            : 0u;
+                    if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
+                        return fail_insn(insn, kDiagCodeLayoutMismatch,
+                                         "v2_flag_ret_imm",
+                                         "ret immediate does not match ABI "
+                                         "cleanup.ret_imm_bytes");
+                    }
+                    const std::optional<std::string>& eax_value =
+                        regs[static_cast<u8>(Gpr32::Eax)];
+                    if (!eax_value.has_value()) {
+                        return fail_insn(insn, kDiagCodeUndefValueUse,
+                                         "ret_return_value",
+                                         "ret reached without a defined EAX SSA "
+                                         "value");
+                    }
+                    body_lines.push_back("    return " + eax_value.value() +
+                                         ";");
+                    emitted_return = true;
+                    break;
+                }
+                case StructuralKind::SubEspImm:
+                case StructuralKind::RestoreStack:
+                case StructuralKind::Leave:
+                case StructuralKind::None:
+                default:
+                    return fail_insn(insn, kDiagCodeFormUnsupported,
+                                     "v2_flag_structure",
+                                     "structural form is outside the V2 flag "
+                                     "table");
+            }
+            continue;
+        }
+        if (insn_facts.role != InsnRole::Direct) {
+            return fail_insn(insn, kDiagCodeFormUnsupported, "v2_flag_role",
+                             "instruction role is outside the V2 flag table");
+        }
+        if (insn.op == Op::Nop) {
+            continue;
+        }
+        if (insn.op == Op::Mov) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            u8 dst_index = 0;
+            if (!require_writable_dst(insn, dst, &dst_index)) {
+                return false;
+            }
+            std::string value_name;
+            if (src.kind == OperandKind::Reg) {
+                std::string source_value;
+                if (!read_gpr_value(insn, src.reg.index, &source_value)) {
+                    return false;
+                }
+                value_name = emit_value(std::move(source_value));
+            } else if (src.kind == OperandKind::Imm) {
+                value_name =
+                    emit_value(format_u32_literal(static_cast<u32>(src.imm)));
+            } else if (src.kind == OperandKind::Mem) {
+                u32 disp = 0;
+                if (v2_simple_frame_arg_slot(src, &disp)) {
+                    const std::optional<std::size_t> index =
+                        param_for_disp(disp);
+                    if (!index.has_value()) {
+                        return fail_insn(insn, kDiagCodeLayoutMismatch,
+                                         "v2_flag_stack_arg",
+                                         "stack-argument read [ebp+" +
+                                             std::to_string(disp) +
+                                             "] does not map to a declared V2 "
+                                             "flag ABI stack parameter");
+                    }
+                    value_name = emit_value(param_expr(*index));
+                } else if (v2_memory_read_operand(src, &disp)) {
+                    std::string base_value;
+                    if (!read_gpr_value(insn, src.mem.base.index,
+                                        &base_value)) {
+                        return false;
+                    }
+                    std::string ea_value = base_value;
+                    if (disp != 0u) {
+                        ea_value = emit_value("(" + base_value + " + " +
+                                              format_u32_literal(disp) + ")");
+                    }
+                    value_name = emit_value(
+                        "age::engine::mem::rd32(base, " + ea_value + ")");
+                } else {
+                    return fail_insn(insn, kDiagCodeFormUnsupported,
+                                     "v2_flag_mov",
+                                     "mov source is outside the V2 flag "
+                                     "read-only memory table");
+                }
+            } else {
+                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_flag_mov",
+                                 "mov source is outside the V2 flag table");
+            }
+            regs[dst_index] = std::move(value_name);
+            continue;
+        }
+        if (insn.op == Op::Cmp || insn.op == Op::Test) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            std::string lhs;
+            std::string rhs;
+            if (!read_operand_expr(insn, dst, &lhs) ||
+                !read_operand_expr(insn, src, &rhs)) {
+                return false;
+            }
+            if ((needed & kFlagCf) != 0 && cf_used) {
+                if (insn.op == Op::Cmp) {
+                    body_lines.push_back("    f_cf = (" + lhs + " < " + rhs +
+                                         ");");
+                } else {
+                    body_lines.push_back("    f_cf = false;");
+                }
+            }
+            if ((needed & kFlagZf) != 0 && zf_used) {
+                if (insn.op == Op::Cmp) {
+                    body_lines.push_back("    f_zf = (" + lhs + " == " + rhs +
+                                         ");");
+                } else {
+                    body_lines.push_back("    f_zf = ((" + lhs + " & " + rhs +
+                                         ") == 0u);");
+                }
+            }
+            continue;
+        }
+        if (insn.op == Op::Sbb) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            u8 dst_index = 0;
+            if (!require_writable_dst(insn, dst, &dst_index)) {
+                return false;
+            }
+            std::string lhs;
+            if (!read_gpr_value(insn, dst.reg.index, &lhs)) {
+                return false;
+            }
+            std::string rhs;
+            if (src.kind == OperandKind::Reg) {
+                if (!read_gpr_value(insn, src.reg.index, &rhs)) {
+                    return false;
+                }
+            } else if (src.kind == OperandKind::Imm) {
+                rhs = format_u32_literal(static_cast<u32>(src.imm));
+            } else {
+                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_flag_sbb",
+                                 "sbb source is outside the V2 flag table");
+            }
+            if (!cf_used) {
+                return fail_insn(insn, kDiagCodeUndefValueUse,
+                                 "v2_flag_undef_flag",
+                                 "V2 flag sbb consumes CF but CF is not live");
+            }
+            const std::string result = emit_value(
+                "(" + lhs + " - " + rhs + " - static_cast<u32>(f_cf))");
+            if ((needed & kFlagCf) != 0 && cf_used) {
+                body_lines.push_back("    f_cf = ((" + lhs + " < " + rhs +
+                                     ") || (f_cf && (" + lhs + " == " + rhs +
+                                     ")));");
+            }
+            if ((needed & kFlagZf) != 0 && zf_used) {
+                body_lines.push_back("    f_zf = (" + result + " == 0u);");
+            }
+            regs[dst_index] = result;
+            continue;
+        }
+        if (insn.op == Op::Neg) {
+            const Operand& dst = insn.operands[0];
+            u8 dst_index = 0;
+            if (!require_writable_dst(insn, dst, &dst_index)) {
+                return false;
+            }
+            std::string lhs;
+            if (!read_gpr_value(insn, dst.reg.index, &lhs)) {
+                return false;
+            }
+            const std::string result = emit_value("(0u - " + lhs + ")");
+            if ((needed & kFlagCf) != 0 && cf_used) {
+                body_lines.push_back("    f_cf = (" + lhs + " != 0u);");
+            }
+            if ((needed & kFlagZf) != 0 && zf_used) {
+                body_lines.push_back("    f_zf = (" + result + " == 0u);");
+            }
+            regs[dst_index] = result;
+            continue;
+        }
+        if (insn.op == Op::Lea) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            u8 dst_index = 0;
+            if (!require_writable_dst(insn, dst, &dst_index)) {
+                return false;
+            }
+            if (src.kind != OperandKind::Mem) {
+                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_flag_lea",
+                                 "lea source is not a V2 flag arithmetic "
+                                 "operand");
+            }
+            std::vector<std::string> terms;
+            if (src.mem.has_base) {
+                std::string base_value;
+                if (!read_gpr_value(insn, src.mem.base.index, &base_value)) {
+                    return false;
+                }
+                terms.push_back(std::move(base_value));
+            }
+            if (src.mem.has_index) {
+                std::string index_value;
+                if (!read_gpr_value(insn, src.mem.index.index, &index_value)) {
+                    return false;
+                }
+                if (src.mem.scale == 1) {
+                    terms.push_back(std::move(index_value));
+                } else {
+                    terms.push_back("(" + index_value + " * " +
+                                    std::to_string(src.mem.scale) + ")");
+                }
+            }
+            if (src.mem.has_disp) {
+                const u32 disp = static_cast<u32>(
+                    static_cast<std::int32_t>(src.mem.disp));
+                if (disp != 0u) {
+                    terms.push_back(format_u32_literal(disp));
+                }
+            }
+            std::string expression;
+            if (terms.empty()) {
+                expression = "0u";
+            } else {
+                expression = terms[0];
+                for (std::size_t t = 1; t < terms.size(); ++t) {
+                    expression += " + " + terms[t];
+                }
+                expression = "(" + expression + ")";
+            }
+            regs[dst_index] = emit_value(std::move(expression));
+            continue;
+        }
+        return fail_insn(insn, kDiagCodeFormUnsupported, "v2_flag_emit",
+                         "instruction form is outside the V2 flag emission "
+                         "table");
+    }
+    if (!emitted_return) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeFormUnsupported,
+                                    "v2_flag_epilogue",
+                                    "V2 flag function has no return within its "
+                                    "code range",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+
+    std::string definition;
+    definition += "// guest fn " + format_ea(entry.ea) +
+                  " (probe-only V2 flag straight-line leaf; two stack args; "
+                  "host params from stack args; CF materialized only for sbb; "
+                  "guest memory reads via age::engine::mem::rd32; lea is "
+                  "arithmetic; no guest stack/branches/CFG)\n";
+    definition += signature + " {\n";
+    if (cf_used) {
+        definition += "    bool f_cf = false;\n";
+    }
+    if (zf_used) {
+        definition += "    bool f_zf = false;\n";
+    }
+    for (const std::string& line : body_lines) {
+        definition += line;
+        definition += "\n";
+    }
+    definition += "}";
+
+    LeafCodegenResult result;
+    result.symbol = symbol;
+    result.declaration = declaration;
+    result.definition = std::move(definition);
+    *out = std::move(result);
+    return true;
+}
+
+
 namespace {
 
 bool validate_v3_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {

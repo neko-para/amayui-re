@@ -197,6 +197,12 @@ enum class Op : u8 {
     Div,
     Cmp,
     Test,
+    // Probe-only V2 flag-leaf scope: flag-consuming arithmetic and the
+    // 32-bit LEA arithmetic form. SBB/NEG are not in the V1/V2/V3 tables and
+    // LEA is arithmetic only (never a memory read or address-taking fact).
+    Sbb,
+    Neg,
+    Lea,
 };
 
 // Decoded normalized instruction. `operands` holds the visible operands only

@@ -418,6 +418,15 @@ bool infer_v2_memory_abi_from_facts(const codegen::AbiFacts& facts,
                          /*allow_single_stack_arg=*/true, out, diagnostic);
 }
 
+bool infer_v2_flag_abi_from_facts(const codegen::AbiFacts& facts,
+                                  guest_ea function_ea, GuestAbi* out,
+                                  Diagnostic* diagnostic) {
+    return infer_v2_impl(facts, function_ea,
+                         codegen::AbiFactsScope::V2FlagLeaf, "V2FlagLeaf",
+                         "infer_v2_flag_abi_from_facts",
+                         /*allow_single_stack_arg=*/false, out, diagnostic);
+}
+
 
 namespace {
 

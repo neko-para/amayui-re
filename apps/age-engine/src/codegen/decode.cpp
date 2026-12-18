@@ -146,6 +146,9 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
         case ZYDIS_MNEMONIC_DIV: return Op::Div;
         case ZYDIS_MNEMONIC_CMP: return Op::Cmp;
         case ZYDIS_MNEMONIC_TEST: return Op::Test;
+        case ZYDIS_MNEMONIC_SBB: return Op::Sbb;
+        case ZYDIS_MNEMONIC_NEG: return Op::Neg;
+        case ZYDIS_MNEMONIC_LEA: return Op::Lea;
         case ZYDIS_MNEMONIC_LEAVE: return Op::Leave;
         case ZYDIS_MNEMONIC_JMP: return Op::Jmp;
         case ZYDIS_MNEMONIC_RET:

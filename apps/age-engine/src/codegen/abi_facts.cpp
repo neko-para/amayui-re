@@ -24,6 +24,7 @@ namespace {
 // kDiagCodeLayoutMismatch); kept local so this facts analyzer does not depend
 // on the S1a codegen header.
 inline constexpr const char* kFactsCodeLayoutMismatch = "gen.layout_mismatch";
+inline constexpr const char* kCodeUndefValueUse = "gen.undef_value_use";
 
 std::string format_ea(guest_ea ea) {
     char buffer[16];
@@ -84,7 +85,9 @@ bool is_value_gpr32(const Operand& operand, u8* index) {
         operand.reg.index == static_cast<u8>(Gpr32::Ebp)) {
         return false;
     }
-    *index = operand.reg.index;
+    if (index != nullptr) {
+        *index = operand.reg.index;
+    }
     return true;
 }
 
@@ -889,6 +892,463 @@ bool analyze_v2_memory_facts(std::span<const u8> code, guest_ea code_base,
                              Diagnostic* diagnostic) {
     return analyze_v2_impl(code, code_base, function_ea, true, out,
                            diagnostic);
+}
+
+bool analyze_v2_flag_facts(std::span<const u8> code, guest_ea code_base,
+                           guest_ea function_ea, AbiFacts* out,
+                           Diagnostic* diagnostic) {
+    const char* scope_name = "V2 flag";
+    if (out == nullptr) {
+        return fail(
+            diagnostic,
+            make_diagnostic(kDiagCodeFormUnsupported, "facts_result",
+                            "V2 flag facts analysis requires a non-null output "
+                            "pointer",
+                            function_ea, std::nullopt, std::nullopt));
+    }
+    if (function_ea == 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                kFactsCodeLayoutMismatch, "function_ea",
+                "V2 flag facts require a non-zero function EA; 0 is the "
+                "reserved null guest_fn32",
+                function_ea, std::nullopt, std::nullopt));
+    }
+    if (code_base != function_ea) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                kFactsCodeLayoutMismatch, "code_base",
+                "V2 flag facts require code_base == function_ea; code_base=" +
+                    format_ea(code_base) +
+                    " function_ea=" + format_ea(function_ea),
+                function_ea, std::nullopt, std::nullopt));
+    }
+    if (code.empty()) {
+        DecodeResult decoded = decode_instruction(code, function_ea);
+        if (decoded.error.has_value()) {
+            return fail(diagnostic, diagnostic_from_decode_error(
+                                        *decoded.error, {}, function_ea));
+        }
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeDecodeError, "facts_code",
+                                    "empty guest code range produced no "
+                                    "instruction",
+                                    function_ea, function_ea, std::nullopt));
+    }
+
+    AbiFacts result;
+    result.scope = AbiFactsScope::V2FlagLeaf;
+
+    std::array<bool, 8> live_in{};
+    std::array<bool, 8> written{};
+    FlagsMask flags_defined = 0;
+
+    bool saw_push_ebp = false;
+    bool saw_frame_base = false;
+    bool in_epilogue = false;
+    bool saw_ret = false;
+    std::size_t offset = 0;
+
+    while (offset < code.size()) {
+        const guest_ea insn_ea = function_ea + static_cast<guest_ea>(offset);
+        DecodeResult decoded =
+            decode_instruction(code.subspan(offset), insn_ea);
+        if (!decoded.ok()) {
+            return fail(diagnostic, diagnostic_from_decode_error(
+                                        *decoded.error, {}, function_ea));
+        }
+        const DecodedInsn& insn = decoded.insn.value();
+        if (insn.length == 0 || insn.length > code.size() - offset) {
+            return fail(
+                diagnostic,
+                make_diagnostic(
+                    kDiagCodeFormUnsupported, "facts_instruction",
+                    "decoder returned an invalid instruction length",
+                    function_ea, insn.ea,
+                    insn.mnemonic.empty()
+                        ? std::nullopt
+                        : std::optional<std::string>(insn.mnemonic)));
+        }
+
+        ClassifyResult classified = classify_v2_flag(insn, {}, function_ea);
+        if (!classified.ok()) {
+            return fail(diagnostic, *classified.diagnostic);
+        }
+        const InsnFacts& facts = *classified.facts;
+
+        auto fail_at = [&](const char* code_name, std::string form,
+                           std::string reason) {
+            return fail(
+                diagnostic,
+                make_diagnostic(
+                    code_name, std::move(form), std::move(reason),
+                    function_ea, insn.ea,
+                    insn.mnemonic.empty()
+                        ? std::nullopt
+                        : std::optional<std::string>(insn.mnemonic)));
+        };
+        auto read_gpr = [&](u8 index) {
+            if (!written[index]) {
+                live_in[index] = true;
+            }
+        };
+        auto write_gpr = [&](u8 index) { written[index] = true; };
+        auto record_stack_read = [&](const Operand& operand) -> bool {
+            u32 disp = 0;
+            if (!v2_simple_frame_arg_slot(operand, &disp)) {
+                return fail_at(
+                    kDiagCodeFormUnsupported, "v2_flag_stack_arg",
+                    "V2 flag stack-argument read is not a 32-bit "
+                    "[ebp+positive] slot");
+            }
+            for (const StackArgRead& existing : result.stack_arg_reads) {
+                if (existing.ebp_relative && existing.ebp_disp == disp &&
+                    existing.width_bits == operand.width_bits) {
+                    return true;
+                }
+            }
+            StackArgRead read;
+            read.address = 0;
+            read.width_bits = operand.width_bits;
+            read.written_before_read = false;
+            read.byval_copy = false;
+            read.object_field = false;
+            read.ebp_relative = true;
+            read.ebp_disp = disp;
+            result.stack_arg_reads.push_back(read);
+            return true;
+        };
+        auto record_memory_read = [&](const Operand& operand) -> bool {
+            if (v2_simple_frame_arg_slot(operand, nullptr)) {
+                return record_stack_read(operand);
+            }
+            if (v2_memory_read_operand(operand, nullptr)) {
+                read_gpr(operand.mem.base.index);
+                return true;
+            }
+            return fail_at(
+                kDiagCodeFormUnsupported, "v2_flag_memory",
+                "V2 flag has a memory operand outside the read-only 32-bit "
+                "stack-slot or [base+disp] shapes");
+        };
+
+        // Accumulate the CF/ZF facts this scope tracks. The must-defined check
+        // below makes a read of an undefined CF (sbb before any cmp/test/sbb/
+        // neg) loud; there are no branches or other flag consumers here.
+        result.flags_read |= facts.flags.read & (kFlagCf | kFlagZf);
+        result.flags_written |= facts.flags.written & (kFlagCf | kFlagZf);
+
+        if (facts.role == InsnRole::Structural) {
+            switch (facts.structure) {
+                case StructuralKind::PushEbp:
+                    if (offset != 0 || saw_push_ebp) {
+                        return fail_at(
+                            kDiagCodeFormUnsupported, "v2_flag_frame_prologue",
+                            "V2 flag requires push ebp as the first "
+                            "instruction");
+                    }
+                    saw_push_ebp = true;
+                    break;
+                case StructuralKind::SetFrameBase:
+                    if (!saw_push_ebp || saw_frame_base || in_epilogue) {
+                        return fail_at(
+                            kDiagCodeFormUnsupported, "v2_flag_frame_prologue",
+                            "V2 flag requires mov ebp,esp immediately after "
+                            "push ebp");
+                    }
+                    saw_frame_base = true;
+                    break;
+                case StructuralKind::PopEbp:
+                    if (!saw_frame_base || in_epilogue) {
+                        return fail_at(
+                            kDiagCodeFormUnsupported, "v2_flag_frame_epilogue",
+                            "V2 flag allows exactly one pop ebp, after the "
+                            "body");
+                    }
+                    in_epilogue = true;
+                    break;
+                case StructuralKind::Ret:
+                case StructuralKind::RetImm: {
+                    if (!in_epilogue) {
+                        return fail_at(
+                            kDiagCodeFormUnsupported, "v2_flag_frame_epilogue",
+                            "V2 flag requires pop ebp immediately before the "
+                            "return");
+                    }
+                    if (offset + insn.length != code.size()) {
+                        const std::size_t trailing =
+                            code.size() - (offset + insn.length);
+                        return fail_at(
+                            kDiagCodeFormUnsupported, "ret_trailing_bytes",
+                            "ret at " + format_ea(insn.ea) + " leaves " +
+                                std::to_string(trailing) +
+                                " trailing byte(s) at " +
+                                format_ea(insn.ea +
+                                          static_cast<guest_ea>(insn.length)) +
+                                "; the V2 flag facts range must end at ret");
+                    }
+                    NormalReturn normal_return;
+                    normal_return.ea = insn.ea;
+                    normal_return.ret_imm_bytes =
+                        facts.structure == StructuralKind::RetImm
+                            ? static_cast<u16>(insn.operands[0].imm & 0xFFFFu)
+                            : 0;
+                    normal_return.tail_jump = false;
+                    result.normal_returns.push_back(normal_return);
+                    saw_ret = true;
+                    break;
+                }
+                case StructuralKind::SubEspImm:
+                case StructuralKind::RestoreStack:
+                case StructuralKind::Leave:
+                case StructuralKind::None:
+                default:
+                    return fail_at(
+                        kDiagCodeFormUnsupported, "v2_flag_frame_structure",
+                        "V2 flag rejects this structural form");
+            }
+            offset += insn.length;
+            continue;
+        }
+
+        if (!saw_push_ebp || !saw_frame_base) {
+            return fail_at(kDiagCodeFormUnsupported,
+                           "v2_flag_frame_prologue",
+                           "V2 flag requires push ebp; mov ebp,esp before the "
+                           "body");
+        }
+        if (in_epilogue) {
+            return fail_at(kDiagCodeFormUnsupported,
+                           "v2_flag_frame_epilogue",
+                           "instruction appears after the pop ebp epilogue");
+        }
+        if (facts.role != InsnRole::Direct) {
+            return fail_at(kDiagCodeFormUnsupported, "facts_role",
+                           "V2 flag rejects instructions outside its facts "
+                           "role");
+        }
+
+        // Must-defined CF/ZF reads: sbb reads CF (and no other instruction
+        // reads flags in this scope). A read without a prior definition is
+        // rejected rather than treated as an unknown input flag.
+        const FlagsMask flag_read = facts.flags.read & (kFlagCf | kFlagZf);
+        const FlagsMask flag_written = facts.flags.written & (kFlagCf | kFlagZf);
+        if ((flag_read & ~flags_defined) != 0) {
+            return fail_at(kCodeUndefValueUse, "v2_flag_undef_flag",
+                           "V2 flag consumes CF/ZF before any defining "
+                           "cmp/test/sbb/neg on the straight-line path");
+        }
+        flags_defined = (flags_defined & ~flag_written) | flag_written;
+
+        if (insn.op == Op::Nop) {
+            offset += insn.length;
+            continue;
+        }
+
+        if (insn.op == Op::Mov) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (src.kind == OperandKind::Reg) {
+                if (!is_value_gpr32(src, nullptr)) {
+                    return fail_at(kDiagCodeFormUnsupported, "v2_flag_mov",
+                                   "V2 flag mov source must be a 32-bit "
+                                   "non-frame GPR");
+                }
+                read_gpr(src.reg.index);
+            } else if (src.kind == OperandKind::Mem) {
+                if (!record_memory_read(src)) {
+                    return false;
+                }
+            } else if (src.kind != OperandKind::Imm) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_flag_mov",
+                               "V2 flag rejects this mov source");
+            }
+            if (dst.kind != OperandKind::Reg || !is_value_gpr32(dst, nullptr)) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_flag_mov",
+                               "V2 flag mov destination must be a 32-bit "
+                               "non-frame GPR");
+            }
+            write_gpr(dst.reg.index);
+            offset += insn.length;
+            continue;
+        }
+
+        if (insn.op == Op::Cmp || insn.op == Op::Test) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (dst.kind == OperandKind::Mem) {
+                if (!record_memory_read(dst)) {
+                    return false;
+                }
+            } else {
+                if (!is_value_gpr32(dst, nullptr)) {
+                    return fail_at(kDiagCodeFormUnsupported, "v2_flag_cmp",
+                                   "V2 flag cmp/test destination must be a "
+                                   "non-frame GPR or read-only 32-bit memory");
+                }
+                read_gpr(dst.reg.index);
+            }
+            if (src.kind == OperandKind::Reg) {
+                if (!is_value_gpr32(src, nullptr)) {
+                    return fail_at(kDiagCodeFormUnsupported, "v2_flag_cmp",
+                                   "V2 flag cmp/test source register must be "
+                                   "a non-frame 32-bit GPR");
+                }
+                read_gpr(src.reg.index);
+            } else if (src.kind == OperandKind::Mem) {
+                if (!record_memory_read(src)) {
+                    return false;
+                }
+            } else if (src.kind != OperandKind::Imm) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_flag_cmp",
+                               "V2 flag rejects this cmp/test source");
+            }
+            offset += insn.length;
+            continue;
+        }
+
+        if (insn.op == Op::Sbb) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (dst.kind != OperandKind::Reg || !is_value_gpr32(dst, nullptr)) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_flag_sbb",
+                               "V2 flag sbb destination must be a 32-bit "
+                               "non-frame GPR");
+            }
+            read_gpr(dst.reg.index);
+            if (src.kind == OperandKind::Reg) {
+                if (!is_value_gpr32(src, nullptr)) {
+                    return fail_at(kDiagCodeFormUnsupported, "v2_flag_sbb",
+                                   "V2 flag sbb source register must be a "
+                                   "32-bit non-frame GPR");
+                }
+                read_gpr(src.reg.index);
+            } else if (src.kind != OperandKind::Imm) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_flag_sbb",
+                               "V2 flag sbb accepts only r32,r32 and r32,imm");
+            }
+            write_gpr(dst.reg.index);
+            offset += insn.length;
+            continue;
+        }
+
+        if (insn.op == Op::Neg) {
+            const Operand& dst = insn.operands[0];
+            if (dst.kind != OperandKind::Reg || !is_value_gpr32(dst, nullptr)) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_flag_neg",
+                               "V2 flag neg destination must be a 32-bit "
+                               "non-frame GPR");
+            }
+            read_gpr(dst.reg.index);
+            write_gpr(dst.reg.index);
+            offset += insn.length;
+            continue;
+        }
+
+        if (insn.op == Op::Lea) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (dst.kind != OperandKind::Reg || !is_value_gpr32(dst, nullptr)) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_flag_lea",
+                               "V2 flag lea destination must be a 32-bit "
+                               "non-frame GPR");
+            }
+            if (src.kind != OperandKind::Mem) {
+                return fail_at(kDiagCodeFormUnsupported, "v2_flag_lea",
+                               "V2 flag lea source must be a 32-bit arithmetic "
+                               "memory-shaped operand");
+            }
+            // LEA arithmetic reads the base/index GPRs; it never reads guest
+            // memory and never creates an address-taken fact.
+            if (src.mem.has_base) {
+                read_gpr(src.mem.base.index);
+            }
+            if (src.mem.has_index) {
+                read_gpr(src.mem.index.index);
+            }
+            write_gpr(dst.reg.index);
+            offset += insn.length;
+            continue;
+        }
+
+        return fail_at(kDiagCodeFormUnsupported, "v2_flag_op",
+                       "instruction form is outside the V2 flag closed table");
+    }
+
+    if (!saw_ret) {
+        return fail(
+            diagnostic,
+            make_diagnostic(kDiagCodeFormUnsupported, "facts_epilogue",
+                            "V2 flag facts analysis found no ret within the "
+                            "code range",
+                            function_ea, std::nullopt, std::nullopt));
+    }
+
+    // Closed shape: exactly the two stack-argument slots [ebp+8]/[ebp+0Ch].
+    if (result.stack_arg_reads.size() != 2) {
+        return fail(
+            diagnostic,
+            make_diagnostic(kDiagCodeFormUnsupported, "v2_flag_stack_args",
+                            "V2 flag requires exactly two 32-bit EBP stack-"
+                            "argument reads ([ebp+8]/[ebp+0Ch]); got " +
+                                std::to_string(result.stack_arg_reads.size()),
+                            function_ea, std::nullopt, std::nullopt));
+    }
+    bool seen8 = false;
+    bool seen12 = false;
+    for (const StackArgRead& read : result.stack_arg_reads) {
+        if (!read.ebp_relative || read.written_before_read ||
+            read.byval_copy || read.object_field || read.width_bits != 32) {
+            return fail(
+                diagnostic,
+                make_diagnostic(kDiagCodeFormUnsupported, "v2_flag_stack_args",
+                                "V2 flag stack-argument read is not a plain "
+                                "32-bit read-before-write EBP slot",
+                                function_ea, std::nullopt, std::nullopt));
+        }
+        if (read.ebp_disp == 8) {
+            seen8 = true;
+        } else if (read.ebp_disp == 12) {
+            seen12 = true;
+        } else {
+            return fail(
+                diagnostic,
+                make_diagnostic(kDiagCodeFormUnsupported, "v2_flag_stack_args",
+                                "V2 flag only accepts [ebp+8]/[ebp+0Ch] "
+                                "stack-argument slots; got [ebp+" +
+                                    std::to_string(read.ebp_disp) + "]",
+                                function_ea, std::nullopt, std::nullopt));
+        }
+    }
+    if (!seen8 || !seen12) {
+        return fail(
+            diagnostic,
+            make_diagnostic(kDiagCodeFormUnsupported, "v2_flag_stack_args",
+                            "V2 flag requires both [ebp+8] and [ebp+0Ch] "
+                            "stack-argument reads",
+                            function_ea, std::nullopt, std::nullopt));
+    }
+
+    result.stack_base_model = StackBaseModel::EbpFrame;
+    result.frame_unknown = false;
+
+    for (u8 index = 0; index < 8; ++index) {
+        const std::optional<abi::Reg> reg = abi_reg_for_gpr32(index);
+        if (!reg.has_value()) {
+            continue;
+        }
+        if (live_in[index]) {
+            result.entry_live_in.add(*reg);
+        }
+        if (written[index]) {
+            result.exit_writes.add(*reg);
+        }
+    }
+
+    *out = std::move(result);
+    return true;
 }
 
 }  // namespace age::engine::codegen

@@ -222,6 +222,39 @@ bool generate_v2_memory_function(const age::engine::abi::FunctionEntry& entry,
                                  LeafCodegenResult* out,
                                  Diagnostic* diagnostic);
 
+// Probe-only V2 flag straight-line codegen. This is a separate closed scope;
+// V1/V2 simple-frame/V2 memory/V3 codegen above are unchanged.
+//
+// Accepts the V2 flag facts shape (analyze_v2_flag_facts): standard EBP
+// frame, exactly two [ebp+8]/[ebp+0Ch] I32 stack-argument reads, read-only
+// 32-bit guest memory reads used by mov/cmp/test (including
+// `cmp [base+disp], r32`), mov/cmp/test/sbb/neg and 32-bit LEA arithmetic,
+// one plain return. No branches/CFG, calls, memory writes, locals/movzx/add-
+// sub/logic/div/FP/SSE/MMX/prefixes/EH. The caller-supplied ABI must be the
+// inferred V2 flag shape (2xI32 Direct stack params, I32/{EAX}, Caller cleanup
+// ret_imm 0 with normal_ret_count 1, this_unused) and abi.writes must equal
+// facts.exit_writes.
+//
+// The emitted host function is base-first: `u32 lift_fn_...(const
+// std::uint8_t* base, u32 a0, u32 a1)`. base is the caller-supplied host arena
+// pointer (not a guest parameter) and no global base is ever read. Memory
+// reads are lowered to `age::engine::mem::rd32(base, ea)` (header-only
+// unchecked helper; no host pointer enters the guest EA domain). CF is
+// materialized as a host `bool f_cf` only where a later sbb consumes it; ZF is
+// never materialized unless a consumer exists (this scope has no branches, so
+// cmp/test's unused ZF is not emitted). sbb result is u32 wrapping
+// `(lhs - rhs - static_cast<u32>(f_cf))`; neg is `(0u - value)`; lea is 32-bit
+// (base + index*scale + disp) arithmetic with no memory read. Flags are never
+// returned and never part of the ABI.
+//
+// Failure semantics: on false *out is untouched (no partial snippets) and
+// *diagnostic is filled. Codes are the shared design 03 §5.1 spellings; phase
+// is "emit".
+bool generate_v2_flag_function(const age::engine::abi::FunctionEntry& entry,
+                               std::span<const u8> code, guest_ea code_base,
+                               LeafCodegenResult* out,
+                               Diagnostic* diagnostic);
+
 // Probe-only V3 CFG leaf codegen. This is a separate closed scope; V1/V2
 // generators above are unchanged.
 //

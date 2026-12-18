@@ -111,6 +111,14 @@ abi::GuestAbi v2_memory_one_abi() {
     return abi;
 }
 
+abi::GuestAbi v2_flag_abi() {
+    abi::GuestAbi abi = v2_abi();
+    abi.writes = abi::RegSet::of(abi::Reg::EAX)
+                     .with(abi::Reg::ECX)
+                     .with(abi::Reg::EDX);
+    return abi;
+}
+
 abi::FunctionEntry make_entry(guest_ea ea, std::size_t code_size,
                               const abi::GuestAbi& abi) {
     abi::FunctionEntry entry;
@@ -1252,6 +1260,266 @@ Diagnostic expect_failure_v2_memory(
     return diagnostic;
 }
 
+
+bool call_generate_v2_flag(const abi::FunctionEntry& entry,
+                           std::initializer_list<u8> bytes,
+                           guest_ea code_base, LeafCodegenResult* out,
+                           Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::generate_v2_flag_function(
+        entry, std::span<const u8>(code.data(), code.size()), code_base, out,
+        diagnostic);
+}
+
+LeafCodegenResult expect_ok_v2_flag(const char* label,
+                                    const abi::FunctionEntry& entry,
+                                    std::initializer_list<u8> bytes,
+                                    guest_ea code_base) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok =
+        call_generate_v2_flag(entry, bytes, code_base, &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 flag success, got code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(!out.symbol.empty());
+    CHECK(!out.declaration.empty());
+    CHECK(!out.definition.empty());
+    CHECK(out.definition.find("g_base") == std::string::npos);
+    CHECK(out.definition.find("set_base") == std::string::npos);
+    return out;
+}
+
+Diagnostic expect_failure_v2_flag(
+    const char* label, const abi::FunctionEntry& entry,
+    std::initializer_list<u8> bytes, guest_ea code_base,
+    const char* expected_code, std::optional<guest_ea> expected_insn_ea,
+    const char* reason_substring = nullptr) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    const bool ok =
+        call_generate_v2_flag(entry, bytes, code_base, &out, &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 flag failure code=%s, but "
+                     "generation succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(out.symbol == "sentinel.symbol");
+    CHECK(out.declaration == "sentinel.declaration");
+    CHECK(out.definition == "sentinel.definition");
+    CHECK(diagnostic.schema_version == 1);
+    CHECK(diagnostic.phase == "emit");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 flag code=%s, got code=%s form=%s "
+                     "reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value() ? diagnostic.form->c_str()
+                                                 : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == entry.ea);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            if (diagnostic.insn_ea.value() != expected_insn_ea.value()) {
+                std::fprintf(stderr,
+                             "FAIL %s: expected V2 flag insn_ea=0x%x, got "
+                             "0x%x (form=%s reason=%s)\n",
+                             label,
+                             static_cast<unsigned>(expected_insn_ea.value()),
+                             static_cast<unsigned>(diagnostic.insn_ea.value()),
+                             diagnostic.form.has_value()
+                                 ? diagnostic.form->c_str()
+                                 : "(none)",
+                             diagnostic.reason.c_str());
+            }
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    } else {
+        CHECK(!diagnostic.insn_ea.has_value());
+    }
+    return diagnostic;
+}
+
+void test_v2_flag_codegen() {
+    const std::initializer_list<u8> target = {
+        0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x08, 0x8B, 0x55,
+        0x0C, 0x8B, 0x02, 0x8B, 0x09, 0x39, 0x08, 0x1B, 0xD2, 0xF7,
+        0xDA, 0x8D, 0x44, 0x12, 0xFF, 0x5D, 0xC3};
+
+    // Positive: the real target's 27-byte sequence. Base-first host signature,
+    // CF materialized for the sbb consumer, no ZF materialization, no guest
+    // stack, no global base, guest memory reads through rd32.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 27, v2_flag_abi());
+        const LeafCodegenResult result =
+            expect_ok_v2_flag("V2 flag target sequence", entry, target, kEa);
+        CHECK(result.symbol == "age::engine::generated::lift_fn_3_00401000");
+        CHECK(result.declaration ==
+              "u32 lift_fn_3_00401000(const std::uint8_t* base, u32 a0, u32 a1);");
+        const std::string expected =
+            "// guest fn 0x00401000 (probe-only V2 flag straight-line leaf; two "
+            "stack args; host params from stack args; CF materialized only for "
+            "sbb; guest memory reads via age::engine::mem::rd32; lea is "
+            "arithmetic; no guest stack/branches/CFG)\n"
+            "u32 lift_fn_3_00401000(const std::uint8_t* base, u32 a0, u32 a1) {\n"
+            "    bool f_cf = false;\n"
+            "    const u32 v0 = a0;\n"
+            "    const u32 v1 = age::engine::mem::rd32(base, v0);\n"
+            "    const u32 v2 = a1;\n"
+            "    const u32 v3 = age::engine::mem::rd32(base, v2);\n"
+            "    const u32 v4 = age::engine::mem::rd32(base, v1);\n"
+            "    const u32 v5 = age::engine::mem::rd32(base, v3);\n"
+            "    f_cf = (v5 < v4);\n"
+            "    const u32 v6 = (v2 - v2 - static_cast<u32>(f_cf));\n"
+            "    const u32 v7 = (0u - v6);\n"
+            "    const u32 v8 = (v7 + v7 + 0xffffffffu);\n"
+            "    return v8;\n"
+            "}";
+        CHECK(result.definition == expected);
+        CHECK(result.definition.find("f_zf") == std::string::npos);
+        CHECK(result.definition.find("ebp") == std::string::npos);
+        CHECK(result.definition.find("esp") == std::string::npos);
+        CHECK(result.definition.find("reinterpret_cast") == std::string::npos);
+        CHECK(result.definition.find("age::engine::mem::rd32(base, ") !=
+              std::string::npos);
+        CHECK(result.definition.find("if (") == std::string::npos);
+        CHECK(result.definition.find("goto ") == std::string::npos);
+
+        // Determinism.
+        LeafCodegenResult second;
+        Diagnostic diagnostic;
+        const std::vector<u8> bytes(target);
+        CHECK(codegen::generate_v2_flag_function(
+            entry, std::span<const u8>(bytes.data(), bytes.size()), kEa,
+            &second, &diagnostic));
+        CHECK(second.symbol == result.symbol);
+        CHECK(second.declaration == result.declaration);
+        CHECK(second.definition == result.definition);
+    }
+
+    // Positive: a test defines CF/ZF but nothing consumes them (no sbb/jcc);
+    // neither flag is materialized. This proves ZF is not emitted just because
+    // it was written.
+    {
+        abi::GuestAbi abi = v2_flag_abi();
+        abi.writes = abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX);
+        const abi::FunctionEntry entry = make_entry(kEa, 13, abi);
+        const LeafCodegenResult result = expect_ok_v2_flag(
+            "V2 flag unused ZF/CF", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x85, 0xC1,
+             0x5D, 0xC3},
+            kEa);
+        CHECK(result.definition.find("f_cf") == std::string::npos);
+        CHECK(result.definition.find("f_zf") == std::string::npos);
+        CHECK(result.definition.find("test") == std::string::npos);
+    }
+
+    // Positive: sbb consumes CF and defines a new CF that the next sbb
+    // consumes; the second sbb's flags are dead. This exercises the sbb CF
+    // output formula and flag liveness across straight-line instructions.
+    {
+        abi::GuestAbi abi = v2_flag_abi();
+        abi.writes = abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX);
+        const abi::FunctionEntry entry = make_entry(kEa, 17, abi);
+        const LeafCodegenResult result = expect_ok_v2_flag(
+            "V2 flag sbb CF chain", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x39, 0xC8,
+             0x19, 0xC0, 0x19, 0xC0, 0x5D, 0xC3},
+            kEa);
+        CHECK(result.definition.find(
+                  "    f_cf = ((v0 < v0) || (f_cf && (v0 == v0)));") !=
+              std::string::npos);
+        CHECK(result.definition.find("f_zf") == std::string::npos);
+    }
+
+    // Positive: neg defines CF, consumed by the following sbb.
+    {
+        abi::GuestAbi abi = v2_flag_abi();
+        abi.writes = abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX);
+        const abi::FunctionEntry entry = make_entry(kEa, 15, abi);
+        const LeafCodegenResult result = expect_ok_v2_flag(
+            "V2 flag neg CF consumed by sbb", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0xF7, 0xD8,
+             0x19, 0xC1, 0x5D, 0xC3},
+            kEa);
+        CHECK(result.definition.find("    f_cf = (v0 != 0u);") !=
+              std::string::npos);
+        CHECK(result.definition.find("f_zf") == std::string::npos);
+    }
+
+    // Negative: ABI writes must equal facts.exit_writes.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 27, v2_abi());
+        expect_failure_v2_flag("V2 flag ABI writes mismatch", entry, target,
+                               kEa, kCodeAbi, std::nullopt, "writes");
+    }
+    // Negative: only one stack argument is read.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 10, v2_flag_abi());
+        expect_failure_v2_flag(
+            "V2 flag one stack arg", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0xC8, 0x5D, 0xC3},
+            kEa, kCodeForm, std::nullopt, "stack");
+    }
+    // Negative: sbb reads CF before any definition.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 13, v2_flag_abi());
+        expect_failure_v2_flag(
+            "V2 flag sbb without CF", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x19, 0xC0,
+             0x5D, 0xC3},
+            kEa, kCodeUndef, kEa + 9, "CF/ZF");
+    }
+    // Negative: memory write and branch are outside the flag scope.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 13, v2_flag_abi());
+        expect_failure_v2_flag(
+            "V2 flag memory write", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x89, 0x08,
+             0x5D, 0xC3},
+            kEa, kCodeForm, kEa + 9, "memory writes");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 13, v2_flag_abi());
+        expect_failure_v2_flag(
+            "V2 flag branch", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0xEB, 0x00,
+             0x5D, 0xC3},
+            kEa, kCodeForm, kEa + 9, "branches");
+    }
+    // Negative: missing ret.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 9, v2_flag_abi());
+        expect_failure_v2_flag(
+            "V2 flag missing ret", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C},
+            kEa, kCodeForm, std::nullopt, "no ret");
+    }
+}
+
 void test_v2_simple_frame_codegen() {
     const std::initializer_list<u8> target = {
         0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x83, 0xC0, 0xA0, 0x33,
@@ -1747,6 +2015,7 @@ int main() {
     test_null_arguments();
     test_v2_simple_frame_codegen();
     test_v2_memory_codegen();
+    test_v2_flag_codegen();
     test_div_helper();
 
     std::printf("leaf_codegen probe: checks=%d failures=%d\n", g_checks,

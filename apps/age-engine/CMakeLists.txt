@@ -30,7 +30,7 @@ else()
     set(AGE_ENGINE_REAL_AGE_PRESENT FALSE)
     message(STATUS "age-engine: real AGE asset not found at ${AGE_ENGINE_REAL_AGE_PATH}; "
                    "skipping the probe-only real V1/V2/V2-memory/V2-getter/"
-                   "V3-compare generator/target/CTest targets and the "
+                   "V3-compare/V2-flag-compare generator/target/CTest targets and the "
                    "real-AGE image-map probe/target/CTest")
 endif()
 
@@ -557,6 +557,62 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     set_target_properties(age_engine_v3_real_compare_probe PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
+
+    # Probe-only real-AGE V2 flag straight-line generator. Targets the
+    # parent-selected real function EA 0x4D9AA0 (27-byte body; not Entry/Export,
+    # no direct call) through a probe-only root seed (module/owner 1,
+    # OtherAddressTaken backed by the address-taken evidence at
+    # .text:0x4D9B85 push 0x004D9AA0): 03 analyze_v2_flag_facts -> 02
+    # infer_v2_flag_abi_from_facts -> FunctionTable -> 03
+    # generate_v2_flag_function. It writes only v2_flag_compare_leaf.{h,cpp}
+    # under ${CMAKE_BINARY_DIR}/gen/v2_flag_compare. The generated host
+    # function is base-first: const std::uint8_t* base (host pointer, not a
+    # guest parameter), then two u32 stack parameters. Read-only 32-bit guest
+    # memory uses the header-only base-first mem helper; CF is materialized
+    # only for the sbb consumer; lea is arithmetic.
+    add_executable(age_engine_v2_real_flag_compare_probe_gen
+        tools/v2_real_flag_compare_probe_generator.cpp
+    )
+    target_link_libraries(age_engine_v2_real_flag_compare_probe_gen PRIVATE age_engine_gen)
+    set_target_properties(age_engine_v2_real_flag_compare_probe_gen PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    set(AGE_ENGINE_V2_FLAG_COMPARE_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_flag_compare")
+    set(AGE_ENGINE_V2_FLAG_COMPARE_HEADER "${AGE_ENGINE_V2_FLAG_COMPARE_GEN_DIR}/v2_flag_compare_leaf.h")
+    set(AGE_ENGINE_V2_FLAG_COMPARE_SOURCE "${AGE_ENGINE_V2_FLAG_COMPARE_GEN_DIR}/v2_flag_compare_leaf.cpp")
+    add_custom_command(
+        OUTPUT "${AGE_ENGINE_V2_FLAG_COMPARE_HEADER}" "${AGE_ENGINE_V2_FLAG_COMPARE_SOURCE}"
+        COMMAND $<TARGET_FILE:age_engine_v2_real_flag_compare_probe_gen>
+                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_FLAG_COMPARE_GEN_DIR}"
+        DEPENDS age_engine_v2_real_flag_compare_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
+        COMMENT "Generating real-AGE V2 flag straight-line leaf probe header/source"
+        VERBATIM
+    )
+    add_custom_target(age_engine_v2_real_flag_compare_probe_gen_files
+        DEPENDS "${AGE_ENGINE_V2_FLAG_COMPARE_HEADER}" "${AGE_ENGINE_V2_FLAG_COMPARE_SOURCE}"
+    )
+
+    # Host-compiled real-AGE V2 flag probe: compiles the generated source,
+    # initializes the 04 Arena, commits a real guest page, caches the arena
+    # base locally and passes it as the first host argument, prepares two-level
+    # pointer data and calls lift_fn_1_004d9aa0(base, a0, a1). It links
+    # age_engine_core (Arena) + header-only mem helper include path; it does
+    # not link age_engine_gen or Zydis.
+    add_executable(age_engine_v2_real_flag_compare_probe
+        tests/v2_real_flag_compare_probe.cpp
+        "${AGE_ENGINE_V2_FLAG_COMPARE_HEADER}"
+        "${AGE_ENGINE_V2_FLAG_COMPARE_SOURCE}"
+    )
+    add_dependencies(age_engine_v2_real_flag_compare_probe age_engine_v2_real_flag_compare_probe_gen_files)
+    target_include_directories(age_engine_v2_real_flag_compare_probe PRIVATE
+        "${AGE_ENGINE_V2_FLAG_COMPARE_GEN_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_link_libraries(age_engine_v2_real_flag_compare_probe PRIVATE age_engine_core)
+    set_target_properties(age_engine_v2_real_flag_compare_probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
 endif()
 
 set(AGE_ENGINE_V1_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v1")
@@ -669,6 +725,7 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-v2-real-memory COMMAND $<TARGET_FILE:age_engine_v2_real_memory_probe>)
     add_test(NAME age-engine-v2-real-getter COMMAND $<TARGET_FILE:age_engine_v2_real_getter_probe>)
     add_test(NAME age-engine-v3-real-compare COMMAND $<TARGET_FILE:age_engine_v3_real_compare_probe>)
+    add_test(NAME age-engine-v2-real-flag-compare COMMAND $<TARGET_FILE:age_engine_v2_real_flag_compare_probe>)
     add_test(NAME age-engine-image-map-real
              COMMAND $<TARGET_FILE:age_engine_image_map_real_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")

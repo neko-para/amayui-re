@@ -53,6 +53,7 @@ const char* kCodeOpUnclassified = codegen::kDiagCodeOpUnclassified;
 const char* kCodeForm = codegen::kDiagCodeFormUnsupported;
 const char* kCodeEsp = codegen::kDiagCodeEspUnsupported;
 const char* kCodeLayout = "gen.layout_mismatch";
+const char* kCodeUndef = "gen.undef_value_use";
 
 bool call_analyze(std::initializer_list<u8> bytes, guest_ea code_base,
                   guest_ea function_ea, AbiFacts* out, Diagnostic* diagnostic) {
@@ -712,6 +713,332 @@ void test_v2_memory_facts() {
                              std::nullopt, "no ret");
 }
 
+
+// ---- Probe-only V2 flag scope helpers -------------------------------------
+
+bool call_analyze_v2_flag(std::initializer_list<u8> bytes, guest_ea code_base,
+                          guest_ea function_ea, AbiFacts* out,
+                          Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::analyze_v2_flag_facts(
+        std::span<const u8>(code.data(), code.size()), code_base, function_ea,
+        out, diagnostic);
+}
+
+AbiFacts expect_v2_flag_ok(const char* label,
+                           std::initializer_list<u8> bytes) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok = call_analyze_v2_flag(bytes, kBase, kBase, &out,
+                                         &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 flag success, got code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(out.scope == AbiFactsScope::V2FlagLeaf);
+    CHECK(out.stack_base_model == StackBaseModel::EbpFrame);
+    CHECK(!out.frame_unknown);
+    CHECK(out.arg_address_taken.empty());
+    CHECK(out.saved_restored.empty());
+    CHECK(out.cfg_blocks.empty());
+    CHECK(out.branches.empty());
+    CHECK(out.normal_returns.size() == 1);
+    return out;
+}
+
+Diagnostic expect_v2_flag_failure(const char* label,
+                                  std::initializer_list<u8> bytes,
+                                  const char* expected_code,
+                                  std::optional<guest_ea> expected_insn_ea,
+                                  const char* reason_substring = nullptr) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    const bool ok = call_analyze_v2_flag(bytes, kBase, kBase, &out,
+                                         &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 flag failure code=%s, but analysis "
+                     "succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(same_facts(out, sentinel_facts()));
+    CHECK(out.flags_read == 0);
+    CHECK(out.flags_written == 0);
+    CHECK(diagnostic.phase == "analyze");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 flag code=%s, got code=%s form=%s "
+                     "reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value() ? diagnostic.form->c_str()
+                                                 : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == kBase);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    } else {
+        CHECK(!diagnostic.insn_ea.has_value());
+    }
+    return diagnostic;
+}
+
+void expect_v2_flag_classify_ok(const char* label,
+                                std::initializer_list<u8> bytes) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_flag(decoded.insn.value(), {}, kBase);
+    if (!result.ok()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 flag classify success, got code=%s "
+                     "reason=%s\n",
+                     label, result.diagnostic->code.c_str(),
+                     result.diagnostic->reason.c_str());
+        ++g_failures;
+        return;
+    }
+    CHECK(result.facts.has_value());
+}
+
+void expect_v2_flag_classify_fail(const char* label,
+                                  std::initializer_list<u8> bytes,
+                                  const char* expected_code) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_flag(decoded.insn.value(), {}, kBase);
+    if (result.ok() || !result.diagnostic.has_value()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 flag classify failure code=%s\n",
+                     label, expected_code);
+        ++g_failures;
+        return;
+    }
+    if (result.diagnostic->code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 flag classify code=%s, got code=%s "
+                     "reason=%s\n",
+                     label, expected_code, result.diagnostic->code.c_str(),
+                     result.diagnostic->reason.c_str());
+    }
+    CHECK(result.diagnostic->code == expected_code);
+}
+
+void test_v2_flag_classifier() {
+    // Positive: the real target's instructions and the closed read-only
+    // memory/flag/LEA shapes.
+    expect_v2_flag_classify_ok("V2 flag mov r32,[ebp+8]", {0x8B, 0x45, 0x08});
+    expect_v2_flag_classify_ok("V2 flag mov r32,[base]", {0x8B, 0x08});
+    expect_v2_flag_classify_ok("V2 flag cmp [base],r32", {0x39, 0x08});
+    expect_v2_flag_classify_ok("V2 flag test [base],r32", {0x85, 0x08});
+    expect_v2_flag_classify_ok("V2 flag sbb edx,edx", {0x1B, 0xD2});
+    expect_v2_flag_classify_ok("V2 flag neg edx", {0xF7, 0xDA});
+    expect_v2_flag_classify_ok("V2 flag lea [edx+edx-1]",
+                               {0x8D, 0x44, 0x12, 0xFF});
+    expect_v2_flag_classify_ok("V2 flag lea [eax+ecx*4]",
+                               {0x8D, 0x04, 0x88});
+    expect_v2_flag_classify_ok("V2 flag mov r32,imm32",
+                               {0xB8, 0x78, 0x56, 0x34, 0x12});
+    // Negative: writes and forms outside the closed straight-line flag table.
+    expect_v2_flag_classify_fail("V2 flag memory write", {0x89, 0x08},
+                                 kCodeForm);
+    expect_v2_flag_classify_fail("V2 flag movzx", {0x0F, 0xB6, 0x00},
+                                 kCodeForm);
+    expect_v2_flag_classify_fail("V2 flag add", {0x01, 0xC8}, kCodeForm);
+    expect_v2_flag_classify_fail("V2 flag div", {0xF7, 0xF1},
+                                 kCodeForm);
+    expect_v2_flag_classify_fail("V2 flag branch", {0xEB, 0x00}, kCodeForm);
+    expect_v2_flag_classify_fail("V2 flag call",
+                                 {0xE8, 0x00, 0x00, 0x00, 0x00},
+                                 kCodeOpUnclassified);
+    expect_v2_flag_classify_fail("V2 flag lea with EBP base",
+                                 {0x8D, 0x45, 0x08}, kCodeEsp);
+    expect_v2_flag_classify_fail("V2 flag sbb memory source",
+                                 {0x1B, 0x00}, kCodeForm);
+    expect_v2_flag_classify_fail("V2 flag neg memory", {0xF7, 0x18},
+                                 kCodeForm);
+}
+
+void test_v2_flag_facts() {
+    // Positive: the real target's 27-byte sequence (synthetic EA here).
+    {
+        const AbiFacts facts = expect_v2_flag_ok(
+            "V2 flag target: cmp [mem],r32; sbb; neg; lea",
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x08, 0x8B, 0x55, 0x0C,
+             0x8B, 0x02, 0x8B, 0x09, 0x39, 0x08, 0x1B, 0xD2, 0xF7, 0xDA, 0x8D,
+             0x44, 0x12, 0xFF, 0x5D, 0xC3});
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX)
+                   .with(abi::Reg::ECX)
+                   .with(abi::Reg::EDX)));
+        CHECK(facts.normal_returns.size() == 1);
+        if (facts.normal_returns.size() == 1) {
+            CHECK(facts.normal_returns[0].ea == kBase + 26);
+            CHECK(facts.normal_returns[0].ret_imm_bytes == 0);
+            CHECK(!facts.normal_returns[0].tail_jump);
+        }
+        CHECK(facts.stack_arg_reads.size() == 2);
+        if (facts.stack_arg_reads.size() == 2) {
+            CHECK(facts.stack_arg_reads[0].ebp_relative);
+            CHECK(facts.stack_arg_reads[0].ebp_disp == 8);
+            CHECK(facts.stack_arg_reads[0].width_bits == 32);
+            CHECK(facts.stack_arg_reads[0].address == 0);
+            CHECK(!facts.stack_arg_reads[0].written_before_read);
+            CHECK(facts.stack_arg_reads[1].ebp_relative);
+            CHECK(facts.stack_arg_reads[1].ebp_disp == 12);
+            CHECK(facts.stack_arg_reads[1].width_bits == 32);
+            CHECK(facts.stack_arg_reads[1].address == 0);
+        }
+        CHECK(facts.flags_read == codegen::kFlagCf);
+        CHECK(facts.flags_written ==
+              (codegen::kFlagCf | codegen::kFlagZf));
+    }
+
+    // Positive: test/sbb/neg/lea with both stack args; flags defined by test
+    // and read by sbb. ZF is defined but never consumed in this scope.
+    {
+        const AbiFacts facts = expect_v2_flag_ok(
+            "V2 flag test+sbb+neg+lea",
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x85, 0xC1,
+             0x19, 0xC0, 0xF7, 0xD8, 0x8D, 0x44, 0x00, 0xFF, 0x5D, 0xC3});
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX)));
+        CHECK(facts.stack_arg_reads.size() == 2);
+        CHECK(facts.flags_read == codegen::kFlagCf);
+        CHECK(facts.flags_written ==
+              (codegen::kFlagCf | codegen::kFlagZf));
+    }
+
+    // Positive: cmp with an EBP slot destination is still a read-only memory
+    // operand and records the stack argument.
+    {
+        const AbiFacts facts = expect_v2_flag_ok(
+            "V2 flag cmp [ebp+8],eax",
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x0C, 0x39, 0x45, 0x08, 0x19, 0xC0,
+             0x5D, 0xC3});
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.stack_arg_reads.size() == 2);
+        CHECK(facts.flags_read == codegen::kFlagCf);
+    }
+
+    // Negative: sbb consumes CF before any cmp/test/sbb/neg defines it.
+    expect_v2_flag_failure(
+        "V2 flag sbb without CF definition",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x19, 0xC0,
+         0x5D, 0xC3},
+        kCodeUndef, kBase + 9, "CF/ZF");
+    // Negative: only [ebp+8] is read; the scope requires both slots.
+    expect_v2_flag_failure(
+        "V2 flag missing second stack arg",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0xC8, 0x5D, 0xC3},
+        kCodeForm, std::nullopt, "stack");
+    // Negative: a third stack slot is outside the two-argument shape.
+    expect_v2_flag_failure(
+        "V2 flag third stack arg",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x8B, 0x55,
+         0x10, 0x5D, 0xC3},
+        kCodeForm, std::nullopt, "stack");
+    // Negative: memory write.
+    expect_v2_flag_failure(
+        "V2 flag memory write",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x89, 0x08,
+         0x5D, 0xC3},
+        kCodeForm, kBase + 9, "memory writes");
+    // Negative: branch and call.
+    expect_v2_flag_failure(
+        "V2 flag branch",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0xEB, 0x00,
+         0x5D, 0xC3},
+        kCodeForm, kBase + 9);
+    expect_v2_flag_failure(
+        "V2 flag call",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0xE8, 0x00,
+         0x00, 0x00, 0x00, 0x5D, 0xC3},
+        kCodeOpUnclassified, kBase + 9);
+    // Negative: LEA with a frame base is not arithmetic over non-frame GPRs.
+    expect_v2_flag_failure(
+        "V2 flag lea frame base",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x8D, 0x45,
+         0x08, 0x5D, 0xC3},
+        kCodeEsp, kBase + 9);
+    // Negative: add and movzx are not in the flag closed table.
+    expect_v2_flag_failure(
+        "V2 flag add",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x01, 0xC8,
+         0x5D, 0xC3},
+        kCodeForm, kBase + 9);
+    expect_v2_flag_failure(
+        "V2 flag movzx",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x0F, 0xB6,
+         0x00, 0x5D, 0xC3},
+        kCodeForm, kBase + 9);
+    // Negative: sbb memory source and neg memory destination.
+    expect_v2_flag_failure(
+        "V2 flag sbb memory source",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x39, 0xC8,
+         0x1B, 0x00, 0x5D, 0xC3},
+        kCodeForm, kBase + 11);
+    expect_v2_flag_failure(
+        "V2 flag neg memory",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x39, 0xC8,
+         0xF7, 0x18, 0x5D, 0xC3},
+        kCodeForm, kBase + 11);
+    // Negative: missing ret.
+    expect_v2_flag_failure(
+        "V2 flag missing ret",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x5D},
+        kCodeForm, std::nullopt, "no ret");
+    // Negative: code_base mismatch.
+    {
+        AbiFacts out = sentinel_facts();
+        Diagnostic diagnostic;
+        const std::vector<u8> code{0x55, 0x89, 0xE5, 0x5D, 0xC3};
+        const bool ok = codegen::analyze_v2_flag_facts(
+            std::span<const u8>(code.data(), code.size()), kBase + 0x10, kBase,
+            &out, &diagnostic);
+        CHECK(!ok);
+        CHECK(same_facts(out, sentinel_facts()));
+        CHECK(diagnostic.code == kCodeLayout);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1080,6 +1407,8 @@ int main() {
     test_v2_simple_frame_facts();
     test_v2_memory_classifier();
     test_v2_memory_facts();
+    test_v2_flag_classifier();
+    test_v2_flag_facts();
 
     std::printf("abi facts probe: %d checks, %d failures\n", g_checks,
                 g_failures);
