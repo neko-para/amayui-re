@@ -383,6 +383,19 @@ set_target_properties(age_engine_abi_inference_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 02 slice 02-0b probe: P6 root registration + product table data plane
+# (unresolved ABI/extent state, attach, lookup classification, completeness
+# gate). Synthetic fixture always runs; the optional argv[1] real-AGE root
+# registration is added by the asset-gated CTest below. Explicit source list,
+# no file(GLOB ...).
+add_executable(age_engine_02_root_registration_probe
+    tests/abi_root_registration_probe.cpp
+)
+target_link_libraries(age_engine_02_root_registration_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_02_root_registration_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 02 discovery slice S2 probe: direct call/jmp target root candidates
 # (design 02 §2.2.1 S2; §2.3). Build-time probe-only scan over decoded direct
 # instructions landing in executable sections; it records per-EA evidence and
@@ -1509,6 +1522,7 @@ add_test(NAME age-engine-loader-roots COMMAND $<TARGET_FILE:age_engine_loader_ro
 add_test(NAME age-engine-image-map COMMAND $<TARGET_FILE:age_engine_image_map_probe>)
 add_test(NAME age-engine-abi-table COMMAND $<TARGET_FILE:age_engine_abi_table_probe>)
 add_test(NAME age-engine-abi-inference COMMAND $<TARGET_FILE:age_engine_abi_inference_probe>)
+add_test(NAME age-engine-02-root-registration COMMAND $<TARGET_FILE:age_engine_02_root_registration_probe>)
 add_test(NAME age-engine-codegen-decode COMMAND $<TARGET_FILE:age_engine_codegen_probe>)
 add_test(NAME age-engine-codegen-facts COMMAND $<TARGET_FILE:age_engine_codegen_facts_probe>)
 add_test(NAME age-engine-leaf-codegen COMMAND $<TARGET_FILE:age_engine_leaf_codegen_probe>)
@@ -1543,6 +1557,13 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     add_test(NAME age-engine-01-product-load
              COMMAND $<TARGET_FILE:age_engine_product_load_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}")
+    # Module 02 P6 root registration over the real AGE Entry/Export roots.
+    # Asset-gated like the other real-AGE probes; synthetic coverage lives in
+    # the same binary and the EA/name readout is derived from PeImage. Old
+    # CTest names/gates are unchanged.
+    add_test(NAME age-engine-02-root-registration-real
+             COMMAND $<TARGET_FILE:age_engine_02_root_registration_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     # Module 02 S2 direct call/jmp root discovery (probe-only, linear decode).
     # Asset-gated like the other real-AGE probes; synthetic fixture coverage
