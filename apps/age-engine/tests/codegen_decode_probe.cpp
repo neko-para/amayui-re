@@ -113,6 +113,10 @@ void expect_classify_failure(const char* label, const DecodedInsn& insn,
     const Diagnostic& diagnostic = *result.diagnostic;
     CHECK(diagnostic.schema_version == 1);
     CHECK(diagnostic.phase == "analyze");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr, "FAIL %s: expected code=%s got code=%s\n", label,
+                     expected_code, diagnostic.code.c_str());
+    }
     CHECK(diagnostic.code == expected_code);
     CHECK(diagnostic.severity == "error");
     CHECK(diagnostic.insn_ea.has_value());
@@ -834,6 +838,27 @@ void test_negative_forms() {
             CHECK(insn->operand_count == 0);
             expect_classify_failure("x87 fldz", *insn,
                                     "gen.op_unclassified");
+        }
+    }
+    {
+        // Probe-only V2 FP leaf scope normalizes only FLD; the operand is a
+        // dword memory stack-argument slot. Older scopes still reject it.
+        auto insn = must_decode("x87 fld dword ptr [ebp+8]",
+                                {0xD9, 0x45, 0x08});
+        CHECK(insn);
+        if (insn) {
+            CHECK(insn->op == Op::Fld);
+            CHECK(insn->mnemonic == "fld");
+            CHECK(insn->operand_count == 1);
+            CHECK(insn->length == 3);
+            CHECK(insn->operands[0].kind == OperandKind::Mem);
+            CHECK(insn->operands[0].width_bits == 32);
+            CHECK(insn->operands[0].mem.has_base);
+            CHECK(insn->operands[0].mem.base == Reg::gpr32(Gpr32::Ebp));
+            CHECK(insn->operands[0].mem.has_disp);
+            CHECK(insn->operands[0].mem.disp == 8);
+            expect_classify_failure("x87 fld dword [ebp+8]", *insn,
+                                    "gen.esp_unsupported");
         }
     }
     {

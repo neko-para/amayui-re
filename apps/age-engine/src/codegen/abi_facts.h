@@ -42,8 +42,8 @@ namespace age::engine::codegen {
 // successful analyze_v2_simple_frame_facts call sets V2SimpleFrameLeaf, only
 // analyze_v2_memory_facts sets V2MemoryLeaf, only analyze_v2_flag_facts sets
 // V2FlagLeaf, only analyze_v2_i64_facts sets V2I64Leaf, only
-// analyze_v2_shift_facts sets V2ShiftLeaf, and only analyze_v3_cfg_facts sets
-// V3CfgLeaf.
+// analyze_v2_shift_facts sets V2ShiftLeaf, only analyze_v2_fp_facts sets
+// V2FpLeaf, and only analyze_v3_cfg_facts sets V3CfgLeaf.
 enum class AbiFactsScope : u8 {
     Unanalyzed = 0,
     V1StraightLineLeaf,
@@ -100,6 +100,20 @@ enum class AbiFactsScope : u8 {
     // Flags written by shl/or are facts only and are never consumed by this
     // scope. This is a narrow probe-only scope, NOT general 03 S2/S3.
     V2ShiftLeaf,
+    // Probe-only V2 FP leaf: the standard EBP frame with exactly one 32-bit
+    // EBP-relative stack-argument slot ([ebp+8]), 32-bit GPR mov/and/or with
+    // writes limited to EAX/ECX/EDX, the closed arg-slot write
+    // `mov [ebp+8],r32` (modeled as a local, NOT guest memory), and exactly one
+    // x87 `fld dword ptr [ebp+arg]` whose ST0 value is the double (F64)
+    // return. exit_writes records the real EAX push and the ST0 write; the
+    // arg-slot write is not a guest memory write. No general guest memory,
+    // fenv, x87 arithmetic/stack operations, branches/calls/locals/LEA/
+    // address-taking/div/SSE/MMX/prefixes/EH or 05 FramePlan. Flags written by
+    // and/or are facts only and are never consumed by this scope. The `fld`
+    // float-to-double widening is exact and independent of x87 precision/
+    // rounding control; this is a narrow probe-only scope, NOT general 03
+    // S2/S3 and NOT a complete 09 FP/x87 model.
+    V2FpLeaf,
 };
 
 // Frame model facts. V1 only produces NoStackAccess/Unknown; V2 produces
@@ -441,5 +455,33 @@ bool analyze_v2_i64_facts(std::span<const u8> code, guest_ea code_base,
 bool analyze_v2_shift_facts(std::span<const u8> code, guest_ea code_base,
                             guest_ea function_ea, AbiFacts* out,
                             Diagnostic* diagnostic);
+
+// Probe-only V2 FP leaf facts (a distinct closed scope).
+//
+// Accepts the standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp;
+// ret`), exactly one 32-bit EBP-relative stack-argument slot [ebp+8], 32-bit
+// GPR mov/and/or with writes limited to EAX/ECX/EDX, the closed arg-slot write
+// `mov [ebp+8],r32` (modeled as a local slot; NOT guest memory), and exactly
+// one x87 `fld dword ptr [ebp+arg]` (the only x87 instruction accepted). The
+// arg-slot write updates the local slot; later reads of [ebp+8] are recorded
+// as EBP-relative stack-arg reads with written_before_read=true (the initial
+// read-before-write read is the ABI parameter evidence). There is no general
+// guest memory, no other x87 form (fldcw/fenv/fadd/fld st(i)/tbyte), no
+// branch/call/CFG, no locals/LEA/address-taking, no div/SSE/MMX, no prefixes
+// and no EH. Flags written by and/or are recorded in flags_written but no
+// accepted instruction reads flags.
+//
+// On success: scope=V2FpLeaf, stack_base_model=EbpFrame, frame_unknown=false,
+// entry_live_in/exit_writes from actual non-frame GPR reads/writes plus ST0
+// (the fld writes ST0), normal_returns = the single plain ret, stack_arg_reads
+// = the [ebp+8] reads (one read-before-write plus the fld read after the slot
+// write for the target), arg_address_taken empty, flags_read = 0, flags_written
+// from and/or. The ABI return is F64/ST0 (the caller performs the host double
+// mapping); there is no x87 stack/fenv state. Failure leaves *out untouched;
+// success leaves *diagnostic untouched. Diagnostics use the shared shape and
+// design 03 §5.1 codes.
+bool analyze_v2_fp_facts(std::span<const u8> code, guest_ea code_base,
+                         guest_ea function_ea, AbiFacts* out,
+                         Diagnostic* diagnostic);
 
 }  // namespace age::engine::codegen

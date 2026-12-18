@@ -143,6 +143,18 @@ abi::GuestAbi v2_shift_abi() {
     return abi;
 }
 
+abi::GuestAbi v2_fp_abi() {
+    abi::GuestAbi abi = v2_abi();
+    abi.params_count = 1;
+    abi.params.resize(1);
+    abi.ret.kind = abi::RetKind::F64;
+    abi.ret.value_cls = abi::AbiClass::F64;
+    abi.ret.regs = abi::RegSet::of(abi::Reg::ST0);
+    abi.ret.width_bits = 64;
+    abi.writes = abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ST0);
+    return abi;
+}
+
 abi::FunctionEntry make_entry(guest_ea ea, std::size_t code_size,
                               const abi::GuestAbi& abi) {
     abi::FunctionEntry entry;
@@ -2101,6 +2113,275 @@ u32 lift_fn_3_00401000(const std::uint8_t* base, u32 a0) {
     }
 }
 
+bool call_generate_v2_fp(const abi::FunctionEntry& entry,
+                         std::initializer_list<u8> bytes, guest_ea code_base,
+                         LeafCodegenResult* out, Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::generate_v2_fp_function(
+        entry, std::span<const u8>(code.data(), code.size()), code_base, out,
+        diagnostic);
+}
+
+LeafCodegenResult expect_ok_v2_fp(const char* label,
+                                  const abi::FunctionEntry& entry,
+                                  std::initializer_list<u8> bytes,
+                                  guest_ea code_base) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok =
+        call_generate_v2_fp(entry, bytes, code_base, &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 FP success, got code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(!out.symbol.empty());
+    CHECK(!out.declaration.empty());
+    CHECK(!out.definition.empty());
+    CHECK(out.definition.find("g_base") == std::string::npos);
+    CHECK(out.definition.find("set_base") == std::string::npos);
+    return out;
+}
+
+Diagnostic expect_failure_v2_fp(
+    const char* label, const abi::FunctionEntry& entry,
+    std::initializer_list<u8> bytes, guest_ea code_base,
+    const char* expected_code, std::optional<guest_ea> expected_insn_ea,
+    const char* reason_substring = nullptr) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    const bool ok =
+        call_generate_v2_fp(entry, bytes, code_base, &out, &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 FP failure code=%s, but generation "
+                     "succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(out.symbol == "sentinel.symbol");
+    CHECK(out.declaration == "sentinel.declaration");
+    CHECK(out.definition == "sentinel.definition");
+    CHECK(diagnostic.schema_version == 1);
+    CHECK(diagnostic.phase == "emit");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 FP code=%s, got code=%s form=%s "
+                     "reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value() ? diagnostic.form->c_str()
+                                                 : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == entry.ea);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    }
+    return diagnostic;
+}
+
+void test_v2_fp_codegen() {
+    const std::initializer_list<u8> target = {
+        0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x25, 0x00,
+        0x00, 0x80, 0xBF, 0x0D, 0x00, 0x00, 0x80, 0x3F,
+        0x89, 0x45, 0x08, 0xD9, 0x45, 0x08, 0x5D, 0xC3,
+    };
+
+    // Positive: the real 24-byte target. Base-first host double signature,
+    // [ebp+8] local arg slot, real and/or mask, fld dword -> host double,
+    // guest ST0 return mapped to host double, no guest stack/memory/flags.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 24, v2_fp_abi());
+        const LeafCodegenResult result =
+            expect_ok_v2_fp("V2 FP target sequence", entry, target, kEa);
+        CHECK(result.symbol == "age::engine::generated::lift_fn_3_00401000");
+        CHECK(result.declaration ==
+              "double lift_fn_3_00401000(const std::uint8_t* base, u32 a0);");
+        const std::string expected = R"DEF(// guest fn 0x00401000 (probe-only V2 FP straight-line leaf; one stack arg; base-first host ABI; mov/and/or 32-bit; [ebp+8] arg-slot write modeled as a local; fld dword -> host double; guest ST0 return mapped to host double; no guest stack; no fenv/MXCSR/x87 stack; flags facts only/not materialized; no branches/CFG)
+// Guest GPRs have no host register state: EAX/ECX/EDX are function-local u32s. The guest [ebp+8] slot is a local u32 initialized from a0; mov [ebp+8],r32 updates it (not guest memory). fld dword [ebp+8] bit-casts the 32-bit pattern to host float and widens it to double (exact for finite/inf/zero; NaN payload is host-defined and not claimed); no fenv/MXCSR/x87 stack is modeled. The return is the ST0 double. The module-12 wrapper supplies <bit> for std::bit_cast.
+double lift_fn_3_00401000(const std::uint8_t* base, u32 a0) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 arg_slot_0 = a0;
+    double st0 = 0.0;
+    r_eax = arg_slot_0;
+    r_eax = (r_eax & 0xbf800000u);
+    r_eax = (r_eax | 0x3f800000u);
+    arg_slot_0 = r_eax;
+    st0 = static_cast<double>(std::bit_cast<float>(arg_slot_0));
+    return st0;
+})DEF";
+        CHECK(result.definition == expected);
+        CHECK(result.definition.find("r_ebp") == std::string::npos);
+        CHECK(result.definition.find("r_esp") == std::string::npos);
+        CHECK(result.definition.find("push ") == std::string::npos);
+        CHECK(result.definition.find("pop ") == std::string::npos);
+        CHECK(result.definition.find("age::engine::mem::rd") ==
+              std::string::npos);
+        CHECK(result.definition.find("f_cf") == std::string::npos);
+        CHECK(result.definition.find("f_zf") == std::string::npos);
+        CHECK(result.definition.find("reinterpret_cast") == std::string::npos);
+        CHECK(result.definition.find("if (") == std::string::npos);
+        CHECK(result.definition.find("goto ") == std::string::npos);
+        CHECK(result.definition.find("arg_slot_0 = r_eax;") !=
+              std::string::npos);
+        CHECK(result.definition.find("(r_eax & 0xbf800000u)") !=
+              std::string::npos);
+        CHECK(result.definition.find("(r_eax | 0x3f800000u)") !=
+              std::string::npos);
+        CHECK(result.definition.find(
+                  "st0 = static_cast<double>(std::bit_cast<float>(arg_slot_0));") !=
+              std::string::npos);
+        CHECK(result.definition.find("return st0;") != std::string::npos);
+
+        LeafCodegenResult second;
+        Diagnostic diagnostic;
+        const std::vector<u8> bytes(target);
+        CHECK(codegen::generate_v2_fp_function(
+            entry, std::span<const u8>(bytes.data(), bytes.size()), kEa,
+            &second, &diagnostic));
+        CHECK(second.symbol == result.symbol);
+        CHECK(second.declaration == result.declaration);
+        CHECK(second.definition == result.definition);
+    }
+
+    // Positive: flags_written from and/or do not enter the ABI or generated
+    // value flow; an ABI that records only the ST0 return write (no EAX write)
+    // is also accepted because the return marker is ST0.
+    {
+        abi::GuestAbi abi = v2_fp_abi();
+        abi.writes = abi::RegSet::of(abi::Reg::ST0);
+        const abi::FunctionEntry entry = make_entry(kEa, 8, abi);
+        const LeafCodegenResult result = expect_ok_v2_fp(
+            "V2 FP return-only ST0 write", entry,
+            {0x55, 0x8B, 0xEC, 0xD9, 0x45, 0x08, 0x5D, 0xC3}, kEa);
+        CHECK(result.definition.find("return st0;") != std::string::npos);
+    }
+
+    // Negative: ABI writes must equal facts.exit_writes (EAX+ST0).
+    {
+        abi::GuestAbi abi = v2_fp_abi();
+        abi.writes = abi::RegSet::of(abi::Reg::EAX);
+        const abi::FunctionEntry entry = make_entry(kEa, 24, abi);
+        expect_failure_v2_fp("V2 FP ABI writes mismatch", entry, target, kEa,
+                             kCodeAbi, std::nullopt, "writes");
+    }
+    // Negative: the V2 FP codegen only accepts the F64/ST0 ABI.
+    {
+        abi::GuestAbi abi = v2_fp_abi();
+        abi.ret.kind = abi::RetKind::I32;
+        abi.ret.value_cls = abi::AbiClass::I32;
+        abi.ret.regs = abi::RegSet::of(abi::Reg::EAX);
+        abi.ret.width_bits = 32;
+        const abi::FunctionEntry entry = make_entry(kEa, 24, abi);
+        expect_failure_v2_fp("V2 FP rejects I32 return ABI", entry, target, kEa,
+                             kCodeAbi, std::nullopt, "RetKind::F64");
+    }
+    {
+        abi::GuestAbi abi = v2_fp_abi();
+        abi.ret.regs = abi::RegSet::of(abi::Reg::EAX);
+        const abi::FunctionEntry entry = make_entry(kEa, 24, abi);
+        expect_failure_v2_fp("V2 FP rejects EAX return location", entry, target,
+                             kEa, kCodeAbi, std::nullopt, "ST0");
+    }
+    // Negative: GPR read before write is loud (facts entry_live_in).
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 10, v2_fp_abi());
+        expect_failure_v2_fp(
+            "V2 FP entry live-in", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0xC3, 0xD9, 0x45, 0x08, 0x5D, 0xC3},
+            kEa, kCodeUndef, std::nullopt, "read before write");
+    }
+    // Negative: memory write outside the arg slot, branch, call, fenv,
+    // x87 arithmetic, FPU stack and non-dword fld are all rejected.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 10, v2_fp_abi());
+        expect_failure_v2_fp(
+            "V2 FP memory write", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x89, 0x08, 0x5D, 0xC3},
+            kEa, kCodeForm, kEa + 6, "memory writes");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 7, v2_fp_abi());
+        expect_failure_v2_fp("V2 FP branch", entry,
+                             {0x55, 0x8B, 0xEC, 0xEB, 0x00, 0x5D, 0xC3}, kEa,
+                             kCodeForm, kEa + 3, "branches");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 10, v2_fp_abi());
+        expect_failure_v2_fp(
+            "V2 FP call", entry,
+            {0x55, 0x8B, 0xEC, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3}, kEa,
+            kCodeOpUnclassified, kEa + 3);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 7, v2_fp_abi());
+        expect_failure_v2_fp("V2 FP fldcw fenv", entry,
+                             {0x55, 0x8B, 0xEC, 0xD9, 0x28, 0x5D, 0xC3}, kEa,
+                             kCodeOpUnclassified, kEa + 3);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 7, v2_fp_abi());
+        expect_failure_v2_fp("V2 FP x87 fadd", entry,
+                             {0x55, 0x8B, 0xEC, 0xD8, 0x00, 0x5D, 0xC3}, kEa,
+                             kCodeOpUnclassified, kEa + 3);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 7, v2_fp_abi());
+        expect_failure_v2_fp("V2 FP fld qword", entry,
+                             {0x55, 0x8B, 0xEC, 0xDD, 0x00, 0x5D, 0xC3}, kEa,
+                             kCodeForm, kEa + 3);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 7, v2_fp_abi());
+        expect_failure_v2_fp("V2 FP fld st(1)", entry,
+                             {0x55, 0x8B, 0xEC, 0xD9, 0xC1, 0x5D, 0xC3}, kEa,
+                             kCodeForm, kEa + 3);
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 8, v2_fp_abi());
+        expect_failure_v2_fp("V2 FP fld local", entry,
+                             {0x55, 0x8B, 0xEC, 0xD9, 0x45, 0xFC, 0x5D, 0xC3},
+                             kEa, kCodeEsp, kEa + 3);
+    }
+    // Negative: missing ret and a ret with no fld remain loud.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 6, v2_fp_abi());
+        expect_failure_v2_fp("V2 FP missing ret", entry,
+                             {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08}, kEa,
+                             kCodeForm, std::nullopt, "no ret");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 13, v2_fp_abi());
+        expect_failure_v2_fp(
+            "V2 FP ret without fld", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x25, 0x00, 0x00, 0x80,
+             0xBF, 0x5D, 0xC3},
+            kEa, kCodeUndef, std::nullopt, "ST0");
+    }
+}
+
 void test_v2_simple_frame_codegen() {
     const std::initializer_list<u8> target = {
         0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x83, 0xC0, 0xA0, 0x33,
@@ -2599,6 +2880,7 @@ int main() {
     test_v2_flag_codegen();
     test_v2_i64_codegen();
     test_v2_shift_codegen();
+    test_v2_fp_codegen();
     test_div_helper();
 
     std::printf("leaf_codegen probe: checks=%d failures=%d\n", g_checks,

@@ -127,6 +127,25 @@ ClassifyResult classify_v2_shift(const DecodedInsn& insn,
                                  std::string module = {},
                                  std::optional<guest_ea> fn_ea = std::nullopt);
 
+// Probe-only V2 FP leaf closed table (a distinct scope; V1/V2 simple-frame/
+// V2 memory/V2 flag/V2 I64/V2 shift/V3 behavior is unchanged). Accepts the
+// standard EBP frame, 32-bit GPR mov/and/or (mov r32,reg/imm/[ebp+arg],
+// mov [ebp+arg],r32; and/or r32,reg/imm), read/write of positive aligned
+// [ebp+disp] stack-argument slots, the x87 form `fld dword ptr [ebp+arg]`
+// (the only x87 instruction accepted), nop and ret/ret imm16. Writes are
+// limited to EAX/ECX/EDX. The arg-slot write is not guest memory; all other
+// memory operands/writes are rejected. There are no branches/calls/CFG/locals/
+// LEA/address-taking/div/fenv/x87 arithmetic or stack operations/SSE/MMX/
+// prefixes/EH. Flags written by and/or are recorded as facts, but this scope
+// has no flag consumer (no instruction reads flags). `fld dword` is a
+// probe-only x87 load whose ST0 result is widened to the M1 double return
+// value; no fenv/MXCSR/x87 stack model is implied. Everything else is a
+// Diagnostic, never a no-op. This is a narrow probe-only scope, NOT general
+// 03 S2/S3 and NOT a complete 09 FP/x87 implementation.
+ClassifyResult classify_v2_fp(const DecodedInsn& insn,
+                              std::string module = {},
+                              std::optional<guest_ea> fn_ea = std::nullopt);
+
 // Probe-only V3 CFG closed table (a distinct scope; V1/V2 behavior unchanged).
 // Accepts the standard EBP frame, callee-saved push/pop esi/edi, 32-bit GPR
 // mov/add/sub/and/or/xor and cmp/test with register/immediate/read-only

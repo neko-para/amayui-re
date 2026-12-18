@@ -152,6 +152,10 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
         case ZYDIS_MNEMONIC_SBB: return Op::Sbb;
         case ZYDIS_MNEMONIC_NEG: return Op::Neg;
         case ZYDIS_MNEMONIC_LEA: return Op::Lea;
+        // Probe-only V2 FP Leaf: only FLD is normalized; other x87
+        // mnemonics (fldz/fldcw/fadd/...) stay Unclassified and are rejected
+        // by every closed table.
+        case ZYDIS_MNEMONIC_FLD: return Op::Fld;
         case ZYDIS_MNEMONIC_LEAVE: return Op::Leave;
         case ZYDIS_MNEMONIC_JMP: return Op::Jmp;
         case ZYDIS_MNEMONIC_RET:

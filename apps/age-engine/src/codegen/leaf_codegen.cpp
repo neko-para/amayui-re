@@ -603,6 +603,119 @@ bool validate_v2_shift_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
     return true;
 }
 
+// Validate the caller-supplied V2 FP ABI. No field is inferred from the
+// function body, name, or EA.
+bool validate_v2_fp_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
+    const std::string scope = "V2 FP";
+    const GuestAbi& abi = entry.abi;
+    const guest_ea fn_ea = entry.ea;
+    const char* form = "v2_fp_abi";
+    if (entry.abi_id == kUnknownAbi) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires an ABI identity: "
+                        "FunctionEntry.abi_id is kUnknownAbi (0)",
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.id != entry.abi_id) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires entry.abi.id == entry.abi_id; got "
+                        "abi.id=" + std::to_string(abi.id) +
+                            " entry.abi_id=" + std::to_string(entry.abi_id),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.arg_area_mode != ArgAreaMode::Direct) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires ArgAreaMode::Direct; got " +
+                            std::string(abi.arg_area_mode ==
+                                                ArgAreaMode::InMemory
+                                            ? "InMemory"
+                                            : "unknown"),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (!abi.this_unused || abi.this_loc.kind != Location::Kind::None) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires this_unused and no this location",
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.params_count != abi.params.size() || abi.params.size() != 1) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires exactly one I32 stack parameter; got "
+                        "params_count=" + std::to_string(abi.params_count) +
+                            " with " + std::to_string(abi.params.size()) +
+                            " declared parameter(s)",
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    {
+        const GuestParam& p = abi.params[0];
+        if (p.index != 0 || p.cls != AbiClass::I32 || p.size != 4 ||
+            p.is_this || p.loc.kind != Location::Kind::Stack ||
+            p.loc.stack_off != 0 || p.loc.size != 4 ||
+            p.loc.reg != Reg::NONE || p.loc.reg_hi != Reg::NONE ||
+            p.loc.reg_width != 32) {
+            return fail(diagnostic,
+                        make_diagnostic(
+                            kDiagCodeAbiMissing, form,
+                            scope + " parameter 0 must be I32 size 4 at "
+                            "Stack(stack_off 0, size 4), is_this=false",
+                            fn_ea, std::nullopt, std::nullopt));
+        }
+    }
+    if (abi.ret.kind != RetKind::F64) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires RetKind::F64; got " +
+                            std::string(ret_kind_name(abi.ret.kind)),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.ret.value_cls != AbiClass::F64) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires ReturnDesc.value_cls == "
+                        "AbiClass::F64; got " +
+                            std::string(abi_class_name(abi.ret.value_cls)),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.ret.regs != RegSet::of(Reg::ST0)) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires ReturnDesc.regs == {ST0}; "
+                        "got mask " +
+                            format_u32_literal(abi.ret.regs.mask()),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.ret.width_bits != 64) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires a 64-bit F64/ST0 return; got "
+                        "width_bits=" + std::to_string(abi.ret.width_bits),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.cleanup.owner != CleanupOwner::Caller ||
+        abi.cleanup.ret_imm_bytes != 0) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires Caller cleanup with ret_imm_bytes "
+                        "== 0 (cdecl)",
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    return true;
+}
+
 // Validate the single NormalBody range against the supplied code slice.
 bool validate_range(const FunctionEntry& entry, std::span<const u8> code,
                     guest_ea code_base, const char* leaf_kind,
@@ -3863,6 +3976,443 @@ bool generate_v2_shift_function(const FunctionEntry& entry,
                     make_diagnostic(kDiagCodeFormUnsupported,
                                     "v2_shift_epilogue",
                                     "V2 shift function has no return within its "
+                                    "code range",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    definition += "}";
+
+    LeafCodegenResult result;
+    result.symbol = symbol;
+    result.declaration = declaration;
+    result.definition = std::move(definition);
+    *out = std::move(result);
+    return true;
+}
+
+
+bool generate_v2_fp_function(const FunctionEntry& entry,
+                             std::span<const u8> code, guest_ea code_base,
+                             LeafCodegenResult* out, Diagnostic* diagnostic) {
+    const char* scope_name = "V2 FP";
+    if (out == nullptr) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeFormUnsupported, "v2_fp_result",
+                                    "V2 FP codegen requires a non-null output "
+                                    "pointer",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    if (!validate_range(entry, code, code_base, scope_name, diagnostic)) {
+        return false;
+    }
+    if (!validate_v2_fp_abi(entry, diagnostic)) {
+        return false;
+    }
+    if (!entry.abi.cleanup.unique_ret ||
+        entry.abi.cleanup.normal_ret_count != 1) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing, "v2_fp_abi",
+                                    "V2 FP requires Caller cleanup with "
+                                    "unique_ret and normal_ret_count 1",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+
+    AbiFacts facts;
+    if (!analyze_v2_fp_facts(code, entry.ea, entry.ea, &facts, diagnostic)) {
+        if (diagnostic != nullptr) {
+            diagnostic->phase = "emit";
+            diagnostic->fn_ea = entry.ea;
+        }
+        return false;
+    }
+    if (facts.entry_live_in.mask() != 0) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeUndefValueUse,
+                                    "v2_fp_entry_live_in",
+                                    "V2 FP has a GPR read before write; the "
+                                    "one-parameter stack ABI has no register "
+                                    "parameters",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    if (facts.flags_read != 0) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeFormUnsupported, "v2_fp_flags",
+                                    "V2 FP consumes flags; this straight-line "
+                                    "scope has no flag consumer",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    if (entry.abi.writes != facts.exit_writes) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing,
+                                    "v2_fp_abi_writes",
+                                    "V2 FP requires GuestAbi.writes to equal "
+                                    "the analyzed exit_writes; abi.writes "
+                                    "mask=" +
+                                        format_u32_literal(
+                                            entry.abi.writes.mask()) +
+                                        " facts.exit_writes mask=" +
+                                        format_u32_literal(
+                                            facts.exit_writes.mask()),
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+
+    auto param_for_disp = [&](u32 disp) -> std::optional<std::size_t> {
+        if (disp < 8 || ((disp - 8) % 4) != 0) {
+            return std::nullopt;
+        }
+        const u32 off = disp - 8;
+        for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
+            const GuestParam& p = entry.abi.params[i];
+            if (p.loc.kind == Location::Kind::Stack &&
+                p.loc.stack_off == off) {
+                return i;
+            }
+        }
+        return std::nullopt;
+    };
+    for (const StackArgRead& read : facts.stack_arg_reads) {
+        if (!read.ebp_relative || read.width_bits != 32 ||
+            !param_for_disp(read.ebp_disp).has_value()) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeLayoutMismatch,
+                                        "v2_fp_stack_arg",
+                                        "V2 FP stack-argument read [ebp+" +
+                                            std::to_string(read.ebp_disp) +
+                                            "] does not map to a declared V2 "
+                                            "FP ABI stack parameter",
+                                        entry.ea, std::nullopt,
+                                        std::nullopt));
+        }
+    }
+    if (facts.normal_returns.size() != 1) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeLayoutMismatch, "v2_fp_returns",
+                                    "V2 FP codegen requires one normal return",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+
+    struct FpInsn {
+        DecodedInsn insn;
+        InsnFacts facts;
+    };
+    std::vector<FpInsn> insns;
+    std::size_t offset = 0;
+    while (offset < code.size()) {
+        const guest_ea insn_ea = entry.ea + static_cast<guest_ea>(offset);
+        DecodeResult decoded =
+            decode_instruction(code.subspan(offset), insn_ea);
+        if (!decoded.ok()) {
+            Diagnostic value =
+                diagnostic_from_decode_error(*decoded.error, {}, entry.ea);
+            value.phase = "emit";
+            return fail(diagnostic, std::move(value));
+        }
+        const DecodedInsn& insn = decoded.insn.value();
+        if (insn.length == 0 || insn.length > code.size() - offset) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeFormUnsupported,
+                                        "v2_fp_instruction",
+                                        "decoder returned an invalid "
+                                        "instruction length",
+                                        entry.ea, insn.ea,
+                                        insn.mnemonic.empty()
+                                            ? std::nullopt
+                                            : std::optional<std::string>(
+                                                  insn.mnemonic)));
+        }
+        ClassifyResult classified = classify_v2_fp(insn, {}, entry.ea);
+        if (!classified.ok()) {
+            Diagnostic value = *classified.diagnostic;
+            value.phase = "emit";
+            value.fn_ea = entry.ea;
+            return fail(diagnostic, std::move(value));
+        }
+        FpInsn entry_insn;
+        entry_insn.insn = insn;
+        entry_insn.facts = *classified.facts;
+        insns.push_back(std::move(entry_insn));
+        offset += insn.length;
+    }
+
+    const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
+                                "_" + format_ea(entry.ea).substr(2);
+    const std::string symbol = "age::engine::generated::" + fn_name;
+    std::string signature =
+        "double " + fn_name + "(const std::uint8_t* base";
+    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
+        signature += ", u32 a" + std::to_string(i);
+    }
+    signature += ")";
+    const std::string declaration = signature + ";";
+
+    auto reg_name = [](u8 index) -> std::string {
+        static constexpr const char* kNames[8] = {
+            "r_eax", "r_ecx", "r_edx", "r_ebx",
+            "r_esp", "r_ebp", "r_esi", "r_edi",
+        };
+        return index < 8 ? kNames[index] : "r_unknown";
+    };
+
+    std::string definition;
+    definition += "// guest fn " + format_ea(entry.ea) +
+                  " (probe-only V2 FP straight-line leaf; one stack arg; "
+                  "base-first host ABI; mov/and/or 32-bit; [ebp+8] arg-slot "
+                  "write modeled as a local; fld dword -> host double; guest "
+                  "ST0 return mapped to host double; no guest stack; no "
+                  "fenv/MXCSR/x87 stack; flags facts only/not materialized; "
+                  "no branches/CFG)\n";
+    definition += "// Guest GPRs have no host register state: EAX/ECX/EDX are "
+                  "function-local u32s. The guest [ebp+8] slot is a local u32 "
+                  "initialized from a0; mov [ebp+8],r32 updates it (not guest "
+                  "memory). fld dword [ebp+8] bit-casts the 32-bit pattern to "
+                  "host float and widens it to double (exact for finite/inf/"
+                  "zero; NaN payload is host-defined and not claimed); no "
+                  "fenv/MXCSR/x87 stack is modeled. The return is the ST0 "
+                  "double. The module-12 wrapper supplies <bit> for "
+                  "std::bit_cast.\n";
+    definition += signature + " {\n";
+    definition += "    u32 r_eax = 0u;\n";
+    definition += "    u32 r_ecx = 0u;\n";
+    definition += "    u32 r_edx = 0u;\n";
+    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
+        definition += "    u32 arg_slot_" + std::to_string(i) + " = a" +
+                      std::to_string(i) + ";\n";
+    }
+    definition += "    double st0 = 0.0;\n";
+
+    std::array<bool, kGprCount> defined{};
+
+    auto append_line = [&](const std::string& line) {
+        definition += "    ";
+        definition += line;
+        definition += "\n";
+    };
+    auto fail_insn = [&](const DecodedInsn& insn, const char* code_name,
+                         const char* form, std::string reason) {
+        return fail(diagnostic,
+                    make_diagnostic(code_name, form, std::move(reason),
+                                    entry.ea, insn.ea,
+                                    insn.mnemonic.empty()
+                                        ? std::nullopt
+                                        : std::optional<std::string>(
+                                              insn.mnemonic)));
+    };
+    auto read_reg = [&](const DecodedInsn& insn, u8 index, const char* form) {
+        if (index >= kGprCount || is_frame_gpr(index)) {
+            return fail_insn(insn, kDiagCodeFormUnsupported, form,
+                             "V2 FP register read is not a live non-frame GPR");
+        }
+        if (!defined[index]) {
+            return fail_insn(insn, kDiagCodeUndefValueUse, form,
+                             "read of undefined GPR " +
+                                 std::string(gpr32_name(index)) + " at " +
+                                 format_ea(insn.ea));
+        }
+        return true;
+    };
+    auto write_reg = [&](const DecodedInsn& insn, u8 index,
+                         const char* form) {
+        if (index >= kGprCount || is_frame_gpr(index)) {
+            return fail_insn(insn, kDiagCodeFormUnsupported, form,
+                             "V2 FP register write is not a live non-frame GPR");
+        }
+        defined[index] = true;
+        return true;
+    };
+    auto arg_slot_for_disp = [&](const DecodedInsn& insn, u32 disp,
+                                 const char* form)
+        -> std::optional<std::string> {
+        const std::optional<std::size_t> param = param_for_disp(disp);
+        if (!param.has_value()) {
+            fail_insn(insn, kDiagCodeLayoutMismatch, form,
+                      "V2 FP stack-argument slot [ebp+" +
+                          std::to_string(disp) +
+                          "] does not map to a declared ABI parameter");
+            return std::nullopt;
+        }
+        return "arg_slot_" + std::to_string(*param);
+    };
+
+    bool emitted_return = false;
+    for (const FpInsn& insn_entry : insns) {
+        const DecodedInsn& insn = insn_entry.insn;
+        const InsnFacts& insn_facts = insn_entry.facts;
+        if (insn_facts.role == InsnRole::Structural) {
+            switch (insn_facts.structure) {
+                case StructuralKind::PushEbp:
+                case StructuralKind::SetFrameBase:
+                case StructuralKind::PopEbp:
+                    break;
+                case StructuralKind::Ret:
+                case StructuralKind::RetImm: {
+                    const u32 ret_imm =
+                        insn_facts.structure == StructuralKind::RetImm
+                            ? static_cast<u32>(insn.operands[0].imm & 0xFFFFu)
+                            : 0u;
+                    if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
+                        return fail_insn(insn, kDiagCodeLayoutMismatch,
+                                         "v2_fp_ret_imm",
+                                         "ret immediate does not match ABI "
+                                         "cleanup.ret_imm_bytes");
+                    }
+                    append_line("return st0;");
+                    emitted_return = true;
+                    break;
+                }
+                case StructuralKind::PushCalleeSaved:
+                case StructuralKind::PopCalleeSaved:
+                case StructuralKind::SubEspImm:
+                case StructuralKind::RestoreStack:
+                case StructuralKind::Leave:
+                case StructuralKind::None:
+                default:
+                    return fail_insn(insn, kDiagCodeFormUnsupported,
+                                     "v2_fp_structure",
+                                     "structural form is outside the V2 FP "
+                                     "table");
+            }
+            continue;
+        }
+        if (insn_facts.role != InsnRole::Direct) {
+            return fail_insn(insn, kDiagCodeFormUnsupported, "v2_fp_role",
+                             "instruction role is outside the V2 FP table");
+        }
+        if (insn.op == Op::Nop) {
+            continue;
+        }
+        if (insn.op == Op::Mov) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (dst.kind == OperandKind::Mem) {
+                u32 disp = 0;
+                if (!v2_simple_frame_arg_slot(dst, &disp) ||
+                    !is_value_gpr32(src, nullptr)) {
+                    return fail_insn(insn, kDiagCodeFormUnsupported,
+                                     "v2_fp_mov",
+                                     "V2 FP arg-slot write must be "
+                                     "mov [ebp+positive],r32");
+                }
+                if (disp != 8) {
+                    return fail_insn(insn, kDiagCodeFormUnsupported,
+                                     "v2_fp_mov",
+                                     "V2 FP only models the [ebp+8] arg-slot "
+                                     "write as a local");
+                }
+                if (!read_reg(insn, src.reg.index, "v2_fp_mov")) {
+                    return false;
+                }
+                const std::optional<std::string> slot =
+                    arg_slot_for_disp(insn, disp, "v2_fp_mov");
+                if (!slot.has_value()) {
+                    return false;
+                }
+                append_line(*slot + " = " + reg_name(src.reg.index) + ";");
+                continue;
+            }
+            if (!is_value_gpr32(dst, nullptr)) {
+                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_fp_mov",
+                                 "mov destination is not a 32-bit non-frame "
+                                 "GPR");
+            }
+            const u8 dst_index = dst.reg.index;
+            if (src.kind == OperandKind::Reg) {
+                if (!read_reg(insn, src.reg.index, "v2_fp_mov")) {
+                    return false;
+                }
+                if (!write_reg(insn, dst_index, "v2_fp_mov")) {
+                    return false;
+                }
+                append_line(reg_name(dst_index) + " = " +
+                            reg_name(src.reg.index) + ";");
+            } else if (src.kind == OperandKind::Imm) {
+                if (!write_reg(insn, dst_index, "v2_fp_mov")) {
+                    return false;
+                }
+                append_line(reg_name(dst_index) + " = " +
+                            format_u32_literal(static_cast<u32>(src.imm)) +
+                            ";");
+            } else if (src.kind == OperandKind::Mem) {
+                u32 disp = 0;
+                if (!v2_simple_frame_arg_slot(src, &disp)) {
+                    return fail_insn(insn, kDiagCodeFormUnsupported,
+                                     "v2_fp_mov",
+                                     "mov source memory is not a [ebp+positive] "
+                                     "stack-argument slot");
+                }
+                if (!write_reg(insn, dst_index, "v2_fp_mov")) {
+                    return false;
+                }
+                const std::optional<std::string> slot =
+                    arg_slot_for_disp(insn, disp, "v2_fp_mov");
+                if (!slot.has_value()) {
+                    return false;
+                }
+                append_line(reg_name(dst_index) + " = " + *slot + ";");
+            } else {
+                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_fp_mov",
+                                 "mov source is outside the V2 FP table");
+            }
+            continue;
+        }
+        if (insn.op == Op::And || insn.op == Op::Or) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!is_value_gpr32(dst, nullptr)) {
+                return fail_insn(insn, kDiagCodeFormUnsupported,
+                                 "v2_fp_logic",
+                                 "and/or destination is not a 32-bit "
+                                 "non-frame GPR");
+            }
+            const u8 dst_index = dst.reg.index;
+            if (!read_reg(insn, dst_index, "v2_fp_logic")) {
+                return false;
+            }
+            std::string rhs;
+            if (src.kind == OperandKind::Reg) {
+                if (!read_reg(insn, src.reg.index, "v2_fp_logic")) {
+                    return false;
+                }
+                rhs = reg_name(src.reg.index);
+            } else if (src.kind == OperandKind::Imm) {
+                rhs = format_u32_literal(static_cast<u32>(src.imm));
+            } else {
+                return fail_insn(insn, kDiagCodeFormUnsupported,
+                                 "v2_fp_logic",
+                                 "and/or source is outside the V2 FP table");
+            }
+            if (!write_reg(insn, dst_index, "v2_fp_logic")) {
+                return false;
+            }
+            const char* op_text = insn.op == Op::And ? " & " : " | ";
+            append_line(reg_name(dst_index) + " = (" +
+                        reg_name(dst_index) + op_text + rhs + ");");
+            continue;
+        }
+        if (insn.op == Op::Fld) {
+            const Operand& src = insn.operands[0];
+            u32 disp = 0;
+            if (!v2_simple_frame_arg_slot(src, &disp) ||
+                src.width_bits != 32) {
+                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_fp_fld",
+                                 "V2 FP only accepts fld dword ptr [ebp+arg]");
+            }
+            const std::optional<std::string> slot =
+                arg_slot_for_disp(insn, disp, "v2_fp_fld");
+            if (!slot.has_value()) {
+                return false;
+            }
+            append_line("st0 = static_cast<double>(std::bit_cast<float>(" +
+                        *slot + "));");
+            continue;
+        }
+        return fail_insn(insn, kDiagCodeFormUnsupported, "v2_fp_emit",
+                         "instruction form is outside the V2 FP emission "
+                         "table");
+    }
+    if (!emitted_return) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeFormUnsupported,
+                                    "v2_fp_epilogue",
+                                    "V2 FP function has no return within its "
                                     "code range",
                                     entry.ea, std::nullopt, std::nullopt));
     }

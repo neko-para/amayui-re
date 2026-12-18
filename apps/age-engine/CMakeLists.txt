@@ -30,8 +30,9 @@ else()
     set(AGE_ENGINE_REAL_AGE_PRESENT FALSE)
     message(STATUS "age-engine: real AGE asset not found at ${AGE_ENGINE_REAL_AGE_PATH}; "
                    "skipping the probe-only real V1/V2/V2-memory/V2-getter/"
-                   "V3-compare/V2-flag-compare/V2-I64/V2-shift generator/target/"
-                   "CTest targets and the real-AGE image-map probe/target/CTest")
+                   "V3-compare/V2-flag-compare/V2-I64/V2-shift/V2-FP generator/"
+                   "target/CTest targets and the real-AGE image-map probe/"
+                   "target/CTest")
 endif()
 
 # FP contract (design 12 §3.4.2 / B7): no fast-math, no FMA contraction.
@@ -727,6 +728,62 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     set_target_properties(age_engine_v2_real_shift_probe PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
+
+    # Probe-only real-AGE V2 FP leaf generator (module 09 first probe slice).
+    # Targets the parent-selected real function EA 0x4D9E30 (24-byte body,
+    # range [0x4D9E30,0x4D9E48), ret at 0x4D9E47; not Entry/Export) through a
+    # probe-only root seed (module/owner 1, OtherAddressTaken is a PLACEHOLDER
+    # only, not an address-taken fact). The real bytes contain `and eax,
+    # 0xBF800000` (25 00 00 80 BF), not the `.c` misprint 0x80000000, and
+    # `fld dword [ebp+8]`; the direct calls at .text:0x4DD56D/0x4DD937 are
+    # seed/identity evidence only. The pipeline is 03 analyze_v2_fp_facts ->
+    # 02 infer_v2_fp_abi_from_facts -> FunctionTable -> 03
+    # generate_v2_fp_function; it writes only v2_fp_leaf.{h,cpp} under
+    # ${CMAKE_BINARY_DIR}/gen/v2_fp. The generated host function is base-first
+    # and returns host double: double lift_fn_...(const std::uint8_t* base,
+    # u32 a0); guest ST0 is mapped to host double, the arg-slot write is a
+    # local, and no guest memory/helper/fenv/07 fault bridge is used.
+    add_executable(age_engine_v2_real_fp_probe_gen
+        tools/v2_real_fp_probe_generator.cpp
+    )
+    target_link_libraries(age_engine_v2_real_fp_probe_gen PRIVATE age_engine_gen)
+    set_target_properties(age_engine_v2_real_fp_probe_gen PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    set(AGE_ENGINE_V2_FP_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_fp")
+    set(AGE_ENGINE_V2_FP_HEADER "${AGE_ENGINE_V2_FP_GEN_DIR}/v2_fp_leaf.h")
+    set(AGE_ENGINE_V2_FP_SOURCE "${AGE_ENGINE_V2_FP_GEN_DIR}/v2_fp_leaf.cpp")
+    add_custom_command(
+        OUTPUT "${AGE_ENGINE_V2_FP_HEADER}" "${AGE_ENGINE_V2_FP_SOURCE}"
+        COMMAND $<TARGET_FILE:age_engine_v2_real_fp_probe_gen>
+                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_FP_GEN_DIR}"
+        DEPENDS age_engine_v2_real_fp_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
+        COMMENT "Generating real-AGE V2 FP leaf probe header/source"
+        VERBATIM
+    )
+    add_custom_target(age_engine_v2_real_fp_probe_gen_files
+        DEPENDS "${AGE_ENGINE_V2_FP_HEADER}" "${AGE_ENGINE_V2_FP_SOURCE}"
+    )
+
+    # Host-compiled real-AGE V2 FP probe: compiles the generated source and
+    # calls lift_fn_1_004d9e30(nullptr, a0), asserting hand-computed host
+    # double results. The target reads no guest memory; links only
+    # age_engine_contracts plus the generated source and its include dir. It
+    # does not link age_engine_gen, Zydis, or age_engine_core.
+    add_executable(age_engine_v2_real_fp_probe
+        tests/v2_real_fp_probe.cpp
+        "${AGE_ENGINE_V2_FP_HEADER}"
+        "${AGE_ENGINE_V2_FP_SOURCE}"
+    )
+    add_dependencies(age_engine_v2_real_fp_probe age_engine_v2_real_fp_probe_gen_files)
+    target_include_directories(age_engine_v2_real_fp_probe PRIVATE
+        "${AGE_ENGINE_V2_FP_GEN_DIR}"
+    )
+    target_link_libraries(age_engine_v2_real_fp_probe PRIVATE age_engine_contracts)
+    set_target_properties(age_engine_v2_real_fp_probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
 endif()
 
 set(AGE_ENGINE_V1_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v1")
@@ -842,6 +899,7 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-v2-real-flag-compare COMMAND $<TARGET_FILE:age_engine_v2_real_flag_compare_probe>)
     add_test(NAME age-engine-v2-real-i64 COMMAND $<TARGET_FILE:age_engine_v2_real_i64_probe>)
     add_test(NAME age-engine-v2-real-shift COMMAND $<TARGET_FILE:age_engine_v2_real_shift_probe>)
+    add_test(NAME age-engine-v2-real-fp COMMAND $<TARGET_FILE:age_engine_v2_real_fp_probe>)
     add_test(NAME age-engine-image-map-real
              COMMAND $<TARGET_FILE:age_engine_image_map_real_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")

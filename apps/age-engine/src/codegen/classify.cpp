@@ -403,9 +403,9 @@ ClassifyResult classify_v1(const DecodedInsn& insn, std::string module,
                        std::move(module), fn_ea);
     }
 
-    if (insn.op == Op::Unclassified || insn.op == Op::Sbb ||
-        insn.op == Op::Neg || insn.op == Op::Lea || insn.op == Op::Shl ||
-        insn.op == Op::Shld || insn.op == Op::Cdq) {
+    if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
+        insn.op == Op::Sbb || insn.op == Op::Neg || insn.op == Op::Lea ||
+        insn.op == Op::Shl || insn.op == Op::Shld || insn.op == Op::Cdq) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        "decoded instruction is not in the S0a normalized op table; "
                        "no V1 role exists",
@@ -683,6 +683,7 @@ ClassifyResult classify_v1(const DecodedInsn& insn, std::string module,
         case Op::Shl:
         case Op::Shld:
         case Op::Cdq:
+        case Op::Fld:
         case Op::Unclassified:
             break;
     }
@@ -716,9 +717,9 @@ ClassifyResult classify_v2_impl(const DecodedInsn& insn, std::string module,
                        std::move(module), fn_ea);
     }
 
-    if (insn.op == Op::Unclassified || insn.op == Op::Sbb ||
-        insn.op == Op::Neg || insn.op == Op::Lea || insn.op == Op::Shl ||
-        insn.op == Op::Shld || insn.op == Op::Cdq) {
+    if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
+        insn.op == Op::Sbb || insn.op == Op::Neg || insn.op == Op::Lea ||
+        insn.op == Op::Shl || insn.op == Op::Shld || insn.op == Op::Cdq) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope_name +
                            " has no role for a decoded instruction outside the "
@@ -1072,6 +1073,7 @@ ClassifyResult classify_v2_impl(const DecodedInsn& insn, std::string module,
         case Op::Shl:
         case Op::Shld:
         case Op::Cdq:
+        case Op::Fld:
         case Op::Unclassified:
             break;
     }
@@ -1207,8 +1209,8 @@ ClassifyResult classify_v2_flag(const DecodedInsn& insn, std::string module,
                            "argument uses are allowed",
                        std::move(module), fn_ea);
     }
-    if (insn.op == Op::Unclassified || insn.op == Op::Shl ||
-        insn.op == Op::Shld || insn.op == Op::Cdq) {
+    if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
+        insn.op == Op::Shl || insn.op == Op::Shld || insn.op == Op::Cdq) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
                            " has no role for a decoded instruction outside the "
@@ -1523,6 +1525,7 @@ ClassifyResult classify_v2_flag(const DecodedInsn& insn, std::string module,
         case Op::Jmp:
         case Op::Jcc:
         case Op::Leave:
+        case Op::Fld:
         case Op::Unclassified:
             break;
     }
@@ -1606,7 +1609,7 @@ ClassifyResult classify_v2_i64(const DecodedInsn& insn, std::string module,
                            "argument uses are allowed",
                        std::move(module), fn_ea);
     }
-    if (insn.op == Op::Unclassified) {
+    if (insn.op == Op::Fld || insn.op == Op::Unclassified) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
                            " has no role for a decoded instruction outside the "
@@ -1912,6 +1915,7 @@ ClassifyResult classify_v2_i64(const DecodedInsn& insn, std::string module,
         case Op::Jmp:
         case Op::Jcc:
         case Op::Leave:
+        case Op::Fld:
         case Op::Unclassified:
             break;
     }
@@ -1937,7 +1941,7 @@ ClassifyResult classify_v2_shift(const DecodedInsn& insn, std::string module,
                            "argument uses are allowed",
                        std::move(module), fn_ea);
     }
-    if (insn.op == Op::Unclassified) {
+    if (insn.op == Op::Fld || insn.op == Op::Unclassified) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
                            " has no role for a decoded instruction outside the "
@@ -2182,6 +2186,7 @@ ClassifyResult classify_v2_shift(const DecodedInsn& insn, std::string module,
         case Op::Jmp:
         case Op::Jcc:
         case Op::Leave:
+        case Op::Fld:
         case Op::Unclassified:
             break;
     }
@@ -2191,6 +2196,284 @@ ClassifyResult classify_v2_shift(const DecodedInsn& insn, std::string module,
                        " rejects this instruction form (straight-line "
                        "memory+shift scope: no branches/calls/memory writes/"
                        "div/FP/SSE/MMX/EH)",
+                   std::move(module), fn_ea);
+}
+
+// Probe-only V2 FP leaf scope. See classify.h for the closed table and
+// diagnostics. This function reuses the repository's existing frame/operand
+// predicates and does not relax any older scope.
+namespace {
+
+bool is_v2_fp_frame_memory_use(const DecodedInsn& insn) {
+    if (insn.op == Op::Mov && insn.operand_count == 2) {
+        const Operand& dst = insn.operands[0];
+        const Operand& src = insn.operands[1];
+        if (is_gpr32(dst) && !is_frame_register(dst.reg) &&
+            src.kind == OperandKind::Mem &&
+            v2_arg_slot_operand(src, nullptr)) {
+            return true;
+        }
+        if (dst.kind == OperandKind::Mem &&
+            v2_arg_slot_operand(dst, nullptr) && is_gpr32(src) &&
+            !is_frame_register(src.reg)) {
+            return true;
+        }
+        return false;
+    }
+    if (insn.op == Op::Fld && insn.operand_count == 1 &&
+        insn.operands[0].kind == OperandKind::Mem &&
+        v2_arg_slot_operand(insn.operands[0], nullptr)) {
+        return true;
+    }
+    return false;
+}
+
+}  // namespace
+
+ClassifyResult classify_v2_fp(const DecodedInsn& insn, std::string module,
+                              std::optional<guest_ea> fn_ea) {
+    const std::string scope = "V2 FP";
+    if (instruction_uses_frame_register(insn) &&
+        !is_recognized_frame_structure(insn) &&
+        !is_v2_fp_frame_memory_use(insn)) {
+        return failure(insn, kDiagCodeEspUnsupported, form_summary(insn),
+                       scope +
+                           " has an unrecognized ESP/EBP use; only the standard "
+                           "frame and closed [ebp+positive] stack-argument slot "
+                           "reads/writes plus fld dword [ebp+arg] are allowed",
+                       std::move(module), fn_ea);
+    }
+    if (insn.op == Op::Unclassified) {
+        return failure(insn, kDiagCodeOpUnclassified, "op",
+                       scope +
+                           " has no role for a decoded instruction outside the "
+                           "S0a normalized op table (calls and other forms are "
+                           "not supported)",
+                       std::move(module), fn_ea);
+    }
+    if (insn.encoding != InstructionEncoding::Legacy) {
+        return failure(insn, kDiagCodeFormUnsupported, "encoding",
+                       scope + " does not support non-legacy instruction "
+                               "encodings",
+                       std::move(module), fn_ea);
+    }
+    if (insn.legacy_prefix_count != 0 || insn.lock || insn.rep != 0 ||
+        insn.seg_override != SegOverride::None || insn.operand_size_override ||
+        insn.address_size_override || insn.has_other_prefix) {
+        return failure(insn, kDiagCodeFormUnsupported, "prefix",
+                       scope + " rejects legacy prefixes: [" +
+                           prefix_reason(insn) + "]",
+                       std::move(module), fn_ea);
+    }
+    if (insn.address_width_bits != 32 || insn.stack_width_bits != 32) {
+        return failure(insn, kDiagCodeFormUnsupported, "width",
+                       scope + " requires a 32-bit guest address/stack width",
+                       std::move(module), fn_ea);
+    }
+
+    switch (insn.op) {
+        case Op::Nop:
+            if (insn.operand_count != 0 || insn.length != 1) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               scope + " only accepts the single-byte 0x90 nop",
+                               std::move(module), fn_ea);
+            }
+            return success(InsnRole::Direct, StructuralKind::None);
+
+        case Op::Push:
+            if (insn.operand_count != 1 || !is_gpr32(insn.operands[0]) ||
+                !is_ebp(insn.operands[0].reg)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               scope + " only allows push ebp",
+                               std::move(module), fn_ea);
+            }
+            return success(InsnRole::Structural, StructuralKind::PushEbp);
+
+        case Op::Pop:
+            if (insn.operand_count != 1 || !is_gpr32(insn.operands[0]) ||
+                !is_ebp(insn.operands[0].reg)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               scope + " only allows pop ebp",
+                               std::move(module), fn_ea);
+            }
+            return success(InsnRole::Structural, StructuralKind::PopEbp);
+
+        case Op::Mov: {
+            if (insn.operand_count != 2) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               scope + " mov requires exactly two operands",
+                               std::move(module), fn_ea);
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (dst.kind == OperandKind::Reg && src.kind == OperandKind::Reg &&
+                is_gpr32(dst) && is_gpr32(src) && is_ebp(dst.reg) &&
+                is_esp(src.reg)) {
+                return success(InsnRole::Structural,
+                               StructuralKind::SetFrameBase);
+            }
+            if (dst.kind == OperandKind::Mem) {
+                if (!v2_arg_slot_operand(dst, nullptr) || !is_gpr32(src) ||
+                    is_frame_register(src.reg)) {
+                    return failure(
+                        insn, kDiagCodeFormUnsupported, form_summary(insn),
+                        scope +
+                            " only allows mov [ebp+positive],r32 to a stack-"
+                            "argument slot (modeled as a local; not guest "
+                            "memory); other memory writes are rejected",
+                        std::move(module), fn_ea);
+                }
+                return success(InsnRole::Direct, StructuralKind::None);
+            }
+            if (!is_v2_writable_value_gpr(dst)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               scope + " mov destination must be a 32-bit "
+                                       "non-frame EAX/ECX/EDX GPR",
+                               std::move(module), fn_ea);
+            }
+            if (src.kind == OperandKind::Reg) {
+                if (!is_gpr32(src) || is_frame_register(src.reg)) {
+                    return failure(insn, kDiagCodeFormUnsupported,
+                                   form_summary(insn),
+                                   scope + " mov source must be a 32-bit "
+                                           "non-frame GPR",
+                                   std::move(module), fn_ea);
+                }
+                return success(InsnRole::Direct, StructuralKind::None);
+            }
+            if (src.kind == OperandKind::Imm) {
+                if (!is_v2_i64_imm32(src)) {
+                    return failure(insn, kDiagCodeFormUnsupported,
+                                   form_summary(insn),
+                                   scope + " mov r32,imm requires a "
+                                           "non-relative 32-bit immediate "
+                                           "normalized to 32 bits",
+                                   std::move(module), fn_ea);
+                }
+                return success(InsnRole::Direct, StructuralKind::None);
+            }
+            if (src.kind == OperandKind::Mem) {
+                if (v2_arg_slot_operand(src, nullptr)) {
+                    return success(InsnRole::Direct, StructuralKind::None);
+                }
+                return failure(
+                    insn, kDiagCodeFormUnsupported, form_summary(insn),
+                    scope +
+                        " mov source memory must be a read-only [ebp+positive] "
+                        "stack-argument slot; general guest memory reads and "
+                        "writes are rejected",
+                    std::move(module), fn_ea);
+            }
+            return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                           scope + " rejects this mov form", std::move(module),
+                           fn_ea);
+        }
+
+        case Op::And:
+        case Op::Or: {
+            const char* op_text = insn.op == Op::And ? "and" : "or";
+            if (insn.operand_count != 2) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               scope + " " + op_text +
+                                   " requires exactly two operands",
+                               std::move(module), fn_ea);
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!is_v2_writable_value_gpr(dst)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               scope + " " + op_text +
+                                   " destination must be a 32-bit non-frame "
+                                   "EAX/ECX/EDX GPR",
+                               std::move(module), fn_ea);
+            }
+            if (src.kind == OperandKind::Reg) {
+                if (!is_gpr32(src) || is_frame_register(src.reg)) {
+                    return failure(insn, kDiagCodeFormUnsupported,
+                                   form_summary(insn),
+                                   scope + " " + op_text +
+                                       " source register must be a 32-bit "
+                                       "non-frame GPR",
+                                   std::move(module), fn_ea);
+                }
+            } else if (!is_v2_i64_imm32_or_narrow(src)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               scope + " " + op_text +
+                                   " accepts only r32,r32 and r32,imm",
+                               std::move(module), fn_ea);
+            }
+            FlagsFacts flags;
+            flags.written = kLogicFlags;
+            flags.undefined = kFlagAf;
+            return success(InsnRole::Direct, StructuralKind::None, flags);
+        }
+
+        case Op::Fld: {
+            if (insn.operand_count != 1) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               scope + " fld requires exactly one operand",
+                               std::move(module), fn_ea);
+            }
+            const Operand& src = insn.operands[0];
+            if (src.kind != OperandKind::Mem || src.width_bits != 32 ||
+                !v2_arg_slot_operand(src, nullptr)) {
+                return failure(
+                    insn, kDiagCodeFormUnsupported, form_summary(insn),
+                    scope +
+                        " only accepts fld dword ptr [ebp+positive] (a 32-bit "
+                        "stack-argument slot); qword/tbyte, st(i), fldcw, x87 "
+                        "arithmetic and other x87 forms are rejected",
+                    std::move(module), fn_ea);
+            }
+            return success(InsnRole::Direct, StructuralKind::None);
+        }
+
+        case Op::Ret: {
+            if (insn.operand_count == 0) {
+                return success(InsnRole::Structural, StructuralKind::Ret);
+            }
+            if (insn.operand_count == 1) {
+                const Operand& imm = insn.operands[0];
+                if (imm.kind != OperandKind::Imm || imm.width_bits != 16 ||
+                    imm.imm_width_bits != 16 || imm.imm_relative) {
+                    return failure(insn, kDiagCodeFormUnsupported,
+                                   form_summary(insn),
+                                   scope + " accepts ret and ret imm16 only",
+                                   std::move(module), fn_ea);
+                }
+                return success(InsnRole::Structural, StructuralKind::RetImm);
+            }
+            return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                           scope + " accepts ret and ret imm16 only",
+                           std::move(module), fn_ea);
+        }
+
+        case Op::Add:
+        case Op::Sub:
+        case Op::Xor:
+        case Op::Movzx:
+        case Op::Sar:
+        case Op::Shl:
+        case Op::Shld:
+        case Op::Cdq:
+        case Op::Div:
+        case Op::Cmp:
+        case Op::Test:
+        case Op::Sbb:
+        case Op::Neg:
+        case Op::Lea:
+        case Op::Jmp:
+        case Op::Jcc:
+        case Op::Leave:
+        case Op::Unclassified:
+            break;
+    }
+
+    return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                   scope +
+                       " rejects this instruction form (probe-only V2 FP leaf "
+                       "scope: no branches/calls/memory writes/general memory/"
+                       "locals/div/FP arithmetic/fenv/SSE/MMX/EH)",
                    std::move(module), fn_ea);
 }
 

@@ -319,6 +319,42 @@ bool generate_v2_shift_function(const age::engine::abi::FunctionEntry& entry,
                                 LeafCodegenResult* out,
                                 Diagnostic* diagnostic);
 
+// Probe-only V2 FP leaf codegen. This is a separate closed scope; the
+// generators above are unchanged.
+//
+// Accepts the V2 FP facts shape (analyze_v2_fp_facts): standard EBP frame,
+// one [ebp+8] I32 stack-argument slot, 32-bit GPR mov/and/or with writes
+// limited to EAX/ECX/EDX, the arg-slot write `mov [ebp+8],r32` (modeled as a
+// local slot, not guest memory), exactly one x87 `fld dword ptr [ebp+arg]`,
+// and one plain return. No general guest memory, branches/calls/CFG, locals,
+// LEA, address-taking, div, x87 arithmetic/fenv/MXCSR/x87 stack operations,
+// SSE/MMX, prefixes or EH. The caller-supplied ABI must be the inferred V2 FP
+// shape (1xI32 Direct stack param, ReturnDesc{kind=F64, value_cls=F64,
+// regs={ST0}, width_bits=64}, Caller cleanup ret_imm 0 with
+// normal_ret_count 1, this_unused) and abi.writes must equal facts.exit_writes
+// (EAX+ST0 for the target; the arg-slot write is not a guest write).
+//
+// The emitted host function is base-first and returns host double:
+// `double lift_fn_...(const std::uint8_t* base, u32 a0)`. base is the
+// caller-supplied host pointer (not a guest parameter); [ebp+8] is a local
+// `u32 arg_slot_0 = a0` (guest stack/EBP/ESP are not emitted). Guest GPRs are
+// function-local mutable u32 values (no host register file). The `fld dword`
+// takes the 32-bit pattern from the local arg slot, bit-casts it to host
+// float, and widens to host double (the generated wrapper supplies <bit>).
+// This widening is exact for finite values, signed zeros and infinities and
+// independent of x87 precision/rounding control; NaN payload/exception
+// behavior is host-defined and NOT claimed by this probe-only slice (the real
+// target's and/or mask yields ±1.0 only). The guest ST0 value maps to the
+// host double return; there is no fenv/MXCSR/x87 stack model. Flags written by
+// and/or are facts only (no consumer) and are not materialized or returned.
+//
+// Failure semantics: on false *out is untouched (no partial snippets) and
+// *diagnostic is filled. Codes are the shared design 03 §5.1 spellings; phase
+// is "emit".
+bool generate_v2_fp_function(const age::engine::abi::FunctionEntry& entry,
+                             std::span<const u8> code, guest_ea code_base,
+                             LeafCodegenResult* out, Diagnostic* diagnostic);
+
 // Probe-only V3 CFG leaf codegen. This is a separate closed scope; V1/V2
 // generators above are unchanged.
 //

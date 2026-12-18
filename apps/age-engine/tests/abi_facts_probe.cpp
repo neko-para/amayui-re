@@ -1706,6 +1706,337 @@ void test_v2_shift_facts() {
     expect_old_scope_rejects("old scopes reject shift shl", {0xC1, 0xE0, 0x08});
 }
 
+
+// ---- Probe-only V2 FP scope helpers ----------------------------------------
+
+bool call_analyze_v2_fp(std::initializer_list<u8> bytes, guest_ea code_base,
+                        guest_ea function_ea, AbiFacts* out,
+                        Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::analyze_v2_fp_facts(
+        std::span<const u8>(code.data(), code.size()), code_base, function_ea,
+        out, diagnostic);
+}
+
+AbiFacts expect_v2_fp_ok(const char* label,
+                         std::initializer_list<u8> bytes) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok =
+        call_analyze_v2_fp(bytes, kBase, kBase, &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 FP success, got code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(out.scope == AbiFactsScope::V2FpLeaf);
+    CHECK(out.stack_base_model == StackBaseModel::EbpFrame);
+    CHECK(!out.frame_unknown);
+    CHECK(out.arg_address_taken.empty());
+    CHECK(out.cfg_blocks.empty());
+    CHECK(out.branches.empty());
+    CHECK(out.saved_restored.empty());
+    CHECK(out.normal_returns.size() == 1);
+    CHECK(out.flags_read == 0);
+    return out;
+}
+
+Diagnostic expect_v2_fp_failure(const char* label,
+                                std::initializer_list<u8> bytes,
+                                const char* expected_code,
+                                std::optional<guest_ea> expected_insn_ea,
+                                const char* reason_substring = nullptr) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    const bool ok =
+        call_analyze_v2_fp(bytes, kBase, kBase, &out, &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 FP failure code=%s, but analysis "
+                     "succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(same_facts(out, sentinel_facts()));
+    CHECK(diagnostic.phase == "analyze");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 FP code=%s, got code=%s form=%s "
+                     "reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value() ? diagnostic.form->c_str()
+                                                 : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == kBase);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    }
+    return diagnostic;
+}
+
+void expect_v2_fp_classify_ok(const char* label,
+                              std::initializer_list<u8> bytes) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_fp(decoded.insn.value(), {}, kBase);
+    if (!result.ok()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 FP classify success, got code=%s "
+                     "reason=%s\n",
+                     label, result.diagnostic->code.c_str(),
+                     result.diagnostic->reason.c_str());
+        ++g_failures;
+        return;
+    }
+    CHECK(result.facts.has_value());
+}
+
+void expect_v2_fp_classify_fail(const char* label,
+                                std::initializer_list<u8> bytes,
+                                const char* expected_code) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_fp(decoded.insn.value(), {}, kBase);
+    if (result.ok() || !result.diagnostic.has_value()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 FP classify failure code=%s\n",
+                     label, expected_code);
+        ++g_failures;
+        return;
+    }
+    CHECK(result.diagnostic->code == expected_code);
+}
+
+void test_v2_fp_classifier() {
+    expect_v2_fp_classify_ok("V2 FP push ebp", {0x55});
+    expect_v2_fp_classify_ok("V2 FP pop ebp", {0x5D});
+    expect_v2_fp_classify_ok("V2 FP mov ebp,esp", {0x8B, 0xEC});
+    expect_v2_fp_classify_ok("V2 FP mov eax,[ebp+8]",
+                             {0x8B, 0x45, 0x08});
+    expect_v2_fp_classify_ok("V2 FP arg slot write", {0x89, 0x45, 0x08});
+    expect_v2_fp_classify_ok("V2 FP mov eax,imm32",
+                             {0xB8, 0x00, 0x00, 0x80, 0xBF});
+    expect_v2_fp_classify_ok("V2 FP mov eax,ecx", {0x8B, 0xC1});
+    expect_v2_fp_classify_ok("V2 FP and eax,imm32",
+                             {0x25, 0x00, 0x00, 0x80, 0xBF});
+    expect_v2_fp_classify_ok("V2 FP and eax,ecx", {0x21, 0xC8});
+    expect_v2_fp_classify_ok("V2 FP and eax,imm8", {0x83, 0xE0, 0x7F});
+    expect_v2_fp_classify_ok("V2 FP or eax,imm32",
+                             {0x0D, 0x00, 0x00, 0x80, 0x3F});
+    expect_v2_fp_classify_ok("V2 FP or eax,edx", {0x09, 0xD0});
+    expect_v2_fp_classify_ok("V2 FP or eax,imm8", {0x83, 0xC8, 0x08});
+    expect_v2_fp_classify_ok("V2 FP fld dword [ebp+8]",
+                             {0xD9, 0x45, 0x08});
+    expect_v2_fp_classify_ok("V2 FP fld dword [ebp+0Ch]",
+                             {0xD9, 0x45, 0x0C});
+    expect_v2_fp_classify_ok("V2 FP nop", {0x90});
+    expect_v2_fp_classify_ok("V2 FP ret", {0xC3});
+
+    expect_v2_fp_classify_fail("V2 FP general memory write", {0x89, 0x08},
+                               kCodeForm);
+    expect_v2_fp_classify_fail("V2 FP local write", {0x89, 0x45, 0xFC},
+                               kCodeEsp);
+    expect_v2_fp_classify_fail("V2 FP general memory read", {0x8B, 0x00},
+                               kCodeForm);
+    expect_v2_fp_classify_fail("V2 FP write EBX", {0x8B, 0xD8}, kCodeForm);
+    expect_v2_fp_classify_fail("V2 FP and memory source", {0x23, 0x00},
+                               kCodeForm);
+    expect_v2_fp_classify_fail("V2 FP add", {0x01, 0xC8}, kCodeForm);
+    expect_v2_fp_classify_fail("V2 FP cmp", {0x39, 0xC8}, kCodeForm);
+    expect_v2_fp_classify_fail("V2 FP branch", {0xEB, 0x00}, kCodeForm);
+    expect_v2_fp_classify_fail("V2 FP call",
+                               {0xE8, 0x00, 0x00, 0x00, 0x00},
+                               kCodeOpUnclassified);
+    expect_v2_fp_classify_fail("V2 FP fld local", {0xD9, 0x45, 0xFC},
+                               kCodeEsp);
+    expect_v2_fp_classify_fail("V2 FP fld general memory", {0xD9, 0x00},
+                               kCodeForm);
+    expect_v2_fp_classify_fail("V2 FP fld qword", {0xDD, 0x00}, kCodeForm);
+    expect_v2_fp_classify_fail("V2 FP fld st(1)", {0xD9, 0xC1}, kCodeForm);
+    expect_v2_fp_classify_fail("V2 FP fldcw", {0xD9, 0x28},
+                               kCodeOpUnclassified);
+    expect_v2_fp_classify_fail("V2 FP x87 fadd", {0xD8, 0x00},
+                               kCodeOpUnclassified);
+    expect_v2_fp_classify_fail("V2 FP x87 fstp", {0xD9, 0x18},
+                               kCodeOpUnclassified);
+    expect_v2_fp_classify_fail("V2 FP lea", {0x8D, 0x45, 0x08}, kCodeEsp);
+    expect_v2_fp_classify_fail("V2 FP push esi", {0x56}, kCodeForm);
+    expect_v2_fp_classify_fail("V2 FP div", {0xF7, 0xF1}, kCodeForm);
+    expect_v2_fp_classify_fail("V2 FP shl", {0xD1, 0xE0}, kCodeForm);
+    expect_v2_fp_classify_fail("V2 FP movzx", {0x0F, 0xB6, 0x00},
+                               kCodeForm);
+    expect_v2_fp_classify_fail("V2 FP xchg", {0x91},
+                               kCodeOpUnclassified);
+    expect_v2_fp_classify_fail("V2 FP local read", {0x8B, 0x45, 0xFC},
+                               kCodeEsp);
+}
+
+void test_v2_fp_facts() {
+    const std::initializer_list<u8> target = {
+        0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x25, 0x00,
+        0x00, 0x80, 0xBF, 0x0D, 0x00, 0x00, 0x80, 0x3F,
+        0x89, 0x45, 0x08, 0xD9, 0x45, 0x08, 0x5D, 0xC3,
+    };
+
+    // Positive: the real 24-byte target. Real exit writes are EAX (the mov/
+    // and/or path) and ST0 (the fld); the arg-slot write is not guest memory.
+    {
+        const AbiFacts facts = expect_v2_fp_ok("V2 FP real target", target);
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ST0)));
+        CHECK(facts.normal_returns.size() == 1);
+        if (facts.normal_returns.size() == 1) {
+            CHECK(facts.normal_returns[0].ea == kBase + 0x17u);
+            CHECK(facts.normal_returns[0].ret_imm_bytes == 0);
+            CHECK(!facts.normal_returns[0].tail_jump);
+        }
+        // One read-before-write [ebp+8] parameter read and the fld read after
+        // the arg-slot write (written_before_read=true).
+        CHECK(facts.stack_arg_reads.size() == 2);
+        if (facts.stack_arg_reads.size() == 2) {
+            CHECK(facts.stack_arg_reads[0].ebp_relative);
+            CHECK(facts.stack_arg_reads[0].ebp_disp == 8);
+            CHECK(facts.stack_arg_reads[0].width_bits == 32);
+            CHECK(facts.stack_arg_reads[0].address == 0);
+            CHECK(!facts.stack_arg_reads[0].written_before_read);
+            CHECK(facts.stack_arg_reads[1].ebp_relative);
+            CHECK(facts.stack_arg_reads[1].ebp_disp == 8);
+            CHECK(facts.stack_arg_reads[1].width_bits == 32);
+            CHECK(facts.stack_arg_reads[1].address == 0);
+            CHECK(facts.stack_arg_reads[1].written_before_read);
+        }
+        CHECK(facts.flags_read == 0);
+        CHECK(facts.flags_written == codegen::kLogicFlags);
+    }
+
+    // Positive: fld dword directly from the [ebp+8] slot needs no EAX write;
+    // the exit write is ST0 only.
+    {
+        const AbiFacts facts = expect_v2_fp_ok(
+            "V2 FP direct fld", {0x55, 0x8B, 0xEC, 0xD9, 0x45, 0x08, 0x5D,
+                                 0xC3});
+        CHECK(facts.exit_writes == abi::RegSet::of(abi::Reg::ST0));
+        CHECK(facts.stack_arg_reads.size() == 1);
+        if (facts.stack_arg_reads.size() == 1) {
+            CHECK(!facts.stack_arg_reads[0].written_before_read);
+        }
+        CHECK(facts.flags_written == 0);
+    }
+
+    // Negative: ret requires the ST0 return definition (one fld).
+    expect_v2_fp_failure(
+        "V2 FP ret without fld",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x25, 0x00, 0x00, 0x80, 0xBF,
+         0x5D, 0xC3},
+        kCodeUndef, kBase + 12, "ST0");
+    // Negative: two flds would require x87 stack topology, which is not
+    // modeled.
+    expect_v2_fp_failure(
+        "V2 FP two flds",
+        {0x55, 0x8B, 0xEC, 0xD9, 0x45, 0x08, 0xD9, 0x45, 0x08, 0x5D, 0xC3},
+        kCodeForm, kBase + 6, "exactly one fld");
+    // Negative: non-dword fld / st(i) / fenv / x87 arithmetic / FPU stack.
+    expect_v2_fp_failure("V2 FP fld qword",
+                         {0x55, 0x8B, 0xEC, 0xDD, 0x00, 0x5D, 0xC3}, kCodeForm,
+                         kBase + 3);
+    expect_v2_fp_failure("V2 FP fld st(1)",
+                         {0x55, 0x8B, 0xEC, 0xD9, 0xC1, 0x5D, 0xC3}, kCodeForm,
+                         kBase + 3);
+    expect_v2_fp_failure("V2 FP fldcw",
+                         {0x55, 0x8B, 0xEC, 0xD9, 0x28, 0x5D, 0xC3},
+                         kCodeOpUnclassified, kBase + 3);
+    expect_v2_fp_failure("V2 FP fadd",
+                         {0x55, 0x8B, 0xEC, 0xD8, 0x00, 0x5D, 0xC3},
+                         kCodeOpUnclassified, kBase + 3);
+    // Negative: memory writes are only the [ebp+8] arg slot; general memory
+    // writes/reads and other arg slots are rejected.
+    expect_v2_fp_failure(
+        "V2 FP general memory write",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x89, 0x08, 0x5D, 0xC3},
+        kCodeForm, kBase + 6, "memory writes");
+    expect_v2_fp_failure(
+        "V2 FP arg slot 1 write",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x89, 0x45, 0x0C, 0xD9, 0x45,
+         0x08, 0x5D, 0xC3},
+        kCodeForm, kBase + 6, "only accepts the arg-slot write");
+    expect_v2_fp_failure(
+        "V2 FP fld other arg slot",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xD9, 0x45, 0x0C, 0x5D, 0xC3},
+        kCodeForm, std::nullopt, "plain 32-bit [ebp+8]");
+    expect_v2_fp_failure(
+        "V2 FP general memory read",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x00, 0x5D, 0xC3}, kCodeForm, kBase + 3);
+    // Negative: locals, branches, calls, flags consumers and missing ret.
+    expect_v2_fp_failure(
+        "V2 FP local read",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0xFC, 0x5D, 0xC3}, kCodeEsp,
+        kBase + 3);
+    expect_v2_fp_failure("V2 FP branch",
+                         {0x55, 0x8B, 0xEC, 0xEB, 0x00, 0x5D, 0xC3}, kCodeForm,
+                         kBase + 3, "branches");
+    expect_v2_fp_failure(
+        "V2 FP call",
+        {0x55, 0x8B, 0xEC, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3},
+        kCodeOpUnclassified, kBase + 3);
+    expect_v2_fp_failure(
+        "V2 FP cmp", {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x39, 0xC8, 0x5D,
+                      0xC3},
+        kCodeForm, kBase + 6);
+    expect_v2_fp_failure("V2 FP missing ret",
+                         {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x5D}, kCodeForm,
+                         std::nullopt, "no ret");
+    {
+        AbiFacts out = sentinel_facts();
+        Diagnostic diagnostic;
+        const std::vector<u8> code{0x55, 0x8B, 0xEC, 0x5D, 0xC3};
+        const bool ok = codegen::analyze_v2_fp_facts(
+            std::span<const u8>(code.data(), code.size()), kBase + 0x10, kBase,
+            &out, &diagnostic);
+        CHECK(!ok);
+        CHECK(same_facts(out, sentinel_facts()));
+        CHECK(diagnostic.code == kCodeLayout);
+    }
+
+    // Old scopes keep rejecting the new fld IR op; V2 FP owns it.
+    expect_old_scope_rejects("old scopes reject fld", {0xD9, 0x00});
+}
+
 }  // namespace
 
 int main() {
@@ -2080,6 +2411,8 @@ int main() {
     test_v2_i64_facts();
     test_v2_shift_classifier();
     test_v2_shift_facts();
+    test_v2_fp_classifier();
+    test_v2_fp_facts();
 
     std::printf("abi facts probe: %d checks, %d failures\n", g_checks,
                 g_failures);

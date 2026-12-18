@@ -213,6 +213,11 @@ enum class Op : u8 {
     Sbb,
     Neg,
     Lea,
+    // x87 fld (probe-only V2 FP leaf scope only): `fld dword ptr [ebp+arg]`
+    // loads a 32-bit float bit pattern into ST0, widened to double by the M1
+    // value model. This is the only x87 op normalized here; other x87 forms
+    // stay Unclassified and are rejected.
+    Fld,
 };
 
 // Decoded normalized instruction. `operands` holds the visible operands only

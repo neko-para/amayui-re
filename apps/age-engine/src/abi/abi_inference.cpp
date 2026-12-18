@@ -955,4 +955,222 @@ bool infer_v2_i64_abi_from_facts(const codegen::AbiFacts& facts,
     return infer_v2_i64_impl(facts, function_ea, out, diagnostic);
 }
 
+
+namespace {
+
+bool infer_v2_fp_impl(const codegen::AbiFacts& facts, guest_ea function_ea,
+                      GuestAbi* out, Diagnostic* diagnostic) {
+    const char* function_name = "infer_v2_fp_abi_from_facts";
+    if (out == nullptr) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        "abi_result",
+                        std::string(function_name) +
+                            " requires a non-null output pointer",
+                        function_ea));
+    }
+    if (function_ea == 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "function_ea",
+                std::string(function_name) +
+                    " requires a non-zero function EA; 0 is the reserved null "
+                    "guest_fn32",
+                function_ea));
+    }
+    if (facts.scope != codegen::AbiFactsScope::V2FpLeaf) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_scope",
+                "AbiFacts.scope is not V2FpLeaf; 02 V2 FP inference only "
+                "consumes analyzed V2 FP straight-line facts",
+                function_ea));
+    }
+    if (facts.frame_unknown) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_frame_unknown",
+                "AbiFacts.frame_unknown is true; the frame/parameter base is "
+                "not analyzed, so 02 V2 FP does not guess stack parameters",
+                function_ea));
+    }
+    if (facts.stack_base_model != codegen::StackBaseModel::EbpFrame) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_stack_base_model",
+                "AbiFacts.stack_base_model is not EbpFrame; 02 V2 FP only "
+                "infers the standard EBP-frame stack-parameter shape",
+                function_ea));
+    }
+    if (facts.entry_live_in.mask() != 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_entry_live_in",
+                "AbiFacts.entry_live_in is non-empty; 02 V2 FP does not infer "
+                "register parameters (ECX this, EDX, ST0, etc.)",
+                function_ea));
+    }
+    if (!facts.arg_address_taken.empty()) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_arg_address_taken",
+                "AbiFacts.arg_address_taken has " +
+                    std::to_string(facts.arg_address_taken.size()) +
+                    " entr(y/ies); 02 V2 FP does not infer address-taken/"
+                    "arg_area parameters",
+                function_ea));
+    }
+    if (!facts.saved_restored.empty()) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_saved_restored",
+                "AbiFacts.saved_restored is non-empty; the V2 FP closed scope "
+                "has no callee-saved save/restore and does not infer it",
+                function_ea));
+    }
+    if (facts.flags_read != 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_flags_read",
+                "AbiFacts.flags_read is non-zero; the V2 FP closed scope has "
+                "no flag consumer",
+                function_ea));
+    }
+    bool saw_read_before_write = false;
+    for (const codegen::StackArgRead& read : facts.stack_arg_reads) {
+        if (!read.ebp_relative || read.byval_copy || read.object_field ||
+            read.width_bits != 32 || read.ebp_disp != 8) {
+            return fail(
+                diagnostic,
+                make_diagnostic(
+                    "facts_stack_arg_slots",
+                    "AbiFacts.stack_arg_reads contains a read that is not a "
+                    "plain 32-bit EBP-relative [ebp+8] stack-argument read",
+                    function_ea));
+        }
+        if (!read.written_before_read) {
+            if (saw_read_before_write) {
+                return fail(
+                    diagnostic,
+                    make_diagnostic(
+                        "facts_stack_arg_slots",
+                        "AbiFacts.stack_arg_reads contains more than one "
+                        "read-before-write [ebp+8] parameter read; 02 V2 FP "
+                        "infers exactly one I32 stack parameter",
+                        function_ea));
+            }
+            saw_read_before_write = true;
+        }
+    }
+    if (!saw_read_before_write) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_stack_arg_reads",
+                "AbiFacts.stack_arg_reads has no read-before-write [ebp+8] "
+                "entry; the V2 FP scope requires one I32 stack parameter",
+                function_ea));
+    }
+    if (facts.normal_returns.size() != 1) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_normal_returns",
+                "AbiFacts.normal_returns has " +
+                    std::to_string(facts.normal_returns.size()) +
+                    " entr(y/ies); 02 V2 FP requires exactly one normal return",
+                function_ea));
+    }
+    for (const codegen::NormalReturn& normal_return : facts.normal_returns) {
+        if (normal_return.tail_jump) {
+            return fail(
+                diagnostic,
+                make_diagnostic(
+                    "facts_tail_jump",
+                    "AbiFacts.normal_returns contains a tail jump; 02 V2 FP "
+                    "does not infer tail-jump/forwarder ABIs",
+                    function_ea));
+        }
+        if (normal_return.ret_imm_bytes != 0) {
+            return fail(
+                diagnostic,
+                make_diagnostic(
+                    "facts_ret_imm_bytes",
+                    "AbiFacts.normal_returns contains a non-zero ret imm; 02 "
+                    "V2 FP infers only plain-ret Caller cleanup (cdecl)",
+                    function_ea));
+        }
+    }
+    if (!facts.exit_writes.contains(Reg::ST0)) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_exit_writes",
+                "AbiFacts.exit_writes does not contain ST0; 02 V2 FP only "
+                "infers the F64/ST0 return",
+                function_ea));
+    }
+    const RegSet allowed_writes =
+        RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX).with(Reg::ST0);
+    if ((facts.exit_writes.mask() & ~allowed_writes.mask()) != 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_exit_writes",
+                "AbiFacts.exit_writes contains a location outside the V2 FP "
+                "closed scope's allowed writes EAX/ECX/EDX/ST0",
+                function_ea));
+    }
+
+    GuestAbi result;
+    result.id = kUnknownAbi;  // FunctionTable assigns the real AbiId.
+    result.arg_area_mode = ArgAreaMode::Direct;
+    result.this_loc = Location{};
+    result.this_unused = true;
+    result.params_count = 1;
+    result.params.clear();
+    result.params.reserve(1);
+    GuestParam param;
+    param.index = 0;
+    param.cls = AbiClass::I32;
+    param.size = 4;
+    param.loc.kind = Location::Kind::Stack;
+    param.loc.reg = Reg::NONE;
+    param.loc.reg_hi = Reg::NONE;
+    param.loc.reg_width = 32;
+    param.loc.stack_off = 0;
+    param.loc.size = 4;
+    param.is_this = false;
+    param.name_hint = nullptr;
+    result.params.push_back(param);
+    result.ret.kind = RetKind::F64;
+    result.ret.value_cls = AbiClass::F64;
+    result.ret.regs = RegSet::of(Reg::ST0);
+    result.ret.width_bits = 64;
+    result.cleanup.owner = CleanupOwner::Caller;
+    result.cleanup.ret_imm_bytes = 0;
+    result.cleanup.unique_ret = true;
+    result.cleanup.normal_ret_count = 1;
+    result.writes = facts.exit_writes;
+
+    *out = std::move(result);
+    return true;
+}
+
+}  // namespace
+
+bool infer_v2_fp_abi_from_facts(const codegen::AbiFacts& facts,
+                                guest_ea function_ea, GuestAbi* out,
+                                Diagnostic* diagnostic) {
+    return infer_v2_fp_impl(facts, function_ea, out, diagnostic);
+}
+
 }  // namespace age::engine::abi

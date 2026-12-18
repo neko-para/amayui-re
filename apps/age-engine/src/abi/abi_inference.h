@@ -173,6 +173,32 @@ bool infer_v2_shift_abi_from_facts(const codegen::AbiFacts& facts,
                                    guest_ea function_ea, GuestAbi* out,
                                    Diagnostic* diagnostic);
 
+// Probe-only V2 FP leaf ABI inference (one I32 stack parameter, F64/ST0
+// return, one normal return), from AbiFactsScope::V2FpLeaf.
+//
+// Closed preconditions, all derived only from facts: standard EBP frame
+// (EbpFrame, frame_unknown=false), no entry live-ins (this_unused; no register
+// parameters), no arg_address_taken, no saved/restored callee-saved registers,
+// exactly one 32-bit read-before-write EBP stack-argument read at [ebp+8]
+// (additional reads of the same [ebp+8] slot after the arg-slot write have
+// written_before_read=true and are not parameter evidence), exactly one normal
+// return (tail_jump=false, plain ret => Caller cleanup), flags_read==0, and
+// exit_writes contains ST0 (the fld/ST0 return marker) and only the closed
+// scope's allowed writes EAX/ECX/EDX/ST0 (no EBX/ESI/EDI/XMM/... clobbers).
+// The result is one I32 stack param, ArgAreaMode::Direct, this_unused=true,
+// ReturnDesc{kind=F64, value_cls=F64, regs={ST0}, width_bits=64},
+// Cleanup{Caller,0,unique,1}, writes copied from facts.exit_writes (the target
+// is EAX+ST0; the arg-slot write is a local, not guest memory). The guest
+// ST0 return maps to host `double` at codegen time; this is the narrow
+// probe-only mapping, not a complete x87/fenv model. function name/EA/bytes
+// never select the ABI (function_ea is only the diagnostic identity and the
+// reserved-0 check). Diagnostics: phase="analyze", code="gen.abi_missing",
+// form names the failed precondition; on false *out is untouched, on success
+// *diagnostic is untouched.
+bool infer_v2_fp_abi_from_facts(const codegen::AbiFacts& facts,
+                                guest_ea function_ea, GuestAbi* out,
+                                Diagnostic* diagnostic);
+
 // Probe-only V2 I64 straight-line ABI inference (one I32 stack parameter,
 // I64/EDX:EAX return, one normal return), from AbiFactsScope::V2I64Leaf.
 //
