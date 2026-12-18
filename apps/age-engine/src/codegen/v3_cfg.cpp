@@ -240,7 +240,8 @@ ClassifyResult classify_v3_cfg(const DecodedInsn& insn, std::string module,
                                std::optional<guest_ea> fn_ea) {
     const std::string scope = "V3 CFG";
     if (insn.op == Op::Unclassified || insn.op == Op::Sbb ||
-        insn.op == Op::Neg || insn.op == Op::Lea) {
+        insn.op == Op::Neg || insn.op == Op::Lea || insn.op == Op::Shl ||
+        insn.op == Op::Shld || insn.op == Op::Cdq) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
                            " has no role for a decoded instruction outside the "
@@ -541,6 +542,9 @@ ClassifyResult classify_v3_cfg(const DecodedInsn& insn, std::string module,
         case Op::Sbb:
         case Op::Neg:
         case Op::Lea:
+        case Op::Shl:
+        case Op::Shld:
+        case Op::Cdq:
         case Op::Unclassified:
             break;
     }

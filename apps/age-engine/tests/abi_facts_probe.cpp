@@ -10,6 +10,7 @@
 #include "codegen/abi_facts.h"
 #include "codegen/classify.h"
 #include "codegen/decode.h"
+#include "codegen/v3_cfg.h"
 
 #include <cstdint>
 #include <cstdio>
@@ -103,7 +104,12 @@ bool same_facts(const AbiFacts& lhs, const AbiFacts& rhs) {
            lhs.stack_base_model == rhs.stack_base_model &&
            lhs.frame_unknown == rhs.frame_unknown &&
            lhs.stack_arg_reads == rhs.stack_arg_reads &&
-           lhs.arg_address_taken == rhs.arg_address_taken;
+           lhs.arg_address_taken == rhs.arg_address_taken &&
+           lhs.saved_restored == rhs.saved_restored &&
+           lhs.cfg_blocks == rhs.cfg_blocks &&
+           lhs.branches == rhs.branches &&
+           lhs.flags_read == rhs.flags_read &&
+           lhs.flags_written == rhs.flags_written;
 }
 
 AbiFacts expect_ok(const char* label, std::initializer_list<u8> bytes) {
@@ -1039,6 +1045,371 @@ void test_v2_flag_facts() {
     }
 }
 
+
+// ---- Probe-only V2 I64 scope helpers --------------------------------------
+
+bool call_analyze_v2_i64(std::initializer_list<u8> bytes, guest_ea code_base,
+                         guest_ea function_ea, AbiFacts* out,
+                         Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::analyze_v2_i64_facts(
+        std::span<const u8>(code.data(), code.size()), code_base, function_ea,
+        out, diagnostic);
+}
+
+AbiFacts expect_v2_i64_ok(const char* label,
+                          std::initializer_list<u8> bytes) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok = call_analyze_v2_i64(bytes, kBase, kBase, &out,
+                                        &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 I64 success, got code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(out.scope == AbiFactsScope::V2I64Leaf);
+    CHECK(out.stack_base_model == StackBaseModel::EbpFrame);
+    CHECK(!out.frame_unknown);
+    CHECK(out.arg_address_taken.empty());
+    CHECK(out.cfg_blocks.empty());
+    CHECK(out.branches.empty());
+    CHECK(out.normal_returns.size() == 1);
+    CHECK(out.flags_read == 0);
+    return out;
+}
+
+Diagnostic expect_v2_i64_failure(const char* label,
+                                 std::initializer_list<u8> bytes,
+                                 const char* expected_code,
+                                 std::optional<guest_ea> expected_insn_ea,
+                                 const char* reason_substring = nullptr) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    const bool ok = call_analyze_v2_i64(bytes, kBase, kBase, &out,
+                                        &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 I64 failure code=%s, but analysis "
+                     "succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(same_facts(out, sentinel_facts()));
+    CHECK(diagnostic.phase == "analyze");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 I64 code=%s, got code=%s form=%s "
+                     "reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value() ? diagnostic.form->c_str()
+                                                 : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == kBase);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    } else if (!diagnostic.insn_ea.has_value()) {
+        // Expected no instruction EA: fine.
+    }
+    return diagnostic;
+}
+
+const std::initializer_list<u8> kV2I64TargetBytes = {
+    0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x08,
+    0x0F, 0xB6, 0x41, 0x0D, 0x99, 0x0F, 0xA4, 0xC2,
+    0x08, 0x56, 0xC1, 0xE0, 0x08, 0x8B, 0xF0, 0x0F,
+    0xB6, 0x41, 0x0C, 0x57, 0x8B, 0xFA, 0x99, 0x0B,
+    0xF0, 0x0F, 0xB6, 0x41, 0x0B, 0x0B, 0xFA, 0x0F,
+    0xA4, 0xF7, 0x08, 0xC1, 0xE6, 0x08, 0x99, 0x0B,
+    0xF0, 0x0F, 0xB6, 0x41, 0x0A, 0x0B, 0xFA, 0x0F,
+    0xA4, 0xF7, 0x08, 0xC1, 0xE6, 0x08, 0x99, 0x0B,
+    0xF0, 0x0F, 0xB6, 0x41, 0x09, 0x0B, 0xFA, 0x0F,
+    0xA4, 0xF7, 0x08, 0xC1, 0xE6, 0x08, 0x99, 0x0B,
+    0xF0, 0x0F, 0xB6, 0x41, 0x08, 0x0B, 0xFA, 0x0F,
+    0xA4, 0xF7, 0x08, 0xC1, 0xE6, 0x08, 0x99, 0x0B,
+    0xF0, 0x0F, 0xB6, 0x41, 0x07, 0x0B, 0xFA, 0x0F,
+    0xA4, 0xF7, 0x08, 0x99, 0xC1, 0xE6, 0x08, 0x0B,
+    0xF0, 0x0F, 0xB6, 0x41, 0x06, 0x0B, 0xFA, 0x0F,
+    0xA4, 0xF7, 0x08, 0xC1, 0xE6, 0x08, 0x99, 0x0B,
+    0xC6, 0x0B, 0xD7, 0x5F, 0x5E, 0x5D, 0xC3,
+};
+
+void expect_v2_i64_classify_ok(const char* label,
+                               std::initializer_list<u8> bytes) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_i64(decoded.insn.value(), {}, kBase);
+    if (!result.ok()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 I64 classify success, got code=%s "
+                     "reason=%s\n",
+                     label, result.diagnostic->code.c_str(),
+                     result.diagnostic->reason.c_str());
+        ++g_failures;
+        return;
+    }
+    CHECK(result.facts.has_value());
+}
+
+void expect_v2_i64_classify_fail(const char* label,
+                                 std::initializer_list<u8> bytes,
+                                 const char* expected_code) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_i64(decoded.insn.value(), {}, kBase);
+    if (result.ok() || !result.diagnostic.has_value()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 I64 classify failure code=%s\n",
+                     label, expected_code);
+        ++g_failures;
+        return;
+    }
+    CHECK(result.diagnostic->code == expected_code);
+}
+
+void test_v2_i64_classifier() {
+    expect_v2_i64_classify_ok("V2 I64 push esi", {0x56});
+    expect_v2_i64_classify_ok("V2 I64 push edi", {0x57});
+    expect_v2_i64_classify_ok("V2 I64 pop edi", {0x5F});
+    expect_v2_i64_classify_ok("V2 I64 pop esi", {0x5E});
+    expect_v2_i64_classify_ok("V2 I64 cdq", {0x99});
+    expect_v2_i64_classify_ok("V2 I64 shld edx,eax,8",
+                              {0x0F, 0xA4, 0xC2, 0x08});
+    expect_v2_i64_classify_ok("V2 I64 shl eax,8", {0xC1, 0xE0, 0x08});
+    expect_v2_i64_classify_ok("V2 I64 or esi,eax", {0x0B, 0xF0});
+    expect_v2_i64_classify_ok("V2 I64 mov esi,eax", {0x8B, 0xF0});
+    expect_v2_i64_classify_ok("V2 I64 movzx eax,byte [ecx+0Dh]",
+                              {0x0F, 0xB6, 0x41, 0x0D});
+    expect_v2_i64_classify_ok("V2 I64 mov ecx,[eax]", {0x8B, 0x08});
+    expect_v2_i64_classify_ok("V2 I64 mov eax,[ebp+8]",
+                              {0x8B, 0x45, 0x08});
+
+    expect_v2_i64_classify_fail("V2 I64 memory write", {0x89, 0x08},
+                                kCodeForm);
+    expect_v2_i64_classify_fail("V2 I64 branch", {0xEB, 0x00}, kCodeForm);
+    expect_v2_i64_classify_fail("V2 I64 call",
+                                {0xE8, 0x00, 0x00, 0x00, 0x00},
+                                kCodeOpUnclassified);
+    expect_v2_i64_classify_fail("V2 I64 write ebx", {0x8B, 0xD8},
+                                kCodeForm);
+    expect_v2_i64_classify_fail("V2 I64 shl by cl", {0xD3, 0xE0},
+                                kCodeForm);
+    expect_v2_i64_classify_fail("V2 I64 push ebx", {0x53}, kCodeForm);
+    expect_v2_i64_classify_fail("V2 I64 add", {0x01, 0xC8}, kCodeForm);
+    expect_v2_i64_classify_fail("V2 I64 local read", {0x8B, 0x45, 0xFC},
+                                kCodeEsp);
+}
+
+void expect_old_scope_rejects(const char* label,
+                              std::initializer_list<u8> bytes) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::DecodedInsn& insn = decoded.insn.value();
+    const codegen::ClassifyResult v1 = codegen::classify_v1(insn, {}, kBase);
+    const codegen::ClassifyResult simple =
+        codegen::classify_v2_simple_frame(insn, {}, kBase);
+    const codegen::ClassifyResult memory =
+        codegen::classify_v2_memory(insn, {}, kBase);
+    const codegen::ClassifyResult flag =
+        codegen::classify_v2_flag(insn, {}, kBase);
+    const codegen::ClassifyResult v3 = codegen::classify_v3_cfg(insn, {}, kBase);
+    for (const codegen::ClassifyResult* result :
+         {&v1, &simple, &memory, &flag, &v3}) {
+        if (result->ok() || !result->diagnostic.has_value()) {
+            std::fprintf(stderr, "FAIL %s: old scope accepted the V2 I64 "
+                                 "instruction\n",
+                         label);
+            ++g_failures;
+            continue;
+        }
+        CHECK(result->diagnostic->code == kCodeOpUnclassified);
+    }
+}
+
+void test_v2_i64_facts() {
+    // Positive: the real 135-byte target. One [ebp+8] arg, ESI/EDI saved and
+    // restored (not clobbers), EDX defined as the high half, flags written by
+    // shl/shld/or but never read.
+    {
+        const AbiFacts facts = expect_v2_i64_ok("V2 I64 real target",
+                                                kV2I64TargetBytes);
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX)
+                   .with(abi::Reg::ECX)
+                   .with(abi::Reg::EDX)));
+        CHECK(facts.normal_returns.size() == 1);
+        if (facts.normal_returns.size() == 1) {
+            CHECK(facts.normal_returns[0].ea == kBase + 0x86u);
+            CHECK(facts.normal_returns[0].ret_imm_bytes == 0);
+            CHECK(!facts.normal_returns[0].tail_jump);
+        }
+        CHECK(facts.stack_arg_reads.size() == 1);
+        if (facts.stack_arg_reads.size() == 1) {
+            CHECK(facts.stack_arg_reads[0].ebp_relative);
+            CHECK(facts.stack_arg_reads[0].ebp_disp == 8);
+            CHECK(facts.stack_arg_reads[0].width_bits == 32);
+            CHECK(facts.stack_arg_reads[0].address == 0);
+            CHECK(!facts.stack_arg_reads[0].written_before_read);
+        }
+        CHECK(facts.saved_restored.size() == 2);
+        if (facts.saved_restored.size() == 2) {
+            CHECK(facts.saved_restored[0].reg == abi::Reg::ESI);
+            CHECK(facts.saved_restored[0].save_ea == kBase + 0x11u);
+            CHECK(facts.saved_restored[0].restore_eas.size() == 1);
+            if (facts.saved_restored[0].restore_eas.size() == 1) {
+                CHECK(facts.saved_restored[0].restore_eas[0] ==
+                      kBase + 0x84u);
+            }
+            CHECK(facts.saved_restored[1].reg == abi::Reg::EDI);
+            CHECK(facts.saved_restored[1].save_ea == kBase + 0x1Bu);
+            CHECK(facts.saved_restored[1].restore_eas.size() == 1);
+            if (facts.saved_restored[1].restore_eas.size() == 1) {
+                CHECK(facts.saved_restored[1].restore_eas[0] ==
+                      kBase + 0x83u);
+            }
+        }
+        CHECK(facts.flags_read == 0);
+        CHECK(facts.flags_written == codegen::kLogicFlags);
+    }
+
+    // Positive: an unsaved ESI write is reported honestly as an exit write
+    // (the analyzer does not silently treat it as saved/restored).
+    {
+        const AbiFacts facts = expect_v2_i64_ok(
+            "V2 I64 unsaved ESI write",
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x99, 0x8B, 0xF0, 0x5D,
+             0xC3});
+        CHECK(facts.saved_restored.empty());
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX)
+                   .with(abi::Reg::EDX)
+                   .with(abi::Reg::ESI)));
+    }
+
+    // Positive: a read before write is recorded in entry_live_in (the ABI
+    // inference/codegen then reject it; facts itself does not guess inputs).
+    {
+        const AbiFacts facts = expect_v2_i64_ok(
+            "V2 I64 entry live-in EAX",
+            {0x55, 0x8B, 0xEC, 0x8B, 0xC8, 0x8B, 0x45, 0x08, 0x99, 0x5D,
+             0xC3});
+        CHECK(facts.entry_live_in == abi::RegSet::of(abi::Reg::EAX));
+    }
+
+    // Negative: the I64 return requires both EAX and EDX at ret.
+    expect_v2_i64_failure(
+        "V2 I64 ret lacks EDX",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x5D, 0xC3}, kCodeUndef,
+        kBase + 7, "EDX");
+    // Negative: two stack-argument reads (the closed shape is exactly one).
+    expect_v2_i64_failure(
+        "V2 I64 two stack args",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0xBA, 0x00,
+         0x00, 0x00, 0x00, 0x5D, 0xC3},
+        kCodeForm, std::nullopt, "exactly one");
+    // Negative: unsupported memory write / branch / call / EBX write / shl by
+    // CL.
+    expect_v2_i64_failure(
+        "V2 I64 memory write",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x89, 0x08, 0xBA, 0x00, 0x00,
+         0x00, 0x00, 0x5D, 0xC3},
+        kCodeForm, kBase + 6, "memory writes");
+    expect_v2_i64_failure(
+        "V2 I64 branch",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xEB, 0x00, 0xBA, 0x00, 0x00,
+         0x00, 0x00, 0x5D, 0xC3},
+        kCodeForm, kBase + 6, "branches");
+    expect_v2_i64_failure(
+        "V2 I64 call",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xE8, 0x00, 0x00, 0x00, 0x00,
+         0xBA, 0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3},
+        kCodeOpUnclassified, kBase + 6);
+    expect_v2_i64_failure(
+        "V2 I64 write EBX",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0xD8, 0x99, 0x5D, 0xC3},
+        kCodeForm, kBase + 6);
+    expect_v2_i64_failure(
+        "V2 I64 shl by CL",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xD3, 0xE0, 0x99, 0x5D, 0xC3},
+        kCodeForm, kBase + 6);
+    // Negative: callee-saved restore without a save, save after write, and
+    // save/restore cross-order.
+    expect_v2_i64_failure(
+        "V2 I64 pop ESI without save",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xBA, 0x00, 0x00, 0x00, 0x00,
+         0x5E, 0x5D, 0xC3},
+        kCodeForm, kBase + 11, "LIFO");
+    expect_v2_i64_failure(
+        "V2 I64 save after write",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0xF0, 0x56, 0x99, 0x5E,
+         0x5D, 0xC3},
+        kCodeForm, kBase + 8, "saved after");
+    // Negative: missing ret and code_base mismatch.
+    expect_v2_i64_failure(
+        "V2 I64 missing ret",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x99, 0x5D}, kCodeForm,
+        std::nullopt, "no ret");
+    {
+        AbiFacts out = sentinel_facts();
+        Diagnostic diagnostic;
+        const std::vector<u8> code{0x55, 0x8B, 0xEC, 0x5D, 0xC3};
+        const bool ok = codegen::analyze_v2_i64_facts(
+            std::span<const u8>(code.data(), code.size()), kBase + 0x10, kBase,
+            &out, &diagnostic);
+        CHECK(!ok);
+        CHECK(same_facts(out, sentinel_facts()));
+        CHECK(diagnostic.code == kCodeLayout);
+    }
+
+    // Old scopes keep rejecting the new IR ops (only V2 I64 owns them).
+    expect_old_scope_rejects("old scopes reject cdq", {0x99});
+    expect_old_scope_rejects("old scopes reject shl", {0xC1, 0xE0, 0x08});
+    expect_old_scope_rejects("old scopes reject shld",
+                             {0x0F, 0xA4, 0xC2, 0x08});
+}
+
 }  // namespace
 
 int main() {
@@ -1409,6 +1780,8 @@ int main() {
     test_v2_memory_facts();
     test_v2_flag_classifier();
     test_v2_flag_facts();
+    test_v2_i64_classifier();
+    test_v2_i64_facts();
 
     std::printf("abi facts probe: %d checks, %d failures\n", g_checks,
                 g_failures);

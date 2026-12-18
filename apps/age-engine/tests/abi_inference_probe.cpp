@@ -1349,6 +1349,269 @@ void test_v2_flag_inference() {
     }
 }
 
+
+// ---- Probe-only V2 I64 inference helpers -----------------------------------
+
+codegen::AbiFacts analyze_v2_i64_ok(const char* label,
+                                    std::initializer_list<u8> bytes) {
+    codegen::AbiFacts facts;
+    Diagnostic diagnostic;
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    if (!codegen::analyze_v2_i64_facts(
+            std::span<const u8>(code.data(), code.size()), kBase, kBase, &facts,
+            &diagnostic)) {
+        std::fprintf(stderr,
+                     "FAIL %s: analyze_v2_i64_facts failed code=%s reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+    }
+    return facts;
+}
+
+abi::GuestAbi infer_v2_i64_ok(const char* label,
+                              const codegen::AbiFacts& facts,
+                              guest_ea function_ea = kBase) {
+    abi::GuestAbi out = sentinel_abi();
+    Diagnostic diagnostic = sentinel_diagnostic();
+    const bool ok = abi::infer_v2_i64_abi_from_facts(facts, function_ea, &out,
+                                                     &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: infer_v2_i64_abi_from_facts failed code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(same_diagnostic(diagnostic, sentinel_diagnostic()));
+    return out;
+}
+
+void expect_v2_i64_abi(const abi::GuestAbi& abi, const abi::RegSet& writes) {
+    CHECK(abi.id == abi::kUnknownAbi);
+    CHECK(abi.arg_area_mode == abi::ArgAreaMode::Direct);
+    CHECK(abi.this_loc.kind == abi::Location::Kind::None);
+    CHECK(abi.this_loc.reg == abi::Reg::NONE);
+    CHECK(abi.this_loc.reg_hi == abi::Reg::NONE);
+    CHECK(abi.this_loc.reg_width == 32);
+    CHECK(abi.this_unused);
+    CHECK(abi.params_count == 1);
+    CHECK(abi.params.size() == 1);
+    if (abi.params.size() == 1) {
+        const abi::GuestParam& p = abi.params[0];
+        CHECK(p.index == 0);
+        CHECK(p.cls == abi::AbiClass::I32);
+        CHECK(p.size == 4);
+        CHECK(p.loc.kind == abi::Location::Kind::Stack);
+        CHECK(p.loc.stack_off == 0);
+        CHECK(p.loc.size == 4);
+        CHECK(p.loc.reg == abi::Reg::NONE);
+        CHECK(p.loc.reg_hi == abi::Reg::NONE);
+        CHECK(p.loc.reg_width == 32);
+        CHECK(!p.is_this);
+        CHECK(p.name_hint == nullptr);
+    }
+    CHECK(abi.ret.kind == abi::RetKind::I64);
+    CHECK(abi.ret.value_cls == abi::AbiClass::I64);
+    CHECK(abi.ret.regs ==
+          (abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::EDX)));
+    CHECK(abi.ret.width_bits == 64);
+    CHECK(abi.cleanup.owner == abi::CleanupOwner::Caller);
+    CHECK(abi.cleanup.ret_imm_bytes == 0);
+    CHECK(abi.cleanup.unique_ret);
+    CHECK(abi.cleanup.normal_ret_count == 1);
+    CHECK(abi.writes == writes);
+}
+
+Diagnostic expect_infer_v2_i64_failure(const char* label,
+                                       const codegen::AbiFacts& facts,
+                                       guest_ea function_ea,
+                                       const char* expected_form) {
+    abi::GuestAbi out = sentinel_abi();
+    Diagnostic diagnostic;
+    const bool ok = abi::infer_v2_i64_abi_from_facts(facts, function_ea, &out,
+                                                     &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 I64 inference failure, got "
+                     "success\n",
+                     label);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(diagnostic.schema_version == 1);
+    CHECK(diagnostic.phase == "analyze");
+    CHECK(diagnostic.code == kCodeAbiMissing);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(*diagnostic.fn_ea == function_ea);
+    }
+    CHECK(!diagnostic.insn_ea.has_value());
+    CHECK(!diagnostic.mnemonic.has_value());
+    CHECK(diagnostic.form.has_value());
+    if (diagnostic.form.has_value()) {
+        CHECK(!diagnostic.form->empty());
+        if (expected_form != nullptr) {
+            if (*diagnostic.form != expected_form) {
+                std::fprintf(stderr,
+                             "FAIL %s: expected form '%s', got '%s'\n", label,
+                             expected_form, diagnostic.form->c_str());
+                ++g_failures;
+            }
+            CHECK(*diagnostic.form == expected_form);
+        }
+    }
+    CHECK(!diagnostic.reason.empty());
+    CHECK(same_abi(out, sentinel_abi()));
+    return diagnostic;
+}
+
+void test_v2_i64_inference() {
+    const std::initializer_list<u8> target = {
+        0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x08,
+        0x0F, 0xB6, 0x41, 0x0D, 0x99, 0x0F, 0xA4, 0xC2,
+        0x08, 0x56, 0xC1, 0xE0, 0x08, 0x8B, 0xF0, 0x0F,
+        0xB6, 0x41, 0x0C, 0x57, 0x8B, 0xFA, 0x99, 0x0B,
+        0xF0, 0x0F, 0xB6, 0x41, 0x0B, 0x0B, 0xFA, 0x0F,
+        0xA4, 0xF7, 0x08, 0xC1, 0xE6, 0x08, 0x99, 0x0B,
+        0xF0, 0x0F, 0xB6, 0x41, 0x0A, 0x0B, 0xFA, 0x0F,
+        0xA4, 0xF7, 0x08, 0xC1, 0xE6, 0x08, 0x99, 0x0B,
+        0xF0, 0x0F, 0xB6, 0x41, 0x09, 0x0B, 0xFA, 0x0F,
+        0xA4, 0xF7, 0x08, 0xC1, 0xE6, 0x08, 0x99, 0x0B,
+        0xF0, 0x0F, 0xB6, 0x41, 0x08, 0x0B, 0xFA, 0x0F,
+        0xA4, 0xF7, 0x08, 0xC1, 0xE6, 0x08, 0x99, 0x0B,
+        0xF0, 0x0F, 0xB6, 0x41, 0x07, 0x0B, 0xFA, 0x0F,
+        0xA4, 0xF7, 0x08, 0x99, 0xC1, 0xE6, 0x08, 0x0B,
+        0xF0, 0x0F, 0xB6, 0x41, 0x06, 0x0B, 0xFA, 0x0F,
+        0xA4, 0xF7, 0x08, 0xC1, 0xE6, 0x08, 0x99, 0x0B,
+        0xC6, 0x0B, 0xD7, 0x5F, 0x5E, 0x5D, 0xC3,
+    };
+
+    {
+        const codegen::AbiFacts facts =
+            analyze_v2_i64_ok("V2 I64 target", target);
+        CHECK(facts.scope == codegen::AbiFactsScope::V2I64Leaf);
+        CHECK(facts.saved_restored.size() == 2);
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX)
+                   .with(abi::Reg::ECX)
+                   .with(abi::Reg::EDX)));
+        const abi::GuestAbi inferred = infer_v2_i64_ok("V2 I64 target", facts);
+        expect_v2_i64_abi(inferred,
+                          abi::RegSet::of(abi::Reg::EAX)
+                              .with(abi::Reg::ECX)
+                              .with(abi::Reg::EDX));
+        // Flags written by shl/shld/or are facts only; they do not become
+        // parameters or a return value.
+        codegen::AbiFacts no_flags = facts;
+        no_flags.flags_written = 0;
+        const abi::GuestAbi inferred_no_flags =
+            infer_v2_i64_ok("V2 I64 no flags", no_flags);
+        CHECK(same_abi(inferred, inferred_no_flags));
+    }
+
+    // Negative: scope/frame/stack/return/writes/saved-restored preconditions.
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        facts.scope = codegen::AbiFactsScope::V2FlagLeaf;
+        expect_infer_v2_i64_failure("V2 I64 wrong scope", facts, kBase,
+                                    "facts_scope");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        facts.entry_live_in = abi::RegSet::of(abi::Reg::EAX);
+        expect_infer_v2_i64_failure("V2 I64 entry live-in", facts, kBase,
+                                    "facts_entry_live_in");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        facts.arg_address_taken.push_back(kBase + 8);
+        expect_infer_v2_i64_failure("V2 I64 arg address taken", facts, kBase,
+                                    "facts_arg_address_taken");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        facts.stack_arg_reads.clear();
+        expect_infer_v2_i64_failure("V2 I64 zero stack args", facts, kBase,
+                                    "facts_stack_arg_reads");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        facts.stack_arg_reads.push_back(facts.stack_arg_reads[0]);
+        expect_infer_v2_i64_failure("V2 I64 two stack args", facts, kBase,
+                                    "facts_stack_arg_reads");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        facts.stack_arg_reads[0].ebp_disp = 12;
+        expect_infer_v2_i64_failure("V2 I64 bad stack slot", facts, kBase,
+                                    "facts_stack_arg_slots");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        facts.normal_returns.push_back(facts.normal_returns[0]);
+        expect_infer_v2_i64_failure("V2 I64 two normal returns", facts, kBase,
+                                    "facts_normal_returns");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        facts.normal_returns[0].ret_imm_bytes = 8;
+        expect_infer_v2_i64_failure("V2 I64 non-zero ret imm", facts, kBase,
+                                    "facts_ret_imm_bytes");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        facts.normal_returns[0].tail_jump = true;
+        expect_infer_v2_i64_failure("V2 I64 tail jump", facts, kBase,
+                                    "facts_tail_jump");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        facts.exit_writes = abi::RegSet::of(abi::Reg::EAX);
+        expect_infer_v2_i64_failure("V2 I64 exit lacks EDX", facts, kBase,
+                                    "facts_exit_writes");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        facts.exit_writes = abi::RegSet::of(abi::Reg::EDX);
+        expect_infer_v2_i64_failure("V2 I64 exit lacks EAX", facts, kBase,
+                                    "facts_exit_writes");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        facts.exit_writes = facts.exit_writes.with(abi::Reg::ESI);
+        expect_infer_v2_i64_failure("V2 I64 saved ESI listed as clobber", facts,
+                                    kBase, "facts_saved_restored");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        facts.saved_restored[0].restore_eas.clear();
+        expect_infer_v2_i64_failure("V2 I64 saved register without restore",
+                                    facts, kBase, "facts_saved_restored");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        expect_infer_v2_i64_failure("V2 I64 function_ea zero", facts, 0,
+                                    "function_ea");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        facts.stack_base_model = codegen::StackBaseModel::Unknown;
+        facts.frame_unknown = true;
+        expect_infer_v2_i64_failure("V2 I64 frame unknown", facts, kBase,
+                                    "facts_frame_unknown");
+    }
+    {
+        codegen::AbiFacts facts = analyze_v2_i64_ok("V2 I64 baseline", target);
+        facts.stack_base_model = codegen::StackBaseModel::NoStackAccess;
+        expect_infer_v2_i64_failure("V2 I64 stack model", facts, kBase,
+                                    "facts_stack_base_model");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1364,6 +1627,7 @@ int main() {
     test_v2_inference();
     test_v2_memory_inference();
     test_v2_flag_inference();
+    test_v2_i64_inference();
 
     std::printf("abi inference probe: %d checks, %d failures\n", g_checks,
                 g_failures);

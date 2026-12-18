@@ -41,7 +41,8 @@ namespace age::engine::codegen {
 // a successful analyze_leaf_facts call sets V1StraightLineLeaf, only a
 // successful analyze_v2_simple_frame_facts call sets V2SimpleFrameLeaf, only
 // analyze_v2_memory_facts sets V2MemoryLeaf, only analyze_v2_flag_facts sets
-// V2FlagLeaf, and only analyze_v3_cfg_facts sets V3CfgLeaf.
+// V2FlagLeaf, only analyze_v2_i64_facts sets V2I64Leaf, and only
+// analyze_v3_cfg_facts sets V3CfgLeaf.
 enum class AbiFactsScope : u8 {
     Unanalyzed = 0,
     V1StraightLineLeaf,
@@ -70,6 +71,16 @@ enum class AbiFactsScope : u8 {
     // is 32-bit arithmetic only (base + index*scale + disp) and never produces
     // a memory read or an address-taken fact.
     V2FlagLeaf,
+    // Probe-only V2 I64 straight-line leaf: the standard EBP frame with one
+    // 32-bit EBP-relative stack-argument read ([ebp+8]), callee-saved
+    // ESI/EDI guest save/restore, read-only 32-bit [base+disp] and 8-bit
+    // movzx byte [base+disp] guest memory reads, 32-bit GPR
+    // mov/movzx/cdq/shl/shld/or, and one plain return. The return is defined
+    // by both EAX and EDX (EDX:EAX / I64). No branches/calls/memory writes/
+    // div/FP/SSE/MMX/prefixes/EH or 05 FramePlan. Flags written by shl/shld/or
+    // are facts only and are never consumed by this scope. This is a narrow
+    // probe-only scope, NOT general 03 S2/S3.
+    V2I64Leaf,
     // Probe-only V3 CFG leaf: a standard EBP frame with three 32-bit
     // EBP-relative stack-argument reads, callee-saved ESI/EDI guest
     // save/restore, general read-only 32-bit and 8-bit guest memory reads,
@@ -367,6 +378,33 @@ bool analyze_v2_flag_facts(std::span<const u8> code, guest_ea code_base,
 // function; every code byte must decode and every block must be reachable.
 // Failure leaves *out untouched; success leaves *diagnostic untouched.
 bool analyze_v3_cfg_facts(std::span<const u8> code, guest_ea code_base,
+                          guest_ea function_ea, AbiFacts* out,
+                          Diagnostic* diagnostic);
+
+
+// Probe-only V2 I64 straight-line leaf facts (a distinct closed scope).
+//
+// Accepts the standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp;
+// ret`), exactly one 32-bit EBP-relative stack-argument read at [ebp+8],
+// callee-saved ESI/EDI guest save/restore (`push esi/edi` before any write to
+// that register, LIFO-matched `pop edi/esi`, no later use), read-only 32-bit
+// [base+disp] and 8-bit `movzx r32, byte ptr [base+disp]` guest memory reads,
+// 32-bit GPR mov/movzx/cdq/shl/shld/or, and one plain return. Writes are
+// limited to EAX/ECX/EDX/ESI/EDI. There are no branches/calls/memory writes/
+// locals/LEA/address-taking/div/FP/SSE/MMX/prefixes/EH and no 05 FramePlan.
+// shl/shld/or flags are recorded in flags_written but no accepted instruction
+// reads flags; the return is EDX:EAX (EAX and EDX must both be defined at the
+// return).
+//
+// On success: scope=V2I64Leaf, stack_base_model=EbpFrame, frame_unknown=false,
+// entry_live_in/exit_writes from actual non-frame GPR reads/writes
+// (saved/restored ESI/EDI are not exit_writes; unsaved ESI/EDI writes remain
+// honest clobbers), normal_returns = the single plain ret, stack_arg_reads =
+// the [ebp+8] read, arg_address_taken empty, saved_restored for ESI/EDI,
+// flags_read = 0, flags_written from shl/shld/or. Failure leaves *out
+// untouched; success leaves *diagnostic untouched. Diagnostics use the shared
+// shape and design 03 §5.1 codes.
+bool analyze_v2_i64_facts(std::span<const u8> code, guest_ea code_base,
                           guest_ea function_ea, AbiFacts* out,
                           Diagnostic* diagnostic);
 

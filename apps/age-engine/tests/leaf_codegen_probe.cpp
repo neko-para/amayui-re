@@ -119,6 +119,20 @@ abi::GuestAbi v2_flag_abi() {
     return abi;
 }
 
+abi::GuestAbi v2_i64_abi() {
+    abi::GuestAbi abi = v2_abi();
+    abi.params_count = 1;
+    abi.params.resize(1);
+    abi.ret.kind = abi::RetKind::I64;
+    abi.ret.value_cls = abi::AbiClass::I64;
+    abi.ret.regs = abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::EDX);
+    abi.ret.width_bits = 64;
+    abi.writes = abi::RegSet::of(abi::Reg::EAX)
+                     .with(abi::Reg::ECX)
+                     .with(abi::Reg::EDX);
+    return abi;
+}
+
 abi::FunctionEntry make_entry(guest_ea ea, std::size_t code_size,
                               const abi::GuestAbi& abi) {
     abi::FunctionEntry entry;
@@ -1520,6 +1534,309 @@ void test_v2_flag_codegen() {
     }
 }
 
+
+bool call_generate_v2_i64(const abi::FunctionEntry& entry,
+                          std::initializer_list<u8> bytes,
+                          guest_ea code_base, LeafCodegenResult* out,
+                          Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::generate_v2_i64_function(
+        entry, std::span<const u8>(code.data(), code.size()), code_base, out,
+        diagnostic);
+}
+
+LeafCodegenResult expect_ok_v2_i64(const char* label,
+                                   const abi::FunctionEntry& entry,
+                                   std::initializer_list<u8> bytes,
+                                   guest_ea code_base) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok =
+        call_generate_v2_i64(entry, bytes, code_base, &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 I64 success, got code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(!out.symbol.empty());
+    CHECK(!out.declaration.empty());
+    CHECK(!out.definition.empty());
+    CHECK(out.definition.find("g_base") == std::string::npos);
+    CHECK(out.definition.find("set_base") == std::string::npos);
+    return out;
+}
+
+Diagnostic expect_failure_v2_i64(
+    const char* label, const abi::FunctionEntry& entry,
+    std::initializer_list<u8> bytes, guest_ea code_base,
+    const char* expected_code, std::optional<guest_ea> expected_insn_ea,
+    const char* reason_substring = nullptr) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    const bool ok =
+        call_generate_v2_i64(entry, bytes, code_base, &out, &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 I64 failure code=%s, but "
+                     "generation succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(out.symbol == "sentinel.symbol");
+    CHECK(out.declaration == "sentinel.declaration");
+    CHECK(out.definition == "sentinel.definition");
+    CHECK(diagnostic.schema_version == 1);
+    CHECK(diagnostic.phase == "emit");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 I64 code=%s, got code=%s form=%s "
+                     "reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value() ? diagnostic.form->c_str()
+                                                 : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == entry.ea);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    }
+    return diagnostic;
+}
+
+void test_v2_i64_codegen() {
+    const std::initializer_list<u8> target = {
+        0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x08,
+        0x0F, 0xB6, 0x41, 0x0D, 0x99, 0x0F, 0xA4, 0xC2,
+        0x08, 0x56, 0xC1, 0xE0, 0x08, 0x8B, 0xF0, 0x0F,
+        0xB6, 0x41, 0x0C, 0x57, 0x8B, 0xFA, 0x99, 0x0B,
+        0xF0, 0x0F, 0xB6, 0x41, 0x0B, 0x0B, 0xFA, 0x0F,
+        0xA4, 0xF7, 0x08, 0xC1, 0xE6, 0x08, 0x99, 0x0B,
+        0xF0, 0x0F, 0xB6, 0x41, 0x0A, 0x0B, 0xFA, 0x0F,
+        0xA4, 0xF7, 0x08, 0xC1, 0xE6, 0x08, 0x99, 0x0B,
+        0xF0, 0x0F, 0xB6, 0x41, 0x09, 0x0B, 0xFA, 0x0F,
+        0xA4, 0xF7, 0x08, 0xC1, 0xE6, 0x08, 0x99, 0x0B,
+        0xF0, 0x0F, 0xB6, 0x41, 0x08, 0x0B, 0xFA, 0x0F,
+        0xA4, 0xF7, 0x08, 0xC1, 0xE6, 0x08, 0x99, 0x0B,
+        0xF0, 0x0F, 0xB6, 0x41, 0x07, 0x0B, 0xFA, 0x0F,
+        0xA4, 0xF7, 0x08, 0x99, 0xC1, 0xE6, 0x08, 0x0B,
+        0xF0, 0x0F, 0xB6, 0x41, 0x06, 0x0B, 0xFA, 0x0F,
+        0xA4, 0xF7, 0x08, 0xC1, 0xE6, 0x08, 0x99, 0x0B,
+        0xC6, 0x0B, 0xD7, 0x5F, 0x5E, 0x5D, 0xC3,
+    };
+
+    // Positive: the real target's 135-byte sequence. Base-first u64-returning
+    // signature, EDX:EAX assembled from u32 guest-register locals, cdq sign
+    // extension, shld/shl/or, ESI/EDI local save/restore, helper rd32/rd8.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 135, v2_i64_abi());
+        const LeafCodegenResult result =
+            expect_ok_v2_i64("V2 I64 target sequence", entry, target, kEa);
+        CHECK(result.symbol == "age::engine::generated::lift_fn_3_00401000");
+        CHECK(result.declaration ==
+              "u64 lift_fn_3_00401000(const std::uint8_t* base, u32 a0);");
+        const std::string expected = R"DEF(// guest fn 0x00401000 (probe-only V2 I64 straight-line leaf; one stack arg; base-first host ABI; guest EDX:EAX returned as host u64; cdq/shl/shld/or; ESI/EDI save/restore; guest memory reads via age::engine::mem::rd32/rd8; no guest stack; no branches/CFG)
+// Guest ESI/EDI have no host register state: they are function-local u32s; push saves and pop restores the local, preserving the guest save/restore without a guest stack. Both halves of EDX:EAX are combined into the u64 return.
+u64 lift_fn_3_00401000(const std::uint8_t* base, u32 a0) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+    u32 saved_esi = 0u;
+    u32 saved_edi = 0u;
+    r_eax = a0;
+    r_ecx = age::engine::mem::rd32(base, r_eax);
+    r_eax = static_cast<u32>(age::engine::mem::rd8(base, (r_ecx + 0x0000000du)));
+    r_edx = ((r_eax & 0x80000000u) != 0u ? 0xffffffffu : 0u);
+    r_edx = ((r_edx << 8) | (r_eax >> 24));
+    saved_esi = r_esi;
+    r_eax = (r_eax << 8);
+    r_esi = r_eax;
+    r_eax = static_cast<u32>(age::engine::mem::rd8(base, (r_ecx + 0x0000000cu)));
+    saved_edi = r_edi;
+    r_edi = r_edx;
+    r_edx = ((r_eax & 0x80000000u) != 0u ? 0xffffffffu : 0u);
+    r_esi = (r_esi | r_eax);
+    r_eax = static_cast<u32>(age::engine::mem::rd8(base, (r_ecx + 0x0000000bu)));
+    r_edi = (r_edi | r_edx);
+    r_edi = ((r_edi << 8) | (r_esi >> 24));
+    r_esi = (r_esi << 8);
+    r_edx = ((r_eax & 0x80000000u) != 0u ? 0xffffffffu : 0u);
+    r_esi = (r_esi | r_eax);
+    r_eax = static_cast<u32>(age::engine::mem::rd8(base, (r_ecx + 0x0000000au)));
+    r_edi = (r_edi | r_edx);
+    r_edi = ((r_edi << 8) | (r_esi >> 24));
+    r_esi = (r_esi << 8);
+    r_edx = ((r_eax & 0x80000000u) != 0u ? 0xffffffffu : 0u);
+    r_esi = (r_esi | r_eax);
+    r_eax = static_cast<u32>(age::engine::mem::rd8(base, (r_ecx + 0x00000009u)));
+    r_edi = (r_edi | r_edx);
+    r_edi = ((r_edi << 8) | (r_esi >> 24));
+    r_esi = (r_esi << 8);
+    r_edx = ((r_eax & 0x80000000u) != 0u ? 0xffffffffu : 0u);
+    r_esi = (r_esi | r_eax);
+    r_eax = static_cast<u32>(age::engine::mem::rd8(base, (r_ecx + 0x00000008u)));
+    r_edi = (r_edi | r_edx);
+    r_edi = ((r_edi << 8) | (r_esi >> 24));
+    r_esi = (r_esi << 8);
+    r_edx = ((r_eax & 0x80000000u) != 0u ? 0xffffffffu : 0u);
+    r_esi = (r_esi | r_eax);
+    r_eax = static_cast<u32>(age::engine::mem::rd8(base, (r_ecx + 0x00000007u)));
+    r_edi = (r_edi | r_edx);
+    r_edi = ((r_edi << 8) | (r_esi >> 24));
+    r_edx = ((r_eax & 0x80000000u) != 0u ? 0xffffffffu : 0u);
+    r_esi = (r_esi << 8);
+    r_esi = (r_esi | r_eax);
+    r_eax = static_cast<u32>(age::engine::mem::rd8(base, (r_ecx + 0x00000006u)));
+    r_edi = (r_edi | r_edx);
+    r_edi = ((r_edi << 8) | (r_esi >> 24));
+    r_esi = (r_esi << 8);
+    r_edx = ((r_eax & 0x80000000u) != 0u ? 0xffffffffu : 0u);
+    r_eax = (r_eax | r_esi);
+    r_edx = (r_edx | r_edi);
+    r_edi = saved_edi;
+    r_esi = saved_esi;
+    return (static_cast<u64>(r_edx) << 32) | static_cast<u64>(r_eax);
+})DEF";
+        CHECK(result.definition == expected);
+        CHECK(result.definition.find("ebp") == std::string::npos);
+        CHECK(result.definition.find("esp") == std::string::npos);
+        CHECK(result.definition.find("reinterpret_cast") == std::string::npos);
+        CHECK(result.definition.find("if (") == std::string::npos);
+        CHECK(result.definition.find("goto ") == std::string::npos);
+        CHECK(result.definition.find(
+                  "age::engine::mem::rd32(base, r_eax)") !=
+              std::string::npos);
+        CHECK(result.definition.find(
+                  "static_cast<u32>(age::engine::mem::rd8(base, ") !=
+              std::string::npos);
+        CHECK(result.definition.find("? 0xffffffffu : 0u") !=
+              std::string::npos);
+        CHECK(result.definition.find("(r_edx << 8) | (r_eax >> 24)") !=
+              std::string::npos);
+        CHECK(result.definition.find("saved_esi") != std::string::npos);
+        CHECK(result.definition.find("saved_edi") != std::string::npos);
+        CHECK(result.definition.find(
+                  "return (static_cast<u64>(r_edx) << 32) | "
+                  "static_cast<u64>(r_eax);") != std::string::npos);
+
+        LeafCodegenResult second;
+        Diagnostic diagnostic;
+        const std::vector<u8> bytes(target);
+        CHECK(codegen::generate_v2_i64_function(
+            entry, std::span<const u8>(bytes.data(), bytes.size()), kEa,
+            &second, &diagnostic));
+        CHECK(second.symbol == result.symbol);
+        CHECK(second.declaration == result.declaration);
+        CHECK(second.definition == result.definition);
+    }
+
+    // Positive: cdq sign-extends an arbitrary EAX (high bit set or clear)
+    // into the EDX return half.
+    {
+        abi::GuestAbi abi = v2_i64_abi();
+        abi.writes = abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::EDX);
+        const abi::FunctionEntry entry = make_entry(kEa, 9, abi);
+        const LeafCodegenResult result = expect_ok_v2_i64(
+            "V2 I64 cdq sign extension", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x99, 0x5D, 0xC3}, kEa);
+        CHECK(result.declaration ==
+              "u64 lift_fn_3_00401000(const std::uint8_t* base, u32 a0);");
+        CHECK(result.definition.find(
+                  "    r_eax = a0;\n"
+                  "    r_edx = ((r_eax & 0x80000000u) != 0u ? 0xffffffffu : 0u);\n"
+                  "    return (static_cast<u64>(r_edx) << 32) | "
+                  "static_cast<u64>(r_eax);\n") != std::string::npos);
+        CHECK(result.definition.find("saved_esi") == std::string::npos);
+        CHECK(result.definition.find("saved_edi") == std::string::npos);
+    }
+
+    // Negative: ABI writes must equal facts.exit_writes.
+    {
+        abi::GuestAbi abi = v2_i64_abi();
+        abi.writes = abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX);
+        const abi::FunctionEntry entry = make_entry(kEa, 135, abi);
+        expect_failure_v2_i64("V2 I64 ABI writes mismatch", entry, target, kEa,
+                              kCodeAbi, std::nullopt, "writes");
+    }
+    // Negative: the V2 I64 codegen only accepts the I64/{EAX,EDX} ABI; an
+    // I32/EAX ABI is rejected.
+    {
+        abi::GuestAbi abi = v2_i64_abi();
+        abi.ret.kind = abi::RetKind::I32;
+        abi.ret.value_cls = abi::AbiClass::I32;
+        abi.ret.regs = abi::RegSet::of(abi::Reg::EAX);
+        abi.ret.width_bits = 32;
+        const abi::FunctionEntry entry = make_entry(kEa, 135, abi);
+        expect_failure_v2_i64("V2 I64 rejects I32 return ABI", entry, target,
+                              kEa, kCodeAbi, std::nullopt, "RetKind::I64");
+    }
+    // Negative: old V2 flag codegen keeps rejecting an I64/EDX:EAX ABI.
+    {
+        abi::GuestAbi abi = v2_flag_abi();
+        abi.ret.kind = abi::RetKind::I64;
+        abi.ret.value_cls = abi::AbiClass::I64;
+        abi.ret.regs = abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::EDX);
+        abi.ret.width_bits = 64;
+        const abi::FunctionEntry entry = make_entry(kEa, 135, abi);
+        expect_failure_v2_flag("V2 flag rejects I64 ABI", entry, target, kEa,
+                               kCodeAbi, std::nullopt, "RetKind::I32");
+    }
+    // Negative: a GPR read before write (facts entry_live_in) is loud.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 11, v2_i64_abi());
+        expect_failure_v2_i64(
+            "V2 I64 entry live-in", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0xC8, 0x8B, 0x45, 0x08, 0x99, 0x5D,
+             0xC3},
+            kEa, kCodeUndef, std::nullopt, "read before write");
+    }
+    // Negative: memory write, branch, and missing ret remain loud.
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 15, v2_i64_abi());
+        expect_failure_v2_i64(
+            "V2 I64 memory write", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x89, 0x08, 0xBA, 0x00, 0x00,
+             0x00, 0x00, 0x5D, 0xC3},
+            kEa, kCodeForm, kEa + 6, "memory writes");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 15, v2_i64_abi());
+        expect_failure_v2_i64(
+            "V2 I64 branch", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xEB, 0x00, 0xBA, 0x00, 0x00,
+             0x00, 0x00, 0x5D, 0xC3},
+            kEa, kCodeForm, kEa + 6, "branches");
+    }
+    {
+        const abi::FunctionEntry entry = make_entry(kEa, 8, v2_i64_abi());
+        expect_failure_v2_i64(
+            "V2 I64 missing ret", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x99, 0x5D}, kEa, kCodeForm,
+            std::nullopt, "no ret");
+    }
+}
+
 void test_v2_simple_frame_codegen() {
     const std::initializer_list<u8> target = {
         0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x83, 0xC0, 0xA0, 0x33,
@@ -2016,6 +2333,7 @@ int main() {
     test_v2_simple_frame_codegen();
     test_v2_memory_codegen();
     test_v2_flag_codegen();
+    test_v2_i64_codegen();
     test_div_helper();
 
     std::printf("leaf_codegen probe: checks=%d failures=%d\n", g_checks,

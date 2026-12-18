@@ -971,7 +971,7 @@ void test_negative_forms() {
         auto insn = must_decode("shld", {0x0F, 0xA4, 0xC8, 0x01});
         CHECK(insn);
         if (insn) {
-            CHECK(insn->op == Op::Unclassified);
+            CHECK(insn->op == Op::Shld);
             CHECK(insn->mnemonic == "shld");
             CHECK(insn->operand_count == 3);
             expect_classify_failure("shld", *insn,

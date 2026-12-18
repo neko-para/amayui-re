@@ -255,6 +255,39 @@ bool generate_v2_flag_function(const age::engine::abi::FunctionEntry& entry,
                                LeafCodegenResult* out,
                                Diagnostic* diagnostic);
 
+// Probe-only V2 I64 straight-line leaf codegen. This is a separate closed
+// scope; V1/V2 simple-frame/V2 memory/V2 flag/V3 codegen above are unchanged.
+//
+// Accepts the V2 I64 facts shape (analyze_v2_i64_facts): standard EBP frame,
+// exactly one [ebp+8] I32 stack-argument read, callee-saved ESI/EDI guest
+// save/restore, read-only 32-bit [base+disp] and 8-bit movzx byte [base+disp]
+// guest memory reads, 32-bit GPR mov/movzx/cdq/shl/shld/or, and one plain
+// return. No branches/calls/memory writes/div/locals/LEA/address-taking/FP/
+// SSE/MMX/prefixes/EH. The caller-supplied ABI must be the inferred V2 I64
+// shape (1xI32 Direct stack param, I64/EDX:EAX return with regs {EAX,EDX} and
+// width_bits 64, Caller cleanup ret_imm 0 with normal_ret_count 1,
+// this_unused) and abi.writes must equal facts.exit_writes.
+//
+// The emitted host function is base-first and returns the guest EDX:EAX pair
+// as host u64: `u64 lift_fn_...(const std::uint8_t* base, u32 a0)`. base is
+// the caller-supplied host arena pointer (not a guest parameter); no global
+// base is ever read. Guest registers are function-local mutable u32 values
+// (there is no host register file); cdq writes EDX from the sign of EAX;
+// shl/shld/or are 32-bit wrapping operations with x86 count masking; guest
+// ESI/EDI push/pop are emitted as local save/restore assignments (no guest
+// stack). The return value is `(static_cast<u64>(r_edx) << 32) |
+// static_cast<u64>(r_eax)`. Guest memory reads lower to
+// age::engine::mem::rd32(base, ea)/rd8(base, ea). Flags are not materialized
+// (this scope has no flag consumer) and are never returned.
+//
+// Failure semantics: on false *out is untouched (no partial snippets) and
+// *diagnostic is filled. Codes are the shared design 03 §5.1 spellings; phase
+// is "emit".
+bool generate_v2_i64_function(const age::engine::abi::FunctionEntry& entry,
+                              std::span<const u8> code, guest_ea code_base,
+                              LeafCodegenResult* out,
+                              Diagnostic* diagnostic);
+
 // Probe-only V3 CFG leaf codegen. This is a separate closed scope; V1/V2
 // generators above are unchanged.
 //

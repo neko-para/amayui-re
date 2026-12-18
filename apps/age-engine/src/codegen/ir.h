@@ -194,6 +194,15 @@ enum class Op : u8 {
     // Arithmetic right shift by an immediate (V3 CFG probe scope only;
     // V1/V2 reject it).
     Sar,
+    // Logical left shift by an immediate (probe-only V2 I64 leaf scope only;
+    // V1/V2/V2-flag/V3 reject it).
+    Shl,
+    // Double-precision shift left by an immediate (probe-only V2 I64 leaf
+    // scope only; V1/V2/V2-flag/V3 reject it).
+    Shld,
+    // Sign-extend EAX into EDX (probe-only V2 I64 leaf scope only; V1/V2/
+    // V2-flag/V3 reject it).
+    Cdq,
     Div,
     Cmp,
     Test,
