@@ -49,4 +49,25 @@ ClassifyResult classify_v1(const DecodedInsn& insn,
                            std::string module = {},
                            std::optional<guest_ea> fn_ea = std::nullopt);
 
+// Probe-only V2 simple-frame closed table. This is a distinct, narrower scope
+// from V1, not a relaxation of it: V1 behavior is unchanged. V2 accepts only
+// a standard EBP frame (push ebp; mov ebp,esp; ...; pop ebp; ret/ret imm16),
+// 32-bit GPR mov/add/sub/and/or/xor, nop, 32-bit stack-argument reads of the
+// form mov r32,[ebp+disp] / div [ebp+disp] with a positive, 4-byte-aligned
+// displacement, and a 32-bit div whose divisor is such a stack-argument read.
+// Everything else (memory writes, locals, other memory bases, cmp/test,
+// branches, calls, narrow/wide/x87/SSE/MMX, prefixes, non-standard frames,
+// 64-bit dividend forms) is a Diagnostic, never a no-op.
+ClassifyResult classify_v2_simple_frame(const DecodedInsn& insn,
+                                        std::string module = {},
+                                        std::optional<guest_ea> fn_ea = std::nullopt);
+
+// True iff `operand` is the V2 simple-frame stack-argument memory operand
+// [ebp+disp] with a 32-bit element width, no index register, and a positive
+// 4-byte-aligned displacement of at least 8 (EBP+4 is the return address).
+// Explicit segment overrides are rejected by classify_v2_simple_frame before
+// this predicate is applied; the predicate checks only the normalized memory
+// shape. `ebp_disp` (when non-null) receives the positive displacement.
+bool v2_simple_frame_arg_slot(const Operand& operand, u32* ebp_disp = nullptr);
+
 }  // namespace age::engine::codegen

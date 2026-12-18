@@ -1,9 +1,10 @@
-// Module 03 slice S1b: minimal V1 straight-line leaf AbiFacts (machine facts).
+// Module 03 slice S1b: minimal V1 straight-line leaf AbiFacts (machine facts)
+// plus the probe-only V2 simple-frame scope.
 //
 // This is an analysis library only. It does not infer an ABI, build a
 // GuestAbi, discover functions/extents, build a CFG/SSA, analyze flags, or
 // emit code. It records the small, explicit machine-fact subset that module 02
-// can consume for a straight-line V1 leaf.
+// can consume for a straight-line V1 leaf or a probe-only V2 simple frame.
 //
 // IMPORTANT: this is NOT a complete S1 AbiFacts. Only the fields declared
 // below are analyzed. Design 03/02 fields that are deliberately NOT present
@@ -11,13 +12,17 @@
 //   saved_restored, call_sites, tail_targets, byval_copy_shape,
 //   frame_local_aliases, eh_region, flags_cross_call, address_taken,
 //   function_pointer_uses; NormalReturn's return-output location and
-//   definition-source fields (and per-return definition-source facts); and
-//   every stack-base model other than NoStackAccess/Unknown.
-// The analyzer rejects all forms that would require those facts (calls,
-// branches/tail jumps, memory operands, EH/trap/FP/SSE/MMX, etc.). Consumers
-// must treat absent facts as unanalyzed/unknown, never as evidence of absence.
-// In particular, exit_writes is not a substitute for the full per-return
-// return-output/definition-source facts of a complete S1 AbiFacts.
+//   definition-source fields (and per-return definition-source facts).
+// V1 supports only NoStackAccess/Unknown (and rejects memory operands); the
+// V2 probe-only scope adds EbpFrame for a standard EBP frame with positive
+// [ebp+disp] stack-argument reads. No other frame model is analyzed. V1
+// rejects all forms that would require the absent facts (calls,
+// branches/tail jumps, memory operands, EH/trap/FP/SSE/MMX, etc.); V2
+// accepts only its own closed table and is not a general frame/memory
+// analysis. Consumers must treat absent facts as unanalyzed/unknown, never
+// as evidence of absence. In particular, exit_writes is not a substitute for
+// the full per-return return-output/definition-source facts of a complete S1
+// AbiFacts.
 #pragma once
 
 #include <span>
@@ -31,24 +36,36 @@ namespace age::engine::codegen {
 
 // The analyzed scope is explicit so a consumer cannot mistake this subset for
 // the complete S1 AbiFacts. A default-constructed AbiFacts is Unanalyzed; only
-// a successful analyze_leaf_facts call sets V1StraightLineLeaf.
+// a successful analyze_leaf_facts call sets V1StraightLineLeaf, and only a
+// successful analyze_v2_simple_frame_facts call sets V2SimpleFrameLeaf.
 enum class AbiFactsScope : u8 {
     Unanalyzed = 0,
     V1StraightLineLeaf,
+    // Probe-only V2 simple frame: standard EBP prologue/epilogue, stack
+    // argument reads at positive EBP displacements, 32-bit GPR value forms,
+    // and div with a stack-argument divisor (EDX high half provably zero).
+    // This is NOT a general EBP frame analysis and NOT a 05 FramePlan.
+    V2SimpleFrameLeaf,
 };
 
-// V1 only needs these two states. EBP/ESP/FPO/fuzzy-sp/EH-prologue frame
-// models are intentionally not invented here.
+// Frame model facts. V1 only produces NoStackAccess/Unknown; V2 produces
+// EbpFrame for the probe-only standard `push ebp; mov ebp,esp; ...; pop ebp;
+// ret` shape. EBP/ESP/FPO/fuzzy-sp/EH-prologue models beyond this are not
+// invented here.
 enum class StackBaseModel : u8 {
     // Only a pure value/nop + ret leaf (no structural frame form) gets this.
     // The analyzer rejects every explicit memory operand, so no stack/local
     // memory access is present. Ret alone is not a structural frame form.
     NoStackAccess = 0,
-    // Any structural frame form was seen in this slice (push/pop ebp,
-    // mov ebp,esp, mov esp,ebp, sub esp,imm, leave). This slice performs no 03
-    // frame analysis and has no 05 FramePlan, so the frame model is unknown
+    // Any structural frame form was seen in a V1 facts analysis (push/pop ebp,
+    // mov ebp,esp, mov esp,ebp, sub esp,imm, leave). V1 performs no 03 frame
+    // analysis and has no 05 FramePlan, so the frame model is unknown
     // (frame_unknown=true); it is not a claim of "no stack access".
     Unknown,
+    // Probe-only V2 simple frame: the standard EBP frame was analyzed; stack
+    // argument reads are recorded as EBP-relative displacements. There is no
+    // 05 FramePlan, no locals/alloca, and no general guest memory.
+    EbpFrame,
 };
 
 // One normal return site. This V1 slice only accepts a final near ret/ret
@@ -61,14 +78,21 @@ struct NormalReturn {
     friend bool operator==(const NormalReturn&, const NormalReturn&) = default;
 };
 
-// Structure kept for the V1 AbiFacts shape; this slice always leaves
-// stack_arg_reads empty because memory/stack reads are rejected.
+// A stack-argument read fact. V1 always leaves stack_arg_reads empty because
+// memory/stack reads are rejected. V2 records reads of the standard EBP frame
+// stack arguments; there is no concrete guest EBP value at build time, so the
+// slot address is recorded EBP-relative (`ebp_relative` + positive `ebp_disp`,
+// e.g. [ebp+8] -> 8). `address` stays 0 for V2 (no concrete guest EA).
 struct StackArgRead {
     guest_ea address = 0;
     u8 width_bits = 0;
     bool written_before_read = false;
     bool byval_copy = false;
     bool object_field = false;
+    // V2 simple-frame slot identity: address == EBP + ebp_disp, disp >= 8 and
+    // 4-byte aligned. False/0 for V1 (which never records a read).
+    bool ebp_relative = false;
+    u32 ebp_disp = 0;
 
     friend bool operator==(const StackArgRead&, const StackArgRead&) = default;
 };
@@ -147,5 +171,43 @@ struct AbiFacts {
 bool analyze_leaf_facts(std::span<const u8> code, guest_ea code_base,
                         guest_ea function_ea, AbiFacts* out,
                         Diagnostic* diagnostic);
+
+// Probe-only V2 simple-frame straight-line leaf facts (design 03 S1 subset).
+//
+// This is a distinct closed scope (AbiFactsScope::V2SimpleFrameLeaf), not a
+// relaxation of the V1 analyzer. It accepts exactly the standard EBP frame
+// shape `push ebp; mov ebp,esp; <straight-line body>; pop ebp; ret/ret imm16`
+// where the body is 32-bit GPR mov/add/sub/and/or/xor, nop,
+// `mov r32,[ebp+positive_disp]` stack-argument reads, `div [ebp+positive_disp]`
+// with the EDX high half provably zero (zeroing idiom / mov edx,0), plus the
+// frame instructions. Writes are limited to EAX/ECX/EDX; no memory writes,
+// locals, branches, calls, cmp/test, narrow/wide forms, x87/SSE/MMX, prefixes
+// or non-standard frames are accepted. It is NOT a general EBP frame analysis,
+// NOT 05 FramePlan/alloca/local-address-taken, and does NOT implement general
+// guest memory.
+//
+// On success the facts are: scope=V2SimpleFrameLeaf, stack_base_model=EbpFrame,
+// frame_unknown=false, entry_live_in (GPRs read before any write, including
+// div's EAX/EDX reads when not yet written), exit_writes (all written non-frame
+// GPRs; for the probe target EAX and EDX), one normal return with its plain
+// ret imm, stack_arg_reads with EBP-relative slots (deduplicated by
+// disp/width, in first-read order), arg_address_taken empty (no lea/address
+// taking in this closed table). Div flags are never treated as a return value.
+//
+// Frame order is enforced here (not by the classifier alone): the first two
+// instructions must be push ebp / mov ebp,esp, the epilogue must be pop ebp /
+// ret and must end the range, and no structural form may appear in the body.
+// Decode/classification use the existing decode_instruction and
+// classify_v2_simple_frame.
+//
+// Diagnostics use the shared age/contracts/diagnostic.h shape with
+// phase="analyze" and the design 03 §5.1 codes (gen.decode_error,
+// gen.op_unclassified, gen.form_unsupported, gen.esp_unsupported,
+// gen.layout_mismatch). A zero function_ea / code_base mismatch is
+// gen.layout_mismatch. On failure *out is untouched; on success *out is
+// replaced and *diagnostic is untouched.
+bool analyze_v2_simple_frame_facts(std::span<const u8> code,
+                                   guest_ea code_base, guest_ea function_ea,
+                                   AbiFacts* out, Diagnostic* diagnostic);
 
 }  // namespace age::engine::codegen

@@ -80,4 +80,34 @@ namespace age::engine::abi {
 bool infer_leaf_abi_from_facts(const codegen::AbiFacts& facts, guest_ea function_ea,
                        GuestAbi* out, Diagnostic* diagnostic);
 
+// Probe-only V2 simple-frame ABI inference from 03's V2 AbiFacts.
+//
+// This is a separate, closed scope (V1 inference behavior is unchanged). It
+// consumes only codegen::AbiFactsScope::V2SimpleFrameLeaf facts and infers a
+// plain cdecl shape:
+//   - stack_base_model == EbpFrame and frame_unknown == false;
+//   - no entry live-ins (no ECX this / register parameters);
+//   - exactly two stack-argument reads, both 32-bit, read-before-write, not
+//     byval/object-field, EBP-relative at [ebp+8] and [ebp+0Ch];
+//   - no arg_address_taken;
+//   - a single plain normal return (ret_imm_bytes == 0 => Caller cleanup);
+//   - exit_writes contains EAX (I32/EAX return marker).
+// It infers GuestAbi with two I32 stack params in ascending address order
+// (params[0].loc = Stack(off 0, size 4), params[1].loc = Stack(off 4, size 4),
+// is_this = false), ArgAreaMode::Direct, this_unused = true, return
+// I32/I32/{EAX}/32, Cleanup{Caller, 0, unique, count 1}, writes copied from
+// facts.exit_writes (EAX and EDX for the probe target; EDX does not imply an
+// I64 return). No host-lowering fields are invented; GuestAbi's V1 subset has
+// no host type fields. The inference never selects an ABI by function name,
+// EA, or bytes; function_ea is only the diagnostic identity and the reserved
+// 0 check.
+//
+// Diagnostics: shared age/contracts/diagnostic.h, phase="analyze",
+// code="gen.abi_missing", form naming the violated precondition, fn_ea =
+// function_ea. On false *out is untouched; on success *out is replaced and
+// *diagnostic is untouched.
+bool infer_v2_simple_frame_abi_from_facts(const codegen::AbiFacts& facts,
+                                          guest_ea function_ea, GuestAbi* out,
+                                          Diagnostic* diagnostic);
+
 }  // namespace age::engine::abi

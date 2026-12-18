@@ -61,6 +61,15 @@ bool call_analyze(std::initializer_list<u8> bytes, guest_ea code_base,
         out, diagnostic);
 }
 
+bool call_analyze_v2(std::initializer_list<u8> bytes, guest_ea code_base,
+                     guest_ea function_ea, AbiFacts* out,
+                     Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::analyze_v2_simple_frame_facts(
+        std::span<const u8>(code.data(), code.size()), code_base, function_ea,
+        out, diagnostic);
+}
+
 AbiFacts sentinel_facts() {
     AbiFacts facts;
     facts.scope = AbiFactsScope::V1StraightLineLeaf;
@@ -172,6 +181,195 @@ Diagnostic expect_failure(const char* label,
         CHECK(!diagnostic.insn_ea.has_value());
     }
     return diagnostic;
+}
+
+AbiFacts expect_v2_ok(const char* label,
+                       std::initializer_list<u8> bytes) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok = call_analyze_v2(bytes, kBase, kBase, &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 success, got code=%s reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(out.scope == AbiFactsScope::V2SimpleFrameLeaf);
+    CHECK(out.stack_base_model == StackBaseModel::EbpFrame);
+    CHECK(!out.frame_unknown);
+    CHECK(out.arg_address_taken.empty());
+    CHECK(out.normal_returns.size() == 1);
+    return out;
+}
+
+Diagnostic expect_v2_failure(const char* label,
+                             std::initializer_list<u8> bytes,
+                             const char* expected_code,
+                             std::optional<guest_ea> expected_insn_ea,
+                             const char* reason_substring = nullptr) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    const bool ok = call_analyze_v2(bytes, kBase, kBase, &out, &diagnostic);
+    if (ok) {
+        std::fprintf(stderr, "FAIL %s: expected V2 failure code=%s, but "
+                             "analysis succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(same_facts(out, sentinel_facts()));
+    CHECK(diagnostic.phase == "analyze");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 code=%s, got code=%s form=%s "
+                     "reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value()
+                         ? diagnostic.form->c_str()
+                         : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == kBase);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        CHECK(diagnostic.reason.find(reason_substring) !=
+              std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    } else {
+        CHECK(!diagnostic.insn_ea.has_value());
+    }
+    return diagnostic;
+}
+
+void test_v2_simple_frame_facts() {
+    // Positive: the real target's instruction sequence (synthetic EA here).
+    // push ebp; mov ebp,esp; mov eax,[ebp+8]; add eax,0xFFFFFFA0;
+    // xor edx,edx; div [ebp+0Ch]; pop ebp; ret
+    {
+        const AbiFacts facts = expect_v2_ok(
+            "V2 two stack args + div",
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x83, 0xC0, 0xA0, 0x33,
+             0xD2, 0xF7, 0x75, 0x0C, 0x5D, 0xC3});
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::EDX)));
+        CHECK(facts.normal_returns.size() == 1);
+        if (facts.normal_returns.size() == 1) {
+            CHECK(facts.normal_returns[0].ea == kBase + 15);
+            CHECK(facts.normal_returns[0].ret_imm_bytes == 0);
+            CHECK(!facts.normal_returns[0].tail_jump);
+        }
+        CHECK(facts.stack_arg_reads.size() == 2);
+        if (facts.stack_arg_reads.size() == 2) {
+            const StackArgRead& r0 = facts.stack_arg_reads[0];
+            const StackArgRead& r1 = facts.stack_arg_reads[1];
+            CHECK(r0.ebp_relative);
+            CHECK(r0.ebp_disp == 8);
+            CHECK(r0.width_bits == 32);
+            CHECK(!r0.written_before_read);
+            CHECK(!r0.byval_copy);
+            CHECK(!r0.object_field);
+            CHECK(r0.address == 0);
+            CHECK(r1.ebp_relative);
+            CHECK(r1.ebp_disp == 12);
+            CHECK(r1.width_bits == 32);
+            CHECK(!r1.written_before_read);
+        }
+    }
+
+    // Negative: non-standard frame (sub esp allocation is outside V2).
+    expect_v2_failure("V2 non-standard sub esp frame",
+                      {0x55, 0x89, 0xE5, 0x83, 0xEC, 0x10, 0x8B, 0x45, 0x08,
+                       0x5D, 0xC3},
+                      kCodeForm, kBase + 3);
+    // Negative: leave epilogue.
+    expect_v2_failure("V2 leave epilogue",
+                      {0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                       0xC9, 0xC3},
+                      kCodeForm, kBase + 8);
+    // Negative: frame base without push ebp.
+    expect_v2_failure("V2 missing push ebp", {0x89, 0xE5, 0xC3}, kCodeForm,
+                      kBase, "push ebp");
+    // Negative: memory write (local/arg write) is not in V2.
+    expect_v2_failure("V2 memory write",
+                      {0x55, 0x89, 0xE5, 0x89, 0x45, 0x08, 0x5D, 0xC3},
+                      kCodeEsp, kBase + 3);
+    // Negative: local read [ebp-4] is not a stack argument.
+    expect_v2_failure("V2 local read",
+                      {0x55, 0x89, 0xE5, 0x8B, 0x45, 0xFC, 0x5D, 0xC3},
+                      kCodeEsp, kBase + 3);
+    // Negative: other memory base [ebx].
+    expect_v2_failure("V2 non-EBP memory read",
+                      {0x55, 0x89, 0xE5, 0x8B, 0x03, 0x5D, 0xC3}, kCodeForm,
+                      kBase + 3);
+    // Negative: register write outside EAX/ECX/EDX.
+    expect_v2_failure("V2 write EBX",
+                      {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x89, 0xC3, 0x5D,
+                       0xC3},
+                      kCodeForm, kBase + 6);
+    // Negative: div without EDX provably zero.
+    expect_v2_failure("V2 div without xor edx,edx",
+                      {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0xF7, 0x75, 0x0C,
+                       0x5D, 0xC3},
+                      kCodeForm, kBase + 6, "EDX");
+    // Negative: div with a register divisor.
+    expect_v2_failure("V2 div register divisor",
+                      {0x55, 0x89, 0xE5, 0x31, 0xD2, 0xF7, 0xF0, 0x5D, 0xC3},
+                      kCodeForm, kBase + 5);
+    // Negative: div with an 8-bit divisor (F6 /6 [ebp+0Ch]).
+    expect_v2_failure("V2 div 8-bit divisor",
+                      {0x55, 0x89, 0xE5, 0x31, 0xD2, 0xF6, 0x75, 0x0C, 0x5D,
+                       0xC3},
+                      kCodeEsp, kBase + 5);
+    // Negative: div with a non-EBP memory divisor.
+    expect_v2_failure("V2 div non-EBP divisor",
+                      {0x55, 0x89, 0xE5, 0x31, 0xD2, 0xF7, 0x33, 0x5D, 0xC3},
+                      kCodeForm, kBase + 5);
+    // Negative: branch inside the V2 simple frame.
+    expect_v2_failure("V2 branch",
+                      {0x55, 0x89, 0xE5, 0xEB, 0x00, 0x5D, 0xC3}, kCodeForm,
+                      kBase + 3);
+    // Negative: cmp/test are not in the V2 flags-free table.
+    expect_v2_failure("V2 cmp", {0x55, 0x89, 0xE5, 0x83, 0xF8, 0x01, 0x5D,
+                                 0xC3},
+                      kCodeForm, kBase + 3);
+    // Negative: ret before pop ebp (frame epilogue order).
+    expect_v2_failure("V2 ret without pop ebp", {0x55, 0x89, 0xE5, 0xC3},
+                      kCodeForm, kBase + 3);
+    // Negative: trailing bytes after ret.
+    expect_v2_failure("V2 trailing after ret",
+                      {0x55, 0x89, 0xE5, 0x5D, 0xC3, 0x90}, kCodeForm,
+                      kBase + 4, "trailing");
+    // Negative: missing ret.
+    expect_v2_failure("V2 missing ret", {0x55, 0x89, 0xE5, 0x5D}, kCodeForm,
+                      std::nullopt, "no ret");
+    // Negative: code_base mismatch.
+    {
+        AbiFacts out = sentinel_facts();
+        Diagnostic diagnostic;
+        const std::vector<u8> code{0x55, 0x89, 0xE5, 0x5D, 0xC3};
+        const bool ok = codegen::analyze_v2_simple_frame_facts(
+            std::span<const u8>(code.data(), code.size()), kBase + 0x10, kBase,
+            &out, &diagnostic);
+        CHECK(!ok);
+        CHECK(same_facts(out, sentinel_facts()));
+        CHECK(diagnostic.code == kCodeLayout);
+    }
 }
 
 }  // namespace
@@ -538,6 +736,8 @@ int main() {
         CHECK(out.scope == AbiFactsScope::V1StraightLineLeaf);
         CHECK(out.exit_writes.mask() == 0);
     }
+
+    test_v2_simple_frame_facts();
 
     std::printf("abi facts probe: %d checks, %d failures\n", g_checks,
                 g_failures);

@@ -285,6 +285,60 @@ std::string form_summary(const DecodedInsn& insn) {
     return summary;
 }
 
+
+// V2 probe-only simple-frame memory operand: 32-bit [ebp+disp] read with a
+// positive, 4-byte-aligned displacement >= 8 (EBP+4 is the return address and
+// EBP+0 is the saved frame pointer), no index register, 32-bit addressing.
+bool v2_arg_slot_operand(const Operand& operand, u32* out_disp) {
+    if (operand.kind != OperandKind::Mem || operand.width_bits != 32) {
+        return false;
+    }
+    const MemOperand& mem = operand.mem;
+    if (!mem.has_base || mem.has_index) {
+        return false;
+    }
+    if (mem.base.cls != RegClass::Gpr32 ||
+        mem.base.index != static_cast<u8>(Gpr32::Ebp)) {
+        return false;
+    }
+    if (mem.address_width_bits != 32 || !mem.has_disp) {
+        return false;
+    }
+    if (mem.disp < 8 || mem.disp > 0x7FFFFFFF) {
+        return false;
+    }
+    if ((mem.disp % 4) != 0) {
+        return false;
+    }
+    if (out_disp != nullptr) {
+        *out_disp = static_cast<u32>(mem.disp);
+    }
+    return true;
+}
+
+// V2 memory uses: mov r32,[ebp+arg] and div [ebp+arg] only. A memory write
+// (mov [ebp+arg],r32) or any other memory base is deliberately not a valid V2
+// use and is reported as ESP/EBP-unsupported or form-unsupported accordingly.
+bool is_v2_frame_memory_use(const DecodedInsn& insn) {
+    if (insn.op == Op::Mov && insn.operand_count == 2) {
+        const Operand& dst = insn.operands[0];
+        const Operand& src = insn.operands[1];
+        return is_gpr32(dst) && !is_frame_register(dst.reg) &&
+               v2_arg_slot_operand(src, nullptr);
+    }
+    if (insn.op == Op::Div && insn.operand_count == 1) {
+        return v2_arg_slot_operand(insn.operands[0], nullptr);
+    }
+    return false;
+}
+
+bool is_v2_writable_value_gpr(const Operand& operand) {
+    return is_gpr32(operand) && !is_frame_register(operand.reg) &&
+           (operand.reg.index == static_cast<u8>(Gpr32::Eax) ||
+            operand.reg.index == static_cast<u8>(Gpr32::Ecx) ||
+            operand.reg.index == static_cast<u8>(Gpr32::Edx));
+}
+
 }  // namespace
 
 Diagnostic diagnostic_from_decode_error(const DecodeError& error,
@@ -423,6 +477,13 @@ ClassifyResult classify_v1(const DecodedInsn& insn, std::string module,
                            "forms and other operand kinds are rejected",
                            std::move(module), fn_ea);
         }
+
+        case Op::Div:
+            return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                           "div is outside the V1 table (V2 simple-frame "
+                           "handles only div with an EBP stack-argument "
+                           "divisor)",
+                           std::move(module), fn_ea);
 
         case Op::Add:
         case Op::Sub:
@@ -563,6 +624,299 @@ ClassifyResult classify_v1(const DecodedInsn& insn, std::string module,
 
     return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
                    "instruction form is not handled by the S0a classifier",
+                   std::move(module), fn_ea);
+}
+
+
+bool v2_simple_frame_arg_slot(const Operand& operand, u32* ebp_disp) {
+    return v2_arg_slot_operand(operand, ebp_disp);
+}
+
+ClassifyResult classify_v2_simple_frame(const DecodedInsn& insn,
+                                        std::string module,
+                                        std::optional<guest_ea> fn_ea) {
+    // ESP/EBP uses must be either a V2 frame structure or one of the closed
+    // V2 stack-argument memory reads. Anything else is loud.
+    if (instruction_uses_frame_register(insn) &&
+        !is_recognized_frame_structure(insn) &&
+        !is_v2_frame_memory_use(insn)) {
+        return failure(insn, kDiagCodeEspUnsupported, form_summary(insn),
+                       "unrecognized ESP/EBP use for the V2 simple frame; "
+                       "only push ebp / mov ebp,esp / pop ebp / ret and the "
+                       "closed [ebp+positive] stack-argument reads are allowed",
+                       std::move(module), fn_ea);
+    }
+
+    if (insn.op == Op::Unclassified) {
+        return failure(insn, kDiagCodeOpUnclassified, "op",
+                       "decoded instruction is not in the S0a normalized op "
+                       "table; no V2 simple-frame role exists",
+                       std::move(module), fn_ea);
+    }
+
+    if (insn.encoding != InstructionEncoding::Legacy) {
+        return failure(insn, kDiagCodeFormUnsupported, "encoding",
+                       "non-legacy instruction encoding is not supported by "
+                       "the V2 simple-frame table",
+                       std::move(module), fn_ea);
+    }
+
+    if (insn.legacy_prefix_count != 0 || insn.lock || insn.rep != 0 ||
+        insn.seg_override != SegOverride::None || insn.operand_size_override ||
+        insn.address_size_override || insn.has_other_prefix) {
+        return failure(insn, kDiagCodeFormUnsupported, "prefix",
+                       "legacy prefixes are outside the V2 simple-frame "
+                       "table: [" + prefix_reason(insn) + "]",
+                       std::move(module), fn_ea);
+    }
+
+    if (insn.address_width_bits != 32 || insn.stack_width_bits != 32) {
+        return failure(insn, kDiagCodeFormUnsupported, "width",
+                       "V2 simple-frame requires a 32-bit guest address/stack "
+                       "width",
+                       std::move(module), fn_ea);
+    }
+
+    switch (insn.op) {
+        case Op::Nop: {
+            if (insn.operand_count != 0 || insn.length != 1) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "only the single-byte 0x90 nop is in the V2 "
+                               "simple-frame table",
+                               std::move(module), fn_ea);
+            }
+            return success(InsnRole::Direct, StructuralKind::None);
+        }
+
+        case Op::Push: {
+            if (insn.operand_count != 1 || !is_gpr32(insn.operands[0]) ||
+                !is_ebp(insn.operands[0].reg)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "V2 simple frame only allows push ebp (32-bit)",
+                               std::move(module), fn_ea);
+            }
+            return success(InsnRole::Structural, StructuralKind::PushEbp);
+        }
+
+        case Op::Pop: {
+            if (insn.operand_count != 1 || !is_gpr32(insn.operands[0]) ||
+                !is_ebp(insn.operands[0].reg)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "V2 simple frame only allows pop ebp (32-bit)",
+                               std::move(module), fn_ea);
+            }
+            return success(InsnRole::Structural, StructuralKind::PopEbp);
+        }
+
+        case Op::Mov: {
+            if (insn.operand_count != 2) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "mov requires exactly two operands in the V2 "
+                               "simple-frame table",
+                               std::move(module), fn_ea);
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (src.kind == OperandKind::Mem) {
+                if (!is_v2_writable_value_gpr(dst) ||
+                    !v2_arg_slot_operand(src, nullptr)) {
+                    return failure(insn, kDiagCodeFormUnsupported,
+                                   form_summary(insn),
+                                   "V2 simple frame only allows mov "
+                                   "r32,[ebp+positive] stack-argument reads; "
+                                   "memory writes, locals and other bases are "
+                                   "rejected",
+                                   std::move(module), fn_ea);
+                }
+                return success(InsnRole::Direct, StructuralKind::None);
+            }
+            if (dst.kind == OperandKind::Mem) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "V2 simple frame has no guest memory writes",
+                               std::move(module), fn_ea);
+            }
+            if (!is_gpr32(dst)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "V2 mov destination must be a 32-bit GPR; memory "
+                               "and 8/16-bit destinations are rejected",
+                               std::move(module), fn_ea);
+            }
+            if (src.kind == OperandKind::Reg) {
+                if (!is_gpr32(src)) {
+                    return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                                   "V2 mov source register must be a 32-bit GPR",
+                                   std::move(module), fn_ea);
+                }
+                if (is_ebp(dst.reg) && is_esp(src.reg)) {
+                    return success(InsnRole::Structural,
+                                   StructuralKind::SetFrameBase);
+                }
+                if (is_esp(dst.reg) && is_ebp(src.reg)) {
+                    return failure(insn, kDiagCodeFormUnsupported,
+                                   form_summary(insn),
+                                   "V2 simple frame requires the standard pop "
+                                   "ebp epilogue; mov esp,ebp is outside the "
+                                   "V2 frame table",
+                                   std::move(module), fn_ea);
+                }
+                if (is_frame_register(dst.reg) || is_frame_register(src.reg)) {
+                    return failure(insn, kDiagCodeEspUnsupported, form_summary(insn),
+                                   "unrecognized ESP/EBP value mov in the V2 "
+                                   "simple frame",
+                                   std::move(module), fn_ea);
+                }
+                if (!is_v2_writable_value_gpr(dst)) {
+                    return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                                   "V2 simple-frame writes are limited to "
+                                   "EAX/ECX/EDX",
+                                   std::move(module), fn_ea);
+                }
+                return success(InsnRole::Direct, StructuralKind::None);
+            }
+            if (src.kind == OperandKind::Imm) {
+                if (src.imm_width_bits != 32 || src.width_bits != 32 ||
+                    src.imm_relative) {
+                    return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                                   "V2 mov r32,imm requires a non-relative "
+                                   "32-bit immediate normalized to 32 bits",
+                                   std::move(module), fn_ea);
+                }
+                if (is_frame_register(dst.reg)) {
+                    return failure(insn, kDiagCodeEspUnsupported, form_summary(insn),
+                                   "unrecognized ESP/EBP value mov destination",
+                                   std::move(module), fn_ea);
+                }
+                if (!is_v2_writable_value_gpr(dst)) {
+                    return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                                   "V2 simple-frame writes are limited to "
+                                   "EAX/ECX/EDX",
+                                   std::move(module), fn_ea);
+                }
+                return success(InsnRole::Direct, StructuralKind::None);
+            }
+            return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                           "V2 mov accepts only r32,r32, r32,imm and "
+                           "r32,[ebp+positive] stack-argument reads",
+                           std::move(module), fn_ea);
+        }
+
+        case Op::Add:
+        case Op::Sub:
+        case Op::And:
+        case Op::Or:
+        case Op::Xor: {
+            if (is_recognized_frame_structure(insn)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "V2 simple frame requires the standard "
+                               "push ebp / mov ebp,esp / pop ebp epilogue; "
+                               "sub esp and mov esp,ebp are rejected",
+                               std::move(module), fn_ea);
+            }
+            if (insn.operand_count != 2) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "V2 binary value forms require exactly two operands",
+                               std::move(module), fn_ea);
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!is_gpr32(dst) || !is_v2_writable_value_gpr(dst)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "V2 value writes are limited to 32-bit "
+                               "EAX/ECX/EDX; memory and 8/16-bit forms are "
+                               "rejected",
+                               std::move(module), fn_ea);
+            }
+            if (src.kind == OperandKind::Reg) {
+                if (!is_gpr32(src) || is_frame_register(src.reg)) {
+                    return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                                   "V2 value source register must be a 32-bit "
+                                   "non-frame GPR",
+                                   std::move(module), fn_ea);
+                }
+            } else if (src.kind == OperandKind::Imm) {
+                if (src.width_bits != 32 || src.imm_relative ||
+                    !(src.imm_width_bits == 8 || src.imm_width_bits == 32)) {
+                    return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                                   "V2 r32,imm forms require an 8- or 32-bit "
+                                   "immediate normalized to 32 bits",
+                                   std::move(module), fn_ea);
+                }
+            } else {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "V2 value forms accept only r32,r32 and r32,imm",
+                               std::move(module), fn_ea);
+            }
+            FlagsFacts flags;
+            flags.written = is_logical_binary(insn.op) ? kLogicFlags : kArithmeticFlags;
+            if (is_logical_binary(insn.op)) {
+                flags.undefined = kFlagAf;
+            }
+            return success(InsnRole::Direct, StructuralKind::None, flags);
+        }
+
+        case Op::Div: {
+            if (insn.operand_count != 1 || insn.operands[0].kind != OperandKind::Mem ||
+                !v2_arg_slot_operand(insn.operands[0], nullptr)) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               "V2 simple frame only allows div with a 32-bit "
+                               "[ebp+positive] stack-argument divisor",
+                               std::move(module), fn_ea);
+            }
+            FlagsFacts flags;
+            flags.undefined = kArithmeticFlags;
+            return success(InsnRole::Direct, StructuralKind::None, flags);
+        }
+
+        case Op::Cmp:
+        case Op::Test: {
+            return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                           "cmp/test are outside the V2 simple-frame table "
+                           "(no flag consumers in this straight-line leaf)",
+                           std::move(module), fn_ea);
+        }
+
+        case Op::Leave: {
+            return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                           "V2 simple frame requires the standard pop ebp "
+                           "epilogue; leave is rejected",
+                           std::move(module), fn_ea);
+        }
+
+        case Op::Ret: {
+            if (insn.operand_count == 0) {
+                return success(InsnRole::Structural, StructuralKind::Ret);
+            }
+            if (insn.operand_count == 1) {
+                const Operand& imm = insn.operands[0];
+                if (imm.kind != OperandKind::Imm || imm.width_bits != 16 ||
+                    imm.imm_width_bits != 16 || imm.imm_relative) {
+                    return failure(insn, kDiagCodeFormUnsupported,
+                                   form_summary(insn),
+                                   "V2 accepts ret and ret imm16 only",
+                                   std::move(module), fn_ea);
+                }
+                return success(InsnRole::Structural, StructuralKind::RetImm);
+            }
+            return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                           "V2 accepts ret and ret imm16 only",
+                           std::move(module), fn_ea);
+        }
+
+        case Op::Jmp:
+        case Op::Jcc: {
+            return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                           "V2 simple-frame is straight-line; branches and "
+                           "indirect control transfers are rejected",
+                           std::move(module), fn_ea);
+        }
+
+        case Op::Unclassified:
+            break;
+    }
+
+    return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                   "instruction form is not handled by the V2 simple-frame "
+                   "classifier",
                    std::move(module), fn_ea);
 }
 

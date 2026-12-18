@@ -23,14 +23,14 @@ find_package(Zydis CONFIG REQUIRED)
 # test (no silent skip or synthetic fallback).
 set(AGE_ENGINE_REAL_AGE_PATH
     "${CMAKE_CURRENT_SOURCE_DIR}/../../corpus/assets/age/AGE.EXE__dumped.sectfix.EXE"
-    CACHE FILEPATH "Read-only real AGE.EXE asset for the probe-only V1 real-leaf probe")
+    CACHE FILEPATH "Read-only real AGE.EXE asset for the probe-only real-leaf probes")
 if(EXISTS "${AGE_ENGINE_REAL_AGE_PATH}")
     set(AGE_ENGINE_REAL_AGE_PRESENT TRUE)
 else()
     set(AGE_ENGINE_REAL_AGE_PRESENT FALSE)
     message(STATUS "age-engine: real AGE asset not found at ${AGE_ENGINE_REAL_AGE_PATH}; "
-                   "skipping the probe-only real V1 generator/target/CTest and the "
-                   "real-AGE image-map probe/target/CTest")
+                   "skipping the probe-only real V1/V2 generator/target/CTest targets and "
+                   "the real-AGE image-map probe/target/CTest")
 endif()
 
 # FP contract (design 12 §3.4.2 / B7): no fast-math, no FMA contraction.
@@ -305,6 +305,57 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     set_target_properties(age_engine_v1_real_leaf_probe PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
+
+    # Probe-only real-AGE V2 simple-frame generator. Unlike the V1 real
+    # generator (which scans address-taken candidates), this targets the
+    # parent-selected real function EA 0x4CC2D0 through a probe-only root
+    # seed: 03 V2 facts -> 02 V2 ABI inference -> FunctionTable -> 03 V2
+    # codegen. It writes only v2_real_leaf.{h,cpp} under
+    # ${CMAKE_BINARY_DIR}/gen/v2_real. The generated host function takes two
+    # u32 stack parameters (not guest stack), uses the header-only div helper
+    # src/core/div_helper.h, and does not link the generator/decoder into the
+    # host probe.
+    add_executable(age_engine_v2_real_probe_gen
+        tools/v2_real_arith_probe_generator.cpp
+    )
+    target_link_libraries(age_engine_v2_real_probe_gen PRIVATE age_engine_gen)
+    set_target_properties(age_engine_v2_real_probe_gen PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    set(AGE_ENGINE_V2_REAL_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_real")
+    set(AGE_ENGINE_V2_REAL_HEADER "${AGE_ENGINE_V2_REAL_GEN_DIR}/v2_real_leaf.h")
+    set(AGE_ENGINE_V2_REAL_SOURCE "${AGE_ENGINE_V2_REAL_GEN_DIR}/v2_real_leaf.cpp")
+    add_custom_command(
+        OUTPUT "${AGE_ENGINE_V2_REAL_HEADER}" "${AGE_ENGINE_V2_REAL_SOURCE}"
+        COMMAND $<TARGET_FILE:age_engine_v2_real_probe_gen>
+                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_REAL_GEN_DIR}"
+        DEPENDS age_engine_v2_real_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
+        COMMENT "Generating real-AGE V2 simple-frame leaf probe header/source"
+        VERBATIM
+    )
+    add_custom_target(age_engine_v2_real_probe_gen_files
+        DEPENDS "${AGE_ENGINE_V2_REAL_HEADER}" "${AGE_ENGINE_V2_REAL_SOURCE}"
+    )
+
+    # Host-compiled real-AGE V2 probe: compiles the generated source and calls
+    # lift_fn_1_004cc2d0(0x120,3)/ (0x100,7). Links only age_engine_contracts
+    # plus the src include path for the header-only div helper; it does not
+    # link age_engine_gen, Zydis, or age_engine_core.
+    add_executable(age_engine_v2_real_leaf_probe
+        tests/v2_real_arith_probe.cpp
+        "${AGE_ENGINE_V2_REAL_HEADER}"
+        "${AGE_ENGINE_V2_REAL_SOURCE}"
+    )
+    add_dependencies(age_engine_v2_real_leaf_probe age_engine_v2_real_probe_gen_files)
+    target_include_directories(age_engine_v2_real_leaf_probe PRIVATE
+        "${AGE_ENGINE_V2_REAL_GEN_DIR}"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+    )
+    target_link_libraries(age_engine_v2_real_leaf_probe PRIVATE age_engine_contracts)
+    set_target_properties(age_engine_v2_real_leaf_probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
 endif()
 
 set(AGE_ENGINE_V1_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v1")
@@ -360,6 +411,7 @@ add_test(NAME age-engine-v1-leaf COMMAND $<TARGET_FILE:age_engine_v1_leaf_probe>
 # exists at configure time (asset-gated; missing asset registers no test).
 if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-v1-real-leaf COMMAND $<TARGET_FILE:age_engine_v1_real_leaf_probe>)
+    add_test(NAME age-engine-v2-real-leaf COMMAND $<TARGET_FILE:age_engine_v2_real_leaf_probe>)
     add_test(NAME age-engine-image-map-real
              COMMAND $<TARGET_FILE:age_engine_image_map_real_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")

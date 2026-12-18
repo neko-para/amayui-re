@@ -125,4 +125,41 @@ bool generate_leaf_function(const age::engine::abi::FunctionEntry& entry,
                             std::span<const u8> code, guest_ea code_base,
                             LeafCodegenResult* out, Diagnostic* diagnostic);
 
+// Probe-only V2 simple-frame codegen. This is a separate closed scope; the V1
+// generator above is unchanged.
+//
+// Accepts only a standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp;
+// ret`) with the same closed instruction table as
+// analyze_v2_simple_frame_facts: 32-bit GPR mov/add/sub/and/or/xor, nop,
+// `mov r32,[ebp+positive]` stack-argument reads, and `div [ebp+positive]`
+// with EDX provably zero. The caller-supplied ABI must be the V2 simple-frame
+// shape: exactly two I32 stack parameters in Direct mode
+// (params[i].loc = Stack(stack_off i*4, size 4), is_this false), a 32-bit
+// I32/{EAX} return, Caller cleanup with ret_imm 0, this_unused true.
+//
+// The emitted host function takes the stack parameters as C++ `u32` arguments
+// (`u32 a0, u32 a1`), mapped from the ABI locations by [ebp+disp] ->
+// params[disp-8]/4: `[ebp+8]` is `a0`, `[ebp+0Ch]` is `a1`. Guest stack/
+// EBP/ESP are never emitted and the guest stack is not used as the parameter
+// area; no host pointer is generated. The body is straight-line const SSA;
+// `div` calls the helper `age::engine::rt::div_u32_zero_edx` (defined in
+// src/core/div_helper.h), which implements EDX=0 32-bit unsigned division and
+// traps explicitly on divisor 0. div flags are not materialized and are never
+// returned. The snippets are include-free like V1; the module-12 wrapper
+// supplies `#include "core/div_helper.h"` in the generated source.
+//
+// This is probe-only V2 simple-frame scope, not a complete 03 S2/S3: no
+// general guest memory/mem helpers, no locals, no alloca, no address-taken
+// args, no branches/calls/CFG, no 05 FramePlan.
+//
+// Failure semantics: on false *out is untouched (no partial snippets) and
+// *diagnostic is filled. Codes are the shared design 03 §5.1 spellings
+// (gen.decode_error, gen.form_unsupported, gen.undef_value_use,
+// gen.abi_missing, gen.layout_mismatch); phase is "emit".
+bool generate_v2_simple_frame_function(const age::engine::abi::FunctionEntry& entry,
+                                       std::span<const u8> code,
+                                       guest_ea code_base,
+                                       LeafCodegenResult* out,
+                                       Diagnostic* diagnostic);
+
 }  // namespace age::engine::codegen

@@ -188,6 +188,7 @@ enum class Op : u8 {
     And,
     Or,
     Xor,
+    Div,
     Cmp,
     Test,
 };
