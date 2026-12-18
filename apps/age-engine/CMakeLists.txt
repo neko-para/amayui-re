@@ -86,6 +86,7 @@ add_library(age_engine_gen STATIC
     src/codegen/abi_facts.cpp
     src/codegen/leaf_codegen.cpp
     src/codegen/straight_line_emitter.cpp
+    src/codegen/cfg_emitter.cpp
     src/codegen/cfg.cpp
     src/codegen/validator.cpp
     src/codegen/v2_fastcall_cfg.cpp

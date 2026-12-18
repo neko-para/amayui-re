@@ -17,6 +17,7 @@
 #include "codegen/classify.h"
 #include "codegen/decode.h"
 #include "codegen/emit_util.h"
+#include "codegen/cfg_emitter.h"
 #include "codegen/straight_line_emitter.h"
 #include "codegen/v2_fastcall_cfg.h"
 #include "codegen/v3_cfg.h"
@@ -2279,6 +2280,56 @@ bool validate_v3_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
     }
 }
 
+// Map the shared CFG emitter's structured failures back to the legacy V3
+// Diagnostic text. The emitter never sees this vocabulary.
+bool map_v3_cfg_emit_error(const FunctionEntry& entry,
+                           const CfgEmitError& error,
+                           Diagnostic* diagnostic) {
+    auto reject = [&](const char* code, const char* form, std::string reason) {
+        return fail(diagnostic,
+                    make_diagnostic(code, form, std::move(reason), entry.ea,
+                                    error.insn_ea, error.mnemonic));
+    };
+    switch (error.kind) {
+        case CfgEmitErrorKind::kCalleeSavedSaveUnsupported:
+            return reject(kDiagCodeFormUnsupported, "v3_save",
+                          "V3 push of callee-saved register has no save slot");
+        case CfgEmitErrorKind::kCalleeSavedRestoreUnsupported:
+            return reject(kDiagCodeFormUnsupported, "v3_restore",
+                          "V3 pop of callee-saved register has no save slot");
+        case CfgEmitErrorKind::kRetImmMismatch:
+            return reject(kDiagCodeLayoutMismatch, "v3_ret_imm",
+                          "ret immediate does not match ABI "
+                          "cleanup.ret_imm_bytes");
+        case CfgEmitErrorKind::kStructuralUnsupported:
+            return reject(kDiagCodeFormUnsupported, "v3_structure",
+                          "structural form is outside the V3 table");
+        case CfgEmitErrorKind::kRoleUnsupported:
+            return reject(kDiagCodeFormUnsupported, "v3_role",
+                          "instruction role is outside the V3 table");
+        case CfgEmitErrorKind::kStackArgUnmapped:
+            return reject(kDiagCodeLayoutMismatch, "v3_stack_arg",
+                          "stack-argument read does not map to a declared V3 "
+                          "ABI parameter");
+        case CfgEmitErrorKind::kOperandNotValueSource:
+            return reject(kDiagCodeFormUnsupported, "v3_source",
+                          "source operand is not a V3 value source");
+        case CfgEmitErrorKind::kMovSourceUnsupported:
+            return reject(kDiagCodeFormUnsupported, "v3_mov",
+                          "mov source is outside the V3 table");
+        case CfgEmitErrorKind::kJccConditionUnsupported:
+            return reject(kDiagCodeFormUnsupported, "v3_jcc",
+                          "jcc condition is outside the V3 table");
+        case CfgEmitErrorKind::kMovzxShape:
+        case CfgEmitErrorKind::kReturnKindUnsupported:
+        case CfgEmitErrorKind::kUnknownOp:
+        case CfgEmitErrorKind::kNone:
+        default:
+            return reject(kDiagCodeFormUnsupported, "v3_emit",
+                          "instruction form is outside the V3 emission table");
+    }
+}
+
 bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
                       guest_ea code_base, LeafCodegenResult* out,
                       Diagnostic* diagnostic) {
@@ -2382,52 +2433,14 @@ bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
         }
         return false;
     }
-    const FlagsMask kConditionFlags = kFlagCf | kFlagZf;
-
-    // Flags liveness over the CFG (CF/ZF only). live_after[i] is the set the
-    // next instructions consume before redefining, so only those bits are
-    // materialized at instruction i.
-    std::vector<FlagsMask> live_after(cfg.insns.size(), 0);
-    std::vector<FlagsMask> block_live_in(cfg.blocks.size(), 0);
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (std::size_t bi = 0; bi < cfg.blocks.size(); ++bi) {
-            FlagsMask live_out = 0;
-            for (std::size_t successor : cfg.blocks[bi].successors) {
-                live_out |= block_live_in[successor];
-            }
-            FlagsMask live = live_out & kConditionFlags;
-            for (auto it = cfg.blocks[bi].insn_indices.rbegin();
-                 it != cfg.blocks[bi].insn_indices.rend(); ++it) {
-                const std::size_t index = *it;
-                live_after[index] = live;
-                const FlagsFacts& flags = cfg.insns[index].facts.flags;
-                const FlagsMask written = flags.written & kConditionFlags;
-                const FlagsMask read = flags.read & kConditionFlags;
-                live = (read | (live & ~written)) & kConditionFlags;
-            }
-            if (live != block_live_in[bi]) {
-                block_live_in[bi] = live;
-                changed = true;
-            }
-        }
-    }
-    if ((block_live_in[cfg.entry_block] & kConditionFlags) != 0) {
+    CfgFlagsPlan flag_plan = analyze_cfg_flags(cfg);
+    if ((flag_plan.entry_live & kCfgMaterializableFlags) != 0) {
         return fail(diagnostic,
                     make_diagnostic(kDiagCodeUndefValueUse, "v3_entry_flags",
                                     "V3 CFG consumes CF/ZF before any definition "
                                     "on entry",
                                     entry.ea, std::nullopt, std::nullopt));
     }
-    bool cf_used = false;
-    bool zf_used = false;
-    for (FlagsMask live : live_after) {
-        cf_used = cf_used || ((live & kFlagCf) != 0);
-        zf_used = zf_used || ((live & kFlagZf) != 0);
-    }
-    cf_used = cf_used || ((block_live_in[cfg.entry_block] & kFlagCf) != 0);
-    zf_used = zf_used || ((block_live_in[cfg.entry_block] & kFlagZf) != 0);
 
     bool saved_esi = false;
     bool saved_edi = false;
@@ -2459,403 +2472,39 @@ bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
         age::engine::abi::host_signature_text(fn_name, host_signature);
     const std::string declaration = signature + ";";
 
-    auto reg_name = [](u8 index) -> std::string {
-        static constexpr const char* kNames[8] = {
-            "r_eax", "r_ecx", "r_edx", "r_ebx",
-            "r_esp", "r_ebp", "r_esi", "r_edi",
-        };
-        return index < 8 ? kNames[index] : "r_unknown";
+    CfgEmitterConfig emitter_config;
+    emitter_config.symbol = symbol;
+    emitter_config.declaration = declaration;
+    emitter_config.signature_text = signature;
+    emitter_config.header_lines = {
+        "// guest fn " + format_ea(entry.ea) +
+            " (probe-only V3 CFG leaf; host params from stack args; "
+            "guest memory reads via age::engine::mem::rd32/rd8; no guest "
+            "stack)",
+        "// Guest callee-saved ESI/EDI have no host register state: "
+        "they are function-local u32s initialized to 0; push saves "
+        "and pop restores the local, preserving the guest save/"
+        "restore without a guest stack. Both ret sites return r_eax.",
     };
-
-    std::string definition;
-    definition += "// guest fn " + format_ea(entry.ea) +
-                  " (probe-only V3 CFG leaf; host params from stack args; "
-                  "guest memory reads via age::engine::mem::rd32/rd8; no guest "
-                  "stack)\n";
-    definition += "// Guest callee-saved ESI/EDI have no host register state: "
-                  "they are function-local u32s initialized to 0; push saves "
-                  "and pop restores the local, preserving the guest save/"
-                  "restore without a guest stack. Both ret sites return r_eax.\n";
-    definition += signature + " {\n";
-    definition += "    u32 r_eax = 0u;\n";
-    definition += "    u32 r_ecx = 0u;\n";
-    definition += "    u32 r_edx = 0u;\n";
-    definition += "    u32 r_ebx = 0u;\n";
-    definition += "    u32 r_esi = 0u;\n";
-    definition += "    u32 r_edi = 0u;\n";
+    emitter_config.local_registers = {
+        static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),
+        static_cast<u8>(Gpr32::Edx), static_cast<u8>(Gpr32::Ebx),
+        static_cast<u8>(Gpr32::Esi), static_cast<u8>(Gpr32::Edi),
+    };
     if (saved_esi) {
-        definition += "    u32 saved_esi = 0u;\n";
+        emitter_config.saved_slot_registers.push_back(
+            static_cast<u8>(Gpr32::Esi));
     }
     if (saved_edi) {
-        definition += "    u32 saved_edi = 0u;\n";
+        emitter_config.saved_slot_registers.push_back(
+            static_cast<u8>(Gpr32::Edi));
     }
-    if (cf_used) {
-        definition += "    bool f_cf = false;\n";
+    CfgEmitter emitter(entry.abi, host_signature, cfg, flag_plan,
+                       std::move(emitter_config));
+    CfgEmitError emit_error;
+    if (!emitter.emit(out, &emit_error)) {
+        return map_v3_cfg_emit_error(entry, emit_error, diagnostic);
     }
-    if (zf_used) {
-        definition += "    bool f_zf = false;\n";
-    }
-
-    u32 next_temp = 0;
-    auto append_line = [&](std::string line) {
-        definition += "        ";
-        definition += line;
-        definition += "\n";
-    };
-    auto new_temp = [&](std::string expression) -> std::string {
-        const std::string name = "t" + std::to_string(next_temp++);
-        append_line("const u32 " + name + " = " + expression + ";");
-        return name;
-    };
-    auto label_for_ea = [](guest_ea ea) {
-        return "L_" + format_ea(ea).substr(2);
-    };
-    auto ea_expression = [&](const Operand& mem) -> std::string {
-        // The classifier already validated the [base+disp] shape and its
-        // signed 32-bit displacement. Read it directly here so both the
-        // 32-bit rd32 and the 8-bit rd8 source forms keep their displacement.
-        u32 disp = 0;
-        if (mem.mem.has_disp) {
-            disp = static_cast<u32>(static_cast<std::int32_t>(mem.mem.disp));
-        }
-        const std::string base_reg = reg_name(mem.mem.base.index);
-        if (disp == 0u) {
-            return base_reg;
-        }
-        return "(" + base_reg + " + " + format_u32_literal(disp) + ")";
-    };
-
-    bool saw_error = false;
-    Diagnostic error;
-    auto fail_insn = [&](const V3CfgInsn& insn_entry, const char* code_name,
-                         const char* form, std::string reason) {
-        error = make_diagnostic(
-            code_name, form, std::move(reason), entry.ea,
-            insn_entry.insn.ea,
-            insn_entry.insn.mnemonic.empty()
-                ? std::nullopt
-                : std::optional<std::string>(insn_entry.insn.mnemonic));
-        saw_error = true;
-    };
-
-    auto source_expression = [&](const V3CfgInsn& insn_entry,
-                                 const Operand& src,
-                                 std::string* value_out) -> bool {
-        if (src.kind == OperandKind::Reg) {
-            *value_out = reg_name(src.reg.index);
-            return true;
-        }
-        if (src.kind == OperandKind::Imm) {
-            *value_out = format_u32_literal(static_cast<u32>(src.imm));
-            return true;
-        }
-        if (src.kind == OperandKind::Mem &&
-            v2_memory_read_operand(src, nullptr)) {
-            *value_out = new_temp(
-                "age::engine::mem::rd32(base, " + ea_expression(src) + ")");
-            return true;
-        }
-        fail_insn(insn_entry, kDiagCodeFormUnsupported, "v3_source",
-                  "source operand is not a V3 value source");
-        return false;
-    };
-
-    for (std::size_t bi = 0; bi < cfg.blocks.size(); ++bi) {
-        const V3CfgBlock& block = cfg.blocks[bi];
-        definition += label_for_ea(block.begin) + ":\n{\n";
-        for (std::size_t index : block.insn_indices) {
-            if (saw_error) {
-                return fail(diagnostic, std::move(error));
-            }
-            const V3CfgInsn& insn_entry = cfg.insns[index];
-            const DecodedInsn& insn = insn_entry.insn;
-            const InsnFacts& insn_facts = insn_entry.facts;
-            const FlagsMask needed = live_after[index] & kConditionFlags;
-
-            if (insn_facts.role == InsnRole::Structural) {
-                switch (insn_facts.structure) {
-                    case StructuralKind::PushEbp:
-                    case StructuralKind::SetFrameBase:
-                    case StructuralKind::PopEbp:
-                        break;
-                    case StructuralKind::PushCalleeSaved: {
-                        const u8 reg = insn.operands[0].reg.index;
-                        if (reg == static_cast<u8>(Gpr32::Esi) && saved_esi) {
-                            append_line("saved_esi = r_esi;");
-                        } else if (reg == static_cast<u8>(Gpr32::Edi) &&
-                                   saved_edi) {
-                            append_line("saved_edi = r_edi;");
-                        } else {
-                            fail_insn(insn_entry, kDiagCodeFormUnsupported,
-                                      "v3_save",
-                                      "V3 push of callee-saved register has no "
-                                      "save slot");
-                            return fail(diagnostic, std::move(error));
-                        }
-                        break;
-                    }
-                    case StructuralKind::PopCalleeSaved: {
-                        const u8 reg = insn.operands[0].reg.index;
-                        if (reg == static_cast<u8>(Gpr32::Esi) && saved_esi) {
-                            append_line("r_esi = saved_esi;");
-                        } else if (reg == static_cast<u8>(Gpr32::Edi) &&
-                                   saved_edi) {
-                            append_line("r_edi = saved_edi;");
-                        } else {
-                            fail_insn(insn_entry, kDiagCodeFormUnsupported,
-                                      "v3_restore",
-                                      "V3 pop of callee-saved register has no "
-                                      "save slot");
-                            return fail(diagnostic, std::move(error));
-                        }
-                        break;
-                    }
-                    case StructuralKind::Ret:
-                    case StructuralKind::RetImm: {
-                        const u32 ret_imm =
-                            insn_facts.structure == StructuralKind::RetImm
-                                ? static_cast<u32>(insn.operands[0].imm &
-                                                   0xFFFFu)
-                                : 0u;
-                        if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
-                            fail_insn(insn_entry, kDiagCodeLayoutMismatch,
-                                      "v3_ret_imm",
-                                      "ret immediate does not match ABI "
-                                      "cleanup.ret_imm_bytes");
-                            return fail(diagnostic, std::move(error));
-                        }
-                        append_line("return r_eax;");
-                        break;
-                    }
-                    case StructuralKind::SubEspImm:
-                    case StructuralKind::RestoreStack:
-                    case StructuralKind::Leave:
-                    case StructuralKind::None:
-                    default:
-                        fail_insn(insn_entry, kDiagCodeFormUnsupported,
-                                  "v3_structure",
-                                  "structural form is outside the V3 table");
-                        return fail(diagnostic, std::move(error));
-                }
-                continue;
-            }
-
-            if (insn_facts.role != InsnRole::Direct) {
-                fail_insn(insn_entry, kDiagCodeFormUnsupported, "v3_role",
-                          "instruction role is outside the V3 table");
-                return fail(diagnostic, std::move(error));
-            }
-
-            if (insn.op == Op::Nop) {
-                continue;
-            }
-
-            if (insn.op == Op::Mov) {
-                const Operand& dst = insn.operands[0];
-                const Operand& src = insn.operands[1];
-                if (src.kind == OperandKind::Mem &&
-                    v2_simple_frame_arg_slot(src, nullptr)) {
-                    u32 disp = 0;
-                    v2_simple_frame_arg_slot(src, &disp);
-                    const std::optional<std::size_t> param =
-                        param_for_disp(disp);
-                    if (!param.has_value()) {
-                        fail_insn(insn_entry, kDiagCodeLayoutMismatch,
-                                  "v3_stack_arg",
-                                  "stack-argument read does not map to a "
-                                  "declared V3 ABI parameter");
-                        return fail(diagnostic, std::move(error));
-                    }
-                    append_line(reg_name(dst.reg.index) + " = " +
-                                host_signature.params[1 + *param].name + ";");
-                } else if (src.kind == OperandKind::Mem &&
-                           v2_memory_read_operand(src, nullptr)) {
-                    append_line(reg_name(dst.reg.index) +
-                                " = age::engine::mem::rd32(base, " +
-                                ea_expression(src) + ");");
-                } else if (src.kind == OperandKind::Reg) {
-                    append_line(reg_name(dst.reg.index) + " = " +
-                                reg_name(src.reg.index) + ";");
-                } else if (src.kind == OperandKind::Imm) {
-                    append_line(reg_name(dst.reg.index) + " = " +
-                                format_u32_literal(static_cast<u32>(src.imm)) +
-                                ";");
-                } else {
-                    fail_insn(insn_entry, kDiagCodeFormUnsupported, "v3_mov",
-                              "mov source is outside the V3 table");
-                    return fail(diagnostic, std::move(error));
-                }
-                continue;
-            }
-
-            if (insn.op == Op::Movzx) {
-                const Operand& dst = insn.operands[0];
-                const Operand& src = insn.operands[1];
-                append_line(reg_name(dst.reg.index) +
-                            " = static_cast<u32>(age::engine::mem::rd8(base, " +
-                            ea_expression(src) + "));");
-                continue;
-            }
-
-            if (insn.op == Op::Sar) {
-                const u8 dst_index = insn.operands[0].reg.index;
-                const std::string dst = reg_name(dst_index);
-                const u32 count =
-                    static_cast<u32>(insn.operands[1].imm) & 0x1Fu;
-                if (count == 0u) {
-                    continue;
-                }
-                const std::string count_text = std::to_string(count);
-                const std::string shift_text =
-                    std::to_string(32u - count);
-                const std::string sar_expression =
-                    "((" + dst + " >> 31) != 0u ? ((" + dst + " >> " +
-                    count_text + ") | (0xffffffffu << " + shift_text +
-                    ")) : (" + dst + " >> " + count_text + "))";
-                if (needed == 0u) {
-                    // Preserve the original dead-flags emission (no extra
-                    // temporary) when no CF/ZF consumer exists.
-                    append_line(dst + " = " + sar_expression + ";");
-                    continue;
-                }
-                const std::string result = new_temp(sar_expression);
-                if ((needed & kFlagCf) != 0 && cf_used) {
-                    append_line("f_cf = (((" + dst + " >> " +
-                                std::to_string(count - 1) +
-                                ") & 1u) != 0u);");
-                }
-                if ((needed & kFlagZf) != 0 && zf_used) {
-                    append_line("f_zf = (" + result + " == 0u);");
-                }
-                append_line(dst + " = " + result + ";");
-                continue;
-            }
-
-            if (insn.op == Op::Add || insn.op == Op::Sub ||
-                insn.op == Op::And || insn.op == Op::Or ||
-                insn.op == Op::Xor || insn.op == Op::Cmp ||
-                insn.op == Op::Test) {
-                const Operand& dst_op = insn.operands[0];
-                const Operand& src_op = insn.operands[1];
-                const bool compare_only =
-                    insn.op == Op::Cmp || insn.op == Op::Test;
-                const bool zeroing = !compare_only &&
-                                     is_zeroing_idiom(insn, dst_op, src_op);
-                const std::string dst = reg_name(dst_op.reg.index);
-
-                if (compare_only) {
-                    std::string rhs;
-                    if (!source_expression(insn_entry, src_op, &rhs)) {
-                        return fail(diagnostic, std::move(error));
-                    }
-                    if (insn.op == Op::Cmp) {
-                        if ((needed & kFlagCf) != 0 && cf_used) {
-                            append_line("f_cf = (" + dst + " < " + rhs +
-                                        ");");
-                        }
-                        if ((needed & kFlagZf) != 0 && zf_used) {
-                            append_line("f_zf = (" + dst + " == " + rhs +
-                                        ");");
-                        }
-                    } else {
-                        if ((needed & kFlagCf) != 0 && cf_used) {
-                            append_line("f_cf = false;");
-                        }
-                        if ((needed & kFlagZf) != 0 && zf_used) {
-                            append_line("f_zf = ((" + dst + " & " + rhs +
-                                        ") == 0u);");
-                        }
-                    }
-                    continue;
-                }
-
-                if (zeroing) {
-                    append_line(dst + " = 0u;");
-                    if ((needed & kFlagCf) != 0 && cf_used) {
-                        append_line("f_cf = false;");
-                    }
-                    if ((needed & kFlagZf) != 0 && zf_used) {
-                        append_line("f_zf = true;");
-                    }
-                    continue;
-                }
-
-                std::string rhs;
-                if (!source_expression(insn_entry, src_op, &rhs)) {
-                    return fail(diagnostic, std::move(error));
-                }
-                const char* op_text = "+";
-                switch (insn.op) {
-                    case Op::Add: op_text = "+"; break;
-                    case Op::Sub: op_text = "-"; break;
-                    case Op::And: op_text = "&"; break;
-                    case Op::Or: op_text = "|"; break;
-                    case Op::Xor: op_text = "^"; break;
-                    default: break;
-                }
-                if (needed == 0u) {
-                    append_line(dst + " = (" + dst + " " + op_text + " " +
-                                rhs + ");");
-                } else {
-                    const std::string result = new_temp(
-                        "(" + dst + " " + op_text + " " + rhs + ")");
-                    if ((needed & kFlagCf) != 0 && cf_used) {
-                        if (insn.op == Op::Add) {
-                            append_line("f_cf = (" + result + " < " + dst +
-                                        ");");
-                        } else if (insn.op == Op::Sub) {
-                            append_line("f_cf = (" + dst + " < " + rhs +
-                                        ");");
-                        } else {
-                            append_line("f_cf = false;");
-                        }
-                    }
-                    if ((needed & kFlagZf) != 0 && zf_used) {
-                        append_line("f_zf = (" + result + " == 0u);");
-                    }
-                    append_line(dst + " = " + result + ";");
-                }
-                continue;
-            }
-
-            if (insn.op == Op::Jmp) {
-                append_line("goto " +
-                            label_for_ea(insn.branch_target.value_or(0)) + ";");
-                continue;
-            }
-            if (insn.op == Op::Jcc) {
-                std::string condition;
-                switch (insn.cond) {
-                    case Cond::B: condition = "f_cf"; break;
-                    case Cond::Ae: condition = "!f_cf"; break;
-                    case Cond::E: condition = "f_zf"; break;
-                    case Cond::Ne: condition = "!f_zf"; break;
-                    case Cond::Be: condition = "(f_cf || f_zf)"; break;
-                    case Cond::A: condition = "(!f_cf && !f_zf)"; break;
-                    default:
-                        fail_insn(insn_entry, kDiagCodeFormUnsupported,
-                                  "v3_jcc",
-                                  "jcc condition is outside the V3 table");
-                        return fail(diagnostic, std::move(error));
-                }
-                append_line("if (" + condition + ") goto " +
-                            label_for_ea(insn.branch_target.value_or(0)) + ";");
-                continue;
-            }
-
-            fail_insn(insn_entry, kDiagCodeFormUnsupported, "v3_emit",
-                      "instruction form is outside the V3 emission table");
-            return fail(diagnostic, std::move(error));
-        }
-        definition += "}\n";
-    }
-    definition += "}";
-
-    LeafCodegenResult result;
-    result.symbol = symbol;
-    result.declaration = declaration;
-    result.definition = std::move(definition);
-    *out = std::move(result);
     return true;
 }
 
@@ -4166,6 +3815,53 @@ bool validate_v2_fastcall_abi(const FunctionEntry& entry,
 
 }  // namespace
 
+namespace {
+
+// Map the shared CFG emitter's structured failures back to the legacy V2
+// fastcall Diagnostic text. The emitter never sees this vocabulary.
+bool map_v2_fastcall_cfg_emit_error(const FunctionEntry& entry,
+                                    const CfgEmitError& error,
+                                    Diagnostic* diagnostic) {
+    auto reject = [&](const char* code, const char* form, std::string reason) {
+        return fail(diagnostic,
+                    make_diagnostic(code, form, std::move(reason), entry.ea,
+                                    error.insn_ea, error.mnemonic));
+    };
+    switch (error.kind) {
+        case CfgEmitErrorKind::kStructuralUnsupported:
+        case CfgEmitErrorKind::kCalleeSavedSaveUnsupported:
+        case CfgEmitErrorKind::kCalleeSavedRestoreUnsupported:
+            return reject(kDiagCodeFormUnsupported, "v2_fastcall_structure",
+                          "structural form is outside the frameless V2 "
+                          "fastcall table");
+        case CfgEmitErrorKind::kRoleUnsupported:
+            return reject(kDiagCodeFormUnsupported, "v2_fastcall_role",
+                          "instruction role is outside the V2 fastcall table");
+        case CfgEmitErrorKind::kRetImmMismatch:
+            return reject(kDiagCodeLayoutMismatch, "v2_fastcall_ret_imm",
+                          "ret immediate does not match ABI "
+                          "cleanup.ret_imm_bytes");
+        case CfgEmitErrorKind::kOperandNotValueSource:
+        case CfgEmitErrorKind::kMovSourceUnsupported:
+        case CfgEmitErrorKind::kStackArgUnmapped:
+            return reject(kDiagCodeFormUnsupported, "v2_fastcall_source",
+                          "source operand is not a V2 fastcall value source");
+        case CfgEmitErrorKind::kJccConditionUnsupported:
+            return reject(kDiagCodeFormUnsupported, "v2_fastcall_jcc",
+                          "jcc condition is outside the V2 fastcall table");
+        case CfgEmitErrorKind::kMovzxShape:
+        case CfgEmitErrorKind::kReturnKindUnsupported:
+        case CfgEmitErrorKind::kUnknownOp:
+        case CfgEmitErrorKind::kNone:
+        default:
+            return reject(kDiagCodeFormUnsupported, "v2_fastcall_emit",
+                          "instruction form is outside the V2 fastcall "
+                          "emission table");
+    }
+}
+
+}  // namespace
+
 bool generate_v2_fastcall_function(const FunctionEntry& entry,
                                    std::span<const u8> code, guest_ea code_base,
                                    LeafCodegenResult* out,
@@ -4255,38 +3951,8 @@ bool generate_v2_fastcall_function(const FunctionEntry& entry,
         }
         return false;
     }
-    const FlagsMask kConditionFlags = kFlagCf | kFlagZf;
-
-    // Flags liveness over the CFG (CF/ZF only). live_after[i] is the set the
-    // next instructions consume before redefining, so only those bits are
-    // materialized at instruction i.
-    std::vector<FlagsMask> live_after(cfg.insns.size(), 0);
-    std::vector<FlagsMask> block_live_in(cfg.blocks.size(), 0);
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (std::size_t bi = 0; bi < cfg.blocks.size(); ++bi) {
-            FlagsMask live_out = 0;
-            for (std::size_t successor : cfg.blocks[bi].successors) {
-                live_out |= block_live_in[successor];
-            }
-            FlagsMask live = live_out & kConditionFlags;
-            for (auto it = cfg.blocks[bi].insn_indices.rbegin();
-                 it != cfg.blocks[bi].insn_indices.rend(); ++it) {
-                const std::size_t index = *it;
-                live_after[index] = live;
-                const FlagsFacts& flags = cfg.insns[index].facts.flags;
-                const FlagsMask written = flags.written & kConditionFlags;
-                const FlagsMask read = flags.read & kConditionFlags;
-                live = (read | (live & ~written)) & kConditionFlags;
-            }
-            if (live != block_live_in[bi]) {
-                block_live_in[bi] = live;
-                changed = true;
-            }
-        }
-    }
-    if ((block_live_in[cfg.entry_block] & kConditionFlags) != 0) {
+    CfgFlagsPlan flag_plan = analyze_cfg_flags(cfg);
+    if ((flag_plan.entry_live & kCfgMaterializableFlags) != 0) {
         return fail(diagnostic,
                     make_diagnostic(kDiagCodeUndefValueUse,
                                     "v2_fastcall_entry_flags",
@@ -4294,14 +3960,6 @@ bool generate_v2_fastcall_function(const FunctionEntry& entry,
                                     "definition on entry",
                                     entry.ea, std::nullopt, std::nullopt));
     }
-    bool cf_used = false;
-    bool zf_used = false;
-    for (FlagsMask live : live_after) {
-        cf_used = cf_used || ((live & kFlagCf) != 0);
-        zf_used = zf_used || ((live & kFlagZf) != 0);
-    }
-    cf_used = cf_used || ((block_live_in[cfg.entry_block] & kFlagCf) != 0);
-    zf_used = zf_used || ((block_live_in[cfg.entry_block] & kFlagZf) != 0);
 
     const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
                                 "_" + format_ea(entry.ea).substr(2);
@@ -4337,307 +3995,38 @@ bool generate_v2_fastcall_function(const FunctionEntry& entry,
         age::engine::abi::host_signature_text(fn_name, host_signature);
     const std::string declaration = signature + ";";
 
-    auto reg_name = [](u8 index) -> std::string {
-        static constexpr const char* kNames[8] = {
-            "r_eax", "r_ecx", "r_edx", "r_ebx",
-            "r_esp", "r_ebp", "r_esi", "r_edi",
-        };
-        return index < 8 ? kNames[index] : "r_unknown";
+    CfgEmitterConfig emitter_config;
+    emitter_config.symbol = symbol;
+    emitter_config.declaration = declaration;
+    emitter_config.signature_text = signature;
+    emitter_config.header_lines = {
+        "// guest fn " + format_ea(entry.ea) +
+            " (probe-only V2 single-ECX frameless CFG leaf; one Register "
+            "ECX parameter a0; probe-only equivalence class for a "
+            "single-argument fastcall and a zero-stack thiscall; no EBP "
+            "frame/guest stack; CFG labels/goto; flags materialized only "
+            "when live)",
+        "// Guest EAX/ECX/EDX have no host register state: they are "
+        "function-local u32s. ECX is initialized from the host "
+        "parameter a0 (the single Register ECX parameter; this "
+        "probe-only equivalence shape does not classify fastcall vs "
+        "thiscall and claims no call-site/method-slot classification); "
+        "EAX/EDX start at 0. No guest stack, EBP/ESP "
+        "state, global base, host pointer, memory helper or call is "
+        "emitted; base is unused by this memory-free target. ZF/CF "
+        "are computed with x86 logical-shift/flag semantics where "
+        "the CFG consumes them. The return is the EAX u32.",
     };
-
-    std::string definition;
-    definition += "// guest fn " + format_ea(entry.ea) +
-                  " (probe-only V2 single-ECX frameless CFG leaf; one Register "
-                  "ECX parameter a0; probe-only equivalence class for a "
-                  "single-argument fastcall and a zero-stack thiscall; no EBP "
-                  "frame/guest stack; CFG labels/goto; flags materialized only "
-                  "when live)\n";
-    definition += "// Guest EAX/ECX/EDX have no host register state: they are "
-                  "function-local u32s. ECX is initialized from the host "
-                  "parameter a0 (the single Register ECX parameter; this "
-                  "probe-only equivalence shape does not classify fastcall vs "
-                  "thiscall and claims no call-site/method-slot classification); "
-                  "EAX/EDX start at 0. No guest stack, EBP/ESP "
-                  "state, global base, host pointer, memory helper or call is "
-                  "emitted; base is unused by this memory-free target. ZF/CF "
-                  "are computed with x86 logical-shift/flag semantics where "
-                  "the CFG consumes them. The return is the EAX u32.\n";
-    definition += signature + " {\n";
-    definition += "    u32 r_eax = 0u;\n";
-    definition += "    u32 r_ecx = " + ecx_host_arg + ";\n";
-    definition += "    u32 r_edx = 0u;\n";
-    if (cf_used) {
-        definition += "    bool f_cf = false;\n";
+    emitter_config.local_registers = {
+        static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),
+        static_cast<u8>(Gpr32::Edx),
+    };
+    CfgEmitter emitter(entry.abi, host_signature, cfg, flag_plan,
+                       std::move(emitter_config));
+    CfgEmitError emit_error;
+    if (!emitter.emit(out, &emit_error)) {
+        return map_v2_fastcall_cfg_emit_error(entry, emit_error, diagnostic);
     }
-    if (zf_used) {
-        definition += "    bool f_zf = false;\n";
-    }
-
-    u32 next_temp = 0;
-    auto append_line = [&](std::string line) {
-        definition += "        ";
-        definition += line;
-        definition += "\n";
-    };
-    auto new_temp = [&](std::string expression) -> std::string {
-        const std::string name = "t" + std::to_string(next_temp++);
-        append_line("const u32 " + name + " = " + expression + ";");
-        return name;
-    };
-    auto label_for_ea = [](guest_ea ea) {
-        return "L_" + format_ea(ea).substr(2);
-    };
-
-    bool saw_error = false;
-    Diagnostic error;
-    auto fail_insn = [&](const V3CfgInsn& insn_entry, const char* code_name,
-                         const char* form, std::string reason) {
-        error = make_diagnostic(
-            code_name, form, std::move(reason), entry.ea,
-            insn_entry.insn.ea,
-            insn_entry.insn.mnemonic.empty()
-                ? std::nullopt
-                : std::optional<std::string>(insn_entry.insn.mnemonic));
-        saw_error = true;
-    };
-
-    auto source_expression = [&](const V3CfgInsn& insn_entry,
-                                 const Operand& src,
-                                 std::string* value_out) -> bool {
-        if (src.kind == OperandKind::Reg) {
-            *value_out = reg_name(src.reg.index);
-            return true;
-        }
-        if (src.kind == OperandKind::Imm) {
-            *value_out = format_u32_literal(static_cast<u32>(src.imm));
-            return true;
-        }
-        fail_insn(insn_entry, kDiagCodeFormUnsupported, "v2_fastcall_source",
-                  "source operand is not a V2 fastcall value source");
-        return false;
-    };
-
-    for (std::size_t bi = 0; bi < cfg.blocks.size(); ++bi) {
-        const V3CfgBlock& block = cfg.blocks[bi];
-        definition += label_for_ea(block.begin) + ":\n{\n";
-        for (std::size_t index : block.insn_indices) {
-            if (saw_error) {
-                return fail(diagnostic, std::move(error));
-            }
-            const V3CfgInsn& insn_entry = cfg.insns[index];
-            const DecodedInsn& insn = insn_entry.insn;
-            const InsnFacts& insn_facts = insn_entry.facts;
-            const FlagsMask needed = live_after[index] & kConditionFlags;
-
-            if (insn_facts.role == InsnRole::Structural) {
-                switch (insn_facts.structure) {
-                    case StructuralKind::Ret:
-                    case StructuralKind::RetImm: {
-                        const u32 ret_imm =
-                            insn_facts.structure == StructuralKind::RetImm
-                                ? static_cast<u32>(insn.operands[0].imm &
-                                                   0xFFFFu)
-                                : 0u;
-                        if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
-                            fail_insn(insn_entry, kDiagCodeLayoutMismatch,
-                                      "v2_fastcall_ret_imm",
-                                      "ret immediate does not match ABI "
-                                      "cleanup.ret_imm_bytes");
-                            return fail(diagnostic, std::move(error));
-                        }
-                        append_line("return r_eax;");
-                        break;
-                    }
-                    case StructuralKind::PushEbp:
-                    case StructuralKind::SetFrameBase:
-                    case StructuralKind::PopEbp:
-                    case StructuralKind::PushCalleeSaved:
-                    case StructuralKind::PopCalleeSaved:
-                    case StructuralKind::SubEspImm:
-                    case StructuralKind::RestoreStack:
-                    case StructuralKind::Leave:
-                    case StructuralKind::None:
-                    default:
-                        fail_insn(insn_entry, kDiagCodeFormUnsupported,
-                                  "v2_fastcall_structure",
-                                  "structural form is outside the frameless V2 "
-                                  "fastcall table");
-                        return fail(diagnostic, std::move(error));
-                }
-                continue;
-            }
-
-            if (insn_facts.role != InsnRole::Direct) {
-                fail_insn(insn_entry, kDiagCodeFormUnsupported,
-                          "v2_fastcall_role",
-                          "instruction role is outside the V2 fastcall table");
-                return fail(diagnostic, std::move(error));
-            }
-
-            if (insn.op == Op::Nop) {
-                continue;
-            }
-
-            if (insn.op == Op::Mov) {
-                const Operand& dst = insn.operands[0];
-                const Operand& src = insn.operands[1];
-                std::string rhs;
-                if (!source_expression(insn_entry, src, &rhs)) {
-                    return fail(diagnostic, std::move(error));
-                }
-                append_line(reg_name(dst.reg.index) + " = " + rhs + ";");
-                continue;
-            }
-
-            if (insn.op == Op::Xor) {
-                const Operand& dst = insn.operands[0];
-                const std::string dst_name = reg_name(dst.reg.index);
-                append_line(dst_name + " = 0u;");
-                if ((needed & kFlagCf) != 0 && cf_used) {
-                    append_line("f_cf = false;");
-                }
-                if ((needed & kFlagZf) != 0 && zf_used) {
-                    append_line("f_zf = true;");
-                }
-                continue;
-            }
-
-            if (insn.op == Op::Test) {
-                const Operand& dst = insn.operands[0];
-                const Operand& src = insn.operands[1];
-                std::string rhs;
-                if (!source_expression(insn_entry, src, &rhs)) {
-                    return fail(diagnostic, std::move(error));
-                }
-                const std::string lhs = reg_name(dst.reg.index);
-                if ((needed & kFlagCf) != 0 && cf_used) {
-                    append_line("f_cf = false;");
-                }
-                if ((needed & kFlagZf) != 0 && zf_used) {
-                    append_line("f_zf = ((" + lhs + " & " + rhs +
-                                ") == 0u);");
-                }
-                continue;
-            }
-
-            if (insn.op == Op::And || insn.op == Op::Add) {
-                const Operand& dst_op = insn.operands[0];
-                const Operand& src_op = insn.operands[1];
-                const std::string dst = reg_name(dst_op.reg.index);
-                std::string rhs;
-                if (!source_expression(insn_entry, src_op, &rhs)) {
-                    return fail(diagnostic, std::move(error));
-                }
-                const char* op_text = insn.op == Op::And ? "&" : "+";
-                if (needed == 0u) {
-                    append_line(dst + " = (" + dst + " " + op_text + " " +
-                                rhs + ");");
-                } else {
-                    const std::string result = new_temp(
-                        "(" + dst + " " + op_text + " " + rhs + ")");
-                    if ((needed & kFlagCf) != 0 && cf_used) {
-                        if (insn.op == Op::Add) {
-                            append_line("f_cf = (" + result + " < " + dst +
-                                        ");");
-                        } else {
-                            append_line("f_cf = false;");
-                        }
-                    }
-                    if ((needed & kFlagZf) != 0 && zf_used) {
-                        append_line("f_zf = (" + result + " == 0u);");
-                    }
-                    append_line(dst + " = " + result + ";");
-                }
-                continue;
-            }
-
-            if (insn.op == Op::Inc) {
-                const Operand& dst_op = insn.operands[0];
-                const std::string dst = reg_name(dst_op.reg.index);
-                // INC is u32 + 1 with wraparound. It defines ZF but leaves CF
-                // unchanged, so only live ZF is materialized here; f_cf is
-                // never touched by INC.
-                if ((needed & kFlagZf) != 0 && zf_used) {
-                    const std::string result =
-                        new_temp("(" + dst + " + 1u)");
-                    append_line("f_zf = (" + result + " == 0u);");
-                    append_line(dst + " = " + result + ";");
-                } else {
-                    append_line(dst + " = (" + dst + " + 1u);");
-                }
-                continue;
-            }
-
-            if (insn.op == Op::Shr) {
-                const u8 dst_index = insn.operands[0].reg.index;
-                const std::string dst = reg_name(dst_index);
-                const u32 count =
-                    static_cast<u32>(insn.operands[1].imm) & 0x1Fu;
-                if (count == 0u) {
-                    // SHR with count 0 leaves the register and flags
-                    // unchanged; the classifier records no written flags.
-                    continue;
-                }
-                const std::string count_text = std::to_string(count);
-                const std::string shr_expression =
-                    "(" + dst + " >> " + count_text + ")";
-                if (needed == 0u) {
-                    append_line(dst + " = " + shr_expression + ";");
-                    continue;
-                }
-                const std::string result = new_temp(shr_expression);
-                if ((needed & kFlagCf) != 0 && cf_used) {
-                    append_line("f_cf = (((" + dst + " >> " +
-                                std::to_string(count - 1) +
-                                ") & 1u) != 0u);");
-                }
-                if ((needed & kFlagZf) != 0 && zf_used) {
-                    append_line("f_zf = (" + result + " == 0u);");
-                }
-                append_line(dst + " = " + result + ";");
-                continue;
-            }
-
-            if (insn.op == Op::Jmp) {
-                append_line("goto " +
-                            label_for_ea(insn.branch_target.value_or(0)) + ";");
-                continue;
-            }
-            if (insn.op == Op::Jcc) {
-                std::string condition;
-                switch (insn.cond) {
-                    case Cond::B: condition = "f_cf"; break;
-                    case Cond::Ae: condition = "!f_cf"; break;
-                    case Cond::E: condition = "f_zf"; break;
-                    case Cond::Ne: condition = "!f_zf"; break;
-                    case Cond::Be: condition = "(f_cf || f_zf)"; break;
-                    case Cond::A: condition = "(!f_cf && !f_zf)"; break;
-                    default:
-                        fail_insn(insn_entry, kDiagCodeFormUnsupported,
-                                  "v2_fastcall_jcc",
-                                  "jcc condition is outside the V2 fastcall "
-                                  "table");
-                        return fail(diagnostic, std::move(error));
-                }
-                append_line("if (" + condition + ") goto " +
-                            label_for_ea(insn.branch_target.value_or(0)) + ";");
-                continue;
-            }
-
-            fail_insn(insn_entry, kDiagCodeFormUnsupported, "v2_fastcall_emit",
-                      "instruction form is outside the V2 fastcall emission "
-                      "table");
-            return fail(diagnostic, std::move(error));
-        }
-        definition += "}\n";
-    }
-    definition += "}";
-
-    LeafCodegenResult result;
-    result.symbol = symbol;
-    result.declaration = declaration;
-    result.definition = std::move(definition);
-    *out = std::move(result);
     return true;
 }
 
