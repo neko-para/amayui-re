@@ -77,6 +77,11 @@ endif()
 # Internal shared core library. Source lists are explicit (no file(GLOB ...)).
 add_library(age_engine_core STATIC
     src/core/version.cpp
+    src/loader/pe_image.cpp
+    src/loader/module_roots.cpp
+    src/loader/image_map.cpp
+    src/loader/product_load.cpp
+    src/loader/sha256.cpp
     src/memory/arena.cpp
     src/memory/va_manager.cpp
     src/threads/stack_desc.cpp
@@ -95,17 +100,13 @@ target_compile_definitions(age_engine_core PRIVATE
     AGE_ENGINE_VERSION="${PROJECT_VERSION}"
 )
 
-# Build-time/generation static library (design 01 L0a/L1; plan §1.3 B0).
-# Product targets must not link this library; it is for analysis/read-out
-# phases and probes only. It links age_engine_core PRIVATE because the 01 L1
-# fixed-base image mapping writes through the 04 Arena (S1 reserveRegion /
-# commit / protect). The product still links only age_engine_core. Explicit
-# source list, no file(GLOB ...).
+# Build-time/generation static library (plan §1.3 B0). Product targets must not
+# link this library; it is for analysis/read-out phases and probes only. The
+# 01 L0a/L0b/L1 loader primitives and the product image-load path now live in
+# age_engine_core (the product still links only age_engine_core); this library
+# consumes them through its PRIVATE link to age_engine_core. Explicit source
+# list, no file(GLOB ...).
 add_library(age_engine_gen STATIC
-    src/loader/pe_image.cpp
-    src/loader/module_roots.cpp
-    src/loader/image_map.cpp
-    src/loader/sha256.cpp
     src/abi/function_table.cpp
     src/abi/abi_inference.cpp
     src/abi/abi_lowering.cpp
@@ -324,6 +325,18 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
         PRIVATE age_engine_gen age_engine_core
     )
     set_target_properties(age_engine_image_map_real_probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    # Module 01 product image-load probe (read/parse -> fixed-base map ->
+    # Entry/Export roots through the product core library only). Asset-gated
+    # like the other real-AGE probes; no guest entry/WinMain execution, no 02
+    # registration, no 03 codegen, no IAT/AGERC.
+    add_executable(age_engine_product_load_probe
+        tests/product_load_probe.cpp
+    )
+    target_link_libraries(age_engine_product_load_probe PRIVATE age_engine_core)
+    set_target_properties(age_engine_product_load_probe PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 endif()
@@ -1430,6 +1443,9 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-v5-real-thiscall-search COMMAND $<TARGET_FILE:age_engine_v5_real_thiscall_search_probe>)
     add_test(NAME age-engine-image-map-real
              COMMAND $<TARGET_FILE:age_engine_image_map_real_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}")
+    add_test(NAME age-engine-01-product-load
+             COMMAND $<TARGET_FILE:age_engine_product_load_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     # Module 02 S2 direct call/jmp root discovery (probe-only, linear decode).
     # Asset-gated like the other real-AGE probes; synthetic fixture coverage
