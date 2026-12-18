@@ -3268,6 +3268,45 @@ void test_v2_fastcall_inference() {
         CHECK(two_stack_this_abi_id != abi::kUnknownAbi);
         CHECK(stdcall_abi_id != abi::kUnknownAbi);
     }
+
+    // Positive: the 12-byte bit-length target with `inc eax` infers the same
+    // single-ECX parameter shape; its writes are the facts' EAX+ECX (the
+    // target does not touch EDX), and is_this=false/this_unused=false hold.
+    {
+        const std::initializer_list<u8> bitlength = {
+            0x33, 0xC0, 0x85, 0xC9, 0x74, 0x05, 0x40,
+            0xD1, 0xE9, 0x75, 0xFB, 0xC3,
+        };
+        const codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall bit-length target", bitlength);
+        CHECK(facts.entry_live_in == abi::RegSet::of(abi::Reg::ECX));
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX)));
+        CHECK(facts.flags_read == codegen::kFlagZf);
+        const abi::GuestAbi inferred =
+            infer_v2_fastcall_ok("V2 fastcall bit-length target", facts);
+        CHECK(!inferred.this_unused);
+        CHECK(inferred.this_loc.kind == abi::Location::Kind::None);
+        CHECK(inferred.params_count == 1);
+        CHECK(inferred.params.size() == 1);
+        if (inferred.params.size() == 1) {
+            const abi::GuestParam& p = inferred.params[0];
+            CHECK(p.index == 0);
+            CHECK(p.cls == abi::AbiClass::I32);
+            CHECK(p.size == 4);
+            CHECK(!p.is_this);
+            CHECK(p.loc.kind == abi::Location::Kind::Reg);
+            CHECK(p.loc.reg == abi::Reg::ECX);
+            CHECK(p.loc.reg_width == 32);
+            CHECK(p.loc.size == 4);
+        }
+        CHECK(inferred.ret.kind == abi::RetKind::I32);
+        CHECK(inferred.ret.regs == abi::RegSet::of(abi::Reg::EAX));
+        CHECK(inferred.cleanup.owner == abi::CleanupOwner::Caller);
+        CHECK(inferred.cleanup.ret_imm_bytes == 0);
+        CHECK(inferred.writes ==
+              (abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX)));
+    }
     {
         codegen::AbiFacts facts =
             analyze_v2_fastcall_ok("V2 fastcall baseline", target);

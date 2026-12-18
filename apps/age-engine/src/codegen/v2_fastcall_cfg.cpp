@@ -546,6 +546,24 @@ bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
                 state.flags_defined |= facts.flags.written & kConditionFlags;
                 continue;
             }
+            if (insn.op == Op::Inc) {
+                const Operand& dst = insn.operands[0];
+                u8 dst_index = 0;
+                if (!is_fastcall_writable_gpr32(dst, &dst_index)) {
+                    return fail_state(entry, kDiagCodeFormUnsupported,
+                                      "inc destination is not a V2 fastcall "
+                                      "writable GPR");
+                }
+                if (!read_gpr(entry, dst_index) ||
+                    !write_gpr(entry, dst_index)) {
+                    return std::nullopt;
+                }
+                // INC leaves CF unchanged; its written mask excludes CF so a
+                // CF read after INC still requires an earlier CF definition,
+                // while ZF (and the others) are must-defined.
+                state.flags_defined |= facts.flags.written & kConditionFlags;
+                continue;
+            }
             if (insn.op == Op::And || insn.op == Op::Add) {
                 const Operand& dst = insn.operands[0];
                 const Operand& src = insn.operands[1];
@@ -712,7 +730,7 @@ bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
             continue;
         }
         if (insn.op == Op::Mov || insn.op == Op::Xor || insn.op == Op::And ||
-            insn.op == Op::Add ||
+            insn.op == Op::Add || insn.op == Op::Inc ||
             (insn.op == Op::Shr &&
              (static_cast<u32>(insn.operands[1].imm) & 0x1Fu) != 0u)) {
             const Operand& dst = insn.operands[0];

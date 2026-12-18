@@ -161,7 +161,7 @@ enum class AbiFactsScope : u8 {
     // one incoming ECX register value is the single Register ECX parameter
     // (entry_live_in == {ECX}); it is used as a typed value and may be
     // modified by the loop body. Accepted value/flag forms are 32-bit
-    // EAX/ECX/EDX mov/test/and/add/shr, the zeroing idiom xor r,r, direct
+    // EAX/ECX/EDX mov/test/and/add/inc/shr, the zeroing idiom xor r,r, direct
     // in-function jmp/jcc with CF/ZF conditions, nop and ret. This scope's
     // facts are frameless: stack_base_model == NoStackAccess and
     // frame_unknown == false (not an EBP frame). It records CFG blocks/branches
@@ -673,7 +673,8 @@ bool analyze_v2_this_facts(std::span<const u8> code, guest_ea code_base,
 // ESP/EBP operands, no stack arguments, no guest memory, no calls/FP/SSE/MMX/
 // prefixes/EH and no callee-saved registers. Accepted forms are 32-bit
 // EAX/ECX/EDX mov r32,r32 / mov r32,imm32, zeroing xor r,r, test/and/add
-// r32,r32/imm, shr r32,imm8 (x86 0x1F count mask; a zero masked count leaves
+// r32,r32/imm, inc r32 (PF/AF/ZF/SF/OF written, CF unchanged),
+// shr r32,imm8 (x86 0x1F count mask; a zero masked count leaves
 // flags unchanged), direct in-function jmp/jcc for CF/ZF conditions
 // B/Ae/E/Ne/Be/A, nop, and ret/ret imm16. ECX is the sole Register ECX
 // parameter (entry_live_in == {ECX}) and is a typed value; any other

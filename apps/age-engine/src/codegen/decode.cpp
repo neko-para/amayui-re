@@ -138,6 +138,10 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
         case ZYDIS_MNEMONIC_MOV: return Op::Mov;
         case ZYDIS_MNEMONIC_MOVZX: return Op::Movzx;
         case ZYDIS_MNEMONIC_ADD: return Op::Add;
+        // Probe-only V2 fastcall frameless CFG: only INC is normalized; other
+        // new mnemonics stay Unclassified and are rejected by old closed
+        // tables.
+        case ZYDIS_MNEMONIC_INC: return Op::Inc;
         case ZYDIS_MNEMONIC_SUB: return Op::Sub;
         case ZYDIS_MNEMONIC_AND: return Op::And;
         case ZYDIS_MNEMONIC_OR: return Op::Or;

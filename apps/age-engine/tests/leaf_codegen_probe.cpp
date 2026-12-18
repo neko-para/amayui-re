@@ -4247,6 +4247,74 @@ void test_v2_fastcall_codegen() {
         CHECK(out.symbol == "sentinel.symbol");
         CHECK(diagnostic.code == kCodeLayout);
     }
+
+    // Positive: real 12-byte bit-length target with inc eax. Inc is followed
+    // by shr, which overwrites ZF before jnz consumes it, so inc emits a plain
+    // u32+1 with no flag materialization; ZF is materialized at test and shr.
+    {
+        abi::GuestAbi abi = v2_fastcall_abi();
+        abi.writes = abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX);
+        const abi::FunctionEntry entry = make_entry(kEa, 12, abi);
+        const LeafCodegenResult result = expect_ok_v2_fastcall(
+            "V2 fastcall bit-length target with inc", entry,
+            {0x33, 0xC0, 0x85, 0xC9, 0x74, 0x05, 0x40,
+             0xD1, 0xE9, 0x75, 0xFB, 0xC3},
+            kEa);
+        CHECK(result.symbol == "age::engine::generated::lift_fn_3_00401000");
+        CHECK(result.declaration ==
+              "u32 lift_fn_3_00401000(std::uint8_t* base, u32 a0);");
+        CHECK(result.definition.find("r_eax = (r_eax + 1u);") !=
+              std::string::npos);
+        CHECK(result.definition.find("f_cf") == std::string::npos);
+        CHECK(result.definition.find("f_zf = ((r_ecx & r_ecx) == 0u);") !=
+              std::string::npos);
+        CHECK(result.definition.find("const u32 t0 = (r_ecx >> 1);") !=
+              std::string::npos);
+        CHECK(result.definition.find("f_zf = (t0 == 0u);") !=
+              std::string::npos);
+        CHECK(result.definition.find("if (f_zf) goto L_0040100b;") !=
+              std::string::npos);
+        CHECK(result.definition.find("if (!f_zf) goto L_00401006;") !=
+              std::string::npos);
+        CHECK(result.definition.find("return r_eax;") != std::string::npos);
+    }
+
+    // Positive: INC writes ZF and the following jz consumes it, so f_zf is
+    // materialized from the incremented value. CF is untouched by INC.
+    {
+        abi::GuestAbi abi = v2_fastcall_abi();
+        abi.writes = abi::RegSet::of(abi::Reg::EAX);
+        const abi::FunctionEntry entry = make_entry(kEa, 6, abi);
+        const LeafCodegenResult result = expect_ok_v2_fastcall(
+            "V2 fastcall inc defines ZF", entry,
+            {0x8B, 0xC1, 0x40, 0x74, 0x00, 0xC3}, kEa);
+        CHECK(result.definition.find("const u32 t0 = (r_eax + 1u);") !=
+              std::string::npos);
+        CHECK(result.definition.find("f_zf = (t0 == 0u);") !=
+              std::string::npos);
+        CHECK(result.definition.find("r_eax = t0;") != std::string::npos);
+        CHECK(result.definition.find("f_cf") == std::string::npos);
+    }
+
+    // Negative: INC does not write CF, so jb after inc without an earlier CF
+    // definition is rejected instead of silently reading a stale CF.
+    {
+        abi::GuestAbi abi = v2_fastcall_abi();
+        abi.writes = abi::RegSet::of(abi::Reg::EAX);
+        const abi::FunctionEntry entry = make_entry(kEa, 6, abi);
+        expect_failure_v2_fastcall(
+            "V2 fastcall inc does not define CF", entry,
+            {0x8B, 0xC1, 0x40, 0x72, 0x00, 0xC3}, kEa, kCodeUndef, kEa + 3u,
+            "jcc condition");
+    }
+    // Negative: inc memory is outside the closed value forms.
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 5, v2_fastcall_abi());
+        expect_failure_v2_fastcall(
+            "V2 fastcall code inc memory", entry,
+            {0x85, 0xC9, 0xFF, 0x00, 0xC3}, kEa, kCodeForm, kEa + 2u);
+    }
 }
 
 

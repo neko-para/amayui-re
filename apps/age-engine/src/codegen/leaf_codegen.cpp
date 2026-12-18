@@ -6619,6 +6619,23 @@ bool generate_v2_fastcall_function(const FunctionEntry& entry,
                 continue;
             }
 
+            if (insn.op == Op::Inc) {
+                const Operand& dst_op = insn.operands[0];
+                const std::string dst = reg_name(dst_op.reg.index);
+                // INC is u32 + 1 with wraparound. It defines ZF but leaves CF
+                // unchanged, so only live ZF is materialized here; f_cf is
+                // never touched by INC.
+                if ((needed & kFlagZf) != 0 && zf_used) {
+                    const std::string result =
+                        new_temp("(" + dst + " + 1u)");
+                    append_line("f_zf = (" + result + " == 0u);");
+                    append_line(dst + " = " + result + ";");
+                } else {
+                    append_line(dst + " = (" + dst + " + 1u);");
+                }
+                continue;
+            }
+
             if (insn.op == Op::Shr) {
                 const u8 dst_index = insn.operands[0].reg.index;
                 const std::string dst = reg_name(dst_index);

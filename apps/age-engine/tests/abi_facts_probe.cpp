@@ -3281,6 +3281,9 @@ void test_v2_fastcall_classifier() {
     expect_v2_fastcall_classify_ok("V2 fastcall and edx,1",
                                    {0x83, 0xE2, 0x01});
     expect_v2_fastcall_classify_ok("V2 fastcall add eax,edx", {0x03, 0xC2});
+    expect_v2_fastcall_classify_ok("V2 fastcall inc eax", {0x40});
+    expect_v2_fastcall_classify_ok("V2 fastcall inc ecx", {0x41});
+    expect_v2_fastcall_classify_ok("V2 fastcall inc edx", {0x42});
     expect_v2_fastcall_classify_ok("V2 fastcall shr ecx,1", {0xD1, 0xE9});
     expect_v2_fastcall_classify_ok("V2 fastcall shr ecx,0",
                                    {0xC1, 0xE9, 0x00});
@@ -3321,6 +3324,12 @@ void test_v2_fastcall_classifier() {
                                      {0x8B, 0xC3}, kCodeForm);
     expect_v2_fastcall_classify_fail("V2 fastcall push esi", {0x56},
                                      kCodeForm);
+    expect_v2_fastcall_classify_fail("V2 fastcall inc ebx", {0x43},
+                                     kCodeForm);
+    expect_v2_fastcall_classify_fail("V2 fastcall inc [eax]",
+                                     {0xFF, 0x00}, kCodeForm);
+    expect_v2_fastcall_classify_fail("V2 fastcall inc with prefix",
+                                     {0x66, 0x40}, kCodeForm);
     expect_v2_fastcall_classify_fail("V2 fastcall shl", {0xD1, 0xE0},
                                      kCodeOpUnclassified);
     expect_v2_fastcall_classify_fail("V2 fastcall lea", {0x8D, 0x04, 0x11},
@@ -3336,6 +3345,21 @@ void test_v2_fastcall_classifier() {
 }
 
 void test_v2_fastcall_facts() {
+    // Classifier flag facts for INC: PF/AF/ZF/SF/OF written, CF unchanged.
+    {
+        const std::vector<u8> inc_bytes{0x40};
+        const codegen::DecodeResult decoded = codegen::decode_instruction(
+            std::span<const u8>(inc_bytes.data(), inc_bytes.size()), kBase);
+        CHECK(decoded.ok());
+        const codegen::ClassifyResult classified =
+            codegen::classify_v2_fastcall(decoded.insn.value(), {}, kBase);
+        CHECK(classified.ok());
+        if (classified.facts.has_value()) {
+            CHECK(classified.facts->flags.written ==
+                  (codegen::kArithmeticFlags & ~codegen::kFlagCf));
+        }
+    }
+
     const std::initializer_list<u8> target = {
         0x33, 0xC0, 0x85, 0xC9, 0x74, 0x0B, 0x8B, 0xD1, 0x83,
         0xE2, 0x01, 0x03, 0xC2, 0xD1, 0xE9, 0x75, 0xF5, 0xC3,
@@ -3380,6 +3404,80 @@ void test_v2_fastcall_facts() {
             CHECK(facts.branches[1].condition == codegen::Cond::Ne);
         }
     }
+
+    // Positive: real 12-byte bit-length target with `inc eax`: ECX is the
+    // sole entry live-in, EAX/ECX are written (EDX is untouched), ZF is read
+    // by jz/jnz and CF+ZF are written (INC writes ZF but not CF), one plain
+    // ret, frameless NoStackAccess.
+    {
+        const std::initializer_list<u8> bitlength = {
+            0x33, 0xC0, 0x85, 0xC9, 0x74, 0x05, 0x40,
+            0xD1, 0xE9, 0x75, 0xFB, 0xC3,
+        };
+        const AbiFacts facts =
+            expect_v2_fastcall_ok("V2 fastcall bit-length target", bitlength);
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX)));
+        CHECK(facts.flags_read == codegen::kFlagZf);
+        CHECK(facts.flags_written ==
+              (codegen::kFlagCf | codegen::kFlagZf));
+        CHECK(facts.normal_returns.size() == 1);
+        if (facts.normal_returns.size() == 1) {
+            CHECK(facts.normal_returns[0].ea == kBase + 11u);
+            CHECK(facts.normal_returns[0].ret_imm_bytes == 0);
+            CHECK(!facts.normal_returns[0].tail_jump);
+        }
+        CHECK(facts.cfg_blocks.size() == 3);
+        if (facts.cfg_blocks.size() == 3) {
+            CHECK(facts.cfg_blocks[0].begin == kBase);
+            CHECK(facts.cfg_blocks[0].end == kBase + 6u);
+            CHECK(facts.cfg_blocks[1].begin == kBase + 6u);
+            CHECK(facts.cfg_blocks[1].end == kBase + 11u);
+            CHECK(facts.cfg_blocks[2].begin == kBase + 11u);
+            CHECK(facts.cfg_blocks[2].end == kBase + 12u);
+        }
+        CHECK(facts.branches.size() == 2);
+        if (facts.branches.size() == 2) {
+            CHECK(facts.branches[0].ea == kBase + 4u);
+            CHECK(facts.branches[0].target == kBase + 11u);
+            CHECK(facts.branches[0].conditional);
+            CHECK(facts.branches[0].condition == codegen::Cond::E);
+            CHECK(facts.branches[1].ea == kBase + 9u);
+            CHECK(facts.branches[1].target == kBase + 6u);
+            CHECK(facts.branches[1].conditional);
+            CHECK(facts.branches[1].condition == codegen::Cond::Ne);
+        }
+    }
+
+    // Positive: INC defines ZF for the following jz. mov eax,ecx defines EAX
+    // without writing flags; inc leaves CF untouched (not read here).
+    {
+        const AbiFacts facts = expect_v2_fastcall_ok(
+            "V2 fastcall inc defines ZF",
+            {0x8B, 0xC1, 0x40, 0x74, 0x00, 0xC3});
+        CHECK(facts.exit_writes == abi::RegSet::of(abi::Reg::EAX));
+        CHECK(facts.flags_read == codegen::kFlagZf);
+        CHECK(facts.flags_written == codegen::kFlagZf);
+    }
+
+    // Negative: INC does not write CF. With no earlier flag writer, the jb
+    // after inc reads an undefined CF and must fail rather than being
+    // satisfied by the increment.
+    expect_v2_fastcall_failure(
+        "V2 fastcall inc does not define CF",
+        {0x8B, 0xC1, 0x40, 0x72, 0x00, 0xC3}, kCodeUndef, kBase + 3u,
+        "jcc condition");
+    // Negative: inc eax before EAX is defined is an extra entry live-in, and
+    // inc [mem]/inc ebx are outside the closed value forms.
+    expect_v2_fastcall_failure("V2 fastcall inc undefined EAX",
+                               {0x85, 0xC9, 0x40, 0xC3}, kCodeForm,
+                               std::nullopt, "ECX as the only GPR");
+    expect_v2_fastcall_failure("V2 fastcall inc memory",
+                               {0x85, 0xC9, 0xFF, 0x00, 0xC3}, kCodeForm,
+                               kBase + 2u);
+    expect_v2_fastcall_failure("V2 fastcall inc EBX",
+                               {0x85, 0xC9, 0x43, 0xC3}, kCodeForm,
+                               kBase + 2u);
 
     // Positive: SHR count 0 leaves flags unchanged, so jnz sees ZF from the
     // earlier test. EAX is written after the branch join; ECX is read only.
@@ -3467,6 +3565,44 @@ void test_v2_fastcall_facts() {
     }
 }
 
+
+// Old closed tables must keep rejecting the new Op::Inc, just as they rejected
+// INC before it was normalized (op_unclassified).
+void test_v2_fastcall_old_scopes_reject_inc() {
+    const std::vector<u8> code{0x40};
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL old scopes inc: expected decode success\n");
+        ++g_failures;
+        return;
+    }
+    const codegen::DecodedInsn& insn = decoded.insn.value();
+    CHECK(insn.op == codegen::Op::Inc);
+    auto expect_reject = [&](const char* label, const codegen::ClassifyResult& r) {
+        CHECK(!r.ok());
+        if (r.ok() || !r.diagnostic.has_value()) {
+            std::fprintf(stderr,
+                         "FAIL old scope %s: expected INC rejection\n", label);
+            ++g_failures;
+            return;
+        }
+        CHECK(r.diagnostic->code == kCodeOpUnclassified);
+    };
+    expect_reject("V1", codegen::classify_v1(insn, {}, kBase));
+    expect_reject("V2 simple frame",
+                  codegen::classify_v2_simple_frame(insn, {}, kBase));
+    expect_reject("V2 memory", codegen::classify_v2_memory(insn, {}, kBase));
+    expect_reject("V2 flag", codegen::classify_v2_flag(insn, {}, kBase));
+    expect_reject("V2 i64", codegen::classify_v2_i64(insn, {}, kBase));
+    expect_reject("V2 shift", codegen::classify_v2_shift(insn, {}, kBase));
+    expect_reject("V2 fp", codegen::classify_v2_fp(insn, {}, kBase));
+    expect_reject("V2 write", codegen::classify_v2_write(insn, {}, kBase));
+    expect_reject("V2 write-read",
+                  codegen::classify_v2_write_read(insn, {}, kBase));
+    expect_reject("V2 this", codegen::classify_v2_this(insn, {}, kBase));
+    expect_reject("V3 cfg", codegen::classify_v3_cfg(insn, {}, kBase));
+}
 
 // Old closed tables must keep rejecting the new Op::Shr, just as they rejected
 // SHR before it was normalized (op_unclassified).
@@ -3891,6 +4027,7 @@ int main() {
     test_v2_this_facts();
     test_v2_fastcall_classifier();
     test_v2_fastcall_facts();
+    test_v2_fastcall_old_scopes_reject_inc();
     test_v2_fastcall_old_scopes_reject_shr();
 
     std::printf("abi facts probe: %d checks, %d failures\n", g_checks,

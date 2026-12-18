@@ -405,7 +405,8 @@ ClassifyResult classify_v1(const DecodedInsn& insn, std::string module,
 
     if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
         insn.op == Op::Sbb || insn.op == Op::Neg || insn.op == Op::Lea ||
-        insn.op == Op::Shl || insn.op == Op::Shr || insn.op == Op::Shld ||
+        insn.op == Op::Shl || insn.op == Op::Shr || insn.op == Op::Inc ||
+        insn.op == Op::Shld ||
         insn.op == Op::Cdq) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        "decoded instruction is not in the S0a normalized op table; "
@@ -686,6 +687,7 @@ ClassifyResult classify_v1(const DecodedInsn& insn, std::string module,
         case Op::Cdq:
         case Op::Fld:
         case Op::Shr:
+        case Op::Inc:
         case Op::Unclassified:
             break;
     }
@@ -721,7 +723,8 @@ ClassifyResult classify_v2_impl(const DecodedInsn& insn, std::string module,
 
     if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
         insn.op == Op::Sbb || insn.op == Op::Neg || insn.op == Op::Lea ||
-        insn.op == Op::Shl || insn.op == Op::Shr || insn.op == Op::Shld ||
+        insn.op == Op::Shl || insn.op == Op::Shr || insn.op == Op::Inc ||
+        insn.op == Op::Shld ||
         insn.op == Op::Cdq) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope_name +
@@ -1078,6 +1081,7 @@ ClassifyResult classify_v2_impl(const DecodedInsn& insn, std::string module,
         case Op::Cdq:
         case Op::Fld:
         case Op::Shr:
+        case Op::Inc:
         case Op::Unclassified:
             break;
     }
@@ -1214,7 +1218,8 @@ ClassifyResult classify_v2_flag(const DecodedInsn& insn, std::string module,
                        std::move(module), fn_ea);
     }
     if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
-        insn.op == Op::Shl || insn.op == Op::Shr || insn.op == Op::Shld ||
+        insn.op == Op::Shl || insn.op == Op::Shr || insn.op == Op::Inc ||
+        insn.op == Op::Shld ||
         insn.op == Op::Cdq) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
@@ -1532,6 +1537,7 @@ ClassifyResult classify_v2_flag(const DecodedInsn& insn, std::string module,
         case Op::Leave:
         case Op::Fld:
         case Op::Shr:
+        case Op::Inc:
         case Op::Unclassified:
             break;
     }
@@ -1616,7 +1622,7 @@ ClassifyResult classify_v2_i64(const DecodedInsn& insn, std::string module,
                        std::move(module), fn_ea);
     }
     if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
-        insn.op == Op::Shr) {
+        insn.op == Op::Shr || insn.op == Op::Inc) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
                            " has no role for a decoded instruction outside the "
@@ -1924,6 +1930,7 @@ ClassifyResult classify_v2_i64(const DecodedInsn& insn, std::string module,
         case Op::Leave:
         case Op::Fld:
         case Op::Shr:
+        case Op::Inc:
         case Op::Unclassified:
             break;
     }
@@ -1950,7 +1957,7 @@ ClassifyResult classify_v2_shift(const DecodedInsn& insn, std::string module,
                        std::move(module), fn_ea);
     }
     if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
-        insn.op == Op::Shr) {
+        insn.op == Op::Shr || insn.op == Op::Inc) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
                            " has no role for a decoded instruction outside the "
@@ -2197,6 +2204,7 @@ ClassifyResult classify_v2_shift(const DecodedInsn& insn, std::string module,
         case Op::Leave:
         case Op::Fld:
         case Op::Shr:
+        case Op::Inc:
         case Op::Unclassified:
             break;
     }
@@ -2253,7 +2261,8 @@ ClassifyResult classify_v2_fp(const DecodedInsn& insn, std::string module,
                            "reads/writes plus fld dword [ebp+arg] are allowed",
                        std::move(module), fn_ea);
     }
-    if (insn.op == Op::Unclassified || insn.op == Op::Shr) {
+    if (insn.op == Op::Unclassified || insn.op == Op::Shr ||
+        insn.op == Op::Inc) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
                            " has no role for a decoded instruction outside the "
@@ -2476,6 +2485,7 @@ ClassifyResult classify_v2_fp(const DecodedInsn& insn, std::string module,
         case Op::Jcc:
         case Op::Leave:
         case Op::Shr:
+        case Op::Inc:
         case Op::Unclassified:
             break;
     }
@@ -2523,7 +2533,7 @@ ClassifyResult classify_v2_write(const DecodedInsn& insn, std::string module,
                        std::move(module), fn_ea);
     }
     if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
-        insn.op == Op::Shr) {
+        insn.op == Op::Shr || insn.op == Op::Inc) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
                            " has no role for a decoded instruction outside the "
@@ -2713,6 +2723,7 @@ ClassifyResult classify_v2_write(const DecodedInsn& insn, std::string module,
         case Op::Leave:
         case Op::Fld:
         case Op::Shr:
+        case Op::Inc:
         case Op::Unclassified:
             break;
     }
@@ -2739,7 +2750,7 @@ ClassifyResult classify_v2_write_read(const DecodedInsn& insn,
                        std::move(module), fn_ea);
     }
     if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
-        insn.op == Op::Shr) {
+        insn.op == Op::Shr || insn.op == Op::Inc) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
                            " has no role for a decoded instruction outside the "
@@ -2931,6 +2942,7 @@ ClassifyResult classify_v2_write_read(const DecodedInsn& insn,
         case Op::Leave:
         case Op::Fld:
         case Op::Shr:
+        case Op::Inc:
         case Op::Unclassified:
             break;
     }
@@ -2957,7 +2969,7 @@ ClassifyResult classify_v2_this(const DecodedInsn& insn, std::string module,
                        std::move(module), fn_ea);
     }
     if (insn.op == Op::Fld || insn.op == Op::Unclassified ||
-        insn.op == Op::Shr) {
+        insn.op == Op::Shr || insn.op == Op::Inc) {
         return failure(insn, kDiagCodeOpUnclassified, "op",
                        scope +
                            " has no role for a decoded instruction outside the "
@@ -3125,6 +3137,7 @@ ClassifyResult classify_v2_this(const DecodedInsn& insn, std::string module,
         case Op::Leave:
         case Op::Fld:
         case Op::Shr:
+        case Op::Inc:
         case Op::Unclassified:
             break;
     }
@@ -3314,6 +3327,29 @@ ClassifyResult classify_v2_fastcall(const DecodedInsn& insn,
             FlagsFacts flags;
             flags.written = kLogicFlags;
             flags.undefined = kFlagAf;
+            return success(InsnRole::Direct, StructuralKind::None, flags);
+        }
+
+        case Op::Inc: {
+            if (insn.operand_count != 1) {
+                return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
+                               scope + " inc requires exactly one operand",
+                               std::move(module), fn_ea);
+            }
+            const Operand& dst = insn.operands[0];
+            if (!is_v2_writable_value_gpr(dst)) {
+                return failure(
+                    insn, kDiagCodeFormUnsupported, form_summary(insn),
+                    scope +
+                        " inc accepts only a 32-bit non-frame EAX/ECX/EDX GPR "
+                        "operand",
+                    std::move(module), fn_ea);
+            }
+            // INC writes PF/AF/ZF/SF/OF but leaves CF unchanged (Intel SDM);
+            // it is not ADD r32,1. Only CF/ZF are tracked as condition flags
+            // in this scope, so CF is deliberately absent from written.
+            FlagsFacts flags;
+            flags.written = kArithmeticFlags & ~kFlagCf;
             return success(InsnRole::Direct, StructuralKind::None, flags);
         }
 

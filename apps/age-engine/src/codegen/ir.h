@@ -188,6 +188,11 @@ enum class Op : u8 {
     // reject it).
     Movzx,
     Add,
+    // 32-bit increment (probe-only V2 fastcall frameless CFG scope only;
+    // V1/V2/V3/This/Write/Read/I64/Shift/Fp reject it). Increment writes
+    // PF/AF/ZF/SF/OF but leaves CF unchanged, so it is its own normalized op
+    // rather than ADD r,1.
+    Inc,
     Sub,
     And,
     Or,
