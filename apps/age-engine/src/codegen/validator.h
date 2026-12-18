@@ -1,0 +1,147 @@
+// Shared whole-function constraints over a built CFG / AbiFacts.
+//
+// P2b slice of the common body layer: this module owns the scope-neutral
+// whole-function checks that used to be repeated by the V3 and V2 fastcall
+// facts/codegen paths. It also owns NormalReturn collection from a CFG.
+//
+// There is no scope, ABI-name or capability-profile dispatch here. Callers
+// supply structural expectations as data; a GuestAbi is accepted only as
+// optional data (for the exit-writes check), never as a selector. The
+// instruction closed tables remain the existing classify_* functions (P2b
+// does not migrate them).
+#pragma once
+
+#include <cstddef>
+#include <optional>
+#include <vector>
+
+#include "abi/abi_model.h"
+#include "age/contracts/types.h"
+#include "codegen/abi_facts.h"
+#include "codegen/cfg.h"
+
+namespace age::engine::codegen {
+
+// Collect every normal return (ret / ret imm16) from a built CFG in
+// instruction order. tail_jump is false for these in-function returns.
+std::vector<NormalReturn> collect_normal_returns(const Cfg& cfg);
+
+struct WholeFunctionConstraints {
+    // Exact entry live-in set, when present.
+    std::optional<abi::RegSet> entry_live_in;
+    // Compare facts.exit_writes with the supplied GuestAbi.writes. The GuestAbi
+    // pointer may be null when this and the require_eax check are not used.
+    bool require_exit_writes_equal_abi = false;
+    bool require_exit_writes_contain_eax = false;
+    // Requires abi != nullptr: every stack-arg read must be a 32-bit
+    // EBP-relative slot that maps to a declared GuestAbi stack parameter.
+    bool require_stack_arg_reads_map_to_abi_params = false;
+    bool require_no_stack_arg_reads = false;
+    bool require_no_memory_reads = false;
+    bool require_no_memory_writes = false;
+    // Exact normal-return count and (optionally) ret_imm_bytes == 0 for every
+    // normal return.
+    std::optional<std::size_t> normal_return_count;
+    bool require_plain_returns = false;
+};
+
+enum class WholeFunctionViolationKind {
+    kNone,
+    kEntryLiveIn,
+    kExitWrites,
+    kExitWritesRequireEax,
+    kStackArgUnmapped,
+    kStackArgReadsPresent,
+    kMemoryReadsPresent,
+    kMemoryWritesPresent,
+    kNormalReturnCount,
+    kRetImm,
+};
+
+struct WholeFunctionViolation {
+    WholeFunctionViolationKind kind = WholeFunctionViolationKind::kNone;
+    abi::RegSet actual{};
+    abi::RegSet expected{};
+    std::size_t normal_return_count = 0;
+    guest_ea ret_ea = 0;
+    u32 stack_arg_disp = 0;
+    u8 stack_arg_width_bits = 0;
+};
+
+// Run the enabled constraints in a fixed order: entry live-in, exit writes
+// (exact vs GuestAbi.writes, then required EAX), stack-arg-to-ABI mapping,
+// absent stack arguments, absent memory reads, absent memory writes,
+// normal-return count, then plain returns. Returns false with the first
+// violation; callers map the violation to their legacy diagnostic text.
+bool validate_whole_function(const AbiFacts& facts, const abi::GuestAbi* abi,
+                             const WholeFunctionConstraints& constraints,
+                             WholeFunctionViolation* violation);
+
+// Expected shape of one GuestAbi parameter (data only).
+struct GuestParamShape {
+    abi::AbiClass cls = abi::AbiClass::I32;
+    u32 size = 4;
+    bool is_this = false;
+    abi::Location loc;
+};
+
+// Structural expectations for a FunctionEntry's GuestAbi. Again these are data
+// expectations, not a scope/ABI name: the same validator serves any caller
+// that can state the expected interface shape.
+struct AbiShapeConstraints {
+    bool require_direct_arg_area = true;
+    bool this_unused = false;
+    bool allow_this_loc_none = true;
+    std::optional<abi::Location> allowed_this_loc;
+    std::size_t params_count = 0;
+    std::vector<GuestParamShape> params;
+    abi::RetKind ret_kind = abi::RetKind::I32;
+    abi::AbiClass ret_value_cls = abi::AbiClass::I32;
+    abi::RegSet ret_regs{};
+    u8 ret_width_bits = 32;
+    abi::CleanupOwner cleanup_owner = abi::CleanupOwner::Caller;
+    u16 cleanup_ret_imm_bytes = 0;
+    bool cleanup_unique_ret = true;
+    std::size_t cleanup_normal_ret_count = 0;
+    // When true, any cleanup mismatch is reported as kCleanupCombined (the
+    // caller had one combined condition). Otherwise owner/ret_imm and
+    // unique_ret/normal_ret_count are reported separately.
+    bool combined_cleanup_check = false;
+};
+
+enum class AbiShapeViolationKind {
+    kNone,
+    kUnknownAbiId,
+    kAbiIdMismatch,
+    kArgAreaMode,
+    kThis,
+    kParamCount,
+    kParam,
+    kRetKind,
+    kRetValueClass,
+    kRetRegs,
+    kRetWidth,
+    kCleanupCombined,
+    kCleanupOwnerOrRetImm,
+    kCleanupUniqueOrCount,
+};
+
+struct AbiShapeViolation {
+    AbiShapeViolationKind kind = AbiShapeViolationKind::kNone;
+    abi::ArgAreaMode arg_area_mode = abi::ArgAreaMode::Direct;
+    abi::RetKind ret_kind = abi::RetKind::Void;
+    abi::AbiClass ret_value_cls = abi::AbiClass::Unknown;
+    abi::RegSet ret_regs{};
+    u8 ret_width_bits = 0;
+    std::size_t param_index = 0;
+};
+
+// Validate the GuestAbi data in `entry` against `constraints`. Checks the ABI
+// identity/id, arg-area mode, this loc/unused, parameter count/shape, return
+// shape and cleanup metadata in that order. Callers map the violation kind to
+// their legacy diagnostic text; this module has no scope/ABI-name strings.
+bool validate_abi_shape(const abi::FunctionEntry& entry,
+                        const AbiShapeConstraints& constraints,
+                        AbiShapeViolation* violation);
+
+}  // namespace age::engine::codegen

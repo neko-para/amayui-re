@@ -20,6 +20,7 @@
 
 #include "codegen/abi_facts.h"
 #include "codegen/classify.h"
+#include "codegen/validator.h"
 
 namespace age::engine::codegen {
 namespace {
@@ -1139,18 +1140,8 @@ bool analyze_v3_cfg_facts(std::span<const u8> code, guest_ea code_base,
                 result.stack_arg_reads.push_back(read);
             }
         }
-        if (entry.facts.structure == StructuralKind::Ret ||
-            entry.facts.structure == StructuralKind::RetImm) {
-            NormalReturn normal_return;
-            normal_return.ea = insn.ea;
-            normal_return.ret_imm_bytes =
-                entry.facts.structure == StructuralKind::RetImm
-                    ? static_cast<u16>(insn.operands[0].imm & 0xFFFFu)
-                    : 0;
-            normal_return.tail_jump = false;
-            result.normal_returns.push_back(normal_return);
-        }
     }
+    result.normal_returns = collect_normal_returns(cfg);
 
     // Closed V3 stack shape: exactly [ebp+8], [ebp+0Ch], [ebp+10h], all
     // 32-bit read-before-write slots.
@@ -1223,25 +1214,30 @@ bool analyze_v3_cfg_facts(std::span<const u8> code, guest_ea code_base,
         result.saved_restored.push_back(std::move(saved));
     }
 
-    if (result.normal_returns.size() != 2) {
+    WholeFunctionConstraints return_constraints;
+    return_constraints.normal_return_count = 2;
+    return_constraints.require_plain_returns = true;
+    WholeFunctionViolation return_violation;
+    if (!validate_whole_function(result, nullptr, return_constraints,
+                                 &return_violation)) {
+        if (return_violation.kind ==
+            WholeFunctionViolationKind::kNormalReturnCount) {
+            return fail(
+                diagnostic,
+                make_diagnostic(
+                    "analyze", kDiagCodeFormUnsupported,
+                    "v3_normal_returns",
+                    "V3 CFG requires exactly two normal returns; got " +
+                        std::to_string(return_violation.normal_return_count),
+                    function_ea));
+        }
         return fail(
             diagnostic,
             make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                            "v3_normal_returns",
-                            "V3 CFG requires exactly two normal returns; got " +
-                                std::to_string(result.normal_returns.size()),
-                            function_ea));
-    }
-    for (const NormalReturn& normal_return : result.normal_returns) {
-        if (normal_return.ret_imm_bytes != 0) {
-            return fail(
-                diagnostic,
-                make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                "v3_ret_imm",
-                                "V3 CFG requires plain ret with ret_imm 0 at " +
-                                    format_ea(normal_return.ea),
-                                function_ea, normal_return.ea));
-        }
+                            "v3_ret_imm",
+                            "V3 CFG requires plain ret with ret_imm 0 at " +
+                                format_ea(return_violation.ret_ea),
+                            function_ea, return_violation.ret_ea));
     }
 
     std::array<bool, 8> callee_saved_restored{};

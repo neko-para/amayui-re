@@ -24,6 +24,7 @@
 
 #include "codegen/abi_facts.h"
 #include "codegen/classify.h"
+#include "codegen/validator.h"
 
 namespace age::engine::codegen {
 namespace {
@@ -496,14 +497,6 @@ bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
         result.flags_written |= entry.facts.flags.written & kConditionFlags;
         if (entry.facts.structure == StructuralKind::Ret ||
             entry.facts.structure == StructuralKind::RetImm) {
-            NormalReturn normal_return;
-            normal_return.ea = insn.ea;
-            normal_return.ret_imm_bytes =
-                entry.facts.structure == StructuralKind::RetImm
-                    ? static_cast<u16>(insn.operands[0].imm & 0xFFFFu)
-                    : 0;
-            normal_return.tail_jump = false;
-            result.normal_returns.push_back(normal_return);
             continue;
         }
         if (insn.op == Op::Mov || insn.op == Op::Xor || insn.op == Op::And ||
@@ -517,25 +510,32 @@ bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
             }
         }
     }
+    result.normal_returns = collect_normal_returns(cfg);
 
-    if (result.normal_returns.size() != 1) {
-        return fail(diagnostic,
-                    make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                    "v2_fastcall_normal_returns",
-                                    "V2 fastcall requires exactly one normal "
-                                    "return; got " +
-                                        std::to_string(
-                                            result.normal_returns.size()),
-                                    function_ea));
-    }
-    if (result.normal_returns[0].ret_imm_bytes != 0) {
+    WholeFunctionConstraints return_constraints;
+    return_constraints.normal_return_count = 1;
+    return_constraints.require_plain_returns = true;
+    WholeFunctionViolation return_violation;
+    if (!validate_whole_function(result, nullptr, return_constraints,
+                                 &return_violation)) {
+        if (return_violation.kind ==
+            WholeFunctionViolationKind::kNormalReturnCount) {
+            return fail(
+                diagnostic,
+                make_diagnostic(
+                    "analyze", kDiagCodeFormUnsupported,
+                    "v2_fastcall_normal_returns",
+                    "V2 fastcall requires exactly one normal return; got " +
+                        std::to_string(return_violation.normal_return_count),
+                    function_ea));
+        }
         return fail(
             diagnostic,
-            make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                            "v2_fastcall_ret_imm",
-                            "V2 fastcall requires a plain ret with ret_imm 0 at " +
-                                format_ea(result.normal_returns[0].ea),
-                            function_ea, result.normal_returns[0].ea));
+            make_diagnostic(
+                "analyze", kDiagCodeFormUnsupported, "v2_fastcall_ret_imm",
+                "V2 fastcall requires a plain ret with ret_imm 0 at " +
+                    format_ea(return_violation.ret_ea),
+                function_ea, return_violation.ret_ea));
     }
 
     for (u8 index = 0; index < 8; ++index) {
@@ -551,18 +551,23 @@ bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
         }
     }
 
-    if (result.entry_live_in != abi::RegSet::of(abi::Reg::ECX)) {
-        return fail(
-            diagnostic,
-            make_diagnostic(
-                "analyze", kDiagCodeFormUnsupported,
-                "v2_fastcall_entry_live_in",
-                "V2 single-ECX requires ECX as the only GPR read before write "
-                "(the single Register ECX parameter); any other entry live-in "
-                "(including EBX/ESI/EDI) is rejected",
-                function_ea));
-    }
-    if (!result.exit_writes.contains(abi::Reg::EAX)) {
+    WholeFunctionConstraints whole_constraints;
+    whole_constraints.entry_live_in = abi::RegSet::of(abi::Reg::ECX);
+    whole_constraints.require_exit_writes_contain_eax = true;
+    WholeFunctionViolation whole_violation;
+    if (!validate_whole_function(result, nullptr, whole_constraints,
+                                 &whole_violation)) {
+        if (whole_violation.kind == WholeFunctionViolationKind::kEntryLiveIn) {
+            return fail(
+                diagnostic,
+                make_diagnostic(
+                    "analyze", kDiagCodeFormUnsupported,
+                    "v2_fastcall_entry_live_in",
+                    "V2 single-ECX requires ECX as the only GPR read before write "
+                    "(the single Register ECX parameter); any other entry live-in "
+                    "(including EBX/ESI/EDI) is rejected",
+                    function_ea));
+        }
         return fail(diagnostic,
                     make_diagnostic("analyze", kDiagCodeFormUnsupported,
                                     "v2_fastcall_exit_writes",

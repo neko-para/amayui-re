@@ -18,6 +18,7 @@
 #include "codegen/decode.h"
 #include "codegen/v2_fastcall_cfg.h"
 #include "codegen/v3_cfg.h"
+#include "codegen/validator.h"
 
 namespace age::engine::codegen {
 namespace {
@@ -2744,109 +2745,95 @@ bool generate_v2_flag_function(const FunctionEntry& entry,
 
 namespace {
 
+// Compatibility wrapper for the old V3 diagnostic contract: the structural
+// ABI checks live in validate_abi_shape; this function only supplies the
+// expected shape data and maps violations to the legacy V3 messages.
 bool validate_v3_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
     const GuestAbi& abi = entry.abi;
     const guest_ea fn_ea = entry.ea;
     const char* form = "v3_abi";
-    if (entry.abi_id == kUnknownAbi) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        kDiagCodeAbiMissing, form,
-                        "V3 CFG requires an ABI identity: "
-                        "FunctionEntry.abi_id is kUnknownAbi (0)",
-                        fn_ea, std::nullopt, std::nullopt));
-    }
-    if (abi.id != entry.abi_id) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        kDiagCodeAbiMissing, form,
-                        "V3 CFG requires entry.abi.id == entry.abi_id; got "
-                        "abi.id=" +
-                            std::to_string(abi.id) + " entry.abi_id=" +
-                            std::to_string(entry.abi_id),
-                        fn_ea, std::nullopt, std::nullopt));
-    }
-    if (abi.arg_area_mode != ArgAreaMode::Direct) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeAbiMissing, form,
-                                    "V3 CFG requires ArgAreaMode::Direct",
-                                    fn_ea, std::nullopt, std::nullopt));
-    }
-    if (!abi.this_unused || abi.this_loc.kind != Location::Kind::None) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeAbiMissing, form,
-                                    "V3 CFG requires this_unused and no this "
-                                    "location",
-                                    fn_ea, std::nullopt, std::nullopt));
-    }
-    if (abi.params_count != 3 || abi.params.size() != 3) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeAbiMissing, form,
-                                    "V3 CFG requires exactly three I32 stack "
-                                    "parameters; got params_count=" +
-                                        std::to_string(abi.params_count) +
-                                        " with " +
-                                        std::to_string(abi.params.size()) +
-                                        " declared parameter(s)",
-                                    fn_ea, std::nullopt, std::nullopt));
-    }
-    for (std::size_t i = 0; i < abi.params.size(); ++i) {
-        const GuestParam& p = abi.params[i];
-        const u16 expected_off = static_cast<u16>(i * 4);
-        if (p.index != static_cast<u16>(i) || p.cls != AbiClass::I32 ||
-            p.size != 4 || p.is_this ||
-            p.loc.kind != Location::Kind::Stack ||
-            p.loc.stack_off != expected_off || p.loc.size != 4 ||
-            p.loc.reg != Reg::NONE || p.loc.reg_hi != Reg::NONE ||
-            p.loc.reg_width != 32) {
-            return fail(diagnostic,
-                        make_diagnostic(
-                            kDiagCodeAbiMissing, form,
-                            "V3 CFG parameter " + std::to_string(i) +
-                                " must be I32 size 4 at Stack(stack_off " +
-                                std::to_string(expected_off) +
-                                ", size 4), is_this=false",
-                            fn_ea, std::nullopt, std::nullopt));
-        }
-    }
-    if (abi.ret.kind != RetKind::I32) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeAbiMissing, form,
-                                    "V3 CFG requires RetKind::I32",
-                                    fn_ea, std::nullopt, std::nullopt));
-    }
-    if (abi.ret.value_cls != AbiClass::I32) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeAbiMissing, form,
-                                    "V3 CFG requires ReturnDesc.value_cls == "
-                                    "AbiClass::I32",
-                                    fn_ea, std::nullopt, std::nullopt));
-    }
-    if (abi.ret.regs != RegSet::of(Reg::EAX)) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeAbiMissing, form,
-                                    "V3 CFG requires ReturnDesc.regs == {EAX}",
-                                    fn_ea, std::nullopt, std::nullopt));
-    }
-    if (abi.ret.width_bits != 32) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeAbiMissing, form,
-                                    "V3 CFG requires a 32-bit I32 return",
-                                    fn_ea, std::nullopt, std::nullopt));
-    }
-    if (abi.cleanup.owner != CleanupOwner::Caller ||
-        abi.cleanup.ret_imm_bytes != 0 ||
-        abi.cleanup.normal_ret_count != 2 || !abi.cleanup.unique_ret) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeAbiMissing, form,
-                                    "V3 CFG requires Caller cleanup with "
-                                    "ret_imm_bytes 0, unique_ret, and "
-                                    "normal_ret_count 2",
-                                    fn_ea, std::nullopt, std::nullopt));
-    }
-    return true;
-}
 
+    AbiShapeConstraints constraints;
+    constraints.this_unused = true;
+    constraints.allow_this_loc_none = true;
+    constraints.params_count = 3;
+    constraints.params.resize(3);
+    for (std::size_t i = 0; i < constraints.params.size(); ++i) {
+        GuestParamShape& p = constraints.params[i];
+        p.cls = AbiClass::I32;
+        p.size = 4;
+        p.is_this = false;
+        p.loc.kind = Location::Kind::Stack;
+        p.loc.reg = Reg::NONE;
+        p.loc.reg_hi = Reg::NONE;
+        p.loc.reg_width = 32;
+        p.loc.stack_off = static_cast<u16>(i * 4);
+        p.loc.size = 4;
+    }
+    constraints.ret_kind = RetKind::I32;
+    constraints.ret_value_cls = AbiClass::I32;
+    constraints.ret_regs = RegSet::of(Reg::EAX);
+    constraints.ret_width_bits = 32;
+    constraints.cleanup_owner = CleanupOwner::Caller;
+    constraints.cleanup_ret_imm_bytes = 0;
+    constraints.cleanup_unique_ret = true;
+    constraints.cleanup_normal_ret_count = 2;
+    constraints.combined_cleanup_check = true;
+
+    AbiShapeViolation violation;
+    if (validate_abi_shape(entry, constraints, &violation)) {
+        return true;
+    }
+    auto reject = [&](std::string reason) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing, form,
+                                    std::move(reason), fn_ea, std::nullopt,
+                                    std::nullopt));
+    };
+    switch (violation.kind) {
+        case AbiShapeViolationKind::kUnknownAbiId:
+            return reject("V3 CFG requires an ABI identity: "
+                          "FunctionEntry.abi_id is kUnknownAbi (0)");
+        case AbiShapeViolationKind::kAbiIdMismatch:
+            return reject("V3 CFG requires entry.abi.id == entry.abi_id; got "
+                          "abi.id=" +
+                          std::to_string(abi.id) + " entry.abi_id=" +
+                          std::to_string(entry.abi_id));
+        case AbiShapeViolationKind::kArgAreaMode:
+            return reject("V3 CFG requires ArgAreaMode::Direct");
+        case AbiShapeViolationKind::kThis:
+            return reject(
+                "V3 CFG requires this_unused and no this location");
+        case AbiShapeViolationKind::kParamCount:
+            return reject(
+                "V3 CFG requires exactly three I32 stack parameters; got "
+                "params_count=" +
+                std::to_string(abi.params_count) + " with " +
+                std::to_string(abi.params.size()) +
+                " declared parameter(s)");
+        case AbiShapeViolationKind::kParam:
+            return reject(
+                "V3 CFG parameter " +
+                std::to_string(violation.param_index) +
+                " must be I32 size 4 at Stack(stack_off " +
+                std::to_string(violation.param_index * 4) +
+                ", size 4), is_this=false");
+        case AbiShapeViolationKind::kRetKind:
+            return reject("V3 CFG requires RetKind::I32");
+        case AbiShapeViolationKind::kRetValueClass:
+            return reject(
+                "V3 CFG requires ReturnDesc.value_cls == AbiClass::I32");
+        case AbiShapeViolationKind::kRetRegs:
+            return reject("V3 CFG requires ReturnDesc.regs == {EAX}");
+        case AbiShapeViolationKind::kRetWidth:
+            return reject("V3 CFG requires a 32-bit I32 return");
+        case AbiShapeViolationKind::kCleanupCombined:
+            return reject("V3 CFG requires Caller cleanup with ret_imm_bytes "
+                          "0, unique_ret, and normal_ret_count 2");
+        default:
+            return true;
+    }
+}
 
 bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
                       guest_ea code_base, LeafCodegenResult* out,
@@ -2875,15 +2862,36 @@ bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
         }
         return false;
     }
-    if (facts.entry_live_in.mask() != 0) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeUndefValueUse, "v3_entry_live_in",
-                                    "V3 CFG has a GPR read before write; the "
-                                    "three-parameter stack ABI has no register "
-                                    "parameters",
-                                    entry.ea, std::nullopt, std::nullopt));
-    }
-    if (entry.abi.writes != facts.exit_writes) {
+    WholeFunctionConstraints whole_constraints;
+    whole_constraints.entry_live_in = abi::RegSet{};
+    whole_constraints.require_exit_writes_equal_abi = true;
+    whole_constraints.require_stack_arg_reads_map_to_abi_params = true;
+    WholeFunctionViolation whole_violation;
+    if (!validate_whole_function(facts, &entry.abi, whole_constraints,
+                                 &whole_violation)) {
+        if (whole_violation.kind ==
+            WholeFunctionViolationKind::kEntryLiveIn) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeUndefValueUse,
+                                        "v3_entry_live_in",
+                                        "V3 CFG has a GPR read before write; "
+                                        "the three-parameter stack ABI has no "
+                                        "register parameters",
+                                        entry.ea, std::nullopt, std::nullopt));
+        }
+        if (whole_violation.kind ==
+            WholeFunctionViolationKind::kStackArgUnmapped) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeLayoutMismatch,
+                                        "v3_stack_arg",
+                                        "V3 stack-argument read [ebp+" +
+                                            std::to_string(
+                                                whole_violation
+                                                    .stack_arg_disp) +
+                                            "] does not map to a declared V3 "
+                                            "ABI stack parameter",
+                                        entry.ea, std::nullopt, std::nullopt));
+        }
         return fail(diagnostic,
                     make_diagnostic(kDiagCodeAbiMissing, "v3_abi_writes",
                                     "V3 CFG requires GuestAbi.writes to equal "
@@ -2891,13 +2899,12 @@ bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
                                     "callee-saved registers are not listed as "
                                     "clobbers); abi.writes mask=" +
                                         format_u32_literal(
-                                            entry.abi.writes.mask()) +
+                                            whole_violation.expected.mask()) +
                                         " facts.exit_writes mask=" +
                                         format_u32_literal(
-                                            facts.exit_writes.mask()),
+                                            whole_violation.actual.mask()),
                                     entry.ea, std::nullopt, std::nullopt));
     }
-
     auto param_for_disp = [&](u32 disp) -> std::optional<std::size_t> {
         if (disp < 8 || ((disp - 8) % 4) != 0) {
             return std::nullopt;
@@ -2912,20 +2919,11 @@ bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
         }
         return std::nullopt;
     };
-    for (const StackArgRead& read : facts.stack_arg_reads) {
-        if (!read.ebp_relative || read.width_bits != 32 ||
-            !param_for_disp(read.ebp_disp).has_value()) {
-            return fail(diagnostic,
-                        make_diagnostic(kDiagCodeLayoutMismatch,
-                                        "v3_stack_arg",
-                                        "V3 stack-argument read [ebp+" +
-                                            std::to_string(read.ebp_disp) +
-                                            "] does not map to a declared V3 "
-                                            "ABI stack parameter",
-                                        entry.ea, std::nullopt, std::nullopt));
-        }
-    }
-    if (facts.normal_returns.size() != 2) {
+    WholeFunctionConstraints return_constraints;
+    return_constraints.normal_return_count = 2;
+    WholeFunctionViolation return_violation;
+    if (!validate_whole_function(facts, nullptr, return_constraints,
+                                 &return_violation)) {
         return fail(diagnostic,
                     make_diagnostic(kDiagCodeLayoutMismatch, "v3_returns",
                                     "V3 codegen requires two normal returns",
@@ -6131,146 +6129,123 @@ bool generate_v2_this_function(const FunctionEntry& entry,
 
 namespace {
 
-// Validate the caller-supplied V2 single-ECX frameless ABI. No field is
-// inferred from the function body, name, or EA. This is the probe-only
-// single Register ECX parameter equivalence class (a single-argument fastcall
-// and a zero-stack-argument thiscall are behavior-equivalent and are not
-// distinguished). The target reads ECX at entry, so this_unused must be false.
-// this_loc is informational metadata (not in AbiKey): absent in the canonical
-// inference, or an equivalent Register ECX form for a zero-stack thiscall
-// metadata entry.
+// Compatibility wrapper for the old V2 fastcall diagnostic contract: the
+// structural ABI checks live in validate_abi_shape; this function only
+// supplies the expected shape data and maps violations to the legacy V2
+// messages. No field is inferred from the function body, name, or EA. This is
+// the probe-only single Register ECX parameter equivalence class (a
+// single-argument fastcall and a zero-stack-argument thiscall are
+// behavior-equivalent and are not distinguished). The target reads ECX at
+// entry, so this_unused must be false. this_loc is informational metadata (not
+// in AbiKey): absent in the canonical inference, or an equivalent Register ECX
+// form for a zero-stack thiscall metadata entry.
 bool validate_v2_fastcall_abi(const FunctionEntry& entry,
                               Diagnostic* diagnostic) {
     const std::string scope = "V2 fastcall";
     const GuestAbi& abi = entry.abi;
     const guest_ea fn_ea = entry.ea;
     const char* form = "v2_fastcall_abi";
-    if (entry.abi_id == kUnknownAbi) {
+
+    Location this_loc;
+    this_loc.kind = Location::Kind::Reg;
+    this_loc.reg = Reg::ECX;
+    this_loc.reg_hi = Reg::NONE;
+    this_loc.reg_width = 32;
+    this_loc.stack_off = 0;
+    this_loc.size = 4;
+
+    AbiShapeConstraints constraints;
+    constraints.this_unused = false;
+    constraints.allow_this_loc_none = true;
+    constraints.allowed_this_loc = this_loc;
+    constraints.params_count = 1;
+    constraints.params.resize(1);
+    constraints.params[0].cls = AbiClass::I32;
+    constraints.params[0].size = 4;
+    constraints.params[0].is_this = false;
+    constraints.params[0].loc = this_loc;
+    constraints.ret_kind = RetKind::I32;
+    constraints.ret_value_cls = AbiClass::I32;
+    constraints.ret_regs = RegSet::of(Reg::EAX);
+    constraints.ret_width_bits = 32;
+    constraints.cleanup_owner = CleanupOwner::Caller;
+    constraints.cleanup_ret_imm_bytes = 0;
+    constraints.cleanup_unique_ret = true;
+    constraints.cleanup_normal_ret_count = 1;
+    constraints.combined_cleanup_check = false;
+
+    AbiShapeViolation violation;
+    if (validate_abi_shape(entry, constraints, &violation)) {
+        return true;
+    }
+    auto reject = [&](std::string reason) {
         return fail(diagnostic,
-                    make_diagnostic(
-                        kDiagCodeAbiMissing, form,
-                        scope + " requires an ABI identity: "
-                        "FunctionEntry.abi_id is kUnknownAbi (0)",
-                        fn_ea, std::nullopt, std::nullopt));
+                    make_diagnostic(kDiagCodeAbiMissing, form,
+                                    std::move(reason), fn_ea, std::nullopt,
+                                    std::nullopt));
+    };
+    switch (violation.kind) {
+        case AbiShapeViolationKind::kUnknownAbiId:
+            return reject(scope +
+                          " requires an ABI identity: "
+                          "FunctionEntry.abi_id is kUnknownAbi (0)");
+        case AbiShapeViolationKind::kAbiIdMismatch:
+            return reject(scope +
+                          " requires entry.abi.id == entry.abi_id; got "
+                          "abi.id=" +
+                          std::to_string(abi.id) + " entry.abi_id=" +
+                          std::to_string(entry.abi_id));
+        case AbiShapeViolationKind::kArgAreaMode:
+            return reject(
+                scope + " requires ArgAreaMode::Direct; got " +
+                std::string(abi.arg_area_mode == ArgAreaMode::InMemory
+                                ? "InMemory"
+                                : "unknown"));
+        case AbiShapeViolationKind::kThis:
+            return reject(
+                scope +
+                " requires this_unused=false (the target reads the single ECX "
+                "parameter) and this_loc absent or the informational Register "
+                "ECX (width 32, size 4); this is the single-ECX equivalence "
+                "shape, not a call-site/method-slot classification");
+        case AbiShapeViolationKind::kParamCount:
+            return reject(scope +
+                          " requires params_count=1 (one Register ECX "
+                          "parameter); got params_count=" +
+                          std::to_string(abi.params_count) + " with " +
+                          std::to_string(abi.params.size()) +
+                          " declared parameter(s)");
+        case AbiShapeViolationKind::kParam:
+            return reject(
+                scope +
+                " params[0] must be the single Register ECX parameter: index "
+                "0, I32/size 4 at Register ECX (width 32, size 4), "
+                "is_this=false");
+        case AbiShapeViolationKind::kRetKind:
+            return reject(scope + " requires RetKind::I32; got " +
+                          std::string(ret_kind_name(abi.ret.kind)));
+        case AbiShapeViolationKind::kRetValueClass:
+            return reject(
+                scope + " requires ReturnDesc.value_cls == AbiClass::I32; got " +
+                std::string(abi_class_name(abi.ret.value_cls)));
+        case AbiShapeViolationKind::kRetRegs:
+            return reject(scope + " requires ReturnDesc.regs == {EAX}; got "
+                                  "mask " +
+                          format_u32_literal(abi.ret.regs.mask()));
+        case AbiShapeViolationKind::kRetWidth:
+            return reject(scope + " requires a 32-bit I32 return; got "
+                                  "width_bits=" +
+                          std::to_string(abi.ret.width_bits));
+        case AbiShapeViolationKind::kCleanupOwnerOrRetImm:
+            return reject(scope +
+                          " requires Caller cleanup with ret_imm_bytes 0 "
+                          "(plain ret; no stack parameters)");
+        case AbiShapeViolationKind::kCleanupUniqueOrCount:
+            return reject(scope +
+                          " requires unique_ret and normal_ret_count 1");
+        default:
+            return true;
     }
-    if (abi.id != entry.abi_id) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        kDiagCodeAbiMissing, form,
-                        scope + " requires entry.abi.id == entry.abi_id; got "
-                        "abi.id=" + std::to_string(abi.id) +
-                            " entry.abi_id=" + std::to_string(entry.abi_id),
-                        fn_ea, std::nullopt, std::nullopt));
-    }
-    if (abi.arg_area_mode != ArgAreaMode::Direct) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        kDiagCodeAbiMissing, form,
-                        scope + " requires ArgAreaMode::Direct; got " +
-                            std::string(abi.arg_area_mode ==
-                                                ArgAreaMode::InMemory
-                                            ? "InMemory"
-                                            : "unknown"),
-                        fn_ea, std::nullopt, std::nullopt));
-    }
-    const bool this_loc_absent =
-        abi.this_loc.kind == Location::Kind::None;
-    const bool this_loc_ecx_metadata =
-        abi.this_loc.kind == Location::Kind::Reg &&
-        abi.this_loc.reg == Reg::ECX &&
-        abi.this_loc.reg_hi == Reg::NONE &&
-        abi.this_loc.reg_width == 32 &&
-        abi.this_loc.stack_off == 0 && abi.this_loc.size == 4;
-    if (abi.this_unused || !(this_loc_absent || this_loc_ecx_metadata)) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        kDiagCodeAbiMissing, form,
-                        scope +
-                            " requires this_unused=false (the target reads the "
-                            "single ECX parameter) and this_loc absent or the "
-                            "informational Register ECX (width 32, size 4); "
-                            "this is the single-ECX equivalence shape, not a "
-                            "call-site/method-slot classification",
-                        fn_ea, std::nullopt, std::nullopt));
-    }
-    if (abi.params_count != 1 || abi.params.size() != 1) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        kDiagCodeAbiMissing, form,
-                        scope + " requires params_count=1 (one Register ECX "
-                        "parameter); got params_count=" +
-                            std::to_string(abi.params_count) + " with " +
-                            std::to_string(abi.params.size()) +
-                            " declared parameter(s)",
-                        fn_ea, std::nullopt, std::nullopt));
-    }
-    {
-        const GuestParam& p = abi.params[0];
-        if (p.index != 0 || p.cls != AbiClass::I32 || p.size != 4 ||
-            p.is_this || p.loc.kind != Location::Kind::Reg ||
-            p.loc.reg != Reg::ECX || p.loc.reg_hi != Reg::NONE ||
-            p.loc.reg_width != 32 || p.loc.stack_off != 0 ||
-            p.loc.size != 4) {
-            return fail(diagnostic,
-                        make_diagnostic(
-                            kDiagCodeAbiMissing, form,
-                            scope + " params[0] must be the single Register ECX "
-                            "parameter: index 0, I32/size 4 at Register ECX "
-                            "(width 32, size 4), is_this=false",
-                            fn_ea, std::nullopt, std::nullopt));
-        }
-    }
-    if (abi.ret.kind != RetKind::I32) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        kDiagCodeAbiMissing, form,
-                        scope + " requires RetKind::I32; got " +
-                            std::string(ret_kind_name(abi.ret.kind)),
-                        fn_ea, std::nullopt, std::nullopt));
-    }
-    if (abi.ret.value_cls != AbiClass::I32) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        kDiagCodeAbiMissing, form,
-                        scope + " requires ReturnDesc.value_cls == "
-                        "AbiClass::I32; got " +
-                            std::string(abi_class_name(abi.ret.value_cls)),
-                        fn_ea, std::nullopt, std::nullopt));
-    }
-    if (abi.ret.regs != RegSet::of(Reg::EAX)) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        kDiagCodeAbiMissing, form,
-                        scope + " requires ReturnDesc.regs == {EAX}; "
-                        "got mask " +
-                            format_u32_literal(abi.ret.regs.mask()),
-                        fn_ea, std::nullopt, std::nullopt));
-    }
-    if (abi.ret.width_bits != 32) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        kDiagCodeAbiMissing, form,
-                        scope + " requires a 32-bit I32 return; got "
-                        "width_bits=" + std::to_string(abi.ret.width_bits),
-                        fn_ea, std::nullopt, std::nullopt));
-    }
-    if (abi.cleanup.owner != CleanupOwner::Caller ||
-        abi.cleanup.ret_imm_bytes != 0) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        kDiagCodeAbiMissing, form,
-                        scope + " requires Caller cleanup with ret_imm_bytes 0 "
-                        "(plain ret; no stack parameters)",
-                        fn_ea, std::nullopt, std::nullopt));
-    }
-    if (!abi.cleanup.unique_ret || abi.cleanup.normal_ret_count != 1) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        kDiagCodeAbiMissing, form,
-                        scope + " requires unique_ret and normal_ret_count 1",
-                        fn_ea, std::nullopt, std::nullopt));
-    }
-    return true;
 }
 
 }  // namespace
@@ -6304,42 +6279,55 @@ bool generate_v2_fastcall_function(const FunctionEntry& entry,
         }
         return false;
     }
-    if (facts.entry_live_in != RegSet::of(abi::Reg::ECX)) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeUndefValueUse,
-                                    "v2_fastcall_entry_live_in",
-                                    "V2 single-ECX requires ECX as the only "
-                                    "entry live-in (the single Register ECX "
-                                    "parameter); other register parameters are "
-                                    "rejected",
-                                    entry.ea, std::nullopt, std::nullopt));
-    }
-    if (entry.abi.writes != facts.exit_writes) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        kDiagCodeAbiMissing, "v2_fastcall_abi_writes",
-                        "V2 fastcall requires GuestAbi.writes to equal the "
-                        "analyzed exit_writes; abi.writes mask=" +
-                            format_u32_literal(entry.abi.writes.mask()) +
-                            " facts.exit_writes mask=" +
-                            format_u32_literal(facts.exit_writes.mask()),
-                        entry.ea, std::nullopt, std::nullopt));
-    }
-    if (!facts.stack_arg_reads.empty() || !facts.memory_reads.empty() ||
-        !facts.memory_writes.empty()) {
+    WholeFunctionConstraints whole_constraints;
+    whole_constraints.entry_live_in = RegSet::of(abi::Reg::ECX);
+    whole_constraints.require_exit_writes_equal_abi = true;
+    whole_constraints.require_no_stack_arg_reads = true;
+    whole_constraints.require_no_memory_reads = true;
+    whole_constraints.require_no_memory_writes = true;
+    whole_constraints.normal_return_count = 1;
+    WholeFunctionViolation whole_violation;
+    if (!validate_whole_function(facts, &entry.abi, whole_constraints,
+                                 &whole_violation)) {
+        if (whole_violation.kind ==
+            WholeFunctionViolationKind::kEntryLiveIn) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeUndefValueUse,
+                                        "v2_fastcall_entry_live_in",
+                                        "V2 single-ECX requires ECX as the only "
+                                        "entry live-in (the single Register ECX "
+                                        "parameter); other register parameters "
+                                        "are rejected",
+                                        entry.ea, std::nullopt, std::nullopt));
+        }
+        if (whole_violation.kind ==
+            WholeFunctionViolationKind::kExitWrites) {
+            return fail(diagnostic,
+                        make_diagnostic(
+                            kDiagCodeAbiMissing, "v2_fastcall_abi_writes",
+                            "V2 fastcall requires GuestAbi.writes to equal the "
+                            "analyzed exit_writes; abi.writes mask=" +
+                                format_u32_literal(
+                                    whole_violation.expected.mask()) +
+                                " facts.exit_writes mask=" +
+                                format_u32_literal(
+                                    whole_violation.actual.mask()),
+                            entry.ea, std::nullopt, std::nullopt));
+        }
+        if (whole_violation.kind ==
+            WholeFunctionViolationKind::kNormalReturnCount) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeLayoutMismatch,
+                                        "v2_fastcall_returns",
+                                        "V2 fastcall codegen requires one "
+                                        "normal return",
+                                        entry.ea, std::nullopt, std::nullopt));
+        }
         return fail(diagnostic,
                     make_diagnostic(kDiagCodeFormUnsupported,
                                     "v2_fastcall_memory_facts",
                                     "V2 fastcall frameless scope has no stack "
                                     "arguments or guest memory",
-                                    entry.ea, std::nullopt, std::nullopt));
-    }
-    if (facts.normal_returns.size() != 1) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeLayoutMismatch,
-                                    "v2_fastcall_returns",
-                                    "V2 fastcall codegen requires one normal "
-                                    "return",
                                     entry.ea, std::nullopt, std::nullopt));
     }
 
