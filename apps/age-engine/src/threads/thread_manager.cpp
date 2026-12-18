@@ -113,6 +113,9 @@ void guestThreadMain(ThreadControl* control) noexcept {
     control->exit_signaled.store(true);
     control->state.store(ThreadLifecycle::Completed);
     control->cv.notify_all();
+    // Generic wait-state notification (not a message). The predicate decides
+    // whether exit/state is a success; ThreadWait::wake never sets success.
+    ThreadWait::wake(*control);
 }
 
 }  // namespace
@@ -306,6 +309,7 @@ ThreadManagerStatus ThreadManager::startGuestThread(ThreadControl* control) {
     // Mark Running before creating the thread so a fast callback cannot race
     // with the state assignment; the wrapper sets Completed under the mutex.
     control->state.store(ThreadLifecycle::Running);
+    ThreadWait::wake(*control);
     try {
         control->thread = std::thread(&guestThreadMain, control);
     } catch (...) {
@@ -321,6 +325,7 @@ ThreadManagerStatus ThreadManager::startGuestThread(ThreadControl* control) {
         control->cleanup_ok = cleanup_ok;
         control->state.store(ThreadLifecycle::Aborted);
         control->cv.notify_all();
+        ThreadWait::wake(*control);
         return cleanup_ok ? ThreadManagerStatus::ThreadCreateFailed
                           : ThreadManagerStatus::CleanupFailed;
     }
@@ -353,6 +358,7 @@ ThreadManagerStatus ThreadManager::rollbackPreparedThread(
     }
     control->cleanup_ok = cleanup_ok;
     control->state.store(ThreadLifecycle::Aborted);
+    ThreadWait::wake(*control);
     return cleanup_ok ? ThreadManagerStatus::Ok
                       : ThreadManagerStatus::CleanupFailed;
 }
@@ -402,11 +408,13 @@ ThreadManagerStatus ThreadManager::joinGuestThread(ThreadControl* control,
         if (control->state.load() == ThreadLifecycle::Joining) {
             control->state.store(ThreadLifecycle::Completed);
         }
+        ThreadWait::wake(*control);
         return ThreadManagerStatus::JoinFailed;
     }
     lock.lock();
     control->joinable = false;
     control->state.store(ThreadLifecycle::Joined);
+    ThreadWait::wake(*control);
     if (out != nullptr) {
         out->exit_code = control->exit_code.load();
         out->cleanup_ok = control->cleanup_ok;
@@ -428,6 +436,13 @@ ThreadManagerStatus ThreadManager::releaseThreadControl(
     }
     if (control->thread.joinable()) return ThreadManagerStatus::InvalidState;
 
+    // Active waiters are registered under wait_state.mutex. Closing here (and
+    // refusing while any waiter is registered) means release never deletes a
+    // control another call is blocked on; new wait calls also fail closed.
+    if (!ThreadWait::closeForRelease(*control)) {
+        return ThreadManagerStatus::InvalidState;
+    }
+
     bool cleanup_ok = control->context == nullptr;
     if (control->context != nullptr) {
         if (control->arena == nullptr) {
@@ -439,7 +454,10 @@ ThreadManagerStatus ThreadManager::releaseThreadControl(
         }
     }
     control->cleanup_ok = cleanup_ok;
-    if (!cleanup_ok) return ThreadManagerStatus::CleanupFailed;
+    if (!cleanup_ok) {
+        ThreadWait::reopenAfterFailedRelease(*control);
+        return ThreadManagerStatus::CleanupFailed;
+    }
     lock.unlock();
     delete control;
     return ThreadManagerStatus::Ok;

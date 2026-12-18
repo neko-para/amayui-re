@@ -9,6 +9,7 @@ project(age-engine
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 # Build-time decoder dependency (design 03 §1.4, §8.4 S0; design 12 §3.7).
 # Zydis is resolved by vcpkg (manifest: vcpkg.json, toolchain: CMakePresets)
@@ -82,6 +83,7 @@ add_library(age_engine_core STATIC
     src/threads/guest_thread_ctx.cpp
     src/threads/host_stack_switch.cpp
     src/threads/thread_manager.cpp
+    src/threads/thread_wait.cpp
     ${AGE_ENGINE_HOST_STACK_SWITCH_ASM}
 )
 target_include_directories(age_engine_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -220,6 +222,19 @@ add_executable(age_engine_thread_manager_probe
 )
 target_link_libraries(age_engine_thread_manager_probe PRIVATE age_engine_core)
 set_target_properties(age_engine_thread_manager_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 05 ThreadWait probe (design 05 §3.7.4/§4.1.3, A16): host-side
+# blocking/wake/timeout hook on ThreadControl.wait_state, with real OS waiter/
+# waker threads and lifecycle checks (wait vs join/rollback/release). Not a
+# MessagePort/message queue, Win32 wait/handle API, guest entry/FLS/PTD/host
+# TEB/exception/guard or 10 implementation. Explicit source list, no file(GLOB).
+add_executable(age_engine_thread_wait_probe
+    tests/thread_wait_probe.cpp
+)
+target_link_libraries(age_engine_thread_wait_probe PRIVATE age_engine_core)
+set_target_properties(age_engine_thread_wait_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1347,6 +1362,8 @@ add_test(NAME age-engine-05-tls-fls-data COMMAND $<TARGET_FILE:age_engine_tls_fl
 add_test(NAME age-engine-05-host-stack-switch COMMAND $<TARGET_FILE:age_engine_host_stack_switch_probe>)
 add_test(NAME age-engine-05-thread-manager COMMAND $<TARGET_FILE:age_engine_thread_manager_probe>)
 add_test(NAME age-engine-05-main-thread COMMAND $<TARGET_FILE:age_engine_main_thread_probe>)
+add_test(NAME age-engine-05-thread-wait COMMAND $<TARGET_FILE:age_engine_thread_wait_probe>)
+set_tests_properties(age-engine-05-thread-wait PROPERTIES TIMEOUT 30)
 add_test(NAME age-engine-va COMMAND $<TARGET_FILE:age_engine_va_manager_probe>)
 add_test(NAME age-engine-mem-helper COMMAND $<TARGET_FILE:age_engine_mem_helper_probe>)
 add_test(NAME age-engine-loader-pe COMMAND $<TARGET_FILE:age_engine_pe_probe>)

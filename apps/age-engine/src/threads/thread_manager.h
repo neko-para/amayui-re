@@ -13,8 +13,10 @@
 // This is a minimal thread lifecycle, NOT 05 S1 completion. It does NOT
 // implement guest function calls or the guest ABI (02), the Win32
 // CreateThread API/parameter validation/handle creation/wait semantics (10),
-// ThreadWait/MessagePort, TLS/FLS shim APIs, FLS callbacks, PTD, host TEB
+// MessagePort/message queues, TLS/FLS shim APIs, FLS callbacks, PTD, host TEB
 // fields, exception/guard handling, Windows, or any second stack/page table.
+// The host-side ThreadWait blocking/wake hook is in thread_wait.h and is
+// notified on control state changes; it does not add message semantics.
 // The callback is a host function pointer, never a guest start routine.
 //
 // A ThreadControl is host data (not a guest handle). The caller releases it
@@ -36,6 +38,7 @@
 #include "memory/arena.h"
 #include "threads/guest_thread_ctx.h"
 #include "threads/host_stack_switch.h"
+#include "threads/thread_wait.h"
 
 namespace age::engine::threads {
 
@@ -95,10 +98,11 @@ struct ThreadJoinResult {
     bool stack_switch_ok = false;  // HostStackSwitch::enter returned Ok
 };
 
-// Minimal ThreadControl data (design 05 §4.1.3 without handle/priority/wait
-// state/message port). Its `tid` is process-wide monotonic (guest identity);
-// `id` is a process-wide monotonic host control id. The context is associated
-// while Prepared/Running and is null once its pages/stack have been released.
+// Minimal ThreadControl data (design 05 §4.1.3 without handle/priority/
+// message port; wait_state is the host ThreadWait hook). Its `tid` is
+// process-wide monotonic (guest identity); `id` is a process-wide monotonic
+// host control id. The context is associated while Prepared/Running and is
+// null once its pages/stack have been released.
 struct ThreadControl {
     ThreadControl() = default;
     ThreadControl(const ThreadControl&) = delete;
@@ -127,6 +131,9 @@ struct ThreadControl {
     std::thread thread;
     std::mutex mutex;
     std::condition_variable cv;
+    // Host blocking/wake state for module 10's Wait*/MessagePort (design 05
+    // §3.7.4/§4.1.3). It has its own mutex/CV, separate from the join cv above.
+    ThreadWaitState wait_state;
 };
 
 // Main-thread creation request. process_id is 01's PID (must be non-zero);
