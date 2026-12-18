@@ -396,6 +396,19 @@ set_target_properties(age_engine_02_root_registration_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 02 slice 02-M1a probe: generic stack-argument geometry from design
+# 02 §2.4.3 (real EBP displacements relative to [ebp+8] preserve read-slot
+# holes; stack_arg_bytes = max_read_end - arg0_offset; ret_imm cross-check).
+# Synthetic AbiFacts/AbiEvidence only; no game/saves/corpus input. Explicit
+# source list, no file(GLOB ...).
+add_executable(age_engine_02_stack_arg_holes_probe
+    tests/abi_stack_arg_holes_probe.cpp
+)
+target_link_libraries(age_engine_02_stack_arg_holes_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_02_stack_arg_holes_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 02 discovery slice S2 probe: direct call/jmp target root candidates
 # (design 02 §2.2.1 S2; §2.3). Build-time probe-only scan over decoded direct
 # instructions landing in executable sections; it records per-EA evidence and
@@ -1523,6 +1536,7 @@ add_test(NAME age-engine-image-map COMMAND $<TARGET_FILE:age_engine_image_map_pr
 add_test(NAME age-engine-abi-table COMMAND $<TARGET_FILE:age_engine_abi_table_probe>)
 add_test(NAME age-engine-abi-inference COMMAND $<TARGET_FILE:age_engine_abi_inference_probe>)
 add_test(NAME age-engine-02-root-registration COMMAND $<TARGET_FILE:age_engine_02_root_registration_probe>)
+add_test(NAME age-engine-02-stack-arg-holes COMMAND $<TARGET_FILE:age_engine_02_stack_arg_holes_probe>)
 add_test(NAME age-engine-codegen-decode COMMAND $<TARGET_FILE:age_engine_codegen_probe>)
 add_test(NAME age-engine-codegen-facts COMMAND $<TARGET_FILE:age_engine_codegen_facts_probe>)
 add_test(NAME age-engine-leaf-codegen COMMAND $<TARGET_FILE:age_engine_leaf_codegen_probe>)

@@ -983,11 +983,44 @@ bool infer_guest_abi(const AbiEvidence& evidence,
 
     // Stack parameters are the distinct read-before-write stack slots in
     // ascending address order (the policy has already accepted the layout).
-    std::vector<u16> stack_disps;
+    // Design 02 §2.4.3: Location::stack_off is the read's real EBP
+    // displacement relative to the first stack-argument slot, which the stack
+    // base model frames. This slice models only the standard EBP frame, where
+    // arg0 is [ebp+8]; holes between read slots stay holes (they are not
+    // compacted to i*4), and stack_arg_bytes comes from the highest read end,
+    // not from the parameter count.
+    constexpr u32 kStandardEbpArg0Offset = 8;
+    std::vector<u32> stack_disps;
     stack_disps.reserve(evidence.stack_arg_reads.size());
+    u32 max_read_end = 0;
     for (const codegen::StackArgRead& read : evidence.stack_arg_reads) {
-        if (!read.written_before_read) {
-            stack_disps.push_back(static_cast<u16>(read.ebp_disp));
+        if (read.written_before_read) {
+            continue;
+        }
+        if (evidence.stack_base_model != codegen::StackBaseModel::EbpFrame) {
+            return fail_error(
+                error, "facts_stack_base_model",
+                "AbiEvidence.stack_arg_reads contains a stack-argument read "
+                "but the stack base model is not the standard EBP frame; the "
+                "first stack-argument slot is not framed, so 02 does not "
+                "guess stack offsets");
+        }
+        if (!read.ebp_relative || read.ebp_disp < kStandardEbpArg0Offset) {
+            return fail_error(
+                error, "facts_stack_arg_slots",
+                "AbiEvidence.stack_arg_reads contains a read that is not an "
+                "EBP-relative slot at or above the first stack-argument slot "
+                "[ebp+8]; 02 does not guess stack arguments");
+        }
+        stack_disps.push_back(read.ebp_disp);
+        // Design 02 §2.4.3: a read range's end is its EBP displacement plus
+        // its width, rounded up to a 4-byte stack slot.
+        const u32 width_bytes =
+            (static_cast<u32>(read.width_bits) + 7u) / 8u;
+        u32 read_end = read.ebp_disp + width_bytes;
+        read_end = (read_end + 3u) & ~3u;
+        if (read_end > max_read_end) {
+            max_read_end = read_end;
         }
     }
     std::sort(stack_disps.begin(), stack_disps.end());
@@ -1021,7 +1054,8 @@ bool infer_guest_abi(const AbiEvidence& evidence,
         param.loc.reg = Reg::NONE;
         param.loc.reg_hi = Reg::NONE;
         param.loc.reg_width = 32;
-        param.loc.stack_off = static_cast<u16>(i * 4);
+        param.loc.stack_off =
+            static_cast<u16>(stack_disps[i] - kStandardEbpArg0Offset);
         param.loc.size = 4;
         param.is_this = false;
         param.name_hint = nullptr;
@@ -1047,16 +1081,21 @@ bool infer_guest_abi(const AbiEvidence& evidence,
                           "AbiEvidence.normal_returns has conflicting ret imm "
                           "values; cleanup metadata needs one unique ret imm");
     }
+    // Design 02 §2.4.3: stack_arg_bytes = max_read_end - arg0_offset. It is
+    // the byte span from the first stack-argument slot to the highest read
+    // end (4-byte aligned); holes and unread slots inside the span still
+    // count. It is not the number of parameter slots times 4.
     const u32 stack_arg_bytes =
-        static_cast<u32>(stack_disps.size()) * 4u;
+        stack_disps.empty() ? 0u : max_read_end - kStandardEbpArg0Offset;
     if (ret_imm != 0 && static_cast<u32>(ret_imm) != stack_arg_bytes) {
         return fail_error(
             error, "facts_ret_imm_bytes",
             "Callee cleanup ret_imm " + std::to_string(ret_imm) +
                 " does not equal the stack-argument bytes " +
                 std::to_string(stack_arg_bytes) +
-                " (the ABI cleanup is derived from the inferred stack "
-                "parameters, not guessed)");
+                " (max read end minus the [ebp+8] arg0 offset; the ABI "
+                "cleanup is derived from the inferred stack-argument area, "
+                "not guessed)");
     }
     result.cleanup.owner =
         ret_imm == 0 ? CleanupOwner::Caller : CleanupOwner::Callee;

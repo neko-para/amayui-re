@@ -94,6 +94,18 @@ namespace age::engine::abi {
 // rejection boundary and its diagnostic order are preserved verbatim), but
 // there is no per-shape inference logic and no ABI-name branch in the generic
 // algorithm.
+//
+// Stack-argument geometry follows design 02 §2.4.3. Each distinct
+// read-before-write StackArgRead becomes an I32 stack parameter in ascending
+// address order; Location::stack_off is its real EBP displacement relative to
+// the first stack-argument slot framed by the stack base model (standard EBP
+// frame: arg0 = [ebp+8]), so read-slot holes are preserved instead of being
+// compacted to i*4. stack_arg_bytes = max_read_end - arg0_offset (each read
+// end is its EBP displacement plus its width, rounded up to a 4-byte slot),
+// not parameter_count * 4; a nonzero ret_imm must equal that span or the
+// inference fails with facts_ret_imm_bytes. A read below arg0 or an unframed
+// stack base model for a stack-argument read is rejected rather than guessed
+// (facts_stack_arg_slots / facts_stack_base_model).
 
 enum class EcxRole : u8 {
     NotAParameter,
@@ -193,10 +205,11 @@ struct AbiInferenceCheck {
 // `ecx_role` describes whether ECX is ignored, a normal register parameter,
 // or the this pointer. Cleanup owner/ret_imm/unique_ret/normal_ret_count and
 // writes are derived generically from the evidence: owner is Caller for
-// ret_imm==0 else Callee, ret_imm is the evidence return immediate,
-// normal_ret_count is the normal-return count, unique_ret records that all
-// return immediates agree, and writes copies exit_writes (the checked
-// saved/restored registers are already absent from the facts exit_writes).
+// ret_imm==0 else Callee, ret_imm is the evidence return immediate (cross-
+// checked against stack_arg_bytes, see infer_guest_abi), normal_ret_count is
+// the normal-return count, unique_ret records that all return immediates
+// agree, and writes copies exit_writes (the checked saved/restored registers
+// are already absent from the facts exit_writes).
 struct AbiInferencePolicy {
     std::vector<AbiInferenceCheck> checks;
     ReturnDesc ret;
@@ -213,19 +226,26 @@ struct AbiInferenceError {
 // Generic evidence + data policy -> GuestAbi. On failure *out is untouched
 // and *error (when non-null) is filled; on success *error is left untouched.
 // This function has no scope/name/EA/byte input and no ABI-name branch.
+// Stack parameters use the design 02 §2.4.3 geometry described above:
+// Location::stack_off is the real EBP displacement relative to arg0 (holes
+// preserved), stack_arg_bytes = max_read_end - arg0_offset, and a nonzero
+// ret_imm that disagrees with stack_arg_bytes fails with facts_ret_imm_bytes.
 [[nodiscard]] bool infer_guest_abi(const AbiEvidence& evidence,
                                    const AbiInferencePolicy& policy,
                                    GuestAbi* out, AbiInferenceError* error);
 
 // Shared policy data for the generic EBP-frame CFG path (P5). It performs no
-// per-target count/slot/return-immediate assertions: stack parameters, the
-// cleanup ret_imm/normal_ret_count/unique_ret and writes are all derived from
-// AbiEvidence by infer_guest_abi. The checks only state generic interface
-// invariants: a known EBP frame, ECX role according to the caller's interface
-// evidence, plain 32-bit stack-argument reads, no address-taken arguments,
-// no tail-jump return, EAX in the exit-write set (I32/EAX return contract),
-// and saved/restored callee-saved registers from the EBX/ESI/EDI set. There is
-// no scope, ABI name, function EA or byte selector here.
+// per-target count/slot/return-immediate assertions: stack parameters (their
+// stack_off taken from the real EBP displacements relative to [ebp+8], so
+// read-slot holes are preserved), the cleanup ret_imm/normal_ret_count/
+// unique_ret and writes are all derived from AbiEvidence by infer_guest_abi;
+// stack_arg_bytes = max_read_end - arg0_offset is used to cross-check a
+// nonzero ret_imm. The checks only state generic interface invariants: a
+// known EBP frame, ECX role according to the caller's interface evidence,
+// plain 32-bit stack-argument reads, no address-taken arguments, no tail-jump
+// return, EAX in the exit-write set (I32/EAX return contract), and
+// saved/restored callee-saved registers from the EBX/ESI/EDI set. There is no
+// scope, ABI name, function EA or byte selector here.
 [[nodiscard]] AbiInferencePolicy make_shared_cfg_abi_policy(EcxRole ecx_role);
 
 // Infer the minimal leaf GuestAbi (the first vertical slice's minimal ABI
