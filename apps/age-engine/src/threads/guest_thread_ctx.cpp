@@ -132,6 +132,41 @@ bool clearGuestTlsMirror(mem::Arena& arena, std::uint32_t tls_array_handle) {
     return true;
 }
 
+bool getGuestTlsValue(const GuestThreadCtx& ctx, std::uint32_t index,
+                      std::uint32_t* out) {
+    if (out == nullptr || index >= kGuestTlsSlotCount) return false;
+    *out = ctx.tls_values[index];
+    return true;
+}
+
+bool setGuestTlsValue(mem::Arena& arena, GuestThreadCtx* ctx,
+                      std::uint32_t index, std::uint32_t value) {
+    if (ctx == nullptr || index >= kGuestTlsSlotCount) return false;
+    if (ctx->owner != &arena) return false;
+    if (!tls_page_ready(arena, ctx->tls_array)) return false;
+    std::uint8_t* page = arena.host(ctx->tls_array);
+    // Mirror slot is the guest-visible copy at tls_array + index*4; update it
+    // before the truth so a failed page check leaves both untouched.
+    store_u32(page, index * static_cast<std::uint32_t>(sizeof(std::uint32_t)),
+              value);
+    ctx->tls_values[index] = value;
+    return true;
+}
+
+bool getGuestFlsValue(const GuestThreadCtx& ctx, std::uint32_t index,
+                      std::uint32_t* out) {
+    if (out == nullptr || index >= kGuestFlsSlotCount) return false;
+    *out = ctx.fls_values[index];
+    return true;
+}
+
+bool setGuestFlsValue(GuestThreadCtx* ctx, std::uint32_t index,
+                      std::uint32_t value) {
+    if (ctx == nullptr || index >= kGuestFlsSlotCount) return false;
+    ctx->fls_values[index] = value;
+    return true;
+}
+
 GuestTebFields makeGuestTebFields(const GuestThreadCtx& ctx) {
     GuestTebFields fields;
     fields.stack_base = ctx.stack.top;
@@ -232,6 +267,8 @@ bool resetGuestThreadCtx(mem::Arena& arena, GuestThreadCtx* ctx) {
     }
     GuestThreadCtx updated = *ctx;
     updated.last_error = 0;
+    std::memset(updated.tls_values, 0, sizeof(updated.tls_values));
+    std::memset(updated.fls_values, 0, sizeof(updated.fls_values));
     if (!writeGuestTeb(arena, updated.teb, makeGuestTebFields(updated)) ||
         !clearGuestTlsMirror(arena, updated.tls_array)) {
         return false;

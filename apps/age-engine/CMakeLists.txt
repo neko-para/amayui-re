@@ -159,6 +159,19 @@ set_target_properties(age_engine_guest_thread_ctx_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 05 third data slice probe: per-thread TLS/FLS truth arrays and the
+# TEB+0x2C TLS mirror synchronization. Uses the same 04 reserveStack/
+# reserveRegion/commit path through age_engine_core; asserts the design 05
+# §3.9.1/§3.9.2/§4.1.2 invariants only. No TLS/FLS shim APIs, index/callback
+# tables, FLS callbacks, PTD, threads, host switch, or PEB creation.
+add_executable(age_engine_tls_fls_data_probe
+    tests/tls_fls_data_probe.cpp
+)
+target_link_libraries(age_engine_tls_fls_data_probe PRIVATE age_engine_core)
+set_target_properties(age_engine_tls_fls_data_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 04 S2 VA manager probe (design 04 §3.7, §8.3 S2). Explicit source
 # list, no file(GLOB ...). It asserts core VA semantics and query/arena
 # consistency and prints readings.
@@ -1266,6 +1279,7 @@ add_test(NAME age-engine-contracts COMMAND $<TARGET_FILE:age_engine_contracts_pr
 add_test(NAME age-engine-arena-e1 COMMAND $<TARGET_FILE:age_engine_arena_e1_probe>)
 add_test(NAME age-engine-05-stack-region COMMAND $<TARGET_FILE:age_engine_stack_region_probe>)
 add_test(NAME age-engine-05-teb-context COMMAND $<TARGET_FILE:age_engine_guest_thread_ctx_probe>)
+add_test(NAME age-engine-05-tls-fls-data COMMAND $<TARGET_FILE:age_engine_tls_fls_data_probe>)
 add_test(NAME age-engine-va COMMAND $<TARGET_FILE:age_engine_va_manager_probe>)
 add_test(NAME age-engine-mem-helper COMMAND $<TARGET_FILE:age_engine_mem_helper_probe>)
 add_test(NAME age-engine-loader-pe COMMAND $<TARGET_FILE:age_engine_pe_probe>)
