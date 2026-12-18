@@ -1076,6 +1076,29 @@ bool validate_range(const FunctionEntry& entry, std::span<const u8> code,
     }
     return true;
 }
+
+// Legacy P4a wrapper compatibility: the V1 leaf and V2 simple/memory scopes
+// historically rejected these opcodes in the old per-scope emitter before the
+// shared emitter gained the straight-line union handlers. Their classifier
+// still classifies some of them as Direct, so the wrapper keeps the old
+// rejection and legacy diagnostic here; the emitter itself stays the union.
+bool legacy_straight_line_op_unsupported(Op op) {
+    switch (op) {
+        case Op::Cmp:
+        case Op::Test:
+        case Op::Sbb:
+        case Op::Neg:
+        case Op::Lea:
+        case Op::Shl:
+        case Op::Shld:
+        case Op::Cdq:
+        case Op::Fld:
+            return true;
+        default:
+            return false;
+    }
+}
+
 // Map the shared straight-line emitter's structured failures back to the
 // legacy V1 leaf Diagnostic text. The emitter never sees this vocabulary.
 bool map_leaf_emit_error(const StraightLineEmitError& error, guest_ea fn_ea,
@@ -1355,6 +1378,341 @@ bool map_v2_emit_error(const StraightLineEmitError& error, guest_ea fn_ea,
     }
 }
 
+// Map the shared straight-line emitter's structured failures back to the
+// legacy V2 flag Diagnostic text.
+bool map_v2_flag_emit_error(const StraightLineEmitError& error, guest_ea fn_ea,
+                            Diagnostic* diagnostic) {
+    auto fail_at = [&](const char* code, std::string form,
+                       std::string reason) {
+        return fail(diagnostic,
+                    make_diagnostic(code, std::move(form), std::move(reason),
+                                    fn_ea, error.insn_ea, error.mnemonic));
+    };
+    switch (error.kind) {
+        case StraightLineErrorKind::kStructuralUnsupported:
+        case StraightLineErrorKind::kFramePushNotFirst:
+        case StraightLineErrorKind::kFrameSetBaseOutOfOrder:
+        case StraightLineErrorKind::kFramePopOutOfOrder:
+        case StraightLineErrorKind::kFrameRetWithoutPop:
+        case StraightLineErrorKind::kFramePrologueMissing:
+        case StraightLineErrorKind::kFrameInstructionAfterEpilogue:
+            return fail_at(kDiagCodeFormUnsupported, "v2_flag_structure",
+                           "structural form is outside the V2 flag table");
+        case StraightLineErrorKind::kRoleUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, "v2_flag_role",
+                           "instruction role is outside the V2 flag table");
+        case StraightLineErrorKind::kRetImmMismatch:
+            return fail_at(kDiagCodeLayoutMismatch, "v2_flag_ret_imm",
+                           "ret immediate does not match ABI cleanup."
+                           "ret_imm_bytes");
+        case StraightLineErrorKind::kReturnValueUndefined:
+            return fail_at(kDiagCodeUndefValueUse, "ret_return_value",
+                           "ret reached without a defined EAX SSA value");
+        case StraightLineErrorKind::kTrailingBytes:
+            return fail_at(
+                kDiagCodeFormUnsupported, "ret_trailing_bytes",
+                "ret at " + format_ea(error.insn_ea) + " leaves " +
+                    std::to_string(error.trailing_bytes) +
+                    " trailing byte(s) at " + format_ea(error.trailing_ea));
+        case StraightLineErrorKind::kReadSourceNotGpr:
+        case StraightLineErrorKind::kReadRegisterIndexInvalid:
+        case StraightLineErrorKind::kReadFrameRegister:
+        case StraightLineErrorKind::kReadFrozenGpr:
+        case StraightLineErrorKind::kReadRegisterUnavailable:
+            return fail_at(kDiagCodeFormUnsupported, "v2_flag_register",
+                           "V2 flag register index is invalid");
+        case StraightLineErrorKind::kReadUndefinedGpr:
+            return fail_at(kDiagCodeUndefValueUse, "read_undef_reg",
+                           "read of undefined GPR " +
+                               std::string(gpr32_name(error.gpr)) + " at " +
+                               format_ea(error.insn_ea));
+        case StraightLineErrorKind::kWriteDestinationNotGpr:
+        case StraightLineErrorKind::kWriteRegisterRestriction:
+        case StraightLineErrorKind::kWriteRegisterUnavailable:
+            return fail_at(kDiagCodeFormUnsupported, "v2_flag_register",
+                           "V2 flag writes are limited to 32-bit EAX/ECX/EDX");
+        case StraightLineErrorKind::kMovArity:
+            return fail_at(kDiagCodeFormUnsupported, "v2_flag_mov",
+                           "mov requires exactly two operands");
+        case StraightLineErrorKind::kMovSourceUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, "v2_flag_mov",
+                           "mov source is outside the V2 flag table");
+        case StraightLineErrorKind::kMovMemorySourceUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, "v2_flag_mov",
+                           "mov source is outside the V2 flag read-only memory "
+                           "table");
+        case StraightLineErrorKind::kMemoryReadUnsupported32:
+        case StraightLineErrorKind::kMemoryReadUnsupported8:
+            return fail_at(kDiagCodeFormUnsupported, "v2_flag_memory",
+                           "memory operand is outside the V2 flag read-only "
+                           "32-bit [base+disp] shape");
+        case StraightLineErrorKind::kStackArgUnmapped:
+            return fail_at(kDiagCodeLayoutMismatch, "v2_flag_stack_arg",
+                           "stack-argument read [ebp+" +
+                               std::to_string(error.stack_disp) +
+                               "] does not map to a declared V2 flag ABI stack "
+                               "parameter");
+        case StraightLineErrorKind::kOperandNotValueSource:
+            return fail_at(kDiagCodeFormUnsupported, "v2_flag_operand",
+                           "operand is not a V2 flag value source");
+        case StraightLineErrorKind::kSbbSourceUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, "v2_flag_sbb",
+                           "sbb source is outside the V2 flag table");
+        case StraightLineErrorKind::kSbbFlagNotLive:
+            return fail_at(kDiagCodeUndefValueUse, "v2_flag_undef_flag",
+                           "V2 flag sbb consumes CF but CF is not live");
+        case StraightLineErrorKind::kLeaSourceUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, "v2_flag_lea",
+                           "lea source is not a V2 flag arithmetic operand");
+        case StraightLineErrorKind::kUnknownOp:
+            return fail_at(kDiagCodeFormUnsupported, "v2_flag_emit",
+                           "instruction form is outside the V2 flag emission "
+                           "table");
+        default:
+            return fail_at(kDiagCodeFormUnsupported, "v2_flag_emit",
+                           "instruction form is outside the V2 flag emission "
+                           "table");
+    }
+}
+
+struct NamedErrorScope {
+    const char* display;
+    const char* prefix;
+    bool fp_scope;
+    const char* memory_source_reason;
+};
+
+// Map the shared straight-line emitter's structured failures back to the
+// legacy V2 named-register scope Diagnostic text. `error.mnemonic` selects the
+// legacy per-instruction form; all wording stays in this wrapper layer.
+bool map_named_emit_error(const StraightLineEmitError& error, guest_ea fn_ea,
+                          const NamedErrorScope& scope,
+                          Diagnostic* diagnostic) {
+    auto fail_at = [&](const char* code, std::string form,
+                       std::string reason) {
+        return fail(diagnostic,
+                    make_diagnostic(code, std::move(form), std::move(reason),
+                                    fn_ea, error.insn_ea, error.mnemonic));
+    };
+    const std::string display = scope.display;
+    const std::string prefix = scope.prefix;
+    const std::string mnemonic = error.mnemonic.value_or("");
+    auto op_form = [&](const char* suffix) {
+        return prefix + "_" + suffix;
+    };
+    auto mnemonic_form = [&]() -> std::string {
+        if (mnemonic == "mov") return op_form("mov");
+        if (mnemonic == "movzx") return op_form("movzx");
+        if (mnemonic == "cdq") return op_form("cdq");
+        if (mnemonic == "shl") return op_form("shl");
+        if (mnemonic == "shld") return op_form("shld");
+        if (mnemonic == "fld") return op_form("fld");
+        if (mnemonic == "or" || mnemonic == "and") {
+            return scope.fp_scope ? op_form("logic") : op_form("or");
+        }
+        if (mnemonic == "xor") return op_form("xor");
+        if (mnemonic == "ret") return op_form("return");
+        return op_form("emit");
+    };
+    switch (error.kind) {
+        case StraightLineErrorKind::kStructuralUnsupported:
+        case StraightLineErrorKind::kFramePushNotFirst:
+        case StraightLineErrorKind::kFrameSetBaseOutOfOrder:
+        case StraightLineErrorKind::kFramePopOutOfOrder:
+        case StraightLineErrorKind::kFrameRetWithoutPop:
+        case StraightLineErrorKind::kFramePrologueMissing:
+        case StraightLineErrorKind::kFrameInstructionAfterEpilogue:
+            return fail_at(kDiagCodeFormUnsupported, op_form("structure"),
+                           "structural form is outside the " + display +
+                               " table");
+        case StraightLineErrorKind::kRoleUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, op_form("role"),
+                           "instruction role is outside the " + display +
+                               " table");
+        case StraightLineErrorKind::kRetImmMismatch:
+            return fail_at(kDiagCodeLayoutMismatch, op_form("ret_imm"),
+                           "ret immediate does not match ABI cleanup."
+                           "ret_imm_bytes");
+        case StraightLineErrorKind::kNoReturn:
+            return fail_at(kDiagCodeFormUnsupported, op_form("epilogue"),
+                           display +
+                               " function has no return within its code range");
+        case StraightLineErrorKind::kTrailingBytes:
+            return fail_at(
+                kDiagCodeFormUnsupported, "ret_trailing_bytes",
+                "ret at " + format_ea(error.insn_ea) + " leaves " +
+                    std::to_string(error.trailing_bytes) +
+                    " trailing byte(s) at " + format_ea(error.trailing_ea));
+        case StraightLineErrorKind::kReturnValueUndefined:
+            return fail_at(kDiagCodeUndefValueUse, "ret_return_value",
+                           "ret reached without a defined EAX SSA value");
+        case StraightLineErrorKind::kReadSourceNotGpr:
+        case StraightLineErrorKind::kReadRegisterIndexInvalid:
+        case StraightLineErrorKind::kReadFrameRegister:
+        case StraightLineErrorKind::kReadFrozenGpr:
+        case StraightLineErrorKind::kReadRegisterUnavailable:
+            return fail_at(kDiagCodeFormUnsupported, mnemonic_form(),
+                           display +
+                               " register read is not a live non-frame GPR");
+        case StraightLineErrorKind::kReadUndefinedGpr:
+            return fail_at(kDiagCodeUndefValueUse, mnemonic_form(),
+                           "read of undefined GPR " +
+                               std::string(gpr32_name(error.gpr)) + " at " +
+                               format_ea(error.insn_ea));
+        case StraightLineErrorKind::kWriteDestinationNotGpr: {
+            std::string reason;
+            if (mnemonic == "mov") {
+                reason = "mov destination is not a 32-bit non-frame GPR";
+            } else if (mnemonic == "or" || mnemonic == "and") {
+                reason = scope.fp_scope
+                             ? "and/or destination is not a 32-bit non-frame "
+                               "GPR"
+                             : mnemonic +
+                                   " destination is not a 32-bit non-frame GPR";
+            } else if (mnemonic == "xor") {
+                reason = "xor destination is not a 32-bit non-frame GPR";
+            } else {
+                reason =
+                    "value destination is not a 32-bit non-frame GPR";
+            }
+            return fail_at(kDiagCodeFormUnsupported, mnemonic_form(), reason);
+        }
+        case StraightLineErrorKind::kWriteRegisterRestriction:
+        case StraightLineErrorKind::kWriteRegisterUnavailable:
+            return fail_at(kDiagCodeFormUnsupported, mnemonic_form(),
+                           display +
+                               " register write is not a live non-frame GPR");
+        case StraightLineErrorKind::kMovArity:
+            return fail_at(kDiagCodeFormUnsupported, op_form("mov"),
+                           "mov requires exactly two operands");
+        case StraightLineErrorKind::kMovSourceUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, op_form("mov"),
+                           "mov source is outside the " + display + " table");
+        case StraightLineErrorKind::kMovMemorySourceUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, op_form("mov"),
+                           scope.memory_source_reason);
+        case StraightLineErrorKind::kStackArgUnmapped: {
+            const std::string reason =
+                scope.fp_scope
+                    ? "V2 FP stack-argument slot [ebp+" +
+                          std::to_string(error.stack_disp) +
+                          "] does not map to a declared ABI parameter"
+                    : "stack-argument read does not map to a declared " +
+                          display + " ABI parameter";
+            return fail_at(kDiagCodeLayoutMismatch, mnemonic_form(), reason);
+        }
+        case StraightLineErrorKind::kMemoryStoreShape:
+            return fail_at(kDiagCodeFormUnsupported, op_form("mov"),
+                           "guest store must be mov [base+disp],r32 with a "
+                           "non-frame 32-bit base and no index");
+        case StraightLineErrorKind::kArgSlotWriteShape:
+            return fail_at(kDiagCodeFormUnsupported, op_form("mov"),
+                           "V2 FP arg-slot write must be mov [ebp+positive],"
+                           "r32");
+        case StraightLineErrorKind::kArgSlotWriteNotModeled:
+            return fail_at(kDiagCodeFormUnsupported, op_form("mov"),
+                           "V2 FP only models the [ebp+8] arg-slot write as a "
+                           "local");
+        case StraightLineErrorKind::kMovzxShape:
+        case StraightLineErrorKind::kMovzxArity:
+            return fail_at(kDiagCodeFormUnsupported, op_form("movzx"),
+                           "movzx form is outside the " + display + " table");
+        case StraightLineErrorKind::kMemoryReadUnsupported32:
+        case StraightLineErrorKind::kMemoryReadUnsupported8:
+            return fail_at(kDiagCodeFormUnsupported, op_form("mov"),
+                           scope.memory_source_reason);
+        case StraightLineErrorKind::kArithmeticSourceUnsupported: {
+            const std::string reason =
+                scope.fp_scope
+                    ? "and/or source is outside the " + display + " table"
+                    : mnemonic + " source is outside the " + display +
+                          " table";
+            return fail_at(kDiagCodeFormUnsupported, mnemonic_form(), reason);
+        }
+        case StraightLineErrorKind::kArithmeticArity:
+            return fail_at(kDiagCodeFormUnsupported, mnemonic_form(),
+                           "instruction form is outside the " + display +
+                               " emission table");
+        case StraightLineErrorKind::kFpFldShape:
+            return fail_at(kDiagCodeFormUnsupported, op_form("fld"),
+                           "V2 FP only accepts fld dword ptr [ebp+arg]");
+        case StraightLineErrorKind::kCalleeSavedSaveUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, op_form("save"),
+                           "V2 I64 push of callee-saved register has no save "
+                           "slot");
+        case StraightLineErrorKind::kCalleeSavedRestoreUnsupported:
+            return fail_at(kDiagCodeFormUnsupported, op_form("restore"),
+                           "V2 I64 pop of callee-saved register has no save "
+                           "slot");
+        case StraightLineErrorKind::kUnknownOp:
+        case StraightLineErrorKind::kCmpTestArity:
+        case StraightLineErrorKind::kOperandNotValueSource:
+        case StraightLineErrorKind::kLeaSourceUnsupported:
+        case StraightLineErrorKind::kSbbSourceUnsupported:
+        case StraightLineErrorKind::kSbbFlagNotLive:
+        case StraightLineErrorKind::kDivOperandShape:
+        case StraightLineErrorKind::kDivDivisorNotStackArg:
+        case StraightLineErrorKind::kDivOperandUndefined:
+        case StraightLineErrorKind::kDivEdxNotZero:
+        case StraightLineErrorKind::kDivStackArgUnmapped:
+        default:
+            return fail_at(kDiagCodeFormUnsupported, op_form("emit"),
+                           "instruction form is outside the " + display +
+                               " emission table");
+    }
+}
+
+bool map_v2_i64_emit_error(const StraightLineEmitError& error, guest_ea fn_ea,
+                           Diagnostic* diagnostic) {
+    static const NamedErrorScope scope{
+        "V2 I64", "v2_i64", false,
+        "mov source is outside the V2 I64 read-only memory table"};
+    return map_named_emit_error(error, fn_ea, scope, diagnostic);
+}
+
+bool map_v2_shift_emit_error(const StraightLineEmitError& error,
+                             guest_ea fn_ea, Diagnostic* diagnostic) {
+    static const NamedErrorScope scope{
+        "V2 shift", "v2_shift", false,
+        "mov source is outside the V2 shift read-only memory table"};
+    return map_named_emit_error(error, fn_ea, scope, diagnostic);
+}
+
+bool map_v2_fp_emit_error(const StraightLineEmitError& error, guest_ea fn_ea,
+                          Diagnostic* diagnostic) {
+    static const NamedErrorScope scope{
+        "V2 FP", "v2_fp", true,
+        "mov source memory is not a [ebp+positive] stack-argument slot"};
+    return map_named_emit_error(error, fn_ea, scope, diagnostic);
+}
+
+bool map_v2_write_emit_error(const StraightLineEmitError& error,
+                             guest_ea fn_ea, Diagnostic* diagnostic) {
+    static const NamedErrorScope scope{
+        "V2 write", "v2_write", false,
+        "mov source memory is not a [ebp+positive] stack-argument slot; "
+        "general guest reads are rejected"};
+    return map_named_emit_error(error, fn_ea, scope, diagnostic);
+}
+
+bool map_v2_write_read_emit_error(const StraightLineEmitError& error,
+                                  guest_ea fn_ea, Diagnostic* diagnostic) {
+    static const NamedErrorScope scope{
+        "V2 write-read", "v2_write_read", false,
+        "mov source memory is not a [ebp+positive] stack-argument slot or a "
+        "32-bit [base+disp] guest memory read"};
+    return map_named_emit_error(error, fn_ea, scope, diagnostic);
+}
+
+bool map_v2_this_emit_error(const StraightLineEmitError& error,
+                            guest_ea fn_ea, Diagnostic* diagnostic) {
+    static const NamedErrorScope scope{
+        "V2 thiscall", "v2_this", false,
+        "mov source memory is not a [ebp+positive] stack-argument slot; "
+        "general guest reads are rejected"};
+    return map_named_emit_error(error, fn_ea, scope, diagnostic);
+}
+
 }  // namespace
 
 bool generate_leaf_function(const FunctionEntry& entry,
@@ -1397,8 +1755,10 @@ bool generate_leaf_function(const FunctionEntry& entry,
     }
 
     StraightLineDefinitionComment comment;
-    StraightLineEmitter emitter(entry, host_signature, code.size(),
-                                StraightLineFrame::None, comment);
+    StraightLineEmitterConfig config;
+    config.frame = StraightLineFrame::None;
+    config.comment = comment;
+    StraightLineEmitter emitter(entry, host_signature, code.size(), config);
 
     std::size_t offset = 0;
     while (offset < code.size()) {
@@ -1445,6 +1805,15 @@ bool generate_leaf_function(const FunctionEntry& entry,
             return fail(diagnostic, std::move(value));
         }
 
+        if (legacy_straight_line_op_unsupported(insn.op)) {
+            StraightLineEmitError unsupported;
+            unsupported.kind = StraightLineErrorKind::kUnknownOp;
+            unsupported.insn_ea = insn.ea;
+            if (!insn.mnemonic.empty()) {
+                unsupported.mnemonic = insn.mnemonic;
+            }
+            return map_leaf_emit_error(unsupported, entry.ea, diagnostic);
+        }
         StraightLineEmitError emit_error;
         const StraightLineInsn item{insn, *classified.facts};
         if (!emitter.emit(item, &emit_error)) {
@@ -1530,8 +1899,10 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
             " (probe-only V2 simple-frame leaf; host params from stack args; "
             "no guest stack)";
     }
-    StraightLineEmitter emitter(entry, host_signature, code.size(),
-                                StraightLineFrame::StandardEbp, comment);
+    StraightLineEmitterConfig config;
+    config.frame = StraightLineFrame::StandardEbp;
+    config.comment = comment;
+    StraightLineEmitter emitter(entry, host_signature, code.size(), config);
 
     std::size_t offset = 0;
     while (offset < code.size()) {
@@ -1568,6 +1939,16 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
             return fail(diagnostic, std::move(value));
         }
 
+        if (legacy_straight_line_op_unsupported(insn.op)) {
+            StraightLineEmitError unsupported;
+            unsupported.kind = StraightLineErrorKind::kUnknownOp;
+            unsupported.insn_ea = insn.ea;
+            if (!insn.mnemonic.empty()) {
+                unsupported.mnemonic = insn.mnemonic;
+            }
+            return map_v2_emit_error(unsupported, entry.ea, scope_name,
+                                     memory_scope, diagnostic);
+        }
         StraightLineEmitError emit_error;
         const StraightLineInsn item{insn, *classified.facts};
         if (!emitter.emit(item, &emit_error)) {
@@ -1714,10 +2095,7 @@ bool generate_v2_flag_function(const FunctionEntry& entry,
         }
     }
 
-    struct FlagInsn {
-        DecodedInsn insn;
-        InsnFacts facts;
-    };
+    using FlagInsn = StraightLineInsn;
     std::vector<FlagInsn> insns;
     std::size_t offset = 0;
     while (offset < code.size()) {
@@ -1757,432 +2135,57 @@ bool generate_v2_flag_function(const FunctionEntry& entry,
         offset += insn.length;
     }
 
-    const FlagsMask kFlagMask = kFlagCf | kFlagZf;
-    std::vector<FlagsMask> live_after(insns.size(), 0);
-    FlagsMask live = 0;
-    for (std::size_t i = insns.size(); i-- > 0;) {
-        live_after[i] = live;
-        const FlagsMask written = insns[i].facts.flags.written & kFlagMask;
-        const FlagsMask read = insns[i].facts.flags.read & kFlagMask;
-        live = (read | (live & ~written)) & kFlagMask;
-    }
-    if (live != 0) {
+    const StraightLineFlagsPlan flag_plan = analyze_straight_line_flags(insns);
+    if (flag_plan.entry_live != 0) {
         return fail(diagnostic,
                     make_diagnostic(kDiagCodeUndefValueUse, "v2_flag_entry_flags",
                                     "V2 flag consumes CF/ZF before any definition "
                                     "on entry",
                                     entry.ea, std::nullopt, std::nullopt));
     }
-    bool cf_used = false;
-    bool zf_used = false;
-    for (FlagsMask mask : live_after) {
-        cf_used = cf_used || ((mask & kFlagCf) != 0);
-        zf_used = zf_used || ((mask & kFlagZf) != 0);
+    for (std::size_t i = 0; i < insns.size(); ++i) {
+        insns[i].live_flags_after = flag_plan.live_after[i];
     }
 
-    const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
-                                "_" + format_ea(entry.ea).substr(2);
-    const std::string symbol = "age::engine::generated::" + fn_name;
     HostSignature host_signature;
     if (!lower_host_signature(entry, "v2_abi", &host_signature, diagnostic)) {
         return false;
     }
-    const std::string signature =
-        age::engine::abi::host_signature_text(fn_name, host_signature);
-    const std::string declaration = signature + ";";
 
-    std::array<std::optional<std::string>, kGprCount> regs;
-    std::vector<std::string> body_lines;
-    u32 next_value = 0;
-    auto emit_value = [&](std::string expression) -> std::string {
-        std::string name = "v" + std::to_string(next_value++);
-        body_lines.push_back("    const u32 " + name + " = " + expression + ";");
-        return name;
-    };
-    auto param_expr = [&](std::size_t index) -> std::string {
-        return host_signature.params[1 + index].name;
-    };
-    auto fail_insn = [&](const DecodedInsn& insn, const char* code_name,
-                         const char* form, std::string reason) {
-        return fail(diagnostic,
-                    make_diagnostic(code_name, form, std::move(reason),
-                                    entry.ea, insn.ea,
-                                    insn.mnemonic.empty()
-                                        ? std::nullopt
-                                        : std::optional<std::string>(
-                                              insn.mnemonic)));
-    };
-    auto read_gpr_value = [&](const DecodedInsn& insn, u8 index,
-                              std::string* value_out) -> bool {
-        if (index >= kGprCount || is_frame_gpr(index)) {
-            return fail_insn(insn, kDiagCodeFormUnsupported,
-                             "v2_flag_register",
-                             "V2 flag register index is invalid");
+    StraightLineDefinitionComment comment;
+    comment.before_read_helpers =
+        " (probe-only V2 flag straight-line leaf; two stack args; host params "
+        "from stack args; CF materialized only for sbb; guest memory reads "
+        "via age::engine::mem::rd32; lea is arithmetic; no guest "
+        "stack/branches/CFG)";
+    StraightLineEmitterConfig config;
+    config.frame = StraightLineFrame::StandardEbp;
+    config.storage = StraightLineValueStorage::ImmutableSsa;
+    config.return_check_order =
+        StraightLineReturnCheckOrder::CleanupThenValue;
+    config.materialized_flags = flag_plan.materialized;
+    config.comment = comment;
+    StraightLineEmitter emitter(entry, host_signature, code.size(), config);
+    for (const FlagInsn& item : insns) {
+        StraightLineEmitError emit_error;
+        if (!emitter.emit(item, &emit_error)) {
+            return map_v2_flag_emit_error(emit_error, entry.ea, diagnostic);
         }
-        if (!regs[index].has_value()) {
-            return fail_insn(insn, kDiagCodeUndefValueUse, "read_undef_reg",
-                             "read of undefined GPR " +
-                                 std::string(gpr32_name(index)) + " at " +
-                                 format_ea(insn.ea));
-        }
-        *value_out = regs[index].value();
-        return true;
-    };
-    auto read_operand_expr = [&](const DecodedInsn& insn,
-                                 const Operand& operand,
-                                 std::string* value_out) -> bool {
-        if (operand.kind == OperandKind::Reg) {
-            return read_gpr_value(insn, operand.reg.index, value_out);
-        }
-        if (operand.kind == OperandKind::Imm) {
-            *value_out = format_u32_literal(static_cast<u32>(operand.imm));
-            return true;
-        }
-        if (operand.kind == OperandKind::Mem) {
-            u32 disp = 0;
-            if (v2_simple_frame_arg_slot(operand, &disp)) {
-                const std::optional<std::size_t> index =
-                    param_for_disp(disp);
-                if (!index.has_value()) {
-                    return fail_insn(insn, kDiagCodeLayoutMismatch,
-                                     "v2_flag_stack_arg",
-                                     "stack-argument read [ebp+" +
-                                         std::to_string(disp) +
-                                         "] does not map to a declared V2 "
-                                         "flag ABI stack parameter");
-                }
-                *value_out = param_expr(*index);
-                return true;
-            }
-            if (!v2_memory_read_operand(operand, &disp)) {
-                return fail_insn(insn, kDiagCodeFormUnsupported,
-                                 "v2_flag_memory",
-                                 "memory operand is outside the V2 flag "
-                                 "read-only 32-bit [base+disp] shape");
-            }
-            std::string base_value;
-            if (!read_gpr_value(insn, operand.mem.base.index, &base_value)) {
-                return false;
-            }
-            std::string ea_value = base_value;
-            if (disp != 0u) {
-                ea_value = emit_value("(" + base_value + " + " +
-                                      format_u32_literal(disp) + ")");
-            }
-            *value_out = emit_value(
-                "age::engine::mem::rd32(base, " + ea_value + ")");
-            return true;
-        }
-        return fail_insn(insn, kDiagCodeFormUnsupported, "v2_flag_operand",
-                         "operand is not a V2 flag value source");
-    };
-    auto require_writable_dst = [&](const DecodedInsn& insn,
-                                    const Operand& operand,
-                                    u8* index_out) -> bool {
-        if (operand.kind != OperandKind::Reg ||
-            operand.reg.cls != RegClass::Gpr32 ||
-            operand.reg.index >= kGprCount ||
-            !is_leaf_writable_gpr(operand.reg.index)) {
-            return fail_insn(insn, kDiagCodeFormUnsupported,
-                             "v2_flag_register",
-                             "V2 flag writes are limited to 32-bit EAX/ECX/EDX");
-        }
-        *index_out = operand.reg.index;
-        return true;
-    };
-
-    bool emitted_return = false;
-    for (std::size_t i = 0; i < insns.size(); ++i) {
-        const DecodedInsn& insn = insns[i].insn;
-        const InsnFacts& insn_facts = insns[i].facts;
-        const FlagsMask needed = live_after[i] & kFlagMask;
-        if (insn_facts.role == InsnRole::Structural) {
-            switch (insn_facts.structure) {
-                case StructuralKind::PushEbp:
-                case StructuralKind::SetFrameBase:
-                case StructuralKind::PopEbp:
-                    break;
-                case StructuralKind::Ret:
-                case StructuralKind::RetImm: {
-                    const u32 ret_imm =
-                        insn_facts.structure == StructuralKind::RetImm
-                            ? static_cast<u32>(insn.operands[0].imm & 0xFFFFu)
-                            : 0u;
-                    if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
-                        return fail_insn(insn, kDiagCodeLayoutMismatch,
-                                         "v2_flag_ret_imm",
-                                         "ret immediate does not match ABI "
-                                         "cleanup.ret_imm_bytes");
-                    }
-                    const std::optional<std::string>& eax_value =
-                        regs[static_cast<u8>(Gpr32::Eax)];
-                    if (!eax_value.has_value()) {
-                        return fail_insn(insn, kDiagCodeUndefValueUse,
-                                         "ret_return_value",
-                                         "ret reached without a defined EAX SSA "
-                                         "value");
-                    }
-                    body_lines.push_back("    return " + eax_value.value() +
-                                         ";");
-                    emitted_return = true;
-                    break;
-                }
-                case StructuralKind::SubEspImm:
-                case StructuralKind::RestoreStack:
-                case StructuralKind::Leave:
-                case StructuralKind::None:
-                default:
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_flag_structure",
-                                     "structural form is outside the V2 flag "
-                                     "table");
-            }
-            continue;
-        }
-        if (insn_facts.role != InsnRole::Direct) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, "v2_flag_role",
-                             "instruction role is outside the V2 flag table");
-        }
-        if (insn.op == Op::Nop) {
-            continue;
-        }
-        if (insn.op == Op::Mov) {
-            const Operand& dst = insn.operands[0];
-            const Operand& src = insn.operands[1];
-            u8 dst_index = 0;
-            if (!require_writable_dst(insn, dst, &dst_index)) {
-                return false;
-            }
-            std::string value_name;
-            if (src.kind == OperandKind::Reg) {
-                std::string source_value;
-                if (!read_gpr_value(insn, src.reg.index, &source_value)) {
-                    return false;
-                }
-                value_name = emit_value(std::move(source_value));
-            } else if (src.kind == OperandKind::Imm) {
-                value_name =
-                    emit_value(format_u32_literal(static_cast<u32>(src.imm)));
-            } else if (src.kind == OperandKind::Mem) {
-                u32 disp = 0;
-                if (v2_simple_frame_arg_slot(src, &disp)) {
-                    const std::optional<std::size_t> index =
-                        param_for_disp(disp);
-                    if (!index.has_value()) {
-                        return fail_insn(insn, kDiagCodeLayoutMismatch,
-                                         "v2_flag_stack_arg",
-                                         "stack-argument read [ebp+" +
-                                             std::to_string(disp) +
-                                             "] does not map to a declared V2 "
-                                             "flag ABI stack parameter");
-                    }
-                    value_name = emit_value(param_expr(*index));
-                } else if (v2_memory_read_operand(src, &disp)) {
-                    std::string base_value;
-                    if (!read_gpr_value(insn, src.mem.base.index,
-                                        &base_value)) {
-                        return false;
-                    }
-                    std::string ea_value = base_value;
-                    if (disp != 0u) {
-                        ea_value = emit_value("(" + base_value + " + " +
-                                              format_u32_literal(disp) + ")");
-                    }
-                    value_name = emit_value(
-                        "age::engine::mem::rd32(base, " + ea_value + ")");
-                } else {
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_flag_mov",
-                                     "mov source is outside the V2 flag "
-                                     "read-only memory table");
-                }
-            } else {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_flag_mov",
-                                 "mov source is outside the V2 flag table");
-            }
-            regs[dst_index] = std::move(value_name);
-            continue;
-        }
-        if (insn.op == Op::Cmp || insn.op == Op::Test) {
-            const Operand& dst = insn.operands[0];
-            const Operand& src = insn.operands[1];
-            std::string lhs;
-            std::string rhs;
-            if (!read_operand_expr(insn, dst, &lhs) ||
-                !read_operand_expr(insn, src, &rhs)) {
-                return false;
-            }
-            if ((needed & kFlagCf) != 0 && cf_used) {
-                if (insn.op == Op::Cmp) {
-                    body_lines.push_back("    f_cf = (" + lhs + " < " + rhs +
-                                         ");");
-                } else {
-                    body_lines.push_back("    f_cf = false;");
-                }
-            }
-            if ((needed & kFlagZf) != 0 && zf_used) {
-                if (insn.op == Op::Cmp) {
-                    body_lines.push_back("    f_zf = (" + lhs + " == " + rhs +
-                                         ");");
-                } else {
-                    body_lines.push_back("    f_zf = ((" + lhs + " & " + rhs +
-                                         ") == 0u);");
-                }
-            }
-            continue;
-        }
-        if (insn.op == Op::Sbb) {
-            const Operand& dst = insn.operands[0];
-            const Operand& src = insn.operands[1];
-            u8 dst_index = 0;
-            if (!require_writable_dst(insn, dst, &dst_index)) {
-                return false;
-            }
-            std::string lhs;
-            if (!read_gpr_value(insn, dst.reg.index, &lhs)) {
-                return false;
-            }
-            std::string rhs;
-            if (src.kind == OperandKind::Reg) {
-                if (!read_gpr_value(insn, src.reg.index, &rhs)) {
-                    return false;
-                }
-            } else if (src.kind == OperandKind::Imm) {
-                rhs = format_u32_literal(static_cast<u32>(src.imm));
-            } else {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_flag_sbb",
-                                 "sbb source is outside the V2 flag table");
-            }
-            if (!cf_used) {
-                return fail_insn(insn, kDiagCodeUndefValueUse,
-                                 "v2_flag_undef_flag",
-                                 "V2 flag sbb consumes CF but CF is not live");
-            }
-            const std::string result = emit_value(
-                "(" + lhs + " - " + rhs + " - static_cast<u32>(f_cf))");
-            if ((needed & kFlagCf) != 0 && cf_used) {
-                body_lines.push_back("    f_cf = ((" + lhs + " < " + rhs +
-                                     ") || (f_cf && (" + lhs + " == " + rhs +
-                                     ")));");
-            }
-            if ((needed & kFlagZf) != 0 && zf_used) {
-                body_lines.push_back("    f_zf = (" + result + " == 0u);");
-            }
-            regs[dst_index] = result;
-            continue;
-        }
-        if (insn.op == Op::Neg) {
-            const Operand& dst = insn.operands[0];
-            u8 dst_index = 0;
-            if (!require_writable_dst(insn, dst, &dst_index)) {
-                return false;
-            }
-            std::string lhs;
-            if (!read_gpr_value(insn, dst.reg.index, &lhs)) {
-                return false;
-            }
-            const std::string result = emit_value("(0u - " + lhs + ")");
-            if ((needed & kFlagCf) != 0 && cf_used) {
-                body_lines.push_back("    f_cf = (" + lhs + " != 0u);");
-            }
-            if ((needed & kFlagZf) != 0 && zf_used) {
-                body_lines.push_back("    f_zf = (" + result + " == 0u);");
-            }
-            regs[dst_index] = result;
-            continue;
-        }
-        if (insn.op == Op::Lea) {
-            const Operand& dst = insn.operands[0];
-            const Operand& src = insn.operands[1];
-            u8 dst_index = 0;
-            if (!require_writable_dst(insn, dst, &dst_index)) {
-                return false;
-            }
-            if (src.kind != OperandKind::Mem) {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_flag_lea",
-                                 "lea source is not a V2 flag arithmetic "
-                                 "operand");
-            }
-            std::vector<std::string> terms;
-            if (src.mem.has_base) {
-                std::string base_value;
-                if (!read_gpr_value(insn, src.mem.base.index, &base_value)) {
-                    return false;
-                }
-                terms.push_back(std::move(base_value));
-            }
-            if (src.mem.has_index) {
-                std::string index_value;
-                if (!read_gpr_value(insn, src.mem.index.index, &index_value)) {
-                    return false;
-                }
-                if (src.mem.scale == 1) {
-                    terms.push_back(std::move(index_value));
-                } else {
-                    terms.push_back("(" + index_value + " * " +
-                                    std::to_string(src.mem.scale) + ")");
-                }
-            }
-            if (src.mem.has_disp) {
-                const u32 disp = static_cast<u32>(
-                    static_cast<std::int32_t>(src.mem.disp));
-                if (disp != 0u) {
-                    terms.push_back(format_u32_literal(disp));
-                }
-            }
-            std::string expression;
-            if (terms.empty()) {
-                expression = "0u";
-            } else {
-                expression = terms[0];
-                for (std::size_t t = 1; t < terms.size(); ++t) {
-                    expression += " + " + terms[t];
-                }
-                expression = "(" + expression + ")";
-            }
-            regs[dst_index] = emit_value(std::move(expression));
-            continue;
-        }
-        return fail_insn(insn, kDiagCodeFormUnsupported, "v2_flag_emit",
-                         "instruction form is outside the V2 flag emission "
-                         "table");
     }
-    if (!emitted_return) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeFormUnsupported,
-                                    "v2_flag_epilogue",
-                                    "V2 flag function has no return within its "
-                                    "code range",
-                                    entry.ea, std::nullopt, std::nullopt));
+    StraightLineEmitError emit_error;
+    if (!emitter.finish(out, &emit_error)) {
+        if (emit_error.kind == StraightLineErrorKind::kNoReturn) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeFormUnsupported,
+                                        "v2_flag_epilogue",
+                                        "V2 flag function has no return within "
+                                        "its code range",
+                                        entry.ea, std::nullopt, std::nullopt));
+        }
+        return map_v2_flag_emit_error(emit_error, entry.ea, diagnostic);
     }
-
-    std::string definition;
-    definition += "// guest fn " + format_ea(entry.ea) +
-                  " (probe-only V2 flag straight-line leaf; two stack args; "
-                  "host params from stack args; CF materialized only for sbb; "
-                  "guest memory reads via age::engine::mem::rd32; lea is "
-                  "arithmetic; no guest stack/branches/CFG)\n";
-    definition += signature + " {\n";
-    if (cf_used) {
-        definition += "    bool f_cf = false;\n";
-    }
-    if (zf_used) {
-        definition += "    bool f_zf = false;\n";
-    }
-    for (const std::string& line : body_lines) {
-        definition += line;
-        definition += "\n";
-    }
-    definition += "}";
-
-    LeafCodegenResult result;
-    result.symbol = symbol;
-    result.declaration = declaration;
-    result.definition = std::move(definition);
-    *out = std::move(result);
     return true;
 }
-
 
 namespace {
 
@@ -2970,10 +2973,7 @@ bool generate_v2_i64_function(const FunctionEntry& entry,
         }
     }
 
-    struct I64Insn {
-        DecodedInsn insn;
-        InsnFacts facts;
-    };
+    using I64Insn = StraightLineInsn;
     std::vector<I64Insn> insns;
     std::size_t offset = 0;
     while (offset < code.size()) {
@@ -3013,14 +3013,9 @@ bool generate_v2_i64_function(const FunctionEntry& entry,
         offset += insn.length;
     }
 
-    bool saved_esi = false;
-    bool saved_edi = false;
     for (const SavedRestored& saved : facts.saved_restored) {
-        if (saved.reg == age::engine::abi::Reg::ESI) {
-            saved_esi = true;
-        } else if (saved.reg == age::engine::abi::Reg::EDI) {
-            saved_edi = true;
-        } else {
+        if (saved.reg != age::engine::abi::Reg::ESI &&
+            saved.reg != age::engine::abi::Reg::EDI) {
             return fail(diagnostic,
                         make_diagnostic(kDiagCodeFormUnsupported,
                                         "v2_i64_saved_restored",
@@ -3031,371 +3026,41 @@ bool generate_v2_i64_function(const FunctionEntry& entry,
         }
     }
 
-    const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
-                                "_" + format_ea(entry.ea).substr(2);
-    const std::string symbol = "age::engine::generated::" + fn_name;
     HostSignature host_signature;
     if (!lower_host_signature(entry, "v2_i64_abi", &host_signature,
                               diagnostic)) {
         return false;
     }
-    const std::string signature =
-        age::engine::abi::host_signature_text(fn_name, host_signature);
-    const std::string declaration = signature + ";";
-
-    auto reg_name = [](u8 index) -> std::string {
-        static constexpr const char* kNames[8] = {
-            "r_eax", "r_ecx", "r_edx", "r_ebx",
-            "r_esp", "r_ebp", "r_esi", "r_edi",
-        };
-        return index < 8 ? kNames[index] : "r_unknown";
-    };
-
-    std::string definition;
-    definition += "// guest fn " + format_ea(entry.ea) +
-                  " (probe-only V2 I64 straight-line leaf; one stack arg; "
-                  "base-first host ABI; guest EDX:EAX returned as host u64; "
-                  "cdq/shl/shld/or; ESI/EDI save/restore; guest memory reads "
-                  "via age::engine::mem::rd32/rd8; no guest stack; no "
-                  "branches/CFG)\n";
-    definition += "// Guest ESI/EDI have no host register state: they are "
-                  "function-local u32s; push saves and pop restores the local, "
-                  "preserving the guest save/restore without a guest stack. "
-                  "Both halves of EDX:EAX are combined into the u64 return.\n";
-    definition += signature + " {\n";
-    definition += "    u32 r_eax = 0u;\n";
-    definition += "    u32 r_ecx = 0u;\n";
-    definition += "    u32 r_edx = 0u;\n";
-    definition += "    u32 r_esi = 0u;\n";
-    definition += "    u32 r_edi = 0u;\n";
-    if (saved_esi) {
-        definition += "    u32 saved_esi = 0u;\n";
+    StraightLineDefinitionComment comment;
+    comment.before_read_helpers = " (probe-only V2 I64 straight-line leaf; one stack arg; base-first host ABI; guest EDX:EAX returned as host u64; cdq/shl/shld/or; ESI/EDI save/restore; guest memory reads via age::engine::mem::rd32/rd8; no guest stack; no branches/CFG)";
+    comment.header_lines.push_back("// Guest ESI/EDI have no host register state: they are function-local u32s; push saves and pop restores the local, preserving the guest save/restore without a guest stack. Both halves of EDX:EAX are combined into the u64 return.");
+    StraightLineEmitterConfig config;
+    config.frame = StraightLineFrame::StandardEbp;
+    config.storage = StraightLineValueStorage::NamedRegisters;
+    config.return_check_order =
+        StraightLineReturnCheckOrder::CleanupThenValue;
+    config.comment = comment;
+    StraightLineEmitter emitter(entry, host_signature, code.size(), config);
+    for (const I64Insn& item : insns) {
+        StraightLineEmitError emit_error;
+        if (!emitter.emit(item, &emit_error)) {
+            return map_v2_i64_emit_error(emit_error, entry.ea, diagnostic);
+        }
     }
-    if (saved_edi) {
-        definition += "    u32 saved_edi = 0u;\n";
+    StraightLineEmitError emit_error;
+    if (!emitter.finish(out, &emit_error)) {
+        if (emit_error.kind == StraightLineErrorKind::kNoReturn) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeFormUnsupported,
+                                        "v2_i64_epilogue",
+                                        "V2 I64 function has no return within its code range",
+                                        entry.ea, std::nullopt, std::nullopt));
+        }
+        return map_v2_i64_emit_error(emit_error, entry.ea, diagnostic);
     }
-
-    std::array<bool, kGprCount> defined{};
-    std::array<bool, kGprCount> restored_frozen{};
-
-    auto append_line = [&](const std::string& line) {
-        definition += "    ";
-        definition += line;
-        definition += "\n";
-    };
-    auto fail_insn = [&](const DecodedInsn& insn, const char* code_name,
-                         const char* form, std::string reason) {
-        return fail(diagnostic,
-                    make_diagnostic(code_name, form, std::move(reason),
-                                    entry.ea, insn.ea,
-                                    insn.mnemonic.empty()
-                                        ? std::nullopt
-                                        : std::optional<std::string>(
-                                              insn.mnemonic)));
-    };
-    auto read_reg = [&](const DecodedInsn& insn, u8 index, const char* form) {
-        if (index >= kGprCount || is_frame_gpr(index) ||
-            restored_frozen[index]) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, form,
-                             "V2 I64 register read is not a live non-frame "
-                             "GPR");
-        }
-        if (!defined[index]) {
-            return fail_insn(insn, kDiagCodeUndefValueUse, form,
-                             "read of undefined GPR " +
-                                 std::string(gpr32_name(index)) + " at " +
-                                 format_ea(insn.ea));
-        }
-        return true;
-    };
-    auto write_reg = [&](const DecodedInsn& insn, u8 index,
-                         const char* form) {
-        if (index >= kGprCount || is_frame_gpr(index) ||
-            restored_frozen[index]) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, form,
-                             "V2 I64 register write is not a live non-frame "
-                             "GPR");
-        }
-        defined[index] = true;
-        return true;
-    };
-    auto ea_expression = [&](const Operand& mem) -> std::string {
-        u32 disp = 0;
-        if (mem.mem.has_disp) {
-            disp = static_cast<u32>(static_cast<std::int32_t>(mem.mem.disp));
-        }
-        const std::string base_reg = reg_name(mem.mem.base.index);
-        if (disp == 0u) {
-            return base_reg;
-        }
-        return "(" + base_reg + " + " + format_u32_literal(disp) + ")";
-    };
-
-    bool emitted_return = false;
-    for (const I64Insn& insn_entry : insns) {
-        const DecodedInsn& insn = insn_entry.insn;
-        const InsnFacts& insn_facts = insn_entry.facts;
-        if (insn_facts.role == InsnRole::Structural) {
-            switch (insn_facts.structure) {
-                case StructuralKind::PushEbp:
-                case StructuralKind::SetFrameBase:
-                case StructuralKind::PopEbp:
-                    break;
-                case StructuralKind::PushCalleeSaved: {
-                    const u8 reg = insn.operands[0].reg.index;
-                    if (reg == static_cast<u8>(Gpr32::Esi) && saved_esi) {
-                        append_line("saved_esi = r_esi;");
-                    } else if (reg == static_cast<u8>(Gpr32::Edi) &&
-                               saved_edi) {
-                        append_line("saved_edi = r_edi;");
-                    } else {
-                        return fail_insn(insn, kDiagCodeFormUnsupported,
-                                         "v2_i64_save",
-                                         "V2 I64 push of callee-saved register "
-                                         "has no save slot");
-                    }
-                    break;
-                }
-                case StructuralKind::PopCalleeSaved: {
-                    const u8 reg = insn.operands[0].reg.index;
-                    if (reg == static_cast<u8>(Gpr32::Esi) && saved_esi) {
-                        append_line("r_esi = saved_esi;");
-                    } else if (reg == static_cast<u8>(Gpr32::Edi) &&
-                               saved_edi) {
-                        append_line("r_edi = saved_edi;");
-                    } else {
-                        return fail_insn(insn, kDiagCodeFormUnsupported,
-                                         "v2_i64_restore",
-                                         "V2 I64 pop of callee-saved register "
-                                         "has no save slot");
-                    }
-                    defined[reg] = true;
-                    restored_frozen[reg] = true;
-                    break;
-                }
-                case StructuralKind::Ret:
-                case StructuralKind::RetImm: {
-                    const u32 ret_imm =
-                        insn_facts.structure == StructuralKind::RetImm
-                            ? static_cast<u32>(insn.operands[0].imm & 0xFFFFu)
-                            : 0u;
-                    if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
-                        return fail_insn(insn, kDiagCodeLayoutMismatch,
-                                         "v2_i64_ret_imm",
-                                         "ret immediate does not match ABI "
-                                         "cleanup.ret_imm_bytes");
-                    }
-                    if (!read_reg(insn, static_cast<u8>(Gpr32::Eax),
-                                  "v2_i64_return") ||
-                        !read_reg(insn, static_cast<u8>(Gpr32::Edx),
-                                  "v2_i64_return")) {
-                        return false;
-                    }
-                    append_line(
-                        "return (static_cast<u64>(r_edx) << 32) | "
-                        "static_cast<u64>(r_eax);");
-                    emitted_return = true;
-                    break;
-                }
-                case StructuralKind::SubEspImm:
-                case StructuralKind::RestoreStack:
-                case StructuralKind::Leave:
-                case StructuralKind::None:
-                default:
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_i64_structure",
-                                     "structural form is outside the V2 I64 "
-                                     "table");
-            }
-            continue;
-        }
-        if (insn_facts.role != InsnRole::Direct) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, "v2_i64_role",
-                             "instruction role is outside the V2 I64 table");
-        }
-        if (insn.op == Op::Nop) {
-            continue;
-        }
-        if (insn.op == Op::Mov) {
-            const Operand& dst = insn.operands[0];
-            const Operand& src = insn.operands[1];
-            if (!is_value_gpr32(dst, nullptr)) {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_i64_mov",
-                                 "mov destination is not a 32-bit non-frame "
-                                 "GPR");
-            }
-            const u8 dst_index = dst.reg.index;
-            if (src.kind == OperandKind::Reg) {
-                if (!read_reg(insn, src.reg.index, "v2_i64_mov")) {
-                    return false;
-                }
-                if (!write_reg(insn, dst_index, "v2_i64_mov")) {
-                    return false;
-                }
-                append_line(reg_name(dst_index) + " = " +
-                            reg_name(src.reg.index) + ";");
-            } else if (src.kind == OperandKind::Imm) {
-                if (!write_reg(insn, dst_index, "v2_i64_mov")) {
-                    return false;
-                }
-                append_line(reg_name(dst_index) + " = " +
-                            format_u32_literal(static_cast<u32>(src.imm)) +
-                            ";");
-            } else if (src.kind == OperandKind::Mem) {
-                u32 disp = 0;
-                if (v2_simple_frame_arg_slot(src, &disp)) {
-                    const std::optional<std::size_t> param =
-                        param_for_disp(disp);
-                    if (!param.has_value()) {
-                        return fail_insn(
-                            insn, kDiagCodeLayoutMismatch, "v2_i64_stack_arg",
-                            "stack-argument read does not map to a declared V2 "
-                            "I64 ABI parameter");
-                    }
-                    if (!write_reg(insn, dst_index, "v2_i64_mov")) {
-                        return false;
-                    }
-                    append_line(reg_name(dst_index) + " = " +
-                                host_signature.params[1 + *param].name + ";");
-                } else if (v2_memory_read_operand(src, nullptr)) {
-                    if (!read_reg(insn, src.mem.base.index, "v2_i64_mov")) {
-                        return false;
-                    }
-                    if (!write_reg(insn, dst_index, "v2_i64_mov")) {
-                        return false;
-                    }
-                    append_line(reg_name(dst_index) +
-                                " = age::engine::mem::rd32(base, " +
-                                ea_expression(src) + ");");
-                } else {
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_i64_mov",
-                                     "mov source is outside the V2 I64 "
-                                     "read-only memory table");
-                }
-            } else {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_i64_mov",
-                                 "mov source is outside the V2 I64 table");
-            }
-            continue;
-        }
-        if (insn.op == Op::Movzx) {
-            const Operand& dst = insn.operands[0];
-            const Operand& src = insn.operands[1];
-            if (!is_value_gpr32(dst, nullptr) ||
-                src.kind != OperandKind::Mem ||
-                !v2_memory_read8_operand(src, nullptr)) {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_i64_movzx",
-                                 "movzx form is outside the V2 I64 table");
-            }
-            if (!read_reg(insn, src.mem.base.index, "v2_i64_movzx")) {
-                return false;
-            }
-            if (!write_reg(insn, dst.reg.index, "v2_i64_movzx")) {
-                return false;
-            }
-            append_line(reg_name(dst.reg.index) +
-                        " = static_cast<u32>(age::engine::mem::rd8(base, " +
-                        ea_expression(src) + "));");
-            continue;
-        }
-        if (insn.op == Op::Cdq) {
-            if (!read_reg(insn, static_cast<u8>(Gpr32::Eax),
-                          "v2_i64_cdq") ||
-                !write_reg(insn, static_cast<u8>(Gpr32::Edx),
-                           "v2_i64_cdq")) {
-                return false;
-            }
-            append_line(
-                "r_edx = ((r_eax & 0x80000000u) != 0u ? 0xffffffffu : 0u);");
-            continue;
-        }
-        if (insn.op == Op::Shl) {
-            const u8 dst_index = insn.operands[0].reg.index;
-            const u32 count =
-                static_cast<u32>(insn.operands[1].imm) & 0x1Fu;
-            if (!read_reg(insn, dst_index, "v2_i64_shl") ||
-                !write_reg(insn, dst_index, "v2_i64_shl")) {
-                return false;
-            }
-            if (count != 0u) {
-                append_line(reg_name(dst_index) + " = (" +
-                            reg_name(dst_index) + " << " +
-                            std::to_string(count) + ");");
-            }
-            continue;
-        }
-        if (insn.op == Op::Shld) {
-            const u8 dst_index = insn.operands[0].reg.index;
-            const u8 src_index = insn.operands[1].reg.index;
-            const u32 count =
-                static_cast<u32>(insn.operands[2].imm) & 0x1Fu;
-            if (!read_reg(insn, dst_index, "v2_i64_shld") ||
-                !read_reg(insn, src_index, "v2_i64_shld") ||
-                !write_reg(insn, dst_index, "v2_i64_shld")) {
-                return false;
-            }
-            if (count != 0u) {
-                append_line(reg_name(dst_index) + " = ((" +
-                            reg_name(dst_index) + " << " +
-                            std::to_string(count) + ") | (" +
-                            reg_name(src_index) + " >> " +
-                            std::to_string(32u - count) + "));");
-            }
-            continue;
-        }
-        if (insn.op == Op::Or) {
-            const Operand& dst = insn.operands[0];
-            const Operand& src = insn.operands[1];
-            if (!is_value_gpr32(dst, nullptr)) {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_i64_or",
-                                 "or destination is not a 32-bit non-frame "
-                                 "GPR");
-            }
-            const u8 dst_index = dst.reg.index;
-            if (!read_reg(insn, dst_index, "v2_i64_or")) {
-                return false;
-            }
-            std::string rhs;
-            if (src.kind == OperandKind::Reg) {
-                if (!read_reg(insn, src.reg.index, "v2_i64_or")) {
-                    return false;
-                }
-                rhs = reg_name(src.reg.index);
-            } else if (src.kind == OperandKind::Imm) {
-                rhs = format_u32_literal(static_cast<u32>(src.imm));
-            } else {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_i64_or",
-                                 "or source is outside the V2 I64 table");
-            }
-            if (!write_reg(insn, dst_index, "v2_i64_or")) {
-                return false;
-            }
-            append_line(reg_name(dst_index) + " = (" +
-                        reg_name(dst_index) + " | " + rhs + ");");
-            continue;
-        }
-        return fail_insn(insn, kDiagCodeFormUnsupported, "v2_i64_emit",
-                         "instruction form is outside the V2 I64 emission "
-                         "table");
-    }
-    if (!emitted_return) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeFormUnsupported,
-                                    "v2_i64_epilogue",
-                                    "V2 I64 function has no return within its "
-                                    "code range",
-                                    entry.ea, std::nullopt, std::nullopt));
-    }
-    definition += "}";
-
-    LeafCodegenResult result;
-    result.symbol = symbol;
-    result.declaration = declaration;
-    result.definition = std::move(definition);
-    *out = std::move(result);
     return true;
 }
+
 
 bool generate_v2_shift_function(const FunctionEntry& entry,
                                 std::span<const u8> code, guest_ea code_base,
@@ -3504,10 +3169,7 @@ bool generate_v2_shift_function(const FunctionEntry& entry,
         }
     }
 
-    struct ShiftInsn {
-        DecodedInsn insn;
-        InsnFacts facts;
-    };
+    using ShiftInsn = StraightLineInsn;
     std::vector<ShiftInsn> insns;
     std::size_t offset = 0;
     while (offset < code.size()) {
@@ -3547,295 +3209,38 @@ bool generate_v2_shift_function(const FunctionEntry& entry,
         offset += insn.length;
     }
 
-    const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
-                                "_" + format_ea(entry.ea).substr(2);
-    const std::string symbol = "age::engine::generated::" + fn_name;
     HostSignature host_signature;
     if (!lower_host_signature(entry, "v2_shift_abi", &host_signature,
                               diagnostic)) {
         return false;
     }
-    const std::string signature =
-        age::engine::abi::host_signature_text(fn_name, host_signature);
-    const std::string declaration = signature + ";";
-
-    auto reg_name = [](u8 index) -> std::string {
-        static constexpr const char* kNames[8] = {
-            "r_eax", "r_ecx", "r_edx", "r_ebx",
-            "r_esp", "r_ebp", "r_esi", "r_edi",
-        };
-        return index < 8 ? kNames[index] : "r_unknown";
-    };
-
-    std::string definition;
-    definition += "// guest fn " + format_ea(entry.ea) +
-                  " (probe-only V2 memory+shift straight-line leaf; one stack "
-                  "arg; base-first host ABI; mov/movzx/shl r32,imm8/or; guest "
-                  "memory reads via age::engine::mem::rd32/rd8; no guest stack; "
-                  "flags facts only/not materialized; no branches/CFG)\n";
-    definition += "// Guest GPRs have no host register state: EAX/ECX/EDX are "
-                  "function-local u32s. shl is a 32-bit wrapping shift with the "
-                  "imm8 count masked by 0x1F (masked count 0 emits no "
-                  "assignment); or is 32-bit wrapping. The return is the EAX "
-                  "u32.\n";
-    definition += signature + " {\n";
-    definition += "    u32 r_eax = 0u;\n";
-    definition += "    u32 r_ecx = 0u;\n";
-    definition += "    u32 r_edx = 0u;\n";
-
-    std::array<bool, kGprCount> defined{};
-
-    auto append_line = [&](const std::string& line) {
-        definition += "    ";
-        definition += line;
-        definition += "\n";
-    };
-    auto fail_insn = [&](const DecodedInsn& insn, const char* code_name,
-                         const char* form, std::string reason) {
-        return fail(diagnostic,
-                    make_diagnostic(code_name, form, std::move(reason),
-                                    entry.ea, insn.ea,
-                                    insn.mnemonic.empty()
-                                        ? std::nullopt
-                                        : std::optional<std::string>(
-                                              insn.mnemonic)));
-    };
-    auto read_reg = [&](const DecodedInsn& insn, u8 index, const char* form) {
-        if (index >= kGprCount || is_frame_gpr(index)) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, form,
-                             "V2 shift register read is not a live non-frame "
-                             "GPR");
+    StraightLineDefinitionComment comment;
+    comment.before_read_helpers = " (probe-only V2 memory+shift straight-line leaf; one stack arg; base-first host ABI; mov/movzx/shl r32,imm8/or; guest memory reads via age::engine::mem::rd32/rd8; no guest stack; flags facts only/not materialized; no branches/CFG)";
+    comment.header_lines.push_back("// Guest GPRs have no host register state: EAX/ECX/EDX are function-local u32s. shl is a 32-bit wrapping shift with the imm8 count masked by 0x1F (masked count 0 emits no assignment); or is 32-bit wrapping. The return is the EAX u32.");
+    StraightLineEmitterConfig config;
+    config.frame = StraightLineFrame::StandardEbp;
+    config.storage = StraightLineValueStorage::NamedRegisters;
+    config.return_check_order =
+        StraightLineReturnCheckOrder::CleanupThenValue;
+    config.comment = comment;
+    StraightLineEmitter emitter(entry, host_signature, code.size(), config);
+    for (const ShiftInsn& item : insns) {
+        StraightLineEmitError emit_error;
+        if (!emitter.emit(item, &emit_error)) {
+            return map_v2_shift_emit_error(emit_error, entry.ea, diagnostic);
         }
-        if (!defined[index]) {
-            return fail_insn(insn, kDiagCodeUndefValueUse, form,
-                             "read of undefined GPR " +
-                                 std::string(gpr32_name(index)) + " at " +
-                                 format_ea(insn.ea));
-        }
-        return true;
-    };
-    auto write_reg = [&](const DecodedInsn& insn, u8 index,
-                         const char* form) {
-        if (index >= kGprCount || is_frame_gpr(index)) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, form,
-                             "V2 shift register write is not a live non-frame "
-                             "GPR");
-        }
-        defined[index] = true;
-        return true;
-    };
-    auto ea_expression = [&](const Operand& mem) -> std::string {
-        u32 disp = 0;
-        if (mem.mem.has_disp) {
-            disp = static_cast<u32>(static_cast<std::int32_t>(mem.mem.disp));
-        }
-        const std::string base_reg = reg_name(mem.mem.base.index);
-        if (disp == 0u) {
-            return base_reg;
-        }
-        return "(" + base_reg + " + " + format_u32_literal(disp) + ")";
-    };
-
-    bool emitted_return = false;
-    for (const ShiftInsn& insn_entry : insns) {
-        const DecodedInsn& insn = insn_entry.insn;
-        const InsnFacts& insn_facts = insn_entry.facts;
-        if (insn_facts.role == InsnRole::Structural) {
-            switch (insn_facts.structure) {
-                case StructuralKind::PushEbp:
-                case StructuralKind::SetFrameBase:
-                case StructuralKind::PopEbp:
-                    break;
-                case StructuralKind::Ret:
-                case StructuralKind::RetImm: {
-                    const u32 ret_imm =
-                        insn_facts.structure == StructuralKind::RetImm
-                            ? static_cast<u32>(insn.operands[0].imm & 0xFFFFu)
-                            : 0u;
-                    if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
-                        return fail_insn(insn, kDiagCodeLayoutMismatch,
-                                         "v2_shift_ret_imm",
-                                         "ret immediate does not match ABI "
-                                         "cleanup.ret_imm_bytes");
-                    }
-                    if (!read_reg(insn, static_cast<u8>(Gpr32::Eax),
-                                  "v2_shift_return")) {
-                        return false;
-                    }
-                    append_line("return r_eax;");
-                    emitted_return = true;
-                    break;
-                }
-                case StructuralKind::PushCalleeSaved:
-                case StructuralKind::PopCalleeSaved:
-                case StructuralKind::SubEspImm:
-                case StructuralKind::RestoreStack:
-                case StructuralKind::Leave:
-                case StructuralKind::None:
-                default:
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_shift_structure",
-                                     "structural form is outside the V2 shift "
-                                     "table");
-            }
-            continue;
-        }
-        if (insn_facts.role != InsnRole::Direct) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, "v2_shift_role",
-                             "instruction role is outside the V2 shift table");
-        }
-        if (insn.op == Op::Nop) {
-            continue;
-        }
-        if (insn.op == Op::Mov) {
-            const Operand& dst = insn.operands[0];
-            const Operand& src = insn.operands[1];
-            if (!is_value_gpr32(dst, nullptr)) {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_shift_mov",
-                                 "mov destination is not a 32-bit non-frame "
-                                 "GPR");
-            }
-            const u8 dst_index = dst.reg.index;
-            if (src.kind == OperandKind::Reg) {
-                if (!read_reg(insn, src.reg.index, "v2_shift_mov")) {
-                    return false;
-                }
-                if (!write_reg(insn, dst_index, "v2_shift_mov")) {
-                    return false;
-                }
-                append_line(reg_name(dst_index) + " = " +
-                            reg_name(src.reg.index) + ";");
-            } else if (src.kind == OperandKind::Imm) {
-                if (!write_reg(insn, dst_index, "v2_shift_mov")) {
-                    return false;
-                }
-                append_line(reg_name(dst_index) + " = " +
-                            format_u32_literal(static_cast<u32>(src.imm)) +
-                            ";");
-            } else if (src.kind == OperandKind::Mem) {
-                u32 disp = 0;
-                if (v2_simple_frame_arg_slot(src, &disp)) {
-                    const std::optional<std::size_t> param =
-                        param_for_disp(disp);
-                    if (!param.has_value()) {
-                        return fail_insn(
-                            insn, kDiagCodeLayoutMismatch,
-                            "v2_shift_stack_arg",
-                            "stack-argument read does not map to a declared V2 "
-                            "shift ABI parameter");
-                    }
-                    if (!write_reg(insn, dst_index, "v2_shift_mov")) {
-                        return false;
-                    }
-                    append_line(reg_name(dst_index) + " = " +
-                                host_signature.params[1 + *param].name + ";");
-                } else if (v2_memory_read_operand(src, nullptr)) {
-                    if (!read_reg(insn, src.mem.base.index, "v2_shift_mov")) {
-                        return false;
-                    }
-                    if (!write_reg(insn, dst_index, "v2_shift_mov")) {
-                        return false;
-                    }
-                    append_line(reg_name(dst_index) +
-                                " = age::engine::mem::rd32(base, " +
-                                ea_expression(src) + ");");
-                } else {
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_shift_mov",
-                                     "mov source is outside the V2 shift "
-                                     "read-only memory table");
-                }
-            } else {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_shift_mov",
-                                 "mov source is outside the V2 shift table");
-            }
-            continue;
-        }
-        if (insn.op == Op::Movzx) {
-            const Operand& dst = insn.operands[0];
-            const Operand& src = insn.operands[1];
-            if (!is_value_gpr32(dst, nullptr) ||
-                src.kind != OperandKind::Mem ||
-                !v2_memory_read8_operand(src, nullptr)) {
-                return fail_insn(insn, kDiagCodeFormUnsupported,
-                                 "v2_shift_movzx",
-                                 "movzx form is outside the V2 shift table");
-            }
-            if (!read_reg(insn, src.mem.base.index, "v2_shift_movzx")) {
-                return false;
-            }
-            if (!write_reg(insn, dst.reg.index, "v2_shift_movzx")) {
-                return false;
-            }
-            append_line(reg_name(dst.reg.index) +
-                        " = static_cast<u32>(age::engine::mem::rd8(base, " +
-                        ea_expression(src) + "));");
-            continue;
-        }
-        if (insn.op == Op::Shl) {
-            const u8 dst_index = insn.operands[0].reg.index;
-            const u32 count =
-                static_cast<u32>(insn.operands[1].imm) & 0x1Fu;
-            if (!read_reg(insn, dst_index, "v2_shift_shl") ||
-                !write_reg(insn, dst_index, "v2_shift_shl")) {
-                return false;
-            }
-            if (count != 0u) {
-                append_line(reg_name(dst_index) + " = (" +
-                            reg_name(dst_index) + " << " +
-                            std::to_string(count) + ");");
-            }
-            continue;
-        }
-        if (insn.op == Op::Or) {
-            const Operand& dst = insn.operands[0];
-            const Operand& src = insn.operands[1];
-            if (!is_value_gpr32(dst, nullptr)) {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_shift_or",
-                                 "or destination is not a 32-bit non-frame GPR");
-            }
-            const u8 dst_index = dst.reg.index;
-            if (!read_reg(insn, dst_index, "v2_shift_or")) {
-                return false;
-            }
-            std::string rhs;
-            if (src.kind == OperandKind::Reg) {
-                if (!read_reg(insn, src.reg.index, "v2_shift_or")) {
-                    return false;
-                }
-                rhs = reg_name(src.reg.index);
-            } else if (src.kind == OperandKind::Imm) {
-                rhs = format_u32_literal(static_cast<u32>(src.imm));
-            } else {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_shift_or",
-                                 "or source is outside the V2 shift table");
-            }
-            if (!write_reg(insn, dst_index, "v2_shift_or")) {
-                return false;
-            }
-            append_line(reg_name(dst_index) + " = (" +
-                        reg_name(dst_index) + " | " + rhs + ");");
-            continue;
-        }
-        return fail_insn(insn, kDiagCodeFormUnsupported, "v2_shift_emit",
-                         "instruction form is outside the V2 shift emission "
-                         "table");
     }
-    if (!emitted_return) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeFormUnsupported,
-                                    "v2_shift_epilogue",
-                                    "V2 shift function has no return within its "
-                                    "code range",
-                                    entry.ea, std::nullopt, std::nullopt));
+    StraightLineEmitError emit_error;
+    if (!emitter.finish(out, &emit_error)) {
+        if (emit_error.kind == StraightLineErrorKind::kNoReturn) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeFormUnsupported,
+                                        "v2_shift_epilogue",
+                                        "V2 shift function has no return within its code range",
+                                        entry.ea, std::nullopt, std::nullopt));
+        }
+        return map_v2_shift_emit_error(emit_error, entry.ea, diagnostic);
     }
-    definition += "}";
-
-    LeafCodegenResult result;
-    result.symbol = symbol;
-    result.declaration = declaration;
-    result.definition = std::move(definition);
-    *out = std::move(result);
     return true;
 }
 
@@ -3944,10 +3349,7 @@ bool generate_v2_fp_function(const FunctionEntry& entry,
         }
     }
 
-    struct FpInsn {
-        DecodedInsn insn;
-        InsnFacts facts;
-    };
+    using FpInsn = StraightLineInsn;
     std::vector<FpInsn> insns;
     std::size_t offset = 0;
     while (offset < code.size()) {
@@ -3987,299 +3389,41 @@ bool generate_v2_fp_function(const FunctionEntry& entry,
         offset += insn.length;
     }
 
-    const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
-                                "_" + format_ea(entry.ea).substr(2);
-    const std::string symbol = "age::engine::generated::" + fn_name;
     HostSignature host_signature;
     if (!lower_host_signature(entry, "v2_fp_abi", &host_signature,
                               diagnostic)) {
         return false;
     }
-    const std::string signature =
-        age::engine::abi::host_signature_text(fn_name, host_signature);
-    const std::string declaration = signature + ";";
-
-    auto reg_name = [](u8 index) -> std::string {
-        static constexpr const char* kNames[8] = {
-            "r_eax", "r_ecx", "r_edx", "r_ebx",
-            "r_esp", "r_ebp", "r_esi", "r_edi",
-        };
-        return index < 8 ? kNames[index] : "r_unknown";
-    };
-
-    std::string definition;
-    definition += "// guest fn " + format_ea(entry.ea) +
-                  " (probe-only V2 FP straight-line leaf; one stack arg; "
-                  "base-first host ABI; mov/and/or 32-bit; [ebp+8] arg-slot "
-                  "write modeled as a local; fld dword -> host double; guest "
-                  "ST0 return mapped to host double; no guest stack; no "
-                  "fenv/MXCSR/x87 stack; flags facts only/not materialized; "
-                  "no branches/CFG)\n";
-    definition += "// Guest GPRs have no host register state: EAX/ECX/EDX are "
-                  "function-local u32s. The guest [ebp+8] slot is a local u32 "
-                  "initialized from a0; mov [ebp+8],r32 updates it (not guest "
-                  "memory). fld dword [ebp+8] bit-casts the 32-bit pattern to "
-                  "host float and widens it to double (exact for finite/inf/"
-                  "zero; NaN payload is host-defined and not claimed); no "
-                  "fenv/MXCSR/x87 stack is modeled. The return is the ST0 "
-                  "double. The module-12 wrapper supplies <bit> for "
-                  "std::bit_cast.\n";
-    definition += signature + " {\n";
-    definition += "    u32 r_eax = 0u;\n";
-    definition += "    u32 r_ecx = 0u;\n";
-    definition += "    u32 r_edx = 0u;\n";
-    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
-        definition += "    u32 arg_slot_" + std::to_string(i) + " = " +
-                      host_signature.params[1 + i].name + ";\n";
+    StraightLineDefinitionComment comment;
+    comment.before_read_helpers = " (probe-only V2 FP straight-line leaf; one stack arg; base-first host ABI; mov/and/or 32-bit; [ebp+8] arg-slot write modeled as a local; fld dword -> host double; guest ST0 return mapped to host double; no guest stack; no fenv/MXCSR/x87 stack; flags facts only/not materialized; no branches/CFG)";
+    comment.header_lines.push_back("// Guest GPRs have no host register state: EAX/ECX/EDX are function-local u32s. The guest [ebp+8] slot is a local u32 initialized from a0; mov [ebp+8],r32 updates it (not guest memory). fld dword [ebp+8] bit-casts the 32-bit pattern to host float and widens it to double (exact for finite/inf/zero; NaN payload is host-defined and not claimed); no fenv/MXCSR/x87 stack is modeled. The return is the ST0 double. The module-12 wrapper supplies <bit> for std::bit_cast.");
+    StraightLineEmitterConfig config;
+    config.frame = StraightLineFrame::StandardEbp;
+    config.storage = StraightLineValueStorage::NamedRegisters;
+    config.return_check_order =
+        StraightLineReturnCheckOrder::CleanupThenValue;
+    config.comment = comment;
+    StraightLineEmitter emitter(entry, host_signature, code.size(), config);
+    for (const FpInsn& item : insns) {
+        StraightLineEmitError emit_error;
+        if (!emitter.emit(item, &emit_error)) {
+            return map_v2_fp_emit_error(emit_error, entry.ea, diagnostic);
+        }
     }
-    definition += "    double st0 = 0.0;\n";
-
-    std::array<bool, kGprCount> defined{};
-
-    auto append_line = [&](const std::string& line) {
-        definition += "    ";
-        definition += line;
-        definition += "\n";
-    };
-    auto fail_insn = [&](const DecodedInsn& insn, const char* code_name,
-                         const char* form, std::string reason) {
-        return fail(diagnostic,
-                    make_diagnostic(code_name, form, std::move(reason),
-                                    entry.ea, insn.ea,
-                                    insn.mnemonic.empty()
-                                        ? std::nullopt
-                                        : std::optional<std::string>(
-                                              insn.mnemonic)));
-    };
-    auto read_reg = [&](const DecodedInsn& insn, u8 index, const char* form) {
-        if (index >= kGprCount || is_frame_gpr(index)) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, form,
-                             "V2 FP register read is not a live non-frame GPR");
+    StraightLineEmitError emit_error;
+    if (!emitter.finish(out, &emit_error)) {
+        if (emit_error.kind == StraightLineErrorKind::kNoReturn) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeFormUnsupported,
+                                        "v2_fp_epilogue",
+                                        "V2 FP function has no return within its code range",
+                                        entry.ea, std::nullopt, std::nullopt));
         }
-        if (!defined[index]) {
-            return fail_insn(insn, kDiagCodeUndefValueUse, form,
-                             "read of undefined GPR " +
-                                 std::string(gpr32_name(index)) + " at " +
-                                 format_ea(insn.ea));
-        }
-        return true;
-    };
-    auto write_reg = [&](const DecodedInsn& insn, u8 index,
-                         const char* form) {
-        if (index >= kGprCount || is_frame_gpr(index)) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, form,
-                             "V2 FP register write is not a live non-frame GPR");
-        }
-        defined[index] = true;
-        return true;
-    };
-    auto arg_slot_for_disp = [&](const DecodedInsn& insn, u32 disp,
-                                 const char* form)
-        -> std::optional<std::string> {
-        const std::optional<std::size_t> param = param_for_disp(disp);
-        if (!param.has_value()) {
-            fail_insn(insn, kDiagCodeLayoutMismatch, form,
-                      "V2 FP stack-argument slot [ebp+" +
-                          std::to_string(disp) +
-                          "] does not map to a declared ABI parameter");
-            return std::nullopt;
-        }
-        return "arg_slot_" + std::to_string(*param);
-    };
-
-    bool emitted_return = false;
-    for (const FpInsn& insn_entry : insns) {
-        const DecodedInsn& insn = insn_entry.insn;
-        const InsnFacts& insn_facts = insn_entry.facts;
-        if (insn_facts.role == InsnRole::Structural) {
-            switch (insn_facts.structure) {
-                case StructuralKind::PushEbp:
-                case StructuralKind::SetFrameBase:
-                case StructuralKind::PopEbp:
-                    break;
-                case StructuralKind::Ret:
-                case StructuralKind::RetImm: {
-                    const u32 ret_imm =
-                        insn_facts.structure == StructuralKind::RetImm
-                            ? static_cast<u32>(insn.operands[0].imm & 0xFFFFu)
-                            : 0u;
-                    if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
-                        return fail_insn(insn, kDiagCodeLayoutMismatch,
-                                         "v2_fp_ret_imm",
-                                         "ret immediate does not match ABI "
-                                         "cleanup.ret_imm_bytes");
-                    }
-                    append_line("return st0;");
-                    emitted_return = true;
-                    break;
-                }
-                case StructuralKind::PushCalleeSaved:
-                case StructuralKind::PopCalleeSaved:
-                case StructuralKind::SubEspImm:
-                case StructuralKind::RestoreStack:
-                case StructuralKind::Leave:
-                case StructuralKind::None:
-                default:
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_fp_structure",
-                                     "structural form is outside the V2 FP "
-                                     "table");
-            }
-            continue;
-        }
-        if (insn_facts.role != InsnRole::Direct) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, "v2_fp_role",
-                             "instruction role is outside the V2 FP table");
-        }
-        if (insn.op == Op::Nop) {
-            continue;
-        }
-        if (insn.op == Op::Mov) {
-            const Operand& dst = insn.operands[0];
-            const Operand& src = insn.operands[1];
-            if (dst.kind == OperandKind::Mem) {
-                u32 disp = 0;
-                if (!v2_simple_frame_arg_slot(dst, &disp) ||
-                    !is_value_gpr32(src, nullptr)) {
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_fp_mov",
-                                     "V2 FP arg-slot write must be "
-                                     "mov [ebp+positive],r32");
-                }
-                if (disp != 8) {
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_fp_mov",
-                                     "V2 FP only models the [ebp+8] arg-slot "
-                                     "write as a local");
-                }
-                if (!read_reg(insn, src.reg.index, "v2_fp_mov")) {
-                    return false;
-                }
-                const std::optional<std::string> slot =
-                    arg_slot_for_disp(insn, disp, "v2_fp_mov");
-                if (!slot.has_value()) {
-                    return false;
-                }
-                append_line(*slot + " = " + reg_name(src.reg.index) + ";");
-                continue;
-            }
-            if (!is_value_gpr32(dst, nullptr)) {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_fp_mov",
-                                 "mov destination is not a 32-bit non-frame "
-                                 "GPR");
-            }
-            const u8 dst_index = dst.reg.index;
-            if (src.kind == OperandKind::Reg) {
-                if (!read_reg(insn, src.reg.index, "v2_fp_mov")) {
-                    return false;
-                }
-                if (!write_reg(insn, dst_index, "v2_fp_mov")) {
-                    return false;
-                }
-                append_line(reg_name(dst_index) + " = " +
-                            reg_name(src.reg.index) + ";");
-            } else if (src.kind == OperandKind::Imm) {
-                if (!write_reg(insn, dst_index, "v2_fp_mov")) {
-                    return false;
-                }
-                append_line(reg_name(dst_index) + " = " +
-                            format_u32_literal(static_cast<u32>(src.imm)) +
-                            ";");
-            } else if (src.kind == OperandKind::Mem) {
-                u32 disp = 0;
-                if (!v2_simple_frame_arg_slot(src, &disp)) {
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_fp_mov",
-                                     "mov source memory is not a [ebp+positive] "
-                                     "stack-argument slot");
-                }
-                if (!write_reg(insn, dst_index, "v2_fp_mov")) {
-                    return false;
-                }
-                const std::optional<std::string> slot =
-                    arg_slot_for_disp(insn, disp, "v2_fp_mov");
-                if (!slot.has_value()) {
-                    return false;
-                }
-                append_line(reg_name(dst_index) + " = " + *slot + ";");
-            } else {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_fp_mov",
-                                 "mov source is outside the V2 FP table");
-            }
-            continue;
-        }
-        if (insn.op == Op::And || insn.op == Op::Or) {
-            const Operand& dst = insn.operands[0];
-            const Operand& src = insn.operands[1];
-            if (!is_value_gpr32(dst, nullptr)) {
-                return fail_insn(insn, kDiagCodeFormUnsupported,
-                                 "v2_fp_logic",
-                                 "and/or destination is not a 32-bit "
-                                 "non-frame GPR");
-            }
-            const u8 dst_index = dst.reg.index;
-            if (!read_reg(insn, dst_index, "v2_fp_logic")) {
-                return false;
-            }
-            std::string rhs;
-            if (src.kind == OperandKind::Reg) {
-                if (!read_reg(insn, src.reg.index, "v2_fp_logic")) {
-                    return false;
-                }
-                rhs = reg_name(src.reg.index);
-            } else if (src.kind == OperandKind::Imm) {
-                rhs = format_u32_literal(static_cast<u32>(src.imm));
-            } else {
-                return fail_insn(insn, kDiagCodeFormUnsupported,
-                                 "v2_fp_logic",
-                                 "and/or source is outside the V2 FP table");
-            }
-            if (!write_reg(insn, dst_index, "v2_fp_logic")) {
-                return false;
-            }
-            const char* op_text = insn.op == Op::And ? " & " : " | ";
-            append_line(reg_name(dst_index) + " = (" +
-                        reg_name(dst_index) + op_text + rhs + ");");
-            continue;
-        }
-        if (insn.op == Op::Fld) {
-            const Operand& src = insn.operands[0];
-            u32 disp = 0;
-            if (!v2_simple_frame_arg_slot(src, &disp) ||
-                src.width_bits != 32) {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_fp_fld",
-                                 "V2 FP only accepts fld dword ptr [ebp+arg]");
-            }
-            const std::optional<std::string> slot =
-                arg_slot_for_disp(insn, disp, "v2_fp_fld");
-            if (!slot.has_value()) {
-                return false;
-            }
-            append_line("st0 = static_cast<double>(std::bit_cast<float>(" +
-                        *slot + "));");
-            continue;
-        }
-        return fail_insn(insn, kDiagCodeFormUnsupported, "v2_fp_emit",
-                         "instruction form is outside the V2 FP emission "
-                         "table");
+        return map_v2_fp_emit_error(emit_error, entry.ea, diagnostic);
     }
-    if (!emitted_return) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeFormUnsupported,
-                                    "v2_fp_epilogue",
-                                    "V2 FP function has no return within its "
-                                    "code range",
-                                    entry.ea, std::nullopt, std::nullopt));
-    }
-    definition += "}";
-
-    LeafCodegenResult result;
-    result.symbol = symbol;
-    result.declaration = declaration;
-    result.definition = std::move(definition);
-    *out = std::move(result);
     return true;
 }
+
 
 bool generate_v2_write_function(const FunctionEntry& entry,
                                 std::span<const u8> code, guest_ea code_base,
@@ -4388,10 +3532,7 @@ bool generate_v2_write_function(const FunctionEntry& entry,
         }
     }
 
-    struct WriteInsn {
-        DecodedInsn insn;
-        InsnFacts facts;
-    };
+    using WriteInsn = StraightLineInsn;
     std::vector<WriteInsn> insns;
     std::size_t offset = 0;
     while (offset < code.size()) {
@@ -4430,257 +3571,41 @@ bool generate_v2_write_function(const FunctionEntry& entry,
         offset += insn.length;
     }
 
-    const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
-                                "_" + format_ea(entry.ea).substr(2);
-    const std::string symbol = "age::engine::generated::" + fn_name;
     HostSignature host_signature;
     if (!lower_host_signature(entry, "v2_write_abi", &host_signature,
                               diagnostic)) {
         return false;
     }
-    const std::string signature =
-        age::engine::abi::host_signature_text(fn_name, host_signature);
-    const std::string declaration = signature + ";";
-
-    auto reg_name = [](u8 index) -> std::string {
-        static constexpr const char* kNames[8] = {
-            "r_eax", "r_ecx", "r_edx", "r_ebx",
-            "r_esp", "r_ebp", "r_esi", "r_edi",
-        };
-        return index < 8 ? kNames[index] : "r_unknown";
-    };
-
-    std::string definition;
-    definition += "// guest fn " + format_ea(entry.ea) +
-                  " (probe-only V2 write/zeroing straight-line leaf; one stack "
-                  "arg; base-first host ABI; mov/xor r,r zeroing; guest "
-                  "memory stores via age::engine::mem::wr32; no guest stack; "
-                  "flags facts only/not materialized; no branches/CFG)\n";
-    definition += "// Guest GPRs have no host register state: EAX/ECX/EDX are "
-                  "function-local u32s. The zeroing idiom xor r,r emits an "
-                  "assignment of 0u (it reads neither operand). Each "
-                  "mov [base+disp],r32 becomes an unchecked "
-                  "age::engine::mem::wr32(base, ea, value) store with the "
-                  "32-bit wrapping EA (base_gpr + disp); no host pointer enters "
-                  "the guest value domain. The return is the EAX u32. The "
-                  "module-12 wrapper supplies core/mem_helper.h.\n";
-    definition += signature + " {\n";
-    definition += "    u32 r_eax = 0u;\n";
-    definition += "    u32 r_ecx = 0u;\n";
-    definition += "    u32 r_edx = 0u;\n";
-
-    std::array<bool, kGprCount> defined{};
-
-    auto append_line = [&](const std::string& line) {
-        definition += "    ";
-        definition += line;
-        definition += "\n";
-    };
-    auto fail_insn = [&](const DecodedInsn& insn, const char* code_name,
-                         const char* form, std::string reason) {
-        return fail(diagnostic,
-                    make_diagnostic(code_name, form, std::move(reason),
-                                    entry.ea, insn.ea,
-                                    insn.mnemonic.empty()
-                                        ? std::nullopt
-                                        : std::optional<std::string>(
-                                              insn.mnemonic)));
-    };
-    auto read_reg = [&](const DecodedInsn& insn, u8 index, const char* form) {
-        if (index >= kGprCount || is_frame_gpr(index)) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, form,
-                             "V2 write register read is not a live non-frame "
-                             "GPR");
+    StraightLineDefinitionComment comment;
+    comment.before_read_helpers = " (probe-only V2 write/zeroing straight-line leaf; one stack arg; base-first host ABI; mov/xor r,r zeroing; guest memory stores via age::engine::mem::wr32; no guest stack; flags facts only/not materialized; no branches/CFG)";
+    comment.header_lines.push_back("// Guest GPRs have no host register state: EAX/ECX/EDX are function-local u32s. The zeroing idiom xor r,r emits an assignment of 0u (it reads neither operand). Each mov [base+disp],r32 becomes an unchecked age::engine::mem::wr32(base, ea, value) store with the 32-bit wrapping EA (base_gpr + disp); no host pointer enters the guest value domain. The return is the EAX u32. The module-12 wrapper supplies core/mem_helper.h.");
+    StraightLineEmitterConfig config;
+    config.frame = StraightLineFrame::StandardEbp;
+    config.storage = StraightLineValueStorage::NamedRegisters;
+    config.return_check_order =
+        StraightLineReturnCheckOrder::CleanupThenValue;
+    config.comment = comment;
+    StraightLineEmitter emitter(entry, host_signature, code.size(), config);
+    for (const WriteInsn& item : insns) {
+        StraightLineEmitError emit_error;
+        if (!emitter.emit(item, &emit_error)) {
+            return map_v2_write_emit_error(emit_error, entry.ea, diagnostic);
         }
-        if (!defined[index]) {
-            return fail_insn(insn, kDiagCodeUndefValueUse, form,
-                             "read of undefined GPR " +
-                                 std::string(gpr32_name(index)) + " at " +
-                                 format_ea(insn.ea));
-        }
-        return true;
-    };
-    auto write_reg = [&](const DecodedInsn& insn, u8 index,
-                         const char* form) {
-        if (index >= kGprCount || is_frame_gpr(index)) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, form,
-                             "V2 write register write is not a live non-frame "
-                             "GPR");
-        }
-        defined[index] = true;
-        return true;
-    };
-    auto ea_expression = [&](const Operand& mem) -> std::string {
-        u32 disp = 0;
-        if (mem.mem.has_disp) {
-            disp = static_cast<u32>(static_cast<std::int32_t>(mem.mem.disp));
-        }
-        const std::string base_reg = reg_name(mem.mem.base.index);
-        if (disp == 0u) {
-            return base_reg;
-        }
-        return "(" + base_reg + " + " + format_u32_literal(disp) + ")";
-    };
-
-    bool emitted_return = false;
-    for (const WriteInsn& insn_entry : insns) {
-        const DecodedInsn& insn = insn_entry.insn;
-        const InsnFacts& insn_facts = insn_entry.facts;
-        if (insn_facts.role == InsnRole::Structural) {
-            switch (insn_facts.structure) {
-                case StructuralKind::PushEbp:
-                case StructuralKind::SetFrameBase:
-                case StructuralKind::PopEbp:
-                    break;
-                case StructuralKind::Ret:
-                case StructuralKind::RetImm: {
-                    const u32 ret_imm =
-                        insn_facts.structure == StructuralKind::RetImm
-                            ? static_cast<u32>(insn.operands[0].imm & 0xFFFFu)
-                            : 0u;
-                    if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
-                        return fail_insn(insn, kDiagCodeLayoutMismatch,
-                                         "v2_write_ret_imm",
-                                         "ret immediate does not match ABI "
-                                         "cleanup.ret_imm_bytes");
-                    }
-                    if (!read_reg(insn, static_cast<u8>(Gpr32::Eax),
-                                  "v2_write_return")) {
-                        return false;
-                    }
-                    append_line("return r_eax;");
-                    emitted_return = true;
-                    break;
-                }
-                case StructuralKind::PushCalleeSaved:
-                case StructuralKind::PopCalleeSaved:
-                case StructuralKind::SubEspImm:
-                case StructuralKind::RestoreStack:
-                case StructuralKind::Leave:
-                case StructuralKind::None:
-                default:
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_write_structure",
-                                     "structural form is outside the V2 write "
-                                     "table");
-            }
-            continue;
-        }
-        if (insn_facts.role != InsnRole::Direct) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, "v2_write_role",
-                             "instruction role is outside the V2 write table");
-        }
-        if (insn.op == Op::Nop) {
-            continue;
-        }
-        if (insn.op == Op::Xor) {
-            const Operand& dst = insn.operands[0];
-            if (!is_value_gpr32(dst, nullptr)) {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_write_xor",
-                                 "xor destination is not a 32-bit non-frame "
-                                 "GPR");
-            }
-            if (!write_reg(insn, dst.reg.index, "v2_write_xor")) {
-                return false;
-            }
-            append_line(reg_name(dst.reg.index) + " = 0u;");
-            continue;
-        }
-        if (insn.op == Op::Mov) {
-            const Operand& dst = insn.operands[0];
-            const Operand& src = insn.operands[1];
-            if (dst.kind == OperandKind::Mem) {
-                u32 disp = 0;
-                if (!v2_memory_read_operand(dst, &disp) ||
-                    !is_value_gpr32(src, nullptr)) {
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_write_mov",
-                                     "guest store must be mov [base+disp],r32 "
-                                     "with a non-frame 32-bit base and no "
-                                     "index");
-                }
-                if (!read_reg(insn, dst.mem.base.index, "v2_write_mov")) {
-                    return false;
-                }
-                if (!read_reg(insn, src.reg.index, "v2_write_mov")) {
-                    return false;
-                }
-                append_line("age::engine::mem::wr32(base, " +
-                            ea_expression(dst) + ", " +
-                            reg_name(src.reg.index) + ");");
-                continue;
-            }
-            if (!is_value_gpr32(dst, nullptr)) {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_write_mov",
-                                 "mov destination is not a 32-bit non-frame "
-                                 "GPR");
-            }
-            const u8 dst_index = dst.reg.index;
-            if (src.kind == OperandKind::Reg) {
-                if (!read_reg(insn, src.reg.index, "v2_write_mov")) {
-                    return false;
-                }
-                if (!write_reg(insn, dst_index, "v2_write_mov")) {
-                    return false;
-                }
-                append_line(reg_name(dst_index) + " = " +
-                            reg_name(src.reg.index) + ";");
-            } else if (src.kind == OperandKind::Imm) {
-                if (!write_reg(insn, dst_index, "v2_write_mov")) {
-                    return false;
-                }
-                append_line(reg_name(dst_index) + " = " +
-                            format_u32_literal(static_cast<u32>(src.imm)) +
-                            ";");
-            } else if (src.kind == OperandKind::Mem) {
-                u32 disp = 0;
-                if (!v2_simple_frame_arg_slot(src, &disp)) {
-                    return fail_insn(
-                        insn, kDiagCodeFormUnsupported, "v2_write_mov",
-                        "mov source memory is not a [ebp+positive] "
-                        "stack-argument slot; general guest reads are "
-                        "rejected");
-                }
-                const std::optional<std::size_t> param =
-                    param_for_disp(disp);
-                if (!param.has_value()) {
-                    return fail_insn(
-                        insn, kDiagCodeLayoutMismatch, "v2_write_stack_arg",
-                        "stack-argument read does not map to a declared V2 "
-                        "write ABI parameter");
-                }
-                if (!write_reg(insn, dst_index, "v2_write_mov")) {
-                    return false;
-                }
-                append_line(reg_name(dst_index) + " = " +
-                            host_signature.params[1 + *param].name + ";");
-            } else {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_write_mov",
-                                 "mov source is outside the V2 write table");
-            }
-            continue;
-        }
-        return fail_insn(insn, kDiagCodeFormUnsupported, "v2_write_emit",
-                         "instruction form is outside the V2 write emission "
-                         "table");
     }
-    if (!emitted_return) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeFormUnsupported,
-                                    "v2_write_epilogue",
-                                    "V2 write function has no return within its "
-                                    "code range",
-                                    entry.ea, std::nullopt, std::nullopt));
+    StraightLineEmitError emit_error;
+    if (!emitter.finish(out, &emit_error)) {
+        if (emit_error.kind == StraightLineErrorKind::kNoReturn) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeFormUnsupported,
+                                        "v2_write_epilogue",
+                                        "V2 write function has no return within its code range",
+                                        entry.ea, std::nullopt, std::nullopt));
+        }
+        return map_v2_write_emit_error(emit_error, entry.ea, diagnostic);
     }
-    definition += "}";
-
-    LeafCodegenResult result;
-    result.symbol = symbol;
-    result.declaration = declaration;
-    result.definition = std::move(definition);
-    *out = std::move(result);
     return true;
 }
+
 
 bool generate_v2_write_read_function(const FunctionEntry& entry,
                                      std::span<const u8> code,
@@ -4822,10 +3747,7 @@ bool generate_v2_write_read_function(const FunctionEntry& entry,
         }
     }
 
-    struct WriteReadInsn {
-        DecodedInsn insn;
-        InsnFacts facts;
-    };
+    using WriteReadInsn = StraightLineInsn;
     std::vector<WriteReadInsn> insns;
     std::size_t offset = 0;
     while (offset < code.size()) {
@@ -4865,286 +3787,41 @@ bool generate_v2_write_read_function(const FunctionEntry& entry,
         offset += insn.length;
     }
 
-    const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
-                                "_" + format_ea(entry.ea).substr(2);
-    const std::string symbol = "age::engine::generated::" + fn_name;
     HostSignature host_signature;
     if (!lower_host_signature(entry, "v2_write_read_abi", &host_signature,
                               diagnostic)) {
         return false;
     }
-    const std::string signature =
-        age::engine::abi::host_signature_text(fn_name, host_signature);
-    const std::string declaration = signature + ";";
-
-    auto reg_name = [](u8 index) -> std::string {
-        static constexpr const char* kNames[8] = {
-            "r_eax", "r_ecx", "r_edx", "r_ebx",
-            "r_esp", "r_ebp", "r_esi", "r_edi",
-        };
-        return index < 8 ? kNames[index] : "r_unknown";
-    };
-
-    std::string definition;
-    definition +=
-        "// guest fn " + format_ea(entry.ea) +
-        " (probe-only V2 write-read stdcall copy straight-line leaf; two "
-        "stack args; base-first host ABI; one 32-bit guest read via "
-        "age::engine::mem::rd32; one 32-bit guest store via "
-        "age::engine::mem::wr32; stdcall Callee cleanup/ret 8 is guest ABI "
-        "metadata only and emits no guest stack operation; no guest stack; "
-        "flags facts only/not materialized; no branches/CFG)\n";
-    definition +=
-        "// Guest GPRs have no host register state: EAX/ECX/EDX are "
-        "function-local u32s. The zeroing idiom xor r,r emits an assignment of "
-        "0u (it reads neither operand). Each mov r32,[base+disp] becomes an "
-        "unchecked age::engine::mem::rd32(base, ea) read and each "
-        "mov [base+disp],r32 becomes an unchecked "
-        "age::engine::mem::wr32(base, ea, value) store with the 32-bit "
-        "wrapping EA (base_gpr + disp); no host pointer enters the guest value "
-        "domain. The return is the EAX u32. The given ret_imm (8) is guest "
-        "ABI/function-table cleanup metadata: the two guest stack arguments "
-        "are received as host parameters and no guest stack cleanup is "
-        "emitted (there is no 05 stack). The module-12 wrapper supplies "
-        "core/mem_helper.h.\n";
-    definition += signature + " {\n";
-    definition += "    u32 r_eax = 0u;\n";
-    definition += "    u32 r_ecx = 0u;\n";
-    definition += "    u32 r_edx = 0u;\n";
-
-    std::array<bool, kGprCount> defined{};
-
-    auto append_line = [&](const std::string& line) {
-        definition += "    ";
-        definition += line;
-        definition += "\n";
-    };
-    auto fail_insn = [&](const DecodedInsn& insn, const char* code_name,
-                         const char* form, std::string reason) {
-        return fail(diagnostic,
-                    make_diagnostic(code_name, form, std::move(reason),
-                                    entry.ea, insn.ea,
-                                    insn.mnemonic.empty()
-                                        ? std::nullopt
-                                        : std::optional<std::string>(
-                                              insn.mnemonic)));
-    };
-    auto read_reg = [&](const DecodedInsn& insn, u8 index, const char* form) {
-        if (index >= kGprCount || is_frame_gpr(index)) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, form,
-                             "V2 write-read register read is not a live "
-                             "non-frame GPR");
+    StraightLineDefinitionComment comment;
+    comment.before_read_helpers = " (probe-only V2 write-read stdcall copy straight-line leaf; two stack args; base-first host ABI; one 32-bit guest read via age::engine::mem::rd32; one 32-bit guest store via age::engine::mem::wr32; stdcall Callee cleanup/ret 8 is guest ABI metadata only and emits no guest stack operation; no guest stack; flags facts only/not materialized; no branches/CFG)";
+    comment.header_lines.push_back("// Guest GPRs have no host register state: EAX/ECX/EDX are function-local u32s. The zeroing idiom xor r,r emits an assignment of 0u (it reads neither operand). Each mov r32,[base+disp] becomes an unchecked age::engine::mem::rd32(base, ea) read and each mov [base+disp],r32 becomes an unchecked age::engine::mem::wr32(base, ea, value) store with the 32-bit wrapping EA (base_gpr + disp); no host pointer enters the guest value domain. The return is the EAX u32. The given ret_imm (8) is guest ABI/function-table cleanup metadata: the two guest stack arguments are received as host parameters and no guest stack cleanup is emitted (there is no 05 stack). The module-12 wrapper supplies core/mem_helper.h.");
+    StraightLineEmitterConfig config;
+    config.frame = StraightLineFrame::StandardEbp;
+    config.storage = StraightLineValueStorage::NamedRegisters;
+    config.return_check_order =
+        StraightLineReturnCheckOrder::CleanupThenValue;
+    config.comment = comment;
+    StraightLineEmitter emitter(entry, host_signature, code.size(), config);
+    for (const WriteReadInsn& item : insns) {
+        StraightLineEmitError emit_error;
+        if (!emitter.emit(item, &emit_error)) {
+            return map_v2_write_read_emit_error(emit_error, entry.ea, diagnostic);
         }
-        if (!defined[index]) {
-            return fail_insn(insn, kDiagCodeUndefValueUse, form,
-                             "read of undefined GPR " +
-                                 std::string(gpr32_name(index)) + " at " +
-                                 format_ea(insn.ea));
-        }
-        return true;
-    };
-    auto write_reg = [&](const DecodedInsn& insn, u8 index,
-                         const char* form) {
-        if (index >= kGprCount || is_frame_gpr(index)) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, form,
-                             "V2 write-read register write is not a live "
-                             "non-frame GPR");
-        }
-        defined[index] = true;
-        return true;
-    };
-    auto ea_expression = [&](const Operand& mem) -> std::string {
-        u32 disp = 0;
-        if (mem.mem.has_disp) {
-            disp = static_cast<u32>(static_cast<std::int32_t>(mem.mem.disp));
-        }
-        const std::string base_reg = reg_name(mem.mem.base.index);
-        if (disp == 0u) {
-            return base_reg;
-        }
-        return "(" + base_reg + " + " + format_u32_literal(disp) + ")";
-    };
-
-    bool emitted_return = false;
-    for (const WriteReadInsn& insn_entry : insns) {
-        const DecodedInsn& insn = insn_entry.insn;
-        const InsnFacts& insn_facts = insn_entry.facts;
-        if (insn_facts.role == InsnRole::Structural) {
-            switch (insn_facts.structure) {
-                case StructuralKind::PushEbp:
-                case StructuralKind::SetFrameBase:
-                case StructuralKind::PopEbp:
-                    break;
-                case StructuralKind::Ret:
-                case StructuralKind::RetImm: {
-                    const u32 ret_imm =
-                        insn_facts.structure == StructuralKind::RetImm
-                            ? static_cast<u32>(insn.operands[0].imm & 0xFFFFu)
-                            : 0u;
-                    if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
-                        return fail_insn(insn, kDiagCodeLayoutMismatch,
-                                         "v2_write_read_ret_imm",
-                                         "ret immediate does not match ABI "
-                                         "cleanup.ret_imm_bytes");
-                    }
-                    if (!read_reg(insn, static_cast<u8>(Gpr32::Eax),
-                                  "v2_write_read_return")) {
-                        return false;
-                    }
-                    append_line("return r_eax;");
-                    emitted_return = true;
-                    break;
-                }
-                case StructuralKind::PushCalleeSaved:
-                case StructuralKind::PopCalleeSaved:
-                case StructuralKind::SubEspImm:
-                case StructuralKind::RestoreStack:
-                case StructuralKind::Leave:
-                case StructuralKind::None:
-                default:
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_write_read_structure",
-                                     "structural form is outside the V2 "
-                                     "write-read table");
-            }
-            continue;
-        }
-        if (insn_facts.role != InsnRole::Direct) {
-            return fail_insn(insn, kDiagCodeFormUnsupported,
-                             "v2_write_read_role",
-                             "instruction role is outside the V2 write-read "
-                             "table");
-        }
-        if (insn.op == Op::Nop) {
-            continue;
-        }
-        if (insn.op == Op::Xor) {
-            const Operand& dst = insn.operands[0];
-            if (!is_value_gpr32(dst, nullptr)) {
-                return fail_insn(insn, kDiagCodeFormUnsupported,
-                                 "v2_write_read_xor",
-                                 "xor destination is not a 32-bit non-frame "
-                                 "GPR");
-            }
-            if (!write_reg(insn, dst.reg.index, "v2_write_read_xor")) {
-                return false;
-            }
-            append_line(reg_name(dst.reg.index) + " = 0u;");
-            continue;
-        }
-        if (insn.op == Op::Mov) {
-            const Operand& dst = insn.operands[0];
-            const Operand& src = insn.operands[1];
-            if (dst.kind == OperandKind::Mem) {
-                u32 disp = 0;
-                if (!v2_memory_read_operand(dst, &disp) ||
-                    !is_value_gpr32(src, nullptr)) {
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_write_read_mov",
-                                     "guest store must be mov [base+disp],r32 "
-                                     "with a non-frame 32-bit base and no "
-                                     "index");
-                }
-                if (!read_reg(insn, dst.mem.base.index,
-                              "v2_write_read_mov")) {
-                    return false;
-                }
-                if (!read_reg(insn, src.reg.index, "v2_write_read_mov")) {
-                    return false;
-                }
-                append_line("age::engine::mem::wr32(base, " +
-                            ea_expression(dst) + ", " +
-                            reg_name(src.reg.index) + ");");
-                continue;
-            }
-            if (!is_value_gpr32(dst, nullptr)) {
-                return fail_insn(insn, kDiagCodeFormUnsupported,
-                                 "v2_write_read_mov",
-                                 "mov destination is not a 32-bit non-frame "
-                                 "GPR");
-            }
-            const u8 dst_index = dst.reg.index;
-            if (src.kind == OperandKind::Reg) {
-                if (!read_reg(insn, src.reg.index, "v2_write_read_mov")) {
-                    return false;
-                }
-                if (!write_reg(insn, dst_index, "v2_write_read_mov")) {
-                    return false;
-                }
-                append_line(reg_name(dst_index) + " = " +
-                            reg_name(src.reg.index) + ";");
-            } else if (src.kind == OperandKind::Imm) {
-                if (!write_reg(insn, dst_index, "v2_write_read_mov")) {
-                    return false;
-                }
-                append_line(reg_name(dst_index) + " = " +
-                            format_u32_literal(static_cast<u32>(src.imm)) +
-                            ";");
-            } else if (src.kind == OperandKind::Mem) {
-                u32 disp = 0;
-                if (v2_simple_frame_arg_slot(src, &disp)) {
-                    const std::optional<std::size_t> param =
-                        param_for_disp(disp);
-                    if (!param.has_value()) {
-                        return fail_insn(
-                            insn, kDiagCodeLayoutMismatch,
-                            "v2_write_read_stack_arg",
-                            "stack-argument read does not map to a declared V2 "
-                            "write-read ABI parameter");
-                    }
-                    if (!write_reg(insn, dst_index, "v2_write_read_mov")) {
-                        return false;
-                    }
-                    append_line(reg_name(dst_index) + " = " +
-                                host_signature.params[1 + *param].name + ";");
-                } else if (v2_memory_read_operand(src, &disp)) {
-                    if (!read_reg(insn, src.mem.base.index,
-                                  "v2_write_read_mov")) {
-                        return false;
-                    }
-                    if (!write_reg(insn, dst_index, "v2_write_read_mov")) {
-                        return false;
-                    }
-                    append_line(reg_name(dst_index) +
-                                " = age::engine::mem::rd32(base, " +
-                                ea_expression(src) + ");");
-                } else {
-                    return fail_insn(
-                        insn, kDiagCodeFormUnsupported, "v2_write_read_mov",
-                        "mov source memory is not a [ebp+positive] "
-                        "stack-argument slot or a 32-bit [base+disp] guest "
-                        "memory read");
-                }
-            } else {
-                return fail_insn(insn, kDiagCodeFormUnsupported,
-                                 "v2_write_read_mov",
-                                 "mov source is outside the V2 write-read "
-                                 "table");
-            }
-            continue;
-        }
-        return fail_insn(insn, kDiagCodeFormUnsupported,
-                         "v2_write_read_emit",
-                         "instruction form is outside the V2 write-read "
-                         "emission table");
     }
-    if (!emitted_return) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeFormUnsupported,
-                                    "v2_write_read_epilogue",
-                                    "V2 write-read function has no return "
-                                    "within its code range",
-                                    entry.ea, std::nullopt, std::nullopt));
+    StraightLineEmitError emit_error;
+    if (!emitter.finish(out, &emit_error)) {
+        if (emit_error.kind == StraightLineErrorKind::kNoReturn) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeFormUnsupported,
+                                        "v2_write_read_epilogue",
+                                        "V2 write-read function has no return within its code range",
+                                        entry.ea, std::nullopt, std::nullopt));
+        }
+        return map_v2_write_read_emit_error(emit_error, entry.ea, diagnostic);
     }
-    definition += "}";
-
-    LeafCodegenResult result;
-    result.symbol = symbol;
-    result.declaration = declaration;
-    result.definition = std::move(definition);
-    *out = std::move(result);
     return true;
 }
+
 
 bool generate_v2_this_function(const FunctionEntry& entry,
                                std::span<const u8> code, guest_ea code_base,
@@ -5290,10 +3967,7 @@ bool generate_v2_this_function(const FunctionEntry& entry,
         }
     }
 
-    struct ThisInsn {
-        DecodedInsn insn;
-        InsnFacts facts;
-    };
+    using ThisInsn = StraightLineInsn;
     std::vector<ThisInsn> insns;
     std::size_t offset = 0;
     while (offset < code.size()) {
@@ -5333,287 +4007,41 @@ bool generate_v2_this_function(const FunctionEntry& entry,
         offset += insn.length;
     }
 
-    const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
-                                "_" + format_ea(entry.ea).substr(2);
-    const std::string symbol = "age::engine::generated::" + fn_name;
     HostSignature host_signature;
     if (!lower_host_signature(entry, "v2_this_abi", &host_signature,
                               diagnostic)) {
         return false;
     }
-    auto gpr_index_for_abi_reg = [](abi::Reg reg) -> std::optional<u8> {
-        switch (reg) {
-            case abi::Reg::EAX: return static_cast<u8>(Gpr32::Eax);
-            case abi::Reg::ECX: return static_cast<u8>(Gpr32::Ecx);
-            case abi::Reg::EDX: return static_cast<u8>(Gpr32::Edx);
-            default: return std::nullopt;
-        }
-    };
-    std::string this_host_arg;
-    std::optional<u8> this_reg_index;
-    for (const HostParam& host_param : host_signature.params) {
-        if (host_param.origin == HostParam::Origin::This) {
-            this_host_arg = host_param.name;
-            this_reg_index = gpr_index_for_abi_reg(
-                entry.abi.params[host_param.guest_param_index].loc.reg);
+    StraightLineDefinitionComment comment;
+    comment.before_read_helpers = " (probe-only V2 thiscall straight-line leaf; guest this pointer in ECX -> host this_ptr; two guest stack args; base-first mutable host ABI; two 32-bit guest stores via age::engine::mem::wr32 based on the ECX this pointer; thiscall Callee cleanup/ret 8 is guest ABI metadata only and emits no guest stack operation; no guest stack; no guest memory reads; flags facts only/not materialized; no branches/CFG)";
+    comment.header_lines.push_back("// Guest GPRs have no host register state: EAX/ECX/EDX are function-local u32s. ECX is the incoming this pointer (r_ecx = this_ptr); the two guest stack arguments are received as host parameters (a0/a1) and the ret_imm 8 (Callee) is guest ABI/function-table metadata only (there is no 05 stack, no guest stack cleanup is emitted). Each guest stack-argument read becomes an assignment from the matching host argument; each mov [ecx+disp],r32 becomes an unchecked age::engine::mem::wr32(base, (r_ecx + disp), value) store with the 32-bit wrapping EA; no host pointer enters the guest value domain. The return is the EAX u32. The module-12 wrapper supplies core/mem_helper.h.");
+    StraightLineEmitterConfig config;
+    config.frame = StraightLineFrame::StandardEbp;
+    config.storage = StraightLineValueStorage::NamedRegisters;
+    config.return_check_order =
+        StraightLineReturnCheckOrder::CleanupThenValue;
+    config.comment = comment;
+    StraightLineEmitter emitter(entry, host_signature, code.size(), config);
+    for (const ThisInsn& item : insns) {
+        StraightLineEmitError emit_error;
+        if (!emitter.emit(item, &emit_error)) {
+            return map_v2_this_emit_error(emit_error, entry.ea, diagnostic);
         }
     }
-    if (this_host_arg.empty() || !this_reg_index.has_value()) {
-        return fail(diagnostic,
-                    make_diagnostic(
-                        kDiagCodeAbiMissing, "v2_this_params",
-                        "V2 thiscall requires a live is_this param whose "
-                        "Location is a host GPR",
-                        entry.ea, std::nullopt, std::nullopt));
+    StraightLineEmitError emit_error;
+    if (!emitter.finish(out, &emit_error)) {
+        if (emit_error.kind == StraightLineErrorKind::kNoReturn) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeFormUnsupported,
+                                        "v2_this_epilogue",
+                                        "V2 thiscall function has no return within its code range",
+                                        entry.ea, std::nullopt, std::nullopt));
+        }
+        return map_v2_this_emit_error(emit_error, entry.ea, diagnostic);
     }
-    const std::string signature =
-        age::engine::abi::host_signature_text(fn_name, host_signature);
-    const std::string declaration = signature + ";";
-
-    auto reg_name = [](u8 index) -> std::string {
-        static constexpr const char* kNames[8] = {
-            "r_eax", "r_ecx", "r_edx", "r_ebx",
-            "r_esp", "r_ebp", "r_esi", "r_edi",
-        };
-        return index < 8 ? kNames[index] : "r_unknown";
-    };
-
-    std::string definition;
-    definition +=
-        "// guest fn " + format_ea(entry.ea) +
-        " (probe-only V2 thiscall straight-line leaf; guest this pointer in "
-        "ECX -> host this_ptr; two guest stack args; base-first mutable host "
-        "ABI; two 32-bit guest stores via age::engine::mem::wr32 based on the "
-        "ECX this pointer; thiscall Callee cleanup/ret 8 is guest ABI metadata "
-        "only and emits no guest stack operation; no guest stack; no guest "
-        "memory reads; flags facts only/not materialized; no branches/CFG)\n";
-    definition +=
-        "// Guest GPRs have no host register state: EAX/ECX/EDX are "
-        "function-local u32s. ECX is the incoming this pointer (r_ecx = "
-        "this_ptr); the two guest stack arguments are received as host "
-        "parameters (a0/a1) and the ret_imm 8 (Callee) is guest ABI/function-"
-        "table metadata only (there is no 05 stack, no guest stack cleanup is "
-        "emitted). Each guest stack-argument read becomes an assignment from "
-        "the matching host argument; each mov [ecx+disp],r32 becomes an "
-        "unchecked "
-        "age::engine::mem::wr32(base, (r_ecx + disp), value) store with the "
-        "32-bit wrapping EA; no host pointer enters the guest value domain. "
-        "The return is the EAX u32. The module-12 wrapper supplies "
-        "core/mem_helper.h.\n";
-    definition += signature + " {\n";
-    definition += "    u32 r_eax = 0u;\n";
-    definition += "    u32 r_ecx = " + this_host_arg + ";\n";
-    definition += "    u32 r_edx = 0u;\n";
-
-    std::array<bool, kGprCount> defined{};
-    defined[*this_reg_index] = true;
-
-    auto append_line = [&](const std::string& line) {
-        definition += "    ";
-        definition += line;
-        definition += "\n";
-    };
-    auto fail_insn = [&](const DecodedInsn& insn, const char* code_name,
-                         const char* form, std::string reason) {
-        return fail(diagnostic,
-                    make_diagnostic(code_name, form, std::move(reason),
-                                    entry.ea, insn.ea,
-                                    insn.mnemonic.empty()
-                                        ? std::nullopt
-                                        : std::optional<std::string>(
-                                              insn.mnemonic)));
-    };
-    auto read_reg = [&](const DecodedInsn& insn, u8 index, const char* form) {
-        if (index >= kGprCount || is_frame_gpr(index)) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, form,
-                             "V2 thiscall register read is not a live "
-                             "non-frame GPR");
-        }
-        if (!defined[index]) {
-            return fail_insn(insn, kDiagCodeUndefValueUse, form,
-                             "read of undefined GPR " +
-                                 std::string(gpr32_name(index)) + " at " +
-                                 format_ea(insn.ea));
-        }
-        return true;
-    };
-    auto write_reg = [&](const DecodedInsn& insn, u8 index,
-                         const char* form) {
-        if (index >= kGprCount || is_frame_gpr(index)) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, form,
-                             "V2 thiscall register write is not a live "
-                             "non-frame GPR");
-        }
-        defined[index] = true;
-        return true;
-    };
-    auto ea_expression = [&](const Operand& mem) -> std::string {
-        u32 disp = 0;
-        if (mem.mem.has_disp) {
-            disp = static_cast<u32>(static_cast<std::int32_t>(mem.mem.disp));
-        }
-        const std::string base_reg = reg_name(mem.mem.base.index);
-        if (disp == 0u) {
-            return base_reg;
-        }
-        return "(" + base_reg + " + " + format_u32_literal(disp) + ")";
-    };
-
-    bool emitted_return = false;
-    for (const ThisInsn& insn_entry : insns) {
-        const DecodedInsn& insn = insn_entry.insn;
-        const InsnFacts& insn_facts = insn_entry.facts;
-        if (insn_facts.role == InsnRole::Structural) {
-            switch (insn_facts.structure) {
-                case StructuralKind::PushEbp:
-                case StructuralKind::SetFrameBase:
-                case StructuralKind::PopEbp:
-                    break;
-                case StructuralKind::Ret:
-                case StructuralKind::RetImm: {
-                    const u32 ret_imm =
-                        insn_facts.structure == StructuralKind::RetImm
-                            ? static_cast<u32>(insn.operands[0].imm & 0xFFFFu)
-                            : 0u;
-                    if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
-                        return fail_insn(insn, kDiagCodeLayoutMismatch,
-                                         "v2_this_ret_imm",
-                                         "ret immediate does not match ABI "
-                                         "cleanup.ret_imm_bytes");
-                    }
-                    if (!read_reg(insn, static_cast<u8>(Gpr32::Eax),
-                                  "v2_this_return")) {
-                        return false;
-                    }
-                    append_line("return r_eax;");
-                    emitted_return = true;
-                    break;
-                }
-                case StructuralKind::PushCalleeSaved:
-                case StructuralKind::PopCalleeSaved:
-                case StructuralKind::SubEspImm:
-                case StructuralKind::RestoreStack:
-                case StructuralKind::Leave:
-                case StructuralKind::None:
-                default:
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_this_structure",
-                                     "structural form is outside the V2 "
-                                     "thiscall table");
-            }
-            continue;
-        }
-        if (insn_facts.role != InsnRole::Direct) {
-            return fail_insn(insn, kDiagCodeFormUnsupported, "v2_this_role",
-                             "instruction role is outside the V2 thiscall "
-                             "table");
-        }
-        if (insn.op == Op::Nop) {
-            continue;
-        }
-        if (insn.op == Op::Mov) {
-            const Operand& dst = insn.operands[0];
-            const Operand& src = insn.operands[1];
-            if (dst.kind == OperandKind::Mem) {
-                u32 disp = 0;
-                if (!v2_memory_read_operand(dst, &disp) ||
-                    !is_value_gpr32(src, nullptr)) {
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_this_mov",
-                                     "guest store must be mov [base+disp],r32 "
-                                     "with a non-frame 32-bit base and no "
-                                     "index");
-                }
-                if (dst.mem.base.index != static_cast<u8>(Gpr32::Ecx)) {
-                    return fail_insn(insn, kDiagCodeFormUnsupported,
-                                     "v2_this_mov",
-                                     "V2 thiscall store base must be ECX (the "
-                                     "incoming this pointer)");
-                }
-                if (!read_reg(insn, dst.mem.base.index, "v2_this_mov")) {
-                    return false;
-                }
-                if (!read_reg(insn, src.reg.index, "v2_this_mov")) {
-                    return false;
-                }
-                append_line("age::engine::mem::wr32(base, " +
-                            ea_expression(dst) + ", " +
-                            reg_name(src.reg.index) + ");");
-                continue;
-            }
-            if (!is_value_gpr32(dst, nullptr)) {
-                return fail_insn(insn, kDiagCodeFormUnsupported, "v2_this_mov",
-                                 "mov destination is not a 32-bit non-frame "
-                                 "GPR");
-            }
-            const u8 dst_index = dst.reg.index;
-            if (src.kind == OperandKind::Reg) {
-                if (!read_reg(insn, src.reg.index, "v2_this_mov")) {
-                    return false;
-                }
-                if (!write_reg(insn, dst_index, "v2_this_mov")) {
-                    return false;
-                }
-                append_line(reg_name(dst_index) + " = " +
-                            reg_name(src.reg.index) + ";");
-            } else if (src.kind == OperandKind::Imm) {
-                if (!write_reg(insn, dst_index, "v2_this_mov")) {
-                    return false;
-                }
-                append_line(reg_name(dst_index) + " = " +
-                            format_u32_literal(static_cast<u32>(src.imm)) +
-                            ";");
-            } else if (src.kind == OperandKind::Mem) {
-                u32 disp = 0;
-                if (!v2_simple_frame_arg_slot(src, &disp)) {
-                    return fail_insn(
-                        insn, kDiagCodeFormUnsupported, "v2_this_mov",
-                        "mov source memory is not a [ebp+positive] "
-                        "stack-argument slot; general guest reads are "
-                        "rejected");
-                }
-                const std::optional<std::size_t> param =
-                    param_for_disp(disp);
-                if (!param.has_value()) {
-                    return fail_insn(
-                        insn, kDiagCodeLayoutMismatch, "v2_this_stack_arg",
-                        "stack-argument read does not map to a declared V2 "
-                        "thiscall ABI parameter");
-                }
-                if (!write_reg(insn, dst_index, "v2_this_mov")) {
-                    return false;
-                }
-                append_line(reg_name(dst_index) + " = " +
-                            host_signature.params[1 + *param].name + ";");
-            } else {
-                return fail_insn(insn, kDiagCodeFormUnsupported,
-                                 "v2_this_mov",
-                                 "mov source is outside the V2 thiscall "
-                                 "table");
-            }
-            continue;
-        }
-        return fail_insn(insn, kDiagCodeFormUnsupported, "v2_this_emit",
-                         "instruction form is outside the V2 thiscall "
-                         "emission table");
-    }
-    if (!emitted_return) {
-        return fail(diagnostic,
-                    make_diagnostic(kDiagCodeFormUnsupported,
-                                    "v2_this_epilogue",
-                                    "V2 thiscall function has no return within "
-                                    "its code range",
-                                    entry.ea, std::nullopt, std::nullopt));
-    }
-    definition += "}";
-
-    LeafCodegenResult result;
-    result.symbol = symbol;
-    result.declaration = declaration;
-    result.definition = std::move(definition);
-    *out = std::move(result);
     return true;
 }
+
 
 namespace {
 
