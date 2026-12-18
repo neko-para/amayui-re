@@ -199,6 +199,34 @@ abi::GuestAbi v2_this_abi() {
     return abi;
 }
 
+abi::GuestAbi v2_fastcall_abi() {
+    abi::GuestAbi abi = v2_abi();
+    abi.params_count = 1;
+    abi.params.clear();
+    abi::GuestParam param;
+    param.index = 0;
+    param.cls = abi::AbiClass::I32;
+    param.size = 4;
+    param.loc.kind = abi::Location::Kind::Reg;
+    param.loc.reg = abi::Reg::ECX;
+    param.loc.reg_hi = abi::Reg::NONE;
+    param.loc.reg_width = 32;
+    param.loc.stack_off = 0;
+    param.loc.size = 4;
+    param.is_this = false;
+    abi.params.push_back(param);
+    abi.this_loc = abi::Location{};
+    abi.this_unused = false;
+    abi.cleanup.owner = abi::CleanupOwner::Caller;
+    abi.cleanup.ret_imm_bytes = 0;
+    abi.cleanup.unique_ret = true;
+    abi.cleanup.normal_ret_count = 1;
+    abi.writes = abi::RegSet::of(abi::Reg::EAX)
+                     .with(abi::Reg::ECX)
+                     .with(abi::Reg::EDX);
+    return abi;
+}
+
 abi::GuestAbi v2_fp_abi() {
     abi::GuestAbi abi = v2_abi();
     abi.params_count = 1;
@@ -3794,6 +3822,434 @@ void test_v2_this_codegen() {
     }
 }
 
+bool call_generate_v2_fastcall(const abi::FunctionEntry& entry,
+                               std::initializer_list<u8> bytes,
+                               guest_ea code_base, LeafCodegenResult* out,
+                               Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::generate_v2_fastcall_function(
+        entry, std::span<const u8>(code.data(), code.size()), code_base, out,
+        diagnostic);
+}
+
+LeafCodegenResult expect_ok_v2_fastcall(const char* label,
+                                        const abi::FunctionEntry& entry,
+                                        std::initializer_list<u8> bytes,
+                                        guest_ea code_base) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok =
+        call_generate_v2_fastcall(entry, bytes, code_base, &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(
+            stderr,
+            "FAIL %s: expected V2 fastcall success, got code=%s reason=%s\n",
+            label, diagnostic.code.c_str(), diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(!out.symbol.empty());
+    CHECK(!out.declaration.empty());
+    CHECK(!out.definition.empty());
+    CHECK(out.definition.find("g_base") == std::string::npos);
+    CHECK(out.definition.find("set_base") == std::string::npos);
+    return out;
+}
+
+Diagnostic expect_failure_v2_fastcall(
+    const char* label, const abi::FunctionEntry& entry,
+    std::initializer_list<u8> bytes, guest_ea code_base,
+    const char* expected_code, std::optional<guest_ea> expected_insn_ea,
+    const char* reason_substring = nullptr) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    const bool ok =
+        call_generate_v2_fastcall(entry, bytes, code_base, &out, &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 fastcall failure code=%s, but "
+                     "generation succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(out.symbol == "sentinel.symbol");
+    CHECK(out.declaration == "sentinel.declaration");
+    CHECK(out.definition == "sentinel.definition");
+    CHECK(diagnostic.schema_version == 1);
+    CHECK(diagnostic.phase == "emit");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 fastcall code=%s, got code=%s "
+                     "form=%s reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value() ? diagnostic.form->c_str()
+                                                 : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == entry.ea);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        if (diagnostic.reason.find(reason_substring) == std::string::npos) {
+            std::fprintf(stderr,
+                         "FAIL %s: reason '%s' does not contain '%s'\n", label,
+                         diagnostic.reason.c_str(), reason_substring);
+        }
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    }
+    return diagnostic;
+}
+
+void test_v2_fastcall_codegen() {
+    const std::initializer_list<u8> target = {
+        0x33, 0xC0, 0x85, 0xC9, 0x74, 0x0B, 0x8B, 0xD1, 0x83,
+        0xE2, 0x01, 0x03, 0xC2, 0xD1, 0xE9, 0x75, 0xF5, 0xC3,
+    };
+
+    // Positive: real 18-byte popcount target. Base-first host signature with
+    // the one ECX register parameter as a0, CFG loop labels/goto, ZF live only
+    // at test/shr, logical SHR, no EBP/ESP/guest stack/guest memory/g_base.
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 18, v2_fastcall_abi());
+        CHECK(entry.abi.params_count == 1);
+        CHECK(entry.abi.params.size() == 1);
+        if (entry.abi.params.size() == 1) {
+            CHECK(entry.abi.params[0].index == 0);
+            CHECK(!entry.abi.params[0].is_this);
+            CHECK(entry.abi.params[0].cls == abi::AbiClass::I32);
+            CHECK(entry.abi.params[0].size == 4);
+            CHECK(entry.abi.params[0].loc.kind == abi::Location::Kind::Reg);
+            CHECK(entry.abi.params[0].loc.reg == abi::Reg::ECX);
+            CHECK(entry.abi.params[0].loc.reg_width == 32);
+            CHECK(entry.abi.params[0].loc.size == 4);
+        }
+        CHECK(!entry.abi.this_unused);
+        CHECK(entry.abi.this_loc.kind == abi::Location::Kind::None);
+        CHECK(entry.abi.cleanup.owner == abi::CleanupOwner::Caller);
+        CHECK(entry.abi.cleanup.ret_imm_bytes == 0);
+        const LeafCodegenResult result =
+            expect_ok_v2_fastcall("V2 fastcall target sequence", entry, target,
+                                   kEa);
+        CHECK(result.symbol == "age::engine::generated::lift_fn_3_00401000");
+        CHECK(result.declaration ==
+              "u32 lift_fn_3_00401000(std::uint8_t* base, u32 a0);");
+        CHECK(result.definition.find(
+                  "u32 lift_fn_3_00401000(std::uint8_t* base, u32 a0) {") !=
+              std::string::npos);
+        CHECK(result.definition.find("    u32 r_ecx = a0;\n") !=
+              std::string::npos);
+        CHECK(result.definition.find("    u32 r_eax = 0u;\n") !=
+              std::string::npos);
+        CHECK(result.definition.find("    u32 r_edx = 0u;\n") !=
+              std::string::npos);
+        CHECK(result.definition.find("    bool f_zf = false;\n") !=
+              std::string::npos);
+        CHECK(result.definition.find("f_cf") == std::string::npos);
+        CHECK(result.definition.find("f_zf = ((r_ecx & r_ecx) == 0u);") !=
+              std::string::npos);
+        CHECK(result.definition.find("const u32 t0 = (r_ecx >> 1);") !=
+              std::string::npos);
+        CHECK(result.definition.find("f_zf = (t0 == 0u);") !=
+              std::string::npos);
+        CHECK(result.definition.find("L_00401000:") != std::string::npos);
+        CHECK(result.definition.find("L_00401006:") != std::string::npos);
+        CHECK(result.definition.find("L_00401011:") != std::string::npos);
+        CHECK(result.definition.find(
+                  "if (f_zf) goto L_00401011;") != std::string::npos);
+        CHECK(result.definition.find(
+                  "if (!f_zf) goto L_00401006;") != std::string::npos);
+        CHECK(result.definition.find("age::engine::mem") ==
+              std::string::npos);
+        CHECK(result.definition.find("rd32") == std::string::npos);
+        CHECK(result.definition.find("rd8") == std::string::npos);
+        CHECK(result.definition.find("this_ptr") == std::string::npos);
+        CHECK(result.definition.find("ebp") == std::string::npos);
+        CHECK(result.definition.find("esp") == std::string::npos);
+        CHECK(result.definition.find("fastcall") != std::string::npos);
+        const std::size_t return_pos = result.definition.find("return r_eax;");
+        CHECK(return_pos != std::string::npos);
+        CHECK(result.definition.find("return r_eax;", return_pos + 1) ==
+              std::string::npos);
+
+        // Determinism.
+        LeafCodegenResult second;
+        Diagnostic diagnostic;
+        const std::vector<u8> bytes(target);
+        CHECK(codegen::generate_v2_fastcall_function(
+            entry, std::span<const u8>(bytes.data(), bytes.size()), kEa,
+            &second, &diagnostic));
+        CHECK(second.symbol == result.symbol);
+        CHECK(second.declaration == result.declaration);
+        CHECK(second.definition == result.definition);
+    }
+
+    // Positive (0-stack thiscall-equivalent metadata): same single-ECX params
+    // (is_this=false), this_unused=false, informational this_loc Register ECX.
+    // It is the same ABI and must generate identical snippets/signature.
+    {
+        abi::GuestAbi abi = v2_fastcall_abi();
+        abi.this_loc.kind = abi::Location::Kind::Reg;
+        abi.this_loc.reg = abi::Reg::ECX;
+        abi.this_loc.reg_hi = abi::Reg::NONE;
+        abi.this_loc.reg_width = 32;
+        abi.this_loc.stack_off = 0;
+        abi.this_loc.size = 4;
+        abi.this_unused = false;
+        const abi::FunctionEntry entry = make_entry(kEa, 18, abi);
+        const LeafCodegenResult equiv_result = expect_ok_v2_fastcall(
+            "V2 fastcall 0-stack thiscall-equivalent metadata", entry, target,
+            kEa);
+        const abi::FunctionEntry canonical =
+            make_entry(kEa, 18, v2_fastcall_abi());
+        LeafCodegenResult canonical_result;
+        Diagnostic canonical_diagnostic;
+        const std::vector<u8> bytes(target);
+        CHECK(codegen::generate_v2_fastcall_function(
+            canonical, std::span<const u8>(bytes.data(), bytes.size()), kEa,
+            &canonical_result, &canonical_diagnostic));
+        CHECK(equiv_result.symbol == canonical_result.symbol);
+        CHECK(equiv_result.declaration == canonical_result.declaration);
+        CHECK(equiv_result.definition == canonical_result.definition);
+    }
+
+    // Positive (CF liveness): mov eax,ecx; test ecx,ecx; jb ret; ret. Only CF
+    // is consumed (CF from test), so f_cf is materialized and f_zf is not.
+    {
+        abi::GuestAbi abi = v2_fastcall_abi();
+        abi.writes = abi::RegSet::of(abi::Reg::EAX);
+        const abi::FunctionEntry entry = make_entry(kEa, 7, abi);
+        const LeafCodegenResult result = expect_ok_v2_fastcall(
+            "V2 fastcall CF-only branch", entry,
+            {0x89, 0xC8, 0x85, 0xC9, 0x72, 0x00, 0xC3}, kEa);
+        CHECK(result.definition.find("    bool f_cf = false;\n") !=
+              std::string::npos);
+        CHECK(result.definition.find("f_zf") == std::string::npos);
+        CHECK(result.definition.find("f_cf = false;") != std::string::npos);
+        CHECK(result.definition.find("if (f_cf) goto") != std::string::npos);
+        CHECK(result.definition.find("r_eax = r_ecx;") != std::string::npos);
+    }
+
+    // Positive (SHR count 0): the masked count is zero, so SHR emits no
+    // register/flag write and jnz consumes the ZF from the earlier test.
+    {
+        abi::GuestAbi abi = v2_fastcall_abi();
+        abi.writes = abi::RegSet::of(abi::Reg::EAX);
+        const abi::FunctionEntry entry = make_entry(kEa, 10, abi);
+        const LeafCodegenResult result = expect_ok_v2_fastcall(
+            "V2 fastcall SHR count zero", entry,
+            {0x85, 0xC9, 0xC1, 0xE9, 0x00, 0x75, 0x00, 0x33, 0xC0, 0xC3},
+            kEa);
+        CHECK(result.definition.find("    bool f_zf = false;\n") !=
+              std::string::npos);
+        CHECK(result.definition.find("f_zf = ((r_ecx & r_ecx) == 0u);") !=
+              std::string::npos);
+        CHECK(result.definition.find("r_ecx >>") == std::string::npos);
+        CHECK(result.definition.find("f_zf = (t") == std::string::npos);
+        CHECK(result.definition.find("if (!f_zf) goto") != std::string::npos);
+    }
+
+    // ABI negative cases: this/this_unused/params/cleanup/ret/writes.
+    {
+        abi::GuestAbi abi = v2_fastcall_abi();
+        abi.writes = abi::RegSet::of(abi::Reg::EAX);
+        const abi::FunctionEntry entry = make_entry(kEa, 18, abi);
+        expect_failure_v2_fastcall(
+            "V2 fastcall ABI writes mismatch", entry, target, kEa,
+            kCodeAbi, std::nullopt, "writes");
+    }
+    {
+        abi::GuestAbi abi = v2_fastcall_abi();
+        abi.this_unused = true;
+        const abi::FunctionEntry entry = make_entry(kEa, 18, abi);
+        expect_failure_v2_fastcall(
+            "V2 fastcall rejects this_unused true", entry, target, kEa,
+            kCodeAbi, std::nullopt, "this_unused");
+    }
+    {
+        abi::GuestAbi abi = v2_fastcall_abi();
+        abi.this_loc.kind = abi::Location::Kind::Reg;
+        abi.this_loc.reg = abi::Reg::EDX;
+        abi.this_loc.reg_width = 32;
+        abi.this_loc.size = 4;
+        const abi::FunctionEntry entry = make_entry(kEa, 18, abi);
+        expect_failure_v2_fastcall(
+            "V2 fastcall rejects this_loc EDX", entry, target, kEa, kCodeAbi,
+            std::nullopt, "this_loc");
+    }
+    {
+        abi::GuestAbi abi = v2_fastcall_abi();
+        abi.params[0].is_this = true;
+        const abi::FunctionEntry entry = make_entry(kEa, 18, abi);
+        expect_failure_v2_fastcall(
+            "V2 fastcall rejects params[0] this", entry, target, kEa, kCodeAbi,
+            std::nullopt, "is_this=false");
+    }
+    {
+        abi::GuestAbi abi = v2_fastcall_abi();
+        abi.params[0].loc.reg = abi::Reg::EDX;
+        const abi::FunctionEntry entry = make_entry(kEa, 18, abi);
+        expect_failure_v2_fastcall(
+            "V2 fastcall rejects params[0] EDX", entry, target, kEa, kCodeAbi,
+            std::nullopt, "Register ECX");
+    }
+    {
+        abi::GuestAbi abi = v2_fastcall_abi();
+        abi.params_count = 2;
+        abi.params.push_back(abi.params[0]);
+        abi.params[1].index = 1;
+        abi.params[1].loc.kind = abi::Location::Kind::Stack;
+        abi.params[1].loc.reg = abi::Reg::NONE;
+        abi.params[1].loc.stack_off = 0;
+        const abi::FunctionEntry entry = make_entry(kEa, 18, abi);
+        expect_failure_v2_fastcall(
+            "V2 fastcall rejects two params", entry, target, kEa, kCodeAbi,
+            std::nullopt, "params_count=1");
+    }
+    {
+        abi::GuestAbi abi = v2_fastcall_abi();
+        abi.cleanup.owner = abi::CleanupOwner::Callee;
+        abi.cleanup.ret_imm_bytes = 8;
+        const abi::FunctionEntry entry = make_entry(kEa, 18, abi);
+        expect_failure_v2_fastcall(
+            "V2 fastcall rejects Callee cleanup", entry, target, kEa, kCodeAbi,
+            std::nullopt, "Caller cleanup");
+    }
+    {
+        abi::GuestAbi abi = v2_fastcall_abi();
+        abi.ret.kind = abi::RetKind::I64;
+        abi.ret.value_cls = abi::AbiClass::I64;
+        abi.ret.regs = abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::EDX);
+        abi.ret.width_bits = 64;
+        const abi::FunctionEntry entry = make_entry(kEa, 18, abi);
+        expect_failure_v2_fastcall(
+            "V2 fastcall rejects I64 return", entry, target, kEa, kCodeAbi,
+            std::nullopt);
+    }
+    {
+        abi::GuestAbi abi = v2_fastcall_abi();
+        abi.cleanup.normal_ret_count = 2;
+        const abi::FunctionEntry entry = make_entry(kEa, 18, abi);
+        expect_failure_v2_fastcall(
+            "V2 fastcall rejects two returns in ABI", entry, target, kEa,
+            kCodeAbi, std::nullopt, "normal_ret_count 1");
+    }
+    // Facts/code negative cases: call, memory, frame, unknown op, flags,
+    // ret imm, multiple returns, EBX/prefix, code_base mismatch.
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 18, v2_fastcall_abi());
+        expect_failure_v2_fastcall(
+            "V2 fastcall code call", entry,
+            {0x33, 0xC0, 0x85, 0xC9, 0x74, 0x0B, 0x8B, 0xD1, 0xE8, 0x00,
+             0x00, 0x00, 0x00, 0xC3, 0x90, 0x90, 0x90, 0x90},
+            kEa, kCodeOpUnclassified, kEa + 8u);
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 18, v2_fastcall_abi());
+        expect_failure_v2_fastcall(
+            "V2 fastcall code memory write", entry,
+            {0x33, 0xC0, 0x85, 0xC9, 0x74, 0x0B, 0x8B, 0xD1, 0x89, 0x01,
+             0x00, 0x00, 0x00, 0x01, 0xC2, 0x00, 0x00, 0xC3},
+            kEa, kCodeForm, kEa + 8u);
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 18, v2_fastcall_abi());
+        expect_failure_v2_fastcall(
+            "V2 fastcall code push ebp", entry,
+            {0x55, 0x33, 0xC0, 0x85, 0xC9, 0x74, 0x0B, 0x8B, 0xD1, 0x83,
+             0xE2, 0x01, 0x03, 0xC2, 0xD1, 0xE9, 0x75, 0xF5},
+            kEa, kCodeEsp, kEa);
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 18, v2_fastcall_abi());
+        expect_failure_v2_fastcall(
+            "V2 fastcall code unknown op", entry,
+            {0x33, 0xC0, 0x85, 0xC9, 0x74, 0x0B, 0x0F, 0xAF, 0xC1, 0x83,
+             0xE2, 0x01, 0x03, 0xC2, 0xD1, 0xE9, 0x75, 0xF5},
+            kEa, kCodeOpUnclassified, kEa + 6u);
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 18, v2_fastcall_abi());
+        expect_failure_v2_fastcall(
+            "V2 fastcall code EBX write", entry,
+            {0x33, 0xC0, 0x85, 0xC9, 0x74, 0x0B, 0x8B, 0xD8, 0x83, 0xE2,
+             0x01, 0x03, 0xC2, 0xD1, 0xE9, 0x75, 0xF5, 0xC3},
+            kEa, kCodeForm, kEa + 6u);
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 18, v2_fastcall_abi());
+        expect_failure_v2_fastcall(
+            "V2 fastcall code prefix", entry,
+            {0x33, 0xC0, 0x66, 0x85, 0xC9, 0x74, 0x0B, 0x8B, 0xD1, 0x83,
+             0xE2, 0x01, 0x03, 0xC2, 0xD1, 0xE9, 0x75, 0xF5},
+            kEa, kCodeForm, kEa + 2u);
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 3, v2_fastcall_abi());
+        expect_failure_v2_fastcall(
+            "V2 fastcall code jz before flags", entry,
+            {0x74, 0x00, 0xC3}, kEa, kCodeUndef, kEa);
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 20, v2_fastcall_abi());
+        expect_failure_v2_fastcall(
+            "V2 fastcall code ret imm", entry,
+            {0x33, 0xC0, 0x85, 0xC9, 0x74, 0x0B, 0x8B, 0xD1, 0x83, 0xE2,
+             0x01, 0x03, 0xC2, 0xD1, 0xE9, 0x75, 0xF5, 0xC2, 0x04, 0x00},
+            kEa, kCodeForm, kEa + 17u, "plain ret");
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 10, v2_fastcall_abi());
+        expect_failure_v2_fastcall(
+            "V2 fastcall code multiple returns", entry,
+            {0x85, 0xC9, 0x74, 0x03, 0x33, 0xC0, 0xC3, 0x33, 0xC0, 0xC3},
+            kEa, kCodeForm, std::nullopt, "exactly one normal return");
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 3, v2_fastcall_abi());
+        expect_failure_v2_fastcall(
+            "V2 fastcall code no ECX read", entry, {0x33, 0xC0, 0xC3}, kEa,
+            kCodeForm, std::nullopt, "ECX as the only GPR");
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 18, v2_fastcall_abi());
+        const std::vector<u8> bytes(target);
+        LeafCodegenResult out = sentinel_result();
+        Diagnostic diagnostic;
+        CHECK(!codegen::generate_v2_fastcall_function(
+            entry, std::span<const u8>(bytes.data(), bytes.size()),
+            kEa + 0x10u, &out, &diagnostic));
+        CHECK(out.symbol == "sentinel.symbol");
+        CHECK(diagnostic.code == kCodeLayout);
+    }
+}
+
+
 }  // namespace
 
 int main() {
@@ -3821,6 +4277,7 @@ int main() {
     test_v2_write_codegen();
     test_v2_write_read_codegen();
     test_v2_this_codegen();
+    test_v2_fastcall_codegen();
     test_div_helper();
 
     std::printf("leaf_codegen probe: checks=%d failures=%d\n", g_checks,

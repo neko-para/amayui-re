@@ -309,6 +309,43 @@ bool infer_v2_this_abi_from_facts(const codegen::AbiFacts& facts,
                                   guest_ea function_ea, GuestAbi* out,
                                   Diagnostic* diagnostic);
 
+// Probe-only V2 single-ECX frameless CFG ABI inference (one Register ECX
+// parameter, I32/EAX, one plain normal return), from
+// AbiFactsScope::V2FastcallLeaf.
+//
+// This is the probe-only **single Register ECX parameter equivalence class**:
+// a single-argument fastcall and a zero-stack-argument thiscall have identical
+// behavior for this shape and are deliberately not distinguished. The
+// inference does not claim to classify fastcall vs thiscall from facts and
+// does not implement general call-site/method-slot classification (the corpus
+// 0x4DCD50 two-register special case is a separate, unimplemented case).
+//
+// Closed preconditions, all derived only from facts: scope V2FastcallLeaf,
+// frameless (frame_unknown=false, stack_base_model=NoStackAccess; no EBP
+// frame), entry_live_in exactly {ECX} (the one Register ECX parameter; no
+// other register parameters), no arg_address_taken, no stack_arg_reads, no
+// guest memory reads/writes, no saved/restored callee-saved registers, exactly
+// one normal return (tail_jump=false, ret_imm_bytes=0 => Caller cleanup), and
+// exit_writes contains EAX and no register outside EAX/ECX/EDX. The result is
+// params_count=1 with params[0] I32/size 4 at Register ECX (width 32, size 4,
+// is_this=false), this_loc = Location{} (absent in the canonical result),
+// this_unused=false (the target reads ECX), ArgAreaMode::Direct,
+// ReturnDesc{kind=I32, value_cls=I32, regs={EAX}, width_bits=32},
+// Cleanup{Caller,0,unique,1}, and writes copied from facts.exit_writes.
+// this_loc and this_unused are metadata, not AbiKey fields: an equivalent
+// zero-stack thiscall metadata form (informational this_loc Register ECX with
+// the same single-ECX params) therefore shares the same AbiId. A 2-stack
+// thiscall (e.g. 0x4D49E0) and a 2-stack stdcall (e.g. 0x4D1820) still have
+// different AbiIds because their params/param locations differ. Function
+// name/EA/bytes never select the ABI (function_ea is only the diagnostic
+// identity and the reserved-0 check). Diagnostics: phase="analyze",
+// code="gen.abi_missing", form names the failed precondition; on false *out is
+// untouched, on success *diagnostic is untouched. This is probe-only, not
+// product function discovery or general ABI inference.
+bool infer_v2_fastcall_abi_from_facts(const codegen::AbiFacts& facts,
+                                      guest_ea function_ea, GuestAbi* out,
+                                      Diagnostic* diagnostic);
+
 // Probe-only V3 CFG ABI inference (three I32 stack parameters, I32/EAX,
 // two normal returns), from AbiFactsScope::V3CfgLeaf.
 //

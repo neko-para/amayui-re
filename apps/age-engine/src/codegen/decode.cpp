@@ -143,6 +143,7 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
         case ZYDIS_MNEMONIC_OR: return Op::Or;
         case ZYDIS_MNEMONIC_XOR: return Op::Xor;
         case ZYDIS_MNEMONIC_SAR: return Op::Sar;
+        case ZYDIS_MNEMONIC_SHR: return Op::Shr;
         case ZYDIS_MNEMONIC_SHL: return Op::Shl;
         case ZYDIS_MNEMONIC_SHLD: return Op::Shld;
         case ZYDIS_MNEMONIC_CDQ: return Op::Cdq;

@@ -3134,6 +3134,379 @@ void test_v2_this_facts() {
     }
 }
 
+// ---- Probe-only V2 fastcall frameless scope helpers -----------------------
+
+bool call_analyze_v2_fastcall(std::initializer_list<u8> bytes,
+                              guest_ea code_base, guest_ea function_ea,
+                              AbiFacts* out, Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::analyze_v2_fastcall_facts(
+        std::span<const u8>(code.data(), code.size()), code_base, function_ea,
+        out, diagnostic);
+}
+
+AbiFacts expect_v2_fastcall_ok(const char* label,
+                               std::initializer_list<u8> bytes) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok =
+        call_analyze_v2_fastcall(bytes, kBase, kBase, &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 fastcall success, got code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(out.scope == AbiFactsScope::V2FastcallLeaf);
+    CHECK(out.stack_base_model == StackBaseModel::NoStackAccess);
+    CHECK(!out.frame_unknown);
+    CHECK(out.entry_live_in == abi::RegSet::of(abi::Reg::ECX));
+    CHECK(out.arg_address_taken.empty());
+    CHECK(out.saved_restored.empty());
+    CHECK(out.stack_arg_reads.empty());
+    CHECK(out.memory_reads.empty());
+    CHECK(out.memory_writes.empty());
+    CHECK(out.normal_returns.size() == 1);
+    return out;
+}
+
+Diagnostic expect_v2_fastcall_failure(
+    const char* label, std::initializer_list<u8> bytes,
+    const char* expected_code, std::optional<guest_ea> expected_insn_ea,
+    const char* reason_substring = nullptr) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    const bool ok =
+        call_analyze_v2_fastcall(bytes, kBase, kBase, &out, &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 fastcall failure code=%s, but "
+                     "analysis succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(same_facts(out, sentinel_facts()));
+    CHECK(diagnostic.phase == "analyze");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 fastcall code=%s, got code=%s "
+                     "form=%s reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value() ? diagnostic.form->c_str()
+                                                 : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == kBase);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        if (diagnostic.reason.find(reason_substring) == std::string::npos) {
+            std::fprintf(stderr,
+                         "FAIL %s: reason '%s' does not contain '%s'\n", label,
+                         diagnostic.reason.c_str(), reason_substring);
+        }
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    }
+    return diagnostic;
+}
+
+void expect_v2_fastcall_classify_ok(const char* label,
+                                    std::initializer_list<u8> bytes) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_fastcall(decoded.insn.value(), {}, kBase);
+    if (!result.ok()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 fastcall classify success, got "
+                     "code=%s reason=%s\n",
+                     label, result.diagnostic->code.c_str(),
+                     result.diagnostic->reason.c_str());
+        ++g_failures;
+        return;
+    }
+    CHECK(result.facts.has_value());
+}
+
+void expect_v2_fastcall_classify_fail(const char* label,
+                                      std::initializer_list<u8> bytes,
+                                      const char* expected_code) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_fastcall(decoded.insn.value(), {}, kBase);
+    if (result.ok() || !result.diagnostic.has_value()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 fastcall classify failure code=%s\n",
+                     label, expected_code);
+        ++g_failures;
+        return;
+    }
+    CHECK(result.diagnostic->code == expected_code);
+}
+
+void test_v2_fastcall_classifier() {
+    expect_v2_fastcall_classify_ok("V2 fastcall xor eax,eax", {0x33, 0xC0});
+    expect_v2_fastcall_classify_ok("V2 fastcall test ecx,ecx", {0x85, 0xC9});
+    expect_v2_fastcall_classify_ok("V2 fastcall mov edx,ecx", {0x8B, 0xD1});
+    expect_v2_fastcall_classify_ok("V2 fastcall and edx,1",
+                                   {0x83, 0xE2, 0x01});
+    expect_v2_fastcall_classify_ok("V2 fastcall add eax,edx", {0x03, 0xC2});
+    expect_v2_fastcall_classify_ok("V2 fastcall shr ecx,1", {0xD1, 0xE9});
+    expect_v2_fastcall_classify_ok("V2 fastcall shr ecx,0",
+                                   {0xC1, 0xE9, 0x00});
+    expect_v2_fastcall_classify_ok("V2 fastcall jz", {0x74, 0x0B});
+    expect_v2_fastcall_classify_ok("V2 fastcall jnz", {0x75, 0xF5});
+    expect_v2_fastcall_classify_ok("V2 fastcall jmp", {0xEB, 0x00});
+    expect_v2_fastcall_classify_ok("V2 fastcall mov eax,imm32",
+                                   {0xB8, 0x05, 0x00, 0x00, 0x00});
+    expect_v2_fastcall_classify_ok("V2 fastcall nop", {0x90});
+    expect_v2_fastcall_classify_ok("V2 fastcall ret", {0xC3});
+    expect_v2_fastcall_classify_ok("V2 fastcall ret imm16",
+                                   {0xC2, 0x08, 0x00});
+
+    expect_v2_fastcall_classify_fail("V2 fastcall push ebp", {0x55}, kCodeEsp);
+    expect_v2_fastcall_classify_fail("V2 fastcall mov ebp,esp",
+                                     {0x8B, 0xEC}, kCodeEsp);
+    expect_v2_fastcall_classify_fail("V2 fastcall [ebp+8] read",
+                                     {0x8B, 0x45, 0x08}, kCodeEsp);
+    expect_v2_fastcall_classify_fail("V2 fastcall memory write",
+                                     {0x89, 0x01}, kCodeForm);
+    expect_v2_fastcall_classify_fail("V2 fastcall memory read",
+                                     {0x8B, 0x01}, kCodeForm);
+    expect_v2_fastcall_classify_fail("V2 fastcall call",
+                                     {0xE8, 0x00, 0x00, 0x00, 0x00},
+                                     kCodeOpUnclassified);
+    expect_v2_fastcall_classify_fail("V2 fastcall imul",
+                                     {0x0F, 0xAF, 0xC1},
+                                     kCodeOpUnclassified);
+    expect_v2_fastcall_classify_fail("V2 fastcall movzx",
+                                     {0x0F, 0xB6, 0xC1}, kCodeForm);
+    expect_v2_fastcall_classify_fail("V2 fastcall div", {0xF7, 0xF1},
+                                     kCodeForm);
+    expect_v2_fastcall_classify_fail("V2 fastcall cmp", {0x39, 0xC8},
+                                     kCodeForm);
+    expect_v2_fastcall_classify_fail("V2 fastcall EBX write",
+                                     {0x8B, 0xD8}, kCodeForm);
+    expect_v2_fastcall_classify_fail("V2 fastcall EBX read",
+                                     {0x8B, 0xC3}, kCodeForm);
+    expect_v2_fastcall_classify_fail("V2 fastcall push esi", {0x56},
+                                     kCodeForm);
+    expect_v2_fastcall_classify_fail("V2 fastcall shl", {0xD1, 0xE0},
+                                     kCodeOpUnclassified);
+    expect_v2_fastcall_classify_fail("V2 fastcall lea", {0x8D, 0x04, 0x11},
+                                     kCodeOpUnclassified);
+    expect_v2_fastcall_classify_fail("V2 fastcall fld", {0xD9, 0x00},
+                                     kCodeOpUnclassified);
+    expect_v2_fastcall_classify_fail("V2 fastcall shr by cl", {0xD3, 0xE9},
+                                     kCodeForm);
+    expect_v2_fastcall_classify_fail("V2 fastcall js condition",
+                                     {0x78, 0x00}, kCodeForm);
+    expect_v2_fastcall_classify_fail("V2 fastcall operand-size prefix",
+                                     {0x66, 0x89, 0xC8}, kCodeForm);
+}
+
+void test_v2_fastcall_facts() {
+    const std::initializer_list<u8> target = {
+        0x33, 0xC0, 0x85, 0xC9, 0x74, 0x0B, 0x8B, 0xD1, 0x83,
+        0xE2, 0x01, 0x03, 0xC2, 0xD1, 0xE9, 0x75, 0xF5, 0xC3,
+    };
+
+    // Positive: real 18-byte popcount target: ECX is the sole entry live-in
+    // (fastcall register parameter), EAX/ECX/EDX are written, ZF is read by
+    // jz/jnz and CF+ZF are written, one plain ret, frameless NoStackAccess.
+    {
+        const AbiFacts facts = expect_v2_fastcall_ok("V2 fastcall target", target);
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX)
+                   .with(abi::Reg::ECX)
+                   .with(abi::Reg::EDX)));
+        CHECK(facts.flags_read == codegen::kFlagZf);
+        CHECK(facts.flags_written ==
+              (codegen::kFlagCf | codegen::kFlagZf));
+        CHECK(facts.normal_returns.size() == 1);
+        if (facts.normal_returns.size() == 1) {
+            CHECK(facts.normal_returns[0].ea == kBase + 17u);
+            CHECK(facts.normal_returns[0].ret_imm_bytes == 0);
+            CHECK(!facts.normal_returns[0].tail_jump);
+        }
+        CHECK(facts.cfg_blocks.size() == 3);
+        if (facts.cfg_blocks.size() == 3) {
+            CHECK(facts.cfg_blocks[0].begin == kBase);
+            CHECK(facts.cfg_blocks[0].end == kBase + 6u);
+            CHECK(facts.cfg_blocks[1].begin == kBase + 6u);
+            CHECK(facts.cfg_blocks[1].end == kBase + 17u);
+            CHECK(facts.cfg_blocks[2].begin == kBase + 17u);
+            CHECK(facts.cfg_blocks[2].end == kBase + 18u);
+        }
+        CHECK(facts.branches.size() == 2);
+        if (facts.branches.size() == 2) {
+            CHECK(facts.branches[0].ea == kBase + 4u);
+            CHECK(facts.branches[0].target == kBase + 17u);
+            CHECK(facts.branches[0].conditional);
+            CHECK(facts.branches[0].condition == codegen::Cond::E);
+            CHECK(facts.branches[1].ea == kBase + 15u);
+            CHECK(facts.branches[1].target == kBase + 6u);
+            CHECK(facts.branches[1].conditional);
+            CHECK(facts.branches[1].condition == codegen::Cond::Ne);
+        }
+    }
+
+    // Positive: SHR count 0 leaves flags unchanged, so jnz sees ZF from the
+    // earlier test. EAX is written after the branch join; ECX is read only.
+    {
+        const AbiFacts facts = expect_v2_fastcall_ok(
+            "V2 fastcall shr count zero keeps flags",
+            {0x85, 0xC9, 0xC1, 0xE9, 0x00, 0x75, 0x00, 0x33, 0xC0,
+             0xC3});
+        CHECK(facts.exit_writes == abi::RegSet::of(abi::Reg::EAX));
+        CHECK(facts.flags_read == codegen::kFlagZf);
+        CHECK(facts.flags_written ==
+              (codegen::kFlagCf | codegen::kFlagZf));
+    }
+
+    // Negative: the closed single-ECX probe scope requires ECX as the sole
+    // incoming register value; a body that never reads ECX is not this
+    // closed single-ECX equivalence class.
+    expect_v2_fastcall_failure("V2 fastcall no ECX read",
+                               {0x33, 0xC0, 0xC3}, kCodeForm, std::nullopt,
+                               "ECX as the only GPR");
+    expect_v2_fastcall_failure(
+        "V2 fastcall extra EAX live-in",
+        {0x85, 0xC0, 0x89, 0xC1, 0x33, 0xC0, 0xC3}, kCodeForm, std::nullopt,
+        "ECX as the only GPR");
+    // Frameless: any EBP/ESP use is rejected.
+    expect_v2_fastcall_failure("V2 fastcall push ebp", {0x55, 0xC3}, kCodeEsp,
+                               kBase);
+    expect_v2_fastcall_failure("V2 fastcall [ebp+8] read",
+                               {0x8B, 0x45, 0x08, 0xC3}, kCodeEsp, kBase);
+    // No calls/unknown ops/memory/EBX/prefixes.
+    expect_v2_fastcall_failure(
+        "V2 fastcall call",
+        {0x33, 0xC0, 0xE8, 0x00, 0x00, 0x00, 0x00, 0xC3},
+        kCodeOpUnclassified, kBase + 2u);
+    expect_v2_fastcall_failure("V2 fastcall unknown op",
+                               {0x0F, 0xAF, 0xC1, 0xC3}, kCodeOpUnclassified,
+                               kBase);
+    expect_v2_fastcall_failure("V2 fastcall memory write",
+                               {0x89, 0x01, 0xC3}, kCodeForm, kBase);
+    expect_v2_fastcall_failure("V2 fastcall memory read",
+                               {0x8B, 0x01, 0xC3}, kCodeForm, kBase);
+    expect_v2_fastcall_failure("V2 fastcall EBX write",
+                               {0x8B, 0xD8, 0xC3}, kCodeForm, kBase);
+    expect_v2_fastcall_failure("V2 fastcall prefix",
+                               {0x66, 0x89, 0xC8, 0xC3}, kCodeForm, kBase);
+    // Undefined flags/EAX.
+    expect_v2_fastcall_failure("V2 fastcall jz before flags",
+                               {0x74, 0x00, 0xC3}, kCodeUndef, kBase);
+    expect_v2_fastcall_failure(
+        "V2 fastcall shr count zero jnz without earlier flags",
+        {0xC1, 0xE9, 0x00, 0x75, 0x00, 0xC3}, kCodeUndef, kBase + 3u);
+    expect_v2_fastcall_failure("V2 fastcall ret without EAX",
+                               {0x85, 0xC9, 0xC3}, kCodeUndef, kBase + 2u);
+    // CFG/return shape: two returns, missing ret, ret imm, bad targets.
+    expect_v2_fastcall_failure(
+        "V2 fastcall two returns",
+        {0x85, 0xC9, 0x74, 0x03, 0x33, 0xC0, 0xC3, 0x33, 0xC0, 0xC3},
+        kCodeForm, std::nullopt, "exactly one normal return");
+    expect_v2_fastcall_failure("V2 fastcall no ret",
+                               {0x85, 0xC9, 0xEB, 0xFE}, kCodeForm,
+                               std::nullopt, "exactly one normal return");
+    expect_v2_fastcall_failure(
+        "V2 fastcall ret imm",
+        {0x33, 0xC0, 0x85, 0xC9, 0x74, 0x0B, 0x8B, 0xD1, 0x83, 0xE2, 0x01,
+         0x03, 0xC2, 0xD1, 0xE9, 0x75, 0xF5, 0xC2, 0x04, 0x00},
+        kCodeForm, kBase + 17u, "plain ret with ret_imm 0");
+    expect_v2_fastcall_failure("V2 fastcall branch outside",
+                               {0x85, 0xC9, 0x74, 0x7F, 0xC3}, kCodeForm,
+                               kBase + 2u);
+    expect_v2_fastcall_failure(
+        "V2 fastcall branch not at instruction boundary",
+        {0x85, 0xC9, 0x74, 0x02, 0x90, 0x33, 0xC0, 0xC3}, kCodeForm,
+        kBase + 2u);
+    // code_base must equal function_ea.
+    {
+        AbiFacts out = sentinel_facts();
+        Diagnostic diagnostic;
+        const std::vector<u8> code{0x33, 0xC0, 0xC3};
+        const bool ok = codegen::analyze_v2_fastcall_facts(
+            std::span<const u8>(code.data(), code.size()), kBase + 0x10, kBase,
+            &out, &diagnostic);
+        CHECK(!ok);
+        CHECK(same_facts(out, sentinel_facts()));
+        CHECK(diagnostic.code == kCodeLayout);
+    }
+}
+
+
+// Old closed tables must keep rejecting the new Op::Shr, just as they rejected
+// SHR before it was normalized (op_unclassified).
+void test_v2_fastcall_old_scopes_reject_shr() {
+    const std::vector<u8> code{0xD1, 0xE9};
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL old scopes: expected decode success\n");
+        ++g_failures;
+        return;
+    }
+    const codegen::DecodedInsn& insn = decoded.insn.value();
+    CHECK(insn.op == codegen::Op::Shr);
+    auto expect_reject = [&](const char* label, const codegen::ClassifyResult& r) {
+        CHECK(!r.ok());
+        if (r.ok() || !r.diagnostic.has_value()) {
+            std::fprintf(stderr,
+                         "FAIL old scope %s: expected SHR rejection\n", label);
+            ++g_failures;
+            return;
+        }
+        CHECK(r.diagnostic->code == kCodeOpUnclassified);
+    };
+    expect_reject("V1", codegen::classify_v1(insn, {}, kBase));
+    expect_reject("V2 simple frame",
+                  codegen::classify_v2_simple_frame(insn, {}, kBase));
+    expect_reject("V2 memory", codegen::classify_v2_memory(insn, {}, kBase));
+    expect_reject("V2 flag", codegen::classify_v2_flag(insn, {}, kBase));
+    expect_reject("V2 i64", codegen::classify_v2_i64(insn, {}, kBase));
+    expect_reject("V2 shift", codegen::classify_v2_shift(insn, {}, kBase));
+    expect_reject("V2 fp", codegen::classify_v2_fp(insn, {}, kBase));
+    expect_reject("V2 write", codegen::classify_v2_write(insn, {}, kBase));
+    expect_reject("V2 write-read",
+                  codegen::classify_v2_write_read(insn, {}, kBase));
+    expect_reject("V2 this", codegen::classify_v2_this(insn, {}, kBase));
+    expect_reject("V3 cfg", codegen::classify_v3_cfg(insn, {}, kBase));
+}
+
+
 }  // namespace
 
 int main() {
@@ -3516,6 +3889,9 @@ int main() {
     test_v2_write_read_facts();
     test_v2_this_classifier();
     test_v2_this_facts();
+    test_v2_fastcall_classifier();
+    test_v2_fastcall_facts();
+    test_v2_fastcall_old_scopes_reject_shr();
 
     std::printf("abi facts probe: %d checks, %d failures\n", g_checks,
                 g_failures);

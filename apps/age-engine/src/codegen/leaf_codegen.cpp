@@ -15,6 +15,7 @@
 #include "codegen/abi_facts.h"
 #include "codegen/classify.h"
 #include "codegen/decode.h"
+#include "codegen/v2_fastcall_cfg.h"
 #include "codegen/v3_cfg.h"
 
 namespace age::engine::codegen {
@@ -6104,5 +6105,592 @@ bool generate_v2_this_function(const FunctionEntry& entry,
     *out = std::move(result);
     return true;
 }
+
+namespace {
+
+// Validate the caller-supplied V2 single-ECX frameless ABI. No field is
+// inferred from the function body, name, or EA. This is the probe-only
+// single Register ECX parameter equivalence class (a single-argument fastcall
+// and a zero-stack-argument thiscall are behavior-equivalent and are not
+// distinguished). The target reads ECX at entry, so this_unused must be false.
+// this_loc is informational metadata (not in AbiKey): absent in the canonical
+// inference, or an equivalent Register ECX form for a zero-stack thiscall
+// metadata entry.
+bool validate_v2_fastcall_abi(const FunctionEntry& entry,
+                              Diagnostic* diagnostic) {
+    const std::string scope = "V2 fastcall";
+    const GuestAbi& abi = entry.abi;
+    const guest_ea fn_ea = entry.ea;
+    const char* form = "v2_fastcall_abi";
+    if (entry.abi_id == kUnknownAbi) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires an ABI identity: "
+                        "FunctionEntry.abi_id is kUnknownAbi (0)",
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.id != entry.abi_id) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires entry.abi.id == entry.abi_id; got "
+                        "abi.id=" + std::to_string(abi.id) +
+                            " entry.abi_id=" + std::to_string(entry.abi_id),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.arg_area_mode != ArgAreaMode::Direct) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires ArgAreaMode::Direct; got " +
+                            std::string(abi.arg_area_mode ==
+                                                ArgAreaMode::InMemory
+                                            ? "InMemory"
+                                            : "unknown"),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    const bool this_loc_absent =
+        abi.this_loc.kind == Location::Kind::None;
+    const bool this_loc_ecx_metadata =
+        abi.this_loc.kind == Location::Kind::Reg &&
+        abi.this_loc.reg == Reg::ECX &&
+        abi.this_loc.reg_hi == Reg::NONE &&
+        abi.this_loc.reg_width == 32 &&
+        abi.this_loc.stack_off == 0 && abi.this_loc.size == 4;
+    if (abi.this_unused || !(this_loc_absent || this_loc_ecx_metadata)) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope +
+                            " requires this_unused=false (the target reads the "
+                            "single ECX parameter) and this_loc absent or the "
+                            "informational Register ECX (width 32, size 4); "
+                            "this is the single-ECX equivalence shape, not a "
+                            "call-site/method-slot classification",
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.params_count != 1 || abi.params.size() != 1) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires params_count=1 (one Register ECX "
+                        "parameter); got params_count=" +
+                            std::to_string(abi.params_count) + " with " +
+                            std::to_string(abi.params.size()) +
+                            " declared parameter(s)",
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    {
+        const GuestParam& p = abi.params[0];
+        if (p.index != 0 || p.cls != AbiClass::I32 || p.size != 4 ||
+            p.is_this || p.loc.kind != Location::Kind::Reg ||
+            p.loc.reg != Reg::ECX || p.loc.reg_hi != Reg::NONE ||
+            p.loc.reg_width != 32 || p.loc.stack_off != 0 ||
+            p.loc.size != 4) {
+            return fail(diagnostic,
+                        make_diagnostic(
+                            kDiagCodeAbiMissing, form,
+                            scope + " params[0] must be the single Register ECX "
+                            "parameter: index 0, I32/size 4 at Register ECX "
+                            "(width 32, size 4), is_this=false",
+                            fn_ea, std::nullopt, std::nullopt));
+        }
+    }
+    if (abi.ret.kind != RetKind::I32) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires RetKind::I32; got " +
+                            std::string(ret_kind_name(abi.ret.kind)),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.ret.value_cls != AbiClass::I32) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires ReturnDesc.value_cls == "
+                        "AbiClass::I32; got " +
+                            std::string(abi_class_name(abi.ret.value_cls)),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.ret.regs != RegSet::of(Reg::EAX)) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires ReturnDesc.regs == {EAX}; "
+                        "got mask " +
+                            format_u32_literal(abi.ret.regs.mask()),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.ret.width_bits != 32) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires a 32-bit I32 return; got "
+                        "width_bits=" + std::to_string(abi.ret.width_bits),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.cleanup.owner != CleanupOwner::Caller ||
+        abi.cleanup.ret_imm_bytes != 0) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires Caller cleanup with ret_imm_bytes 0 "
+                        "(plain ret; no stack parameters)",
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (!abi.cleanup.unique_ret || abi.cleanup.normal_ret_count != 1) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires unique_ret and normal_ret_count 1",
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    return true;
+}
+
+}  // namespace
+
+bool generate_v2_fastcall_function(const FunctionEntry& entry,
+                                   std::span<const u8> code, guest_ea code_base,
+                                   LeafCodegenResult* out,
+                                   Diagnostic* diagnostic) {
+    const char* scope_name = "V2 fastcall";
+    if (out == nullptr) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeFormUnsupported,
+                                    "v2_fastcall_result",
+                                    "V2 fastcall codegen requires a non-null "
+                                    "output pointer",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    if (!validate_range(entry, code, code_base, scope_name, diagnostic)) {
+        return false;
+    }
+    if (!validate_v2_fastcall_abi(entry, diagnostic)) {
+        return false;
+    }
+
+    AbiFacts facts;
+    if (!analyze_v2_fastcall_facts(code, entry.ea, entry.ea, &facts,
+                                   diagnostic)) {
+        if (diagnostic != nullptr) {
+            diagnostic->phase = "emit";
+            diagnostic->fn_ea = entry.ea;
+        }
+        return false;
+    }
+    if (facts.entry_live_in != RegSet::of(abi::Reg::ECX)) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeUndefValueUse,
+                                    "v2_fastcall_entry_live_in",
+                                    "V2 single-ECX requires ECX as the only "
+                                    "entry live-in (the single Register ECX "
+                                    "parameter); other register parameters are "
+                                    "rejected",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    if (entry.abi.writes != facts.exit_writes) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, "v2_fastcall_abi_writes",
+                        "V2 fastcall requires GuestAbi.writes to equal the "
+                        "analyzed exit_writes; abi.writes mask=" +
+                            format_u32_literal(entry.abi.writes.mask()) +
+                            " facts.exit_writes mask=" +
+                            format_u32_literal(facts.exit_writes.mask()),
+                        entry.ea, std::nullopt, std::nullopt));
+    }
+    if (!facts.stack_arg_reads.empty() || !facts.memory_reads.empty() ||
+        !facts.memory_writes.empty()) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeFormUnsupported,
+                                    "v2_fastcall_memory_facts",
+                                    "V2 fastcall frameless scope has no stack "
+                                    "arguments or guest memory",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    if (facts.normal_returns.size() != 1) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeLayoutMismatch,
+                                    "v2_fastcall_returns",
+                                    "V2 fastcall codegen requires one normal "
+                                    "return",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+
+    V3Cfg cfg;
+    if (!build_v2_fastcall_cfg(code, entry.ea, &cfg, diagnostic)) {
+        if (diagnostic != nullptr) {
+            diagnostic->phase = "emit";
+            diagnostic->fn_ea = entry.ea;
+        }
+        return false;
+    }
+    const FlagsMask kConditionFlags = kFlagCf | kFlagZf;
+
+    // Flags liveness over the CFG (CF/ZF only). live_after[i] is the set the
+    // next instructions consume before redefining, so only those bits are
+    // materialized at instruction i.
+    std::vector<FlagsMask> live_after(cfg.insns.size(), 0);
+    std::vector<FlagsMask> block_live_in(cfg.blocks.size(), 0);
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (std::size_t bi = 0; bi < cfg.blocks.size(); ++bi) {
+            FlagsMask live_out = 0;
+            for (std::size_t successor : cfg.blocks[bi].successors) {
+                live_out |= block_live_in[successor];
+            }
+            FlagsMask live = live_out & kConditionFlags;
+            for (auto it = cfg.blocks[bi].insn_indices.rbegin();
+                 it != cfg.blocks[bi].insn_indices.rend(); ++it) {
+                const std::size_t index = *it;
+                live_after[index] = live;
+                const FlagsFacts& flags = cfg.insns[index].facts.flags;
+                const FlagsMask written = flags.written & kConditionFlags;
+                const FlagsMask read = flags.read & kConditionFlags;
+                live = (read | (live & ~written)) & kConditionFlags;
+            }
+            if (live != block_live_in[bi]) {
+                block_live_in[bi] = live;
+                changed = true;
+            }
+        }
+    }
+    if ((block_live_in[cfg.entry_block] & kConditionFlags) != 0) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeUndefValueUse,
+                                    "v2_fastcall_entry_flags",
+                                    "V2 fastcall consumes CF/ZF before any "
+                                    "definition on entry",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    bool cf_used = false;
+    bool zf_used = false;
+    for (FlagsMask live : live_after) {
+        cf_used = cf_used || ((live & kFlagCf) != 0);
+        zf_used = zf_used || ((live & kFlagZf) != 0);
+    }
+    cf_used = cf_used || ((block_live_in[cfg.entry_block] & kFlagCf) != 0);
+    zf_used = zf_used || ((block_live_in[cfg.entry_block] & kFlagZf) != 0);
+
+    const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
+                                "_" + format_ea(entry.ea).substr(2);
+    const std::string symbol = "age::engine::generated::" + fn_name;
+    auto host_arg_name = [](std::size_t index) {
+        return "a" + std::to_string(index);
+    };
+    std::string ecx_host_arg;
+    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
+        if (entry.abi.params[i].loc.kind == Location::Kind::Reg &&
+            entry.abi.params[i].loc.reg == abi::Reg::ECX) {
+            ecx_host_arg = host_arg_name(i);
+        }
+    }
+    if (ecx_host_arg.empty()) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing, "v2_fastcall_params",
+                                    "V2 single-ECX requires the ECX register "
+                                    "parameter to map to a host argument",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    // Base-first host ABI: base is a host pointer argument, not a guest
+    // parameter; the one ECX register parameter follows as a0.
+    std::string signature = "u32 " + fn_name + "(std::uint8_t* base";
+    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
+        signature += ", u32 " + host_arg_name(i);
+    }
+    signature += ")";
+    const std::string declaration = signature + ";";
+
+    auto reg_name = [](u8 index) -> std::string {
+        static constexpr const char* kNames[8] = {
+            "r_eax", "r_ecx", "r_edx", "r_ebx",
+            "r_esp", "r_ebp", "r_esi", "r_edi",
+        };
+        return index < 8 ? kNames[index] : "r_unknown";
+    };
+
+    std::string definition;
+    definition += "// guest fn " + format_ea(entry.ea) +
+                  " (probe-only V2 single-ECX frameless CFG leaf; one Register "
+                  "ECX parameter a0; probe-only equivalence class for a "
+                  "single-argument fastcall and a zero-stack thiscall; no EBP "
+                  "frame/guest stack; CFG labels/goto; flags materialized only "
+                  "when live)\n";
+    definition += "// Guest EAX/ECX/EDX have no host register state: they are "
+                  "function-local u32s. ECX is initialized from the host "
+                  "parameter a0 (the single Register ECX parameter; this "
+                  "probe-only equivalence shape does not classify fastcall vs "
+                  "thiscall and claims no call-site/method-slot classification); "
+                  "EAX/EDX start at 0. No guest stack, EBP/ESP "
+                  "state, global base, host pointer, memory helper or call is "
+                  "emitted; base is unused by this memory-free target. ZF/CF "
+                  "are computed with x86 logical-shift/flag semantics where "
+                  "the CFG consumes them. The return is the EAX u32.\n";
+    definition += signature + " {\n";
+    definition += "    u32 r_eax = 0u;\n";
+    definition += "    u32 r_ecx = " + ecx_host_arg + ";\n";
+    definition += "    u32 r_edx = 0u;\n";
+    if (cf_used) {
+        definition += "    bool f_cf = false;\n";
+    }
+    if (zf_used) {
+        definition += "    bool f_zf = false;\n";
+    }
+
+    u32 next_temp = 0;
+    auto append_line = [&](std::string line) {
+        definition += "        ";
+        definition += line;
+        definition += "\n";
+    };
+    auto new_temp = [&](std::string expression) -> std::string {
+        const std::string name = "t" + std::to_string(next_temp++);
+        append_line("const u32 " + name + " = " + expression + ";");
+        return name;
+    };
+    auto label_for_ea = [](guest_ea ea) {
+        return "L_" + format_ea(ea).substr(2);
+    };
+
+    bool saw_error = false;
+    Diagnostic error;
+    auto fail_insn = [&](const V3CfgInsn& insn_entry, const char* code_name,
+                         const char* form, std::string reason) {
+        error = make_diagnostic(
+            code_name, form, std::move(reason), entry.ea,
+            insn_entry.insn.ea,
+            insn_entry.insn.mnemonic.empty()
+                ? std::nullopt
+                : std::optional<std::string>(insn_entry.insn.mnemonic));
+        saw_error = true;
+    };
+
+    auto source_expression = [&](const V3CfgInsn& insn_entry,
+                                 const Operand& src,
+                                 std::string* value_out) -> bool {
+        if (src.kind == OperandKind::Reg) {
+            *value_out = reg_name(src.reg.index);
+            return true;
+        }
+        if (src.kind == OperandKind::Imm) {
+            *value_out = format_u32_literal(static_cast<u32>(src.imm));
+            return true;
+        }
+        fail_insn(insn_entry, kDiagCodeFormUnsupported, "v2_fastcall_source",
+                  "source operand is not a V2 fastcall value source");
+        return false;
+    };
+
+    for (std::size_t bi = 0; bi < cfg.blocks.size(); ++bi) {
+        const V3CfgBlock& block = cfg.blocks[bi];
+        definition += label_for_ea(block.begin) + ":\n{\n";
+        for (std::size_t index : block.insn_indices) {
+            if (saw_error) {
+                return fail(diagnostic, std::move(error));
+            }
+            const V3CfgInsn& insn_entry = cfg.insns[index];
+            const DecodedInsn& insn = insn_entry.insn;
+            const InsnFacts& insn_facts = insn_entry.facts;
+            const FlagsMask needed = live_after[index] & kConditionFlags;
+
+            if (insn_facts.role == InsnRole::Structural) {
+                switch (insn_facts.structure) {
+                    case StructuralKind::Ret:
+                    case StructuralKind::RetImm: {
+                        const u32 ret_imm =
+                            insn_facts.structure == StructuralKind::RetImm
+                                ? static_cast<u32>(insn.operands[0].imm &
+                                                   0xFFFFu)
+                                : 0u;
+                        if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
+                            fail_insn(insn_entry, kDiagCodeLayoutMismatch,
+                                      "v2_fastcall_ret_imm",
+                                      "ret immediate does not match ABI "
+                                      "cleanup.ret_imm_bytes");
+                            return fail(diagnostic, std::move(error));
+                        }
+                        append_line("return r_eax;");
+                        break;
+                    }
+                    case StructuralKind::PushEbp:
+                    case StructuralKind::SetFrameBase:
+                    case StructuralKind::PopEbp:
+                    case StructuralKind::PushCalleeSaved:
+                    case StructuralKind::PopCalleeSaved:
+                    case StructuralKind::SubEspImm:
+                    case StructuralKind::RestoreStack:
+                    case StructuralKind::Leave:
+                    case StructuralKind::None:
+                    default:
+                        fail_insn(insn_entry, kDiagCodeFormUnsupported,
+                                  "v2_fastcall_structure",
+                                  "structural form is outside the frameless V2 "
+                                  "fastcall table");
+                        return fail(diagnostic, std::move(error));
+                }
+                continue;
+            }
+
+            if (insn_facts.role != InsnRole::Direct) {
+                fail_insn(insn_entry, kDiagCodeFormUnsupported,
+                          "v2_fastcall_role",
+                          "instruction role is outside the V2 fastcall table");
+                return fail(diagnostic, std::move(error));
+            }
+
+            if (insn.op == Op::Nop) {
+                continue;
+            }
+
+            if (insn.op == Op::Mov) {
+                const Operand& dst = insn.operands[0];
+                const Operand& src = insn.operands[1];
+                std::string rhs;
+                if (!source_expression(insn_entry, src, &rhs)) {
+                    return fail(diagnostic, std::move(error));
+                }
+                append_line(reg_name(dst.reg.index) + " = " + rhs + ";");
+                continue;
+            }
+
+            if (insn.op == Op::Xor) {
+                const Operand& dst = insn.operands[0];
+                const std::string dst_name = reg_name(dst.reg.index);
+                append_line(dst_name + " = 0u;");
+                if ((needed & kFlagCf) != 0 && cf_used) {
+                    append_line("f_cf = false;");
+                }
+                if ((needed & kFlagZf) != 0 && zf_used) {
+                    append_line("f_zf = true;");
+                }
+                continue;
+            }
+
+            if (insn.op == Op::Test) {
+                const Operand& dst = insn.operands[0];
+                const Operand& src = insn.operands[1];
+                std::string rhs;
+                if (!source_expression(insn_entry, src, &rhs)) {
+                    return fail(diagnostic, std::move(error));
+                }
+                const std::string lhs = reg_name(dst.reg.index);
+                if ((needed & kFlagCf) != 0 && cf_used) {
+                    append_line("f_cf = false;");
+                }
+                if ((needed & kFlagZf) != 0 && zf_used) {
+                    append_line("f_zf = ((" + lhs + " & " + rhs +
+                                ") == 0u);");
+                }
+                continue;
+            }
+
+            if (insn.op == Op::And || insn.op == Op::Add) {
+                const Operand& dst_op = insn.operands[0];
+                const Operand& src_op = insn.operands[1];
+                const std::string dst = reg_name(dst_op.reg.index);
+                std::string rhs;
+                if (!source_expression(insn_entry, src_op, &rhs)) {
+                    return fail(diagnostic, std::move(error));
+                }
+                const char* op_text = insn.op == Op::And ? "&" : "+";
+                if (needed == 0u) {
+                    append_line(dst + " = (" + dst + " " + op_text + " " +
+                                rhs + ");");
+                } else {
+                    const std::string result = new_temp(
+                        "(" + dst + " " + op_text + " " + rhs + ")");
+                    if ((needed & kFlagCf) != 0 && cf_used) {
+                        if (insn.op == Op::Add) {
+                            append_line("f_cf = (" + result + " < " + dst +
+                                        ");");
+                        } else {
+                            append_line("f_cf = false;");
+                        }
+                    }
+                    if ((needed & kFlagZf) != 0 && zf_used) {
+                        append_line("f_zf = (" + result + " == 0u);");
+                    }
+                    append_line(dst + " = " + result + ";");
+                }
+                continue;
+            }
+
+            if (insn.op == Op::Shr) {
+                const u8 dst_index = insn.operands[0].reg.index;
+                const std::string dst = reg_name(dst_index);
+                const u32 count =
+                    static_cast<u32>(insn.operands[1].imm) & 0x1Fu;
+                if (count == 0u) {
+                    // SHR with count 0 leaves the register and flags
+                    // unchanged; the classifier records no written flags.
+                    continue;
+                }
+                const std::string count_text = std::to_string(count);
+                const std::string shr_expression =
+                    "(" + dst + " >> " + count_text + ")";
+                if (needed == 0u) {
+                    append_line(dst + " = " + shr_expression + ";");
+                    continue;
+                }
+                const std::string result = new_temp(shr_expression);
+                if ((needed & kFlagCf) != 0 && cf_used) {
+                    append_line("f_cf = (((" + dst + " >> " +
+                                std::to_string(count - 1) +
+                                ") & 1u) != 0u);");
+                }
+                if ((needed & kFlagZf) != 0 && zf_used) {
+                    append_line("f_zf = (" + result + " == 0u);");
+                }
+                append_line(dst + " = " + result + ";");
+                continue;
+            }
+
+            if (insn.op == Op::Jmp) {
+                append_line("goto " +
+                            label_for_ea(insn.branch_target.value_or(0)) + ";");
+                continue;
+            }
+            if (insn.op == Op::Jcc) {
+                std::string condition;
+                switch (insn.cond) {
+                    case Cond::B: condition = "f_cf"; break;
+                    case Cond::Ae: condition = "!f_cf"; break;
+                    case Cond::E: condition = "f_zf"; break;
+                    case Cond::Ne: condition = "!f_zf"; break;
+                    case Cond::Be: condition = "(f_cf || f_zf)"; break;
+                    case Cond::A: condition = "(!f_cf && !f_zf)"; break;
+                    default:
+                        fail_insn(insn_entry, kDiagCodeFormUnsupported,
+                                  "v2_fastcall_jcc",
+                                  "jcc condition is outside the V2 fastcall "
+                                  "table");
+                        return fail(diagnostic, std::move(error));
+                }
+                append_line("if (" + condition + ") goto " +
+                            label_for_ea(insn.branch_target.value_or(0)) + ";");
+                continue;
+            }
+
+            fail_insn(insn_entry, kDiagCodeFormUnsupported, "v2_fastcall_emit",
+                      "instruction form is outside the V2 fastcall emission "
+                      "table");
+            return fail(diagnostic, std::move(error));
+        }
+        definition += "}\n";
+    }
+    definition += "}";
+
+    LeafCodegenResult result;
+    result.symbol = symbol;
+    result.declaration = declaration;
+    result.definition = std::move(definition);
+    *out = std::move(result);
+    return true;
+}
+
 
 }  // namespace age::engine::codegen

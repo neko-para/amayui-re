@@ -37,6 +37,7 @@ using age::engine::RootKind;
 using age::engine::RootOwnerId;
 using age::engine::u8;
 using age::engine::u16;
+using age::engine::u32;
 
 int g_failures = 0;
 int g_checks = 0;
@@ -2948,6 +2949,475 @@ void test_v2_this_inference() {
     }
 }
 
+// ---- Probe-only V2 fastcall inference helpers -----------------------------
+
+codegen::AbiFacts analyze_v2_fastcall_ok(const char* label,
+                                         std::initializer_list<u8> bytes) {
+    codegen::AbiFacts facts;
+    Diagnostic diagnostic;
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    if (!codegen::analyze_v2_fastcall_facts(
+            std::span<const u8>(code.data(), code.size()), kBase, kBase, &facts,
+            &diagnostic)) {
+        std::fprintf(
+            stderr,
+            "FAIL %s: analyze_v2_fastcall_facts failed code=%s reason=%s\n",
+            label, diagnostic.code.c_str(), diagnostic.reason.c_str());
+        ++g_failures;
+    }
+    return facts;
+}
+
+abi::GuestAbi infer_v2_fastcall_ok(const char* label,
+                                   const codegen::AbiFacts& facts,
+                                   guest_ea function_ea = kBase) {
+    abi::GuestAbi out = sentinel_abi();
+    Diagnostic diagnostic = sentinel_diagnostic();
+    const bool ok = abi::infer_v2_fastcall_abi_from_facts(facts, function_ea,
+                                                         &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: infer_v2_fastcall_abi_from_facts failed code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(same_diagnostic(diagnostic, sentinel_diagnostic()));
+    return out;
+}
+
+Diagnostic expect_infer_v2_fastcall_failure(const char* label,
+                                            const codegen::AbiFacts& facts,
+                                            guest_ea function_ea,
+                                            const char* expected_form) {
+    abi::GuestAbi out = sentinel_abi();
+    Diagnostic diagnostic;
+    const bool ok = abi::infer_v2_fastcall_abi_from_facts(
+        facts, function_ea, &out, &diagnostic);
+    if (ok) {
+        std::fprintf(
+            stderr,
+            "FAIL %s: expected V2 fastcall inference failure, got success\n",
+            label);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(diagnostic.schema_version == 1);
+    CHECK(diagnostic.phase == "analyze");
+    CHECK(diagnostic.code == kCodeAbiMissing);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(*diagnostic.fn_ea == function_ea);
+    }
+    CHECK(diagnostic.form.has_value());
+    if (diagnostic.form.has_value()) {
+        CHECK(!diagnostic.form->empty());
+        if (expected_form != nullptr) {
+            if (*diagnostic.form != expected_form) {
+                std::fprintf(stderr, "FAIL %s: expected form '%s', got '%s'\n",
+                             label, expected_form, diagnostic.form->c_str());
+                ++g_failures;
+            }
+            CHECK(*diagnostic.form == expected_form);
+        }
+    }
+    CHECK(!diagnostic.reason.empty());
+    CHECK(same_abi(out, sentinel_abi()));
+    return diagnostic;
+}
+
+void test_v2_fastcall_inference() {
+    const std::initializer_list<u8> target = {
+        0x33, 0xC0, 0x85, 0xC9, 0x74, 0x0B, 0x8B, 0xD1, 0x83,
+        0xE2, 0x01, 0x03, 0xC2, 0xD1, 0xE9, 0x75, 0xF5, 0xC3,
+    };
+
+    {
+        const codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall target", target);
+        CHECK(facts.scope == codegen::AbiFactsScope::V2FastcallLeaf);
+        CHECK(facts.stack_base_model == codegen::StackBaseModel::NoStackAccess);
+        CHECK(!facts.frame_unknown);
+        CHECK(facts.entry_live_in == abi::RegSet::of(abi::Reg::ECX));
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX)
+                   .with(abi::Reg::ECX)
+                   .with(abi::Reg::EDX)));
+        CHECK(facts.flags_read == codegen::kFlagZf);
+        const abi::GuestAbi inferred =
+            infer_v2_fastcall_ok("V2 fastcall target", facts);
+        // The target reads ECX at entry (entry_live_in == {ECX}), so the
+        // design's target property this_unused is false (B2). This is the
+        // probe-only single Register ECX equivalence class, not a
+        // fastcall-vs-thiscall classification.
+        CHECK(!inferred.this_unused);
+        CHECK(inferred.this_loc.kind == abi::Location::Kind::None);
+        CHECK(inferred.params_count == 1);
+        CHECK(inferred.params.size() == 1);
+        if (inferred.params.size() == 1) {
+            const abi::GuestParam& p = inferred.params[0];
+            CHECK(p.index == 0);
+            CHECK(p.cls == abi::AbiClass::I32);
+            CHECK(p.size == 4);
+            CHECK(!p.is_this);
+            CHECK(p.loc.kind == abi::Location::Kind::Reg);
+            CHECK(p.loc.reg == abi::Reg::ECX);
+            CHECK(p.loc.reg_hi == abi::Reg::NONE);
+            CHECK(p.loc.reg_width == 32);
+            CHECK(p.loc.stack_off == 0);
+            CHECK(p.loc.size == 4);
+        }
+        CHECK(inferred.arg_area_mode == abi::ArgAreaMode::Direct);
+        CHECK(inferred.ret.kind == abi::RetKind::I32);
+        CHECK(inferred.ret.value_cls == abi::AbiClass::I32);
+        CHECK(inferred.ret.regs == abi::RegSet::of(abi::Reg::EAX));
+        CHECK(inferred.ret.width_bits == 32);
+        CHECK(inferred.cleanup.owner == abi::CleanupOwner::Caller);
+        CHECK(inferred.cleanup.ret_imm_bytes == 0);
+        CHECK(inferred.cleanup.unique_ret);
+        CHECK(inferred.cleanup.normal_ret_count == 1);
+        CHECK(inferred.writes ==
+              (abi::RegSet::of(abi::Reg::EAX)
+                   .with(abi::Reg::ECX)
+                   .with(abi::Reg::EDX)));
+
+        // Flags are facts only and do not change the inferred ABI.
+        codegen::AbiFacts no_flags = facts;
+        no_flags.flags_written = 0;
+        no_flags.flags_read = 0;
+        const abi::GuestAbi inferred_no_flags =
+            infer_v2_fastcall_ok("V2 fastcall no flags", no_flags);
+        CHECK(same_abi(inferred, inferred_no_flags));
+
+        // Same-table guard: the probe-only single-ECX shape is the unified
+        // representation for a single-argument fastcall and a zero-stack
+        // thiscall. Its 0-stack thiscall-equivalent metadata form (same
+        // single-ECX params, this_unused=false, informational this_loc
+        // Register ECX) must share the AbiId (allowed same); a 2-stack
+        // thiscall (0x4D49E0-like) and a 2-stack stdcall (0x4D1820-like) must
+        // remain different.
+        constexpr ModuleId kTableModule = 2;
+        constexpr RootOwnerId kTableOwner = 5;
+        auto make_desc = [](guest_ea ea, u32 rva) {
+            ModuleFnDesc desc{};
+            desc.ea = ea;
+            desc.module_id = kTableModule;
+            desc.root_kind = RootKind::Entry;
+            desc.owner = kTableOwner;
+            desc.rva = rva;
+            return desc;
+        };
+        auto make_range = [](guest_ea ea) {
+            abi::CodeRange range;
+            range.begin = ea;
+            range.end = ea + 18u;
+            range.module = kTableModule;
+            range.role = abi::RangeRole::NormalBody;
+            return range;
+        };
+        abi::FunctionTable table;
+        std::string error;
+        ModuleFnDesc desc_fast = make_desc(kBase, 0x1000);
+        CHECK(table.insert(desc_fast, inferred, make_range(kBase), &error));
+        CHECK(error.empty());
+        const abi::FunctionEntry* fast_entry = table.find_by_ea(kBase);
+        CHECK(fast_entry != nullptr);
+        AbiId fast_abi_id = abi::kUnknownAbi;
+        if (fast_entry != nullptr) {
+            fast_abi_id = fast_entry->abi_id;
+            CHECK(fast_abi_id != abi::kUnknownAbi);
+            CHECK(fast_entry->abi.params_count == 1);
+            CHECK(fast_entry->abi.params.size() == 1);
+            CHECK(!fast_entry->abi.params[0].is_this);
+            CHECK(fast_entry->abi.params[0].loc.kind ==
+                  abi::Location::Kind::Reg);
+            CHECK(fast_entry->abi.params[0].loc.reg == abi::Reg::ECX);
+            CHECK(!fast_entry->abi.this_unused);
+            CHECK(fast_entry->abi.this_loc.kind == abi::Location::Kind::None);
+        }
+
+        // 0-stack thiscall-equivalent metadata: same single-ECX params
+        // (is_this=false), this_unused=false, informational this_loc ECX.
+        abi::GuestAbi zero_stack_thiscall_equiv = inferred;
+        zero_stack_thiscall_equiv.id = abi::kUnknownAbi;
+        zero_stack_thiscall_equiv.this_loc.kind = abi::Location::Kind::Reg;
+        zero_stack_thiscall_equiv.this_loc.reg = abi::Reg::ECX;
+        zero_stack_thiscall_equiv.this_loc.reg_hi = abi::Reg::NONE;
+        zero_stack_thiscall_equiv.this_loc.reg_width = 32;
+        zero_stack_thiscall_equiv.this_loc.stack_off = 0;
+        zero_stack_thiscall_equiv.this_loc.size = 4;
+        zero_stack_thiscall_equiv.this_unused = false;
+        constexpr guest_ea kEquivEa = kBase + 0x100u;
+        CHECK(table.insert(make_desc(kEquivEa, 0x1100),
+                           zero_stack_thiscall_equiv, make_range(kEquivEa),
+                           &error));
+        CHECK(error.empty());
+        const abi::FunctionEntry* equiv_entry = table.find_by_ea(kEquivEa);
+        CHECK(equiv_entry != nullptr);
+        AbiId equiv_abi_id = abi::kUnknownAbi;
+        if (equiv_entry != nullptr) {
+            equiv_abi_id = equiv_entry->abi_id;
+            CHECK(equiv_abi_id == fast_abi_id);
+            CHECK(!equiv_entry->abi.params[0].is_this);
+            CHECK(!equiv_entry->abi.this_unused);
+        }
+
+        // 2-stack thiscall shape (0x4D49E0-like): ECX this + two I32 stack
+        // params, params_count=3, Callee/8. It must differ from the unified
+        // single-ECX shape and from the 2-stack stdcall shape.
+        abi::GuestAbi two_stack_thiscall_abi = inferred;
+        two_stack_thiscall_abi.id = abi::kUnknownAbi;
+        two_stack_thiscall_abi.params_count = 3;
+        two_stack_thiscall_abi.params.clear();
+        {
+            abi::GuestParam this_param;
+            this_param.index = 0;
+            this_param.cls = abi::AbiClass::I32;
+            this_param.size = 4;
+            this_param.loc.kind = abi::Location::Kind::Reg;
+            this_param.loc.reg = abi::Reg::ECX;
+            this_param.loc.reg_hi = abi::Reg::NONE;
+            this_param.loc.reg_width = 32;
+            this_param.loc.stack_off = 0;
+            this_param.loc.size = 4;
+            this_param.is_this = true;
+            two_stack_thiscall_abi.params.push_back(this_param);
+            for (std::size_t i = 0; i < 2; ++i) {
+                abi::GuestParam p;
+                p.index = static_cast<u16>(i + 1);
+                p.cls = abi::AbiClass::I32;
+                p.size = 4;
+                p.loc.kind = abi::Location::Kind::Stack;
+                p.loc.stack_off = static_cast<u16>(i * 4);
+                p.loc.size = 4;
+                p.is_this = false;
+                two_stack_thiscall_abi.params.push_back(p);
+            }
+        }
+        two_stack_thiscall_abi.this_loc.kind = abi::Location::Kind::Reg;
+        two_stack_thiscall_abi.this_loc.reg = abi::Reg::ECX;
+        two_stack_thiscall_abi.this_loc.reg_hi = abi::Reg::NONE;
+        two_stack_thiscall_abi.this_loc.reg_width = 32;
+        two_stack_thiscall_abi.this_loc.stack_off = 0;
+        two_stack_thiscall_abi.this_loc.size = 4;
+        two_stack_thiscall_abi.this_unused = false;
+        two_stack_thiscall_abi.cleanup.owner = abi::CleanupOwner::Callee;
+        two_stack_thiscall_abi.cleanup.ret_imm_bytes = 8;
+        constexpr guest_ea kTwoStackThisEa = kBase + 0x200u;
+        CHECK(table.insert(make_desc(kTwoStackThisEa, 0x1200),
+                           two_stack_thiscall_abi, make_range(kTwoStackThisEa),
+                           &error));
+        CHECK(error.empty());
+        const abi::FunctionEntry* two_stack_this_entry =
+            table.find_by_ea(kTwoStackThisEa);
+        CHECK(two_stack_this_entry != nullptr);
+        AbiId two_stack_this_abi_id = abi::kUnknownAbi;
+        if (two_stack_this_entry != nullptr) {
+            two_stack_this_abi_id = two_stack_this_entry->abi_id;
+            CHECK(two_stack_this_abi_id != abi::kUnknownAbi);
+            CHECK(two_stack_this_abi_id != fast_abi_id);
+            CHECK(two_stack_this_entry->abi.params_count == 3);
+            CHECK(two_stack_this_entry->abi.params[0].is_this);
+        }
+
+        abi::GuestAbi stdcall_abi = inferred;
+        stdcall_abi.id = abi::kUnknownAbi;
+        stdcall_abi.params_count = 2;
+        stdcall_abi.params.clear();
+        for (std::size_t i = 0; i < 2; ++i) {
+            abi::GuestParam p;
+            p.index = static_cast<u16>(i);
+            p.cls = abi::AbiClass::I32;
+            p.size = 4;
+            p.loc.kind = abi::Location::Kind::Stack;
+            p.loc.reg = abi::Reg::NONE;
+            p.loc.reg_hi = abi::Reg::NONE;
+            p.loc.reg_width = 32;
+            p.loc.stack_off = static_cast<u16>(i * 4);
+            p.loc.size = 4;
+            p.is_this = false;
+            stdcall_abi.params.push_back(p);
+        }
+        stdcall_abi.this_loc = abi::Location{};
+        stdcall_abi.this_unused = true;
+        stdcall_abi.cleanup.owner = abi::CleanupOwner::Callee;
+        stdcall_abi.cleanup.ret_imm_bytes = 8;
+        constexpr guest_ea kStdcallEa = kBase + 0x300u;
+        CHECK(table.insert(make_desc(kStdcallEa, 0x1300), stdcall_abi,
+                           make_range(kStdcallEa), &error));
+        CHECK(error.empty());
+        const abi::FunctionEntry* stdcall_entry =
+            table.find_by_ea(kStdcallEa);
+        CHECK(stdcall_entry != nullptr);
+        AbiId stdcall_abi_id = abi::kUnknownAbi;
+        if (stdcall_entry != nullptr) {
+            stdcall_abi_id = stdcall_entry->abi_id;
+            CHECK(stdcall_abi_id != abi::kUnknownAbi);
+            CHECK(stdcall_abi_id != fast_abi_id);
+            CHECK(stdcall_abi_id != two_stack_this_abi_id);
+            CHECK(stdcall_entry->abi.params_count == 2);
+            CHECK(!stdcall_entry->abi.params[0].is_this);
+            CHECK(stdcall_entry->abi.params[0].loc.kind ==
+                  abi::Location::Kind::Stack);
+        }
+        CHECK(fast_abi_id != abi::kUnknownAbi);
+        CHECK(equiv_abi_id == fast_abi_id);
+        CHECK(two_stack_this_abi_id != abi::kUnknownAbi);
+        CHECK(stdcall_abi_id != abi::kUnknownAbi);
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        facts.scope = codegen::AbiFactsScope::V2ThisLeaf;
+        expect_infer_v2_fastcall_failure("V2 fastcall wrong scope", facts,
+                                         kBase, "facts_scope");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        facts.entry_live_in = abi::RegSet{};
+        expect_infer_v2_fastcall_failure("V2 fastcall missing ECX", facts,
+                                         kBase, "facts_entry_live_in");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        facts.entry_live_in = facts.entry_live_in.with(abi::Reg::EBX);
+        expect_infer_v2_fastcall_failure("V2 fastcall extra EBX live-in", facts,
+                                         kBase, "facts_entry_live_in");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        facts.entry_live_in = abi::RegSet::of(abi::Reg::EAX);
+        expect_infer_v2_fastcall_failure("V2 fastcall wrong live-in reg",
+                                         facts, kBase, "facts_entry_live_in");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        facts.arg_address_taken.push_back(kBase + 8);
+        expect_infer_v2_fastcall_failure("V2 fastcall arg address taken", facts,
+                                         kBase, "facts_arg_address_taken");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        codegen::SavedRestored saved;
+        saved.reg = abi::Reg::ESI;
+        saved.save_ea = kBase + 3;
+        saved.restore_eas.push_back(kBase + 18);
+        facts.saved_restored.push_back(saved);
+        expect_infer_v2_fastcall_failure("V2 fastcall saved_restored", facts,
+                                         kBase, "facts_saved_restored");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        codegen::StackArgRead read;
+        read.ebp_relative = true;
+        read.ebp_disp = 8;
+        read.width_bits = 32;
+        facts.stack_arg_reads.push_back(read);
+        expect_infer_v2_fastcall_failure("V2 fastcall stack arg present", facts,
+                                         kBase, "facts_stack_arg_reads");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        codegen::MemoryRead read;
+        read.ea = kBase + 3;
+        read.base = abi::Reg::ECX;
+        read.disp = 0;
+        read.width_bits = 32;
+        facts.memory_reads.push_back(read);
+        expect_infer_v2_fastcall_failure("V2 fastcall memory read present",
+                                         facts, kBase, "facts_memory");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        codegen::MemoryWrite write;
+        write.ea = kBase + 3;
+        write.base = abi::Reg::ECX;
+        write.disp = 0;
+        write.width_bits = 32;
+        facts.memory_writes.push_back(write);
+        expect_infer_v2_fastcall_failure("V2 fastcall memory write present",
+                                         facts, kBase, "facts_memory");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        facts.normal_returns[0].tail_jump = true;
+        expect_infer_v2_fastcall_failure("V2 fastcall tail jump", facts, kBase,
+                                         "facts_tail_jump");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        facts.normal_returns[0].ret_imm_bytes = 4;
+        expect_infer_v2_fastcall_failure("V2 fastcall ret imm 4", facts, kBase,
+                                         "facts_ret_imm_bytes");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        facts.normal_returns.clear();
+        expect_infer_v2_fastcall_failure("V2 fastcall no returns", facts,
+                                         kBase, "facts_normal_returns");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        facts.exit_writes = abi::RegSet::of(abi::Reg::EDX);
+        expect_infer_v2_fastcall_failure("V2 fastcall exit lacks EAX", facts,
+                                         kBase, "facts_exit_writes");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        facts.exit_writes = facts.exit_writes.with(abi::Reg::EBX);
+        expect_infer_v2_fastcall_failure("V2 fastcall exit has EBX", facts,
+                                         kBase, "facts_exit_writes");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        expect_infer_v2_fastcall_failure("V2 fastcall function_ea zero", facts,
+                                         0, "function_ea");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        facts.stack_base_model = codegen::StackBaseModel::EbpFrame;
+        facts.frame_unknown = false;
+        expect_infer_v2_fastcall_failure("V2 fastcall stack model", facts,
+                                         kBase, "facts_stack_base_model");
+    }
+    {
+        codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        facts.stack_base_model = codegen::StackBaseModel::Unknown;
+        facts.frame_unknown = true;
+        expect_infer_v2_fastcall_failure("V2 fastcall frame unknown", facts,
+                                         kBase, "facts_frame_unknown");
+    }
+    {
+        const codegen::AbiFacts facts =
+            analyze_v2_fastcall_ok("V2 fastcall baseline", target);
+        Diagnostic diagnostic;
+        const bool ok = abi::infer_v2_fastcall_abi_from_facts(
+            facts, kBase, nullptr, &diagnostic);
+        CHECK(!ok);
+        CHECK(diagnostic.code == kCodeAbiMissing);
+    }
+}
+
+
 }  // namespace
 
 int main() {
@@ -2969,6 +3439,7 @@ int main() {
     test_v2_write_inference();
     test_v2_write_read_inference();
     test_v2_this_inference();
+    test_v2_fastcall_inference();
 
     std::printf("abi inference probe: %d checks, %d failures\n", g_checks,
                 g_failures);

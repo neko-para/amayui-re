@@ -31,7 +31,7 @@ else()
     message(STATUS "age-engine: real AGE asset not found at ${AGE_ENGINE_REAL_AGE_PATH}; "
                    "skipping the probe-only real V1/V2/V2-memory/V2-getter/"
                    "V3-compare/V2-flag-compare/V2-I64/V2-shift/V2-FP/"
-                   "V2-write/V2-stdcall/V2-thiscall generator/"
+                   "V2-write/V2-stdcall/V2-thiscall/V2-fastcall generator/"
                    "target/CTest targets and the real-AGE image-map probe/"
                    "target/CTest")
 endif()
@@ -83,6 +83,7 @@ add_library(age_engine_gen STATIC
     src/codegen/classify.cpp
     src/codegen/abi_facts.cpp
     src/codegen/leaf_codegen.cpp
+    src/codegen/v2_fastcall_cfg.cpp
     src/codegen/v3_cfg.cpp
 )
 target_include_directories(age_engine_gen PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -967,6 +968,60 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     set_target_properties(age_engine_v2_real_thiscall_probe PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
+
+    # Probe-only real-AGE V2 fastcall frameless CFG leaf generator. Targets
+    # the parent-selected real function EA 0x4E2FD0 (18-byte body; plain ret at
+    # 0x4E2FE1; not Entry/Export) through a probe-only root seed (module/owner
+    # 1, OtherAddressTaken placeholder). Direct call evidence .text:0x4E3092
+    # and .text:0x4E3184 (E8 rel32 -> 0x4E2FD0) is seed/identity evidence
+    # only, not a final root classification or product discovery. Pipeline:
+    # 03 analyze_v2_fastcall_facts -> 02 infer_v2_fastcall_abi_from_facts ->
+    # FunctionTable -> 03 generate_v2_fastcall_function. It writes only
+    # v2_fastcall_leaf.{h,cpp} under ${CMAKE_BINARY_DIR}/gen/v2_fastcall. The
+    # inferred ABI is one I32 ECX fastcall register parameter (is_this=false,
+    # this_unused=true, no this_loc), Caller/0, I32/EAX; the target is
+    # frameless (no EBP frame/stack) with a popcount loop and ZF flags.
+    add_executable(age_engine_v2_real_fastcall_probe_gen
+        tools/v2_real_fastcall_probe_generator.cpp
+    )
+    target_link_libraries(age_engine_v2_real_fastcall_probe_gen PRIVATE age_engine_gen)
+    set_target_properties(age_engine_v2_real_fastcall_probe_gen PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+
+    set(AGE_ENGINE_V2_FASTCALL_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_fastcall")
+    set(AGE_ENGINE_V2_FASTCALL_HEADER "${AGE_ENGINE_V2_FASTCALL_GEN_DIR}/v2_fastcall_leaf.h")
+    set(AGE_ENGINE_V2_FASTCALL_SOURCE "${AGE_ENGINE_V2_FASTCALL_GEN_DIR}/v2_fastcall_leaf.cpp")
+    add_custom_command(
+        OUTPUT "${AGE_ENGINE_V2_FASTCALL_HEADER}" "${AGE_ENGINE_V2_FASTCALL_SOURCE}"
+        COMMAND $<TARGET_FILE:age_engine_v2_real_fastcall_probe_gen>
+                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_FASTCALL_GEN_DIR}"
+        DEPENDS age_engine_v2_real_fastcall_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
+        COMMENT "Generating real-AGE V2 fastcall frameless CFG leaf probe header/source"
+        VERBATIM
+    )
+    add_custom_target(age_engine_v2_real_fastcall_probe_gen_files
+        DEPENDS "${AGE_ENGINE_V2_FASTCALL_HEADER}" "${AGE_ENGINE_V2_FASTCALL_SOURCE}"
+    )
+
+    # Host-compiled real-AGE V2 fastcall probe: compiles the generated source
+    # and calls lift_fn_1_004e2fd0(nullptr, a0) (no memory target; base is
+    # unused) for hand-computed popcount values. It links only
+    # age_engine_contracts plus the generated source and its include dir; it
+    # does not link age_engine_gen, Zydis, or age_engine_core.
+    add_executable(age_engine_v2_real_fastcall_probe
+        tests/v2_real_fastcall_probe.cpp
+        "${AGE_ENGINE_V2_FASTCALL_HEADER}"
+        "${AGE_ENGINE_V2_FASTCALL_SOURCE}"
+    )
+    add_dependencies(age_engine_v2_real_fastcall_probe age_engine_v2_real_fastcall_probe_gen_files)
+    target_include_directories(age_engine_v2_real_fastcall_probe PRIVATE
+        "${AGE_ENGINE_V2_FASTCALL_GEN_DIR}"
+    )
+    target_link_libraries(age_engine_v2_real_fastcall_probe PRIVATE age_engine_contracts)
+    set_target_properties(age_engine_v2_real_fastcall_probe PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
 endif()
 
 set(AGE_ENGINE_V1_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v1")
@@ -1086,6 +1141,7 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-v2-real-write COMMAND $<TARGET_FILE:age_engine_v2_real_write_probe>)
     add_test(NAME age-engine-v2-real-stdcall COMMAND $<TARGET_FILE:age_engine_v2_real_stdcall_probe>)
     add_test(NAME age-engine-v2-real-thiscall COMMAND $<TARGET_FILE:age_engine_v2_real_thiscall_probe>)
+    add_test(NAME age-engine-v2-real-fastcall COMMAND $<TARGET_FILE:age_engine_v2_real_fastcall_probe>)
     add_test(NAME age-engine-image-map-real
              COMMAND $<TARGET_FILE:age_engine_image_map_real_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")

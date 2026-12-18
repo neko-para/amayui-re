@@ -43,8 +43,9 @@ namespace age::engine::codegen {
 // analyze_v2_memory_facts sets V2MemoryLeaf, only analyze_v2_flag_facts sets
 // V2FlagLeaf, only analyze_v2_i64_facts sets V2I64Leaf, only
 // analyze_v2_shift_facts sets V2ShiftLeaf, only analyze_v2_fp_facts sets
-// V2FpLeaf, only analyze_v2_write_facts sets V2WriteLeaf, and only
-// analyze_v3_cfg_facts sets V3CfgLeaf.
+// V2FpLeaf, only analyze_v2_write_facts sets V2WriteLeaf, only
+// analyze_v2_this_facts sets V2ThisLeaf, only analyze_v2_fastcall_facts sets
+// V2FastcallLeaf, and only analyze_v3_cfg_facts sets V3CfgLeaf.
 enum class AbiFactsScope : u8 {
     Unanalyzed = 0,
     V1StraightLineLeaf,
@@ -155,6 +156,24 @@ enum class AbiFactsScope : u8 {
     // ret_imm_bytes 8. This is a narrow probe-only scope, NOT general 03
     // S2/S3.
     V2ThisLeaf,
+    // Probe-only V2 single-ECX frameless CFG leaf: no EBP frame, no stack, no
+    // guest memory, no calls/FP/SSE/MMX/EH and no callee-saved registers. The
+    // one incoming ECX register value is the single Register ECX parameter
+    // (entry_live_in == {ECX}); it is used as a typed value and may be
+    // modified by the loop body. Accepted value/flag forms are 32-bit
+    // EAX/ECX/EDX mov/test/and/add/shr, the zeroing idiom xor r,r, direct
+    // in-function jmp/jcc with CF/ZF conditions, nop and ret. This scope's
+    // facts are frameless: stack_base_model == NoStackAccess and
+    // frame_unknown == false (not an EBP frame). It records CFG blocks/branches
+    // and CF/ZF flags for liveness; flags are not ABI inputs or outputs.
+    // This probe-only scope is the single Register ECX parameter equivalence
+    // class: a single-argument fastcall and a zero-stack thiscall behave
+    // identically and are not distinguished here; general call-site/method-slot
+    // classification is not implemented. 02 sets is_this=false,
+    // this_unused=false (the target reads ECX) and this_loc absent in the
+    // canonical ABI; this_loc/this_unused are metadata, not AbiKey fields.
+    // This is a narrow probe-only scope, NOT general 03 S2/S3.
+    V2FastcallLeaf,
 };
 
 // Frame model facts. V1 only produces NoStackAccess/Unknown; V2 produces
@@ -647,5 +666,37 @@ bool analyze_v2_write_read_facts(std::span<const u8> code, guest_ea code_base,
 bool analyze_v2_this_facts(std::span<const u8> code, guest_ea code_base,
                            guest_ea function_ea, AbiFacts* out,
                            Diagnostic* diagnostic);
+
+// Probe-only V2 single-ECX frameless CFG facts (a distinct closed scope).
+//
+// Accepts only a frameless, no-stack body: no EBP frame/prologue and no
+// ESP/EBP operands, no stack arguments, no guest memory, no calls/FP/SSE/MMX/
+// prefixes/EH and no callee-saved registers. Accepted forms are 32-bit
+// EAX/ECX/EDX mov r32,r32 / mov r32,imm32, zeroing xor r,r, test/and/add
+// r32,r32/imm, shr r32,imm8 (x86 0x1F count mask; a zero masked count leaves
+// flags unchanged), direct in-function jmp/jcc for CF/ZF conditions
+// B/Ae/E/Ne/Be/A, nop, and ret/ret imm16. ECX is the sole Register ECX
+// parameter (entry_live_in == {ECX}) and is a typed value; any other
+// read-before-write GPR, including EBX/ESI/EDI, is rejected. The CFG is
+// analyzed with must-defined dataflow: jcc conditions must have their CF/ZF
+// flags defined on every incoming path, and every ret must be reached with
+// EAX defined. Exactly one normal return with ret_imm_bytes == 0 is required.
+// This scope is the probe-only single Register ECX parameter equivalence class
+// (single-argument fastcall vs zero-stack thiscall is deliberately not
+// distinguished; general call-site/method-slot classification is not claimed).
+//
+// On success: scope=V2FastcallLeaf, stack_base_model=NoStackAccess,
+// frame_unknown=false, entry_live_in={ECX}, exit_writes is the union of
+// non-frame GPRs written by reachable instructions (may-write clobber set;
+// target EAX+ECX+EDX), normal_returns = the single plain ret, stack_arg_reads/
+// memory_reads/memory_writes/arg_address_taken/saved_restored empty,
+// cfg_blocks/branches recorded, flags_read from jcc (target ZF) and
+// flags_written from accepted forms (CF/ZF). Failure leaves *out untouched;
+// success leaves *diagnostic untouched. Diagnostics use the shared shape and
+// design 03 §5.1 codes. This is a narrow probe-only scope, NOT general 03
+// S2/S3.
+bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
+                               guest_ea function_ea, AbiFacts* out,
+                               Diagnostic* diagnostic);
 
 }  // namespace age::engine::codegen

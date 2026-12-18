@@ -1715,4 +1715,199 @@ bool infer_v2_fp_abi_from_facts(const codegen::AbiFacts& facts,
     return infer_v2_fp_impl(facts, function_ea, out, diagnostic);
 }
 
+bool infer_v2_fastcall_abi_from_facts(const codegen::AbiFacts& facts,
+                                      guest_ea function_ea, GuestAbi* out,
+                                      Diagnostic* diagnostic) {
+    const char* function_name = "infer_v2_fastcall_abi_from_facts";
+    if (out == nullptr) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        "abi_result",
+                        std::string(function_name) +
+                            " requires a non-null output pointer",
+                        function_ea));
+    }
+    if (function_ea == 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "function_ea",
+                std::string(function_name) +
+                    " requires a non-zero function EA; 0 is the reserved null "
+                    "guest_fn32",
+                function_ea));
+    }
+    if (facts.scope != codegen::AbiFactsScope::V2FastcallLeaf) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_scope",
+                "AbiFacts.scope is not V2FastcallLeaf; 02 V2 fastcall "
+                "inference only consumes analyzed V2FastcallLeaf facts",
+                function_ea));
+    }
+    if (facts.frame_unknown) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_frame_unknown",
+                "AbiFacts.frame_unknown is true; the frame/parameter base is "
+                "not analyzed, so 02 V2 fastcall does not guess parameters",
+                function_ea));
+    }
+    if (facts.stack_base_model != codegen::StackBaseModel::NoStackAccess) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_stack_base_model",
+                "AbiFacts.stack_base_model is not NoStackAccess; the V2 "
+                "fastcall closed scope is frameless with no stack access",
+                function_ea));
+    }
+    if (facts.entry_live_in != RegSet::of(Reg::ECX)) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_entry_live_in",
+                "AbiFacts.entry_live_in is not exactly {ECX}; V2 single-ECX "
+                "probe inference treats ECX as the one Register ECX parameter "
+                "and rejects missing or extra register parameters",
+                function_ea));
+    }
+    if (!facts.arg_address_taken.empty()) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_arg_address_taken",
+                "AbiFacts.arg_address_taken has " +
+                    std::to_string(facts.arg_address_taken.size()) +
+                    " entr(y/ies); V2 fastcall does not infer address-taken/"
+                    "arg_area parameters",
+                function_ea));
+    }
+    if (!facts.stack_arg_reads.empty()) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_stack_arg_reads",
+                "AbiFacts.stack_arg_reads is non-empty; the V2 fastcall "
+                "closed scope has no stack parameters",
+                function_ea));
+    }
+    if (!facts.memory_reads.empty() || !facts.memory_writes.empty()) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_memory",
+                "AbiFacts has guest memory reads/writes; the V2 fastcall "
+                "closed scope has no guest memory",
+                function_ea));
+    }
+    if (!facts.saved_restored.empty()) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_saved_restored",
+                "AbiFacts.saved_restored is non-empty; V2 fastcall does not "
+                "infer callee-saved save/restore shapes",
+                function_ea));
+    }
+    if (facts.normal_returns.size() != 1) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_normal_returns",
+                "AbiFacts.normal_returns has " +
+                    std::to_string(facts.normal_returns.size()) +
+                    " entr(y/ies); V2 fastcall requires exactly one normal "
+                    "return",
+                function_ea));
+    }
+    const codegen::NormalReturn& normal_return = facts.normal_returns[0];
+    if (normal_return.tail_jump) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_tail_jump",
+                "AbiFacts.normal_returns[0].tail_jump is true; V2 fastcall "
+                "does not infer tail-jump/forwarder ABIs",
+                function_ea));
+    }
+    if (normal_return.ret_imm_bytes != 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_ret_imm_bytes",
+                "AbiFacts.normal_returns[0].ret_imm_bytes is " +
+                    std::to_string(normal_return.ret_imm_bytes) +
+                    "; V2 fastcall infers Caller cleanup with ret_imm_bytes 0 "
+                    "and rejects a nonzero ret imm rather than guessing",
+                function_ea));
+    }
+    if (!facts.exit_writes.contains(Reg::EAX)) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_exit_writes",
+                "AbiFacts.exit_writes does not contain EAX; V2 fastcall only "
+                "infers the I32/EAX return",
+                function_ea));
+    }
+    const RegSet allowed_writes = RegSet::of(Reg::EAX)
+                                      .with(Reg::ECX)
+                                      .with(Reg::EDX);
+    if ((facts.exit_writes.mask() & ~allowed_writes.mask()) != 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "facts_exit_writes",
+                "AbiFacts.exit_writes contains a register outside the "
+                "EAX/ECX/EDX write set of the V2 fastcall closed scope",
+                function_ea));
+    }
+
+    // All preconditions hold. Build the result locally and assign it only at
+    // the end so a failed call can never leave a half-built ABI behind.
+    GuestAbi result;
+    result.id = kUnknownAbi;  // FunctionTable assigns the real AbiId.
+    result.arg_area_mode = ArgAreaMode::Direct;
+    // Canonical probe-only single-ECX shape: this_loc is absent (informational
+    // only, not in AbiKey). The target reads ECX at entry (entry_live_in ==
+    // {ECX}), so the design's target property this_unused is false. This is
+    // the unified single-ECX equivalence class shared by a single-argument
+    // fastcall and a zero-stack-argument thiscall; it is not a call-site or
+    // method-slot classification and does not implement general fastcall
+    // inference (the corpus 0x4DCD50 two-register case is out of scope).
+    result.this_loc = Location{};
+    result.this_unused = false;
+    result.params_count = 1;
+    result.params.clear();
+    result.params.reserve(1);
+    GuestParam param;
+    param.index = 0;
+    param.cls = AbiClass::I32;
+    param.size = 4;
+    param.loc.kind = Location::Kind::Reg;
+    param.loc.reg = Reg::ECX;
+    param.loc.reg_hi = Reg::NONE;
+    param.loc.reg_width = 32;
+    param.loc.stack_off = 0;
+    param.loc.size = 4;
+    param.is_this = false;
+    param.name_hint = nullptr;
+    result.params.push_back(param);
+    result.ret.kind = RetKind::I32;
+    result.ret.value_cls = AbiClass::I32;
+    result.ret.regs = RegSet::of(Reg::EAX);
+    result.ret.width_bits = 32;
+    result.cleanup.owner = CleanupOwner::Caller;
+    result.cleanup.ret_imm_bytes = normal_return.ret_imm_bytes;
+    result.cleanup.unique_ret = true;
+    result.cleanup.normal_ret_count = 1;
+    result.writes = facts.exit_writes;
+
+    *out = std::move(result);
+    return true;
+}
+
 }  // namespace age::engine::abi

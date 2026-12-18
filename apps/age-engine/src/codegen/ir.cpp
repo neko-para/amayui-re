@@ -20,6 +20,7 @@ const char* op_name(Op op) noexcept {
         case Op::Or: return "or";
         case Op::Xor: return "xor";
         case Op::Sar: return "sar";
+        case Op::Shr: return "shr";
         case Op::Shl: return "shl";
         case Op::Shld: return "shld";
         case Op::Cdq: return "cdq";

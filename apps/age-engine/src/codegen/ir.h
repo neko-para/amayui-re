@@ -195,6 +195,10 @@ enum class Op : u8 {
     // Arithmetic right shift by an immediate (V3 CFG probe scope only;
     // V1/V2 reject it).
     Sar,
+    // Logical right shift by an immediate (probe-only V2 fastcall frameless
+    // CFG scope only; V1/V2/V3 reject it). Added as its own normalized op so
+    // every older closed table can keep rejecting it loudly.
+    Shr,
     // Logical left shift by an immediate (probe-only V2 I64 and V2 Shift
     // scopes; V1/V2 simple-frame/V2 memory/V2 flag/V3 reject it).
     Shl,

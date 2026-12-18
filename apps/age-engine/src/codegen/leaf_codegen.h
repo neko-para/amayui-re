@@ -468,6 +468,40 @@ bool generate_v2_this_function(const age::engine::abi::FunctionEntry& entry,
                                std::span<const u8> code, guest_ea code_base,
                                LeafCodegenResult* out, Diagnostic* diagnostic);
 
+// Probe-only V2 single-ECX frameless CFG leaf codegen. This is a separate
+// closed scope; the generators above are unchanged.
+//
+// Accepts the V2 single-ECX facts shape (analyze_v2_fastcall_facts):
+// frameless (no EBP frame, no stack, no guest memory), one Register ECX
+// parameter (entry_live_in={ECX}), 32-bit EAX/ECX/EDX mov/test/and/add/shr,
+// zeroing xor r,r, direct in-function jmp/jcc with CF/ZF conditions
+// (B/Ae/E/Ne/Be/A), a CFG loop, and one plain normal return. Writes are
+// limited to EAX/ECX/EDX. This is the probe-only single Register ECX parameter
+// equivalence class: a single-argument fastcall and a zero-stack thiscall are
+// deliberately not distinguished, and no general call-site/method-slot
+// classification is claimed. The caller-supplied ABI must be this generic
+// shape: params_count=1 with params[0] I32/size 4 at Register ECX (width 32,
+// size 4, is_this=false), this_unused=false (the target reads ECX), this_loc
+// absent or informational Register ECX (metadata only), ArgAreaMode::Direct,
+// I32/{EAX} return, Caller cleanup ret_imm 0 with unique_ret and
+// normal_ret_count 1, and abi.writes equal to facts.exit_writes.
+//
+// The emitted host function is base-first: `u32 lift_fn_...(std::uint8_t*
+// base, u32 a0)`. base is the caller-supplied host arena pointer (not a guest
+// parameter) and is unused by this memory-free target; a0 maps to guest ECX.
+// Guest EAX/ECX/EDX are function-local u32s (no host register state); EAX/EDX
+// start at 0 and ECX from a0. No EBP/ESP/guest stack, no g_base, no host
+// pointer in the guest value domain, no memory helper/call. The CFG is emitted
+// with labels/goto; CF/ZF are materialized only where the CFG liveness consumes
+// them, with x86 ZF semantics for test/add/and/shr and x86 logical SHR (count
+// masked by 0x1F; count 0 leaves register/flags unchanged). The return is the
+// EAX u32 (popcount target). Failure leaves *out untouched and *diagnostic
+// filled; on success *out is replaced and *diagnostic untouched.
+bool generate_v2_fastcall_function(const age::engine::abi::FunctionEntry& entry,
+                                   std::span<const u8> code, guest_ea code_base,
+                                   LeafCodegenResult* out,
+                                   Diagnostic* diagnostic);
+
 // Probe-only V3 CFG leaf codegen. This is a separate closed scope; V1/V2
 // generators above are unchanged.
 //

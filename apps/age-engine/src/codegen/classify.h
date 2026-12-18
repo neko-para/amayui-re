@@ -196,6 +196,28 @@ ClassifyResult classify_v2_this(const DecodedInsn& insn,
                                 std::string module = {},
                                 std::optional<guest_ea> fn_ea = std::nullopt);
 
+// Probe-only V2 single-ECX frameless CFG closed table (a distinct scope;
+// V1/V2/V3 behavior is unchanged). Accepts only a frameless, no-stack shape:
+// no EBP frame, no push/pop/mov esp/ebp, no stack arguments, no memory, no
+// calls, no FP/SSE/MMX/prefixes/EH, and no callee-saved registers. The accepted
+// value forms are 32-bit EAX/ECX/EDX mov r32,r32 / mov r32,imm32, the zeroing
+// idiom xor r,r, test r32,r32/imm, and r32,r32/imm, add r32,r32/imm,
+// shr r32,imm8 (x86 0x1F count mask; count 0 leaves flags unchanged), direct
+// in-function jmp/jcc for CF/ZF conditions B/Ae/E/Ne/Be/A, nop, and ret/ret
+// imm16. ECX is the sole Register ECX parameter in this scope and is treated
+// as a typed value; it may be read before write and is allowed to be modified
+// by the loop body. This scope is the probe-only single Register ECX parameter
+// equivalence class (single-argument fastcall and zero-stack thiscall are not
+// distinguished; no general call-site/method-slot classification is claimed).
+// Flags written by xor/test/and/add (CF/ZF) and shr (CF/ZF on a nonzero masked
+// count) are tracked for CFG liveness; jcc conditions consume CF/ZF. No memory
+// operands, no stack/frame structural forms, no ESP/EBP uses. Everything else
+// is a Diagnostic, never a no-op. This is a narrow probe-only scope, NOT
+// general 03 S2/S3.
+ClassifyResult classify_v2_fastcall(const DecodedInsn& insn,
+                                    std::string module = {},
+                                    std::optional<guest_ea> fn_ea = std::nullopt);
+
 // Probe-only V3 CFG closed table (a distinct scope; V1/V2 behavior unchanged).
 // Accepts the standard EBP frame, callee-saved push/pop esi/edi, 32-bit GPR
 // mov/add/sub/and/or/xor and cmp/test with register/immediate/read-only

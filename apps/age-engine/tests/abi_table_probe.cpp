@@ -818,6 +818,84 @@ void test_thiscall_vs_stdcall_abi_identity() {
     }
 }
 
+void test_single_ecx_equivalence_vs_two_stack() {
+    // Probe-only single Register ECX parameter equivalence class: a
+    // single-argument fastcall and a zero-stack thiscall have the same ABI.
+    // The canonical shape uses is_this=false and this_unused=false (the target
+    // reads ECX); this_loc is informational metadata and not in AbiKey.
+    abi::FunctionTable table;
+    std::string error;
+
+    abi::GuestAbi unified = one_register_param_abi(abi::Reg::ECX);
+    CHECK(!unified.this_unused);
+    CHECK(!unified.params[0].is_this);
+    const ModuleFnDesc d0 = entry_root(kEa0, kRva0);
+    CHECK(table.insert(d0, unified, body(d0.ea, 0x10), &error));
+    CHECK(error.empty());
+    const abi::FunctionEntry* e0 = table.find_by_ea(d0.ea);
+    CHECK(e0 != nullptr);
+    const auto unified_id = e0 != nullptr ? e0->abi_id : abi::kUnknownAbi;
+    CHECK(unified_id != abi::kUnknownAbi);
+
+    // 0-stack thiscall-equivalent metadata: same single-ECX params
+    // (is_this=false), this_unused=false, informational this_loc Register ECX.
+    // It must share the unified AbiId (allowed same under the user ruling).
+    abi::GuestAbi equiv = unified;
+    equiv.this_loc.kind = abi::Location::Kind::Reg;
+    equiv.this_loc.reg = abi::Reg::ECX;
+    equiv.this_loc.reg_hi = abi::Reg::NONE;
+    equiv.this_loc.reg_width = 32;
+    equiv.this_loc.stack_off = 0;
+    equiv.this_loc.size = 4;
+    equiv.this_unused = false;
+    const ModuleFnDesc d1 = entry_root(kEa0 + 0x100, kRva0 + 0x100);
+    CHECK(table.insert(d1, equiv, body(d1.ea, 0x10), &error));
+    CHECK(error.empty());
+    const abi::FunctionEntry* e1 = table.find_by_ea(d1.ea);
+    CHECK(e1 != nullptr);
+    if (e1 != nullptr) {
+        CHECK(e1->abi_id == unified_id);
+        CHECK(!e1->abi.params[0].is_this);
+        CHECK(!e1->abi.this_unused);
+    }
+
+    // 2-stack thiscall (0x4D49E0-like): ECX this + 2 I32 stack params.
+    // Must differ from the unified single-ECX shape.
+    abi::GuestAbi this2 = two_stack_thiscall_abi();
+    const ModuleFnDesc d2 = entry_root(kEa0 + 0x200, kRva0 + 0x200);
+    CHECK(table.insert(d2, this2, body(d2.ea, 0x10), &error));
+    CHECK(error.empty());
+    const abi::FunctionEntry* e2 = table.find_by_ea(d2.ea);
+    CHECK(e2 != nullptr);
+    const auto this2_id = e2 != nullptr ? e2->abi_id : abi::kUnknownAbi;
+    if (e2 != nullptr) {
+        CHECK(this2_id != abi::kUnknownAbi);
+        CHECK(this2_id != unified_id);
+        CHECK(e2->abi.params_count == 3);
+        CHECK(e2->abi.params[0].is_this);
+        CHECK(e2->abi.params[0].loc.kind == abi::Location::Kind::Reg);
+        CHECK(e2->abi.params[0].loc.reg == abi::Reg::ECX);
+    }
+
+    // 2-stack stdcall (0x4D1820-like): two I32 stack params. Must differ from
+    // both the unified single-ECX shape and the 2-stack thiscall shape.
+    abi::GuestAbi std2 = two_stack_stdcall_abi();
+    const ModuleFnDesc d3 = entry_root(kEa0 + 0x300, kRva0 + 0x300);
+    CHECK(table.insert(d3, std2, body(d3.ea, 0x10), &error));
+    CHECK(error.empty());
+    const abi::FunctionEntry* e3 = table.find_by_ea(d3.ea);
+    CHECK(e3 != nullptr);
+    if (e3 != nullptr) {
+        CHECK(e3->abi_id != abi::kUnknownAbi);
+        CHECK(e3->abi_id != unified_id);
+        CHECK(e3->abi_id != this2_id);
+        CHECK(e3->abi.params_count == 2);
+        CHECK(!e3->abi.params[0].is_this);
+        CHECK(e3->abi.params[0].loc.kind == abi::Location::Kind::Stack);
+    }
+}
+
+
 }  // namespace
 
 int main() {
@@ -830,6 +908,7 @@ int main() {
     test_duplicate_and_failure_no_pollution();
     test_range_and_abi_validation();
     test_thiscall_vs_stdcall_abi_identity();
+    test_single_ecx_equivalence_vs_two_stack();
 
     if (g_failures == 0) {
         std::printf("age-engine-abi-table: PASS (%d checks)\n", g_checks);
