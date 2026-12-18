@@ -5,8 +5,20 @@
 // explicit or inferred by 02) and emits two namespace-free snippets for module
 // 12 to wrap and write:
 //
-//   declaration: "u32 lift_fn_<module_id>_<8hex>();"
-//   definition:  "u32 lift_fn_<module_id>_<8hex>() { ... return <EAX SSA value>; }"
+//   declaration: "u32 lift_fn_<module_id>_<8hex>(const std::uint8_t* base);"
+//   definition:  "u32 lift_fn_<module_id>_<8hex>(const std::uint8_t* base) {
+//                 ... return <EAX SSA value>; }"
+//
+// Host signature contract (all generators in this file): the first host
+// parameter is `const std::uint8_t* base`, the arena base supplied by the
+// caller; the guest ABI parameters follow. `base` is a host pointer, NOT a
+// guest parameter: it is not counted in GuestAbi/GuestParam, does not enter
+// guest value/EA arithmetic, and does not change guest stack order, return
+// value or cleanup. Generated bodies never read a global base; memory helpers
+// take base as their first argument (`rd32(base, ea)`/`rd8(base, ea)`). The
+// caller owns base lifetime and should cache it across calls; the base is not
+// assumed to survive a call (current targets are leaves; future non-leaf
+// codegen must save/re-pass it).
 //
 // The symbol is derived only from the function module id and EA
 // ("age::engine::generated::lift_fn_<module_id>_<8hex>", module id in decimal,
@@ -112,7 +124,8 @@ struct LeafCodegenResult {
     // "age::engine::generated::lift_fn_42_1234abcd".
     std::string symbol;
     // Declaration snippet, placed by 12 inside namespace
-    // age::engine::generated, e.g. "u32 lift_fn_42_1234abcd();".
+    // age::engine::generated, e.g.
+    // "u32 lift_fn_42_1234abcd(const std::uint8_t* base);".
     std::string declaration;
     // Definition snippet, placed by 12 inside the same namespace. Contains
     // the straight-line SSA body and the final `return <EAX value>;`.
@@ -137,11 +150,14 @@ bool generate_leaf_function(const age::engine::abi::FunctionEntry& entry,
 // (params[i].loc = Stack(stack_off i*4, size 4), is_this false), a 32-bit
 // I32/{EAX} return, Caller cleanup with ret_imm 0, this_unused true.
 //
-// The emitted host function takes the stack parameters as C++ `u32` arguments
-// (`u32 a0, u32 a1`), mapped from the ABI locations by [ebp+disp] ->
+// The emitted host function is base-first, `u32 lift_fn_...(const
+// std::uint8_t* base, u32 a0, u32 a1)`: `base` is the caller-supplied host
+// arena pointer (not a guest parameter), and the stack parameters follow as
+// C++ `u32` arguments, mapped from the ABI locations by [ebp+disp] ->
 // params[disp-8]/4: `[ebp+8]` is `a0`, `[ebp+0Ch]` is `a1`. Guest stack/
 // EBP/ESP are never emitted and the guest stack is not used as the parameter
-// area; no host pointer is generated. The body is straight-line const SSA;
+// area; no host pointer enters the guest value domain. The body is
+// straight-line const SSA;
 // `div` calls the helper `age::engine::rt::div_u32_zero_edx` (defined in
 // src/core/div_helper.h), which implements EDX=0 32-bit unsigned division and
 // traps explicitly on divisor 0. div flags are not materialized and are never
@@ -177,15 +193,18 @@ bool generate_v2_simple_frame_function(const age::engine::abi::FunctionEntry& en
 // or 2 params at Stack(0/4) for [ebp+8]/[ebp+0Ch]), a 32-bit I32/{EAX}
 // return, Caller cleanup with ret_imm 0, this_unused true.
 //
-// The emitted host function takes the stack parameters as C++ `u32` arguments
-// (`u32 a0` or `u32 a0, u32 a1`); [ebp+8]/[ebp+0Ch] map to a0/a1. Guest
-// stack/EBP/ESP are never emitted and no host pointer is generated. General
-// memory reads are emitted as `age::engine::mem::rd32(<32-bit EA SSA>)` or
-// `static_cast<u32>(age::engine::mem::rd8(<32-bit EA SSA>))` from
-// src/core/mem_helper.h, which is header-only and unchecked (the module-12
-// wrapper supplies `#include "core/mem_helper.h"` in the generated source).
-// The rd8 cast is the x86 movzx zero extension. The EA is computed with u32
-// wrapping `(base + disp)`; no host pointer enters the guest value domain.
+// The emitted host function is base-first, `u32 lift_fn_...(const
+// std::uint8_t* base, u32 a0)` or `(..., u32 a0, u32 a1)`: `base` is the
+// caller-supplied host arena pointer (not a guest parameter), and
+// [ebp+8]/[ebp+0Ch] map to a0/a1. Guest stack/EBP/ESP are never emitted and no
+// host pointer enters the guest value domain. General memory reads are emitted
+// as `age::engine::mem::rd32(base, <32-bit EA SSA>)` or
+// `static_cast<u32>(age::engine::mem::rd8(base, <32-bit EA SSA>))` from
+// src/core/mem_helper.h, which is header-only, base-first and unchecked (the
+// module-12 wrapper supplies `#include "core/mem_helper.h"` in the generated
+// source). The helper loads no global base. The rd8 cast is the x86 movzx
+// zero extension. The EA is computed with u32 wrapping `(base + disp)`; no
+// host pointer enters that guest-domain EA computation.
 // Memory-source arithmetic uses the loaded u32 value as the right operand;
 // sub flags are not materialized, returned or treated as values. The body is
 // straight-line const SSA like V1/V2 simple-frame.
@@ -215,15 +234,18 @@ bool generate_v2_memory_function(const age::engine::abi::FunctionEntry& entry,
 // normal_ret_count=2, this_unused, and writes that must equal the analyzed
 // facts.exit_writes (so saved/restored callee-saved registers are not listed
 // as clobbers). The ABI writes equality is validated by codegen. No host
-// pointer, no guest stack/ESP/EBP state.
+// pointer enters the guest value domain; no guest stack/ESP/EBP state.
 //
-// Host lowering: `u32 lift_fn_<module>_<ea>(u32 a0, u32 a1, u32 a2)`. Guest
-// stack arguments map to host parameters; guest ESI/EDI are function-local
+// Host lowering: `u32 lift_fn_<module>_<ea>(const std::uint8_t* base, u32 a0,
+// u32 a1, u32 a2)`. `base` is the caller-supplied host arena pointer (not a
+// guest parameter); guest stack arguments map to the following host
+// parameters; guest ESI/EDI are function-local
 // u32 locals (initialized to 0; there is no guest register file), and the
 // push/pop guest save/restore is emitted as local assignments so a saved
 // register is restored on return and never becomes a guest push/pop stack.
-// Guest memory reads become age::engine::mem::rd32/rd8 (unchecked probe-only
-// helpers). Control flow uses labels and labeled block scopes with goto/if;
+// Guest memory reads become age::engine::mem::rd32(base, ...)/rd8(base, ...)
+// (unchecked probe-only helpers with the function's base argument; no global
+// base). Control flow uses labels and labeled block scopes with goto/if;
 // flags are materialized only when a later CFG consumer needs CF/ZF (flag
 // liveness), with x86 CF/ZF semantics. Both ret sites emit their own return.
 //

@@ -19,16 +19,17 @@
 // or an old .lst oracle.
 //
 // This probe initializes the 04 Arena, reserves/commits real guest pages,
-// binds the probe-only mem helper's global base to the arena, writes the
-// two-level pointer data through Arena::host (host test setup only), and then
-// calls the generated function. The generated code reads guest memory only
-// through age::engine::mem::rd32 (the u32 pointer load) and
-// age::engine::mem::rd8 (the movzx byte load) from src/core/mem_helper.h,
-// never through a host pointer. The probe links age_engine_core for the
-// Arena; it does not link age_engine_gen or Zydis. The helpers are the
-// unchecked minimal 04 S5 increment: no page-state/protection check and no
-// module 07 fault bridge. Only normal (mapped) reads are exercised. Windows is
-// not run here.
+// caches the arena base in a local pointer, writes the two-level pointer data
+// through Arena::host (host test setup only), and then calls the generated
+// function as lift_fn_1_004d7090(base, a0): the base is the first host
+// argument (not a guest parameter). The generated code reads guest memory only
+// through age::engine::mem::rd32(base, ea) (the u32 pointer load) and
+// age::engine::mem::rd8(base, ea) (the movzx byte load) from
+// src/core/mem_helper.h; it never loads a global base. The probe links
+// age_engine_core for the Arena; it does not link age_engine_gen or Zydis. The
+// helpers are the unchecked minimal 04 S5 increment: no page-state/protection
+// check and no module 07 fault bridge. Only normal (mapped) reads are
+// exercised. Windows is not run here.
 
 #include <cstdint>
 #include <cstdio>
@@ -109,10 +110,12 @@ int main() {
         return 1;
     }
 
-    // Bind the generated code's memory helpers to the 04 Arena. Guest EAs are
-    // 32-bit values in the guest domain; the helpers convert them at the read
-    // sites.
-    mem::set_base(reinterpret_cast<std::uint8_t*>(arena.base()));
+    // Cache the 04 Arena base locally and pass it as the first host argument
+    // of the generated function (not a guest parameter; not reloaded per
+    // call). Guest EAs stay 32-bit guest values; the helpers add them to the
+    // supplied base at the read sites.
+    const std::uint8_t* base =
+        reinterpret_cast<const std::uint8_t*>(arena.base());
 
     // Case 1: a0 -> [a0] = block; byte at block+4 = 0xAB. The three following
     // bytes are non-zero so a 32-bit load would give 0x01EFCDAB, not 0xAB.
@@ -124,8 +127,8 @@ int main() {
     write_bytes(&arena, block_case1 + 4u, kCase1Bytes, sizeof(kCase1Bytes));
 
     const u32 result1 =
-        age::engine::generated::lift_fn_1_004d7090(a0_case1);
-    expect_equal("lift_fn_1_004d7090(a0_case1)", result1, 0x000000ABu);
+        age::engine::generated::lift_fn_1_004d7090(base, a0_case1);
+    expect_equal("lift_fn_1_004d7090(base, a0_case1)", result1, 0x000000ABu);
 
     // Case 2 (boundary + high bit): a0 -> [a0] = block where block+4 is the
     // unaligned byte just before the end of the committed 4 KiB page
@@ -139,8 +142,8 @@ int main() {
     write_bytes(&arena, block_case2 + 4u, kCase2Bytes, sizeof(kCase2Bytes));
 
     const u32 result2 =
-        age::engine::generated::lift_fn_1_004d7090(a0_case2);
-    expect_equal("lift_fn_1_004d7090(a0_case2)", result2, 0x00000080u);
+        age::engine::generated::lift_fn_1_004d7090(base, a0_case2);
+    expect_equal("lift_fn_1_004d7090(base, a0_case2)", result2, 0x00000080u);
 
     if (g_failures != 0) {
         return 1;
@@ -148,8 +151,9 @@ int main() {
     std::printf(
         "v2_real_getter_probe: OK (real AGE bytes at EA 0x004d7090; "
         "probe-only V2 memory simple-frame leaf/root seed; 1xI32 stack param; "
-        "32-bit read via age::engine::mem::rd32 and movzx byte read via "
-        "age::engine::mem::rd8; checked with a real 04 Arena; not product "
+        "32-bit read via age::engine::mem::rd32(base, ea) and movzx byte "
+        "read via age::engine::mem::rd8(base, ea); checked with a real 04 "
+        "Arena; not product "
         "function discovery)\n");
     return 0;
 }

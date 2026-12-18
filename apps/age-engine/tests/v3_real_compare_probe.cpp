@@ -27,11 +27,13 @@
 //   emulator/AOT or an old .lst oracle.
 //
 // This probe initializes the 04 Arena, reserves/commits real guest pages,
-// binds the probe-only mem helper's global base to the arena, writes test
-// byte arrays through Arena::host (host test setup only), and calls
-// lift_fn_1_00401000(u32 a0, u32 a1, u32 a2). The generated code reads guest
-// memory only through age::engine::mem::rd32/rd8 (src/core/mem_helper.h),
-// never through a host pointer. The probe links age_engine_core for Arena; it
+// caches the arena base in a local pointer, writes test byte arrays through
+// Arena::host (host test setup only), and calls
+// lift_fn_1_00401000(base, a0, a1, a2): the base is the first host argument
+// (not a guest parameter), while a0/a1/a2 stay the three guest stack
+// arguments. The generated code reads guest memory only through
+// age::engine::mem::rd32(base, ea)/rd8(base, ea) (src/core/mem_helper.h); it
+// never loads a global base. The probe links age_engine_core for Arena; it
 // does not link age_engine_gen or Zydis. The helper is the unchecked minimal
 // 04 S5 increment: no page-state/protection check and no module 07 fault
 // bridge. Only normal (mapped) reads are exercised. Windows is not run here.
@@ -112,8 +114,11 @@ int main() {
         return 1;
     }
 
-    // Bind the generated code's memory helper to the 04 Arena.
-    mem::set_base(reinterpret_cast<std::uint8_t*>(arena.base()));
+    // Cache the 04 Arena base locally and pass it as the first host argument
+    // of the generated function (not a guest parameter; not reloaded per
+    // call).
+    const std::uint8_t* base =
+        reinterpret_cast<const std::uint8_t*>(arena.base());
 
     const u32 a = kGuestPage + 0x100u;
     const u32 b = kGuestPage + 0x140u;
@@ -123,47 +128,52 @@ int main() {
     // Equal 4 bytes -> 0.
     write_bytes(&arena, a, {0x01, 0x02, 0x03, 0x04});
     write_bytes(&arena, b, {0x01, 0x02, 0x03, 0x04});
-    expect_equal("equal4", age::engine::generated::lift_fn_1_00401000(a, b, 4),
+    expect_equal("equal4",
+                 age::engine::generated::lift_fn_1_00401000(base, a, b, 4),
                  0u);
 
     // Equal 5 bytes -> 0.
     write_bytes(&arena, a, {0x01, 0x02, 0x03, 0x04, 0x05});
     write_bytes(&arena, b, {0x01, 0x02, 0x03, 0x04, 0x05});
-    expect_equal("equal5", age::engine::generated::lift_fn_1_00401000(a, b, 5),
+    expect_equal("equal5",
+                 age::engine::generated::lift_fn_1_00401000(base, a, b, 5),
                  0u);
 
     // First byte differs: a[0] < b[0] -> -1 (0xFFFFFFFF), a[0] > b[0] -> 1.
     write_bytes(&arena, a, {0x01, 0x02, 0x03, 0x04});
     write_bytes(&arena, b, {0x02, 0x02, 0x03, 0x04});
     expect_equal("first_byte_less",
-                 age::engine::generated::lift_fn_1_00401000(a, b, 4),
+                 age::engine::generated::lift_fn_1_00401000(base, a, b, 4),
                  0xFFFFFFFFu);
     write_bytes(&arena, a, {0x02, 0x02, 0x03, 0x04});
     write_bytes(&arena, b, {0x01, 0x02, 0x03, 0x04});
     expect_equal("first_byte_greater",
-                 age::engine::generated::lift_fn_1_00401000(a, b, 4), 1u);
+                 age::engine::generated::lift_fn_1_00401000(base, a, b, 4),
+                 1u);
 
     // Length < 4: compare only the length-limited tail, including the last
     // byte of the shorter range.
     write_bytes(&arena, a, {0x0A, 0x14, 0x1E});
     write_bytes(&arena, b, {0x0A, 0x14, 0x1F});
     expect_equal("len3_last_byte_less",
-                 age::engine::generated::lift_fn_1_00401000(a, b, 3),
+                 age::engine::generated::lift_fn_1_00401000(base, a, b, 3),
                  0xFFFFFFFFu);
     write_bytes(&arena, a, {0x07, 0x08, 0x63});
     write_bytes(&arena, b, {0x07, 0x08, 0x01});
     expect_equal("len2_ignores_tail",
-                 age::engine::generated::lift_fn_1_00401000(a, b, 2), 0u);
+                 age::engine::generated::lift_fn_1_00401000(base, a, b, 2),
+                 0u);
 
     // Length 5 with the first 4 equal and the 5th byte (index 4) different.
     write_bytes(&arena, a, {0x01, 0x02, 0x03, 0x04, 0x05});
     write_bytes(&arena, b, {0x01, 0x02, 0x03, 0x04, 0x06});
     expect_equal("len5_index4_less",
-                 age::engine::generated::lift_fn_1_00401000(a, b, 5),
+                 age::engine::generated::lift_fn_1_00401000(base, a, b, 5),
                  0xFFFFFFFFu);
 
     // Length 0 -> 0 (no byte read).
-    expect_equal("len0", age::engine::generated::lift_fn_1_00401000(a, b, 0),
+    expect_equal("len0",
+                 age::engine::generated::lift_fn_1_00401000(base, a, b, 0),
                  0u);
 
     // Large equal arrays (1024 bytes) exercise the 4-byte loop.
@@ -173,8 +183,8 @@ int main() {
         std::memcpy(arena.host(large_b + i), &value, 1);
     }
     expect_equal("large_equal",
-                 age::engine::generated::lift_fn_1_00401000(large_a, large_b,
-                                                             1024),
+                 age::engine::generated::lift_fn_1_00401000(
+                     base, large_a, large_b, 1024),
                  0u);
 
     if (g_failures != 0) {

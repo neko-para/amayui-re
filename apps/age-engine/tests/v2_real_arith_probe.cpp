@@ -16,10 +16,14 @@
 // EDX=0. Expected values below are hand-computed from the x86 integer
 // semantics, not from the old emulator/AOT or an old .lst oracle.
 //
-// This probe links only age_engine_contracts (shared include path). The div
-// helper is header-only (src/core/div_helper.h is on the include path); it
-// does not link age_engine_gen, Zydis, or age_engine_core. The build-time
-// generator executable is a separate tool target. Windows is not run here.
+// The generated host function has the base-first ABI
+// lift_fn_1_004cc2d0(const std::uint8_t* base, u32 a0, u32 a1); this V2
+// arithmetic leaf performs no guest memory read, so the probe passes a null
+// base (it is not used and is not a guest parameter). The probe links only
+// age_engine_contracts (shared include path). The div helper is header-only
+// (src/core/div_helper.h is on the include path); it does not link
+// age_engine_gen, Zydis, or age_engine_core. The build-time generator
+// executable is a separate tool target. Windows is not run here.
 
 #include <cstdio>
 
@@ -42,10 +46,11 @@ int main() {
     };
     for (const Case& c : cases) {
         const u32 result =
-            age::engine::generated::lift_fn_1_004cc2d0(c.a1, c.a2);
+            age::engine::generated::lift_fn_1_004cc2d0(nullptr, c.a1, c.a2);
         if (result != c.expected) {
             std::fprintf(stderr,
-                         "FAIL v2_real_arith_probe: f(0x%x, %u) returned 0x%x, "
+                         "FAIL v2_real_arith_probe: "
+                         "lift_fn_1_004cc2d0(nullptr, 0x%x, %u) returned 0x%x, "
                          "expected 0x%x (%s)\n",
                          static_cast<unsigned>(c.a1),
                          static_cast<unsigned>(c.a2),
@@ -54,7 +59,8 @@ int main() {
             ++failures;
         } else {
             std::printf(
-                "v2_real_arith_probe: lift_fn_1_004cc2d0(0x%x, %u)=0x%x "
+                "v2_real_arith_probe: "
+                "lift_fn_1_004cc2d0(nullptr, 0x%x, %u)=0x%x "
                 "expected=0x%x (%s)\n",
                 static_cast<unsigned>(c.a1), static_cast<unsigned>(c.a2),
                 static_cast<unsigned>(result),

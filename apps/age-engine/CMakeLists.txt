@@ -136,8 +136,9 @@ set_target_properties(age_engine_va_manager_probe PROPERTIES
 )
 
 # Module 04 S5 minimal guest memory helper probe (design 04 §3.4/§4.6;
-# plan §2.3). Tests the probe-only unchecked age::engine::mem::rd32 and the
-# global arena-base binding against a real 04 Arena. Links age_engine_core
+# plan §2.3). Tests the probe-only unchecked base-first
+# age::engine::mem::rd8(base, ea)/rd32(base, ea) helpers (base passed by the
+# caller; no global base) against a real 04 Arena. Links age_engine_core
 # (Arena); no generator/Zydis linkage. Explicit source list, no file(GLOB ...).
 add_executable(age_engine_mem_helper_probe
     tests/mem_helper_probe.cpp
@@ -347,10 +348,11 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # parent-selected real function EA 0x4CC2D0 through a probe-only root
     # seed: 03 V2 facts -> 02 V2 ABI inference -> FunctionTable -> 03 V2
     # codegen. It writes only v2_real_leaf.{h,cpp} under
-    # ${CMAKE_BINARY_DIR}/gen/v2_real. The generated host function takes two
-    # u32 stack parameters (not guest stack), uses the header-only div helper
-    # src/core/div_helper.h, and does not link the generator/decoder into the
-    # host probe.
+    # ${CMAKE_BINARY_DIR}/gen/v2_real. The generated host function is
+    # base-first: const std::uint8_t* base (unused by this memory-free leaf),
+    # then two u32 stack parameters (not guest stack). It uses the header-only
+    # div helper src/core/div_helper.h, and does not link the
+    # generator/decoder into the host probe.
     add_executable(age_engine_v2_real_probe_gen
         tools/v2_real_arith_probe_generator.cpp
     )
@@ -375,7 +377,8 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     )
 
     # Host-compiled real-AGE V2 probe: compiles the generated source and calls
-    # lift_fn_1_004cc2d0(0x120,3)/ (0x100,7). Links only age_engine_contracts
+    # base-first lift_fn_1_004cc2d0(nullptr, 0x120,3)/ (nullptr, 0x100,7)
+    # (base unused; no guest memory read). Links only age_engine_contracts
     # plus the src include path for the header-only div helper; it does not
     # link age_engine_gen, Zydis, or age_engine_core.
     add_executable(age_engine_v2_real_leaf_probe
@@ -399,10 +402,12 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # push-offset address-taken evidence at .text:0x4E4CAF): 03 V2 memory
     # facts -> 02 V2 memory ABI inference -> FunctionTable -> 03 V2 memory
     # codegen. It writes only v2_mem_leaf.{h,cpp} under
-    # ${CMAKE_BINARY_DIR}/gen/v2_mem. The generated host function takes two
-    # u32 stack parameters (not guest stack), reads general 32-bit guest
-    # memory via the header-only mem helper src/core/mem_helper.h, and does
-    # not link the generator/decoder into the host probe.
+    # ${CMAKE_BINARY_DIR}/gen/v2_mem. The generated host function is
+    # base-first: const std::uint8_t* base (host pointer, not a guest
+    # parameter), then two u32 stack parameters (not guest stack). It reads
+    # general 32-bit guest memory via the header-only base-first mem helper
+    # src/core/mem_helper.h, and does not link the generator/decoder into the
+    # host probe.
     add_executable(age_engine_v2_real_memory_probe_gen
         tools/v2_real_memory_probe_generator.cpp
     )
@@ -427,10 +432,11 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     )
 
     # Host-compiled real-AGE V2 memory probe: compiles the generated source,
-    # initializes the 04 Arena, commits real guest pages, binds the mem helper
-    # base, prepares the two-level pointer data and calls the generated
-    # function. Unlike the V1/V2 arithmetic probes it links age_engine_core
-    # (for Arena); it still does not link age_engine_gen or Zydis.
+    # initializes the 04 Arena, commits real guest pages, caches the arena
+    # base locally and passes it to the generated function, prepares the
+    # two-level pointer data and calls the generated function. Unlike the
+    # V1/V2 arithmetic probes it links age_engine_core (for Arena); it still
+    # does not link age_engine_gen or Zydis.
     add_executable(age_engine_v2_real_memory_probe
         tests/v2_real_memory_probe.cpp
         "${AGE_ENGINE_V2_MEM_HEADER}"
@@ -452,10 +458,12 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # direct-call evidence at .text:0x4D7650 and is NOT address-taken): 03 V2
     # memory facts -> 02 V2 memory ABI inference (1xI32 stack param) -> 03 V2
     # memory codegen. It writes only v2_getter_leaf.{h,cpp} under
-    # ${CMAKE_BINARY_DIR}/gen/v2_getter. The generated host function takes one
-    # u32 stack parameter, reads the 32-bit pointer via rd32 and the movzx byte
-    # via rd8 from header-only src/core/mem_helper.h, and does not link the
-    # generator/decoder into the host probe.
+    # ${CMAKE_BINARY_DIR}/gen/v2_getter. The generated host function is
+    # base-first: const std::uint8_t* base (host pointer, not a guest
+    # parameter), then one u32 stack parameter. It reads the 32-bit pointer via
+    # rd32(base, ea) and the movzx byte via rd8(base, ea) from header-only
+    # src/core/mem_helper.h, and does not link the generator/decoder into the
+    # host probe.
     add_executable(age_engine_v2_real_getter_probe_gen
         tools/v2_real_getter_probe_generator.cpp
     )
@@ -480,9 +488,10 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     )
 
     # Host-compiled real-AGE V2 memory getter probe: compiles the generated
-    # source, initializes the 04 Arena, commits a real guest page, binds the
-    # mem helper base, prepares a0 -> [a0] -> block and the block+4 byte, then
-    # calls lift_fn_1_004d7090(a0). It links age_engine_core (Arena); it does
+    # source, initializes the 04 Arena, commits a real guest page, caches the
+    # arena base locally and passes it to the generated function, prepares
+    # a0 -> [a0] -> block and the block+4 byte, then calls
+    # lift_fn_1_004d7090(base, a0). It links age_engine_core (Arena); it does
     # not link age_engine_gen or Zydis.
     add_executable(age_engine_v2_real_getter_probe
         tests/v2_real_getter_probe.cpp
@@ -530,9 +539,10 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     )
 
     # Host-compiled real-AGE V3 compare probe: compiles the generated source,
-    # initializes the 04 Arena, commits a real guest page, binds the mem helper
-    # base, prepares arrays and calls lift_fn_1_00401000(a0,a1,a2). It links
-    # age_engine_core (Arena); it does not link age_engine_gen or Zydis.
+    # initializes the 04 Arena, commits a real guest page, caches the arena
+    # base locally and passes it to the generated function, prepares arrays
+    # and calls lift_fn_1_00401000(base, a0, a1, a2). It links age_engine_core
+    # (Arena); it does not link age_engine_gen or Zydis.
     add_executable(age_engine_v3_real_compare_probe
         tests/v3_real_compare_probe.cpp
         "${AGE_ENGINE_V3_COMPARE_HEADER}"
@@ -609,7 +619,8 @@ add_custom_target(age_engine_v3_cfg_sar_probe_gen_files
 )
 
 # Host-compiled synthetic V3 SAR-ZF probe: compiles the generated fixture
-# source and calls lift_fn_65535_70002000(x, ecx, unused) for x=5/0/
+# source and calls base-first lift_fn_65535_70002000(nullptr, x, ecx, unused)
+# (base unused; the fixture has no guest memory read) for x=5/0/
 # 0x7fffffff/0x80000000/0xffffffff. Links only age_engine_contracts plus the
 # src include path for the generated source's mem_helper include; no
 # generator/Zydis/core linkage.

@@ -178,7 +178,9 @@ std::string make_input_comment(const age::engine::loader::PeImage& image,
                 kExpectedBody.data(), kExpectedBody.size())) +
             ").\n";
     text += "// Probe-only V2 simple-frame leaf (standard EBP frame, two stack "
-            "arguments read at [ebp+8]/[ebp+0Ch], host u32 parameters, no "
+            "arguments read at [ebp+8]/[ebp+0Ch], base-first host ABI (const "
+            "std::uint8_t* base unused by this memory-free leaf, then host u32 "
+            "parameters; base is a host pointer, not a guest parameter), no "
             "guest stack; no 05 FramePlan/alloca/local-address-taken and no "
             "general guest memory; not a complete 03 S2/S3).\n";
     text += "// Probe-only root seed: module id " +

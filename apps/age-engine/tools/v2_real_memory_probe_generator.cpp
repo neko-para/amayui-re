@@ -24,10 +24,13 @@
 //
 // The pipeline is: 03 analyze_v2_memory_facts -> 02
 // infer_v2_memory_abi_from_facts -> FunctionTable -> 03
-// generate_v2_memory_function. General guest memory reads are lowered to the
-// probe-only unchecked age::engine::mem::rd32 helper (src/core/mem_helper.h),
-// which reads through the global arena base; no host pointer enters the guest
-// value domain and module 07's fault bridge is not wired yet. The generator
+// generate_v2_memory_function. The generated host signature is base-first:
+// u32 lift_fn_<module>_<ea>(const std::uint8_t* base, u32 a0, u32 a1); the
+// base is a host pointer supplied by the caller (not a guest parameter). The
+// base is not a guest parameter and does not enter the guest value domain.
+// General guest memory reads are lowered to the probe-only unchecked
+// age::engine::mem::rd32(base, ea) helper (src/core/mem_helper.h), which has
+// no global base and is not wired to module 07's fault bridge yet. The generator
 // verifies the actual target body and the address-taken/call-site evidence
 // bytes from the asset with rva_to_file_offset (no pin/manifest/asset
 // validation is added) and writes only v2_mem_leaf.h/v2_mem_leaf.cpp under the
@@ -235,10 +238,12 @@ std::string make_input_comment(const age::engine::loader::PeImage& image,
             ").\n";
     text += "// Semantics: u32 (**a1 - **a2); flags are not consumed.\n";
     text += "// Probe-only V2 memory simple-frame leaf: standard EBP frame, "
-            "two stack arguments read at [ebp+8]/[ebp+0Ch], host u32 "
-            "parameters, no guest stack; read-only 32-bit general guest memory "
-            "reads lowered to age::engine::mem::rd32 (helper reads through the "
-            "global arena base; no host pointer in the guest value domain); no "
+            "two stack arguments read at [ebp+8]/[ebp+0Ch], base-first host "
+            "ABI (const std::uint8_t* base, then host u32 parameters; base is "
+            "a host pointer, not a guest parameter), no guest stack; read-only "
+            "32-bit general guest memory reads lowered to "
+            "age::engine::mem::rd32(base, ea) (caller-cached arena base; no "
+            "global base; no host pointer in the guest value domain); no "
             "memory writes/branches/calls/div/FP/SSE/lock/rep/segment/EH; no "
             "05 FramePlan/alloca/local-address-taken; not a complete 03 "
             "S2/S3.\n";
@@ -256,11 +261,12 @@ std::string make_input_comment(const age::engine::loader::PeImage& image,
             "Return I32/{EAX}, Cleanup Caller/ret_imm 0, this_unused, writes "
             "EAX/ECX/EDX; code range [" + hex32(range.begin) + ", " +
             hex32(range.end) + ").\n";
-    text += "// Memory-read lowering: age::engine::mem::rd32 from "
+    text += "// Memory-read lowering: age::engine::mem::rd32(base, ea) from "
             "core/mem_helper.h (probe-only unchecked helper; no page-state/"
             "protection check, no FaultRecord/fault bridge; module 07 is not "
-            "wired yet). The host binds the helper's global base to the 04 "
-            "Arena before calling the generated function.\n";
+            "wired yet). The host caches the 04 Arena base in a local pointer "
+            "and passes it as the first argument of the generated function; "
+            "there is no global base and the call site does not reload one.\n";
     return text;
 }
 

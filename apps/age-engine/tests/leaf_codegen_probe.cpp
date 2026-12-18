@@ -241,10 +241,11 @@ void test_basic_value_chain() {
                   {0xB8, 0x07, 0x00, 0x00, 0x00, 0x83, 0xC0, 0x08, 0xC3}, kEa);
 
     CHECK(result.symbol == "age::engine::generated::lift_fn_3_00401000");
-    CHECK(result.declaration == "u32 lift_fn_3_00401000();");
+    CHECK(result.declaration ==
+          "u32 lift_fn_3_00401000(const std::uint8_t* base);");
     const std::string expected =
         "// guest fn 0x00401000\n"
-        "u32 lift_fn_3_00401000() {\n"
+        "u32 lift_fn_3_00401000(const std::uint8_t* base) {\n"
         "    const u32 v0 = 0x00000007u;\n"
         "    const u32 v1 = (v0 + 0x00000008u);\n"
         "    return v1;\n"
@@ -252,14 +253,22 @@ void test_basic_value_chain() {
     CHECK(result.definition == expected);
 
     // Lexical invariants of the emitted snippets: no mutable guest register
-    // file, no host path, no includes, no std::/RTTI, no time/random data.
+    // file, no host path, no includes, no RTTI/other std:: use (the base
+    // pointer's std::uint8_t element type is the only allowed std:: token),
+    // no global base, no time/random data.
     const std::string all = result.declaration + "\n" + result.definition;
     for (const char* forbidden :
-         {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi", "std::",
-          "include", "#", "/Users", "/home", "C:\\", "time", "rand",
-          "clock"}) {
+         {"eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi",
+          "std::string", "std::vector", "std::memcpy", "std::abort",
+          "g_base", "set_base", "include", "#", "/Users", "/home", "C:\\",
+          "time", "rand", "clock"}) {
         CHECK(all.find(forbidden) == std::string::npos);
     }
+    // Base-first host ABI: the base pointer is the first host parameter and
+    // the generated body never reads a global base.
+    CHECK(all.find("(const std::uint8_t* base") != std::string::npos);
+    CHECK(all.find("g_base") == std::string::npos);
+    CHECK(all.find("set_base") == std::string::npos);
     // Function body is straight-line SSA: every value is a `const u32 vN`
     // local assigned exactly once; there is no assignment to a register name.
     CHECK(result.definition.find("const u32 v0 = 0x00000007u;") !=
@@ -290,8 +299,10 @@ void test_symbol_from_ea_only() {
         expect_ok("symbol from EA", entry,
                   {0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3}, ea);
     CHECK(result.symbol == "age::engine::generated::lift_fn_1_00401abc");
-    CHECK(result.declaration == "u32 lift_fn_1_00401abc();");
-    CHECK(result.definition.find("u32 lift_fn_1_00401abc() {") !=
+    CHECK(result.declaration ==
+          "u32 lift_fn_1_00401abc(const std::uint8_t* base);");
+    CHECK(result.definition.find(
+              "u32 lift_fn_1_00401abc(const std::uint8_t* base) {") !=
           std::string::npos);
     CHECK(result.definition.find("// guest fn 0x00401abc") !=
           std::string::npos);
@@ -313,7 +324,7 @@ void test_structural_skips() {
                       kEa);
         const std::string expected =
             "// guest fn 0x00401000\n"
-            "u32 lift_fn_3_00401000() {\n"
+            "u32 lift_fn_3_00401000(const std::uint8_t* base) {\n"
             "    const u32 v0 = 0x00000007u;\n"
             "    return v0;\n"
             "}";
@@ -367,7 +378,7 @@ void test_ecx_edx_allowed_and_ssa() {
                   kEa);
     const std::string expected =
         "// guest fn 0x00401000\n"
-        "u32 lift_fn_3_00401000() {\n"
+        "u32 lift_fn_3_00401000(const std::uint8_t* base) {\n"
         "    const u32 v0 = 0x00000005u;\n"
         "    const u32 v1 = 0x00000003u;\n"
         "    const u32 v2 = v0;\n"
@@ -388,7 +399,7 @@ void test_all_arithmetic_ops() {
                   kEa);
     const std::string expected =
         "// guest fn 0x00401000\n"
-        "u32 lift_fn_3_00401000() {\n"
+        "u32 lift_fn_3_00401000(const std::uint8_t* base) {\n"
         "    const u32 v0 = 0x00000020u;\n"
         "    const u32 v1 = (v0 - 0x00000001u);\n"
         "    const u32 v2 = (v1 & 0x0000000fu);\n"
@@ -410,7 +421,7 @@ void test_immediate_sign_extension_and_wrap() {
                       kEa);
         const std::string expected =
             "// guest fn 0x00401000\n"
-            "u32 lift_fn_3_00401000() {\n"
+            "u32 lift_fn_3_00401000(const std::uint8_t* base) {\n"
             "    const u32 v0 = 0xffffffffu;\n"
             "    const u32 v1 = (v0 + 0x00000001u);\n"
             "    return v1;\n"
@@ -427,7 +438,7 @@ void test_immediate_sign_extension_and_wrap() {
                       kEa);
         const std::string expected =
             "// guest fn 0x00401000\n"
-            "u32 lift_fn_3_00401000() {\n"
+            "u32 lift_fn_3_00401000(const std::uint8_t* base) {\n"
             "    const u32 v0 = 0x00000000u;\n"
             "    const u32 v1 = (v0 + 0xfffffff0u);\n"
             "    return v1;\n"
@@ -446,7 +457,7 @@ void test_zeroing_idioms() {
             expect_ok("xor eax,eax; ret", entry, {0x31, 0xC0, 0xC3}, kEa);
         const std::string expected =
             "// guest fn 0x00401000\n"
-            "u32 lift_fn_3_00401000() {\n"
+            "u32 lift_fn_3_00401000(const std::uint8_t* base) {\n"
             "    const u32 v0 = 0u;\n"
             "    return v0;\n"
             "}";
@@ -459,7 +470,7 @@ void test_zeroing_idioms() {
             expect_ok("sub eax,eax; ret", entry, {0x29, 0xC0, 0xC3}, kEa);
         const std::string expected =
             "// guest fn 0x00401000\n"
-            "u32 lift_fn_3_00401000() {\n"
+            "u32 lift_fn_3_00401000(const std::uint8_t* base) {\n"
             "    const u32 v0 = 0u;\n"
             "    return v0;\n"
             "}";
@@ -475,7 +486,7 @@ void test_zeroing_idioms() {
                       kEa);
         const std::string expected =
             "// guest fn 0x00401000\n"
-            "u32 lift_fn_3_00401000() {\n"
+            "u32 lift_fn_3_00401000(const std::uint8_t* base) {\n"
             "    const u32 v0 = 0x00000001u;\n"
             "    const u32 v1 = 0u;\n"
             "    const u32 v2 = v1;\n"
@@ -1246,7 +1257,8 @@ void test_v2_simple_frame_codegen() {
         0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x83, 0xC0, 0xA0, 0x33,
         0xD2, 0xF7, 0x75, 0x0C, 0x5D, 0xC3};
 
-    // Positive: the real target's sequence with two host u32 parameters and
+    // Positive: the real target's sequence with a base-first host signature
+    // (base + two host u32 guest parameters) and
     // the div helper. No guest stack/register is emitted.
     {
         const abi::FunctionEntry entry = make_entry(kEa, 16, v2_abi());
@@ -1254,11 +1266,11 @@ void test_v2_simple_frame_codegen() {
             expect_ok_v2("V2 target sequence", entry, target, kEa);
         CHECK(result.symbol == "age::engine::generated::lift_fn_3_00401000");
         CHECK(result.declaration ==
-              "u32 lift_fn_3_00401000(u32 a0, u32 a1);");
+              "u32 lift_fn_3_00401000(const std::uint8_t* base, u32 a0, u32 a1);");
         const std::string expected =
             "// guest fn 0x00401000 (probe-only V2 simple-frame leaf; host "
             "params from stack args; no guest stack)\n"
-            "u32 lift_fn_3_00401000(u32 a0, u32 a1) {\n"
+            "u32 lift_fn_3_00401000(const std::uint8_t* base, u32 a0, u32 a1) {\n"
             "    const u32 v0 = a0;\n"
             "    const u32 v1 = (v0 + 0xffffffa0u);\n"
             "    const u32 v2 = 0u;\n"
@@ -1431,18 +1443,18 @@ void test_v2_memory_codegen() {
                                 kEa);
         CHECK(result.symbol == "age::engine::generated::lift_fn_3_00401000");
         CHECK(result.declaration ==
-              "u32 lift_fn_3_00401000(u32 a0, u32 a1);");
+              "u32 lift_fn_3_00401000(const std::uint8_t* base, u32 a0, u32 a1);");
         const std::string expected =
             "// guest fn 0x00401000 (probe-only V2 memory simple-frame leaf; "
             "host params from stack args; guest memory reads via "
             "age::engine::mem::rd32; no guest stack)\n"
-            "u32 lift_fn_3_00401000(u32 a0, u32 a1) {\n"
+            "u32 lift_fn_3_00401000(const std::uint8_t* base, u32 a0, u32 a1) {\n"
             "    const u32 v0 = a0;\n"
-            "    const u32 v1 = age::engine::mem::rd32(v0);\n"
+            "    const u32 v1 = age::engine::mem::rd32(base, v0);\n"
             "    const u32 v2 = a1;\n"
-            "    const u32 v3 = age::engine::mem::rd32(v2);\n"
-            "    const u32 v4 = age::engine::mem::rd32(v1);\n"
-            "    const u32 v5 = age::engine::mem::rd32(v3);\n"
+            "    const u32 v3 = age::engine::mem::rd32(base, v2);\n"
+            "    const u32 v4 = age::engine::mem::rd32(base, v1);\n"
+            "    const u32 v5 = age::engine::mem::rd32(base, v3);\n"
             "    const u32 v6 = (v4 - v5);\n"
             "    const u32 v7 = v6;\n"
             "    return v7;\n"
@@ -1454,7 +1466,7 @@ void test_v2_memory_codegen() {
               std::string::npos);
         CHECK(result.definition.find("memcpy") == std::string::npos);
         CHECK(result.definition.find("flags") == std::string::npos);
-        CHECK(result.definition.find("age::engine::mem::rd32(") !=
+        CHECK(result.definition.find("age::engine::mem::rd32(base, ") !=
               std::string::npos);
 
         // Determinism.
@@ -1481,10 +1493,10 @@ void test_v2_memory_codegen() {
             "// guest fn 0x00401000 (probe-only V2 memory simple-frame leaf; "
             "host params from stack args; guest memory reads via "
             "age::engine::mem::rd32; no guest stack)\n"
-            "u32 lift_fn_3_00401000(u32 a0, u32 a1) {\n"
+            "u32 lift_fn_3_00401000(const std::uint8_t* base, u32 a0, u32 a1) {\n"
             "    const u32 v0 = a0;\n"
             "    const u32 v1 = (v0 + 0x00000004u);\n"
-            "    const u32 v2 = age::engine::mem::rd32(v1);\n"
+            "    const u32 v2 = age::engine::mem::rd32(base, v1);\n"
             "    return v2;\n"
             "}";
         CHECK(result.definition == expected);
@@ -1508,10 +1520,10 @@ void test_v2_memory_codegen() {
             {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x2B,
              0x48, 0x04, 0x8B, 0xC1, 0x5D, 0xC3},
             kEa);
-        CHECK(result.definition.find("age::engine::mem::rd32(") !=
+        CHECK(result.definition.find("age::engine::mem::rd32(base, ") !=
               std::string::npos);
         CHECK(result.definition.find(
-                  "const u32 v3 = age::engine::mem::rd32(v2);") !=
+                  "const u32 v3 = age::engine::mem::rd32(base, v2);") !=
               std::string::npos);
         CHECK(result.definition.find("const u32 v4 = (v1 - v3);") !=
               std::string::npos);
@@ -1520,7 +1532,8 @@ void test_v2_memory_codegen() {
     // Positive: the real getter target 0x4D7090 sequence (synthetic EA):
     // push ebp; mov ebp,esp; mov eax,[ebp+8]; mov ecx,[eax];
     // movzx eax, byte ptr [ecx+4]; pop ebp; ret
-    // One host u32 parameter; the 32-bit read uses rd32 and the movzx byte
+    // Base first plus one host u32 guest parameter; the 32-bit read uses rd32
+    // and the movzx byte
     // read uses rd8 with an explicit u32 zero extension.
     {
         const abi::FunctionEntry entry =
@@ -1532,25 +1545,25 @@ void test_v2_memory_codegen() {
             kEa);
         CHECK(result.symbol == "age::engine::generated::lift_fn_3_00401000");
         CHECK(result.declaration ==
-              "u32 lift_fn_3_00401000(u32 a0);");
+              "u32 lift_fn_3_00401000(const std::uint8_t* base, u32 a0);");
         const std::string expected =
             "// guest fn 0x00401000 (probe-only V2 memory simple-frame leaf; "
             "host params from stack args; guest memory reads via "
             "age::engine::mem::rd32/rd8; no guest stack)\n"
-            "u32 lift_fn_3_00401000(u32 a0) {\n"
+            "u32 lift_fn_3_00401000(const std::uint8_t* base, u32 a0) {\n"
             "    const u32 v0 = a0;\n"
-            "    const u32 v1 = age::engine::mem::rd32(v0);\n"
+            "    const u32 v1 = age::engine::mem::rd32(base, v0);\n"
             "    const u32 v2 = (v1 + 0x00000004u);\n"
-            "    const u32 v3 = static_cast<u32>(age::engine::mem::rd8(v2));\n"
+            "    const u32 v3 = static_cast<u32>(age::engine::mem::rd8(base, v2));\n"
             "    return v3;\n"
             "}";
         CHECK(result.definition == expected);
         CHECK(result.definition.find("ebp") == std::string::npos);
         CHECK(result.definition.find("esp") == std::string::npos);
         CHECK(result.definition.find("a1") == std::string::npos);
-        CHECK(result.definition.find("age::engine::mem::rd8(") !=
+        CHECK(result.definition.find("age::engine::mem::rd8(base, ") !=
               std::string::npos);
-        CHECK(result.definition.find("age::engine::mem::rd32(") !=
+        CHECK(result.definition.find("age::engine::mem::rd32(base, ") !=
               std::string::npos);
         CHECK(result.definition.find("flags") == std::string::npos);
 
@@ -1582,9 +1595,9 @@ void test_v2_memory_codegen() {
             "// guest fn 0x00401000 (probe-only V2 memory simple-frame leaf; "
             "host params from stack args; guest memory reads via "
             "age::engine::mem::rd8; no guest stack)\n"
-            "u32 lift_fn_3_00401000(u32 a0) {\n"
+            "u32 lift_fn_3_00401000(const std::uint8_t* base, u32 a0) {\n"
             "    const u32 v0 = a0;\n"
-            "    const u32 v1 = static_cast<u32>(age::engine::mem::rd8(v0));\n"
+            "    const u32 v1 = static_cast<u32>(age::engine::mem::rd8(base, v0));\n"
             "    return v1;\n"
             "}";
         CHECK(result.definition == expected);

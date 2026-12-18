@@ -27,10 +27,14 @@
 // allocation is not implemented.
 //
 // Pipeline: 03 analyze_v3_cfg_facts -> 02 infer_v3_cfg_abi_from_facts ->
-// FunctionTable -> 03 generate_v3_cfg_function. General 32-bit/8-bit guest
-// memory reads are lowered to the probe-only unchecked age::engine::mem::
-// rd32/rd8 helper (src/core/mem_helper.h); no host pointer enters the guest
-// value domain and module 07's fault bridge is not wired. The generator
+// FunctionTable -> 03 generate_v3_cfg_function. The generated host signature
+// is base-first: u32 lift_fn_<module>_<ea>(const std::uint8_t* base, u32 a0,
+// u32 a1, u32 a2); the base is a host pointer supplied by the caller (not a
+// guest parameter) and does not enter the guest value domain. General
+// 32-bit/8-bit guest memory reads are lowered to the probe-only unchecked
+// age::engine::mem::rd32(base, ea)/rd8(base, ea) helper
+// (src/core/mem_helper.h), which has no global base and is not wired to
+// module 07's fault bridge. The generator
 // writes only v3_compare_leaf.h/v3_compare_leaf.cpp under the supplied output
 // directory (out/gen/v3_compare). It never uses the old emulator/AOT semantics
 // or an old .lst as an oracle.
@@ -236,15 +240,17 @@ std::string make_input_comment(const age::engine::loader::PeImage& image,
     text += "// Semantics: length-limited signed comparison; equal -> 0, not "
             "equal -> (diff >> 31) | 1 (1 or -1).\n";
     text += "// Probe-only V3 CFG leaf: standard EBP frame, three stack "
-            "arguments [ebp+8]/[ebp+0Ch]/[ebp+10h], host u32 parameters, no "
-            "guest stack; callee-saved push esi/edi and pop edi/esi modeled "
-            "as function-local save/restore (no guest stack); read-only "
-            "32-bit/8-bit guest memory reads lowered to "
-            "age::engine::mem::rd32/rd8 (unchecked helper through the global "
-            "arena base); cmp/test/add/sub/and/or/xor/sar, jcc with CF/ZF, a "
-            "loop and two normal returns. No calls, memory writes, "
-            "locals/LEA/address-taking, FP/SSE/MMX, lock/rep/segment, EH; no "
-            "05 FramePlan/alloca; not a complete 03 S3.\n";
+            "arguments [ebp+8]/[ebp+0Ch]/[ebp+10h], base-first host ABI (const "
+            "std::uint8_t* base, then host u32 parameters; base is a host "
+            "pointer, not a guest parameter), no guest stack; callee-saved "
+            "push esi/edi and pop edi/esi modeled as function-local save/"
+            "restore (no guest stack); read-only 32-bit/8-bit guest memory "
+            "reads lowered to age::engine::mem::rd32(base, ea)/rd8(base, ea) "
+            "(unchecked helper with the caller-supplied base; no global base); "
+            "cmp/test/add/sub/and/or/xor/sar, jcc with CF/ZF, a loop and two "
+            "normal returns. No calls, memory writes, locals/LEA/"
+            "address-taking, FP/SSE/MMX, lock/rep/segment, EH; no 05 "
+            "FramePlan/alloca; not a complete 03 S3.\n";
     text += "// Two normal returns:";
     for (const age::engine::codegen::NormalReturn& ret : facts.normal_returns) {
         text += " " + hex32(ret.ea);
@@ -283,11 +289,13 @@ std::string make_input_comment(const age::engine::loader::PeImage& image,
             "Return I32/{EAX}, Cleanup Caller/ret_imm 0/normal_ret_count 2, "
             "this_unused, writes EAX/ECX/EDX; code range [" +
             hex32(range.begin) + ", " + hex32(range.end) + ").\n";
-    text += "// Memory-read lowering: age::engine::mem::rd32/rd8 from "
-            "core/mem_helper.h (probe-only unchecked helper; no page-state/"
-            "protection check, no FaultRecord/fault bridge; module 07 is not "
-            "wired). The host binds the helper's global base to the 04 Arena "
-            "before calling the generated function.\n";
+    text += "// Memory-read lowering: age::engine::mem::rd32(base, ea)/rd8("
+            "base, ea) from core/mem_helper.h (probe-only unchecked helper; "
+            "no page-state/protection check, no FaultRecord/fault bridge; "
+            "module 07 is not wired). The host caches the 04 Arena base in a "
+            "local pointer and passes it as the first argument of the "
+            "generated function; there is no global base and the call site "
+            "does not reload one.\n";
     return text;
 }
 

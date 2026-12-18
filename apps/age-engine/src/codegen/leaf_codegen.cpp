@@ -467,7 +467,8 @@ bool generate_leaf_function(const FunctionEntry& entry,
     const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
                                 "_" + format_ea(entry.ea).substr(2);
     const std::string symbol = "age::engine::generated::" + fn_name;
-    const std::string declaration = "u32 " + fn_name + "();";
+    const std::string declaration =
+        "u32 " + fn_name + "(const std::uint8_t* base);";
 
     if (code.empty()) {
         // Empty guest code is a decode failure (EmptyInput); produce the same
@@ -612,7 +613,8 @@ bool generate_leaf_function(const FunctionEntry& entry,
 
             std::string definition;
             definition += "// guest fn " + format_ea(entry.ea) + "\n";
-            definition += "u32 " + fn_name + "() {\n";
+            definition += "u32 " + fn_name +
+                          "(const std::uint8_t* base) {\n";
             for (const std::string& line : body_lines) {
                 definition += line;
                 definition += "\n";
@@ -809,12 +811,14 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
     const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
                                 "_" + format_ea(entry.ea).substr(2);
     const std::string symbol = "age::engine::generated::" + fn_name;
-    std::string signature = "u32 " + fn_name + "(";
+    // Every generated guest function has the host ABI base first (a host
+    // pointer, not a guest parameter), then the guest ABI parameters. The
+    // base is not counted in GuestAbi and does not change guest order/value/
+    // cleanup.
+    std::string signature =
+        "u32 " + fn_name + "(const std::uint8_t* base";
     for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
-        if (i != 0) {
-            signature += ", ";
-        }
-        signature += "u32 a" + std::to_string(i);
+        signature += ", u32 a" + std::to_string(i);
     }
     signature += ")";
     const std::string declaration = signature + ";";
@@ -1120,7 +1124,7 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
                                       format_u32_literal(disp) + ")");
             }
             *value_out =
-                emit_value("age::engine::mem::rd32(" + ea_value + ")");
+                emit_value("age::engine::mem::rd32(base, " + ea_value + ")");
             used_rd32 = true;
             return true;
         };
@@ -1148,7 +1152,8 @@ bool generate_v2_impl(const FunctionEntry& entry, std::span<const u8> code,
                                       format_u32_literal(disp) + ")");
             }
             *value_out = emit_value(
-                "static_cast<u32>(age::engine::mem::rd8(" + ea_value + "))");
+                "static_cast<u32>(age::engine::mem::rd8(base, " +
+                ea_value + "))");
             used_rd8 = true;
             return true;
         };
@@ -1694,8 +1699,11 @@ bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
     const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
                                 "_" + format_ea(entry.ea).substr(2);
     const std::string symbol = "age::engine::generated::" + fn_name;
+    // Base-first host ABI: base is a host pointer argument, not a guest
+    // parameter; guest a0/a1/a2 follow.
     const std::string signature =
-        "u32 " + fn_name + "(u32 a0, u32 a1, u32 a2)";
+        "u32 " + fn_name +
+        "(const std::uint8_t* base, u32 a0, u32 a1, u32 a2)";
     const std::string declaration = signature + ";";
 
     auto reg_name = [](u8 index) -> std::string {
@@ -1757,11 +1765,11 @@ bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
         if (mem.mem.has_disp) {
             disp = static_cast<u32>(static_cast<std::int32_t>(mem.mem.disp));
         }
-        const std::string base = reg_name(mem.mem.base.index);
+        const std::string base_reg = reg_name(mem.mem.base.index);
         if (disp == 0u) {
-            return base;
+            return base_reg;
         }
-        return "(" + base + " + " + format_u32_literal(disp) + ")";
+        return "(" + base_reg + " + " + format_u32_literal(disp) + ")";
     };
 
     bool saw_error = false;
@@ -1791,7 +1799,7 @@ bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
         if (src.kind == OperandKind::Mem &&
             v2_memory_read_operand(src, nullptr)) {
             *value_out = new_temp(
-                "age::engine::mem::rd32(" + ea_expression(src) + ")");
+                "age::engine::mem::rd32(base, " + ea_expression(src) + ")");
             return true;
         }
         fail_insn(insn_entry, kDiagCodeFormUnsupported, "v3_source",
@@ -1910,7 +1918,7 @@ bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
                 } else if (src.kind == OperandKind::Mem &&
                            v2_memory_read_operand(src, nullptr)) {
                     append_line(reg_name(dst.reg.index) +
-                                " = age::engine::mem::rd32(" +
+                                " = age::engine::mem::rd32(base, " +
                                 ea_expression(src) + ");");
                 } else if (src.kind == OperandKind::Reg) {
                     append_line(reg_name(dst.reg.index) + " = " +
@@ -1931,7 +1939,7 @@ bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
                 const Operand& dst = insn.operands[0];
                 const Operand& src = insn.operands[1];
                 append_line(reg_name(dst.reg.index) +
-                            " = static_cast<u32>(age::engine::mem::rd8(" +
+                            " = static_cast<u32>(age::engine::mem::rd8(base, " +
                             ea_expression(src) + "));");
                 continue;
             }

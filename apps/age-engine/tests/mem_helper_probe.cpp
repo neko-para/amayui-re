@@ -1,12 +1,14 @@
 // Module 04 S5 minimal mem helper probe: the probe-only unchecked
-// age::engine::mem::rd8/rd32 helpers and the global arena-base binding.
+// age::engine::mem::rd8/rd32 helpers with the base passed as the first
+// argument (no global base binding).
 //
 // This checks only the minimal 04 S5 increment used by V2 memory codegen:
-// Arena::init -> fixed reserve/commit of guest pages -> set_base ->
-// mem::rd8/rd32. Expected values are hand-written (x86 little-endian 8/32-bit
-// loads) and come from the Intel SDM and src/core/mem_helper.h, never from
-// the old emulator/AOT or a .lst. The helpers are intentionally unchecked:
-// this probe does not test fault/page-state behavior (module 07 is later).
+// Arena::init -> fixed reserve/commit of guest pages -> cache the arena base
+// in a local pointer -> mem::rd8(base, ea)/rd32(base, ea). Expected values
+// are hand-written (x86 little-endian 8/32-bit loads) and come from the Intel
+// SDM and src/core/mem_helper.h, never from the old emulator/AOT or a .lst.
+// The helpers are intentionally unchecked: this probe does not test fault/
+// page-state behavior (module 07 is later).
 
 #include "core/mem_helper.h"
 #include "memory/arena.h"
@@ -106,75 +108,78 @@ int main() {
         return 1;
     }
 
-    mem::set_base(reinterpret_cast<std::uint8_t*>(arena.base()));
+    // Cache the arena base locally (host pointer, not a guest value) and pass
+    // it as the first argument to every helper.
+    const std::uint8_t* base =
+        reinterpret_cast<const std::uint8_t*>(arena.base());
 
     // Guest address zero value.
     write_u32(&arena, kLowBase, 0u);
-    CHECK(mem::rd32(kLowBase) == 0u);
+    CHECK(mem::rd32(base, kLowBase) == 0u);
 
     // Aligned load.
     write_u32(&arena, kLowBase + 0x10u, 0x11223344u);
-    CHECK(mem::rd32(kLowBase + 0x10u) == 0x11223344u);
+    CHECK(mem::rd32(base, kLowBase + 0x10u) == 0x11223344u);
 
     // Large (high-bit-set) value.
     write_u32(&arena, kLowBase + 0x20u, 0x89ABCDEFu);
-    CHECK(mem::rd32(kLowBase + 0x20u) == 0x89ABCDEFu);
+    CHECK(mem::rd32(base, kLowBase + 0x20u) == 0x89ABCDEFu);
 
     // Unaligned guest load: the 32-bit little-endian value from bytes
     // 01 02 03 04 is 0x04030201 (memcpy avoids host alignment UB).
     const unsigned char kUnalignedBytes[4] = {0x01, 0x02, 0x03, 0x04};
     write_bytes(&arena, kLowBase + 0x23u, kUnalignedBytes,
                 sizeof(kUnalignedBytes));
-    CHECK(mem::rd32(kLowBase + 0x23u) == 0x04030201u);
+    CHECK(mem::rd32(base, kLowBase + 0x23u) == 0x04030201u);
 
     // Page/region boundary: the last 4 bytes of the low region.
     write_u32(&arena, kLowBase + static_cast<u32>(kLowSize) - 4u,
               0xDEADBEEFu);
-    CHECK(mem::rd32(kLowBase + static_cast<u32>(kLowSize) - 4u) ==
+    CHECK(mem::rd32(base, kLowBase + static_cast<u32>(kLowSize) - 4u) ==
           0xDEADBEEFu);
 
     // Large guest EA boundary: the last 4 bytes below the user limit
     // 0x80000000 (base + zero-extended EA must not truncate/wrap).
     write_u32(&arena, kHighBase + static_cast<u32>(kHighSize) - 4u,
               0xCAFEBABEu);
-    CHECK(mem::rd32(kHighBase + static_cast<u32>(kHighSize) - 4u) ==
+    CHECK(mem::rd32(base, kHighBase + static_cast<u32>(kHighSize) - 4u) ==
           0xCAFEBABEu);
 
     // rd8: zero byte, aligned byte, high-bit byte and adjacent bytes. The
     // high-bit byte 0x80 must come back as the u8 0x80 (zero-extended, not
     // sign-extended to 0xFFFFFF80).
     write_bytes(&arena, kLowBase + 0x30u, kZeroBytes, sizeof(kZeroBytes));
-    CHECK(mem::rd8(kLowBase + 0x30u) == 0u);
+    CHECK(mem::rd8(base, kLowBase + 0x30u) == 0u);
     write_bytes(&arena, kLowBase + 0x31u, kAlignedByte, sizeof(kAlignedByte));
-    CHECK(mem::rd8(kLowBase + 0x31u) == 0xABu);
+    CHECK(mem::rd8(base, kLowBase + 0x31u) == 0xABu);
     write_bytes(&arena, kLowBase + 0x32u, kHighBitByte, sizeof(kHighBitByte));
-    CHECK(mem::rd8(kLowBase + 0x32u) == 0x80u);
+    CHECK(mem::rd8(base, kLowBase + 0x32u) == 0x80u);
     write_bytes(&arena, kLowBase + 0x40u, kAdjacentBytes,
                 sizeof(kAdjacentBytes));
-    CHECK(mem::rd8(kLowBase + 0x40u) == 0x01u);
-    CHECK(mem::rd8(kLowBase + 0x41u) == 0x02u);
-    CHECK(mem::rd8(kLowBase + 0x42u) == 0x80u);
-    CHECK(mem::rd8(kLowBase + 0x43u) == 0x04u);
+    CHECK(mem::rd8(base, kLowBase + 0x40u) == 0x01u);
+    CHECK(mem::rd8(base, kLowBase + 0x41u) == 0x02u);
+    CHECK(mem::rd8(base, kLowBase + 0x42u) == 0x80u);
+    CHECK(mem::rd8(base, kLowBase + 0x43u) == 0x04u);
 
     // rd8 boundary: the last byte of the low region and the last byte below
     // the user limit 0x80000000.
     write_bytes(&arena, kLowBase + static_cast<u32>(kLowSize) - 1u,
                 kLastByte, sizeof(kLastByte));
-    CHECK(mem::rd8(kLowBase + static_cast<u32>(kLowSize) - 1u) == 0xFFu);
+    CHECK(mem::rd8(base, kLowBase + static_cast<u32>(kLowSize) - 1u) == 0xFFu);
     write_bytes(&arena, kHighBase + static_cast<u32>(kHighSize) - 1u,
                 kLastByte, sizeof(kLastByte));
-    CHECK(mem::rd8(kHighBase + static_cast<u32>(kHighSize) - 1u) == 0xFFu);
+    CHECK(mem::rd8(base, kHighBase + static_cast<u32>(kHighSize) - 1u) == 0xFFu);
 
     // The helper's host mapping is base + zero-extended guest EA, matching
     // Arena::host for the same EA.
-    CHECK(mem::host(kLowBase + 0x10u) == arena.host(kLowBase + 0x10u));
-    CHECK(mem::host(kHighBase + static_cast<u32>(kHighSize) - 4u) ==
+    CHECK(mem::host(base, kLowBase + 0x10u) == arena.host(kLowBase + 0x10u));
+    CHECK(mem::host(base, kHighBase + static_cast<u32>(kHighSize) - 4u) ==
           arena.host(kHighBase + static_cast<u32>(kHighSize) - 4u));
 
     std::printf(
         "mem helper probe: %d checks, %d failures (rd8 zero/aligned/high-bit/"
         "adjacent/page+user-limit boundary; rd32 zero/aligned/unaligned/large/"
-        "page+user-limit boundary; base=0x%llx)\n",
+        "page+user-limit boundary; base-first helper; base=0x%llx)\n",
         g_checks, g_failures,
         static_cast<unsigned long long>(arena.base()));
     return g_failures == 0 ? 0 : 1;

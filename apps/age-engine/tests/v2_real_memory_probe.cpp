@@ -19,14 +19,17 @@
 // from the old emulator/AOT or an old .lst oracle.
 //
 // This probe initializes the 04 Arena, reserves/commits real guest pages,
-// binds the probe-only mem helper's global base to the arena, writes the
-// two-level pointer data through Arena::host (host test setup only), and then
-// calls the generated function. The generated code reads guest memory only
-// through age::engine::mem::rd32 (src/core/mem_helper.h), never through a host
-// pointer. The probe links age_engine_core for the Arena; it does not link
-// age_engine_gen or Zydis. The helper is the unchecked minimal 04 S5
-// increment: no page-state/protection check and no module 07 fault bridge.
-// Only normal (mapped) reads are exercised. Windows is not run here.
+// caches the arena base in a local pointer, writes the two-level pointer data
+// through Arena::host (host test setup only), and then calls the generated
+// function as lift_fn_1_004e4bd0(base, a1, a2): the base is the first host
+// argument (not a guest parameter), while a1/a2 stay the guest stack
+// arguments. The generated code reads guest memory only through
+// age::engine::mem::rd32(base, ea) (src/core/mem_helper.h); it never loads a
+// global base and never uses a host pointer in the guest value domain. The
+// probe links age_engine_core for the Arena; it does not link age_engine_gen
+// or Zydis. The helper is the unchecked minimal 04 S5 increment: no
+// page-state/protection check and no module 07 fault bridge. Only normal
+// (mapped) reads are exercised. Windows is not run here.
 
 #include <cstdint>
 #include <cstdio>
@@ -102,10 +105,12 @@ int main() {
         return 1;
     }
 
-    // Bind the generated code's memory helper to the 04 Arena. Guest EAs are
-    // 32-bit values in the guest domain; the helper converts them at the
-    // read site.
-    mem::set_base(reinterpret_cast<std::uint8_t*>(arena.base()));
+    // Cache the 04 Arena base locally and pass it as the first host argument
+    // of the generated function (not a guest parameter; not reloaded per
+    // call). Guest EAs are 32-bit values in the guest domain; the helper
+    // converts them with the supplied base at the read site.
+    const std::uint8_t* base =
+        reinterpret_cast<const std::uint8_t*>(arena.base());
 
     // Guest memory layout inside the committed page:
     //   0x00100010 -> 0x00100030 (x1), 0x00100014 -> 0x00100034 (y1)
@@ -128,15 +133,15 @@ int main() {
     write_u32(&arena, kGuestPage + 0x3Cu, 0x0u);
 
     const u32 result1 =
-        age::engine::generated::lift_fn_1_004e4bd0(a1_case1, a2_case1);
+        age::engine::generated::lift_fn_1_004e4bd0(base, a1_case1, a2_case1);
     // 0x10 - 0x20 = 0xFFFFFFF0 (u32 wrap / negative result).
-    expect_equal("lift_fn_1_004e4bd0(a1_case1, a2_case1)", result1,
+    expect_equal("lift_fn_1_004e4bd0(base, a1_case1, a2_case1)", result1,
                  0xFFFFFFF0u);
 
     const u32 result2 =
-        age::engine::generated::lift_fn_1_004e4bd0(a1_case2, a2_case2);
+        age::engine::generated::lift_fn_1_004e4bd0(base, a1_case2, a2_case2);
     // 0x89ABCDEF - 0 = 0x89ABCDEF (large value minus zero).
-    expect_equal("lift_fn_1_004e4bd0(a1_case2, a2_case2)", result2,
+    expect_equal("lift_fn_1_004e4bd0(base, a1_case2, a2_case2)", result2,
                  0x89ABCDEFu);
 
     if (g_failures != 0) {
@@ -145,7 +150,7 @@ int main() {
     std::printf(
         "v2_real_memory_probe: OK (real AGE bytes at EA 0x004e4bd0; "
         "probe-only V2 memory simple-frame leaf/root seed; general guest "
-        "memory reads via age::engine::mem::rd32; checked with a real 04 "
+        "memory reads via age::engine::mem::rd32(base, ea); checked with a real 04 "
         "Arena; not product function discovery)\n");
     return 0;
 }

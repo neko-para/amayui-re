@@ -4,7 +4,8 @@
 // Uses the real 0x401000 compare body as an embedded V3 closed-shape fixture,
 // plus small hand-assembled V3 fixtures for CF-only flags and an undefined
 // register read. Expected source-shape assertions are derived from the V3
-// codegen contract (labels, two returns, three host params, local guest
+// codegen contract (base-first host signature = base + three guest params,
+// labels, two returns, local guest
 // save/restore, mem helpers, flag liveness), not from old emulator/AOT
 // behavior. No game/saves/corpus input is read here.
 #include <array>
@@ -151,7 +152,8 @@ int main() {
     CHECK(result.symbol ==
           "age::engine::generated::lift_fn_1_00401000");
     CHECK(result.declaration ==
-          "u32 lift_fn_1_00401000(u32 a0, u32 a1, u32 a2);");
+          "u32 lift_fn_1_00401000(const std::uint8_t* base, u32 a0, u32 a1, "
+          "u32 a2);");
     CHECK(result.definition.find("L_00401000:") != std::string::npos);
     CHECK(result.definition.find("L_00401070:") != std::string::npos);
     CHECK(result.definition.find("saved_esi = r_esi;") != std::string::npos);
@@ -168,6 +170,17 @@ int main() {
     CHECK(result.definition.find("r_edi = saved_esi;") == std::string::npos);
     CHECK(result.definition.find("age::engine::mem::rd32(") != std::string::npos);
     CHECK(result.definition.find("age::engine::mem::rd8(") != std::string::npos);
+    // Base-first host ABI: base is the first host parameter and the body never
+    // reads a global base; every memory helper call passes that base first.
+    CHECK(result.definition.find(
+              "u32 lift_fn_1_00401000(const std::uint8_t* base, u32 a0, u32 "
+              "a1, u32 a2) {") != std::string::npos);
+    CHECK(result.definition.find("g_base") == std::string::npos);
+    CHECK(result.definition.find("set_base") == std::string::npos);
+    CHECK(result.definition.find("age::engine::mem::rd32(base, ") !=
+          std::string::npos);
+    CHECK(result.definition.find("age::engine::mem::rd8(base, ") !=
+          std::string::npos);
     CHECK(result.definition.find("r_ecx = a1;") != std::string::npos);
     CHECK(result.definition.find("r_edx = a0;") != std::string::npos);
     CHECK(result.definition.find("r_esi = a2;") != std::string::npos);
@@ -342,7 +355,8 @@ int main() {
         return 1;
     }
     std::printf(
-        "v3_cfg_codegen_probe: OK (V3 CFG codegen: 3 host params, labels, two "
+        "v3_cfg_codegen_probe: OK (V3 CFG codegen: base-first host signature "
+        "(base + 3 guest params), labels, two "
         "returns, local ESI/EDI save/restore, rd32/rd8 helpers, CF/ZF flag "
         "liveness, deterministic output, negative cases and no partial "
         "results)\n");
