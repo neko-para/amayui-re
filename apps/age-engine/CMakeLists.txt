@@ -127,6 +127,7 @@ add_library(age_engine_gen STATIC
     src/abi/abi_lowering.cpp
     src/analysis/function_discovery.cpp
     src/eh/eh_recognition.cpp
+    src/eh/eh_metadata.cpp
     src/codegen/ir.cpp
     src/codegen/decode.cpp
     src/codegen/classify.cpp
@@ -433,6 +434,21 @@ add_executable(age_engine_06_eh_recognition_probe
 )
 target_link_libraries(age_engine_06_eh_recognition_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_06_eh_recognition_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 06 C++ EH + SEH4 metadata parsing first slice (design 06 §8.4 E1/S0-1
+# precursor). Probe-only parse of FuncInfo/TryBlockMap/HandlerType/UnwindMap
+# for the accepted handler stubs from the recognition slice, plus separate
+# SEH4 frame counts and candidate owner links. No 02 ownership proof,
+# EhFunctionPlan/FunctionEntry/ABI/FunctionTable, Stage 0, lowering, runtime,
+# SEH4 scope parsing/T/E6 or product. Synthetic fixture always runs; the
+# asset-gated CTest adds the real-AGE reading. Old CTest names/gates unchanged.
+add_executable(age_engine_06_eh_metadata_probe
+    tests/eh_metadata_probe.cpp
+)
+target_link_libraries(age_engine_06_eh_metadata_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_06_eh_metadata_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1521,5 +1537,11 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # coverage lives in the same binary). Old CTest names/gates are unchanged.
     add_test(NAME age-engine-06-eh-recognition
              COMMAND $<TARGET_FILE:age_engine_06_eh_recognition_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}")
+    # Module 06 C++ EH + SEH4 metadata parsing first slice (asset-gated;
+    # synthetic coverage lives in the same binary). Old CTest names/gates are
+    # unchanged.
+    add_test(NAME age-engine-06-eh-metadata
+             COMMAND $<TARGET_FILE:age_engine_06_eh_metadata_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
 endif()
