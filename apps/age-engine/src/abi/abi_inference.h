@@ -246,6 +246,34 @@ bool infer_v2_write_abi_from_facts(const codegen::AbiFacts& facts,
                                    guest_ea function_ea, GuestAbi* out,
                                    Diagnostic* diagnostic);
 
+// Probe-only V2 write/read (stdcall copy) straight-line ABI inference (two I32
+// stack parameters, I32/EAX return, Callee cleanup with ret_imm_bytes 8), from
+// AbiFactsScope::V2WriteReadLeaf.
+//
+// Closed preconditions, all derived only from facts: standard EBP frame, no
+// entry live-ins (this_unused; no register parameters), no arg_address_taken,
+// no saved/restored callee-saved registers, exactly two plain 32-bit
+// read-before-write EBP stack-argument reads at [ebp+8] and [ebp+0Ch] (any
+// order, sorted by address into params at Stack(0/4)), exactly one 32-bit
+// memory read fact and one 32-bit memory write fact (they are body effects,
+// not parameters or return values), exactly one normal return with
+// ret_imm_bytes == 8 (the two I32 stack parameters occupy 8 bytes; a
+// mismatching ret_imm is rejected rather than guessed), and exit_writes
+// contains EAX and no callee-saved/other registers outside EAX/ECX/EDX. The
+// result is 2x I32 stack params, ArgAreaMode::Direct, this_unused=true, Return
+// I32/I32/{EAX}/32, Cleanup{owner=Callee, ret_imm_bytes=8, unique_ret=true,
+// normal_ret_count=1}, and writes copied from facts.exit_writes. This is guest
+// ABI/function-table metadata only: no guest stack operations are synthesized
+// (there is no 05 stack). Function name/EA/bytes never select the ABI
+// (function_ea is only the diagnostic identity and the reserved-0 check).
+// Diagnostics: phase="analyze", code="gen.abi_missing", form names the failed
+// precondition; on failure *out is untouched, on success *diagnostic is
+// untouched. This is probe-only, not product function discovery or general ABI
+// inference.
+bool infer_v2_write_read_abi_from_facts(const codegen::AbiFacts& facts,
+                                        guest_ea function_ea, GuestAbi* out,
+                                        Diagnostic* diagnostic);
+
 // Probe-only V3 CFG ABI inference (three I32 stack parameters, I32/EAX,
 // two normal returns), from AbiFactsScope::V3CfgLeaf.
 //

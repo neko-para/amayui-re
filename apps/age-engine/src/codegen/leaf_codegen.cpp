@@ -829,6 +829,123 @@ bool validate_v2_write_abi(const FunctionEntry& entry, Diagnostic* diagnostic) {
     return true;
 }
 
+// Validate the caller-supplied V2 write/read (stdcall copy) ABI. No field is
+// inferred from the function body, name, or EA.
+bool validate_v2_write_read_abi(const FunctionEntry& entry,
+                                Diagnostic* diagnostic) {
+    const std::string scope = "V2 write-read";
+    const GuestAbi& abi = entry.abi;
+    const guest_ea fn_ea = entry.ea;
+    const char* form = "v2_write_read_abi";
+    if (entry.abi_id == kUnknownAbi) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires an ABI identity: "
+                        "FunctionEntry.abi_id is kUnknownAbi (0)",
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.id != entry.abi_id) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires entry.abi.id == entry.abi_id; got "
+                        "abi.id=" + std::to_string(abi.id) +
+                            " entry.abi_id=" + std::to_string(entry.abi_id),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.arg_area_mode != ArgAreaMode::Direct) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires ArgAreaMode::Direct; got " +
+                            std::string(abi.arg_area_mode ==
+                                                ArgAreaMode::InMemory
+                                            ? "InMemory"
+                                            : "unknown"),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (!abi.this_unused || abi.this_loc.kind != Location::Kind::None) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires this_unused and no this location",
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.params_count != abi.params.size() || abi.params.size() != 2) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires exactly two I32 stack parameters; "
+                        "got params_count=" +
+                            std::to_string(abi.params_count) + " with " +
+                            std::to_string(abi.params.size()) +
+                            " declared parameter(s)",
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    for (std::size_t i = 0; i < 2; ++i) {
+        const GuestParam& p = abi.params[i];
+        if (p.index != i || p.cls != AbiClass::I32 || p.size != 4 ||
+            p.is_this || p.loc.kind != Location::Kind::Stack ||
+            p.loc.stack_off != static_cast<u16>(i * 4) || p.loc.size != 4 ||
+            p.loc.reg != Reg::NONE || p.loc.reg_hi != Reg::NONE ||
+            p.loc.reg_width != 32) {
+            return fail(diagnostic,
+                        make_diagnostic(
+                            kDiagCodeAbiMissing, form,
+                            scope + " parameter " + std::to_string(i) +
+                                " must be I32 size 4 at Stack(stack_off " +
+                                std::to_string(i * 4) +
+                                ", size 4), is_this=false",
+                            fn_ea, std::nullopt, std::nullopt));
+        }
+    }
+    if (abi.ret.kind != RetKind::I32) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires RetKind::I32; got " +
+                            std::string(ret_kind_name(abi.ret.kind)),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.ret.value_cls != AbiClass::I32) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires ReturnDesc.value_cls == "
+                        "AbiClass::I32; got " +
+                            std::string(abi_class_name(abi.ret.value_cls)),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.ret.regs != RegSet::of(Reg::EAX)) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires ReturnDesc.regs == {EAX}; "
+                        "got mask " +
+                            format_u32_literal(abi.ret.regs.mask()),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.ret.width_bits != 32) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires a 32-bit I32 return; got "
+                        "width_bits=" + std::to_string(abi.ret.width_bits),
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    if (abi.cleanup.owner != CleanupOwner::Callee ||
+        abi.cleanup.ret_imm_bytes != 8) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, form,
+                        scope + " requires Callee cleanup with ret_imm_bytes "
+                        "== 8 (stdcall; two I32 stack parameters)",
+                        fn_ea, std::nullopt, std::nullopt));
+    }
+    return true;
+}
+
 // Validate the single NormalBody range against the supplied code slice.
 bool validate_range(const FunctionEntry& entry, std::span<const u8> code,
                     guest_ea code_base, const char* leaf_kind,
@@ -4925,6 +5042,449 @@ bool generate_v2_write_function(const FunctionEntry& entry,
                                     "v2_write_epilogue",
                                     "V2 write function has no return within its "
                                     "code range",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    definition += "}";
+
+    LeafCodegenResult result;
+    result.symbol = symbol;
+    result.declaration = declaration;
+    result.definition = std::move(definition);
+    *out = std::move(result);
+    return true;
+}
+
+bool generate_v2_write_read_function(const FunctionEntry& entry,
+                                     std::span<const u8> code,
+                                     guest_ea code_base,
+                                     LeafCodegenResult* out,
+                                     Diagnostic* diagnostic) {
+    const char* scope_name = "V2 write-read";
+    if (out == nullptr) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeFormUnsupported,
+                                    "v2_write_read_result",
+                                    "V2 write-read codegen requires a non-null "
+                                    "output pointer",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    if (!validate_range(entry, code, code_base, scope_name, diagnostic)) {
+        return false;
+    }
+    if (!validate_v2_write_read_abi(entry, diagnostic)) {
+        return false;
+    }
+    if (entry.abi.cleanup.owner != CleanupOwner::Callee ||
+        entry.abi.cleanup.ret_imm_bytes != 8 ||
+        !entry.abi.cleanup.unique_ret ||
+        entry.abi.cleanup.normal_ret_count != 1) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeAbiMissing, "v2_write_read_abi",
+                                    "V2 write-read requires Callee cleanup with "
+                                    "ret_imm_bytes 8, unique_ret and "
+                                    "normal_ret_count 1",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+
+    AbiFacts facts;
+    if (!analyze_v2_write_read_facts(code, entry.ea, entry.ea, &facts,
+                                     diagnostic)) {
+        if (diagnostic != nullptr) {
+            diagnostic->phase = "emit";
+            diagnostic->fn_ea = entry.ea;
+        }
+        return false;
+    }
+    if (facts.entry_live_in.mask() != 0) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeUndefValueUse,
+                                    "v2_write_read_entry_live_in",
+                                    "V2 write-read has a GPR read before "
+                                    "write; the two-parameter stack ABI has no "
+                                    "register parameters",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    if (facts.flags_read != 0) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeFormUnsupported,
+                                    "v2_write_read_flags",
+                                    "V2 write-read consumes flags; this "
+                                    "straight-line scope has no flag consumer",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+    if (entry.abi.writes != facts.exit_writes) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        kDiagCodeAbiMissing, "v2_write_read_abi_writes",
+                        "V2 write-read requires GuestAbi.writes to equal the "
+                        "analyzed exit_writes; abi.writes mask=" +
+                            format_u32_literal(entry.abi.writes.mask()) +
+                            " facts.exit_writes mask=" +
+                            format_u32_literal(facts.exit_writes.mask()),
+                        entry.ea, std::nullopt, std::nullopt));
+    }
+    if (facts.memory_reads.size() != 1 ||
+        facts.memory_writes.size() != 1) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                kDiagCodeLayoutMismatch, "v2_write_read_memory_facts",
+                "V2 write-read requires exactly one general memory read fact "
+                "and one general memory write fact; got reads=" +
+                    std::to_string(facts.memory_reads.size()) +
+                    " writes=" + std::to_string(facts.memory_writes.size()),
+                entry.ea, std::nullopt, std::nullopt));
+    }
+
+    auto param_for_disp = [&](u32 disp) -> std::optional<std::size_t> {
+        if (disp < 8 || ((disp - 8) % 4) != 0) {
+            return std::nullopt;
+        }
+        const u32 off = disp - 8;
+        for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
+            const GuestParam& p = entry.abi.params[i];
+            if (p.loc.kind == Location::Kind::Stack &&
+                p.loc.stack_off == off) {
+                return i;
+            }
+        }
+        return std::nullopt;
+    };
+    for (const StackArgRead& read : facts.stack_arg_reads) {
+        if (!read.ebp_relative || read.width_bits != 32 ||
+            !param_for_disp(read.ebp_disp).has_value()) {
+            return fail(diagnostic,
+                        make_diagnostic(kDiagCodeLayoutMismatch,
+                                        "v2_write_read_stack_arg",
+                                        "V2 write-read stack-argument read "
+                                        "[ebp+" +
+                                            std::to_string(read.ebp_disp) +
+                                            "] does not map to a declared V2 "
+                                            "write-read ABI stack parameter",
+                                        entry.ea, std::nullopt,
+                                        std::nullopt));
+        }
+    }
+    if (facts.normal_returns.size() != 1) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeLayoutMismatch,
+                                    "v2_write_read_returns",
+                                    "V2 write-read codegen requires one normal "
+                                    "return",
+                                    entry.ea, std::nullopt, std::nullopt));
+    }
+
+    struct WriteReadInsn {
+        DecodedInsn insn;
+        InsnFacts facts;
+    };
+    std::vector<WriteReadInsn> insns;
+    std::size_t offset = 0;
+    while (offset < code.size()) {
+        const guest_ea insn_ea = entry.ea + static_cast<guest_ea>(offset);
+        DecodeResult decoded =
+            decode_instruction(code.subspan(offset), insn_ea);
+        if (!decoded.ok()) {
+            Diagnostic value =
+                diagnostic_from_decode_error(*decoded.error, {}, entry.ea);
+            value.phase = "emit";
+            return fail(diagnostic, std::move(value));
+        }
+        const DecodedInsn& insn = decoded.insn.value();
+        if (insn.length == 0 || insn.length > code.size() - offset) {
+            return fail(
+                diagnostic,
+                make_diagnostic(
+                    kDiagCodeFormUnsupported, "v2_write_read_instruction",
+                    "decoder returned an invalid instruction length", entry.ea,
+                    insn.ea,
+                    insn.mnemonic.empty()
+                        ? std::nullopt
+                        : std::optional<std::string>(insn.mnemonic)));
+        }
+        ClassifyResult classified =
+            classify_v2_write_read(insn, {}, entry.ea);
+        if (!classified.ok()) {
+            Diagnostic value = *classified.diagnostic;
+            value.phase = "emit";
+            value.fn_ea = entry.ea;
+            return fail(diagnostic, std::move(value));
+        }
+        WriteReadInsn entry_insn;
+        entry_insn.insn = insn;
+        entry_insn.facts = *classified.facts;
+        insns.push_back(std::move(entry_insn));
+        offset += insn.length;
+    }
+
+    const std::string fn_name = "lift_fn_" + std::to_string(entry.module) +
+                                "_" + format_ea(entry.ea).substr(2);
+    const std::string symbol = "age::engine::generated::" + fn_name;
+    std::string signature =
+        "u32 " + fn_name + "(std::uint8_t* base";
+    for (std::size_t i = 0; i < entry.abi.params.size(); ++i) {
+        signature += ", u32 a" + std::to_string(i);
+    }
+    signature += ")";
+    const std::string declaration = signature + ";";
+
+    auto reg_name = [](u8 index) -> std::string {
+        static constexpr const char* kNames[8] = {
+            "r_eax", "r_ecx", "r_edx", "r_ebx",
+            "r_esp", "r_ebp", "r_esi", "r_edi",
+        };
+        return index < 8 ? kNames[index] : "r_unknown";
+    };
+
+    std::string definition;
+    definition +=
+        "// guest fn " + format_ea(entry.ea) +
+        " (probe-only V2 write-read stdcall copy straight-line leaf; two "
+        "stack args; base-first host ABI; one 32-bit guest read via "
+        "age::engine::mem::rd32; one 32-bit guest store via "
+        "age::engine::mem::wr32; stdcall Callee cleanup/ret 8 is guest ABI "
+        "metadata only and emits no guest stack operation; no guest stack; "
+        "flags facts only/not materialized; no branches/CFG)\n";
+    definition +=
+        "// Guest GPRs have no host register state: EAX/ECX/EDX are "
+        "function-local u32s. The zeroing idiom xor r,r emits an assignment of "
+        "0u (it reads neither operand). Each mov r32,[base+disp] becomes an "
+        "unchecked age::engine::mem::rd32(base, ea) read and each "
+        "mov [base+disp],r32 becomes an unchecked "
+        "age::engine::mem::wr32(base, ea, value) store with the 32-bit "
+        "wrapping EA (base_gpr + disp); no host pointer enters the guest value "
+        "domain. The return is the EAX u32. The given ret_imm (8) is guest "
+        "ABI/function-table cleanup metadata: the two guest stack arguments "
+        "are received as host parameters and no guest stack cleanup is "
+        "emitted (there is no 05 stack). The module-12 wrapper supplies "
+        "core/mem_helper.h.\n";
+    definition += signature + " {\n";
+    definition += "    u32 r_eax = 0u;\n";
+    definition += "    u32 r_ecx = 0u;\n";
+    definition += "    u32 r_edx = 0u;\n";
+
+    std::array<bool, kGprCount> defined{};
+
+    auto append_line = [&](const std::string& line) {
+        definition += "    ";
+        definition += line;
+        definition += "\n";
+    };
+    auto fail_insn = [&](const DecodedInsn& insn, const char* code_name,
+                         const char* form, std::string reason) {
+        return fail(diagnostic,
+                    make_diagnostic(code_name, form, std::move(reason),
+                                    entry.ea, insn.ea,
+                                    insn.mnemonic.empty()
+                                        ? std::nullopt
+                                        : std::optional<std::string>(
+                                              insn.mnemonic)));
+    };
+    auto read_reg = [&](const DecodedInsn& insn, u8 index, const char* form) {
+        if (index >= kGprCount || is_frame_gpr(index)) {
+            return fail_insn(insn, kDiagCodeFormUnsupported, form,
+                             "V2 write-read register read is not a live "
+                             "non-frame GPR");
+        }
+        if (!defined[index]) {
+            return fail_insn(insn, kDiagCodeUndefValueUse, form,
+                             "read of undefined GPR " +
+                                 std::string(gpr32_name(index)) + " at " +
+                                 format_ea(insn.ea));
+        }
+        return true;
+    };
+    auto write_reg = [&](const DecodedInsn& insn, u8 index,
+                         const char* form) {
+        if (index >= kGprCount || is_frame_gpr(index)) {
+            return fail_insn(insn, kDiagCodeFormUnsupported, form,
+                             "V2 write-read register write is not a live "
+                             "non-frame GPR");
+        }
+        defined[index] = true;
+        return true;
+    };
+    auto ea_expression = [&](const Operand& mem) -> std::string {
+        u32 disp = 0;
+        if (mem.mem.has_disp) {
+            disp = static_cast<u32>(static_cast<std::int32_t>(mem.mem.disp));
+        }
+        const std::string base_reg = reg_name(mem.mem.base.index);
+        if (disp == 0u) {
+            return base_reg;
+        }
+        return "(" + base_reg + " + " + format_u32_literal(disp) + ")";
+    };
+
+    bool emitted_return = false;
+    for (const WriteReadInsn& insn_entry : insns) {
+        const DecodedInsn& insn = insn_entry.insn;
+        const InsnFacts& insn_facts = insn_entry.facts;
+        if (insn_facts.role == InsnRole::Structural) {
+            switch (insn_facts.structure) {
+                case StructuralKind::PushEbp:
+                case StructuralKind::SetFrameBase:
+                case StructuralKind::PopEbp:
+                    break;
+                case StructuralKind::Ret:
+                case StructuralKind::RetImm: {
+                    const u32 ret_imm =
+                        insn_facts.structure == StructuralKind::RetImm
+                            ? static_cast<u32>(insn.operands[0].imm & 0xFFFFu)
+                            : 0u;
+                    if (ret_imm != entry.abi.cleanup.ret_imm_bytes) {
+                        return fail_insn(insn, kDiagCodeLayoutMismatch,
+                                         "v2_write_read_ret_imm",
+                                         "ret immediate does not match ABI "
+                                         "cleanup.ret_imm_bytes");
+                    }
+                    if (!read_reg(insn, static_cast<u8>(Gpr32::Eax),
+                                  "v2_write_read_return")) {
+                        return false;
+                    }
+                    append_line("return r_eax;");
+                    emitted_return = true;
+                    break;
+                }
+                case StructuralKind::PushCalleeSaved:
+                case StructuralKind::PopCalleeSaved:
+                case StructuralKind::SubEspImm:
+                case StructuralKind::RestoreStack:
+                case StructuralKind::Leave:
+                case StructuralKind::None:
+                default:
+                    return fail_insn(insn, kDiagCodeFormUnsupported,
+                                     "v2_write_read_structure",
+                                     "structural form is outside the V2 "
+                                     "write-read table");
+            }
+            continue;
+        }
+        if (insn_facts.role != InsnRole::Direct) {
+            return fail_insn(insn, kDiagCodeFormUnsupported,
+                             "v2_write_read_role",
+                             "instruction role is outside the V2 write-read "
+                             "table");
+        }
+        if (insn.op == Op::Nop) {
+            continue;
+        }
+        if (insn.op == Op::Xor) {
+            const Operand& dst = insn.operands[0];
+            if (!is_value_gpr32(dst, nullptr)) {
+                return fail_insn(insn, kDiagCodeFormUnsupported,
+                                 "v2_write_read_xor",
+                                 "xor destination is not a 32-bit non-frame "
+                                 "GPR");
+            }
+            if (!write_reg(insn, dst.reg.index, "v2_write_read_xor")) {
+                return false;
+            }
+            append_line(reg_name(dst.reg.index) + " = 0u;");
+            continue;
+        }
+        if (insn.op == Op::Mov) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (dst.kind == OperandKind::Mem) {
+                u32 disp = 0;
+                if (!v2_memory_read_operand(dst, &disp) ||
+                    !is_value_gpr32(src, nullptr)) {
+                    return fail_insn(insn, kDiagCodeFormUnsupported,
+                                     "v2_write_read_mov",
+                                     "guest store must be mov [base+disp],r32 "
+                                     "with a non-frame 32-bit base and no "
+                                     "index");
+                }
+                if (!read_reg(insn, dst.mem.base.index,
+                              "v2_write_read_mov")) {
+                    return false;
+                }
+                if (!read_reg(insn, src.reg.index, "v2_write_read_mov")) {
+                    return false;
+                }
+                append_line("age::engine::mem::wr32(base, " +
+                            ea_expression(dst) + ", " +
+                            reg_name(src.reg.index) + ");");
+                continue;
+            }
+            if (!is_value_gpr32(dst, nullptr)) {
+                return fail_insn(insn, kDiagCodeFormUnsupported,
+                                 "v2_write_read_mov",
+                                 "mov destination is not a 32-bit non-frame "
+                                 "GPR");
+            }
+            const u8 dst_index = dst.reg.index;
+            if (src.kind == OperandKind::Reg) {
+                if (!read_reg(insn, src.reg.index, "v2_write_read_mov")) {
+                    return false;
+                }
+                if (!write_reg(insn, dst_index, "v2_write_read_mov")) {
+                    return false;
+                }
+                append_line(reg_name(dst_index) + " = " +
+                            reg_name(src.reg.index) + ";");
+            } else if (src.kind == OperandKind::Imm) {
+                if (!write_reg(insn, dst_index, "v2_write_read_mov")) {
+                    return false;
+                }
+                append_line(reg_name(dst_index) + " = " +
+                            format_u32_literal(static_cast<u32>(src.imm)) +
+                            ";");
+            } else if (src.kind == OperandKind::Mem) {
+                u32 disp = 0;
+                if (v2_simple_frame_arg_slot(src, &disp)) {
+                    const std::optional<std::size_t> param =
+                        param_for_disp(disp);
+                    if (!param.has_value()) {
+                        return fail_insn(
+                            insn, kDiagCodeLayoutMismatch,
+                            "v2_write_read_stack_arg",
+                            "stack-argument read does not map to a declared V2 "
+                            "write-read ABI parameter");
+                    }
+                    if (!write_reg(insn, dst_index, "v2_write_read_mov")) {
+                        return false;
+                    }
+                    append_line(reg_name(dst_index) + " = a" +
+                                std::to_string(*param) + ";");
+                } else if (v2_memory_read_operand(src, &disp)) {
+                    if (!read_reg(insn, src.mem.base.index,
+                                  "v2_write_read_mov")) {
+                        return false;
+                    }
+                    if (!write_reg(insn, dst_index, "v2_write_read_mov")) {
+                        return false;
+                    }
+                    append_line(reg_name(dst_index) +
+                                " = age::engine::mem::rd32(base, " +
+                                ea_expression(src) + ");");
+                } else {
+                    return fail_insn(
+                        insn, kDiagCodeFormUnsupported, "v2_write_read_mov",
+                        "mov source memory is not a [ebp+positive] "
+                        "stack-argument slot or a 32-bit [base+disp] guest "
+                        "memory read");
+                }
+            } else {
+                return fail_insn(insn, kDiagCodeFormUnsupported,
+                                 "v2_write_read_mov",
+                                 "mov source is outside the V2 write-read "
+                                 "table");
+            }
+            continue;
+        }
+        return fail_insn(insn, kDiagCodeFormUnsupported,
+                         "v2_write_read_emit",
+                         "instruction form is outside the V2 write-read "
+                         "emission table");
+    }
+    if (!emitted_return) {
+        return fail(diagnostic,
+                    make_diagnostic(kDiagCodeFormUnsupported,
+                                    "v2_write_read_epilogue",
+                                    "V2 write-read function has no return "
+                                    "within its code range",
                                     entry.ea, std::nullopt, std::nullopt));
     }
     definition += "}";

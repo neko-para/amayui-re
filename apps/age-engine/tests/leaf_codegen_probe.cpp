@@ -149,6 +149,13 @@ abi::GuestAbi v2_write_abi() {
     return abi;
 }
 
+abi::GuestAbi v2_write_read_abi() {
+    abi::GuestAbi abi = v2_flag_abi();
+    abi.cleanup.owner = abi::CleanupOwner::Callee;
+    abi.cleanup.ret_imm_bytes = 8;
+    return abi;
+}
+
 abi::GuestAbi v2_fp_abi() {
     abi::GuestAbi abi = v2_abi();
     abi.params_count = 1;
@@ -2667,6 +2674,263 @@ void test_v2_write_codegen() {
     }
 }
 
+bool call_generate_v2_write_read(const abi::FunctionEntry& entry,
+                                 std::initializer_list<u8> bytes,
+                                 guest_ea code_base, LeafCodegenResult* out,
+                                 Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::generate_v2_write_read_function(
+        entry, std::span<const u8>(code.data(), code.size()), code_base, out,
+        diagnostic);
+}
+
+LeafCodegenResult expect_ok_v2_write_read(
+    const char* label, const abi::FunctionEntry& entry,
+    std::initializer_list<u8> bytes, guest_ea code_base) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok =
+        call_generate_v2_write_read(entry, bytes, code_base, &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 write-read success, got code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(!out.symbol.empty());
+    CHECK(!out.declaration.empty());
+    CHECK(!out.definition.empty());
+    CHECK(out.definition.find("g_base") == std::string::npos);
+    CHECK(out.definition.find("set_base") == std::string::npos);
+    return out;
+}
+
+Diagnostic expect_failure_v2_write_read(
+    const char* label, const abi::FunctionEntry& entry,
+    std::initializer_list<u8> bytes, guest_ea code_base,
+    const char* expected_code, std::optional<guest_ea> expected_insn_ea,
+    const char* reason_substring = nullptr) {
+    LeafCodegenResult out = sentinel_result();
+    Diagnostic diagnostic;
+    const bool ok =
+        call_generate_v2_write_read(entry, bytes, code_base, &out, &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 write-read failure code=%s, but "
+                     "generation succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(out.symbol == "sentinel.symbol");
+    CHECK(out.declaration == "sentinel.declaration");
+    CHECK(out.definition == "sentinel.definition");
+    CHECK(diagnostic.schema_version == 1);
+    CHECK(diagnostic.phase == "emit");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 write-read code=%s, got code=%s "
+                     "form=%s reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value() ? diagnostic.form->c_str()
+                                                 : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == entry.ea);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    }
+    return diagnostic;
+}
+
+void test_v2_write_read_codegen() {
+    const std::initializer_list<u8> target = {
+        0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x48,
+        0x0C, 0x8B, 0x55, 0x0C, 0x89, 0x0A, 0x33, 0xC0,
+        0x5D, 0xC2, 0x08, 0x00,
+    };
+
+    // Positive: real 20-byte stdcall copy target. Base-first mutable
+    // signature with two host guest arguments, rd32 from a0+0Ch, wr32 to a1,
+    // xor zeroing, one return. No guest stack/cleanup emission, no flags
+    // local, no branches.
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 20, v2_write_read_abi());
+        const LeafCodegenResult result = expect_ok_v2_write_read(
+            "V2 write-read target sequence", entry, target, kEa);
+        CHECK(result.symbol == "age::engine::generated::lift_fn_3_00401000");
+        CHECK(result.declaration ==
+              "u32 lift_fn_3_00401000(std::uint8_t* base, u32 a0, u32 a1);");
+        CHECK(result.definition.find(
+                  "u32 lift_fn_3_00401000(std::uint8_t* base, u32 a0, u32 "
+                  "a1) {") != std::string::npos);
+        CHECK(result.definition.find("    r_eax = a0;\n") !=
+              std::string::npos);
+        CHECK(result.definition.find(
+                  "    r_ecx = age::engine::mem::rd32(base, (r_eax + "
+                  "0x0000000cu));\n") != std::string::npos);
+        CHECK(result.definition.find("    r_edx = a1;\n") !=
+              std::string::npos);
+        CHECK(result.definition.find(
+                  "    age::engine::mem::wr32(base, r_edx, r_ecx);\n") !=
+              std::string::npos);
+        CHECK(result.definition.find("    r_eax = 0u;\n") !=
+              std::string::npos);
+        CHECK(result.definition.find("std::uint8_t* base") !=
+              std::string::npos);
+        CHECK(result.definition.find("const std::uint8_t*") ==
+              std::string::npos);
+        CHECK(result.definition.find("age::engine::mem::rd32") !=
+              std::string::npos);
+        CHECK(result.definition.find("age::engine::mem::wr32") !=
+              std::string::npos);
+        CHECK(result.definition.find("stdcall") != std::string::npos);
+        CHECK(result.definition.find("Callee cleanup") != std::string::npos);
+        CHECK(result.definition.find("ebp") == std::string::npos);
+        CHECK(result.definition.find("esp") == std::string::npos);
+        CHECK(result.definition.find("f_cf") == std::string::npos);
+        CHECK(result.definition.find("f_zf") == std::string::npos);
+        CHECK(result.definition.find("if (") == std::string::npos);
+        CHECK(result.definition.find("goto") == std::string::npos);
+        const std::size_t return_pos = result.definition.find("return r_eax;");
+        CHECK(return_pos != std::string::npos);
+        CHECK(result.definition.find("return r_eax;", return_pos + 1) ==
+              std::string::npos);
+
+        // Determinism.
+        LeafCodegenResult second;
+        Diagnostic diagnostic;
+        const std::vector<u8> bytes(target);
+        CHECK(codegen::generate_v2_write_read_function(
+            entry, std::span<const u8>(bytes.data(), bytes.size()), kEa,
+            &second, &diagnostic));
+        CHECK(second.symbol == result.symbol);
+        CHECK(second.declaration == result.declaration);
+        CHECK(second.definition == result.definition);
+    }
+
+    // Negative: ABI writes must equal facts.exit_writes.
+    {
+        abi::GuestAbi abi = v2_write_read_abi();
+        abi.writes = abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX);
+        const abi::FunctionEntry entry = make_entry(kEa, 20, abi);
+        expect_failure_v2_write_read("V2 write-read ABI writes mismatch",
+                                     entry, target, kEa, kCodeAbi,
+                                     std::nullopt, "writes");
+    }
+    // Negative: cleanup must be Callee with ret_imm 8.
+    {
+        abi::GuestAbi abi = v2_write_read_abi();
+        abi.cleanup.owner = abi::CleanupOwner::Caller;
+        abi.cleanup.ret_imm_bytes = 0;
+        const abi::FunctionEntry entry = make_entry(kEa, 20, abi);
+        expect_failure_v2_write_read("V2 write-read rejects Caller cleanup",
+                                     entry, target, kEa, kCodeAbi,
+                                     std::nullopt, "Callee cleanup");
+    }
+    {
+        abi::GuestAbi abi = v2_write_read_abi();
+        abi.cleanup.ret_imm_bytes = 4;
+        const abi::FunctionEntry entry = make_entry(kEa, 20, abi);
+        expect_failure_v2_write_read("V2 write-read rejects ret_imm 4",
+                                     entry, target, kEa, kCodeAbi,
+                                     std::nullopt, "Callee cleanup");
+    }
+    {
+        abi::GuestAbi abi = v2_write_read_abi();
+        abi.cleanup.normal_ret_count = 2;
+        const abi::FunctionEntry entry = make_entry(kEa, 20, abi);
+        expect_failure_v2_write_read("V2 write-read rejects two returns",
+                                     entry, target, kEa, kCodeAbi,
+                                     std::nullopt, "normal_ret_count");
+    }
+    // Negative: ABI must declare exactly two I32 stack params.
+    {
+        abi::GuestAbi abi = v2_write_read_abi();
+        abi.params.resize(1);
+        abi.params_count = 1;
+        const abi::FunctionEntry entry = make_entry(kEa, 20, abi);
+        expect_failure_v2_write_read("V2 write-read rejects one stack param",
+                                     entry, target, kEa, kCodeAbi,
+                                     std::nullopt, "exactly two");
+    }
+    // Negative: code ret_imm must agree with the ABI (ret 4 vs 8).
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 20, v2_write_read_abi());
+        expect_failure_v2_write_read(
+            "V2 write-read code ret 4", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x48, 0x0C, 0x8B,
+             0x55, 0x0C, 0x89, 0x0A, 0x33, 0xC0, 0x5D, 0xC2, 0x04, 0x00},
+            kEa, kCodeForm, kEa + 17u, "ret_imm_bytes == 8");
+    }
+    // Negative: general read, memory write, branch, call, EBX, non-zeroing
+    // xor, missing ret.
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 12, v2_write_read_abi());
+        expect_failure_v2_write_read(
+            "V2 write-read branch", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xEB, 0x00, 0x5D, 0xC2,
+             0x08, 0x00},
+            kEa, kCodeForm, kEa + 6u, "branches");
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 15, v2_write_read_abi());
+        expect_failure_v2_write_read(
+            "V2 write-read call", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xE8, 0x00, 0x00, 0x00,
+             0x00, 0x5D, 0xC2, 0x08, 0x00},
+            kEa, kCodeOpUnclassified, kEa + 6u);
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 9, v2_write_read_abi());
+        expect_failure_v2_write_read(
+            "V2 write-read EBX destination", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0xD8, 0x5D, 0xC2, 0x08, 0x00},
+            kEa, kCodeForm, kEa + 3u);
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 20, v2_write_read_abi());
+        expect_failure_v2_write_read(
+            "V2 write-read non-zeroing xor", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x48, 0x0C, 0x8B,
+             0x55, 0x0C, 0x89, 0x0A, 0x33, 0xC1, 0x5D, 0xC2, 0x08, 0x00},
+            kEa, kCodeForm, kEa + 14u);
+    }
+    {
+        const abi::FunctionEntry entry =
+            make_entry(kEa, 17, v2_write_read_abi());
+        expect_failure_v2_write_read(
+            "V2 write-read missing ret", entry,
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x48, 0x0C, 0x8B,
+             0x55, 0x0C, 0x89, 0x0A, 0x33, 0xC0, 0x5D},
+            kEa, kCodeForm, std::nullopt, "no ret");
+    }
+}
+
 void test_v2_simple_frame_codegen() {
     const std::initializer_list<u8> target = {
         0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x83, 0xC0, 0xA0, 0x33,
@@ -3167,6 +3431,7 @@ int main() {
     test_v2_shift_codegen();
     test_v2_fp_codegen();
     test_v2_write_codegen();
+    test_v2_write_read_codegen();
     test_div_helper();
 
     std::printf("leaf_codegen probe: checks=%d failures=%d\n", g_checks,

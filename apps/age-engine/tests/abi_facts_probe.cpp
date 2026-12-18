@@ -31,6 +31,7 @@ using age::engine::u32;
 using age::engine::u8;
 using codegen::AbiFacts;
 using codegen::AbiFactsScope;
+using codegen::MemoryRead;
 using codegen::MemoryWrite;
 using codegen::NormalReturn;
 using codegen::StackArgRead;
@@ -101,6 +102,12 @@ AbiFacts sentinel_facts() {
     memory_write.disp = 0xFFFFFFFCu;
     memory_write.width_bits = 32;
     facts.memory_writes.push_back(memory_write);
+    MemoryRead memory_read;
+    memory_read.ea = 0x01234567u;
+    memory_read.base = abi::Reg::EDX;
+    memory_read.disp = 0x0000000Cu;
+    memory_read.width_bits = 32;
+    facts.memory_reads.push_back(memory_read);
     return facts;
 }
 
@@ -113,6 +120,7 @@ bool same_facts(const AbiFacts& lhs, const AbiFacts& rhs) {
            lhs.frame_unknown == rhs.frame_unknown &&
            lhs.stack_arg_reads == rhs.stack_arg_reads &&
            lhs.memory_writes == rhs.memory_writes &&
+           lhs.memory_reads == rhs.memory_reads &&
            lhs.arg_address_taken == rhs.arg_address_taken &&
            lhs.saved_restored == rhs.saved_restored &&
            lhs.cfg_blocks == rhs.cfg_blocks &&
@@ -2417,6 +2425,351 @@ void test_v2_write_facts() {
     }
 }
 
+// ---- Probe-only V2 write-read (stdcall copy) scope helpers ----------------
+
+bool call_analyze_v2_write_read(std::initializer_list<u8> bytes,
+                                guest_ea code_base, guest_ea function_ea,
+                                AbiFacts* out, Diagnostic* diagnostic) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    return codegen::analyze_v2_write_read_facts(
+        std::span<const u8>(code.data(), code.size()), code_base, function_ea,
+        out, diagnostic);
+}
+
+AbiFacts expect_v2_write_read_ok(const char* label,
+                                 std::initializer_list<u8> bytes) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    diagnostic.code = "sentinel.diagnostic";
+    const bool ok =
+        call_analyze_v2_write_read(bytes, kBase, kBase, &out, &diagnostic);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 write-read success, got code=%s "
+                     "reason=%s\n",
+                     label, diagnostic.code.c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return out;
+    }
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(out.scope == AbiFactsScope::V2WriteReadLeaf);
+    CHECK(out.stack_base_model == StackBaseModel::EbpFrame);
+    CHECK(!out.frame_unknown);
+    CHECK(out.arg_address_taken.empty());
+    CHECK(out.cfg_blocks.empty());
+    CHECK(out.branches.empty());
+    CHECK(out.saved_restored.empty());
+    CHECK(out.normal_returns.size() == 1);
+    CHECK(out.flags_read == 0);
+    return out;
+}
+
+Diagnostic expect_v2_write_read_failure(
+    const char* label, std::initializer_list<u8> bytes,
+    const char* expected_code, std::optional<guest_ea> expected_insn_ea,
+    const char* reason_substring = nullptr) {
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    const bool ok =
+        call_analyze_v2_write_read(bytes, kBase, kBase, &out, &diagnostic);
+    if (ok) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 write-read failure code=%s, but "
+                     "analysis succeeded\n",
+                     label, expected_code);
+        ++g_failures;
+        return diagnostic;
+    }
+    CHECK(same_facts(out, sentinel_facts()));
+    CHECK(diagnostic.phase == "analyze");
+    if (diagnostic.code != expected_code) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 write-read code=%s, got code=%s "
+                     "form=%s reason=%s\n",
+                     label, expected_code, diagnostic.code.c_str(),
+                     diagnostic.form.has_value() ? diagnostic.form->c_str()
+                                                 : "(none)",
+                     diagnostic.reason.c_str());
+    }
+    CHECK(diagnostic.code == expected_code);
+    CHECK(diagnostic.severity == "error");
+    CHECK(diagnostic.fn_ea.has_value());
+    if (diagnostic.fn_ea.has_value()) {
+        CHECK(diagnostic.fn_ea.value() == kBase);
+    }
+    CHECK(diagnostic.form.has_value() && !diagnostic.form->empty());
+    CHECK(!diagnostic.reason.empty());
+    if (reason_substring != nullptr) {
+        CHECK(diagnostic.reason.find(reason_substring) != std::string::npos);
+    }
+    if (expected_insn_ea.has_value()) {
+        CHECK(diagnostic.insn_ea.has_value());
+        if (diagnostic.insn_ea.has_value()) {
+            CHECK(diagnostic.insn_ea.value() == expected_insn_ea.value());
+        }
+    }
+    return diagnostic;
+}
+
+void expect_v2_write_read_classify_ok(const char* label,
+                                      std::initializer_list<u8> bytes) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_write_read(decoded.insn.value(), {}, kBase);
+    if (!result.ok()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 write-read classify success, got "
+                     "code=%s reason=%s\n",
+                     label, result.diagnostic->code.c_str(),
+                     result.diagnostic->reason.c_str());
+        ++g_failures;
+        return;
+    }
+    CHECK(result.facts.has_value());
+}
+
+void expect_v2_write_read_classify_fail(const char* label,
+                                        std::initializer_list<u8> bytes,
+                                        const char* expected_code) {
+    const std::vector<u8> code(bytes.begin(), bytes.end());
+    const codegen::DecodeResult decoded = codegen::decode_instruction(
+        std::span<const u8>(code.data(), code.size()), kBase);
+    if (!decoded.ok()) {
+        std::fprintf(stderr, "FAIL %s: expected decode success\n", label);
+        ++g_failures;
+        return;
+    }
+    const codegen::ClassifyResult result =
+        codegen::classify_v2_write_read(decoded.insn.value(), {}, kBase);
+    if (result.ok() || !result.diagnostic.has_value()) {
+        std::fprintf(stderr,
+                     "FAIL %s: expected V2 write-read classify failure code=%s\n",
+                     label, expected_code);
+        ++g_failures;
+        return;
+    }
+    CHECK(result.diagnostic->code == expected_code);
+}
+
+void test_v2_write_read_classifier() {
+    expect_v2_write_read_classify_ok("V2 write-read push ebp", {0x55});
+    expect_v2_write_read_classify_ok("V2 write-read pop ebp", {0x5D});
+    expect_v2_write_read_classify_ok("V2 write-read mov ebp,esp",
+                                     {0x8B, 0xEC});
+    expect_v2_write_read_classify_ok("V2 write-read mov eax,[ebp+8]",
+                                     {0x8B, 0x45, 0x08});
+    expect_v2_write_read_classify_ok("V2 write-read mov ecx,[eax+0Ch]",
+                                     {0x8B, 0x48, 0x0C});
+    expect_v2_write_read_classify_ok("V2 write-read mov edx,[ebp+0Ch]",
+                                     {0x8B, 0x55, 0x0C});
+    expect_v2_write_read_classify_ok("V2 write-read mov [edx],ecx",
+                                     {0x89, 0x0A});
+    expect_v2_write_read_classify_ok("V2 write-read xor eax,eax",
+                                     {0x33, 0xC0});
+    expect_v2_write_read_classify_ok("V2 write-read mov eax,imm32",
+                                     {0xB8, 0x05, 0x00, 0x00, 0x00});
+    expect_v2_write_read_classify_ok("V2 write-read nop", {0x90});
+    expect_v2_write_read_classify_ok("V2 write-read ret", {0xC3});
+    expect_v2_write_read_classify_ok("V2 write-read ret imm16",
+                                     {0xC2, 0x08, 0x00});
+
+    expect_v2_write_read_classify_fail("V2 write-read branch", {0xEB, 0x00},
+                                       kCodeForm);
+    expect_v2_write_read_classify_fail(
+        "V2 write-read call", {0xE8, 0x00, 0x00, 0x00, 0x00},
+        kCodeOpUnclassified);
+    expect_v2_write_read_classify_fail(
+        "V2 write-read unknown op imul", {0x0F, 0xAF, 0xC1},
+        kCodeOpUnclassified);
+    expect_v2_write_read_classify_fail("V2 write-read div", {0xF7, 0xF1},
+                                       kCodeForm);
+    expect_v2_write_read_classify_fail("V2 write-read add", {0x01, 0xC8},
+                                       kCodeForm);
+    expect_v2_write_read_classify_fail("V2 write-read cmp", {0x39, 0xC8},
+                                       kCodeForm);
+    expect_v2_write_read_classify_fail("V2 write-read xor eax,ecx",
+                                       {0x33, 0xC1}, kCodeForm);
+    expect_v2_write_read_classify_fail("V2 write-read movzx byte read",
+                                       {0x0F, 0xB6, 0x01}, kCodeForm);
+    expect_v2_write_read_classify_fail("V2 write-read write EBX",
+                                       {0x8B, 0xD8}, kCodeForm);
+    expect_v2_write_read_classify_fail("V2 write-read push esi", {0x56},
+                                       kCodeForm);
+    expect_v2_write_read_classify_fail(
+        "V2 write-read indexed read", {0x8B, 0x0C, 0x01}, kCodeForm);
+    expect_v2_write_read_classify_fail("V2 write-read local read",
+                                       {0x8B, 0x45, 0xFC}, kCodeEsp);
+    expect_v2_write_read_classify_fail("V2 write-read arg slot store",
+                                       {0x89, 0x45, 0x08}, kCodeEsp);
+    expect_v2_write_read_classify_fail("V2 write-read fld", {0xD9, 0x00},
+                                       kCodeOpUnclassified);
+    expect_v2_write_read_classify_fail("V2 write-read operand-size prefix",
+                                       {0x66, 0x89, 0x0A}, kCodeForm);
+}
+
+void test_v2_write_read_facts() {
+    const std::initializer_list<u8> target = {
+        0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x48,
+        0x0C, 0x8B, 0x55, 0x0C, 0x89, 0x0A, 0x33, 0xC0,
+        0x5D, 0xC2, 0x08, 0x00,
+    };
+
+    // Positive: the real 20-byte stdcall copy target: two [ebp+8]/[ebp+0Ch]
+    // stack args, one 32-bit general read [eax+0Ch], one 32-bit general store
+    // [edx], EAX/ECX/EDX written, xor zeroing, and ret 8.
+    {
+        const AbiFacts facts =
+            expect_v2_write_read_ok("V2 write-read real target", target);
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.exit_writes ==
+              (abi::RegSet::of(abi::Reg::EAX)
+                   .with(abi::Reg::ECX)
+                   .with(abi::Reg::EDX)));
+        CHECK(facts.stack_arg_reads.size() == 2);
+        if (facts.stack_arg_reads.size() == 2) {
+            CHECK(facts.stack_arg_reads[0].ebp_relative);
+            CHECK(facts.stack_arg_reads[0].ebp_disp == 8);
+            CHECK(facts.stack_arg_reads[0].width_bits == 32);
+            CHECK(facts.stack_arg_reads[1].ebp_relative);
+            CHECK(facts.stack_arg_reads[1].ebp_disp == 12);
+            CHECK(facts.stack_arg_reads[1].width_bits == 32);
+        }
+        CHECK(facts.normal_returns.size() == 1);
+        if (facts.normal_returns.size() == 1) {
+            CHECK(facts.normal_returns[0].ea == kBase + 17u);
+            CHECK(facts.normal_returns[0].ret_imm_bytes == 8);
+            CHECK(!facts.normal_returns[0].tail_jump);
+        }
+        CHECK(facts.memory_reads.size() == 1);
+        if (facts.memory_reads.size() == 1) {
+            CHECK(facts.memory_reads[0].ea == kBase + 6u);
+            CHECK(facts.memory_reads[0].base == abi::Reg::EAX);
+            CHECK(facts.memory_reads[0].disp == 12u);
+            CHECK(facts.memory_reads[0].width_bits == 32);
+        }
+        CHECK(facts.memory_writes.size() == 1);
+        if (facts.memory_writes.size() == 1) {
+            CHECK(facts.memory_writes[0].ea == kBase + 12u);
+            CHECK(facts.memory_writes[0].base == abi::Reg::EDX);
+            CHECK(facts.memory_writes[0].disp == 0u);
+            CHECK(facts.memory_writes[0].width_bits == 32);
+        }
+        CHECK(facts.flags_read == 0);
+        CHECK(facts.flags_written == codegen::kLogicFlags);
+    }
+
+    // Positive: swapped stack-arg read order still records both slots.
+    {
+        const AbiFacts facts = expect_v2_write_read_ok(
+            "V2 write-read swapped stack args",
+            {0x55, 0x8B, 0xEC, 0x8B, 0x55, 0x0C, 0x8B, 0x45, 0x08, 0x8B, 0x48,
+             0x0C, 0x89, 0x0A, 0x33, 0xC0, 0x5D, 0xC2, 0x08, 0x00});
+        CHECK(facts.stack_arg_reads.size() == 2);
+        if (facts.stack_arg_reads.size() == 2) {
+            CHECK(facts.stack_arg_reads[0].ebp_disp == 12);
+            CHECK(facts.stack_arg_reads[1].ebp_disp == 8);
+        }
+    }
+
+    // Negative: wrong ret immediate (ret 4 / plain ret) is rejected by this
+    // scope (it requires ret_imm_bytes 8).
+    expect_v2_write_read_failure(
+        "V2 write-read ret 4",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x48, 0x0C, 0x8B, 0x55,
+         0x0C, 0x89, 0x0A, 0x33, 0xC0, 0x5D, 0xC2, 0x04, 0x00},
+        kCodeForm, kBase + 17u, "ret_imm_bytes == 8");
+    expect_v2_write_read_failure(
+        "V2 write-read plain ret",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x48, 0x0C, 0x8B, 0x55,
+         0x0C, 0x89, 0x0A, 0x33, 0xC0, 0x5D, 0xC3},
+        kCodeForm, kBase + 17u, "ret_imm_bytes == 8");
+    // Negative: exactly two stack args [ebp+8]/[ebp+0Ch] are required.
+    expect_v2_write_read_failure(
+        "V2 write-read only one stack arg",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x48, 0x0C, 0x89, 0x08,
+         0x33, 0xC0, 0x5D, 0xC2, 0x08, 0x00},
+        kCodeForm, std::nullopt, "exactly two");
+    expect_v2_write_read_failure(
+        "V2 write-read third stack arg",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x10, 0x8B, 0x48,
+         0x0C, 0x8B, 0x55, 0x0C, 0x89, 0x0A, 0x33, 0xC0, 0x5D, 0xC2, 0x08,
+         0x00},
+        kCodeForm, std::nullopt, "exactly two");
+    // Negative: exactly one general read and one general write are required.
+    expect_v2_write_read_failure(
+        "V2 write-read two general reads",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x48, 0x0C, 0x8B, 0x50,
+         0x0C, 0x8B, 0x45, 0x0C, 0x89, 0x0A, 0x33, 0xC0, 0x5D, 0xC2, 0x08,
+         0x00},
+        kCodeForm, std::nullopt, "exactly one 32-bit general guest memory read");
+    expect_v2_write_read_failure(
+        "V2 write-read no general write",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x48, 0x0C, 0x8B, 0x55,
+         0x0C, 0x33, 0xC0, 0x5D, 0xC2, 0x08, 0x00},
+        kCodeForm, std::nullopt, "exactly one 32-bit general guest memory write");
+    // Negative: call/CFG/unknown op/FP/prefix are rejected.
+    expect_v2_write_read_failure(
+        "V2 write-read branch",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xEB, 0x00, 0x5D, 0xC2, 0x08,
+         0x00},
+        kCodeForm, kBase + 6u, "branches");
+    expect_v2_write_read_failure(
+        "V2 write-read call",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xE8, 0x00, 0x00, 0x00, 0x00,
+         0x5D, 0xC2, 0x08, 0x00},
+        kCodeOpUnclassified, kBase + 6u);
+    expect_v2_write_read_failure(
+        "V2 write-read unknown op",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x0F, 0xAF, 0xC1, 0x5D, 0xC2,
+         0x08, 0x00},
+        kCodeOpUnclassified, kBase + 6u);
+    expect_v2_write_read_failure(
+        "V2 write-read EBX destination",
+        {0x55, 0x8B, 0xEC, 0x8B, 0xD8, 0x5D, 0xC2, 0x08, 0x00},
+        kCodeForm, kBase + 3u);
+    // Negative: any read-before-write GPR (including EBX/ESI/EDI) is rejected
+    // by the facts scope (before ABI/codegen), so the closed scope does not
+    // carry entry_live_in forward.
+    expect_v2_write_read_failure(
+        "V2 write-read entry live-in EBX",
+        {0x55, 0x8B, 0xEC, 0x8B, 0xCB, 0x8B, 0x45, 0x08, 0x8B, 0x48, 0x0C,
+         0x8B, 0x55, 0x0C, 0x89, 0x0A, 0x33, 0xC0, 0x5D, 0xC2, 0x08, 0x00},
+        kCodeForm, std::nullopt, "entry_live_in");
+    expect_v2_write_read_failure(
+        "V2 write-read operand-size prefix",
+        {0x55, 0x8B, 0xEC, 0x66, 0x89, 0x0A, 0x5D, 0xC2, 0x08, 0x00},
+        kCodeForm, kBase + 3u);
+    expect_v2_write_read_failure(
+        "V2 write-read fld",
+        {0x55, 0x8B, 0xEC, 0xD9, 0x45, 0x08, 0x5D, 0xC2, 0x08, 0x00},
+        kCodeEsp, kBase + 3u);
+    // Negative: missing ret and code_base mismatch.
+    expect_v2_write_read_failure(
+        "V2 write-read missing ret",
+        {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x48, 0x0C, 0x8B, 0x55,
+         0x0C, 0x89, 0x0A, 0x33, 0xC0, 0x5D},
+        kCodeForm, std::nullopt, "no ret");
+    {
+        AbiFacts out = sentinel_facts();
+        Diagnostic diagnostic;
+        const std::vector<u8> code{0x55, 0x8B, 0xEC, 0x5D, 0xC3};
+        const bool ok = codegen::analyze_v2_write_read_facts(
+            std::span<const u8>(code.data(), code.size()), kBase + 0x10, kBase,
+            &out, &diagnostic);
+        CHECK(!ok);
+        CHECK(same_facts(out, sentinel_facts()));
+        CHECK(diagnostic.code == kCodeLayout);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2795,6 +3148,8 @@ int main() {
     test_v2_fp_facts();
     test_v2_write_classifier();
     test_v2_write_facts();
+    test_v2_write_read_classifier();
+    test_v2_write_read_facts();
 
     std::printf("abi facts probe: %d checks, %d failures\n", g_checks,
                 g_failures);

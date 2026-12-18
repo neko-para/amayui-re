@@ -391,6 +391,42 @@ bool generate_v2_write_function(const age::engine::abi::FunctionEntry& entry,
                                 LeafCodegenResult* out,
                                 Diagnostic* diagnostic);
 
+// Probe-only V2 write/read (stdcall copy) straight-line leaf codegen. This is
+// a separate closed scope; the generators above are unchanged.
+//
+// Accepts the V2 write/read facts shape (analyze_v2_write_read_facts): standard
+// EBP frame, exactly two [ebp+8]/[ebp+0Ch] I32 stack-argument reads, exactly
+// one read-only 32-bit general guest memory read `mov r32,[base+disp]`,
+// exactly one 32-bit general guest memory write `mov [base+disp],r32`, 32-bit
+// GPR mov r32,r32/imm, the zeroing idiom xor r,r, and one `ret imm16` with
+// ret_imm_bytes 8. Writes are limited to EAX/ECX/EDX plus guest memory; no
+// branches/calls/CFG/div/locals/LEA/address-taking/FP/SSE/MMX/prefixes/EH.
+// The caller-supplied ABI must be the inferred V2 write/read shape (2xI32
+// Direct stack params, I32/EAX return, CleanupOwner::Callee with
+// ret_imm_bytes 8 and normal_ret_count 1, this_unused) and abi.writes must
+// equal facts.exit_writes.
+//
+// The emitted host function is base-first: `u32 lift_fn_...(std::uint8_t*
+// base, u32 a0, u32 a1)`. Both guest stack arguments are received as host
+// parameters; cleanup/ret_imm is guest ABI/function-table metadata only and no
+// guest stack operation is generated (there is no 05 stack). base is the
+// caller-supplied mutable host arena pointer (not a guest parameter); no
+// global base is ever read. Guest registers are function-local mutable u32
+// values. Guest reads lower to `age::engine::mem::rd32(base, static_cast<u32>(
+// r_base + disp))` and stores to `age::engine::mem::wr32(base, ea, value)`
+// from src/core/mem_helper.h (header-only, base-first, unchecked; no 07 fault
+// bridge). The EA is computed with u32 wrapping; no host pointer enters that
+// guest-domain EA computation. Flags written by xor are facts only (no
+// consumer) and are not materialized or returned. The return value is the EAX
+// u32.
+//
+// Failure semantics: on false *out is untouched (no partial snippets) and
+// *diagnostic is filled. Codes are the shared design 03 §5.1 spellings; phase
+// is "emit".
+bool generate_v2_write_read_function(
+    const age::engine::abi::FunctionEntry& entry, std::span<const u8> code,
+    guest_ea code_base, LeafCodegenResult* out, Diagnostic* diagnostic);
+
 // Probe-only V3 CFG leaf codegen. This is a separate closed scope; V1/V2
 // generators above are unchanged.
 //
