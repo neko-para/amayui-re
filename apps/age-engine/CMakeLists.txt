@@ -126,6 +126,7 @@ add_library(age_engine_gen STATIC
     src/abi/abi_inference.cpp
     src/abi/abi_lowering.cpp
     src/analysis/function_discovery.cpp
+    src/eh/eh_recognition.cpp
     src/codegen/ir.cpp
     src/codegen/decode.cpp
     src/codegen/classify.cpp
@@ -416,6 +417,22 @@ add_executable(age_engine_02_lst_candidates_probe
 )
 target_link_libraries(age_engine_02_lst_candidates_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_02_lst_candidates_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 06 C++ EH + SEH4 recognition first slice (design 06 §8.4 E1/S0-1
+# precursor). Probe-only mechanical pattern recognition over the 01 parsed PE
+# and 03 decode: handler-stub shape (FuncInfo magic evidence), C++ EH
+# standard/prolog3 prologue shapes, SEH4 prolog4/inline shapes, fs:[0]
+# inventory and restore-helper calls. No 02 EH windows/ownership, FuncInfo/
+# TryBlockMap parser, FunctionPlan/FunctionEntry/ABI/FunctionTable, lowering,
+# runtime or product. Synthetic fixture always runs; the asset-gated CTest adds
+# the real-AGE reading. Old CTest names/gates are unchanged.
+add_executable(age_engine_06_eh_recognition_probe
+    tests/eh_recognition_probe.cpp
+)
+target_link_libraries(age_engine_06_eh_recognition_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_06_eh_recognition_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1500,4 +1517,9 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
                          "${AGE_ENGINE_REAL_AGE_LST_PATH}"
                          "${CMAKE_CURRENT_SOURCE_DIR}/../emulator-lift/aot/closure.txt")
     endif()
+    # Module 06 C++ EH + SEH4 recognition first slice (asset-gated; synthetic
+    # coverage lives in the same binary). Old CTest names/gates are unchanged.
+    add_test(NAME age-engine-06-eh-recognition
+             COMMAND $<TARGET_FILE:age_engine_06_eh_recognition_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}")
 endif()
