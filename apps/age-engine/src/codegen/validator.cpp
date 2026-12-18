@@ -50,6 +50,10 @@ bool validate_whole_function(const AbiFacts& facts, const abi::GuestAbi* abi,
         result.expected = *constraints.entry_live_in;
         return finish(WholeFunctionViolationKind::kEntryLiveIn);
     }
+    if (constraints.require_no_flags_read && facts.flags_read != 0) {
+        result.flags_read = facts.flags_read;
+        return finish(WholeFunctionViolationKind::kFlagsRead);
+    }
     if (constraints.require_exit_writes_equal_abi && abi != nullptr &&
         !reg_sets_equal(facts.exit_writes, abi->writes)) {
         result.actual = facts.exit_writes;
@@ -145,19 +149,34 @@ bool validate_abi_shape(const abi::FunctionEntry& entry,
         fill_actual();
         return finish(AbiShapeViolationKind::kArgAreaMode);
     }
-    const bool this_loc_none =
-        constraints.allow_this_loc_none &&
-        abi.this_loc.kind == abi::Location::Kind::None;
-    const bool this_loc_allowed =
-        constraints.allowed_this_loc.has_value() &&
-        abi.this_loc == *constraints.allowed_this_loc;
-    if (abi.this_unused != constraints.this_unused ||
-        !(this_loc_none || this_loc_allowed)) {
-        return finish(AbiShapeViolationKind::kThis);
+    if (constraints.check_this) {
+        const bool this_loc_none =
+            constraints.allow_this_loc_none &&
+            abi.this_loc.kind == abi::Location::Kind::None;
+        const bool this_loc_allowed =
+            constraints.allowed_this_loc.has_value() &&
+            abi.this_loc == *constraints.allowed_this_loc;
+        if (abi.this_unused != constraints.this_unused ||
+            !(this_loc_none || this_loc_allowed)) {
+            return finish(AbiShapeViolationKind::kThis);
+        }
     }
-    if (static_cast<std::size_t>(abi.params_count) !=
-            constraints.params_count ||
-        abi.params.size() != constraints.params.size()) {
+    if (constraints.min_params_count.has_value() ||
+        constraints.max_params_count.has_value()) {
+        const std::size_t min_count =
+            constraints.min_params_count.value_or(0);
+        const std::size_t max_count = constraints.max_params_count.value_or(
+            constraints.params.size());
+        if (static_cast<std::size_t>(abi.params_count) !=
+                abi.params.size() ||
+            abi.params.size() < min_count ||
+            abi.params.size() > max_count ||
+            abi.params.size() > constraints.params.size()) {
+            return finish(AbiShapeViolationKind::kParamCount);
+        }
+    } else if (static_cast<std::size_t>(abi.params_count) !=
+                   constraints.params_count ||
+               abi.params.size() != constraints.params.size()) {
         return finish(AbiShapeViolationKind::kParamCount);
     }
     for (std::size_t i = 0; i < abi.params.size(); ++i) {
@@ -170,39 +189,46 @@ bool validate_abi_shape(const abi::FunctionEntry& entry,
             return finish(AbiShapeViolationKind::kParam);
         }
     }
-    if (abi.ret.kind != constraints.ret_kind) {
-        fill_actual();
-        return finish(AbiShapeViolationKind::kRetKind);
-    }
-    if (abi.ret.value_cls != constraints.ret_value_cls) {
-        fill_actual();
-        return finish(AbiShapeViolationKind::kRetValueClass);
-    }
-    if (!reg_sets_equal(abi.ret.regs, constraints.ret_regs)) {
-        fill_actual();
-        return finish(AbiShapeViolationKind::kRetRegs);
-    }
-    if (abi.ret.width_bits != constraints.ret_width_bits) {
-        fill_actual();
-        return finish(AbiShapeViolationKind::kRetWidth);
-    }
-    if (constraints.combined_cleanup_check) {
-        if (abi.cleanup.owner != constraints.cleanup_owner ||
-            abi.cleanup.ret_imm_bytes != constraints.cleanup_ret_imm_bytes ||
-            abi.cleanup.unique_ret != constraints.cleanup_unique_ret ||
-            abi.cleanup.normal_ret_count !=
-                constraints.cleanup_normal_ret_count) {
-            return finish(AbiShapeViolationKind::kCleanupCombined);
+    if (constraints.check_ret) {
+        if (abi.ret.kind != constraints.ret_kind) {
+            fill_actual();
+            return finish(AbiShapeViolationKind::kRetKind);
         }
-    } else {
-        if (abi.cleanup.owner != constraints.cleanup_owner ||
-            abi.cleanup.ret_imm_bytes != constraints.cleanup_ret_imm_bytes) {
-            return finish(AbiShapeViolationKind::kCleanupOwnerOrRetImm);
+        if (abi.ret.value_cls != constraints.ret_value_cls) {
+            fill_actual();
+            return finish(AbiShapeViolationKind::kRetValueClass);
         }
-        if (abi.cleanup.unique_ret != constraints.cleanup_unique_ret ||
-            abi.cleanup.normal_ret_count !=
-                constraints.cleanup_normal_ret_count) {
-            return finish(AbiShapeViolationKind::kCleanupUniqueOrCount);
+        if (!reg_sets_equal(abi.ret.regs, constraints.ret_regs)) {
+            fill_actual();
+            return finish(AbiShapeViolationKind::kRetRegs);
+        }
+        if (abi.ret.width_bits != constraints.ret_width_bits) {
+            fill_actual();
+            return finish(AbiShapeViolationKind::kRetWidth);
+        }
+    }
+    if (constraints.check_cleanup) {
+        if (constraints.combined_cleanup_check) {
+            if (abi.cleanup.owner != constraints.cleanup_owner ||
+                abi.cleanup.ret_imm_bytes !=
+                    constraints.cleanup_ret_imm_bytes ||
+                abi.cleanup.unique_ret != constraints.cleanup_unique_ret ||
+                abi.cleanup.normal_ret_count !=
+                    constraints.cleanup_normal_ret_count) {
+                return finish(AbiShapeViolationKind::kCleanupCombined);
+            }
+        } else {
+            if (abi.cleanup.owner != constraints.cleanup_owner ||
+                abi.cleanup.ret_imm_bytes !=
+                    constraints.cleanup_ret_imm_bytes) {
+                return finish(AbiShapeViolationKind::kCleanupOwnerOrRetImm);
+            }
+            if (constraints.check_cleanup_unique_or_count &&
+                (abi.cleanup.unique_ret != constraints.cleanup_unique_ret ||
+                 abi.cleanup.normal_ret_count !=
+                     constraints.cleanup_normal_ret_count)) {
+                return finish(AbiShapeViolationKind::kCleanupUniqueOrCount);
+            }
         }
     }
     if (violation != nullptr) {

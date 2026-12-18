@@ -29,6 +29,8 @@ std::vector<NormalReturn> collect_normal_returns(const Cfg& cfg);
 struct WholeFunctionConstraints {
     // Exact entry live-in set, when present.
     std::optional<abi::RegSet> entry_live_in;
+    // Require that no instruction consumes arithmetic flags.
+    bool require_no_flags_read = false;
     // Compare facts.exit_writes with the supplied GuestAbi.writes. The GuestAbi
     // pointer may be null when this and the require_eax check are not used.
     bool require_exit_writes_equal_abi = false;
@@ -48,6 +50,7 @@ struct WholeFunctionConstraints {
 enum class WholeFunctionViolationKind {
     kNone,
     kEntryLiveIn,
+    kFlagsRead,
     kExitWrites,
     kExitWritesRequireEax,
     kStackArgUnmapped,
@@ -62,17 +65,19 @@ struct WholeFunctionViolation {
     WholeFunctionViolationKind kind = WholeFunctionViolationKind::kNone;
     abi::RegSet actual{};
     abi::RegSet expected{};
+    u32 flags_read = 0;
     std::size_t normal_return_count = 0;
     guest_ea ret_ea = 0;
     u32 stack_arg_disp = 0;
     u8 stack_arg_width_bits = 0;
 };
 
-// Run the enabled constraints in a fixed order: entry live-in, exit writes
-// (exact vs GuestAbi.writes, then required EAX), stack-arg-to-ABI mapping,
-// absent stack arguments, absent memory reads, absent memory writes,
-// normal-return count, then plain returns. Returns false with the first
-// violation; callers map the violation to their legacy diagnostic text.
+// Run the enabled constraints in a fixed order: entry live-in, absent flag
+// reads, exit writes (exact vs GuestAbi.writes, then required EAX),
+// stack-arg-to-ABI mapping, absent stack arguments, absent memory reads,
+// absent memory writes, normal-return count, then plain returns. Returns
+// false with the first violation; callers map the violation to their legacy
+// diagnostic text.
 bool validate_whole_function(const AbiFacts& facts, const abi::GuestAbi* abi,
                              const WholeFunctionConstraints& constraints,
                              WholeFunctionViolation* violation);
@@ -90,17 +95,28 @@ struct GuestParamShape {
 // that can state the expected interface shape.
 struct AbiShapeConstraints {
     bool require_direct_arg_area = true;
+    // False reproduces a legacy caller contract that did not check this
+    // metadata.
+    bool check_this = true;
     bool this_unused = false;
     bool allow_this_loc_none = true;
     std::optional<abi::Location> allowed_this_loc;
     std::size_t params_count = 0;
     std::vector<GuestParamShape> params;
+    // When either bound is set, the parameter count may be any value in the
+    // range instead of matching params_count exactly. Parameter shapes are
+    // still checked against params[i].
+    std::optional<std::size_t> min_params_count;
+    std::optional<std::size_t> max_params_count;
+    bool check_ret = true;
     abi::RetKind ret_kind = abi::RetKind::I32;
     abi::AbiClass ret_value_cls = abi::AbiClass::I32;
     abi::RegSet ret_regs{};
     u8 ret_width_bits = 32;
+    bool check_cleanup = true;
     abi::CleanupOwner cleanup_owner = abi::CleanupOwner::Caller;
     u16 cleanup_ret_imm_bytes = 0;
+    bool check_cleanup_unique_or_count = true;
     bool cleanup_unique_ret = true;
     std::size_t cleanup_normal_ret_count = 0;
     // When true, any cleanup mismatch is reported as kCleanupCombined (the
