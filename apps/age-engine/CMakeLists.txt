@@ -168,6 +168,20 @@ target_link_libraries(age_engine_gen
             age_engine_core
 )
 
+# Module 12 build-time glue: 02-product-binding orchestrates 01 roots, 03
+# recovered extents, 02 ownership + the 02-0c manifest consumer, 03 EH-frame
+# facts and the 02 generic ABI inference into a fresh FunctionTable. Explicit
+# source list. Build-time only: product targets must not link this library,
+# and age_engine_core / age_engine_gen must not depend on it.
+add_library(age_engine_build STATIC
+    src/build/product_function_binding.cpp
+)
+target_include_directories(age_engine_build PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(age_engine_build
+    PUBLIC age_engine_gen
+           age_engine_core
+)
+
 # Product entry. The CLI only exposes --version / --help; no guest logic.
 add_executable(age-engine
     src/entry/main.cpp
@@ -493,6 +507,20 @@ add_executable(age_engine_02_entry_ownership_table_probe
 )
 target_link_libraries(age_engine_02_entry_ownership_table_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_02_entry_ownership_table_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 12 build-time glue probe: 02-product-binding. Synthetic PE fixture
+# always runs (roots + caller-confirmed extra + S2 direct-call closure + 03
+# recovered extents + 02 ownership consumer + 03 EH-frame facts + 02 generic
+# ABI + FunctionTable); the asset-gated CTest adds the real load_module /
+# WinMain callable relationship branch. The probe links age_engine_build; the
+# product target does not.
+add_executable(age_engine_02_product_binding_probe
+    tests/product_function_binding_probe.cpp
+)
+target_link_libraries(age_engine_02_product_binding_probe PRIVATE age_engine_build)
+set_target_properties(age_engine_02_product_binding_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1781,6 +1809,8 @@ add_test(NAME age-engine-abi-inference COMMAND $<TARGET_FILE:age_engine_abi_infe
 add_test(NAME age-engine-02-root-registration COMMAND $<TARGET_FILE:age_engine_02_root_registration_probe>)
 add_test(NAME age-engine-02-entry-ownership COMMAND $<TARGET_FILE:age_engine_02_entry_ownership_probe>)
 add_test(NAME age-engine-02-entry-ownership-table COMMAND $<TARGET_FILE:age_engine_02_entry_ownership_table_probe>)
+# Module 12 build-time glue 02-product-binding (synthetic pure tier).
+add_test(NAME age-engine-02-product-binding COMMAND $<TARGET_FILE:age_engine_02_product_binding_probe>)
 add_test(NAME age-engine-02-stack-arg-holes COMMAND $<TARGET_FILE:age_engine_02_stack_arg_holes_probe>)
 add_test(NAME age-engine-codegen-decode COMMAND $<TARGET_FILE:age_engine_codegen_probe>)
 add_test(NAME age-engine-codegen-facts COMMAND $<TARGET_FILE:age_engine_codegen_facts_probe>)
@@ -1871,6 +1901,14 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # 02 generic ABI inference; no fixed range/ret/handler EA assertions.
     add_test(NAME age-engine-03-real-winmain-abi
              COMMAND $<TARGET_FILE:age_engine_03_eh_frame_facts_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}")
+    # Module 12 02-product-binding over the real AGE product load path
+    # (loader::load_module -> roots/map/image; S2 discovery in the binding;
+    # 0x4EDA71 as the probe-confirmed caller boundary only). Relationship
+    # assertions, no asset count/EA-combination pins, no legacy insert, no
+    # guest execution. Asset-gated like the other real-AGE probes.
+    add_test(NAME age-engine-02-winmain-callable
+             COMMAND $<TARGET_FILE:age_engine_02_product_binding_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     # Module 02 S2 direct call/jmp root discovery (probe-only, linear decode).
     # Asset-gated like the other real-AGE probes; synthetic fixture coverage

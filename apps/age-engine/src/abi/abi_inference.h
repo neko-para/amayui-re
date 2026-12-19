@@ -248,6 +248,29 @@ struct AbiInferenceError {
 // scope, ABI name, function EA or byte selector here.
 [[nodiscard]] AbiInferencePolicy make_shared_cfg_abi_policy(EcxRole ecx_role);
 
+// 02-product-binding generic facts adapter (design-02-bind §5.1/§5.2).
+//
+// Purely structural mapping from 03 AbiFacts to the interface evidence above.
+// It copies the frame/ABI evidence fields (stack_base_model, frame_known =
+// !frame_unknown, entry_live_in, exit_writes, normal_returns, stack_arg_reads,
+// arg_address_taken, saved_restored) and the legacy gate fields (memory_reads,
+// memory_writes, flags_read) verbatim. It does NOT copy facts.call_sites,
+// frame_local_aliases, return_outputs or eh_region (none of those is ABI
+// evidence in this slice), never merges call_sites[].caller_saved_writes into
+// exit_writes, and never branches on facts.scope, an EA, or a function name.
+AbiEvidence abi_evidence_from_facts(const codegen::AbiFacts& facts);
+
+// Generic product build-time adapter: facts -> abi_evidence_from_facts ->
+// infer_guest_abi(evidence, make_shared_cfg_abi_policy(ecx_role), ...). There
+// is no scope/EA/name/byte selector here and it never touches FunctionTable.
+// On failure *out is left completely unchanged and *diagnostic (when non-null)
+// is the existing Diagnostic shape: phase="analyze", code="gen.abi_missing",
+// fn_ea=function_ea. On success *out is replaced and *diagnostic is untouched.
+// A null *out or function_ea == 0 is rejected defensively in the same shape.
+[[nodiscard]] bool infer_generic_abi_from_facts(
+    const codegen::AbiFacts& facts, guest_ea function_ea, EcxRole ecx_role,
+    GuestAbi* out, Diagnostic* diagnostic);
+
 // Infer the minimal leaf GuestAbi (the first vertical slice's minimal ABI
 // shape) from 03's straight-line leaf AbiFacts.
 // See the header comment for the closed precondition table, the inferred

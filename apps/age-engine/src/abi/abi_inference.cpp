@@ -588,22 +588,6 @@ struct LegacyShape {
     AbiInferencePolicy policy;
 };
 
-AbiEvidence evidence_from_facts(const codegen::AbiFacts& facts) {
-    AbiEvidence evidence;
-    evidence.stack_base_model = facts.stack_base_model;
-    evidence.frame_known = !facts.frame_unknown;
-    evidence.entry_live_in = facts.entry_live_in;
-    evidence.exit_writes = facts.exit_writes;
-    evidence.normal_returns = facts.normal_returns;
-    evidence.stack_arg_reads = facts.stack_arg_reads;
-    evidence.arg_address_taken = facts.arg_address_taken;
-    evidence.saved_restored = facts.saved_restored;
-    evidence.memory_reads = facts.memory_reads;
-    evidence.memory_writes = facts.memory_writes;
-    evidence.flags_read = facts.flags_read;
-    return evidence;
-}
-
 constexpr const char* kPlainStackArgReadReason =
     "AbiFacts.stack_arg_reads contains a read that is not a plain 32-bit read-before-write EBP-relative stack argument";
 constexpr const char* kSavedNoRestoreReason =
@@ -937,7 +921,7 @@ bool infer_legacy_abi(const codegen::AbiFacts& facts, guest_ea function_ea,
                                     function_ea));
     }
 
-    const AbiEvidence evidence = evidence_from_facts(facts);
+    const AbiEvidence evidence = abi_evidence_from_facts(facts);
     AbiInferenceError error;
     GuestAbi result;
     if (!infer_guest_abi(evidence, shape.policy, &result, &error)) {
@@ -949,6 +933,59 @@ bool infer_legacy_abi(const codegen::AbiFacts& facts, guest_ea function_ea,
 }
 
 }  // namespace
+
+// 02-product-binding generic facts adapter: structural mapping only. The
+// call_sites / frame_local_aliases / return_outputs / eh_region facts are
+// deliberately not mapped (call clobber is not ABI evidence; a call-only EAX
+// must not look like an I32/EAX return).
+AbiEvidence abi_evidence_from_facts(const codegen::AbiFacts& facts) {
+    AbiEvidence evidence;
+    evidence.stack_base_model = facts.stack_base_model;
+    evidence.frame_known = !facts.frame_unknown;
+    evidence.entry_live_in = facts.entry_live_in;
+    evidence.exit_writes = facts.exit_writes;
+    evidence.normal_returns = facts.normal_returns;
+    evidence.stack_arg_reads = facts.stack_arg_reads;
+    evidence.arg_address_taken = facts.arg_address_taken;
+    evidence.saved_restored = facts.saved_restored;
+    evidence.memory_reads = facts.memory_reads;
+    evidence.memory_writes = facts.memory_writes;
+    evidence.flags_read = facts.flags_read;
+    return evidence;
+}
+
+bool infer_generic_abi_from_facts(const codegen::AbiFacts& facts,
+                                  guest_ea function_ea, EcxRole ecx_role,
+                                  GuestAbi* out, Diagnostic* diagnostic) {
+    if (out == nullptr) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        "abi_result",
+                        "infer_generic_abi_from_facts requires a non-null "
+                        "output pointer",
+                        function_ea));
+    }
+    if (function_ea == 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "function_ea",
+                "infer_generic_abi_from_facts requires a non-zero function EA; "
+                "0 is the reserved null guest_fn32",
+                function_ea));
+    }
+    // Generic adapter: no facts.scope dispatch, no EA/name/byte selector.
+    const AbiEvidence evidence = abi_evidence_from_facts(facts);
+    AbiInferenceError error;
+    GuestAbi result;
+    if (!infer_guest_abi(evidence, make_shared_cfg_abi_policy(ecx_role),
+                         &result, &error)) {
+        return fail(diagnostic,
+                    make_diagnostic(error.form, error.reason, function_ea));
+    }
+    *out = std::move(result);
+    return true;
+}
 
 bool infer_guest_abi(const AbiEvidence& evidence,
                      const AbiInferencePolicy& policy, GuestAbi* out,
