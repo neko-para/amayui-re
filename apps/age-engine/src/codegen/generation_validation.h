@@ -97,8 +97,11 @@ Diagnostic make_generation_validation_diagnostic(
 
 // Generation-side derived write set (not ABI evidence, not stored in facts):
 // exit_writes union every call_sites[].caller_saved_writes union
-// prologue_setup_writes. The legacy direct-call adapter does not use this full
-// view; only R3 generate_function / future consumers do.
+// prologue_setup_writes. generate_function (the generation entry) derives and
+// uses this full view for a return-register coverage check and contract tests;
+// it is never written back to exit_writes/AbiFacts/entry.abi and must not be
+// compared with ABI writes. The legacy direct-call adapter does not use it;
+// the CfgEmitter does not consume it in R3.
 abi::RegSet codegen_writes_from_facts(const FunctionFacts& facts);
 
 }  // namespace age::engine::codegen

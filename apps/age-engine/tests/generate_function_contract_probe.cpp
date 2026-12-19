@@ -1,4 +1,4 @@
-// Module 03 R3 S2 generate_function contract probe.
+// Module 03 R3 S3 generate_function contract probe (built on the S2 probe).
 //
 // Synthetic fixtures only; no AGE asset, old emulator, AOT or .lst is used as
 // an oracle. Covers the single generation entry:
@@ -6,9 +6,14 @@
 //     generate_function (no legacy adapter);
 //   - call-plan completeness (missing/duplicate/extra/EA mismatch/provenance);
 //   - entry/analysis field-level identity/window binding;
-//   - shared generation validation inputs (flags/local/GPR/whole/return_defs)
-//     plus the fact that generate_function does not run a second hardcoded
-//     validation;
+//   - unconditional generic whole-function rules with default/empty validation
+//     (ABI writes == canonical exit_writes, return_defs contains the I32/EAX
+//     return, stack_arg_reads map to ABI params, stack-only entry live-in is
+//     empty, register-parameter allowed live-in, enforce_gpr forced, driver
+//     flags cannot disable the generic rules);
+//   - FramePlan/EhEmitPlan fail-closed predicates from canonical analysis
+//     facts (LEA/indexed/EH/GS fixtures), missing/mismatch named diagnostics,
+//     plan-check-before-validation ordering, extra plan ignored;
 //   - out==nullptr function_result, failure atomicity, success diagnostic
 //     untouched, generic code/form spellings;
 //   - T0-only inputs (special_target_ea, target ABI shape/writes) stay out of
@@ -16,8 +21,9 @@
 //   - resolver default-constraint generic target ABI shape positives and
 //     negatives;
 //   - call-only caller: canonical exit_writes not polluted by call clobber,
-//     return_defs contains EAX, codegen_writes contains call clobber, and the
-//     legacy adapter path still succeeds with its legacy exit-writes view.
+//     return_defs contains EAX, codegen_writes contains call clobber, ABI
+//     evidence/entry.abi not rewritten, the legacy narrow exit-writes view is
+//     adapter-only, and the legacy adapter path still succeeds.
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -39,6 +45,8 @@
 #include "codegen/leaf_codegen.h"
 #include "codegen/out_model.h"
 #include "codegen/validator.h"
+#include "eh/eh_emit_plan.h"
+#include "threads/frame_plan.h"
 
 namespace {
 
@@ -69,12 +77,22 @@ using age::engine::codegen::CallResolutionConstraints;
 using age::engine::codegen::CallResolutionError;
 using age::engine::codegen::CallResolutionInputs;
 using age::engine::codegen::CallSiteFact;
+using age::engine::codegen::FrameAccessFact;
+using age::engine::codegen::FrameAccessKind;
+using age::engine::codegen::FrameAccessResolution;
 using age::engine::codegen::FunctionAnalysis;
 using age::engine::codegen::GenerateInputs;
 using age::engine::codegen::GenerationValidationFailure;
 using age::engine::codegen::GenerationValidationInputs;
 using age::engine::codegen::LeafCodegenResult;
 using age::engine::codegen::WholeFunctionViolation;
+using age::engine::eh::EhEmitPlan;
+using age::engine::eh::EhEmitSite;
+using age::engine::eh::EhEmitSiteKind;
+using age::engine::threads::FramePlan;
+using age::engine::threads::FrameSlot;
+using age::engine::threads::FrameSlotKind;
+using age::engine::threads::FrameSlotPurpose;
 using age::engine::codegen::abi_facts_from_analysis;
 using age::engine::codegen::analyze_function;
 using age::engine::codegen::codegen_writes_from_facts;
@@ -127,6 +145,24 @@ GuestAbi make_abi(std::size_t params, RegSet writes, CleanupOwner owner,
     abi.cleanup.unique_ret = true;
     abi.cleanup.normal_ret_count = 1;
     abi.writes = writes;
+    return abi;
+}
+
+GuestAbi make_reg_param_abi(Reg reg, RegSet writes, CleanupOwner owner,
+                            u16 ret_imm) {
+    GuestAbi abi = make_abi(0, writes, owner, ret_imm);
+    GuestParam p;
+    p.index = 0;
+    p.cls = AbiClass::I32;
+    p.size = 4;
+    p.is_this = false;
+    p.loc.kind = Location::Kind::Reg;
+    p.loc.reg = reg;
+    p.loc.reg_hi = Reg::NONE;
+    p.loc.reg_width = 32;
+    p.loc.size = 4;
+    abi.params.push_back(p);
+    abi.params_count = 1;
     return abi;
 }
 
@@ -304,6 +340,115 @@ bool resolve_standard_caller(const FunctionEntry& caller,
         return false;
     }
     return true;
+}
+
+struct ByteBuilder {
+    explicit ByteBuilder(guest_ea base_ea) : base(base_ea) {}
+    guest_ea ea() const {
+        return static_cast<guest_ea>(base + static_cast<guest_ea>(code.size()));
+    }
+    void emit(std::initializer_list<u8> bytes) {
+        code.insert(code.end(), bytes.begin(), bytes.end());
+    }
+    void le32(u32 value) {
+        code.push_back(static_cast<u8>(value & 0xFFu));
+        code.push_back(static_cast<u8>((value >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((value >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((value >> 24) & 0xFFu));
+    }
+    guest_ea base = 0;
+    Bytes code;
+};
+
+// Minimal standard EH frame (strict EH prefix, GS cookie triple, node
+// registration and node-restore epilogue). The body reads EBX before write so
+// the default generation validation would reject it; plan checks must run
+// before that undefined-value diagnostic.
+struct EhFixture {
+    Bytes code;
+    guest_ea entry = 0;
+    guest_ea push_minus_one_ea = 0;
+    guest_ea push_handler_ea = 0;
+    guest_ea fs0_read_ea = 0;
+    guest_ea fs0_push_ea = 0;
+    guest_ea node_lea_ea = 0;
+    guest_ea fs0_write_ea = 0;
+    guest_ea esp_capture_ea = 0;
+    guest_ea end = 0;
+};
+
+EhFixture make_eh_fixture(guest_ea entry) {
+    EhFixture f;
+    f.entry = entry;
+    ByteBuilder a(entry);
+    a.emit({0x55});              // push ebp
+    a.emit({0x8B, 0xEC});        // mov ebp,esp
+    f.push_minus_one_ea = a.ea();
+    a.emit({0x6A, 0xFF});        // push -1
+    f.push_handler_ea = a.ea();
+    a.emit({0x68});
+    a.le32(0x004B0000u);         // push handler imm32
+    f.fs0_read_ea = a.ea();
+    a.emit({0x64, 0x8B, 0x0D, 0, 0, 0, 0});  // mov ecx,fs:[0]
+    f.fs0_push_ea = a.ea();
+    a.emit({0x51});              // push ecx (saved fs chain)
+    a.emit({0x83, 0xEC, 0x10});  // sub esp,0x10
+    a.emit({0x8B, 0x15, 0x68, 0x9A, 0x55, 0x00});  // mov edx,[cookie]
+    a.emit({0x33, 0xD5});        // xor edx,ebp
+    a.emit({0x89, 0x55, 0xEC});  // mov [ebp-0x14],edx
+    f.node_lea_ea = a.ea();
+    a.emit({0x8D, 0x4D, 0xF4});  // lea ecx,[ebp-0xC]
+    f.fs0_write_ea = a.ea();
+    a.emit({0x64, 0x89, 0x0D, 0, 0, 0, 0});  // mov fs:[0],ecx
+    f.esp_capture_ea = a.ea();
+    a.emit({0x89, 0x65, 0xF0});  // mov [ebp-0x10],esp
+    a.emit({0x8B, 0xC3});        // mov eax,ebx (undefined EBX live-in)
+    a.emit({0x8B, 0x4D, 0xF4});  // mov ecx,[ebp-0xC]
+    a.emit({0x64, 0x89, 0x0D, 0, 0, 0, 0});  // mov fs:[0],ecx
+    a.emit({0x8B, 0xE5});        // mov esp,ebp
+    a.emit({0x5D});              // pop ebp
+    a.emit({0xC3});              // ret
+    f.end = a.ea();
+    f.code = std::move(a.code);
+    return f;
+}
+
+EhEmitPlan make_eh_plan(const FunctionEntry& entry,
+                        const FunctionAnalysis& analysis) {
+    EhEmitPlan plan;
+    plan.entry_bound = true;
+    plan.function_entry_ea = entry.ea;
+    plan.complete = true;
+    auto add_site = [&plan](guest_ea ea, EhEmitSiteKind kind) {
+        if (ea == 0) {
+            return;
+        }
+        EhEmitSite site;
+        site.ea = ea;
+        site.kind = kind;
+        plan.sites.push_back(site);
+    };
+    const auto& prologue = analysis.facts.eh_region.prologue;
+    add_site(prologue.push_minus_one_ea,
+             EhEmitSiteKind::ProloguePushMinusOne);
+    add_site(prologue.push_handler_ea, EhEmitSiteKind::ProloguePushHandler);
+    add_site(prologue.fs0_read_ea, EhEmitSiteKind::PrologueFs0Read);
+    add_site(prologue.fs0_push_ea,
+             EhEmitSiteKind::ProloguePushSavedFsChain);
+    add_site(prologue.node_lea_ea, EhEmitSiteKind::PrologueNodeLea);
+    add_site(prologue.fs0_write_ea, EhEmitSiteKind::PrologueFs0Write);
+    add_site(prologue.esp_capture_ea, EhEmitSiteKind::PrologueEspCapture);
+    return plan;
+}
+
+FramePlan make_frame_plan(guest_ea function_ea) {
+    FramePlan plan;
+    plan.function_ea = function_ea;
+    plan.extent.lo = -16;
+    plan.extent.hi = 0;
+    plan.handle_offset = 16;
+    plan.host_frame_bytes = 16;
+    return plan;
 }
 
 }  // namespace
@@ -538,15 +683,20 @@ int main() {
         }
     }
 
-    // --- GenerateInputs.validation drives the shared checks ----------------
+    // --- default/empty validation: unconditional generic whole-function rules
     {
-        // Flags: cmp ecx,ecx; shr eax,1; jl +2 (SF/OF missing at jl).
+        // Flags: mov eax,1; mov ecx,1; cmp ecx,ecx; shr eax,1; jl +2 (SF/OF
+        // missing at jl). EAX/ECX are defined first so no entry live-in masks
+        // the flags diagnostic.
         {
             constexpr guest_ea kEa = 0x70004000u;
-            const Bytes code = {0x55, 0x8B, 0xEC, 0x39, 0xC9, 0xD1,
-                                0xE8, 0x7C, 0x02, 0x5D, 0xC3, 0x90,
-                                0x5D, 0xC3};
-            const GuestAbi abi = make_abi(0, kEax, CleanupOwner::Caller, 0);
+            const Bytes code = {0x55, 0x8B, 0xEC,
+                                0xB8, 0x01, 0x00, 0x00, 0x00,
+                                0xB9, 0x01, 0x00, 0x00, 0x00,
+                                0x39, 0xC9, 0xD1, 0xE8, 0x7C, 0x02,
+                                0x5D, 0xC3, 0x90, 0x5D, 0xC3};
+            const GuestAbi abi =
+                make_abi(0, kEaxEcx, CleanupOwner::Caller, 0);
             FunctionTable table;
             CHECK(insert_entry(table, kEa, code.size(), abi));
             const FunctionEntry* entry = table.find_by_ea(kEa);
@@ -556,12 +706,11 @@ int main() {
                 Diagnostic analyze_diag;
                 CHECK(analyze_entry(*entry, code, &analysis, &analyze_diag));
                 GenerationValidationInputs validation;
-                validation.enforce_gpr_definedness = false;
                 GenerateInputs inputs = make_inputs(
                     std::span<const CallEmitPlan>(), validation);
                 expect_failure(*entry, analysis, inputs,
                                "gen.undef_value_use", "flags_undefined",
-                               kEa + 0x07u, "validation flags failure");
+                               kEa + 0x11u, "default-validation flags failure");
             }
         }
         // Local: mov eax,[ebp-4] reads a local before write.
@@ -579,21 +728,22 @@ int main() {
                 Diagnostic analyze_diag;
                 CHECK(analyze_entry(*entry, code, &analysis, &analyze_diag));
                 GenerationValidationInputs validation;
-                validation.enforce_gpr_definedness = false;
                 GenerateInputs inputs = make_inputs(
                     std::span<const CallEmitPlan>(), validation);
                 expect_failure(*entry, analysis, inputs,
                                "gen.undef_value_use", "local_undefined",
-                               kEa + 0x06u, "validation local failure");
+                               kEa + 0x06u, "default-validation local failure");
             }
         }
-        // GPR: mov eax,ecx reads ECX before write. With enforce_gpr on and
-        // no allowed live-in it is rejected; with allowed_entry_live_in or
-        // enforce_gpr off it succeeds, proving the inputs drive the check.
+        // GPR with a register-parameter ABI: ABI declares ECX as an incoming
+        // register parameter but the body reads EDX. The derived allowed set
+        // is {ECX}; the driver can merge EDX in, and enforce_gpr cannot be
+        // turned off at the generation entry.
         {
             constexpr guest_ea kEa = 0x70005000u;
-            const Bytes code = {0x55, 0x8B, 0xEC, 0x8B, 0xC1, 0x5D, 0xC3};
-            const GuestAbi abi = make_abi(0, kEax, CleanupOwner::Caller, 0);
+            const Bytes code = {0x55, 0x8B, 0xEC, 0x8B, 0xC2, 0x5D, 0xC3};
+            const GuestAbi abi =
+                make_reg_param_abi(Reg::ECX, kEax, CleanupOwner::Caller, 0);
             FunctionTable table;
             CHECK(insert_entry(table, kEa, code.size(), abi));
             const FunctionEntry* entry = table.find_by_ea(kEa);
@@ -603,16 +753,25 @@ int main() {
                 Diagnostic analyze_diag;
                 CHECK(analyze_entry(*entry, code, &analysis, &analyze_diag));
                 GenerationValidationInputs validation;
-                validation.enforce_gpr_definedness = true;
-                validation.allowed_entry_live_in = RegSet{};
                 GenerateInputs inputs = make_inputs(
                     std::span<const CallEmitPlan>(), validation);
                 expect_failure(*entry, analysis, inputs,
                                "gen.undef_value_use", "gpr_undefined",
-                               kEa + 0x03u, "validation GPR failure");
+                               kEa + 0x03u,
+                               "default-validation GPR failure");
+
+                // Driver cannot disable GPR definedness at the entry.
+                GenerationValidationInputs relaxed = validation;
+                relaxed.enforce_gpr_definedness = false;
+                GenerateInputs relaxed_inputs = make_inputs(
+                    std::span<const CallEmitPlan>(), relaxed);
+                expect_failure(*entry, analysis, relaxed_inputs,
+                               "gen.undef_value_use", "gpr_undefined",
+                               kEa + 0x03u,
+                               "enforce_gpr cannot be disabled");
 
                 GenerationValidationInputs allowed = validation;
-                allowed.allowed_entry_live_in = RegSet::of(Reg::ECX);
+                allowed.allowed_entry_live_in = RegSet::of(Reg::EDX);
                 LeafCodegenResult out;
                 Diagnostic diagnostic = make_sentinel_diagnostic();
                 GenerateInputs allowed_inputs = make_inputs(
@@ -620,21 +779,37 @@ int main() {
                 CHECK(generate_function(*entry, analysis, allowed_inputs, &out,
                                         &diagnostic));
                 CHECK(diagnostic_is_sentinel(diagnostic));
-
-                GenerationValidationInputs relaxed = validation;
-                relaxed.enforce_gpr_definedness = false;
-                LeafCodegenResult relaxed_out;
-                Diagnostic relaxed_diag = make_sentinel_diagnostic();
-                GenerateInputs relaxed_inputs = make_inputs(
-                    std::span<const CallEmitPlan>(), relaxed);
-                CHECK(generate_function(*entry, analysis, relaxed_inputs,
-                                        &relaxed_out, &relaxed_diag));
-                CHECK(diagnostic_is_sentinel(relaxed_diag));
+            }
+        }
+        // Legitimate entry live-in from an ABI register parameter passes under
+        // default validation (no driver allowed set is needed).
+        {
+            constexpr guest_ea kEa = 0x70005100u;
+            const Bytes code = {0x55, 0x8B, 0xEC, 0x8B, 0xC1, 0x5D, 0xC3};
+            const GuestAbi abi =
+                make_reg_param_abi(Reg::ECX, kEax, CleanupOwner::Caller, 0);
+            FunctionTable table;
+            CHECK(insert_entry(table, kEa, code.size(), abi));
+            const FunctionEntry* entry = table.find_by_ea(kEa);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                FunctionAnalysis analysis;
+                Diagnostic analyze_diag;
+                CHECK(analyze_entry(*entry, code, &analysis, &analyze_diag));
+                CHECK(analysis.facts.entry_live_in == RegSet::of(Reg::ECX));
+                GenerationValidationInputs validation;
+                GenerateInputs inputs = make_inputs(
+                    std::span<const CallEmitPlan>(), validation);
+                LeafCodegenResult out;
+                Diagnostic diagnostic = make_sentinel_diagnostic();
+                CHECK(generate_function(*entry, analysis, inputs, &out,
+                                        &diagnostic));
+                CHECK(diagnostic_is_sentinel(diagnostic));
             }
         }
         // Whole-function exit-writes mismatch: canonical facts exit_writes
-        // {EAX} vs ABI writes {EAX,ECX}; with the equal constraint off it
-        // succeeds.
+        // {EAX} vs ABI writes {EAX,ECX}. The equal constraint is generic and
+        // cannot be disabled by the driver; matching ABI writes passes.
         {
             constexpr guest_ea kEa = 0x70006100u;
             const Bytes code = {0x55, 0x8B, 0xEC, 0x8B,
@@ -648,28 +823,46 @@ int main() {
                 FunctionAnalysis analysis;
                 Diagnostic analyze_diag;
                 CHECK(analyze_entry(*entry, code, &analysis, &analyze_diag));
-                GenerationValidationInputs validation =
-                    generic_validation(*entry, true, false, true);
+                GenerationValidationInputs validation;
                 GenerateInputs inputs = make_inputs(
                     std::span<const CallEmitPlan>(), validation);
                 expect_failure(*entry, analysis, inputs, "gen.abi_missing",
                                "function_abi_writes", std::nullopt,
-                               "validation whole exit_writes failure");
+                               "default-validation whole exit_writes failure");
 
                 GenerationValidationInputs relaxed = validation;
                 relaxed.whole.require_exit_writes_equal_abi = false;
-                LeafCodegenResult out;
-                Diagnostic diagnostic = make_sentinel_diagnostic();
                 GenerateInputs relaxed_inputs = make_inputs(
                     std::span<const CallEmitPlan>(), relaxed);
-                CHECK(generate_function(*entry, analysis, relaxed_inputs, &out,
-                                        &diagnostic));
-                CHECK(diagnostic_is_sentinel(diagnostic));
+                expect_failure(*entry, analysis, relaxed_inputs,
+                               "gen.abi_missing", "function_abi_writes",
+                               std::nullopt,
+                               "exit_writes equality cannot be disabled");
+
+                const GuestAbi ok_abi =
+                    make_abi(1, kEax, CleanupOwner::Caller, 0);
+                FunctionTable ok_table;
+                CHECK(insert_entry(ok_table, kEa, code.size(), ok_abi));
+                const FunctionEntry* ok_entry = ok_table.find_by_ea(kEa);
+                CHECK(ok_entry != nullptr);
+                if (ok_entry != nullptr) {
+                    FunctionAnalysis ok_analysis;
+                    Diagnostic ok_diag;
+                    CHECK(analyze_entry(*ok_entry, code, &ok_analysis,
+                                        &ok_diag));
+                    LeafCodegenResult out;
+                    Diagnostic diagnostic = make_sentinel_diagnostic();
+                    GenerateInputs ok_inputs = make_inputs(
+                        std::span<const CallEmitPlan>(), validation);
+                    CHECK(generate_function(*ok_entry, ok_analysis, ok_inputs,
+                                            &out, &diagnostic));
+                    CHECK(diagnostic_is_sentinel(diagnostic));
+                }
             }
         }
-        // Whole-function entry live-in: mov eax,ecx reads ECX before write; an
-        // empty entry_live_in constraint rejects it, leaving it unset and
-        // allowing ECX as incoming succeeds.
+        // Stack-only ABI entry live-in: mov eax,ecx reads ECX before write.
+        // The generic stack-only entry set is empty and driver allowed_entry_
+        // live_in cannot bypass it.
         {
             constexpr guest_ea kEa = 0x70005200u;
             const Bytes code = {0x55, 0x8B, 0xEC, 0x8B, 0xC1, 0x5D, 0xC3};
@@ -683,28 +876,26 @@ int main() {
                 Diagnostic analyze_diag;
                 CHECK(analyze_entry(*entry, code, &analysis, &analyze_diag));
                 GenerationValidationInputs validation;
-                validation.whole.entry_live_in = RegSet{};
-                validation.enforce_gpr_definedness = false;
                 GenerateInputs inputs = make_inputs(
                     std::span<const CallEmitPlan>(), validation);
                 expect_failure(*entry, analysis, inputs,
                                "gen.undef_value_use",
                                "function_entry_live_in", std::nullopt,
-                               "validation whole entry live-in failure");
+                               "default-validation whole entry live-in");
 
-                GenerationValidationInputs allowed;
-                allowed.enforce_gpr_definedness = true;
+                GenerationValidationInputs allowed = validation;
                 allowed.allowed_entry_live_in = RegSet::of(Reg::ECX);
-                LeafCodegenResult out;
-                Diagnostic diagnostic = make_sentinel_diagnostic();
                 GenerateInputs allowed_inputs = make_inputs(
                     std::span<const CallEmitPlan>(), allowed);
-                CHECK(generate_function(*entry, analysis, allowed_inputs, &out,
-                                        &diagnostic));
-                CHECK(diagnostic_is_sentinel(diagnostic));
+                expect_failure(*entry, analysis, allowed_inputs,
+                               "gen.undef_value_use",
+                               "function_entry_live_in", std::nullopt,
+                               "stack-only ABI rejects driver-allowed live-in");
             }
         }
-        // Return-defs failure and pass.
+        // Return-defs: the required EAX return is derived from the I32/EAX ABI
+        // even with default validation; the driver's false boolean cannot
+        // disable it. Unsupported return shapes fail at lowering (gen.abi_missing).
         {
             constexpr guest_ea kEa = 0x70007200u;
             const Bytes code = {0x55, 0x8B, 0xEC, 0x5D, 0xC3};
@@ -718,21 +909,460 @@ int main() {
                 Diagnostic analyze_diag;
                 CHECK(analyze_entry(*entry, code, &analysis, &analyze_diag));
                 GenerationValidationInputs validation;
-                validation.require_return_defs_contain_eax = true;
                 GenerateInputs inputs = make_inputs(
                     std::span<const CallEmitPlan>(), validation);
                 expect_failure(*entry, analysis, inputs,
                                "gen.undef_value_use", "return_defs",
-                               std::nullopt, "validation return_defs failure");
+                               std::nullopt,
+                               "default-validation return_defs failure");
 
-                validation.require_return_defs_contain_eax = false;
-                LeafCodegenResult out;
-                Diagnostic diagnostic = make_sentinel_diagnostic();
+                GenerationValidationInputs relaxed = validation;
+                relaxed.require_return_defs_contain_eax = false;
                 GenerateInputs relaxed_inputs = make_inputs(
+                    std::span<const CallEmitPlan>(), relaxed);
+                expect_failure(*entry, analysis, relaxed_inputs,
+                               "gen.undef_value_use", "return_defs",
+                               std::nullopt,
+                               "return_defs requirement cannot be disabled");
+
+                GuestAbi bad_regs = abi;
+                bad_regs.ret.regs = RegSet::of(Reg::EDX);
+                FunctionTable bad_table;
+                CHECK(insert_entry(bad_table, kEa, code.size(), bad_regs));
+                const FunctionEntry* bad_entry = bad_table.find_by_ea(kEa);
+                CHECK(bad_entry != nullptr);
+                if (bad_entry != nullptr) {
+                    expect_failure(*bad_entry, analysis, inputs,
+                                   "gen.abi_missing", "function_abi",
+                                   std::nullopt,
+                                   "unsupported return register shape");
+                }
+
+                GuestAbi bad_kind = abi;
+                bad_kind.ret.kind = RetKind::Void;
+                FunctionTable bad_kind_table;
+                CHECK(insert_entry(bad_kind_table, kEa, code.size(),
+                                   bad_kind));
+                const FunctionEntry* bad_kind_entry =
+                    bad_kind_table.find_by_ea(kEa);
+                CHECK(bad_kind_entry != nullptr);
+                if (bad_kind_entry != nullptr) {
+                    expect_failure(*bad_kind_entry, analysis, inputs,
+                                   "gen.abi_missing", "function_abi",
+                                   std::nullopt,
+                                   "unsupported return kind");
+                }
+
+                const Bytes ok_code = {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00,
+                                       0x00, 0x00, 0x5D, 0xC3};
+                const GuestAbi ok_abi =
+                    make_abi(0, kEax, CleanupOwner::Caller, 0);
+                FunctionTable ok_table;
+                CHECK(insert_entry(ok_table, kEa, ok_code.size(), ok_abi));
+                const FunctionEntry* ok_entry = ok_table.find_by_ea(kEa);
+                CHECK(ok_entry != nullptr);
+                if (ok_entry != nullptr) {
+                    FunctionAnalysis ok_analysis;
+                    Diagnostic ok_diag;
+                    CHECK(analyze_entry(*ok_entry, ok_code, &ok_analysis,
+                                        &ok_diag));
+                    LeafCodegenResult out;
+                    Diagnostic diagnostic = make_sentinel_diagnostic();
+                    GenerateInputs ok_inputs = make_inputs(
+                        std::span<const CallEmitPlan>(), validation);
+                    CHECK(generate_function(*ok_entry, ok_analysis, ok_inputs,
+                                            &out, &diagnostic));
+                    CHECK(diagnostic_is_sentinel(diagnostic));
+                }
+            }
+        }
+        // Stack-arg reads must map to declared ABI stack parameters with
+        // default validation; declaring the parameter makes the same body pass.
+        {
+            constexpr guest_ea kEa = 0x70006200u;
+            const Bytes code = {0x55, 0x8B, 0xEC, 0x8B,
+                                0x45, 0x08, 0x5D, 0xC3};
+            const GuestAbi abi = make_abi(0, kEax, CleanupOwner::Caller, 0);
+            FunctionTable table;
+            CHECK(insert_entry(table, kEa, code.size(), abi));
+            const FunctionEntry* entry = table.find_by_ea(kEa);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                FunctionAnalysis analysis;
+                Diagnostic analyze_diag;
+                CHECK(analyze_entry(*entry, code, &analysis, &analyze_diag));
+                GenerationValidationInputs validation;
+                GenerateInputs inputs = make_inputs(
                     std::span<const CallEmitPlan>(), validation);
-                CHECK(generate_function(*entry, analysis, relaxed_inputs, &out,
-                                        &diagnostic));
-                CHECK(diagnostic_is_sentinel(diagnostic));
+                expect_failure(*entry, analysis, inputs,
+                               "gen.layout_mismatch", "function_stack_arg",
+                               std::nullopt,
+                               "default-validation unmapped stack arg");
+
+                const GuestAbi ok_abi =
+                    make_abi(1, kEax, CleanupOwner::Caller, 0);
+                FunctionTable ok_table;
+                CHECK(insert_entry(ok_table, kEa, code.size(), ok_abi));
+                const FunctionEntry* ok_entry = ok_table.find_by_ea(kEa);
+                CHECK(ok_entry != nullptr);
+                if (ok_entry != nullptr) {
+                    FunctionAnalysis ok_analysis;
+                    Diagnostic ok_diag;
+                    CHECK(analyze_entry(*ok_entry, code, &ok_analysis,
+                                        &ok_diag));
+                    LeafCodegenResult out;
+                    Diagnostic diagnostic = make_sentinel_diagnostic();
+                    GenerateInputs ok_inputs = make_inputs(
+                        std::span<const CallEmitPlan>(), validation);
+                    CHECK(generate_function(*ok_entry, ok_analysis, ok_inputs,
+                                            &out, &diagnostic));
+                    CHECK(diagnostic_is_sentinel(diagnostic));
+                }
+            }
+        }
+    }
+
+    // --- S3 plan fail-closed: FramePlan / EhEmitPlan -----------------------
+    {
+        // FramePlan: indexed write + fixed LEA requires a plan. Missing plan is
+        // named and runs before (default) undefined-value validation.
+        {
+            constexpr guest_ea kEa = 0x70008000u;
+            const Bytes code = {0x55, 0x8B, 0xEC,
+                                0x88, 0x44, 0x8D, 0xF0,
+                                0x8D, 0x45, 0xFC, 0x5D, 0xC3};
+            const GuestAbi abi = make_abi(0, kEax, CleanupOwner::Caller, 0);
+            FunctionTable table;
+            CHECK(insert_entry(table, kEa, code.size(), abi));
+            const FunctionEntry* entry = table.find_by_ea(kEa);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                FunctionAnalysis analysis;
+                Diagnostic analyze_diag;
+                CHECK(analyze_entry(*entry, code, &analysis, &analyze_diag));
+                CHECK(!analysis.facts.lea_facts.empty());
+                bool found_indexed = false;
+                for (const FrameAccessFact& fact :
+                     analysis.facts.frame_accesses) {
+                    if (fact.source_ea == kEa + 0x03u &&
+                        fact.has_index && fact.fail_closed) {
+                        found_indexed = true;
+                    }
+                }
+                CHECK(found_indexed);
+
+                GenerationValidationInputs validation;
+                GenerateInputs inputs = make_inputs(
+                    std::span<const CallEmitPlan>(), validation);
+                expect_failure(*entry, analysis, inputs,
+                               "gen.frame_plan_missing",
+                               "function_frame_plan", kEa + 0x03u,
+                               "indexed frame access without FramePlan");
+
+                // Plan missing runs before a failing validation constraint.
+                GenerationValidationInputs failing;
+                failing.whole.entry_live_in = RegSet::of(Reg::EBX);
+                GenerateInputs failing_inputs = make_inputs(
+                    std::span<const CallEmitPlan>(), failing);
+                expect_failure(*entry, analysis, failing_inputs,
+                               "gen.frame_plan_missing",
+                               "function_frame_plan", kEa + 0x03u,
+                               "frame plan check precedes validation");
+            }
+        }
+        // Fixed LEA fixture: FramePlan identity/coverage mismatch and a
+        // covering plan that lets validation proceed (proved by the ABI-writes
+        // failure). An extra plan on a non-requiring function is ignored.
+        {
+            constexpr guest_ea kEa = 0x70008100u;
+            const Bytes code = {0x55, 0x8B, 0xEC, 0x8D,
+                                0x45, 0xFC, 0x5D, 0xC3};
+            const GuestAbi abi = make_abi(0, kEax, CleanupOwner::Caller, 0);
+            FunctionTable table;
+            CHECK(insert_entry(table, kEa, code.size(), abi));
+            const FunctionEntry* entry = table.find_by_ea(kEa);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                FunctionAnalysis analysis;
+                Diagnostic analyze_diag;
+                CHECK(analyze_entry(*entry, code, &analysis, &analyze_diag));
+                CHECK(analysis.facts.lea_facts.size() == 1);
+                GenerationValidationInputs validation;
+                GenerateInputs missing_inputs = make_inputs(
+                    std::span<const CallEmitPlan>(), validation);
+                expect_failure(*entry, analysis, missing_inputs,
+                               "gen.frame_plan_missing",
+                               "function_frame_plan", kEa + 0x03u,
+                               "LEA frame access without FramePlan");
+
+                FramePlan bad_identity = make_frame_plan(kEa + 1u);
+                GenerateInputs bad_identity_inputs;
+                bad_identity_inputs.frame_plan = &bad_identity;
+                bad_identity_inputs.validation = validation;
+                expect_failure(*entry, analysis, bad_identity_inputs,
+                               "gen.frame_plan_mismatch",
+                               "function_frame_plan", std::nullopt,
+                               "FramePlan identity mismatch");
+
+                FramePlan empty_plan = make_frame_plan(kEa);
+                GenerateInputs empty_plan_inputs;
+                empty_plan_inputs.frame_plan = &empty_plan;
+                empty_plan_inputs.validation = validation;
+                expect_failure(*entry, analysis, empty_plan_inputs,
+                               "gen.frame_plan_mismatch",
+                               "function_frame_plan", kEa + 0x03u,
+                               "FramePlan empty materialized coverage");
+
+                FramePlan covering = make_frame_plan(kEa);
+                FrameSlot slot;
+                slot.ebp_disp = -4;
+                slot.size_bytes = 4;
+                slot.kind = FrameSlotKind::Materialized;
+                slot.purpose = FrameSlotPurpose::AddressTakenLocal;
+                covering.materialized.push_back(slot);
+                const GuestAbi wrong_writes_abi =
+                    make_abi(0, kEaxEcx, CleanupOwner::Caller, 0);
+                FunctionTable wrong_table;
+                CHECK(insert_entry(wrong_table, kEa, code.size(),
+                                   wrong_writes_abi));
+                const FunctionEntry* wrong_entry =
+                    wrong_table.find_by_ea(kEa);
+                CHECK(wrong_entry != nullptr);
+                if (wrong_entry != nullptr) {
+                    FunctionAnalysis wrong_analysis;
+                    Diagnostic wrong_diag;
+                    CHECK(analyze_entry(*wrong_entry, code, &wrong_analysis,
+                                        &wrong_diag));
+                    GenerateInputs covering_inputs;
+                    covering_inputs.frame_plan = &covering;
+                    covering_inputs.validation = validation;
+                    expect_failure(*wrong_entry, wrong_analysis,
+                                   covering_inputs, "gen.abi_missing",
+                                   "function_abi_writes", std::nullopt,
+                                   "covering FramePlan reaches validation");
+                }
+
+                // No FramePlan is required for a standard fixed-EBP function;
+                // an extra plan with mismatching identity is not consumed.
+                constexpr guest_ea kStdEa = 0x70008200u;
+                const Bytes std_code = {0x55, 0x8B, 0xEC, 0xB8, 0x01,
+                                        0x00, 0x00, 0x00, 0x5D, 0xC3};
+                const GuestAbi std_abi =
+                    make_abi(0, kEax, CleanupOwner::Caller, 0);
+                FunctionTable std_table;
+                CHECK(insert_entry(std_table, kStdEa, std_code.size(),
+                                   std_abi));
+                const FunctionEntry* std_entry =
+                    std_table.find_by_ea(kStdEa);
+                CHECK(std_entry != nullptr);
+                if (std_entry != nullptr) {
+                    FunctionAnalysis std_analysis;
+                    Diagnostic std_diag;
+                    CHECK(analyze_entry(*std_entry, std_code, &std_analysis,
+                                        &std_diag));
+                    CHECK(std_analysis.facts.lea_facts.empty());
+                    FramePlan extra_plan = make_frame_plan(kStdEa + 7u);
+                    GenerateInputs extra_inputs;
+                    extra_inputs.frame_plan = &extra_plan;
+                    extra_inputs.validation = validation;
+                    LeafCodegenResult out;
+                    Diagnostic diagnostic = make_sentinel_diagnostic();
+                    CHECK(generate_function(*std_entry, std_analysis,
+                                            extra_inputs, &out, &diagnostic));
+                    CHECK(diagnostic_is_sentinel(diagnostic));
+                }
+            }
+        }
+        // EhEmitPlan: minimal EH/GS/node/FS analysis requires a plan; missing
+        // plan is named and runs before default undefined-value validation.
+        {
+            constexpr guest_ea kEa = 0x70009000u;
+            const EhFixture fixture = make_eh_fixture(kEa);
+            const GuestAbi abi = make_abi(0, kEax, CleanupOwner::Caller, 0);
+            FunctionTable table;
+            CHECK(insert_entry(table, kEa, fixture.code.size(), abi));
+            const FunctionEntry* entry = table.find_by_ea(kEa);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                FunctionAnalysis analysis;
+                Diagnostic analyze_diag;
+                CHECK(analyze_entry(*entry, fixture.code, &analysis,
+                                    &analyze_diag));
+                CHECK(analysis.facts.eh_region.has_eh_frame_prologue);
+                CHECK(!analysis.facts.segment_accesses.empty());
+                CHECK(analysis.facts.entry_live_in ==
+                      RegSet::of(Reg::EBX));
+                CHECK(fixture.esp_capture_ea != 0);
+                CHECK(analysis.facts.eh_region.prologue.esp_capture_ea ==
+                      fixture.esp_capture_ea);
+                bool found_esp_capture_fact = false;
+                for (const FrameAccessFact& fact :
+                     analysis.facts.frame_accesses) {
+                    if (fact.source_ea == fixture.esp_capture_ea &&
+                        fact.kind == FrameAccessKind::EspCapture) {
+                        found_esp_capture_fact = true;
+                    }
+                }
+                CHECK(found_esp_capture_fact);
+
+                // The EH node registration uses a fixed EBP-relative LEA and
+                // the body has a fixed ESP capture, so a covering FramePlan
+                // with both required materialized slots is supplied to isolate
+                // the EH checks.
+                FramePlan eh_frame_plan = make_frame_plan(kEa);
+                FrameSlot node_slot;
+                node_slot.ebp_disp = -12;
+                node_slot.size_bytes = 4;
+                node_slot.kind = FrameSlotKind::Materialized;
+                node_slot.purpose = FrameSlotPurpose::EhState;
+                eh_frame_plan.materialized.push_back(node_slot);
+                FrameSlot esp_slot;
+                esp_slot.ebp_disp = -16;
+                esp_slot.size_bytes = 4;
+                esp_slot.kind = FrameSlotKind::Materialized;
+                esp_slot.purpose = FrameSlotPurpose::EspCapture;
+                eh_frame_plan.materialized.push_back(esp_slot);
+
+                GenerationValidationInputs validation;
+                GenerateInputs inputs = make_inputs(
+                    std::span<const CallEmitPlan>(), validation);
+                inputs.frame_plan = &eh_frame_plan;
+                expect_failure(*entry, analysis, inputs,
+                               "gen.eh_emit_plan_missing",
+                               "function_eh_emit_plan", std::nullopt,
+                               "EH analysis without EhEmitPlan");
+
+                GenerationValidationInputs failing;
+                failing.whole.entry_live_in = RegSet::of(Reg::EBX);
+                GenerateInputs failing_inputs = make_inputs(
+                    std::span<const CallEmitPlan>(), failing);
+                failing_inputs.frame_plan = &eh_frame_plan;
+                expect_failure(*entry, analysis, failing_inputs,
+                               "gen.eh_emit_plan_missing",
+                               "function_eh_emit_plan", std::nullopt,
+                               "EH plan check precedes validation");
+
+                const EhEmitPlan base = make_eh_plan(*entry, analysis);
+                bool base_has_esp_site = false;
+                for (const EhEmitSite& site : base.sites) {
+                    if (site.ea == fixture.esp_capture_ea &&
+                        site.kind == EhEmitSiteKind::PrologueEspCapture) {
+                        base_has_esp_site = true;
+                    }
+                }
+                CHECK(base_has_esp_site);
+
+                // A complete/entry-bound plan missing the canonical ESP
+                // capture site must fail as a mismatch at that site EA (and
+                // before the default validation that would reject EBX).
+                EhEmitPlan no_esp_site = base;
+                for (auto it = no_esp_site.sites.begin();
+                     it != no_esp_site.sites.end();) {
+                    if (it->ea == fixture.esp_capture_ea &&
+                        it->kind == EhEmitSiteKind::PrologueEspCapture) {
+                        it = no_esp_site.sites.erase(it);
+                    } else {
+                        ++it;
+                    }
+                }
+                GenerateInputs no_esp_site_inputs;
+                no_esp_site_inputs.frame_plan = &eh_frame_plan;
+                no_esp_site_inputs.eh_emit_plan = &no_esp_site;
+                no_esp_site_inputs.validation = validation;
+                expect_failure(*entry, analysis, no_esp_site_inputs,
+                               "gen.eh_emit_plan_mismatch",
+                               "function_eh_emit_plan",
+                               fixture.esp_capture_ea,
+                               "EhEmitPlan missing ESP capture site");
+
+                EhEmitPlan incomplete = base;
+                incomplete.complete = false;
+                GenerateInputs incomplete_inputs;
+                incomplete_inputs.frame_plan = &eh_frame_plan;
+                incomplete_inputs.eh_emit_plan = &incomplete;
+                incomplete_inputs.validation = validation;
+                expect_failure(*entry, analysis, incomplete_inputs,
+                               "gen.eh_emit_plan_mismatch",
+                               "function_eh_emit_plan", std::nullopt,
+                               "EhEmitPlan incomplete");
+
+                EhEmitPlan unbound = base;
+                unbound.entry_bound = false;
+                GenerateInputs unbound_inputs;
+                unbound_inputs.frame_plan = &eh_frame_plan;
+                unbound_inputs.eh_emit_plan = &unbound;
+                unbound_inputs.validation = validation;
+                expect_failure(*entry, analysis, unbound_inputs,
+                               "gen.eh_emit_plan_mismatch",
+                               "function_eh_emit_plan", std::nullopt,
+                               "EhEmitPlan not entry-bound");
+
+                EhEmitPlan wrong_entry = base;
+                wrong_entry.function_entry_ea = kEa + 1u;
+                GenerateInputs wrong_entry_inputs;
+                wrong_entry_inputs.frame_plan = &eh_frame_plan;
+                wrong_entry_inputs.eh_emit_plan = &wrong_entry;
+                wrong_entry_inputs.validation = validation;
+                expect_failure(*entry, analysis, wrong_entry_inputs,
+                               "gen.eh_emit_plan_mismatch",
+                               "function_eh_emit_plan", std::nullopt,
+                               "EhEmitPlan entry EA mismatch");
+
+                EhEmitPlan no_sites = base;
+                no_sites.sites.clear();
+                GenerateInputs no_sites_inputs;
+                no_sites_inputs.frame_plan = &eh_frame_plan;
+                no_sites_inputs.eh_emit_plan = &no_sites;
+                no_sites_inputs.validation = validation;
+                expect_failure(*entry, analysis, no_sites_inputs,
+                               "gen.eh_emit_plan_mismatch",
+                               "function_eh_emit_plan",
+                               fixture.push_minus_one_ea,
+                               "EhEmitPlan missing prologue sites");
+
+                EhEmitPlan foreign_site = base;
+                EhEmitSite bogus;
+                bogus.ea = kEa + 0x1000u;
+                bogus.kind = EhEmitSiteKind::EpilogueNodeRead;
+                foreign_site.sites.push_back(bogus);
+                GenerateInputs foreign_inputs;
+                foreign_inputs.frame_plan = &eh_frame_plan;
+                foreign_inputs.eh_emit_plan = &foreign_site;
+                foreign_inputs.validation = validation;
+                expect_failure(*entry, analysis, foreign_inputs,
+                               "gen.eh_emit_plan_mismatch",
+                               "function_eh_emit_plan", bogus.ea,
+                               "EhEmitPlan site outside analysis");
+
+                // A complete/entry-bound/EA/site-matching plan passes the plan
+                // check; validation then fails on the ABI writes mismatch.
+                const GuestAbi mismatch_abi =
+                    make_reg_param_abi(Reg::EBX, RegSet{},
+                                       CleanupOwner::Caller, 0);
+                FunctionTable mismatch_table;
+                CHECK(insert_entry(mismatch_table, kEa,
+                                   fixture.code.size(), mismatch_abi));
+                const FunctionEntry* mismatch_entry =
+                    mismatch_table.find_by_ea(kEa);
+                CHECK(mismatch_entry != nullptr);
+                if (mismatch_entry != nullptr) {
+                    FunctionAnalysis mismatch_analysis;
+                    Diagnostic mismatch_diag;
+                    CHECK(analyze_entry(*mismatch_entry, fixture.code,
+                                        &mismatch_analysis, &mismatch_diag));
+                    CHECK(mismatch_analysis.facts.exit_writes.contains(
+                        Reg::EAX));
+                    const EhEmitPlan good =
+                        make_eh_plan(*mismatch_entry, mismatch_analysis);
+                    GenerateInputs good_inputs;
+                    good_inputs.frame_plan = &eh_frame_plan;
+                    good_inputs.eh_emit_plan = &good;
+                    good_inputs.validation = validation;
+                    expect_failure(*mismatch_entry, mismatch_analysis,
+                                   good_inputs, "gen.abi_missing",
+                                   "function_abi_writes", std::nullopt,
+                                   "covering EhEmitPlan reaches validation");
+                }
             }
         }
     }
@@ -951,9 +1581,16 @@ int main() {
         CHECK(analyze_entry(*caller, body, &analysis, &analyze_diag));
         CHECK(analysis.facts.exit_writes.mask() == 0);
         CHECK(analysis.facts.return_defs.contains(Reg::EAX));
-        CHECK(codegen_writes_from_facts(analysis.facts) == kEaxEcxEdx);
+        const RegSet call_only_writes =
+            codegen_writes_from_facts(analysis.facts);
+        CHECK(call_only_writes == kEaxEcxEdx);
+        CHECK(call_only_writes.contains(Reg::EAX) &&
+              call_only_writes.contains(Reg::ECX) &&
+              call_only_writes.contains(Reg::EDX));
+        CHECK(!call_only_writes.contains(Reg::EBX));
         const AbiFacts projected = abi_facts_from_analysis(analysis);
         CHECK(projected.exit_writes.mask() == 0);
+        CHECK(caller->abi.writes.mask() == 0);
 
         std::vector<CallEmitPlan> plans;
         CHECK(resolve_standard_caller(*caller, analysis, table, &plans));
@@ -967,6 +1604,7 @@ int main() {
         CHECK(out.definition.find(
                   "r_eax = age::engine::generated::lift_fn_1_70007100(base);") !=
               std::string::npos);
+        CHECK(caller->abi.writes.mask() == 0);
 
         // Legacy adapter path: same bytes/analysis shape, caller ABI with the
         // legacy T0 writes {EAX}; the adapter supplies its legacy narrow
@@ -981,6 +1619,17 @@ int main() {
             legacy_table.find_by_ea(kCallOnlyEa);
         CHECK(legacy_caller != nullptr);
         if (legacy_caller != nullptr) {
+            // The legacy narrow exit-writes view is adapter-only: the same
+            // legacy ABI with default validation (no view) compares canonical
+            // exit_writes (empty) against abi.writes {EAX} and fails.
+            GenerationValidationInputs no_view_validation;
+            GenerateInputs no_view_inputs = make_inputs(
+                std::span<const CallEmitPlan>(plans), no_view_validation);
+            expect_failure(*legacy_caller, analysis, no_view_inputs,
+                           "gen.abi_missing", "function_abi_writes",
+                           std::nullopt,
+                           "legacy narrow exit_writes view is adapter-only");
+
             LeafCodegenResult legacy_out;
             Diagnostic legacy_diag = make_sentinel_diagnostic();
             CHECK(generate_direct_call_function(
@@ -990,6 +1639,8 @@ int main() {
             CHECK(legacy_out.definition.find(
                       "r_eax = age::engine::generated::lift_fn_1_70007100("
                       "base);") != std::string::npos);
+            CHECK(legacy_caller->abi.writes == kEax);
+            CHECK(legacy_caller->abi_id != 0);
         }
     }
 
@@ -1002,8 +1653,9 @@ int main() {
     }
     std::printf(
         "generate_function_contract_probe: OK (%d checks; plan-only success, "
-        "call-plan completeness, entry/analysis binding, validation inputs, "
-        "out-null function_result, failure atomicity, generic diagnostics, "
+        "call-plan completeness, entry/analysis binding, default-validation "
+        "generic whole-function rules, frame/EH plan fail-closed, out-null "
+        "function_result, failure atomicity, generic diagnostics, "
         "default-constraint target ABI shape, call-only views)\n",
         g_checks);
     return 0;

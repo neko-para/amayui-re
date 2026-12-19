@@ -23,22 +23,41 @@
 //      gen.call_plan_missing / gen.call_plan_mismatch / function_call_plan.
 //      Target ABI/params/stack_off/hole/surplus/lowering checks belong ONLY to
 //      call_plan_resolver;
-//   5. validate_generation_inputs ONCE with validation.abi = &entry.abi;
-//      flags/local/GPR/post-restore/return-defs failures keep the R2
-//      gen.undef_value_use diagnostic forms; whole-function failures map to
-//      gen.undef_value_use (entry live-in), gen.abi_missing (ABI writes) or
-//      gen.layout_mismatch (stack-arg mapping) with function_* forms;
-//   6. CfgEmitter (the only emitter) with structured CfgEmitterConfig.
+//   5. frame/EH plan completeness, required-ness derived from canonical
+//      analysis facts (never from plan presence): a required FramePlan/EhEmitPlan
+//      that is null -> gen.frame_plan_missing / gen.eh_emit_plan_missing; a
+//      non-null plan with a bad identity/coverage/complete/entry-bound/site ->
+//      gen.frame_plan_mismatch / gen.eh_emit_plan_mismatch; forms
+//      function_frame_plan / function_eh_emit_plan. Plans are validated only:
+//      they are not consumed by the emitter as an emission capability.
+//      Standard fixed-ebp/stack-arg accesses and non-EH functions need no plan;
+//      an extra plan for a function that does not need one is not passed to the
+//      emitter;
+//   6. validate_generation_inputs ONCE with validation.abi = &entry.abi;
+//      generic whole-function rules are unconditional and derived here from
+//      entry.abi + analysis facts: canonical exit_writes (or the driver's
+//      explicit legacy exit_writes_view) == entry.abi.writes, stack_arg_reads
+//      map to declared ABI stack params, supported return shape is I32/EAX/32
+//      and EAX must be in return_defs, allowed_entry_live_in = ABI register
+//      params merged with the driver's allowed set (EBP/ESP excluded),
+//      enforce_gpr_definedness is true, and a stack-only/parameter-less ABI
+//      requires an empty entry live-in. Driver-provided validation only adds
+//      extra constraints and the legacy exit-writes view. flags/local/GPR/
+//      post-restore/return-defs failures keep the R2 gen.undef_value_use
+//      diagnostic forms; whole-function failures map to gen.undef_value_use
+//      (entry live-in), gen.abi_missing (ABI writes) or gen.layout_mismatch
+//      (stack-arg mapping) with function_* forms;
+//   7. CfgEmitter (the only emitter) with structured CfgEmitterConfig.
 //
-// `GenerateInputs.validation` is owned by the caller/driver: whole-function
-// constraints, the exit_writes view, enforce_gpr_definedness and
-// allowed_entry_live_in are used exactly as supplied (generate_function only
-// forces validation.abi to &entry.abi). The legacy direct-call adapter fills
-// its T0/legacy constraints; a unified driver fills its generic constraints.
+// `GenerateInputs.validation` is owned by the caller/driver for extra
+// constraints (T0 adapter), but generic rules above cannot be disabled by it.
 // GenerateInputs does not carry special_target_ea or any T0 constraints.
 //
-// S2 reserves frame_plan / eh_emit_plan fields for the S3 plan fail-closed
-// interface; this slice adds no frame/EH plan requirement check.
+// `codegen_writes_from_facts` is the generation-side total write set
+// (exit_writes ∪ call_sites[].caller_saved_writes ∪ prologue_setup_writes).
+// generate_function derives and uses it for a return-register coverage check
+// and tests; it is never written back to exit_writes/AbiFacts/entry.abi and is
+// not compared with ABI writes. The emitter does not consume it in R3.
 //
 // `header_comments` is the D1 transitional field: the legacy adapter passes
 // the old T0 comment so R0 stays byte-identical; a unified driver may leave it
@@ -73,14 +92,19 @@ struct LeafCodegenResult;
 struct GenerateInputs {
     // One plan per analysis.facts.call_sites entry (matched by call_ea).
     std::span<const CallEmitPlan> calls;
-    // Reserved for R3 S3 (frame/EH plan completeness); not checked in S2.
+    // Required only when the analysis facts need frame materialization /
+    // address formation / LEA / indexed/dynamic/ESP-capture frame accesses
+    // (S3 fail-closed); null otherwise. Validated, not consumed by the emitter.
     const threads::FramePlan* frame_plan = nullptr;
+    // Required only when the analysis facts show EH/GS/node/FS shape (S3
+    // fail-closed); null otherwise. Validated, not consumed by the emitter.
     const eh::EhEmitPlan* eh_emit_plan = nullptr;
     // D1 transitional legacy header comment channel (see header comment).
     std::vector<out::CommentLine> header_comments;
     // Driver-supplied shared generation validation inputs. generate_function
-    // forces validation.abi = &entry.abi before calling
-    // validate_generation_inputs exactly once.
+    // forces validation.abi = &entry.abi and merges the unconditional generic
+    // whole-function/return-defs/allowed-live-in/entry-live-in rules before
+    // calling validate_generation_inputs exactly once.
     GenerationValidationInputs validation;
 };
 
