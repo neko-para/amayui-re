@@ -576,7 +576,7 @@ void check_winmain_abi(const abi::GuestAbi& abi, const char* tag) {
 void test_adapter_negative() {
     g_case = "adapter negative";
     codegen::AbiFacts facts;
-    facts.scope = codegen::AbiFactsScope::EhFrameCfgFacts;
+    facts.scope = codegen::AbiFactsScope::UnifiedFunction;
     facts.stack_base_model = codegen::StackBaseModel::EbpFrame;
     facts.frame_unknown = false;
     facts.entry_live_in = abi::RegSet{};

@@ -150,7 +150,6 @@ add_library(age_engine_gen STATIC
     src/codegen/decode.cpp
     src/codegen/classify.cpp
     src/codegen/abi_facts.cpp
-    src/codegen/eh_frame_facts.cpp
     src/codegen/leaf_codegen.cpp
     src/codegen/straight_line_emitter.cpp
     src/codegen/cfg_emitter.cpp
@@ -813,11 +812,13 @@ set_target_properties(age_engine_03_function_extent_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
-# Module 03 M1b standard C++ EH-frame AbiFacts scope probe: synthetic EH /
-# GS / node setup + opaque calls + stack-arg reads + handler gap + epilogue,
-# and an optional argv[1] real-AGE branch (asset-gated CTest) using 03-extent
-# normal ranges and 02 generic ABI inference. Pure synthetic coverage has no
-# AGE asset and no 06 dependency. Links age_engine_gen.
+# Module 03 R2 S4 migrated EH-frame probe: the unified analyze_function +
+# abi_facts_from_analysis projection on synthetic EH / GS / node setup +
+# opaque calls + stack-arg reads + handler gap + epilogue (and ordinary
+# standard EBP frames), plus an optional argv[1] real-AGE branch (asset-gated
+# CTest) using 03-extent normal ranges and 02 generic ABI inference. Pure
+# synthetic coverage has no AGE asset and no 06 dependency. Links
+# age_engine_gen.
 add_executable(age_engine_03_eh_frame_facts_probe
     tests/eh_frame_facts_probe.cpp
 )
@@ -1949,8 +1950,9 @@ add_test(NAME age-engine-03-out-model COMMAND $<TARGET_FILE:age_engine_03_out_mo
 add_test(NAME age-engine-03-cfg-emitter-output-patterns COMMAND $<TARGET_FILE:age_engine_03_cfg_emitter_output_patterns_probe>)
 add_test(NAME age-engine-03-direct-call-run COMMAND $<TARGET_FILE:age_engine_03_direct_call_run_probe>)
 add_test(NAME age-engine-03-function-extent COMMAND $<TARGET_FILE:age_engine_03_function_extent_probe>)
-# Module 03 M1b standard C++ EH-frame AbiFacts scope (synthetic pure tier;
-# windows, prologue, opaque calls, handler-gap exclusion, return outputs).
+# Module 03 R2 S4 migrated EH-frame facts (synthetic pure tier; unified
+# analyze_function + projection: windows, prologue, opaque calls, handler-gap
+# exclusion, return outputs; plain standard EBP frame accepted).
 add_test(NAME age-engine-03-eh-frame-facts COMMAND $<TARGET_FILE:age_engine_03_eh_frame_facts_probe>)
 # Module 03 R2 S1a canonical facts/projection/identity/bridge (synthetic pure tier).
 add_test(NAME age-engine-03-facts-projection COMMAND $<TARGET_FILE:age_engine_03_facts_projection_probe>)
@@ -2025,9 +2027,10 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-03-function-extent-real
              COMMAND $<TARGET_FILE:age_engine_03_function_extent_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
-    # Module 03 M1b standard C++ EH-frame AbiFacts scope on the real WinMain
-    # (0x4BA890 is a probe identity locator only): 03 extent normal ranges +
-    # 02 generic ABI inference; no fixed range/ret/handler EA assertions.
+    # Module 03 R2 S4 migrated EH-frame facts on the real WinMain (0x4BA890
+    # is a probe identity locator only): unified analyze_function + projection
+    # over 03 extent normal ranges + 02 generic ABI inference; no fixed
+    # range/ret/handler/count assertions.
     add_test(NAME age-engine-03-real-winmain-abi
              COMMAND $<TARGET_FILE:age_engine_03_eh_frame_facts_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")

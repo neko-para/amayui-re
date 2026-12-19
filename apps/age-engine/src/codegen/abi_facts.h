@@ -10,9 +10,10 @@
 // below are analyzed. Design 03/02 fields that are deliberately NOT present
 // (and must not be treated as "none"/empty facts) include:
 //   tail_targets, byval_copy_shape, flags_cross_call, address_taken,
-//   function_pointer_uses. The newer EhFrameCfgFacts scope (appended below)
-//   adds call_sites, frame_local_aliases, return_outputs and eh_region; the
-//   older V1/V2/V3 scopes leave those appended fields empty (unanalyzed).
+//   function_pointer_uses. The appended call_sites, frame_local_aliases,
+//   return_outputs and eh_region facts are produced by the unified 03 analysis
+//   projection; the older V1/V2/V3 scopes leave those appended fields empty
+//   (unanalyzed).
 // V1 supports only NoStackAccess/Unknown (and rejects memory operands); the
 // V2 probe-only scopes add EbpFrame for a standard EBP frame with positive
 // [ebp+disp] stack-argument reads, and the V2 memory scope additionally
@@ -174,22 +175,11 @@ enum class AbiFactsScope : u8 {
     // canonical ABI; this_loc/this_unused are metadata, not AbiKey fields.
     // This is a narrow probe-only scope, NOT general 03 S2/S3.
     V2FastcallLeaf,
-    // Standard C++ EH-frame facts scope (03-M1b). Requires the standard C++ EH
-    // frame prologue (`push ebp; mov ebp,esp; push -1; push handler;
-    // mov r,fs:[0]; push r; ...; lea r,[ebp+neg]; mov fs:[0],r`), accepts
-    // opaque direct/register/memory calls (recorded in call_sites only, never
-    // as ABI evidence), general memory, locals/LEA, direct branches/loops and
-    // multiple normal returns, and accepts only caller-supplied normal code
-    // windows (gaps are never decoded). It produces the appended
-    // call_sites/frame_local_aliases/return_outputs/eh_region facts and does
-    // not infer an ABI, build a FunctionEntry or emit code. It is NOT a
-    // general EH lowering scope and has no 05 FramePlan or 06 EhEmitPlan.
-    EhFrameCfgFacts,
     // Projection provenance only (03 R2 S1a): the canonical FunctionFacts
-    // produced by the unified shared analyze_function path and projected by
-    // abi_facts_from_analysis. Consumers that use the generic 02 adapter do
-    // not dispatch on scope; the older V1/V2/V3/EH legacy wrappers keep their
-    // own provenance checks.
+    // produced by the unified analyze_function path (standard EBP and EH
+    // frames alike) and projected by abi_facts_from_analysis. Consumers that
+    // use the generic 02 adapter do not dispatch on scope; the older V1/V2/V3
+    // legacy wrappers keep their own provenance checks.
     UnifiedFunction,
 };
 
@@ -321,7 +311,7 @@ struct BranchFact {
 };
 
 // ---------------------------------------------------------------------------
-// EhFrameCfgFacts (03-M1b): appended fact types.
+// Appended canonical fact types (03 unified analysis / AbiFacts projection).
 // ---------------------------------------------------------------------------
 
 // Target form of one opaque call site. No target bytes are read and no target
@@ -527,22 +517,6 @@ struct EhRegionFacts {
     std::vector<EhFactsExclusion> excluded_ranges;    // sorted/dedup, roles kept
 };
 
-// Input code windows for analyze_eh_frame_facts. At least one of the two spans
-// must be non-empty:
-//   - normal_code_windows non-empty: authoritative normal code windows with
-//     the 03-multirange contract (non-empty, NormalBody, begin<end, sorted and
-//     disjoint, first.begin == function_ea, last.end == function_ea+code.size()).
-//   - normal_code_windows empty: the non-normal ranges are subtracted from the
-//     hull to derive the normal windows; function_ea must not be covered and
-//     the result must be non-empty.
-//   - both non-empty: the normal windows win; every exclusion must be disjoint
-//     from every normal window (overlap is a configuration error).
-// Exclusion roles are recorded only. The two spans are borrowed for the call.
-struct EhFrameFactsInputs {
-    std::span<const abi::CodeRange> normal_code_windows;
-    std::span<const EhFactsExclusion> non_normal_ranges;
-};
-
 struct AbiFacts {
     AbiFactsScope scope = AbiFactsScope::Unanalyzed;
 
@@ -590,8 +564,9 @@ struct AbiFacts {
     FlagsMask flags_read = 0;
     FlagsMask flags_written = 0;
 
-    // Appended for EhFrameCfgFacts (03-M1b). Empty/zero/default for all older
-    // scopes (unanalyzed, not evidence of absence).
+    // Appended canonical facts. Empty/zero/default for the older V1/V2/V3
+    // scopes (unanalyzed, not evidence of absence); the unified projection
+    // fills them.
     std::vector<CallSiteFact> call_sites;
     std::vector<FrameLocalAlias> frame_local_aliases;
     std::vector<ReturnOutputFact> return_outputs;
@@ -958,49 +933,5 @@ bool analyze_v2_this_facts(std::span<const u8> code, guest_ea code_base,
 bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
                                guest_ea function_ea, AbiFacts* out,
                                Diagnostic* diagnostic);
-
-// Standard C++ EH-frame facts scope (03-M1b, AbiFactsScope::EhFrameCfgFacts).
-//
-// `code` is the contiguous function hull [function_ea, function_ea+code.size());
-// gap bytes inside the hull are never decoded or classified. The caller must
-// supply explicit code windows through `inputs` (at least one of
-// normal_code_windows / non_normal_ranges; see EhFrameFactsInputs).
-//
-// The entry must be a standard C++ EH frame prologue (design-03-eh-facts
-// §1.2): push ebp; mov ebp,esp; push -1; push handler-imm; mov rA,fs:[0];
-// push rA; zero or more interleaved frame-setup operations (sub esp,imm; one
-// GS cookie triple mov rB,[abs]; xor rB,ebp; mov [ebp+neg],rB; push
-// callee-saved EBX/ESI/EDI saves; temp push rC); lea rD,[ebp+neg]; mov
-// fs:[0],rD. A plain EBP frame is rejected (eh_frame_prologue).
-//
-// Accepted body forms: 8/32-bit value mov, add/sub/and/or/xor/cmp/test/sbb,
-// inc, sar/shr imm8, nop, lea r32,[...] with non-ESP base, opaque direct /
-// register / memory near calls (recorded in call_sites; conservative
-// {EAX,ECX,EDX} clobber, flags undefined), direct jmp/jcc with the shared
-// CF/ZF/SF/OF conditions, push/pop of 32-bit GPR or push imm32, sub/add
-// esp,imm32, mov [ebp+disp],esp, and general/absolute/EBP-relative 8/32-bit
-// memory reads/writes and RMW. FS is allowed only as `fs:[0]` in the prologue
-// plus the epilogue/body `mov fs:[0],r` / `mov r,fs:[0]` EH-node forms. A
-// normal return path must end with an epilogue that restores every prologue
-// save/temp item in LIFO order, then mov esp,ebp; pop ebp; ret/ret imm16.
-//
-// Facts semantics: exit_writes is the may-write union of explicit non-call
-// body GPR writes at normal returns (prologue/GS/node setup writes and opaque
-// call clobbers are excluded; saved/restored registers are excluded);
-// call_sites carries the call clobber set. return_outputs records the last
-// writer (Incoming/PrologueSetup/Explicit/CallResult/Mixed) of all six
-// non-frame GPRs at every normal return. stack_arg_reads records only
-// 32-bit EBP-relative no-index aligned positive slots; frame_local_aliases
-// groups EBP-base LEA facts; arg_address_taken stays empty. entry_live_in is
-// the GPR byte read-before-write set (EBP/ESP structural uses and prologue
-// save pushes excluded; temp pushes count). Local/flags must-definedness is
-// not checked.
-//
-// On failure *out is completely untouched and (when non-null) *diagnostic is
-// filled with an analyze-phase Diagnostic; on success *out is replaced,
-// scope == EhFrameCfgFacts, and *diagnostic is untouched.
-bool analyze_eh_frame_facts(std::span<const u8> code, guest_ea function_ea,
-                            const EhFrameFactsInputs& inputs, AbiFacts* out,
-                            Diagnostic* diagnostic);
 
 }  // namespace age::engine::codegen
