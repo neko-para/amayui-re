@@ -696,6 +696,20 @@ set_target_properties(age_engine_03_direct_call_codegen_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 03 general 32-bit guest memory write probe: mov dword [base+disp],
+# r32/imm32 for the six non-frame GPR bases through the unified analyzer/ABI
+# inference/generator; fail-closed shapes (8-bit/RMW/indexed/absolute/frame/
+# arg-slot writes) and the exact-{EAX} target-writes boundary. Pure synthetic
+# fixtures; the optional real branch locates 0x4D88B0 by identity only, with no
+# aggregate-count pins. Links age_engine_gen.
+add_executable(age_engine_03_general_write_probe
+    tests/general_write_probe.cpp
+)
+target_link_libraries(age_engine_03_general_write_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_general_write_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 03 call-stack hole/surplus probe: direct-call ABI stack layouts with
 # holes (stack_off strictly increasing/non-overlapping), in-layout surplus
 # push slots ignored by the host call, params-ordered host args, and
@@ -1027,6 +1041,8 @@ add_test(NAME age-engine-v5-subesp-undefined-flags
 add_test(NAME age-engine-v3-cfg-codegen COMMAND $<TARGET_FILE:age_engine_v3_cfg_codegen_probe>)
 add_test(NAME age-engine-03-direct-call-facts COMMAND $<TARGET_FILE:age_engine_03_direct_call_facts_probe>)
 add_test(NAME age-engine-03-direct-call-codegen COMMAND $<TARGET_FILE:age_engine_03_direct_call_codegen_probe>)
+# Module 03 general 32-bit guest memory write (synthetic pure tier).
+add_test(NAME age-engine-03-general-write COMMAND $<TARGET_FILE:age_engine_03_general_write_probe>)
 # Module 03 call-stack holes + in-layout surplus slots (synthetic pure tier).
 add_test(NAME age-engine-03-call-stack-hole-surplus COMMAND $<TARGET_FILE:age_engine_03_call_stack_hole_surplus_probe>)
 add_test(NAME age-engine-03-multi-range COMMAND $<TARGET_FILE:age_engine_03_multi_range_probe>)
@@ -1107,6 +1123,13 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # range/ret/handler/count assertions.
     add_test(NAME age-engine-03-real-winmain-abi
              COMMAND $<TARGET_FILE:age_engine_03_eh_frame_facts_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}")
+    # Module 03 general 32-bit guest memory write on the real AGE image
+    # (asset-gated): 0x4D88B0 is an identity locator only; the probe asserts
+    # that root's own analyze/ABI/plan/generate and mem::wr32 output. No
+    # aggregate coverage count, CTest count or closure bucket is pinned.
+    add_test(NAME age-engine-03-general-write-real
+             COMMAND $<TARGET_FILE:age_engine_03_general_write_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     # Module 03 closure-root coverage measurement (asset-gated; read-only;
     # exit 0 means the measurement completed with structural invariants, not

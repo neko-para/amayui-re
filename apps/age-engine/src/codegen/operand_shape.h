@@ -38,4 +38,20 @@ bool v2_memory_read_operand(const Operand& operand, u32* disp = nullptr);
 // read-only zero-extension source shape; it never becomes a stack argument.
 bool v2_memory_read8_operand(const Operand& operand, u32* disp = nullptr);
 
+// True iff `operand` is the 32-bit general guest memory write destination
+// accepted by the current emitter: the same non-frame 32-bit GPR base, no
+// index, 32-bit address width and signed 32-bit displacement (u32-normalized)
+// shape as v2_memory_read_operand, with a 32-bit element width. This predicate
+// is shared by the generator's emitter-support check and CfgEmitter so the
+// two cannot diverge; it checks only the normalized operand shape (no
+// instruction op, facts, EA or name). Absolute/frame destinations and 8-bit
+// or indexed stores never satisfy it.
+bool v2_memory_write_operand(const Operand& operand, u32* disp = nullptr);
+
+// True iff `operand` is a value source accepted by the general 32-bit store
+// emitter: a non-frame 32-bit GPR (not ESP/EBP) or a 32-bit immediate. The
+// immediate is a guest u32 value only; it is never resolved as an
+// address/symbol. Shared by the support check and CfgEmitter::emit_mov.
+bool v2_memory_write_source_operand(const Operand& operand);
+
 }  // namespace age::engine::codegen

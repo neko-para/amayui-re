@@ -281,6 +281,15 @@ ExprPtr cast(Ty type, ExprPtr value) {
 }
 
 ExprPtr helper_call(HelperId helper, std::vector<ExprPtr> args) {
+    // Only the value helpers are expression helpers. MemWr32 (void) and any
+    // unknown helper fail closed without constructing an expression.
+    switch (helper) {
+        case HelperId::MemRd32:
+        case HelperId::MemRd8:
+            break;
+        default:
+            return nullptr;
+    }
     ExprPtr expr = std::make_unique<Expr>();
     expr->type = Ty::U32;
     CallExpr call;
@@ -312,6 +321,24 @@ StmtPtr var_decl(VarId var, Ty type, bool is_const, ExprPtr init) {
         decl.init = std::move(init);
     }
     stmt->node = std::move(decl);
+    return stmt;
+}
+
+StmtPtr helper_call_stmt(HelperId helper, std::vector<ExprPtr> args) {
+    // Statement context is exactly void MemWr32 with {base, ea, value}.
+    if (helper != HelperId::MemWr32 || args.size() != 3) {
+        return nullptr;
+    }
+    for (const ExprPtr& arg : args) {
+        if (!arg) {
+            return nullptr;
+        }
+    }
+    StmtPtr stmt = std::make_unique<Stmt>();
+    HelperCallStmt call;
+    call.helper = helper;
+    call.args = std::move(args);
+    stmt->node = std::move(call);
     return stmt;
 }
 

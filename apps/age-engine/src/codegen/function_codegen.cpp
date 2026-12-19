@@ -14,6 +14,7 @@
 #include "codegen/cfg_emitter.h"
 #include "codegen/emit_util.h"
 #include "codegen/function_identity.h"
+#include "codegen/operand_shape.h"
 #include "codegen/result.h"
 #include "codegen/validator.h"
 #include "eh/eh_emit_plan.h"
@@ -350,9 +351,10 @@ bool fail_caller_abi(const FunctionEntry& entry,
 // the forms the current CfgEmitter cannot lower correctly even when a
 // FramePlan/EhEmitPlan is supplied: silently dropped body pushes, 16-bit test
 // with only 32-bit flag lowering, guest ESP/EBP value references with no host
-// local, LEA/FS lowering, read-modify-write/non-local writes and absolute or
-// indexed frame reads. Fail closed instead of letting the emitter skip a form
-// or reference an undeclared host local.
+// local, LEA/FS lowering, read-modify-write/non-local writes (except the
+// supported 32-bit general store) and absolute or indexed frame reads. Fail
+// closed instead of letting the emitter skip a form or reference an undeclared
+// host local.
 bool validate_emitter_support(const FunctionEntry& entry,
                               const FunctionAnalysis& analysis,
                               Diagnostic* diagnostic) {
@@ -431,9 +433,24 @@ bool validate_emitter_support(const FunctionEntry& entry,
             }
             if (mem.write &&
                 mem.kind != ValidatedMemKind::StackLocal) {
-                return reject(validated, "function_emit",
-                              "non-local memory write is not emitted by the "
-                              "current emitter");
+                // The only supported non-local store is the 32-bit general
+                // mov dword [base+disp], r32/imm32 with a non-frame GPR base
+                // and no index. The operand-shape predicates are shared with
+                // CfgEmitter::emit_mov; everything else stays fail-closed.
+                const bool supported_general_write =
+                    mem.kind == ValidatedMemKind::General && !mem.read &&
+                    mem.width_bits == 32 &&
+                    validated.insn.op == Op::Mov &&
+                    validated.insn.operand_count == 2 &&
+                    validated.insn.operands[0].kind == OperandKind::Mem &&
+                    v2_memory_write_operand(validated.insn.operands[0]) &&
+                    v2_memory_write_source_operand(
+                        validated.insn.operands[1]);
+                if (!supported_general_write) {
+                    return reject(validated, "function_emit",
+                                  "non-local memory write is not emitted by "
+                                  "the current emitter");
+                }
             }
             if (!mem.write &&
                 (mem.kind == ValidatedMemKind::Absolute ||

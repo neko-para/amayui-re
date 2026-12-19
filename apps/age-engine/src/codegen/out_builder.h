@@ -74,7 +74,10 @@ bool base_var_for_host(const abi::HostSignature& host, VarId* out,
 bool comment_from_header_line(const std::string& line, CommentLine* out);
 
 // ---- R1 node constructors (no reserved nodes; writer fails closed on
-// reserved types/callees/attributes) ----
+// reserved types/callees/attributes). Helper context is whitelisted:
+// helper_call only accepts the value helpers MemRd32/MemRd8 (MemWr32 or any
+// unknown helper returns nullptr); helper_call_stmt only accepts MemWr32 with
+// exactly three non-null args (anything else returns nullptr). ----
 VarId guest_reg_var(u8 gpr);
 VarId saved_slot_var(u8 gpr);
 VarId local_slot_var(std::int32_t ebp_disp);
@@ -93,6 +96,9 @@ ExprPtr helper_call(HelperId helper, std::vector<ExprPtr> args);
 ExprPtr direct_call(std::string symbol, std::vector<ExprPtr> args);
 
 StmtPtr var_decl(VarId var, Ty type, bool is_const, ExprPtr init);
+// Void helper call statement: only HelperId::MemWr32 with exactly three
+// non-null args; invalid input returns nullptr (no Stmt is constructed).
+StmtPtr helper_call_stmt(HelperId helper, std::vector<ExprPtr> args);
 StmtPtr assign(VarId lhs, ExprPtr rhs);
 StmtPtr return_stmt(ExprPtr value = nullptr);
 StmtPtr goto_stmt(guest_ea target_ea);

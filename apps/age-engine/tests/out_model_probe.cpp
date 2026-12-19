@@ -18,6 +18,8 @@
 //     shapes), block layout/indentation/blank lines/no trailing newline,
 //     CommentLine prefix handling and declaration/definition rendering;
 //   - reserved nodes/types/callees/helpers/attributes fail closed;
+//   - helper context whitelist: HelperCallStmt only accepts void MemWr32 with
+//     three non-null args; CallExpr helpers only accept MemRd32/MemRd8;
 //   - writer failure atomicity (*out untouched on failure).
 #include <cstdint>
 #include <cstdio>
@@ -1610,6 +1612,143 @@ void test_reserved_fail_closed() {
 }
 
 // ---------------------------------------------------------------------------
+// Helper context whitelist: HelperCallStmt (void MemWr32 statement) vs value
+// helpers in CallExpr; builder and writer both fail closed on invalid helper,
+// arity or null arguments.
+// ---------------------------------------------------------------------------
+void test_helper_call_stmt() {
+    auto make_args = []() {
+        std::vector<ExprPtr> args;
+        args.push_back(var_expr(base_at(0)));
+        args.push_back(var_expr(guest_reg_var(1)));
+        args.push_back(int_lit(IntFormat::HexFixed8U32, 0x8u));
+        return args;
+    };
+    // Positive: the writer renders the void helper statement.
+    {
+        Function fn = make_base_function();
+        StmtPtr stmt = helper_call_stmt(HelperId::MemWr32, make_args());
+        CHECK(stmt != nullptr);
+        if (stmt) {
+            fn.body.push_back(std::move(stmt));
+        }
+        RenderedFunction out;
+        EXPECT_WRITE_OK(fn, &out, "helper_call_stmt_wr32");
+        EXPECT_EQ(out.definition,
+                  std::string(
+                      "u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0) {\n"
+                      "    age::engine::mem::wr32(base, r_ecx, 0x00000008u);\n"
+                      "}"));
+    }
+    // Builder whitelist: expressions only take value helpers, statements only
+    // take MemWr32 with exactly three non-null args.
+    {
+        CHECK(helper_call(HelperId::MemWr32, make_args()) == nullptr);
+        CHECK(helper_call(static_cast<HelperId>(0x7f), make_args()) ==
+              nullptr);
+        CHECK(helper_call(HelperId::MemRd32, make_args()) != nullptr);
+        CHECK(helper_call(HelperId::MemRd8, make_args()) != nullptr);
+        CHECK(helper_call_stmt(HelperId::MemRd32, make_args()) == nullptr);
+        CHECK(helper_call_stmt(HelperId::MemRd8, make_args()) == nullptr);
+        CHECK(helper_call_stmt(HelperId::MemWr32, {}) == nullptr);
+        {
+            std::vector<ExprPtr> two = make_args();
+            two.pop_back();
+            CHECK(helper_call_stmt(HelperId::MemWr32, std::move(two)) ==
+                  nullptr);
+        }
+        {
+            std::vector<ExprPtr> four = make_args();
+            four.push_back(int_lit(IntFormat::DecU32, 0u));
+            CHECK(helper_call_stmt(HelperId::MemWr32, std::move(four)) ==
+                  nullptr);
+        }
+        {
+            std::vector<ExprPtr> with_null = make_args();
+            with_null[1] = nullptr;
+            CHECK(helper_call_stmt(HelperId::MemWr32, std::move(with_null)) ==
+                  nullptr);
+        }
+        // A valid statement is accepted by a FunctionBuilder.
+        HostSignature host;
+        host.ret = HostValueType::U32;
+        host.params = {
+            hp(HostValueType::Ptr, "base", HostParam::Origin::Base, 0),
+            hp(HostValueType::U32, "a0", HostParam::Origin::Param, 0),
+        };
+        FunctionBuilder builder;
+        BuilderError error;
+        CHECK(builder.init("age::engine::generated::lift_fn_1_70001000",
+                           "lift_fn_1_70001000", host, &error));
+        StmtPtr stmt = helper_call_stmt(HelperId::MemWr32, make_args());
+        CHECK(stmt != nullptr);
+        CHECK(builder.add_stmt(std::move(stmt), &error));
+    }
+    // Writer whitelist: HelperCallStmt with a value helper fails closed.
+    {
+        Function fn = make_base_function();
+        StmtPtr stmt = std::make_unique<Stmt>();
+        stmt->node = HelperCallStmt{HelperId::MemRd32, make_args()};
+        fn.body.push_back(std::move(stmt));
+        EXPECT_WRITE_FAIL(fn, WriteErrorKind::UnsupportedHelper,
+                          "stmt_helper_rd32");
+    }
+    {
+        Function fn = make_base_function();
+        StmtPtr stmt = std::make_unique<Stmt>();
+        stmt->node = HelperCallStmt{HelperId::MemRd8, make_args()};
+        fn.body.push_back(std::move(stmt));
+        EXPECT_WRITE_FAIL(fn, WriteErrorKind::UnsupportedHelper,
+                          "stmt_helper_rd8");
+    }
+    // Writer whitelist: wrong arity or a null argument is invalid.
+    {
+        Function fn = make_base_function();
+        std::vector<ExprPtr> args = make_args();
+        args.pop_back();
+        StmtPtr stmt = std::make_unique<Stmt>();
+        stmt->node = HelperCallStmt{HelperId::MemWr32, std::move(args)};
+        fn.body.push_back(std::move(stmt));
+        EXPECT_WRITE_FAIL(fn, WriteErrorKind::InvalidFunction,
+                          "stmt_helper_two_args");
+    }
+    {
+        Function fn = make_base_function();
+        std::vector<ExprPtr> args = make_args();
+        args.push_back(int_lit(IntFormat::DecU32, 0u));
+        StmtPtr stmt = std::make_unique<Stmt>();
+        stmt->node = HelperCallStmt{HelperId::MemWr32, std::move(args)};
+        fn.body.push_back(std::move(stmt));
+        EXPECT_WRITE_FAIL(fn, WriteErrorKind::InvalidFunction,
+                          "stmt_helper_four_args");
+    }
+    {
+        Function fn = make_base_function();
+        std::vector<ExprPtr> args = make_args();
+        args[1] = nullptr;
+        StmtPtr stmt = std::make_unique<Stmt>();
+        stmt->node = HelperCallStmt{HelperId::MemWr32, std::move(args)};
+        fn.body.push_back(std::move(stmt));
+        EXPECT_WRITE_FAIL(fn, WriteErrorKind::InvalidFunction,
+                          "stmt_helper_null_arg");
+    }
+    // CallExpr{MemWr32} must never be rendered as a U32 value expression.
+    {
+        Function fn = make_base_function();
+        ExprPtr expr = std::make_unique<Expr>();
+        CallExpr call;
+        call.callee = CallExpr::Callee::Helper;
+        call.helper = HelperId::MemWr32;
+        call.args = make_args();
+        expr->type = Ty::U32;
+        expr->node = std::move(call);
+        fn.body.push_back(assign(guest_reg_var(0), std::move(expr)));
+        EXPECT_WRITE_FAIL(fn, WriteErrorKind::UnsupportedHelper,
+                          "expr_helper_wr32");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Exact CfgEmitter output patterns that the R0 baseline does not reach.
 // ---------------------------------------------------------------------------
 void test_cfg_emitter_output_patterns() {
@@ -1754,6 +1893,7 @@ int main() {
     test_param_base_mapping();
     test_function_builder();
     test_reserved_fail_closed();
+    test_helper_call_stmt();
     test_cfg_emitter_output_patterns();
 
     if (g_failures != 0) {

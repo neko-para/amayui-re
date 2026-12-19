@@ -345,6 +345,11 @@ bool render_expr(const Expr& expr, const FunctionSignature& signature,
                             case HelperId::MemRd8:
                                 callee = "age::engine::mem::rd8";
                                 break;
+                            case HelperId::MemWr32:
+                                return fail(
+                                    error,
+                                    WriteErrorKind::UnsupportedHelper,
+                                    "mem write helper is not an expression");
                             default:
                                 return fail(
                                     error,
@@ -575,12 +580,41 @@ bool render_stmt_text(const Stmt& stmt, const FunctionSignature& signature,
                 *out += label_name(node.target_ea);
                 *out += ";";
                 return true;
+            } else if constexpr (std::is_same_v<T, HelperCallStmt>) {
+                // Statement context whitelist: void MemWr32 with exactly three
+                // non-null args. Value helpers and unknown helpers fail closed;
+                // wrong arity or a null arg is an invalid function.
+                if (node.helper != HelperId::MemWr32) {
+                    return fail(error, WriteErrorKind::UnsupportedHelper,
+                                "unsupported statement helper");
+                }
+                if (node.args.size() != 3) {
+                    return fail(error, WriteErrorKind::InvalidFunction,
+                                "helper statement requires three arguments");
+                }
+                for (const ExprPtr& arg : node.args) {
+                    if (!arg) {
+                        return fail(error, WriteErrorKind::InvalidFunction,
+                                    "null helper statement argument");
+                    }
+                }
+                *out += "age::engine::mem::wr32(";
+                for (std::size_t i = 0; i < node.args.size(); ++i) {
+                    if (i != 0) {
+                        *out += ", ";
+                    }
+                    if (!render_expr(*node.args[i], signature, out, error)) {
+                        return false;
+                    }
+                }
+                *out += ");";
+                return true;
             } else if constexpr (std::is_same_v<T, BlockStmt>) {
                 return fail(error, WriteErrorKind::Internal,
                             "nested block reached statement renderer");
             } else {
                 // HostCall/Switch/TryCatch/Guard/Throw are reserved extension
-                // points: the R1 writer fails closed.
+                // points: the current writer fails closed.
                 return fail(error, WriteErrorKind::UnsupportedNode,
                             "reserved statement node");
             }

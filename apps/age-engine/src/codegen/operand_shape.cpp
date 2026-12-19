@@ -11,12 +11,12 @@
 namespace age::engine::codegen {
 namespace {
 
-// General guest memory read: [base+disp] with a non-frame
+// General guest memory access shape: [base+disp] with a non-frame
 // 32-bit GPR base, no index register, 32-bit address width, a signed 32-bit
 // displacement (0 when absent), and the requested element width (32 for
-// mov/arithmetic, 8 for the byte-only movzx form). The displacement is
-// returned normalized as a u32 so generated code does 32-bit wrapping EA
-// arithmetic.
+// mov/arithmetic and the general 32-bit store, 8 for the byte-only movzx
+// form). The displacement is returned normalized as a u32 so generated code
+// does 32-bit wrapping EA arithmetic.
 bool v2_memory_read_operand_width(const Operand& operand, u32* out_disp,
                                   u8 element_width_bits) {
     if (operand.kind != OperandKind::Mem ||
@@ -85,6 +85,23 @@ bool v2_memory_read_operand(const Operand& operand, u32* disp) {
 
 bool v2_memory_read8_operand(const Operand& operand, u32* disp) {
     return v2_memory_read_operand_width(operand, disp, 8);
+}
+
+bool v2_memory_write_operand(const Operand& operand, u32* disp) {
+    return v2_memory_read_operand_width(operand, disp, 32);
+}
+
+bool v2_memory_write_source_operand(const Operand& operand) {
+    if (operand.kind == OperandKind::Reg) {
+        return operand.width_bits == 32 && operand.reg.cls == RegClass::Gpr32 &&
+               operand.reg.index < 8 &&
+               operand.reg.index != static_cast<u8>(Gpr32::Esp) &&
+               operand.reg.index != static_cast<u8>(Gpr32::Ebp);
+    }
+    if (operand.kind == OperandKind::Imm) {
+        return operand.width_bits == 32;
+    }
+    return false;
 }
 
 }  // namespace age::engine::codegen

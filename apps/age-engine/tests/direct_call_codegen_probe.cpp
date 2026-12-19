@@ -596,10 +596,6 @@ int main() {
                       0xC3},
                      one_param_eax, "gen.form_unsupported", "function_emit",
                      0x70001006u, "xor r32,ebp has no host local");
-        fail_generic({0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C,
-                      0x89, 0x01, 0x5D, 0xC3},
-                     caller_abi, "gen.form_unsupported", "function_emit",
-                     0x70001009u, "general memory write");
         fail_generic({0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x0D, 0x78,
                       0x56, 0x34, 0x12, 0x5D, 0xC3},
                      caller_abi, "gen.form_unsupported", "function_emit",
@@ -624,6 +620,35 @@ int main() {
                       0x00, 0x5D, 0xC3},
                      caller_abi, "gen.form_unsupported", "frame_body_fs0",
                      0x70001003u, "body fs:[0]");
+
+        // General 32-bit guest memory store is now in the emitter support
+        // contract when the shape is base+disp r32/imm32 with a non-frame
+        // GPR base and no index. The same two-stack-arg ABI shape still
+        // lowers and emits `age::engine::mem::wr32` for the [ecx] store.
+        const Bytes memory_write = {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08,
+                                    0x8B, 0x4D, 0x0C, 0x89, 0x01, 0x5D,
+                                    0xC3};
+        const FunctionEntry memory_write_entry =
+            with_abi(with_range(*caller_entry, memory_write.size()),
+                     caller_abi);
+        LeafCodegenResult memory_write_result;
+        Diagnostic memory_write_diagnostic;
+        memory_write_diagnostic.schema_version = 0;
+        memory_write_diagnostic.code = "UNTOUCHED";
+        CHECK(age::engine::codegen::unified_test::generate_unified_function(
+            memory_write_entry, bytes_span(memory_write), main_table,
+            &memory_write_result, &memory_write_diagnostic));
+        CHECK(memory_write_diagnostic.code == "UNTOUCHED");
+        CHECK(count_occurrences(
+                  memory_write_result.definition,
+                  "age::engine::mem::wr32(base, r_ecx, r_eax);") == 1);
+        CHECK(memory_write_result.declaration.find(
+                  "(std::uint8_t* base, u32 a0, u32 a1)") !=
+              std::string::npos);
+        CHECK(memory_write_result.definition.find("r_eax = a0;") !=
+              std::string::npos);
+        CHECK(memory_write_result.definition.find("r_ecx = a1;") !=
+              std::string::npos);
     }
     // --- Negative: push memory operand is not a call argument ---------------
     {

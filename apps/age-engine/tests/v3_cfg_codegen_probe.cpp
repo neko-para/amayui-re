@@ -127,6 +127,13 @@ const std::array<u8, 13> kMemoryWriteBody = {
     0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x89, 0x01,
     0x5D, 0xC3,
 };
+// Single-return standard EBP fixture with a general 8-bit store. It passes
+// analysis/ABI/validation and stays unsupported at the emitter-support gate
+// (no wr8 helper in this slice).
+const std::array<u8, 12> kByteWriteBody = {
+    0x55, 0x8B, 0xEC, 0x8B, 0x4D, 0x08, 0x33, 0xC0, 0x88, 0x01, 0x5D,
+    0xC3,
+};
 const std::array<u8, 5> kNoFrameBody = {0x8B, 0x45, 0x08, 0x5D, 0xC3};
 
 template <std::size_t N>
@@ -496,8 +503,8 @@ int main() {
         }
     }
     {
-        // General guest memory write is outside the emitter support contract
-        // (analysis accepts read/write forms; generation fails closed).
+        // General 32-bit guest memory write is supported: the store emits
+        // age::engine::mem::wr32 and the 2-stack-arg ABI shape is unchanged.
         FunctionTable t;
         CHECK(insert_fixture(
             &t, 0x00408200u, kMemoryWriteBody.size(),
@@ -508,12 +515,38 @@ int main() {
         if (entry != nullptr) {
             LeafCodegenResult out = make_sentinel();
             Diagnostic d;
-            CHECK(!generate_unified_function(*entry, span_of(kMemoryWriteBody),
+            d.code = "UNTOUCHED";
+            CHECK(generate_unified_function(*entry, span_of(kMemoryWriteBody),
+                                            t, &out, &d));
+            CHECK(d.code == "UNTOUCHED");
+            CHECK(count_occurrences(
+                      out.definition,
+                      "age::engine::mem::wr32(base, r_ecx, r_eax);") == 1);
+            CHECK(out.declaration.find(
+                      "(std::uint8_t* base, u32 a0, u32 a1)") !=
+                  std::string::npos);
+        }
+    }
+    {
+        // General 8-bit guest write is still outside the emitter support
+        // contract: it reaches the support gate and fails closed at the store
+        // (analysis/ABI/validation all pass).
+        FunctionTable t;
+        CHECK(insert_fixture(
+            &t, 0x00408200u, kByteWriteBody.size(),
+            make_abi({0}, RegSet::of(Reg::EAX).with(Reg::ECX),
+                     CleanupOwner::Caller, 0)));
+        const FunctionEntry* entry = t.find_by_ea(0x00408200u);
+        CHECK(entry != nullptr);
+        if (entry != nullptr) {
+            LeafCodegenResult out = make_sentinel();
+            Diagnostic d;
+            CHECK(!generate_unified_function(*entry, span_of(kByteWriteBody),
                                              t, &out, &d));
             CHECK(d.code == "gen.form_unsupported");
             CHECK(d.form.has_value() && d.form.value() == "function_emit");
-            CHECK(d.insn_ea.has_value() && d.insn_ea.value() == 0x00408209u);
-            expect_sentinel(out, "memory_write");
+            CHECK(d.insn_ea.has_value() && d.insn_ea.value() == 0x00408208u);
+            expect_sentinel(out, "byte_write");
         }
     }
     {

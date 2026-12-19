@@ -10,10 +10,14 @@
 // literals, variable references, explicit groups, unary/binary/comparison/
 // logical expressions, conditionals, casts, helper/direct calls, assignments,
 // local declarations, returns, labels/goto/if-goto, blocks and comment lines.
+// The general-write slice adds one statement node, HelperCallStmt, for the
+// void `age::engine::mem::wr32` store. Helper context is whitelisted by
+// context: CallExpr helpers are only the value helpers MemRd32/MemRd8, and
+// HelperCallStmt only accepts MemWr32 with exactly three non-null arguments.
 // The reserved extension structs at the end (HostCall/Switch/TryCatch/Guard/
 // Throw, HostSymbol callee, Ty::Reserved, FunctionAttrs) are type-level
-// extension points only: the R1 builder does not construct them and the
-// writer fails closed on them.
+// extension points only: the builder does not construct them and the writer
+// fails closed on them.
 //
 // This header depends only on the C++ standard library and the shared
 // contracts (fixed-width/guest EA aliases); it does not include Zydis or any
@@ -128,7 +132,9 @@ enum class BinaryOp : u8 {
     LogOr
 };
 
-enum class HelperId : u8 { MemRd32, MemRd8 };
+// Value helpers (MemRd32/MemRd8) are expression helpers. MemWr32 is a void
+// statement helper: it is only valid in HelperCallStmt, never in CallExpr.
+enum class HelperId : u8 { MemRd32, MemRd8, MemWr32 };
 
 struct UnaryExpr {
     UnaryOp op = UnaryOp::Not;
@@ -243,11 +249,21 @@ struct ThrowStmt {
     ExprPtr value;
 };
 
+// Void helper call statement (statement context only). The only accepted
+// helper is MemWr32; args are exactly {base, ea, value} (three non-null
+// expressions). Value helpers (MemRd32/MemRd8) are expressions, not
+// statements. The builder's helper_call_stmt and the writer validate this
+// whitelist; invalid nodes fail closed.
+struct HelperCallStmt {
+    HelperId helper = HelperId::MemWr32;
+    std::vector<ExprPtr> args;
+};
+
 struct Stmt {
     std::optional<guest_ea> source_ea;  // metadata only; never printed
     std::variant<VarDeclStmt, AssignStmt, ReturnStmt, GotoStmt, IfGotoStmt,
                  BlockStmt, HostCallStmt, SwitchStmt, TryCatchStmt, GuardStmt,
-                 ThrowStmt>
+                 ThrowStmt, HelperCallStmt>
         node;
 };
 

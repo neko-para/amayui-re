@@ -937,18 +937,41 @@ bool CfgEmitter::emit_mov(const CfgInsn& entry, CfgEmitError* error) {
     const Operand& src = insn.operands[1];
     if (dst.kind == OperandKind::Mem) {
         std::int32_t disp = 0;
-        if (!is_local_mem(dst, &disp) ||
-            !local_for_disp(disp).has_value() ||
-            (dst.width_bits != 32 && dst.width_bits != 8)) {
-            return fail_at(error, CfgEmitErrorKind::kMovSourceUnsupported,
-                           insn);
+        if (is_local_mem(dst, &disp) && local_for_disp(disp).has_value() &&
+            (dst.width_bits == 32 || dst.width_bits == 8)) {
+            out::ExprPtr rhs;
+            if (!emit_source_expression(entry, src, &rhs, error)) {
+                return false;
+            }
+            return append_local_write(disp, dst.width_bits, std::move(rhs),
+                                      error);
         }
-        out::ExprPtr rhs;
-        if (!emit_source_expression(entry, src, &rhs, error)) {
-            return false;
+        // General 32-bit guest store: mov dword [base+disp], r32/imm32 with a
+        // non-frame GPR base and no index. The shape predicates are shared
+        // with validate_emitter_support so support and emission agree.
+        if (v2_memory_write_operand(dst) &&
+            v2_memory_write_source_operand(src)) {
+            out::ExprPtr base;
+            if (!base_expr(&base, error)) {
+                return false;
+            }
+            out::ExprPtr value;
+            if (!emit_source_expression(entry, src, &value, error)) {
+                return false;
+            }
+            std::vector<out::ExprPtr> args;
+            args.push_back(std::move(base));
+            args.push_back(ea_expression(dst));
+            args.push_back(std::move(value));
+            out::StmtPtr stmt = out::helper_call_stmt(
+                out::HelperId::MemWr32, std::move(args));
+            if (!stmt) {
+                return fail_at(error,
+                               CfgEmitErrorKind::kMovSourceUnsupported, insn);
+            }
+            return append(std::move(stmt), error);
         }
-        return append_local_write(disp, dst.width_bits, std::move(rhs),
-                                  error);
+        return fail_at(error, CfgEmitErrorKind::kMovSourceUnsupported, insn);
     }
     if (dst.kind != OperandKind::Reg) {
         return fail_at(error, CfgEmitErrorKind::kMovSourceUnsupported, insn);
