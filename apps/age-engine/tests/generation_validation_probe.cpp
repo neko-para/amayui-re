@@ -1,5 +1,6 @@
 // Module 03 R2 S1b probe: shared generation-input validation over canonical
-// analysis facts, the legacy direct-call adapter wiring, and
+// analysis facts, the unified generator wiring (test helper
+// analyze_function -> resolve_call_plans -> generate_function), and
 // codegen_writes_from_facts.
 //
 // Pure synthetic fixtures only. Expected values come from the x86 encodings and
@@ -17,11 +18,11 @@
 #include "abi/function_table.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/module.h"
-#include "codegen/direct_call_codegen.h"
 #include "codegen/generation_validation.h"
 #include "codegen/ir.h"
-#include "codegen/leaf_codegen.h"
+#include "codegen/result.h"
 #include "codegen/validator.h"
+#include "unified_generator_fixture.h"
 
 namespace {
 
@@ -412,8 +413,8 @@ void test_instruction_order() {
     CHECK(failure.insn_ea == kEa + 6u);
 }
 
-// --- legacy adapter is wired to the shared validation entry ---------------
-void test_adapter_local_rejected() {
+// --- unified generator is wired to the shared validation entry ------------
+void test_unified_generator_local_rejected() {
     constexpr guest_ea kEa = 0x70018000u;
     // push ebp; mov ebp,esp; sub esp,8; mov eax,[ebp-4]; pop ebp; ret
     const std::vector<u8> body = {0x55, 0x8B, 0xEC, 0x83, 0xEC, 0x08, 0x8B,
@@ -441,10 +442,10 @@ void test_adapter_local_rejected() {
     out.declaration = "SENTINEL_DECL";
     out.definition = "SENTINEL_DEF";
     Diagnostic diagnostic;
-    const std::span<const guest_ea> no_special;
-    const bool ok = age::engine::codegen::generate_direct_call_function(
-        *entry, std::span<const u8>(body.data(), body.size()), kEa, table,
-        &out, &diagnostic, no_special);
+    const bool ok =
+        age::engine::codegen::unified_test::generate_unified_function(
+            *entry, std::span<const u8>(body.data(), body.size()), table, &out,
+            &diagnostic);
     CHECK(!ok);
     CHECK(diagnostic.code == "gen.undef_value_use");
     CHECK(diagnostic.phase == "emit");
@@ -452,7 +453,7 @@ void test_adapter_local_rejected() {
     CHECK(diagnostic.insn_ea.has_value() &&
           diagnostic.insn_ea.value() == kEa + 6u);
     CHECK(diagnostic.form.has_value() &&
-          diagnostic.form.value() == "direct_call_local");
+          diagnostic.form.value() == "local_undefined");
     CHECK(out.symbol == "SENTINEL_SYMBOL");
     CHECK(out.declaration == "SENTINEL_DECL");
     CHECK(out.definition == "SENTINEL_DEF");
@@ -494,7 +495,7 @@ int main() {
     test_return_defs();
     test_whole_function();
     test_instruction_order();
-    test_adapter_local_rejected();
+    test_unified_generator_local_rejected();
     test_codegen_writes_from_facts();
 
     if (g_failures != 0) {
@@ -506,7 +507,7 @@ int main() {
     std::printf(
         "generation_validation_probe: OK (%d checks; flags/local/GPR facts, "
         "after-restore, return_defs, whole constraints, allowed entry live-in, "
-        "adapter wiring, codegen_writes)\n",
+        "unified generator wiring, codegen_writes)\n",
         g_checks);
     return 0;
 }

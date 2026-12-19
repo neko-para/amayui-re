@@ -18,9 +18,8 @@
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/module.h"
 #include "codegen/cfg.h"
-#include "codegen/direct_call_codegen.h"
-#include "codegen/leaf_codegen.h"
 #include "codegen/validator.h"
+#include "unified_generator_fixture.h"
 
 namespace {
 
@@ -192,7 +191,7 @@ void check_gap_absent_from_text(const std::string& text,
 }
 
 void expect_generate_failure(const FunctionEntry& entry,
-                             const std::vector<u8>& code, guest_ea code_base,
+                             const std::vector<u8>& code,
                              const FunctionTable& table,
                              const char* expected_code,
                              const char* expected_form,
@@ -203,8 +202,8 @@ void expect_generate_failure(const FunctionEntry& entry,
     out.declaration = "SENTINEL_DECL";
     out.definition = "SENTINEL_DEF";
     Diagnostic diagnostic;
-    const bool ok = age::engine::codegen::generate_direct_call_function(
-        entry, bytes_span(code), code_base, table, &out, &diagnostic);
+    const bool ok = age::engine::codegen::unified_test::generate_unified_function(
+        entry, bytes_span(code), table, &out, &diagnostic);
     ++g_checks;
     if (ok) {
         std::fprintf(stderr, "FAIL %s: generation succeeded; expected %s/%s\n",
@@ -371,7 +370,7 @@ void expect_positive_analysis(const std::vector<u8>& code, guest_ea ea,
 }
 
 void expect_positive_generation(const FunctionEntry& entry,
-                                const std::vector<u8>& code, guest_ea code_base,
+                                const std::vector<u8>& code,
                                 const FunctionTable& table,
                                 const std::vector<guest_ea>& gaps,
                                 const char* expected_symbol,
@@ -379,8 +378,8 @@ void expect_positive_generation(const FunctionEntry& entry,
     LeafCodegenResult out;
     Diagnostic diagnostic;
     diagnostic.code = "UNTOUCHED";
-    const bool ok = age::engine::codegen::generate_direct_call_function(
-        entry, bytes_span(code), code_base, table, &out, &diagnostic);
+    const bool ok = age::engine::codegen::unified_test::generate_unified_function(
+        entry, bytes_span(code), table, &out, &diagnostic);
     ++g_checks;
     if (!ok) {
         std::fprintf(stderr, "FAIL %s: generation failed: code=%s form=%s "
@@ -444,7 +443,7 @@ int main() {
         CHECK(age::engine::codegen::validate_normal_ranges(
             bytes_span(p1_code), 0x70001000u, ranges_span(p1_ranges), &reason));
         if (setup) {
-            expect_positive_generation(entry, p1_code, 0x70001000u, table,
+            expect_positive_generation(entry, p1_code, table,
                                        p1_gaps,
                                        "age::engine::generated::lift_fn_1_"
                                        "70001000",
@@ -476,7 +475,7 @@ int main() {
             setup_entry(table, code, 0x70002000u, ranges, &entry);
         CHECK(setup);
         if (setup) {
-            expect_positive_generation(entry, code, 0x70002000u, table, gaps,
+            expect_positive_generation(entry, code, table, gaps,
                                        "age::engine::generated::lift_fn_1_"
                                        "70002000",
                                        "P2 generate");
@@ -521,7 +520,7 @@ int main() {
             setup_entry(table, code, 0x70001000u, ranges, &entry);
         CHECK(setup);
         if (setup) {
-            expect_generate_failure(entry, code, 0x70001000u, table,
+            expect_generate_failure(entry, code, table,
                                     "gen.form_unsupported", "gen_terminator",
                                     0x70001008u, "analyze", "N1 generate");
         }
@@ -543,7 +542,7 @@ int main() {
             setup_entry(table, code, 0x70001000u, ranges, &entry);
         CHECK(setup);
         if (setup) {
-            expect_generate_failure(entry, code, 0x70001000u, table,
+            expect_generate_failure(entry, code, table,
                                     "gen.form_unsupported", "gen_branch_target",
                                     0x70001003u, "analyze", "N2 generate");
         }
@@ -565,7 +564,7 @@ int main() {
             setup_entry(table, code, 0x70001000u, ranges, &entry);
         CHECK(setup);
         if (setup) {
-            expect_generate_failure(entry, code, 0x70001000u, table,
+            expect_generate_failure(entry, code, table,
                                     "gen.form_unsupported",
                                     "gen_branch_fallthrough", 0x70001003u,
                                     "analyze", "N3 generate");
@@ -589,7 +588,7 @@ int main() {
             setup_entry(table, code, 0x70001000u, ranges, &entry);
         CHECK(setup);
         if (setup) {
-            expect_generate_failure(entry, code, 0x70001000u, table,
+            expect_generate_failure(entry, code, table,
                                     "gen.form_unsupported", "gen_unreachable",
                                     0x70001006u, "analyze", "N4 generate");
         }
@@ -613,7 +612,7 @@ int main() {
             setup_entry(table, code, 0x70001000u, ranges, &entry);
         CHECK(setup);
         if (setup) {
-            expect_generate_failure(entry, code, 0x70001000u, table,
+            expect_generate_failure(entry, code, table,
                                     "gen.form_unsupported", "gen_unreachable",
                                     0x7000100Du, "analyze", "N5 generate");
         }
@@ -648,9 +647,10 @@ int main() {
             setup_entry(table, code, 0x70001000u, ranges, &entry);
         CHECK(setup);
         if (setup) {
-            expect_generate_failure(entry, code, 0x70001000u, table,
-                                    "gen.layout_mismatch", "function_range",
-                                    std::nullopt, "emit", label);
+            expect_generate_failure(entry, code, table,
+                                    "gen.layout_mismatch",
+                                    "gen_function_range", std::nullopt,
+                                    "analyze", label);
         }
         expect_analyze_failure(0x70001000u, code, ranges,
                                "gen.layout_mismatch", "gen_function_range",
@@ -698,7 +698,7 @@ int main() {
             setup_entry(table, code, 0x70001000u, p1_ranges, &entry);
         CHECK(setup);
         if (setup) {
-            expect_generate_failure(entry, code, 0x70001000u, table,
+            expect_generate_failure(entry, code, table,
                                     "gen.form_unsupported", "gen_branch_target",
                                     0x70001008u, "analyze", "N7 generate");
         }
@@ -719,7 +719,7 @@ int main() {
             setup_entry(table, code, 0x70001000u, ranges, &entry);
         CHECK(setup);
         if (setup) {
-            expect_generate_failure(entry, code, 0x70001000u, table,
+            expect_generate_failure(entry, code, table,
                                     "gen.decode_error",
                                     "decode_error:truncated", 0x70001003u,
                                     "analyze", "N8 generate");

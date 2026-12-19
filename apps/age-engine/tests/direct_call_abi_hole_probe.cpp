@@ -29,10 +29,9 @@
 #include "abi/function_table.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/module.h"
-#include "codegen/call_facts.h"
-#include "codegen/direct_call_codegen.h"
-#include "codegen/leaf_codegen.h"
+#include "codegen/abi_facts.h"
 #include "codegen/validator.h"
+#include "unified_generator_fixture.h"
 
 namespace {
 
@@ -194,11 +193,11 @@ std::string trimmed_line_containing(const std::string& text,
 }
 
 bool expect_success(const FunctionEntry& entry, const Bytes& code,
-                    guest_ea code_base, const FunctionTable& table,
-                    LeafCodegenResult* result, Diagnostic* diagnostic,
-                    const char* label) {
-    const bool ok = age::engine::codegen::generate_direct_call_function(
-        entry, bytes_span(code), code_base, table, result, diagnostic);
+                    const FunctionTable& table, LeafCodegenResult* result,
+                    Diagnostic* diagnostic, const char* label) {
+    const bool ok =
+        age::engine::codegen::unified_test::generate_unified_function(
+            entry, bytes_span(code), table, result, diagnostic);
     ++g_checks;
     if (!ok) {
         std::fprintf(stderr,
@@ -213,8 +212,8 @@ bool expect_success(const FunctionEntry& entry, const Bytes& code,
 }
 
 void expect_failure(const FunctionEntry& entry, const Bytes& code,
-                    guest_ea code_base, const FunctionTable& table,
-                    const char* expected_code, const char* expected_form,
+                    const FunctionTable& table, const char* expected_code,
+                    const char* expected_form,
                     std::optional<guest_ea> expected_insn_ea,
                     const char* label) {
     LeafCodegenResult out;
@@ -222,8 +221,9 @@ void expect_failure(const FunctionEntry& entry, const Bytes& code,
     out.declaration = "SENTINEL_DECL";
     out.definition = "SENTINEL_DEF";
     Diagnostic diagnostic;
-    const bool ok = age::engine::codegen::generate_direct_call_function(
-        entry, bytes_span(code), code_base, table, &out, &diagnostic);
+    const bool ok =
+        age::engine::codegen::unified_test::generate_unified_function(
+            entry, bytes_span(code), table, &out, &diagnostic);
     ++g_checks;
     if (ok) {
         std::fprintf(stderr, "FAIL %s: generation succeeded; expected %s/%s\n",
@@ -275,12 +275,16 @@ int main() {
     const RegSet kEaxEcx = RegSet::of(Reg::EAX).with(Reg::ECX);
     const RegSet kEaxEcxEdx =
         RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX);
-    const std::span<const guest_ea> no_special;
 
     const GuestAbi target_hole3_callee16 =
         make_abi({0, 8, 12}, kEax, CleanupOwner::Callee, 16);
     const GuestAbi caller_zero =
         make_abi({}, kEax, CleanupOwner::Caller, 0);
+    // Canonical call-only caller: explicit non-call exit_writes is empty (the
+    // fixed T0 legacy view added EAX for a direct call; the generic path uses
+    // the canonical exit_writes).
+    const GuestAbi call_only_caller =
+        make_abi({}, RegSet{}, CleanupOwner::Caller, 0);
 
     // --- P1: target hole {0,8,12} + 4 push slots (slot 4 surplus) ----------
     {
@@ -289,7 +293,7 @@ int main() {
             {0x44444444u, 0x33333333u, 0x22222222u, 0x11111111u});
         FunctionTable table;
         CHECK(insert_entry(table, kTargetEa, 5u, target_hole3_callee16));
-        CHECK(insert_entry(table, kCallerEa, body.size(), caller_zero));
+        CHECK(insert_entry(table, kCallerEa, body.size(), call_only_caller));
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
@@ -311,7 +315,6 @@ int main() {
                 CHECK(analysis.facts.return_defs ==
                       RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
                 CHECK(analysis.facts.call_sites.size() == 1);
-                CHECK(analysis.facts.direct_calls.size() == 1);
                 if (analysis.facts.call_sites.size() == 1) {
                     const CallSiteFact& site =
                         analysis.facts.call_sites[0];
@@ -336,16 +339,12 @@ int main() {
                     CHECK(site.caller_saved_writes ==
                           RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
                 }
-                if (analysis.facts.direct_calls.size() == 1) {
-                    CHECK(analysis.facts.direct_calls[0].args.size() == 4);
-                    CHECK(!analysis.facts.direct_calls[0].has_cleanup);
-                }
             }
             LeafCodegenResult result;
             Diagnostic diagnostic;
             diagnostic.code = "UNTOUCHED";
-            if (expect_success(*entry, body, kCallerEa, table, &result,
-                               &diagnostic, "P1")) {
+            if (expect_success(*entry, body, table, &result, &diagnostic,
+                               "P1")) {
                 CHECK(diagnostic.code == "UNTOUCHED");
                 CHECK(result.symbol ==
                       "age::engine::generated::lift_fn_1_70001000");
@@ -397,8 +396,8 @@ int main() {
         if (entry != nullptr) {
             LeafCodegenResult result;
             Diagnostic diagnostic;
-            if (expect_success(*entry, body, kCallerEa, table, &result,
-                               &diagnostic, "P2")) {
+            if (expect_success(*entry, body, table, &result, &diagnostic,
+                               "P2")) {
                 CHECK(result.symbol ==
                       "age::engine::generated::lift_fn_1_70001000");
                 CHECK(result.declaration ==
@@ -452,8 +451,8 @@ int main() {
         if (entry != nullptr) {
             LeafCodegenResult result;
             Diagnostic diagnostic;
-            if (expect_success(*entry, body, kCallerEa, table, &result,
-                               &diagnostic, "P3")) {
+            if (expect_success(*entry, body, table, &result, &diagnostic,
+                               "P3")) {
                 CHECK(result.symbol ==
                       "age::engine::generated::lift_fn_1_70001000");
                 CHECK(result.declaration ==
@@ -476,37 +475,10 @@ int main() {
         }
     }
 
-    // --- N1: caller params {0,0} overlap ------------------------------------
-    {
-        const Bytes body = {0x55u, 0x8Bu, 0xECu, 0x5Du, 0xC3u};
-        const GuestAbi overlap = make_abi({0, 0}, kEaxEcx,
-                                          CleanupOwner::Caller, 0);
-        FunctionTable table;
-        CHECK(insert_entry(table, kCallerEa, body.size(), overlap));
-        const FunctionEntry* entry = table.find_by_ea(kCallerEa);
-        CHECK(entry != nullptr);
-        if (entry != nullptr) {
-            expect_failure(*entry, body, kCallerEa, table, "gen.abi_missing",
-                           "direct_call_abi", std::nullopt,
-                           "N1 caller overlap stack_off");
-        }
-    }
-
-    // --- N2: caller params {0,2} not 4-byte aligned -------------------------
-    {
-        const Bytes body = {0x55u, 0x8Bu, 0xECu, 0x5Du, 0xC3u};
-        const GuestAbi unaligned = make_abi({0, 2}, kEaxEcx,
-                                            CleanupOwner::Caller, 0);
-        FunctionTable table;
-        CHECK(insert_entry(table, kCallerEa, body.size(), unaligned));
-        const FunctionEntry* entry = table.find_by_ea(kCallerEa);
-        CHECK(entry != nullptr);
-        if (entry != nullptr) {
-            expect_failure(*entry, body, kCallerEa, table, "gen.abi_missing",
-                           "direct_call_abi", std::nullopt,
-                           "N2 caller unaligned stack_off");
-        }
-    }
+    // R4a-2b1: the former N1/N2 caller stack-layout cases (overlap {0,0} /
+    // unaligned {0,2}) were adapter-only caller ABI shape prechecks. The
+    // generic generate_function has no caller stack-layout validation; the
+    // input fixtures and the gap are recorded in capability-ledger.md.
 
     // --- N3: target params {0,0,12} overlap (hole ABI, bad order) ----------
     {
@@ -521,8 +493,8 @@ int main() {
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
-            expect_failure(*entry, body, kCallerEa, table, "gen.abi_missing",
-                           "direct_call_target_abi", kCallerEa + 23u,
+            expect_failure(*entry, body, table, "gen.abi_missing",
+                           "function_call_target_abi", kCallerEa + 23u,
                            "N3 target overlap stack_off");
         }
     }
@@ -540,8 +512,8 @@ int main() {
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
-            expect_failure(*entry, body, kCallerEa, table, "gen.abi_missing",
-                           "direct_call_target_abi", kCallerEa + 23u,
+            expect_failure(*entry, body, table, "gen.abi_missing",
+                           "function_call_target_abi", kCallerEa + 23u,
                            "N3b target unaligned stack_off");
         }
     }
@@ -557,9 +529,8 @@ int main() {
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
-            expect_failure(*entry, body, kCallerEa, table,
-                           "gen.layout_mismatch", "direct_call_stack_arg",
-                           std::nullopt,
+            expect_failure(*entry, body, table, "gen.layout_mismatch",
+                           "function_stack_arg", std::nullopt,
                            "N4 caller hole undeclared stack read");
         }
     }
@@ -574,8 +545,8 @@ int main() {
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
-            expect_failure(*entry, body, kCallerEa, table, "gen.abi_missing",
-                           "direct_call_args", kCallerEa + 18u,
+            expect_failure(*entry, body, table, "gen.abi_missing",
+                           "function_call_args", kCallerEa + 18u,
                            "N5 args below target layout L");
         }
     }
@@ -593,8 +564,8 @@ int main() {
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
-            expect_failure(*entry, body, kCallerEa, table, "gen.abi_missing",
-                           "direct_call_args", kCallerEa + 23u,
+            expect_failure(*entry, body, table, "gen.abi_missing",
+                           "function_call_args", kCallerEa + 23u,
                            "N6 args above target layout L");
         }
     }
@@ -611,9 +582,8 @@ int main() {
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
-            expect_failure(*entry, body, kCallerEa, table,
-                           "gen.layout_mismatch", "direct_call_cleanup",
-                           kCallerEa + 28u,
+            expect_failure(*entry, body, table, "gen.layout_mismatch",
+                           "function_call_cleanup", kCallerEa + 28u,
                            "N7a Callee target with add esp");
         }
     }
@@ -632,9 +602,8 @@ int main() {
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
-            expect_failure(*entry, body, kCallerEa, table,
-                           "gen.layout_mismatch", "direct_call_cleanup",
-                           kCallerEa + 28u,
+            expect_failure(*entry, body, table, "gen.layout_mismatch",
+                           "function_call_cleanup", kCallerEa + 28u,
                            "N7b Caller target cleanup below L");
         }
     }
@@ -652,13 +621,17 @@ int main() {
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
-            expect_failure(*entry, body, kCallerEa, table, "gen.abi_missing",
-                           "direct_call_target_abi", kCallerEa + 23u,
+            expect_failure(*entry, body, table, "gen.abi_missing",
+                           "function_call_target_abi", kCallerEa + 23u,
                            "N8 target ret_imm does not match hole layout L");
         }
     }
 
-    // --- N9: target hole ABI writes {EAX,ECX} still rejected ---------------
+    // --- P4: target hole ABI writes {EAX,ECX} accepted generically ----------
+    // R4a-2b1: the former T0 target-writes == {EAX} closed-table negative is
+    // retired; the generic resolver keeps only the generic target ABI shape
+    // and return-register checks, and the call-only caller uses canonical
+    // exit_writes (empty). See capability-ledger.md.
     {
         const Bytes body = make_push_body(
             kCallerEa, kTargetEa,
@@ -667,13 +640,19 @@ int main() {
             make_abi({0, 8, 12}, kEaxEcx, CleanupOwner::Callee, 16);
         FunctionTable table;
         CHECK(insert_entry(table, kTargetEa, 5u, target_writes_ecx));
-        CHECK(insert_entry(table, kCallerEa, body.size(), caller_zero));
+        CHECK(insert_entry(table, kCallerEa, body.size(), call_only_caller));
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
-            expect_failure(*entry, body, kCallerEa, table, "gen.abi_missing",
-                           "direct_call_target_writes", kCallerEa + 23u,
-                           "N9 target writes closed table");
+            LeafCodegenResult result;
+            Diagnostic diagnostic;
+            if (expect_success(*entry, body, table, &result, &diagnostic,
+                               "P4")) {
+                CHECK(result.definition.find(
+                          "age::engine::generated::lift_fn_1_70002000("
+                          "base, 0x11111111u, 0x33333333u, "
+                          "0x44444444u)") != std::string::npos);
+            }
         }
     }
 
@@ -689,9 +668,8 @@ int main() {
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
-            expect_failure(*entry, body, kCallerEa, table,
-                           "gen.layout_mismatch", "direct_call_ret_imm",
-                           kCallerEa + 7u,
+            expect_failure(*entry, body, table, "gen.layout_mismatch",
+                           "function_ret_imm", kCallerEa + 7u,
                            "N10 caller ret imm mismatch with hole layout");
         }
     }
@@ -709,8 +687,8 @@ int main() {
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
-            expect_failure(*entry, body, kCallerEa, table, "gen.abi_missing",
-                           "direct_call_target_abi", kCallerEa + 23u,
+            expect_failure(*entry, body, table, "gen.abi_missing",
+                           "function_call_target_abi", kCallerEa + 23u,
                            "N11 target unique_ret false");
         }
     }
@@ -727,13 +705,11 @@ int main() {
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
-            expect_failure(*entry, body, kCallerEa, table, "gen.abi_missing",
-                           "direct_call_args", kCallerEa + 8u,
+            expect_failure(*entry, body, table, "gen.abi_missing",
+                           "function_call_args", kCallerEa + 8u,
                            "N12 zero-layout target with push");
         }
     }
-
-    (void)no_special;
 
     if (g_failures != 0) {
         std::fprintf(stderr,

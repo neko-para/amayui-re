@@ -455,10 +455,8 @@ void test_shared_analyzer_canonical_facts() {
     CHECK(facts.prologue_setup_writes.mask() == 0);
     CHECK(facts.lea_facts.empty());
     CHECK(facts.segment_accesses.empty());
-    // This fixture has no call: canonical call_sites stays empty while
-    // direct_calls is derived from it (also empty).
+    // This fixture has no call: canonical call_sites stays empty.
     CHECK(facts.call_sites.empty());
-    CHECK(facts.direct_calls.empty());
     // R2 S2a: one normal return x six non-frame GPRs.
     CHECK(facts.return_outputs.size() == 6);
     if (facts.return_outputs.size() == 6) {
@@ -619,11 +617,6 @@ void test_shared_call_sites_projection() {
         CHECK(site.fallthrough_ea == kEa + 0x0Cu);
         CHECK(site.caller_saved_writes ==
               RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
-    }
-    CHECK(facts.direct_calls.size() == 1);
-    if (facts.direct_calls.size() == 1) {
-        CHECK(facts.direct_calls[0].call_ea == kEa + 7u);
-        CHECK(facts.direct_calls[0].args.size() == 1);
     }
     // Explicit body write remains in exit_writes; call clobber contributes
     // only to return_defs.

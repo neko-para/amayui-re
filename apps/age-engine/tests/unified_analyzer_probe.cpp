@@ -546,7 +546,6 @@ void test_standard_frame_union_forms() {
         CHECK(mem.caller_saved_writes ==
               RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
     }
-    CHECK(facts.direct_calls.empty());
 
     // write + RMW memory facts: general [ecx] (+6 write, +28 RMW), absolute
     // read (+8). EBP-relative/indexed accesses are not memory_reads/writes.
@@ -837,24 +836,6 @@ void test_call_sites_all_kinds() {
         CHECK(mem.fallthrough_ea == kEa + 26u);
         CHECK(mem.caller_saved_writes ==
               RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
-    }
-    // direct_calls is derived only from Direct call_sites.
-    CHECK(facts.direct_calls.size() == 1);
-    if (facts.direct_calls.size() == 1) {
-        const auto& call = facts.direct_calls[0];
-        CHECK(call.call_ea == kEa + 13u);
-        CHECK(call.target_ea == kEa + 18u);
-        CHECK(call.args.size() == 3);
-        if (call.args.size() == 3) {
-            CHECK(call.args[0].gpr == Gpr32::Eax);
-            CHECK(call.args[0].push_ea == kEa + 12u);
-            CHECK(call.args[1].gpr == Gpr32::Ecx);
-            CHECK(call.args[1].push_ea == kEa + 11u);
-            CHECK(call.args[2].imm == 7u);
-            CHECK(call.args[2].push_ea == kEa + 9u);
-        }
-        CHECK(call.has_cleanup && call.cleanup_bytes == 12u);
-        CHECK(call.cleanup_ea == kEa + 18u);
     }
     CHECK(facts.exit_writes == RegSet::of(Reg::EAX).with(Reg::ECX));
     CHECK(facts.return_defs ==
@@ -2068,14 +2049,6 @@ void test_eh_frame_structure_and_unified_facts() {
               RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
         CHECK(!site.in_eh_funclet);
         CHECK(!site.return_consumption_analyzed);
-    }
-    CHECK(facts.direct_calls.size() == 1);
-    if (facts.direct_calls.size() == 1) {
-        CHECK(facts.direct_calls[0].call_ea == f.call_ea);
-        CHECK(facts.direct_calls[0].target_ea == 0x700B0000u);
-        CHECK(facts.direct_calls[0].args.size() == 2);
-        CHECK(facts.direct_calls[0].has_cleanup);
-        CHECK(facts.direct_calls[0].cleanup_bytes == 8);
     }
     // Body push of callee-saved ESI is a call argument, not a save: all three
     // prologue saves are still restored and the temp item is the only non-save

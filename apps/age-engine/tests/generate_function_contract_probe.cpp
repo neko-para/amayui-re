@@ -1,7 +1,9 @@
 // Module 03 R3 S3 generate_function contract probe (built on the S2 probe).
 //
 // Synthetic fixtures only; no AGE asset, old emulator, AOT or .lst is used as
-// an oracle. Covers the single generation entry:
+// an oracle. R4a-2b1: the remaining adapter/T0/GenerateInputs.header_comments
+// assertions below are intentionally kept until R4b (see capability-ledger.md);
+// the generic path does not depend on them. Covers the single generation entry:
 //   - plan-only success through analyze_function -> call_plan_resolver ->
 //     generate_function (no legacy adapter);
 //   - call-plan completeness (missing/duplicate/extra/EA mismatch/provenance);
@@ -47,6 +49,7 @@
 #include "codegen/validator.h"
 #include "eh/eh_emit_plan.h"
 #include "threads/frame_plan.h"
+#include "unified_generator_fixture.h"
 
 namespace {
 
@@ -511,6 +514,53 @@ int main() {
                   "r_eax = age::engine::generated::lift_fn_1_70002000(base, "
                   "r_eax, r_ecx);") != std::string::npos);
         CHECK(out.definition.find("return r_eax;") != std::string::npos);
+    }
+
+    // --- R4a-2b1 helper equivalence with the legacy adapter on a generic
+    // positive: the unified test helper must emit the same symbol/declaration/
+    // definition body as the old adapter; only the adapter's D1 transitional
+    // `// guest fn ...` header comment line differs (the helper uses
+    // GenerateInputs.header_comments = empty). R4b: delete with the adapter.
+    {
+        FunctionTable table;
+        CHECK(insert_entry(table, kCalleeEa, kCallee.size(), callee_abi));
+        CHECK(insert_entry(table, kCallerEa, kCaller.size(), caller_abi));
+        const FunctionEntry* caller = table.find_by_ea(kCallerEa);
+        CHECK(caller != nullptr);
+        if (caller != nullptr) {
+            LeafCodegenResult legacy_out;
+            Diagnostic legacy_diag;
+            CHECK(generate_direct_call_function(
+                *caller, bytes_span(kCaller), kCallerEa, table, &legacy_out,
+                &legacy_diag));
+            LeafCodegenResult unified_out;
+            Diagnostic unified_diag;
+            CHECK(age::engine::codegen::unified_test::
+                      generate_unified_function(*caller, bytes_span(kCaller),
+                                                table, &unified_out,
+                                                &unified_diag));
+            CHECK(legacy_out.symbol == unified_out.symbol);
+            CHECK(legacy_out.declaration == unified_out.declaration);
+            std::string legacy_body;
+            std::size_t pos = 0;
+            while (pos < legacy_out.definition.size()) {
+                const std::size_t nl = legacy_out.definition.find('\n', pos);
+                const std::size_t end =
+                    nl == std::string::npos ? legacy_out.definition.size()
+                                            : nl;
+                const std::string line =
+                    legacy_out.definition.substr(pos, end - pos);
+                if (line.rfind("// guest fn ", 0) != 0) {
+                    legacy_body += line;
+                    if (nl != std::string::npos) {
+                        legacy_body += '\n';
+                    }
+                }
+                pos = nl == std::string::npos ? legacy_out.definition.size()
+                                              : nl + 1;
+            }
+            CHECK(legacy_body == unified_out.definition);
+        }
     }
 
     // --- call-plan completeness (generic code/form; *out untouched) ---------
