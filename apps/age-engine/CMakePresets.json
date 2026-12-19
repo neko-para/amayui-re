@@ -48,11 +48,13 @@
   "buildPresets": [
     {
       "name": "macos-arm64",
-      "configurePreset": "macos-arm64"
+      "configurePreset": "macos-arm64",
+      "jobs": 4
     },
     {
       "name": "windows-x64",
-      "configurePreset": "windows-x64"
+      "configurePreset": "windows-x64",
+      "jobs": 4
     }
   ]
 }
