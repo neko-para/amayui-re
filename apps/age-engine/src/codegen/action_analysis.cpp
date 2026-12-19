@@ -24,16 +24,44 @@ bool analysis_value_type_matches(AnalysisId id, const std::type_info& type) {
             return type == typeid(std::shared_ptr<const ActionAvailabilityFacts>);
         case AnalysisId::ActionEffectFacts:
             return type == typeid(std::shared_ptr<const ActionEffectFacts>);
+        case AnalysisId::ActionLoweringFlags:
+            return type == typeid(std::shared_ptr<const ActionLoweringFlags>);
         default:
             return false;
     }
 }
 
-FlagsMask ActionFlagsLiveness::live_after(action::NodeId id) const {
-    if (id.value == 0 || id.value > live_after_by_node.size()) {
-        return 0;
+std::optional<FlagsMask> ActionFlagsLiveness::live_after(
+    action::NodeId id) const {
+    const auto it = live_after_by_node.find(id);
+    if (it == live_after_by_node.end()) {
+        return std::nullopt;
     }
-    return live_after_by_node[id.value - 1];
+    return it->second;
+}
+
+bool validate_a1_action_program(const action::ActionProgram& program,
+                                std::string* reason) {
+    action::ActionProgramValidation validation;
+    if (!action::validate_action_program(program, &validation)) {
+        if (reason != nullptr) {
+            *reason = validation.code + ": " + validation.reason;
+        }
+        return false;
+    }
+    guest_ea duplicate_ea = 0;
+    action::NodeId first{};
+    action::NodeId second{};
+    if (!action::action_sources_unique(program, &duplicate_ea, &first, &second)) {
+        if (reason != nullptr) {
+            *reason = "duplicate source EA " +
+                      std::to_string(duplicate_ea) + " across nodes " +
+                      std::to_string(first.value) + " and " +
+                      std::to_string(second.value);
+        }
+        return false;
+    }
+    return true;
 }
 
 BlockLive ActionFlagsLiveness::block_live(action::BlockId id) const {
@@ -44,15 +72,6 @@ BlockLive ActionFlagsLiveness::block_live(action::BlockId id) const {
 }
 
 namespace {
-
-const action::ActionNode* node_by_id(const action::ActionProgram& program,
-                                     action::NodeId id) {
-    if (id.value == 0 || id.value > program.nodes.size()) {
-        return nullptr;
-    }
-    const action::ActionNode& node = program.nodes[id.value - 1];
-    return node.id == id ? &node : nullptr;
-}
 
 FlagsMask transfer_backward(const action::ActionNode& node, FlagsMask live_after,
                             FlagsMask tracked) {
@@ -102,11 +121,19 @@ ActionFlagsLiveness compute_action_flags_liveness(
     ActionFlagsLiveness result;
     result.tracked = tracked_flags;
     const std::size_t block_count = program.blocks.size();
-    result.live_after_by_node.assign(program.nodes.size(), 0);
     result.blocks.assign(block_count, BlockLive{});
     if (block_count == 0) {
         return result;
     }
+    // Precondition violation (unvalidated program): return a failure-shaped
+    // empty result instead of skipping nodes and publishing a partial map.
+    const auto missing_node = [&]() {
+        result.live_after_by_node.clear();
+        result.blocks.clear();
+        result.entry_live = 0;
+        result.materialized = 0;
+        return result;
+    };
     std::vector<FlagsMask> live_in(block_count, 0);
     std::vector<FlagsMask> live_out(block_count, 0);
     bool changed = true;
@@ -122,9 +149,10 @@ ActionFlagsLiveness compute_action_flags_liveness(
             FlagsMask live = out_mask;
             for (auto it = program.blocks[b].nodes.rbegin();
                  it != program.blocks[b].nodes.rend(); ++it) {
-                const action::ActionNode* node = node_by_id(program, *it);
+                const action::ActionNode* node =
+                    action::action_node_by_id(program, *it);
                 if (node == nullptr) {
-                    continue;
+                    return missing_node();
                 }
                 live = transfer_backward(*node, live, tracked_flags);
             }
@@ -141,11 +169,12 @@ ActionFlagsLiveness compute_action_flags_liveness(
         FlagsMask live = live_out[b];
         for (auto it = program.blocks[b].nodes.rbegin();
              it != program.blocks[b].nodes.rend(); ++it) {
-            const action::ActionNode* node = node_by_id(program, *it);
+            const action::ActionNode* node =
+                action::action_node_by_id(program, *it);
             if (node == nullptr) {
-                continue;
+                return missing_node();
             }
-            result.live_after_by_node[node->id.value - 1] = live;
+            result.live_after_by_node[node->id] = live;
             live = transfer_backward(*node, live, tracked_flags);
         }
     }
@@ -153,7 +182,8 @@ ActionFlagsLiveness compute_action_flags_liveness(
         result.entry_live = live_in[program.entry.value];
     }
     result.materialized = result.entry_live;
-    for (const FlagsMask mask : result.live_after_by_node) {
+    for (const auto& [node_id, mask] : result.live_after_by_node) {
+        (void)node_id;
         result.materialized |= mask;
     }
     for (const action::ActionNode& node : program.nodes) {
@@ -290,7 +320,8 @@ PassManifest a1_action_analyses_manifest() {
     manifest.reads_analysis.clear();
     manifest.produces_analysis = {AnalysisId::ActionFlagsLiveness,
                                   AnalysisId::ActionAvailability,
-                                  AnalysisId::ActionEffectFacts};
+                                  AnalysisId::ActionEffectFacts,
+                                  AnalysisId::ActionLoweringFlags};
     RequirementRef policy_requirement;
     policy_requirement.kind = InputKind::Policy;
     policy_requirement.unit = UnitId{UnitKind::Policy, 0,
@@ -328,6 +359,21 @@ PassResult A1ActionAnalysesPass::run(const PassView& view) {
         return fail("a1.function_mismatch",
                     "ActionProgram and Machine function identity differ");
     }
+    // M-3/M-1: validate the ActionProgram (structure + global source-EA
+    // uniqueness) before computing or publishing anything; malformed input
+    // fails closed and publishes no partial analysis set.
+    std::string action_invalid_reason;
+    if (!validate_a1_action_program(*action, &action_invalid_reason)) {
+        return fail("a1.invalid_action", std::move(action_invalid_reason));
+    }
+    // Legacy flags-lowering view from the single existing analyze_cfg_flags
+    // (via the only test-only bridge TU). No second flags dataflow.
+    ActionLoweringFlags lowering_flags;
+    std::string lowering_error;
+    if (!build_action_lowering_flags(*machine, &lowering_flags,
+                                     &lowering_error)) {
+        return fail("a1.flags_lowering_failed", std::move(lowering_error));
+    }
     ActionFlagsLiveness liveness =
         compute_action_flags_liveness(*action, policy->tracked_flags);
     ActionAvailabilityFacts availability =
@@ -336,6 +382,7 @@ PassResult A1ActionAnalysesPass::run(const PassView& view) {
     CacheStamp liveness_stamp;
     CacheStamp availability_stamp;
     CacheStamp effects_stamp;
+    CacheStamp lowering_stamp;
     std::string error;
     if (!make_cache_stamp(view.versions(),
                           {InputKind::Action, InputKind::Policy},
@@ -346,7 +393,10 @@ PassResult A1ActionAnalysesPass::run(const PassView& view) {
                           &availability_stamp, &error) ||
         !make_cache_stamp(view.versions(),
                           {InputKind::Action, InputKind::Policy},
-                          &effects_stamp, &error)) {
+                          &effects_stamp, &error) ||
+        !make_cache_stamp(view.versions(),
+                          {InputKind::Machine, InputKind::Policy},
+                          &lowering_stamp, &error)) {
         return fail("a1.stamp_missing", std::move(error));
     }
     const UnitId unit{UnitKind::Function, 0, machine->function_ea};
@@ -374,6 +424,14 @@ PassResult A1ActionAnalysesPass::run(const PassView& view) {
     effects_submission.value =
         std::make_shared<const ActionEffectFacts>(std::move(effects));
     result.published_analyses.push_back(std::move(effects_submission));
+
+    AnalysisSubmission lowering_submission;
+    lowering_submission.id =
+        AnalysisIdentity{AnalysisId::ActionLoweringFlags, unit};
+    lowering_submission.stamp = std::move(lowering_stamp);
+    lowering_submission.value = std::make_shared<const ActionLoweringFlags>(
+        std::move(lowering_flags));
+    result.published_analyses.push_back(std::move(lowering_submission));
     return result;
 }
 

@@ -189,6 +189,9 @@ add_library(age_engine_pass STATIC
     src/codegen/action_ir.cpp
     src/codegen/action_extract.cpp
     src/codegen/action_analysis.cpp
+    # M1a corrective slice: the only test-only bridge TU allowed to include
+    # cfg_emitter.h (calls the single analyze_cfg_flags); pass library only.
+    src/codegen/action_lowering_flags.cpp
     src/codegen/analysis_store.cpp
     src/codegen/module_data_ir.cpp
     src/codegen/barrier_ledger.cpp
@@ -962,6 +965,28 @@ set_target_properties(age_engine_03_m1a_static_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# M1a corrective slice: pure probes for the explicit ActionLoweringFlags view
+# (old analyze_cfg_flags projection, A1 gate/failure paths) and NodeId
+# sparsity (helpers, optional liveness, manager lookups, historical B2
+# outputs). Synthetic fixtures only; no AGE asset, no product link.
+add_executable(age_engine_03_m1a_flags_lowering_probe
+    tests/m1a_flags_lowering_probe.cpp
+)
+target_link_libraries(age_engine_03_m1a_flags_lowering_probe PRIVATE
+    age_engine_pass age_engine_gen
+)
+set_target_properties(age_engine_03_m1a_flags_lowering_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+add_executable(age_engine_03_m1a_sparse_probe
+    tests/m1a_sparse_probe.cpp
+)
+target_link_libraries(age_engine_03_m1a_sparse_probe PRIVATE age_engine_pass)
+set_target_properties(age_engine_03_m1a_sparse_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 05 R0 probe: run_on_guest_stack + win64 HostStackSwitch. Runs the
 # tracked hand-written fixture (lift_fn_65535_70001000) as a typed host thunk
 # on the 05 arena stack. Links age_engine_core + the tracked fixture source
@@ -1185,6 +1210,10 @@ add_test(NAME age-engine-03-pass-data COMMAND $<TARGET_FILE:age_engine_03_pass_d
 add_test(NAME age-engine-03-pass-ledger COMMAND $<TARGET_FILE:age_engine_03_pass_ledger_probe>)
 add_test(NAME age-engine-03-fallback-policy COMMAND $<TARGET_FILE:age_engine_03_fallback_policy_probe>)
 add_test(NAME age-engine-03-m1a-static COMMAND $<TARGET_FILE:age_engine_03_m1a_static_probe>)
+# Module 03 M1a corrective slice: ActionLoweringFlags legacy-view equivalence
+# and NodeId sparsity (unconditional pure tier; synthetic fixtures only).
+add_test(NAME age-engine-03-m1a-flags-lowering COMMAND $<TARGET_FILE:age_engine_03_m1a_flags_lowering_probe>)
+add_test(NAME age-engine-03-m1a-sparse COMMAND $<TARGET_FILE:age_engine_03_m1a_sparse_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
 # hand-built manifests (unconditional pure tier).

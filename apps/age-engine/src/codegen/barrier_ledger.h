@@ -231,6 +231,9 @@ struct LedgerQuery {
     std::optional<std::string> target_slice;
     std::optional<ProductBehavior> product_behavior;
     std::optional<DropLifetime> drop_lifetime;
+    // L-3: filter KnownGap entries by canonical GapId and/or fallback policy.
+    std::optional<GapId> gap_id;
+    std::optional<GapFallback> fallback;
 };
 
 // Root-level frontend observation owner API (not a pass, not a PassReport).

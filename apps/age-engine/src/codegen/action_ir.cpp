@@ -150,6 +150,39 @@ bool is_successor(const ActionBlock& block, BlockId target) {
 
 }  // namespace
 
+const ActionNode* action_node_by_id(const ActionProgram& program, NodeId id) {
+    const auto it = std::lower_bound(
+        program.nodes.begin(), program.nodes.end(), id,
+        [](const ActionNode& node, NodeId key) { return node.id < key; });
+    if (it == program.nodes.end() || !(it->id == id)) {
+        return nullptr;
+    }
+    return &*it;
+}
+
+bool action_sources_unique(const ActionProgram& program, guest_ea* duplicate_ea,
+                           NodeId* first_node, NodeId* second_node) {
+    std::map<guest_ea, NodeId> first_by_ea;
+    for (const ActionNode& node : program.nodes) {
+        for (const SourceRef& source : node.sources) {
+            const auto inserted = first_by_ea.emplace(source.ea, node.id);
+            if (!inserted.second) {
+                if (duplicate_ea != nullptr) {
+                    *duplicate_ea = source.ea;
+                }
+                if (first_node != nullptr) {
+                    *first_node = inserted.first->second;
+                }
+                if (second_node != nullptr) {
+                    *second_node = node.id;
+                }
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 bool validate_action_program(const ActionProgram& program,
                              ActionProgramValidation* error) {
     if (program.function_ea == 0) {

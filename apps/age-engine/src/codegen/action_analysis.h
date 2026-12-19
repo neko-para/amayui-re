@@ -9,11 +9,14 @@
 
 #include <array>
 #include <cstddef>
+#include <map>
 #include <optional>
+#include <string>
 #include <vector>
 
 #include "abi/abi_model.h"
 #include "codegen/action_ir.h"
+#include "codegen/action_lowering_flags.h"
 #include "codegen/analysis_store.h"
 #include "codegen/pass_pipeline.h"
 #include "codegen/pass_types.h"
@@ -29,14 +32,16 @@ struct BlockLive {
 
 struct ActionFlagsLiveness {
     FlagsMask tracked = 0;
-    // live_after_by_node[NodeId.value - 1] = flags still needed after the node.
-    std::vector<FlagsMask> live_after_by_node;
+    // Flags still needed after each node, keyed by NodeId (sparse-safe; never
+    // indexed by NodeId.value - 1). Missing IDs are absent, not 0.
+    std::map<action::NodeId, FlagsMask> live_after_by_node;
     std::vector<BlockLive> blocks;
     FlagsMask entry_live = 0;
     FlagsMask materialized = 0;
     bool has_unknown_barrier = false;
 
-    FlagsMask live_after(action::NodeId id) const;
+    // Missing/out-of-range NodeId returns nullopt, never a fabricated 0.
+    std::optional<FlagsMask> live_after(action::NodeId id) const;
     BlockLive block_live(action::BlockId id) const;
 };
 
@@ -94,6 +99,15 @@ struct ActionEffectFacts {
     std::vector<NodeEffectFacts> nodes;
 };
 
+// A1 ActionProgram precondition: structural validation plus global source-EA
+// uniqueness. A1 calls this before computing/publishing anything; on failure
+// *reason is filled and A1 fails closed with a1.invalid_action.
+bool validate_a1_action_program(const action::ActionProgram& program,
+                                std::string* reason);
+
+// Pure computations; their precondition is a validate_a1_action_program input
+// (A1 is the only publisher and performs the validation). A malformed program
+// is never partially published.
 ActionFlagsLiveness compute_action_flags_liveness(
     const action::ActionProgram& program, FlagsMask tracked_flags);
 ActionAvailabilityFacts compute_action_availability(

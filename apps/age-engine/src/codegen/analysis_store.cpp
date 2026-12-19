@@ -97,6 +97,12 @@ bool canonicalize(CacheStamp* stamp, std::string* error) {
                              "Policy dependency does not match stamp policy");
         }
     }
+    // L-1: a non-None policy stamp must carry exactly one matching Policy dep;
+    // otherwise a policy-revision change could silently reuse the entry.
+    if (stamp->policy != PolicyId::None && policy_count == 0) {
+        return fail_with(error,
+                         "non-None policy stamp requires a Policy dependency");
+    }
     deps.swap(unique);
     return true;
 }
@@ -121,6 +127,35 @@ bool make_cache_stamp(const InputVersions& current,
         }
     }
     CacheStamp stamp;
+    // L-1: every non-None policy analysis stamp depends on exactly one Policy
+    // dependency matching current.policy, even when kinds did not list Policy.
+    if (current.policy != PolicyId::None) {
+        const InputDependency* policy_dep = nullptr;
+        int policy_count = 0;
+        for (const InputDependency& dep : current.deps) {
+            if (dep.kind == InputKind::Policy) {
+                policy_dep = &dep;
+                ++policy_count;
+            }
+        }
+        if (policy_count != 1 || policy_dep->unit.module != 0 ||
+            policy_dep->unit.id != static_cast<u64>(current.policy)) {
+            return fail_with(
+                error,
+                "current non-None policy requires exactly one matching Policy "
+                "dependency");
+        }
+        bool already_included = false;
+        for (const InputDependency& dep : deps) {
+            if (dep.kind == InputKind::Policy) {
+                already_included = true;
+                break;
+            }
+        }
+        if (!already_included) {
+            deps.push_back(*policy_dep);
+        }
+    }
     stamp.deps = std::move(deps);
     stamp.policy = current.policy;
     if (!canonicalize(&stamp, error)) {

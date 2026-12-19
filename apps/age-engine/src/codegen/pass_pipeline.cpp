@@ -137,6 +137,132 @@ bool requirement_satisfied(const RequirementRef& requirement,
 
 }  // namespace
 
+bool validate_terminal_use(const PassManifest& manifest,
+                           const std::vector<CoverageItem>& items,
+                           const action::ActionProgram* effective_action,
+                           const P7TerminalSet* terminal_set,
+                           std::vector<PassDiagnostic>* diagnostics) {
+    const auto fail = [&](const char* code, std::string reason) {
+        if (diagnostics != nullptr) {
+            PassDiagnostic diagnostic;
+            diagnostic.code = code;
+            diagnostic.form = "pass_commit";
+            diagnostic.reason = std::move(reason);
+            diagnostic.pass = manifest.id;
+            diagnostics->push_back(std::move(diagnostic));
+        }
+        return false;
+    };
+    bool any_terminal = !manifest.coverage.terminal_legal.empty();
+    for (const CoverageItem& item : items) {
+        if (item.terminal_legal) {
+            any_terminal = true;
+            break;
+        }
+    }
+    if (!any_terminal) {
+        return true;  // no terminal use: a terminal set is not required
+    }
+    if (terminal_set == nullptr) {
+        return fail("pm.terminal_set_missing",
+                    "terminal use requires a frozen P7TerminalSet");
+    }
+    if (!manifest.coverage.terminal_set_version.has_value()) {
+        return fail("pm.terminal_set_version_missing",
+                    "terminal use requires manifest terminal_set_version");
+    }
+    if (!(*manifest.coverage.terminal_set_version == terminal_set->version)) {
+        return fail("pm.terminal_set_mismatch",
+                    "manifest terminal_set_version differs from the terminal "
+                    "set version");
+    }
+    const auto legal_kind = [&](action::ActionKind kind) {
+        return terminal_set->is_legal_action(kind) &&
+               !terminal_set->is_reserved_action(kind);
+    };
+    const auto manifest_has_kind = [&](action::ActionKind kind) {
+        return std::find(manifest.coverage.terminal_legal.begin(),
+                         manifest.coverage.terminal_legal.end(),
+                         kind) != manifest.coverage.terminal_legal.end();
+    };
+    for (const action::ActionKind kind : manifest.coverage.terminal_legal) {
+        if (!legal_kind(kind)) {
+            return fail("pm.terminal_illegal",
+                        "manifest terminal_legal kind is not legal in the "
+                        "frozen terminal set");
+        }
+    }
+    for (const CoverageItem& item : items) {
+        if (!item.terminal_legal) {
+            continue;
+        }
+        switch (item.disposition) {
+            case CoverageDisposition::Transformed: {
+                for (const action::NodeId output : item.outputs) {
+                    const action::ActionNode* node =
+                        effective_action != nullptr
+                            ? action::action_node_by_id(*effective_action,
+                                                        output)
+                            : nullptr;
+                    if (node == nullptr) {
+                        return fail("pm.terminal_illegal",
+                                    "terminal Transformed output NodeId does "
+                                    "not exist in the Action snapshot");
+                    }
+                    if (!manifest_has_kind(node->kind) ||
+                        !legal_kind(node->kind)) {
+                        return fail("pm.terminal_illegal",
+                                    "terminal Transformed output kind is not "
+                                    "legal in the manifest/terminal set");
+                    }
+                }
+                break;
+            }
+            case CoverageDisposition::Preserved: {
+                if (item.kind != ItemKind::ActionNode) {
+                    return fail("pm.terminal_illegal",
+                                "terminal Preserved item must be ActionNode");
+                }
+                if (effective_action == nullptr ||
+                    item.item.function_ea != effective_action->function_ea) {
+                    return fail("pm.terminal_illegal",
+                                "terminal Preserved item has no matching "
+                                "Action snapshot/function EA");
+                }
+                const action::ActionNode* match = nullptr;
+                std::size_t matches = 0;
+                for (const action::ActionNode& node :
+                     effective_action->nodes) {
+                    for (const SourceRef& source : node.sources) {
+                        if (source.ea == item.item.source_ea) {
+                            match = &node;
+                            ++matches;
+                            break;
+                        }
+                    }
+                }
+                if (matches != 1 || match == nullptr) {
+                    return fail("pm.terminal_illegal",
+                                "terminal Preserved source EA does not resolve "
+                                "to a unique Action node");
+                }
+                if (!manifest_has_kind(match->kind) ||
+                    !legal_kind(match->kind)) {
+                    return fail("pm.terminal_illegal",
+                                "terminal Preserved node kind is not legal in "
+                                "the manifest/terminal set");
+                }
+                break;
+            }
+            default:
+                return fail("pm.terminal_illegal",
+                            "terminal_legal item has an unsupported "
+                            "disposition");
+        }
+    }
+    return true;
+}
+
 bool AnalysisProvider::declared_analysis(AnalysisId id) const {
     if (manifest_ == nullptr) {
         return false;
@@ -237,6 +363,7 @@ PassManager::PassManager(PipelineInputs inputs) {
     state_.plans = inputs.plans != nullptr
                        ? std::move(inputs.plans)
                        : std::make_shared<const PlanView>(PlanView{});
+    state_.terminal_set = std::move(inputs.terminal_set);
     state_.revision = inputs.initial_revision;
     ledger_ = inputs.ledger != nullptr ? inputs.ledger : &owned_ledger_;
 }
@@ -353,6 +480,22 @@ bool PassManager::validate_pipeline(
         }
         for (const DataKind kind : manifest.produces_data) {
             available_data.insert(kind);
+        }
+        // L-2 preflight at pipeline validation: a manifest that uses
+        // terminal_legal must name a frozen terminal set/version/legal kind.
+        std::vector<PassDiagnostic> terminal_diagnostics;
+        if (!validate_terminal_use(manifest, {},
+                                   state_.action.get(),
+                                   state_.terminal_set.get(),
+                                   &terminal_diagnostics)) {
+            for (PassDiagnostic& diagnostic : terminal_diagnostics) {
+                diagnostic.form = "pipeline";
+                if (!diagnostic.pass.has_value() ||
+                    diagnostic.pass->empty()) {
+                    diagnostic.pass = manifest.id;
+                }
+                diags.push_back(std::move(diagnostic));
+            }
         }
         for (const AnalysisId id : manifest.produces_analysis) {
             available_analyses.insert(id);
@@ -629,6 +772,65 @@ PassManagerResult PassManager::run() {
             }
         }
 
+        const action::ActionProgram* effective_action =
+            committed_action != nullptr ? committed_action.get()
+                                        : state_.action.get();
+        // L-4: rule_hits without any declared rule_order is rejected before
+        // any store/ledger commit.
+        if (!result.rule_hits.empty() && manifest.rule_order.empty()) {
+            return fail_execution(make_diag(
+                "pm.rule_hits_without_rules",
+                "rule_hits were reported but manifest.rule_order is empty"));
+        }
+        if (!manifest.rule_order.empty()) {
+            for (const RuleHit& hit : result.rule_hits) {
+                if (std::find(manifest.rule_order.begin(),
+                              manifest.rule_order.end(),
+                              hit.rule) == manifest.rule_order.end()) {
+                    return fail_execution(make_diag(
+                        "pm.rule_unknown",
+                        "rule_hit names a rule outside manifest.rule_order"));
+                }
+            }
+        }
+        // NodeId lookups are by ID (sparse-safe), never nodes[id - 1].
+        for (const action::NodeId produced : result.produced) {
+            if (committed_action == nullptr ||
+                action::action_node_by_id(*committed_action, produced) ==
+                    nullptr) {
+                return fail_execution(make_diag(
+                    "pm.produced_missing",
+                    "produced NodeId does not exist in the committed Action"));
+            }
+        }
+        for (const CoverageItem& item : result.coverage_items) {
+            if (item.disposition != CoverageDisposition::Transformed) {
+                continue;
+            }
+            if (effective_action == nullptr) {
+                return fail_execution(make_diag(
+                    "pm.coverage_output_without_action",
+                    "Transformed coverage output has no Action snapshot"));
+            }
+            for (const action::NodeId output : item.outputs) {
+                if (action::action_node_by_id(*effective_action, output) ==
+                    nullptr) {
+                    return fail_execution(make_diag(
+                        "pm.coverage_output_missing",
+                        "Transformed coverage output NodeId does not exist in "
+                        "the Action snapshot"));
+                }
+            }
+        }
+        // L-2: terminal_legal use is validated against the frozen terminal
+        // set (shared helper) before any store/ledger commit.
+        std::vector<PassDiagnostic> terminal_diagnostics;
+        if (!validate_terminal_use(manifest, result.coverage_items,
+                                   effective_action, state_.terminal_set.get(),
+                                   &terminal_diagnostics)) {
+            return fail_execution(std::move(terminal_diagnostics));
+        }
+
         AnalysisCommitPlan commit_plan;
         commit_plan.invalidate = invalidation;
         commit_plan.publish = result.published_analyses;
@@ -670,63 +872,6 @@ PassManagerResult PassManager::run() {
                     "pm.domain_unsupported",
                     "M1a manager only enumerates the B2 machine-instruction "
                     "input domain"));
-            }
-        }
-
-        const action::ActionProgram* effective_action =
-            committed_action != nullptr ? committed_action.get()
-                                        : state_.action.get();
-        if (!manifest.rule_order.empty()) {
-            for (const RuleHit& hit : result.rule_hits) {
-                if (std::find(manifest.rule_order.begin(),
-                              manifest.rule_order.end(),
-                              hit.rule) == manifest.rule_order.end()) {
-                    return fail_execution(make_diag(
-                        "pm.rule_unknown",
-                        "rule_hit names a rule outside manifest.rule_order"));
-                }
-            }
-        }
-        for (const action::NodeId produced : result.produced) {
-            if (committed_action == nullptr || produced.value == 0 ||
-                produced.value > committed_action->nodes.size() ||
-                committed_action->nodes[produced.value - 1].id != produced) {
-                return fail_execution(make_diag(
-                    "pm.produced_missing",
-                    "produced NodeId does not exist in the committed Action"));
-            }
-        }
-        for (const CoverageItem& item : result.coverage_items) {
-            if (item.disposition != CoverageDisposition::Transformed) {
-                continue;
-            }
-            if (effective_action == nullptr) {
-                return fail_execution(make_diag(
-                    "pm.coverage_output_without_action",
-                    "Transformed coverage output has no Action snapshot"));
-            }
-            for (const action::NodeId output : item.outputs) {
-                if (output.value == 0 ||
-                    output.value > effective_action->nodes.size() ||
-                    effective_action->nodes[output.value - 1].id != output) {
-                    return fail_execution(make_diag(
-                        "pm.coverage_output_missing",
-                        "Transformed coverage output NodeId does not exist in "
-                        "the Action snapshot"));
-                }
-                if (item.terminal_legal) {
-                    const action::ActionKind kind =
-                        effective_action->nodes[output.value - 1].kind;
-                    if (std::find(manifest.coverage.terminal_legal.begin(),
-                                  manifest.coverage.terminal_legal.end(),
-                                  kind) ==
-                        manifest.coverage.terminal_legal.end()) {
-                        return fail_execution(make_diag(
-                            "pm.terminal_illegal",
-                            "terminal_legal output kind is not in the "
-                            "manifest terminal_legal set"));
-                    }
-                }
             }
         }
 

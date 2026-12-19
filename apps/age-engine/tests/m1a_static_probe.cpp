@@ -6,8 +6,11 @@
 // a semantic proof; it only prevents obvious second-backend/global-cache or
 // product-coupling regressions. Uses AGE_ENGINE_SOURCE_DIR; reads no asset.
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
 #include <fstream>
+#include <map>
+#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -170,6 +173,334 @@ bool include_line_has(const std::string& comment_stripped,
     return false;
 }
 
+bool file_exists(const std::string& relative) {
+    std::ifstream file(source_path(relative), std::ios::binary);
+    return static_cast<bool>(file);
+}
+
+std::string dirname_of(const std::string& relative) {
+    const std::size_t slash = relative.find_last_of('/');
+    return slash == std::string::npos ? std::string()
+                                      : relative.substr(0, slash + 1);
+}
+
+bool resolve_local_include(const std::string& include,
+                           const std::string& from_file,
+                           std::string* resolved) {
+    const std::string candidates[] = {
+        std::string("src/") + include,
+        std::string("src/codegen/") + include,
+        std::string("include/") + include,
+        dirname_of(from_file) + include,
+    };
+    for (const std::string& candidate : candidates) {
+        if (!candidate.empty() && file_exists(candidate)) {
+            *resolved = candidate;
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> quoted_includes(const std::string& text) {
+    std::vector<std::string> result;
+    const std::string comments = strip_comments(text);
+    std::istringstream stream(comments);
+    std::string line;
+    while (std::getline(stream, line)) {
+        const std::size_t p = line.find_first_not_of(" \t");
+        if (p == std::string::npos) {
+            continue;
+        }
+        if (line.compare(p, 8, "#include") != 0) {
+            continue;
+        }
+        const std::size_t q = line.find('"', p + 8);
+        if (q == std::string::npos) {
+            continue;  // angle-bracket (system) include
+        }
+        const std::size_t r = line.find('"', q + 1);
+        if (r == std::string::npos) {
+            continue;
+        }
+        result.push_back(line.substr(q + 1, r - q - 1));
+    }
+    return result;
+}
+
+// Recursive local include closure (src/, src/codegen/, include/, then the
+// including file's directory). Unresolved quoted includes are reported and
+// fail the guard; they are never treated as success.
+void collect_include_closure(const std::string& start,
+                             std::set<std::string>* closure,
+                             std::vector<std::string>* unresolved) {
+    std::vector<std::string> queue = {start};
+    while (!queue.empty()) {
+        const std::string file = queue.back();
+        queue.pop_back();
+        if (!closure->insert(file).second) {
+            continue;
+        }
+        std::string text;
+        if (!read_text(file, &text)) {
+            unresolved->push_back(file + " (unreadable)");
+            continue;
+        }
+        for (const std::string& include : quoted_includes(text)) {
+            std::string resolved;
+            if (!resolve_local_include(include, file, &resolved)) {
+                unresolved->push_back(file + " -> " + include);
+                continue;
+            }
+            if (closure->count(resolved) == 0) {
+                queue.push_back(resolved);
+            }
+        }
+    }
+}
+
+bool basename_is_out_header(const std::string& path) {
+    const std::size_t slash = path.find_last_of('/');
+    const std::string base =
+        slash == std::string::npos ? path : path.substr(slash + 1);
+    return base == "cfg_emitter.h" || base.rfind("out_", 0) == 0;
+}
+
+std::string basename_of(const std::string& path) {
+    const std::size_t slash = path.find_last_of('/');
+    return slash == std::string::npos ? path : path.substr(slash + 1);
+}
+
+// Best-effort static scan for NodeId.value - 1 (u/U) and NodeId direct
+// subscripts (nodes[...value...]). The real guarantee is the NodeId helper API
+// plus review, not this string scan.
+bool has_node_id_minus_one(const std::string& code) {
+    for (std::size_t pos = code.find(".value"); pos != std::string::npos;
+         pos = code.find(".value", pos + 1)) {
+        std::size_t p = pos + 6;
+        while (p < code.size() &&
+               (code[p] == ' ' || code[p] == '\t' || code[p] == '\n')) {
+            ++p;
+        }
+        if (p >= code.size() || code[p] != '-') {
+            continue;
+        }
+        ++p;
+        while (p < code.size() &&
+               (code[p] == ' ' || code[p] == '\t' || code[p] == '\n')) {
+            ++p;
+        }
+        if (p >= code.size() || code[p] != '1') {
+            continue;
+        }
+        std::size_t q = p + 1;
+        if (q < code.size() && (code[q] == 'u' || code[q] == 'U')) {
+            ++q;
+        }
+        if (q == code.size() ||
+            !(std::isalnum(static_cast<unsigned char>(code[q])) ||
+              code[q] == '_')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_node_id_direct_subscript(const std::string& code) {
+    for (std::size_t pos = code.find("nodes"); pos != std::string::npos;
+         pos = code.find("nodes", pos + 1)) {
+        std::size_t p = pos + 5;
+        while (p < code.size() &&
+               (code[p] == ' ' || code[p] == '\t' || code[p] == '\n')) {
+            ++p;
+        }
+        if (p >= code.size() || code[p] != '[') {
+            continue;
+        }
+        const std::size_t end = code.find(']', p + 1);
+        if (end == std::string::npos) {
+            continue;
+        }
+        const std::string inside = code.substr(p + 1, end - p - 1);
+        if (inside.find("value") != std::string::npos ||
+            inside.find("NodeId") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string lower_ascii(std::string value) {
+    for (char& c : value) {
+        c = static_cast<char>(
+            std::tolower(static_cast<unsigned char>(c)));
+    }
+    return value;
+}
+
+struct CmakeTestEntry {
+    std::string name;
+    bool top_level = false;
+};
+
+// Minimal CMake control-block scanner for THIS probe's named-test check only.
+// It does not replace tools/lib/ledger.mjs cmakeTestTier(); tests must not rely
+// on it as the toolchain tier authority.
+std::vector<CmakeTestEntry> scan_cmake_tests(const std::string& text) {
+    std::vector<CmakeTestEntry> tests;
+    int depth = 0;
+    std::size_t i = 0;
+    while (i < text.size()) {
+        const char c = text[i];
+        if (c == '#') {
+            while (i < text.size() && text[i] != '\n') {
+                ++i;
+            }
+            continue;
+        }
+        if (c == '"') {
+            ++i;
+            while (i < text.size()) {
+                if (text[i] == '\\' && i + 1 < text.size()) {
+                    i += 2;
+                    continue;
+                }
+                if (text[i] == '"') {
+                    ++i;
+                    break;
+                }
+                ++i;
+            }
+            continue;
+        }
+        if (std::isalpha(static_cast<unsigned char>(c)) || c == '_') {
+            const std::size_t start = i;
+            while (i < text.size() &&
+                   (std::isalnum(static_cast<unsigned char>(text[i])) ||
+                    text[i] == '_')) {
+                ++i;
+            }
+            const std::string command =
+                lower_ascii(text.substr(start, i - start));
+            std::size_t j = i;
+            while (j < text.size() &&
+                   (text[j] == ' ' || text[j] == '\t' || text[j] == '\n' ||
+                    text[j] == '\r')) {
+                ++j;
+            }
+            if (j >= text.size() || text[j] != '(') {
+                continue;
+            }
+            const std::size_t arg_start = j + 1;
+            int paren = 1;
+            std::size_t k = arg_start;
+            while (k < text.size() && paren > 0) {
+                const char d = text[k];
+                if (d == '"') {
+                    ++k;
+                    while (k < text.size()) {
+                        if (text[k] == '\\' && k + 1 < text.size()) {
+                            k += 2;
+                            continue;
+                        }
+                        if (text[k] == '"') {
+                            ++k;
+                            break;
+                        }
+                        ++k;
+                    }
+                    continue;
+                }
+                if (d == '#') {
+                    while (k < text.size() && text[k] != '\n') {
+                        ++k;
+                    }
+                    continue;
+                }
+                if (d == '(') {
+                    ++paren;
+                } else if (d == ')') {
+                    --paren;
+                    if (paren == 0) {
+                        break;
+                    }
+                }
+                ++k;
+            }
+            const std::string args =
+                text.substr(arg_start, k > arg_start ? k - arg_start : 0);
+            if (command == "if" || command == "foreach" ||
+                command == "function" || command == "macro" ||
+                command == "while" || command == "block") {
+                ++depth;
+            } else if (command == "endif" || command == "endforeach" ||
+                       command == "endfunction" || command == "endmacro" ||
+                       command == "endwhile" || command == "endblock") {
+                if (depth > 0) {
+                    --depth;
+                }
+            } else if (command == "elseif" || command == "else") {
+                // stays in the current if block
+            }
+            if (command == "add_test") {
+                std::vector<std::string> tokens;
+                std::size_t t = 0;
+                while (t < args.size()) {
+                    while (t < args.size() &&
+                           std::isspace(static_cast<unsigned char>(args[t]))) {
+                        ++t;
+                    }
+                    if (t >= args.size() || args[t] == '#') {
+                        break;
+                    }
+                    if (args[t] == '"') {
+                        ++t;
+                        std::string token;
+                        while (t < args.size()) {
+                            if (args[t] == '\\' && t + 1 < args.size()) {
+                                token += args[t + 1];
+                                t += 2;
+                                continue;
+                            }
+                            if (args[t] == '"') {
+                                ++t;
+                                break;
+                            }
+                            token += args[t];
+                            ++t;
+                        }
+                        tokens.push_back(std::move(token));
+                        continue;
+                    }
+                    const std::size_t token_start = t;
+                    while (t < args.size() &&
+                           !std::isspace(static_cast<unsigned char>(args[t])) &&
+                           args[t] != '(' && args[t] != ')') {
+                        ++t;
+                    }
+                    tokens.push_back(
+                        args.substr(token_start, t - token_start));
+                }
+                std::string test_name;
+                for (std::size_t t = 0; t + 1 < tokens.size(); ++t) {
+                    if (lower_ascii(tokens[t]) == "name") {
+                        test_name = tokens[t + 1];
+                        break;
+                    }
+                }
+                CmakeTestEntry entry;
+                entry.name = std::move(test_name);
+                entry.top_level = depth == 0;
+                tests.push_back(std::move(entry));
+            }
+            i = (k < text.size()) ? k + 1 : k;
+            continue;
+        }
+        ++i;
+    }
+    return tests;
+}
+
 std::string block_after(const std::string& text, const std::string& begin) {
     const std::size_t start = text.find(begin);
     if (start == std::string::npos) {
@@ -195,6 +526,8 @@ void test_new_production_files() {
         "src/codegen/action_extract.cpp",
         "src/codegen/action_analysis.h",
         "src/codegen/action_analysis.cpp",
+        "src/codegen/action_lowering_flags.h",
+        "src/codegen/action_lowering_flags.cpp",
         "src/codegen/analysis_store.h",
         "src/codegen/analysis_store.cpp",
         "src/codegen/module_data_ir.h",
@@ -218,6 +551,7 @@ void test_new_production_files() {
     const std::vector<std::string> forbidden_identifiers = {
         "out::", "CfgEmitter", "out_writer", "out_builder", "FunctionTable",
     };
+    const std::string bridge_file = "src/codegen/action_lowering_flags.cpp";
     for (const std::string& file : files) {
         std::string text;
         if (!read_text(file, &text)) {
@@ -226,9 +560,17 @@ void test_new_production_files() {
         }
         const std::string comments = strip_comments(text);
         const std::string code = strip_comments_and_strings(text);
-        for (const std::string& header : forbidden_headers) {
-            expect(!include_line_has(comments, header), file,
-                   "forbidden include " + header);
+        // H-1: the ONLY exception allowed to include cfg_emitter.h (and accept
+        // its transitive out_* includes) is action_lowering_flags.cpp. Every
+        // other M1a production file keeps the direct include ban; the recursive
+        // closure check below also proves zero transitive hits.
+        if (file != bridge_file) {
+            for (const std::string& header : forbidden_headers) {
+                expect(!include_line_has(comments, header), file,
+                       "forbidden include " + header);
+            }
+            expect(!contains(code, "analyze_cfg_flags"), file,
+                   "only the bridge TU may call analyze_cfg_flags");
         }
         for (const std::string& identifier : forbidden_identifiers) {
             expect(!contains(code, identifier), file,
@@ -247,6 +589,92 @@ void test_new_production_files() {
                "no WinMain special-casing in production files");
         expect(!contains(code, "0x48E") && !contains(code, "0x4BA"), file,
                "no real root EA literals");
+        // Best-effort NodeId-shape scan (the real guarantee is the helper
+        // API + review; legal i-1 loop indices remain allowed).
+        expect(!has_node_id_minus_one(code), file,
+               "no NodeId.value - 1 indexing");
+        expect(!has_node_id_direct_subscript(code), file,
+               "no NodeId direct nodes[...] subscript");
+    }
+    // H-1 bridge whitelist: it may call the single analyze_cfg_flags and read
+    // CfgFlagsPlan, but no product/emitter symbol or raw bytes, and its direct
+    // includes are limited to the neutral view header, cfg_emitter.h and
+    // validator.h (transitive out includes come via cfg_emitter.h).
+    {
+        std::string text;
+        if (read_text(bridge_file, &text)) {
+            const std::string comments = strip_comments(text);
+            const std::string code = strip_comments_and_strings(text);
+            expect(contains(code, "analyze_cfg_flags"), bridge_file,
+                   "bridge calls the single analyze_cfg_flags");
+            expect(contains(code, "CfgFlagsPlan"), bridge_file,
+                   "bridge reads the existing CfgFlagsPlan");
+            for (const char* token :
+                 {"CfgEmitter", "out::", "FunctionTable", "analyze_function(",
+                  "decode_instruction(", "build_cfg(", "generate_function(",
+                  "resolve_call_plans(", ".raw", "emit_insn("}) {
+                expect(!contains(code, token), bridge_file,
+                       std::string("bridge forbidden symbol ") + token);
+            }
+            for (const std::string& include : quoted_includes(text)) {
+                const std::string base = basename_of(include);
+                const bool allowed =
+                    base == "action_lowering_flags.h" ||
+                    base == "cfg_emitter.h" || base == "validator.h";
+                expect(allowed, bridge_file,
+                       "bridge direct include is whitelisted: " + include);
+            }
+            expect(include_line_has(comments, "cfg_emitter.h"), bridge_file,
+                   "bridge includes cfg_emitter.h");
+        } else {
+            expect(false, bridge_file, "missing bridge TU");
+        }
+    }
+    // Recursive local include closure: ONLY the bridge TU's closure may reach
+    // cfg_emitter.h / out_*. Unresolved local includes fail the guard.
+    {
+        std::vector<std::string> unresolved;
+        std::vector<std::string> bridge_hits;
+        std::size_t non_bridge_hits = 0;
+        for (const std::string& file : files) {
+            std::set<std::string> closure;
+            collect_include_closure(file, &closure, &unresolved);
+            std::vector<std::string> hits;
+            for (const std::string& reached : closure) {
+                if (basename_is_out_header(reached)) {
+                    hits.push_back(basename_of(reached));
+                }
+            }
+            std::sort(hits.begin(), hits.end());
+            hits.erase(std::unique(hits.begin(), hits.end()), hits.end());
+            if (file == bridge_file) {
+                bridge_hits = hits;
+            } else {
+                non_bridge_hits += hits.size();
+                expect(hits.empty(), file,
+                       "transitive cfg_emitter.h/out_* include is forbidden");
+            }
+        }
+        for (const std::string& item : unresolved) {
+            expect(false, "include-closure", "unresolved local include: " + item);
+        }
+        expect(bridge_hits.end() !=
+                   std::find(bridge_hits.begin(), bridge_hits.end(),
+                             "cfg_emitter.h"),
+               bridge_file,
+               "bridge closure reaches cfg_emitter.h");
+        expect(non_bridge_hits == 0, "include-closure",
+               "all non-bridge M1a files have zero cfg_emitter.h/out_* hits");
+        std::printf(
+            "m1a_static_probe: H-1 bridge closure hits (%zu):",
+            bridge_hits.size());
+        for (const std::string& hit : bridge_hits) {
+            std::printf(" %s", hit.c_str());
+        }
+        std::printf("; non-bridge hits: %zu (M1b-2 must migrate "
+                    "CfgFlagsPlan/analyze_cfg_flags to a neutral flags_plan and "
+                    "delete this exception)\n",
+                    non_bridge_hits);
     }
     // P1/A1 implementation files do not call the analyzer/decoder/emitter
     // entry points and do not read raw instruction bytes.
@@ -353,7 +781,65 @@ void test_product_no_touch_and_fallback_shape() {
     }
 }
 
+void test_cmake_scanner_self_test() {
+    const std::string synthetic =
+        "# if(X) add_test(NAME synthetic_comment COMMAND foo)\n"
+        "add_test(NAME synthetic_top COMMAND foo)\n"
+        "if(FOO)\n"
+        "  add_test(NAME synthetic_if COMMAND foo)\n"
+        "  if(BAR)\n"
+        "    add_test(NAME synthetic_nested_if COMMAND foo)\n"
+        "  endif()\n"
+        "elseif(BAZ)\n"
+        "  add_test(NAME synthetic_elseif COMMAND foo)\n"
+        "else()\n"
+        "  add_test(NAME synthetic_else COMMAND foo)\n"
+        "endif()\n"
+        "foreach(X a)\n"
+        "  add_test(NAME synthetic_foreach COMMAND foo)\n"
+        "endforeach()\n"
+        "function(f)\n"
+        "  add_test(NAME synthetic_function COMMAND foo)\n"
+        "endfunction()\n"
+        "macro(m)\n"
+        "  add_test(NAME synthetic_macro COMMAND foo)\n"
+        "endmacro()\n"
+        "while(C)\n"
+        "  add_test(NAME synthetic_while COMMAND foo)\n"
+        "endwhile()\n"
+        "block()\n"
+        "  add_test(NAME synthetic_block COMMAND foo)\n"
+        "endblock()\n"
+        "set(s \"if(X) add_test(NAME synthetic_string COMMAND foo) endif()\")\n";
+    const std::vector<CmakeTestEntry> entries =
+        scan_cmake_tests(synthetic);
+    const auto find_entry = [&](const std::string& name) -> const CmakeTestEntry* {
+        for (const CmakeTestEntry& entry : entries) {
+            if (entry.name == name) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    };
+    const CmakeTestEntry* top = find_entry("synthetic_top");
+    expect(top != nullptr && top->top_level, "cmake-self-test",
+           "top-level add_test parses as top-level");
+    for (const char* nested :
+         {"synthetic_if", "synthetic_nested_if", "synthetic_elseif",
+          "synthetic_else", "synthetic_foreach", "synthetic_function",
+          "synthetic_macro", "synthetic_while", "synthetic_block"}) {
+        const CmakeTestEntry* entry = find_entry(nested);
+        expect(entry != nullptr && !entry->top_level, "cmake-self-test",
+               std::string("nested add_test parses as nested: ") + nested);
+    }
+    expect(find_entry("synthetic_string") == nullptr, "cmake-self-test",
+           "add_test inside a quoted string is not a command");
+    expect(find_entry("synthetic_comment") == nullptr, "cmake-self-test",
+           "commented add_test is not a command");
+}
+
 void test_cmake_boundaries() {
+    test_cmake_scanner_self_test();
     std::string cmake;
     if (!read_text("CMakeLists.txt", &cmake)) {
         expect(false, "CMakeLists.txt", "missing CMakeLists.txt");
@@ -365,8 +851,9 @@ void test_cmake_boundaries() {
            "age_engine_pass target exists");
     for (const char* source :
          {"action_ir.cpp", "action_extract.cpp", "action_analysis.cpp",
-          "analysis_store.cpp", "module_data_ir.cpp", "barrier_ledger.cpp",
-          "helper_catalog.cpp", "pass_pipeline.cpp", "m1a_observer.cpp"}) {
+          "action_lowering_flags.cpp", "analysis_store.cpp",
+          "module_data_ir.cpp", "barrier_ledger.cpp", "helper_catalog.cpp",
+          "pass_pipeline.cpp", "m1a_observer.cpp"}) {
         expect(pass_block.find(source) != std::string::npos, "CMakeLists.txt",
                std::string("age_engine_pass source ") + source);
     }
@@ -374,8 +861,9 @@ void test_cmake_boundaries() {
         block_after(cmake, "add_library(age_engine_gen STATIC");
     for (const char* source :
          {"action_ir.cpp", "action_extract.cpp", "action_analysis.cpp",
-          "analysis_store.cpp", "module_data_ir.cpp", "barrier_ledger.cpp",
-          "helper_catalog.cpp", "pass_pipeline.cpp", "m1a_observer.cpp"}) {
+          "action_lowering_flags.cpp", "analysis_store.cpp",
+          "module_data_ir.cpp", "barrier_ledger.cpp", "helper_catalog.cpp",
+          "pass_pipeline.cpp", "m1a_observer.cpp"}) {
         expect(gen_block.find(source) == std::string::npos, "CMakeLists.txt",
                std::string("age_engine_gen must not include ") + source);
     }
@@ -396,10 +884,22 @@ void test_cmake_boundaries() {
            "CMakeLists.txt", "coverage probe links age_engine_pass");
     const std::size_t coverage_real_gate =
         cmake.find("add_test(NAME age-engine-03-coverage-real");
+    const std::vector<CmakeTestEntry> parsed_tests =
+        scan_cmake_tests(cmake);
+    const auto find_parsed = [&](const std::string& name)
+        -> const CmakeTestEntry* {
+        for (const CmakeTestEntry& entry : parsed_tests) {
+            if (entry.name == name) {
+                return &entry;
+            }
+        }
+        return nullptr;
+    };
     for (const char* test_name :
          {"age-engine-03-action-ir", "age-engine-03-pass-data",
           "age-engine-03-pass-ledger", "age-engine-03-fallback-policy",
-          "age-engine-03-m1a-static"}) {
+          "age-engine-03-m1a-static", "age-engine-03-m1a-flags-lowering",
+          "age-engine-03-m1a-sparse"}) {
         const std::size_t position =
             cmake.find(std::string("add_test(NAME ") + test_name);
         expect(position != std::string::npos, "CMakeLists.txt",
@@ -410,7 +910,20 @@ void test_cmake_boundaries() {
                std::string("pure test must be before the asset-gated "
                            "coverage-real registration: ") +
                    test_name);
+        const CmakeTestEntry* parsed = find_parsed(test_name);
+        expect(parsed != nullptr && parsed->top_level, "CMakeLists.txt",
+               std::string("CMake control-block scan: add_test must be "
+                           "top-level unconditional: ") +
+                   test_name);
     }
+    const CmakeTestEntry* coverage_real =
+        find_parsed("age-engine-03-coverage-real");
+    expect(coverage_real != nullptr && !coverage_real->top_level,
+           "CMakeLists.txt",
+           "coverage-real registration stays inside the asset gate");
+    // L-6 scanner scope note: the authoritative tier parser is
+    // tools/lib/ledger.mjs cmakeTestTier(); this scanner only serves the
+    // named tests above and must not be cited as that authority.
 }
 
 }  // namespace

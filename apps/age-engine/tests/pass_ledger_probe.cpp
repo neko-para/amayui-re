@@ -71,9 +71,16 @@ using age::engine::codegen::RootDiagnosticBatch;
 using age::engine::codegen::RootFrontendObservation;
 using age::engine::codegen::UnaccountedReason;
 using age::engine::codegen::action::NodeId;
+using age::engine::codegen::action::ActionKind;
+using age::engine::codegen::action::ActionNode;
 using age::engine::codegen::action::ActionProgram;
+using age::engine::codegen::P7TerminalSet;
 using age::engine::codegen::Pass;
 using age::engine::codegen::PipelineInputs;
+using age::engine::codegen::TerminalSetVersion;
+using age::engine::codegen::kM1aTerminalSetVersion;
+using age::engine::codegen::make_m1a_terminal_set;
+using age::engine::codegen::validate_terminal_use;
 
 using Bytes = std::vector<u8>;
 
@@ -308,6 +315,17 @@ void test_b1_root_batch() {
         CHECK(ledger.query(query).size() == entries.size());
         query.owner = Owner::Module03;
         CHECK(ledger.query(query).size() == entries.size());
+        // L-3: GapId / fallback filters on KnownGap entries.
+        LedgerQuery by_gap;
+        by_gap.gap_id = gaps.front().id;
+        const auto found_gap = ledger.query(by_gap);
+        CHECK(found_gap.size() == 1 && found_gap.front().known_gap.has_value() &&
+              found_gap.front().known_gap->id == gaps.front().id);
+        by_gap.fallback = GapFallback::FailClosed;
+        CHECK(ledger.query(by_gap).size() == 1);
+        by_gap.fallback = GapFallback::Abort;
+        CHECK(ledger.query(by_gap).empty());
+        CHECK(ledger.known_gaps(by_gap).empty());
         LedgerQuery by_item;
         by_item.item = b1_item(0x90001000u);
         const auto found = ledger.query(by_item);
@@ -432,15 +450,15 @@ void test_b2_observation() {
         CHECK(entry.outputs.size() == 1);
         CHECK(!entry.drop.has_value());
         CHECK(!entry.known_gap.has_value());
-        if (observed.action != nullptr && entry.outputs.size() == 1 &&
-            entry.outputs.front().value >= 1 &&
-            entry.outputs.front().value <= observed.action->nodes.size()) {
-            const auto& node =
-                observed.action->nodes[entry.outputs.front().value - 1];
-            if (node.kind ==
-                age::engine::codegen::action::ActionKind::Opaque) {
+        if (observed.action != nullptr && entry.outputs.size() == 1) {
+            const auto* node =
+                age::engine::codegen::action::action_node_by_id(
+                    *observed.action, entry.outputs.front());
+            if (node != nullptr &&
+                node->kind ==
+                    age::engine::codegen::action::ActionKind::Opaque) {
                 saw_opaque = true;
-                CHECK(entry.item.source_ea == node.sources.front().ea);
+                CHECK(entry.item.source_ea == node->sources.front().ea);
             }
         }
     }
@@ -663,6 +681,16 @@ void test_append_validation() {
             query = LedgerQuery{};
             query.owner = Owner::Module03;
             CHECK(ledger.query(query).size() == 1);
+            // L-3: GapId/fallback filters work for B2 gaps too.
+            LedgerQuery by_gap;
+            by_gap.gap_id = gap.id;
+            const auto by_id = ledger.query(by_gap);
+            CHECK(by_id.size() == 1 && by_id.front().known_gap.has_value() &&
+                  by_id.front().known_gap->id == gap.id);
+            by_gap.fallback = GapFallback::FailClosed;
+            CHECK(ledger.query(by_gap).size() == 1);
+            by_gap.fallback = GapFallback::Abort;
+            CHECK(ledger.query(by_gap).empty());
         }
         auto expect_reject = [&](KnownGap gap, const char* label) {
             BarrierLedger ledger;
@@ -1097,6 +1125,515 @@ void test_manager_missing_and_dangling() {
     }
 }
 
+class ManagerInjectPass final : public Pass {
+public:
+    ManagerInjectPass(PassManifest manifest, ActionProgram program,
+                      std::vector<CoverageItem> items,
+                      std::vector<DropDecision> drops = {},
+                      std::vector<KnownGap> gaps = {})
+        : manifest_(std::move(manifest)),
+          program_(std::move(program)),
+          items_(std::move(items)),
+          drops_(std::move(drops)),
+          gaps_(std::move(gaps)) {}
+    PassManifest manifest() const override { return manifest_; }
+    PassResult run(const PassView& view) override {
+        (void)view;
+        PassResult result;
+        result.ok = true;
+        result.changed = true;
+        result.next_action = program_;
+        result.coverage_items = items_;
+        result.drop_decisions = drops_;
+        result.known_gaps = gaps_;
+        return result;
+    }
+
+private:
+    PassManifest manifest_;
+    ActionProgram program_;
+    std::vector<CoverageItem> items_;
+    std::vector<DropDecision> drops_;
+    std::vector<KnownGap> gaps_;
+};
+
+bool has_diag_code(const std::vector<PassDiagnostic>& diagnostics,
+                   const char* code) {
+    for (const PassDiagnostic& diagnostic : diagnostics) {
+        if (diagnostic.code == code) {
+            return true;
+        }
+    }
+    return false;
+}
+
+PassManifest manager_b2_manifest(
+    const char* id, bool allow_drop, bool allow_gap,
+    std::vector<ActionKind> terminal_legal = {},
+    std::optional<TerminalSetVersion> terminal_version = std::nullopt) {
+    PassManifest manifest;
+    manifest.id = id;
+    manifest.owner = Owner::Module03;
+    manifest.barrier = BarrierId::B2_MachineToAction;
+    manifest.coverage.barrier = BarrierId::B2_MachineToAction;
+    manifest.coverage.input_domains = {
+        InputDomainId::B2_FunctionMachineInstructions};
+    CoverageObligation obligation;
+    obligation.domain = InputDomainId::B2_FunctionMachineInstructions;
+    obligation.kinds = {ItemKind::MachineInstruction};
+    manifest.coverage.obligations = {obligation};
+    manifest.coverage.drop_policy =
+        age::engine::codegen::DropPolicy::ExplicitDecisionOnly;
+    if (allow_drop) {
+        manifest.coverage.allowed_drop_reasons = {DropReason::Nop};
+    }
+    if (allow_gap) {
+        manifest.coverage.allowed_gap_reasons = {
+            GapReason::FrontendInventoryNotImplemented};
+    }
+    manifest.coverage.terminal_legal = std::move(terminal_legal);
+    manifest.coverage.terminal_set_version = terminal_version;
+    manifest.reads_ir = {age::engine::codegen::IrKind::Machine};
+    manifest.writes_ir = {age::engine::codegen::IrKind::Action};
+    return manifest;
+}
+
+bool seed_old_b1_entry(BarrierLedger* ledger) {
+    const std::vector<RootFrontendObservation> observations = {
+        {0x90010000u, true, 0}};
+    const RootDiagnosticBatch batch =
+        age::engine::codegen::make_frontend_inventory_batch(observations);
+    std::vector<PassDiagnostic> diagnostics;
+    return ledger->commit_root_diagnostic_batch(batch, &diagnostics);
+}
+
+void test_terminal_use_helper() {
+    const Bytes code = {0x55, 0x8B, 0xEC, 0x89, 0xC8, 0x5D, 0xC3};
+    const guest_ea fn = 0x70050000u;
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(code, fn, &analysis)) {
+        return;
+    }
+    const auto extracted =
+        age::engine::codegen::extract_actions_m1a(analysis);
+    CHECK(extracted.ok);
+    if (!extracted.ok) {
+        return;
+    }
+    const ActionProgram& program = extracted.program;
+    const ActionNode* assign = nullptr;
+    const ActionNode* ret = nullptr;
+    for (const ActionNode& node : program.nodes) {
+        if (node.kind == ActionKind::Assign) {
+            assign = &node;
+        }
+        if (node.kind == ActionKind::Return) {
+            ret = &node;
+        }
+    }
+    CHECK(assign != nullptr && ret != nullptr);
+    if (assign == nullptr || ret == nullptr) {
+        return;
+    }
+    const P7TerminalSet terminal_set = make_m1a_terminal_set();
+
+    auto coverage_item = [&](const ActionNode& node, const char* pass) {
+        CoverageItem item;
+        item.barrier = BarrierId::B2_MachineToAction;
+        item.item = b2_item(fn, node.sources.front().ea);
+        item.item.kind = ItemKind::ActionNode;
+        item.kind = ItemKind::ActionNode;
+        item.sources = node.sources;
+        item.disposition = CoverageDisposition::Transformed;
+        item.disposer = pass;
+        item.outputs = {node.id};
+        item.terminal_legal = true;
+        return item;
+    };
+
+    auto check = [&](const char* label, const PassManifest& manifest,
+                     const std::vector<CoverageItem>& items,
+                     const P7TerminalSet* set, const ActionProgram* prog,
+                     bool expect_ok, const char* expect_code) {
+        std::vector<PassDiagnostic> diagnostics;
+        const bool ok =
+            validate_terminal_use(manifest, items, prog, set, &diagnostics);
+        if (ok != expect_ok ||
+            (!expect_ok && expect_code != nullptr &&
+             !has_diag_code(diagnostics, expect_code))) {
+            std::fprintf(stderr, "%s: validate_terminal_use ok=%d expected=%d\n",
+                         label, ok ? 1 : 0, expect_ok ? 1 : 0);
+            ++g_failures;
+        }
+        ++g_checks;
+    };
+
+    PassManifest manifest = manager_b2_manifest(
+        "T.TerminalHelper", false, false, {ActionKind::Assign},
+        kM1aTerminalSetVersion);
+    // Legal Transformed terminal and legal Preserved terminal by source EA.
+    CoverageItem transformed_item =
+        coverage_item(*assign, "T.TerminalHelper");
+    check("transformed_legal", manifest, {transformed_item}, &terminal_set,
+          &program, true, nullptr);
+    CoverageItem preserved_item = transformed_item;
+    preserved_item.disposition = CoverageDisposition::Preserved;
+    preserved_item.outputs.clear();
+    check("preserved_legal", manifest, {preserved_item}, &terminal_set,
+          &program, true, nullptr);
+    // No terminal use at all never requires a terminal set.
+    {
+        PassManifest plain = manager_b2_manifest("T.TerminalHelper", false,
+                                                 false);
+        CoverageItem not_terminal = transformed_item;
+        not_terminal.terminal_legal = false;
+        check("no_terminal_use", plain, {not_terminal}, nullptr, &program,
+              true, nullptr);
+    }
+    // Missing set / version / mismatch / illegal manifest kind.
+    check("missing_set", manifest, {transformed_item}, nullptr, &program,
+          false, "pm.terminal_set_missing");
+    {
+        PassManifest no_version = manifest;
+        no_version.coverage.terminal_set_version.reset();
+        check("missing_version", no_version, {transformed_item},
+              &terminal_set, &program, false,
+              "pm.terminal_set_version_missing");
+    }
+    {
+        PassManifest mismatch = manifest;
+        mismatch.coverage.terminal_set_version = TerminalSetVersion{2};
+        check("version_mismatch", mismatch, {transformed_item},
+              &terminal_set, &program, false, "pm.terminal_set_mismatch");
+    }
+    {
+        PassManifest reserved_kind = manifest;
+        reserved_kind.coverage.terminal_legal = {ActionKind::AbiCall};
+        check("reserved_manifest_kind", reserved_kind, {transformed_item},
+              &terminal_set, &program, false, "pm.terminal_illegal");
+    }
+    // Preserved kind AbiCall (reserved in the M1a set) fails.
+    {
+        PassManifest abicall = manifest;
+        abicall.coverage.terminal_legal = {ActionKind::Assign,
+                                           ActionKind::AbiCall};
+        check("preserved_reserved_kind", abicall, {preserved_item},
+              &terminal_set, &program, false, "pm.terminal_illegal");
+    }
+    // Transformed output kind not in the manifest terminal_legal list.
+    {
+        PassManifest return_only = manager_b2_manifest(
+            "T.TerminalHelper", false, false, {ActionKind::Return},
+            kM1aTerminalSetVersion);
+        check("transformed_kind_not_manifest", return_only,
+              {transformed_item}, &terminal_set, &program, false,
+              "pm.terminal_illegal");
+    }
+    // Preserved item kind must be ActionNode.
+    {
+        CoverageItem bad_kind = preserved_item;
+        bad_kind.kind = ItemKind::MachineInstruction;
+        check("preserved_not_actionnode", manifest, {bad_kind},
+              &terminal_set, &program, false, "pm.terminal_illegal");
+    }
+    // Preserved source EA must resolve to exactly one node.
+    {
+        CoverageItem missing = preserved_item;
+        missing.item.source_ea = fn + 0x9000u;
+        check("preserved_source_missing", manifest, {missing},
+              &terminal_set, &program, false, "pm.terminal_illegal");
+        ActionProgram duplicate = program;
+        for (ActionNode& node : duplicate.nodes) {
+            if (node.kind == ActionKind::Return) {
+                node.sources.push_back(
+                    age::engine::codegen::SourceRef{
+                        assign->sources.front().ea, 1});
+                break;
+            }
+        }
+        check("preserved_source_multi", manifest, {preserved_item},
+              &terminal_set, &duplicate, false, "pm.terminal_illegal");
+    }
+    // Other dispositions with terminal_legal=true fail closed.
+    {
+        CoverageItem dropped = transformed_item;
+        dropped.disposition = CoverageDisposition::ExplicitDrop;
+        dropped.outputs.clear();
+        check("terminal_other_disposition", manifest, {dropped},
+              &terminal_set, &program, false, "pm.terminal_illegal");
+    }
+}
+
+void test_manager_terminal_and_ledger_negatives() {
+    const Bytes code = {0x55, 0x8B, 0xEC, 0x89, 0xC8, 0x5D, 0xC3};
+    const guest_ea fn = 0x70051000u;
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(code, fn, &analysis)) {
+        return;
+    }
+    const auto extracted =
+        age::engine::codegen::extract_actions_m1a(analysis);
+    CHECK(extracted.ok);
+    if (!extracted.ok) {
+        return;
+    }
+    auto base_items = [&](const char* pass_id) {
+        std::vector<CoverageItem> items = extracted.coverage_items;
+        for (CoverageItem& item : items) {
+            item.disposer = pass_id;
+        }
+        return items;
+    };
+    auto expect_failure = [&](const char* label, const char* expect_code,
+                              PassManifest manifest,
+                              std::vector<CoverageItem> items,
+                              std::vector<DropDecision> drops = {},
+                              std::vector<KnownGap> gaps = {},
+                              std::shared_ptr<const P7TerminalSet> terminal =
+                                  nullptr) {
+        BarrierLedger ledger;
+        CHECK(seed_old_b1_entry(&ledger));
+        const std::size_t old_b1 =
+            ledger.entries(BarrierId::B1_FunctionToMachine).size();
+        CHECK(old_b1 != 0);
+        PipelineInputs inputs;
+        inputs.machine = share(analysis);
+        inputs.ledger = &ledger;
+        inputs.terminal_set = std::move(terminal);
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<ManagerInjectPass>(
+            manifest, extracted.program, std::move(items), std::move(drops),
+            std::move(gaps)));
+        PassManagerResult run = manager.run();
+        if (run.ok || !has_diag_code(run.diagnostics, expect_code)) {
+            std::fprintf(stderr, "%s: expected %s\n", label, expect_code);
+            for (const PassDiagnostic& diagnostic : run.diagnostics) {
+                std::fprintf(stderr, "  diag %s: %s\n",
+                             diagnostic.code.c_str(),
+                             diagnostic.reason.c_str());
+            }
+            ++g_failures;
+        }
+        ++g_checks;
+        CHECK(run.revision == 0);
+        CHECK(run.executions.empty() ||
+              !run.executions.back().committed);
+        CHECK(manager.analyses().size() == 0);
+        CHECK(manager.ledger()
+                  .entries(BarrierId::B2_MachineToAction)
+                  .empty());
+        CHECK(manager.ledger()
+                  .entries(BarrierId::B1_FunctionToMachine)
+                  .size() == old_b1);
+    };
+
+    // Terminal manager-level: valid B2 pass with a terminal_legal Return item.
+    {
+        const char* pass_id = "T.TerminalValid";
+        PassManifest manifest = manager_b2_manifest(
+            pass_id, false, false, {ActionKind::Return},
+            kM1aTerminalSetVersion);
+        std::vector<CoverageItem> items = base_items(pass_id);
+        for (CoverageItem& item : items) {
+            if (item.outputs.size() != 1) {
+                continue;
+            }
+            const ActionNode* node =
+                age::engine::codegen::action::action_node_by_id(
+                    extracted.program, item.outputs.front());
+            if (node != nullptr && node->kind == ActionKind::Return) {
+                item.terminal_legal = true;
+            }
+        }
+        BarrierLedger ledger;
+        CHECK(seed_old_b1_entry(&ledger));
+        PipelineInputs inputs;
+        inputs.machine = share(analysis);
+        inputs.ledger = &ledger;
+        inputs.terminal_set = std::make_shared<const P7TerminalSet>(
+            make_m1a_terminal_set());
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<ManagerInjectPass>(
+            manifest, extracted.program, items));
+        PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(run.executions.size() == 1 && run.executions[0].committed);
+        CHECK(manager.ledger()
+                  .entries(BarrierId::B2_MachineToAction)
+                  .size() == items.size());
+        CHECK(manager.ledger()
+                  .entries(BarrierId::B1_FunctionToMachine)
+                  .size() == 1);
+    }
+    // Manifest terminal_legal set but no terminal_legal item: still needs the
+    // frozen set/version/kind and the pass commits normally.
+    {
+        const char* pass_id = "T.TerminalManifestOnly";
+        PassManifest manifest = manager_b2_manifest(
+            pass_id, false, false, {ActionKind::Return},
+            kM1aTerminalSetVersion);
+        std::vector<CoverageItem> items = base_items(pass_id);
+        BarrierLedger ledger;
+        CHECK(seed_old_b1_entry(&ledger));
+        PipelineInputs inputs;
+        inputs.machine = share(analysis);
+        inputs.ledger = &ledger;
+        inputs.terminal_set = std::make_shared<const P7TerminalSet>(
+            make_m1a_terminal_set());
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<ManagerInjectPass>(
+            manifest, extracted.program, items));
+        PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(run.executions.size() == 1 && run.executions[0].committed);
+        CHECK(manager.ledger()
+                  .entries(BarrierId::B2_MachineToAction)
+                  .size() == items.size());
+    }
+    // Missing set / version mismatch / illegal manifest kind: validate_pipeline
+    // fails before any execution or commit; old B1 entry stays.
+    {
+        const char* pass_id = "T.TerminalNoSet";
+        std::vector<CoverageItem> items = base_items(pass_id);
+        for (CoverageItem& item : items) {
+            if (item.outputs.size() == 1) {
+                const ActionNode* node =
+                    age::engine::codegen::action::action_node_by_id(
+                        extracted.program, item.outputs.front());
+                if (node != nullptr && node->kind == ActionKind::Return) {
+                    item.terminal_legal = true;
+                }
+            }
+        }
+        PassManifest manifest = manager_b2_manifest(
+            pass_id, false, false, {ActionKind::Return},
+            kM1aTerminalSetVersion);
+        expect_failure("terminal_missing_set", "pm.terminal_set_missing",
+                       manifest, items, {}, {}, nullptr);
+        // Version mismatch.
+        PassManifest mismatch = manifest;
+        mismatch.coverage.terminal_set_version = TerminalSetVersion{2};
+        expect_failure("terminal_version_mismatch",
+                       "pm.terminal_set_mismatch", mismatch, items, {}, {},
+                       std::make_shared<const P7TerminalSet>(
+                           make_m1a_terminal_set()));
+        // Illegal manifest kind.
+        PassManifest illegal = manifest;
+        illegal.coverage.terminal_legal = {ActionKind::AbiCall};
+        expect_failure("terminal_illegal_kind", "pm.terminal_illegal",
+                       illegal, items, {}, {},
+                       std::make_shared<const P7TerminalSet>(
+                           make_m1a_terminal_set()));
+        // Valid pipeline, but the terminal item's node kind is not legal.
+        std::vector<CoverageItem> wrong_items = base_items(pass_id);
+        for (CoverageItem& item : wrong_items) {
+            if (item.outputs.size() == 1) {
+                const ActionNode* node =
+                    age::engine::codegen::action::action_node_by_id(
+                        extracted.program, item.outputs.front());
+                if (node != nullptr && node->kind == ActionKind::Assign) {
+                    item.terminal_legal = true;
+                }
+            }
+        }
+        expect_failure("terminal_item_kind_illegal", "pm.terminal_illegal",
+                       manifest, wrong_items, {}, {},
+                       std::make_shared<const P7TerminalSet>(
+                           make_m1a_terminal_set()));
+    }
+
+    // Manager-level illegal drop / gap / duplicates / out-of-domain items.
+    {
+        const char* pass_id = "T.ManagerDrop";
+        std::vector<CoverageItem> items = base_items(pass_id);
+        DropDecision drop = make_drop(items.front().item, pass_id,
+                                      DropReason::Nop);
+        drop.evidence.kind = EvidenceKind::None;
+        items.front().disposition = CoverageDisposition::ExplicitDrop;
+        items.front().outputs.clear();
+        items.front().drop = drop;
+        items.front().owner = Owner::Module03;
+        expect_failure("manager_drop_invalid", "ledger.drop_invalid",
+                       manager_b2_manifest(pass_id, true, false), items,
+                       {drop});
+    }
+    {
+        const char* pass_id = "T.ManagerDropReason";
+        std::vector<CoverageItem> items = base_items(pass_id);
+        DropDecision drop = make_drop(items.front().item, pass_id,
+                                      DropReason::Other);
+        items.front().disposition = CoverageDisposition::ExplicitDrop;
+        items.front().outputs.clear();
+        items.front().drop = drop;
+        items.front().owner = Owner::Module03;
+        expect_failure("manager_drop_reason", "ledger.drop_reason_not_allowed",
+                       manager_b2_manifest(pass_id, true, false), items,
+                       {drop});
+    }
+    {
+        const char* pass_id = "T.ManagerGap";
+        std::vector<CoverageItem> items = base_items(pass_id);
+        KnownGap gap = make_gap(
+            items.front().item, pass_id,
+            GapReason::FrontendInventoryNotImplemented, GapFallback::FailClosed,
+            EffectProofKind::None);
+        items.front().disposition = CoverageDisposition::KnownGap;
+        items.front().outputs.clear();
+        items.front().known_gap = gap;
+        items.front().owner = gap.owner;
+        expect_failure("manager_gap_invalid", "ledger.gap_invalid",
+                       manager_b2_manifest(pass_id, false, true), items, {},
+                       {gap});
+    }
+    {
+        const char* pass_id = "T.ManagerDuplicateItem";
+        std::vector<CoverageItem> items = base_items(pass_id);
+        items.push_back(items.front());
+        expect_failure("manager_duplicate_item",
+                       "ledger.duplicate_disposition",
+                       manager_b2_manifest(pass_id, false, false), items);
+    }
+    {
+        const char* pass_id = "T.ManagerDuplicateDrop";
+        std::vector<CoverageItem> items = base_items(pass_id);
+        DropDecision drop = make_drop(items.front().item, pass_id,
+                                      DropReason::Nop);
+        items.front().disposition = CoverageDisposition::ExplicitDrop;
+        items.front().outputs.clear();
+        items.front().drop = drop;
+        items.front().owner = Owner::Module03;
+        expect_failure("manager_duplicate_drop", "ledger.drop_duplicate",
+                       manager_b2_manifest(pass_id, true, false), items,
+                       {drop, drop});
+    }
+    {
+        const char* pass_id = "T.ManagerDuplicateGap";
+        std::vector<CoverageItem> items = base_items(pass_id);
+        KnownGap gap = make_gap(
+            items.front().item, pass_id,
+            GapReason::FrontendInventoryNotImplemented, GapFallback::FailClosed,
+            EffectProofKind::FailClosed);
+        items.front().disposition = CoverageDisposition::KnownGap;
+        items.front().outputs.clear();
+        items.front().known_gap = gap;
+        items.front().owner = gap.owner;
+        expect_failure("manager_duplicate_gap", "ledger.gap_duplicate",
+                       manager_b2_manifest(pass_id, false, true), items, {},
+                       {gap, gap});
+    }
+    {
+        const char* pass_id = "T.ManagerForeign";
+        std::vector<CoverageItem> items = base_items(pass_id);
+        CoverageItem foreign = transformed(
+            b2_item(fn, fn + 0x9000u), pass_id,
+            extracted.program.nodes.front().id.value);
+        items.push_back(foreign);
+        expect_failure("manager_item_not_in_domain",
+                       "ledger.item_not_in_domain",
+                       manager_b2_manifest(pass_id, false, false), items);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1104,6 +1641,8 @@ int main() {
     test_b2_observation();
     test_append_validation();
     test_manager_missing_and_dangling();
+    test_terminal_use_helper();
+    test_manager_terminal_and_ledger_negatives();
     if (g_failures != 0) {
         std::fprintf(stderr, "pass_ledger_probe: %d/%d checks failed\n",
                      g_failures, g_checks);

@@ -380,6 +380,21 @@ struct ActionProgramValidation {
 bool validate_action_program(const ActionProgram& program,
                              ActionProgramValidation* error);
 
+// The single sparse-safe NodeId lookup helper. program.nodes is strictly
+// ascending by NodeId (validate_action_program); this searches by NodeId
+// (lower_bound) and never indexes nodes[id.value - 1]. Returns nullptr when the
+// NodeId is missing; never renumbers, compacts or mutates the program.
+const ActionNode* action_node_by_id(const ActionProgram& program, NodeId id);
+
+// Global source-EA uniqueness over ALL nodes and ALL node.sources (not just
+// single-source nodes or one node). Returns false on the first duplicate and
+// optionally reports the duplicate EA and the two nodes involved (first node
+// already seen, second node repeating it). Does not change NodeId rules.
+bool action_sources_unique(const ActionProgram& program,
+                           guest_ea* duplicate_ea = nullptr,
+                           NodeId* first_node = nullptr,
+                           NodeId* second_node = nullptr);
+
 const char* action_kind_name(ActionKind kind) noexcept;
 const char* opaque_reason_name(OpaqueReason reason) noexcept;
 

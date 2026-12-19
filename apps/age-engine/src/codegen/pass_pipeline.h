@@ -54,6 +54,10 @@ struct PassCoverageContract {
     DropPolicy drop_policy = DropPolicy::ExplicitDecisionOnly;
     PreservePolicy preserve_policy = PreservePolicy::MustForward;
     std::vector<action::ActionKind> terminal_legal;
+    // Optional: required only when terminal_legal is used (manifest set or a
+    // terminal_legal item). Manager validates it against the frozen terminal
+    // set; no TerminalSet stamp dependency is added by the M1a slice.
+    std::optional<TerminalSetVersion> terminal_set_version;
     friend bool operator==(const PassCoverageContract&,
                            const PassCoverageContract&) = default;
 };
@@ -87,6 +91,25 @@ struct PassManifest {
     std::vector<RequirementRef> requirements;
     Owner owner = Owner::Unknown;
 };
+
+// L-2 shared terminal-use validation (manager + validate_pipeline + tests use
+// this single implementation; tests must not copy the rules). Rules:
+//  - any manifest terminal_legal kind or terminal_legal item requires a frozen
+//    terminal_set, a manifest terminal_set_version equal to its version, every
+//    manifest kind legal in the set (not reserved-only);
+//  - a terminal_legal Transformed item resolves each output by NodeId
+//    (sparse-safe) in effective_action; its node kind must be manifest-legal
+//    and terminal-set-legal;
+//  - a terminal_legal Preserved item must be ItemKind::ActionNode and resolve
+//    to a unique Action node by item.source_ea (same function EA, node sources
+//    contain that EA; no NodeId/outputs use); its kind must be legal;
+//  - any other terminal_legal disposition fails closed (pm.terminal_illegal);
+//  - no terminal use at all never requires a terminal set.
+bool validate_terminal_use(const PassManifest& manifest,
+                           const std::vector<CoverageItem>& items,
+                           const action::ActionProgram* effective_action,
+                           const P7TerminalSet* terminal_set,
+                           std::vector<PassDiagnostic>* diagnostics);
 
 // Manager-owned audit of declared reads for one pass run.
 struct ReadAudit {
@@ -249,6 +272,7 @@ struct PipelineInputs {
     std::shared_ptr<const HelperCatalog> helpers;
     std::shared_ptr<const PolicySnapshot> policy;
     std::shared_ptr<const PlanView> plans;  // may be null/empty
+    std::shared_ptr<const P7TerminalSet> terminal_set;  // may be null
     BarrierLedger* ledger = nullptr;        // borrowed; observer shares per run
     Revision initial_revision = 0;
 };
@@ -261,6 +285,7 @@ struct PipelineState {
     std::shared_ptr<const HelperCatalog> helpers;
     std::shared_ptr<const PolicySnapshot> policy;
     std::shared_ptr<const PlanView> plans;
+    std::shared_ptr<const P7TerminalSet> terminal_set;
     Revision revision = 0;
 };
 

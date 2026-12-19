@@ -6,6 +6,7 @@
 // aggregate count/coverage pin. The probe checks total 1:1 extraction,
 // typed/Opaque mapping, effect/provenance/CFG preservation, determinism, the
 // absence of 8-bit IntOp, and the reserved AbiCall rejection.
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <memory>
@@ -201,10 +202,8 @@ bool check_common(const char* label, const FunctionAnalysis& analysis,
         }
         for (std::size_t j = 0; j < block.nodes.size(); ++j) {
             const ActionNode* node =
-                block.nodes[j].value >= 1 &&
-                        block.nodes[j].value <= program.nodes.size()
-                    ? &program.nodes[block.nodes[j].value - 1]
-                    : nullptr;
+                age::engine::codegen::action::action_node_by_id(
+                    program, block.nodes[j]);
             if (node == nullptr ||
                 node->sources.empty() ||
                 node->sources.front().ea !=
@@ -798,19 +797,31 @@ void test_direct_call() {
         if (payload.arg_nodes.size() == 2) {
             CHECK(payload.arg_nodes[0].value == 6);  // push eax (stack_off 0)
             CHECK(payload.arg_nodes[1].value == 5);  // push ecx (stack_off 4)
-            const auto& arg0 = std::get<
-                age::engine::codegen::action::CallArgPushPayload>(
-                p.nodes[payload.arg_nodes[0].value - 1].payload);
-            const auto& arg1 = std::get<
-                age::engine::codegen::action::CallArgPushPayload>(
-                p.nodes[payload.arg_nodes[1].value - 1].payload);
-            CHECK(arg0.reg == Gpr32::Eax);
-            CHECK(arg1.reg == Gpr32::Ecx);
+            const ActionNode* arg0_node =
+                age::engine::codegen::action::action_node_by_id(
+                    p, payload.arg_nodes[0]);
+            const ActionNode* arg1_node =
+                age::engine::codegen::action::action_node_by_id(
+                    p, payload.arg_nodes[1]);
+            CHECK(arg0_node != nullptr && arg1_node != nullptr);
+            if (arg0_node != nullptr && arg1_node != nullptr) {
+                const auto& arg0 = std::get<
+                    age::engine::codegen::action::CallArgPushPayload>(
+                    arg0_node->payload);
+                const auto& arg1 = std::get<
+                    age::engine::codegen::action::CallArgPushPayload>(
+                    arg1_node->payload);
+                CHECK(arg0.reg == Gpr32::Eax);
+                CHECK(arg1.reg == Gpr32::Ecx);
+            }
         }
         CHECK(payload.cleanup_node.has_value() && payload.cleanup_node->value == 8);
         if (payload.cleanup_node.has_value()) {
-            CHECK(p.nodes[payload.cleanup_node->value - 1].kind ==
-                  ActionKind::CallCleanup);
+            const ActionNode* cleanup =
+                age::engine::codegen::action::action_node_by_id(
+                    p, *payload.cleanup_node);
+            CHECK(cleanup != nullptr &&
+                  cleanup->kind == ActionKind::CallCleanup);
         }
         CHECK(payload.caller_saved_writes.contains(Reg::EAX));
         CHECK(payload.caller_saved_writes.contains(Reg::ECX));
@@ -1439,6 +1450,173 @@ void test_failure_atomicity_and_validation() {
     CHECK(unattached_error.code == "action.node_unattached");
 }
 
+void test_p1_alignment_negatives() {
+    const Bytes code = {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08,
+                        0x89, 0xC8, 0x5D, 0xC3};
+    const guest_ea base = 0x7000B000u;
+    FunctionAnalysis valid;
+    if (!analyze_bytes(code, base, &valid)) {
+        return;
+    }
+    const P1ExtractionResult good = extract_actions_m1a(valid);
+    CHECK(good.ok);
+    if (!good.ok) {
+        return;
+    }
+    const auto expect_reject = [&](const FunctionAnalysis& bad,
+                                   const char* label) {
+        const P1ExtractionResult result = extract_actions_m1a(bad);
+        const bool rejected =
+            !result.ok && !result.changed && result.program.blocks.empty() &&
+            result.program.nodes.empty() &&
+            result.coverage_items.empty() && result.rule_hits.empty() &&
+            !result.diagnostics.empty() &&
+            result.diagnostics.front().code == "p1.input_invariant" &&
+            result.diagnostics.front().form == "p1_input";
+        if (!rejected) {
+            std::fprintf(stderr, "%s: expected p1.input_invariant rejection\n",
+                         label);
+            ++g_failures;
+        }
+        ++g_checks;
+    };
+    {
+        FunctionAnalysis bad = valid;
+        bad.cfg.insns[2].insn.operands[1].mem.disp += 4;  // operand memory shape
+        expect_reject(bad, "operand_mem_disp");
+    }
+    {
+        FunctionAnalysis bad = valid;
+        bad.cfg.insns[3].insn.operand_width_bits = 16;  // width
+        expect_reject(bad, "operand_width");
+    }
+    {
+        FunctionAnalysis bad = valid;
+        bad.cfg.insns[1].insn.encoding =
+            age::engine::codegen::InstructionEncoding::Vex;  // encoding
+        expect_reject(bad, "encoding");
+    }
+    {
+        FunctionAnalysis bad = valid;
+        bad.cfg.insns[2].facts.flags.read ^= age::engine::codegen::kFlagCf;
+        expect_reject(bad, "facts_flags");
+    }
+    {
+        FunctionAnalysis bad = valid;
+        bad.cfg.insns[2].effects->flags.read ^=
+            age::engine::codegen::kFlagCf;  // effects flags
+        expect_reject(bad, "effects_flags");
+    }
+    {
+        FunctionAnalysis bad = valid;
+        CHECK(!bad.cfg.insns[3].effects->regs.empty());
+        if (!bad.cfg.insns[3].effects->regs.empty()) {
+            bad.cfg.insns[3].effects->regs.front().byte_offset ^= 1;
+            expect_reject(bad, "effects_regs");
+        }
+    }
+    {
+        FunctionAnalysis bad = valid;
+        CHECK(bad.cfg.insns[2].effects->mem.has_value());
+        if (bad.cfg.insns[2].effects->mem.has_value()) {
+            bad.cfg.insns[2].effects->mem->disp += 4;
+            expect_reject(bad, "effects_mem");
+        }
+    }
+    {
+        FunctionAnalysis bad = valid;
+        bad.cfg.insns[2].effects.reset();
+        expect_reject(bad, "effects_missing");
+    }
+}
+
+void test_sparse_node_lookup_and_source_uniqueness() {
+    const Bytes code = {0x55, 0x8B, 0xEC, 0x90, 0x5D, 0xC3};
+    const guest_ea base = 0x7000C000u;
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(code, base, &analysis)) {
+        return;
+    }
+    const P1ExtractionResult good = extract_actions_m1a(analysis);
+    CHECK(good.ok);
+    if (!good.ok) {
+        return;
+    }
+    const ActionProgram& program = good.program;
+    ActionProgramValidation validation;
+    CHECK(validate_action_program(program, &validation));
+    for (const ActionNode& node : program.nodes) {
+        CHECK(age::engine::codegen::action::action_node_by_id(program,
+                                                              node.id) ==
+              &node);
+    }
+    CHECK(age::engine::codegen::action::action_node_by_id(program,
+                                                          NodeId{0}) ==
+          nullptr);
+    CHECK(age::engine::codegen::action::action_node_by_id(program,
+                                                          NodeId{999}) ==
+          nullptr);
+    const ActionNode* nop = nullptr;
+    for (const ActionNode& node : program.nodes) {
+        if (node.kind == ActionKind::Nop) {
+            nop = &node;
+        }
+    }
+    CHECK(nop != nullptr);
+    if (nop == nullptr) {
+        return;
+    }
+    const NodeId removed = nop->id;
+    ActionProgram sparse = program;
+    sparse.nodes.erase(
+        std::remove_if(sparse.nodes.begin(), sparse.nodes.end(),
+                       [removed](const ActionNode& node) {
+                           return node.id == removed;
+                       }),
+        sparse.nodes.end());
+    for (age::engine::codegen::action::ActionBlock& block : sparse.blocks) {
+        block.nodes.erase(
+            std::remove(block.nodes.begin(), block.nodes.end(), removed),
+            block.nodes.end());
+    }
+    CHECK(validate_action_program(sparse, &validation));
+    CHECK(sparse.nodes.size() == program.nodes.size() - 1);
+    CHECK(age::engine::codegen::action::action_node_by_id(sparse, removed) ==
+          nullptr);
+    for (const ActionNode& node : sparse.nodes) {
+        CHECK(age::engine::codegen::action::action_node_by_id(sparse,
+                                                              node.id) ==
+              &node);
+    }
+    // Sparse IDs are not compressed or renumbered.
+    CHECK(sparse.nodes.front().id == program.nodes.front().id);
+    CHECK(sparse.nodes.back().id == program.nodes.back().id);
+    // Global source-EA uniqueness helper: positive and two duplicate forms.
+    guest_ea duplicate_ea = 0;
+    NodeId first{};
+    NodeId second{};
+    CHECK(age::engine::codegen::action::action_sources_unique(
+        program, &duplicate_ea, &first, &second));
+    ActionProgram cross_node_duplicate = program;
+    cross_node_duplicate.nodes[1].sources.front().ea =
+        cross_node_duplicate.nodes[0].sources.front().ea;
+    CHECK(validate_action_program(cross_node_duplicate, &validation));
+    CHECK(!age::engine::codegen::action::action_sources_unique(
+        cross_node_duplicate, &duplicate_ea, &first, &second));
+    CHECK(duplicate_ea ==
+          cross_node_duplicate.nodes[0].sources.front().ea);
+    CHECK(first.value == cross_node_duplicate.nodes[0].id.value);
+    CHECK(second.value == cross_node_duplicate.nodes[1].id.value);
+    ActionProgram same_node_duplicate = program;
+    same_node_duplicate.nodes[0].sources.push_back(
+        same_node_duplicate.nodes[0].sources.front());
+    CHECK(validate_action_program(same_node_duplicate, &validation));
+    CHECK(!age::engine::codegen::action::action_sources_unique(
+        same_node_duplicate, &duplicate_ea, &first, &second));
+    CHECK(first.value == same_node_duplicate.nodes[0].id.value);
+    CHECK(second.value == same_node_duplicate.nodes[0].id.value);
+}
+
 }  // namespace
 
 int main() {
@@ -1457,6 +1635,8 @@ int main() {
     test_m3_extra_forms();
     test_terminal_set_abicall_reserved();
     test_failure_atomicity_and_validation();
+    test_p1_alignment_negatives();
+    test_sparse_node_lookup_and_source_uniqueness();
     if (g_failures != 0) {
         std::fprintf(stderr, "action_ir_probe: %d/%d checks failed\n",
                      g_failures, g_checks);

@@ -43,6 +43,7 @@ using age::engine::codegen::CacheStamp;
 using age::engine::codegen::ActionAvailabilityFacts;
 using age::engine::codegen::ActionEffectFacts;
 using age::engine::codegen::ActionFlagsLiveness;
+using age::engine::codegen::ActionLoweringFlags;
 using age::engine::codegen::AnalysisCommitPlan;
 using age::engine::codegen::AnalysisId;
 using age::engine::codegen::AnalysisIdentity;
@@ -224,9 +225,20 @@ void test_canonicalize_and_stamp() {
     CHECK(merged == a);
     // Same key with a different revision is a conflict.
     CacheStamp conflict;
-    conflict.deps = {action, action_dep(fn, 4)};
+    conflict.deps = {action, action_dep(fn, 4), policy};
     conflict.policy = PolicyId::M1aDefault;
     CHECK(!age::engine::codegen::canonicalize(&conflict, &error));
+    // L-1: a non-None policy stamp requires a Policy dependency; Policy dep
+    // without a policy stamp / multiple Policy deps stay rejected.
+    CacheStamp non_none_without_policy;
+    non_none_without_policy.deps = {action};
+    non_none_without_policy.policy = PolicyId::M1aDefault;
+    CHECK(!age::engine::codegen::canonicalize(&non_none_without_policy,
+                                              &error));
+    CacheStamp multiple_policy;
+    multiple_policy.deps = {policy, policy_dep(3)};
+    multiple_policy.policy = PolicyId::M1aDefault;
+    CHECK(!age::engine::codegen::canonicalize(&multiple_policy, &error));
     // Policy dependency must match stamp.policy.
     CacheStamp bad_policy;
     bad_policy.deps = {policy};
@@ -254,6 +266,59 @@ void test_canonicalize_and_stamp() {
         versions, {InputKind::Action, InputKind::Policy}, &stamp, &error));
     CHECK(stamp.deps.size() == 2);
     CHECK(stamp.policy == PolicyId::M1aDefault);
+    const auto has_kind = [](const CacheStamp& s, InputKind kind) {
+        for (const InputDependency& dep : s.deps) {
+            if (dep.kind == kind) {
+                return true;
+            }
+        }
+        return false;
+    };
+    // L-1: kind list without Policy still pulls in the matching Policy dep;
+    // listing Policy explicitly does not duplicate it.
+    CacheStamp action_only;
+    CHECK(age::engine::codegen::make_cache_stamp(
+        versions, {InputKind::Action}, &action_only, &error));
+    CHECK(action_only.policy == PolicyId::M1aDefault);
+    CHECK(has_kind(action_only, InputKind::Action));
+    CHECK(has_kind(action_only, InputKind::Policy));
+    CHECK(action_only == stamp);
+    CHECK(!has_kind(stamp_of({action}, PolicyId::None), InputKind::Policy));
+    // Current policy None: machine-only stamp stays legal and never gains a
+    // Policy dep; explicitly requesting Policy fails when none is provided.
+    InputVersions none_versions;
+    none_versions.deps = {machine_dep(fn, 0)};
+    none_versions.policy = PolicyId::None;
+    CacheStamp none_stamp;
+    CHECK(age::engine::codegen::make_cache_stamp(
+        none_versions, {InputKind::Machine}, &none_stamp, &error));
+    CHECK(none_stamp.policy == PolicyId::None);
+    CHECK(!has_kind(none_stamp, InputKind::Policy));
+    CacheStamp none_policy_missing;
+    CHECK(!age::engine::codegen::make_cache_stamp(
+        none_versions, {InputKind::Policy}, &none_policy_missing, &error));
+    // Non-None policy with no/multiple/mismatched Policy dep fails closed.
+    InputVersions no_policy_dep;
+    no_policy_dep.deps = {machine_dep(fn, 0)};
+    no_policy_dep.policy = PolicyId::M1aDefault;
+    CacheStamp no_policy_stamp;
+    CHECK(!age::engine::codegen::make_cache_stamp(
+        no_policy_dep, {InputKind::Machine}, &no_policy_stamp, &error));
+    InputVersions two_policy_deps;
+    two_policy_deps.deps = {machine_dep(fn, 0), policy_dep(0), policy_dep(1)};
+    two_policy_deps.policy = PolicyId::M1aDefault;
+    CacheStamp two_policy_stamp;
+    CHECK(!age::engine::codegen::make_cache_stamp(
+        two_policy_deps, {InputKind::Machine}, &two_policy_stamp, &error));
+    InputVersions wrong_policy_dep;
+    wrong_policy_dep.deps = {
+        machine_dep(fn, 0),
+        InputDependency{InputKind::Policy,
+                        UnitId{UnitKind::Policy, 0, 99}, 0, PlanIdentity{}}};
+    wrong_policy_dep.policy = PolicyId::M1aDefault;
+    CacheStamp wrong_policy_stamp;
+    CHECK(!age::engine::codegen::make_cache_stamp(
+        wrong_policy_dep, {InputKind::Machine}, &wrong_policy_stamp, &error));
     CacheStamp missing;
     CHECK(!age::engine::codegen::make_cache_stamp(
         versions, {InputKind::Action, InputKind::HelperCatalog}, &missing,
@@ -629,11 +694,13 @@ void test_action_analysis_boundaries() {
             bool saw_projected = false;
             bool saw_no_inputs = false;
             for (const auto& node : availability.nodes) {
-                const size_t index = node.node.value - 1;
-                if (index >= extracted.program.nodes.size()) {
+                const auto* found =
+                    age::engine::codegen::action::action_node_by_id(
+                        extracted.program, node.node);
+                if (found == nullptr) {
                     continue;
                 }
-                const auto& action_node = extracted.program.nodes[index];
+                const auto& action_node = *found;
                 if (action_node.sources.empty()) {
                     continue;
                 }
@@ -878,7 +945,16 @@ void test_manager_audit_and_failures() {
         CHECK(!run.ok);
         CHECK(run.revision == 1);
         CHECK(run.action != nullptr && run.action->revision == 1);
-        CHECK(manager.analyses().size() == 3);
+        // A1 publishes its four analyses (existence/contract, not a count pin).
+        for (const AnalysisId id :
+             {AnalysisId::ActionFlagsLiveness,
+              AnalysisId::ActionAvailability,
+              AnalysisId::ActionEffectFacts,
+              AnalysisId::ActionLoweringFlags}) {
+            CacheStamp entry_stamp;
+            CHECK(manager.analyses().find_entry_stamp(
+                AnalysisIdentity{id, function_unit(fn)}, &entry_stamp));
+        }
         CHECK(manager.ledger()
                   .entries(BarrierId::B2_MachineToAction)
                   .size() == analysis.insns.size());
@@ -929,7 +1005,25 @@ void test_manager_audit_and_failures() {
         CHECK(run.ok);
         CHECK(run.revision == 2);
         CHECK(run.action != nullptr && run.action->revision == 2);
-        CHECK(manager.analyses().size() == 1);
+        // Contract assertions instead of a count pin: the producer's
+        // {Machine,Policy} ActionEffectFacts survives (it is preserved and
+        // has no Action dependency), A1's ActionLoweringFlags {Machine,Policy}
+        // also survives the Action change, while the Action-dependent
+        // ActionFlagsLiveness/ActionAvailability were invalidated.
+        const CacheStamp machine_policy =
+            stamp_of({machine_dep(fn, 0), policy_dep(0)},
+                     PolicyId::M1aDefault);
+        CHECK(manager.analyses().get<ActionEffectFacts>(
+                  identity(AnalysisId::ActionEffectFacts, fn),
+                  machine_policy) != nullptr);
+        CHECK(manager.analyses().get<ActionLoweringFlags>(
+                  identity(AnalysisId::ActionLoweringFlags, fn),
+                  machine_policy) != nullptr);
+        CacheStamp ignored;
+        CHECK(!manager.analyses().find_entry_stamp(
+            identity(AnalysisId::ActionFlagsLiveness, fn), &ignored));
+        CHECK(!manager.analyses().find_entry_stamp(
+            identity(AnalysisId::ActionAvailability, fn), &ignored));
     }
     // Undeclared published analysis: rejected before any store/ledger/state
     // change.
@@ -1020,7 +1114,8 @@ void test_manager_audit_and_failures() {
               run.executions[0].committed && !run.executions[1].committed);
         CHECK(manager.analyses().size() == 1);
         const CacheStamp machine_only =
-            stamp_of({machine_dep(fn, 0)}, PolicyId::M1aDefault);
+            stamp_of({machine_dep(fn, 0), policy_dep(0)},
+                     PolicyId::M1aDefault);
         CHECK(manager.analyses().get<ActionEffectFacts>(
                   identity(AnalysisId::ActionEffectFacts, fn),
                   machine_only) != nullptr);
@@ -1079,7 +1174,8 @@ void test_manager_audit_and_failures() {
         CHECK(run.action == nullptr);
         CHECK(manager.analyses().size() == 1);
         const CacheStamp machine_only =
-            stamp_of({machine_dep(fn, 0)}, PolicyId::M1aDefault);
+            stamp_of({machine_dep(fn, 0), policy_dep(0)},
+                     PolicyId::M1aDefault);
         CHECK(manager.analyses().get<ActionEffectFacts>(
                   identity(AnalysisId::ActionEffectFacts, fn),
                   machine_only) != nullptr);
@@ -1143,6 +1239,130 @@ void test_manager_audit_and_failures() {
         CHECK(manager.ledger()
                   .entries(BarrierId::B2_MachineToAction)
                   .empty());
+    }
+    // L-4: rule_hits without any declared rule_order fails before commit;
+    // a hit naming a rule outside a non-empty rule_order keeps pm.rule_unknown.
+    {
+        PassManifest manifest = manifest_of("T.RuleHitsWithoutRules");
+        PassManager manager(base_inputs(share(analysis)));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                age::engine::codegen::RuleHit hit;
+                hit.rule = "P1.Fallback.Opaque";
+                hit.outcome = age::engine::codegen::RuleOutcome::Matched;
+                hit.reason_code = "probe";
+                result.rule_hits.push_back(hit);
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(has_diag(run.diagnostics, "pm.rule_hits_without_rules"));
+        CHECK(run.revision == 0);
+        CHECK(run.action == nullptr);
+        CHECK(run.executions.size() == 1 &&
+              !run.executions[0].committed);
+        CHECK(manager.analyses().size() == 0);
+        CHECK(manager.ledger()
+                  .entries(BarrierId::B2_MachineToAction)
+                  .empty());
+    }
+    {
+        PassManifest manifest = manifest_of("T.RuleUnknown");
+        manifest.rule_order = {"T.Rule.Known"};
+        PassManager manager(base_inputs(share(analysis)));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                age::engine::codegen::RuleHit hit;
+                hit.rule = "T.Rule.Unknown";
+                hit.outcome = age::engine::codegen::RuleOutcome::Matched;
+                result.rule_hits.push_back(hit);
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(has_diag(run.diagnostics, "pm.rule_unknown"));
+        CHECK(run.revision == 0);
+        CHECK(manager.analyses().size() == 0);
+    }
+    // pm.published_identity: a pass publishing a unit other than its scope
+    // unit fails while the predecessor's store entry, state and ledger remain.
+    {
+        auto expect_identity_failure = [&](const UnitId& wrong_unit,
+                                           const char* label) {
+            PassManifest producer = manifest_of("T.IdentityProducer");
+            producer.reads_ir = {IrKind::Machine};
+            producer.produces_analysis = {AnalysisId::ActionEffectFacts};
+            PassManifest bad = manifest_of("T.IdentityBad");
+            bad.reads_ir = {IrKind::Machine};
+            bad.produces_analysis = {AnalysisId::ActionEffectFacts};
+            PassManager manager(base_inputs(share(analysis)));
+            manager.add_pass(std::make_unique<LambdaPass>(
+                producer, [fn](const PassView& view) {
+                    PassResult result;
+                    result.ok = true;
+                    CacheStamp stamp;
+                    std::string error;
+                    CHECK(age::engine::codegen::make_cache_stamp(
+                        view.versions(), {InputKind::Machine}, &stamp,
+                        &error));
+                    AnalysisSubmission submission;
+                    submission.id = AnalysisIdentity{
+                        AnalysisId::ActionEffectFacts, function_unit(fn)};
+                    submission.stamp = stamp;
+                    submission.value =
+                        std::make_shared<const ActionEffectFacts>(
+                            ActionEffectFacts{});
+                    result.published_analyses.push_back(submission);
+                    return result;
+                }));
+            manager.add_pass(std::make_unique<LambdaPass>(
+                bad, [wrong_unit](const PassView& view) {
+                    PassResult result;
+                    result.ok = true;
+                    CacheStamp stamp;
+                    std::string error;
+                    CHECK(age::engine::codegen::make_cache_stamp(
+                        view.versions(), {InputKind::Machine}, &stamp,
+                        &error));
+                    AnalysisSubmission submission;
+                    submission.id = AnalysisIdentity{
+                        AnalysisId::ActionEffectFacts, wrong_unit};
+                    submission.stamp = stamp;
+                    submission.value =
+                        std::make_shared<const ActionEffectFacts>(
+                            ActionEffectFacts{});
+                    result.published_analyses.push_back(submission);
+                    return result;
+                }));
+            PassManagerResult run = manager.run();
+            if (run.ok ||
+                !has_diag(run.diagnostics, "pm.published_identity")) {
+                std::fprintf(stderr, "%s: expected pm.published_identity\n",
+                             label);
+                ++g_failures;
+            }
+            CHECK(run.revision == 0);
+            CHECK(run.action == nullptr);
+            CHECK(run.executions.size() == 2 &&
+                  run.executions[0].committed &&
+                  !run.executions[1].committed);
+            const CacheStamp old_stamp = stamp_of(
+                {machine_dep(fn, 0), policy_dep(0)}, PolicyId::M1aDefault);
+            CHECK(manager.analyses().get<ActionEffectFacts>(
+                      identity(AnalysisId::ActionEffectFacts, fn),
+                      old_stamp) != nullptr);
+            CHECK(manager.ledger()
+                      .entries(BarrierId::B2_MachineToAction)
+                      .empty());
+        };
+        expect_identity_failure(UnitId{UnitKind::Module, 0, 0},
+                                "module_unit_for_function_scope");
+        expect_identity_failure(UnitId{UnitKind::Function, 0, fn + 0x10},
+                                "wrong_function_ea_unit");
     }
     // Missing Policy requirement fails pipeline validation before any run.
     {

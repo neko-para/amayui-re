@@ -46,6 +46,11 @@ enum class AnalysisId : u16 {
     ActionFlagsLiveness = 1,
     ActionAvailability = 2,
     ActionEffectFacts = 3,
+    // M1a corrective slice: explicit F1 flags-lowering view (A1 publishes,
+    // M1b P7 consumes). 5 is reserved for M1b's ActionLoweringPlan (not
+    // constructible/publishable in M1a); never reuse 4.
+    ActionLoweringFlags = 4,
+    ActionLoweringPlan = 5,
 };
 
 enum class UnitKind : u8 { Function, Module, DataObject, Policy, HelperCatalog, Plan };

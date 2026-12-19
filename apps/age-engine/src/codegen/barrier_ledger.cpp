@@ -1023,6 +1023,18 @@ std::vector<CoverageLedgerEntry> BarrierLedger::query(
                     continue;
                 }
             }
+            if (query.gap_id.has_value()) {
+                if (!entry.known_gap.has_value() ||
+                    !(entry.known_gap->id == *query.gap_id)) {
+                    continue;
+                }
+            }
+            if (query.fallback.has_value()) {
+                if (!entry.known_gap.has_value() ||
+                    entry.known_gap->fallback != *query.fallback) {
+                    continue;
+                }
+            }
             result.push_back(entry);
         }
     }

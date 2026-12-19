@@ -1155,10 +1155,122 @@ P1ExtractionResult failure_result(guest_ea function_ea, const char* code,
     return result;
 }
 
+bool same_mem_operand(const MemOperand& a, const MemOperand& b) {
+    return a.has_base == b.has_base && a.base == b.base &&
+           a.has_index == b.has_index && a.index == b.index &&
+           a.scale == b.scale && a.has_disp == b.has_disp &&
+           a.disp == b.disp && a.segment == b.segment &&
+           a.address_width_bits == b.address_width_bits;
+}
+
+bool same_operand(const Operand& a, const Operand& b) {
+    return a.kind == b.kind && a.visibility == b.visibility &&
+           a.reg == b.reg && a.width_bits == b.width_bits &&
+           a.imm == b.imm && a.imm_width_bits == b.imm_width_bits &&
+           a.imm_signed == b.imm_signed &&
+           a.imm_relative == b.imm_relative &&
+           a.pointer.segment == b.pointer.segment &&
+           a.pointer.offset == b.pointer.offset &&
+           same_mem_operand(a.mem, b.mem);
+}
+
+// P1 alignment compares every semantic decoded field (operands, widths,
+// prefixes, encoding, condition/branch/flow). Mnemonic (diagnostic only) and
+// raw bytes are deliberately not compared; P1 never reads .raw.
 bool same_decoded_form(const DecodedInsn& lhs, const DecodedInsn& rhs) {
-    return lhs.ea == rhs.ea && lhs.length == rhs.length &&
-           lhs.op == rhs.op && lhs.operand_count == rhs.operand_count &&
-           lhs.cond == rhs.cond && lhs.branch_target == rhs.branch_target;
+    if (!(lhs.ea == rhs.ea) || lhs.length != rhs.length ||
+        lhs.op != rhs.op || lhs.operand_count != rhs.operand_count ||
+        lhs.operand_width_bits != rhs.operand_width_bits ||
+        lhs.address_width_bits != rhs.address_width_bits ||
+        lhs.stack_width_bits != rhs.stack_width_bits ||
+        lhs.legacy_prefix_count != rhs.legacy_prefix_count ||
+        lhs.rep != rhs.rep || lhs.lock != rhs.lock ||
+        lhs.seg_override != rhs.seg_override ||
+        lhs.operand_size_override != rhs.operand_size_override ||
+        lhs.address_size_override != rhs.address_size_override ||
+        lhs.has_other_prefix != rhs.has_other_prefix ||
+        lhs.encoding != rhs.encoding || lhs.cond != rhs.cond ||
+        lhs.branch != rhs.branch || lhs.branch_target != rhs.branch_target ||
+        lhs.flow != rhs.flow) {
+        return false;
+    }
+    for (std::size_t i = 0; i < lhs.operands.size(); ++i) {
+        if (!same_operand(lhs.operands[i], rhs.operands[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool same_flags_facts(const FlagsFacts& a, const FlagsFacts& b) {
+    return a.read == b.read && a.written == b.written &&
+           a.undefined == b.undefined;
+}
+
+bool same_insn_facts(const InsnFacts& facts, const InsnEffects& effects) {
+    return facts.role == effects.role && facts.structure == effects.structure &&
+           same_flags_facts(facts.flags, effects.flags);
+}
+
+bool same_validated_mem(const std::optional<ValidatedMemAccess>& a,
+                        const std::optional<ValidatedMemAccess>& b) {
+    if (a.has_value() != b.has_value()) {
+        return false;
+    }
+    if (!a.has_value()) {
+        return true;
+    }
+    return a->kind == b->kind && a->width_bits == b->width_bits &&
+           a->has_base == b->has_base && a->base == b->base &&
+           a->has_index == b->has_index && a->index == b->index &&
+           a->scale == b->scale && a->disp == b->disp &&
+           a->write == b->write && a->read == b->read &&
+           a->segment == b->segment &&
+           a->is_lea_address == b->is_lea_address &&
+           a->is_call_target == b->is_call_target;
+}
+
+bool same_insn_effects(const InsnEffects& a, const InsnEffects& b) {
+    if (a.role != b.role || a.structure != b.structure ||
+        !same_flags_facts(a.flags, b.flags)) {
+        return false;
+    }
+    if (a.regs.size() != b.regs.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < a.regs.size(); ++i) {
+        const ValidatedRegEffect& x = a.regs[i];
+        const ValidatedRegEffect& y = b.regs[i];
+        if (x.gpr != y.gpr || x.width_bits != y.width_bits ||
+            x.byte_offset != y.byte_offset || x.read != y.read ||
+            x.write != y.write) {
+            return false;
+        }
+    }
+    if (!same_validated_mem(a.mem, b.mem) ||
+        !same_validated_mem(a.call_target_mem, b.call_target_mem)) {
+        return false;
+    }
+    return a.is_push == b.is_push && a.push_imm == b.push_imm &&
+           a.push_reg == b.push_reg && a.push_ebp == b.push_ebp &&
+           a.push_imm_value == b.push_imm_value &&
+           a.push_reg_index == b.push_reg_index && a.is_pop == b.is_pop &&
+           a.pop_reg_index == b.pop_reg_index && a.is_call == b.is_call &&
+           a.call_kind == b.call_kind &&
+           a.call_target_ea == b.call_target_ea &&
+           a.call_target_reg == b.call_target_reg && a.is_lea == b.is_lea &&
+           a.lea_dst == b.lea_dst && a.is_fs0 == b.is_fs0 &&
+           a.fs0_read == b.fs0_read && a.fs0_write == b.fs0_write &&
+           a.fs0_reg == b.fs0_reg &&
+           a.is_mov_ebp_esp == b.is_mov_ebp_esp &&
+           a.is_mov_esp_ebp == b.is_mov_esp_ebp &&
+           a.is_sub_esp_imm == b.is_sub_esp_imm &&
+           a.is_add_esp_imm == b.is_add_esp_imm &&
+           a.is_mov_mem_ebp_esp == b.is_mov_mem_ebp_esp &&
+           a.is_xor_ebp == b.is_xor_ebp &&
+           a.xor_ebp_reg == b.xor_ebp_reg &&
+           a.is_mov_reg_esp == b.is_mov_reg_esp &&
+           a.is_16bit_test == b.is_16bit_test;
 }
 
 }  // namespace
@@ -1183,13 +1295,35 @@ P1ExtractionResult extract_actions_m1a(const FunctionAnalysis& analysis) {
                               "cfg.insns and validated insns differ in size");
     }
     for (std::size_t i = 0; i < analysis.insns.size(); ++i) {
-        if (!same_decoded_form(analysis.cfg.insns[i].insn,
-                               analysis.insns[i].insn)) {
+        const CfgInsn& cfg_insn = analysis.cfg.insns[i];
+        const ValidatedInsn& validated = analysis.insns[i];
+        if (!same_decoded_form(cfg_insn.insn, validated.insn)) {
             return failure_result(
                 function_ea, "p1.input_invariant", "p1_input",
                 "cfg.insns and validated insns disagree at index " +
+                    std::to_string(i) + " (decoded form)",
+                validated.insn.ea);
+        }
+        if (!same_insn_facts(cfg_insn.facts, validated)) {
+            return failure_result(
+                function_ea, "p1.input_invariant", "p1_input",
+                "cfg.insns and validated insns disagree at index " +
+                    std::to_string(i) + " (facts role/structure/flags)",
+                validated.insn.ea);
+        }
+        if (!cfg_insn.effects.has_value()) {
+            return failure_result(
+                function_ea, "p1.input_invariant", "p1_input",
+                "cfg.insns effects are missing at index " +
                     std::to_string(i),
-                analysis.insns[i].insn.ea);
+                validated.insn.ea);
+        }
+        if (!same_insn_effects(*cfg_insn.effects, validated)) {
+            return failure_result(
+                function_ea, "p1.input_invariant", "p1_input",
+                "cfg.insns and validated insns disagree at index " +
+                    std::to_string(i) + " (effects)",
+                validated.insn.ea);
         }
     }
     if (analysis.cfg.entry_block >= analysis.cfg.blocks.size()) {

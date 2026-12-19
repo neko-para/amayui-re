@@ -25,6 +25,9 @@
 namespace {
 
 using age::engine::codegen::action::ActionProgram;
+using age::engine::codegen::AnalysisId;
+using age::engine::codegen::AnalysisIdentity;
+using age::engine::codegen::CacheStamp;
 using age::engine::codegen::BarrierDomainMode;
 using age::engine::codegen::BarrierId;
 using age::engine::codegen::BarrierLedger;
@@ -60,6 +63,8 @@ using age::engine::codegen::PipelineInputs;
 using age::engine::codegen::PolicyId;
 using age::engine::codegen::ProductBehavior;
 using age::engine::codegen::UnaccountedReason;
+using age::engine::codegen::UnitId;
+using age::engine::codegen::UnitKind;
 using age::engine::guest_ea;
 using age::engine::u32;
 using age::engine::u8;
@@ -524,7 +529,17 @@ void test_known_gap_pipeline_continues() {
     if (run.executions.size() == 2) {
         CHECK(run.executions[0].committed && run.executions[1].committed);
     }
-    CHECK(manager.analyses().size() == 3);
+    // A1 publishes its analyses after the Action-changing pass (existence of
+    // the four contracted analyses, not a count pin).
+    const UnitId analysis_unit{UnitKind::Function, 0, fn};
+    for (const AnalysisId id :
+         {AnalysisId::ActionFlagsLiveness, AnalysisId::ActionAvailability,
+          AnalysisId::ActionEffectFacts,
+          AnalysisId::ActionLoweringFlags}) {
+        CacheStamp stamp;
+        CHECK(manager.analyses().find_entry_stamp(AnalysisIdentity{id, analysis_unit},
+                                                  &stamp));
+    }
     const auto& entries = manager.ledger().entries(BarrierId::B2_MachineToAction);
     CHECK(entries.size() == extracted.coverage_items.size());
     bool saw_gap = false;
