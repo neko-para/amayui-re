@@ -145,6 +145,7 @@ add_library(age_engine_gen STATIC
     src/codegen/decode.cpp
     src/codegen/classify.cpp
     src/codegen/abi_facts.cpp
+    src/codegen/eh_frame_facts.cpp
     src/codegen/leaf_codegen.cpp
     src/codegen/straight_line_emitter.cpp
     src/codegen/cfg_emitter.cpp
@@ -718,6 +719,19 @@ add_executable(age_engine_03_function_extent_probe
 )
 target_link_libraries(age_engine_03_function_extent_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_03_function_extent_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 03 M1b standard C++ EH-frame AbiFacts scope probe: synthetic EH /
+# GS / node setup + opaque calls + stack-arg reads + handler gap + epilogue,
+# and an optional argv[1] real-AGE branch (asset-gated CTest) using 03-extent
+# normal ranges and 02 generic ABI inference. Pure synthetic coverage has no
+# AGE asset and no 06 dependency. Links age_engine_gen.
+add_executable(age_engine_03_eh_frame_facts_probe
+    tests/eh_frame_facts_probe.cpp
+)
+target_link_libraries(age_engine_03_eh_frame_facts_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_eh_frame_facts_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1757,6 +1771,9 @@ add_test(NAME age-engine-03-direct-call-codegen COMMAND $<TARGET_FILE:age_engine
 add_test(NAME age-engine-03-multi-range COMMAND $<TARGET_FILE:age_engine_03_multi_range_probe>)
 add_test(NAME age-engine-03-direct-call-run COMMAND $<TARGET_FILE:age_engine_03_direct_call_run_probe>)
 add_test(NAME age-engine-03-function-extent COMMAND $<TARGET_FILE:age_engine_03_function_extent_probe>)
+# Module 03 M1b standard C++ EH-frame AbiFacts scope (synthetic pure tier;
+# windows, prologue, opaque calls, handler-gap exclusion, return outputs).
+add_test(NAME age-engine-03-eh-frame-facts COMMAND $<TARGET_FILE:age_engine_03_eh_frame_facts_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 add_test(NAME age-engine-v1-leaf COMMAND $<TARGET_FILE:age_engine_v1_leaf_probe>)
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
@@ -1819,6 +1836,12 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # structural invariants; no .lst dependency and no fixed range/count.
     add_test(NAME age-engine-03-function-extent-real
              COMMAND $<TARGET_FILE:age_engine_03_function_extent_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}")
+    # Module 03 M1b standard C++ EH-frame AbiFacts scope on the real WinMain
+    # (0x4BA890 is a probe identity locator only): 03 extent normal ranges +
+    # 02 generic ABI inference; no fixed range/ret/handler EA assertions.
+    add_test(NAME age-engine-03-real-winmain-abi
+             COMMAND $<TARGET_FILE:age_engine_03_eh_frame_facts_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     # Module 02 S2 direct call/jmp root discovery (probe-only, linear decode).
     # Asset-gated like the other real-AGE probes; synthetic fixture coverage
