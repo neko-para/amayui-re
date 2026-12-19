@@ -29,6 +29,10 @@ namespace age::engine::codegen {
 struct CfgInsn {
     DecodedInsn insn;
     InsnFacts facts;
+    // R2 S2a: one classification payload. Empty for the frozen V1/V2/V3
+    // classifiers that only fill facts; the unified analyzer consumes this
+    // payload instead of re-classifying the instruction.
+    std::optional<InsnEffects> effects;
 };
 
 struct CfgBlock {

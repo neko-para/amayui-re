@@ -24,6 +24,7 @@
 #include "codegen/abi_facts.h"
 #include "codegen/call_facts.h"
 #include "codegen/cfg.h"
+#include "codegen/insn_effects.h"
 
 namespace age::engine::codegen {
 
@@ -175,38 +176,11 @@ bool validate_abi_shape(const abi::FunctionEntry& entry,
 // input; ABI inference consumes the resulting interface evidence separately.
 // ---------------------------------------------------------------------------
 
-// One register effect of an instruction. Gpr8 operands map to their parent
-// 32-bit GPR with a byte offset (0 = low 8 bits, 1 = high 8 bits) so the
-// analysis can track byte-granular definedness and parent-preserving writes.
-struct ValidatedRegEffect {
-    Gpr32 gpr = Gpr32::Eax;
-    u8 width_bits = 32;
-    u8 byte_offset = 0;
-    bool read = false;
-    bool write = false;
-};
-
-enum class ValidatedMemKind : u8 { StackArg, StackLocal, General };
-
-struct ValidatedMemAccess {
-    ValidatedMemKind kind = ValidatedMemKind::General;
-    u8 width_bits = 0;
-    bool has_base = false;
-    Gpr32 base = Gpr32::Eax;
-    bool has_index = false;
-    Gpr32 index = Gpr32::Eax;
-    u8 scale = 1;
-    std::int32_t disp = 0;
-    bool write = false;
-};
-
-struct ValidatedInsn {
+// Public compatibility wrapper: the decoded instruction plus the validated
+// union-classifier effects (InsnEffects, insn_effects.h). Existing callers keep
+// accessing validated.insn/role/structure/flags/regs/mem.
+struct ValidatedInsn : InsnEffects {
     DecodedInsn insn;
-    InsnRole role = InsnRole::Abort;
-    StructuralKind structure = StructuralKind::None;
-    FlagsFacts flags;
-    std::vector<ValidatedRegEffect> regs;
-    std::optional<ValidatedMemAccess> mem;
 };
 
 // One EBP-relative host-local slot fact (negative displacement from EBP).
@@ -360,40 +334,44 @@ struct FunctionAnalysis {
     std::vector<EhFactsExclusion> excluded_ranges;
 };
 
-// Shared instruction closed table over the decoded IR. Accepts the forms the
-// shared CFG emitter implements: standard EBP frame structure, callee-saved
-// EBX/ESI/EDI push/pop, 32-bit value ops, 8-bit mov and cmp/test, EBP-relative
-// locals and stack-argument reads, general read-only memory including indexed
-// addressing, CF/ZF/SF/OF flag facts, direct branches and multi-return. S2a
-// also accepts the call-cluster markers PushCallArg (push EAX/ECX/EDX or a
-// 32-bit non-relative immediate), CallDirect (direct rel32 call) and AddEspImm
-// (add esp,32-bit immediate); the function-level cluster rule lives in
-// analyze_function. Unsupported forms produce gen.op_unclassified/
-// gen.form_unsupported. No scope/ABI name/capability profile is consulted. On
-// false *out is untouched.
+// Canonical instruction compatibility wrapper over the union classifier
+// (shared table union the EH-frame facts table; no WinMain-only capability is
+// added). It fills the legacy default structural roles for standalone
+// callers (push ebp -> PushEbp, callee-saved push -> PushCalleeSaved, other
+// push -> PushCallArg, direct call -> CallDirect, add esp,imm -> AddEspImm);
+// it is NOT a second acceptance table. Unsupported forms produce
+// gen.op_unclassified/gen.form_unsupported/gen.esp_unsupported with form
+// gen_instruction. No scope/ABI name/capability profile is consulted. On false
+// *out is untouched.
 bool validate_instruction(const DecodedInsn& insn, ValidatedInsn* out,
                           Diagnostic* diagnostic, std::string module = {},
                           std::optional<guest_ea> fn_ea = std::nullopt);
 
-// Build the shared CFG and machine facts for `code` starting at function_ea.
-// No ABI is inferred here. S2a direct-call clusters are validated across the
-// function (adjacent push arguments in the same block, immediate cleanup
-// add esp) and recorded in facts.direct_calls; their CallDirect EAX definition
-// is the fixed I32/EAX assumption documented on FunctionFacts. On false *out
-// is untouched and *diagnostic filled.
-//
-// This legacy overload treats the whole code span as one contiguous NormalBody
-// range; its behavior and diagnostics are unchanged.
+// R2 S2a canonical analysis window options. No scope/strict/EA/name field:
+// normal_ranges non-empty is authoritative; otherwise the normal windows are
+// derived by subtracting non_normal_ranges (the caller's exclusions) from the
+// function hull. Windows are validated by the unified analyzer.
+struct FunctionAnalysisOptions {
+    std::span<const abi::CodeRange> normal_ranges;
+    std::span<const EhFactsExclusion> non_normal_ranges;
+};
+
+// Build the unified CFG and machine facts for `code` starting at function_ea.
+// One union classification per instruction (CfgInsn.effects), one dataflow,
+// one standard-EBP structure pass; no ABI is inferred here. On false *out is
+// untouched and *diagnostic filled.
+bool analyze_function(std::span<const u8> code, guest_ea function_ea,
+                      const FunctionAnalysisOptions& options,
+                      FunctionAnalysis* out, Diagnostic* diagnostic);
+
+// Compatibility overload treating the whole code span as one contiguous
+// NormalBody range (legacy diagnostics unchanged).
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                       FunctionAnalysis* out, Diagnostic* diagnostic);
 
-// Same analysis, but only instructions inside `normal_ranges` are decoded and
-// classified. `code` is the contiguous hull [function_ea, function_ea +
-// code.size()) covering every range; bytes between ranges are gap bytes and
-// are never decoded, classified, emitted or counted as normal returns. Range
-// contract failures (and all other failures) are analyze-phase diagnostics;
-// a range contract failure is gen.layout_mismatch with form
-// gen_function_range and no insn_ea.
+// Compatibility overload: only instructions inside `normal_ranges` are
+// decoded and classified. Range contract failures are analyze-phase
+// gen.layout_mismatch with form gen_function_range and no insn_ea.
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                       std::span<const abi::CodeRange> normal_ranges,
                       FunctionAnalysis* out, Diagnostic* diagnostic);

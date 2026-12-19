@@ -29,8 +29,10 @@
 #include "abi/function_table.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/module.h"
+#include "codegen/call_facts.h"
 #include "codegen/direct_call_codegen.h"
 #include "codegen/leaf_codegen.h"
+#include "codegen/validator.h"
 
 namespace {
 
@@ -53,6 +55,10 @@ using age::engine::abi::RangeRole;
 using age::engine::abi::Reg;
 using age::engine::abi::RegSet;
 using age::engine::abi::RetKind;
+using age::engine::codegen::CallArgFact;
+using age::engine::codegen::CallSiteFact;
+using age::engine::codegen::CallTargetKind;
+using age::engine::codegen::FunctionAnalysis;
 using age::engine::codegen::LeafCodegenResult;
 
 using Bytes = std::vector<u8>;
@@ -287,6 +293,54 @@ int main() {
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
+            // R2 S2a canonical call_sites cross-check: the same body is a
+            // direct call with 4 pushed slots (last push = args[0]), no
+            // cleanup (target is Callee/16), and no explicit non-call writes.
+            {
+                FunctionAnalysis analysis;
+                Diagnostic analyze_diagnostic;
+                const CodeRange range{kCallerEa,
+                                      kCallerEa +
+                                          static_cast<guest_ea>(body.size()),
+                                      1, RangeRole::NormalBody};
+                CHECK(age::engine::codegen::analyze_function(
+                    std::span<const u8>(body.data(), body.size()), kCallerEa,
+                    std::span<const CodeRange>(&range, 1), &analysis,
+                    &analyze_diagnostic));
+                CHECK(analysis.facts.exit_writes.mask() == 0);
+                CHECK(analysis.facts.return_defs ==
+                      RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
+                CHECK(analysis.facts.call_sites.size() == 1);
+                CHECK(analysis.facts.direct_calls.size() == 1);
+                if (analysis.facts.call_sites.size() == 1) {
+                    const CallSiteFact& site =
+                        analysis.facts.call_sites[0];
+                    CHECK(site.kind == CallTargetKind::Direct);
+                    CHECK(site.ea == kCallerEa + 23u);
+                    CHECK(site.target_ea == kTargetEa);
+                    CHECK(site.args.size() == 4);
+                    if (site.args.size() == 4) {
+                        CHECK(site.args[0].kind == CallArgFact::Kind::Imm32);
+                        CHECK(site.args[0].imm == 0x11111111u);
+                        CHECK(site.args[0].source_ea == kCallerEa + 18u);
+                        CHECK(site.args[0].stack_off == 0u);
+                        CHECK(site.args[1].imm == 0x22222222u);
+                        CHECK(site.args[1].stack_off == 4u);
+                        CHECK(site.args[2].imm == 0x33333333u);
+                        CHECK(site.args[2].stack_off == 8u);
+                        CHECK(site.args[3].imm == 0x44444444u);
+                        CHECK(site.args[3].stack_off == 12u);
+                    }
+                    CHECK(!site.has_cleanup);
+                    CHECK(site.fallthrough_ea == kCallerEa + 28u);
+                    CHECK(site.caller_saved_writes ==
+                          RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
+                }
+                if (analysis.facts.direct_calls.size() == 1) {
+                    CHECK(analysis.facts.direct_calls[0].args.size() == 4);
+                    CHECK(!analysis.facts.direct_calls[0].has_cleanup);
+                }
+            }
             LeafCodegenResult result;
             Diagnostic diagnostic;
             diagnostic.code = "UNTOUCHED";

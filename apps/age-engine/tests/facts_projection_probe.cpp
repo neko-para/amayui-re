@@ -449,15 +449,50 @@ void test_shared_analyzer_canonical_facts() {
     CHECK(facts.entry_live_in.mask() == 0);
     CHECK(facts.exit_writes ==
           RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
+    CHECK(facts.return_defs ==
+          RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
     // Body writes are not prologue setup writes.
     CHECK(facts.prologue_setup_writes.mask() == 0);
     CHECK(facts.lea_facts.empty());
     CHECK(facts.segment_accesses.empty());
-    // The shared S1a analyzer only records direct_calls; canonical call_sites
-    // stays empty (no legacy S2a assumption is written into it).
+    // This fixture has no call: canonical call_sites stays empty while
+    // direct_calls is derived from it (also empty).
     CHECK(facts.call_sites.empty());
-    // Return outputs are not produced by the shared S1a analyzer.
-    CHECK(facts.return_outputs.empty());
+    CHECK(facts.direct_calls.empty());
+    // R2 S2a: one normal return x six non-frame GPRs.
+    CHECK(facts.return_outputs.size() == 6);
+    if (facts.return_outputs.size() == 6) {
+        const ReturnOutputFact& eax = facts.return_outputs[0];
+        CHECK(eax.ret_ea == kEa + 0x1Bu);
+        CHECK(eax.reg == Reg::EAX);
+        CHECK(eax.source == ReturnSourceKind::Explicit);
+        CHECK(eax.source_ea == kEa + 6u);
+        CHECK(eax.fully_defined);
+        const ReturnOutputFact& ecx = facts.return_outputs[1];
+        CHECK(ecx.reg == Reg::ECX);
+        CHECK(ecx.source == ReturnSourceKind::Explicit);
+        // Last writer of ECX is the 8-bit mov cl,[ebp-5] at +0x14 (the
+        // earlier 32-bit mov ecx,[ebp-4] at +0x11 defines the other bytes).
+        CHECK(ecx.source_ea == kEa + 0x14u);
+        CHECK(ecx.fully_defined);
+        const ReturnOutputFact& edx = facts.return_outputs[2];
+        CHECK(edx.reg == Reg::EDX);
+        CHECK(edx.source == ReturnSourceKind::Explicit);
+        CHECK(edx.source_ea == kEa + 0x17u);
+        CHECK(edx.fully_defined);
+        const ReturnOutputFact& ebx = facts.return_outputs[3];
+        CHECK(ebx.reg == Reg::EBX);
+        CHECK(ebx.source == ReturnSourceKind::Incoming);
+        CHECK(!ebx.fully_defined);
+        const ReturnOutputFact& esi = facts.return_outputs[4];
+        CHECK(esi.reg == Reg::ESI);
+        CHECK(esi.source == ReturnSourceKind::Incoming);
+        CHECK(!esi.fully_defined);
+        const ReturnOutputFact& edi = facts.return_outputs[5];
+        CHECK(edi.reg == Reg::EDI);
+        CHECK(edi.source == ReturnSourceKind::Incoming);
+        CHECK(!edi.fully_defined);
+    }
     CHECK(facts.eh_region.has_eh_frame_prologue == false);
     CHECK(facts.eh_region.normal_code_windows == analysis.normal_ranges);
     CHECK(facts.eh_region.excluded_ranges.empty());
@@ -510,7 +545,9 @@ void test_shared_analyzer_canonical_facts() {
     CHECK(projected.stack_arg_reads == facts.stack_arg_reads);
     CHECK(projected.eh_region.normal_code_windows == analysis.normal_ranges);
     CHECK(projected.eh_region.has_eh_frame_prologue == false);
-    CHECK(projected.call_sites.empty());
+    CHECK(same_call_sites(projected.call_sites, facts.call_sites));
+    CHECK(same_return_outputs(projected.return_outputs,
+                              facts.return_outputs));
 
     // 02 generic inference succeeds on the projected shared EBP facts.
     GuestAbi abi;
@@ -550,6 +587,57 @@ void test_shared_analyzer_canonical_facts() {
     multi_entry.ea = kEa;
     multi_entry.ranges = ranges;
     CHECK(analysis_matches_entry(multi, multi_entry));
+}
+
+void test_shared_call_sites_projection() {
+    constexpr guest_ea kEa = 0x70005800u;
+    // push ebp; mov ebp,esp; mov eax,[ebp+8]; push eax; call next;
+    // add esp,4; pop ebp; ret
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    CHECK(age::engine::codegen::analyze_function(
+        code_of({0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x50, 0xE8, 0x00, 0x00,
+                 0x00, 0x00, 0x83, 0xC4, 0x04, 0x5D, 0xC3}),
+        kEa, &analysis, &diagnostic));
+    const FunctionFacts& facts = analysis.facts;
+    CHECK(facts.call_sites.size() == 1);
+    if (facts.call_sites.size() == 1) {
+        const CallSiteFact& site = facts.call_sites[0];
+        CHECK(site.ea == kEa + 7u);
+        CHECK(site.kind == CallTargetKind::Direct);
+        CHECK(site.target_ea == kEa + 0x0Cu);
+        CHECK(site.args.size() == 1);
+        if (site.args.size() == 1) {
+            CHECK(site.args[0].kind == CallArgFact::Kind::Gpr);
+            CHECK(site.args[0].gpr == Gpr32::Eax);
+            CHECK(site.args[0].source_ea == kEa + 6u);
+            CHECK(site.args[0].stack_off == 0u);
+        }
+        CHECK(site.has_cleanup);
+        CHECK(site.cleanup_ea == kEa + 0x0Cu);
+        CHECK(site.cleanup_bytes == 4u);
+        CHECK(site.fallthrough_ea == kEa + 0x0Cu);
+        CHECK(site.caller_saved_writes ==
+              RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
+    }
+    CHECK(facts.direct_calls.size() == 1);
+    if (facts.direct_calls.size() == 1) {
+        CHECK(facts.direct_calls[0].call_ea == kEa + 7u);
+        CHECK(facts.direct_calls[0].args.size() == 1);
+    }
+    // Explicit body write remains in exit_writes; call clobber contributes
+    // only to return_defs.
+    CHECK(facts.exit_writes == RegSet::of(Reg::EAX));
+    CHECK(facts.return_defs ==
+          RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
+    CHECK(facts.entry_live_in.mask() == 0);
+
+    const AbiFacts projected = abi_facts_from_analysis(analysis);
+    CHECK(same_call_sites(projected.call_sites, facts.call_sites));
+    CHECK(same_return_outputs(projected.return_outputs,
+                              facts.return_outputs));
+    CHECK(projected.exit_writes == facts.exit_writes);
+    CHECK(projected.return_outputs.size() == 6);
 }
 
 void test_synthetic_eh_projection_and_inference() {
@@ -636,10 +724,11 @@ void test_failure_atomicity_and_window_contract() {
           before.facts.frame_accesses.size());
     CHECK(sentinel.cfg.insns.size() == before_insns);
 
-    // Instruction failure (unsupported indirect call) leaves *out untouched.
+    // Instruction failure (leave is outside the union table) leaves *out
+    // untouched. (R2 S2a: indirect call eax is accepted by the union table.)
     Diagnostic diagnostic2;
     CHECK(!age::engine::codegen::analyze_function(
-        code_of({0x55, 0x8B, 0xEC, 0xFF, 0xD0, 0x5D, 0xC3}), 0x70007000u,
+        code_of({0x55, 0x8B, 0xEC, 0xC9, 0x5D, 0xC3}), 0x70007000u,
         &sentinel, &diagnostic2));
     CHECK(!diagnostic2.code.empty());
     CHECK(sentinel.function_ea == before.function_ea);
@@ -795,6 +884,7 @@ void test_frame_access_bridge() {
 int main() {
     test_projection_field_by_field();
     test_shared_analyzer_canonical_facts();
+    test_shared_call_sites_projection();
     test_synthetic_eh_projection_and_inference();
     test_failure_atomicity_and_window_contract();
     test_frame_access_bridge();

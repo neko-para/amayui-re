@@ -854,6 +854,20 @@ set_target_properties(age_engine_03_generation_validation_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 03 R2 S2a unified analyzer probe: union instruction classifier
+# acceptance/rejection matrix, single classification payload, standard EBP
+# unified dataflow (explicit exit_writes, must-defined return_defs/outputs,
+# call_sites all kinds, EBP-relative frame_accesses/lea_facts, prologue local
+# seed, CFG join must-defined, body fs0 fail-closed, options windows). Pure
+# synthetic fixtures; no AGE asset. Links age_engine_gen.
+add_executable(age_engine_03_unified_analyzer_probe
+    tests/unified_analyzer_probe.cpp
+)
+target_link_libraries(age_engine_03_unified_analyzer_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_unified_analyzer_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 12 V1 probe-only generation pipeline (design 12 §3.1/§3.4.3,
 # §5; plan §2.3/§3 B1). SYNTHETIC probe fixture (not AGE.EXE; no real AGE
 # bytes/pin/function discovery). Build-time generator executable: in-memory
@@ -1942,6 +1956,8 @@ add_test(NAME age-engine-03-eh-frame-facts COMMAND $<TARGET_FILE:age_engine_03_e
 add_test(NAME age-engine-03-facts-projection COMMAND $<TARGET_FILE:age_engine_03_facts_projection_probe>)
 # Module 03 R2 S1b shared generation-input validation (synthetic pure tier).
 add_test(NAME age-engine-03-generation-validation COMMAND $<TARGET_FILE:age_engine_03_generation_validation_probe>)
+# Module 03 R2 S2a unified analyzer (synthetic pure tier).
+add_test(NAME age-engine-03-unified-analyzer COMMAND $<TARGET_FILE:age_engine_03_unified_analyzer_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 add_test(NAME age-engine-v1-leaf COMMAND $<TARGET_FILE:age_engine_v1_leaf_probe>)
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic

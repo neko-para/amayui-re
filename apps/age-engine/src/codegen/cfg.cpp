@@ -220,6 +220,7 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
             CfgInsn entry;
             entry.insn = insn;
             entry.facts = *classified.facts;
+            entry.effects = classified.effects;
             result.insns.push_back(std::move(entry));
             offset += insn.length;
         }

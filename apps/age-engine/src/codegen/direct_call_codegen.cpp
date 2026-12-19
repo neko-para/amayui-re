@@ -433,6 +433,143 @@ bool generate_direct_call_function(
         return false;
     }
 
+    // R2 S2a legacy T0 adapter precheck (legacy-only; removed with the adapter
+    // in R4b). The unified analyzer accepts the union of the shared table and
+    // the EH-frame facts table; the T0 emitter only supports the old shared
+    // subset. This filter consumes the already-classified facts/call_sites
+    // (never re-decodes or re-parses) and fails closed with the legacy
+    // gen.form_unsupported / instruction EA.
+    {
+        auto reject_insn = [&](const ValidatedInsn& validated,
+                               const char* form, std::string why) {
+            return fail(
+                diagnostic,
+                make_diag(kDiagCodeFormUnsupported, form, std::move(why),
+                          entry.ea, validated.insn.ea,
+                          validated.insn.mnemonic.empty()
+                              ? std::nullopt
+                              : std::optional<std::string>(
+                                    validated.insn.mnemonic)));
+        };
+        for (const CallSiteFact& site : analysis.facts.call_sites) {
+            if (site.kind != CallTargetKind::Direct) {
+                return fail(
+                    diagnostic,
+                    make_diag(kDiagCodeFormUnsupported,
+                              "direct_call_structure",
+                              "indirect call target is outside the T0 "
+                              "direct-call adapter table",
+                              entry.ea, site.ea, std::string("call")));
+            }
+        }
+        std::vector<guest_ea> consumed_push_eas;
+        for (const CallSiteFact& site : analysis.facts.call_sites) {
+            for (const CallArgFact& arg : site.args) {
+                consumed_push_eas.push_back(arg.source_ea);
+            }
+        }
+        std::vector<guest_ea> restore_eas;
+        for (const SavedRestored& saved : analysis.facts.saved_restored) {
+            for (guest_ea ea : saved.restore_eas) {
+                restore_eas.push_back(ea);
+            }
+        }
+        for (const ValidatedInsn& validated : analysis.insns) {
+            const InsnEffects& eff = validated;
+            if (eff.is_lea) {
+                return reject_insn(validated, "direct_call_structure",
+                                   "lea is outside the T0 direct-call "
+                                   "adapter table");
+            }
+            if (eff.is_fs0) {
+                return reject_insn(validated, "direct_call_structure",
+                                   "fs:[0] is outside the T0 direct-call "
+                                   "adapter table");
+            }
+            if (eff.is_16bit_test) {
+                return reject_insn(validated, "direct_call_structure",
+                                   "16-bit test is outside the T0 direct-call "
+                                   "adapter table");
+            }
+            if (eff.is_xor_ebp) {
+                return reject_insn(validated, "direct_call_structure",
+                                   "GS-cookie xor is outside the T0 "
+                                   "direct-call adapter table");
+            }
+            if (eff.is_mov_reg_esp) {
+                return reject_insn(validated, "direct_call_structure",
+                                   "mov r32,esp is outside the T0 direct-call "
+                                   "adapter table");
+            }
+            if (eff.is_mov_mem_ebp_esp) {
+                return reject_insn(validated, "direct_call_structure",
+                                   "mov [mem],esp is outside the T0 direct-call "
+                                   "adapter table");
+            }
+            if (eff.mem.has_value()) {
+                const ValidatedMemAccess& mem = *eff.mem;
+                if (mem.read && mem.write) {
+                    return reject_insn(validated, "direct_call_structure",
+                                       "read-modify-write memory is outside "
+                                       "the T0 direct-call adapter table");
+                }
+                if (mem.write) {
+                    if (mem.kind != ValidatedMemKind::StackLocal) {
+                        return reject_insn(validated, "direct_call_structure",
+                                           "non-local memory write is outside "
+                                           "the T0 direct-call adapter table");
+                    }
+                } else if (mem.kind == ValidatedMemKind::FrameIndexed ||
+                           mem.kind == ValidatedMemKind::FrameOther ||
+                           mem.kind == ValidatedMemKind::Absolute) {
+                    return reject_insn(validated, "direct_call_structure",
+                                       "EBP-indexed/frame-other/absolute memory "
+                                       "is outside the T0 direct-call adapter "
+                                       "table");
+                }
+            }
+            if (eff.is_push && eff.structure == StructuralKind::PushCallArg) {
+                bool consumed = false;
+                for (guest_ea ea : consumed_push_eas) {
+                    if (ea == validated.insn.ea) {
+                        consumed = true;
+                        break;
+                    }
+                }
+                if (!consumed) {
+                    return reject_insn(validated, "direct_call_structure",
+                                       "body push is not part of an adjacent "
+                                       "direct-call argument cluster");
+                }
+            }
+            if (eff.is_pop &&
+                eff.structure != StructuralKind::PopEbp) {
+                bool restore = eff.structure ==
+                               StructuralKind::PopCalleeSaved;
+                if (restore) {
+                    bool found = false;
+                    for (guest_ea ea : restore_eas) {
+                        if (ea == validated.insn.ea) {
+                            found = true;
+                            break;
+                        }
+                    }
+                    restore = found;
+                }
+                if (!restore) {
+                    return reject_insn(validated, "direct_call_structure",
+                                       "value pop is outside the T0 "
+                                       "direct-call adapter table");
+                }
+            }
+            if (eff.is_add_esp_imm &&
+                eff.structure != StructuralKind::AddEspImm) {
+                return reject_insn(validated, "direct_call_structure",
+                                   "add esp,imm is not a direct-call cleanup");
+            }
+        }
+    }
+
     // Resolve every direct call against an exact FunctionTable entry and build
     // the CfgCallEmit plan. The target ABI is read strictly from the per-entry
     // target->abi (never from a canonical/cached shape).
@@ -624,7 +761,17 @@ bool generate_direct_call_function(
     validation.whole.require_exit_writes_contain_eax = true;
     validation.whole.require_stack_arg_reads_map_to_abi_params = true;
     validation.require_return_defs_contain_eax = true;
-    validation.exit_writes_view = nullptr;
+    // Legacy T0 narrow write view: canonical explicit non-call exit_writes plus
+    // EAX when there is any direct call site (the fixed I32/EAX assumption).
+    // Caller-saved clobber ECX/EDX stay out of this ABI evidence view.
+    abi::RegSet legacy_exit_writes = analysis.facts.exit_writes;
+    for (const CallSiteFact& site : analysis.facts.call_sites) {
+        if (site.kind == CallTargetKind::Direct) {
+            legacy_exit_writes.add(age::engine::abi::Reg::EAX);
+            break;
+        }
+    }
+    validation.exit_writes_view = &legacy_exit_writes;
     validation.enforce_gpr_definedness = true;
     validation.allowed_entry_live_in =
         caller_register_parameter_regs(entry.abi);

@@ -562,6 +562,41 @@ int main() {
         expect_failure(entry, body, 0x70001000u, main_table, no_special,
                        "gen.form_unsupported", 0x70001003u, "call eax");
     }
+    // --- Negative: R2 S2a union-only forms rejected by the legacy T0 precheck
+    {
+        const auto expect_t0_reject = [&](const Bytes& body, guest_ea at,
+                                          const char* label) {
+            const FunctionEntry entry = with_range(*caller_entry, body.size());
+            expect_failure(entry, body, 0x70001000u, main_table, no_special,
+                           "gen.form_unsupported", at, label);
+        };
+        expect_t0_reject({0x55, 0x8B, 0xEC, 0x8D, 0x45, 0xFC, 0x5D, 0xC3},
+                         0x70001003u, "T0 lea");
+        expect_t0_reject({0x55, 0x8B, 0xEC, 0x89, 0x01, 0x5D, 0xC3},
+                         0x70001003u, "T0 general memory write");
+        expect_t0_reject({0x55, 0x8B, 0xEC, 0x8B, 0x05, 0x78, 0x56, 0x34,
+                          0x12, 0x5D, 0xC3},
+                         0x70001003u, "T0 absolute memory read");
+        expect_t0_reject({0x55, 0x8B, 0xEC, 0x88, 0x44, 0x8D, 0xF0, 0x5D,
+                          0xC3},
+                         0x70001003u, "T0 EBP-indexed memory");
+        expect_t0_reject({0x55, 0x8B, 0xEC, 0x83, 0x45, 0xFC, 0x01, 0x5D,
+                          0xC3},
+                         0x70001003u, "T0 local RMW");
+        expect_t0_reject({0x55, 0x8B, 0xEC, 0x66, 0x85, 0xC0, 0x5D, 0xC3},
+                         0x70001003u, "T0 16-bit test");
+        expect_t0_reject({0x55, 0x8B, 0xEC, 0x50, 0x5D, 0xC3},
+                         0x70001003u, "T0 non-cluster push");
+        expect_t0_reject({0x55, 0x8B, 0xEC, 0x83, 0xC4, 0x08, 0x5D, 0xC3},
+                         0x70001003u, "T0 non-cluster add esp");
+        expect_t0_reject({0x55, 0x8B, 0xEC, 0x58, 0x5D, 0xC3},
+                         0x70001003u, "T0 value pop");
+        expect_t0_reject({0x55, 0x8B, 0xEC, 0x8B, 0xC4, 0x5D, 0xC3},
+                         0x70001003u, "T0 mov r32,esp");
+        expect_t0_reject({0x55, 0x8B, 0xEC, 0x64, 0x8B, 0x05, 0x00, 0x00,
+                          0x00, 0x00, 0x5D, 0xC3},
+                         0x70001003u, "T0 body fs:[0]");
+    }
     // --- Negative: push memory operand is not a call argument ---------------
     {
         const Bytes body = {0x55, 0x8B, 0xEC, 0xFF, 0x75, 0x08, 0x5D, 0xC3};
