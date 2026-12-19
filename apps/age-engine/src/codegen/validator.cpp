@@ -1349,6 +1349,11 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                    diagnostic)) {
         return false;
     }
+    // R2 S1a identity/windows: only the actual analyzed normal window is
+    // stored (the shared analyzer has no exclusion input). The result is
+    // local, so a later failure leaves *out untouched.
+    result.function_ea = function_ea;
+    result.normal_ranges.assign(normal_ranges.begin(), normal_ranges.end());
 
     result.insns.reserve(result.cfg.insns.size());
     for (const CfgInsn& entry : result.cfg.insns) {
@@ -1909,6 +1914,10 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     facts.direct_calls = std::move(direct_calls);
     facts.stack_base_model = StackBaseModel::EbpFrame;
     facts.frame_unknown = false;
+    // Canonical windows mirror (the projection uses FunctionAnalysis windows;
+    // the shared analyzer has no EH exclusions).
+    facts.eh_region.normal_code_windows = result.normal_ranges;
+    facts.eh_region.excluded_ranges = result.excluded_ranges;
 
     for (const ValidatedInsn& validated : result.insns) {
         if (validated.structure == StructuralKind::PushCalleeSaved) {
@@ -1967,6 +1976,29 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                     read.scale = validated.mem->scale;
                 }
                 facts.memory_reads.push_back(read);
+            }
+            // Canonical EBP-relative frame access facts. The shared table only
+            // accepts fixed EBP locals/stack arguments (no index, no ESP
+            // relative forms), so these are always Fixed; index/dynamic forms
+            // are never folded into a fixed slot.
+            if (validated.mem->kind == ValidatedMemKind::StackLocal ||
+                validated.mem->kind == ValidatedMemKind::StackArg) {
+                FrameAccessFact access;
+                access.source_ea = validated.insn.ea;
+                access.kind = validated.mem->write
+                                  ? FrameAccessKind::Write
+                                  : FrameAccessKind::Read;
+                access.base = abi::Reg::EBP;
+                access.disp = validated.mem->disp;
+                access.has_index = false;
+                access.scale = 1;
+                access.width_bits = validated.mem->width_bits;
+                access.resolution = FrameAccessResolution::Fixed;
+                access.dynamic_address = false;
+                access.fail_closed = false;
+                access.stack_arg =
+                    validated.mem->kind == ValidatedMemKind::StackArg;
+                facts.frame_accesses.push_back(std::move(access));
             }
         }
         facts.flags_read |= validated.flags.read;

@@ -185,6 +185,12 @@ enum class AbiFactsScope : u8 {
     // not infer an ABI, build a FunctionEntry or emit code. It is NOT a
     // general EH lowering scope and has no 05 FramePlan or 06 EhEmitPlan.
     EhFrameCfgFacts,
+    // Projection provenance only (03 R2 S1a): the canonical FunctionFacts
+    // produced by the unified shared analyze_function path and projected by
+    // abi_facts_from_analysis. Consumers that use the generic 02 adapter do
+    // not dispatch on scope; the older V1/V2/V3/EH legacy wrappers keep their
+    // own provenance checks.
+    UnifiedFunction,
 };
 
 // Frame model facts. V1 only produces NoStackAccess/Unknown; V2 produces
@@ -322,12 +328,39 @@ struct BranchFact {
 // ABI/call semantics are inferred here.
 enum class CallTargetKind : u8 { Direct = 0, Register, Memory };
 
+// One known call argument slot (03 R2 canonical call_sites schema). `kind`
+// is the existing push-cluster source vocabulary; later slices may append
+// kinds without changing the existing values. `source_ea` is the push
+// instruction EA, `width_bits` is the guest stack-slot width, and
+// `stack_off` is relative to callee arg0 (the last push is 0); `args` is in
+// guest stack order.
+struct CallArgFact {
+    enum class Kind : u8 { Gpr, Imm32 };
+    Kind kind = Kind::Gpr;
+    Gpr32 gpr = Gpr32::Eax;
+    u32 imm = 0;
+    guest_ea source_ea = 0;
+    u8 width_bits = 32;
+    u32 stack_off = 0;
+};
+
+struct CallReturnUseFact {
+    abi::Reg reg = abi::Reg::NONE;
+    guest_ea use_ea = 0;
+};
+
 // One opaque call site, in instruction order. `caller_saved_writes` is the
 // conservative x86 baseline clobber set {EAX,ECX,EDX}; it never contains
 // EBX/ESI/EDI/EBP/ESP and is NOT part of exit_writes. `target_has_base` /
 // `target_base` / `target_has_index` / `target_index` / `target_scale` /
 // `target_disp` describe a Memory target; target_disp is the signed 32-bit
 // displacement (the u32-normalized absolute EA when there is no base/index).
+//
+// R2 S1a appends the unified call-site fields consumed by the R3 resolver:
+// args in guest stack order (direct/register/memory sites share the adjacent
+// body-push cluster rule), immediate cleanup after the call, the fallthrough
+// instruction EA, an EH-funclet marker, and a return-consumption placeholder
+// (empty / not analyzed by default; nothing is invented here).
 struct CallSiteFact {
     guest_ea ea = 0;
     CallTargetKind kind = CallTargetKind::Direct;
@@ -340,6 +373,86 @@ struct CallSiteFact {
     u8 target_scale = 1;
     std::int32_t target_disp = 0;
     abi::RegSet caller_saved_writes;
+
+    std::vector<CallArgFact> args;
+    bool has_cleanup = false;
+    guest_ea cleanup_ea = 0;
+    u32 cleanup_bytes = 0;
+    guest_ea fallthrough_ea = 0;
+    bool in_eh_funclet = false;
+    std::vector<CallReturnUseFact> return_consumed;
+    bool return_consumption_analyzed = false;
+};
+
+// ---------------------------------------------------------------------------
+// Canonical frame/LEA/segment access facts (03 R2 S1a; design M2).
+//
+// These are the single canonical declarations for 03 facts. The 05
+// threads::FrameAccessFact type in threads/frame_plan.h is a distinct fixed
+// 05 input type (no index/scale/dynamic fields); frame_access_bridge converts
+// Fixed/ProvenEnvelope facts to that type and reports unresolved facts
+// explicitly.
+// ---------------------------------------------------------------------------
+
+enum class FrameAccessKind : u8 {
+    Read,             // read [base+disp, +width)
+    Write,            // write
+    ReadModifyWrite,  // read-modify-write
+    AddressFormed,    // lea/take-address; no memory access but address formed
+    EspCapture,       // mov [ebp+disp], esp; disp is the slot
+    EspRelative,      // [esp+...] access; fail-closed in the 05 contract
+};
+
+enum class FrameAccessResolution : u8 {
+    Fixed = 0,         // exact fixed EBP-relative access
+    ProvenEnvelope,    // index/dynamic access with a proven envelope
+    DynamicUnresolved, // index/dynamic access without a proven envelope
+};
+
+struct FrameAccessFact {
+    guest_ea source_ea = 0;          // source instruction EA
+    FrameAccessKind kind = FrameAccessKind::Read;
+    abi::Reg base = abi::Reg::EBP;   // this vector is EBP-based
+    std::int32_t disp = 0;           // static displacement
+    bool has_index = false;
+    abi::Reg index = abi::Reg::NONE;
+    u8 scale = 1;
+    u8 width_bits = 0;               // 8/32; LEA address width is 32
+    FrameAccessResolution resolution = FrameAccessResolution::Fixed;
+    bool dynamic_address = false;    // index or unresolved ESP driven
+    bool fail_closed = false;        // DynamicUnresolved/EspRelative/unproven
+    bool has_envelope = false;       // valid for ProvenEnvelope
+    std::int32_t envelope_low_disp = 0;
+    u32 envelope_span_bytes = 0;
+    bool esp_value_known = false;    // EspCapture
+    std::int32_t esp_value_disp = 0;
+    bool stack_arg = false;          // no-index 4-byte-aligned disp >= 8
+};
+
+struct LeaFact {
+    guest_ea site_ea = 0;
+    abi::Reg dst = abi::Reg::NONE;
+    bool has_base = false;
+    abi::Reg base = abi::Reg::NONE;
+    bool has_index = false;
+    abi::Reg index = abi::Reg::NONE;
+    u8 scale = 1;
+    std::int32_t disp = 0;
+    bool ebp_relative = false;
+    bool stack_arg = false;
+    std::int32_t ebp_disp = 0;
+};
+
+struct SegmentAccessFact {
+    enum class Segment : u8 { Fs, Gs, Other };
+    enum class Access : u8 { Read, Write };
+    guest_ea site_ea = 0;
+    Segment segment = Segment::Fs;
+    Access access = Access::Read;
+    u32 offset = 0;
+    u8 width_bits = 0;
+    abi::Reg reg = abi::Reg::NONE;
+    bool eh_node = false;
 };
 
 // EBP-relative LEA address-taking fact, grouped by (disp,index,scale,stack_arg).

@@ -261,12 +261,43 @@ struct FunctionFacts {
     FlagsMask flags_read = 0;
     FlagsMask flags_written = 0;
     FlagsMask flags_undefined = 0;
+
+    // -----------------------------------------------------------------------
+    // R2 S1a canonical facts. Appended after the legacy fields so existing
+    // code keeps compiling; the old fields above keep their meaning (in
+    // particular exit_writes/return_defs semantics are unchanged in S1a).
+    // -----------------------------------------------------------------------
+    // Unified call-site vocabulary. The shared S1a analyzer still records only
+    // the legacy direct_calls cluster facts and leaves this empty; direct_calls
+    // must not be read as this canonical field.
+    std::vector<CallSiteFact> call_sites;
+    std::vector<FrameLocalAlias> frame_local_aliases;
+    std::vector<ReturnOutputFact> return_outputs;
+    EhRegionFacts eh_region;
+    // Canonical EBP-relative frame access facts (fixed shared accesses in S1a;
+    // index/dynamic forms are recorded as DynamicUnresolved/fail_closed by the
+    // analyzer when they are accepted in a later slice, never folded away).
+    std::vector<FrameAccessFact> frame_accesses;
+    std::vector<LeaFact> lea_facts;
+    std::vector<SegmentAccessFact> segment_accesses;
+    // Non-frame GPRs written by frame/EH/GS/node setup (not body writes).
+    // Used only by the generation-side codegen_writes derivation; not ABI
+    // evidence. The shared S1a standard EBP frame has no such non-frame setup
+    // writes, so it stays empty.
+    abi::RegSet prologue_setup_writes;
 };
 
 struct FunctionAnalysis {
     Cfg cfg;
     std::vector<ValidatedInsn> insns;
     FunctionFacts facts;
+    // R2 S1a identity/windows (H2). On success function_ea is the analyzed
+    // entry and normal_ranges is the actual decoded normal window; on failure
+    // *out is untouched. excluded_ranges is the normalized exclusion window
+    // (empty for the shared analyzer, which has no exclusion input).
+    guest_ea function_ea = 0;
+    std::vector<abi::CodeRange> normal_ranges;
+    std::vector<EhFactsExclusion> excluded_ranges;
 };
 
 // Shared instruction closed table over the decoded IR. Accepts the forms the
