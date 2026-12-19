@@ -1192,6 +1192,34 @@ int main() {
                                    "covering FramePlan reaches validation");
                 }
 
+                // A covering FramePlan only satisfies the plan gate; it does
+                // not make LEA emittable. With a matching ABI the generic
+                // emitter-support predicate still fails closed at the LEA.
+                {
+                    const GuestAbi correct_writes_abi =
+                        make_abi(0, kEax, CleanupOwner::Caller, 0);
+                    FunctionTable correct_table;
+                    CHECK(insert_entry(correct_table, kEa, code.size(),
+                                       correct_writes_abi));
+                    const FunctionEntry* correct_entry =
+                        correct_table.find_by_ea(kEa);
+                    CHECK(correct_entry != nullptr);
+                    if (correct_entry != nullptr) {
+                        FunctionAnalysis correct_analysis;
+                        Diagnostic correct_diag;
+                        CHECK(analyze_entry(*correct_entry, code,
+                                            &correct_analysis, &correct_diag));
+                        GenerateInputs correct_inputs;
+                        correct_inputs.frame_plan = &covering;
+                        correct_inputs.validation = validation;
+                        expect_failure(*correct_entry, correct_analysis,
+                                       correct_inputs, "gen.form_unsupported",
+                                       "function_emit", kEa + 0x03u,
+                                       "covering FramePlan does not make LEA "
+                                       "emittable");
+                    }
+                }
+
                 // No FramePlan is required for a standard fixed-EBP function;
                 // an extra plan with mismatching identity is not consumed.
                 constexpr guest_ea kStdEa = 0x70008200u;
@@ -1221,6 +1249,40 @@ int main() {
                                             extra_inputs, &out, &diagnostic));
                     CHECK(diagnostic_is_sentinel(diagnostic));
                 }
+            }
+        }
+        // R4a-3: a covering FramePlan for an ESP capture only satisfies the
+        // plan gate; the current emitter has no guest-ESP value local, so the
+        // generic support predicate fails closed at mov [mem],esp.
+        {
+            constexpr guest_ea kEa = 0x70008300u;
+            const Bytes code = {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x89,
+                                0x65, 0xFC, 0x5D, 0xC3};
+            const GuestAbi abi = make_abi(1, kEax, CleanupOwner::Caller, 0);
+            FunctionTable table;
+            CHECK(insert_entry(table, kEa, code.size(), abi));
+            const FunctionEntry* entry = table.find_by_ea(kEa);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                FunctionAnalysis analysis;
+                Diagnostic analyze_diag;
+                CHECK(analyze_entry(*entry, code, &analysis, &analyze_diag));
+                FramePlan esp_plan = make_frame_plan(kEa);
+                FrameSlot slot;
+                slot.ebp_disp = -4;
+                slot.size_bytes = 4;
+                slot.kind = FrameSlotKind::Materialized;
+                slot.purpose = FrameSlotPurpose::EspCapture;
+                esp_plan.materialized.push_back(slot);
+                GenerationValidationInputs validation;
+                GenerateInputs inputs;
+                inputs.frame_plan = &esp_plan;
+                inputs.validation = validation;
+                expect_failure(*entry, analysis, inputs,
+                               "gen.form_unsupported", "function_emit",
+                               kEa + 0x06u,
+                               "covering FramePlan does not make guest ESP "
+                               "capture emittable");
             }
         }
         // EhEmitPlan: minimal EH/GS/node/FS analysis requires a plan; missing
@@ -1417,6 +1479,116 @@ int main() {
         }
     }
 
+    // --- R4a-3 generic caller ABI support contract --------------------------
+    {
+        const Bytes body = {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x5D, 0xC3};
+        const auto check_caller_failure =
+            [&](const GuestAbi& abi, const char* code, const char* form,
+                const char* label) {
+                constexpr guest_ea kEa = 0x7000A000u;
+                FunctionTable table;
+                CHECK(insert_entry(table, kEa, body.size(), abi));
+                const FunctionEntry* entry = table.find_by_ea(kEa);
+                CHECK(entry != nullptr);
+                if (entry != nullptr) {
+                    FunctionAnalysis analysis;
+                    Diagnostic analyze_diag;
+                    CHECK(analyze_entry(*entry, body, &analysis,
+                                        &analyze_diag));
+                    GenerationValidationInputs validation;
+                    GenerateInputs inputs = make_inputs(
+                        std::span<const CallEmitPlan>(), validation);
+                    expect_failure(*entry, analysis, inputs, code, form,
+                                   std::nullopt, label);
+                }
+            };
+        {
+            GuestAbi this_param = make_abi(1, kEax, CleanupOwner::Caller, 0);
+            this_param.params[0].is_this = true;
+            check_caller_failure(this_param, "gen.abi_missing", "function_abi",
+                                 "caller this parameter");
+        }
+        {
+            GuestAbi unknown_owner = make_abi(1, kEax, CleanupOwner::Caller, 0);
+            unknown_owner.cleanup.owner = CleanupOwner::Unknown;
+            check_caller_failure(unknown_owner, "gen.abi_missing",
+                                 "function_abi", "caller cleanup owner Unknown");
+        }
+        {
+            GuestAbi not_unique = make_abi(1, kEax, CleanupOwner::Caller, 0);
+            not_unique.cleanup.unique_ret = false;
+            check_caller_failure(not_unique, "gen.abi_missing", "function_abi",
+                                 "caller unique_ret false");
+        }
+        {
+            GuestAbi two_returns = make_abi(1, kEax, CleanupOwner::Caller, 0);
+            two_returns.cleanup.normal_ret_count = 2;
+            check_caller_failure(two_returns, "gen.abi_missing", "function_abi",
+                                 "caller normal_ret_count 2");
+        }
+        {
+            GuestAbi overlap = make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
+            overlap.params[1].loc.stack_off = 0;
+            check_caller_failure(overlap, "gen.layout_mismatch",
+                                 "function_stack_arg",
+                                 "caller stack_off overlap");
+        }
+        {
+            GuestAbi unaligned = make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
+            unaligned.params[1].loc.stack_off = 2;
+            check_caller_failure(unaligned, "gen.layout_mismatch",
+                                 "function_stack_arg",
+                                 "caller stack_off unaligned");
+        }
+        {
+            GuestAbi ret_imm = make_abi(1, kEax, CleanupOwner::Caller, 8);
+            check_caller_failure(ret_imm, "gen.layout_mismatch",
+                                 "function_ret_imm",
+                                 "caller ret_imm disagrees with Caller cleanup");
+        }
+    }
+
+    // --- R4a-3 generic emitter-support predicate in generate_function -------
+    {
+        const auto check_support_failure =
+            [&](const Bytes& code, const char* form, guest_ea insn,
+                const char* label) {
+                constexpr guest_ea kEa = 0x7000B000u;
+                const GuestAbi abi =
+                    make_abi(1, kEax, CleanupOwner::Caller, 0);
+                FunctionTable table;
+                CHECK(insert_entry(table, kEa, code.size(), abi));
+                const FunctionEntry* entry = table.find_by_ea(kEa);
+                CHECK(entry != nullptr);
+                if (entry != nullptr) {
+                    FunctionAnalysis analysis;
+                    Diagnostic analyze_diag;
+                    CHECK(analyze_entry(*entry, code, &analysis,
+                                        &analyze_diag));
+                    GenerationValidationInputs validation;
+                    GenerateInputs inputs = make_inputs(
+                        std::span<const CallEmitPlan>(), validation);
+                    expect_failure(*entry, analysis, inputs,
+                                   "gen.form_unsupported", form, insn, label);
+                }
+            };
+        check_support_failure(
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x66, 0x85, 0xC0, 0x5D, 0xC3},
+            "function_emit", 0x7000B006u, "16-bit test support predicate");
+        check_support_failure(
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x50, 0x5D, 0xC3},
+            "function_structure", 0x7000B006u,
+            "non-cluster body push support predicate");
+        check_support_failure(
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0xC4, 0x5D, 0xC3},
+            "function_emit", 0x7000B006u,
+            "mov r32,esp support predicate");
+        check_support_failure(
+            {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x31, 0xE8, 0x5D, 0xC3},
+            "function_emit", 0x7000B006u,
+            "xor r32,ebp support predicate");
+    }
+
     // --- out == nullptr and legacy adapter out-null compatibility ----------
     {
         FunctionTable table;
@@ -1571,9 +1743,9 @@ int main() {
                       CallResolutionError::Kind::TargetAbiMissing);
             }
         }
-        // Positive: writes != {EAX} is a legacy T0 closed-table constraint,
-        // not a generic target ABI shape constraint; default constraints
-        // accept it while T0 constraints still reject it.
+        // Negative: target writes beyond exactly {EAX} (hidden ECX output) are
+        // rejected under generic default constraints too; the T0 exact-{EAX}
+        // switch is now equivalent, not the only gate.
         {
             const GuestAbi writes_ecx =
                 make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
@@ -1589,10 +1761,11 @@ int main() {
                                                    writes_table};
                 std::vector<CallEmitPlan> generic_plans;
                 CallResolutionError generic_error;
-                CHECK(age::engine::codegen::resolve_call_plans(
+                CHECK(!age::engine::codegen::resolve_call_plans(
                     writes_inputs, defaults, &generic_plans, &generic_error));
-                CHECK(generic_error.kind == CallResolutionError::Kind::None);
-                CHECK(generic_plans.size() == 1);
+                CHECK(generic_error.kind ==
+                      CallResolutionError::Kind::TargetAbiWrites);
+                CHECK(generic_plans.empty());
 
                 CallResolutionConstraints t0 = defaults;
                 t0.require_target_writes_eax = true;
@@ -1602,6 +1775,7 @@ int main() {
                     writes_inputs, t0, &t0_plans, &t0_error));
                 CHECK(t0_error.kind ==
                       CallResolutionError::Kind::TargetAbiWrites);
+                CHECK(t0_plans.empty());
             }
         }
     }

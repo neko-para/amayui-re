@@ -63,17 +63,21 @@ struct CallResolutionConstraints {
     // FunctionTable entries). Guards only the target lookup; it is not 06
     // lowering. Future source: EhEmitPlan / a 06 route.
     std::span<const guest_ea> special_target_ea;
-    // T0 closed table: target GuestAbi.writes must be exactly {EAX}.
+    // T0 closed table: target GuestAbi.writes must be exactly {EAX}. The
+    // generic support contract now also requires exactly {EAX} (the host call
+    // models only the U32/EAX return; target ECX/EDX hidden outputs are not
+    // propagated). This legacy switch is equivalent and is retained only until
+    // the adapter is removed in R4b.
     bool require_target_writes_eax = false;
     // T0 closed table: every pushed argument GPR (including in-layout hole
-    // slots) must be EAX/ECX/EDX.
+    // slots) must be EAX/ECX/EDX. The generic emitter supports the six value
+    // GPRs (EAX/ECX/EDX/EBX/ESI/EDI); this is a legacy closed-table probe
+    // restriction only (removed with the adapter in R4b).
     bool require_t0_arg_gprs = false;
-    // T0 closed table: additionally require the declared return register set
-    // to be exactly {EAX}. All generic target ABI identity/shape/layout/
-    // cleanup/lowering checks (Direct arg area, I32/size 4/Stack/index i
-    // params, return kind I32/value_cls I32/width 32, return regs containing
-    // EAX, stack layout, cleanup) are unconditional; this switch only adds
-    // the legacy T0 return-regs exactness restriction.
+    // Legacy T0 flag retained until R4b. The generic target ABI contract
+    // already requires the declared return register set to be exactly {EAX}
+    // (the host call returns only U32 in EAX); this switch no longer widens or
+    // narrows the resolver's generic shape check.
     bool require_t0_abi_shape = false;
 };
 
@@ -92,7 +96,8 @@ struct CallResolutionError {
         SpecialTarget,
         // Target ABI identity / shape / stack layout / cleanup mismatch.
         TargetAbiMissing,
-        // Legacy target writes == {EAX} constraint.
+        // Target GuestAbi.writes is not exactly {EAX} (generic support
+        // contract; the legacy T0 exact-{EAX} switch is equivalent).
         TargetAbiWrites,
         // Target host-signature lowering failed (or not U32/base-first).
         TargetLoweringFailed,

@@ -475,10 +475,37 @@ int main() {
         }
     }
 
-    // R4a-2b1: the former N1/N2 caller stack-layout cases (overlap {0,0} /
-    // unaligned {0,2}) were adapter-only caller ABI shape prechecks. The
-    // generic generate_function has no caller stack-layout validation; the
-    // input fixtures and the gap are recorded in capability-ledger.md.
+    // R4a-3: the former adapter-only N1/N2 caller stack-layout cases are now
+    // generic caller ABI support checks in generate_function (overlap {0,0} /
+    // unaligned {0,2} fail closed before any emission).
+    {
+        const Bytes body = {0x55u, 0x8Bu, 0xECu, 0x5Du, 0xC3u};
+        const GuestAbi caller_overlap =
+            make_abi({0, 0}, kEaxEcx, CleanupOwner::Caller, 0);
+        FunctionTable table;
+        CHECK(insert_entry(table, kCallerEa, body.size(), caller_overlap));
+        const FunctionEntry* entry = table.find_by_ea(kCallerEa);
+        CHECK(entry != nullptr);
+        if (entry != nullptr) {
+            expect_failure(*entry, body, table, "gen.layout_mismatch",
+                           "function_stack_arg", std::nullopt,
+                           "N1 caller overlap stack_off");
+        }
+    }
+    {
+        const Bytes body = {0x55u, 0x8Bu, 0xECu, 0x5Du, 0xC3u};
+        const GuestAbi caller_unaligned =
+            make_abi({0, 2}, kEaxEcx, CleanupOwner::Caller, 0);
+        FunctionTable table;
+        CHECK(insert_entry(table, kCallerEa, body.size(), caller_unaligned));
+        const FunctionEntry* entry = table.find_by_ea(kCallerEa);
+        CHECK(entry != nullptr);
+        if (entry != nullptr) {
+            expect_failure(*entry, body, table, "gen.layout_mismatch",
+                           "function_stack_arg", std::nullopt,
+                           "N2 caller unaligned stack_off");
+        }
+    }
 
     // --- N3: target params {0,0,12} overlap (hole ABI, bad order) ----------
     {
@@ -627,11 +654,12 @@ int main() {
         }
     }
 
-    // --- P4: target hole ABI writes {EAX,ECX} accepted generically ----------
-    // R4a-2b1: the former T0 target-writes == {EAX} closed-table negative is
-    // retired; the generic resolver keeps only the generic target ABI shape
-    // and return-register checks, and the call-only caller uses canonical
-    // exit_writes (empty). See capability-ledger.md.
+    // --- P4: target hole ABI writes {EAX,ECX} fails closed ----------------
+    // R4a-3: GuestAbi.writes is the target's normal-return write set, not the
+    // caller's clobber set; the host call only returns U32/EAX and does not
+    // propagate the hidden ECX output. Generic target writes must be exactly
+    // {EAX}; the former "generic accepts {EAX,ECX}" positive was wrong. See
+    // capability-ledger.md §1.2.
     {
         const Bytes body = make_push_body(
             kCallerEa, kTargetEa,
@@ -644,15 +672,9 @@ int main() {
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
-            LeafCodegenResult result;
-            Diagnostic diagnostic;
-            if (expect_success(*entry, body, table, &result, &diagnostic,
-                               "P4")) {
-                CHECK(result.definition.find(
-                          "age::engine::generated::lift_fn_1_70002000("
-                          "base, 0x11111111u, 0x33333333u, "
-                          "0x44444444u)") != std::string::npos);
-            }
+            expect_failure(*entry, body, table, "gen.abi_missing",
+                           "function_call_target_writes", kCallerEa + 23u,
+                           "P4 target writes hidden ECX");
         }
     }
 

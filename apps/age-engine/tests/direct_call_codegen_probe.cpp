@@ -1,11 +1,13 @@
-// Module 03 R4a-2b1 probe: direct-call generator shape and negatives through
+// Module 03 R4a-3 probe: direct-call generator shape and negatives through
 // the test-only unified helper (analyze_function -> resolve_call_plans with
-// generic constraints -> generate_function). T0-adapter-only cases
-// (special_target_ea, target writes == {EAX}, T0 arg-GPRs, the T0 precheck
-// closed table and legacy direct_call_* diagnostic spellings) are retired and
-// recorded in capability-ledger.md. Synthetic byte fixtures only; expected
-// values come from the x86 encodings and the generic generator contract. No
-// AGE asset, old emulator, AOT or .lst is used as an oracle.
+// generic constraints -> generate_function). R4a-3 adds the generic
+// emitter-support/caller-ABI fail-closed checks and the exact-{EAX} target
+// writes/return contract; special_target_ea and the T0 arg-GPR closed table
+// remain probe-only (six value GPRs are supported generically), and the T0
+// precheck/legacy direct_call_* spellings stay recorded in capability-ledger.md.
+// Synthetic byte fixtures only; expected values come from the x86 encodings and
+// the generic generator contract. No AGE asset, old emulator, AOT or .lst is
+// used as an oracle.
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -232,6 +234,8 @@ int main() {
                            0x45, 0x0C, 0x5D, 0xC3};
     const RegSet kEax = RegSet::of(Reg::EAX);
     const RegSet kEaxEcx = RegSet::of(Reg::EAX).with(Reg::ECX);
+    const RegSet kEaxEcxEdx =
+        RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX);
 
     // --- Positive main fixture and shared-AbiId per-entry caller writes ----
     // Callee inserted first: the canonical shape cache sees writes {EAX}.
@@ -563,11 +567,10 @@ int main() {
     }
     // --- Generic fail-closed coverage for the retired T0 precheck forms -----
     // The T0 adapter closed table used to reject all of these at
-    // gen.form_unsupported. The generic pipeline rejects the forms below via
-    // its own layers (analyzer / FramePlan / shared validation / emitter).
-    // Cases where the generic pipeline currently *accepts* the T0-rejected
-    // input (16-bit test, body push not adjacent to a call, mov r32,esp) are
-    // recorded as gaps in capability-ledger.md rather than asserted here.
+    // gen.form_unsupported. The generic pipeline now rejects them
+    // unconditionally via its own layers (analyzer / FramePlan / shared
+    // validation / generic emitter-support predicate / emitter). There are no
+    // generic silent-accept remainders for the old T0 precheck forms.
     {
         const GuestAbi one_param_eax =
             make_abi(1, kEax, CleanupOwner::Caller, 0);
@@ -581,6 +584,26 @@ int main() {
         fail_generic({0x55, 0x8B, 0xEC, 0x8D, 0x45, 0xFC, 0x5D, 0xC3},
                      caller_abi, "gen.frame_plan_missing",
                      "function_frame_plan", 0x70001003u, "lea needs FramePlan");
+        // R4a-3: forms the current emitter would otherwise accept silently or
+        // lower with the wrong semantics (16-bit test is lowered as 32-bit;
+        // body push is dropped; mov r32,esp / xor r32,ebp would reference
+        // undeclared r_esp/r_ebp host locals).
+        fail_generic({0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x66, 0x85, 0xC0,
+                      0x5D, 0xC3},
+                     one_param_eax, "gen.form_unsupported", "function_emit",
+                     0x70001006u, "16-bit test is not supported");
+        fail_generic({0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x50, 0x5D, 0xC3},
+                     one_param_eax, "gen.form_unsupported",
+                     "function_structure", 0x70001006u,
+                     "body push not in a call cluster");
+        fail_generic({0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0xC4, 0x5D,
+                      0xC3},
+                     one_param_eax, "gen.form_unsupported", "function_emit",
+                     0x70001006u, "mov r32,esp has no host local");
+        fail_generic({0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x31, 0xE8, 0x5D,
+                      0xC3},
+                     one_param_eax, "gen.form_unsupported", "function_emit",
+                     0x70001006u, "xor r32,ebp has no host local");
         fail_generic({0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C,
                       0x89, 0x01, 0x5D, 0xC3},
                      caller_abi, "gen.form_unsupported", "function_emit",
@@ -639,6 +662,63 @@ int main() {
         }
     }
 
+    // --- Positive: generic call args support the six emitted value GPRs -----
+    // The old T0 arg-GPR closed table (EAX/ECX/EDX) was probe-only: the
+    // emitter declares EAX/ECX/EDX/EBX/ESI/EDI and passes any of them as a
+    // host call argument. EBX/ESI/EDI are tested end-to-end here.
+    {
+        const auto check_gpr_arg = [&](const char* label, Reg arg_reg,
+                                       const Bytes& body, const char* call_text) {
+            const GuestAbi caller_one =
+                make_abi(1, RegSet::of(arg_reg), CleanupOwner::Caller, 0);
+            const GuestAbi target_one =
+                make_abi(1, kEax, CleanupOwner::Caller, 0);
+            FunctionTable table;
+            CHECK(insert_entry(table, 0x70002000u, 5u, target_one));
+            CHECK(insert_entry(table, 0x70001000u, body.size(), caller_one));
+            const FunctionEntry* entry = table.find_by_ea(0x70001000u);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                LeafCodegenResult result;
+                Diagnostic diagnostic;
+                CHECK(age::engine::codegen::unified_test::
+                          generate_unified_function(*entry, bytes_span(body),
+                                                    table, &result,
+                                                    &diagnostic));
+                CHECK(result.definition.find(call_text) != std::string::npos);
+            }
+            (void)label;
+        };
+        // call at entry.ea+7, next EA entry.ea+0x0C; target 0x70002000.
+        const auto patch_call = [](Bytes& body, guest_ea caller_ea,
+                                   guest_ea target_ea) {
+            const u32 rel = static_cast<u32>(
+                target_ea - (caller_ea + 0x0Cu));
+            body[8] = static_cast<u8>(rel & 0xFFu);
+            body[9] = static_cast<u8>((rel >> 8) & 0xFFu);
+            body[10] = static_cast<u8>((rel >> 16) & 0xFFu);
+            body[11] = static_cast<u8>((rel >> 24) & 0xFFu);
+        };
+        Bytes ebx_body = {0x55, 0x8B, 0xEC, 0x8B, 0x5D, 0x08, 0x53,
+                          0xE8, 0x00, 0x00, 0x00, 0x00, 0x83, 0xC4,
+                          0x04, 0x5D, 0xC3};
+        patch_call(ebx_body, 0x70001000u, 0x70002000u);
+        check_gpr_arg("ebx", Reg::EBX, ebx_body,
+                      "lift_fn_1_70002000(base, r_ebx)");
+        Bytes esi_body = {0x55, 0x8B, 0xEC, 0x8B, 0x75, 0x08, 0x56,
+                          0xE8, 0x00, 0x00, 0x00, 0x00, 0x83, 0xC4,
+                          0x04, 0x5D, 0xC3};
+        patch_call(esi_body, 0x70001000u, 0x70002000u);
+        check_gpr_arg("esi", Reg::ESI, esi_body,
+                      "lift_fn_1_70002000(base, r_esi)");
+        Bytes edi_body = {0x55, 0x8B, 0xEC, 0x8B, 0x7D, 0x08, 0x57,
+                          0xE8, 0x00, 0x00, 0x00, 0x00, 0x83, 0xC4,
+                          0x04, 0x5D, 0xC3};
+        patch_call(edi_body, 0x70001000u, 0x70002000u);
+        check_gpr_arg("edi", Reg::EDI, edi_body,
+                      "lift_fn_1_70002000(base, r_edi)");
+    }
+
     // --- Negative: target ABI shape mismatches ------------------------------
     const auto expect_target_abi_failure =
         [&](const GuestAbi& target_abi, guest_ea target_ea,
@@ -689,25 +769,95 @@ int main() {
                                   "target I64 return");
     }
     {
-        // Target writes a non-return register: the T0 target-writes closed
-        // table is retired; the generic resolver accepts a per-entry target
-        // ABI whose writes are {EAX,ECX} as long as the generic target ABI
-        // shape/return-register checks pass.
-        FunctionTable table;
-        CHECK(insert_entry(table, 0x70002000u, 5u,
-                           make_abi(2, kEaxEcx, CleanupOwner::Caller, 0)));
-        CHECK(insert_entry(table, 0x70001000u, kCaller.size(), caller_abi));
-        const FunctionEntry* entry = table.find_by_ea(0x70001000u);
-        CHECK(entry != nullptr);
-        if (entry != nullptr) {
-            LeafCodegenResult result;
-            Diagnostic diagnostic;
-            CHECK(age::engine::codegen::unified_test::
-                      generate_unified_function(*entry, bytes_span(kCaller),
-                                                table, &result, &diagnostic));
-            CHECK(result.definition.find("lift_fn_1_70002000") !=
-                  std::string::npos);
-        }
+        // I32/32 but an extra declared return register: the host call returns
+        // only U32 in EAX, so the target return set must be exactly {EAX}.
+        GuestAbi extra_ret = make_abi(2, kEax, CleanupOwner::Caller, 0);
+        extra_ret.ret.regs = RegSet::of(Reg::EAX).with(Reg::EDX);
+        expect_target_abi_failure(extra_ret, 0x70002000u, "gen.abi_missing",
+                                  "function_call_target_abi", 0x7000100Bu,
+                                  "target return regs not exactly {EAX}");
+    }
+    {
+        // Target writes a callee-saved register: not modeled by the host call
+        // (the caller analysis only clobbers EAX/ECX/EDX), so fail closed.
+        GuestAbi callee_saved = make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
+        callee_saved.writes = RegSet::of(Reg::EAX).with(Reg::EBX);
+        expect_target_abi_failure(callee_saved, 0x70002000u, "gen.abi_missing",
+                                  "function_call_target_writes", 0x7000100Bu,
+                                  "target writes callee-saved EBX");
+    }
+    {
+        // Target writes omit the return register EAX: inconsistent with the
+        // supported I32/EAX return contract.
+        GuestAbi no_eax = make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
+        no_eax.writes = RegSet::of(Reg::ECX);
+        expect_target_abi_failure(no_eax, 0x70002000u, "gen.abi_missing",
+                                  "function_call_target_writes", 0x7000100Bu,
+                                  "target writes omit EAX");
+    }
+    {
+        // Target this parameter: the current target call-argument model is
+        // stack arguments only, so a this parameter is outside the contract.
+        GuestAbi this_param = make_abi(2, kEax, CleanupOwner::Caller, 0);
+        this_param.params[0].is_this = true;
+        expect_target_abi_failure(this_param, 0x70002000u, "gen.abi_missing",
+                                  "function_call_target_abi", 0x7000100Bu,
+                                  "target this parameter");
+    }
+    {
+        // Target writes hidden ECX/EDX output: GuestAbi.writes is the target's
+        // normal-return write set, not the caller's clobber set. The host call
+        // returns only U32/EAX and emit_call only assigns r_eax, so any target
+        // writes beyond exactly {EAX} fail closed. These used to be accepted
+        // as "{EAX,ECX}/{EAX,ECX,EDX} caller-saved subset"; that contract was
+        // wrong (caller reading ECX/EDX after the call would see a stale host
+        // local). ECX/EDX output propagation remains a feature.
+        expect_target_abi_failure(
+            make_abi(2, kEaxEcx, CleanupOwner::Caller, 0), 0x70002000u,
+            "gen.abi_missing", "function_call_target_writes", 0x7000100Bu,
+            "target writes hidden ECX");
+        expect_target_abi_failure(
+            make_abi(2, kEaxEcxEdx, CleanupOwner::Caller, 0), 0x70002000u,
+            "gen.abi_missing", "function_call_target_writes", 0x7000100Bu,
+            "target writes hidden ECX/EDX");
+    }
+    {
+        // Negative: a target that writes hidden ECX/EDX output must be
+        // rejected even though caller validation treats a call as defining
+        // EAX/ECX/EDX. The host call returns only U32/EAX (emit_call only
+        // assigns r_eax), so a caller reading ECX/EDX after the call would
+        // otherwise observe a stale host local.
+        const auto check_call_then_read = [&](Reg hidden, u8 mov_eax_from,
+                                             const char* label) {
+            const GuestAbi target_abi =
+                make_abi(1, kEax.with(hidden), CleanupOwner::Caller, 0);
+            const GuestAbi caller_one =
+                make_abi(1, kEax, CleanupOwner::Caller, 0);
+            Bytes body = {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x50,
+                          0xE8, 0x00, 0x00, 0x00, 0x00, 0x83, 0xC4,
+                          0x04, 0x89, mov_eax_from, 0x5D, 0xC3};
+            const u32 rel = static_cast<u32>(
+                0x70002000u - (0x70001000u + 0x0Cu));
+            body[8] = static_cast<u8>(rel & 0xFFu);
+            body[9] = static_cast<u8>((rel >> 8) & 0xFFu);
+            body[10] = static_cast<u8>((rel >> 16) & 0xFFu);
+            body[11] = static_cast<u8>((rel >> 24) & 0xFFu);
+            FunctionTable table;
+            CHECK(insert_entry(table, 0x70002000u, 5u, target_abi));
+            CHECK(insert_entry(table, 0x70001000u, body.size(), caller_one));
+            const FunctionEntry* entry = table.find_by_ea(0x70001000u);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                expect_failure(*entry, body, table, "gen.abi_missing",
+                               "function_call_target_writes", 0x70001007u,
+                               label);
+            }
+        };
+        // mov eax,ecx = 89 C8 ; mov eax,edx = 89 D0.
+        check_call_then_read(Reg::ECX, 0xC8,
+                             "caller reads ECX after target writes ECX");
+        check_call_then_read(Reg::EDX, 0xD0,
+                             "caller reads EDX after target writes EDX");
     }
     {
         // Target cleanup owner unknown.
@@ -855,17 +1005,128 @@ int main() {
                        "gen.abi_missing", "function_abi", std::nullopt,
                        "caller return Void");
     }
-    // R4a-2b1: the former T0 caller-ABI shape prechecks for a `this` stack
-    // parameter, cleanup owner Unknown, unique_ret=false and
-    // normal_ret_count=2 were adapter-only; the generic generate_function
-    // currently accepts those caller ABI metadata values. They are recorded
-    // as lost caller ABI shape prechecks in capability-ledger.md.
+    // R4a-3: the caller ABI shape/layout/cleanup prechecks are now generic and
+    // unconditional in generate_function (shared by every driver).
+    {
+        GuestAbi this_param = caller_abi;
+        this_param.params[0].is_this = true;
+        expect_failure(with_abi(*caller_entry, this_param), kCaller,
+                       main_table, "gen.abi_missing", "function_abi",
+                       std::nullopt, "caller this stack parameter");
+    }
+    {
+        GuestAbi unknown_owner = caller_abi;
+        unknown_owner.cleanup.owner = CleanupOwner::Unknown;
+        expect_failure(with_abi(*caller_entry, unknown_owner), kCaller,
+                       main_table, "gen.abi_missing", "function_abi",
+                       std::nullopt, "caller cleanup owner Unknown");
+    }
+    {
+        GuestAbi not_unique = caller_abi;
+        not_unique.cleanup.unique_ret = false;
+        expect_failure(with_abi(*caller_entry, not_unique), kCaller,
+                       main_table, "gen.abi_missing", "function_abi",
+                       std::nullopt, "caller unique_ret false");
+    }
+    {
+        GuestAbi two_returns = caller_abi;
+        two_returns.cleanup.normal_ret_count = 2;
+        expect_failure(with_abi(*caller_entry, two_returns), kCaller,
+                       main_table, "gen.abi_missing", "function_abi",
+                       std::nullopt, "caller normal_ret_count 2");
+    }
+    {
+        GuestAbi overlap = make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
+        overlap.params[1].loc.stack_off = 0;
+        expect_failure(with_abi(*caller_entry, overlap), kCaller, main_table,
+                       "gen.layout_mismatch", "function_stack_arg",
+                       std::nullopt, "caller stack_off overlap");
+    }
+    {
+        GuestAbi unaligned = make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
+        unaligned.params[1].loc.stack_off = 2;
+        expect_failure(with_abi(*caller_entry, unaligned), kCaller,
+                       main_table, "gen.layout_mismatch", "function_stack_arg",
+                       std::nullopt, "caller stack_off unaligned");
+    }
+    {
+        GuestAbi esp_param = make_abi(1, kEax, CleanupOwner::Caller, 0);
+        esp_param.params[0].loc.kind = Location::Kind::Reg;
+        esp_param.params[0].loc.reg = Reg::ESP;
+        esp_param.params[0].loc.reg_hi = Reg::NONE;
+        esp_param.params[0].loc.reg_width = 32;
+        esp_param.params[0].loc.stack_off = 0;
+        esp_param.params[0].loc.size = 4;
+        expect_failure(with_abi(*caller_entry, esp_param), kCaller, main_table,
+                       "gen.abi_missing", "function_abi", std::nullopt,
+                       "caller ESP register parameter");
+    }
+    {
+        GuestAbi extra_ret = caller_abi;
+        extra_ret.ret.regs = RegSet::of(Reg::EAX).with(Reg::EDX);
+        expect_failure(with_abi(*caller_entry, extra_ret), kCaller, main_table,
+                       "gen.abi_missing", "function_abi", std::nullopt,
+                       "caller return regs not exactly {EAX}");
+    }
+    {
+        // Positive: a register-only caller parameter in one of the six emitted
+        // value GPRs is supported (the existing contract probe covers ECX;
+        // this also checks EBX through the unified helper).
+        GuestAbi reg_abi = make_abi(0, RegSet::of(Reg::EAX), CleanupOwner::Caller, 0);
+        GuestParam p;
+        p.index = 0;
+        p.cls = AbiClass::I32;
+        p.size = 4;
+        p.is_this = false;
+        p.loc.kind = Location::Kind::Reg;
+        p.loc.reg = Reg::EBX;
+        p.loc.reg_hi = Reg::NONE;
+        p.loc.reg_width = 32;
+        p.loc.size = 4;
+        reg_abi.params.push_back(p);
+        reg_abi.params_count = 1;
+        const Bytes body = {0x55, 0x8B, 0xEC, 0x8B, 0xC3, 0x5D, 0xC3};
+        const FunctionEntry entry =
+            with_abi(with_range(*caller_entry, body.size()), reg_abi);
+        LeafCodegenResult result;
+        Diagnostic diagnostic;
+        CHECK(age::engine::codegen::unified_test::generate_unified_function(
+            entry, bytes_span(body), main_table, &result, &diagnostic));
+    }
+    {
+        // Negative: mixed Stack and Reg caller parameters are outside the
+        // current caller ABI support contract (not silently widened).
+        GuestAbi mixed = make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
+        mixed.params[1].loc.kind = Location::Kind::Reg;
+        mixed.params[1].loc.reg = Reg::ECX;
+        mixed.params[1].loc.reg_hi = Reg::NONE;
+        mixed.params[1].loc.reg_width = 32;
+        mixed.params[1].loc.stack_off = 0;
+        mixed.params[1].loc.size = 4;
+        expect_failure(with_abi(*caller_entry, mixed), kCaller, main_table,
+                       "gen.abi_missing", "function_abi", std::nullopt,
+                       "mixed Stack/Reg caller parameters");
+    }
+    {
+        // Positive: a legal caller stack layout with a hole {0,8} (L=12) is
+        // accepted when the body reads only declared slots.
+        GuestAbi hole_abi = make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
+        hole_abi.params[1].loc.stack_off = 8;
+        const Bytes body = {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08,
+                            0x8B, 0x4D, 0x10, 0x5D, 0xC3};
+        const FunctionEntry entry =
+            with_abi(with_range(*caller_entry, body.size()), hole_abi);
+        LeafCodegenResult result;
+        Diagnostic diagnostic;
+        CHECK(age::engine::codegen::unified_test::generate_unified_function(
+            entry, bytes_span(body), main_table, &result, &diagnostic));
+    }
     {
         GuestAbi caller_ret_imm = caller_abi;
         caller_ret_imm.cleanup.ret_imm_bytes = 8;
         expect_failure(with_abi(*caller_entry, caller_ret_imm), kCaller,
                        main_table, "gen.layout_mismatch", "function_ret_imm",
-                       0x70001014u, "caller Caller ret_imm 8");
+                       std::nullopt, "caller Caller ret_imm 8");
     }
     {
         // Callee/8 caller ABI with a plain ret C3 is caught by the emitter's
@@ -1036,18 +1297,14 @@ int main() {
                            "function_call_cleanup", 0x70001010u,
                            "shared AbiId target B Callee cleanup with add esp");
         }
-        // add esp,8 caller targeting C (writes {EAX,ECX}): the T0 target
-        // writes == {EAX} closed table is retired; generic per-entry target
-        // ABI writes {EAX,ECX} is accepted.
+        // add esp,8 caller targeting C (writes {EAX,ECX}): generic per-entry
+        // target ABI still sees the hidden ECX write and rejects it; the
+        // shared AbiId must not hide the per-entry writes difference.
         {
             const Bytes to_c = make_caller_bytes(0x70001000u, 0x70002200u, true);
-            LeafCodegenResult result;
-            Diagnostic diagnostic;
-            CHECK(age::engine::codegen::unified_test::
-                      generate_unified_function(*entry, bytes_span(to_c), table,
-                                                &result, &diagnostic));
-            CHECK(result.definition.find("lift_fn_1_70002200") !=
-                  std::string::npos);
+            expect_failure(*entry, to_c, table, "gen.abi_missing",
+                           "function_call_target_writes", 0x7000100Bu,
+                           "shared AbiId target C hidden ECX writes");
         }
         // No-cleanup caller targeting B (Callee/8): positive.
         {
@@ -1140,9 +1397,11 @@ int main() {
             CHECK(untouched[0].call_ea == 0xDEADBEEFu);
             CHECK(untouched[0].host_symbol == "SENTINEL_SYMBOL");
         }
-        // Generic resolver default constraints accept a per-entry target ABI
-        // whose writes are {EAX,ECX}; the T0 target-writes closed table is
-        // retired (it was only gated by adapter constraints).
+        // Generic resolver default constraints reject a per-entry target ABI
+        // whose writes are {EAX,ECX}: GuestAbi.writes is the target's
+        // normal-return write set (hidden output), not the caller's clobber
+        // set; the host call does not propagate ECX. The T0 exact-{EAX} switch
+        // is now equivalent, not the only gate.
         {
             const GuestAbi target_writes_ecx =
                 make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
@@ -1156,14 +1415,11 @@ int main() {
                 CallResolutionInputs writes_inputs{*entry, analysis, table};
                 std::vector<CallEmitPlan> generic_plans;
                 CallResolutionError generic_error;
-                CHECK(resolve_call_plans(writes_inputs, constraints,
-                                         &generic_plans, &generic_error));
-                CHECK(generic_error.kind == CallResolutionError::Kind::None);
-                CHECK(generic_plans.size() == 1);
-                if (generic_plans.size() == 1) {
-                    CHECK(generic_plans[0].host_symbol ==
-                          "age::engine::generated::lift_fn_1_70002000");
-                }
+                CHECK(!resolve_call_plans(writes_inputs, constraints,
+                                          &generic_plans, &generic_error));
+                CHECK(generic_error.kind ==
+                      CallResolutionError::Kind::TargetAbiWrites);
+                CHECK(generic_plans.empty());
             }
         }
     }

@@ -160,35 +160,22 @@ bool stack_argument_layout(const GuestAbi& abi, u32* bytes_out,
     return true;
 }
 
-// Validate the target ABI identity/shape/layout/cleanup. All generic target
-// ABI checks are unconditional: the target must be a Direct-arg-area I32
-// stack-argument ABI with I32/EAX/32 return, 4-byte aligned strictly
-// increasing stack_off, supported cleanup owner/unique_ret/normal_ret_count
-// and a ret_imm consistent with the layout. The generic shape check accepts
-// any declared return register set that contains EAX (the host call returns in
-// EAX); require_t0_abi_shape additionally applies the legacy T0 closed-table
-// restriction that the declared return regs are exactly {EAX}. It never
-// skips the generic shape/identity/lowering/layout/cleanup checks.
-bool validate_target_abi(const FunctionEntry& entry, bool require_t0_shape,
-                         u32* arg_bytes_out, std::string* reason) {
+// Validate the target ABI identity/shape/layout/cleanup. All target ABI
+// checks are unconditional: the target must be a Direct-arg-area I32
+// stack-argument ABI with I32/EAX/32 return (return regs exactly {EAX}; the
+// host call returns only U32 in EAX), 4-byte aligned strictly increasing
+// stack_off, supported cleanup owner/unique_ret/normal_ret_count and a
+// ret_imm consistent with the layout. The legacy T0 require_t0_abi_shape flag
+// no longer widens or narrows this contract (R4b deletes it); exact {EAX} is
+// the generator's current target-return support contract.
+bool validate_target_abi(const FunctionEntry& entry, u32* arg_bytes_out,
+                         std::string* reason) {
     const GuestAbi& abi = entry.abi;
     const std::string prefix = "target ";
     const AbiShapeConstraints full_constraints = param_constraints(abi);
-    AbiShapeConstraints shape_constraints = full_constraints;
-    if (!require_t0_shape) {
-        // The generic check keeps the structural constraints and defers the
-        // exact return-regs set to the contains(EAX) check below; the legacy
-        // T0 flag additionally requires exactly {EAX}.
-        shape_constraints.ret_regs = abi.ret.regs;
-    }
     AbiShapeViolation violation;
-    if (!validate_abi_shape(entry, shape_constraints, &violation)) {
+    if (!validate_abi_shape(entry, full_constraints, &violation)) {
         *reason = prefix + "ABI shape: " + shape_violation_text(violation);
-        return false;
-    }
-    if (!require_t0_shape &&
-        !abi.ret.regs.contains(age::engine::abi::Reg::EAX)) {
-        *reason = prefix + "ABI shape: return regs do not include EAX";
         return false;
     }
     u32 arg_bytes = 0;
@@ -384,12 +371,35 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
         }
         u32 target_L = 0;
         std::string target_reason;
-        if (!validate_target_abi(*target, constraints.require_t0_abi_shape,
-                                 &target_L, &target_reason)) {
+        if (!validate_target_abi(*target, &target_L, &target_reason)) {
             return fail_with(make_error(
                 CallResolutionError::Kind::TargetAbiMissing, call_ea, target_ea,
                 std::move(target_reason), std::string("call")));
         }
+        // Generic target-writes support contract: GuestAbi.writes is the set
+        // of guest locations written on the target's normal return paths
+        // (including hidden outputs), NOT the caller's conservative clobber
+        // set. The current host call returns only U32/EAX and CfgEmitter's
+        // emit_call only assigns r_eax; it does not propagate ECX/EDX (or any
+        // other target output). Therefore the generic contract is exactly
+        // {EAX}; ECX/EDX/callee-saved writes and a missing EAX fail closed.
+        // ECX/EDX target output propagation is a future feature (call model /
+        // emitter modeling), not part of R4a-3. The legacy T0 exact-{EAX}
+        // constraint below is now equivalent and is retained only until R4b.
+        if (target->abi.writes !=
+            RegSet::of(age::engine::abi::Reg::EAX)) {
+            CallResolutionError value = make_error(
+                CallResolutionError::Kind::TargetAbiWrites, call_ea, target_ea,
+                "target GuestAbi.writes must be exactly {EAX} (the current "
+                "host call models only the U32/EAX return; ECX/EDX target "
+                "output propagation is not implemented); got mask " +
+                    detail::format_u32_literal(target->abi.writes.mask()),
+                std::string("call"));
+            value.write_mask = target->abi.writes.mask();
+            return fail_with(std::move(value));
+        }
+        // Legacy T0 exact-{EAX} switch: equivalent to the generic check above
+        // now; retained until R4b deletes the T0 constraints.
         if (constraints.require_target_writes_eax &&
             target->abi.writes !=
                 RegSet::of(age::engine::abi::Reg::EAX)) {

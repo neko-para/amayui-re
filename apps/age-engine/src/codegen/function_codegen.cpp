@@ -110,6 +110,344 @@ bool lower_signature(const GuestAbi& abi, HostSignature* signature,
     return true;
 }
 
+// ---------------------------------------------------------------------------
+// Caller ABI support contract (R4a-3).
+//
+// The current generator entry supports:
+//   - Direct arg area; I32 return with value_cls I32, width 32, regs exactly
+//     {EAX};
+//   - I32/size 4 parameters in canonical order (index i, is_this=false), either
+//     a Stack slot (reg NONE, reg_hi NONE, width 32, stack_off) or a Reg value
+//     parameter in one of the six emitted value GPRs (EAX/ECX/EDX/EBX/ESI/EDI);
+//     Stack params are 4-byte aligned, strictly increasing/non-overlapping (holes
+//     are allowed), with span <= 0xFFFF;
+//   - cleanup owner Caller or Callee, unique_ret=true, normal_ret_count=1 and
+//     ret_imm_bytes consistent with the stack layout (Caller 0, Callee span).
+//
+// `this` parameters (is_this=true) are not part of the current generator
+// contract and fail closed. this_unused/this_loc remain informational metadata
+// (same as the legacy caller check; no this parameter is accepted).
+// ---------------------------------------------------------------------------
+struct CallerAbiFailure {
+    enum class Kind : u8 { None, Shape, Layout, RetImm };
+    Kind kind = Kind::None;
+    std::string reason;
+};
+
+bool is_supported_value_gpr(abi::Reg reg) {
+    switch (reg) {
+        case abi::Reg::EAX:
+        case abi::Reg::ECX:
+        case abi::Reg::EDX:
+        case abi::Reg::EBX:
+        case abi::Reg::ESI:
+        case abi::Reg::EDI:
+            return true;
+        default:
+            return false;
+    }
+}
+
+GuestParamShape i32_stack_param_shape(u16 stack_off) {
+    GuestParamShape shape;
+    shape.cls = AbiClass::I32;
+    shape.size = 4;
+    shape.is_this = false;
+    shape.loc.kind = abi::Location::Kind::Stack;
+    shape.loc.reg = abi::Reg::NONE;
+    shape.loc.reg_hi = abi::Reg::NONE;
+    shape.loc.reg_width = 32;
+    shape.loc.stack_off = stack_off;
+    shape.loc.size = 4;
+    return shape;
+}
+
+GuestParamShape i32_reg_param_shape(const abi::GuestParam& param) {
+    GuestParamShape shape;
+    shape.cls = AbiClass::I32;
+    shape.size = 4;
+    shape.is_this = false;
+    shape.loc = param.loc;
+    shape.loc.reg_hi = abi::Reg::NONE;
+    shape.loc.reg_width = 32;
+    shape.loc.size = 4;
+    return shape;
+}
+
+std::string caller_shape_violation_text(const AbiShapeViolation& violation) {
+    switch (violation.kind) {
+        case AbiShapeViolationKind::kUnknownAbiId:
+            return "abi identity is kUnknownAbi";
+        case AbiShapeViolationKind::kAbiIdMismatch:
+            return "abi.id does not equal entry.abi_id";
+        case AbiShapeViolationKind::kArgAreaMode:
+            return "ArgAreaMode is not Direct";
+        case AbiShapeViolationKind::kThis:
+            return "this metadata is not accepted";
+        case AbiShapeViolationKind::kParamCount:
+            return "params_count does not match the declared parameter list";
+        case AbiShapeViolationKind::kParam:
+            return "parameter " + std::to_string(violation.param_index) +
+                   " is not a supported I32/size 4/index i/!"
+                   "is_this Stack or value-GPR parameter";
+        case AbiShapeViolationKind::kRetKind:
+            return "return kind is not I32";
+        case AbiShapeViolationKind::kRetValueClass:
+            return "return value_cls is not I32";
+        case AbiShapeViolationKind::kRetRegs:
+            return "return regs is not {EAX}";
+        case AbiShapeViolationKind::kRetWidth:
+            return "return width_bits is not 32";
+        case AbiShapeViolationKind::kCleanupCombined:
+        case AbiShapeViolationKind::kCleanupOwnerOrRetImm:
+        case AbiShapeViolationKind::kCleanupUniqueOrCount:
+            return "cleanup metadata mismatch";
+        case AbiShapeViolationKind::kNone:
+            return "unexpected shape violation";
+    }
+    return "unexpected shape violation";
+}
+
+bool check_caller_abi(const FunctionEntry& entry, CallerAbiFailure* failure) {
+    const GuestAbi& abi = entry.abi;
+    AbiShapeConstraints constraints;
+    constraints.require_direct_arg_area = true;
+    constraints.check_this = false;
+    constraints.params_count = abi.params.size();
+    constraints.ret_kind = RetKind::I32;
+    constraints.ret_value_cls = AbiClass::I32;
+    constraints.ret_regs = abi::RegSet::of(abi::Reg::EAX);
+    constraints.ret_width_bits = 32;
+    constraints.check_cleanup = false;
+    bool saw_stack_param = false;
+    bool saw_reg_param = false;
+    for (std::size_t i = 0; i < abi.params.size(); ++i) {
+        const abi::GuestParam& param = abi.params[i];
+        if (param.loc.kind == abi::Location::Kind::Stack) {
+            saw_stack_param = true;
+            constraints.params.push_back(i32_stack_param_shape(
+                param.loc.stack_off));
+        } else if (param.loc.kind == abi::Location::Kind::Reg &&
+                   is_supported_value_gpr(param.loc.reg)) {
+            saw_reg_param = true;
+            constraints.params.push_back(i32_reg_param_shape(param));
+        } else {
+            failure->kind = CallerAbiFailure::Kind::Shape;
+            failure->reason = "caller parameter " + std::to_string(i) +
+                              " location is not a supported Stack slot or "
+                              "value-GPR Reg parameter";
+            return false;
+        }
+    }
+    if (saw_stack_param && saw_reg_param) {
+        failure->kind = CallerAbiFailure::Kind::Shape;
+        failure->reason =
+            "mixed Stack and Reg caller parameters are not supported by the "
+            "current generator";
+        return false;
+    }
+    AbiShapeViolation violation;
+    if (!validate_abi_shape(entry, constraints, &violation)) {
+        failure->kind = CallerAbiFailure::Kind::Shape;
+        failure->reason =
+            "caller ABI shape: " + caller_shape_violation_text(violation);
+        return false;
+    }
+    // Stack layout: 4-byte aligned, strictly increasing/non-overlapping in
+    // parameter order; holes are allowed and count in the span L.
+    u32 arg_bytes = 0;
+    u32 prev_off = 0;
+    bool have_prev = false;
+    for (std::size_t i = 0; i < abi.params.size(); ++i) {
+        const abi::GuestParam& param = abi.params[i];
+        if (param.loc.kind != abi::Location::Kind::Stack) {
+            continue;
+        }
+        const u32 off = param.loc.stack_off;
+        if ((off % 4u) != 0u) {
+            failure->kind = CallerAbiFailure::Kind::Layout;
+            failure->reason = "caller parameter " + std::to_string(i) +
+                              " stack_off " + std::to_string(off) +
+                              " is not 4-byte aligned";
+            return false;
+        }
+        if (have_prev && off < prev_off + 4u) {
+            failure->kind = CallerAbiFailure::Kind::Layout;
+            failure->reason = "caller parameter " + std::to_string(i) +
+                              " stack_off " + std::to_string(off) +
+                              " overlaps or precedes the previous stack_off " +
+                              std::to_string(prev_off) +
+                              " (stack_off must be strictly increasing)";
+            return false;
+        }
+        prev_off = off;
+        have_prev = true;
+        const u32 end = off + 4u;
+        if (end > arg_bytes) {
+            arg_bytes = end;
+        }
+    }
+    if (arg_bytes > 0xFFFFu) {
+        failure->kind = CallerAbiFailure::Kind::Layout;
+        failure->reason = "caller stack argument layout " +
+                          std::to_string(arg_bytes) +
+                          " bytes exceeds 0xFFFF (cleanup.ret_imm_bytes is a "
+                          "u16)";
+        return false;
+    }
+    if (abi.cleanup.owner != abi::CleanupOwner::Caller &&
+        abi.cleanup.owner != abi::CleanupOwner::Callee) {
+        failure->kind = CallerAbiFailure::Kind::Shape;
+        failure->reason = "caller cleanup owner must be Caller or Callee";
+        return false;
+    }
+    if (!abi.cleanup.unique_ret || abi.cleanup.normal_ret_count != 1) {
+        failure->kind = CallerAbiFailure::Kind::Shape;
+        failure->reason =
+            "caller cleanup requires unique_ret and normal_ret_count 1";
+        return false;
+    }
+    const u16 expected_ret_imm =
+        abi.cleanup.owner == abi::CleanupOwner::Caller
+            ? static_cast<u16>(0u)
+            : static_cast<u16>(arg_bytes);
+    if (abi.cleanup.ret_imm_bytes != expected_ret_imm) {
+        failure->kind = CallerAbiFailure::Kind::RetImm;
+        failure->reason = "caller cleanup.ret_imm_bytes " +
+                          std::to_string(abi.cleanup.ret_imm_bytes) +
+                          " does not match the caller stack layout (expected " +
+                          std::to_string(expected_ret_imm) + ")";
+        return false;
+    }
+    return true;
+}
+
+bool fail_caller_abi(const FunctionEntry& entry,
+                     const CallerAbiFailure& failure, Diagnostic* diagnostic) {
+    switch (failure.kind) {
+        case CallerAbiFailure::Kind::None:
+            return true;
+        case CallerAbiFailure::Kind::Shape:
+            return fail(diagnostic,
+                        make_diag(kDiagCodeAbiMissing, "function_abi",
+                                  failure.reason, entry.ea, std::nullopt,
+                                  std::nullopt));
+        case CallerAbiFailure::Kind::Layout:
+            return fail(diagnostic,
+                        make_diag(kDiagCodeLayoutMismatch, "function_stack_arg",
+                                  failure.reason, entry.ea, std::nullopt,
+                                  std::nullopt));
+        case CallerAbiFailure::Kind::RetImm:
+            return fail(diagnostic,
+                        make_diag(kDiagCodeLayoutMismatch, "function_ret_imm",
+                                  failure.reason, entry.ea, std::nullopt,
+                                  std::nullopt));
+    }
+    return true;
+}
+
+// Generic emitter-support predicate over canonical analysis facts. These are
+// the forms the current CfgEmitter cannot lower correctly even when a
+// FramePlan/EhEmitPlan is supplied: silently dropped body pushes, 16-bit test
+// with only 32-bit flag lowering, guest ESP/EBP value references with no host
+// local, LEA/FS lowering, read-modify-write/non-local writes and absolute or
+// indexed frame reads. Fail closed instead of letting the emitter skip a form
+// or reference an undeclared host local.
+bool validate_emitter_support(const FunctionEntry& entry,
+                              const FunctionAnalysis& analysis,
+                              Diagnostic* diagnostic) {
+    std::vector<guest_ea> consumed_push_eas;
+    for (const CallSiteFact& site : analysis.facts.call_sites) {
+        for (const CallArgFact& arg : site.args) {
+            consumed_push_eas.push_back(arg.source_ea);
+        }
+    }
+    auto reject = [&](const ValidatedInsn& validated, const char* form,
+                      std::string reason) {
+        std::optional<std::string> mnemonic;
+        if (!validated.insn.mnemonic.empty()) {
+            mnemonic = validated.insn.mnemonic;
+        }
+        return fail(diagnostic,
+                    make_diag(kFormUnsupported, form, std::move(reason),
+                              entry.ea, validated.insn.ea, std::move(mnemonic)));
+    };
+    for (const ValidatedInsn& validated : analysis.insns) {
+        const InsnEffects& eff = validated;
+        if (eff.role == InsnRole::Structural &&
+            eff.structure == StructuralKind::None) {
+            return reject(validated, "function_structure",
+                          "structural instruction form is not emitted by the "
+                          "current emitter");
+        }
+        if (eff.is_lea) {
+            return reject(validated, "function_emit",
+                          "LEA is not emitted by the current emitter");
+        }
+        if (eff.is_fs0) {
+            return reject(validated, "function_emit",
+                          "fs:[0] is not emitted by the current emitter");
+        }
+        if (eff.is_16bit_test) {
+            return reject(validated, "function_emit",
+                          "16-bit test is outside the current emitter's "
+                          "32-bit flag model");
+        }
+        if (eff.is_xor_ebp) {
+            return reject(validated, "function_emit",
+                          "xor r32,ebp references guest EBP, which has no "
+                          "declared host local");
+        }
+        if (eff.is_mov_reg_esp) {
+            return reject(validated, "function_emit",
+                          "mov r32,esp references guest ESP, which has no "
+                          "declared host local");
+        }
+        if (eff.is_mov_mem_ebp_esp) {
+            return reject(validated, "function_emit",
+                          "mov [mem],esp references guest ESP, which has no "
+                          "declared host local");
+        }
+        if (eff.is_push && eff.structure == StructuralKind::PushCallArg) {
+            bool consumed = false;
+            for (guest_ea ea : consumed_push_eas) {
+                if (ea == validated.insn.ea) {
+                    consumed = true;
+                    break;
+                }
+            }
+            if (!consumed) {
+                return reject(validated, "function_structure",
+                              "body push is not part of an adjacent direct-call "
+                              "argument cluster and would be silently dropped");
+            }
+        }
+        if (eff.mem.has_value()) {
+            const ValidatedMemAccess& mem = *eff.mem;
+            if (mem.read && mem.write) {
+                return reject(validated, "function_emit",
+                              "read-modify-write memory is not emitted by the "
+                              "current emitter");
+            }
+            if (mem.write &&
+                mem.kind != ValidatedMemKind::StackLocal) {
+                return reject(validated, "function_emit",
+                              "non-local memory write is not emitted by the "
+                              "current emitter");
+            }
+            if (!mem.write &&
+                (mem.kind == ValidatedMemKind::Absolute ||
+                 mem.kind == ValidatedMemKind::FrameIndexed ||
+                 mem.kind == ValidatedMemKind::FrameOther)) {
+                return reject(validated, "function_emit",
+                              "absolute/frame-indexed/frame-other memory read "
+                              "is not emitted by the current emitter");
+            }
+        }
+    }
+    return true;
+}
+
 // Entry/analysis window identity: the analyzed normal windows must be present
 // and match the entry ranges (begin/end; module/role are provenance, not
 // window identity, per R2 analysis_matches_entry).
@@ -815,6 +1153,12 @@ bool generate_function(const FunctionEntry& entry,
                               std::move(lower_reason), entry.ea,
                               std::nullopt, std::nullopt));
     }
+    // Caller ABI support contract (shape/layout/cleanup/ret_imm) is generic and
+    // unconditional; target ABI shape belongs to the resolver.
+    CallerAbiFailure caller_failure;
+    if (!check_caller_abi(entry, &caller_failure)) {
+        return fail_caller_abi(entry, caller_failure, diagnostic);
+    }
 
     // Entry/analysis field-level binding (no byte/instruction fallback).
     if (entry.ea == 0 || analysis.function_ea == 0 ||
@@ -883,6 +1227,16 @@ bool generate_function(const FunctionEntry& entry,
                           " codegen_writes mask=" +
                           detail::format_u32_literal(codegen_writes.mask()),
                       entry.ea, std::nullopt, std::nullopt));
+    }
+
+    // Generic emitter-support fail-closed: reject forms the current emitter
+    // cannot lower correctly even when a FramePlan/EhEmitPlan is supplied
+    // (silent push drop, 16-bit flags, undeclared r_esp/r_ebp, unsupported
+    // memory/LEA/FS shapes). Runs after shared validation so validation
+    // diagnostics are unchanged, and before the emitter so nothing is emitted
+    // or silently lost.
+    if (!validate_emitter_support(entry, analysis, diagnostic)) {
+        return false;
     }
 
     // Emitter flags liveness plan (the emitter still consumes it). Entry-live
