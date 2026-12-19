@@ -1,6 +1,6 @@
 // Module 05 R0 probe: run_on_guest_stack + win64/macOS HostStackSwitch.
 //
-// Runs the existing synthetic V1 generated function
+// Runs the tracked synthetic fixture function
 // (age::engine::generated::lift_fn_65535_70001000) as a typed host thunk on a
 // 05 arena stack, verifying the design 05 §5/§6.2 state machine:
 //   - unbound thread is rejected (WrongThread; never auto-acquires main);
@@ -14,12 +14,13 @@
 //   - null/incomplete ctx, null entry, malformed stacks, unbound/other ctx do
 //     not call entry and do not write TEB.
 //
-// NOT a WinMain/PE-entry/startup/CRT/shim/EH implementation: the V1 function
-// is a synthetic fixture (mov eax,7; add eax,8; ret), not AGE.EXE; no real
-// asset, 01 startup, 02 typed ABI, 06 EH, 10 shim or 11 CRT is involved.
+// NOT a WinMain/PE-entry/startup/CRT/shim/EH implementation: the fixture is
+// hand-written tracked C++ (formerly the V1 generated mov eax,7; add eax,8;
+// ret leaf), not AGE.EXE; no real asset, 01 startup, 02 typed ABI, 06 EH, 10
+// shim or 11 CRT is involved.
 //
-// Target links only age_engine_core + the synthetic V1 generated source (no
-// age_engine_gen/Zydis).
+// Target links only age_engine_core + the tracked fixture source (no
+// age_engine_gen/Zydis and no V1 generated files).
 
 #include "memory/arena.h"
 #include "threads/guest_thread_ctx.h"
@@ -29,7 +30,7 @@
 #include "threads/stack_desc.h"
 #include "threads/thread_manager.h"
 
-#include "v1_leaf.h"
+#include "run_on_guest_stack_fixture.h"
 
 #include <array>
 #include <cstddef>

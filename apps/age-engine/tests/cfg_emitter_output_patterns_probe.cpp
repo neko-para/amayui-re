@@ -20,8 +20,8 @@
 #include "abi/abi_model.h"
 #include "age/contracts/types.h"
 #include "codegen/cfg_emitter.h"
-#include "codegen/classify.h"
 #include "codegen/emit_util.h"
+#include "codegen/result.h"
 #include "codegen/validator.h"
 
 namespace {

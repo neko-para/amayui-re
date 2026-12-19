@@ -1,11 +1,13 @@
-// Module 03 S0a probe: x86-32 decode + normalized IR + V1 classification/flags.
+// Module 03 decode probe: x86-32 decode + normalized IR + decode diagnostics.
 //
-// All expected values below are derived by hand from the Intel SDM (opcode
-// encodings, operand/flag semantics) and the module 03 S0a allowed table. This
-// probe never reads the game, saves, corpus listings, or the old emulator.
+// R4a-2a removed the former V1 closed-table classify_v1/flags assertions;
+// this probe now exercises only the shared decode_instruction IR and
+// DecodeError/diagnostic_from_decode_error surface. All expected values below
+// are derived by hand from the Intel SDM. This probe never reads the game,
+// saves, corpus listings, or the old emulator.
 
-#include "codegen/classify.h"
 #include "codegen/decode.h"
+#include "codegen/result.h"
 
 #include <array>
 #include <cstdint>
@@ -21,29 +23,17 @@ using age::engine::Diagnostic;
 using age::engine::guest_ea;
 using age::engine::u8;
 using age::engine::codegen::BranchKind;
-using age::engine::codegen::ClassifyResult;
 using age::engine::codegen::Cond;
 using age::engine::codegen::DecodeErrorKind;
 using age::engine::codegen::DecodeResult;
 using age::engine::codegen::DecodedInsn;
-using age::engine::codegen::FlagsFacts;
-using age::engine::codegen::FlagsMask;
 using age::engine::codegen::Gpr32;
-using age::engine::codegen::InsnRole;
 using age::engine::codegen::Operand;
 using age::engine::codegen::OperandKind;
 using age::engine::codegen::Op;
 using age::engine::codegen::Reg;
 using age::engine::codegen::RegClass;
 using age::engine::codegen::SegOverride;
-using age::engine::codegen::StructuralKind;
-using age::engine::codegen::kArithmeticFlags;
-using age::engine::codegen::kFlagAf;
-using age::engine::codegen::kFlagCf;
-using age::engine::codegen::kFlagOf;
-using age::engine::codegen::kFlagPf;
-using age::engine::codegen::kFlagSf;
-using age::engine::codegen::kFlagZf;
 
 int g_failures = 0;
 int g_checks = 0;
@@ -95,39 +85,6 @@ void expect_imm(const Operand& operand, age::engine::u64 value,
     CHECK(operand.imm_relative == relative);
 }
 
-void expect_flags(const FlagsFacts& flags, FlagsMask read, FlagsMask written,
-                  FlagsMask undefined) {
-    CHECK(flags.read == read);
-    CHECK(flags.written == written);
-    CHECK(flags.undefined == undefined);
-}
-
-void expect_classify_failure(const char* label, const DecodedInsn& insn,
-                             const char* expected_code) {
-    ClassifyResult result = age::engine::codegen::classify_v1(insn);
-    if (result.ok()) {
-        std::fprintf(stderr, "FAIL %s: expected classification failure\n", label);
-        ++g_failures;
-        return;
-    }
-    const Diagnostic& diagnostic = *result.diagnostic;
-    CHECK(diagnostic.schema_version == 1);
-    CHECK(diagnostic.phase == "analyze");
-    if (diagnostic.code != expected_code) {
-        std::fprintf(stderr, "FAIL %s: expected code=%s got code=%s\n", label,
-                     expected_code, diagnostic.code.c_str());
-    }
-    CHECK(diagnostic.code == expected_code);
-    CHECK(diagnostic.severity == "error");
-    CHECK(diagnostic.insn_ea.has_value());
-    CHECK(diagnostic.insn_ea.value() == insn.ea);
-    CHECK(diagnostic.form.has_value());
-    CHECK(!diagnostic.form->empty());
-    CHECK(!diagnostic.reason.empty());
-    if (diagnostic.mnemonic.has_value()) {
-        CHECK(diagnostic.mnemonic.value() == insn.mnemonic);
-    }
-}
 
 void test_structural() {
     {
@@ -142,11 +99,6 @@ void test_structural() {
             CHECK(insn->legacy_prefix_count == 0);
             CHECK(insn->branch == BranchKind::None);
             CHECK(insn->cond == Cond::None);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            CHECK(result.facts->role == InsnRole::Direct);
-            CHECK(result.facts->structure == StructuralKind::None);
-            expect_flags(result.facts->flags, 0, 0, 0);
         }
     }
     {
@@ -157,10 +109,6 @@ void test_structural() {
             CHECK(insn->op == Op::Push);
             CHECK(insn->operand_count == 1);
             expect_reg(insn->operands[0], Gpr32::Ebp, 32);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            CHECK(result.facts->role == InsnRole::Structural);
-            CHECK(result.facts->structure == StructuralKind::PushEbp);
         }
     }
     {
@@ -169,10 +117,6 @@ void test_structural() {
         if (insn) {
             CHECK(insn->op == Op::Pop);
             expect_reg(insn->operands[0], Gpr32::Ebp, 32);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            CHECK(result.facts->role == InsnRole::Structural);
-            CHECK(result.facts->structure == StructuralKind::PopEbp);
         }
     }
     {
@@ -182,10 +126,6 @@ void test_structural() {
             CHECK(insn->op == Op::Mov);
             expect_reg(insn->operands[0], Gpr32::Ebp, 32);
             expect_reg(insn->operands[1], Gpr32::Esp, 32);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            CHECK(result.facts->role == InsnRole::Structural);
-            CHECK(result.facts->structure == StructuralKind::SetFrameBase);
         }
     }
     {
@@ -195,10 +135,6 @@ void test_structural() {
             CHECK(insn->op == Op::Mov);
             expect_reg(insn->operands[0], Gpr32::Esp, 32);
             expect_reg(insn->operands[1], Gpr32::Ebp, 32);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            CHECK(result.facts->role == InsnRole::Structural);
-            CHECK(result.facts->structure == StructuralKind::RestoreStack);
         }
     }
     {
@@ -207,9 +143,6 @@ void test_structural() {
         if (insn) {
             expect_reg(insn->operands[0], Gpr32::Ebp, 32);
             expect_reg(insn->operands[1], Gpr32::Esp, 32);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            CHECK(result.facts->structure == StructuralKind::SetFrameBase);
         }
     }
     {
@@ -227,8 +160,6 @@ void test_structural() {
             CHECK(insn->operands[1].mem.base == Reg::gpr32(Gpr32::Ecx));
             CHECK(insn->operands[1].mem.has_disp);
             CHECK(insn->operands[1].mem.disp == 4);
-            expect_classify_failure("movzx in V1", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -239,13 +170,6 @@ void test_structural() {
             CHECK(insn->length == 3);
             expect_reg(insn->operands[0], Gpr32::Esp, 32);
             expect_imm(insn->operands[1], 8, 32, 8, false);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            CHECK(result.facts->role == InsnRole::Structural);
-            CHECK(result.facts->structure == StructuralKind::SubEspImm);
-            // Guest ESP update is stripped, but x86 SUB still defines all six
-            // arithmetic flags; the structural facts must not silently be 0.
-            expect_flags(result.facts->flags, 0, kArithmeticFlags, 0);
         }
     }
     {
@@ -256,11 +180,6 @@ void test_structural() {
             CHECK(insn->length == 6);
             expect_reg(insn->operands[0], Gpr32::Esp, 32);
             expect_imm(insn->operands[1], 0x100, 32, 32, false);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            CHECK(result.facts->role == InsnRole::Structural);
-            CHECK(result.facts->structure == StructuralKind::SubEspImm);
-            expect_flags(result.facts->flags, 0, kArithmeticFlags, 0);
         }
     }
     {
@@ -269,10 +188,6 @@ void test_structural() {
         if (insn) {
             CHECK(insn->op == Op::Leave);
             CHECK(insn->operand_count == 0);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            CHECK(result.facts->role == InsnRole::Structural);
-            CHECK(result.facts->structure == StructuralKind::Leave);
         }
     }
     {
@@ -282,10 +197,6 @@ void test_structural() {
             CHECK(insn->op == Op::Ret);
             CHECK(insn->operand_count == 0);
             CHECK(insn->legacy_prefix_count == 0);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            CHECK(result.facts->role == InsnRole::Structural);
-            CHECK(result.facts->structure == StructuralKind::Ret);
         }
     }
     {
@@ -296,10 +207,6 @@ void test_structural() {
             CHECK(insn->length == 3);
             CHECK(insn->operand_count == 1);
             expect_imm(insn->operands[0], 8, 16, 16, false);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            CHECK(result.facts->role == InsnRole::Structural);
-            CHECK(result.facts->structure == StructuralKind::RetImm);
         }
     }
 }
@@ -312,10 +219,6 @@ void test_values() {
             CHECK(insn->op == Op::Mov);
             expect_reg(insn->operands[0], Gpr32::Eax, 32);
             expect_reg(insn->operands[1], Gpr32::Ecx, 32);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            CHECK(result.facts->role == InsnRole::Direct);
-            expect_flags(result.facts->flags, 0, 0, 0);
         }
     }
     {
@@ -326,9 +229,6 @@ void test_values() {
             expect_reg(insn->operands[0], Gpr32::Ebx, 32);
             expect_imm(insn->operands[1], 0x11223344u, 32, 32, false);
             CHECK(insn->operands[1].imm_signed);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            CHECK(result.facts->role == InsnRole::Direct);
         }
     }
     {
@@ -336,8 +236,6 @@ void test_values() {
         CHECK(insn);
         if (insn) {
             expect_imm(insn->operands[1], 0xFFFFFFFFu, 32, 32, false);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
         }
     }
 
@@ -347,16 +245,15 @@ void test_values() {
         Op op;
         Gpr32 dst;
         Gpr32 src;
-        bool logical;
     };
     const BinaryCase register_cases[] = {
-        {"add eax,ecx", {0x01, 0xC8}, Op::Add, Gpr32::Eax, Gpr32::Ecx, false},
-        {"sub ebx,ecx", {0x29, 0xCB}, Op::Sub, Gpr32::Ebx, Gpr32::Ecx, false},
-        {"and eax,ebx", {0x21, 0xD8}, Op::And, Gpr32::Eax, Gpr32::Ebx, true},
-        {"or ecx,edx", {0x09, 0xD1}, Op::Or, Gpr32::Ecx, Gpr32::Edx, true},
-        {"xor eax,eax", {0x31, 0xC0}, Op::Xor, Gpr32::Eax, Gpr32::Eax, true},
-        {"cmp eax,ecx", {0x39, 0xC8}, Op::Cmp, Gpr32::Eax, Gpr32::Ecx, false},
-        {"test eax,ebx", {0x85, 0xD8}, Op::Test, Gpr32::Eax, Gpr32::Ebx, true},
+        {"add eax,ecx", {0x01, 0xC8}, Op::Add, Gpr32::Eax, Gpr32::Ecx},
+        {"sub ebx,ecx", {0x29, 0xCB}, Op::Sub, Gpr32::Ebx, Gpr32::Ecx},
+        {"and eax,ebx", {0x21, 0xD8}, Op::And, Gpr32::Eax, Gpr32::Ebx},
+        {"or ecx,edx", {0x09, 0xD1}, Op::Or, Gpr32::Ecx, Gpr32::Edx},
+        {"xor eax,eax", {0x31, 0xC0}, Op::Xor, Gpr32::Eax, Gpr32::Eax},
+        {"cmp eax,ecx", {0x39, 0xC8}, Op::Cmp, Gpr32::Eax, Gpr32::Ecx},
+        {"test eax,ebx", {0x85, 0xD8}, Op::Test, Gpr32::Eax, Gpr32::Ebx},
     };
     for (const BinaryCase& test : register_cases) {
         auto insn = must_decode(test.label, test.bytes);
@@ -367,16 +264,6 @@ void test_values() {
         CHECK(insn->op == test.op);
         expect_reg(insn->operands[0], test.dst, 32);
         expect_reg(insn->operands[1], test.src, 32);
-        ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-        CHECK(result.ok());
-        if (result.ok()) {
-            CHECK(result.facts->role == InsnRole::Direct);
-            const FlagsMask written =
-                test.logical ? (kFlagCf | kFlagPf | kFlagZf | kFlagSf | kFlagOf)
-                             : kArithmeticFlags;
-            const FlagsMask undefined = test.logical ? kFlagAf : 0;
-            expect_flags(result.facts->flags, 0, written, undefined);
-        }
     }
 
     struct ImmCase {
@@ -386,33 +273,32 @@ void test_values() {
         Gpr32 dst;
         age::engine::u64 value;
         u8 imm_width;
-        bool logical;
     };
     const ImmCase immediate_cases[] = {
         {"add eax,imm32", {0x05, 0x78, 0x56, 0x34, 0x12}, Op::Add, Gpr32::Eax,
-         0x12345678u, 32, false},
+         0x12345678u, 32},
         {"add eax,imm8(-128)", {0x83, 0xC0, 0x80}, Op::Add, Gpr32::Eax,
-         0xFFFFFF80u, 8, false},
+         0xFFFFFF80u, 8},
         {"sub ebx,imm32", {0x81, 0xEB, 0x78, 0x56, 0x34, 0x12}, Op::Sub,
-         Gpr32::Ebx, 0x12345678u, 32, false},
-        {"sub ebx,1", {0x83, 0xEB, 0x01}, Op::Sub, Gpr32::Ebx, 1, 8, false},
+         Gpr32::Ebx, 0x12345678u, 32},
+        {"sub ebx,1", {0x83, 0xEB, 0x01}, Op::Sub, Gpr32::Ebx, 1, 8},
         {"and eax,imm32", {0x25, 0x78, 0x56, 0x34, 0x12}, Op::And, Gpr32::Eax,
-         0x12345678u, 32, true},
+         0x12345678u, 32},
         {"and ecx,imm8(0x0F)", {0x83, 0xE1, 0x0F}, Op::And, Gpr32::Ecx, 0x0F,
-         8, true},
+         8},
         {"or ecx,imm32", {0x81, 0xC9, 0x78, 0x56, 0x34, 0x12}, Op::Or,
-         Gpr32::Ecx, 0x12345678u, 32, true},
-        {"or ebx,1", {0x83, 0xCB, 0x01}, Op::Or, Gpr32::Ebx, 1, 8, true},
+         Gpr32::Ecx, 0x12345678u, 32},
+        {"or ebx,1", {0x83, 0xCB, 0x01}, Op::Or, Gpr32::Ebx, 1, 8},
         {"xor edx,imm32", {0x81, 0xF2, 0x78, 0x56, 0x34, 0x12}, Op::Xor,
-         Gpr32::Edx, 0x12345678u, 32, true},
-        {"xor eax,1", {0x83, 0xF0, 0x01}, Op::Xor, Gpr32::Eax, 1, 8, true},
+         Gpr32::Edx, 0x12345678u, 32},
+        {"xor eax,1", {0x83, 0xF0, 0x01}, Op::Xor, Gpr32::Eax, 1, 8},
         {"cmp esi,imm32", {0x81, 0xFE, 0x78, 0x56, 0x34, 0x12}, Op::Cmp,
-         Gpr32::Esi, 0x12345678u, 32, false},
-        {"cmp eax,5", {0x83, 0xF8, 0x05}, Op::Cmp, Gpr32::Eax, 5, 8, false},
+         Gpr32::Esi, 0x12345678u, 32},
+        {"cmp eax,5", {0x83, 0xF8, 0x05}, Op::Cmp, Gpr32::Eax, 5, 8},
         {"test edi,imm32", {0xF7, 0xC7, 0x78, 0x56, 0x34, 0x12}, Op::Test,
-         Gpr32::Edi, 0x12345678u, 32, true},
+         Gpr32::Edi, 0x12345678u, 32},
         {"test eax,imm32", {0xF7, 0xC0, 0x00, 0x01, 0x00, 0x00}, Op::Test,
-         Gpr32::Eax, 0x100, 32, true},
+         Gpr32::Eax, 0x100, 32},
     };
     for (const ImmCase& test : immediate_cases) {
         auto insn = must_decode(test.label, test.bytes);
@@ -424,16 +310,6 @@ void test_values() {
         expect_reg(insn->operands[0], test.dst, 32);
         expect_imm(insn->operands[1], test.value, 32, test.imm_width, false);
         CHECK(insn->operands[1].imm_signed);
-        ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-        CHECK(result.ok());
-        if (result.ok()) {
-            CHECK(result.facts->role == InsnRole::Direct);
-            const FlagsMask written =
-                test.logical ? (kFlagCf | kFlagPf | kFlagZf | kFlagSf | kFlagOf)
-                             : kArithmeticFlags;
-            const FlagsMask undefined = test.logical ? kFlagAf : 0;
-            expect_flags(result.facts->flags, 0, written, undefined);
-        }
     }
 }
 
@@ -449,10 +325,6 @@ void test_control() {
             CHECK(insn->branch_target.value() == kEa + 2 + 5);
             CHECK(insn->cond == Cond::None);
             expect_imm(insn->operands[0], 5, 32, 8, true);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            CHECK(result.facts->role == InsnRole::Direct);
-            expect_flags(result.facts->flags, 0, 0, 0);
         }
     }
     {
@@ -478,25 +350,24 @@ void test_control() {
     struct JccCase {
         u8 opcode;
         Cond cond;
-        FlagsMask read;
     };
     const JccCase jcc_cases[] = {
-        {0x70, Cond::O, kFlagOf},
-        {0x71, Cond::No, kFlagOf},
-        {0x72, Cond::B, kFlagCf},
-        {0x73, Cond::Ae, kFlagCf},
-        {0x74, Cond::E, kFlagZf},
-        {0x75, Cond::Ne, kFlagZf},
-        {0x76, Cond::Be, kFlagCf | kFlagZf},
-        {0x77, Cond::A, kFlagCf | kFlagZf},
-        {0x78, Cond::S, kFlagSf},
-        {0x79, Cond::Ns, kFlagSf},
-        {0x7A, Cond::P, kFlagPf},
-        {0x7B, Cond::Np, kFlagPf},
-        {0x7C, Cond::L, kFlagSf | kFlagOf},
-        {0x7D, Cond::Ge, kFlagSf | kFlagOf},
-        {0x7E, Cond::Le, kFlagZf | kFlagSf | kFlagOf},
-        {0x7F, Cond::G, kFlagZf | kFlagSf | kFlagOf},
+        {0x70, Cond::O},
+        {0x71, Cond::No},
+        {0x72, Cond::B},
+        {0x73, Cond::Ae},
+        {0x74, Cond::E},
+        {0x75, Cond::Ne},
+        {0x76, Cond::Be},
+        {0x77, Cond::A},
+        {0x78, Cond::S},
+        {0x79, Cond::Ns},
+        {0x7A, Cond::P},
+        {0x7B, Cond::Np},
+        {0x7C, Cond::L},
+        {0x7D, Cond::Ge},
+        {0x7E, Cond::Le},
+        {0x7F, Cond::G},
     };
     for (const JccCase& test : jcc_cases) {
         auto insn = must_decode("jcc rel8", {test.opcode, 0x10});
@@ -509,12 +380,6 @@ void test_control() {
         CHECK(insn->branch == BranchKind::Direct);
         CHECK(insn->branch_target.has_value());
         CHECK(insn->branch_target.value() == kEa + 2 + 0x10);
-        ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-        CHECK(result.ok());
-        if (result.ok()) {
-            CHECK(result.facts->role == InsnRole::Direct);
-            expect_flags(result.facts->flags, test.read, 0, 0);
-        }
     }
 
     {
@@ -529,9 +394,6 @@ void test_control() {
             CHECK(insn->branch_target.has_value());
             CHECK(insn->branch_target.value() == kEa + 6);
             expect_imm(insn->operands[0], 0, 32, 32, true);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            expect_flags(result.facts->flags, kFlagZf, 0, 0);
         }
     }
     {
@@ -572,8 +434,6 @@ void test_negative_forms() {
             CHECK(!mem.mem.has_disp);
             CHECK(mem.mem.scale == 1);
             CHECK(mem.mem.segment == SegOverride::Ds);
-            expect_classify_failure("mov mem", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -587,8 +447,6 @@ void test_negative_forms() {
             CHECK(mem.mem.has_disp);
             CHECK(mem.mem.disp == 4);
             CHECK(mem.mem.segment == SegOverride::Ss);
-            expect_classify_failure("mov [ebp+4]", *insn,
-                                    "gen.esp_unsupported");
         }
     }
     {
@@ -597,8 +455,6 @@ void test_negative_forms() {
         if (insn) {
             CHECK(insn->op == Op::Add);
             CHECK(insn->operands[1].kind == OperandKind::Mem);
-            expect_classify_failure("add mem", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -613,8 +469,6 @@ void test_negative_forms() {
             CHECK(insn->operands[0].width_bits == 8);
             CHECK(insn->operands[1].reg.cls == RegClass::Gpr8);
             CHECK(insn->operands[1].reg.index == 3);  // BL
-            expect_classify_failure("mov 8-bit", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -628,8 +482,6 @@ void test_negative_forms() {
             CHECK(insn->operands[0].reg.cls == RegClass::Gpr16);
             CHECK(insn->operands[0].reg.index == 0);  // AX
             CHECK(insn->operands[0].width_bits == 16);
-            expect_classify_failure("mov 16-bit", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -638,8 +490,6 @@ void test_negative_forms() {
         if (insn) {
             CHECK(insn->op == Op::Push);
             expect_reg(insn->operands[0], Gpr32::Eax, 32);
-            expect_classify_failure("push eax", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -648,8 +498,6 @@ void test_negative_forms() {
         if (insn) {
             CHECK(insn->op == Op::Pop);
             expect_reg(insn->operands[0], Gpr32::Eax, 32);
-            expect_classify_failure("pop eax", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -659,8 +507,6 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Mov);
             expect_reg(insn->operands[0], Gpr32::Eax, 32);
             expect_reg(insn->operands[1], Gpr32::Esp, 32);
-            expect_classify_failure("mov eax,esp", *insn,
-                                    "gen.esp_unsupported");
         }
     }
     {
@@ -670,8 +516,6 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Mov);
             expect_reg(insn->operands[0], Gpr32::Eax, 32);
             expect_reg(insn->operands[1], Gpr32::Ebp, 32);
-            expect_classify_failure("mov eax,ebp", *insn,
-                                    "gen.esp_unsupported");
         }
     }
     {
@@ -679,8 +523,6 @@ void test_negative_forms() {
         CHECK(insn);
         if (insn) {
             CHECK(insn->op == Op::Mov);
-            expect_classify_failure("mov ebp,eax", *insn,
-                                    "gen.esp_unsupported");
         }
     }
     {
@@ -690,8 +532,6 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Add);
             expect_reg(insn->operands[0], Gpr32::Eax, 32);
             expect_reg(insn->operands[1], Gpr32::Esp, 32);
-            expect_classify_failure("add eax,esp", *insn,
-                                    "gen.esp_unsupported");
         }
     }
     {
@@ -701,8 +541,6 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Cmp);
             expect_reg(insn->operands[0], Gpr32::Ebp, 32);
             expect_reg(insn->operands[1], Gpr32::Eax, 32);
-            expect_classify_failure("cmp ebp,eax", *insn,
-                                    "gen.esp_unsupported");
         }
     }
     {
@@ -712,8 +550,6 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Add);
             expect_reg(insn->operands[0], Gpr32::Esp, 32);
             expect_reg(insn->operands[1], Gpr32::Eax, 32);
-            expect_classify_failure("add esp,eax", *insn,
-                                    "gen.esp_unsupported");
         }
     }
     {
@@ -722,8 +558,6 @@ void test_negative_forms() {
         if (insn) {
             CHECK(insn->op == Op::And);
             expect_reg(insn->operands[0], Gpr32::Esp, 32);
-            expect_classify_failure("and esp,-16", *insn,
-                                    "gen.esp_unsupported");
         }
     }
     {
@@ -732,8 +566,6 @@ void test_negative_forms() {
         if (insn) {
             CHECK(insn->op == Op::Add);
             expect_reg(insn->operands[0], Gpr32::Esp, 32);
-            expect_classify_failure("add esp,4", *insn,
-                                    "gen.esp_unsupported");
         }
     }
     {
@@ -743,8 +575,6 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Sub);
             expect_reg(insn->operands[0], Gpr32::Esp, 32);
             expect_reg(insn->operands[1], Gpr32::Eax, 32);
-            expect_classify_failure("sub esp,eax", *insn,
-                                    "gen.esp_unsupported");
         }
     }
     {
@@ -752,8 +582,6 @@ void test_negative_forms() {
         CHECK(insn);
         if (insn) {
             CHECK(insn->op == Op::Unclassified);
-            expect_classify_failure("xchg eax,esp", *insn,
-                                    "gen.esp_unsupported");
         }
     }
     {
@@ -764,8 +592,6 @@ void test_negative_forms() {
             CHECK(insn->operands[1].kind == OperandKind::Mem);
             CHECK(insn->operands[1].mem.has_base);
             CHECK(insn->operands[1].mem.base == Reg::gpr32(Gpr32::Esp));
-            expect_classify_failure("mov eax,[esp+4]", *insn,
-                                    "gen.esp_unsupported");
         }
     }
     {
@@ -777,8 +603,6 @@ void test_negative_forms() {
             CHECK(insn->branch == BranchKind::Direct);
             CHECK(insn->branch_target.has_value());
             CHECK(insn->branch_target.value() == kEa + 5);
-            expect_classify_failure("call rel32", *insn,
-                                    "gen.op_unclassified");
         }
     }
     {
@@ -789,8 +613,6 @@ void test_negative_forms() {
             CHECK(insn->mnemonic == "call");
             CHECK(insn->branch == BranchKind::IndirectReg);
             expect_reg(insn->operands[0], Gpr32::Eax, 32);
-            expect_classify_failure("call eax", *insn,
-                                    "gen.op_unclassified");
         }
     }
     {
@@ -800,8 +622,6 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Jmp);
             CHECK(insn->branch == BranchKind::IndirectReg);
             expect_reg(insn->operands[0], Gpr32::Eax, 32);
-            expect_classify_failure("jmp eax", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -811,8 +631,6 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Jmp);
             CHECK(insn->branch == BranchKind::IndirectMem);
             CHECK(insn->operands[0].kind == OperandKind::Mem);
-            expect_classify_failure("jmp [eax]", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -825,8 +643,6 @@ void test_negative_forms() {
             CHECK(insn->operands[1].kind == OperandKind::Reg);
             CHECK(insn->operands[1].reg.cls == RegClass::St);
             CHECK(insn->operands[1].width_bits == 80);
-            expect_classify_failure("x87 fadd", *insn,
-                                    "gen.op_unclassified");
         }
     }
     {
@@ -836,13 +652,11 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Unclassified);
             CHECK(insn->mnemonic == "fldz");
             CHECK(insn->operand_count == 0);
-            expect_classify_failure("x87 fldz", *insn,
-                                    "gen.op_unclassified");
         }
     }
     {
-        // Probe-only V2 FP leaf scope normalizes only FLD; the operand is a
-        // dword memory stack-argument slot. Older scopes still reject it.
+        // x87 FLD with a dword memory operand decodes to Op::Fld with the
+        // memory operand preserved in the IR.
         auto insn = must_decode("x87 fld dword ptr [ebp+8]",
                                 {0xD9, 0x45, 0x08});
         CHECK(insn);
@@ -857,8 +671,6 @@ void test_negative_forms() {
             CHECK(insn->operands[0].mem.base == Reg::gpr32(Gpr32::Ebp));
             CHECK(insn->operands[0].mem.has_disp);
             CHECK(insn->operands[0].mem.disp == 8);
-            expect_classify_failure("x87 fld dword [ebp+8]", *insn,
-                                    "gen.esp_unsupported");
         }
     }
     {
@@ -870,8 +682,6 @@ void test_negative_forms() {
             CHECK(insn->operands[0].kind == OperandKind::Reg);
             CHECK(insn->operands[0].reg.cls == RegClass::Xmm);
             CHECK(insn->operands[0].width_bits == 128);
-            expect_classify_failure("sse xorps", *insn,
-                                    "gen.op_unclassified");
         }
     }
     {
@@ -881,8 +691,6 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Mov);
             CHECK(insn->legacy_prefix_count == 1);
             CHECK(insn->rep == 0xF3);
-            expect_classify_failure("rep mov", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -891,8 +699,6 @@ void test_negative_forms() {
         if (insn) {
             CHECK(insn->op == Op::Ret);
             CHECK(insn->rep == 0xF3);
-            expect_classify_failure("rep ret", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -903,8 +709,6 @@ void test_negative_forms() {
             CHECK(insn->legacy_prefix_count == 1);
             CHECK(insn->lock);
             CHECK(insn->operands[0].kind == OperandKind::Mem);
-            expect_classify_failure("lock add", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -914,8 +718,6 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Mov);
             CHECK(insn->legacy_prefix_count == 1);
             CHECK(insn->seg_override == SegOverride::Fs);
-            expect_classify_failure("segment override reg", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -926,8 +728,6 @@ void test_negative_forms() {
             CHECK(insn->seg_override == SegOverride::Fs);
             CHECK(insn->operands[1].kind == OperandKind::Mem);
             CHECK(insn->operands[1].mem.segment == SegOverride::Fs);
-            expect_classify_failure("segment override mem", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -937,8 +737,6 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Nop);
             CHECK(insn->operand_count == 2);
             CHECK(insn->operands[0].kind == OperandKind::Mem);
-            expect_classify_failure("multi-byte nop", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -948,8 +746,6 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Unclassified);
             CHECK(insn->mnemonic == "ret");
             CHECK(insn->operand_count == 0);
-            expect_classify_failure("retf", *insn,
-                                    "gen.op_unclassified");
         }
     }
     {
@@ -958,8 +754,6 @@ void test_negative_forms() {
         if (insn) {
             CHECK(insn->op == Op::Unclassified);
             CHECK(insn->mnemonic == "ret");
-            expect_classify_failure("retf imm16", *insn,
-                                    "gen.op_unclassified");
         }
     }
     {
@@ -968,8 +762,6 @@ void test_negative_forms() {
         if (insn) {
             CHECK(insn->op == Op::Unclassified);
             CHECK(insn->mnemonic == "pushfd");
-            expect_classify_failure("pushfd", *insn,
-                                    "gen.op_unclassified");
         }
     }
     {
@@ -978,8 +770,6 @@ void test_negative_forms() {
         if (insn) {
             CHECK(insn->op == Op::Unclassified);
             CHECK(insn->mnemonic == "popfd");
-            expect_classify_failure("popfd", *insn,
-                                    "gen.op_unclassified");
         }
     }
     {
@@ -988,8 +778,6 @@ void test_negative_forms() {
         if (insn) {
             CHECK(insn->op == Op::Unclassified);
             CHECK(insn->mnemonic == "int3");
-            expect_classify_failure("int3", *insn,
-                                    "gen.op_unclassified");
         }
     }
     {
@@ -999,8 +787,6 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Shld);
             CHECK(insn->mnemonic == "shld");
             CHECK(insn->operand_count == 3);
-            expect_classify_failure("shld", *insn,
-                                    "gen.op_unclassified");
         }
     }
     {
@@ -1009,8 +795,6 @@ void test_negative_forms() {
         if (insn) {
             CHECK(insn->op == Op::Unclassified);
             CHECK(insn->mnemonic == "jecxz");
-            expect_classify_failure("jecxz", *insn,
-                                    "gen.op_unclassified");
         }
     }
     {
@@ -1020,8 +804,6 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Unclassified);
             CHECK(insn->mnemonic == "pause");
             CHECK(insn->legacy_prefix_count == 1);
-            expect_classify_failure("pause", *insn,
-                                    "gen.op_unclassified");
         }
     }
     {
@@ -1031,8 +813,6 @@ void test_negative_forms() {
             CHECK(insn->op == Op::Unclassified);
             CHECK(insn->mnemonic == "dec");
             CHECK(insn->operand_width_bits == 32);
-            expect_classify_failure("dec eax", *insn,
-                                    "gen.op_unclassified");
         }
     }
 }
@@ -1187,8 +967,6 @@ void test_branch_widths() {
             CHECK(insn->branch_target.value() ==
                   static_cast<guest_ea>((kEa + 3u + 5u) & 0xFFFFu));
             expect_imm(insn->operands[0], 5, 16, 8, true);
-            expect_classify_failure("16-bit jmp rel8", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -1203,8 +981,6 @@ void test_branch_widths() {
             CHECK(insn->branch_target.value() ==
                   static_cast<guest_ea>((kEa + 4u + 5u) & 0xFFFFu));
             expect_imm(insn->operands[0], 5, 16, 16, true);
-            expect_classify_failure("16-bit jmp rel16", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -1221,8 +997,6 @@ void test_branch_widths() {
             CHECK(insn->branch_target.value() ==
                   static_cast<guest_ea>((kEa + 3u + 0x10u) & 0xFFFFu));
             expect_imm(insn->operands[0], 0x10, 16, 8, true);
-            expect_classify_failure("16-bit jcc rel8", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -1238,8 +1012,6 @@ void test_branch_widths() {
             CHECK(insn->branch_target.value() ==
                   static_cast<guest_ea>((kEa + 5u + 5u) & 0xFFFFu));
             expect_imm(insn->operands[0], 5, 16, 16, true);
-            expect_classify_failure("16-bit jcc rel16", *insn,
-                                    "gen.form_unsupported");
         }
     }
     {
@@ -1264,9 +1036,6 @@ void test_branch_widths() {
             CHECK(insn->length == 2);
             CHECK(insn->branch_target.has_value());
             CHECK(insn->branch_target.value() == 5u);
-            ClassifyResult result = age::engine::codegen::classify_v1(*insn);
-            CHECK(result.ok());
-            CHECK(result.facts->role == InsnRole::Direct);
         }
     }
     {

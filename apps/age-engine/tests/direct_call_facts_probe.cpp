@@ -14,7 +14,7 @@
 
 #include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
-#include "codegen/call_facts.h"
+#include "codegen/abi_facts.h"
 #include "codegen/decode.h"
 #include "codegen/generation_validation.h"
 #include "codegen/ir.h"
@@ -28,10 +28,8 @@ using age::engine::u8;
 using age::engine::abi::Reg;
 using age::engine::abi::RegSet;
 using age::engine::codegen::CallArgFact;
-using age::engine::codegen::CallArgSource;
 using age::engine::codegen::CallSiteFact;
 using age::engine::codegen::CallTargetKind;
-using age::engine::codegen::DirectCallFact;
 using age::engine::codegen::FunctionAnalysis;
 using age::engine::codegen::GenerationValidationFailure;
 using age::engine::codegen::GenerationValidationFailureKind;
@@ -191,25 +189,6 @@ int main() {
                              0x0C, 0x51, 0x50, 0xE8, 0xF0, 0x0F, 0x00, 0x00,
                              0x83, 0xC4, 0x08, 0x5D, 0xC3},
                             0x70001000u, &analysis, &diagnostic));
-        CHECK(analysis.facts.direct_calls.size() == 1);
-        if (analysis.facts.direct_calls.size() == 1) {
-            const DirectCallFact& call = analysis.facts.direct_calls[0];
-            CHECK(call.call_ea == 0x7000100Bu);
-            CHECK(call.target_ea == 0x70002000u);
-            CHECK(call.args.size() == 2);
-            if (call.args.size() == 2) {
-                // args[0] is the last push (EAX, [esp] at callee entry).
-                CHECK(call.args[0].kind == CallArgSource::Kind::Gpr);
-                CHECK(call.args[0].gpr == Gpr32::Eax);
-                CHECK(call.args[0].push_ea == 0x7000100Au);
-                CHECK(call.args[1].kind == CallArgSource::Kind::Gpr);
-                CHECK(call.args[1].gpr == Gpr32::Ecx);
-                CHECK(call.args[1].push_ea == 0x70001009u);
-            }
-            CHECK(call.has_cleanup);
-            CHECK(call.cleanup_ea == 0x70001010u);
-            CHECK(call.cleanup_bytes == 8u);
-        }
         CHECK(analysis.facts.entry_live_in.mask() == 0);
         // R2 S2a: canonical exit_writes is explicit non-call writes only;
         // the call's caller-saved clobber contributes definedness to
@@ -276,14 +255,6 @@ int main() {
         CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0xE8, 0x00, 0x00, 0x00, 0x00,
                              0x5D, 0xC3},
                             0x70003000u, &analysis, &diagnostic));
-        CHECK(analysis.facts.direct_calls.size() == 1);
-        if (analysis.facts.direct_calls.size() == 1) {
-            const DirectCallFact& call = analysis.facts.direct_calls[0];
-            CHECK(call.call_ea == 0x70003003u);
-            CHECK(call.target_ea == 0x70003008u);
-            CHECK(call.args.empty());
-            CHECK(!call.has_cleanup);
-        }
         CHECK(analysis.facts.entry_live_in.mask() == 0);
         // Call-only canonical view: no explicit non-call writes; the
         // caller-saved clobber defines EAX/ECX/EDX on every return.
@@ -294,12 +265,14 @@ int main() {
         if (analysis.facts.call_sites.size() == 1) {
             const CallSiteFact& site = analysis.facts.call_sites[0];
             CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.ea == 0x70003003u);
+            CHECK(site.target_ea == 0x70003008u);
             CHECK(site.args.empty());
             CHECK(!site.has_cleanup);
+            CHECK(site.cleanup_ea == 0);
             CHECK(site.caller_saved_writes ==
                   RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
         }
-        CHECK(analysis.facts.direct_calls.size() == 1);
         CHECK(analysis.facts.flags_undefined == kTrackedFlags);
     }
 
@@ -311,22 +284,6 @@ int main() {
                              0x00, 0x00, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x83,
                              0xC4, 0x08, 0x5D, 0xC3},
                             0x70005000u, &analysis, &diagnostic));
-        CHECK(analysis.facts.direct_calls.size() == 1);
-        if (analysis.facts.direct_calls.size() == 1) {
-            const DirectCallFact& call = analysis.facts.direct_calls[0];
-            CHECK(call.call_ea == 0x7000500Au);
-            CHECK(call.args.size() == 2);
-            if (call.args.size() == 2) {
-                CHECK(call.args[0].kind == CallArgSource::Kind::Imm32);
-                CHECK(call.args[0].imm == 3u);
-                CHECK(call.args[0].push_ea == 0x70005005u);
-                CHECK(call.args[1].kind == CallArgSource::Kind::Imm32);
-                CHECK(call.args[1].imm == 7u);
-                CHECK(call.args[1].push_ea == 0x70005003u);
-            }
-            CHECK(call.has_cleanup && call.cleanup_bytes == 8u);
-            CHECK(call.cleanup_ea == 0x7000500Fu);
-        }
         CHECK(analysis.facts.entry_live_in.mask() == 0);
         CHECK(analysis.facts.exit_writes.mask() == 0);
         CHECK(analysis.facts.return_defs ==
@@ -334,6 +291,9 @@ int main() {
         CHECK(analysis.facts.call_sites.size() == 1);
         if (analysis.facts.call_sites.size() == 1) {
             const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.ea == 0x7000500Au);
+            CHECK(site.target_ea == 0x7000500Fu);
             CHECK(site.args.size() == 2);
             if (site.args.size() == 2) {
                 CHECK(site.args[0].kind == CallArgFact::Kind::Imm32);
@@ -357,12 +317,6 @@ int main() {
         CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x53, 0xE8, 0x00, 0x00, 0x00,
                              0x00, 0x5B, 0x5D, 0xC3},
                             0x70006000u, &analysis, &diagnostic));
-        CHECK(analysis.facts.direct_calls.size() == 1);
-        if (analysis.facts.direct_calls.size() == 1) {
-            CHECK(analysis.facts.direct_calls[0].call_ea == 0x70006004u);
-            CHECK(analysis.facts.direct_calls[0].args.empty());
-            CHECK(!analysis.facts.direct_calls[0].has_cleanup);
-        }
         CHECK(analysis.facts.saved_restored.size() == 1);
         if (analysis.facts.saved_restored.size() == 1) {
             CHECK(analysis.facts.saved_restored[0].reg == Reg::EBX);
@@ -379,7 +333,13 @@ int main() {
               RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
         CHECK(analysis.facts.call_sites.size() == 1);
         if (analysis.facts.call_sites.size() == 1) {
-            CHECK(analysis.facts.call_sites[0].args.empty());
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.ea == 0x70006004u);
+            CHECK(site.target_ea == 0x70006009u);
+            CHECK(site.args.empty());
+            CHECK(!site.has_cleanup);
+            CHECK(site.cleanup_ea == 0);
         }
     }
 
@@ -394,30 +354,20 @@ int main() {
                              0x5D, 0xC3},
                             0x7000B000u, &analysis, &diagnostic));
         CHECK(analysis.facts.entry_live_in == RegSet::of(Reg::ECX));
-        CHECK(analysis.facts.direct_calls.size() == 1);
-        if (analysis.facts.direct_calls.size() == 1) {
-            const DirectCallFact& call = analysis.facts.direct_calls[0];
-            CHECK(call.call_ea == 0x7000B008u);
-            CHECK(call.args.size() == 2);
-            if (call.args.size() == 2) {
-                CHECK(call.args[0].kind == CallArgSource::Kind::Gpr);
-                CHECK(call.args[0].gpr == Gpr32::Eax);
-                CHECK(call.args[1].kind == CallArgSource::Kind::Gpr);
-                CHECK(call.args[1].gpr == Gpr32::Ecx);
-            }
-            CHECK(call.has_cleanup && call.cleanup_bytes == 8u);
-            CHECK(call.cleanup_ea == 0x7000B00Du);
-        }
         CHECK(analysis.facts.exit_writes == RegSet::of(Reg::EAX));
         CHECK(analysis.facts.return_defs ==
               RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
         CHECK(analysis.facts.call_sites.size() == 1);
         if (analysis.facts.call_sites.size() == 1) {
             const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.kind == CallTargetKind::Direct);
             CHECK(site.ea == 0x7000B008u);
+            CHECK(site.target_ea == 0x7000B00Du);
             CHECK(site.args.size() == 2);
             if (site.args.size() == 2) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Gpr);
                 CHECK(site.args[0].gpr == Gpr32::Eax);
+                CHECK(site.args[1].kind == CallArgFact::Kind::Gpr);
                 CHECK(site.args[1].gpr == Gpr32::Ecx);
             }
             CHECK(site.has_cleanup && site.cleanup_bytes == 8u);
@@ -433,19 +383,6 @@ int main() {
                              0x83, 0xC4, 0x08, 0xE8, 0x10, 0x00, 0x00, 0x00,
                              0x83, 0xC4, 0x04, 0x5D, 0xC3},
                             0x7000C000u, &analysis, &diagnostic));
-        CHECK(analysis.facts.direct_calls.size() == 2);
-        if (analysis.facts.direct_calls.size() == 2) {
-            const DirectCallFact& first = analysis.facts.direct_calls[0];
-            const DirectCallFact& second = analysis.facts.direct_calls[1];
-            CHECK(first.call_ea == 0x7000C003u);
-            CHECK(first.target_ea == 0x7000C018u);
-            CHECK(first.has_cleanup && first.cleanup_bytes == 8u);
-            CHECK(first.cleanup_ea == 0x7000C008u);
-            CHECK(second.call_ea == 0x7000C00Bu);
-            CHECK(second.target_ea == 0x7000C020u);
-            CHECK(second.has_cleanup && second.cleanup_bytes == 4u);
-            CHECK(second.cleanup_ea == 0x7000C010u);
-        }
         CHECK(analysis.facts.entry_live_in.mask() == 0);
         CHECK(analysis.facts.exit_writes.mask() == 0);
         CHECK(analysis.facts.return_defs ==
@@ -454,11 +391,15 @@ int main() {
         if (analysis.facts.call_sites.size() == 2) {
             const CallSiteFact& first = analysis.facts.call_sites[0];
             const CallSiteFact& second = analysis.facts.call_sites[1];
+            CHECK(first.kind == CallTargetKind::Direct);
             CHECK(first.ea == 0x7000C003u);
+            CHECK(first.target_ea == 0x7000C018u);
             CHECK(first.has_cleanup && first.cleanup_bytes == 8u);
             CHECK(first.cleanup_ea == 0x7000C008u);
             CHECK(first.fallthrough_ea == 0x7000C008u);
+            CHECK(second.kind == CallTargetKind::Direct);
             CHECK(second.ea == 0x7000C00Bu);
+            CHECK(second.target_ea == 0x7000C020u);
             CHECK(second.has_cleanup && second.cleanup_bytes == 4u);
             CHECK(second.cleanup_ea == 0x7000C010u);
             CHECK(second.fallthrough_ea == 0x7000C010u);
@@ -566,7 +507,6 @@ int main() {
             CHECK(site.caller_saved_writes ==
                   RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
         }
-        CHECK(analysis.facts.direct_calls.empty());
         CHECK(analysis.facts.exit_writes.mask() == 0);
         CHECK(analysis.facts.return_defs ==
               RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
@@ -585,7 +525,6 @@ int main() {
             CHECK(site.target_disp == 0);
             CHECK(site.target_has_index == false);
         }
-        CHECK(analysis.facts.direct_calls.empty());
         // [eax] is read by the memory target, so EAX is entry live-in.
         CHECK(analysis.facts.entry_live_in == RegSet::of(Reg::EAX));
     }
@@ -607,7 +546,6 @@ int main() {
         CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x50, 0x5D, 0xC3},
                             0x70007000u, &analysis, &diagnostic));
         CHECK(analysis.facts.call_sites.empty());
-        CHECK(analysis.facts.direct_calls.empty());
         CHECK(analysis.facts.entry_live_in == RegSet::of(Reg::EAX));
         const ValidatedInsn* push = find_insn(analysis, 0x70007003u);
         CHECK(push != nullptr &&
@@ -620,7 +558,6 @@ int main() {
         CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x83, 0xC4, 0x08, 0x5D, 0xC3},
                             0x70007000u, &analysis, &diagnostic));
         CHECK(analysis.facts.call_sites.empty());
-        CHECK(analysis.facts.direct_calls.empty());
         CHECK(analysis.facts.entry_live_in.mask() == 0);
         const ValidatedInsn* add = find_insn(analysis, 0x70007003u);
         CHECK(add != nullptr && add->structure == StructuralKind::None);
@@ -642,10 +579,6 @@ int main() {
             CHECK(analysis.facts.call_sites[0].args.empty());
             CHECK(!analysis.facts.call_sites[0].has_cleanup);
         }
-        CHECK(analysis.facts.direct_calls.size() == 1);
-        if (analysis.facts.direct_calls.size() == 1) {
-            CHECK(analysis.facts.direct_calls[0].args.empty());
-        }
         const ValidatedInsn* push = find_insn(analysis, 0x70008003u);
         CHECK(push != nullptr &&
               push->structure == StructuralKind::PushCallArg);
@@ -664,10 +597,6 @@ int main() {
             CHECK(analysis.facts.call_sites[0].ea == 0x70009008u);
             CHECK(analysis.facts.call_sites[0].args.empty());
         }
-        CHECK(analysis.facts.direct_calls.size() == 1);
-        if (analysis.facts.direct_calls.size() == 1) {
-            CHECK(analysis.facts.direct_calls[0].args.empty());
-        }
     }
     // The cleanup add esp must immediately follow the call; a separated
     // add esp is a body stack adjustment.
@@ -683,10 +612,6 @@ int main() {
             CHECK(analysis.facts.call_sites[0].ea == 0x7000A003u);
             CHECK(!analysis.facts.call_sites[0].has_cleanup);
             CHECK(analysis.facts.call_sites[0].cleanup_ea == 0);
-        }
-        CHECK(analysis.facts.direct_calls.size() == 1);
-        if (analysis.facts.direct_calls.size() == 1) {
-            CHECK(!analysis.facts.direct_calls[0].has_cleanup);
         }
         const ValidatedInsn* add = find_insn(analysis, 0x7000A009u);
         CHECK(add != nullptr && add->structure == StructuralKind::None);
@@ -707,11 +632,6 @@ int main() {
             CHECK(site.has_cleanup);
             CHECK(site.cleanup_ea == 0x7000A008u);
             CHECK(site.cleanup_bytes == 8u);
-        }
-        CHECK(analysis.facts.direct_calls.size() == 1);
-        if (analysis.facts.direct_calls.size() == 1) {
-            CHECK(analysis.facts.direct_calls[0].has_cleanup);
-            CHECK(analysis.facts.direct_calls[0].cleanup_ea == 0x7000A008u);
         }
         const ValidatedInsn* second_add = find_insn(analysis, 0x7000A00Bu);
         CHECK(second_add != nullptr &&
@@ -762,17 +682,23 @@ int main() {
                              0x00, 0x83, 0xC4, 0x04, 0x5D, 0xC3},
                             0x7000B000u, &analysis, &diagnostic));
         CHECK(analysis.facts.entry_live_in == RegSet::of(Reg::EAX));
-        CHECK(analysis.facts.direct_calls.size() == 1);
-        if (analysis.facts.direct_calls.size() == 1) {
-            CHECK(analysis.facts.direct_calls[0].args.size() == 1);
-            if (analysis.facts.direct_calls[0].args.size() == 1) {
-                CHECK(analysis.facts.direct_calls[0].args[0].kind ==
-                      CallArgSource::Kind::Gpr);
-                CHECK(analysis.facts.direct_calls[0].args[0].gpr ==
-                      Gpr32::Eax);
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.ea == 0x7000B004u);
+            CHECK(site.target_ea == 0x7000B009u);
+            CHECK(site.args.size() == 1);
+            if (site.args.size() == 1) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Gpr);
+                CHECK(site.args[0].gpr == Gpr32::Eax);
+                CHECK(site.args[0].source_ea == 0x7000B003u);
+                CHECK(site.args[0].stack_off == 0u);
             }
-            CHECK(analysis.facts.direct_calls[0].has_cleanup);
-            CHECK(analysis.facts.direct_calls[0].cleanup_bytes == 4u);
+            CHECK(site.has_cleanup);
+            CHECK(site.cleanup_bytes == 4u);
+            CHECK(site.cleanup_ea == 0x7000B009u);
+            CHECK(site.fallthrough_ea == 0x7000B009u);
         }
     }
 

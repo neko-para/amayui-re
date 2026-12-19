@@ -378,7 +378,7 @@ codegen::FunctionAnalysisOptions make_options(
 
 AbiFacts sentinel_facts() {
     AbiFacts facts;
-    facts.scope = AbiFactsScope::V3CfgLeaf;
+    facts.scope = AbiFactsScope::UnifiedFunction;
     facts.entry_live_in = RegSet::of(Reg::ECX);
     facts.exit_writes = RegSet::of(Reg::EDX);
     NormalReturn normal_return;
@@ -398,7 +398,7 @@ AbiFacts sentinel_facts() {
 }
 
 bool is_sentinel(const AbiFacts& facts) {
-    return facts.scope == AbiFactsScope::V3CfgLeaf &&
+    return facts.scope == AbiFactsScope::UnifiedFunction &&
            facts.entry_live_in == RegSet::of(Reg::ECX) &&
            facts.exit_writes == RegSet::of(Reg::EDX) &&
            facts.normal_returns.size() == 1 &&

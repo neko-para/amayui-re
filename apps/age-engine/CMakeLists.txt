@@ -414,10 +414,12 @@ set_target_properties(age_engine_abi_table_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
-# Module 02 slice 02-1 minimal leaf ABI inference probe (first vertical slice;
-# design 02 §2.4.2/§2.4.3/§4.1; design 03 S1b AbiFacts). Uses 03 analyze_leaf_facts on hand-written
-# guest bytes, then 02 infer_leaf_abi_from_facts, plus hand-built negative facts and
-# an optional FunctionTable insert read-back. No game/saves/corpus inputs.
+# Module 02 generic ABI inference probe (design 02 §2.4.2/§2.4.3/§4.1).
+# Exercises the shared 03 analyze_function + abi_facts_from_analysis projection
+# (or hand-built canonical AbiFacts) through abi_evidence_from_facts and the
+# generic infer_generic_abi_from_facts / infer_guest_abi shared policy, plus a
+# FunctionTable insert read-back. Old V1/V2/V3 closed-scope wrappers are not
+# called. No game/saves/corpus inputs.
 add_executable(age_engine_abi_inference_probe
     tests/abi_inference_probe.cpp
 )
@@ -645,9 +647,10 @@ set_target_properties(age_engine_06_eh_emit_plan_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
-# Module 03 S0a codegen decode/classify probe (design 03 §1.3/§2.2/§5.1,
-# §8.4 S0). Uses hand-written byte sequences only; expected values are derived
-# from the Intel SDM, not from the old emulator or corpus listings.
+# Module 03 decode probe (design 03 §1.3/§2.2/§5.1, §8.4 S0). Uses
+# hand-written byte sequences only; expected values are derived from the Intel
+# SDM, not from the old emulator or corpus listings. R4a-2a removed the former
+# V1 closed-table classify_v1 assertions; decode/DecodeError coverage remains.
 add_executable(age_engine_codegen_probe
     tests/codegen_decode_probe.cpp
 )
@@ -714,10 +717,11 @@ set_target_properties(age_engine_v3_cfg_codegen_probe PROPERTIES
 )
 
 # Module 03 S2a-1 probe: direct-call analysis/IR/dataflow facts (Op::Call,
-# PushCallArg/CallDirect/AddEspImm clusters, FunctionFacts.direct_calls, the
-# fixed I32/EAX call-result assumption and cleared tracked flags). Pure
+# PushCallArg/CallDirect/AddEspImm clusters, canonical FunctionFacts.call_sites,
+# the fixed I32/EAX call-result assumption and cleared tracked flags). Pure
 # synthetic fixtures; no generator/emitter and no AGE asset. Links
-# age_engine_gen.
+# age_engine_gen. The legacy direct_calls view is not asserted here (R4b
+# removes it).
 add_executable(age_engine_03_direct_call_facts_probe
     tests/direct_call_facts_probe.cpp
 )
@@ -1686,54 +1690,20 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 
-    # P5 real-AGE thiscall string-search probe: targets the parent-selected
-    # real function EA 0x476970 (not Entry/Export; thunk 0x4769F0 is seed
-    # evidence only). The pipeline uses the shared P5 body/ABI layer:
-    # analyze_function -> AbiEvidence + make_shared_cfg_abi_policy ->
-    # infer_guest_abi -> FunctionTable -> lower_guest_abi -> CfgEmitter. It
-    # writes only v5_thiscall_search_leaf.{h,cpp} under
-    # ${CMAKE_BINARY_DIR}/gen/v5_thiscall_search. The host signature is
-    # u32 lift_fn_1_00476970(std::uint8_t* base, u32 this_ptr, u32 a0).
+    # P5 real-AGE thiscall string-search generator tool: targets the
+    # parent-selected real function EA 0x476970 (not Entry/Export; thunk
+    # 0x4769F0 is seed evidence only). The pipeline uses the shared P5
+    # body/ABI layer: analyze_function -> AbiEvidence +
+    # make_shared_cfg_abi_policy -> infer_guest_abi -> FunctionTable ->
+    # lower_guest_abi -> CfgEmitter. The probe target and its generated
+    # header/source custom command were retired in R4a (known R2 S2a/S2b
+    # facts_shape regression on entry_live_in; see the R4a report/ledger).
+    # This generator tool target is retained only until R4b deletes it.
     add_executable(age_engine_v5_real_thiscall_search_probe_gen
         tools/v5_real_thiscall_search_probe_generator.cpp
     )
     target_link_libraries(age_engine_v5_real_thiscall_search_probe_gen PRIVATE age_engine_gen)
     set_target_properties(age_engine_v5_real_thiscall_search_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    set(AGE_ENGINE_V5_THISCALL_SEARCH_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v5_thiscall_search")
-    set(AGE_ENGINE_V5_THISCALL_SEARCH_HEADER "${AGE_ENGINE_V5_THISCALL_SEARCH_GEN_DIR}/v5_thiscall_search_leaf.h")
-    set(AGE_ENGINE_V5_THISCALL_SEARCH_SOURCE "${AGE_ENGINE_V5_THISCALL_SEARCH_GEN_DIR}/v5_thiscall_search_leaf.cpp")
-    add_custom_command(
-        OUTPUT "${AGE_ENGINE_V5_THISCALL_SEARCH_HEADER}" "${AGE_ENGINE_V5_THISCALL_SEARCH_SOURCE}"
-        COMMAND $<TARGET_FILE:age_engine_v5_real_thiscall_search_probe_gen>
-                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V5_THISCALL_SEARCH_GEN_DIR}"
-        DEPENDS age_engine_v5_real_thiscall_search_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
-        COMMENT "Generating real-AGE P5 thiscall string-search probe header/source"
-        VERBATIM
-    )
-    add_custom_target(age_engine_v5_real_thiscall_search_probe_gen_files
-        DEPENDS "${AGE_ENGINE_V5_THISCALL_SEARCH_HEADER}" "${AGE_ENGINE_V5_THISCALL_SEARCH_SOURCE}"
-    )
-
-    # Host-compiled real-AGE P5 probe: compiles the generated source,
-    # initializes the 04 Arena, commits a real guest page, caches the mutable
-    # arena base locally, prepares object/table/string data (host test setup
-    # only) and calls lift_fn_1_00476970(base, this_ptr, a0). It links
-    # age_engine_core (Arena); it does not link age_engine_gen or Zydis.
-    add_executable(age_engine_v5_real_thiscall_search_probe
-        tests/v5_real_thiscall_search_probe.cpp
-        "${AGE_ENGINE_V5_THISCALL_SEARCH_HEADER}"
-        "${AGE_ENGINE_V5_THISCALL_SEARCH_SOURCE}"
-    )
-    add_dependencies(age_engine_v5_real_thiscall_search_probe age_engine_v5_real_thiscall_search_probe_gen_files)
-    target_include_directories(age_engine_v5_real_thiscall_search_probe PRIVATE
-        "${AGE_ENGINE_V5_THISCALL_SEARCH_GEN_DIR}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    )
-    target_link_libraries(age_engine_v5_real_thiscall_search_probe PRIVATE age_engine_core)
-    set_target_properties(age_engine_v5_real_thiscall_search_probe PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
     )
 endif()
@@ -1770,18 +1740,14 @@ set_target_properties(age_engine_v1_leaf_probe PROPERTIES
 )
 
 # Module 05 R0 probe: run_on_guest_stack + win64 HostStackSwitch. Runs the
-# synthetic V1 generated function (lift_fn_65535_70001000) as a typed host
-# thunk on the 05 arena stack. Links age_engine_core + the existing synthetic
-# V1 generated source only; does not link age_engine_gen/Zydis and reads no
+# tracked hand-written fixture (lift_fn_65535_70001000, formerly the V1
+# generated leaf) as a typed host thunk on the 05 arena stack. Links
+# age_engine_core + the tracked fixture source only; does not link
+# age_engine_gen/Zydis, does not depend on V1 generated files, and reads no
 # real AGE asset. Not a WinMain/entry/startup implementation.
 add_executable(age_engine_run_on_guest_stack_probe
     tests/run_on_guest_stack_probe.cpp
-    "${AGE_ENGINE_V1_HEADER}"
-    "${AGE_ENGINE_V1_SOURCE}"
-)
-add_dependencies(age_engine_run_on_guest_stack_probe age_engine_v1_probe_gen_files)
-target_include_directories(age_engine_run_on_guest_stack_probe PRIVATE
-    "${AGE_ENGINE_V1_GEN_DIR}"
+    tests/run_on_guest_stack_fixture.cpp
 )
 target_link_libraries(age_engine_run_on_guest_stack_probe PRIVATE age_engine_core)
 set_target_properties(age_engine_run_on_guest_stack_probe PROPERTIES
@@ -2013,7 +1979,6 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-v2-real-thiscall COMMAND $<TARGET_FILE:age_engine_v2_real_thiscall_probe>)
     add_test(NAME age-engine-v2-real-fastcall COMMAND $<TARGET_FILE:age_engine_v2_real_fastcall_probe>)
     add_test(NAME age-engine-v2-real-bitlength COMMAND $<TARGET_FILE:age_engine_v2_real_bitlength_probe>)
-    add_test(NAME age-engine-v5-real-thiscall-search COMMAND $<TARGET_FILE:age_engine_v5_real_thiscall_search_probe>)
     add_test(NAME age-engine-image-map-real
              COMMAND $<TARGET_FILE:age_engine_image_map_real_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")

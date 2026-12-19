@@ -23,7 +23,7 @@
 
 #include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
-#include "codegen/call_facts.h"
+#include "codegen/abi_facts.h"
 #include "codegen/decode.h"
 #include "codegen/frame_access_bridge.h"
 #include "codegen/generation_validation.h"
