@@ -16,6 +16,7 @@
 #include "age/contracts/diagnostic.h"
 #include "codegen/call_facts.h"
 #include "codegen/decode.h"
+#include "codegen/generation_validation.h"
 #include "codegen/ir.h"
 #include "codegen/validator.h"
 
@@ -29,6 +30,9 @@ using age::engine::abi::RegSet;
 using age::engine::codegen::CallArgSource;
 using age::engine::codegen::DirectCallFact;
 using age::engine::codegen::FunctionAnalysis;
+using age::engine::codegen::GenerationValidationFailure;
+using age::engine::codegen::GenerationValidationFailureKind;
+using age::engine::codegen::GenerationValidationInputs;
 using age::engine::codegen::Gpr32;
 using age::engine::codegen::Operand;
 using age::engine::codegen::OperandKind;
@@ -468,12 +472,37 @@ int main() {
         0x7000A000u, "gen.form_unsupported", 0x7000A00Bu,
         "duplicate cleanup");
     // A call clears the tracked flags: a jz right after the call must not
-    // reuse the cmp flags.
-    expect_analysis_failure(
-        {0x55, 0x8B, 0xEC, 0x39, 0xC9, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x74,
-         0x01, 0x5D, 0xC3},
-        0x7000A000u, "gen.undef_value_use", 0x7000A00Au,
-        "flags consumed after call");
+    // reuse the cmp flags. R2 S1b: analysis now succeeds and records the
+    // missing flags fact at the jz; the shared generation validation rejects
+    // it. jz +0 keeps both successors on the well-formed pop ebp; ret path.
+    {
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x39, 0xC9, 0xE8, 0x00, 0x00,
+                             0x00, 0x00, 0x74, 0x00, 0x5D, 0xC3},
+                            0x7000A000u, &analysis, &diagnostic));
+        bool flags_missing_at_jz = false;
+        for (const auto& fact : analysis.facts.insn_definedness) {
+            if (fact.ea == 0x7000A00Au) {
+                flags_missing_at_jz = (fact.flags_missing & kFlagZf) != 0;
+            }
+        }
+        CHECK(flags_missing_at_jz);
+        GenerationValidationInputs inputs;
+        inputs.enforce_gpr_definedness = false;
+        GenerationValidationFailure failure;
+        CHECK(!age::engine::codegen::validate_generation_inputs(
+            analysis, inputs, &failure));
+        CHECK(failure.kind ==
+              GenerationValidationFailureKind::FlagsReadBeforeWrite);
+        CHECK(failure.insn_ea == 0x7000A00Au);
+        const Diagnostic mapped =
+            age::engine::codegen::make_generation_validation_diagnostic(
+                analysis, failure);
+        CHECK(mapped.code == "gen.undef_value_use");
+        CHECK(mapped.insn_ea.has_value() &&
+              mapped.insn_ea.value() == 0x7000A00Au);
+    }
     // A direct call outside the standard EBP frame body is rejected.
     expect_analysis_failure({0x55, 0x8B, 0xEC, 0x5D, 0xE8, 0x00, 0x00, 0x00,
                              0x00, 0xC3},

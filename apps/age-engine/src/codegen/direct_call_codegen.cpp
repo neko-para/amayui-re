@@ -14,6 +14,7 @@
 #include "codegen/cfg_emitter.h"
 #include "codegen/classify.h"
 #include "codegen/emit_util.h"
+#include "codegen/generation_validation.h"
 #include "codegen/validator.h"
 
 namespace age::engine::codegen {
@@ -232,6 +233,29 @@ bool validate_call_abi(const FunctionEntry& entry, const char* kind,
     }
     *arg_bytes_out = arg_bytes;
     return true;
+}
+
+// Registers that an ABI declares as incoming register parameters. The legacy
+// T0 caller ABI is stack-only, so this is empty there; deriving it keeps the
+// shared GPR-definedness check correct for register-parameter ABIs. EBP/ESP
+// are never allowed as an entry live-in.
+abi::RegSet caller_register_parameter_regs(const GuestAbi& abi) {
+    abi::RegSet allowed;
+    auto add = [&allowed](Reg reg) {
+        if (reg == Reg::NONE || reg == Reg::EBP || reg == Reg::ESP) {
+            return;
+        }
+        allowed.add(reg);
+    };
+    for (const GuestParam& param : abi.params) {
+        if (param.loc.kind == Location::Kind::Reg) {
+            add(param.loc.reg);
+        } else if (param.loc.kind == Location::Kind::RegPair) {
+            add(param.loc.reg);
+            add(param.loc.reg_hi);
+        }
+    }
+    return allowed;
 }
 
 bool validate_entry_range(const FunctionEntry& entry,
@@ -587,67 +611,108 @@ bool generate_direct_call_function(
         plan.push_back(std::move(emit_plan));
     }
 
-    // Caller whole-function checks through the shared validator: empty
-    // entry_live_in, exit_writes == caller ABI writes, exit_writes contains
-    // EAX, stack_arg_reads map to caller ABI stack params, and return_defs
-    // contains EAX on every normal return.
-    AbiFacts facts_view;
-    facts_view.entry_live_in = analysis.facts.entry_live_in;
-    facts_view.exit_writes = analysis.facts.exit_writes;
-    facts_view.stack_arg_reads = analysis.facts.stack_arg_reads;
-    facts_view.normal_returns = analysis.facts.normal_returns;
-    WholeFunctionConstraints whole;
-    whole.entry_live_in = RegSet{};
-    whole.require_exit_writes_equal_abi = true;
-    whole.require_exit_writes_contain_eax = true;
-    whole.require_stack_arg_reads_map_to_abi_params = true;
-    WholeFunctionViolation violation;
-    if (!validate_whole_function(facts_view, &entry.abi, whole, &violation)) {
-        switch (violation.kind) {
-            case WholeFunctionViolationKind::kEntryLiveIn:
-                return fail(
-                    diagnostic,
-                    make_diag(kDiagCodeUndefValueUse,
-                              "direct_call_entry_live_in",
-                              "caller has a GPR read before write; the "
-                              "stack-only caller ABI has no register parameters",
-                              entry.ea, std::nullopt, std::nullopt));
-            case WholeFunctionViolationKind::kExitWrites:
-            case WholeFunctionViolationKind::kExitWritesRequireEax:
-                return fail(
-                    diagnostic,
-                    make_diag(
-                        kDiagCodeAbiMissing, "direct_call_abi_writes",
-                        "caller requires GuestAbi.writes to equal the analyzed "
-                        "exit_writes and to contain EAX; abi.writes mask=" +
-                            detail::format_u32_literal(
-                                violation.expected.mask()) +
-                            " facts.exit_writes mask=" +
-                            detail::format_u32_literal(violation.actual.mask()),
-                        entry.ea, std::nullopt, std::nullopt));
-            case WholeFunctionViolationKind::kStackArgUnmapped:
-                return fail(
-                    diagnostic,
-                    make_diag(kDiagCodeLayoutMismatch,
-                              "direct_call_stack_arg",
-                              "caller stack-argument read [ebp+" +
-                                  std::to_string(violation.stack_arg_disp) +
-                                  "] does not map to a declared caller ABI "
-                                  "stack parameter",
-                              entry.ea, std::nullopt, std::nullopt));
-            default:
-                return fail(diagnostic,
-                            make_diag(kDiagCodeAbiMissing, "direct_call_abi",
-                                      "caller whole-function check failed",
-                                      entry.ea, std::nullopt, std::nullopt));
+    // Caller checks through the shared generation-validation entry (R2 S1b):
+    // empty entry_live_in, exit_writes == caller ABI writes, exit_writes
+    // contains EAX, stack_arg_reads map to caller ABI stack params,
+    // return_defs contains EAX on every normal return, and the per-instruction
+    // flags/local/GPR/post-restore definedness facts. The legacy T0 caller has
+    // no register parameters, so allowed_entry_live_in is empty.
+    GenerationValidationInputs validation;
+    validation.abi = &entry.abi;
+    validation.whole.entry_live_in = RegSet{};
+    validation.whole.require_exit_writes_equal_abi = true;
+    validation.whole.require_exit_writes_contain_eax = true;
+    validation.whole.require_stack_arg_reads_map_to_abi_params = true;
+    validation.require_return_defs_contain_eax = true;
+    validation.exit_writes_view = nullptr;
+    validation.enforce_gpr_definedness = true;
+    validation.allowed_entry_live_in =
+        caller_register_parameter_regs(entry.abi);
+    GenerationValidationFailure failure;
+    if (!validate_generation_inputs(analysis, validation, &failure)) {
+        if (failure.kind == GenerationValidationFailureKind::WholeFunction) {
+            const WholeFunctionViolation& violation = failure.whole;
+            switch (violation.kind) {
+                case WholeFunctionViolationKind::kEntryLiveIn:
+                    return fail(
+                        diagnostic,
+                        make_diag(kDiagCodeUndefValueUse,
+                                  "direct_call_entry_live_in",
+                                  "caller has a GPR read before write; the "
+                                  "stack-only caller ABI has no register "
+                                  "parameters",
+                                  entry.ea, std::nullopt, std::nullopt));
+                case WholeFunctionViolationKind::kExitWrites:
+                case WholeFunctionViolationKind::kExitWritesRequireEax:
+                    return fail(
+                        diagnostic,
+                        make_diag(
+                            kDiagCodeAbiMissing, "direct_call_abi_writes",
+                            "caller requires GuestAbi.writes to equal the "
+                            "analyzed exit_writes and to contain EAX; "
+                            "abi.writes mask=" +
+                                detail::format_u32_literal(
+                                    violation.expected.mask()) +
+                                " facts.exit_writes mask=" +
+                                detail::format_u32_literal(
+                                    violation.actual.mask()),
+                            entry.ea, std::nullopt, std::nullopt));
+                case WholeFunctionViolationKind::kStackArgUnmapped:
+                    return fail(
+                        diagnostic,
+                        make_diag(kDiagCodeLayoutMismatch,
+                                  "direct_call_stack_arg",
+                                  "caller stack-argument read [ebp+" +
+                                      std::to_string(violation.stack_arg_disp) +
+                                      "] does not map to a declared caller ABI "
+                                      "stack parameter",
+                                  entry.ea, std::nullopt, std::nullopt));
+                default:
+                    return fail(
+                        diagnostic,
+                        make_diag(kDiagCodeAbiMissing, "direct_call_abi",
+                                  "caller whole-function check failed",
+                                  entry.ea, std::nullopt, std::nullopt));
+            }
         }
-    }
-    if (!analysis.facts.return_defs.contains(age::engine::abi::Reg::EAX)) {
+        if (failure.kind ==
+            GenerationValidationFailureKind::ReturnDefsMissingEax) {
+            return fail(
+                diagnostic,
+                make_diag(kDiagCodeUndefValueUse, "direct_call_return_defs",
+                          "caller return path(s) do not all define EAX",
+                          entry.ea, std::nullopt, std::nullopt));
+        }
+        // Preserve the legacy direct-call form names; the insn EA is now the
+        // exact offending instruction from the analysis facts.
+        const char* form = "direct_call_emit";
+        switch (failure.kind) {
+            case GenerationValidationFailureKind::FlagsReadBeforeWrite:
+                form = "direct_call_entry_flags";
+                break;
+            case GenerationValidationFailureKind::LocalReadBeforeWrite:
+                form = "direct_call_local";
+                break;
+            case GenerationValidationFailureKind::GprReadBeforeWrite:
+                form = "direct_call_gpr";
+                break;
+            case GenerationValidationFailureKind::GprReadAfterRestore:
+            case GenerationValidationFailureKind::GprWriteAfterRestore:
+                form = "direct_call_after_restore";
+                break;
+            default:
+                break;
+        }
+        std::optional<guest_ea> insn_ea;
+        if (failure.insn_ea != 0) {
+            insn_ea = failure.insn_ea;
+        }
         return fail(
             diagnostic,
-            make_diag(kDiagCodeUndefValueUse, "direct_call_return_defs",
-                      "caller return path(s) do not all define EAX",
-                      entry.ea, std::nullopt, std::nullopt));
+            make_diag(kDiagCodeUndefValueUse, form,
+                      "caller consumes a value that is not must-defined on "
+                      "every path in the shared analysis facts",
+                      entry.ea, insn_ea, std::nullopt));
     }
 
     HostSignature host_signature;
@@ -659,15 +724,10 @@ bool generate_direct_call_function(
                               std::nullopt));
     }
 
+    // The flags entry-live undefined-value check is now part of the shared
+    // generation validation above (with the precise instruction EA). flag_plan
+    // is still consumed by the emitter.
     CfgFlagsPlan flag_plan = analyze_cfg_flags(analysis.cfg);
-    if ((flag_plan.entry_live & kCfgMaterializableFlags) != 0) {
-        return fail(diagnostic,
-                    make_diag(kDiagCodeUndefValueUse,
-                              "direct_call_entry_flags",
-                              "caller consumes CF/ZF/SF/OF before any "
-                              "definition on entry",
-                              entry.ea, std::nullopt, std::nullopt));
-    }
 
     const std::string fn_name = "lift_fn_" +
                                 std::to_string(entry.module) + "_" +

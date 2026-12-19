@@ -11,6 +11,7 @@
 // does not migrate them).
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -233,6 +234,61 @@ struct LocalSlotFact {
 // `writes == {EAX}` is the generator's conservative closed-table check that
 // forbids hidden output (e.g. ECX/EDX results), not something needed to keep
 // the caller's registers intact.
+//
+// R2 S1b per-instruction definedness facts. The shared analyzer records these
+// in its single dataflow (a deterministic replay from the converged block
+// in-states) instead of rejecting undefined flags/locals/post-restore uses;
+// the shared generation validation entry consumes them. `*_before` /
+// `defined_before_mask` are must-defined (path-intersection) values. A read's
+// `missing_mask` is the byte mask the read needed but was not defined; the
+// validation layer decides whether an entry live-in (API register parameter)
+// makes a missing GPR byte legitimate. Facts are never projected into AbiFacts.
+struct GprReadDefinednessFact {
+    abi::Reg reg = abi::Reg::NONE;
+    u8 width_bits = 0;
+    u8 byte_offset = 0;
+    u8 missing_mask = 0;
+};
+
+// A read or write of a callee-saved GPR after its `pop` restore. The shared
+// analyzer used to reject these directly; the generation validation entry now
+// rejects them (GprReadAfterRestore / GprWriteAfterRestore).
+struct GprUseAfterRestoreFact {
+    abi::Reg reg = abi::Reg::NONE;
+    bool write = false;
+    u8 byte_offset = 0;
+    u8 width_bits = 0;
+};
+
+// One EBP-relative host-local access. `ebp_disp` is relative to EBP (negative
+// local slots in the current shared table); `defined_before_mask` is the
+// byte mask defined on all incoming paths before the access; `missing_mask`
+// is the needed-but-missing byte mask for a read (0 for a pure write).
+struct LocalAccessDefinednessFact {
+    std::int32_t ebp_disp = 0;
+    u8 width_bits = 0;
+    bool read = false;
+    bool write = false;
+    u8 defined_before_mask = 0;
+    u8 missing_mask = 0;
+};
+
+// One fact per CFG instruction, in instruction order. `gpr_defined_before` is
+// indexed by Gpr32 (EAX..EDI); `flags_defined_before`/`flags_missing` use the
+// tracked CF/ZF/SF/OF mask. `after_restore_uses` is the old "pop then read or
+// write callee-saved" fact. Neither missing flags/locals nor post-restore uses
+// fail analyze_function; they are facts for generation validation.
+struct InsnDefinednessFact {
+    guest_ea ea = 0;
+    std::array<u8, 8> gpr_defined_before{};
+    FlagsMask flags_defined_before = 0;
+    std::vector<GprReadDefinednessFact> gpr_reads;
+    FlagsMask flags_read = 0;
+    FlagsMask flags_missing = 0;
+    std::vector<LocalAccessDefinednessFact> local_accesses;
+    std::vector<GprUseAfterRestoreFact> after_restore_uses;
+};
+
 struct FunctionFacts {
     StackBaseModel stack_base_model = StackBaseModel::Unknown;
     bool frame_unknown = true;
@@ -285,6 +341,10 @@ struct FunctionFacts {
     // evidence. The shared S1a standard EBP frame has no such non-frame setup
     // writes, so it stays empty.
     abi::RegSet prologue_setup_writes;
+    // R2 S1b per-instruction definedness facts, one per CFG instruction in
+    // instruction order. Analysis records these and no longer rejects missing
+    // flags/locals or post-restore uses; generation validation consumes them.
+    std::vector<InsnDefinednessFact> insn_definedness;
 };
 
 struct FunctionAnalysis {

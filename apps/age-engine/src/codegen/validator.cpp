@@ -253,7 +253,6 @@ bool validate_abi_shape(const abi::FunctionEntry& entry,
 
 namespace {
 
-constexpr const char* kSharedUndefValueUse = "gen.undef_value_use";
 constexpr FlagsMask kSharedTrackedFlags =
     kFlagCf | kFlagZf | kFlagSf | kFlagOf;
 
@@ -261,13 +260,6 @@ std::string shared_format_ea(guest_ea ea) {
     char buffer[16];
     std::snprintf(buffer, sizeof(buffer), "0x%08x", static_cast<unsigned>(ea));
     return buffer;
-}
-
-const char* shared_gpr_name(u8 index) {
-    static constexpr const char* kNames[8] = {
-        "EAX", "ECX", "EDX", "EBX", "ESP", "EBP", "ESI", "EDI",
-    };
-    return index < 8 ? kNames[index] : "?";
 }
 
 Diagnostic shared_diagnostic(const DecodedInsn& insn, const char* code,
@@ -1533,7 +1525,10 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
 
     auto process_block = [&](const CfgBlock& block, State state,
                              std::array<bool, 8>* live_in,
-                             Diagnostic* error) -> std::optional<State> {
+                             Diagnostic* error,
+                             std::vector<InsnDefinednessFact>* recorded_facts,
+                             std::vector<u8>* recorded_flags)
+        -> std::optional<State> {
         auto fail_at = [&](const ValidatedInsn& validated,
                            const char* code_name, std::string reason) {
             if (error != nullptr) {
@@ -1545,6 +1540,58 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         for (std::size_t idx : block.insn_indices) {
             const ValidatedInsn& validated = result.insns[idx];
             const DecodedInsn& insn = validated.insn;
+            InsnDefinednessFact* definedness =
+                recorded_facts != nullptr ? &(*recorded_facts)[idx] : nullptr;
+            if (definedness != nullptr) {
+                definedness->ea = insn.ea;
+                definedness->gpr_defined_before = state.defined;
+                definedness->flags_defined_before = state.flags_defined;
+                definedness->gpr_reads.clear();
+                definedness->flags_read =
+                    validated.flags.read & kSharedTrackedFlags;
+                definedness->flags_missing =
+                    definedness->flags_read & ~state.flags_defined;
+                definedness->local_accesses.clear();
+                definedness->after_restore_uses.clear();
+                if (recorded_flags != nullptr) {
+                    (*recorded_flags)[idx] = 1;
+                }
+            }
+            auto record_gpr_read = [&](u8 index, u8 byte_offset, u8 width_bits,
+                                       u8 mask) {
+                if (definedness == nullptr) {
+                    return;
+                }
+                const std::optional<abi::Reg> reg =
+                    shared_abi_reg_for_gpr32(index);
+                if (!reg.has_value()) {
+                    return;
+                }
+                GprReadDefinednessFact fact;
+                fact.reg = *reg;
+                fact.width_bits = width_bits;
+                fact.byte_offset = byte_offset;
+                fact.missing_mask =
+                    static_cast<u8>(mask & ~state.defined[index]);
+                definedness->gpr_reads.push_back(fact);
+            };
+            auto record_after_restore = [&](u8 index, bool write,
+                                            u8 byte_offset, u8 width_bits) {
+                if (definedness == nullptr) {
+                    return;
+                }
+                const std::optional<abi::Reg> reg =
+                    shared_abi_reg_for_gpr32(index);
+                if (!reg.has_value()) {
+                    return;
+                }
+                GprUseAfterRestoreFact fact;
+                fact.reg = *reg;
+                fact.write = write;
+                fact.byte_offset = byte_offset;
+                fact.width_bits = width_bits;
+                definedness->after_restore_uses.push_back(fact);
+            };
             if (validated.role == InsnRole::Structural) {
                 switch (validated.structure) {
                     case StructuralKind::PushEbp:
@@ -1582,15 +1629,13 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                         if (source.kind == OperandKind::Reg &&
                             shared_is_gpr32(source)) {
                             const u8 reg = source.reg.index;
+                            const u8 mask = shared_reg_mask(32, 0);
+                            record_gpr_read(reg, 0, 32, mask);
                             if (state.restored[reg] != 0) {
-                                return fail_at(
-                                    validated, kSharedUndefValueUse,
-                                    "read of callee-saved register " +
-                                        std::string(shared_gpr_name(reg)) +
-                                        " after its pop restore");
+                                record_after_restore(reg, false, 0, 32);
                             }
                             if (live_in != nullptr &&
-                                (state.defined[reg] & 0x0Fu) != 0x0Fu) {
+                                (state.defined[reg] & mask) != mask) {
                                 (*live_in)[reg] = true;
                             }
                         }
@@ -1726,14 +1771,6 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                 continue;
             }
 
-            const FlagsMask required =
-                validated.flags.read & kSharedTrackedFlags;
-            if ((required & ~state.flags_defined) != 0) {
-                return fail_at(validated, kSharedUndefValueUse,
-                               "instruction consumes a CF/ZF/SF/OF flag that "
-                               "is not must-defined on this path");
-            }
-
             for (const ValidatedRegEffect& effect : validated.regs) {
                 const u8 index = static_cast<u8>(effect.gpr);
                 if (index >= 8) {
@@ -1743,12 +1780,12 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                 const u8 mask =
                     shared_reg_mask(effect.width_bits, effect.byte_offset);
                 if (effect.read) {
+                    record_gpr_read(index, effect.byte_offset,
+                                    effect.width_bits, mask);
                     if (state.restored[index] != 0) {
-                        return fail_at(
-                            validated, kSharedUndefValueUse,
-                            "read of callee-saved register " +
-                                std::string(shared_gpr_name(index)) +
-                                " after its pop restore");
+                        record_after_restore(index, false,
+                                             effect.byte_offset,
+                                             effect.width_bits);
                     }
                     if (live_in != nullptr &&
                         (state.defined[index] & mask) != mask) {
@@ -1757,11 +1794,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                 }
                 if (effect.write) {
                     if (state.restored[index] != 0) {
-                        return fail_at(
-                            validated, kDiagCodeFormUnsupported,
-                            "write to callee-saved register " +
-                                std::string(shared_gpr_name(index)) +
-                                " after its pop restore");
+                        record_after_restore(index, true, effect.byte_offset,
+                                             effect.width_bits);
                     }
                     state.defined[index] =
                         static_cast<u8>(state.defined[index] | mask);
@@ -1778,13 +1812,23 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                                    "host-local slot was not collected");
                 }
                 const u8 mask = shared_local_mask(validated.mem->width_bits);
+                if (definedness != nullptr) {
+                    LocalAccessDefinednessFact fact;
+                    fact.ebp_disp = validated.mem->disp;
+                    fact.width_bits = validated.mem->width_bits;
+                    fact.read = !validated.mem->write;
+                    fact.write = validated.mem->write;
+                    fact.defined_before_mask =
+                        state.local_defined[*local];
+                    fact.missing_mask =
+                        fact.read ? static_cast<u8>(
+                                        mask & ~state.local_defined[*local])
+                                  : 0;
+                    definedness->local_accesses.push_back(fact);
+                }
                 if (validated.mem->write) {
                     state.local_defined[*local] = static_cast<u8>(
                         state.local_defined[*local] | mask);
-                } else if ((state.local_defined[*local] & mask) != mask) {
-                    return fail_at(validated, kSharedUndefValueUse,
-                                   "host-local slot read before any write on "
-                                   "this path");
                 }
             }
 
@@ -1818,7 +1862,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         Diagnostic error;
         const std::optional<State> out_state = process_block(
             result.cfg.blocks[block_index], *in_states[block_index], nullptr,
-            &error);
+            &error, nullptr, nullptr);
         if (!out_state.has_value()) {
             if (diagnostic != nullptr) {
                 *diagnostic = std::move(error);
@@ -1857,6 +1901,12 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     std::array<bool, 8> written_at_ret_union{};
     std::array<bool, 8> written_at_ret_intersection{};
     bool have_return = false;
+    // R2 S1b: record per-instruction definedness during this deterministic
+    // replay from the converged block in-states. This is not a second fixed
+    // point or classification pass: process_block already replays each block
+    // once here to collect entry_live_in/return state.
+    std::vector<InsnDefinednessFact> insn_definedness(result.insns.size());
+    std::vector<u8> insn_definedness_recorded(result.insns.size(), 0);
     for (std::size_t block_index = 0; block_index < result.cfg.blocks.size();
          ++block_index) {
         if (!in_states[block_index].has_value()) {
@@ -1868,7 +1918,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         Diagnostic error;
         const std::optional<State> out_state = process_block(
             result.cfg.blocks[block_index], *in_states[block_index], &live_in,
-            &error);
+            &error, &insn_definedness, &insn_definedness_recorded);
         if (!out_state.has_value()) {
             if (diagnostic != nullptr) {
                 *diagnostic = std::move(error);
@@ -1903,6 +1953,15 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         }
         have_return = true;
     }
+    for (std::size_t i = 0; i < insn_definedness_recorded.size(); ++i) {
+        if (insn_definedness_recorded[i] == 0) {
+            return fail_function(
+                kDiagCodeFormUnsupported, "insn_definedness",
+                "CFG instruction at " +
+                    shared_format_ea(result.insns[i].insn.ea) +
+                    " has no definedness fact");
+        }
+    }
     if (!have_return) {
         return fail_function(kDiagCodeFormUnsupported, "normal_returns",
                              "the shared function table requires at least "
@@ -1912,6 +1971,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     FunctionFacts facts;
     facts.local_slots = std::move(local_slots);
     facts.direct_calls = std::move(direct_calls);
+    facts.insn_definedness = std::move(insn_definedness);
     facts.stack_base_model = StackBaseModel::EbpFrame;
     facts.frame_unknown = false;
     // Canonical windows mirror (the projection uses FunctionAnalysis windows;

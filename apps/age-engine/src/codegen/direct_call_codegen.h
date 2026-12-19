@@ -61,7 +61,11 @@
 // and containing EAX,
 // stack_arg_reads mapping to caller ABI stack params, and return_defs
 // containing EAX (failures map to gen.undef_value_use / gen.abi_missing /
-// gen.layout_mismatch, following the existing generators' convention).
+// gen.layout_mismatch, following the existing generators' convention). R2
+// S1b routes these plus the per-instruction flags/local/GPR/post-restore
+// definedness facts from FunctionFacts.insn_definedness through the shared
+// validate_generation_inputs entry: flags/local/GPR/restore failures map to
+// gen.undef_value_use with the exact instruction EA and a direct_call_* form.
 //
 // The generator reads only the per-entry target->abi from the table (never a
 // canonical/cached ABI shape's per-target fields). Function EA / module /

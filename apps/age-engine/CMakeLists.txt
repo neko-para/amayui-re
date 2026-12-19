@@ -161,6 +161,7 @@ add_library(age_engine_gen STATIC
     src/codegen/validator.cpp
     src/codegen/analysis_projection.cpp
     src/codegen/frame_access_bridge.cpp
+    src/codegen/generation_validation.cpp
     src/codegen/v2_fastcall_cfg.cpp
     src/codegen/v3_cfg.cpp
     src/codegen/function_extent.cpp
@@ -837,6 +838,19 @@ add_executable(age_engine_03_facts_projection_probe
 )
 target_link_libraries(age_engine_03_facts_projection_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_03_facts_projection_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 03 R2 S1b shared generation-validation probe: flags/local/GPR missing,
+# post-restore use, required return_defs, whole-function violation, allowed
+# entry live-in, the legacy adapter's wired local read-before-write rejection
+# (failure atomicity), and codegen_writes_from_facts. Pure synthetic fixtures;
+# no AGE asset. Links age_engine_gen.
+add_executable(age_engine_03_generation_validation_probe
+    tests/generation_validation_probe.cpp
+)
+target_link_libraries(age_engine_03_generation_validation_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_generation_validation_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1926,6 +1940,8 @@ add_test(NAME age-engine-03-function-extent COMMAND $<TARGET_FILE:age_engine_03_
 add_test(NAME age-engine-03-eh-frame-facts COMMAND $<TARGET_FILE:age_engine_03_eh_frame_facts_probe>)
 # Module 03 R2 S1a canonical facts/projection/identity/bridge (synthetic pure tier).
 add_test(NAME age-engine-03-facts-projection COMMAND $<TARGET_FILE:age_engine_03_facts_projection_probe>)
+# Module 03 R2 S1b shared generation-input validation (synthetic pure tier).
+add_test(NAME age-engine-03-generation-validation COMMAND $<TARGET_FILE:age_engine_03_generation_validation_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 add_test(NAME age-engine-v1-leaf COMMAND $<TARGET_FILE:age_engine_v1_leaf_probe>)
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
