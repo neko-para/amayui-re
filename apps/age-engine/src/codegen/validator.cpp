@@ -1482,6 +1482,7 @@ ClassifyResult classify_union_callback(const DecodedInsn& insn,
 // ---------------------------------------------------------------------------
 
 enum class UnifiedPushRole : u8 { None, Registration, Save, Temp, Body };
+enum class UnifiedFrameKind : u8 { StandardEbp, EhFrame };
 
 struct UnifiedPrologueSaved {
     Gpr32 reg = Gpr32::Ebx;
@@ -1489,12 +1490,55 @@ struct UnifiedPrologueSaved {
 };
 
 struct FunctionStructure {
+    UnifiedFrameKind frame_kind = UnifiedFrameKind::StandardEbp;
     std::size_t prologue_last_index = 1;
     std::vector<UnifiedPushRole> push_roles;
     std::vector<UnifiedPrologueSaved> saved;
+    bool has_eh_frame_prologue = false;
+    EhFramePrologueFacts eh_prologue;
+    // Body `mov fs:[0],r` instructions accepted as the EH node-restore
+    // epilogue pair (immediately preceded in the same block by the node-slot
+    // load); all other body fs:[0] accesses fail closed.
+    std::vector<u8> body_eh_epilogue_fs0;
     std::vector<CallSiteFact> call_sites;
     std::vector<DirectCallFact> direct_calls;
 };
+
+bool unified_single_write_reg(const InsnEffects& eff, u8* reg) {
+    bool found = false;
+    u8 value = 0;
+    for (const ValidatedRegEffect& effect : eff.regs) {
+        if (effect.write) {
+            if (found) {
+                return false;
+            }
+            found = true;
+            value = static_cast<u8>(effect.gpr);
+        }
+    }
+    if (found && reg != nullptr) {
+        *reg = value;
+    }
+    return found;
+}
+
+bool unified_single_read_reg(const InsnEffects& eff, u8* reg) {
+    bool found = false;
+    u8 value = 0;
+    for (const ValidatedRegEffect& effect : eff.regs) {
+        if (effect.read) {
+            if (found) {
+                return false;
+            }
+            found = true;
+            value = static_cast<u8>(effect.gpr);
+        }
+    }
+    if (found && reg != nullptr) {
+        *reg = value;
+    }
+    return found;
+}
 
 bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                                   FunctionStructure* out,
@@ -1520,11 +1564,9 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                        "CFG entry block is not the function entry block");
     }
     CfgBlock& entry = cfg->blocks[cfg->entry_block];
-    if (entry.insn_indices.size() < 2 || entry.insn_indices[0] != 0 ||
-        entry.insn_indices[1] != 1) {
+    if (entry.insn_indices.empty() || entry.insn_indices[0] != 0) {
         return fail_fn("frame_prologue",
-                       "the standard EBP frame requires push ebp; mov ebp,esp "
-                       "at function entry");
+                       "the function entry must start at instruction 0");
     }
     for (std::size_t i = 0; i < cfg->insns.size(); ++i) {
         if (!cfg->insns[i].effects.has_value()) {
@@ -1532,44 +1574,246 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                            "a classified instruction has no effects payload");
         }
     }
-    const InsnEffects& push_ebp = *cfg->insns[0].effects;
-    const InsnEffects& mov_ebp = *cfg->insns[1].effects;
-    if (!(push_ebp.is_push && push_ebp.push_reg &&
-          push_ebp.push_reg_index == Gpr32::Ebp)) {
+    if (cfg->insns.size() < 2) {
         return fail_fn("frame_prologue",
-                       "the standard EBP frame requires push ebp at entry");
+                       "the standard EBP frame requires push ebp; mov ebp,esp "
+                       "at function entry");
     }
-    if (!mov_ebp.is_mov_ebp_esp) {
-        return fail_fn("frame_prologue",
-                       "the standard EBP frame requires mov ebp,esp at entry");
+    const InsnEffects& first_eff = *cfg->insns[0].effects;
+    const InsnEffects& second_eff = *cfg->insns[1].effects;
+    const bool entry_push_ebp =
+        first_eff.is_push && first_eff.push_reg &&
+        first_eff.push_reg_index == Gpr32::Ebp;
+    const bool entry_mov_ebp = second_eff.is_mov_ebp_esp;
+
+    // R2 S2b: frame shape selection is by instruction order/CFG shape only
+    // (no scope/EA/name). A strict standard C++ EH prefix selects the EH frame
+    // grammar; otherwise the standard EBP frame grammar applies.
+    bool eh_candidate = false;
+    u8 eh_fs0_reg = 0;
+    if (cfg->insns.size() >= 6 && entry_push_ebp && entry_mov_ebp) {
+        const InsnEffects& e2 = *cfg->insns[2].effects;
+        const InsnEffects& e3 = *cfg->insns[3].effects;
+        const InsnEffects& e4 = *cfg->insns[4].effects;
+        const InsnEffects& e5 = *cfg->insns[5].effects;
+        eh_candidate =
+            e2.is_push && e2.push_imm && e2.push_imm_value == 0xFFFFFFFFu &&
+            e3.is_push && e3.push_imm && e4.is_fs0 && e4.fs0_read &&
+            static_cast<u8>(e4.fs0_reg) != static_cast<u8>(Gpr32::Ebp) &&
+            static_cast<u8>(e4.fs0_reg) != static_cast<u8>(Gpr32::Esp) &&
+            e5.is_push && e5.push_reg && e5.push_reg_index == e4.fs0_reg;
+        if (eh_candidate) {
+            eh_fs0_reg = static_cast<u8>(e4.fs0_reg);
+        }
     }
     FunctionStructure structure;
     structure.push_roles.assign(cfg->insns.size(), UnifiedPushRole::None);
-    structure.push_roles[0] = UnifiedPushRole::Registration;
-    // R2 S2a review M1: the prologue is only the sequential setup prefix at
-    // instruction indices 0..last. Compute it in instruction order (not by
-    // trusting the entry block's index list), then fail closed on any control
-    // flow into that region.
     std::size_t last = 1;
-    for (std::size_t index = 2; index < cfg->insns.size(); ++index) {
-        const InsnEffects& eff = *cfg->insns[index].effects;
-        if (eff.is_sub_esp_imm) {
-            structure.push_roles[index] = UnifiedPushRole::None;
-            last = index;
-            continue;
+    if (eh_candidate) {
+        structure.frame_kind = UnifiedFrameKind::EhFrame;
+        structure.has_eh_frame_prologue = true;
+        structure.push_roles[0] = UnifiedPushRole::Registration;
+        structure.push_roles[2] = UnifiedPushRole::Registration;
+        structure.push_roles[3] = UnifiedPushRole::Registration;
+        structure.push_roles[5] = UnifiedPushRole::Registration;
+        EhFramePrologueFacts& prologue = structure.eh_prologue;
+        prologue.push_minus_one_ea = cfg->insns[2].insn.ea;
+        prologue.push_handler_ea = cfg->insns[3].insn.ea;
+        prologue.handler_push_imm = cfg->insns[3].effects->push_imm_value;
+        prologue.fs0_read_ea = cfg->insns[4].insn.ea;
+        prologue.fs0_push_ea = cfg->insns[5].insn.ea;
+
+        std::array<bool, 8> written_in_prologue{};
+        std::array<bool, 8> saved_once{};
+        written_in_prologue[eh_fs0_reg] = true;
+        std::size_t index = 6;
+        bool gs_seen = false;
+        bool found_node = false;
+        while (index < cfg->insns.size()) {
+            const InsnEffects& eff = *cfg->insns[index].effects;
+            if (eff.is_sub_esp_imm) {
+                structure.push_roles[index] = UnifiedPushRole::None;
+                last = index;
+                ++index;
+                continue;
+            }
+            if (eff.is_lea) {
+                found_node = true;
+                break;
+            }
+            if (eff.is_push) {
+                if (eff.push_ebp) {
+                    return fail_at(cfg->insns[index].insn,
+                                   "eh_frame_prologue",
+                                   "push ebp appears outside the prologue "
+                                   "entry");
+                }
+                if (!eff.push_reg) {
+                    return fail_at(cfg->insns[index].insn,
+                                   "eh_frame_prologue",
+                                   "an immediate push is not a frame-setup "
+                                   "operation");
+                }
+                const u8 reg = static_cast<u8>(eff.push_reg_index);
+                if (reg == static_cast<u8>(Gpr32::Esp)) {
+                    return fail_at(cfg->insns[index].insn,
+                                   "eh_frame_prologue",
+                                   "push esp is dynamic ESP");
+                }
+                const bool callee = union_is_callee_saved(reg);
+                if (callee && !saved_once[reg] &&
+                    !written_in_prologue[reg]) {
+                    saved_once[reg] = true;
+                    structure.push_roles[index] = UnifiedPushRole::Save;
+                    structure.saved.push_back(UnifiedPrologueSaved{
+                        eff.push_reg_index, cfg->insns[index].insn.ea});
+                } else {
+                    structure.push_roles[index] = UnifiedPushRole::Temp;
+                }
+                last = index;
+                ++index;
+                continue;
+            }
+            // GS cookie triple: mov rB,[abs32]; xor rB,ebp; mov [ebp+neg],rB.
+            u8 abs_reg = 0;
+            const bool is_abs_read =
+                cfg->insns[index].insn.op == Op::Mov && !eff.is_lea &&
+                !eff.is_fs0 && eff.mem.has_value() &&
+                eff.mem->kind == ValidatedMemKind::Absolute &&
+                eff.mem->width_bits == 32 && eff.mem->read &&
+                !eff.mem->write &&
+                unified_single_write_reg(eff, &abs_reg);
+            if (is_abs_read) {
+                if (gs_seen) {
+                    return fail_at(cfg->insns[index].insn,
+                                   "eh_frame_prologue",
+                                   "more than one GS cookie setup triple");
+                }
+                if (index + 2 >= cfg->insns.size()) {
+                    return fail_at(cfg->insns[index].insn,
+                                   "eh_frame_prologue",
+                                   "truncated GS cookie setup triple");
+                }
+                const InsnEffects& middle =
+                    *cfg->insns[index + 1].effects;
+                const InsnEffects& last_insn =
+                    *cfg->insns[index + 2].effects;
+                u8 local_reg = 0;
+                const bool middle_ok =
+                    cfg->insns[index + 1].insn.op == Op::Xor &&
+                    middle.is_xor_ebp &&
+                    static_cast<u8>(middle.xor_ebp_reg) == abs_reg;
+                const bool last_ok =
+                    cfg->insns[index + 2].insn.op == Op::Mov &&
+                    !last_insn.is_lea && !last_insn.is_fs0 &&
+                    last_insn.mem.has_value() &&
+                    last_insn.mem->kind == ValidatedMemKind::StackLocal &&
+                    last_insn.mem->width_bits == 32 &&
+                    last_insn.mem->write && !last_insn.mem->read &&
+                    unified_single_read_reg(last_insn, &local_reg) &&
+                    local_reg == abs_reg;
+                if (!middle_ok || !last_ok) {
+                    return fail_at(cfg->insns[index].insn,
+                                   "eh_frame_prologue",
+                                   "malformed GS cookie setup triple");
+                }
+                gs_seen = true;
+                written_in_prologue[abs_reg] = true;
+                last = index + 2;
+                index += 3;
+                continue;
+            }
+            return fail_at(cfg->insns[index].insn, "eh_frame_prologue",
+                           "instruction is not a standard C++ EH "
+                           "frame-setup operation");
         }
-        if (eff.is_push && eff.push_reg && !eff.push_ebp &&
-            union_is_callee_saved(static_cast<u8>(eff.push_reg_index))) {
-            structure.push_roles[index] = UnifiedPushRole::Save;
-            structure.saved.push_back(
-                UnifiedPrologueSaved{eff.push_reg_index,
-                                     cfg->insns[index].insn.ea});
-            last = index;
-            continue;
+        if (!found_node) {
+            return fail_fn("eh_frame_prologue",
+                           "the standard C++ EH prologue requires "
+                           "lea r,[ebp+neg] after frame setup");
         }
-        break;
+        const InsnEffects& lea = *cfg->insns[index].effects;
+        if (!(lea.mem.has_value() && lea.mem->has_base &&
+              lea.mem->base == Gpr32::Ebp && !lea.mem->has_index &&
+              lea.mem->disp < 0 && lea.mem->width_bits == 32)) {
+            return fail_at(cfg->insns[index].insn, "eh_frame_prologue",
+                           "the EH node lea must be lea r,[ebp+negative "
+                           "disp] without an index");
+        }
+        u8 node_reg = 0;
+        if (!unified_single_write_reg(lea, &node_reg)) {
+            return fail_at(cfg->insns[index].insn, "eh_frame_prologue",
+                           "the EH node lea must write one non-frame GPR");
+        }
+        if (index + 1 >= cfg->insns.size()) {
+            return fail_at(cfg->insns[index].insn, "eh_frame_prologue",
+                           "the EH node lea is not followed by "
+                           "mov fs:[0],r");
+        }
+        const InsnEffects& fs_write = *cfg->insns[index + 1].effects;
+        if (!(fs_write.is_fs0 && fs_write.fs0_write &&
+              static_cast<u8>(fs_write.fs0_reg) == node_reg)) {
+            return fail_at(cfg->insns[index + 1].insn, "eh_frame_prologue",
+                           "the EH node registration must be mov fs:[0],r "
+                           "with the lea destination register");
+        }
+        prologue.node_lea_ea = cfg->insns[index].insn.ea;
+        prologue.node_ebp_disp = lea.mem->disp;
+        prologue.fs0_write_ea = cfg->insns[index + 1].insn.ea;
+        last = index + 1;
+        // First `mov [ebp+disp],esp` anywhere in the frame (the EH prologue
+        // facts record it regardless of whether it lands just after setup or
+        // later in the body, matching the existing EH analyzer capability).
+        for (std::size_t i = 0; i < cfg->insns.size(); ++i) {
+            const InsnEffects& eff = *cfg->insns[i].effects;
+            if (eff.is_mov_mem_ebp_esp && eff.mem.has_value()) {
+                prologue.esp_capture_ea = cfg->insns[i].insn.ea;
+                prologue.esp_capture_ebp_disp = eff.mem->disp;
+                break;
+            }
+        }
+    } else {
+        if (!entry_push_ebp) {
+            return fail_fn("frame_prologue",
+                           "the standard EBP frame requires push ebp at "
+                           "entry");
+        }
+        if (!entry_mov_ebp) {
+            return fail_fn("frame_prologue",
+                           "the standard EBP frame requires mov ebp,esp at "
+                           "entry");
+        }
+        structure.push_roles[0] = UnifiedPushRole::Registration;
+        // R2 S2a review M1: the prologue is only the sequential setup prefix
+        // at instruction indices 0..last. Compute it in instruction order (not
+        // by trusting the entry block's index list), then fail closed on any
+        // control flow into that region.
+        last = 1;
+        for (std::size_t index = 2; index < cfg->insns.size(); ++index) {
+            const InsnEffects& eff = *cfg->insns[index].effects;
+            if (eff.is_sub_esp_imm) {
+                structure.push_roles[index] = UnifiedPushRole::None;
+                last = index;
+                continue;
+            }
+            if (eff.is_push && eff.push_reg && !eff.push_ebp &&
+                union_is_callee_saved(
+                    static_cast<u8>(eff.push_reg_index))) {
+                structure.push_roles[index] = UnifiedPushRole::Save;
+                structure.saved.push_back(
+                    UnifiedPrologueSaved{eff.push_reg_index,
+                                         cfg->insns[index].insn.ea});
+                last = index;
+                continue;
+            }
+            break;
+        }
     }
     structure.prologue_last_index = last;
+    const char* prologue_form =
+        structure.frame_kind == UnifiedFrameKind::EhFrame
+            ? "eh_frame_prologue"
+            : "frame_prologue";
 
     // No CFG edge may target the prologue region (entry back edges, jumps to
     // setup instructions, or any split-out setup block). Report the branching
@@ -1594,7 +1838,7 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
             if (target_index <= last &&
                 target_index != source_index + 1) {
                 return fail_at(
-                    cfg->insns[source_index].insn, "frame_prologue",
+                    cfg->insns[source_index].insn, prologue_form,
                     "control flow enters the function prologue region at " +
                         union_format_ea(cfg->insns[target_index].insn.ea));
             }
@@ -1607,6 +1851,58 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
     // non-sequential edges above are rejected.
     (void)entry;
 
+    // R2 S2b body fs:[0] policy: an EH frame accepts body fs:[0] only as the
+    // node-restore epilogue pair (the same block's immediately preceding
+    // instruction loads the EH node slot [ebp+node_disp] into the register the
+    // fs:[0] write stores). Every other body fs:[0] read/write fails closed
+    // with the named frame_body_fs0 form (no new FS/GS capability).
+    structure.body_eh_epilogue_fs0.assign(cfg->insns.size(), 0);
+    if (structure.frame_kind == UnifiedFrameKind::EhFrame) {
+        for (const CfgBlock& block : cfg->blocks) {
+            const std::vector<std::size_t>& indices = block.insn_indices;
+            for (std::size_t pos = 0; pos < indices.size(); ++pos) {
+                const std::size_t idx = indices[pos];
+                if (idx <= last) {
+                    continue;
+                }
+                const InsnEffects& eff = *cfg->insns[idx].effects;
+                if (!eff.is_fs0) {
+                    continue;
+                }
+                bool allowed = false;
+                if (pos > 0 && eff.fs0_write) {
+                    const std::size_t prev_index = indices[pos - 1];
+                    if (prev_index + 1 == idx && prev_index > last) {
+                        const DecodedInsn& prev_insn =
+                            cfg->insns[prev_index].insn;
+                        const InsnEffects& prev =
+                            *cfg->insns[prev_index].effects;
+                        u8 load_reg = 0;
+                        if (prev_insn.op == Op::Mov && !prev.is_lea &&
+                            !prev.is_fs0 && prev.mem.has_value() &&
+                            prev.mem->kind == ValidatedMemKind::StackLocal &&
+                            !prev.mem->has_index &&
+                            prev.mem->disp ==
+                                structure.eh_prologue.node_ebp_disp &&
+                            prev.mem->width_bits == 32 && prev.mem->read &&
+                            !prev.mem->write &&
+                            unified_single_write_reg(prev, &load_reg) &&
+                            load_reg == static_cast<u8>(eff.fs0_reg)) {
+                            allowed = true;
+                        }
+                    }
+                }
+                if (!allowed) {
+                    return fail_at(
+                        cfg->insns[idx].insn, "frame_body_fs0",
+                        "fs:[0] appears outside the EH prologue/node "
+                        "registration and its node-restore epilogue pair");
+                }
+                structure.body_eh_epilogue_fs0[idx] = 1;
+            }
+        }
+    }
+
     // Authoritative legacy-form roles.
     for (std::size_t i = 0; i < cfg->insns.size(); ++i) {
         InsnEffects& eff = *cfg->insns[i].effects;
@@ -1616,6 +1912,12 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                 eff.structure = StructuralKind::PushEbp;
             } else if (structure.push_roles[i] == UnifiedPushRole::Save) {
                 eff.structure = StructuralKind::PushCalleeSaved;
+            } else if (structure.frame_kind == UnifiedFrameKind::EhFrame &&
+                       i <= last &&
+                       (structure.push_roles[i] ==
+                            UnifiedPushRole::Registration ||
+                        structure.push_roles[i] == UnifiedPushRole::Temp)) {
+                eff.structure = StructuralKind::None;
             } else {
                 eff.structure = StructuralKind::PushCallArg;
                 structure.push_roles[i] = UnifiedPushRole::Body;
@@ -1658,11 +1960,11 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
          i < cfg->insns.size(); ++i) {
         const InsnEffects& eff = *cfg->insns[i].effects;
         if (eff.is_mov_ebp_esp) {
-            return fail_at(cfg->insns[i].insn, "frame_prologue",
+            return fail_at(cfg->insns[i].insn, prologue_form,
                            "mov ebp,esp appears outside the prologue");
         }
         if (eff.is_push && eff.push_reg && eff.push_reg_index == Gpr32::Ebp) {
-            return fail_at(cfg->insns[i].insn, "frame_prologue",
+            return fail_at(cfg->insns[i].insn, prologue_form,
                            "push ebp appears outside the prologue");
         }
     }
@@ -2045,6 +2347,12 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     }
 
     const std::size_t prologue_last = structure.prologue_last_index;
+    const bool is_eh_frame =
+        structure.frame_kind == UnifiedFrameKind::EhFrame;
+    const char* frame_prologue_form =
+        is_eh_frame ? "eh_frame_prologue" : "frame_prologue";
+    const char* frame_epilogue_form =
+        is_eh_frame ? "eh_frame_epilogue" : "frame_epilogue";
 
     struct LastSource {
         ReturnSourceKind kind = ReturnSourceKind::Incoming;
@@ -2167,9 +2475,10 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         return true;
     };
 
-    // Linear prologue seed (design §3.3): standard EBP push slots become local
-    // definedness seeds; save pushes enter the save stack; prologue flags are
-    // applied; save-read operands are not value uses.
+    // Linear prologue seed (design §3.3): standard/EH push slots and explicit
+    // local stores become local definedness seeds; save/temp pushes enter the
+    // save stack; prologue flags are applied; save-push reads are not value
+    // uses (temp/bother reads are ordinary reads).
     State initial;
     std::array<bool, 8> prologue_live_in{};
     std::vector<InsnDefinednessFact> insn_definedness(result.insns.size());
@@ -2183,7 +2492,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                 diagnostic,
                 make_union_insn_diag(validated.insn,
                                      kDiagCodeFormUnsupported,
-                                     "frame_prologue", std::move(reason),
+                                     frame_prologue_form, std::move(reason),
                                      function_ea));
         };
         for (std::size_t index = 0;
@@ -2212,24 +2521,67 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                     const std::int32_t delta = static_cast<std::int32_t>(
                         static_cast<u32>(validated.insn.operands[1].imm));
                     esp_disp -= delta;
+                } else if (eff.is_add_esp_imm) {
+                    const std::int32_t delta = static_cast<std::int32_t>(
+                        static_cast<u32>(validated.insn.operands[1].imm));
+                    esp_disp += delta;
                 } else if (eff.is_push) {
                     const std::int32_t disp = esp_disp - 4;
                     initial.local_defined[disp] = static_cast<u8>(
                         initial.local_defined[disp] | 0x0Fu);
                     esp_disp = disp;
-                    if (structure.push_roles[index] == UnifiedPushRole::Save &&
-                        eff.push_reg) {
+                    if (eff.push_reg) {
                         const u8 reg = static_cast<u8>(eff.push_reg_index);
-                        for (const SaveEntry& existing : initial.save_stack) {
-                            if (existing.reg == reg) {
-                                return fail_prologue(
-                                    validated,
-                                    "callee-saved register is saved twice");
+                        if (structure.push_roles[index] ==
+                            UnifiedPushRole::Save) {
+                            for (const SaveEntry& existing :
+                                 initial.save_stack) {
+                                if (existing.reg == reg) {
+                                    return fail_prologue(
+                                        validated,
+                                        "callee-saved register is saved "
+                                        "twice");
+                                }
                             }
+                            initial.save_stack.push_back(
+                                SaveEntry{true, reg});
+                        } else if (is_eh_frame &&
+                                   structure.push_roles[index] ==
+                                       UnifiedPushRole::Temp) {
+                            initial.save_stack.push_back(
+                                SaveEntry{false, reg});
                         }
-                        initial.save_stack.push_back(
-                            SaveEntry{true, reg});
                     }
+                }
+            }
+            // Explicit prologue local stores seed the local definedness map
+            // (GS cookie store [ebp-0x14] and any other real local store).
+            if (eff.mem.has_value() && !eff.is_lea) {
+                const ValidatedMemAccess& mem = *eff.mem;
+                if (mem.kind == ValidatedMemKind::StackLocal) {
+                    const u8 local_mask = union_local_mask(mem.width_bits);
+                    const u8 before =
+                        map_get(initial.local_defined, mem.disp);
+                    LocalAccessDefinednessFact local;
+                    local.ebp_disp = mem.disp;
+                    local.width_bits = mem.width_bits;
+                    local.read = mem.read;
+                    local.write = mem.write;
+                    local.defined_before_mask = before;
+                    local.missing_mask =
+                        mem.read
+                            ? static_cast<u8>(local_mask & ~before)
+                            : 0;
+                    fact.local_accesses.push_back(local);
+                    if (mem.write) {
+                        initial.local_defined[mem.disp] =
+                            static_cast<u8>(
+                                initial.local_defined[mem.disp] | local_mask);
+                    }
+                } else if (mem.kind == ValidatedMemKind::StackArg &&
+                           mem.write) {
+                    initial.arg_written[mem.disp] =
+                        static_cast<u8>(initial.arg_written[mem.disp] | 0x0F);
                 }
             }
             for (const ValidatedRegEffect& effect : eff.regs) {
@@ -2373,7 +2725,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                 for (const ValidatedRegEffect& effect : eff.regs) {
                     const u8 index = static_cast<u8>(effect.gpr);
                     if (index >= 8) {
-                        (void)fail_at(validated, "frame_epilogue",
+                        (void)fail_at(validated, frame_epilogue_form,
                                        "register effect names an invalid GPR");
                         return false;
                     }
@@ -2388,7 +2740,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                     }
                     if (effect.write) {
                         if (index == 4 || index == 5) {
-                            (void)fail_at(validated, "frame_epilogue",
+                            (void)fail_at(validated, frame_epilogue_form,
                                            "structural register write in the body");
                             return false;
                         }
@@ -2409,26 +2761,36 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                 return true;
             };
 
-            // Standard EBP epilogue ordering.
+            // Frame epilogue ordering (standard EBP: pop ebp may directly
+            // follow the body or follow mov esp,ebp; EH: mov esp,ebp; pop ebp;
+            // ret is required).
             if (state.frame_popped && !is_ret) {
-                return fail_at(validated, "frame_epilogue",
+                return fail_at(validated, frame_epilogue_form,
                                "only ret may follow pop ebp");
             }
             if (state.restore_seen && !state.frame_popped &&
                 !(eff.is_pop && eff.pop_reg_index == Gpr32::Ebp)) {
-                return fail_at(validated, "frame_epilogue",
+                return fail_at(validated, frame_epilogue_form,
                                "only pop ebp may follow mov esp,ebp");
             }
 
             if (is_ret) {
-                if (!state.frame_ready || !state.frame_popped) {
-                    return fail_at(validated, "frame_epilogue",
-                                   "ret appears outside the standard EBP "
-                                   "epilogue");
+                if (!state.frame_ready || !state.frame_popped ||
+                    (is_eh_frame && !state.restore_seen)) {
+                    return fail_at(
+                        validated, frame_epilogue_form,
+                        is_eh_frame
+                            ? "ret appears outside the mov esp,ebp; pop ebp; "
+                              "ret epilogue"
+                            : "ret appears outside the standard EBP "
+                              "epilogue");
                 }
                 if (!state.save_stack.empty()) {
-                    return fail_at(validated, "frame_epilogue",
-                                   "ret with unrestored callee-saved saves");
+                    return fail_at(
+                        validated, frame_epilogue_form,
+                        is_eh_frame
+                            ? "ret with unrestored prologue save/temp items"
+                            : "ret with unrestored callee-saved saves");
                 }
                 state.flags_defined |= eff.flags.written & kUnionTrackedFlags;
                 state.flags_defined &=
@@ -2438,13 +2800,17 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             if (eff.is_mov_esp_ebp) {
                 if (!state.frame_ready || state.frame_popped ||
                     state.restore_seen) {
-                    return fail_at(validated, "frame_epilogue",
+                    return fail_at(validated, frame_epilogue_form,
                                    "mov esp,ebp appears outside the epilogue");
                 }
                 if (!state.save_stack.empty()) {
-                    return fail_at(validated, "frame_epilogue",
-                                   "mov esp,ebp appears before all "
-                                   "callee-saved registers are restored");
+                    return fail_at(
+                        validated, frame_epilogue_form,
+                        is_eh_frame
+                            ? "mov esp,ebp appears before all prologue "
+                              "save/temp items are restored"
+                            : "mov esp,ebp appears before all "
+                              "callee-saved registers are restored");
                 }
                 state.restore_seen = true;
                 state.flags_defined |= eff.flags.written & kUnionTrackedFlags;
@@ -2453,14 +2819,19 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                 continue;
             }
             if (eff.is_pop && eff.pop_reg_index == Gpr32::Ebp) {
-                if (!state.frame_ready || state.frame_popped) {
-                    return fail_at(validated, "frame_epilogue",
+                if (!state.frame_ready || state.frame_popped ||
+                    (is_eh_frame && !state.restore_seen)) {
+                    return fail_at(validated, frame_epilogue_form,
                                    "pop ebp appears outside the epilogue");
                 }
                 if (!state.save_stack.empty()) {
-                    return fail_at(validated, "frame_epilogue",
-                                   "pop ebp appears before all callee-saved "
-                                   "registers are restored");
+                    return fail_at(
+                        validated, frame_epilogue_form,
+                        is_eh_frame
+                            ? "pop ebp appears before all prologue "
+                              "save/temp items are restored"
+                            : "pop ebp appears before all callee-saved "
+                              "registers are restored");
                 }
                 state.frame_popped = true;
                 state.flags_defined |= eff.flags.written & kUnionTrackedFlags;
@@ -2470,13 +2841,13 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             }
             if (eff.is_pop) {
                 if (!state.frame_ready || state.frame_popped) {
-                    return fail_at(validated, "frame_epilogue",
+                    return fail_at(validated, frame_epilogue_form,
                                    "callee-saved restore appears outside the "
                                    "frame body");
                 }
                 const u8 target = static_cast<u8>(eff.pop_reg_index);
                 if (target == 4 || target == 5) {
-                    return fail_at(validated, "frame_epilogue",
+                    return fail_at(validated, frame_epilogue_form,
                                    "pop target is not a value GPR");
                 }
                 bool handled = false;
@@ -2526,21 +2897,30 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                 continue;
             }
             if (eff.is_mov_ebp_esp) {
-                return fail_at(validated, "frame_prologue",
+                return fail_at(validated, frame_prologue_form,
                                "mov ebp,esp appears outside the prologue");
             }
             if (eff.is_push && eff.push_reg &&
                 eff.push_reg_index == Gpr32::Ebp) {
-                return fail_at(validated, "frame_prologue",
+                return fail_at(validated, frame_prologue_form,
                                "push ebp appears outside the prologue");
             }
             if (eff.is_fs0) {
-                return fail_at(validated, "frame_body_fs0",
-                               "fs:[0] appears outside an EH frame node in "
-                               "the standard EBP frame body");
+                const bool allowed_eh_epilogue =
+                    is_eh_frame && idx < structure.body_eh_epilogue_fs0.size() &&
+                    structure.body_eh_epilogue_fs0[idx] != 0;
+                if (!allowed_eh_epilogue) {
+                    return fail_at(
+                        validated, "frame_body_fs0",
+                        is_eh_frame
+                            ? "fs:[0] appears outside the EH prologue/node "
+                              "registration and its node-restore epilogue pair"
+                            : "fs:[0] appears outside an EH frame node in "
+                              "the standard EBP frame body");
+                }
             }
             if (!state.frame_ready) {
-                return fail_at(validated, "frame_prologue",
+                return fail_at(validated, frame_prologue_form,
                                "instruction appears before the frame is "
                                "established");
             }
@@ -2761,7 +3141,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         const std::optional<abi::Reg> reg =
             union_value_reg(static_cast<u8>(saved.reg));
         if (!reg.has_value()) {
-            return fail_function(kDiagCodeFormUnsupported, "frame_prologue",
+            return fail_function(kDiagCodeFormUnsupported,
+                                 frame_prologue_form,
                                  "saved prologue register is not a value GPR");
         }
         SavedRestored restored;
@@ -2773,7 +3154,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
         if (sites.empty()) {
             return fail_function(
-                kDiagCodeFormUnsupported, "frame_epilogue",
+                kDiagCodeFormUnsupported, frame_epilogue_form,
                 "callee-saved register " +
                     std::string(detail::gpr32_name(
                         static_cast<u8>(saved.reg))) +
@@ -2817,7 +3198,9 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     facts.stack_arg_reads = stack_arg_reads;
     facts.prologue_setup_writes = prologue_setup_writes;
 
-    for (const ValidatedInsn& validated : result.insns) {
+    for (std::size_t insn_index = 0; insn_index < result.insns.size();
+         ++insn_index) {
+        const ValidatedInsn& validated = result.insns[insn_index];
         const InsnEffects& eff = validated;
         const DecodedInsn& insn = validated.insn;
         facts.flags_read |= eff.flags.read;
@@ -2990,7 +3373,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             access.width_bits = 32;
             access.reg =
                 union_any_reg(static_cast<u8>(eff.fs0_reg));
-            access.eh_node = false;
+            access.eh_node = is_eh_frame && insn_index <= prologue_last;
             facts.segment_accesses.push_back(access);
         }
     }
@@ -3079,7 +3462,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         }
     }
     facts.insn_definedness = std::move(insn_definedness);
-    facts.eh_region.has_eh_frame_prologue = false;
+    facts.eh_region.has_eh_frame_prologue = is_eh_frame;
+    facts.eh_region.prologue = structure.eh_prologue;
     facts.eh_region.normal_code_windows = result.normal_ranges;
     facts.eh_region.excluded_ranges = result.excluded_ranges;
     result.facts = std::move(facts);

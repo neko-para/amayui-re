@@ -22,7 +22,10 @@
 #include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
 #include "codegen/abi_facts.h"
+#include "codegen/analysis_projection.h"
+#include "codegen/frame_access_bridge.h"
 #include "codegen/function_extent.h"
+#include "codegen/validator.h"
 #include "loader/pe_image.h"
 
 namespace {
@@ -674,6 +677,39 @@ bool same_core_abi_facts(const AbiFacts& a, const AbiFacts& b) {
            a.eh_region.has_eh_frame_prologue ==
                b.eh_region.has_eh_frame_prologue &&
            same_prologue(a.eh_region.prologue, b.eh_region.prologue);
+}
+
+// R2 S2b real WinMain differential: compare the existing (old EH analyzer)
+// fields against the unified analyzer projection. `scope` is intentionally
+// excluded (old EhFrameCfgFacts vs canonical UnifiedFunction); fields the old
+// analyzer never produced (args/cleanup on call_sites, frame_accesses, lea,
+// segment access, definedness, prologue_setup_writes) are not part of this
+// comparison.
+bool same_unified_core_abi_facts(const AbiFacts& old_facts,
+                                 const AbiFacts& unified) {
+    return old_facts.stack_base_model == unified.stack_base_model &&
+           old_facts.frame_unknown == unified.frame_unknown &&
+           old_facts.entry_live_in == unified.entry_live_in &&
+           old_facts.exit_writes == unified.exit_writes &&
+           old_facts.normal_returns == unified.normal_returns &&
+           old_facts.stack_arg_reads == unified.stack_arg_reads &&
+           old_facts.arg_address_taken == unified.arg_address_taken &&
+           old_facts.saved_restored == unified.saved_restored &&
+           old_facts.memory_reads == unified.memory_reads &&
+           old_facts.memory_writes == unified.memory_writes &&
+           old_facts.cfg_blocks == unified.cfg_blocks &&
+           old_facts.branches == unified.branches &&
+           old_facts.flags_read == unified.flags_read &&
+           old_facts.flags_written == unified.flags_written &&
+           same_call_sites(old_facts.call_sites, unified.call_sites) &&
+           same_aliases(old_facts.frame_local_aliases,
+                        unified.frame_local_aliases) &&
+           same_return_outputs(old_facts.return_outputs,
+                               unified.return_outputs) &&
+           old_facts.eh_region.has_eh_frame_prologue ==
+               unified.eh_region.has_eh_frame_prologue &&
+           same_prologue(old_facts.eh_region.prologue,
+                         unified.eh_region.prologue);
 }
 
 const ReturnOutputFact* find_return_output(const AbiFacts& facts,
@@ -1390,6 +1426,150 @@ void test_real_asset(const std::string& asset) {
                 facts.stack_arg_reads.size(), facts.saved_restored.size(),
                 facts.call_sites.size(), facts.normal_returns.size(),
                 static_cast<unsigned>(facts.exit_writes.mask()));
+
+    // R2 S2b real WinMain differential (parent decision #6): run the unified
+    // analyze_function on the exact same real extent/windows input and compare
+    // the existing AbiFacts fields with the projection (scope excluded). New
+    // canonical-only fields are asserted separately below, never as a
+    // difference against the old analyzer. No count/EA is pinned here.
+    {
+        codegen::FunctionAnalysisOptions options;
+        options.normal_ranges = std::span<const CodeRange>(
+            extent.normal_ranges.data(), extent.normal_ranges.size());
+        codegen::FunctionAnalysis analysis;
+        Diagnostic unified_diag;
+        const bool unified_ok = codegen::analyze_function(
+            std::span<const u8>(hull.data(), hull.size()), hull_begin, options,
+            &analysis, &unified_diag);
+        std::printf("[eh-facts-real] unified ok=%d code=%s form=%s "
+                    "reason=%s\n",
+                    unified_ok ? 1 : 0, unified_diag.code.c_str(),
+                    unified_diag.form.value_or("").c_str(),
+                    unified_diag.reason.c_str());
+        CHECK(unified_ok);
+        if (unified_ok) {
+            CHECK(analysis.function_ea == kWinMainEa);
+            CHECK(analysis.normal_ranges == extent.normal_ranges);
+            const AbiFacts projected =
+                codegen::abi_facts_from_analysis(analysis);
+            CHECK(projected.scope == AbiFactsScope::UnifiedFunction);
+            CHECK(same_unified_core_abi_facts(facts, projected));
+            check_saved_registers(projected);
+            check_stack_arg_slots(projected);
+            check_expected_abi(projected, 1);
+            CHECK(projected.exit_writes.contains(Reg::EAX));
+            CHECK(!projected.exit_writes.contains(Reg::EBX));
+            CHECK(!projected.exit_writes.contains(Reg::ESI));
+            CHECK(!projected.exit_writes.contains(Reg::EDI));
+            CHECK(!projected.call_sites.empty());
+            bool u_direct = false, u_register = false, u_memory = false;
+            for (const CallSiteFact& call : projected.call_sites) {
+                u_direct = u_direct || call.kind == CallTargetKind::Direct;
+                u_register =
+                    u_register || call.kind == CallTargetKind::Register;
+                u_memory = u_memory || call.kind == CallTargetKind::Memory;
+            }
+            CHECK(u_direct);
+            CHECK(u_register);
+            CHECK(u_memory);
+            if (!projected.normal_returns.empty()) {
+                const ReturnOutputFact* eax_out = find_return_output(
+                    projected, projected.normal_returns[0].ea, Reg::EAX);
+                CHECK(eax_out != nullptr);
+                if (eax_out != nullptr) {
+                    CHECK(eax_out->fully_defined);
+                }
+            }
+            // Local definedness: the prologue fs:[0] push seed ([ebp-0xC])
+            // and the GS cookie store seed ([ebp-0x14]) must report no missing
+            // bytes. Other WinMain locals may legitimately be conditionally
+            // initialized on some path; their canonical missing facts are
+            // reported (not hidden) but are not flattened into zero here.
+            std::size_t local_reads = 0;
+            std::size_t other_local_missing_reads = 0;
+            std::size_t local_writes_324 = 0;
+            std::size_t local_writes_318 = 0;
+            bool read_node_slot = false;
+            bool read_gs_slot = false;
+            bool node_slot_missing = false;
+            bool gs_slot_missing = false;
+            for (const auto& fact : analysis.facts.insn_definedness) {
+                for (const auto& access : fact.local_accesses) {
+                    if (access.write && access.ebp_disp == -804) {
+                        ++local_writes_324;
+                    }
+                    if (access.write && access.ebp_disp == -792) {
+                        ++local_writes_318;
+                    }
+                    if (!access.read) {
+                        continue;
+                    }
+                    ++local_reads;
+                    if (access.ebp_disp == -0xC) {
+                        read_node_slot = true;
+                        node_slot_missing =
+                            node_slot_missing || access.missing_mask != 0;
+                    } else if (access.ebp_disp == -0x14) {
+                        read_gs_slot = true;
+                        gs_slot_missing =
+                            gs_slot_missing || access.missing_mask != 0;
+                    } else if (access.missing_mask != 0) {
+                        ++other_local_missing_reads;
+                    }
+                }
+            }
+            CHECK(!node_slot_missing);
+            CHECK(!gs_slot_missing);
+            CHECK(read_node_slot);
+            CHECK(read_gs_slot);
+            // EBP+index frame accesses are canonical-only facts: every indexed
+            // access is DynamicUnresolved/fail_closed (never folded to a fixed
+            // slot); the WinMain byte-indexed writes are present; the bridge
+            // returns false and lists them as unresolved.
+            std::size_t indexed_facts = 0;
+            std::size_t indexed_byte_writes = 0;
+            bool indexed_all_fail_closed = true;
+            for (const auto& access : analysis.facts.frame_accesses) {
+                if (!access.has_index) {
+                    continue;
+                }
+                ++indexed_facts;
+                if (access.kind == codegen::FrameAccessKind::Write &&
+                    access.width_bits == 8) {
+                    ++indexed_byte_writes;
+                }
+                if (!access.fail_closed || !access.dynamic_address ||
+                    access.resolution !=
+                        codegen::FrameAccessResolution::DynamicUnresolved ||
+                    access.has_envelope) {
+                    indexed_all_fail_closed = false;
+                }
+            }
+            CHECK(indexed_facts != 0);
+            CHECK(indexed_byte_writes != 0);
+            CHECK(indexed_all_fail_closed);
+            std::vector<age::engine::threads::FrameAccessFact> converted;
+            std::vector<codegen::FrameAccessFact> unresolved;
+            const bool bridge_ok = codegen::frame_plan_accesses_from_facts(
+                analysis.facts, &converted, &unresolved);
+            CHECK(!bridge_ok);
+            bool unresolved_has_indexed = false;
+            for (const auto& fact : unresolved) {
+                if (fact.has_index && fact.fail_closed) {
+                    unresolved_has_indexed = true;
+                }
+            }
+            CHECK(unresolved_has_indexed);
+            std::printf(
+                "[eh-facts-real] unified-diff same_core=%d locals=%zu "
+                "other_local_missing=%zu writes_324=%zu writes_318=%zu "
+                "indexed=%zu byte_writes=%zu unresolved=%zu bridge_ok=%d\n",
+                same_unified_core_abi_facts(facts, projected) ? 1 : 0,
+                local_reads, other_local_missing_reads, local_writes_324,
+                local_writes_318, indexed_facts, indexed_byte_writes,
+                unresolved.size(), bridge_ok ? 1 : 0);
+        }
+    }
 
     // Second input: nonnormal-only (the internal gaps derived mechanically
     // from the extent ranges; no handler EA is hardcoded).

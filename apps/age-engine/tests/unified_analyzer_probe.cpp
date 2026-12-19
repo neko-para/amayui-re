@@ -45,6 +45,9 @@ using age::engine::codegen::CallSiteFact;
 using age::engine::codegen::CallTargetKind;
 using age::engine::codegen::EhFactsExclusion;
 using age::engine::codegen::EhFactsExclusionKind;
+using age::engine::codegen::EhFramePrologueFacts;
+using age::engine::codegen::SavedRestored;
+using age::engine::codegen::SegmentAccessFact;
 using age::engine::codegen::FrameAccessFact;
 using age::engine::codegen::FrameAccessKind;
 using age::engine::codegen::FrameAccessResolution;
@@ -93,6 +96,13 @@ bool analyze_bytes(std::initializer_list<u8> bytes, guest_ea ea,
                                                   diagnostic);
 }
 
+bool analyze_bytes(const std::vector<u8>& bytes, guest_ea ea,
+                   FunctionAnalysis* analysis, Diagnostic* diagnostic) {
+    return age::engine::codegen::analyze_function(
+        std::span<const u8>(bytes.data(), bytes.size()), ea, analysis,
+        diagnostic);
+}
+
 std::optional<ValidatedInsn> validate_code(std::initializer_list<u8> bytes,
                                            guest_ea ea, Diagnostic* diagnostic) {
     const auto decoded = age::engine::codegen::decode_instruction(code_of(bytes),
@@ -129,6 +139,49 @@ bool expect_analyze_failure(std::initializer_list<u8> bytes, guest_ea ea,
                      "insn_ea=%s (reason=%s)\n",
                      label, diagnostic.code.c_str(),
                      diagnostic.fn_ea.has_value() ? "set" : "<none>",
+                     diagnostic.insn_ea.has_value() ? "set" : "<none>",
+                     expected_code,
+                     expected_insn_ea.has_value() ? "set" : "<none>",
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return false;
+    }
+    if (expected_form != nullptr &&
+        (!diagnostic.form.has_value() || *diagnostic.form != expected_form)) {
+        std::fprintf(stderr, "FAIL %s: form=%s expected=%s\n", label,
+                     diagnostic.form.has_value()
+                         ? diagnostic.form->c_str()
+                         : "<none>",
+                     expected_form);
+        ++g_failures;
+        return false;
+    }
+    CHECK(diagnostic.schema_version == 1);
+    CHECK(diagnostic.phase == "analyze");
+    CHECK(diagnostic.severity == "error");
+    return true;
+}
+
+bool expect_analyze_failure(const std::vector<u8>& bytes, guest_ea ea,
+                            const char* expected_code,
+                            std::optional<guest_ea> expected_insn_ea,
+                            const char* expected_form, const char* label) {
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    if (analyze_bytes(bytes, ea, &analysis, &diagnostic)) {
+        std::fprintf(stderr,
+                     "FAIL %s: analysis was accepted; expected %s\n", label,
+                     expected_code);
+        ++g_failures;
+        return false;
+    }
+    if (diagnostic.code != expected_code ||
+        diagnostic.insn_ea != expected_insn_ea ||
+        diagnostic.fn_ea != ea) {
+        std::fprintf(stderr,
+                     "FAIL %s: code=%s insn_ea=%s expected code=%s "
+                     "insn_ea=%s (reason=%s)\n",
+                     label, diagnostic.code.c_str(),
                      diagnostic.insn_ea.has_value() ? "set" : "<none>",
                      expected_code,
                      expected_insn_ea.has_value() ? "set" : "<none>",
@@ -1702,6 +1755,896 @@ void test_failure_atomicity_and_single_classification() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// R2 S2b: EH/GS/node frame structure, prologue seed and unified dataflow.
+// ---------------------------------------------------------------------------
+
+struct EhAsm {
+    explicit EhAsm(guest_ea base_ea) : base(base_ea) {}
+    guest_ea ea() const {
+        return static_cast<guest_ea>(
+            base + static_cast<guest_ea>(code.size()));
+    }
+    void emit(std::initializer_list<u8> bytes) {
+        code.insert(code.end(), bytes.begin(), bytes.end());
+    }
+    void le32(u32 value) {
+        code.push_back(static_cast<u8>(value & 0xFFu));
+        code.push_back(static_cast<u8>((value >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((value >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((value >> 24) & 0xFFu));
+    }
+    void call_rel32(guest_ea target) {
+        const guest_ea at = ea();
+        emit({0xE8});
+        le32(static_cast<u32>(target - (at + 5)));
+    }
+    void jz_rel8(guest_ea target) {
+        const guest_ea at = ea();
+        const std::int64_t rel = static_cast<std::int64_t>(target) -
+                                 static_cast<std::int64_t>(at + 2);
+        emit({0x74, static_cast<u8>(rel & 0xFF)});
+    }
+    void jmp_rel32(guest_ea target) {
+        const guest_ea at = ea();
+        emit({0xE9});
+        le32(static_cast<u32>(target - (at + 5)));
+    }
+    guest_ea base = 0;
+    std::vector<u8> code;
+};
+
+struct MainEhFixture {
+    std::vector<u8> code;
+    guest_ea entry = 0;
+    guest_ea push_minus_one_ea = 0;
+    guest_ea push_handler_ea = 0;
+    guest_ea fs0_read_ea = 0;
+    guest_ea fs0_push_ea = 0;
+    guest_ea gs_abs_ea = 0;
+    guest_ea gs_store_ea = 0;
+    guest_ea save_ebx_ea = 0;
+    guest_ea save_esi_ea = 0;
+    guest_ea save_edi_ea = 0;
+    guest_ea temp_push_ea = 0;
+    guest_ea node_lea_ea = 0;
+    guest_ea node_fs0_write_ea = 0;
+    guest_ea esp_capture_ea = 0;
+    guest_ea jz_ea = 0;
+    guest_ea local_ecx_read_ea = 0;
+    guest_ea local_edx_read_ea = 0;
+    guest_ea indexed_write_ea = 0;
+    guest_ea indexed_read_ea = 0;
+    guest_ea indexed_lea_ea = 0;
+    guest_ea body_push_esi_ea = 0;
+    guest_ea body_push_ecx_ea = 0;
+    guest_ea call_ea = 0;
+    guest_ea cleanup_ea = 0;
+    guest_ea epilogue_load_ea = 0;
+    guest_ea epilogue_fs0_ea = 0;
+    guest_ea temp_pop_ea = 0;
+    guest_ea mov_esp_ebp_ea = 0;
+    guest_ea ret_ea = 0;
+    guest_ea end = 0;
+};
+
+// WinMain-like standard C++ EH frame: strict prefix, GS cookie triple, three
+// save pushes plus one temp push, node lea/fs:[0] registration, an ESP capture
+// in the body, all three EBP+index 8-bit/LEA forms, a call with args/cleanup,
+// and the node-restore epilogue pair.
+MainEhFixture make_main_eh_fixture() {
+    MainEhFixture f;
+    f.entry = 0x700A0000u;
+    EhAsm a(f.entry);
+    a.emit({0x55});              // push ebp
+    a.emit({0x8B, 0xEC});        // mov ebp,esp
+    f.push_minus_one_ea = a.ea();
+    a.emit({0x6A, 0xFF});        // push -1
+    f.push_handler_ea = a.ea();
+    a.emit({0x68});
+    a.le32(0x00519902u);         // push handler imm
+    f.fs0_read_ea = a.ea();
+    a.emit({0x64, 0xA1, 0, 0, 0, 0});  // mov eax,fs:[0]
+    f.fs0_push_ea = a.ea();
+    a.emit({0x50});              // push eax
+    a.emit({0x81, 0xEC, 0xC4, 0x03, 0x00, 0x00});  // sub esp,0x3C4
+    f.gs_abs_ea = a.ea();
+    a.emit({0xA1, 0x68, 0x9A, 0x55, 0x00});  // mov eax,[0x559A68]
+    a.emit({0x33, 0xC5});                    // xor eax,ebp
+    f.gs_store_ea = a.ea();
+    a.emit({0x89, 0x45, 0xEC});              // mov [ebp-0x14],eax
+    f.save_ebx_ea = a.ea();
+    a.emit({0x53});              // push ebx
+    f.save_esi_ea = a.ea();
+    a.emit({0x56});              // push esi
+    f.save_edi_ea = a.ea();
+    a.emit({0x57});              // push edi
+    f.temp_push_ea = a.ea();
+    a.emit({0x50});              // push eax (temp)
+    f.node_lea_ea = a.ea();
+    a.emit({0x8D, 0x45, 0xF4});  // lea eax,[ebp-0xC]
+    f.node_fs0_write_ea = a.ea();
+    a.emit({0x64, 0xA3, 0, 0, 0, 0});  // mov fs:[0],eax
+    // Body.
+    f.esp_capture_ea = a.ea();
+    a.emit({0x89, 0x65, 0xF0});  // mov [ebp-0x10],esp
+    f.jz_ea = a.ea();
+    a.emit({0x74, 0x00});        // jz +0 (flags from the GS xor are defined)
+    f.local_ecx_read_ea = a.ea();
+    a.emit({0x8B, 0x4D, 0xF4});  // mov ecx,[ebp-0xC]
+    f.local_edx_read_ea = a.ea();
+    a.emit({0x8B, 0x55, 0xEC});  // mov edx,[ebp-0x14]
+    f.indexed_write_ea = a.ea();
+    a.emit({0x88, 0x54, 0x8D, 0xF0});  // mov byte [ebp+ecx*4-0x10],dl
+    f.indexed_read_ea = a.ea();
+    a.emit({0x8A, 0x54, 0x8D, 0xF0});  // mov dl,[ebp+ecx*4-0x10]
+    f.indexed_lea_ea = a.ea();
+    a.emit({0x8D, 0x74, 0x8D, 0xF0});  // lea esi,[ebp+ecx*4-0x10]
+    a.emit({0x33, 0xF6});              // xor esi,esi
+    f.body_push_esi_ea = a.ea();
+    a.emit({0x56});                    // push esi (body arg, saved reg)
+    f.body_push_ecx_ea = a.ea();
+    a.emit({0x51});                    // push ecx (last arg)
+    f.call_ea = a.ea();
+    a.call_rel32(0x700B0000u);         // opaque direct call
+    f.cleanup_ea = a.ea();
+    a.emit({0x83, 0xC4, 0x08});        // add esp,8
+    // Epilogue: node-restore pair, temp pop, callee-saved pops, mov esp,ebp.
+    f.epilogue_load_ea = a.ea();
+    a.emit({0x8B, 0x4D, 0xF4});        // mov ecx,[ebp-0xC]
+    f.epilogue_fs0_ea = a.ea();
+    a.emit({0x64, 0x89, 0x0D, 0, 0, 0, 0});  // mov fs:[0],ecx
+    f.temp_pop_ea = a.ea();
+    a.emit({0x59});                    // pop ecx (temp pop)
+    a.emit({0x5F});                    // pop edi
+    a.emit({0x5E});                    // pop esi
+    a.emit({0x5B});                    // pop ebx
+    f.mov_esp_ebp_ea = a.ea();
+    a.emit({0x8B, 0xE5});              // mov esp,ebp
+    a.emit({0x5D});                    // pop ebp
+    f.ret_ea = a.ea();
+    a.emit({0xC2, 0x10, 0x00});        // ret 0x10
+    f.end = a.ea();
+    f.code = std::move(a.code);
+    return f;
+}
+
+const FrameAccessFact* find_frame_access(const FunctionFacts& facts,
+                                         guest_ea ea) {
+    for (const FrameAccessFact& access : facts.frame_accesses) {
+        if (access.source_ea == ea) {
+            return &access;
+        }
+    }
+    return nullptr;
+}
+
+const LeaFact* find_lea(const FunctionFacts& facts, guest_ea ea) {
+    for (const LeaFact& lea : facts.lea_facts) {
+        if (lea.site_ea == ea) {
+            return &lea;
+        }
+    }
+    return nullptr;
+}
+
+void test_eh_frame_structure_and_unified_facts() {
+    const MainEhFixture f = make_main_eh_fixture();
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    CHECK(analyze_bytes(f.code, f.entry, &analysis, &diagnostic));
+    if (!analysis.function_ea || diagnostic.code == "gen.form_unsupported") {
+        std::fprintf(stderr,
+                     "FAIL EH main fixture analyze: code=%s form=%s "
+                     "reason=%s\n",
+                     diagnostic.code.c_str(),
+                     diagnostic.form.value_or("").c_str(),
+                     diagnostic.reason.c_str());
+    }
+    const FunctionFacts& facts = analysis.facts;
+
+    // EH prologue facts are the structural anchor (no scope/EA/name lookup).
+    CHECK(facts.eh_region.has_eh_frame_prologue);
+    const EhFramePrologueFacts& prologue = facts.eh_region.prologue;
+    CHECK(prologue.push_minus_one_ea == f.push_minus_one_ea);
+    CHECK(prologue.push_handler_ea == f.push_handler_ea);
+    CHECK(prologue.handler_push_imm == 0x00519902u);
+    CHECK(prologue.fs0_read_ea == f.fs0_read_ea);
+    CHECK(prologue.fs0_push_ea == f.fs0_push_ea);
+    CHECK(prologue.node_lea_ea == f.node_lea_ea);
+    CHECK(prologue.node_ebp_disp == -0xC);
+    CHECK(prologue.fs0_write_ea == f.node_fs0_write_ea);
+    CHECK(prologue.esp_capture_ea == f.esp_capture_ea);
+    CHECK(prologue.esp_capture_ebp_disp == -0x10);
+
+    // Prologue seed: push slots (including the fs:[0] registration slot) and
+    // the GS cookie store define the local slots; no local read is missing.
+    const InsnDefinednessFact* node_read_fact =
+        find_fact(analysis, f.local_ecx_read_ea);
+    CHECK(node_read_fact != nullptr);
+    if (node_read_fact != nullptr) {
+        bool found = false;
+        for (const auto& access : node_read_fact->local_accesses) {
+            if (access.read && access.ebp_disp == -0xC) {
+                found = true;
+                CHECK(access.missing_mask == 0);
+            }
+        }
+        CHECK(found);
+    }
+    const InsnDefinednessFact* gs_read_fact =
+        find_fact(analysis, f.local_edx_read_ea);
+    CHECK(gs_read_fact != nullptr);
+    if (gs_read_fact != nullptr) {
+        bool found = false;
+        for (const auto& access : gs_read_fact->local_accesses) {
+            if (access.read && access.ebp_disp == -0x14) {
+                found = true;
+                CHECK(access.missing_mask == 0);
+            }
+        }
+        CHECK(found);
+    }
+    // The body jz reads ZF written by the prologue GS xor: flags seed.
+    const InsnDefinednessFact* jz_fact = find_fact(analysis, f.jz_ea);
+    CHECK(jz_fact != nullptr);
+    if (jz_fact != nullptr) {
+        CHECK(jz_fact->flags_missing == 0);
+    }
+    // Prologue setup writes (fs0 read, GS mov/xor, node lea) are tracked as
+    // prologue_setup_writes, never as explicit body writes; save-push reads
+    // are not entry live-ins and the temp push read (EAX already defined) is
+    // defined too.
+    CHECK(facts.prologue_setup_writes == RegSet::of(Reg::EAX));
+    CHECK(facts.entry_live_in.mask() == 0);
+    CHECK(facts.saved_restored.size() == 3);
+    {
+        RegSet saved;
+        for (const SavedRestored& item : facts.saved_restored) {
+            saved.add(item.reg);
+            CHECK(!item.restore_eas.empty());
+        }
+        CHECK(saved == RegSet::of(Reg::EBX).with(Reg::ESI).with(Reg::EDI));
+    }
+    // Local slots include the GS cookie slot and the node slot (the node slot
+    // is accessed by real body loads; the push seed itself adds no fake access
+    // fact).
+    bool has_gs_slot = false;
+    bool has_node_slot = false;
+    for (const LocalSlotFact& slot : facts.local_slots) {
+        if (slot.ebp_disp == -0x14 && slot.width_bits == 32) {
+            has_gs_slot = true;
+        }
+        if (slot.ebp_disp == -0xC && slot.width_bits == 32) {
+            has_node_slot = true;
+        }
+    }
+    CHECK(has_gs_slot);
+    CHECK(has_node_slot);
+
+    // segment_accesses: prologue fs:[0] read + node write are eh_node; the
+    // body node-restore epilogue write is accepted but not an EH node setup.
+    CHECK(facts.segment_accesses.size() == 3);
+    if (facts.segment_accesses.size() == 3) {
+        CHECK(facts.segment_accesses[0].site_ea == f.fs0_read_ea);
+        CHECK(facts.segment_accesses[0].access ==
+              age::engine::codegen::SegmentAccessFact::Access::Read);
+        CHECK(facts.segment_accesses[0].eh_node);
+        CHECK(facts.segment_accesses[0].reg == Reg::EAX);
+        CHECK(facts.segment_accesses[1].site_ea == f.node_fs0_write_ea);
+        CHECK(facts.segment_accesses[1].access ==
+              age::engine::codegen::SegmentAccessFact::Access::Write);
+        CHECK(facts.segment_accesses[1].eh_node);
+        CHECK(facts.segment_accesses[2].site_ea == f.epilogue_fs0_ea);
+        CHECK(facts.segment_accesses[2].access ==
+              age::engine::codegen::SegmentAccessFact::Access::Write);
+        CHECK(!facts.segment_accesses[2].eh_node);
+    }
+
+    // Call site: adjacent body pushes are args (callee-saved body push is a
+    // value/call-arg, not a save), immediate cleanup, fallthrough, clobber.
+    CHECK(facts.call_sites.size() == 1);
+    if (facts.call_sites.size() == 1) {
+        const CallSiteFact& site = facts.call_sites[0];
+        CHECK(site.ea == f.call_ea);
+        CHECK(site.kind == CallTargetKind::Direct);
+        CHECK(site.target_ea == 0x700B0000u);
+        CHECK(site.args.size() == 2);
+        if (site.args.size() == 2) {
+            CHECK(site.args[0].kind == CallArgFact::Kind::Gpr);
+            CHECK(site.args[0].gpr == Gpr32::Ecx);
+            CHECK(site.args[0].source_ea == f.body_push_ecx_ea);
+            CHECK(site.args[0].stack_off == 0);
+            CHECK(site.args[1].kind == CallArgFact::Kind::Gpr);
+            CHECK(site.args[1].gpr == Gpr32::Esi);
+            CHECK(site.args[1].source_ea == f.body_push_esi_ea);
+            CHECK(site.args[1].stack_off == 4);
+        }
+        CHECK(site.has_cleanup);
+        CHECK(site.cleanup_ea == f.cleanup_ea);
+        CHECK(site.cleanup_bytes == 8);
+        CHECK(site.fallthrough_ea == f.call_ea + 5u);
+        CHECK(site.caller_saved_writes ==
+              RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
+        CHECK(!site.in_eh_funclet);
+        CHECK(!site.return_consumption_analyzed);
+    }
+    CHECK(facts.direct_calls.size() == 1);
+    if (facts.direct_calls.size() == 1) {
+        CHECK(facts.direct_calls[0].call_ea == f.call_ea);
+        CHECK(facts.direct_calls[0].target_ea == 0x700B0000u);
+        CHECK(facts.direct_calls[0].args.size() == 2);
+        CHECK(facts.direct_calls[0].has_cleanup);
+        CHECK(facts.direct_calls[0].cleanup_bytes == 8);
+    }
+    // Body push of callee-saved ESI is a call argument, not a save: all three
+    // prologue saves are still restored and the temp item is the only non-save
+    // stack item.
+    for (const SavedRestored& item : facts.saved_restored) {
+        if (item.reg == Reg::ESI) {
+            CHECK(item.save_ea == f.save_esi_ea);
+        }
+    }
+
+    // exit_writes: explicit non-call body writes only; GS/node setup writes
+    // (EAX) and call clobbers (EAX/ECX/EDX) do not enter; saved registers are
+    // excluded. EDX has an explicit byte write; ECX has explicit writes.
+    CHECK(facts.exit_writes == RegSet::of(Reg::ECX).with(Reg::EDX));
+    CHECK(!facts.exit_writes.contains(Reg::EAX));
+    CHECK(!facts.exit_writes.contains(Reg::EBX));
+    CHECK(!facts.exit_writes.contains(Reg::ESI));
+    CHECK(!facts.exit_writes.contains(Reg::EDI));
+    // return_defs: must-defined at every normal return, minus saved. Call
+    // clobbers contribute; saved restores are excluded.
+    CHECK(facts.return_defs ==
+          RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
+    CHECK(facts.normal_returns.size() == 1);
+    if (facts.normal_returns.size() == 1) {
+        CHECK(facts.normal_returns[0].ea == f.ret_ea);
+        CHECK(facts.normal_returns[0].ret_imm_bytes == 16);
+    }
+    // return_outputs: one entry per normal return x six non-frame GPRs. The
+    // call clobber is the last writer for EAX/EDX (CallResult), ECX's last
+    // writer is the temp-pop explicit write.
+    CHECK(facts.return_outputs.size() == 6);
+    {
+        bool eax_found = false;
+        bool ecx_found = false;
+        bool edx_found = false;
+        for (const ReturnOutputFact& output : facts.return_outputs) {
+            if (output.reg == Reg::EAX) {
+                eax_found = true;
+                CHECK(output.source == ReturnSourceKind::CallResult);
+                CHECK(output.source_ea == f.call_ea);
+                CHECK(output.fully_defined);
+            } else if (output.reg == Reg::ECX) {
+                ecx_found = true;
+                CHECK(output.source == ReturnSourceKind::Explicit);
+                CHECK(output.source_ea == f.temp_pop_ea);
+                CHECK(output.fully_defined);
+            } else if (output.reg == Reg::EDX) {
+                edx_found = true;
+                CHECK(output.source == ReturnSourceKind::CallResult);
+                CHECK(output.fully_defined);
+            }
+        }
+        CHECK(eax_found);
+        CHECK(ecx_found);
+        CHECK(edx_found);
+    }
+
+    // EBP+index 8-bit write/read/LEA: complete canonical facts, DynamicUnresolved
+    // and fail_closed, never folded into fixed slots; the bridge returns false
+    // and lists all three as unresolved.
+    const FrameAccessFact* idx_write =
+        find_frame_access(facts, f.indexed_write_ea);
+    CHECK(idx_write != nullptr);
+    if (idx_write != nullptr) {
+        CHECK(idx_write->kind == FrameAccessKind::Write);
+        CHECK(idx_write->base == Reg::EBP);
+        CHECK(idx_write->disp == -0x10);
+        CHECK(idx_write->has_index);
+        CHECK(idx_write->index == Reg::ECX);
+        CHECK(idx_write->scale == 4);
+        CHECK(idx_write->width_bits == 8);
+        CHECK(idx_write->resolution ==
+              FrameAccessResolution::DynamicUnresolved);
+        CHECK(idx_write->dynamic_address);
+        CHECK(idx_write->fail_closed);
+        CHECK(!idx_write->has_envelope);
+        CHECK(!idx_write->stack_arg);
+    }
+    const FrameAccessFact* idx_read =
+        find_frame_access(facts, f.indexed_read_ea);
+    CHECK(idx_read != nullptr);
+    if (idx_read != nullptr) {
+        CHECK(idx_read->kind == FrameAccessKind::Read);
+        CHECK(idx_read->width_bits == 8);
+        CHECK(idx_read->has_index);
+        CHECK(idx_read->fail_closed);
+        CHECK(idx_read->resolution ==
+              FrameAccessResolution::DynamicUnresolved);
+    }
+    const FrameAccessFact* idx_lea =
+        find_frame_access(facts, f.indexed_lea_ea);
+    CHECK(idx_lea != nullptr);
+    if (idx_lea != nullptr) {
+        CHECK(idx_lea->kind == FrameAccessKind::AddressFormed);
+        CHECK(idx_lea->width_bits == 32);
+        CHECK(idx_lea->has_index);
+        CHECK(idx_lea->index == Reg::ECX);
+        CHECK(idx_lea->scale == 4);
+        CHECK(idx_lea->disp == -0x10);
+        CHECK(idx_lea->fail_closed);
+    }
+    // The fixed ESP capture and local accesses are Fixed; the GS store is a
+    // fixed local write.
+    const FrameAccessFact* capture =
+        find_frame_access(facts, f.esp_capture_ea);
+    CHECK(capture != nullptr);
+    if (capture != nullptr) {
+        CHECK(capture->kind == FrameAccessKind::EspCapture);
+        CHECK(capture->disp == -0x10);
+        CHECK(capture->resolution == FrameAccessResolution::Fixed);
+        CHECK(!capture->fail_closed);
+    }
+    const FrameAccessFact* gs_store =
+        find_frame_access(facts, f.gs_store_ea);
+    CHECK(gs_store != nullptr);
+    if (gs_store != nullptr) {
+        CHECK(gs_store->kind == FrameAccessKind::Write);
+        CHECK(gs_store->disp == -0x14);
+        CHECK(gs_store->width_bits == 32);
+        CHECK(gs_store->resolution == FrameAccessResolution::Fixed);
+    }
+    // LEA facts and EBP-relative aliases (node slot and indexed local).
+    const LeaFact* node_lea = find_lea(facts, f.node_lea_ea);
+    CHECK(node_lea != nullptr);
+    if (node_lea != nullptr) {
+        CHECK(node_lea->dst == Reg::EAX);
+        CHECK(node_lea->ebp_relative);
+        CHECK(node_lea->ebp_disp == -0xC);
+        CHECK(!node_lea->has_index);
+        CHECK(!node_lea->stack_arg);
+    }
+    const LeaFact* indexed_lea = find_lea(facts, f.indexed_lea_ea);
+    CHECK(indexed_lea != nullptr);
+    if (indexed_lea != nullptr) {
+        CHECK(indexed_lea->dst == Reg::ESI);
+        CHECK(indexed_lea->ebp_relative);
+        CHECK(indexed_lea->has_index);
+        CHECK(indexed_lea->index == Reg::ECX);
+        CHECK(indexed_lea->scale == 4);
+        CHECK(indexed_lea->disp == -0x10);
+        CHECK(!indexed_lea->stack_arg);
+    }
+    CHECK(facts.frame_local_aliases.size() == 2);
+    CHECK(facts.lea_facts.size() == 2);
+    // Call-target memory and general/absolute memory facts stay separate.
+    CHECK(facts.memory_reads.size() == 1);
+    CHECK(facts.memory_reads.size() == 1 &&
+          facts.memory_reads[0].ea == f.gs_abs_ea);
+    CHECK(facts.memory_writes.empty());
+
+    // Bridge: fixed facts convert; all indexed facts are unresolved.
+    std::vector<age::engine::threads::FrameAccessFact> converted;
+    std::vector<FrameAccessFact> unresolved;
+    CHECK(!age::engine::codegen::frame_plan_accesses_from_facts(
+        facts, &converted, &unresolved));
+    CHECK(unresolved.size() == 3);
+    for (const FrameAccessFact& fact : unresolved) {
+        CHECK(fact.has_index);
+        CHECK(fact.fail_closed);
+    }
+    for (const age::engine::threads::FrameAccessFact& fact : converted) {
+        CHECK(fact.site_ea != f.indexed_write_ea);
+        CHECK(fact.site_ea != f.indexed_read_ea);
+        CHECK(fact.site_ea != f.indexed_lea_ea);
+    }
+
+    // Structural roles: registration push -1 is Structural/None; save pushes
+    // are PushCalleeSaved; the temp push is Structural/None; the body push is
+    // PushCallArg; the call is CallDirect.
+    const ValidatedInsn* push_minus_one = find_insn(analysis, f.push_minus_one_ea);
+    CHECK(push_minus_one != nullptr);
+    if (push_minus_one != nullptr) {
+        CHECK(push_minus_one->structure == StructuralKind::None);
+    }
+    const ValidatedInsn* save_ebx = find_insn(analysis, f.save_ebx_ea);
+    CHECK(save_ebx != nullptr);
+    if (save_ebx != nullptr) {
+        CHECK(save_ebx->structure == StructuralKind::PushCalleeSaved);
+    }
+    const ValidatedInsn* temp_push = find_insn(analysis, f.temp_push_ea);
+    CHECK(temp_push != nullptr);
+    if (temp_push != nullptr) {
+        CHECK(temp_push->structure == StructuralKind::None);
+    }
+    const ValidatedInsn* body_push = find_insn(analysis, f.body_push_esi_ea);
+    CHECK(body_push != nullptr);
+    if (body_push != nullptr) {
+        CHECK(body_push->structure == StructuralKind::PushCallArg);
+    }
+    const ValidatedInsn* call_insn = find_insn(analysis, f.call_ea);
+    CHECK(call_insn != nullptr);
+    if (call_insn != nullptr) {
+        CHECK(call_insn->structure == StructuralKind::CallDirect);
+    }
+    // Every CFG instruction has exactly one definedness fact (prologue too).
+    CHECK(facts.insn_definedness.size() == analysis.insns.size());
+    for (std::size_t i = 0; i < facts.insn_definedness.size(); ++i) {
+        CHECK(facts.insn_definedness[i].ea == analysis.insns[i].insn.ea);
+    }
+    CHECK(analysis.insns.size() == analysis.cfg.insns.size());
+    // Flags aggregates include the prologue (GS xor writes, sub/call undef).
+    CHECK((facts.flags_written & kFlagZf) != 0);
+    CHECK((facts.flags_undefined & kFlagZf) != 0);
+}
+
+// Prologue setup-only write is a must-defined return source but never an
+// exit_write; a plain-EBP frame stays accepted by the unified analyzer.
+void test_eh_setup_return_source_and_plain_ebp() {
+    // Minimal EH frame without GS/body writes: EAX's last writer is the node
+    // lea (PrologueSetup), so it is fully defined at the return and contributes
+    // to return_defs but not to exit_writes.
+    {
+        constexpr guest_ea kEa = 0x700A1000u;
+        EhAsm a(kEa);
+        a.emit({0x55, 0x8B, 0xEC});
+        a.emit({0x6A, 0xFF});
+        a.emit({0x68});
+        a.le32(0x00519902u);
+        a.emit({0x64, 0xA1, 0, 0, 0, 0});
+        a.emit({0x50});
+        a.emit({0x83, 0xEC, 0x20});
+        const guest_ea node_lea_ea = a.ea();
+        a.emit({0x8D, 0x45, 0xF4});
+        a.emit({0x64, 0xA3, 0, 0, 0, 0});
+        const guest_ea body_read_ea = a.ea();
+        a.emit({0x8B, 0x4D, 0xF4});
+        const guest_ea ep_load_ea = a.ea();
+        a.emit({0x8B, 0x4D, 0xF4});
+        a.emit({0x64, 0x89, 0x0D, 0, 0, 0, 0});
+        a.emit({0x8B, 0xE5, 0x5D, 0xC3});
+        const guest_ea end = a.ea();
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(a.code, kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.eh_region.has_eh_frame_prologue);
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.exit_writes == RegSet::of(Reg::ECX));
+        CHECK(facts.return_defs == RegSet::of(Reg::EAX).with(Reg::ECX));
+        CHECK(facts.prologue_setup_writes == RegSet::of(Reg::EAX));
+        CHECK(facts.normal_returns.size() == 1);
+        if (facts.normal_returns.size() == 1) {
+            CHECK(facts.normal_returns[0].ea == end - 1u);
+            CHECK(facts.normal_returns[0].ret_imm_bytes == 0);
+        }
+        bool eax_found = false;
+        for (const ReturnOutputFact& output : facts.return_outputs) {
+            if (output.reg == Reg::EAX) {
+                eax_found = true;
+                CHECK(output.source == ReturnSourceKind::PrologueSetup);
+                CHECK(output.source_ea == node_lea_ea);
+                CHECK(output.fully_defined);
+            }
+        }
+        CHECK(eax_found);
+        const InsnDefinednessFact* read_fact = find_fact(analysis, body_read_ea);
+        CHECK(read_fact != nullptr);
+        if (read_fact != nullptr) {
+            bool found = false;
+            for (const auto& access : read_fact->local_accesses) {
+                if (access.read && access.ebp_disp == -0xC) {
+                    found = true;
+                    CHECK(access.missing_mask == 0);
+                }
+            }
+            CHECK(found);
+        }
+        (void)ep_load_ea;
+    }
+    // Plain standard-EBP frame: unified positive, no EH segment/setup facts.
+    {
+        constexpr guest_ea kEa = 0x700A2000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                             0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(diagnostic.code.empty());
+        CHECK(!analysis.facts.eh_region.has_eh_frame_prologue);
+        CHECK(analysis.facts.eh_region.prologue.push_minus_one_ea == 0);
+        CHECK(analysis.facts.eh_region.prologue.node_lea_ea == 0);
+        CHECK(analysis.facts.segment_accesses.empty());
+        CHECK(analysis.facts.prologue_setup_writes.mask() == 0);
+        CHECK(analysis.facts.saved_restored.empty());
+    }
+}
+
+// Temp pushes read their register as an ordinary value use (entry live-in when
+// undefined), unlike save pushes whose structural read is excluded.
+void test_eh_temp_push_live_in() {
+    constexpr guest_ea kEa = 0x700A3000u;
+    EhAsm a(kEa);
+    a.emit({0x55, 0x8B, 0xEC});
+    a.emit({0x6A, 0xFF});
+    a.emit({0x68});
+    a.le32(0x00519902u);
+    a.emit({0x64, 0xA1, 0, 0, 0, 0});
+    a.emit({0x50});
+    a.emit({0x51});  // push ecx (temp; ECX is not defined by the prologue)
+    a.emit({0x8D, 0x45, 0xF4});
+    a.emit({0x64, 0xA3, 0, 0, 0, 0});
+    a.emit({0x59});  // pop ecx (temp pop)
+    a.emit({0x8B, 0xE5, 0x5D, 0xC3});
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    CHECK(analyze_bytes(a.code, kEa, &analysis, &diagnostic));
+    CHECK(analysis.facts.entry_live_in == RegSet::of(Reg::ECX));
+    CHECK(analysis.facts.saved_restored.empty());
+    CHECK(analysis.facts.exit_writes == RegSet::of(Reg::ECX));
+    CHECK(analysis.facts.return_defs ==
+          RegSet::of(Reg::EAX).with(Reg::ECX));
+}
+
+// GS/local seeds: an unseeded local read stays a missing local fact and
+// generation validation rejects it; the seeded GS slot stays missing==0.
+void test_eh_gs_local_seed() {
+    constexpr guest_ea kEa = 0x700A4000u;
+    EhAsm a(kEa);
+    a.emit({0x55, 0x8B, 0xEC});
+    a.emit({0x6A, 0xFF});
+    a.emit({0x68});
+    a.le32(0x00519902u);
+    a.emit({0x64, 0xA1, 0, 0, 0, 0});
+    a.emit({0x50});
+    a.emit({0x83, 0xEC, 0x20});
+    a.emit({0xA1, 0x68, 0x9A, 0x55, 0x00});
+    a.emit({0x33, 0xC5});
+    a.emit({0x89, 0x45, 0xEC});  // mov [ebp-0x14],eax (GS seed)
+    a.emit({0x8D, 0x45, 0xF4});
+    a.emit({0x64, 0xA3, 0, 0, 0, 0});
+    const guest_ea gs_read_ea = a.ea();
+    a.emit({0x8B, 0x55, 0xEC});  // mov edx,[ebp-0x14] -> missing 0
+    const guest_ea bad_read_ea = a.ea();
+    a.emit({0x8B, 0x4D, 0xE8});  // mov ecx,[ebp-0x18] -> missing 0xF
+    a.emit({0x8B, 0x4D, 0xF4});
+    a.emit({0x64, 0x89, 0x0D, 0, 0, 0, 0});
+    a.emit({0x8B, 0xE5, 0x5D, 0xC3});
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    CHECK(analyze_bytes(a.code, kEa, &analysis, &diagnostic));
+    const InsnDefinednessFact* gs_read_fact =
+        find_fact(analysis, gs_read_ea);
+    CHECK(gs_read_fact != nullptr);
+    if (gs_read_fact != nullptr) {
+        CHECK(!has_local_read_missing(gs_read_fact, -0x14, 0x0F));
+        bool found = false;
+        for (const auto& access : gs_read_fact->local_accesses) {
+            if (access.read && access.ebp_disp == -0x14) {
+                found = true;
+                CHECK(access.missing_mask == 0);
+            }
+        }
+        CHECK(found);
+    }
+    const InsnDefinednessFact* bad_fact = find_fact(analysis, bad_read_ea);
+    CHECK(has_local_read_missing(bad_fact, -0x18, 0x0F));
+    GenerationValidationInputs inputs;
+    GenerationValidationFailure failure;
+    CHECK(!age::engine::codegen::validate_generation_inputs(
+        analysis, inputs, &failure));
+    CHECK(failure.kind ==
+          GenerationValidationFailureKind::LocalReadBeforeWrite);
+    CHECK(failure.insn_ea == bad_read_ea);
+    CHECK(failure.local_disp == -0x18);
+    CHECK(failure.missing_mask == 0x0F);
+}
+
+// EH body fs:[0] outside the prologue/node registration and its node-restore
+// epilogue pair fails closed with the named frame_body_fs0 form.
+void test_eh_body_fs0_policy() {
+    // Body fs:[0] read (not a node operation).
+    {
+        constexpr guest_ea kEa = 0x700A5000u;
+        EhAsm a(kEa);
+        a.emit({0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68});
+        a.le32(0x00519902u);
+        a.emit({0x64, 0xA1, 0, 0, 0, 0, 0x50});
+        a.emit({0x8D, 0x45, 0xF4});
+        a.emit({0x64, 0xA3, 0, 0, 0, 0});
+        const guest_ea bad_fs0_ea = a.ea();
+        a.emit({0x64, 0xA1, 0, 0, 0, 0});  // mov eax,fs:[0] in body
+        a.emit({0x8B, 0xE5, 0x5D, 0xC3});
+        expect_analyze_failure(a.code, kEa, "gen.form_unsupported",
+                               bad_fs0_ea, "frame_body_fs0",
+                               "EH body fs0 read");
+    }
+    // Body fs:[0] write without the node-slot load pair.
+    {
+        constexpr guest_ea kEa = 0x700A6000u;
+        EhAsm a(kEa);
+        a.emit({0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68});
+        a.le32(0x00519902u);
+        a.emit({0x64, 0xA1, 0, 0, 0, 0, 0x50});
+        a.emit({0x8D, 0x45, 0xF4});
+        a.emit({0x64, 0xA3, 0, 0, 0, 0});
+        a.emit({0xB8, 0x01, 0x00, 0x00, 0x00});
+        const guest_ea bad_fs0_ea = a.ea();
+        a.emit({0x64, 0xA3, 0, 0, 0, 0});  // mov fs:[0],eax without pair
+        a.emit({0x8B, 0xE5, 0x5D, 0xC3});
+        expect_analyze_failure(a.code, kEa, "gen.form_unsupported",
+                               bad_fs0_ea, "frame_body_fs0",
+                               "EH body fs0 write without node pair");
+    }
+}
+
+// EH structure fail-closed: non-sequential control flow into the prologue
+// setup region fails at the branching instruction (eh_frame_prologue), and a
+// malformed GS triple fails at the offending instruction; *out is untouched.
+void test_eh_structure_fail_closed() {
+    // jz back into push -1 (setup start).
+    {
+        constexpr guest_ea kEa = 0x700A7000u;
+        EhAsm a(kEa);
+        a.emit({0x55, 0x8B, 0xEC});
+        const guest_ea push_minus_one_ea = a.ea();
+        a.emit({0x6A, 0xFF, 0x68});
+        a.le32(0x00519902u);
+        a.emit({0x64, 0xA1, 0, 0, 0, 0, 0x50});
+        a.emit({0x8D, 0x45, 0xF4});
+        a.emit({0x64, 0xA3, 0, 0, 0, 0});
+        const guest_ea jz_ea = a.ea();
+        a.jz_rel8(push_minus_one_ea);
+        a.emit({0x8B, 0xE5, 0x5D, 0xC3});
+        FunctionAnalysis sentinel;
+        sentinel.function_ea = 0xDEADBEEFu;
+        sentinel.normal_ranges.push_back(
+            CodeRange{0x1111u, 0x2222u, 3, RangeRole::NormalBody});
+        sentinel.facts.exit_writes = RegSet::of(Reg::EDI);
+        const FunctionAnalysis before = sentinel;
+        Diagnostic diagnostic;
+        CHECK(!age::engine::codegen::analyze_function(
+            std::span<const u8>(a.code), kEa, &sentinel, &diagnostic));
+        CHECK(diagnostic.code == "gen.form_unsupported");
+        CHECK(diagnostic.form.has_value() &&
+              diagnostic.form.value() == "eh_frame_prologue");
+        CHECK(diagnostic.fn_ea == kEa);
+        CHECK(diagnostic.insn_ea.has_value() &&
+              diagnostic.insn_ea.value() == jz_ea);
+        CHECK(sentinel.function_ea == before.function_ea);
+        CHECK(sentinel.normal_ranges == before.normal_ranges);
+        CHECK(sentinel.facts.exit_writes == before.facts.exit_writes);
+        CHECK(sentinel.facts.call_sites.empty());
+    }
+    // jz into the node lea at the end of the setup prefix.
+    {
+        constexpr guest_ea kEa = 0x700A7100u;
+        EhAsm a(kEa);
+        a.emit({0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68});
+        a.le32(0x00519902u);
+        a.emit({0x64, 0xA1, 0, 0, 0, 0, 0x50});
+        const guest_ea node_lea_ea = a.ea();
+        a.emit({0x8D, 0x45, 0xF4});
+        a.emit({0x64, 0xA3, 0, 0, 0, 0});
+        const guest_ea jz_ea = a.ea();
+        a.jz_rel8(node_lea_ea);
+        a.emit({0x8B, 0xE5, 0x5D, 0xC3});
+        expect_analyze_failure(a.code, kEa, "gen.form_unsupported", jz_ea,
+                               "eh_frame_prologue",
+                               "EH jz into node lea setup");
+    }
+    // Malformed GS triple: mov r,[abs] not followed by xor r,ebp.
+    {
+        constexpr guest_ea kEa = 0x700A7200u;
+        EhAsm a(kEa);
+        a.emit({0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68});
+        a.le32(0x00519902u);
+        a.emit({0x64, 0xA1, 0, 0, 0, 0, 0x50});
+        a.emit({0x83, 0xEC, 0x10});
+        const guest_ea gs_abs_ea = a.ea();
+        a.emit({0xA1, 0x68, 0x9A, 0x55, 0x00});  // mov eax,[abs]
+        a.emit({0x90});                           // nop (not xor eax,ebp)
+        a.emit({0x89, 0x45, 0xEC});
+        a.emit({0x8D, 0x45, 0xF4});
+        a.emit({0x64, 0xA3, 0, 0, 0, 0});
+        a.emit({0x8B, 0xE5, 0x5D, 0xC3});
+        expect_analyze_failure(a.code, kEa, "gen.form_unsupported", gs_abs_ea,
+                               "eh_frame_prologue",
+                               "EH malformed GS cookie triple");
+    }
+}
+
+// EH multi-range windows/exclusions: the gap (handler ret) is excluded from
+// both the authoritative-normal and the complement-derived paths; eh_region
+// mirrors the actual windows and normalized exclusions.
+void test_eh_multi_range_windows() {
+    constexpr guest_ea kEa = 0x700A8000u;
+    EhAsm a(kEa);
+    a.emit({0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68});
+    a.le32(0x00519902u);
+    a.emit({0x64, 0xA1, 0, 0, 0, 0, 0x50});
+    a.emit({0x83, 0xEC, 0x20});
+    a.emit({0x8D, 0x45, 0xF4});
+    a.emit({0x64, 0xA3, 0, 0, 0, 0});
+    a.emit({0x8B, 0x4D, 0xF4});  // mov ecx,[ebp-0xC]
+    a.emit({0xEB, 0x06});        // jmp over 6-byte handler
+    const guest_ea handler_begin = a.ea();
+    a.emit({0xB8, 0x7C, 0xB5, 0x4B, 0x00});  // handler mov eax,imm32
+    a.emit({0xC3});                          // handler ret (in the gap)
+    const guest_ea handler_end = a.ea();
+    a.emit({0x8B, 0x4D, 0xF4});  // mov ecx,[ebp-0xC]
+    a.emit({0x64, 0x89, 0x0D, 0, 0, 0, 0});  // mov fs:[0],ecx
+    a.emit({0x8B, 0xE5, 0x5D});
+    const guest_ea ret_ea = a.ea();
+    a.emit({0xC2, 0x10, 0x00});
+    const guest_ea end = a.ea();
+    const std::vector<CodeRange> ranges = {
+        CodeRange{kEa, handler_begin, 0, RangeRole::NormalBody},
+        CodeRange{handler_end, end, 0, RangeRole::NormalBody}};
+    const std::vector<EhFactsExclusion> exclusions = {
+        EhFactsExclusion{handler_begin, handler_end,
+                         EhFactsExclusionKind::Handler}};
+    {
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        FunctionAnalysisOptions options;
+        options.normal_ranges =
+            std::span<const CodeRange>(ranges.data(), ranges.size());
+        options.non_normal_ranges = std::span<const EhFactsExclusion>(
+            exclusions.data(), exclusions.size());
+        CHECK(age::engine::codegen::analyze_function(
+            std::span<const u8>(a.code), kEa, options, &analysis,
+            &diagnostic));
+        CHECK(analysis.function_ea == kEa);
+        CHECK(analysis.normal_ranges == ranges);
+        CHECK(analysis.excluded_ranges.size() == 1);
+        if (analysis.excluded_ranges.size() == 1) {
+            CHECK(analysis.excluded_ranges[0].begin == handler_begin);
+            CHECK(analysis.excluded_ranges[0].end == handler_end);
+            CHECK(analysis.excluded_ranges[0].kind ==
+                  EhFactsExclusionKind::Handler);
+        }
+        CHECK(analysis.facts.eh_region.normal_code_windows == ranges);
+        CHECK(analysis.facts.eh_region.excluded_ranges.size() ==
+              analysis.excluded_ranges.size());
+        if (analysis.facts.eh_region.excluded_ranges.size() ==
+                analysis.excluded_ranges.size() &&
+            analysis.excluded_ranges.size() == 1) {
+            CHECK(analysis.facts.eh_region.excluded_ranges[0].begin ==
+                  analysis.excluded_ranges[0].begin);
+            CHECK(analysis.facts.eh_region.excluded_ranges[0].end ==
+                  analysis.excluded_ranges[0].end);
+            CHECK(analysis.facts.eh_region.excluded_ranges[0].kind ==
+                  analysis.excluded_ranges[0].kind);
+        }
+        CHECK(analysis.facts.eh_region.has_eh_frame_prologue);
+        CHECK(analysis.facts.normal_returns.size() == 1);
+        if (analysis.facts.normal_returns.size() == 1) {
+            CHECK(analysis.facts.normal_returns[0].ea == ret_ea);
+        }
+        CHECK(find_insn(analysis, handler_begin) == nullptr);
+    }
+    {
+        // normal_ranges empty: derive the complement from the exclusions.
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        FunctionAnalysisOptions options;
+        options.non_normal_ranges = std::span<const EhFactsExclusion>(
+            exclusions.data(), exclusions.size());
+        CHECK(age::engine::codegen::analyze_function(
+            std::span<const u8>(a.code), kEa, options, &analysis,
+            &diagnostic));
+        CHECK(analysis.normal_ranges == ranges);
+        CHECK(analysis.excluded_ranges.size() == 1);
+        CHECK(analysis.facts.eh_region.normal_code_windows == ranges);
+        CHECK(analysis.facts.normal_returns.size() == 1);
+        CHECK(find_insn(analysis, handler_begin) == nullptr);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1718,6 +2661,13 @@ int main() {
     test_indexed_address_effects();
     test_value_pop_after_restore_use();
     test_failure_atomicity_and_single_classification();
+    test_eh_frame_structure_and_unified_facts();
+    test_eh_setup_return_source_and_plain_ebp();
+    test_eh_temp_push_live_in();
+    test_eh_gs_local_seed();
+    test_eh_body_fs0_policy();
+    test_eh_structure_fail_closed();
+    test_eh_multi_range_windows();
 
     if (g_failures != 0) {
         std::fprintf(stderr,
