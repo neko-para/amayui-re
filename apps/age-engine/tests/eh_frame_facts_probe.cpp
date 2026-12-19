@@ -712,6 +712,48 @@ bool same_unified_core_abi_facts(const AbiFacts& old_facts,
                          unified.eh_region.prologue);
 }
 
+// R2 S2c synthetic differential: the thin EH adapter must be the unified
+// projection with only its legacy scope stamped (the adapter maps frames and
+// failure forms but never changes facts). `same_unified_core_abi_facts`
+// intentionally excludes scope and the new-only fields the old analyzer never
+// produced; the window mirrors are compared explicitly here.
+void check_adapter_matches_unified(
+    const Fixture& f, const std::vector<CodeRange>& normals,
+    const std::vector<EhFactsExclusion>& exclusions, const AbiFacts& adapter) {
+    codegen::FunctionAnalysisOptions options;
+    options.normal_ranges =
+        std::span<const CodeRange>(normals.data(), normals.size());
+    options.non_normal_ranges = std::span<const EhFactsExclusion>(
+        exclusions.data(), exclusions.size());
+    codegen::FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    const bool ok = codegen::analyze_function(bytes_span(f.code), f.entry,
+                                              options, &analysis, &diagnostic);
+    CHECK(ok);
+    if (!ok) {
+        return;
+    }
+    CHECK(analysis.function_ea == f.entry);
+    const AbiFacts projected = codegen::abi_facts_from_analysis(analysis);
+    CHECK(adapter.scope == AbiFactsScope::EhFrameCfgFacts);
+    CHECK(projected.scope == AbiFactsScope::UnifiedFunction);
+    CHECK(same_unified_core_abi_facts(adapter, projected));
+    CHECK(adapter.eh_region.normal_code_windows ==
+          projected.eh_region.normal_code_windows);
+    CHECK(adapter.eh_region.normal_code_windows == analysis.normal_ranges);
+    const auto& a_excl = adapter.eh_region.excluded_ranges;
+    const auto& p_excl = projected.eh_region.excluded_ranges;
+    CHECK(a_excl.size() == p_excl.size());
+    CHECK(a_excl.size() == analysis.excluded_ranges.size());
+    if (a_excl.size() == p_excl.size()) {
+        for (std::size_t i = 0; i < a_excl.size(); ++i) {
+            CHECK(a_excl[i].begin == p_excl[i].begin);
+            CHECK(a_excl[i].end == p_excl[i].end);
+            CHECK(a_excl[i].kind == p_excl[i].kind);
+        }
+    }
+}
+
 const ReturnOutputFact* find_return_output(const AbiFacts& facts,
                                            guest_ea ret_ea, Reg reg) {
     for (const ReturnOutputFact& output : facts.return_outputs) {
@@ -899,6 +941,7 @@ void case_p1_standard() {
         }
     }
     check_expected_abi(facts, 1);
+    check_adapter_matches_unified(f, normals, no_exclusions, facts);
 
     // The same ABI facts from nonnormal-only input (handler gap derived).
     std::vector<EhFactsExclusion> exclusions = {
@@ -914,6 +957,7 @@ void case_p1_standard() {
         }
         CHECK(facts2.eh_region.normal_code_windows == normals);
         CHECK(same_core_abi_facts(facts, facts2));
+        check_adapter_matches_unified(f, no_normals, exclusions, facts2);
     }
 
     // Both inputs disjoint: normal windows win, exclusions are recorded.
@@ -922,6 +966,7 @@ void case_p1_standard() {
         CHECK(facts3.eh_region.excluded_ranges.size() == 1);
         CHECK(facts3.eh_region.normal_code_windows == normals);
         CHECK(same_core_abi_facts(facts, facts3));
+        check_adapter_matches_unified(f, normals, exclusions, facts3);
     }
 }
 
@@ -1042,6 +1087,7 @@ void case_n4_call_only_eax() {
             CHECK(eax_out->fully_defined);
         }
     }
+    check_adapter_matches_unified(f, normals, no_exclusions, facts);
     // 02 inference must reject the missing EAX explicit/exit marker.
     abi::GuestAbi out;
     out.id = 0xDEADBEEFu;
@@ -1101,6 +1147,7 @@ void case_n6_multi_return() {
     check_stack_arg_slots(facts);
     check_saved_registers(facts);
     check_expected_abi(facts, 2);
+    check_adapter_matches_unified(f, normals, no_exclusions, facts);
 }
 
 void case_16bit_test_low_half() {
@@ -1144,6 +1191,7 @@ void case_16bit_test_low_half() {
         CHECK(eax_out->source == ReturnSourceKind::Explicit);
         CHECK(eax_out->source_ea == mini.mov_ah_ea);
     }
+    check_adapter_matches_unified(f, normals, no_exclusions, facts);
 }
 
 void case_16bit_test_no_gpr_write() {
@@ -1251,6 +1299,7 @@ void case_loop_direct_branch() {
     CHECK(saw_forward_jmp);
     CHECK(facts.exit_writes.contains(Reg::ECX));
     CHECK(facts.saved_restored.empty());
+    check_adapter_matches_unified(f, normals, no_exclusions, facts);
 }
 
 void test_synthetic() {
@@ -1427,11 +1476,11 @@ void test_real_asset(const std::string& asset) {
                 facts.call_sites.size(), facts.normal_returns.size(),
                 static_cast<unsigned>(facts.exit_writes.mask()));
 
-    // R2 S2b real WinMain differential (parent decision #6): run the unified
-    // analyze_function on the exact same real extent/windows input and compare
-    // the existing AbiFacts fields with the projection (scope excluded). New
-    // canonical-only fields are asserted separately below, never as a
-    // difference against the old analyzer. No count/EA is pinned here.
+    // R2 S2b/S2c real WinMain differential (parent decisions #6/#7): run the
+    // unified analyze_function on the exact same real extent/windows input and
+    // compare the EH adapter's AbiFacts fields with the projection (scope
+    // excluded). New canonical-only fields are asserted separately below,
+    // never as a difference against the adapter. No count/EA is pinned here.
     {
         codegen::FunctionAnalysisOptions options;
         options.normal_ranges = std::span<const CodeRange>(
@@ -1480,11 +1529,15 @@ void test_real_asset(const std::string& asset) {
                     CHECK(eax_out->fully_defined);
                 }
             }
-            // Local definedness: the prologue fs:[0] push seed ([ebp-0xC])
-            // and the GS cookie store seed ([ebp-0x14]) must report no missing
-            // bytes. Other WinMain locals may legitimately be conditionally
-            // initialized on some path; their canonical missing facts are
-            // reported (not hidden) but are not flattened into zero here.
+            // Local definedness: only the seeded slots [ebp-0xC] (fs:[0]
+            // push) and [ebp-0x14] (GS cookie store) are asserted missing==0.
+            // The S2b real differential found other non-seed local reads with
+            // missing bytes (22 reads of [ebp-0x318], whose writes happen in a
+            // callee through an escaped address — analysis conservatism — plus
+            // 1 read of the never-written [ebp-0x324]); they are reported
+            // below, not flattened to zero and not seeded. No count/EA is
+            // pinned; the WinMain generation-validation positive remains
+            // blocked on the S2b review M1 decision.
             std::size_t local_reads = 0;
             std::size_t other_local_missing_reads = 0;
             std::size_t local_writes_324 = 0;
