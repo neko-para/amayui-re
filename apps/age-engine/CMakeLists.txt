@@ -160,6 +160,7 @@ add_library(age_engine_gen STATIC
     src/codegen/v2_fastcall_cfg.cpp
     src/codegen/v3_cfg.cpp
     src/codegen/function_extent.cpp
+    src/threads/frame_plan.cpp
 )
 target_include_directories(age_engine_gen PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_gen
@@ -1668,6 +1669,18 @@ set_target_properties(age_engine_run_on_guest_stack_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 05 05-FramePlan-1 probe: fixed EBP FramePlan pure build-time data.
+# Synthetic facts only; no real AGE asset, no 03 facts/06 EhEmitPlan, no 04
+# arena or 05 thread stack, no runtime frame_base/frame_materialize_arg.
+# Links age_engine_gen only (the pure data library).
+add_executable(age_engine_frame_plan_probe
+    tests/frame_plan_probe.cpp
+)
+target_link_libraries(age_engine_frame_plan_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_frame_plan_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 12 synthetic V3 CFG SAR-ZF probe pipeline (design 03 V3 closed
 # scope). SYNTHETIC fixture; not AGE.EXE; unrelated to any real AGE function;
 # no real AGE bytes/pin/function discovery. Build-time generator: in-memory
@@ -1795,6 +1808,9 @@ add_test(NAME age-engine-05-teb-context COMMAND $<TARGET_FILE:age_engine_guest_t
 add_test(NAME age-engine-05-tls-fls-data COMMAND $<TARGET_FILE:age_engine_tls_fls_data_probe>)
 add_test(NAME age-engine-05-host-stack-switch COMMAND $<TARGET_FILE:age_engine_host_stack_switch_probe>)
 add_test(NAME age-engine-05-run-on-guest-stack COMMAND $<TARGET_FILE:age_engine_run_on_guest_stack_probe>)
+# Module 05 05-FramePlan-1 fixed EBP FramePlan pure data (unconditional pure
+# tier; synthetic facts only, no asset gate).
+add_test(NAME age-engine-05-frameplan-fixed-ebp COMMAND $<TARGET_FILE:age_engine_frame_plan_probe>)
 add_test(NAME age-engine-05-thread-manager COMMAND $<TARGET_FILE:age_engine_thread_manager_probe>)
 add_test(NAME age-engine-05-main-thread COMMAND $<TARGET_FILE:age_engine_main_thread_probe>)
 add_test(NAME age-engine-05-thread-wait COMMAND $<TARGET_FILE:age_engine_thread_wait_probe>)
