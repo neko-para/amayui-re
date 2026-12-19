@@ -784,6 +784,18 @@ set_target_properties(age_engine_03_out_model_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 03 R1.2 CfgEmitter real-output pattern probe: f_of nested mask,
+# 8-bit low/high register reads, local_m 32/8-bit writes. Pure synthetic
+# fixtures; expected literals are full generated strings captured before the
+# R1.2 migration. Links age_engine_gen.
+add_executable(age_engine_03_cfg_emitter_output_patterns_probe
+    tests/cfg_emitter_output_patterns_probe.cpp
+)
+target_link_libraries(age_engine_03_cfg_emitter_output_patterns_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_cfg_emitter_output_patterns_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 03 function extent recovery probe: deterministic worklist over
 # decode_instruction + FlowClass (near/far/unsupported control flow, indirect
 # jmp, tail separation via explicit other entries, windows, overlap, PE
@@ -1888,6 +1900,8 @@ add_test(NAME age-engine-03-multi-range COMMAND $<TARGET_FILE:age_engine_03_mult
 add_test(NAME age-engine-03-cfg-emitter-characterization COMMAND $<TARGET_FILE:age_engine_03_cfg_emitter_characterization_probe>)
 # Module 03 R1.1 output model/writer/builder pure unit test (synthetic pure tier).
 add_test(NAME age-engine-03-out-model COMMAND $<TARGET_FILE:age_engine_03_out_model_probe>)
+# Module 03 R1.2 CfgEmitter real-output pattern regression (synthetic pure tier).
+add_test(NAME age-engine-03-cfg-emitter-output-patterns COMMAND $<TARGET_FILE:age_engine_03_cfg_emitter_output_patterns_probe>)
 add_test(NAME age-engine-03-direct-call-run COMMAND $<TARGET_FILE:age_engine_03_direct_call_run_probe>)
 add_test(NAME age-engine-03-function-extent COMMAND $<TARGET_FILE:age_engine_03_function_extent_probe>)
 # Module 03 M1b standard C++ EH-frame AbiFacts scope (synthetic pure tier;

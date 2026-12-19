@@ -5,9 +5,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
+#include <type_traits>
 #include <utility>
+#include <variant>
 
 #include "codegen/emit_util.h"
+#include "codegen/out_builder.h"
+#include "codegen/out_writer.h"
 
 namespace age::engine::codegen {
 namespace {
@@ -57,6 +62,113 @@ bool set_error(CfgEmitError* out, CfgEmitError error) {
 bool fail_at(CfgEmitError* out, CfgEmitErrorKind kind,
              const DecodedInsn& insn) {
     return set_error(out, make_error(kind, insn));
+}
+
+bool fail_internal(CfgEmitError* out, const DecodedInsn* insn = nullptr) {
+    CfgEmitError error;
+    error.kind = CfgEmitErrorKind::kInternalWriterFailure;
+    if (insn != nullptr) {
+        error.insn_ea = insn->ea;
+        if (!insn->mnemonic.empty()) {
+            error.mnemonic = insn->mnemonic;
+        }
+    }
+    return set_error(out, std::move(error));
+}
+
+// Deep copy of an output-side expression. The emitter reuses a few logical
+// operands (e.g. the 8-bit destination read) in several flags statements; the
+// old string path interpolated the same text each time, so the AST path needs
+// independent nodes for each occurrence.
+out::ExprPtr clone_expr(const out::Expr& src) {
+    auto copy = std::make_unique<out::Expr>();
+    copy->type = src.type;
+    copy->source_ea = src.source_ea;
+    std::visit(
+        [&](const auto& node) {
+            using T = std::decay_t<decltype(node)>;
+            if constexpr (std::is_same_v<T, out::IntLit> ||
+                          std::is_same_v<T, out::BoolLit> ||
+                          std::is_same_v<T, out::VarExpr>) {
+                copy->node = node;
+            } else if constexpr (std::is_same_v<T, out::GroupExpr>) {
+                out::GroupExpr group_node;
+                if (node.inner) {
+                    group_node.inner = clone_expr(*node.inner);
+                }
+                copy->node = std::move(group_node);
+            } else if constexpr (std::is_same_v<T, out::UnaryExpr>) {
+                out::UnaryExpr unary_node;
+                unary_node.op = node.op;
+                if (node.value) {
+                    unary_node.value = clone_expr(*node.value);
+                }
+                copy->node = std::move(unary_node);
+            } else if constexpr (std::is_same_v<T, out::BinaryExpr>) {
+                out::BinaryExpr binary_node;
+                binary_node.op = node.op;
+                if (node.lhs) {
+                    binary_node.lhs = clone_expr(*node.lhs);
+                }
+                if (node.rhs) {
+                    binary_node.rhs = clone_expr(*node.rhs);
+                }
+                copy->node = std::move(binary_node);
+            } else if constexpr (std::is_same_v<T, out::ConditionalExpr>) {
+                out::ConditionalExpr conditional_node;
+                if (node.cond) {
+                    conditional_node.cond = clone_expr(*node.cond);
+                }
+                if (node.then_value) {
+                    conditional_node.then_value =
+                        clone_expr(*node.then_value);
+                }
+                if (node.else_value) {
+                    conditional_node.else_value =
+                        clone_expr(*node.else_value);
+                }
+                copy->node = std::move(conditional_node);
+            } else if constexpr (std::is_same_v<T, out::CastExpr>) {
+                out::CastExpr cast_node;
+                cast_node.type = node.type;
+                if (node.value) {
+                    cast_node.value = clone_expr(*node.value);
+                }
+                copy->node = std::move(cast_node);
+            } else if constexpr (std::is_same_v<T, out::CallExpr>) {
+                out::CallExpr call_node;
+                call_node.callee = node.callee;
+                call_node.helper = node.helper;
+                call_node.symbol = node.symbol;
+                for (const auto& arg : node.args) {
+                    call_node.args.push_back(arg ? clone_expr(*arg) : nullptr);
+                }
+                copy->node = std::move(call_node);
+            }
+        },
+        src.node);
+    return copy;
+}
+
+out::ExprPtr flag_expr(out::FlagSlot slot) {
+    return out::var_expr(out::flag_var(slot), out::Ty::Bool);
+}
+
+// x86 overflow formula: ((((x1 ^ y) & (x2 ^ z)) & mask) != 0u).
+out::ExprPtr of_mask_expr(out::ExprPtr x1, out::ExprPtr y, out::ExprPtr x2,
+                          out::ExprPtr z, u32 mask) {
+    out::ExprPtr lhs = out::group(
+        out::binary(out::BinaryOp::BitXor, std::move(x1), std::move(y)));
+    out::ExprPtr rhs = out::group(
+        out::binary(out::BinaryOp::BitXor, std::move(x2), std::move(z)));
+    out::ExprPtr inner = out::group(
+        out::binary(out::BinaryOp::BitAnd, std::move(lhs), std::move(rhs)));
+    out::ExprPtr masked = out::group(out::binary(
+        out::BinaryOp::BitAnd, std::move(inner),
+        out::int_lit(out::IntFormat::HexU32, mask)));
+    return out::group(out::binary(
+        out::BinaryOp::Ne, std::move(masked),
+        out::int_lit(out::IntFormat::DecU32, 0u)));
 }
 
 // A CfgCallEmit symbol must be the fully qualified leaf_codegen convention:
@@ -143,11 +255,7 @@ CfgEmitter::CfgEmitter(const abi::GuestAbi& abi,
       materialized_flags_(flags.materialized),
       config_(std::move(config)) {}
 
-std::string CfgEmitter::reg_var(u8 index) const {
-    return std::string("r_") + reg_short_name(index);
-}
-
-std::string CfgEmitter::reg_param_arg(u8 index) const {
+std::optional<out::VarId> CfgEmitter::reg_param_var(u8 index) const {
     for (std::size_t i = 0; i < abi_->params.size(); ++i) {
         const GuestParam& param = abi_->params[i];
         if (param.loc.kind != Location::Kind::Reg) {
@@ -157,16 +265,20 @@ std::string CfgEmitter::reg_param_arg(u8 index) const {
         if (!reg.has_value() || *reg != index) {
             continue;
         }
-        for (const HostParam& host_param : signature_.params) {
+        for (std::size_t j = 0; j < signature_.params.size(); ++j) {
+            const HostParam& host_param = signature_.params[j];
             if (host_param.origin == HostParam::Origin::Base) {
                 continue;
             }
             if (static_cast<std::size_t>(host_param.guest_param_index) == i) {
-                return host_param.name;
+                out::VarId var;
+                var.kind = out::VarKind::Param;
+                var.index = static_cast<u32>(j);
+                return var;
             }
         }
     }
-    return {};
+    return std::nullopt;
 }
 
 bool CfgEmitter::saved_slot_available(u8 index) const {
@@ -192,41 +304,44 @@ std::optional<std::size_t> CfgEmitter::param_for_disp(u32 disp) const {
     return std::nullopt;
 }
 
-std::string CfgEmitter::param_expr(std::size_t index) const {
-    for (const HostParam& p : signature_.params) {
-        if (p.origin != HostParam::Origin::Base &&
-            static_cast<std::size_t>(p.guest_param_index) == index) {
-            return p.name;
-        }
+bool CfgEmitter::param_expr(std::size_t index, out::ExprPtr* out,
+                            CfgEmitError* error) const {
+    out::VarId var;
+    out::BuilderError builder_error;
+    if (!out::param_var_for_guest(signature_, index, &var, &builder_error)) {
+        return fail_internal(error, nullptr);
     }
-    if (1 + index < signature_.params.size()) {
-        return signature_.params[1 + index].name;
-    }
-    return "a" + std::to_string(index);
+    *out = out::var_expr(var);
+    return true;
 }
 
-std::string CfgEmitter::ea_expression(const Operand& mem) const {
+out::ExprPtr CfgEmitter::ea_expression(const Operand& mem) const {
     u32 disp = 0;
     if (mem.mem.has_disp) {
         disp = static_cast<u32>(static_cast<std::int32_t>(mem.mem.disp));
     }
-    const std::string base_reg = reg_var(mem.mem.base.index);
+    const out::VarId base_var = out::guest_reg_var(mem.mem.base.index);
     if (!mem.mem.has_index) {
         if (disp == 0u) {
-            return base_reg;
+            return out::var_expr(base_var);
         }
-        return "(" + base_reg + " + " + detail::format_u32_literal(disp) + ")";
+        return out::group(out::binary(
+            out::BinaryOp::Add, out::var_expr(base_var),
+            out::int_lit(out::IntFormat::HexFixed8U32, disp)));
     }
-    const std::string index_reg = reg_var(mem.mem.index.index);
-    const std::string scale =
-        std::to_string(static_cast<unsigned>(mem.mem.scale));
-    std::string expression =
-        "(" + base_reg + " + (" + index_reg + " * " + scale + "u)";
+    const out::VarId index_var = out::guest_reg_var(mem.mem.index.index);
+    const u32 scale = static_cast<u32>(mem.mem.scale);
+    out::ExprPtr sum = out::binary(
+        out::BinaryOp::Add, out::var_expr(base_var),
+        out::group(out::binary(
+            out::BinaryOp::Mul, out::var_expr(index_var),
+            out::int_lit(out::IntFormat::DecU32, scale))));
     if (disp != 0u) {
-        expression += " + " + detail::format_u32_literal(disp);
+        sum = out::binary(
+            out::BinaryOp::Add, std::move(sum),
+            out::int_lit(out::IntFormat::HexFixed8U32, disp));
     }
-    expression += ")";
-    return expression;
+    return out::group(std::move(sum));
 }
 
 bool CfgEmitter::reg8_parts(const Reg& reg, u8* parent,
@@ -252,35 +367,60 @@ bool CfgEmitter::reg8_parts(const Reg& reg, u8* parent,
     return true;
 }
 
-std::string CfgEmitter::reg8_read_expr(const Reg& reg) const {
+out::ExprPtr CfgEmitter::reg8_read_expr(const Reg& reg) const {
     u8 parent = 0;
     u8 byte_offset = 0;
     if (!reg8_parts(reg, &parent, &byte_offset)) {
-        return "0u";
+        return out::int_lit(out::IntFormat::DecU32, 0u);
     }
-    const std::string base = reg_var(parent);
+    const out::VarId base = out::guest_reg_var(parent);
     if (byte_offset == 0) {
-        return "(" + base + " & 0xffu)";
+        return out::group(out::binary(
+            out::BinaryOp::BitAnd, out::var_expr(base),
+            out::int_lit(out::IntFormat::HexU32, 0xffu)));
     }
-    return "((" + base + " >> 8) & 0xffu)";
+    return out::group(out::binary(
+        out::BinaryOp::BitAnd,
+        out::group(out::binary(
+            out::BinaryOp::Shr, out::var_expr(base),
+            out::int_lit(out::IntFormat::Dec, 8u))),
+        out::int_lit(out::IntFormat::HexU32, 0xffu)));
 }
 
-void CfgEmitter::append_reg8_write(const Reg& reg, const std::string& value) {
+bool CfgEmitter::append_reg8_write(const Reg& reg, out::ExprPtr value,
+                                   CfgEmitError* error) {
     u8 parent = 0;
     u8 byte_offset = 0;
     if (!reg8_parts(reg, &parent, &byte_offset)) {
-        return;
+        return true;
     }
-    const std::string base = reg_var(parent);
+    const out::VarId base = out::guest_reg_var(parent);
+    out::ExprPtr rhs;
     if (byte_offset == 0) {
-        append_line(base + " = (" + base +
-                    " & 0xffffff00u) | (static_cast<u32>(" + value +
-                    ") & 0xffu);");
+        rhs = out::binary(
+            out::BinaryOp::BitOr,
+            out::group(out::binary(
+                out::BinaryOp::BitAnd, out::var_expr(base),
+                out::int_lit(out::IntFormat::HexU32, 0xffffff00u))),
+            out::group(out::binary(
+                out::BinaryOp::BitAnd,
+                out::cast(out::Ty::U32, std::move(value)),
+                out::int_lit(out::IntFormat::HexU32, 0xffu))));
     } else {
-        append_line(base + " = (" + base +
-                    " & 0xffff00ffu) | ((static_cast<u32>(" + value +
-                    ") & 0xffu) << 8);");
+        rhs = out::binary(
+            out::BinaryOp::BitOr,
+            out::group(out::binary(
+                out::BinaryOp::BitAnd, out::var_expr(base),
+                out::int_lit(out::IntFormat::HexU32, 0xffff00ffu))),
+            out::group(out::binary(
+                out::BinaryOp::Shl,
+                out::group(out::binary(
+                    out::BinaryOp::BitAnd,
+                    out::cast(out::Ty::U32, std::move(value)),
+                    out::int_lit(out::IntFormat::HexU32, 0xffu))),
+                out::int_lit(out::IntFormat::Dec, 8u))));
     }
+    return append(out::assign(base, std::move(rhs)), error);
 }
 
 std::optional<std::size_t> CfgEmitter::local_for_disp(
@@ -293,32 +433,34 @@ std::optional<std::size_t> CfgEmitter::local_for_disp(
     return std::nullopt;
 }
 
-std::string CfgEmitter::local_var(std::int32_t disp) const {
-    const std::int64_t value = disp;
-    const std::int64_t magnitude = value < 0 ? -value : value;
-    return std::string("local_") + (value < 0 ? "m" : "p") +
-           std::to_string(magnitude);
+out::ExprPtr CfgEmitter::local_read_expr(std::int32_t disp,
+                                         u8 width_bits) const {
+    const out::VarId var = out::local_slot_var(disp);
+    if (width_bits == 8) {
+        return out::group(out::binary(
+            out::BinaryOp::BitAnd, out::var_expr(var),
+            out::int_lit(out::IntFormat::HexU32, 0xffu)));
+    }
+    return out::var_expr(var);
 }
 
-std::string CfgEmitter::local_read_expr(std::int32_t disp,
-                                        u8 width_bits) const {
-    const std::string var = local_var(disp);
+bool CfgEmitter::append_local_write(std::int32_t disp, u8 width_bits,
+                                    out::ExprPtr value,
+                                    CfgEmitError* error) {
+    const out::VarId var = out::local_slot_var(disp);
     if (width_bits == 8) {
-        return "(" + var + " & 0xffu)";
+        out::ExprPtr rhs = out::binary(
+            out::BinaryOp::BitOr,
+            out::group(out::binary(
+                out::BinaryOp::BitAnd, out::var_expr(var),
+                out::int_lit(out::IntFormat::HexU32, 0xffffff00u))),
+            out::group(out::binary(
+                out::BinaryOp::BitAnd,
+                out::cast(out::Ty::U32, std::move(value)),
+                out::int_lit(out::IntFormat::HexU32, 0xffu))));
+        return append(out::assign(var, std::move(rhs)), error);
     }
-    return var;
-}
-
-void CfgEmitter::append_local_write(std::int32_t disp, u8 width_bits,
-                                    const std::string& value) {
-    const std::string var = local_var(disp);
-    if (width_bits == 8) {
-        append_line(var + " = (" + var +
-                    " & 0xffffff00u) | (static_cast<u32>(" + value +
-                    ") & 0xffu);");
-        return;
-    }
-    append_line(var + " = " + value + ";");
+    return append(out::assign(var, std::move(value)), error);
 }
 
 bool CfgEmitter::is_local_mem(const Operand& operand,
@@ -377,16 +519,32 @@ bool CfgEmitter::is_general_mem_read(const Operand& operand) const {
     return true;
 }
 
-std::string CfgEmitter::new_temp(std::string expression) {
-    const std::string name = "t" + std::to_string(next_temp_++);
-    append_line("const u32 " + name + " = " + expression + ";");
-    return name;
+bool CfgEmitter::base_expr(out::ExprPtr* out, CfgEmitError* error) const {
+    out::VarId base;
+    out::BuilderError builder_error;
+    if (!out::base_var_for_host(signature_, &base, &builder_error)) {
+        return fail_internal(error, nullptr);
+    }
+    *out = out::var_expr(base);
+    return true;
 }
 
-void CfgEmitter::append_line(std::string line) {
-    body_ += "        ";
-    body_ += line;
-    body_ += "\n";
+bool CfgEmitter::append(out::StmtPtr stmt, CfgEmitError* error) {
+    out::BuilderError builder_error;
+    if (!builder_.add_stmt(std::move(stmt), &builder_error)) {
+        return fail_internal(error, nullptr);
+    }
+    return true;
+}
+
+bool CfgEmitter::new_temp(out::ExprPtr expression, out::VarId* out,
+                          CfgEmitError* error) {
+    out::BuilderError builder_error;
+    if (!builder_.add_const_temp(std::move(expression), out,
+                                 &builder_error)) {
+        return fail_internal(error, nullptr);
+    }
+    return true;
 }
 
 bool CfgEmitter::local_register_available(u8 index) const {
@@ -414,9 +572,9 @@ bool CfgEmitter::emit_call(const CfgInsn& entry, CfgEmitError* error) {
         return fail_at(error, CfgEmitErrorKind::kCallReturnRegisterMissing,
                        insn);
     }
-    std::string args_text;
+    std::vector<out::ExprPtr> arg_exprs;
+    arg_exprs.reserve(plan->args.size());
     for (const CallArgSource& arg : plan->args) {
-        std::string text;
         if (arg.kind == CallArgSource::Kind::Gpr) {
             const u8 index = static_cast<u8>(arg.gpr);
             if (index >= detail::kGprCount ||
@@ -424,56 +582,132 @@ bool CfgEmitter::emit_call(const CfgInsn& entry, CfgEmitError* error) {
                 return fail_at(error, CfgEmitErrorKind::kCallArgUnsupported,
                                insn);
             }
-            text = reg_var(index);
+            arg_exprs.push_back(
+                out::var_expr(out::guest_reg_var(index)));
         } else {
-            text = detail::format_u32_literal(arg.imm);
-        }
-        if (!args_text.empty()) {
-            args_text += ", ";
-        }
-        args_text += text;
-    }
-    std::string base_name = "base";
-    for (const HostParam& param : signature_.params) {
-        if (param.origin == HostParam::Origin::Base) {
-            base_name = param.name;
-            break;
+            arg_exprs.push_back(
+                out::int_lit(out::IntFormat::HexFixed8U32, arg.imm));
         }
     }
-    std::string call_text = plan->symbol + "(" + base_name;
-    if (!args_text.empty()) {
-        call_text += ", " + args_text;
+    out::ExprPtr base;
+    if (!base_expr(&base, error)) {
+        return false;
     }
-    call_text += ");";
-    append_line(reg_var(static_cast<u8>(Gpr32::Eax)) + " = " + call_text);
-    return true;
+    std::vector<out::ExprPtr> call_args;
+    call_args.reserve(arg_exprs.size() + 1);
+    call_args.push_back(std::move(base));
+    for (out::ExprPtr& arg : arg_exprs) {
+        call_args.push_back(std::move(arg));
+    }
+    out::ExprPtr call = out::direct_call(plan->symbol, std::move(call_args));
+    return append(
+        out::assign(out::guest_reg_var(static_cast<u8>(Gpr32::Eax)),
+                    std::move(call)),
+        error);
 }
 
-std::string CfgEmitter::return_expression(CfgEmitErrorKind* failure) const {
+bool CfgEmitter::return_expression(out::ExprPtr* out,
+                                   CfgEmitErrorKind* failure) const {
     if (failure != nullptr) {
         *failure = CfgEmitErrorKind::kNone;
     }
     switch (abi_->ret.kind) {
         case abi::RetKind::I32:
-            return reg_var(static_cast<u8>(Gpr32::Eax));
+            *out = out::var_expr(
+                out::guest_reg_var(static_cast<u8>(Gpr32::Eax)));
+            return true;
         case abi::RetKind::I64:
-            return "(static_cast<u64>(" +
-                   reg_var(static_cast<u8>(Gpr32::Edx)) +
-                   ") << 32) | static_cast<u64>(" +
-                   reg_var(static_cast<u8>(Gpr32::Eax)) + ")";
+            *out = out::binary(
+                out::BinaryOp::BitOr,
+                out::group(out::binary(
+                    out::BinaryOp::Shl,
+                    out::cast(out::Ty::U64,
+                              out::var_expr(out::guest_reg_var(
+                                  static_cast<u8>(Gpr32::Edx)))),
+                    out::int_lit(out::IntFormat::Dec, 32u))),
+                out::cast(out::Ty::U64,
+                          out::var_expr(out::guest_reg_var(
+                              static_cast<u8>(Gpr32::Eax)))));
+            return true;
         default:
             if (failure != nullptr) {
                 *failure = CfgEmitErrorKind::kReturnKindUnsupported;
             }
-            return {};
+            return false;
     }
 }
 
 bool CfgEmitter::emit(LeafCodegenResult* out, CfgEmitError* error) {
-    body_.clear();
-    next_temp_ = 0;
+    out::BuilderError builder_error;
+    if (!builder_.init(config_.symbol, config_.function_name, signature_,
+                       &builder_error)) {
+        return fail_internal(error, nullptr);
+    }
+    for (const out::CommentLine& comment : config_.header_comments) {
+        if (!builder_.add_header_comment(comment, &builder_error)) {
+            return fail_internal(error, nullptr);
+        }
+    }
+    for (u8 index : config_.local_registers) {
+        out::ExprPtr init;
+        const std::optional<out::VarId> param = reg_param_var(index);
+        if (param.has_value()) {
+            init = out::var_expr(*param);
+        } else {
+            init = out::int_lit(out::IntFormat::DecU32, 0u);
+        }
+        if (!builder_.add_top_level_decl(out::guest_reg_var(index),
+                                         out::Ty::U32, false, std::move(init),
+                                         &builder_error)) {
+            return fail_internal(error, nullptr);
+        }
+    }
+    for (u8 index : config_.saved_slot_registers) {
+        if (!builder_.add_top_level_decl(
+                out::saved_slot_var(index), out::Ty::U32, false,
+                out::int_lit(out::IntFormat::DecU32, 0u), &builder_error)) {
+            return fail_internal(error, nullptr);
+        }
+    }
+    for (const CfgLocalSlot& local : config_.local_slots) {
+        if (!builder_.add_top_level_decl(
+                out::local_slot_var(local.ebp_disp), out::Ty::U32, false,
+                out::int_lit(out::IntFormat::DecU32, 0u), &builder_error)) {
+            return fail_internal(error, nullptr);
+        }
+    }
+    if ((materialized_flags_ & kFlagCf) != 0) {
+        if (!builder_.add_top_level_decl(
+                out::flag_var(out::FlagSlot::Cf), out::Ty::Bool, false,
+                out::bool_lit(false), &builder_error)) {
+            return fail_internal(error, nullptr);
+        }
+    }
+    if ((materialized_flags_ & kFlagZf) != 0) {
+        if (!builder_.add_top_level_decl(
+                out::flag_var(out::FlagSlot::Zf), out::Ty::Bool, false,
+                out::bool_lit(false), &builder_error)) {
+            return fail_internal(error, nullptr);
+        }
+    }
+    if ((materialized_flags_ & kFlagSf) != 0) {
+        if (!builder_.add_top_level_decl(
+                out::flag_var(out::FlagSlot::Sf), out::Ty::Bool, false,
+                out::bool_lit(false), &builder_error)) {
+            return fail_internal(error, nullptr);
+        }
+    }
+    if ((materialized_flags_ & kFlagOf) != 0) {
+        if (!builder_.add_top_level_decl(
+                out::flag_var(out::FlagSlot::Of), out::Ty::Bool, false,
+                out::bool_lit(false), &builder_error)) {
+            return fail_internal(error, nullptr);
+        }
+    }
     for (const CfgBlock& block : cfg_->blocks) {
-        body_ += "L_" + detail::format_ea(block.begin).substr(2) + ":\n{\n";
+        if (!builder_.begin_block(block.begin, &builder_error)) {
+            return fail_internal(error, nullptr);
+        }
         for (std::size_t index : block.insn_indices) {
             const FlagsMask live =
                 index < live_after_.size() ? live_after_[index] : 0;
@@ -482,51 +716,20 @@ bool CfgEmitter::emit(LeafCodegenResult* out, CfgEmitError* error) {
                 return false;
             }
         }
-        body_ += "}\n";
-    }
-
-    std::string definition;
-    for (const std::string& line : config_.header_lines) {
-        definition += line;
-        definition += "\n";
-    }
-    definition += config_.signature_text;
-    definition += " {\n";
-    for (u8 index : config_.local_registers) {
-        std::string init = "0u";
-        const std::string arg = reg_param_arg(index);
-        if (!arg.empty()) {
-            init = arg;
+        if (!builder_.end_block(&builder_error)) {
+            return fail_internal(error, nullptr);
         }
-        definition += "    u32 " + reg_var(index) + " = " + init + ";\n";
     }
-    for (u8 index : config_.saved_slot_registers) {
-        definition += "    u32 saved_";
-        definition += reg_short_name(index);
-        definition += " = 0u;\n";
+    out::RenderedFunction rendered;
+    out::WriterError writer_error;
+    if (!out::write_function(builder_.function(), &rendered,
+                             &writer_error)) {
+        return fail_internal(error, nullptr);
     }
-    for (const CfgLocalSlot& local : config_.local_slots) {
-        definition += "    u32 " + local_var(local.ebp_disp) + " = 0u;\n";
-    }
-    if ((materialized_flags_ & kFlagCf) != 0) {
-        definition += "    bool f_cf = false;\n";
-    }
-    if ((materialized_flags_ & kFlagZf) != 0) {
-        definition += "    bool f_zf = false;\n";
-    }
-    if ((materialized_flags_ & kFlagSf) != 0) {
-        definition += "    bool f_sf = false;\n";
-    }
-    if ((materialized_flags_ & kFlagOf) != 0) {
-        definition += "    bool f_of = false;\n";
-    }
-    definition += body_;
-    definition += "}";
-
     LeafCodegenResult result;
-    result.symbol = config_.symbol;
-    result.declaration = config_.declaration;
-    result.definition = std::move(definition);
+    result.symbol = std::move(rendered.symbol);
+    result.declaration = std::move(rendered.declaration);
+    result.definition = std::move(rendered.definition);
     if (out != nullptr) {
         *out = std::move(result);
     }
@@ -593,38 +796,89 @@ bool CfgEmitter::emit_insn(const CfgInsn& entry, FlagsMask needed,
         case Op::Inc:
             return emit_inc(entry, needed, error);
         case Op::Jmp:
-            append_line("goto L_" +
-                        detail::format_ea(insn.branch_target.value_or(0))
-                            .substr(2) +
-                        ";");
-            return true;
+            return append(
+                out::goto_stmt(insn.branch_target.value_or(0)), error);
         case Op::Jcc: {
-            std::string condition;
+            out::ExprPtr condition;
             switch (insn.cond) {
-                case Cond::B: condition = "f_cf"; break;
-                case Cond::Ae: condition = "!f_cf"; break;
-                case Cond::E: condition = "f_zf"; break;
-                case Cond::Ne: condition = "!f_zf"; break;
-                case Cond::Be: condition = "(f_cf || f_zf)"; break;
-                case Cond::A: condition = "(!f_cf && !f_zf)"; break;
-                case Cond::S: condition = "f_sf"; break;
-                case Cond::Ns: condition = "!f_sf"; break;
-                case Cond::O: condition = "f_of"; break;
-                case Cond::No: condition = "!f_of"; break;
-                case Cond::L: condition = "(f_sf != f_of)"; break;
-                case Cond::Ge: condition = "(f_sf == f_of)"; break;
-                case Cond::Le: condition = "(f_zf || (f_sf != f_of))"; break;
-                case Cond::G: condition = "(!f_zf && (f_sf == f_of))"; break;
+                case Cond::B:
+                    condition = flag_expr(out::FlagSlot::Cf);
+                    break;
+                case Cond::Ae:
+                    condition = out::unary(out::UnaryOp::Not,
+                                           flag_expr(out::FlagSlot::Cf));
+                    break;
+                case Cond::E:
+                    condition = flag_expr(out::FlagSlot::Zf);
+                    break;
+                case Cond::Ne:
+                    condition = out::unary(out::UnaryOp::Not,
+                                           flag_expr(out::FlagSlot::Zf));
+                    break;
+                case Cond::Be:
+                    condition = out::group(out::binary(
+                        out::BinaryOp::LogOr, flag_expr(out::FlagSlot::Cf),
+                        flag_expr(out::FlagSlot::Zf)));
+                    break;
+                case Cond::A:
+                    condition = out::group(out::binary(
+                        out::BinaryOp::LogAnd,
+                        out::unary(out::UnaryOp::Not,
+                                   flag_expr(out::FlagSlot::Cf)),
+                        out::unary(out::UnaryOp::Not,
+                                   flag_expr(out::FlagSlot::Zf))));
+                    break;
+                case Cond::S:
+                    condition = flag_expr(out::FlagSlot::Sf);
+                    break;
+                case Cond::Ns:
+                    condition = out::unary(out::UnaryOp::Not,
+                                           flag_expr(out::FlagSlot::Sf));
+                    break;
+                case Cond::O:
+                    condition = flag_expr(out::FlagSlot::Of);
+                    break;
+                case Cond::No:
+                    condition = out::unary(out::UnaryOp::Not,
+                                           flag_expr(out::FlagSlot::Of));
+                    break;
+                case Cond::L:
+                    condition = out::group(out::binary(
+                        out::BinaryOp::Ne, flag_expr(out::FlagSlot::Sf),
+                        flag_expr(out::FlagSlot::Of)));
+                    break;
+                case Cond::Ge:
+                    condition = out::group(out::binary(
+                        out::BinaryOp::Eq, flag_expr(out::FlagSlot::Sf),
+                        flag_expr(out::FlagSlot::Of)));
+                    break;
+                case Cond::Le:
+                    condition = out::group(out::binary(
+                        out::BinaryOp::LogOr, flag_expr(out::FlagSlot::Zf),
+                        out::group(out::binary(
+                            out::BinaryOp::Ne,
+                            flag_expr(out::FlagSlot::Sf),
+                            flag_expr(out::FlagSlot::Of)))));
+                    break;
+                case Cond::G:
+                    condition = out::group(out::binary(
+                        out::BinaryOp::LogAnd,
+                        out::unary(out::UnaryOp::Not,
+                                   flag_expr(out::FlagSlot::Zf)),
+                        out::group(out::binary(
+                            out::BinaryOp::Eq,
+                            flag_expr(out::FlagSlot::Sf),
+                            flag_expr(out::FlagSlot::Of)))));
+                    break;
                 default:
                     return fail_at(
                         error, CfgEmitErrorKind::kJccConditionUnsupported,
                         insn);
             }
-            append_line("if (" + condition + ") goto L_" +
-                        detail::format_ea(insn.branch_target.value_or(0))
-                            .substr(2) +
-                        ";");
-            return true;
+            return append(
+                out::if_goto(std::move(condition),
+                             insn.branch_target.value_or(0)),
+                error);
         }
         default:
             return fail_at(error, CfgEmitErrorKind::kUnknownOp, insn);
@@ -645,12 +899,11 @@ bool CfgEmitter::emit_return(const CfgInsn& entry, CfgEmitError* error) {
         return set_error(error, std::move(value));
     }
     CfgEmitErrorKind failure = CfgEmitErrorKind::kNone;
-    const std::string expression = return_expression(&failure);
-    if (failure != CfgEmitErrorKind::kNone) {
+    out::ExprPtr expression;
+    if (!return_expression(&expression, &failure)) {
         return fail_at(error, failure, insn);
     }
-    append_line("return " + expression + ";");
-    return true;
+    return append(out::return_stmt(std::move(expression)), error);
 }
 
 bool CfgEmitter::emit_push_callee_saved(const CfgInsn& entry,
@@ -661,9 +914,9 @@ bool CfgEmitter::emit_push_callee_saved(const CfgInsn& entry,
         return fail_at(
             error, CfgEmitErrorKind::kCalleeSavedSaveUnsupported, insn);
     }
-    append_line("saved_" + std::string(reg_short_name(reg)) + " = " +
-                reg_var(reg) + ";");
-    return true;
+    return append(out::assign(out::saved_slot_var(reg),
+                              out::var_expr(out::guest_reg_var(reg))),
+                  error);
 }
 
 bool CfgEmitter::emit_pop_callee_saved(const CfgInsn& entry,
@@ -674,9 +927,9 @@ bool CfgEmitter::emit_pop_callee_saved(const CfgInsn& entry,
         return fail_at(
             error, CfgEmitErrorKind::kCalleeSavedRestoreUnsupported, insn);
     }
-    append_line(reg_var(reg) + " = saved_" +
-                std::string(reg_short_name(reg)) + ";");
-    return true;
+    return append(out::assign(out::guest_reg_var(reg),
+                              out::var_expr(out::saved_slot_var(reg))),
+                  error);
 }
 
 bool CfgEmitter::emit_mov(const CfgInsn& entry, CfgEmitError* error) {
@@ -694,25 +947,24 @@ bool CfgEmitter::emit_mov(const CfgInsn& entry, CfgEmitError* error) {
             return fail_at(error, CfgEmitErrorKind::kMovSourceUnsupported,
                            insn);
         }
-        std::string rhs;
+        out::ExprPtr rhs;
         if (!emit_source_expression(entry, src, &rhs, error)) {
             return false;
         }
-        append_local_write(disp, dst.width_bits, rhs);
-        return true;
+        return append_local_write(disp, dst.width_bits, std::move(rhs),
+                                  error);
     }
     if (dst.kind != OperandKind::Reg) {
         return fail_at(error, CfgEmitErrorKind::kMovSourceUnsupported, insn);
     }
     if (dst.reg.cls == RegClass::Gpr8 && dst.width_bits == 8) {
-        std::string rhs;
+        out::ExprPtr rhs;
         if (!emit_source_expression(entry, src, &rhs, error)) {
             return false;
         }
-        append_reg8_write(dst.reg, rhs);
-        return true;
+        return append_reg8_write(dst.reg, std::move(rhs), error);
     }
-    const std::string dst_name = reg_var(dst.reg.index);
+    const out::VarId dst_var = out::guest_reg_var(dst.reg.index);
     if (src.kind == OperandKind::Mem &&
         v2_simple_frame_arg_slot(src, nullptr)) {
         u32 disp = 0;
@@ -724,38 +976,62 @@ bool CfgEmitter::emit_mov(const CfgInsn& entry, CfgEmitError* error) {
             value.stack_disp = disp;
             return set_error(error, std::move(value));
         }
-        append_line(dst_name + " = " + param_expr(*param) + ";");
-        return true;
+        out::ExprPtr param_value;
+        if (!param_expr(*param, &param_value, error)) {
+            return false;
+        }
+        return append(out::assign(dst_var, std::move(param_value)), error);
     }
     if (src.kind == OperandKind::Mem &&
         v2_memory_read_operand(src, nullptr)) {
-        append_line(dst_name + " = age::engine::mem::rd32(base, " +
-                    ea_expression(src) + ");");
-        return true;
+        out::ExprPtr base;
+        if (!base_expr(&base, error)) {
+            return false;
+        }
+        std::vector<out::ExprPtr> args;
+        args.push_back(std::move(base));
+        args.push_back(ea_expression(src));
+        return append(
+            out::assign(dst_var,
+                        out::helper_call(out::HelperId::MemRd32,
+                                         std::move(args))),
+            error);
     }
     if (src.kind == OperandKind::Mem) {
         std::int32_t disp = 0;
         if (is_local_mem(src, &disp) && local_for_disp(disp).has_value()) {
-            append_line(dst_name + " = " +
-                        local_read_expr(disp, src.width_bits) + ";");
-            return true;
+            return append(
+                out::assign(dst_var, local_read_expr(disp, src.width_bits)),
+                error);
         }
         if (is_general_mem_read(src) && src.width_bits == 32) {
-            append_line(dst_name + " = age::engine::mem::rd32(base, " +
-                        ea_expression(src) + ");");
-            return true;
+            out::ExprPtr base;
+            if (!base_expr(&base, error)) {
+                return false;
+            }
+            std::vector<out::ExprPtr> args;
+            args.push_back(std::move(base));
+            args.push_back(ea_expression(src));
+            return append(
+                out::assign(dst_var,
+                            out::helper_call(out::HelperId::MemRd32,
+                                             std::move(args))),
+                error);
         }
         return fail_at(error, CfgEmitErrorKind::kMovSourceUnsupported, insn);
     }
     if (src.kind == OperandKind::Reg) {
-        append_line(dst_name + " = " + reg_var(src.reg.index) + ";");
-        return true;
+        return append(
+            out::assign(dst_var,
+                        out::var_expr(out::guest_reg_var(src.reg.index))),
+            error);
     }
     if (src.kind == OperandKind::Imm) {
-        append_line(dst_name + " = " +
-                    detail::format_u32_literal(static_cast<u32>(src.imm)) +
-                    ";");
-        return true;
+        return append(
+            out::assign(dst_var,
+                        out::int_lit(out::IntFormat::HexFixed8U32,
+                                     static_cast<u32>(src.imm))),
+            error);
     }
     return fail_at(error, CfgEmitErrorKind::kMovSourceUnsupported, insn);
 }
@@ -768,32 +1044,43 @@ bool CfgEmitter::emit_movzx(const CfgInsn& entry, CfgEmitError* error) {
         !v2_memory_read8_operand(insn.operands[1], nullptr)) {
         return fail_at(error, CfgEmitErrorKind::kMovzxShape, insn);
     }
-    append_line(reg_var(insn.operands[0].reg.index) +
-                " = static_cast<u32>(age::engine::mem::rd8(base, " +
-                ea_expression(insn.operands[1]) + "));");
-    return true;
+    out::ExprPtr base;
+    if (!base_expr(&base, error)) {
+        return false;
+    }
+    std::vector<out::ExprPtr> args;
+    args.push_back(std::move(base));
+    args.push_back(ea_expression(insn.operands[1]));
+    out::ExprPtr read = out::cast(
+        out::Ty::U32,
+        out::helper_call(out::HelperId::MemRd8, std::move(args)));
+    return append(
+        out::assign(out::guest_reg_var(insn.operands[0].reg.index),
+                    std::move(read)),
+        error);
 }
 
 bool CfgEmitter::emit_source_expression(const CfgInsn& entry,
                                          const Operand& src,
-                                         std::string* value_out,
+                                         out::ExprPtr* value_out,
                                          CfgEmitError* error) {
     if (src.kind == OperandKind::Reg) {
         if (src.reg.cls == RegClass::Gpr8 && src.width_bits == 8) {
             *value_out = reg8_read_expr(src.reg);
             return true;
         }
-        *value_out = reg_var(src.reg.index);
+        *value_out = out::var_expr(out::guest_reg_var(src.reg.index));
         return true;
     }
     if (src.kind == OperandKind::Imm) {
         if (src.width_bits == 8) {
-            *value_out = detail::format_u32_literal(
+            *value_out = out::int_lit(
+                out::IntFormat::HexFixed8U32,
                 static_cast<u32>(src.imm) & 0xffu);
             return true;
         }
-        *value_out =
-            detail::format_u32_literal(static_cast<u32>(src.imm));
+        *value_out = out::int_lit(out::IntFormat::HexFixed8U32,
+                                  static_cast<u32>(src.imm));
         return true;
     }
     if (src.kind == OperandKind::Mem &&
@@ -807,8 +1094,7 @@ bool CfgEmitter::emit_source_expression(const CfgInsn& entry,
             value.stack_disp = disp;
             return set_error(error, std::move(value));
         }
-        *value_out = param_expr(*param);
-        return true;
+        return param_expr(*param, value_out, error);
     }
     if (src.kind == OperandKind::Mem) {
         std::int32_t disp = 0;
@@ -819,20 +1105,57 @@ bool CfgEmitter::emit_source_expression(const CfgInsn& entry,
     }
     if (src.kind == OperandKind::Mem &&
         v2_memory_read_operand(src, nullptr)) {
-        *value_out = new_temp(
-            "age::engine::mem::rd32(base, " + ea_expression(src) + ")");
+        out::ExprPtr base;
+        if (!base_expr(&base, error)) {
+            return false;
+        }
+        std::vector<out::ExprPtr> args;
+        args.push_back(std::move(base));
+        args.push_back(ea_expression(src));
+        out::VarId temp;
+        if (!new_temp(
+                out::helper_call(out::HelperId::MemRd32, std::move(args)),
+                &temp, error)) {
+            return false;
+        }
+        *value_out = out::var_expr(temp);
         return true;
     }
     if (src.kind == OperandKind::Mem && is_general_mem_read(src)) {
         if (src.width_bits == 32) {
-            *value_out = new_temp(
-                "age::engine::mem::rd32(base, " + ea_expression(src) + ")");
+            out::ExprPtr base;
+            if (!base_expr(&base, error)) {
+                return false;
+            }
+            std::vector<out::ExprPtr> args;
+            args.push_back(std::move(base));
+            args.push_back(ea_expression(src));
+            out::VarId temp;
+            if (!new_temp(
+                    out::helper_call(out::HelperId::MemRd32,
+                                     std::move(args)),
+                    &temp, error)) {
+                return false;
+            }
+            *value_out = out::var_expr(temp);
             return true;
         }
         if (src.width_bits == 8) {
-            *value_out = new_temp(
-                "static_cast<u32>(age::engine::mem::rd8(base, " +
-                ea_expression(src) + "))");
+            out::ExprPtr base;
+            if (!base_expr(&base, error)) {
+                return false;
+            }
+            std::vector<out::ExprPtr> args;
+            args.push_back(std::move(base));
+            args.push_back(ea_expression(src));
+            out::VarId temp;
+            out::ExprPtr read = out::cast(
+                out::Ty::U32,
+                out::helper_call(out::HelperId::MemRd8, std::move(args)));
+            if (!new_temp(std::move(read), &temp, error)) {
+                return false;
+            }
+            *value_out = out::var_expr(temp);
             return true;
         }
     }
@@ -857,56 +1180,141 @@ bool CfgEmitter::emit_binary(const CfgInsn& entry, FlagsMask needed,
             return fail_at(error, CfgEmitErrorKind::kOperandNotValueSource,
                            insn);
         }
-        const std::string lhs = reg8_read_expr(dst_op.reg);
-        std::string rhs;
+        out::ExprPtr lhs = reg8_read_expr(dst_op.reg);
+        out::ExprPtr rhs;
         if (!emit_source_expression(entry, src_op, &rhs, error)) {
             return false;
         }
         if (needed == 0u) {
             return true;
         }
-        const std::string masked_rhs = "(" + rhs + " & 0xffu)";
+        auto masked = [&]() {
+            return out::group(out::binary(
+                out::BinaryOp::BitAnd, clone_expr(*rhs),
+                out::int_lit(out::IntFormat::HexU32, 0xffu)));
+        };
         if (insn.op == Op::Cmp) {
             const bool need_result =
                 (needed & (kFlagZf | kFlagSf | kFlagOf)) != 0;
-            std::string result;
+            out::VarId result_var;
             if (need_result) {
-                result = new_temp("((" + lhs + " - " + masked_rhs +
-                                  ") & 0xffu)");
+                out::ExprPtr result_expr = out::group(out::binary(
+                    out::BinaryOp::BitAnd,
+                    out::group(out::binary(
+                        out::BinaryOp::Sub, clone_expr(*lhs), masked())),
+                    out::int_lit(out::IntFormat::HexU32, 0xffu)));
+                if (!new_temp(std::move(result_expr), &result_var, error)) {
+                    return false;
+                }
             }
             if ((needed & kFlagCf) != 0) {
-                append_line("f_cf = (" + lhs + " < " + masked_rhs + ");");
+                if (!append(
+                        out::assign(
+                            out::flag_var(out::FlagSlot::Cf),
+                            out::group(out::binary(
+                                out::BinaryOp::Lt, clone_expr(*lhs),
+                                masked()))),
+                        error)) {
+                    return false;
+                }
             }
             if ((needed & kFlagZf) != 0) {
-                append_line("f_zf = (" + result + " == 0u);");
+                if (!append(
+                        out::assign(
+                            out::flag_var(out::FlagSlot::Zf),
+                            out::group(out::binary(
+                                out::BinaryOp::Eq,
+                                out::var_expr(result_var),
+                                out::int_lit(out::IntFormat::DecU32, 0u)))),
+                        error)) {
+                    return false;
+                }
             }
             if ((needed & kFlagSf) != 0) {
-                append_line("f_sf = ((" + result + " & 0x80u) != 0u);");
+                if (!append(
+                        out::assign(
+                            out::flag_var(out::FlagSlot::Sf),
+                            out::group(out::binary(
+                                out::BinaryOp::Ne,
+                                out::group(out::binary(
+                                    out::BinaryOp::BitAnd,
+                                    out::var_expr(result_var),
+                                    out::int_lit(out::IntFormat::HexU32,
+                                                 0x80u))),
+                                out::int_lit(out::IntFormat::DecU32, 0u)))),
+                        error)) {
+                    return false;
+                }
             }
             if ((needed & kFlagOf) != 0) {
-                append_line("f_of = ((((" + lhs + " ^ " + masked_rhs +
-                            ") & (" + lhs + " ^ " + result +
-                            ")) & 0x80u) != 0u);");
+                if (!append(
+                        out::assign(
+                            out::flag_var(out::FlagSlot::Of),
+                            of_mask_expr(
+                                clone_expr(*lhs), masked(),
+                                clone_expr(*lhs),
+                                out::var_expr(result_var), 0x80u)),
+                        error)) {
+                    return false;
+                }
             }
         } else {
             const bool need_result =
                 (needed & (kFlagZf | kFlagSf)) != 0;
-            std::string result;
+            out::VarId result_var;
             if (need_result) {
-                result = new_temp("((" + lhs + " & " + masked_rhs +
-                                  ") & 0xffu)");
+                out::ExprPtr result_expr = out::group(out::binary(
+                    out::BinaryOp::BitAnd,
+                    out::group(out::binary(
+                        out::BinaryOp::BitAnd, clone_expr(*lhs), masked())),
+                    out::int_lit(out::IntFormat::HexU32, 0xffu)));
+                if (!new_temp(std::move(result_expr), &result_var, error)) {
+                    return false;
+                }
             }
             if ((needed & kFlagCf) != 0) {
-                append_line("f_cf = false;");
+                if (!append(
+                        out::assign(out::flag_var(out::FlagSlot::Cf),
+                                    out::bool_lit(false)),
+                        error)) {
+                    return false;
+                }
             }
             if ((needed & kFlagZf) != 0) {
-                append_line("f_zf = (" + result + " == 0u);");
+                if (!append(
+                        out::assign(
+                            out::flag_var(out::FlagSlot::Zf),
+                            out::group(out::binary(
+                                out::BinaryOp::Eq,
+                                out::var_expr(result_var),
+                                out::int_lit(out::IntFormat::DecU32, 0u)))),
+                        error)) {
+                    return false;
+                }
             }
             if ((needed & kFlagSf) != 0) {
-                append_line("f_sf = ((" + result + " & 0x80u) != 0u);");
+                if (!append(
+                        out::assign(
+                            out::flag_var(out::FlagSlot::Sf),
+                            out::group(out::binary(
+                                out::BinaryOp::Ne,
+                                out::group(out::binary(
+                                    out::BinaryOp::BitAnd,
+                                    out::var_expr(result_var),
+                                    out::int_lit(out::IntFormat::HexU32,
+                                                 0x80u))),
+                                out::int_lit(out::IntFormat::DecU32, 0u)))),
+                        error)) {
+                    return false;
+                }
             }
             if ((needed & kFlagOf) != 0) {
-                append_line("f_of = false;");
+                if (!append(
+                        out::assign(out::flag_var(out::FlagSlot::Of),
+                                    out::bool_lit(false)),
+                        error)) {
+                    return false;
+                }
             }
         }
         return true;
@@ -914,47 +1322,132 @@ bool CfgEmitter::emit_binary(const CfgInsn& entry, FlagsMask needed,
     const bool compare_only = insn.op == Op::Cmp || insn.op == Op::Test;
     const bool zeroing =
         !compare_only && detail::is_zeroing_idiom(insn, dst_op, src_op);
-    const std::string dst = reg_var(dst_op.reg.index);
+    const out::VarId dst_var = out::guest_reg_var(dst_op.reg.index);
 
     if (compare_only) {
-        std::string rhs;
+        out::ExprPtr rhs;
         if (!emit_source_expression(entry, src_op, &rhs, error)) {
             return false;
         }
         if (insn.op == Op::Cmp) {
             if ((needed & kFlagCf) != 0) {
-                append_line("f_cf = (" + dst + " < " + rhs + ");");
+                if (!append(
+                        out::assign(
+                            out::flag_var(out::FlagSlot::Cf),
+                            out::group(out::binary(
+                                out::BinaryOp::Lt, out::var_expr(dst_var),
+                                clone_expr(*rhs)))),
+                        error)) {
+                    return false;
+                }
             }
             if ((needed & kFlagZf) != 0) {
-                append_line("f_zf = (" + dst + " == " + rhs + ");");
+                if (!append(
+                        out::assign(
+                            out::flag_var(out::FlagSlot::Zf),
+                            out::group(out::binary(
+                                out::BinaryOp::Eq, out::var_expr(dst_var),
+                                clone_expr(*rhs)))),
+                        error)) {
+                    return false;
+                }
             }
             if ((needed & (kFlagSf | kFlagOf)) != 0) {
-                const std::string result =
-                    new_temp("(" + dst + " - " + rhs + ")");
+                out::VarId result_var;
+                out::ExprPtr result_expr = out::group(out::binary(
+                    out::BinaryOp::Sub, out::var_expr(dst_var),
+                    clone_expr(*rhs)));
+                if (!new_temp(std::move(result_expr), &result_var, error)) {
+                    return false;
+                }
                 if ((needed & kFlagSf) != 0) {
-                    append_line("f_sf = ((" + result + " >> 31) != 0u);");
+                    if (!append(
+                            out::assign(
+                                out::flag_var(out::FlagSlot::Sf),
+                                out::group(out::binary(
+                                    out::BinaryOp::Ne,
+                                    out::group(out::binary(
+                                        out::BinaryOp::Shr,
+                                        out::var_expr(result_var),
+                                        out::int_lit(out::IntFormat::Dec,
+                                                     31u))),
+                                    out::int_lit(out::IntFormat::DecU32,
+                                                 0u)))),
+                            error)) {
+                        return false;
+                    }
                 }
                 if ((needed & kFlagOf) != 0) {
-                    append_line("f_of = ((((" + dst + " ^ " + rhs +
-                                ") & (" + dst + " ^ " + result +
-                                ")) & 0x80000000u) != 0u);");
+                    if (!append(
+                            out::assign(
+                                out::flag_var(out::FlagSlot::Of),
+                                of_mask_expr(
+                                    out::var_expr(dst_var),
+                                    clone_expr(*rhs),
+                                    out::var_expr(dst_var),
+                                    out::var_expr(result_var),
+                                    0x80000000u)),
+                            error)) {
+                        return false;
+                    }
                 }
             }
         } else {
             if ((needed & kFlagCf) != 0) {
-                append_line("f_cf = false;");
+                if (!append(
+                        out::assign(out::flag_var(out::FlagSlot::Cf),
+                                    out::bool_lit(false)),
+                        error)) {
+                    return false;
+                }
             }
             if ((needed & kFlagZf) != 0) {
-                append_line("f_zf = ((" + dst + " & " + rhs + ") == 0u);");
+                if (!append(
+                        out::assign(
+                            out::flag_var(out::FlagSlot::Zf),
+                            out::group(out::binary(
+                                out::BinaryOp::Eq,
+                                out::group(out::binary(
+                                    out::BinaryOp::BitAnd,
+                                    out::var_expr(dst_var),
+                                    clone_expr(*rhs))),
+                                out::int_lit(out::IntFormat::DecU32, 0u)))),
+                        error)) {
+                    return false;
+                }
             }
             if ((needed & (kFlagSf | kFlagOf)) != 0) {
-                const std::string result =
-                    new_temp("(" + dst + " & " + rhs + ")");
+                out::VarId result_var;
+                out::ExprPtr result_expr = out::group(out::binary(
+                    out::BinaryOp::BitAnd, out::var_expr(dst_var),
+                    clone_expr(*rhs)));
+                if (!new_temp(std::move(result_expr), &result_var, error)) {
+                    return false;
+                }
                 if ((needed & kFlagSf) != 0) {
-                    append_line("f_sf = ((" + result + " >> 31) != 0u);");
+                    if (!append(
+                            out::assign(
+                                out::flag_var(out::FlagSlot::Sf),
+                                out::group(out::binary(
+                                    out::BinaryOp::Ne,
+                                    out::group(out::binary(
+                                        out::BinaryOp::Shr,
+                                        out::var_expr(result_var),
+                                        out::int_lit(out::IntFormat::Dec,
+                                                     31u))),
+                                    out::int_lit(out::IntFormat::DecU32,
+                                                 0u)))),
+                            error)) {
+                        return false;
+                    }
                 }
                 if ((needed & kFlagOf) != 0) {
-                    append_line("f_of = false;");
+                    if (!append(
+                            out::assign(out::flag_var(out::FlagSlot::Of),
+                                        out::bool_lit(false)),
+                            error)) {
+                        return false;
+                    }
                 }
             }
         }
@@ -962,69 +1455,134 @@ bool CfgEmitter::emit_binary(const CfgInsn& entry, FlagsMask needed,
     }
 
     if (zeroing) {
-        append_line(dst + " = 0u;");
+        if (!append(out::assign(dst_var,
+                                out::int_lit(out::IntFormat::DecU32, 0u)),
+                    error)) {
+            return false;
+        }
         if ((needed & kFlagCf) != 0) {
-            append_line("f_cf = false;");
+            if (!append(out::assign(out::flag_var(out::FlagSlot::Cf),
+                                    out::bool_lit(false)),
+                        error)) {
+                return false;
+            }
         }
         if ((needed & kFlagZf) != 0) {
-            append_line("f_zf = true;");
+            if (!append(out::assign(out::flag_var(out::FlagSlot::Zf),
+                                    out::bool_lit(true)),
+                        error)) {
+                return false;
+            }
         }
         if ((needed & kFlagSf) != 0) {
-            append_line("f_sf = false;");
+            if (!append(out::assign(out::flag_var(out::FlagSlot::Sf),
+                                    out::bool_lit(false)),
+                        error)) {
+                return false;
+            }
         }
         if ((needed & kFlagOf) != 0) {
-            append_line("f_of = false;");
+            if (!append(out::assign(out::flag_var(out::FlagSlot::Of),
+                                    out::bool_lit(false)),
+                        error)) {
+                return false;
+            }
         }
         return true;
     }
 
-    std::string rhs;
+    out::ExprPtr rhs;
     if (!emit_source_expression(entry, src_op, &rhs, error)) {
         return false;
     }
-    const char* op_text = "+";
+    out::BinaryOp op = out::BinaryOp::Add;
     switch (insn.op) {
-        case Op::Add: op_text = "+"; break;
-        case Op::Sub: op_text = "-"; break;
-        case Op::And: op_text = "&"; break;
-        case Op::Or: op_text = "|"; break;
-        case Op::Xor: op_text = "^"; break;
+        case Op::Add: op = out::BinaryOp::Add; break;
+        case Op::Sub: op = out::BinaryOp::Sub; break;
+        case Op::And: op = out::BinaryOp::BitAnd; break;
+        case Op::Or: op = out::BinaryOp::BitOr; break;
+        case Op::Xor: op = out::BinaryOp::BitXor; break;
         default: break;
     }
     if (needed == 0u) {
-        append_line(dst + " = (" + dst + " " + op_text + " " + rhs + ");");
-        return true;
+        return append(
+            out::assign(dst_var,
+                        out::group(out::binary(
+                            op, out::var_expr(dst_var),
+                            std::move(rhs)))),
+            error);
     }
-    const std::string result =
-        new_temp("(" + dst + " " + op_text + " " + rhs + ")");
+    out::VarId result_var;
+    out::ExprPtr result_expr = out::group(out::binary(
+        op, out::var_expr(dst_var), clone_expr(*rhs)));
+    if (!new_temp(std::move(result_expr), &result_var, error)) {
+        return false;
+    }
     if ((needed & kFlagCf) != 0) {
+        out::ExprPtr cf;
         if (insn.op == Op::Add) {
-            append_line("f_cf = (" + result + " < " + dst + ");");
+            cf = out::group(out::binary(
+                out::BinaryOp::Lt, out::var_expr(result_var),
+                out::var_expr(dst_var)));
         } else if (insn.op == Op::Sub) {
-            append_line("f_cf = (" + dst + " < " + rhs + ");");
+            cf = out::group(out::binary(
+                out::BinaryOp::Lt, out::var_expr(dst_var),
+                clone_expr(*rhs)));
         } else {
-            append_line("f_cf = false;");
+            cf = out::bool_lit(false);
+        }
+        if (!append(out::assign(out::flag_var(out::FlagSlot::Cf),
+                                std::move(cf)),
+                    error)) {
+            return false;
         }
     }
     if ((needed & kFlagZf) != 0) {
-        append_line("f_zf = (" + result + " == 0u);");
-    }
-    if ((needed & kFlagSf) != 0) {
-        append_line("f_sf = ((" + result + " >> 31) != 0u);");
-    }
-    if ((needed & kFlagOf) != 0) {
-        if (insn.op == Op::Add) {
-            append_line("f_of = ((((" + dst + " ^ " + result + ") & (" +
-                        rhs + " ^ " + result + ")) & 0x80000000u) != 0u);");
-        } else if (insn.op == Op::Sub) {
-            append_line("f_of = ((((" + dst + " ^ " + rhs + ") & (" + dst +
-                        " ^ " + result + ")) & 0x80000000u) != 0u);");
-        } else {
-            append_line("f_of = false;");
+        if (!append(
+                out::assign(
+                    out::flag_var(out::FlagSlot::Zf),
+                    out::group(out::binary(
+                        out::BinaryOp::Eq, out::var_expr(result_var),
+                        out::int_lit(out::IntFormat::DecU32, 0u)))),
+                error)) {
+            return false;
         }
     }
-    append_line(dst + " = " + result + ";");
-    return true;
+    if ((needed & kFlagSf) != 0) {
+        if (!append(
+                out::assign(
+                    out::flag_var(out::FlagSlot::Sf),
+                    out::group(out::binary(
+                        out::BinaryOp::Ne,
+                        out::group(out::binary(
+                            out::BinaryOp::Shr, out::var_expr(result_var),
+                            out::int_lit(out::IntFormat::Dec, 31u))),
+                        out::int_lit(out::IntFormat::DecU32, 0u)))),
+                error)) {
+            return false;
+        }
+    }
+    if ((needed & kFlagOf) != 0) {
+        out::ExprPtr of;
+        if (insn.op == Op::Add) {
+            of = of_mask_expr(out::var_expr(dst_var),
+                              out::var_expr(result_var),
+                              clone_expr(*rhs),
+                              out::var_expr(result_var), 0x80000000u);
+        } else if (insn.op == Op::Sub) {
+            of = of_mask_expr(out::var_expr(dst_var), clone_expr(*rhs),
+                              out::var_expr(dst_var),
+                              out::var_expr(result_var), 0x80000000u);
+        } else {
+            of = out::bool_lit(false);
+        }
+        if (!append(out::assign(out::flag_var(out::FlagSlot::Of),
+                                std::move(of)),
+                    error)) {
+            return false;
+        }
+    }
+    return append(out::assign(dst_var, out::var_expr(result_var)), error);
 }
 
 bool CfgEmitter::emit_sbb(const CfgInsn& entry, FlagsMask needed,
@@ -1038,11 +1596,11 @@ bool CfgEmitter::emit_sbb(const CfgInsn& entry, FlagsMask needed,
     }
     const Operand& dst_op = insn.operands[0];
     const Operand& src_op = insn.operands[1];
-    std::string rhs;
+    out::ExprPtr rhs;
     if (!emit_source_expression(entry, src_op, &rhs, error)) {
         return false;
     }
-    const std::string dst = reg_var(dst_op.reg.index);
+    const out::VarId dst_var = out::guest_reg_var(dst_op.reg.index);
     const bool same_register =
         src_op.kind == OperandKind::Reg &&
         src_op.reg.cls == RegClass::Gpr32 &&
@@ -1051,38 +1609,117 @@ bool CfgEmitter::emit_sbb(const CfgInsn& entry, FlagsMask needed,
         // sbb r,r is the common borrow capture: result = -(CF), CF_out = CF_in,
         // and OF is always 0. Keeping CF unchanged when it is live avoids
         // tautological self-comparisons in the generated source.
-        const std::string borrow_capture =
-            new_temp("(0u - (f_cf ? 1u : 0u))");
+        out::ExprPtr borrow_expr = out::group(out::binary(
+            out::BinaryOp::Sub, out::int_lit(out::IntFormat::DecU32, 0u),
+            out::group(out::conditional(
+                flag_expr(out::FlagSlot::Cf),
+                out::int_lit(out::IntFormat::DecU32, 1u),
+                out::int_lit(out::IntFormat::DecU32, 0u)))));
+        out::VarId borrow_var;
+        if (!new_temp(std::move(borrow_expr), &borrow_var, error)) {
+            return false;
+        }
         if ((needed & kFlagZf) != 0) {
-            append_line("f_zf = (" + borrow_capture + " == 0u);");
+            if (!append(
+                    out::assign(
+                        out::flag_var(out::FlagSlot::Zf),
+                        out::group(out::binary(
+                            out::BinaryOp::Eq, out::var_expr(borrow_var),
+                            out::int_lit(out::IntFormat::DecU32, 0u)))),
+                    error)) {
+                return false;
+            }
         }
         if ((needed & kFlagSf) != 0) {
-            append_line("f_sf = ((" + borrow_capture + " >> 31) != 0u);");
+            if (!append(
+                    out::assign(
+                        out::flag_var(out::FlagSlot::Sf),
+                        out::group(out::binary(
+                            out::BinaryOp::Ne,
+                            out::group(out::binary(
+                                out::BinaryOp::Shr, out::var_expr(borrow_var),
+                                out::int_lit(out::IntFormat::Dec, 31u))),
+                            out::int_lit(out::IntFormat::DecU32, 0u)))),
+                    error)) {
+                return false;
+            }
         }
         if ((needed & kFlagOf) != 0) {
-            append_line("f_of = false;");
+            if (!append(out::assign(out::flag_var(out::FlagSlot::Of),
+                                    out::bool_lit(false)),
+                        error)) {
+                return false;
+            }
         }
-        append_line(dst + " = " + borrow_capture + ";");
-        return true;
+        return append(out::assign(dst_var, out::var_expr(borrow_var)),
+                      error);
     }
-    const std::string result = new_temp(
-        "(" + dst + " - " + rhs + " - (f_cf ? 1u : 0u))");
+    out::ExprPtr result_expr = out::group(out::binary(
+        out::BinaryOp::Sub,
+        out::binary(out::BinaryOp::Sub, out::var_expr(dst_var),
+                    clone_expr(*rhs)),
+        out::group(out::conditional(
+            flag_expr(out::FlagSlot::Cf),
+            out::int_lit(out::IntFormat::DecU32, 1u),
+            out::int_lit(out::IntFormat::DecU32, 0u)))));
+    out::VarId result_var;
+    if (!new_temp(std::move(result_expr), &result_var, error)) {
+        return false;
+    }
     if ((needed & kFlagCf) != 0) {
-        append_line("f_cf = ((" + dst + " < " + rhs + ") || (f_cf && " +
-                    dst + " == " + rhs + "));");
+        out::ExprPtr cf = out::group(out::binary(
+            out::BinaryOp::LogOr,
+            out::group(out::binary(
+                out::BinaryOp::Lt, out::var_expr(dst_var),
+                clone_expr(*rhs))),
+            out::group(out::binary(
+                out::BinaryOp::LogAnd, flag_expr(out::FlagSlot::Cf),
+                out::binary(out::BinaryOp::Eq, out::var_expr(dst_var),
+                            clone_expr(*rhs))))));
+        if (!append(out::assign(out::flag_var(out::FlagSlot::Cf),
+                                std::move(cf)),
+                    error)) {
+            return false;
+        }
     }
     if ((needed & kFlagZf) != 0) {
-        append_line("f_zf = (" + result + " == 0u);");
+        if (!append(
+                out::assign(
+                    out::flag_var(out::FlagSlot::Zf),
+                    out::group(out::binary(
+                        out::BinaryOp::Eq, out::var_expr(result_var),
+                        out::int_lit(out::IntFormat::DecU32, 0u)))),
+                error)) {
+            return false;
+        }
     }
     if ((needed & kFlagSf) != 0) {
-        append_line("f_sf = ((" + result + " >> 31) != 0u);");
+        if (!append(
+                out::assign(
+                    out::flag_var(out::FlagSlot::Sf),
+                    out::group(out::binary(
+                        out::BinaryOp::Ne,
+                        out::group(out::binary(
+                            out::BinaryOp::Shr, out::var_expr(result_var),
+                            out::int_lit(out::IntFormat::Dec, 31u))),
+                        out::int_lit(out::IntFormat::DecU32, 0u)))),
+                error)) {
+            return false;
+        }
     }
     if ((needed & kFlagOf) != 0) {
-        append_line("f_of = ((((" + dst + " ^ " + rhs + ") & (" + dst +
-                    " ^ " + result + ")) & 0x80000000u) != 0u);");
+        if (!append(
+                out::assign(
+                    out::flag_var(out::FlagSlot::Of),
+                    of_mask_expr(out::var_expr(dst_var), clone_expr(*rhs),
+                                 out::var_expr(dst_var),
+                                 out::var_expr(result_var),
+                                 0x80000000u)),
+                error)) {
+            return false;
+        }
     }
-    append_line(dst + " = " + result + ";");
-    return true;
+    return append(out::assign(dst_var, out::var_expr(result_var)), error);
 }
 
 bool CfgEmitter::emit_shift(const CfgInsn& entry, FlagsMask needed,
@@ -1092,36 +1729,76 @@ bool CfgEmitter::emit_shift(const CfgInsn& entry, FlagsMask needed,
         insn.operands[0].kind != OperandKind::Reg) {
         return fail_at(error, CfgEmitErrorKind::kOperandNotValueSource, insn);
     }
-    const u8 dst_index = insn.operands[0].reg.index;
-    const std::string dst = reg_var(dst_index);
+    const out::VarId dst_var =
+        out::guest_reg_var(insn.operands[0].reg.index);
     const u32 count = static_cast<u32>(insn.operands[1].imm) & 0x1Fu;
     if (count == 0u) {
         return true;
     }
-    const std::string count_text = std::to_string(count);
-    std::string expression;
+    out::ExprPtr expression;
     if (insn.op == Op::Sar) {
-        const std::string shift_text = std::to_string(32u - count);
-        expression = "((" + dst + " >> 31) != 0u ? ((" + dst + " >> " +
-                     count_text + ") | (0xffffffffu << " + shift_text +
-                     ")) : (" + dst + " >> " + count_text + "))";
+        const u32 shift = 32u - count;
+        out::ExprPtr condition = out::group(out::binary(
+            out::BinaryOp::Ne,
+            out::group(out::binary(
+                out::BinaryOp::Shr, out::var_expr(dst_var),
+                out::int_lit(out::IntFormat::Dec, 31u))),
+            out::int_lit(out::IntFormat::DecU32, 0u)));
+        out::ExprPtr then_value = out::group(out::binary(
+            out::BinaryOp::BitOr,
+            out::group(out::binary(
+                out::BinaryOp::Shr, out::var_expr(dst_var),
+                out::int_lit(out::IntFormat::Dec, count))),
+            out::group(out::binary(
+                out::BinaryOp::Shl,
+                out::int_lit(out::IntFormat::HexU32, 0xffffffffu),
+                out::int_lit(out::IntFormat::Dec, shift)))));
+        out::ExprPtr else_value = out::group(out::binary(
+            out::BinaryOp::Shr, out::var_expr(dst_var),
+            out::int_lit(out::IntFormat::Dec, count)));
+        expression = out::group(out::conditional(
+            std::move(condition), std::move(then_value),
+            std::move(else_value)));
     } else {
-        expression = "(" + dst + " >> " + count_text + ")";
+        expression = out::group(out::binary(
+            out::BinaryOp::Shr, out::var_expr(dst_var),
+            out::int_lit(out::IntFormat::Dec, count)));
     }
     if (needed == 0u) {
-        append_line(dst + " = " + expression + ";");
-        return true;
+        return append(out::assign(dst_var, std::move(expression)), error);
     }
-    const std::string result = new_temp(expression);
+    out::VarId result_var;
+    if (!new_temp(std::move(expression), &result_var, error)) {
+        return false;
+    }
     if ((needed & kFlagCf) != 0) {
-        append_line("f_cf = (((" + dst + " >> " +
-                    std::to_string(count - 1) + ") & 1u) != 0u);");
+        out::ExprPtr cf = out::group(out::binary(
+            out::BinaryOp::Ne,
+            out::group(out::binary(
+                out::BinaryOp::BitAnd,
+                out::group(out::binary(
+                    out::BinaryOp::Shr, out::var_expr(dst_var),
+                    out::int_lit(out::IntFormat::Dec, count - 1u))),
+                out::int_lit(out::IntFormat::DecU32, 1u))),
+            out::int_lit(out::IntFormat::DecU32, 0u)));
+        if (!append(out::assign(out::flag_var(out::FlagSlot::Cf),
+                                std::move(cf)),
+                    error)) {
+            return false;
+        }
     }
     if ((needed & kFlagZf) != 0) {
-        append_line("f_zf = (" + result + " == 0u);");
+        if (!append(
+                out::assign(
+                    out::flag_var(out::FlagSlot::Zf),
+                    out::group(out::binary(
+                        out::BinaryOp::Eq, out::var_expr(result_var),
+                        out::int_lit(out::IntFormat::DecU32, 0u)))),
+                error)) {
+            return false;
+        }
     }
-    append_line(dst + " = " + result + ";");
-    return true;
+    return append(out::assign(dst_var, out::var_expr(result_var)), error);
 }
 
 bool CfgEmitter::emit_inc(const CfgInsn& entry, FlagsMask needed,
@@ -1131,33 +1808,99 @@ bool CfgEmitter::emit_inc(const CfgInsn& entry, FlagsMask needed,
         insn.operands[0].kind != OperandKind::Reg) {
         return fail_at(error, CfgEmitErrorKind::kOperandNotValueSource, insn);
     }
-    const std::string dst = reg_var(insn.operands[0].reg.index);
+    const out::VarId dst_var =
+        out::guest_reg_var(insn.operands[0].reg.index);
     const bool need_sf_of = (needed & (kFlagSf | kFlagOf)) != 0;
     if ((needed & kFlagZf) != 0) {
-        const std::string result = new_temp("(" + dst + " + 1u)");
-        append_line("f_zf = (" + result + " == 0u);");
+        out::ExprPtr result_expr = out::group(out::binary(
+            out::BinaryOp::Add, out::var_expr(dst_var),
+            out::int_lit(out::IntFormat::DecU32, 1u)));
+        out::VarId result_var;
+        if (!new_temp(std::move(result_expr), &result_var, error)) {
+            return false;
+        }
+        if (!append(
+                out::assign(
+                    out::flag_var(out::FlagSlot::Zf),
+                    out::group(out::binary(
+                        out::BinaryOp::Eq, out::var_expr(result_var),
+                        out::int_lit(out::IntFormat::DecU32, 0u)))),
+                error)) {
+            return false;
+        }
         if ((needed & kFlagSf) != 0) {
-            append_line("f_sf = ((" + result + " >> 31) != 0u);");
+            if (!append(
+                    out::assign(
+                        out::flag_var(out::FlagSlot::Sf),
+                        out::group(out::binary(
+                            out::BinaryOp::Ne,
+                            out::group(out::binary(
+                                out::BinaryOp::Shr, out::var_expr(result_var),
+                                out::int_lit(out::IntFormat::Dec, 31u))),
+                            out::int_lit(out::IntFormat::DecU32, 0u)))),
+                    error)) {
+                return false;
+            }
         }
         if ((needed & kFlagOf) != 0) {
-            append_line("f_of = ((((" + dst + " ^ 1u) & (" + dst + " ^ " +
-                        result + ")) & 0x80000000u) != 0u);");
+            if (!append(
+                    out::assign(
+                        out::flag_var(out::FlagSlot::Of),
+                        of_mask_expr(
+                            out::var_expr(dst_var),
+                            out::int_lit(out::IntFormat::DecU32, 1u),
+                            out::var_expr(dst_var),
+                            out::var_expr(result_var), 0x80000000u)),
+                    error)) {
+                return false;
+            }
         }
-        append_line(dst + " = " + result + ";");
+        return append(out::assign(dst_var, out::var_expr(result_var)),
+                      error);
     } else if (need_sf_of) {
-        const std::string result = new_temp("(" + dst + " + 1u)");
+        out::ExprPtr result_expr = out::group(out::binary(
+            out::BinaryOp::Add, out::var_expr(dst_var),
+            out::int_lit(out::IntFormat::DecU32, 1u)));
+        out::VarId result_var;
+        if (!new_temp(std::move(result_expr), &result_var, error)) {
+            return false;
+        }
         if ((needed & kFlagSf) != 0) {
-            append_line("f_sf = ((" + result + " >> 31) != 0u);");
+            if (!append(
+                    out::assign(
+                        out::flag_var(out::FlagSlot::Sf),
+                        out::group(out::binary(
+                            out::BinaryOp::Ne,
+                            out::group(out::binary(
+                                out::BinaryOp::Shr, out::var_expr(result_var),
+                                out::int_lit(out::IntFormat::Dec, 31u))),
+                            out::int_lit(out::IntFormat::DecU32, 0u)))),
+                    error)) {
+                return false;
+            }
         }
         if ((needed & kFlagOf) != 0) {
-            append_line("f_of = ((((" + dst + " ^ 1u) & (" + dst + " ^ " +
-                        result + ")) & 0x80000000u) != 0u);");
+            if (!append(
+                    out::assign(
+                        out::flag_var(out::FlagSlot::Of),
+                        of_mask_expr(
+                            out::var_expr(dst_var),
+                            out::int_lit(out::IntFormat::DecU32, 1u),
+                            out::var_expr(dst_var),
+                            out::var_expr(result_var), 0x80000000u)),
+                    error)) {
+                return false;
+            }
         }
-        append_line(dst + " = " + result + ";");
-    } else {
-        append_line(dst + " = (" + dst + " + 1u);");
+        return append(out::assign(dst_var, out::var_expr(result_var)),
+                      error);
     }
-    return true;
+    return append(
+        out::assign(dst_var,
+                    out::group(out::binary(
+                        out::BinaryOp::Add, out::var_expr(dst_var),
+                        out::int_lit(out::IntFormat::DecU32, 1u)))),
+        error);
 }
 
 }  // namespace age::engine::codegen

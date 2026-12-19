@@ -75,6 +75,7 @@ using age::engine::codegen::CfgLocalSlot;
 using age::engine::codegen::FunctionAnalysis;
 using age::engine::codegen::Gpr32;
 using age::engine::codegen::LeafCodegenResult;
+using age::engine::codegen::out::CommentLine;
 
 constexpr u32 kAgeImageBase = 0x400000u;
 constexpr guest_ea kTargetEa = 0x00476970u;
@@ -865,7 +866,6 @@ int main(int argc, char** argv) {
     const std::string symbol = "age::engine::generated::" + fn_name;
     const std::string signature =
         age::engine::abi::host_signature_text(fn_name, host_signature);
-    const std::string declaration = signature + ";";
     const std::string expected_signature =
         "u32 lift_fn_1_00476970(std::uint8_t* base, u32 this_ptr, u32 a0)";
     if (signature != expected_signature) {
@@ -889,19 +889,20 @@ int main(int argc, char** argv) {
 
     CfgEmitterConfig emitter_config;
     emitter_config.symbol = symbol;
-    emitter_config.declaration = declaration;
-    emitter_config.signature_text = signature;
-    emitter_config.header_lines = {
-        "// guest fn " + hex32(target_entry->ea) +
-            " (probe-only candidate function; shared P5 CFG body; host "
-            "params from the inferred ABI)",
-        "// Guest GPRs have no host register state: EAX/ECX/EDX/EBX/ESI/EDI "
-        "are function-local u32s. ECX is initialized from this_ptr; EBX/ESI/EDI "
-        "push saves and pop restores the local. Locals [ebp-8]/[ebp-4] are "
-        "host u32 locals, not guest stack accesses. DL writes preserve the "
-        "parent EDX high 24 bits. General guest reads lower to "
-        "age::engine::mem::rd8/rd32(base, ea) with the u32-wrapping EA. Both "
-        "ret 4 sites return r_eax; ret_imm 4 is guest ABI metadata only.",
+    emitter_config.function_name = fn_name;
+    emitter_config.header_comments = {
+        CommentLine{"guest fn " + hex32(target_entry->ea) +
+                    " (probe-only candidate function; shared P5 CFG body; "
+                    "host params from the inferred ABI)"},
+        CommentLine{"Guest GPRs have no host register state: "
+                    "EAX/ECX/EDX/EBX/ESI/EDI are function-local u32s. ECX is "
+                    "initialized from this_ptr; EBX/ESI/EDI push saves and "
+                    "pop restores the local. Locals [ebp-8]/[ebp-4] are host "
+                    "u32 locals, not guest stack accesses. DL writes preserve "
+                    "the parent EDX high 24 bits. General guest reads lower to "
+                    "age::engine::mem::rd8/rd32(base, ea) with the u32-wrapping "
+                    "EA. Both ret 4 sites return r_eax; ret_imm 4 is guest ABI "
+                    "metadata only."},
     };
     emitter_config.local_registers = {
         static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),

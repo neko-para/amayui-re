@@ -121,7 +121,9 @@ public:
 
     bool add_header_comment(CommentLine comment,
                             BuilderError* error = nullptr);
-    // Top-level declarations must be added before any block opens.
+    // Top-level declarations must be added before any block is opened (and
+    // stay rejected after a block closes: once blocks have started, the
+    // top-level declaration region is closed).
     bool add_top_level_decl(VarId var, Ty type, bool is_const, ExprPtr init,
                             BuilderError* error = nullptr);
     // Appends to the open block, or to the function body when no block open.
@@ -141,6 +143,9 @@ private:
     abi::HostSignature host_signature_;
     // Non-owning pointer to the BlockStmt Stmt appended to function_.body.
     Stmt* open_block_ = nullptr;
+    // True forever after the first begin_block(); top-level declarations are
+    // rejected once blocks have started, even after end_block().
+    bool blocks_started_ = false;
     u32 next_temp_ = 0;
 };
 

@@ -374,6 +374,7 @@ bool FunctionBuilder::init(const std::string& symbol,
     function_ = std::move(function);
     host_signature_ = host_signature;
     open_block_ = nullptr;
+    blocks_started_ = false;
     next_temp_ = 0;
     initialized_ = true;
     return true;
@@ -401,9 +402,9 @@ bool FunctionBuilder::add_top_level_decl(VarId var, Ty type, bool is_const,
         return fail(error, BuildErrorKind::InvalidState,
                     "builder is not initialized");
     }
-    if (open_block_ != nullptr) {
+    if (open_block_ != nullptr || blocks_started_) {
         return fail(error, BuildErrorKind::InvalidState,
-                    "a block is open; top-level declarations are closed");
+                    "top-level declarations must precede all blocks");
     }
     function_.body.push_back(var_decl(var, type, is_const, std::move(init)));
     return true;
@@ -446,6 +447,7 @@ bool FunctionBuilder::begin_block(guest_ea label_ea, BuilderError* error) {
     blk.emit_braces = true;
     stmt->node = std::move(blk);
     open_block_ = stmt.get();
+    blocks_started_ = true;
     function_.body.push_back(std::move(stmt));
     return true;
 }

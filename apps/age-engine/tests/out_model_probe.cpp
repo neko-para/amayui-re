@@ -1302,6 +1302,19 @@ void test_function_builder() {
     CHECK(builder.add_stmt(return_stmt(var_expr(t1)), &error));
     CHECK(builder.end_block(&error));
 
+    {
+        // Once a block has been opened, the top-level declaration region is
+        // closed even after the block ends.
+        const std::size_t body_before = builder.function().body.size();
+        error.kind = BuildErrorKind::None;
+        error.detail = "sentinel";
+        CHECK(!builder.add_top_level_decl(
+            guest_reg_var(2), Ty::U32, false,
+            int_lit(IntFormat::DecU32, 0u), &error));
+        CHECK(error.kind == BuildErrorKind::InvalidState);
+        CHECK(builder.function().body.size() == body_before);
+    }
+
     RenderedFunction out;
     EXPECT_WRITE_OK(builder.function(), &out, "builder_function");
     EXPECT_EQ(out.declaration,
@@ -1596,6 +1609,137 @@ void test_reserved_fail_closed() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Exact CfgEmitter output patterns that the R0 baseline does not reach.
+// ---------------------------------------------------------------------------
+void test_cfg_emitter_output_patterns() {
+    // f_of nested mask formula.
+    {
+        Function fn = make_base_function();
+        fn.body.push_back(var_decl(flag_var(FlagSlot::Of), Ty::Bool, false,
+                                   bool_lit(false)));
+        std::vector<StmtPtr> body;
+        body.push_back(var_decl(
+            temp_var(0), Ty::U32, true,
+            group(binary(BinaryOp::Sub, var_expr(guest_reg_var(0)),
+                         var_expr(guest_reg_var(1))))));
+        ExprPtr lhs_xor = group(binary(
+            BinaryOp::BitXor, var_expr(guest_reg_var(0)),
+            var_expr(guest_reg_var(1))));
+        ExprPtr rhs_xor = group(binary(
+            BinaryOp::BitXor, var_expr(guest_reg_var(0)),
+            var_expr(temp_var(0))));
+        ExprPtr inner = group(binary(BinaryOp::BitAnd, std::move(lhs_xor),
+                                     std::move(rhs_xor)));
+        ExprPtr masked = group(binary(
+            BinaryOp::BitAnd, std::move(inner),
+            int_lit(IntFormat::HexU32, 0x80000000u)));
+        body.push_back(assign(
+            flag_var(FlagSlot::Of),
+            group(binary(BinaryOp::Ne, std::move(masked),
+                         int_lit(IntFormat::DecU32, 0u)))));
+        fn.body.push_back(block(0x70001000u, std::move(body)));
+
+        RenderedFunction out;
+        EXPECT_WRITE_OK(fn, &out, "f_of_nested_mask");
+        EXPECT_EQ(out.definition,
+                  std::string(
+                      "u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0) {\n"
+                      "    bool f_of = false;\n"
+                      "L_70001000:\n"
+                      "{\n"
+                      "        const u32 t0 = (r_eax - r_ecx);\n"
+                      "        f_of = ((((r_eax ^ r_ecx) & (r_eax ^ t0)) & "
+                      "0x80000000u) != 0u);\n"
+                      "}\n"
+                      "}"));
+    }
+    // 8-bit register read masks (low and high byte).
+    {
+        Function fn = make_base_function();
+        std::vector<StmtPtr> body;
+        body.push_back(assign(
+            guest_reg_var(0),
+            group(binary(BinaryOp::BitAnd, var_expr(guest_reg_var(1)),
+                         int_lit(IntFormat::HexU32, 0xffu)))));
+        body.push_back(assign(
+            guest_reg_var(0),
+            group(binary(
+                BinaryOp::BitAnd,
+                group(binary(BinaryOp::Shr, var_expr(guest_reg_var(1)),
+                             int_lit(IntFormat::Dec, 8u))),
+                int_lit(IntFormat::HexU32, 0xffu)))));
+        fn.body.push_back(block(0x70001000u, std::move(body)));
+
+        RenderedFunction out;
+        EXPECT_WRITE_OK(fn, &out, "reg8_read_masks");
+        EXPECT_EQ(out.definition,
+                  std::string(
+                      "u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0) {\n"
+                      "L_70001000:\n"
+                      "{\n"
+                      "        r_eax = (r_ecx & 0xffu);\n"
+                      "        r_eax = ((r_ecx >> 8) & 0xffu);\n"
+                      "}\n"
+                      "}"));
+    }
+    // local_mN / local_pN writes (32-bit and 8-bit).
+    {
+        Function fn = make_base_function();
+        fn.body.push_back(var_decl(local_slot_var(-4), Ty::U32, false,
+                                   int_lit(IntFormat::DecU32, 0u)));
+        fn.body.push_back(var_decl(local_slot_var(4), Ty::U32, false,
+                                   int_lit(IntFormat::DecU32, 0u)));
+        std::vector<StmtPtr> body;
+        body.push_back(assign(local_slot_var(-4),
+                              var_expr(guest_reg_var(0))));
+        body.push_back(assign(local_slot_var(4),
+                              var_expr(guest_reg_var(1))));
+        body.push_back(assign(
+            local_slot_var(-4),
+            binary(
+                BinaryOp::BitOr,
+                group(binary(BinaryOp::BitAnd,
+                             var_expr(local_slot_var(-4)),
+                             int_lit(IntFormat::HexU32, 0xffffff00u))),
+                group(binary(BinaryOp::BitAnd,
+                             cast(Ty::U32, var_expr(guest_reg_var(1))),
+                             int_lit(IntFormat::HexU32, 0xffu))))));
+        body.push_back(assign(
+            local_slot_var(4),
+            binary(
+                BinaryOp::BitOr,
+                group(binary(BinaryOp::BitAnd,
+                             var_expr(local_slot_var(4)),
+                             int_lit(IntFormat::HexU32, 0xffff00ffu))),
+                group(binary(
+                    BinaryOp::Shl,
+                    group(binary(BinaryOp::BitAnd,
+                                 cast(Ty::U32, var_expr(guest_reg_var(1))),
+                                 int_lit(IntFormat::HexU32, 0xffu))),
+                    int_lit(IntFormat::Dec, 8u))))));
+        fn.body.push_back(block(0x70001000u, std::move(body)));
+
+        RenderedFunction out;
+        EXPECT_WRITE_OK(fn, &out, "local_slot_writes");
+        EXPECT_EQ(out.definition,
+                  std::string(
+                      "u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0) {\n"
+                      "    u32 local_m4 = 0u;\n"
+                      "    u32 local_p4 = 0u;\n"
+                      "L_70001000:\n"
+                      "{\n"
+                      "        local_m4 = r_eax;\n"
+                      "        local_p4 = r_ecx;\n"
+                      "        local_m4 = (local_m4 & 0xffffff00u) | "
+                      "(static_cast<u32>(r_ecx) & 0xffu);\n"
+                      "        local_p4 = (local_p4 & 0xffff00ffu) | "
+                      "((static_cast<u32>(r_ecx) & 0xffu) << 8);\n"
+                      "}\n"
+                      "}"));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1610,6 +1754,7 @@ int main() {
     test_param_base_mapping();
     test_function_builder();
     test_reserved_fail_closed();
+    test_cfg_emitter_output_patterns();
 
     if (g_failures != 0) {
         std::fprintf(stderr, "out_model_probe: %d failure(s) in %d checks\n",

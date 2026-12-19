@@ -77,6 +77,7 @@ using age::engine::codegen::CfgFlagsPlan;
 using age::engine::codegen::FunctionAnalysis;
 using age::engine::codegen::Gpr32;
 using age::engine::codegen::LeafCodegenResult;
+using age::engine::codegen::out::CommentLine;
 
 using Bytes = std::vector<u8>;
 
@@ -700,12 +701,10 @@ EmitterFailureOutcome run_failure_cfg_emitter_ret_imm() {
         analysis.cfg);
     CfgEmitterConfig config;
     config.symbol = "age::engine::generated::lift_fn_1_70004000";
-    config.declaration =
-        "u32 lift_fn_1_70004000(std::uint8_t* base);";
-    config.signature_text = "u32 lift_fn_1_70004000(std::uint8_t* base)";
-    config.header_lines = {
-        "// guest fn 0x70004000 (characterization direct CfgEmitter failure "
-        "fixture)",
+    config.function_name = "lift_fn_1_70004000";
+    config.header_comments = {
+        CommentLine{"guest fn 0x70004000 (characterization direct CfgEmitter "
+                    "failure fixture)"},
     };
     config.local_registers = {
         static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),

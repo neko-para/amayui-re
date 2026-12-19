@@ -22,14 +22,16 @@
 //   - 32/8-bit guest memory EA (base + disp) and read-helper expressions;
 //   - value ops (mov/movzx/arithmetic/cmp/test/shifts/inc), zeroing idioms,
 //     branch conditions and ret/ret-imm cleanup validation;
-//   - declaration/definition assembly from the caller-supplied literal
-//     signature, symbol and definition comments.
+//   - construction of the output-side out::Function (statements, expressions,
+//     declarations and structured comment bodies) rendered by the single
+//     out::writer; the caller supplies structured symbol/function_name/header
+//     comments, never pre-formatted declaration/signature strings.
 //
 // The accepted instruction set remains each legacy scope's classifier closed
 // table; this emitter supports the union of forms already implemented by the
 // CFG scopes. All differences between the scopes are provided as structured
-// data (GuestAbi/HostSignature/facts/config strings and register lists), never
-// by branching on a scope, ABI name, function EA or capability profile.
+// data (GuestAbi/HostSignature/facts/config and register lists), never by
+// branching on a scope, ABI name, function EA or capability profile.
 #pragma once
 
 #include <cstdint>
@@ -44,6 +46,8 @@
 #include "codegen/cfg.h"
 #include "codegen/classify.h"
 #include "codegen/leaf_codegen.h"
+#include "codegen/out_builder.h"
+#include "codegen/out_model.h"
 
 namespace age::engine::codegen {
 
@@ -87,7 +91,11 @@ enum class CfgEmitErrorKind : u8 {
     kCallPlanMissing,          // no CfgCallEmit for this CallDirect call_ea,
                                // or its symbol is not fully qualified
     kCallArgUnsupported,       // call argument source/register not available
-    kCallReturnRegisterMissing // r_eax is not a configured local register
+    kCallReturnRegisterMissing, // r_eax is not a configured local register
+    // Defensive internal failure in the output-model builder/writer. Validated
+    // CfgEmitter inputs never reach this; the legacy error kinds above and
+    // their wrapper mappings are unchanged.
+    kInternalWriterFailure
 };
 
 // Structured failure data. The emitter never builds legacy Diagnostic text;
@@ -122,16 +130,20 @@ struct CfgCallEmit {
     std::vector<CallArgSource> args;
 };
 
-// Output-representation data and literal legacy strings. None of these select
-// which instructions are accepted; the scope's classifier/facts own that.
+// Structured output data. None of these select which instructions are
+// accepted; the scope's classifier/facts own that. The declaration/definition
+// text is rendered by the single writer from the structured HostSignature and
+// function_name; this config carries no pre-formatted C++ signature/comment
+// strings.
 struct CfgEmitterConfig {
-    // Literal result metadata (the wrapper builds the name/signature from its
-    // FunctionEntry and HostSignature).
+    // Fully-qualified host symbol (result metadata and Function.symbol).
     std::string symbol;
-    std::string declaration;
-    std::string signature_text;
-    // Full literal comment lines emitted before the signature line.
-    std::vector<std::string> header_lines;
+    // Short function name (e.g. lift_fn_1_00401000) used to build the
+    // structured FunctionSignature from the emitter's HostSignature.
+    std::string function_name;
+    // Structured header comment bodies (without the fixed "// " prefix); the
+    // writer emits "// " + body + "\n" before the signature.
+    std::vector<out::CommentLine> header_comments;
     // Guest value-register locals to declare, in declaration order. A local
     // whose guest register is an ABI register parameter is initialized from
     // the matching host parameter; every other local is initialized to 0.
@@ -159,27 +171,29 @@ public:
     bool emit(LeafCodegenResult* out, CfgEmitError* error);
 
 private:
-    std::string reg_var(u8 index) const;
-    std::string reg_param_arg(u8 index) const;
+    std::optional<out::VarId> reg_param_var(u8 index) const;
     bool saved_slot_available(u8 index) const;
     std::optional<std::size_t> param_for_disp(u32 disp) const;
-    std::string param_expr(std::size_t index) const;
-    std::string ea_expression(const Operand& mem) const;
-    std::string new_temp(std::string expression);
-    void append_line(std::string line);
-    std::string return_expression(CfgEmitErrorKind* failure) const;
+    bool param_expr(std::size_t index, out::ExprPtr* out,
+                    CfgEmitError* error) const;
+    out::ExprPtr ea_expression(const Operand& mem) const;
+    bool base_expr(out::ExprPtr* out, CfgEmitError* error) const;
+    bool append(out::StmtPtr stmt, CfgEmitError* error);
+    bool new_temp(out::ExprPtr expression, out::VarId* out,
+                  CfgEmitError* error);
+    bool return_expression(out::ExprPtr* out, CfgEmitErrorKind* failure) const;
     bool local_register_available(u8 index) const;
     bool emit_call(const CfgInsn& entry, CfgEmitError* error);
 
     // P5 shared subregister/host-local helpers.
     bool reg8_parts(const Reg& reg, u8* parent, u8* byte_offset) const;
-    std::string reg8_read_expr(const Reg& reg) const;
-    void append_reg8_write(const Reg& reg, const std::string& value);
+    out::ExprPtr reg8_read_expr(const Reg& reg) const;
+    bool append_reg8_write(const Reg& reg, out::ExprPtr value,
+                           CfgEmitError* error);
     std::optional<std::size_t> local_for_disp(std::int32_t disp) const;
-    std::string local_var(std::int32_t disp) const;
-    std::string local_read_expr(std::int32_t disp, u8 width_bits) const;
-    void append_local_write(std::int32_t disp, u8 width_bits,
-                            const std::string& value);
+    out::ExprPtr local_read_expr(std::int32_t disp, u8 width_bits) const;
+    bool append_local_write(std::int32_t disp, u8 width_bits,
+                            out::ExprPtr value, CfgEmitError* error);
     bool is_local_mem(const Operand& operand, std::int32_t* disp) const;
     bool is_general_mem_read(const Operand& operand) const;
 
@@ -199,7 +213,7 @@ private:
     bool emit_inc(const CfgInsn& entry, FlagsMask needed,
                   CfgEmitError* error);
     bool emit_source_expression(const CfgInsn& entry, const Operand& src,
-                                std::string* value_out,
+                                out::ExprPtr* value_out,
                                 CfgEmitError* error);
 
     const abi::GuestAbi* abi_ = nullptr;
@@ -208,8 +222,7 @@ private:
     std::vector<FlagsMask> live_after_;
     FlagsMask materialized_flags_ = 0;
     CfgEmitterConfig config_;
-    std::string body_;
-    u32 next_temp_ = 0;
+    out::FunctionBuilder builder_;
 };
 
 }  // namespace age::engine::codegen

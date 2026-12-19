@@ -2468,23 +2468,19 @@ bool generate_v3_impl(const FunctionEntry& entry, std::span<const u8> code,
     if (!lower_host_signature(entry, "v3_abi", &host_signature, diagnostic)) {
         return false;
     }
-    const std::string signature =
-        age::engine::abi::host_signature_text(fn_name, host_signature);
-    const std::string declaration = signature + ";";
-
     CfgEmitterConfig emitter_config;
     emitter_config.symbol = symbol;
-    emitter_config.declaration = declaration;
-    emitter_config.signature_text = signature;
-    emitter_config.header_lines = {
-        "// guest fn " + format_ea(entry.ea) +
-            " (probe-only V3 CFG leaf; host params from stack args; "
-            "guest memory reads via age::engine::mem::rd32/rd8; no guest "
-            "stack)",
-        "// Guest callee-saved ESI/EDI have no host register state: "
-        "they are function-local u32s initialized to 0; push saves "
-        "and pop restores the local, preserving the guest save/"
-        "restore without a guest stack. Both ret sites return r_eax.",
+    emitter_config.function_name = fn_name;
+    emitter_config.header_comments = {
+        out::CommentLine{"guest fn " + format_ea(entry.ea) +
+                         " (probe-only V3 CFG leaf; host params from stack "
+                         "args; guest memory reads via "
+                         "age::engine::mem::rd32/rd8; no guest stack)"},
+        out::CommentLine{"Guest callee-saved ESI/EDI have no host register "
+                         "state: they are function-local u32s initialized to "
+                         "0; push saves and pop restores the local, preserving "
+                         "the guest save/restore without a guest stack. Both "
+                         "ret sites return r_eax."},
     };
     emitter_config.local_registers = {
         static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),
@@ -3991,31 +3987,28 @@ bool generate_v2_fastcall_function(const FunctionEntry& entry,
     // Base-first host ABI: base is a host pointer argument, not a guest
     // parameter; the one ECX register parameter follows from the shared
     // lowering.
-    const std::string signature =
-        age::engine::abi::host_signature_text(fn_name, host_signature);
-    const std::string declaration = signature + ";";
-
     CfgEmitterConfig emitter_config;
     emitter_config.symbol = symbol;
-    emitter_config.declaration = declaration;
-    emitter_config.signature_text = signature;
-    emitter_config.header_lines = {
-        "// guest fn " + format_ea(entry.ea) +
-            " (probe-only V2 single-ECX frameless CFG leaf; one Register "
-            "ECX parameter a0; probe-only equivalence class for a "
-            "single-argument fastcall and a zero-stack thiscall; no EBP "
-            "frame/guest stack; CFG labels/goto; flags materialized only "
-            "when live)",
-        "// Guest EAX/ECX/EDX have no host register state: they are "
-        "function-local u32s. ECX is initialized from the host "
-        "parameter a0 (the single Register ECX parameter; this "
-        "probe-only equivalence shape does not classify fastcall vs "
-        "thiscall and claims no call-site/method-slot classification); "
-        "EAX/EDX start at 0. No guest stack, EBP/ESP "
-        "state, global base, host pointer, memory helper or call is "
-        "emitted; base is unused by this memory-free target. ZF/CF "
-        "are computed with x86 logical-shift/flag semantics where "
-        "the CFG consumes them. The return is the EAX u32.",
+    emitter_config.function_name = fn_name;
+    emitter_config.header_comments = {
+        out::CommentLine{"guest fn " + format_ea(entry.ea) +
+                         " (probe-only V2 single-ECX frameless CFG leaf; one "
+                         "Register ECX parameter a0; probe-only equivalence "
+                         "class for a single-argument fastcall and a "
+                         "zero-stack thiscall; no EBP frame/guest stack; CFG "
+                         "labels/goto; flags materialized only when live)"},
+        out::CommentLine{"Guest EAX/ECX/EDX have no host register state: "
+                         "they are function-local u32s. ECX is initialized "
+                         "from the host parameter a0 (the single Register ECX "
+                         "parameter; this probe-only equivalence shape does "
+                         "not classify fastcall vs thiscall and claims no "
+                         "call-site/method-slot classification); EAX/EDX "
+                         "start at 0. No guest stack, EBP/ESP state, global "
+                         "base, host pointer, memory helper or call is "
+                         "emitted; base is unused by this memory-free target. "
+                         "ZF/CF are computed with x86 logical-shift/flag "
+                         "semantics where the CFG consumes them. The return "
+                         "is the EAX u32."},
     };
     emitter_config.local_registers = {
         static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),

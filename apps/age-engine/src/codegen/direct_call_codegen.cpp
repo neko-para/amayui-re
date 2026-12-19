@@ -358,6 +358,7 @@ bool map_emit_error(const FunctionEntry& entry, const CfgEmitError& error,
         case CfgEmitErrorKind::kMovzxShape:
         case CfgEmitErrorKind::kReturnKindUnsupported:
         case CfgEmitErrorKind::kUnknownOp:
+        case CfgEmitErrorKind::kInternalWriterFailure:
         case CfgEmitErrorKind::kNone:
             return reject(kDiagCodeFormUnsupported, "direct_call_emit",
                           "instruction form is outside the direct-call "
@@ -672,18 +673,14 @@ bool generate_direct_call_function(
                                 std::to_string(entry.module) + "_" +
                                 detail::format_ea(entry.ea).substr(2);
     const std::string symbol = "age::engine::generated::" + fn_name;
-    const std::string signature =
-        age::engine::abi::host_signature_text(fn_name, host_signature);
-    const std::string declaration = signature + ";";
 
     CfgEmitterConfig config;
     config.symbol = symbol;
-    config.declaration = declaration;
-    config.signature_text = signature;
-    config.header_lines = {
-        "// guest fn " + detail::format_ea(entry.ea) +
-            " (03-S2a-2 T0 direct guest call; host params from stack args; no "
-            "guest stack state)",
+    config.function_name = fn_name;
+    config.header_comments = {
+        out::CommentLine{"guest fn " + detail::format_ea(entry.ea) +
+                         " (03-S2a-2 T0 direct guest call; host params from "
+                         "stack args; no guest stack state)"},
     };
     config.local_registers = {
         static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),
