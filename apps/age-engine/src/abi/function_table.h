@@ -1,9 +1,9 @@
-// Module 02 slices 02-0 + 02-0b: explicit root / product root registration
-// and the minimal function table.
+// Module 02 slices 02-0 + 02-0b + 02-0c: explicit root / product root /
+// non-root registration and the minimal function table.
 //
 // Boundary of these slices:
 //
-//  - `ModuleFnDesc` is the 01 root seed. Two paths write entries into the one
+//  - `ModuleFnDesc` is the 01 root seed. Three paths write entries into the one
 //    `FunctionTable`:
 //      * 02-0 legacy/probe path: `insert(desc, GuestAbi, ranges)` — explicit
 //        caller-supplied ABI and extents (existing probes/tests);
@@ -16,11 +16,32 @@
 //        infers an ABI and never discovers extents; these slices have no
 //        AbiFacts consumption, no function/EH extent discovery, no call-site
 //        resolution, no T0–T5, no invoker, and no runtime dispatch.
+//      * 02-0c build-time non-root path: `register_module_function(const
+//        NonRootFunctionDesc&, ...)` registers ONE discovered/generated
+//        non-root entry in the same unresolved state (`is_root == false`,
+//        `abi_id == kUnknownAbi`, `callable == false`, `ranges.empty()`).
+//        `attach_function_extents` / `attach_function_abi` are the generic
+//        one-time attach paths for product roots and registered non-roots;
+//        the legacy `insert` entry is NOT a deferred entry and is rejected by
+//        the generic attach path.
 //  - `declare_root` does not exist and there is no second root path.
-//    `root_not_declared` and `range_conflict` are reserved error codes for
-//    later slices and are not produced here. `register_module_function` /
+//    `root_not_declared` is produced ONLY by the manifest consumer
+//    (`apply_entry_ownership_manifest` in entry_ownership_table.h) using its
+//    declared_roots input; `FunctionTable::register_module_function` itself
+//    has no root inventory and only reports RootDuplicate for an EA that is
+//    already present (root, non-root, or legacy insert). `range_conflict`
+//    remains reserved for later slices and is not produced here.
 //    `register_host_function` / `register_alias` / invoker/runtime tables are
 //    not part of this slice.
+//  - Design-name note: design 02 §3.4.3/§9.1 names the runtime registration
+//    `register_module_function(ModuleId, u32 rva, AbiId, HostFnPtr,
+//    InvokerFn, const char*, FnFlags)`. This slice keeps the name for the
+//    build-time table-write step but takes a build-time `NonRootFunctionDesc`
+//    instead. It deliberately does not declare or fake AbiId / HostFnPtr /
+//    InvokerFn / FnFlags / host_fn / a returned FnHandle: this table has no
+//    generated host functions or invokers, and no 02 ABI result is attached
+//    by this path. The runtime signature remains for later 02-3/02-5 slices;
+//    this overload is not a substitute for runtime registration.
 //  - For every entry constructed here `guest_fn32 == ea` (a guest-mirror
 //    function). Synthetic guest_fn32 allocation is not implemented.
 //
@@ -106,6 +127,64 @@
 //  - No per-EA / per-name branch exists: function names, export names and EA
 //    values are data/diagnostics only and never select ABI, arity or behavior.
 //
+// Non-root mapping (02-0c `register_module_function` / `attach_function_*`):
+//  - `NonRootFunctionDesc` carries only `module_id`, `ea`, and optional `rva`
+//    (`rva == 0` means "not provided"), the same placement inputs as
+//    `ModuleFnDesc`. It has no ABI/host/invoker/name/flags fields.
+//  - Validation (before any state change): `ea != 0`; `module_id` has a
+//    `ModuleImageRange`; `ea` is inside `[base, base + size)` in u64
+//    arithmetic; if `rva != 0` then `ea == base + rva`; the EA is not already
+//    present in `by_ea_` or `by_fn32_` (root, non-root, or legacy insert) ->
+//    `RootDuplicate`, with the existing side's diagnostics in `detail`; and
+//    the FnId space is not exhausted. Other failures -> `RootInvalid`. A
+//    failed call consumes no FnId and leaves the table unchanged.
+//  - On success: `id = next_fn_id_++`; `ea/module/rva` from the descriptor;
+//    `guest_fn32 = ea`; `kind = GuestFunction`; `is_root = false`;
+//    `exported = false`; `export_name = nullptr`; `export_ordinal = 0`;
+//    `has_export_ordinal = false`; `abi_id = kUnknownAbi`; `abi =
+//    GuestAbi{}`; `this_unused = false`; `callable = false`; `ranges.empty()`.
+//    `root_kind` / `root_owner` keep their `FunctionEntry` defaults and are
+//    meaningless for a non-root: **every consumer must check `is_root` first**
+//    and must not read root fields from a non-root entry. (`FunctionEntry` is
+//    intentionally unchanged in this slice; `root_kind` still defaults to
+//    RootKind::Entry in abi_model.h.)
+//  - Registration does not check whether the EA falls inside another entry's
+//    already attached ranges; that conflict is reported by the extent attach
+//    validation (`CodeOverlap`) as with the 02-0b root path.
+//  - `attach_function_extents` is the generic one-time extent attach for a
+//    deferred entry (product root OR registered non-root). It is rejected
+//    (`RootInvalid`) for a legacy `insert` entry. Validation is the SAME
+//    shared implementation as `attach_root_extents`: non-empty; every range
+//    has `begin < end`, `range.module == entry.module`, role NormalBody,
+//    lies inside the module window, begins at or after `entry.ea`; at least
+//    one range starts at `entry.ea`; no overlap within the attached set; no
+//    overlap with any other entry's ranges (legacy insert entries included).
+//    Overlap -> `CodeOverlap`; other invalid -> `RootInvalid`. It changes only
+//    `entry.ranges` (ABI/callable untouched).
+//  - `attach_function_abi` is the generic one-time ABI attach for a deferred
+//    entry. It shares the structural validation, canonical AbiId cache and
+//    per-entry metadata rules of `attach_root_abi`/legacy `insert`. Failure
+//    (`RootInvalid` / `AbiInvalid`) leaves the entry unchanged and consumes no
+//    AbiId. Success sets `entry.abi`, `entry.abi_id`, `entry.this_unused`,
+//    `entry.callable = true`; it does not touch ranges. Extent and ABI attach
+//    may happen in either order; each may succeed at most once.
+//  - `attach_root_extents` / `attach_root_abi` remain root-only wrappers over
+//    the same shared implementation and still reject non-root and legacy
+//    FnIds with `RootInvalid`.
+//  - The read-only preflight methods `validate_module_function`,
+//    `validate_entry_extents` and `validate_function_extents` apply the same
+//    validation as the corresponding mutation, change no table state, and
+//    consume no FnId/AbiId. They exist so a consumer can preflight a batch
+//    (see entry_ownership_table.h) before committing anything.
+//  - Known boundary (not expanded here): the table keys entries globally by
+//    EA/guest_fn32, while ownership entries are keyed by (module, ea) and
+//    compare ranges only within one module. Module image windows are
+//    non-overlapping in this table, so different modules cannot place
+//    entries/ranges inside the same numeric code. A manifest/table conflict
+//    that reaches the global EA key fails closed (`RootDuplicate` /
+//    `RootInvalid`); this slice does not add per-module EA namespaces or
+//    cross-module range semantics.
+//
 // Export-name lifetime:
 //  - ModuleFnDesc::export_name is non-owning and only guaranteed for the
 //    registration/insert call (design 02 §4.1). Both `FunctionTable::insert`
@@ -183,23 +262,31 @@
 //  - Legacy exact `find_by_ea` / `find_by_fn32` remain exact-only and return
 //    nullptr for a mid-entry / miss.
 //
-// Completeness gate (`incomplete_roots`):
-//  - Iterates product roots in registration order. For each root: missing ABI
-//    (`abi_id == kUnknownAbi`) -> `UnknownAbi`; missing extents
-//    (`ranges.empty()`) -> `ExtentMissing`. When both are missing both issues
-//    are emitted in that order. Legacy insert entries are not product roots
-//    and never appear. The table never aborts; build pipeline 12 must turn a
-//    non-empty result into a build error.
+// Completeness gate (`incomplete_roots` / `incomplete_entries`):
+//  - `incomplete_roots` iterates product roots in registration order. For each
+//    root: missing ABI (`abi_id == kUnknownAbi`) -> `UnknownAbi`; missing
+//    extents (`ranges.empty()`) -> `ExtentMissing`. When both are missing both
+//    issues are emitted in that order. Legacy insert entries are not product
+//    roots and never appear. The table never aborts; build pipeline 12 must
+//    turn a non-empty result into a build error.
+//  - 02-0c `incomplete_entries` is the full deferred-entry gate: it iterates
+//    all deferred entries (product roots + registered non-roots) in table
+//    insertion order and applies the same two checks in the same order.
+//    Legacy insert entries never appear. `incomplete_roots` is unchanged and
+//    still covers product roots only.
 //
 // Deterministic allocation and pointer stability:
 //  - FnId: sequential from 1 (kInvalidFnId + 1) in insertion/registration
-//    order, never reused. Failed insertions and failed root batches consume
-//    neither an FnId nor an AbiId.
+//    order, never reused. Failed insertions, failed root batches and failed
+//    non-root registrations consume neither an FnId nor an AbiId.
 //  - AbiId: sequential from 1 (kUnknownAbi + 1) in first-appearance order of
-//    the structural AbiKey, across both insert and attach_root_abi.
-//  - `entries()` pointers remain valid until the next successful insert or
-//    register_module_functions (the underlying vector may reallocate).
-//    `add_module_image`, `attach_root_abi` and `attach_root_extents` do not
+//    the structural AbiKey, across insert, attach_root_abi and
+//    attach_function_abi (all share the one cache/namespace).
+//  - `entries()` pointers remain valid until the next successful `insert`,
+//    `register_module_functions`, or `register_module_function` (a successful
+//    non-root registration also pushes into `entries_` and may reallocate the
+//    underlying vector). `add_module_image`, `attach_root_*`,
+//    `attach_function_*`, all `validate_*` and both completeness gates do not
 //    reallocate `entries_` and do not invalidate pointers into the table.
 //
 // Because every constructed entry has guest_fn32 == ea, both lookup maps
@@ -244,13 +331,15 @@ struct ModuleImageRange {
 };
 
 // Structured root/attach/completeness issue codes. Text is diagnostic only;
-// callers branch on the enum, never on the text. RootNotDeclared and
-// RangeConflict are reserved for later slices and are not produced in 02-0b.
+// callers branch on the enum, never on the text. `RootNotDeclared` is produced
+// only by the manifest consumer (entry_ownership_table.h) from its
+// declared_roots input; the table API itself only produces RootDuplicate /
+// RootInvalid for registration. `RangeConflict` remains reserved.
 enum class RootIssueCode : u8 {
     None,
     RootInvalid,     // "root_invalid": descriptor/EA/module/rva/attach state invalid
     RootDuplicate,   // "root_duplicate": duplicate EA (including owner/kind conflicts)
-    RootNotDeclared, // "root_not_declared": reserved for non-root registration slice
+    RootNotDeclared, // "root_not_declared": manifest consumer only (declared roots)
     ModuleConflict,  // "module_conflict": duplicate/overlapping module image
     CodeOverlap,     // "code_overlap": range overlaps another item or itself
     RangeConflict,   // "range_conflict": reserved for later CFG/.lst range conflicts
@@ -273,6 +362,16 @@ struct RootRegistrationResult {
     bool ok = false;
     std::vector<FnId> fn_ids;      // parallel to input descriptors; empty on failure
     std::vector<RootIssue> issues; // empty on success; input order on failure
+};
+
+// 02-0c build-time non-root entry seed. No AbiId / HostFnPtr / InvokerFn /
+// FnFlags / name: this build-time table has no generated host functions or
+// invokers. `rva == 0` means "not provided" (same rule as ModuleFnDesc); when
+// non-zero it must equal `ea - module image base`.
+struct NonRootFunctionDesc {
+    ModuleId module_id = 0;
+    guest_ea ea = 0;
+    u32 rva = 0;
 };
 
 // 02-0b lookup classification (design 02 §3.4.2/§4.1). NonCallableEh and
@@ -316,7 +415,8 @@ public:
     [[nodiscard]] const FunctionEntry* find_by_ea(guest_ea ea) const noexcept;
 
     // Entries in insertion order. Pointers into the table remain valid until
-    // the next successful insert (the underlying vector may reallocate).
+    // the next successful insert / register_module_functions /
+    // register_module_function (the underlying vector may reallocate).
     [[nodiscard]] std::span<const FunctionEntry> entries() const noexcept;
     [[nodiscard]] std::size_t size() const noexcept;
     [[nodiscard]] bool empty() const noexcept;
@@ -348,6 +448,47 @@ public:
     bool attach_root_abi(FnId fn, const GuestAbi& abi,
                          RootIssue* issue = nullptr);
 
+    // —— 02-0c build-time non-root path ——
+    // Register ONE non-root entry in the deferred state (is_root=false,
+    // abi_id==kUnknownAbi, callable=false, ranges.empty()). Build-time only:
+    // this is not the design runtime register_module_function signature (see
+    // the header comment). On failure returns false, sets `*issue`, leaves the
+    // table unchanged and consumes no FnId; `*fn_out` is set to kInvalidFnId.
+    // On success sets `*fn_out` (if non-null) and resets `*issue` to None.
+    bool register_module_function(const NonRootFunctionDesc& desc,
+                                  FnId* fn_out = nullptr,
+                                  RootIssue* issue = nullptr);
+
+    // Product-root query: returns the product-root entry at `ea` (registered
+    // via register_module_functions), or nullptr. Legacy `insert` entries are
+    // is_root=true but are NOT product roots and return nullptr.
+    [[nodiscard]] const FunctionEntry* find_product_root_by_ea(
+        guest_ea ea) const noexcept;
+
+    // Generic deferred-entry attach paths (product roots + registered
+    // non-roots; legacy insert entries are rejected). Each may succeed once
+    // per entry; failure leaves the entry unchanged.
+    bool attach_function_extents(FnId fn, std::span<const CodeRange> ranges,
+                                 RootIssue* issue = nullptr);
+    bool attach_function_abi(FnId fn, const GuestAbi& abi,
+                             RootIssue* issue = nullptr);
+
+    // Read-only preflight used by the manifest consumer: same rules as the
+    // corresponding mutation, no table change and no FnId/AbiId consumption.
+    bool validate_module_function(const NonRootFunctionDesc& desc,
+                                  RootIssue* issue = nullptr) const;
+    // Validate extents for a not-yet-registered entry identity (module,ea). It
+    // checks module window/role/entry start/self overlap/cross-entry overlap
+    // against the current table; it does not check ABI or whether the EA key
+    // already exists (validate_module_function does).
+    bool validate_entry_extents(ModuleId module_id, guest_ea entry_ea,
+                                std::span<const CodeRange> ranges,
+                                RootIssue* issue = nullptr) const;
+    // Validate the full extent attach conditions for an already-registered
+    // deferred entry (root or non-root), including "no ranges yet". Read-only.
+    bool validate_function_extents(FnId fn, std::span<const CodeRange> ranges,
+                                   RootIssue* issue = nullptr) const;
+
     // Query-only build-time lookup with diagnostic classification. Does not
     // create entries, run T4, or trap at runtime.
     [[nodiscard]] LookupResult lookup_fn32(guest_fn32 value) const;
@@ -357,7 +498,29 @@ public:
     // build pipeline 12 turns a non-empty result into a build error.
     [[nodiscard]] std::vector<RootIssue> incomplete_roots() const;
 
+    // 02-0c completeness gate over ALL deferred entries (product roots +
+    // registered non-roots) in table insertion order, same checks/order as
+    // incomplete_roots. Legacy insert entries never appear. Never aborts.
+    [[nodiscard]] std::vector<RootIssue> incomplete_entries() const;
+
 private:
+    // Index in entries_ for a deferred entry (product root or registered
+    // non-root), or entries_.size() when `fn` is not a deferred entry.
+    [[nodiscard]] std::size_t find_deferred_entry_index(FnId fn) const noexcept;
+
+    // Shared read-only validation for register_module_function /
+    // validate_module_function (placement, duplicate EA, FnId space).
+    bool validate_module_function_impl(const NonRootFunctionDesc& desc,
+                                       RootIssue* issue) const;
+
+    // Shared one-time attach implementations used by the root-only wrappers
+    // and the generic deferred-entry attach methods (`entry_label` is "root"
+    // or "function" for diagnostics only).
+    bool attach_extents_impl(FunctionEntry& entry,
+                             std::span<const CodeRange> ranges,
+                             const char* entry_label, RootIssue* issue);
+    bool attach_abi_impl(FunctionEntry& entry, const GuestAbi& abi,
+                         const char* entry_label, RootIssue* issue);
     // Shape lookup shared by legacy insert and attach_root_abi. Returns the
     // index in canonical_abis_ or canonical_abis_.size() when the shape is new.
     [[nodiscard]] std::size_t find_abi_shape_index(const GuestAbi& abi) const noexcept;
@@ -380,6 +543,10 @@ private:
     std::map<ModuleId, ModuleImageRange> module_images_;
     std::vector<FnId> product_roots_;
     std::map<FnId, std::size_t> product_root_entries_;
+    // 02-0c non-root deferred entries (FnId -> entries_ index). Root and
+    // non-root FnIds share the one FnId namespace; legacy insert entries are in
+    // neither map and are rejected by generic attach.
+    std::map<FnId, std::size_t> non_root_entries_;
 };
 
 }  // namespace age::engine::abi

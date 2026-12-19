@@ -330,7 +330,206 @@ std::string describe_entry(const FunctionEntry& entry) {
     return "fn=" + std::to_string(entry.id) +
            " module=" + std::to_string(entry.module) +
            " owner=" + std::to_string(entry.root_owner) +
-           " kind=" + root_kind_text(entry.root_kind);
+           " kind=" + root_kind_text(entry.root_kind) +
+           " is_root=" + (entry.is_root ? "true" : "false");
+}
+
+// Placement validation shared by the root batch, non-root registration and
+// validate_module_function so the ea/module-window/rva rules cannot drift.
+// `role_label` is "root" or "non-root" and only affects diagnostic text.
+// Returns true when valid; on failure fills *out_code / *out_detail.
+bool check_function_placement(
+    guest_ea ea, ModuleId module_id, u32 rva,
+    const std::map<ModuleId, ModuleImageRange>& module_images,
+    const char* role_label, RootIssueCode* out_code, std::string* out_detail) {
+    const auto fail = [&](RootIssueCode code, std::string detail) {
+        *out_code = code;
+        *out_detail = std::move(detail);
+        return false;
+    };
+    if (ea == 0) {
+        return fail(RootIssueCode::RootInvalid,
+                    std::string(role_label) +
+                        " EA 0 is the reserved null guest_fn32");
+    }
+    const auto image_it = module_images.find(module_id);
+    if (image_it == module_images.end()) {
+        return fail(RootIssueCode::RootInvalid,
+                    std::string(role_label) + " EA " + hex32(ea) +
+                        " has no module image window for module " +
+                        std::to_string(module_id));
+    }
+    const ModuleImageRange& image = image_it->second;
+    const u64 window_end =
+        static_cast<u64>(image.base) + static_cast<u64>(image.size);
+    if (static_cast<u64>(ea) < static_cast<u64>(image.base) ||
+        static_cast<u64>(ea) >= window_end) {
+        return fail(RootIssueCode::RootInvalid,
+                    std::string(role_label) + " EA " + hex32(ea) +
+                        " is outside module " + std::to_string(module_id) +
+                        " image window [" + hex32(image.base) + ", " +
+                        hex32(static_cast<u32>(window_end)) + ")");
+    }
+    if (rva != 0 &&
+        static_cast<u64>(ea) !=
+            static_cast<u64>(image.base) + static_cast<u64>(rva)) {
+        return fail(RootIssueCode::RootInvalid,
+                    std::string(role_label) + " EA " + hex32(ea) +
+                        " does not equal fixed base " + hex32(image.base) +
+                        " + rva " + hex32(rva));
+    }
+    *out_code = RootIssueCode::None;
+    out_detail->clear();
+    return true;
+}
+
+// Duplicate-EA diagnostic shared by root batches and non-root registration.
+// Checks the same global EA / guest_fn32 keys in the same order. Returns true
+// when the EA is already present and fills `issue` with RootDuplicate.
+bool build_duplicate_issue(const std::map<guest_ea, std::size_t>& by_ea,
+                           const std::map<guest_fn32, std::size_t>& by_fn32,
+                           const std::vector<FunctionEntry>& entries,
+                           guest_ea ea, ModuleId module_id,
+                           const std::string& new_desc,
+                           const char* role_label, RootIssue* issue) {
+    const auto existing_ea = by_ea.find(ea);
+    if (existing_ea != by_ea.end()) {
+        const FunctionEntry& existing = entries[existing_ea->second];
+        if (issue != nullptr) {
+            *issue = RootIssue{
+                RootIssueCode::RootDuplicate, ea, module_id, existing.id,
+                "duplicate " + std::string(role_label) + " EA " + hex32(ea) +
+                    ": existing(" + describe_entry(existing) + ") new(" +
+                    new_desc + ")"};
+        }
+        return true;
+    }
+    const auto existing_fn32 = by_fn32.find(ea);
+    if (existing_fn32 != by_fn32.end()) {
+        const FunctionEntry& existing = entries[existing_fn32->second];
+        if (issue != nullptr) {
+            *issue = RootIssue{
+                RootIssueCode::RootDuplicate, ea, module_id, existing.id,
+                "duplicate " + std::string(role_label) + " EA " + hex32(ea) +
+                    " (guest_fn32 duplicate): existing(" +
+                    describe_entry(existing) + ") new(" + new_desc + ")"};
+        }
+        return true;
+    }
+    return false;
+}
+
+std::string describe_non_root(const NonRootFunctionDesc& desc) {
+    return "module=" + std::to_string(desc.module_id) + " ea=" +
+           hex32(desc.ea) + " rva=" + hex32(desc.rva);
+}
+
+// Shared extent-range validation for deferred entries (root / non-root) and
+// for preflight validation of a not-yet-registered entry identity. `label` is
+// "root" or "function" and only affects diagnostic text. Never mutates.
+bool check_entry_extent_ranges(
+    ModuleId module_id, guest_ea entry_ea, std::span<const CodeRange> ranges,
+    const std::map<ModuleId, ModuleImageRange>& module_images,
+    const std::vector<FunctionEntry>& entries, const char* label, FnId fn,
+    RootIssue* issue) {
+    if (ranges.empty()) {
+        set_issue(issue, RootIssueCode::RootInvalid, entry_ea, module_id, fn,
+                  std::string("no CodeRange supplied for ") + label +
+                      " extents");
+        return false;
+    }
+    const auto image_it = module_images.find(module_id);
+    if (image_it == module_images.end()) {
+        set_issue(issue, RootIssueCode::RootInvalid, entry_ea, module_id, fn,
+                  std::string(label) + " module has no module image window");
+        return false;
+    }
+    const ModuleImageRange& image = image_it->second;
+    const u64 window_end =
+        static_cast<u64>(image.base) + static_cast<u64>(image.size);
+    bool has_entry_range = false;
+    for (const CodeRange& range : ranges) {
+        if (!(range.begin < range.end)) {
+            set_issue(issue, RootIssueCode::RootInvalid, entry_ea, module_id,
+                      fn, "extent range is empty or inverted: [" +
+                              hex32(range.begin) + ", " + hex32(range.end) +
+                              ")");
+            return false;
+        }
+        if (range.module != module_id) {
+            set_issue(issue, RootIssueCode::RootInvalid, entry_ea, module_id,
+                      fn, "extent range module " +
+                              std::to_string(range.module) +
+                              " differs from " + label + " module " +
+                              std::to_string(module_id));
+            return false;
+        }
+        if (range.role != RangeRole::NormalBody) {
+            set_issue(issue, RootIssueCode::RootInvalid, entry_ea, module_id,
+                      fn, "extent range is not a NormalBody range");
+            return false;
+        }
+        if (static_cast<u64>(range.begin) < static_cast<u64>(image.base) ||
+            static_cast<u64>(range.end) > window_end) {
+            set_issue(issue, RootIssueCode::RootInvalid, entry_ea, module_id,
+                      fn, "extent range [" + hex32(range.begin) + ", " +
+                              hex32(range.end) +
+                              ") is outside the module image window [" +
+                              hex32(image.base) + ", " +
+                              hex32(static_cast<u32>(window_end)) + ")");
+            return false;
+        }
+        if (range.begin < entry_ea) {
+            set_issue(issue, RootIssueCode::RootInvalid, entry_ea, module_id,
+                      fn, "extent range [" + hex32(range.begin) + ", " +
+                              hex32(range.end) + ") begins before the " +
+                              label + " entry EA " + hex32(entry_ea));
+            return false;
+        }
+        if (range.begin == entry_ea) {
+            has_entry_range = true;
+        }
+    }
+    if (!has_entry_range) {
+        set_issue(issue, RootIssueCode::RootInvalid, entry_ea, module_id, fn,
+                  std::string("no NormalBody extent range starts at the ") +
+                      label + " entry EA " + hex32(entry_ea));
+        return false;
+    }
+    // Self overlap within the attached set.
+    for (std::size_t i = 0; i < ranges.size(); ++i) {
+        for (std::size_t j = i + 1; j < ranges.size(); ++j) {
+            if (ranges[i].begin < ranges[j].end &&
+                ranges[j].begin < ranges[i].end) {
+                set_issue(issue, RootIssueCode::CodeOverlap, entry_ea,
+                          module_id, fn,
+                          std::string("extent ranges overlap within the ") +
+                              label + ": [" + hex32(ranges[i].begin) + ", " +
+                              hex32(ranges[i].end) + ") and [" +
+                              hex32(ranges[j].begin) + ", " +
+                              hex32(ranges[j].end) + ")");
+                return false;
+            }
+        }
+    }
+    // Cross-entry overlap with any other entry (legacy insert entries too).
+    for (const FunctionEntry& other : entries) {
+        for (const CodeRange& existing : other.ranges) {
+            for (const CodeRange& range : ranges) {
+                if (range.begin < existing.end && existing.begin < range.end) {
+                    set_issue(issue, RootIssueCode::CodeOverlap, entry_ea,
+                              module_id, fn,
+                              "extent range [" + hex32(range.begin) + ", " +
+                                  hex32(range.end) + ") overlaps " +
+                                  describe_entry(other) + " range [" +
+                                  hex32(existing.begin) + ", " +
+                                  hex32(existing.end) + ")");
+                    return false;
+                }
+            }
+        }
+    }
+    return true;
 }
 
 }  // namespace
@@ -440,58 +639,19 @@ RootRegistrationResult FunctionTable::register_module_functions(
                                        kInvalidFnId, std::move(detail)});
         };
 
-        if (desc.ea == 0) {
-            fail_desc(RootIssueCode::RootInvalid,
-                      "root EA 0 is the reserved null guest_fn32");
+        RootIssueCode placement_code = RootIssueCode::None;
+        std::string placement_detail;
+        if (!check_function_placement(desc.ea, desc.module_id, desc.rva,
+                                      module_images_, "root", &placement_code,
+                                      &placement_detail)) {
+            fail_desc(placement_code, std::move(placement_detail));
             continue;
         }
-        const auto image_it = module_images_.find(desc.module_id);
-        if (image_it == module_images_.end()) {
-            fail_desc(RootIssueCode::RootInvalid,
-                      "root EA " + hex32(desc.ea) + " has no module image window for module " +
-                          std::to_string(desc.module_id));
-            continue;
-        }
-        const ModuleImageRange& image = image_it->second;
-        const u64 window_end =
-            static_cast<u64>(image.base) + static_cast<u64>(image.size);
-        if (static_cast<u64>(desc.ea) < static_cast<u64>(image.base) ||
-            static_cast<u64>(desc.ea) >= window_end) {
-            fail_desc(RootIssueCode::RootInvalid,
-                      "root EA " + hex32(desc.ea) +
-                          " is outside module " + std::to_string(desc.module_id) +
-                          " image window [" + hex32(image.base) + ", " +
-                          hex32(static_cast<u32>(window_end)) + ")");
-            continue;
-        }
-        if (desc.rva != 0 &&
-            static_cast<u64>(desc.ea) !=
-                static_cast<u64>(image.base) + static_cast<u64>(desc.rva)) {
-            fail_desc(RootIssueCode::RootInvalid,
-                      "root EA " + hex32(desc.ea) + " does not equal fixed base " +
-                          hex32(image.base) + " + rva " + hex32(desc.rva));
-            continue;
-        }
-
-        const auto existing_ea = by_ea_.find(desc.ea);
-        if (existing_ea != by_ea_.end()) {
-            const FunctionEntry& existing = entries_[existing_ea->second];
-            issues.push_back(RootIssue{
-                RootIssueCode::RootDuplicate, desc.ea, desc.module_id, existing.id,
-                "duplicate root EA " + hex32(desc.ea) + ": existing(" +
-                    describe_entry(existing) + ") new(" + describe_desc(desc) +
-                    ")"});
-            continue;
-        }
-        const auto existing_fn32 = by_fn32_.find(desc.ea);
-        if (existing_fn32 != by_fn32_.end()) {
-            const FunctionEntry& existing = entries_[existing_fn32->second];
-            issues.push_back(RootIssue{
-                RootIssueCode::RootDuplicate, desc.ea, desc.module_id, existing.id,
-                "duplicate root EA " + hex32(desc.ea) +
-                    " (guest_fn32 duplicate): existing(" +
-                    describe_entry(existing) + ") new(" + describe_desc(desc) +
-                    ")"});
+        RootIssue duplicate_issue;
+        if (build_duplicate_issue(by_ea_, by_fn32_, entries_, desc.ea,
+                                  desc.module_id, describe_desc(desc), "root",
+                                  &duplicate_issue)) {
+            issues.push_back(std::move(duplicate_issue));
             continue;
         }
         const auto seen = batch_seen.find(desc.ea);
@@ -555,151 +715,84 @@ RootRegistrationResult FunctionTable::register_module_functions(
     return result;
 }
 
-bool FunctionTable::attach_root_extents(FnId fn, std::span<const CodeRange> ranges,
-                                        RootIssue* issue) {
-    if (issue != nullptr) {
-        *issue = RootIssue{};
-    }
+std::size_t FunctionTable::find_deferred_entry_index(FnId fn) const noexcept {
     const auto root_it = product_root_entries_.find(fn);
-    if (root_it == product_root_entries_.end()) {
-        set_issue(issue, RootIssueCode::RootInvalid, 0, 0, fn,
-                  "FnId is not a registered product root");
+    if (root_it != product_root_entries_.end()) {
+        return root_it->second;
+    }
+    const auto non_root_it = non_root_entries_.find(fn);
+    if (non_root_it != non_root_entries_.end()) {
+        return non_root_it->second;
+    }
+    return entries_.size();
+}
+
+bool FunctionTable::validate_module_function_impl(const NonRootFunctionDesc& desc,
+                                                  RootIssue* issue) const {
+    RootIssueCode placement_code = RootIssueCode::None;
+    std::string placement_detail;
+    if (!check_function_placement(desc.ea, desc.module_id, desc.rva,
+                                  module_images_, "non-root", &placement_code,
+                                  &placement_detail)) {
+        set_issue(issue, placement_code, desc.ea, desc.module_id, kInvalidFnId,
+                  std::move(placement_detail));
         return false;
     }
-    FunctionEntry& entry = entries_[root_it->second];
+    RootIssue duplicate_issue;
+    if (build_duplicate_issue(by_ea_, by_fn32_, entries_, desc.ea,
+                              desc.module_id, describe_non_root(desc),
+                              "non-root", &duplicate_issue)) {
+        if (issue != nullptr) {
+            *issue = std::move(duplicate_issue);
+        }
+        return false;
+    }
+    if (next_fn_id_ == kInvalidFnId) {
+        set_issue(issue, RootIssueCode::RootInvalid, desc.ea, desc.module_id,
+                  kInvalidFnId, "FnId space exhausted");
+        return false;
+    }
+    return true;
+}
+
+bool FunctionTable::attach_extents_impl(FunctionEntry& entry,
+                                        std::span<const CodeRange> ranges,
+                                        const char* entry_label,
+                                        RootIssue* issue) {
     if (!entry.ranges.empty()) {
-        set_issue(issue, RootIssueCode::RootInvalid, entry.ea, entry.module, fn,
-                  "root extents already attached");
+        set_issue(issue, RootIssueCode::RootInvalid, entry.ea, entry.module,
+                  entry.id,
+                  std::string(entry_label) + " extents already attached");
         return false;
     }
-    if (ranges.empty()) {
-        set_issue(issue, RootIssueCode::RootInvalid, entry.ea, entry.module, fn,
-                  "no CodeRange supplied for root extents");
+    if (!check_entry_extent_ranges(entry.module, entry.ea, ranges,
+                                   module_images_, entries_, entry_label,
+                                   entry.id, issue)) {
         return false;
-    }
-    const auto image_it = module_images_.find(entry.module);
-    if (image_it == module_images_.end()) {
-        set_issue(issue, RootIssueCode::RootInvalid, entry.ea, entry.module, fn,
-                  "root module has no module image window");
-        return false;
-    }
-    const ModuleImageRange& image = image_it->second;
-    const u64 window_end =
-        static_cast<u64>(image.base) + static_cast<u64>(image.size);
-    bool has_entry_range = false;
-    for (const CodeRange& range : ranges) {
-        if (!(range.begin < range.end)) {
-            set_issue(issue, RootIssueCode::RootInvalid, entry.ea, entry.module,
-                      fn, "extent range is empty or inverted: [" +
-                              hex32(range.begin) + ", " + hex32(range.end) + ")");
-            return false;
-        }
-        if (range.module != entry.module) {
-            set_issue(issue, RootIssueCode::RootInvalid, entry.ea, entry.module,
-                      fn, "extent range module " + std::to_string(range.module) +
-                              " differs from root module " +
-                              std::to_string(entry.module));
-            return false;
-        }
-        if (range.role != RangeRole::NormalBody) {
-            set_issue(issue, RootIssueCode::RootInvalid, entry.ea, entry.module,
-                      fn, "extent range is not a NormalBody range");
-            return false;
-        }
-        if (static_cast<u64>(range.begin) < static_cast<u64>(image.base) ||
-            static_cast<u64>(range.end) > window_end) {
-            set_issue(issue, RootIssueCode::RootInvalid, entry.ea, entry.module,
-                      fn, "extent range [" + hex32(range.begin) + ", " +
-                              hex32(range.end) +
-                              ") is outside the module image window [" +
-                              hex32(image.base) + ", " +
-                              hex32(static_cast<u32>(window_end)) + ")");
-            return false;
-        }
-        if (range.begin < entry.ea) {
-            set_issue(issue, RootIssueCode::RootInvalid, entry.ea, entry.module,
-                      fn, "extent range [" + hex32(range.begin) + ", " +
-                              hex32(range.end) +
-                              ") begins before the root entry EA " +
-                              hex32(entry.ea));
-            return false;
-        }
-        if (range.begin == entry.ea) {
-            has_entry_range = true;
-        }
-    }
-    if (!has_entry_range) {
-        set_issue(issue, RootIssueCode::RootInvalid, entry.ea, entry.module, fn,
-                  "no NormalBody extent range starts at the root entry EA " +
-                      hex32(entry.ea));
-        return false;
-    }
-    // Self overlap within the attached set.
-    for (std::size_t i = 0; i < ranges.size(); ++i) {
-        for (std::size_t j = i + 1; j < ranges.size(); ++j) {
-            if (ranges[i].begin < ranges[j].end &&
-                ranges[j].begin < ranges[i].end) {
-                set_issue(issue, RootIssueCode::CodeOverlap, entry.ea,
-                          entry.module, fn,
-                          "extent ranges overlap within the root: [" +
-                              hex32(ranges[i].begin) + ", " +
-                              hex32(ranges[i].end) + ") and [" +
-                              hex32(ranges[j].begin) + ", " +
-                              hex32(ranges[j].end) + ")");
-                return false;
-            }
-        }
-    }
-    // Cross-entry overlap with any other entry (legacy insert entries too).
-    for (const FunctionEntry& other : entries_) {
-        for (const CodeRange& existing : other.ranges) {
-            for (const CodeRange& range : ranges) {
-                if (range.begin < existing.end && existing.begin < range.end) {
-                    set_issue(issue, RootIssueCode::CodeOverlap, entry.ea,
-                              entry.module, fn,
-                              "extent range [" + hex32(range.begin) + ", " +
-                                  hex32(range.end) + ") overlaps " +
-                                  describe_entry(other) + " range [" +
-                                  hex32(existing.begin) + ", " +
-                                  hex32(existing.end) + ")");
-                    return false;
-                }
-            }
-        }
     }
     entry.ranges.assign(ranges.begin(), ranges.end());
     return true;
 }
 
-bool FunctionTable::attach_root_abi(FnId fn, const GuestAbi& abi,
-                                    RootIssue* issue) {
-    if (issue != nullptr) {
-        *issue = RootIssue{};
-    }
-    const auto root_it = product_root_entries_.find(fn);
-    if (root_it == product_root_entries_.end()) {
-        set_issue(issue, RootIssueCode::RootInvalid, 0, 0, fn,
-                  "FnId is not a registered product root");
-        return false;
-    }
-    FunctionEntry& entry = entries_[root_it->second];
+bool FunctionTable::attach_abi_impl(FunctionEntry& entry, const GuestAbi& abi,
+                                    const char* entry_label, RootIssue* issue) {
     if (entry.abi_id != kUnknownAbi) {
-        set_issue(issue, RootIssueCode::RootInvalid, entry.ea, entry.module, fn,
-                  "root ABI already attached");
+        set_issue(issue, RootIssueCode::RootInvalid, entry.ea, entry.module,
+                  entry.id, std::string(entry_label) + " ABI already attached");
         return false;
     }
     std::string error;
     if (!validate_abi_shape(abi, &error)) {
-        set_issue(issue, RootIssueCode::AbiInvalid, entry.ea, entry.module, fn,
-                  std::move(error));
+        set_issue(issue, RootIssueCode::AbiInvalid, entry.ea, entry.module,
+                  entry.id, std::move(error));
         return false;
     }
     const std::size_t abi_index = find_abi_shape_index(abi);
     const bool new_abi = abi_index == canonical_abis_.size();
     if (new_abi &&
         canonical_abis_.size() >= static_cast<std::size_t>(0xFFFFFFFFu)) {
-        set_issue(issue, RootIssueCode::RootInvalid, entry.ea, entry.module, fn,
-                  "AbiId space exhausted");
+        set_issue(issue, RootIssueCode::RootInvalid, entry.ea, entry.module,
+                  entry.id, "AbiId space exhausted");
         return false;
     }
     const AbiId abi_id = static_cast<AbiId>(abi_index + 1);
@@ -716,6 +809,167 @@ bool FunctionTable::attach_root_abi(FnId fn, const GuestAbi& abi,
     entry.this_unused = abi.this_unused;
     entry.callable = true;
     return true;
+}
+
+bool FunctionTable::register_module_function(const NonRootFunctionDesc& desc,
+                                             FnId* fn_out, RootIssue* issue) {
+    if (issue != nullptr) {
+        *issue = RootIssue{};
+    }
+    if (fn_out != nullptr) {
+        *fn_out = kInvalidFnId;
+    }
+    if (!validate_module_function_impl(desc, issue)) {
+        return false;
+    }
+    // All validation passed. Nothing below can fail; commit the entry + id.
+    const FnId fn_id = next_fn_id_;
+    FunctionEntry entry;
+    entry.id = fn_id;
+    entry.ea = desc.ea;
+    entry.module = desc.module_id;
+    entry.rva = desc.rva;
+    entry.guest_fn32 = desc.ea;
+    entry.kind = FnKind::GuestFunction;
+    entry.exported = false;
+    entry.is_root = false;
+    // root_kind / root_owner keep their FunctionEntry defaults and are
+    // meaningless for a non-root: every consumer must check is_root first.
+    entry.export_name = nullptr;
+    entry.export_ordinal = 0;
+    entry.has_export_ordinal = false;
+    entry.callable = false;
+    entry.ranges.clear();
+    entry.abi = GuestAbi{};
+    entry.abi_id = kUnknownAbi;
+    entry.this_unused = false;
+    const std::size_t index = entries_.size();
+    entries_.push_back(std::move(entry));
+    by_fn32_.emplace(entries_[index].guest_fn32, index);
+    by_ea_.emplace(entries_[index].ea, index);
+    non_root_entries_.emplace(fn_id, index);
+    next_fn_id_ = fn_id + 1;
+    if (fn_out != nullptr) {
+        *fn_out = fn_id;
+    }
+    return true;
+}
+
+bool FunctionTable::validate_module_function(const NonRootFunctionDesc& desc,
+                                             RootIssue* issue) const {
+    if (issue != nullptr) {
+        *issue = RootIssue{};
+    }
+    return validate_module_function_impl(desc, issue);
+}
+
+bool FunctionTable::validate_entry_extents(ModuleId module_id,
+                                           guest_ea entry_ea,
+                                           std::span<const CodeRange> ranges,
+                                           RootIssue* issue) const {
+    if (issue != nullptr) {
+        *issue = RootIssue{};
+    }
+    return check_entry_extent_ranges(module_id, entry_ea, ranges,
+                                     module_images_, entries_, "function",
+                                     kInvalidFnId, issue);
+}
+
+bool FunctionTable::validate_function_extents(FnId fn,
+                                              std::span<const CodeRange> ranges,
+                                              RootIssue* issue) const {
+    if (issue != nullptr) {
+        *issue = RootIssue{};
+    }
+    const std::size_t index = find_deferred_entry_index(fn);
+    if (index == entries_.size()) {
+        set_issue(issue, RootIssueCode::RootInvalid, 0, 0, fn,
+                  "FnId is not a registered deferred entry (product root or "
+                  "non-root)");
+        return false;
+    }
+    const FunctionEntry& entry = entries_[index];
+    if (!entry.ranges.empty()) {
+        set_issue(issue, RootIssueCode::RootInvalid, entry.ea, entry.module, fn,
+                  "function extents already attached");
+        return false;
+    }
+    return check_entry_extent_ranges(entry.module, entry.ea, ranges,
+                                     module_images_, entries_, "function", fn,
+                                     issue);
+}
+
+bool FunctionTable::attach_root_extents(FnId fn, std::span<const CodeRange> ranges,
+                                        RootIssue* issue) {
+    if (issue != nullptr) {
+        *issue = RootIssue{};
+    }
+    const auto root_it = product_root_entries_.find(fn);
+    if (root_it == product_root_entries_.end()) {
+        set_issue(issue, RootIssueCode::RootInvalid, 0, 0, fn,
+                  "FnId is not a registered product root");
+        return false;
+    }
+    return attach_extents_impl(entries_[root_it->second], ranges, "root", issue);
+}
+
+bool FunctionTable::attach_function_extents(FnId fn,
+                                            std::span<const CodeRange> ranges,
+                                            RootIssue* issue) {
+    if (issue != nullptr) {
+        *issue = RootIssue{};
+    }
+    const std::size_t index = find_deferred_entry_index(fn);
+    if (index == entries_.size()) {
+        set_issue(issue, RootIssueCode::RootInvalid, 0, 0, fn,
+                  "FnId is not a registered deferred entry (product root or "
+                  "non-root)");
+        return false;
+    }
+    return attach_extents_impl(entries_[index], ranges, "function", issue);
+}
+
+bool FunctionTable::attach_root_abi(FnId fn, const GuestAbi& abi,
+                                    RootIssue* issue) {
+    if (issue != nullptr) {
+        *issue = RootIssue{};
+    }
+    const auto root_it = product_root_entries_.find(fn);
+    if (root_it == product_root_entries_.end()) {
+        set_issue(issue, RootIssueCode::RootInvalid, 0, 0, fn,
+                  "FnId is not a registered product root");
+        return false;
+    }
+    return attach_abi_impl(entries_[root_it->second], abi, "root", issue);
+}
+
+bool FunctionTable::attach_function_abi(FnId fn, const GuestAbi& abi,
+                                        RootIssue* issue) {
+    if (issue != nullptr) {
+        *issue = RootIssue{};
+    }
+    const std::size_t index = find_deferred_entry_index(fn);
+    if (index == entries_.size()) {
+        set_issue(issue, RootIssueCode::RootInvalid, 0, 0, fn,
+                  "FnId is not a registered deferred entry (product root or "
+                  "non-root)");
+        return false;
+    }
+    return attach_abi_impl(entries_[index], abi, "function", issue);
+}
+
+const FunctionEntry* FunctionTable::find_product_root_by_ea(
+    guest_ea ea) const noexcept {
+    const auto it = by_ea_.find(ea);
+    if (it == by_ea_.end()) {
+        return nullptr;
+    }
+    const FunctionEntry& entry = entries_[it->second];
+    if (!entry.is_root ||
+        product_root_entries_.find(entry.id) == product_root_entries_.end()) {
+        return nullptr;
+    }
+    return &entry;
 }
 
 LookupResult FunctionTable::lookup_fn32(guest_fn32 value) const {
@@ -782,6 +1036,29 @@ std::vector<RootIssue> FunctionTable::incomplete_roots() const {
             issues.push_back(RootIssue{
                 RootIssueCode::ExtentMissing, entry.ea, entry.module, fn,
                 "product root has no attached NormalBody extents"});
+        }
+    }
+    return issues;
+}
+
+std::vector<RootIssue> FunctionTable::incomplete_entries() const {
+    std::vector<RootIssue> issues;
+    for (const FunctionEntry& entry : entries_) {
+        const bool deferred =
+            product_root_entries_.find(entry.id) != product_root_entries_.end() ||
+            non_root_entries_.find(entry.id) != non_root_entries_.end();
+        if (!deferred) {
+            continue;
+        }
+        if (entry.abi_id == kUnknownAbi) {
+            issues.push_back(RootIssue{
+                RootIssueCode::UnknownAbi, entry.ea, entry.module, entry.id,
+                "deferred entry has no resolved ABI"});
+        }
+        if (entry.ranges.empty()) {
+            issues.push_back(RootIssue{
+                RootIssueCode::ExtentMissing, entry.ea, entry.module, entry.id,
+                "deferred entry has no attached NormalBody extents"});
         }
     }
     return issues;

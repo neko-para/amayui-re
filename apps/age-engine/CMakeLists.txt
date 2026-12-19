@@ -124,6 +124,7 @@ target_compile_definitions(age_engine_core PRIVATE
 add_library(age_engine_gen STATIC
     src/abi/function_table.cpp
     src/abi/entry_ownership.cpp
+    src/abi/entry_ownership_table.cpp
     src/abi/abi_inference.cpp
     src/abi/abi_lowering.cpp
     src/analysis/function_discovery.cpp
@@ -465,6 +466,20 @@ add_executable(age_engine_02_entry_ownership_probe
 )
 target_link_libraries(age_engine_02_entry_ownership_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_02_entry_ownership_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 02 slice 02-0c probe: non-root FunctionTable registration / generic
+# deferred-entry attach + the EntryOwnershipManifest -> FunctionTable consumer
+# (preflight -> commit, root_not_declared, failure atomicity). Synthetic fixture
+# always runs; the asset-gated CTest adds the real-AGE relationship readout
+# using test-provided extent fixtures only. Explicit source list, no
+# file(GLOB ...).
+add_executable(age_engine_02_entry_ownership_table_probe
+    tests/entry_ownership_table_probe.cpp
+)
+target_link_libraries(age_engine_02_entry_ownership_table_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_02_entry_ownership_table_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1672,6 +1687,7 @@ add_test(NAME age-engine-abi-table COMMAND $<TARGET_FILE:age_engine_abi_table_pr
 add_test(NAME age-engine-abi-inference COMMAND $<TARGET_FILE:age_engine_abi_inference_probe>)
 add_test(NAME age-engine-02-root-registration COMMAND $<TARGET_FILE:age_engine_02_root_registration_probe>)
 add_test(NAME age-engine-02-entry-ownership COMMAND $<TARGET_FILE:age_engine_02_entry_ownership_probe>)
+add_test(NAME age-engine-02-entry-ownership-table COMMAND $<TARGET_FILE:age_engine_02_entry_ownership_table_probe>)
 add_test(NAME age-engine-02-stack-arg-holes COMMAND $<TARGET_FILE:age_engine_02_stack_arg_holes_probe>)
 add_test(NAME age-engine-codegen-decode COMMAND $<TARGET_FILE:age_engine_codegen_probe>)
 add_test(NAME age-engine-codegen-facts COMMAND $<TARGET_FILE:age_engine_codegen_facts_probe>)
@@ -1731,6 +1747,14 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # unchanged.
     add_test(NAME age-engine-02-entry-ownership-real
              COMMAND $<TARGET_FILE:age_engine_02_entry_ownership_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}")
+    # Module 02 02-0c manifest -> FunctionTable consumer over the real AGE
+    # roots/S2/S3 with explicit test-provided extent fixtures (not 03 recovery
+    # results and not a product claim about real function ranges). The
+    # synthetic coverage lives in the same binary. Old CTest names/gates are
+    # unchanged.
+    add_test(NAME age-engine-02-entry-ownership-table-real
+             COMMAND $<TARGET_FILE:age_engine_02_entry_ownership_table_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     # Module 03 function extent recovery on the real AGE image (PE-entry
     # derived entry + startup-chain/export probe identities only). Generic
