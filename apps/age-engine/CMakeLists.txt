@@ -96,6 +96,7 @@ add_library(age_engine_core STATIC
     src/loader/image_map.cpp
     src/loader/product_load.cpp
     src/loader/sha256.cpp
+    src/loader/entry_invoker.cpp
     src/memory/arena.cpp
     src/memory/va_manager.cpp
     src/threads/stack_desc.cpp
@@ -875,6 +876,22 @@ set_target_properties(age_engine_run_on_guest_stack_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 01-S1 EntryInvoker probe: the 01 product facade over 05
+# run_on_guest_stack. Hand-written tracked entry-shaped fixtures and tests-only
+# typed adapters (including a WinMain-shaped 3-arg test adapter) are compiled
+# only into this target. No generated code, no age_engine_gen/Zydis, no AGE
+# asset, no shim/CRT/EH; not WinMain/PE-entry/startup and not a product
+# adapter. Links age_engine_core (04 Arena + 05 threads + 01 product facade).
+add_executable(age_engine_01_entry_invoker_probe
+    tests/entry_invoker_probe.cpp
+    tests/entry_invoker_fixture.cpp
+    tests/entry_invoker_adapter.cpp
+)
+target_link_libraries(age_engine_01_entry_invoker_probe PRIVATE age_engine_core)
+set_target_properties(age_engine_01_entry_invoker_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 05 05-FramePlan-1 probe: fixed EBP FramePlan pure build-time data.
 # Synthetic facts only; no real AGE asset, no 03 facts/06 EhEmitPlan, no 04
 # arena or 05 thread stack, no runtime frame_base/frame_materialize_arg.
@@ -979,6 +996,9 @@ add_test(NAME age-engine-05-teb-context COMMAND $<TARGET_FILE:age_engine_guest_t
 add_test(NAME age-engine-05-tls-fls-data COMMAND $<TARGET_FILE:age_engine_tls_fls_data_probe>)
 add_test(NAME age-engine-05-host-stack-switch COMMAND $<TARGET_FILE:age_engine_host_stack_switch_probe>)
 add_test(NAME age-engine-05-run-on-guest-stack COMMAND $<TARGET_FILE:age_engine_run_on_guest_stack_probe>)
+# Module 01-S1 EntryInvoker (01 product facade over 05 run_on_guest_stack;
+# tracked synthetic entry fixtures + tests-only typed adapter; pure tier).
+add_test(NAME age-engine-01-entry-invoker COMMAND $<TARGET_FILE:age_engine_01_entry_invoker_probe>)
 # Module 05 05-FramePlan-1 fixed EBP FramePlan pure data (unconditional pure
 # tier; synthetic facts only, no asset gate).
 add_test(NAME age-engine-05-frameplan-fixed-ebp COMMAND $<TARGET_FILE:age_engine_frame_plan_probe>)
