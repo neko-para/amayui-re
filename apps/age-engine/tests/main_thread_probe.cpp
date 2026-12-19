@@ -6,13 +6,16 @@
 // acquire/release rejection, failure rollback, no host stack switch, and that
 // independent ThreadManager OS threads keep their own bindings/ctx/TLS.
 //
-// NOT tested/implemented here: host stack switch, guest entry/ABI (02), Win32
+// NOT tested/implemented here: guest entry/ABI (02), Win32
 // CreateThread/handles/waits (10), ThreadWait/MessagePort, TLS/FLS shim APIs,
-// FLS callbacks, PTD, host TEB, exception/guard handling, Windows, 01 startup
-// wiring, or 05 S1 completion. No game/save/corpus data is used.
+// FLS callbacks, PTD, exception/guard handling, Windows, 01 startup wiring, or
+// 05 S1 completion. The worker path does run on the arena stack through the
+// platform HostStackSwitch (macOS arm64/win64); on win64 the callback also
+// checks its own host TEB fields. No game/save/corpus data is used.
 
 #include "memory/arena.h"
 #include "threads/guest_thread_ctx.h"
+#include "threads/host_teb_win64.h"
 #include "threads/stack_desc.h"
 #include "threads/thread_manager.h"
 
@@ -24,7 +27,15 @@
 #include <mutex>
 #include <string>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#if defined(_M_X64)
+#include <intrin.h>
+#endif
+#else
 #include <unistd.h>
 #endif
 
@@ -77,7 +88,9 @@ constexpr std::uint32_t kWorkerFls0 = 0x574F524Du;
 
 std::uint32_t host_page_size() {
 #if defined(_WIN32)
-    return 0;
+    SYSTEM_INFO info{};
+    ::GetSystemInfo(&info);
+    return static_cast<std::uint32_t>(info.dwPageSize);
 #else
     const long value = ::sysconf(_SC_PAGESIZE);
     return value > 0 ? static_cast<std::uint32_t>(value) : 0u;
@@ -89,6 +102,10 @@ std::uintptr_t read_sp() noexcept {
     std::uintptr_t sp = 0;
     __asm__ __volatile__("mov %0, sp" : "=r"(sp));
     return sp;
+#elif AGE_ENGINE_HOST_STACK_SWITCH_WIN64
+    // Win64 return-address slot address: on the arena stack inside the switched
+    // worker callback, on the OS stack after it returns.
+    return reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress());
 #else
     return 0;
 #endif
@@ -245,6 +262,13 @@ struct WorkerObservation {
     std::uint32_t after_fls0 = 0;
     std::uint32_t mirror_tls0 = 0;
     std::uint32_t mirror_tls1 = 0;
+    std::uintptr_t sp = 0;
+    std::uintptr_t local = 0;
+    bool sp_in_usable = false;
+    bool local_in_usable = false;
+#if AGE_ENGINE_HOST_STACK_SWITCH_WIN64
+    bool host_teb_matches = false;
+#endif
 
     ThreadManagerStatus acquire_status = ThreadManagerStatus::Unsupported;
     bool temp_cleared = false;
@@ -329,6 +353,26 @@ std::uint32_t worker_callback(GuestThreadCtx* ctx, void* parameter) {
     }
     obs->bound_after_probes = (currentThreadCtx() == ctx);
 
+    // The worker callback runs on its own arena stack through HostStackSwitch.
+    obs->sp = read_sp();
+    volatile std::uint64_t local = 0x5a5a5a5a5a5a5a5aULL;
+    obs->local = reinterpret_cast<std::uintptr_t>(&local);
+    (void)local;
+    const std::uintptr_t host_usable_low =
+        ctx->stack.host_base +
+        static_cast<std::uintptr_t>(ctx->stack.guard_bytes);
+    obs->sp_in_usable =
+        obs->sp >= host_usable_low && obs->sp < ctx->stack.host_top;
+    obs->local_in_usable =
+        obs->local >= host_usable_low && obs->local < ctx->stack.host_top;
+#if AGE_ENGINE_HOST_STACK_SWITCH_WIN64
+    const age::engine::threads::HostTebStackFields host_teb =
+        age::engine::threads::readHostTebStackFields();
+    obs->host_teb_matches = host_teb.stack_base == ctx->stack.host_top &&
+                            host_teb.stack_limit == host_usable_low &&
+                            host_teb.deallocation_stack == ctx->stack.host_base;
+#endif
+
     if (obs->barrier != nullptr) obs->barrier->arrive_and_wait();
 
     if (!getGuestTlsValue(*ctx, 0, &obs->after_tls0)) obs->ops_ok = false;
@@ -366,6 +410,13 @@ void check_worker_observation(const WorkerObservation& obs,
     CHECK(obs.after_fls0 == obs.fls0_value);
     CHECK(obs.mirror_tls0 == obs.tls0_value);
     CHECK(obs.mirror_tls1 == obs.tls1_value);
+    CHECK(obs.sp != 0);
+    CHECK(obs.local != 0);
+    CHECK(obs.sp_in_usable);
+    CHECK(obs.local_in_usable);
+#if AGE_ENGINE_HOST_STACK_SWITCH_WIN64
+    CHECK(obs.host_teb_matches);
+#endif
 }
 
 }  // namespace
@@ -374,6 +425,8 @@ int main() {
     std::printf("[mainthread] platform=%s host_page=%u supported=%d\n",
 #if defined(__APPLE__) && (defined(__arm64__) || defined(__aarch64__))
                 "macOS-arm64",
+#elif AGE_ENGINE_HOST_STACK_SWITCH_WIN64
+                "win64",
 #else
                 "other",
 #endif
@@ -403,7 +456,7 @@ int main() {
         return 0;
     }
 
-#if AGE_ENGINE_HOST_STACK_SWITCH_MACOS_ARM64
+#if AGE_ENGINE_HOST_STACK_SWITCH_SUPPORTED
     Arena arena;
     ArenaConfig config{};
     std::string error;
@@ -417,6 +470,13 @@ int main() {
     const std::uint32_t page = host_page_size();
     CHECK(page != 0);
     const std::uint64_t guard_bytes = (page > 64 * 1024) ? page : 64 * 1024;
+
+#if AGE_ENGINE_HOST_STACK_SWITCH_WIN64
+    const age::engine::threads::HostTebStackFields main_host_teb_before =
+        age::engine::threads::readHostTebStackFields();
+    CHECK(main_host_teb_before.stack_base != 0);
+    CHECK(main_host_teb_before.stack_limit < main_host_teb_before.stack_base);
+#endif
 
     ThreadManager manager;
     ThreadPrepareRequest base_request;
@@ -838,6 +898,21 @@ int main() {
         CHECK(currentGuestThreadCtx() == nullptr);
         CHECK(regions_released(arena, after_saved));
     }
+
+#if AGE_ENGINE_HOST_STACK_SWITCH_WIN64
+    // The main OS thread never switched stacks, and worker stack switches on
+    // other OS threads must not disturb the main thread's host TEB.
+    {
+        const age::engine::threads::HostTebStackFields main_host_teb_after =
+            age::engine::threads::readHostTebStackFields();
+        CHECK(main_host_teb_after.stack_base ==
+              main_host_teb_before.stack_base);
+        CHECK(main_host_teb_after.stack_limit ==
+              main_host_teb_before.stack_limit);
+        CHECK(main_host_teb_after.deallocation_stack ==
+              main_host_teb_before.deallocation_stack);
+    }
+#endif
 
     std::printf("[mainthread] first tid=0x%x id=0x%x teb=0x%x tls=0x%x "
                 "stack=[0x%x,0x%x) tls0=0x%x fls0=0x%x\n",

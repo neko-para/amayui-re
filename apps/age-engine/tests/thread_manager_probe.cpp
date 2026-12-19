@@ -13,12 +13,15 @@
 //
 // NOT tested/implemented here: guest function calls/ABI (02), Win32
 // CreateThread/thread handles/waits (10), ThreadWait/MessagePort, FLS
-// callbacks, PTD, TLS/FLS shim APIs, host TEB, exception/guard handling,
-// Windows, or 05 S1 completion. No game/save/corpus data is used.
+// callbacks, PTD, TLS/FLS shim APIs, exception/guard handling, Windows, or 05
+// S1 completion. On win64 the worker callback also checks its own host TEB
+// stack fields against its ctx stack (the main thread's values are asserted
+// unchanged). No game/save/corpus data is used.
 
 #include "memory/arena.h"
 #include "threads/guest_thread_ctx.h"
 #include "threads/host_stack_switch.h"
+#include "threads/host_teb_win64.h"
 #include "threads/stack_desc.h"
 #include "threads/thread_manager.h"
 
@@ -31,7 +34,15 @@
 #include <mutex>
 #include <string>
 
-#if !defined(_WIN32)
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#if defined(_M_X64)
+#include <intrin.h>
+#endif
+#else
 #include <unistd.h>
 #endif
 
@@ -83,7 +94,9 @@ constexpr std::uint32_t kMainFls0 = 0x4D414950u;
 
 std::uint32_t host_page_size() {
 #if defined(_WIN32)
-    return 0;
+    SYSTEM_INFO info{};
+    ::GetSystemInfo(&info);
+    return static_cast<std::uint32_t>(info.dwPageSize);
 #else
     const long value = ::sysconf(_SC_PAGESIZE);
     return value > 0 ? static_cast<std::uint32_t>(value) : 0u;
@@ -95,6 +108,10 @@ std::uintptr_t read_sp() noexcept {
     std::uintptr_t sp = 0;
     __asm__ __volatile__("mov %0, sp" : "=r"(sp));
     return sp;
+#elif AGE_ENGINE_HOST_STACK_SWITCH_WIN64
+    // Win64 return-address slot address: reaches the arena stack inside the
+    // switched worker callback.
+    return reinterpret_cast<std::uintptr_t>(_AddressOfReturnAddress());
 #else
     return 0;
 #endif
@@ -163,6 +180,9 @@ struct Observation {
     bool sp_in_usable = false;
     bool sp_aligned_16 = false;
     bool local_in_usable = false;
+#if AGE_ENGINE_HOST_STACK_SWITCH_WIN64
+    bool host_teb_matches = false;
+#endif
 };
 
 std::uint32_t worker_callback(GuestThreadCtx* ctx, void* parameter) {
@@ -232,11 +252,23 @@ std::uint32_t worker_callback(GuestThreadCtx* ctx, void* parameter) {
                         obs->sp <= stack.host_top &&
                         obs->guest_sp >= stack.usable_low &&
                         obs->guest_sp <= stack.top;
-    obs->sp_aligned_16 = (obs->sp % 16u) == 0;
+#if AGE_ENGINE_HOST_STACK_SWITCH_WIN64
+    // read_sp() is the Win64 return-address slot (entry RSP phase = 8 mod 16).
+    obs->sp_aligned_16 = (obs->sp % 16u) == 8u;
+#else
+    obs->sp_aligned_16 = (obs->sp % 16u) == 0u;
+#endif
     obs->local_in_usable = obs->local >= host_usable_low &&
                            obs->local < stack.host_top &&
                            obs->guest_local >= stack.usable_low &&
                            obs->guest_local <= stack.top;
+#if AGE_ENGINE_HOST_STACK_SWITCH_WIN64
+    const age::engine::threads::HostTebStackFields host_teb =
+        age::engine::threads::readHostTebStackFields();
+    obs->host_teb_matches = host_teb.stack_base == stack.host_top &&
+                            host_teb.stack_limit == host_usable_low &&
+                            host_teb.deallocation_stack == stack.host_base;
+#endif
 
     if (obs->barrier != nullptr) obs->barrier->arrive_and_wait();
 
@@ -320,6 +352,9 @@ void check_observation(const Observation& obs, const ThreadControl& control,
     CHECK(obs.local_in_usable);
     CHECK(obs.sp != 0);
     CHECK(obs.local != 0);
+#if AGE_ENGINE_HOST_STACK_SWITCH_WIN64
+    CHECK(obs.host_teb_matches);
+#endif
 }
 
 }  // namespace
@@ -328,6 +363,8 @@ int main() {
     std::printf("[threadmgr] platform=%s host_page=%u supported=%d\n",
 #if defined(__APPLE__) && (defined(__arm64__) || defined(__aarch64__))
                 "macOS-arm64",
+#elif AGE_ENGINE_HOST_STACK_SWITCH_WIN64
+                "win64",
 #else
                 "other",
 #endif
@@ -361,7 +398,7 @@ int main() {
         return 0;
     }
 
-#if AGE_ENGINE_HOST_STACK_SWITCH_MACOS_ARM64
+#if AGE_ENGINE_HOST_STACK_SWITCH_SUPPORTED
     CHECK(kThreadManagerSupported);
 
     Arena arena;
@@ -377,6 +414,13 @@ int main() {
     const std::uint32_t page = host_page_size();
     CHECK(page != 0);
     const std::uint64_t guard_bytes = (page > 64 * 1024) ? page : 64 * 1024;
+
+#if AGE_ENGINE_HOST_STACK_SWITCH_WIN64
+    const age::engine::threads::HostTebStackFields main_host_teb_before =
+        age::engine::threads::readHostTebStackFields();
+    CHECK(main_host_teb_before.stack_base != 0);
+    CHECK(main_host_teb_before.stack_limit < main_host_teb_before.stack_base);
+#endif
 
     ThreadManager manager;
 
@@ -769,6 +813,21 @@ int main() {
     CHECK(destroyGuestThreadCtx(arena, &main_ctx));
     CHECK(regions_released(arena, main_saved));
     CHECK(currentThreadCtx() == nullptr);
+
+#if AGE_ENGINE_HOST_STACK_SWITCH_WIN64
+    // Per-OS-thread host TEB: after all worker threads ran/joined, the main
+    // thread's host TEB stack fields are exactly what they were before.
+    {
+        const age::engine::threads::HostTebStackFields main_host_teb_after =
+            age::engine::threads::readHostTebStackFields();
+        CHECK(main_host_teb_after.stack_base ==
+              main_host_teb_before.stack_base);
+        CHECK(main_host_teb_after.stack_limit ==
+              main_host_teb_before.stack_limit);
+        CHECK(main_host_teb_after.deallocation_stack ==
+              main_host_teb_before.deallocation_stack);
+    }
+#endif
 
     std::printf("[threadmgr] primary A tid=0x%x teb=0x%x tls=0x%x "
                 "exit=0x%x guest_sp=0x%llx in_range=%d aligned=%d "

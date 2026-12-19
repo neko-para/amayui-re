@@ -44,6 +44,32 @@ bool makeStackDesc(const mem::StackRegion& region, StackDesc* out) noexcept {
     return true;
 }
 
+bool isValidStackDesc(const StackDesc& stack) noexcept {
+    if (stack.region_kind != mem::RegionKind::Stack) return false;
+    if (stack.region_low == 0 || stack.guard_bytes == 0 ||
+        stack.usable_bytes == 0) {
+        return false;
+    }
+    const std::uint64_t region_low = stack.region_low;
+    const std::uint64_t guard_bytes = stack.guard_bytes;
+    const std::uint64_t usable_bytes = stack.usable_bytes;
+    if (static_cast<std::uint64_t>(stack.usable_low) !=
+        region_low + guard_bytes) {
+        return false;
+    }
+    if (static_cast<std::uint64_t>(stack.top) !=
+        static_cast<std::uint64_t>(stack.usable_low) + usable_bytes) {
+        return false;
+    }
+    if (stack.host_base == 0 || stack.host_top <= stack.host_base) return false;
+    if (stack.host_top - stack.host_base != guard_bytes + usable_bytes) {
+        return false;
+    }
+    if ((stack.top & 15u) != 0) return false;
+    if ((stack.host_top & 15u) != 0) return false;
+    return true;
+}
+
 GuestTebStackFields makeGuestTebStackFields(const StackDesc& desc) noexcept {
     GuestTebStackFields fields;
     fields.stack_base = desc.top;

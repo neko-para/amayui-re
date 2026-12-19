@@ -76,14 +76,19 @@ target_include_directories(age_engine_contracts INTERFACE
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
 
-# Module 05 host stack switch: the macOS arm64 assembly stub is compiled only
-# for that target. Other platforms compile the C++ entry point, which returns
-# an explicit Unsupported status (no C++ fake stack switch). The probe gets a
-# test-only assembly helper only on the same target.
+# Module 05 host stack switch: the platform assembly stub is compiled only for
+# its target (macOS arm64 AAPCS64, or win64 GNU/AT&T .S via clang-cl). Other
+# platforms compile the C++ entry point, which returns an explicit Unsupported
+# status (no C++ fake stack switch). The probe gets a test-only assembly helper
+# only on the same targets.
 if(APPLE AND CMAKE_SYSTEM_PROCESSOR MATCHES "arm64|aarch64")
     enable_language(ASM)
     set(AGE_ENGINE_HOST_STACK_SWITCH_ASM src/threads/host_stack_switch_arm64.S)
     set(AGE_ENGINE_HOST_STACK_SWITCH_TEST_ASM tests/host_stack_switch_probe_arm64.S)
+elseif(WIN32 AND CMAKE_SYSTEM_PROCESSOR MATCHES "AMD64|amd64|x86_64")
+    enable_language(ASM)
+    set(AGE_ENGINE_HOST_STACK_SWITCH_ASM src/threads/host_stack_switch_win64.S)
+    set(AGE_ENGINE_HOST_STACK_SWITCH_TEST_ASM tests/host_stack_switch_probe_win64.S)
 else()
     set(AGE_ENGINE_HOST_STACK_SWITCH_ASM)
     set(AGE_ENGINE_HOST_STACK_SWITCH_TEST_ASM)
@@ -102,6 +107,7 @@ add_library(age_engine_core STATIC
     src/threads/stack_desc.cpp
     src/threads/guest_thread_ctx.cpp
     src/threads/host_stack_switch.cpp
+    src/threads/run_guest_stack.cpp
     src/threads/thread_manager.cpp
     src/threads/thread_wait.cpp
     ${AGE_ENGINE_HOST_STACK_SWITCH_ASM}
@@ -1568,6 +1574,25 @@ set_target_properties(age_engine_v1_leaf_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 05 R0 probe: run_on_guest_stack + win64 HostStackSwitch. Runs the
+# synthetic V1 generated function (lift_fn_65535_70001000) as a typed host
+# thunk on the 05 arena stack. Links age_engine_core + the existing synthetic
+# V1 generated source only; does not link age_engine_gen/Zydis and reads no
+# real AGE asset. Not a WinMain/entry/startup implementation.
+add_executable(age_engine_run_on_guest_stack_probe
+    tests/run_on_guest_stack_probe.cpp
+    "${AGE_ENGINE_V1_HEADER}"
+    "${AGE_ENGINE_V1_SOURCE}"
+)
+add_dependencies(age_engine_run_on_guest_stack_probe age_engine_v1_probe_gen_files)
+target_include_directories(age_engine_run_on_guest_stack_probe PRIVATE
+    "${AGE_ENGINE_V1_GEN_DIR}"
+)
+target_link_libraries(age_engine_run_on_guest_stack_probe PRIVATE age_engine_core)
+set_target_properties(age_engine_run_on_guest_stack_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 12 synthetic V3 CFG SAR-ZF probe pipeline (design 03 V3 closed
 # scope). SYNTHETIC fixture; not AGE.EXE; unrelated to any real AGE function;
 # no real AGE bytes/pin/function discovery. Build-time generator: in-memory
@@ -1674,6 +1699,7 @@ add_test(NAME age-engine-05-stack-region COMMAND $<TARGET_FILE:age_engine_stack_
 add_test(NAME age-engine-05-teb-context COMMAND $<TARGET_FILE:age_engine_guest_thread_ctx_probe>)
 add_test(NAME age-engine-05-tls-fls-data COMMAND $<TARGET_FILE:age_engine_tls_fls_data_probe>)
 add_test(NAME age-engine-05-host-stack-switch COMMAND $<TARGET_FILE:age_engine_host_stack_switch_probe>)
+add_test(NAME age-engine-05-run-on-guest-stack COMMAND $<TARGET_FILE:age_engine_run_on_guest_stack_probe>)
 add_test(NAME age-engine-05-thread-manager COMMAND $<TARGET_FILE:age_engine_thread_manager_probe>)
 add_test(NAME age-engine-05-main-thread COMMAND $<TARGET_FILE:age_engine_main_thread_probe>)
 add_test(NAME age-engine-05-thread-wait COMMAND $<TARGET_FILE:age_engine_thread_wait_probe>)

@@ -72,6 +72,14 @@ struct GuestTebStackFields {
     std::uint32_t stack_limit = 0;  // guest TEB +0x08: usable_low
 };
 
+// Structural validation of a 05 StackDesc before host stack switching or a
+// guest-stack call: RegionKind::Stack, non-zero guard/usable, usable_low ==
+// region_low + guard_bytes (not region_low), top == usable_low + usable_bytes,
+// host bounds match guard+usable, and both top addresses are 16-byte aligned.
+// This is the single implementation shared by HostStackSwitch and
+// run_on_guest_stack; it only checks the descriptor, not arena page state.
+bool isValidStackDesc(const StackDesc& stack) noexcept;
+
 // Consumes a 04 StackRegion. Returns false (and leaves *out untouched) when
 // the region is structurally inconsistent. Does not infer usable_low from
 // base: it copies StackRegion.usable_low.

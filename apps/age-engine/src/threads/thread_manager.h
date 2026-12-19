@@ -3,8 +3,8 @@
 // Module 05 (stack/threads/TLS): minimal OS-thread lifecycle around a
 // GuestThreadCtx and its arena stack (design 05 §3.7/§4.2.1, A16).
 //
-// Scope (macOS arm64 only, same platform gate as HostStackSwitch): create a
-// real OS thread that binds its own GuestThreadCtx, enters the guest arena
+// Scope (macOS arm64 or win64, same platform gate as HostStackSwitch): create
+// a real OS thread that binds its own GuestThreadCtx, enters the guest arena
 // stack through HostStackSwitch::enter, runs a host C++ callback, switches
 // back to the OS stack, records the result, and releases the ctx/TEB/TLS and
 // stack reservation. prepareGuestThread runs on the caller's thread and
@@ -13,8 +13,10 @@
 // This is a minimal thread lifecycle, NOT 05 S1 completion. It does NOT
 // implement guest function calls or the guest ABI (02), the Win32
 // CreateThread API/parameter validation/handle creation/wait semantics (10),
-// MessagePort/message queues, TLS/FLS shim APIs, FLS callbacks, PTD, host TEB
-// fields, exception/guard handling, Windows, or any second stack/page table.
+// MessagePort/message queues, TLS/FLS shim APIs, FLS callbacks, PTD, exception/
+// guard handling, Windows, or any second stack/page table. The win64 host TEB
+// stack fields are saved/written/restored by the HostStackSwitch win64 stub
+// around the switch; ThreadManager itself writes no host TEB fields.
 // The host-side ThreadWait blocking/wake hook is in thread_wait.h and is
 // notified on control state changes; it does not add message semantics.
 // The callback is a host function pointer, never a guest start routine.
@@ -42,9 +44,9 @@
 
 namespace age::engine::threads {
 
-// Same gate as the host stack switch: true only for macOS arm64. False means
-// every ThreadManager operation returns Unsupported and no thread/stack is
-// created (there is no fake C++ thread path).
+// Same gate as the host stack switch: true on macOS arm64 and win64. False
+// means every ThreadManager operation returns Unsupported and no thread/stack
+// is created (there is no fake C++ thread path).
 inline constexpr bool kThreadManagerSupported = kHostStackSwitchSupported;
 
 // Host C++ callback executed on the arena stack. This is not a guest ABI
