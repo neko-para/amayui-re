@@ -18,26 +18,33 @@
 
 #include "abi/abi_lowering.h"
 #include "abi/abi_model.h"
+#include "abi/function_table.h"
 #include "age/contracts/types.h"
 #include "codegen/cfg_emitter.h"
 #include "codegen/emit_util.h"
+#include "codegen/function_codegen.h"
 #include "codegen/result.h"
 #include "codegen/validator.h"
 
 namespace {
 
 using age::engine::Diagnostic;
+using age::engine::ModuleFnDesc;
 using age::engine::guest_ea;
 using age::engine::u16;
 using age::engine::u32;
 using age::engine::u8;
 using age::engine::abi::ArgAreaMode;
 using age::engine::abi::CleanupOwner;
+using age::engine::abi::CodeRange;
+using age::engine::abi::FunctionEntry;
+using age::engine::abi::FunctionTable;
 using age::engine::abi::GuestAbi;
 using age::engine::abi::GuestParam;
 using age::engine::abi::HostAbiContract;
 using age::engine::abi::HostSignature;
 using age::engine::abi::Location;
+using age::engine::abi::RangeRole;
 using age::engine::abi::Reg;
 using age::engine::abi::RegSet;
 using age::engine::abi::RetKind;
@@ -45,6 +52,8 @@ using age::engine::codegen::CfgEmitter;
 using age::engine::codegen::CfgEmitterConfig;
 using age::engine::codegen::CfgEmitError;
 using age::engine::codegen::CfgFlagsPlan;
+using age::engine::codegen::FunctionAnalysis;
+using age::engine::codegen::GenerateInputs;
 using age::engine::codegen::Gpr32;
 using age::engine::codegen::LeafCodegenResult;
 using age::engine::codegen::out::CommentLine;
@@ -200,6 +209,55 @@ const u8 kByteLocalBody[] = {
     0x5Du, 0xC3u,                     // pop ebp; ret
 };
 
+// General guest memory reads with a non-frame GPR base (R4a-2b2 L1): the
+// unified emitter must keep active rd32/rd8 output coverage after the old
+// 118-byte compare fixture (v3_cfg_codegen) and leaf_codegen_probe retire.
+// Both bodies read a stack argument into ECX, then do a general [ecx] read.
+const u8 kGeneralRd32Body[] = {
+    0x55u, 0x8Bu, 0xECu,
+    0x8Bu, 0x4Du, 0x08u,              // mov ecx,[ebp+8]
+    0x8Bu, 0x01u,                     // mov eax,[ecx] (general rd32)
+    0x5Du, 0xC3u,                     // pop ebp; ret
+};
+const u8 kGeneralRd8Body[] = {
+    0x55u, 0x8Bu, 0xECu,
+    0x8Bu, 0x4Du, 0x08u,              // mov ecx,[ebp+8]
+    0x8Au, 0x01u,                     // mov al,[ecx] (general rd8)
+    0x5Du, 0xC3u,                     // pop ebp; ret
+};
+
+const std::string kExpectedGeneralRd32Definition = R"AGE03(// pattern fixture: general memory read (rd32)
+u32 lift_fn_1_70003000(std::uint8_t* base, u32 a0, u32 a1) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+L_70003000:
+{
+        r_ecx = a0;
+        r_eax = age::engine::mem::rd32(base, r_ecx);
+        return r_eax;
+}
+})AGE03";
+const std::string kExpectedGeneralRd8Definition = R"AGE03(// pattern fixture: general memory read (rd8)
+u32 lift_fn_1_70004000(std::uint8_t* base, u32 a0, u32 a1) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+L_70004000:
+{
+        r_ecx = a0;
+        const u32 t0 = static_cast<u32>(age::engine::mem::rd8(base, r_ecx));
+        r_eax = (r_eax & 0xffffff00u) | (static_cast<u32>(t0) & 0xffu);
+        return r_eax;
+}
+})AGE03";
+
 const std::string kExpectedFofDefinition = R"AGE03(// pattern fixture: f_of nested mask (cmp/jo)
 u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0, u32 a1) {
     u32 r_eax = 0u;
@@ -275,6 +333,71 @@ int main() {
         expect_text("byte.definition", bytes.result.definition,
                     kExpectedByteLocalDefinition);
     }
+    {
+        const EmitOutcome rd32 = run_emitter(
+            std::span<const u8>(kGeneralRd32Body, sizeof(kGeneralRd32Body)),
+            0x70003000u, "pattern fixture: general memory read (rd32)");
+        CHECK(rd32.ok);
+        expect_text("rd32.symbol", rd32.result.symbol,
+                    "age::engine::generated::lift_fn_1_70003000");
+        expect_text("rd32.declaration", rd32.result.declaration,
+                    "u32 lift_fn_1_70003000(std::uint8_t* base, u32 a0, u32 a1);");
+        expect_text("rd32.definition", rd32.result.definition,
+                    kExpectedGeneralRd32Definition);
+    }
+    {
+        const EmitOutcome rd8 = run_emitter(
+            std::span<const u8>(kGeneralRd8Body, sizeof(kGeneralRd8Body)),
+            0x70004000u, "pattern fixture: general memory read (rd8)");
+        CHECK(rd8.ok);
+        expect_text("rd8.symbol", rd8.result.symbol,
+                    "age::engine::generated::lift_fn_1_70004000");
+        expect_text("rd8.declaration", rd8.result.declaration,
+                    "u32 lift_fn_1_70004000(std::uint8_t* base, u32 a0, u32 a1);");
+        expect_text("rd8.definition", rd8.result.definition,
+                    kExpectedGeneralRd8Definition);
+    }
+    {
+        // Unified generator path (analyze_function -> generate_function) on the
+        // same general rd32 shape; this proves generic generate_function keeps
+        // supporting the GPR-base general read (no capability was added).
+        const std::span<const u8> code(kGeneralRd32Body,
+                                       sizeof(kGeneralRd32Body));
+        const guest_ea ea = 0x70003000u;
+        FunctionTable table;
+        ModuleFnDesc root{};
+        root.ea = ea;
+        root.module_id = 1;
+        root.owner = 1;
+        root.rva = 0;
+        root.root_kind = age::engine::RootKind::OtherAddressTaken;
+        const CodeRange range{ea,
+                              static_cast<guest_ea>(ea + code.size()), 1,
+                              RangeRole::NormalBody};
+        const GuestAbi abi = make_abi(
+            {0}, RegSet::of(Reg::EAX).with(Reg::ECX), CleanupOwner::Caller, 0);
+        CHECK(table.insert(root, abi, range, nullptr));
+        const FunctionEntry* entry = table.find_by_ea(ea);
+        CHECK(entry != nullptr);
+        if (entry != nullptr) {
+            FunctionAnalysis analysis;
+            Diagnostic diagnostic;
+            CHECK(age::engine::codegen::analyze_function(code, ea, &analysis,
+                                                         &diagnostic));
+            GenerateInputs inputs;
+            LeafCodegenResult out;
+            CHECK(age::engine::codegen::generate_function(*entry, analysis,
+                                                          inputs, &out,
+                                                          &diagnostic));
+            CHECK(out.symbol ==
+                  "age::engine::generated::lift_fn_1_70003000");
+            CHECK(out.declaration ==
+                  "u32 lift_fn_1_70003000(std::uint8_t* base, u32 a0);");
+            CHECK(out.definition.find(
+                      "r_eax = age::engine::mem::rd32(base, r_ecx);") !=
+                  std::string::npos);
+        }
+    }
     if (g_failures != 0) {
         std::fprintf(stderr, "cfg_emitter_output_patterns_probe: %d failure(s)\n",
                      g_failures);
@@ -282,6 +405,8 @@ int main() {
     }
     std::printf(
         "cfg_emitter_output_patterns_probe: OK (f_of nested mask, 8-bit "
-        "low/high register reads, local_m 32/8-bit writes)\n");
+        "low/high register reads, local_m 32/8-bit writes, general rd32/rd8 "
+        "reads via the unified analyzer + CfgEmitter, unified generate_function "
+        "general rd32)\n");
     return 0;
 }

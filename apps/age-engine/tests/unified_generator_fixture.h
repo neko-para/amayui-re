@@ -29,6 +29,7 @@
 #include "codegen/call_plan.h"
 #include "codegen/call_plan_resolver.h"
 #include "codegen/function_codegen.h"
+#include "codegen/out_model.h"
 #include "codegen/result.h"
 #include "codegen/validator.h"
 
@@ -147,11 +148,15 @@ inline bool analyze_entry(const abi::FunctionEntry& entry,
 // constraints) -> generate_function (generic inputs). On failure *out is
 // untouched and *diagnostic is filled. On success *out is replaced and
 // *diagnostic is untouched.
-inline bool generate_unified_function(const abi::FunctionEntry& entry,
-                                      std::span<const u8> code,
-                                      const abi::FunctionTable& functions,
-                                      LeafCodegenResult* out,
-                                      Diagnostic* diagnostic) {
+//
+// `header_comments` is the caller-supplied D1 transitional channel
+// (GenerateInputs.header_comments). It defaults to empty for the generic
+// path; R0 characterization passes the legacy header comment so the baseline
+// output stays byte-identical until R4b removes the field.
+inline bool generate_unified_function(
+    const abi::FunctionEntry& entry, std::span<const u8> code,
+    const abi::FunctionTable& functions, LeafCodegenResult* out,
+    Diagnostic* diagnostic, std::vector<out::CommentLine> header_comments = {}) {
     FunctionAnalysis analysis;
     if (!analyze_entry(entry, code, &analysis, diagnostic)) {
         return false;
@@ -166,9 +171,9 @@ inline bool generate_unified_function(const abi::FunctionEntry& entry,
     }
     GenerateInputs inputs;
     inputs.calls = std::span<const CallEmitPlan>(plans.data(), plans.size());
+    inputs.header_comments = std::move(header_comments);
     // inputs.validation stays default (generate_function merges the generic
-    // whole-function/return-defs/allowed-live-in rules), header_comments stays
-    // empty (the generic path has no legacy T0 header comment).
+    // whole-function/return-defs/allowed-live-in rules).
     return generate_function(entry, analysis, inputs, out, diagnostic);
 }
 

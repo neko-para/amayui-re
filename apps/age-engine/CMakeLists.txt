@@ -1794,23 +1794,18 @@ add_custom_target(age_engine_v3_cfg_sar_probe_gen_files
     DEPENDS "${AGE_ENGINE_V3_SAR_HEADER}" "${AGE_ENGINE_V3_SAR_SOURCE}"
 )
 
-# Host-compiled synthetic V3 SAR-ZF probe: compiles the generated fixture
-# source and calls base-first lift_fn_65535_70002000(nullptr, x, ecx, unused)
-# (base unused; the fixture has no guest memory read) for x=5/0/
-# 0x7fffffff/0x80000000/0xffffffff. Links only age_engine_contracts plus the
-# src include path for the generated source's mem_helper include; no
-# generator/Zydis/core linkage.
+# Host-compiled synthetic V3 SAR-ZF probe (R4a-2b2): the 36-byte fixture is
+# analyzed/emitted in-process through the unified analyze_function + generic
+# ABI inference + CfgEmitter (source-shape checks), and its runtime semantics
+# are exercised through the tracked hand-written fixture
+# tests/v3_cfg_sar_fixture.{h,cpp}. It no longer depends on the old
+# age_engine_v3_cfg_sar_probe_gen_files generated source; the old generator
+# tool/target stay in CMake until R4b deletes them.
 add_executable(age_engine_v3_cfg_sar_probe
     tests/v3_cfg_sar_probe.cpp
-    "${AGE_ENGINE_V3_SAR_HEADER}"
-    "${AGE_ENGINE_V3_SAR_SOURCE}"
+    tests/v3_cfg_sar_fixture.cpp
 )
-add_dependencies(age_engine_v3_cfg_sar_probe age_engine_v3_cfg_sar_probe_gen_files)
-target_include_directories(age_engine_v3_cfg_sar_probe PRIVATE
-    "${AGE_ENGINE_V3_SAR_GEN_DIR}"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src"
-)
-target_link_libraries(age_engine_v3_cfg_sar_probe PRIVATE age_engine_contracts)
+target_link_libraries(age_engine_v3_cfg_sar_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_v3_cfg_sar_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
