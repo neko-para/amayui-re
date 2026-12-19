@@ -1,7 +1,17 @@
 // Module 03 slice S2a-2: T0 direct guest call -> typed host call.
 //
 // This is a build-time generator library only. It consumes:
-//   - a caller 02 FunctionEntry + GuestAbi and the caller's guest code range;
+//   - a caller 02 FunctionEntry + GuestAbi and the caller's guest code. The
+//     entry may have one or more NormalBody ranges; `code` is the single
+//     contiguous hull [entry.ea, entry.ea + code.size()) that must cover every
+//     range (first.begin == entry.ea, last.end == entry.ea + code.size()).
+//     Bytes between ranges are gap bytes: they stay inside `code` (the caller
+//     must NOT pass gap-stripped bytes) but are never decoded or classified by
+//     the shared CFG/analyzer/emitter, and never count as normal returns
+//     (e.g. a handler ret in a gap is excluded). Branches/fallthrough may not
+//     enter a gap; adjacent ranges may fall through when the bytes are
+//     contiguous. Range contract failures are emit-phase
+//     gen.layout_mismatch with form "function_range";
 //   - the 02 FunctionTable (exact target lookup, per-entry ABI only);
 //   - the S2a-1 03-internal DirectCallFact list produced by analyze_function;
 //   - the shared host ABI lowering and CfgEmitter.

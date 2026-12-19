@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "codegen/decode.h"
+#include "codegen/leaf_codegen.h"
 
 namespace age::engine::codegen {
 namespace {
@@ -77,7 +78,65 @@ std::optional<std::string> mnemonic_of(const DecodedInsn& insn) {
 
 }  // namespace
 
+bool validate_normal_ranges(std::span<const u8> code, guest_ea function_ea,
+                            std::span<const abi::CodeRange> normal_ranges,
+                            std::string* reason) {
+    auto reject = [reason](std::string text) {
+        if (reason != nullptr) {
+            *reason = std::move(text);
+        }
+        return false;
+    };
+    if (normal_ranges.empty()) {
+        return reject(
+            "normal range list is empty; expected at least one NormalBody "
+            "range");
+    }
+    const u64 expected_end =
+        static_cast<u64>(function_ea) + static_cast<u64>(code.size());
+    guest_ea previous_end = 0;
+    for (std::size_t i = 0; i < normal_ranges.size(); ++i) {
+        const abi::CodeRange& range = normal_ranges[i];
+        if (range.role != abi::RangeRole::NormalBody) {
+            return reject("normal range " + std::to_string(i) +
+                          " is not NormalBody");
+        }
+        if (range.begin >= range.end) {
+            return reject("normal range " + std::to_string(i) +
+                          " is empty or reversed [" +
+                          format_ea(range.begin) + ", " +
+                          format_ea(range.end) + ")");
+        }
+        if (i == 0) {
+            if (range.begin != function_ea) {
+                return reject("first normal range begins at " +
+                              format_ea(range.begin) +
+                              " but the function hull begins at " +
+                              format_ea(function_ea));
+            }
+        } else if (range.begin < previous_end) {
+            return reject("normal ranges are not sorted and disjoint: range " +
+                          std::to_string(i) + " begins at " +
+                          format_ea(range.begin) +
+                          " before the previous end " +
+                          format_ea(previous_end));
+        }
+        previous_end = range.end;
+    }
+    const abi::CodeRange& last = normal_ranges.back();
+    if (static_cast<u64>(last.end) != expected_end) {
+        return reject("last normal range ends at " + format_ea(last.end) +
+                      " but the function hull ends at " +
+                      std::to_string(expected_end));
+    }
+    if (reason != nullptr) {
+        reason->clear();
+    }
+    return true;
+}
+
 bool build_cfg(std::span<const u8> code, guest_ea function_ea,
+               std::span<const abi::CodeRange> normal_ranges,
                CfgInsnClassifier classify, const CfgDiagnosticForms& forms,
                Cfg* out, Diagnostic* diagnostic) {
     if (out == nullptr) {
@@ -112,37 +171,58 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
                                     function_ea));
     }
 
+    std::string range_reason;
+    if (!validate_normal_ranges(code, function_ea, normal_ranges,
+                                &range_reason)) {
+        return fail(diagnostic,
+                    make_diagnostic("analyze", kDiagCodeLayoutMismatch,
+                                    forms.range != nullptr ? forms.range
+                                                           : "cfg_range",
+                                    std::move(range_reason), function_ea));
+    }
+
     Cfg result;
-    std::size_t offset = 0;
-    while (offset < code.size()) {
-        const guest_ea insn_ea =
-            function_ea + static_cast<guest_ea>(offset);
-        DecodeResult decoded = decode_instruction(code.subspan(offset), insn_ea);
-        if (!decoded.ok()) {
-            Diagnostic diagnostic_value =
-                diagnostic_from_decode_error(*decoded.error, {}, function_ea);
-            diagnostic_value.phase = "analyze";
-            return fail(diagnostic, std::move(diagnostic_value));
+    // First instruction index (into result.insns) of each NormalBody range.
+    std::vector<std::size_t> range_first_indices;
+    range_first_indices.reserve(normal_ranges.size());
+    for (const abi::CodeRange& range : normal_ranges) {
+        const std::size_t begin_offset =
+            static_cast<std::size_t>(range.begin - function_ea);
+        const std::size_t end_offset =
+            static_cast<std::size_t>(range.end - function_ea);
+        range_first_indices.push_back(result.insns.size());
+        std::size_t offset = begin_offset;
+        while (offset < end_offset) {
+            const guest_ea insn_ea =
+                function_ea + static_cast<guest_ea>(offset);
+            DecodeResult decoded = decode_instruction(
+                code.subspan(offset, end_offset - offset), insn_ea);
+            if (!decoded.ok()) {
+                Diagnostic diagnostic_value =
+                    diagnostic_from_decode_error(*decoded.error, {}, function_ea);
+                diagnostic_value.phase = "analyze";
+                return fail(diagnostic, std::move(diagnostic_value));
+            }
+            const DecodedInsn& insn = decoded.insn.value();
+            if (insn.length == 0 || insn.length > end_offset - offset) {
+                return fail(diagnostic,
+                            make_diagnostic("analyze", kDiagCodeFormUnsupported,
+                                            forms.instruction,
+                                            "decoder returned an invalid "
+                                            "instruction length",
+                                            function_ea, insn.ea,
+                                            mnemonic_of(insn)));
+            }
+            ClassifyResult classified = classify(insn, {}, function_ea);
+            if (!classified.ok()) {
+                return fail(diagnostic, *classified.diagnostic);
+            }
+            CfgInsn entry;
+            entry.insn = insn;
+            entry.facts = *classified.facts;
+            result.insns.push_back(std::move(entry));
+            offset += insn.length;
         }
-        const DecodedInsn& insn = decoded.insn.value();
-        if (insn.length == 0 || insn.length > code.size() - offset) {
-            return fail(diagnostic,
-                        make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                        forms.instruction,
-                                        "decoder returned an invalid "
-                                        "instruction length",
-                                        function_ea, insn.ea,
-                                        mnemonic_of(insn)));
-        }
-        ClassifyResult classified = classify(insn, {}, function_ea);
-        if (!classified.ok()) {
-            return fail(diagnostic, *classified.diagnostic);
-        }
-        CfgInsn entry;
-        entry.insn = insn;
-        entry.facts = *classified.facts;
-        result.insns.push_back(std::move(entry));
-        offset += insn.length;
     }
 
     // Validate every branch target before splitting blocks.
@@ -166,20 +246,35 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
                                 function_ea, insn.ea, mnemonic_of(insn)));
         }
         if (!instruction_index_for_ea(result.insns, target).has_value()) {
+            bool inside_range = false;
+            for (const abi::CodeRange& range : normal_ranges) {
+                if (range.begin <= target && target < range.end) {
+                    inside_range = true;
+                    break;
+                }
+            }
             return fail(
                 diagnostic,
-                make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                forms.branch_target,
-                                "branch target " + format_ea(target) +
-                                    " is not an instruction boundary",
-                                function_ea, insn.ea, mnemonic_of(insn)));
+                make_diagnostic(
+                    "analyze", kDiagCodeFormUnsupported, forms.branch_target,
+                    "branch target " + format_ea(target) +
+                        (inside_range
+                             ? " is not an instruction boundary"
+                             : " is in a gap outside all NormalBody ranges"),
+                    function_ea, insn.ea, mnemonic_of(insn)));
         }
     }
 
-    // Leaders: entry, every branch target, and every instruction after a
-    // control-transfer instruction.
+    // Leaders: entry, every branch target, every instruction after a
+    // control-transfer instruction, and the first instruction of every range
+    // (so no block can cross a gap or a range boundary).
     std::vector<bool> leader(result.insns.size(), false);
     leader[0] = true;
+    for (std::size_t first_index : range_first_indices) {
+        if (first_index < leader.size()) {
+            leader[first_index] = true;
+        }
+    }
     for (std::size_t i = 0; i < result.insns.size(); ++i) {
         const DecodedInsn& insn = result.insns[i].insn;
         if (insn.op == Op::Jmp || insn.op == Op::Jcc) {
@@ -270,27 +365,45 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
                                     function_ea, last.ea));
             }
             block.successors.push_back(*target);
-            if (bi + 1 >= result.blocks.size()) {
+            const guest_ea next_ea =
+                last.ea + static_cast<guest_ea>(last.length);
+            if (bi + 1 >= result.blocks.size() ||
+                result.blocks[bi + 1].begin != next_ea) {
                 return fail(
                     diagnostic,
-                    make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                    forms.branch_fallthrough,
-                                    "jcc at the end of the code range has no "
-                                    "fallthrough block",
-                                    function_ea, last.ea));
+                    make_diagnostic(
+                        "analyze", kDiagCodeFormUnsupported,
+                        forms.branch_fallthrough,
+                        "jcc fallthrough at " + format_ea(last.ea) +
+                            " does not continue at " + format_ea(next_ea) +
+                            (bi + 1 < result.blocks.size()
+                                 ? " (next block begins at " +
+                                       format_ea(result.blocks[bi + 1].begin) +
+                                       ")"
+                                 : " (no next block)"),
+                        function_ea, last.ea));
             }
             block.successors.push_back(bi + 1);
             continue;
         }
         // A block can also end because a branch target splits straight-line
-        // code; its fallthrough is the next block.
-        if (bi + 1 >= result.blocks.size()) {
+        // code; its fallthrough is the next block only when the bytes are
+        // contiguous (same range or adjacent ranges, never across a gap).
+        const guest_ea next_ea =
+            last.ea + static_cast<guest_ea>(last.length);
+        if (bi + 1 >= result.blocks.size() ||
+            result.blocks[bi + 1].begin != next_ea) {
             return fail(
                 diagnostic,
-                make_diagnostic("analyze", kDiagCodeFormUnsupported,
-                                forms.terminator,
-                                "code range does not end in a control transfer",
-                                function_ea, last.ea));
+                make_diagnostic(
+                    "analyze", kDiagCodeFormUnsupported, forms.terminator,
+                    "code does not end in a control transfer and cannot fall "
+                    "through at " + format_ea(next_ea) +
+                        (bi + 1 < result.blocks.size()
+                             ? " (next block begins at " +
+                                   format_ea(result.blocks[bi + 1].begin) + ")"
+                             : " (no next block)"),
+                    function_ea, last.ea));
         }
         block.successors.push_back(bi + 1);
     }
@@ -325,6 +438,19 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
     result.entry_block = 0;
     *out = std::move(result);
     return true;
+}
+
+bool build_cfg(std::span<const u8> code, guest_ea function_ea,
+               CfgInsnClassifier classify, const CfgDiagnosticForms& forms,
+               Cfg* out, Diagnostic* diagnostic) {
+    const abi::CodeRange range{
+        function_ea,
+        static_cast<guest_ea>(function_ea +
+                              static_cast<guest_ea>(code.size())),
+        0, abi::RangeRole::NormalBody};
+    return build_cfg(code, function_ea,
+                     std::span<const abi::CodeRange>(&range, 1), classify,
+                     forms, out, diagnostic);
 }
 
 }  // namespace age::engine::codegen

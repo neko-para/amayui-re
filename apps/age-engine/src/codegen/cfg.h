@@ -18,6 +18,7 @@
 #include <string>
 #include <vector>
 
+#include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
 #include "codegen/classify.h"
@@ -60,16 +61,49 @@ struct CfgDiagnosticForms {
     const char* branch_fallthrough = "cfg_branch_fallthrough";
     const char* terminator = "cfg_terminator";
     const char* unreachable = "cfg_unreachable";
+    // Appended after the legacy fields so existing aggregate initializers keep
+    // working. Reports a NormalBody range-list contract failure.
+    const char* range = "cfg_range";
 };
+
+// Validate a NormalBody range list over `code` (the contiguous function hull
+// starting at function_ea). The contract is: non-empty; every range is
+// NormalBody; begin < end; sorted ascending and pairwise disjoint;
+// first.begin == function_ea; last.end == function_ea + code.size(). The
+// complement of the ranges inside the hull is gap bytes: gaps between ranges
+// are allowed and are never decoded. `range.module` is not checked. On failure
+// returns false and (when non-null) fills `reason`; on success clears `reason`.
+bool validate_normal_ranges(std::span<const u8> code, guest_ea function_ea,
+                            std::span<const abi::CodeRange> normal_ranges,
+                            std::string* reason);
 
 // Build the CFG for `code` (whose first byte is at function_ea). Requires
 // function_ea != 0 and non-empty code; the caller has already validated the
-// function range/code_base. On failure *out is untouched and *diagnostic is
-// filled with an analyze-phase Diagnostic (gen.decode_error,
-// gen.op_unclassified, gen.form_unsupported, gen.esp_unsupported,
-// gen.layout_mismatch). On success *out is replaced and *diagnostic is
-// untouched.
+// function range/code_base. This legacy overload treats the whole code span as
+// one contiguous NormalBody range; its behavior and diagnostics are unchanged.
+// On failure *out is untouched and *diagnostic is filled with an analyze-phase
+// Diagnostic (gen.decode_error, gen.op_unclassified,
+// gen.form_unsupported, gen.esp_unsupported, gen.layout_mismatch). On success
+// *out is replaced and *diagnostic is untouched.
 bool build_cfg(std::span<const u8> code, guest_ea function_ea,
+               CfgInsnClassifier classify, const CfgDiagnosticForms& forms,
+               Cfg* out, Diagnostic* diagnostic);
+
+// Build the CFG from only the instructions inside `normal_ranges`.
+//
+// `code` is the contiguous hull [function_ea, function_ea + code.size()) and
+// must cover every range (see validate_normal_ranges); bytes between ranges
+// are gap bytes and are never decoded or classified. Each range is decoded
+// against a subspan ending at its own range end so an instruction cannot
+// cross a range boundary. Branch targets must land on an instruction boundary
+// inside some range; a target in a gap is rejected. Each range's first
+// instruction is a leader, so a block cannot cross a gap. A fallthrough edge
+// is allowed only when the next decoded instruction starts at last.ea +
+// last.length (adjacent ranges may fall through; a gap is rejected). Every
+// block must be reachable from entry. A range-list contract failure is an
+// analyze-phase gen.layout_mismatch with form forms.range and no insn_ea.
+bool build_cfg(std::span<const u8> code, guest_ea function_ea,
+               std::span<const abi::CodeRange> normal_ranges,
                CfgInsnClassifier classify, const CfgDiagnosticForms& forms,
                Cfg* out, Diagnostic* diagnostic);
 

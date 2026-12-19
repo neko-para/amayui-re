@@ -290,7 +290,21 @@ bool validate_instruction(const DecodedInsn& insn, ValidatedInsn* out,
 // add esp) and recorded in facts.direct_calls; their CallDirect EAX definition
 // is the fixed I32/EAX assumption documented on FunctionFacts. On false *out
 // is untouched and *diagnostic filled.
+//
+// This legacy overload treats the whole code span as one contiguous NormalBody
+// range; its behavior and diagnostics are unchanged.
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
+                      FunctionAnalysis* out, Diagnostic* diagnostic);
+
+// Same analysis, but only instructions inside `normal_ranges` are decoded and
+// classified. `code` is the contiguous hull [function_ea, function_ea +
+// code.size()) covering every range; bytes between ranges are gap bytes and
+// are never decoded, classified, emitted or counted as normal returns. Range
+// contract failures (and all other failures) are analyze-phase diagnostics;
+// a range contract failure is gen.layout_mismatch with form
+// gen_function_range and no insn_ea.
+bool analyze_function(std::span<const u8> code, guest_ea function_ea,
+                      std::span<const abi::CodeRange> normal_ranges,
                       FunctionAnalysis* out, Diagnostic* diagnostic);
 
 }  // namespace age::engine::codegen

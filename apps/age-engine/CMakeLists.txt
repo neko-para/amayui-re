@@ -679,6 +679,18 @@ set_target_properties(age_engine_03_direct_call_codegen_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 03 multi-normal-range probe: synthetic 2/3-range fixtures where gap
+# bytes (handler ret / junk) must never reach decoder, classifier, emitter or
+# normal_returns, plus range-contract and gap/branch negatives. Pure synthetic
+# fixtures (top-level unconditional CTest, no AGE asset). Links age_engine_gen.
+add_executable(age_engine_03_multi_range_probe
+    tests/multi_range_probe.cpp
+)
+target_link_libraries(age_engine_03_multi_range_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_multi_range_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 03 function extent recovery probe: deterministic worklist over
 # decode_instruction + FlowClass (near/far/unsupported control flow, indirect
 # jmp, tail separation via explicit other entries, windows, overlap, PE
@@ -1726,6 +1738,7 @@ add_test(NAME age-engine-v3-cfg-facts COMMAND $<TARGET_FILE:age_engine_v3_cfg_fa
 add_test(NAME age-engine-v3-cfg-codegen COMMAND $<TARGET_FILE:age_engine_v3_cfg_codegen_probe>)
 add_test(NAME age-engine-03-direct-call-facts COMMAND $<TARGET_FILE:age_engine_03_direct_call_facts_probe>)
 add_test(NAME age-engine-03-direct-call-codegen COMMAND $<TARGET_FILE:age_engine_03_direct_call_codegen_probe>)
+add_test(NAME age-engine-03-multi-range COMMAND $<TARGET_FILE:age_engine_03_multi_range_probe>)
 add_test(NAME age-engine-03-direct-call-run COMMAND $<TARGET_FILE:age_engine_03_direct_call_run_probe>)
 add_test(NAME age-engine-03-function-extent COMMAND $<TARGET_FILE:age_engine_03_function_extent_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)

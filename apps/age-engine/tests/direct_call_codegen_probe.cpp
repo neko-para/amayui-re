@@ -727,11 +727,15 @@ int main() {
                        "gen.layout_mismatch", std::nullopt, "zero ranges");
     }
     {
+        // Multiple NormalBody ranges are now accepted; this input still fails
+        // because the second range extends beyond the code hull (last.end !=
+        // entry.ea + code.size()), not because there are two ranges.
         FunctionEntry bad = *caller_entry;
         bad.ranges.push_back(CodeRange{0x70001015u, 0x70001020u, 1,
                                        RangeRole::NormalBody});
         expect_failure(bad, kCaller, 0x70001000u, main_table, no_special,
-                       "gen.layout_mismatch", std::nullopt, "two ranges");
+                       "gen.layout_mismatch", std::nullopt,
+                       "range list beyond code end");
     }
     {
         FunctionEntry bad = *caller_entry;

@@ -1311,6 +1311,7 @@ bool validate_instruction(const DecodedInsn& insn, ValidatedInsn* out,
 }
 
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
+                      std::span<const abi::CodeRange> normal_ranges,
                       FunctionAnalysis* out, Diagnostic* diagnostic) {
     auto fail_function = [&](const char* code_name, std::string form,
                              std::string reason) {
@@ -1342,9 +1343,10 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     FunctionAnalysis result;
     static constexpr CfgDiagnosticForms kForms{
         "gen_instruction", "gen_branch_target", "gen_branch_fallthrough",
-        "gen_terminator", "gen_unreachable"};
-    if (!build_cfg(code, function_ea, &classify_shared_instruction, kForms,
-                   &result.cfg, diagnostic)) {
+        "gen_terminator", "gen_unreachable", "gen_function_range"};
+    if (!build_cfg(code, function_ea, normal_ranges,
+                   &classify_shared_instruction, kForms, &result.cfg,
+                   diagnostic)) {
         return false;
     }
 
@@ -2016,6 +2018,17 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     result.facts = std::move(facts);
     *out = std::move(result);
     return true;
+}
+
+bool analyze_function(std::span<const u8> code, guest_ea function_ea,
+                      FunctionAnalysis* out, Diagnostic* diagnostic) {
+    const abi::CodeRange range{
+        function_ea,
+        static_cast<guest_ea>(function_ea + static_cast<guest_ea>(code.size())),
+        0, abi::RangeRole::NormalBody};
+    return analyze_function(code, function_ea,
+                            std::span<const abi::CodeRange>(&range, 1), out,
+                            diagnostic);
 }
 
 }  // namespace age::engine::codegen

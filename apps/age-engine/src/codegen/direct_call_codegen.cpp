@@ -202,54 +202,23 @@ bool validate_entry_range(const FunctionEntry& entry,
                               "EA; 0 is the reserved null guest_fn32",
                               entry.ea, std::nullopt, std::nullopt));
     }
-    if (entry.ranges.size() != 1) {
-        return fail(diagnostic,
-                    make_diag(kDiagCodeLayoutMismatch, form,
-                              "direct call codegen requires FunctionEntry.ranges "
-                              "to contain exactly one NormalBody range; got " +
-                                  std::to_string(entry.ranges.size()) +
-                                  " range(s)",
-                              entry.ea, std::nullopt, std::nullopt));
-    }
-    const CodeRange& range = entry.ranges.front();
-    if (range.role != RangeRole::NormalBody) {
-        return fail(diagnostic,
-                    make_diag(kDiagCodeLayoutMismatch, form,
-                              "direct call codegen requires the single range to "
-                              "be NormalBody",
-                              entry.ea, std::nullopt, std::nullopt));
-    }
-    if (range.begin != entry.ea) {
-        return fail(diagnostic,
-                    make_diag(kDiagCodeLayoutMismatch, form,
-                              "direct call codegen requires range.begin == "
-                              "entry.ea; range.begin=" +
-                                  detail::format_ea(range.begin) +
-                                  " entry.ea=" + detail::format_ea(entry.ea),
-                              entry.ea, std::nullopt, std::nullopt));
-    }
-    if (range.end < range.begin) {
-        return fail(diagnostic,
-                    make_diag(kDiagCodeLayoutMismatch, form,
-                              "direct call codegen requires range.end >= "
-                              "range.begin; begin=" +
-                                  detail::format_ea(range.begin) +
-                                  " end=" + detail::format_ea(range.end),
-                              entry.ea, std::nullopt, std::nullopt));
-    }
-    const u64 expected_end = static_cast<u64>(entry.ea) +
-                             static_cast<u64>(code.size());
-    if (static_cast<u64>(range.end) != expected_end) {
-        return fail(diagnostic,
-                    make_diag(kDiagCodeLayoutMismatch, form,
-                              "direct call codegen requires range.end == "
-                              "entry.ea + code.size(); range.end=" +
-                                  detail::format_ea(range.end) +
-                                  " entry.ea + code.size()=" +
-                                  std::to_string(expected_end) +
-                                  " (code.size()=" +
-                                  std::to_string(code.size()) + ")",
-                              entry.ea, std::nullopt, std::nullopt));
+    // Legacy degenerate path: empty code with one zero-length NormalBody range
+    // at entry.ea used to reach analyze_function and fail there with
+    // gen.decode_error. Keep that behavior by letting analyze_function decide.
+    const bool legacy_empty_zero_range =
+        code.empty() && entry.ranges.size() == 1 &&
+        entry.ranges.front().role == RangeRole::NormalBody &&
+        entry.ranges.front().begin == entry.ea &&
+        entry.ranges.front().end == entry.ea;
+    if (!legacy_empty_zero_range) {
+        std::string range_reason;
+        if (!validate_normal_ranges(code, entry.ea, entry.ranges,
+                                    &range_reason)) {
+            return fail(diagnostic,
+                        make_diag(kDiagCodeLayoutMismatch, form,
+                                  std::move(range_reason), entry.ea,
+                                  std::nullopt, std::nullopt));
+        }
     }
     if (code_base != entry.ea) {
         return fail(diagnostic,
@@ -388,7 +357,11 @@ bool generate_direct_call_function(
     (void)caller_arg_bytes;
 
     FunctionAnalysis analysis;
-    if (!analyze_function(code, entry.ea, &analysis, diagnostic)) {
+    if (!analyze_function(
+            code, entry.ea,
+            std::span<const CodeRange>(entry.ranges.data(),
+                                       entry.ranges.size()),
+            &analysis, diagnostic)) {
         return false;
     }
 
