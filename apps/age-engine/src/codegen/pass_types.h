@@ -62,6 +62,8 @@ struct AnalysisIdentity {
     AnalysisId id = AnalysisId::None;
     UnitId unit;
     friend bool operator==(const AnalysisIdentity&, const AnalysisIdentity&) = default;
+    // M1a-2: ordered identity key for the typed AnalysisStore.
+    friend auto operator<=>(const AnalysisIdentity&, const AnalysisIdentity&) = default;
 };
 
 enum class InputKind : u8 {

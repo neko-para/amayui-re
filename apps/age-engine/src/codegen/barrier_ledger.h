@@ -8,14 +8,24 @@
 #pragma once
 
 #include <compare>
+#include <cstddef>
+#include <map>
 #include <optional>
+#include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "codegen/action_ir.h"
 #include "codegen/pass_types.h"
 
 namespace age::engine::codegen {
+
+// Forward declarations: barrier_ledger.h must not include pass_pipeline.h
+// (that header includes this one) and the M1a-2 domain enumeration only needs
+// the FunctionAnalysis type in barrier_ledger.cpp.
+struct FunctionAnalysis;
+struct PassReport;
 
 struct ItemKey {
     BarrierId barrier = BarrierId::None;
@@ -138,6 +148,152 @@ struct CoverageItem {
     UnaccountedReason reason = UnaccountedReason::None;
     Owner owner = Owner::Unknown;
     friend bool operator==(const CoverageItem&, const CoverageItem&) = default;
+};
+
+// ---------------------------------------------------------------------------
+// M1a-2 ledger state/query/D15/policy types (design §7).
+// ---------------------------------------------------------------------------
+
+struct CoverageLedgerEntry {
+    BarrierId barrier = BarrierId::None;
+    ItemId item;
+    guest_ea function_ea = 0;
+    ItemKind kind = ItemKind::Other;
+    std::vector<SourceRef> sources;
+    CoverageDisposition disposition = CoverageDisposition::Unaccounted;
+    PassId disposer;
+    std::vector<action::NodeId> outputs;
+    std::optional<DropId> drop;
+    // Retained for LedgerQuery::drop_lifetime/summary (the DropId key does not
+    // carry the lifetime).
+    std::optional<DropLifetime> drop_lifetime;
+    std::optional<KnownGap> known_gap;
+    std::optional<BarrierId> forward_to;
+    bool terminal_legal = false;
+    UnaccountedReason reason = UnaccountedReason::None;
+    Owner owner = Owner::Unknown;
+};
+
+struct BarrierSummary {
+    BarrierId barrier = BarrierId::None;
+    BarrierStatus status = BarrierStatus::NotReached;
+    BarrierDomainMode domain_mode = BarrierDomainMode::NotEnumerated;
+    std::size_t input_items = 0;
+    std::size_t transformed = 0;
+    std::size_t preserved = 0;
+    std::size_t explicit_drops = 0;
+    std::size_t temporary_drops = 0;
+    std::size_t permanent_drops = 0;
+    std::size_t known_gaps = 0;
+    std::size_t unaccounted = 0;
+    std::size_t covered = 0;   // transformed + preserved + explicit_drops
+    std::size_t accounted = 0; // covered + known_gaps; Unaccounted excluded
+};
+
+enum class GenerationOutcome : u8 {
+    Generated,
+    GeneratedWithKnownGapFallback,
+    Failed,
+};
+
+struct KnownGapFallbackMarker {
+    GenerationOutcome outcome = GenerationOutcome::GeneratedWithKnownGapFallback;
+    std::vector<GapId> known_gap_ids;
+    ProductBehavior product_behavior = ProductBehavior::FailClosed;
+    GapFallback fallback = GapFallback::FailClosed;  // must equal product_behavior
+};
+
+// D15 pure policy functions (M1a data/policy layer only; not wired to product).
+GenerationOutcome outcome_for_fallback(GapFallback fallback);
+bool is_clean_success(GenerationOutcome outcome);
+bool validate_known_gap_policy(const KnownGap& gap, std::string* reason);
+
+// Canonical value-key constructors (not traversal ordinals).
+GapId make_gap_id(const GapKey& key);
+DropId make_drop_id(const DropKey& key);
+
+struct InputDomain {
+    BarrierId barrier = BarrierId::None;
+    InputDomainId id = InputDomainId::None;
+    BarrierDomainMode mode = BarrierDomainMode::NotEnumerated;
+    std::vector<ItemId> items;  // canonical sort, no duplicates
+};
+
+struct LedgerQuery {
+    std::optional<BarrierId> barrier;
+    std::optional<PassId> pass;
+    std::optional<ItemId> item;
+    std::optional<CoverageDisposition> disposition;
+    std::optional<DropReason> drop_reason;
+    std::optional<GapReason> gap_reason;
+    std::optional<UnaccountedReason> unaccounted_reason;
+    std::optional<Owner> owner;
+    std::optional<std::string> target_slice;
+    std::optional<ProductBehavior> product_behavior;
+    std::optional<DropLifetime> drop_lifetime;
+};
+
+// Root-level frontend observation owner API (not a pass, not a PassReport).
+struct RootFrontendObservation {
+    guest_ea root_ea = 0;
+    bool analysis_failed = false;  // from the real product analyze_function result
+    Revision input_revision = 0;   // M1a failed root has no Machine snapshot => 0
+};
+
+struct RootDiagnosticBatch {
+    BarrierId barrier = BarrierId::B1_FunctionToMachine;
+    InputDomainId domain_id = InputDomainId::B1_FrontendAnalyzeFailedRoots;
+    BarrierDomainMode mode = BarrierDomainMode::RootDiagnosticOnly;
+    std::vector<RootFrontendObservation> observations;  // all observed roots
+    std::vector<KnownGap> gaps;  // exactly one per analysis_failed root
+};
+
+// Build the canonical root batch: only analysis_failed observations produce
+// gaps / domain items; successful roots never enter the B1 root domain.
+RootDiagnosticBatch make_frontend_inventory_batch(
+    std::span<const RootFrontendObservation> observations);
+
+// B2 declared machine-instruction domain for one analyzed function, in
+// CFG-block -> instruction order.
+std::vector<ItemId> enumerate_b2_machine_domain(
+    const FunctionAnalysis& analysis);
+
+class BarrierLedger {
+public:
+    // Owner/manager API: declare/merge an input domain. Items must be unique
+    // and must not overlap already-declared items/entries for the barrier.
+    // M1a instantiates only B1 (RootDiagnosticOnly) and B2 (Full).
+    bool declare_domain(const InputDomain& domain,
+                        std::vector<PassDiagnostic>* diagnostics);
+
+    // Manager preflight (read-only, no ledger mutation) / no-fail append.
+    bool preflight_append(const PassReport& report, const InputDomain* domain,
+                          std::vector<PassDiagnostic>* diagnostics) const;
+    void append_preflighted(const PassReport& report,
+                            const InputDomain* domain);
+    bool append_committed_report(const PassReport& report,
+                                 const InputDomain* domain,
+                                 std::vector<PassDiagnostic>* diagnostics);
+
+    // Manager/owner-only explicit Unaccounted append (never exposed to passes).
+    bool append_manager_unaccounted(BarrierId barrier,
+                                    const std::vector<ItemId>& items,
+                                    UnaccountedReason reason,
+                                    std::vector<PassDiagnostic>* diagnostics);
+
+    // M1a-2 root owner API: atomic B1 root-diagnostic domain + KnownGap commit.
+    bool commit_root_diagnostic_batch(const RootDiagnosticBatch& batch,
+                                      std::vector<PassDiagnostic>* diagnostics);
+
+    std::vector<CoverageLedgerEntry> query(const LedgerQuery& query) const;
+    std::vector<KnownGap> known_gaps(const LedgerQuery& query = {}) const;
+    const std::vector<CoverageLedgerEntry>& entries(BarrierId barrier) const;
+    BarrierSummary summary(BarrierId barrier) const;
+
+private:
+    std::map<BarrierId, std::vector<CoverageLedgerEntry>> entries_;
+    std::map<std::pair<BarrierId, InputDomainId>, InputDomain> domains_;
+    std::vector<CoverageLedgerEntry> empty_entries_;
 };
 
 }  // namespace age::engine::codegen

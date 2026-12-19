@@ -188,6 +188,13 @@ target_link_libraries(age_engine_build
 add_library(age_engine_pass STATIC
     src/codegen/action_ir.cpp
     src/codegen/action_extract.cpp
+    src/codegen/action_analysis.cpp
+    src/codegen/analysis_store.cpp
+    src/codegen/module_data_ir.cpp
+    src/codegen/barrier_ledger.cpp
+    src/codegen/helper_catalog.cpp
+    src/codegen/pass_pipeline.cpp
+    src/codegen/m1a_observer.cpp
 )
 target_include_directories(age_engine_pass PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_pass
@@ -899,7 +906,7 @@ set_target_properties(age_engine_03_frameless_this_probe PROPERTIES
 add_executable(age_engine_03_coverage_probe
     tests/coverage_probe.cpp
 )
-target_link_libraries(age_engine_03_coverage_probe PRIVATE age_engine_gen)
+target_link_libraries(age_engine_03_coverage_probe PRIVATE age_engine_gen age_engine_pass)
 if(WIN32)
     target_link_libraries(age_engine_03_coverage_probe PRIVATE psapi)
 endif()
@@ -914,6 +921,44 @@ add_executable(age_engine_03_action_ir_probe
 )
 target_link_libraries(age_engine_03_action_ir_probe PRIVATE age_engine_pass)
 set_target_properties(age_engine_03_action_ir_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 03 M1a-2 pure synthetic probes (AnalysisStore/PassManager/A1/ledger/
+# ModuleData/HelperCatalog/observer + static source scan). No AGE asset read,
+# no product library link, no age_engine_build link.
+add_executable(age_engine_03_pass_data_probe
+    tests/pass_data_probe.cpp
+)
+target_link_libraries(age_engine_03_pass_data_probe PRIVATE age_engine_pass)
+set_target_properties(age_engine_03_pass_data_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+add_executable(age_engine_03_pass_ledger_probe
+    tests/pass_ledger_probe.cpp
+)
+target_link_libraries(age_engine_03_pass_ledger_probe PRIVATE age_engine_pass)
+set_target_properties(age_engine_03_pass_ledger_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+add_executable(age_engine_03_fallback_policy_probe
+    tests/fallback_policy_probe.cpp
+)
+target_link_libraries(age_engine_03_fallback_policy_probe PRIVATE age_engine_pass)
+set_target_properties(age_engine_03_fallback_policy_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+add_executable(age_engine_03_m1a_static_probe
+    tests/m1a_static_probe.cpp
+)
+target_link_libraries(age_engine_03_m1a_static_probe PRIVATE age_engine_pass)
+target_compile_definitions(age_engine_03_m1a_static_probe PRIVATE
+    AGE_ENGINE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+)
+set_target_properties(age_engine_03_m1a_static_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1134,6 +1179,12 @@ add_test(NAME age-engine-03-coverage-selftest COMMAND $<TARGET_FILE:age_engine_0
 # Module 03 M1a-1 Action IR / P1 MachineToAction (unconditional pure tier;
 # synthetic bytes only, no AGE asset, no real root/EA counts).
 add_test(NAME age-engine-03-action-ir COMMAND $<TARGET_FILE:age_engine_03_action_ir_probe>)
+# Module 03 M1a-2 pass/data/ledger/fallback/static probes (unconditional pure
+# tier; synthetic fixtures only, no AGE asset, no product/age_engine_build).
+add_test(NAME age-engine-03-pass-data COMMAND $<TARGET_FILE:age_engine_03_pass_data_probe>)
+add_test(NAME age-engine-03-pass-ledger COMMAND $<TARGET_FILE:age_engine_03_pass_ledger_probe>)
+add_test(NAME age-engine-03-fallback-policy COMMAND $<TARGET_FILE:age_engine_03_fallback_policy_probe>)
+add_test(NAME age-engine-03-m1a-static COMMAND $<TARGET_FILE:age_engine_03_m1a_static_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
 # hand-built manifests (unconditional pure tier).

@@ -1,0 +1,796 @@
+// Module 03 M1a-2 PassManager / PassView / AnalysisProvider
+// (design-03-m1a-action-ir §5.3/§5.4; M-2 preflight + no-fail commit).
+#include "codegen/pass_pipeline.h"
+
+#include <algorithm>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace age::engine::codegen {
+
+namespace {
+
+bool contains_ir(const std::vector<IrKind>& kinds, IrKind kind) {
+    return std::find(kinds.begin(), kinds.end(), kind) != kinds.end();
+}
+
+bool contains_analysis(const std::vector<AnalysisId>& ids, AnalysisId id) {
+    return std::find(ids.begin(), ids.end(), id) != ids.end();
+}
+
+bool contains_data(const std::vector<DataKind>& kinds, DataKind kind) {
+    return std::find(kinds.begin(), kinds.end(), kind) != kinds.end();
+}
+
+bool requires_kind(const std::vector<RequirementRef>& requirements, InputKind kind) {
+    for (const RequirementRef& requirement : requirements) {
+        if (requirement.kind == kind) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool contains_key(const std::vector<DependencyKey>& keys,
+                  const DependencyKey& key) {
+    return std::find(keys.begin(), keys.end(), key) != keys.end();
+}
+
+std::vector<InputDependency> canonical_deps(std::vector<InputDependency> deps) {
+    std::sort(deps.begin(), deps.end());
+    deps.erase(std::unique(deps.begin(), deps.end()), deps.end());
+    return deps;
+}
+
+InputVersions build_input_versions(const PipelineState& state) {
+    InputVersions versions;
+    if (state.machine != nullptr) {
+        versions.deps.push_back(
+            InputDependency{InputKind::Machine,
+                            UnitId{UnitKind::Function, 0,
+                                   state.machine->function_ea},
+                            state.machine_revision, PlanIdentity{}});
+    }
+    if (state.action != nullptr) {
+        versions.deps.push_back(
+            InputDependency{InputKind::Action,
+                            UnitId{UnitKind::Function, 0,
+                                   state.action->function_ea},
+                            state.action->revision, PlanIdentity{}});
+    }
+    if (state.module != nullptr) {
+        versions.deps.push_back(
+            InputDependency{InputKind::ModuleFacts,
+                            UnitId{UnitKind::Module, 0, 0},
+                            state.module->revision, PlanIdentity{}});
+        for (const ModuleDataObject& object : state.module->data) {
+            versions.deps.push_back(
+                InputDependency{InputKind::ModuleData,
+                                UnitId{UnitKind::DataObject, 0, object.id.value},
+                                object.revision, PlanIdentity{}});
+        }
+    }
+    if (state.plans != nullptr) {
+        for (const PlanIdentity& plan : state.plans->identities) {
+            versions.deps.push_back(
+                InputDependency{InputKind::Plan,
+                                UnitId{UnitKind::Plan, 0, plan.id}, plan.revision,
+                                plan});
+        }
+    }
+    if (state.helpers != nullptr) {
+        versions.deps.push_back(
+            InputDependency{InputKind::HelperCatalog,
+                            UnitId{UnitKind::HelperCatalog, 0, 0},
+                            state.helpers->version, PlanIdentity{}});
+    }
+    if (state.policy != nullptr) {
+        versions.deps.push_back(
+            InputDependency{InputKind::Policy,
+                            UnitId{UnitKind::Policy, 0,
+                                   static_cast<u64>(state.policy->id)},
+                            state.policy->revision, PlanIdentity{}});
+        versions.policy = state.policy->id;
+    } else {
+        versions.policy = PolicyId::None;
+    }
+    versions.deps = canonical_deps(std::move(versions.deps));
+    return versions;
+}
+
+UnitId analysis_unit(const PipelineState& state, Scope scope) {
+    if (scope == Scope::Module) {
+        return UnitId{UnitKind::Module, 0, 0};
+    }
+    return UnitId{UnitKind::Function, 0,
+                  state.machine != nullptr ? state.machine->function_ea : 0};
+}
+
+bool requirement_satisfied(const RequirementRef& requirement,
+                           const PipelineState& state,
+                           const std::set<IrKind>& available_ir) {
+    switch (requirement.kind) {
+        case InputKind::Machine:
+            return available_ir.count(IrKind::Machine) != 0;
+        case InputKind::Action:
+            return available_ir.count(IrKind::Action) != 0;
+        case InputKind::ModuleFacts:
+            return state.module != nullptr;
+        case InputKind::ModuleData:
+            return state.module != nullptr &&
+                   find_module_data(*state.module,
+                                    DataId{requirement.unit.id}) != nullptr;
+        case InputKind::Plan:
+            return state.plans != nullptr;
+        case InputKind::HelperCatalog:
+            return state.helpers != nullptr;
+        case InputKind::Policy:
+            return state.policy != nullptr &&
+                   (requirement.unit.id == 0 ||
+                    requirement.unit.id ==
+                        static_cast<u64>(state.policy->id));
+    }
+    return false;
+}
+
+}  // namespace
+
+bool AnalysisProvider::declared_analysis(AnalysisId id) const {
+    if (manifest_ == nullptr) {
+        return false;
+    }
+    return contains_analysis(manifest_->reads_analysis, id);
+}
+
+PassView::PassView(const PassManifest& manifest, ReadAudit* audit,
+                   const InputVersions& versions, const FunctionAnalysis* machine,
+                   const action::ActionProgram* action,
+                   const ModuleProgram* module, const PlanView* plans,
+                   const HelperCatalog* helpers, const PolicySnapshot* policy,
+                   AnalysisStore* store, UnitId unit)
+    : manifest_(&manifest),
+      audit_(audit),
+      versions_(&versions),
+      machine_(machine),
+      action_(action),
+      module_(module),
+      plans_(plans),
+      helpers_(helpers),
+      policy_(policy),
+      provider_(store, &versions, &manifest, unit, audit) {}
+
+bool PassView::record_undeclared(const char* what) const {
+    if (audit_ == nullptr) {
+        return false;
+    }
+    PassDiagnostic diagnostic;
+    diagnostic.code = "read.undeclared_ir";
+    diagnostic.form = "pass_read";
+    diagnostic.reason = std::string("pass read undeclared ") + what;
+    if (manifest_ != nullptr) {
+        diagnostic.pass = manifest_->id;
+    }
+    audit_->violations.push_back(std::move(diagnostic));
+    return false;
+}
+
+const FunctionAnalysis* PassView::machine() const {
+    if (manifest_ == nullptr || !contains_ir(manifest_->reads_ir, IrKind::Machine)) {
+        record_undeclared("Machine");
+        return nullptr;
+    }
+    return machine_;
+}
+
+const action::ActionProgram* PassView::action() const {
+    if (manifest_ == nullptr || !contains_ir(manifest_->reads_ir, IrKind::Action)) {
+        record_undeclared("Action");
+        return nullptr;
+    }
+    return action_;
+}
+
+const ModuleProgram* PassView::module() const {
+    if (manifest_ == nullptr || !contains_ir(manifest_->reads_ir, IrKind::Module)) {
+        record_undeclared("Module");
+        return nullptr;
+    }
+    return module_;
+}
+
+const PlanView* PassView::plans() const {
+    if (manifest_ == nullptr || !requires_kind(manifest_->requirements, InputKind::Plan)) {
+        record_undeclared("Plan");
+        return nullptr;
+    }
+    return plans_;
+}
+
+const HelperCatalog* PassView::helpers() const {
+    if (manifest_ == nullptr ||
+        !requires_kind(manifest_->requirements, InputKind::HelperCatalog)) {
+        record_undeclared("HelperCatalog");
+        return nullptr;
+    }
+    return helpers_;
+}
+
+const PolicySnapshot* PassView::policy() const {
+    if (manifest_ == nullptr ||
+        !requires_kind(manifest_->requirements, InputKind::Policy)) {
+        record_undeclared("Policy");
+        return nullptr;
+    }
+    return policy_;
+}
+
+PassManager::PassManager(PipelineInputs inputs) {
+    state_.machine = std::move(inputs.machine);
+    state_.machine_revision = inputs.machine_revision;
+    state_.module = inputs.module != nullptr
+                        ? std::move(inputs.module)
+                        : std::make_shared<const ModuleProgram>(ModuleProgram{});
+    state_.helpers = std::move(inputs.helpers);
+    state_.policy = std::move(inputs.policy);
+    state_.plans = inputs.plans != nullptr
+                       ? std::move(inputs.plans)
+                       : std::make_shared<const PlanView>(PlanView{});
+    state_.revision = inputs.initial_revision;
+    ledger_ = inputs.ledger != nullptr ? inputs.ledger : &owned_ledger_;
+}
+
+bool PassManager::add_pass(std::unique_ptr<Pass> pass) {
+    if (pass == nullptr) {
+        return false;
+    }
+    manifests_.push_back(pass->manifest());
+    passes_.push_back(std::move(pass));
+    return true;
+}
+
+bool PassManager::validate_pipeline(
+    std::vector<PassDiagnostic>* diagnostics) const {
+    std::vector<PassDiagnostic> diags;
+    auto add_diag = [&](const char* code, std::string reason,
+                        const PassId& pass) {
+        PassDiagnostic diagnostic;
+        diagnostic.code = code;
+        diagnostic.form = "pipeline";
+        diagnostic.reason = std::move(reason);
+        if (!pass.empty()) {
+            diagnostic.pass = pass;
+        }
+        diags.push_back(std::move(diagnostic));
+    };
+    std::set<PassId> seen_ids;
+    std::set<IrKind> available_ir;
+    if (state_.machine != nullptr) {
+        available_ir.insert(IrKind::Machine);
+    }
+    if (state_.action != nullptr) {
+        available_ir.insert(IrKind::Action);
+    }
+    if (state_.module != nullptr) {
+        available_ir.insert(IrKind::Module);
+    }
+    std::set<AnalysisId> available_analyses;
+    std::set<DataKind> available_data;
+    if (state_.module != nullptr) {
+        for (const ModuleDataObject& object : state_.module->data) {
+            available_data.insert(object.kind);
+        }
+    }
+    for (const PassManifest& manifest : manifests_) {
+        if (manifest.id.empty()) {
+            add_diag("pipeline.id_empty", "pass id is empty", manifest.id);
+        }
+        if (!seen_ids.insert(manifest.id).second) {
+            add_diag("pipeline.duplicate_id", "duplicate pass id in pipeline",
+                     manifest.id);
+        }
+        if (manifest.coverage.barrier != manifest.barrier) {
+            add_diag("pipeline.coverage_barrier",
+                     "coverage.barrier differs from manifest.barrier",
+                     manifest.id);
+        }
+        if (manifest.barrier == BarrierId::None) {
+            if (!manifest.coverage.input_domains.empty()) {
+                add_diag("pipeline.coverage_domain",
+                         "barrier None cannot declare an input domain",
+                         manifest.id);
+            }
+        } else if (manifest.coverage.input_domains.empty()) {
+            add_diag("pipeline.coverage_domain",
+                     "coverage barrier requires an input domain", manifest.id);
+        }
+        for (const AnalysisId id : manifest.produces_analysis) {
+            if (id == AnalysisId::None) {
+                add_diag("pipeline.produces_none",
+                         "produces_analysis contains AnalysisId::None",
+                         manifest.id);
+            }
+        }
+        for (const IrKind kind : manifest.reads_ir) {
+            if (available_ir.count(kind) == 0) {
+                add_diag("pipeline.reads_ir_unavailable",
+                         "reads_ir input is not provided by the pipeline",
+                         manifest.id);
+            }
+        }
+        for (const IrKind kind : manifest.writes_ir) {
+            available_ir.insert(kind);
+        }
+        for (const AnalysisId id : manifest.reads_analysis) {
+            if (available_analyses.count(id) == 0) {
+                add_diag("pipeline.reads_analysis_unavailable",
+                         "reads_analysis is not produced by a predecessor",
+                         manifest.id);
+            }
+        }
+        for (const AnalysisId id : manifest.preserves) {
+            if (available_analyses.count(id) == 0) {
+                add_diag("pipeline.preserves_unavailable",
+                         "preserves refers to an analysis not produced by a "
+                         "predecessor",
+                         manifest.id);
+            }
+        }
+        for (const RequirementRef& requirement : manifest.requirements) {
+            if (!requirement_satisfied(requirement, state_, available_ir)) {
+                add_diag("pipeline.requirement_unavailable",
+                         "declared requirement is not provided by the pipeline",
+                         manifest.id);
+            }
+        }
+        for (const DataKind kind : manifest.reads_data) {
+            if (available_data.count(kind) == 0) {
+                add_diag("pipeline.reads_data_unavailable",
+                         "reads_data kind is not produced by a predecessor",
+                         manifest.id);
+            }
+        }
+        for (const DataKind kind : manifest.produces_data) {
+            available_data.insert(kind);
+        }
+        for (const AnalysisId id : manifest.produces_analysis) {
+            available_analyses.insert(id);
+        }
+    }
+    const bool ok = diags.empty();
+    if (diagnostics != nullptr) {
+        *diagnostics = std::move(diags);
+    }
+    return ok;
+}
+
+PassManagerResult PassManager::run() {
+    PassManagerResult manager_result;
+    manager_result.revision = state_.revision;
+    manager_result.action = state_.action;
+    manager_result.module = state_.module;
+    std::vector<PassDiagnostic> pipeline_diagnostics;
+    if (!validate_pipeline(&pipeline_diagnostics)) {
+        manager_result.ok = false;
+        manager_result.diagnostics = std::move(pipeline_diagnostics);
+        return manager_result;
+    }
+
+    for (std::size_t index = 0; index < passes_.size(); ++index) {
+        const PassManifest& manifest = manifests_[index];
+        const InputVersions versions = build_input_versions(state_);
+        ReadAudit audit;
+        const UnitId scope_unit = analysis_unit(state_, manifest.scope);
+        PassView view(manifest, &audit, versions, state_.machine.get(),
+                      state_.action.get(), state_.module.get(),
+                      state_.plans.get(), state_.helpers.get(),
+                      state_.policy.get(), &store_, scope_unit);
+        PassResult result = passes_[index]->run(view);
+
+        PassExecution execution;
+        execution.pass = manifest.id;
+        execution.report.manifest = manifest;
+        execution.report.rule_hits = result.rule_hits;
+        execution.report.produced = result.produced;
+        execution.report.drop_decisions = result.drop_decisions;
+        execution.report.known_gaps = result.known_gaps;
+        execution.report.coverage_items = result.coverage_items;
+        execution.report.diagnostics = result.diagnostics;
+        execution.report.analysis_reads = audit.analysis_reads;
+        for (const DataDelta& delta : result.data_deltas) {
+            if (delta.kind == DataUpdateKind::Insert) {
+                execution.report.created_data.push_back(delta.id);
+            } else {
+                execution.report.consumed_data.push_back(delta.id);
+            }
+        }
+
+        auto fail_execution =
+            [&](std::vector<PassDiagnostic> diagnostics) -> PassManagerResult {
+            execution.committed = false;
+            execution.report.ok = false;
+            execution.validation_diagnostics = diagnostics;
+            for (const PassDiagnostic& diagnostic : diagnostics) {
+                execution.report.diagnostics.push_back(diagnostic);
+            }
+            manager_result.ok = false;
+            manager_result.revision = state_.revision;
+            manager_result.action = state_.action;
+            manager_result.module = state_.module;
+            manager_result.executions.push_back(std::move(execution));
+            manager_result.diagnostics = std::move(diagnostics);
+            return manager_result;
+        };
+        auto make_diag = [&](const char* code, std::string reason) {
+            std::vector<PassDiagnostic> diagnostics;
+            PassDiagnostic diagnostic;
+            diagnostic.code = code;
+            diagnostic.form = "pass_commit";
+            diagnostic.reason = std::move(reason);
+            diagnostic.pass = manifest.id;
+            if (state_.machine != nullptr) {
+                diagnostic.function_ea = state_.machine->function_ea;
+            }
+            diagnostics.push_back(std::move(diagnostic));
+            return diagnostics;
+        };
+
+        if (!result.ok) {
+            execution.committed = false;
+            execution.report.ok = false;
+            for (const PassDiagnostic& violation : audit.violations) {
+                execution.report.diagnostics.push_back(violation);
+            }
+            execution.validation_diagnostics = audit.violations;
+            manager_result.ok = false;
+            manager_result.revision = state_.revision;
+            manager_result.action = state_.action;
+            manager_result.module = state_.module;
+            manager_result.diagnostics = result.diagnostics;
+            for (const PassDiagnostic& violation : audit.violations) {
+                manager_result.diagnostics.push_back(violation);
+            }
+            manager_result.executions.push_back(std::move(execution));
+            return manager_result;
+        }
+        if (!audit.ok()) {
+            return fail_execution(audit.violations);
+        }
+        if (result.changed && !result.next_action.has_value() &&
+            result.data_deltas.empty()) {
+            return fail_execution(make_diag(
+                "pm.changed_without_output",
+                "changed=true requires next_action or data_deltas"));
+        }
+        if (!result.changed &&
+            (result.next_action.has_value() || !result.data_deltas.empty())) {
+            return fail_execution(make_diag(
+                "pm.output_without_changed",
+                "next_action/data_deltas require changed=true"));
+        }
+
+        const bool action_changes = result.next_action.has_value();
+        const bool data_changes = !result.data_deltas.empty();
+        const Revision next_revision =
+            (action_changes || data_changes) ? state_.revision + 1
+                                             : state_.revision;
+        std::shared_ptr<const action::ActionProgram> committed_action;
+        if (action_changes) {
+            if (state_.machine == nullptr) {
+                return fail_execution(make_diag(
+                    "pm.action_without_machine",
+                    "next_action requires a Machine snapshot"));
+            }
+            action::ActionProgramValidation validation_error;
+            if (!action::validate_action_program(*result.next_action,
+                                                 &validation_error)) {
+                return fail_execution(make_diag(
+                    "pm.action_invalid",
+                    validation_error.code + ": " + validation_error.reason));
+            }
+            if (result.next_action->function_ea !=
+                state_.machine->function_ea) {
+                return fail_execution(make_diag(
+                    "pm.action_function_mismatch",
+                    "ActionProgram function_ea differs from Machine"));
+            }
+            result.next_action->revision = next_revision;
+            committed_action = std::make_shared<const action::ActionProgram>(
+                std::move(*result.next_action));
+        }
+
+        std::shared_ptr<const ModuleProgram> committed_module;
+        if (data_changes) {
+            const ModuleProgram base_module =
+                state_.module != nullptr ? *state_.module : ModuleProgram{};
+            ModuleProgram new_module;
+            std::vector<PassDiagnostic> data_diagnostics;
+            if (!apply_data_deltas(base_module, result.data_deltas,
+                                   manifest.id, next_revision, &new_module,
+                                   &data_diagnostics)) {
+                return fail_execution(std::move(data_diagnostics));
+            }
+            committed_module = std::make_shared<const ModuleProgram>(
+                std::move(new_module));
+        }
+
+        PipelineState post = state_;
+        if (committed_action != nullptr) {
+            post.action = committed_action;
+        }
+        if (committed_module != nullptr) {
+            post.module = committed_module;
+        }
+        const InputVersions post_versions = build_input_versions(post);
+
+        std::vector<DependencyKey> invalidation;
+        if (action_changes) {
+            invalidation.push_back(DependencyKey{
+                InputKind::Action,
+                UnitId{UnitKind::Function, 0, state_.machine->function_ea},
+                PlanKind::None, 0});
+        }
+        if (data_changes) {
+            for (const DataDelta& delta : result.data_deltas) {
+                invalidation.push_back(DependencyKey{
+                    InputKind::ModuleData,
+                    UnitId{UnitKind::DataObject, 0, delta.id.value},
+                    PlanKind::None, 0});
+            }
+            invalidation.push_back(DependencyKey{
+                InputKind::ModuleFacts, UnitId{UnitKind::Module, 0, 0},
+                PlanKind::None, 0});
+        }
+        std::sort(invalidation.begin(), invalidation.end());
+        invalidation.erase(
+            std::unique(invalidation.begin(), invalidation.end()),
+            invalidation.end());
+
+        for (const AnalysisId id : result.preserved) {
+            if (!contains_analysis(manifest.preserves, id)) {
+                return fail_execution(make_diag(
+                    "pm.preserved_undeclared",
+                    "preserved analysis is not declared in manifest.preserves"));
+            }
+            CacheStamp stamp;
+            if (!store_.find_entry_stamp(AnalysisIdentity{id, scope_unit},
+                                         &stamp)) {
+                return fail_execution(make_diag(
+                    "pm.preserved_missing",
+                    "preserved analysis has no current store entry"));
+            }
+            bool stale = false;
+            for (const InputDependency& dep : stamp.deps) {
+                if (contains_key(invalidation, dependency_key(dep))) {
+                    stale = true;
+                    break;
+                }
+            }
+            if (stale) {
+                return fail_execution(make_diag(
+                    "pm.preserved_stale",
+                    "preserved analysis depends on an invalidated input key"));
+            }
+        }
+
+        std::set<AnalysisIdentity> published_identities;
+        for (const AnalysisSubmission& submission : result.published_analyses) {
+            if (!contains_analysis(manifest.produces_analysis,
+                                   submission.id.id)) {
+                return fail_execution(make_diag(
+                    "pm.published_undeclared",
+                    "published analysis is not declared in "
+                    "manifest.produces_analysis"));
+            }
+            if (submission.id.id == AnalysisId::None ||
+                !(submission.id.unit == scope_unit)) {
+                return fail_execution(make_diag(
+                    "pm.published_identity",
+                    "published analysis identity is not the pass scope unit"));
+            }
+            if (!submission.value.has_value() ||
+                !analysis_value_type_matches(submission.id.id,
+                                             submission.value.type())) {
+                return fail_execution(make_diag(
+                    "pm.published_type",
+                    "published analysis value type does not match AnalysisId"));
+            }
+            CacheStamp canonical = submission.stamp;
+            std::string error;
+            if (!canonicalize(&canonical, &error)) {
+                return fail_execution(
+                    make_diag("pm.published_stamp", std::move(error)));
+            }
+            if (canonical.policy != post_versions.policy) {
+                return fail_execution(make_diag(
+                    "pm.published_policy",
+                    "published stamp policy differs from current policy"));
+            }
+            for (const InputDependency& dep : canonical.deps) {
+                bool found = false;
+                for (const InputDependency& current : post_versions.deps) {
+                    if (dependency_key(dep) == dependency_key(current)) {
+                        found = (dep == current);
+                        break;
+                    }
+                }
+                if (!found) {
+                    return fail_execution(make_diag(
+                        "pm.published_stamp_mismatch",
+                        "published stamp dependency differs from the expected "
+                        "post-commit revisions"));
+                }
+            }
+            if (!published_identities.insert(submission.id).second) {
+                return fail_execution(make_diag(
+                    "pm.published_duplicate",
+                    "duplicate published analysis identity"));
+            }
+        }
+
+        AnalysisCommitPlan commit_plan;
+        commit_plan.invalidate = invalidation;
+        commit_plan.publish = result.published_analyses;
+        std::vector<PassDiagnostic> store_diagnostics;
+        if (!store_.preflight_commit(commit_plan, &store_diagnostics)) {
+            return fail_execution(std::move(store_diagnostics));
+        }
+
+        InputDomain built_domain;
+        const InputDomain* domain_ptr = nullptr;
+        if (manifest.barrier != BarrierId::None) {
+            if (manifest.coverage.input_domains.size() != 1) {
+                return fail_execution(make_diag(
+                    "pm.domain_missing",
+                    "pass must declare exactly one input domain"));
+            }
+            const InputDomainId domain_id =
+                manifest.coverage.input_domains.front();
+            if (domain_id ==
+                InputDomainId::B2_FunctionMachineInstructions) {
+                if (state_.machine == nullptr) {
+                    return fail_execution(make_diag(
+                        "pm.domain_machine_missing",
+                        "B2 domain requires a Machine snapshot"));
+                }
+                built_domain.barrier = BarrierId::B2_MachineToAction;
+                built_domain.id = domain_id;
+                built_domain.mode = BarrierDomainMode::Full;
+                built_domain.items =
+                    enumerate_b2_machine_domain(*state_.machine);
+                std::sort(built_domain.items.begin(), built_domain.items.end());
+                built_domain.items.erase(
+                    std::unique(built_domain.items.begin(),
+                                built_domain.items.end()),
+                    built_domain.items.end());
+                domain_ptr = &built_domain;
+            } else {
+                return fail_execution(make_diag(
+                    "pm.domain_unsupported",
+                    "M1a manager only enumerates the B2 machine-instruction "
+                    "input domain"));
+            }
+        }
+
+        const action::ActionProgram* effective_action =
+            committed_action != nullptr ? committed_action.get()
+                                        : state_.action.get();
+        if (!manifest.rule_order.empty()) {
+            for (const RuleHit& hit : result.rule_hits) {
+                if (std::find(manifest.rule_order.begin(),
+                              manifest.rule_order.end(),
+                              hit.rule) == manifest.rule_order.end()) {
+                    return fail_execution(make_diag(
+                        "pm.rule_unknown",
+                        "rule_hit names a rule outside manifest.rule_order"));
+                }
+            }
+        }
+        for (const action::NodeId produced : result.produced) {
+            if (committed_action == nullptr || produced.value == 0 ||
+                produced.value > committed_action->nodes.size() ||
+                committed_action->nodes[produced.value - 1].id != produced) {
+                return fail_execution(make_diag(
+                    "pm.produced_missing",
+                    "produced NodeId does not exist in the committed Action"));
+            }
+        }
+        for (const CoverageItem& item : result.coverage_items) {
+            if (item.disposition != CoverageDisposition::Transformed) {
+                continue;
+            }
+            if (effective_action == nullptr) {
+                return fail_execution(make_diag(
+                    "pm.coverage_output_without_action",
+                    "Transformed coverage output has no Action snapshot"));
+            }
+            for (const action::NodeId output : item.outputs) {
+                if (output.value == 0 ||
+                    output.value > effective_action->nodes.size() ||
+                    effective_action->nodes[output.value - 1].id != output) {
+                    return fail_execution(make_diag(
+                        "pm.coverage_output_missing",
+                        "Transformed coverage output NodeId does not exist in "
+                        "the Action snapshot"));
+                }
+                if (item.terminal_legal) {
+                    const action::ActionKind kind =
+                        effective_action->nodes[output.value - 1].kind;
+                    if (std::find(manifest.coverage.terminal_legal.begin(),
+                                  manifest.coverage.terminal_legal.end(),
+                                  kind) ==
+                        manifest.coverage.terminal_legal.end()) {
+                        return fail_execution(make_diag(
+                            "pm.terminal_illegal",
+                            "terminal_legal output kind is not in the "
+                            "manifest terminal_legal set"));
+                    }
+                }
+            }
+        }
+
+        // Manager-computed Unaccounted: declared-domain items without any pass
+        // disposition are staged into the failure report and fail the commit.
+        if (domain_ptr != nullptr) {
+            bool missing = false;
+            for (const ItemId& domain_item : built_domain.items) {
+                bool covered = false;
+                for (const CoverageItem& item : result.coverage_items) {
+                    if (item.item == domain_item) {
+                        covered = true;
+                        break;
+                    }
+                }
+                if (covered) {
+                    continue;
+                }
+                missing = true;
+                CoverageItem unaccounted;
+                unaccounted.barrier = built_domain.barrier;
+                unaccounted.item = domain_item;
+                unaccounted.kind = domain_item.kind;
+                unaccounted.disposition = CoverageDisposition::Unaccounted;
+                unaccounted.disposer.clear();
+                unaccounted.reason =
+                    UnaccountedReason::NoRuleForMachineForm;
+                execution.report.coverage_items.push_back(
+                    std::move(unaccounted));
+            }
+            if (missing) {
+                execution.report.ok = false;
+                return fail_execution(make_diag(
+                    "pm.coverage_missing",
+                    "pass left declared input items unaccounted"));
+            }
+        }
+
+        execution.report.ok = true;
+        std::vector<PassDiagnostic> ledger_diagnostics;
+        if (!ledger_->preflight_append(execution.report, domain_ptr,
+                                       &ledger_diagnostics)) {
+            return fail_execution(std::move(ledger_diagnostics));
+        }
+
+        // All preflights passed: no-fail commit.
+        store_.commit_preflighted(commit_plan);
+        if (committed_action != nullptr) {
+            state_.action = committed_action;
+        }
+        if (committed_module != nullptr) {
+            state_.module = committed_module;
+        }
+        state_.revision = next_revision;
+        ledger_->append_preflighted(execution.report, domain_ptr);
+        execution.committed = true;
+        execution.report.ok = true;
+        manager_result.executions.push_back(std::move(execution));
+    }
+    manager_result.ok = true;
+    manager_result.revision = state_.revision;
+    manager_result.action = state_.action;
+    manager_result.module = state_.module;
+    return manager_result;
+}
+
+}  // namespace age::engine::codegen

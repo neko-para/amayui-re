@@ -1,18 +1,22 @@
-// Module 03 pass-pipeline shared pass interfaces (design-03-m1a-action-ir §5.3/§5.4).
+// Module 03 pass-pipeline interfaces (design-03-m1a-action-ir §5.3/§5.4).
 //
-// M1a-1 provides only the pass-interface subset needed by the P1 adapter:
-// RuleHit/PassManifest/PassView/PassResult/Pass. The PassManager, ReadAudit,
-// AnalysisProvider, PassInput and the full PassResult/PassReport field sets are
-// appended by the M1a-2 slice; no manager/store/analysis/ledger state lives
-// here yet.
+// M1a-1 provided the P1 adapter subset; M1a-2 appends the full manifest,
+// read-audited PassView, AnalysisProvider, PassReport and the fixed-order
+// PassManager. Passes receive only a const PassView; the manager owns the
+// snapshots, AnalysisStore, revision and ledger. No global/static cache, no
+// product/emitter/out dependency.
 #pragma once
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
 
 #include "codegen/action_ir.h"
+#include "codegen/analysis_store.h"
 #include "codegen/barrier_ledger.h"
+#include "codegen/helper_catalog.h"
+#include "codegen/module_data_ir.h"
 #include "codegen/pass_types.h"
 #include "codegen/validator.h"
 
@@ -37,7 +41,8 @@ struct IterationSpec {
 struct CoverageObligation {
     InputDomainId domain = InputDomainId::None;
     std::vector<ItemKind> kinds;
-    friend bool operator==(const CoverageObligation&, const CoverageObligation&) = default;
+    friend bool operator==(const CoverageObligation&,
+                           const CoverageObligation&) = default;
 };
 
 struct PassCoverageContract {
@@ -49,7 +54,18 @@ struct PassCoverageContract {
     DropPolicy drop_policy = DropPolicy::ExplicitDecisionOnly;
     PreservePolicy preserve_policy = PreservePolicy::MustForward;
     std::vector<action::ActionKind> terminal_legal;
-    friend bool operator==(const PassCoverageContract&, const PassCoverageContract&) = default;
+    friend bool operator==(const PassCoverageContract&,
+                           const PassCoverageContract&) = default;
+};
+
+// Dependency declaration for inputs an accessor may read (Policy/HelperCatalog
+// /Plan/ModuleData...). M1a uses this for Policy in A1.
+struct RequirementRef {
+    InputKind kind = InputKind::Machine;
+    UnitId unit;
+    Revision revision = 0;
+    PlanIdentity plan;
+    friend bool operator==(const RequirementRef&, const RequirementRef&) = default;
 };
 
 struct PassManifest {
@@ -63,33 +79,160 @@ struct PassManifest {
     std::vector<IrKind> reads_ir;
     std::vector<IrKind> writes_ir;
     std::vector<AnalysisId> reads_analysis;
-    std::vector<AnalysisId> produces_analysis;
+    std::vector<AnalysisId> produces_analysis;  // H1: manager checks publications
+    std::vector<DataKind> reads_data;
+    std::vector<DataKind> produces_data;
+    std::vector<AnalysisId> preserves;
+    std::vector<AnalysisId> invalidates;
+    std::vector<RequirementRef> requirements;
     Owner owner = Owner::Unknown;
-    // M1a-2 appends reads_data/produces_data/preserves/invalidates/requires.
 };
 
-// Minimal M1a-1 view: the P1 adapter reads only the declared Machine snapshot.
-// The M1a-2 PassManager adds the declared-snapshot constructor, the other
-// read accessors and the ReadAudit violation path; no mutable access is
-// exposed here and a null machine() is always an explicit failure to the pass.
-class PassView {
+// Manager-owned audit of declared reads for one pass run.
+struct ReadAudit {
+    std::vector<PassDiagnostic> violations;
+    std::vector<AnalysisId> analysis_reads;
+    bool ok() const { return violations.empty(); }
+};
+
+// Read-only analysis provider exposed to passes through PassView. get<T>(id,
+// expected) requires the declared read, a canonical expected stamp matching
+// the manager's current InputVersions (revision/plan/policy), and an exact
+// store hit. Miss/mismatch => null (never a "latest entry" shortcut). It never
+// mutates the store, never computes lazily and never triggers an analyzer.
+class AnalysisProvider {
 public:
-    explicit PassView(const FunctionAnalysis* machine = nullptr) : machine_(machine) {}
-    const FunctionAnalysis* machine() const { return machine_; }
+    template <class T>
+    std::shared_ptr<const T> get(AnalysisId id,
+                                 const CacheStamp& expected) const {
+        if (audit_ != nullptr) {
+            audit_->analysis_reads.push_back(id);
+        }
+        if (!declared_analysis(id)) {
+            if (audit_ != nullptr) {
+                PassDiagnostic diagnostic;
+                diagnostic.code = "read.undeclared_analysis";
+                diagnostic.form = "pass_read";
+                diagnostic.reason = "pass read an analysis it did not declare";
+                diagnostic.pass = manifest_ != nullptr ? manifest_->id : PassId{};
+                audit_->violations.push_back(std::move(diagnostic));
+            }
+            return nullptr;
+        }
+        CacheStamp canonical = expected;
+        std::string error;
+        if (!canonicalize(&canonical, &error)) {
+            return nullptr;
+        }
+        if (current_ == nullptr || store_ == nullptr) {
+            return nullptr;
+        }
+        if (canonical.policy != current_->policy) {
+            return nullptr;
+        }
+        for (const InputDependency& dep : canonical.deps) {
+            bool found = false;
+            for (const InputDependency& cur : current_->deps) {
+                if (dependency_key(dep) == dependency_key(cur)) {
+                    found = (dep == cur);
+                    break;
+                }
+            }
+            if (!found) {
+                return nullptr;
+            }
+        }
+        return store_->get<T>(AnalysisIdentity{id, unit_}, canonical);
+    }
+
+    const InputVersions& versions() const { return *current_; }
 
 private:
-    const FunctionAnalysis* machine_ = nullptr;
+    friend class PassView;
+    friend class PassManager;
+    AnalysisProvider(AnalysisStore* store, const InputVersions* current,
+                     const PassManifest* manifest, UnitId unit,
+                     ReadAudit* audit)
+        : store_(store),
+          current_(current),
+          manifest_(manifest),
+          unit_(unit),
+          audit_(audit) {}
+
+    bool declared_analysis(AnalysisId id) const;
+
+    AnalysisStore* store_ = nullptr;
+    const InputVersions* current_ = nullptr;
+    const PassManifest* manifest_ = nullptr;
+    UnitId unit_;
+    ReadAudit* audit_ = nullptr;
 };
 
-// Minimal M1a-1 result shape. M1a-2 appends data_deltas/published_analyses/
-// drop_decisions/known_gaps/preserved/produced; P1 only uses these fields.
+// Read-only view over the manager's declared snapshots. Constructed only by
+// the PassManager; every accessor checks the pass manifest and records an
+// undeclared read as a ReadAudit violation (returning null). A pass must treat
+// null as an explicit failure, never as an empty success.
+class PassView {
+public:
+    const InputVersions& versions() const { return *versions_; }
+    const FunctionAnalysis* machine() const;
+    const action::ActionProgram* action() const;
+    const ModuleProgram* module() const;
+    const PlanView* plans() const;
+    const HelperCatalog* helpers() const;
+    const PolicySnapshot* policy() const;
+    const AnalysisProvider& analyses() const { return provider_; }
+
+private:
+    friend class PassManager;
+    PassView(const PassManifest& manifest, ReadAudit* audit,
+             const InputVersions& versions, const FunctionAnalysis* machine,
+             const action::ActionProgram* action, const ModuleProgram* module,
+             const PlanView* plans, const HelperCatalog* helpers,
+             const PolicySnapshot* policy, AnalysisStore* store, UnitId unit);
+    bool record_undeclared(const char* what) const;
+
+    const PassManifest* manifest_ = nullptr;
+    ReadAudit* audit_ = nullptr;
+    const InputVersions* versions_ = nullptr;
+    const FunctionAnalysis* machine_ = nullptr;
+    const action::ActionProgram* action_ = nullptr;
+    const ModuleProgram* module_ = nullptr;
+    const PlanView* plans_ = nullptr;
+    const HelperCatalog* helpers_ = nullptr;
+    const PolicySnapshot* policy_ = nullptr;
+    AnalysisProvider provider_;
+};
+
+// M1a PassResult (H8 minimal field subset).
 struct PassResult {
     bool ok = false;
     bool changed = false;
     std::optional<action::ActionProgram> next_action;
+    std::vector<DataDelta> data_deltas;
+    std::vector<AnalysisSubmission> published_analyses;
     std::vector<CoverageItem> coverage_items;
+    std::vector<DropDecision> drop_decisions;
+    std::vector<KnownGap> known_gaps;
     std::vector<RuleHit> rule_hits;
     std::vector<PassDiagnostic> diagnostics;
+    std::vector<AnalysisId> preserved;
+    std::vector<action::NodeId> produced;
+};
+
+// Manager-generated report for one pass run (committed or failed).
+struct PassReport {
+    PassManifest manifest;
+    bool ok = false;
+    std::vector<CoverageItem> coverage_items;
+    std::vector<DropDecision> drop_decisions;
+    std::vector<KnownGap> known_gaps;
+    std::vector<RuleHit> rule_hits;
+    std::vector<action::NodeId> produced;
+    std::vector<DataId> created_data;
+    std::vector<DataId> consumed_data;
+    std::vector<PassDiagnostic> diagnostics;
+    std::vector<AnalysisId> analysis_reads;  // audited actual reads
 };
 
 class Pass {
@@ -97,6 +240,67 @@ public:
     virtual PassManifest manifest() const = 0;
     virtual PassResult run(const PassView& view) = 0;
     virtual ~Pass() = default;
+};
+
+struct PipelineInputs {
+    std::shared_ptr<const FunctionAnalysis> machine;
+    Revision machine_revision = 0;
+    std::shared_ptr<const ModuleProgram> module;  // may be null/empty
+    std::shared_ptr<const HelperCatalog> helpers;
+    std::shared_ptr<const PolicySnapshot> policy;
+    std::shared_ptr<const PlanView> plans;  // may be null/empty
+    BarrierLedger* ledger = nullptr;        // borrowed; observer shares per run
+    Revision initial_revision = 0;
+};
+
+struct PipelineState {
+    std::shared_ptr<const FunctionAnalysis> machine;
+    Revision machine_revision = 0;
+    std::shared_ptr<const action::ActionProgram> action;
+    std::shared_ptr<const ModuleProgram> module;
+    std::shared_ptr<const HelperCatalog> helpers;
+    std::shared_ptr<const PolicySnapshot> policy;
+    std::shared_ptr<const PlanView> plans;
+    Revision revision = 0;
+};
+
+struct PassExecution {
+    PassId pass;
+    bool committed = false;
+    PassReport report;
+    std::vector<PassDiagnostic> validation_diagnostics;
+};
+
+struct PassManagerResult {
+    bool ok = false;
+    Revision revision = 0;
+    std::vector<PassExecution> executions;
+    std::vector<PassDiagnostic> diagnostics;
+    std::shared_ptr<const action::ActionProgram> action;
+    std::shared_ptr<const ModuleProgram> module;
+};
+
+// Fixed-order, single-threaded pass manager. Preflights every commit
+// (preserved/published/expected post versions/store/ledger) before any
+// state/store/ledger/revision mutation.
+class PassManager {
+public:
+    explicit PassManager(PipelineInputs inputs);
+    bool add_pass(std::unique_ptr<Pass> pass);
+    bool validate_pipeline(std::vector<PassDiagnostic>* diagnostics) const;
+    PassManagerResult run();
+    const AnalysisStore& analyses() const { return store_; }
+    const BarrierLedger& ledger() const {
+        return ledger_ != nullptr ? *ledger_ : owned_ledger_;
+    }
+
+private:
+    std::vector<std::unique_ptr<Pass>> passes_;
+    std::vector<PassManifest> manifests_;
+    PipelineState state_;
+    AnalysisStore store_;
+    BarrierLedger owned_ledger_;
+    BarrierLedger* ledger_ = nullptr;
 };
 
 }  // namespace age::engine::codegen

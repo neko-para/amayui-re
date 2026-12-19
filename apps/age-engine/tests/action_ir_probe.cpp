@@ -8,6 +8,7 @@
 // absence of 8-bit IntOp, and the reserved AbiCall rejection.
 #include <cstdint>
 #include <cstdio>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string>
@@ -20,6 +21,7 @@
 #include "codegen/action_extract.h"
 #include "codegen/action_ir.h"
 #include "codegen/barrier_ledger.h"
+#include "codegen/helper_catalog.h"
 #include "codegen/ir.h"
 #include "codegen/insn_effects.h"
 #include "codegen/pass_pipeline.h"
@@ -297,32 +299,55 @@ bool check_common(const char* label, const FunctionAnalysis& analysis,
 
 bool check_pass_adapter(const char* label, const FunctionAnalysis& analysis,
                         const P1ExtractionResult& extraction) {
-    P1MachineToActionPass pass;
-    const PassManifest manifest = pass.manifest();
-    (void)manifest;
-    PassView view(&analysis);
-    const PassResult result = pass.run(view);
-    if (!result.ok || !result.changed || !result.next_action.has_value()) {
-        std::fprintf(stderr, "%s: P1 pass did not succeed\n", label);
+    // M1a-2: run P1 through the real PassManager (the public PassView
+    // constructor is manager-only; a raw view cannot bypass manifest reads).
+    using age::engine::codegen::PassManager;
+    using age::engine::codegen::PassManagerResult;
+    using age::engine::codegen::PipelineInputs;
+    std::shared_ptr<const FunctionAnalysis> machine(
+        &analysis, [](const FunctionAnalysis*) {});
+    PipelineInputs inputs;
+    inputs.machine = std::move(machine);
+    inputs.machine_revision = 0;
+    PassManager manager(std::move(inputs));
+    if (!manager.add_pass(std::make_unique<P1MachineToActionPass>())) {
+        std::fprintf(stderr, "%s: cannot add P1 pass\n", label);
         ++g_failures;
         return false;
     }
-    if (!(*result.next_action == extraction.program)) {
+    PassManagerResult run = manager.run();
+    if (!run.ok || run.executions.size() != 1 ||
+        !run.executions.front().committed || run.action == nullptr) {
+        std::fprintf(stderr, "%s: P1 pipeline did not succeed\n", label);
+        ++g_failures;
+        return false;
+    }
+    ActionProgram committed = *run.action;
+    committed.revision = 0;  // PassManager assigns the commit revision
+    if (!(committed == extraction.program)) {
         std::fprintf(stderr, "%s: P1 pass program differs from extraction\n",
                      label);
         ++g_failures;
         return false;
     }
-    if (result.coverage_items != extraction.coverage_items ||
-        result.rule_hits != extraction.rule_hits) {
+    if (run.executions.front().report.coverage_items !=
+            extraction.coverage_items ||
+        run.executions.front().report.rule_hits != extraction.rule_hits) {
         std::fprintf(stderr,
                      "%s: P1 pass coverage/rule_hits differ from extraction\n",
                      label);
         ++g_failures;
         return false;
     }
-    if (!result.diagnostics.empty() || !extraction.diagnostics.empty()) {
+    if (!run.executions.front().report.diagnostics.empty() ||
+        !extraction.diagnostics.empty()) {
         std::fprintf(stderr, "%s: success diagnostics must be empty\n", label);
+        ++g_failures;
+        return false;
+    }
+    if (run.revision != 1) {
+        std::fprintf(stderr, "%s: P1 commit must advance revision to 1\n",
+                     label);
         ++g_failures;
         return false;
     }
@@ -376,19 +401,22 @@ void check_manifest() {
           again.writes_ir == manifest.writes_ir);
 }
 
-void check_null_view() {
-    P1MachineToActionPass pass;
-    PassView view;
-    const PassResult result = pass.run(view);
+void check_missing_machine_pipeline() {
+    // M-2: PassView is manager-owned; a pass whose Machine input is absent
+    // fails pipeline validation before running and never commits.
+    using age::engine::codegen::PassManager;
+    using age::engine::codegen::PassManagerResult;
+    using age::engine::codegen::PipelineInputs;
+    PassManager manager(PipelineInputs{});
+    CHECK(manager.add_pass(std::make_unique<P1MachineToActionPass>()));
+    std::vector<age::engine::codegen::PassDiagnostic> diagnostics;
+    CHECK(!manager.validate_pipeline(&diagnostics));
+    CHECK(!diagnostics.empty());
+    PassManagerResult result = manager.run();
     CHECK(!result.ok);
-    CHECK(!result.changed);
-    CHECK(!result.next_action.has_value());
-    CHECK(result.coverage_items.empty());
-    CHECK(result.rule_hits.empty());
+    CHECK(result.executions.empty());
+    CHECK(result.action == nullptr);
     CHECK(!result.diagnostics.empty());
-    if (!result.diagnostics.empty()) {
-        CHECK(result.diagnostics[0].code == "p1.machine_missing");
-    }
 }
 
 // --- Fixtures --------------------------------------------------------------
@@ -1056,6 +1084,270 @@ void test_determinism_and_no_ea_special_case() {
     CHECK(first.program.function_ea != other.program.function_ea);
 }
 
+void test_m3_extra_forms() {
+    // M-3 (review-impl-03-m1a-1): 8-bit Load, memory-source cmp/test, sbb
+    // imm/mem subforms. Rule 17/19/20 already implement these; this fixture
+    // pins the characterization evidence.
+    {
+        const Bytes code = {
+            0x55, 0x8B, 0xEC,
+            0x8A, 0x45, 0xFC,        // mov al,[ebp-4]   (8-bit local Load)
+            0x8A, 0x43, 0x04,        // mov al,[ebx+4]   (8-bit general Load)
+            0x3B, 0x45, 0x08,        // cmp eax,[ebp+8]  (memory-source cmp)
+            0x85, 0x43, 0x04,        // test [ebx+4],eax (memory-destination test)
+            0x83, 0xD8, 0x01,        // sbb eax,1        (sbb imm)
+            0x1B, 0x45, 0x08,        // sbb eax,[ebp+8]  (sbb mem source)
+            0x5D, 0xC3,
+        };
+        const guest_ea base = 0x7000B000u;
+        FunctionAnalysis analysis;
+        if (!analyze_bytes(code, base, &analysis)) {
+            return;
+        }
+        const P1ExtractionResult result = extract_actions_m1a(analysis);
+        CHECK(check_common("m3_extra_forms", analysis, result));
+        if (!result.ok) {
+            return;
+        }
+        const ActionProgram& p = result.program;
+        CHECK(kind_at(p, base + 3, ActionKind::Load));
+        CHECK(kind_at(p, base + 6, ActionKind::Load));
+        const ActionNode* load_local = node_at(p, base + 3);
+        const ActionNode* load_general = node_at(p, base + 6);
+        CHECK(load_local != nullptr && load_general != nullptr);
+        if (load_local != nullptr) {
+            const auto& payload = std::get<LoadPayload>(load_local->payload);
+            CHECK(payload.dst_width_bits == 8);
+            CHECK(payload.mem.width_bits == 8);
+            CHECK(payload.mem.kind == MemoryKind::StackLocal);
+        }
+        if (load_general != nullptr) {
+            const auto& payload = std::get<LoadPayload>(load_general->payload);
+            CHECK(payload.dst_width_bits == 8);
+            CHECK(payload.mem.width_bits == 8);
+            CHECK(payload.mem.kind == MemoryKind::General);
+            CHECK(payload.mem.has_base && payload.mem.base == Gpr32::Ebx);
+        }
+        CHECK(kind_at(p, base + 9, ActionKind::Compare));
+        const ActionNode* cmp_mem = node_at(p, base + 9);
+        CHECK(cmp_mem != nullptr);
+        if (cmp_mem != nullptr) {
+            const auto& payload = std::get<ComparePayload>(cmp_mem->payload);
+            CHECK(payload.kind == age::engine::codegen::action::CompareKind::Cmp);
+            CHECK(payload.width_bits == 32);
+            CHECK(payload.rhs.kind ==
+                  age::engine::codegen::action::ValueKind::Memory);
+        }
+        // test with a memory operand has the memory as operand[0] (dst); F1
+        // accepts it as compare_only, and the frozen P1 boundary classifies
+        // memory-dst Cmp/Test as Opaque{UnsupportedMemoryAddressForm} (rule 23)
+        // while still keeping the memory/flags effects. Typed Compare memory
+        // sources are covered by `cmp eax,[ebp+8]` above and the 32/8
+        // reg/imm forms in test_alu_compare.
+        CHECK(opaque_at(p, base + 12,
+                        OpaqueReason::UnsupportedMemoryAddressForm));
+        const ActionNode* test_mem = node_at(p, base + 12);
+        CHECK(test_mem != nullptr);
+        if (test_mem != nullptr) {
+            CHECK(test_mem->effects.mems.size() == 1 &&
+                  test_mem->effects.mems[0].read &&
+                  !test_mem->effects.mems[0].write);
+            CHECK(test_mem->effects.flags_written != 0);
+        }
+        CHECK(kind_at(p, base + 15, ActionKind::IntOp));
+        CHECK(kind_at(p, base + 18, ActionKind::IntOp));
+        const ActionNode* sbb_imm = node_at(p, base + 15);
+        const ActionNode* sbb_mem = node_at(p, base + 18);
+        CHECK(sbb_imm != nullptr && sbb_mem != nullptr);
+        if (sbb_imm != nullptr) {
+            const auto& payload = std::get<IntOpPayload>(sbb_imm->payload);
+            CHECK(payload.op == IntOpKind::SubBorrow);
+            CHECK(payload.has_source);
+            CHECK(payload.source.kind ==
+                  age::engine::codegen::action::ValueKind::Immediate);
+        }
+        if (sbb_mem != nullptr) {
+            const auto& payload = std::get<IntOpPayload>(sbb_mem->payload);
+            CHECK(payload.op == IntOpKind::SubBorrow);
+            CHECK(payload.has_source);
+            CHECK(payload.source.kind ==
+                  age::engine::codegen::action::ValueKind::Memory);
+        }
+        CHECK(check_pass_adapter("m3_extra_forms", analysis, result));
+    }
+    // Typed memory-source Cmp forms with a general base (32-bit and 8-bit).
+    {
+        const Bytes code = {
+            0x55, 0x8B, 0xEC,
+            0x3B, 0x4B, 0x04,  // cmp ecx,[ebx+4]   (32-bit general memory source)
+            0x3A, 0x43, 0x04,  // cmp al,[ebx+4]    (8-bit general memory source)
+            0x5D, 0xC3,
+        };
+        const guest_ea base = 0x7000E000u;
+        FunctionAnalysis analysis;
+        if (analyze_bytes(code, base, &analysis)) {
+            const P1ExtractionResult result = extract_actions_m1a(analysis);
+            CHECK(check_common("m3_cmp_mem", analysis, result));
+            if (result.ok) {
+                CHECK(kind_at(result.program, base + 3, ActionKind::Compare));
+                CHECK(kind_at(result.program, base + 6, ActionKind::Compare));
+                const ActionNode* cmp32 = node_at(result.program, base + 3);
+                const ActionNode* cmp8 = node_at(result.program, base + 6);
+                CHECK(cmp32 != nullptr && cmp8 != nullptr);
+                if (cmp32 != nullptr) {
+                    const auto& payload =
+                        std::get<ComparePayload>(cmp32->payload);
+                    CHECK(payload.kind ==
+                          age::engine::codegen::action::CompareKind::Cmp);
+                    CHECK(payload.width_bits == 32);
+                    CHECK(payload.rhs.kind ==
+                          age::engine::codegen::action::ValueKind::Memory);
+                    CHECK(payload.rhs.mem.kind == MemoryKind::General);
+                }
+                if (cmp8 != nullptr) {
+                    const auto& payload =
+                        std::get<ComparePayload>(cmp8->payload);
+                    CHECK(payload.width_bits == 8);
+                    CHECK(payload.rhs.kind ==
+                          age::engine::codegen::action::ValueKind::Memory);
+                    CHECK(payload.rhs.mem.width_bits == 8);
+                }
+                CHECK(check_pass_adapter("m3_cmp_mem", analysis, result));
+            }
+        }
+    }
+    // Loop back-edge (jne to cmp) and multiple returns.
+    {
+        const Bytes loop = {
+            0x55, 0x8B, 0xEC,
+            0x39, 0xC8,        // cmp eax,ecx
+            0x75, 0xFC,        // jne -> cmp (back edge)
+            0x5D, 0xC3,
+        };
+        const guest_ea base = 0x7000C000u;
+        FunctionAnalysis analysis;
+        if (analyze_bytes(loop, base, &analysis)) {
+            const P1ExtractionResult result = extract_actions_m1a(analysis);
+            CHECK(check_common("loop_cfg", analysis, result));
+            if (result.ok) {
+                const ActionProgram& p = result.program;
+                CHECK(p.blocks.size() >= 2);
+                CHECK(kind_at(p, base + 5, ActionKind::Branch));
+                const ActionNode* branch = node_at(p, base + 5);
+                CHECK(branch != nullptr);
+                if (branch != nullptr) {
+                    const auto& payload = std::get<
+                        age::engine::codegen::action::BranchPayload>(
+                        branch->payload);
+                    CHECK(payload.target.value < p.blocks.size());
+                    if (payload.target.value < p.blocks.size()) {
+                        const auto& target_block = p.blocks[payload.target.value];
+                        CHECK(target_block.label_ea.has_value() &&
+                              *target_block.label_ea == base + 3);
+                        bool back_edge = false;
+                        for (const auto& successor : target_block.successors) {
+                            if (successor.value == payload.target.value) {
+                                back_edge = true;
+                            }
+                        }
+                        CHECK(back_edge);
+                    }
+                }
+                CHECK(check_pass_adapter("loop_cfg", analysis, result));
+            }
+        }
+    }
+    {
+        const Bytes multi_return = {
+            0x55, 0x8B, 0xEC,
+            0x39, 0xC8,        // cmp eax,ecx
+            0x74, 0x02,        // je -> second return
+            0x5D, 0xC3,        // pop ebp; ret (first return)
+            0x5D, 0xC3,        // pop ebp; ret (second return)
+        };
+        const guest_ea base = 0x7000D000u;
+        FunctionAnalysis analysis;
+        if (analyze_bytes(multi_return, base, &analysis)) {
+            const P1ExtractionResult result = extract_actions_m1a(analysis);
+            CHECK(check_common("multi_return_cfg", analysis, result));
+            if (result.ok) {
+                const ActionProgram& p = result.program;
+                CHECK(p.blocks.size() == 3);
+                int returns = 0;
+                for (const ActionNode& node : p.nodes) {
+                    if (node.kind == ActionKind::Return) {
+                        ++returns;
+                    }
+                }
+                CHECK(returns == 2);
+                CHECK(kind_at(p, base + 8, ActionKind::Return));
+                CHECK(kind_at(p, base + 10, ActionKind::Return));
+                CHECK(p.blocks.size() == 3 &&
+                      p.blocks[0].successors.size() == 2);
+                CHECK(check_pass_adapter("multi_return_cfg", analysis, result));
+            }
+        }
+    }
+}
+
+void test_terminal_set_abicall_reserved() {
+    // M-1/L-2 closure: AbiCall is reserved, never legal/accepted in M1a;
+    // legal actions accept; non-legal (Nop/AddressOf/...) reject.
+    const age::engine::codegen::HelperCatalog catalog =
+        age::engine::codegen::make_m1a_helper_catalog();
+    const age::engine::codegen::P7TerminalSet terminal =
+        age::engine::codegen::make_m1a_terminal_set();
+    ActionNode node;
+    node.id = NodeId{1};
+    node.kind = ActionKind::AbiCall;
+    node.sources.push_back(age::engine::codegen::SourceRef{0x401000u, 1});
+    CHECK(!terminal.is_legal_action(ActionKind::AbiCall));
+    CHECK(terminal.is_reserved_action(ActionKind::AbiCall));
+    CHECK(!terminal.accepts(node, catalog));
+    for (const ActionKind kind :
+         {ActionKind::Assign, ActionKind::Load, ActionKind::Store,
+          ActionKind::IntOp, ActionKind::Compare, ActionKind::Branch,
+          ActionKind::Jump, ActionKind::Return, ActionKind::CalleeSavedSave,
+          ActionKind::CalleeSavedRestore}) {
+        CHECK(terminal.is_legal_action(kind));
+        ActionNode legal = node;
+        legal.kind = kind;
+        CHECK(terminal.accepts(legal, catalog));
+    }
+    for (const ActionKind kind :
+         {ActionKind::AddressOf, ActionKind::FrameStructure,
+          ActionKind::CallArgPush, ActionKind::CallCleanup, ActionKind::Nop,
+          ActionKind::CallSite, ActionKind::Opaque}) {
+        CHECK(!terminal.is_legal_action(kind));
+        CHECK(!terminal.is_reserved_action(kind));
+        ActionNode non_legal = node;
+        non_legal.kind = kind;
+        CHECK(!terminal.accepts(non_legal, catalog));
+    }
+    ActionNode assign = node;
+    assign.kind = ActionKind::Assign;
+    age::engine::codegen::HelperCatalog drifted = catalog;
+    drifted.version = catalog.version + 1;
+    CHECK(!terminal.accepts(assign, drifted));
+    age::engine::codegen::action::Requirement helper_requirement;
+    helper_requirement.kind =
+        age::engine::codegen::action::Requirement::Kind::Helper;
+    helper_requirement.id =
+        static_cast<u32>(age::engine::codegen::HelperId::MemRd32);
+    helper_requirement.owner = age::engine::codegen::Owner::Module03;
+    ActionNode with_helper = assign;
+    with_helper.requirements.push_back(helper_requirement);
+    CHECK(terminal.accepts(with_helper, catalog));
+    age::engine::codegen::HelperCatalog unimplemented = catalog;
+    for (auto& capability : unimplemented.capabilities) {
+        if (capability.id == age::engine::codegen::HelperId::MemRd32) {
+            capability.implemented = false;
+        }
+    }
+    CHECK(!terminal.accepts(with_helper, unimplemented));
+    CHECK(terminal.version == age::engine::codegen::kM1aTerminalSetVersion);
+}
+
 void test_failure_atomicity_and_validation() {
     const Bytes code = {0x55, 0x8B, 0xEC, 0x89, 0xC8, 0x5D, 0xC3};
     const guest_ea base = 0x7000A000u;
@@ -1151,7 +1443,7 @@ void test_failure_atomicity_and_validation() {
 
 int main() {
     check_manifest();
-    check_null_view();
+    check_missing_machine_pipeline();
     test_basic_linear();
     test_alu_compare();
     test_opaque_forms();
@@ -1162,6 +1454,8 @@ int main() {
     test_eh_lea_fs0();
     test_ret_imm();
     test_determinism_and_no_ea_special_case();
+    test_m3_extra_forms();
+    test_terminal_set_abicall_reserved();
     test_failure_atomicity_and_validation();
     if (g_failures != 0) {
         std::fprintf(stderr, "action_ir_probe: %d/%d checks failed\n",

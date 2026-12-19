@@ -1,0 +1,54 @@
+// Module 03 M1a observer assembly (design-03-m1a-action-ir §2/§7.5).
+//
+// Test/coverage-only thin entry points: they assemble the real P1 -> A1
+// PassManager pipeline and the root diagnostic batch. They never call
+// generate_function, never write product results/diagnostics and never alter
+// the unique product path. No product file includes this header.
+#pragma once
+
+#include <memory>
+#include <span>
+#include <vector>
+
+#include "codegen/action_ir.h"
+#include "codegen/analysis_store.h"
+#include "codegen/barrier_ledger.h"
+#include "codegen/helper_catalog.h"
+#include "codegen/module_data_ir.h"
+#include "codegen/pass_pipeline.h"
+#include "codegen/pass_types.h"
+#include "codegen/validator.h"
+
+namespace age::engine::codegen {
+
+struct ObserveFunctionResult {
+    bool ok = false;
+    Revision revision = 0;
+    std::shared_ptr<const action::ActionProgram> action;
+    std::shared_ptr<const ModuleProgram> module;
+    std::vector<PassExecution> executions;
+    std::vector<PassDiagnostic> diagnostics;
+    AnalysisStore analyses;  // immutable-value snapshot of the run's store
+};
+
+// Runs P1.MachineToAction -> A1.ActionAnalyses through the real fixed-order
+// PassManager. The analysis shared_ptr is borrowed only for this synchronous
+// call. Defaults: M1a helper catalog, default policy snapshot, empty plan view
+// and empty module program. The B2 domain is declared from the Machine
+// snapshot; B2 entries are appended to ledger (or the manager's own ledger
+// when ledger == nullptr).
+ObserveFunctionResult observe_function_action(
+    std::shared_ptr<const FunctionAnalysis> analysis, Revision machine_revision,
+    BarrierLedger* ledger,
+    std::shared_ptr<const PolicySnapshot> policy = nullptr,
+    std::shared_ptr<const HelperCatalog> helpers = nullptr);
+
+// Root observer: builds the canonical B1 root-diagnostic batch from real
+// analyze_function results and commits it atomically. It is not a pass, does
+// not produce a PassReport, does not call an analyzer and does not enumerate
+// instructions. Successful roots never enter the B1 root domain.
+bool observe_frontend_root_observations(
+    std::span<const RootFrontendObservation> observations,
+    BarrierLedger* ledger, std::vector<PassDiagnostic>* diagnostics);
+
+}  // namespace age::engine::codegen

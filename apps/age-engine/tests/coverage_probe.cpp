@@ -73,6 +73,8 @@
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
 #include "codegen/analysis_projection.h"
+#include "codegen/barrier_ledger.h"
+#include "codegen/m1a_observer.h"
 #include "codegen/call_plan.h"
 #include "codegen/call_plan_resolver.h"
 #include "codegen/function_codegen.h"
@@ -980,6 +982,12 @@ RunStatus run_measurement(const loader::PeImage& image,
     }
     const std::size_t root_count = closure.roots.size();
 
+    // M1a test-only observation state (in-memory only; never part of the
+    // report/JSON/exit semantics). B2 entries aggregate across roots; B1 root
+    // observations are collected from real analyze_function results.
+    codegen::BarrierLedger m1a_ledger;
+    std::vector<codegen::RootFrontendObservation> m1a_root_observations;
+
     FunctionTable table;
     RootIssue issue;
     if (!table.add_module_image(
@@ -1117,9 +1125,31 @@ RunStatus run_measurement(const loader::PeImage& image,
             outcome.analysis_status = "failed";
             outcome.headline = "analyze_failed";
             outcome.failure = diag_failure("analysis", diagnostic);
+            m1a_root_observations.push_back(
+                codegen::RootFrontendObservation{slot.ea, true, 0});
             continue;
         }
         outcome.analysis_status = "ok";
+        m1a_root_observations.push_back(
+            codegen::RootFrontendObservation{slot.ea, false, 0});
+        {
+            // Test-only M1a observation: P1 -> A1 through the real
+            // PassManager. Never changes the product analysis/result.
+            std::shared_ptr<const FunctionAnalysis> borrowed(
+                &analysis, [](const FunctionAnalysis*) {});
+            const codegen::ObserveFunctionResult m1a_observed =
+                codegen::observe_function_action(borrowed, 0, &m1a_ledger);
+            if (!m1a_observed.ok) {
+                const char* code =
+                    m1a_observed.diagnostics.empty()
+                        ? "unknown"
+                        : m1a_observed.diagnostics.front().code.c_str();
+                std::fprintf(stderr,
+                             "coverage probe: M1a function observation failed "
+                             "(root %s): %s\n",
+                             hex_ea(slot.ea).c_str(), code);
+            }
+        }
 
         const AbiFacts facts = codegen::abi_facts_from_analysis(analysis);
         GuestAbi guest_abi;
@@ -1147,6 +1177,23 @@ RunStatus run_measurement(const loader::PeImage& image,
         outcome.abi_status = "ok";
         slot.retained_analysis =
             std::make_unique<FunctionAnalysis>(std::move(analysis));
+    }
+
+    // M1a root observation: only real analyze_function failures enter the B1
+    // root-diagnostic domain (owner API, not a pass / not a PassReport). An
+    // observer failure is diagnostic only and never changes the report/JSON or
+    // exit code.
+    {
+        std::vector<codegen::PassDiagnostic> m1a_diagnostics;
+        if (!codegen::observe_frontend_root_observations(
+                m1a_root_observations, &m1a_ledger, &m1a_diagnostics)) {
+            const char* code = m1a_diagnostics.empty()
+                                   ? "unknown"
+                                   : m1a_diagnostics.front().code.c_str();
+            std::fprintf(stderr,
+                         "coverage probe: M1a root observation failed: %s\n",
+                         code);
+        }
     }
 
     // ---- mid-entry diagnostic (all complete extents, before release)
@@ -3312,6 +3359,84 @@ void test_global_failures() {
     CHECK(fs::exists(nested_json));
 }
 
+void test_m1a_ledger_observations() {
+    // M1a pure synthetic ledger/observer checks (no AGE asset, no analyzer
+    // for the root batch, no aggregate count pins).
+    {
+        std::vector<codegen::RootFrontendObservation> observations = {
+            {0x60001000u, true, 0}, {0x60001100u, false, 0}};
+        const codegen::RootDiagnosticBatch batch =
+            codegen::make_frontend_inventory_batch(
+                std::span<const codegen::RootFrontendObservation>(
+                    observations.data(), observations.size()));
+        CHECK(batch.gaps.size() == 1);
+        codegen::BarrierLedger ledger;
+        std::vector<codegen::PassDiagnostic> diagnostics;
+        CHECK(ledger.commit_root_diagnostic_batch(batch, &diagnostics));
+        CHECK(ledger.known_gaps().size() == 1);
+        const codegen::BarrierSummary summary =
+            ledger.summary(codegen::BarrierId::B1_FunctionToMachine);
+        CHECK(summary.domain_mode ==
+              codegen::BarrierDomainMode::RootDiagnosticOnly);
+        CHECK(summary.known_gaps == 1);
+        CHECK(summary.covered == 0);
+        CHECK(summary.accounted == summary.covered + summary.known_gaps);
+        codegen::RootDiagnosticBatch bad = batch;
+        bad.gaps.clear();
+        codegen::BarrierLedger unchanged;
+        CHECK(!unchanged.commit_root_diagnostic_batch(bad, &diagnostics));
+        CHECK(unchanged.entries(codegen::BarrierId::B1_FunctionToMachine)
+                  .empty());
+        const codegen::RootDiagnosticBatch empty =
+            codegen::make_frontend_inventory_batch(
+                std::span<const codegen::RootFrontendObservation>{});
+        codegen::BarrierLedger empty_ledger;
+        CHECK(empty_ledger.commit_root_diagnostic_batch(empty, &diagnostics));
+        CHECK(empty_ledger.entries(codegen::BarrierId::B1_FunctionToMachine)
+                  .empty());
+    }
+    {
+        const std::vector<u8> bytes = {0x55, 0x8B, 0xEC, 0x66,
+                                       0x85, 0xC0, 0x5D, 0xC3};
+        const guest_ea fn = 0x60002000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        const bool analyzed = codegen::analyze_function(
+            std::span<const u8>(bytes.data(), bytes.size()), fn, &analysis,
+            &diagnostic);
+        CHECK(analyzed);
+        if (analyzed) {
+            codegen::BarrierLedger ledger;
+            std::shared_ptr<const FunctionAnalysis> borrowed(
+                &analysis, [](const FunctionAnalysis*) {});
+            const codegen::ObserveFunctionResult observed =
+                codegen::observe_function_action(borrowed, 0, &ledger);
+            CHECK(observed.ok);
+            const auto& entries =
+                ledger.entries(codegen::BarrierId::B2_MachineToAction);
+            CHECK(entries.size() == analysis.insns.size());
+            for (const auto& entry : entries) {
+                CHECK(entry.disposition ==
+                      codegen::CoverageDisposition::Transformed);
+                CHECK(entry.outputs.size() == 1);
+                CHECK(!entry.drop.has_value() &&
+                      !entry.known_gap.has_value());
+            }
+            const codegen::BarrierSummary summary =
+                ledger.summary(codegen::BarrierId::B2_MachineToAction);
+            CHECK(summary.domain_mode == codegen::BarrierDomainMode::Full);
+            CHECK(summary.covered == summary.transformed + summary.preserved +
+                                          summary.explicit_drops);
+            CHECK(summary.accounted == summary.covered + summary.known_gaps);
+            CHECK(summary.known_gaps == 0 && summary.unaccounted == 0);
+            CHECK(ledger.entries(codegen::BarrierId::B3_PrimitiveToComposite)
+                      .empty());
+            CHECK(ledger.entries(codegen::BarrierId::B5_ActionToOutput)
+                      .empty());
+        }
+    }
+}
+
 int run_selftest() {
     test_closure_parser();
     test_hull_rules();
@@ -3320,6 +3445,7 @@ int run_selftest() {
     test_harness_failures();
     test_generation_failure_atomicity();
     test_global_failures();
+    test_m1a_ledger_observations();
     std::printf("coverage probe selftest: checks=%d failures=%d\n", g_checks,
                 g_failures);
     return g_failures == 0 ? 0 : 3;

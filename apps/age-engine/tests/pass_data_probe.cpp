@@ -1,0 +1,1670 @@
+// Module 03 M1a-2 pass data/store/manager probe (pure synthetic tier).
+//
+// Synthetic bytes only, no AGE asset, no product generate_function call, no
+// aggregate/real-EA pins. Covers AnalysisStore invalidation/commit, the
+// PassManager/PassView read audit + preflight atomicity, A1 analyses, provider
+// stamps, the ModuleData seam and HelperCatalog dependency invalidation.
+#include <cstddef>
+#include <cstdint>
+#include <cstdio>
+#include <functional>
+#include <memory>
+#include <span>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "abi/abi_model.h"
+#include "age/contracts/diagnostic.h"
+#include "age/contracts/types.h"
+#include "codegen/action_analysis.h"
+#include "codegen/action_extract.h"
+#include "codegen/analysis_store.h"
+#include "codegen/barrier_ledger.h"
+#include "codegen/helper_catalog.h"
+#include "codegen/m1a_observer.h"
+#include "codegen/module_data_ir.h"
+#include "codegen/pass_pipeline.h"
+#include "codegen/pass_types.h"
+#include "codegen/validator.h"
+
+namespace {
+
+using age::engine::guest_ea;
+using age::engine::u32;
+using age::engine::u64;
+using age::engine::u8;
+using age::engine::Diagnostic;
+using age::engine::codegen::kFlagCf;
+using age::engine::codegen::kFlagOf;
+using age::engine::codegen::kFlagSf;
+using age::engine::codegen::kFlagZf;
+using age::engine::codegen::CacheStamp;
+using age::engine::codegen::ActionAvailabilityFacts;
+using age::engine::codegen::ActionEffectFacts;
+using age::engine::codegen::ActionFlagsLiveness;
+using age::engine::codegen::AnalysisCommitPlan;
+using age::engine::codegen::AnalysisId;
+using age::engine::codegen::AnalysisIdentity;
+using age::engine::codegen::AnalysisStore;
+using age::engine::codegen::AnalysisSubmission;
+using age::engine::codegen::BarrierId;
+using age::engine::codegen::BarrierLedger;
+using age::engine::codegen::BarrierStatus;
+using age::engine::codegen::BarrierSummary;
+using age::engine::codegen::DataDelta;
+using age::engine::codegen::DataId;
+using age::engine::codegen::DataKind;
+using age::engine::codegen::DataUpdateKind;
+using age::engine::codegen::DependencyKey;
+using age::engine::codegen::FlagsMask;
+using age::engine::codegen::FunctionAnalysis;
+using age::engine::codegen::HelperCatalog;
+using age::engine::codegen::InputDependency;
+using age::engine::codegen::InputKind;
+using age::engine::codegen::InputVersions;
+using age::engine::codegen::IrKind;
+using age::engine::codegen::ModuleDataObject;
+using age::engine::codegen::ModuleProgram;
+using age::engine::codegen::ObserveFunctionResult;
+using age::engine::codegen::Owner;
+using age::engine::codegen::Pass;
+using age::engine::codegen::PassDiagnostic;
+using age::engine::codegen::PassManifest;
+using age::engine::codegen::PassManager;
+using age::engine::codegen::PassManagerResult;
+using age::engine::codegen::PassReport;
+using age::engine::codegen::PassResult;
+using age::engine::codegen::PassView;
+using age::engine::codegen::PlanIdentity;
+using age::engine::codegen::PlanKind;
+using age::engine::codegen::PlanView;
+using age::engine::codegen::PolicyId;
+using age::engine::codegen::PolicySnapshot;
+using age::engine::codegen::PipelineInputs;
+using age::engine::codegen::Revision;
+using age::engine::codegen::PipelineState;
+using age::engine::codegen::Scope;
+using age::engine::codegen::UnitId;
+using age::engine::codegen::UnitKind;
+
+using Bytes = std::vector<u8>;
+
+int g_checks = 0;
+int g_failures = 0;
+
+#define CHECK(condition)                                                   \
+    do {                                                                   \
+        ++g_checks;                                                        \
+        if (!(condition)) {                                                \
+            std::fprintf(stderr, "FAIL line %d: %s\n", __LINE__,           \
+                         #condition);                                      \
+            ++g_failures;                                                  \
+        }                                                                  \
+    } while (false)
+
+std::span<const u8> bytes_span(const Bytes& bytes) {
+    return std::span<const u8>(bytes.data(), bytes.size());
+}
+
+bool analyze_bytes(const Bytes& bytes, guest_ea ea, FunctionAnalysis* out) {
+    Diagnostic diagnostic;
+    if (!age::engine::codegen::analyze_function(bytes_span(bytes), ea, out,
+                                                &diagnostic)) {
+        std::fprintf(stderr, "analyze failed: %s %s\n",
+                     diagnostic.code.c_str(), diagnostic.reason.c_str());
+        ++g_failures;
+        return false;
+    }
+    return true;
+}
+
+std::shared_ptr<const FunctionAnalysis> share(const FunctionAnalysis& analysis) {
+    return std::shared_ptr<const FunctionAnalysis>(
+        &analysis, [](const FunctionAnalysis*) {});
+}
+
+std::shared_ptr<const PolicySnapshot> default_policy(Revision revision = 0,
+                                                     FlagsMask flags =
+                                                         (kFlagCf | kFlagZf |
+                                                          kFlagSf | kFlagOf)) {
+    return std::make_shared<const PolicySnapshot>(
+        PolicySnapshot{PolicyId::M1aDefault, revision, flags});
+}
+
+PipelineInputs base_inputs(std::shared_ptr<const FunctionAnalysis> machine,
+                           std::shared_ptr<const PolicySnapshot> policy = {}) {
+    PipelineInputs inputs;
+    inputs.machine = std::move(machine);
+    inputs.policy =
+        policy != nullptr ? std::move(policy) : default_policy();
+    inputs.helpers =
+        std::make_shared<const HelperCatalog>(age::engine::codegen::make_m1a_helper_catalog());
+    inputs.plans = std::make_shared<const PlanView>(PlanView{});
+    return inputs;
+}
+
+UnitId function_unit(guest_ea ea) { return UnitId{UnitKind::Function, 0, ea}; }
+AnalysisIdentity identity(AnalysisId id, guest_ea ea) {
+    return AnalysisIdentity{id, function_unit(ea)};
+}
+
+InputDependency action_dep(guest_ea ea, Revision revision) {
+    return InputDependency{InputKind::Action, function_unit(ea), revision,
+                           PlanIdentity{}};
+}
+InputDependency machine_dep(guest_ea ea, Revision revision) {
+    return InputDependency{InputKind::Machine, function_unit(ea), revision,
+                           PlanIdentity{}};
+}
+InputDependency policy_dep(Revision revision) {
+    return InputDependency{
+        InputKind::Policy,
+        UnitId{UnitKind::Policy, 0, static_cast<u64>(PolicyId::M1aDefault)},
+        revision, PlanIdentity{}};
+}
+
+CacheStamp stamp_of(std::vector<InputDependency> deps, PolicyId policy) {
+    CacheStamp stamp;
+    stamp.deps = std::move(deps);
+    stamp.policy = policy;
+    std::string error;
+    CHECK(age::engine::codegen::canonicalize(&stamp, &error));
+    return stamp;
+}
+
+class LambdaPass final : public Pass {
+public:
+    using Fn = std::function<PassResult(const PassView&)>;
+    LambdaPass(PassManifest manifest, Fn fn)
+        : manifest_(std::move(manifest)), fn_(std::move(fn)) {}
+    PassManifest manifest() const override { return manifest_; }
+    PassResult run(const PassView& view) override { return fn_(view); }
+
+private:
+    PassManifest manifest_;
+    Fn fn_;
+};
+
+PassManifest manifest_of(const char* id) {
+    PassManifest manifest;
+    manifest.id = id;
+    manifest.owner = Owner::Module03;
+    return manifest;
+}
+
+bool has_diag(const std::vector<PassDiagnostic>& diagnostics,
+              const char* code) {
+    for (const PassDiagnostic& diagnostic : diagnostics) {
+        if (diagnostic.code == code) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void test_canonicalize_and_stamp() {
+    const guest_ea fn = 0x401000;
+    const InputDependency action = action_dep(fn, 3);
+    const InputDependency policy = policy_dep(2);
+    std::string error;
+    CacheStamp a;
+    a.deps = {action, policy};
+    a.policy = PolicyId::M1aDefault;
+    CacheStamp b;
+    b.deps = {policy, action};
+    b.policy = PolicyId::M1aDefault;
+    CHECK(age::engine::codegen::canonicalize(&a, &error));
+    CHECK(age::engine::codegen::canonicalize(&b, &error));
+    CHECK(a == b);
+    // Identical duplicate merges.
+    CacheStamp merged = a;
+    merged.deps.push_back(action);
+    CHECK(age::engine::codegen::canonicalize(&merged, &error));
+    CHECK(merged == a);
+    // Same key with a different revision is a conflict.
+    CacheStamp conflict;
+    conflict.deps = {action, action_dep(fn, 4)};
+    conflict.policy = PolicyId::M1aDefault;
+    CHECK(!age::engine::codegen::canonicalize(&conflict, &error));
+    // Policy dependency must match stamp.policy.
+    CacheStamp bad_policy;
+    bad_policy.deps = {policy};
+    bad_policy.policy = PolicyId::None;
+    CHECK(!age::engine::codegen::canonicalize(&bad_policy, &error));
+    CacheStamp wrong_id;
+    wrong_id.deps = {InputDependency{
+        InputKind::Policy,
+        UnitId{UnitKind::Policy, 0, 99}, 1, PlanIdentity{}}};
+    wrong_id.policy = PolicyId::M1aDefault;
+    CHECK(!age::engine::codegen::canonicalize(&wrong_id, &error));
+    // Bad unit shape.
+    CacheStamp bad_shape;
+    bad_shape.deps = {InputDependency{InputKind::Machine,
+                                      UnitId{UnitKind::Module, 0, 1}, 1,
+                                      PlanIdentity{}}};
+    bad_shape.policy = PolicyId::None;
+    CHECK(!age::engine::codegen::canonicalize(&bad_shape, &error));
+
+    InputVersions versions;
+    versions.deps = {action, policy};
+    versions.policy = PolicyId::M1aDefault;
+    CacheStamp stamp;
+    CHECK(age::engine::codegen::make_cache_stamp(
+        versions, {InputKind::Action, InputKind::Policy}, &stamp, &error));
+    CHECK(stamp.deps.size() == 2);
+    CHECK(stamp.policy == PolicyId::M1aDefault);
+    CacheStamp missing;
+    CHECK(!age::engine::codegen::make_cache_stamp(
+        versions, {InputKind::Action, InputKind::HelperCatalog}, &missing,
+        &error));
+
+    // DependencyKey ignores revision and plan revision.
+    CHECK(age::engine::codegen::dependency_key(action) ==
+          age::engine::codegen::dependency_key(action_dep(fn, 9)));
+    const InputDependency plan{
+        InputKind::Plan, UnitId{UnitKind::Plan, 0, 7}, 1,
+        PlanIdentity{PlanKind::FramePlan, 7, 1}};
+    InputDependency plan2 = plan;
+    plan2.revision = 2;
+    plan2.plan.revision = 2;
+    CHECK(age::engine::codegen::dependency_key(plan) ==
+          age::engine::codegen::dependency_key(plan2));
+}
+
+void test_store_invalidation_and_commit() {
+    AnalysisStore store;
+    const guest_ea fn = 0x401000;
+    const CacheStamp stamp = stamp_of({action_dep(fn, 1), policy_dep(1)},
+                                      PolicyId::M1aDefault);
+    auto value = std::make_shared<const ActionEffectFacts>(ActionEffectFacts{});
+    CHECK(store.publish<ActionEffectFacts>(
+        identity(AnalysisId::ActionEffectFacts, fn), stamp, value));
+    CHECK(store.size() == 1);
+    auto hit = store.get<ActionEffectFacts>(
+        identity(AnalysisId::ActionEffectFacts, fn), stamp);
+    CHECK(hit != nullptr && hit.get() == value.get());
+    // Dependency order does not affect the hit.
+    const CacheStamp reordered =
+        stamp_of({policy_dep(1), action_dep(fn, 1)}, PolicyId::M1aDefault);
+    CHECK(store.get<ActionEffectFacts>(
+              identity(AnalysisId::ActionEffectFacts, fn), reordered) !=
+          nullptr);
+    // Revision / policy changes miss.
+    CHECK(store.get<ActionEffectFacts>(
+              identity(AnalysisId::ActionEffectFacts, fn),
+              stamp_of({action_dep(fn, 2), policy_dep(1)},
+                       PolicyId::M1aDefault)) == nullptr);
+    CacheStamp policy_changed = stamp;
+    policy_changed.policy = PolicyId::None;
+    CHECK(store.get<ActionEffectFacts>(
+              identity(AnalysisId::ActionEffectFacts, fn),
+              policy_changed) == nullptr);
+    // Type mismatch and wrong identity type.
+    CHECK(!store.publish<ActionFlagsLiveness>(
+        identity(AnalysisId::ActionEffectFacts, fn), stamp,
+        std::make_shared<const ActionFlagsLiveness>(ActionFlagsLiveness{})));
+    CHECK(store.get<ActionFlagsLiveness>(
+              identity(AnalysisId::ActionFlagsLiveness, fn), stamp) == nullptr);
+    // get_or_compute hit does not re-compute; miss computes and publishes.
+    int calls = 0;
+    auto computed_hit = store.get_or_compute<ActionEffectFacts>(
+        identity(AnalysisId::ActionEffectFacts, fn), stamp,
+        [&]() {
+            ++calls;
+            return ActionEffectFacts{};
+        });
+    CHECK(calls == 0 && computed_hit.get() == value.get());
+    const CacheStamp newer = stamp_of(
+        {action_dep(fn, 5), policy_dep(1)}, PolicyId::M1aDefault);
+    auto computed_miss = store.get_or_compute<ActionEffectFacts>(
+        identity(AnalysisId::ActionEffectFacts, fn), newer,
+        [&]() {
+            ++calls;
+            return ActionEffectFacts{};
+        });
+    CHECK(calls == 1 && computed_miss != nullptr);
+    // Key invalidation ignores revision; old shared_ptr stays valid.
+    const DependencyKey action_key{InputKind::Action, function_unit(fn),
+                                   PlanKind::None, 0};
+    store.invalidate_dependents(action_key);
+    CHECK(store.size() == 0);
+    CHECK(computed_miss != nullptr);
+    // Invalidate-then-publish keeps the new entry (same key, new revision).
+    const CacheStamp post = stamp_of(
+        {action_dep(fn, 6), policy_dep(1)}, PolicyId::M1aDefault);
+    CHECK(store.publish<ActionEffectFacts>(
+        identity(AnalysisId::ActionEffectFacts, fn), post, value));
+    AnalysisCommitPlan plan;
+    plan.invalidate = {action_key};
+    AnalysisSubmission submission;
+    submission.id = identity(AnalysisId::ActionEffectFacts, fn);
+    submission.stamp = post;
+    submission.value = value;
+    plan.publish = {submission};
+    std::vector<PassDiagnostic> diagnostics;
+    CHECK(store.preflight_commit(plan, &diagnostics));
+    CHECK(store.size() == 1);
+    store.commit_preflighted(plan);
+    CHECK(store.get<ActionEffectFacts>(
+              identity(AnalysisId::ActionEffectFacts, fn), post) != nullptr);
+    // An unrelated dependency key is preserved.
+    const CacheStamp machine_only =
+        stamp_of({machine_dep(fn, 0)}, PolicyId::None);
+    auto liveness =
+        std::make_shared<const ActionFlagsLiveness>(ActionFlagsLiveness{});
+    CHECK(store.publish<ActionFlagsLiveness>(
+        identity(AnalysisId::ActionFlagsLiveness, fn), machine_only,
+        liveness));
+    store.invalidate_dependents(action_key);
+    CHECK(store.get<ActionFlagsLiveness>(
+              identity(AnalysisId::ActionFlagsLiveness, fn), machine_only) !=
+          nullptr);
+    store.invalidate_all();
+    CHECK(store.size() == 0);
+    // Duplicate publish identity / wrong-type submission rejected.
+    AnalysisCommitPlan duplicate_plan;
+    duplicate_plan.publish = {submission, submission};
+    CHECK(!store.preflight_commit(duplicate_plan, &diagnostics));
+    AnalysisSubmission wrong_type;
+    wrong_type.id = identity(AnalysisId::ActionEffectFacts, fn);
+    wrong_type.stamp = post;
+    wrong_type.value =
+        std::make_shared<const ActionFlagsLiveness>(ActionFlagsLiveness{});
+    AnalysisCommitPlan wrong_plan;
+    wrong_plan.publish = {wrong_type};
+    CHECK(!store.preflight_commit(wrong_plan, &diagnostics));
+    // Empty store/stamp boundaries.
+    AnalysisStore empty;
+    CacheStamp empty_stamp;
+    CHECK(empty.get<ActionEffectFacts>(
+              identity(AnalysisId::ActionEffectFacts, fn), empty_stamp) ==
+          nullptr);
+    CHECK(!empty.publish<ActionEffectFacts>(
+        identity(AnalysisId::ActionEffectFacts, fn), empty_stamp, nullptr));
+}
+
+void test_a1_pipeline_and_analyses() {
+    const Bytes code = {
+        0x55, 0x8B, 0xEC,
+        0x39, 0xC8,        // cmp eax,ecx
+        0x74, 0x02,        // je -> second return
+        0x5D, 0xC3,        // pop ebp; ret
+        0x5D, 0xC3,        // pop ebp; ret
+    };
+    const guest_ea fn = 0x70010000u;
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(code, fn, &analysis)) {
+        return;
+    }
+    BarrierLedger ledger;
+    ObserveFunctionResult observed = age::engine::codegen::observe_function_action(
+        share(analysis), 0, &ledger);
+    CHECK(observed.ok);
+    CHECK(observed.revision == 1);
+    CHECK(observed.action != nullptr && observed.action->revision == 1);
+    CHECK(observed.executions.size() == 2);
+    if (observed.executions.size() == 2) {
+        CHECK(observed.executions[0].pass == "P1.MachineToAction" &&
+              observed.executions[0].committed);
+        CHECK(observed.executions[1].pass == "A1.ActionAnalyses" &&
+              observed.executions[1].committed);
+        CHECK(observed.executions[0].report.coverage_items.size() ==
+              analysis.insns.size());
+    }
+    const UnitId unit = function_unit(fn);
+    const CacheStamp liveness_stamp =
+        stamp_of({action_dep(fn, 1), policy_dep(0)}, PolicyId::M1aDefault);
+    auto liveness = observed.analyses.get<ActionFlagsLiveness>(
+        AnalysisIdentity{AnalysisId::ActionFlagsLiveness, unit},
+        liveness_stamp);
+    CHECK(liveness != nullptr);
+    if (liveness != nullptr) {
+        CHECK(liveness->tracked == (kFlagCf | kFlagZf | kFlagSf | kFlagOf));
+        CHECK((liveness->materialized & kFlagZf) != 0);
+        CHECK(!liveness->has_unknown_barrier);
+        CHECK(liveness->blocks.size() == observed.action->blocks.size());
+        CHECK(liveness->live_after_by_node.size() ==
+              observed.action->nodes.size());
+    }
+    const CacheStamp availability_stamp = stamp_of(
+        {machine_dep(fn, 0), action_dep(fn, 1), policy_dep(0)},
+        PolicyId::M1aDefault);
+    auto availability = observed.analyses.get<ActionAvailabilityFacts>(
+        AnalysisIdentity{AnalysisId::ActionAvailability, unit},
+        availability_stamp);
+    CHECK(availability != nullptr);
+    if (availability != nullptr) {
+        CHECK(!availability->entry_abi_allowance_applied);
+        CHECK(availability->function_ea == fn);
+        CHECK(availability->nodes.size() == observed.action->nodes.size());
+    }
+    auto effects = observed.analyses.get<ActionEffectFacts>(
+        AnalysisIdentity{AnalysisId::ActionEffectFacts, unit}, liveness_stamp);
+    CHECK(effects != nullptr);
+
+    // B2 ledger: one Transformed per instruction, Opaque counted once.
+    const auto& entries =
+        ledger.entries(BarrierId::B2_MachineToAction);
+    CHECK(entries.size() == analysis.insns.size());
+    for (const auto& entry : entries) {
+        CHECK(entry.disposition ==
+              age::engine::codegen::CoverageDisposition::Transformed);
+        CHECK(entry.outputs.size() == 1);
+        CHECK(!entry.known_gap.has_value());
+        CHECK(!entry.drop.has_value());
+    }
+    const BarrierSummary summary =
+        ledger.summary(BarrierId::B2_MachineToAction);
+    CHECK(summary.status == BarrierStatus::Computed);
+    CHECK(summary.domain_mode == age::engine::codegen::BarrierDomainMode::Full);
+    CHECK(summary.known_gaps == 0 && summary.unaccounted == 0);
+    CHECK(summary.input_items == entries.size());
+    CHECK(summary.covered ==
+          summary.transformed + summary.preserved + summary.explicit_drops);
+    CHECK(summary.accounted == summary.covered + summary.known_gaps);
+    // B0 is never fabricated.
+    CHECK(ledger.entries(BarrierId::B0_InstructionToFunction).empty());
+    const BarrierSummary b0 =
+        ledger.summary(BarrierId::B0_InstructionToFunction);
+    CHECK(b0.status == BarrierStatus::NotReached);
+    CHECK(b0.domain_mode ==
+          age::engine::codegen::BarrierDomainMode::NotEnumerated);
+    CHECK(b0.input_items == 0);
+
+    // Policy revision changes: old stamp does not hit; new run publishes a new
+    // revision; changed tracked flags change the liveness result.
+    auto policy_rev1 =
+        default_policy(1, kFlagCf | kFlagZf | kFlagSf | kFlagOf);
+    auto policy_zf = default_policy(1, kFlagZf);
+    BarrierLedger ledger2;
+    ObserveFunctionResult observed2 =
+        age::engine::codegen::observe_function_action(share(analysis), 0,
+                                                      &ledger2, policy_rev1);
+    CHECK(observed2.ok);
+    const CacheStamp liveness_stamp_rev1 =
+        stamp_of({action_dep(fn, 1), policy_dep(1)}, PolicyId::M1aDefault);
+    CHECK(observed.analyses.get<ActionFlagsLiveness>(
+              AnalysisIdentity{AnalysisId::ActionFlagsLiveness, unit},
+              liveness_stamp_rev1) == nullptr);
+    CHECK(observed2.analyses.get<ActionFlagsLiveness>(
+              AnalysisIdentity{AnalysisId::ActionFlagsLiveness, unit},
+              liveness_stamp_rev1) != nullptr);
+    ObserveFunctionResult observed3 =
+        age::engine::codegen::observe_function_action(share(analysis), 0,
+                                                      nullptr, policy_zf);
+    CHECK(observed3.ok);
+    auto liveness_zf = observed3.analyses.get<ActionFlagsLiveness>(
+        AnalysisIdentity{AnalysisId::ActionFlagsLiveness, unit},
+        liveness_stamp_rev1);
+    CHECK(liveness_zf != nullptr && liveness_zf->tracked == kFlagZf);
+}
+
+void test_action_analysis_boundaries() {
+    // Unknown barrier + liveness conservatism on a call.
+    const Bytes call_code = {
+        0x55, 0x8B, 0xEC,
+        0xE8, 0x00, 0x10, 0x00, 0x00,  // call direct outside the function
+        0x39, 0xC8,                    // cmp eax,ecx
+        0x74, 0x02,                    // je
+        0x5D, 0xC3,
+        0x5D, 0xC3,
+    };
+    FunctionAnalysis call_analysis;
+    if (analyze_bytes(call_code, 0x70011000u, &call_analysis)) {
+        const auto extracted =
+            age::engine::codegen::extract_actions_m1a(call_analysis);
+        CHECK(extracted.ok);
+        if (extracted.ok) {
+            const FlagsMask tracked = kFlagCf | kFlagZf | kFlagSf | kFlagOf;
+            const auto liveness =
+                age::engine::codegen::compute_action_flags_liveness(
+                    extracted.program, tracked);
+            CHECK(liveness.has_unknown_barrier);
+            CHECK(liveness.blocks.size() == extracted.program.blocks.size());
+            if (!liveness.blocks.empty()) {
+                CHECK((liveness.blocks[0].live_in & tracked) == tracked);
+            }
+            const auto effect_facts =
+                age::engine::codegen::compute_action_effect_facts(
+                    extracted.program, PolicySnapshot{});
+            bool saw_barrier = false;
+            for (size_t i = 0; i < extracted.program.nodes.size(); ++i) {
+                if (extracted.program.nodes[i].kind ==
+                    age::engine::codegen::action::ActionKind::CallSite) {
+                    CHECK(i < effect_facts.nodes.size());
+                    if (i < effect_facts.nodes.size()) {
+                        CHECK(effect_facts.nodes[i].barrier);
+                        CHECK(effect_facts.nodes[i].unknown);
+                        CHECK(effect_facts.nodes[i].has_control_effect);
+                        saw_barrier = true;
+                    }
+                }
+            }
+            CHECK(saw_barrier);
+        }
+    }
+    // Loop liveness fixpoint: a back edge at the cmp converges and keeps the
+    // branch flags live.
+    {
+        const Bytes loop_code = {
+            0x55, 0x8B, 0xEC,
+            0x39, 0xC8,        // cmp eax,ecx
+            0x75, 0xFC,        // jne -> cmp (back edge)
+            0x5D, 0xC3,
+        };
+        FunctionAnalysis loop_analysis;
+        if (analyze_bytes(loop_code, 0x70011500u, &loop_analysis)) {
+            const auto extracted =
+                age::engine::codegen::extract_actions_m1a(loop_analysis);
+            CHECK(extracted.ok);
+            if (extracted.ok) {
+                const FlagsMask tracked =
+                    kFlagCf | kFlagZf | kFlagSf | kFlagOf;
+                const auto liveness =
+                    age::engine::codegen::compute_action_flags_liveness(
+                        extracted.program, tracked);
+                CHECK(!liveness.has_unknown_barrier);
+                CHECK(liveness.blocks.size() ==
+                      extracted.program.blocks.size());
+                CHECK((liveness.materialized & kFlagZf) != 0);
+                CHECK(liveness.live_after_by_node.size() ==
+                      extracted.program.nodes.size());
+            }
+        }
+    }
+    // The only no-effect proof is a structurally effect-free Nop.
+    {
+        const Bytes nop_code = {0x55, 0x8B, 0xEC, 0x90, 0x5D, 0xC3};
+        FunctionAnalysis nop_analysis;
+        if (analyze_bytes(nop_code, 0x70012500u, &nop_analysis)) {
+            const auto extracted =
+                age::engine::codegen::extract_actions_m1a(nop_analysis);
+            CHECK(extracted.ok);
+            if (extracted.ok) {
+                const auto facts =
+                    age::engine::codegen::compute_action_effect_facts(
+                        extracted.program, PolicySnapshot{});
+                bool saw_nop_proof = false;
+                for (size_t i = 0;
+                     i < extracted.program.nodes.size() &&
+                     i < facts.nodes.size();
+                     ++i) {
+                    if (extracted.program.nodes[i].kind ==
+                        age::engine::codegen::action::ActionKind::Nop) {
+                        CHECK(facts.nodes[i].no_effect_proof);
+                        CHECK(!facts.nodes[i].has_side_effect);
+                        saw_nop_proof = true;
+                    } else {
+                        CHECK(!facts.nodes[i].no_effect_proof);
+                        CHECK(facts.nodes[i].has_side_effect);
+                    }
+                }
+                CHECK(saw_nop_proof);
+            }
+        }
+    }
+    // Availability projection: copied F1 fact for a read, NoTrackedInputs for
+    // an immediate move, UnknownProvenance for a missing/multi source.
+    const Bytes code = {
+        0x55, 0x8B, 0xEC,
+        0xB8, 0x07, 0x00, 0x00, 0x00,  // mov eax,7
+        0x89, 0xC8,                    // mov eax,ecx
+        0x5D, 0xC3,
+    };
+    const guest_ea fn = 0x70012000u;
+    FunctionAnalysis analysis;
+    if (analyze_bytes(code, fn, &analysis)) {
+        const auto extracted =
+            age::engine::codegen::extract_actions_m1a(analysis);
+        CHECK(extracted.ok);
+        if (extracted.ok) {
+            const auto availability =
+                age::engine::codegen::compute_action_availability(
+                    analysis, extracted.program, PolicySnapshot{});
+            CHECK(!availability.entry_abi_allowance_applied);
+            CHECK(availability.function_ea == fn);
+            CHECK(availability.function_entry_live_in ==
+                  analysis.facts.entry_live_in);
+            bool saw_projected = false;
+            bool saw_no_inputs = false;
+            for (const auto& node : availability.nodes) {
+                const size_t index = node.node.value - 1;
+                if (index >= extracted.program.nodes.size()) {
+                    continue;
+                }
+                const auto& action_node = extracted.program.nodes[index];
+                if (action_node.sources.empty()) {
+                    continue;
+                }
+                const guest_ea ea = action_node.sources.front().ea;
+                if (ea == fn + 8) {  // mov eax,ecx reads ecx
+                    CHECK(node.status ==
+                          age::engine::codegen::AvailabilityStatus::FactsProjected);
+                    CHECK(!node.gpr_reads.empty());
+                    saw_projected = true;
+                }
+                if (ea == fn + 3) {  // mov eax,7 has no tracked input
+                    CHECK(node.status == age::engine::codegen::AvailabilityStatus::
+                                             NoTrackedInputs);
+                    saw_no_inputs = true;
+                }
+            }
+            CHECK(saw_projected && saw_no_inputs);
+            // Missing/multi-source provenance => UnknownProvenance.
+            auto broken = extracted.program;
+            bool changed = false;
+            for (auto& node : broken.nodes) {
+                if (!node.sources.empty() && node.sources.front().ea == fn + 8) {
+                    node.sources.push_back(
+                        age::engine::codegen::SourceRef{fn + 0x1000, 2});
+                    changed = true;
+                    break;
+                }
+            }
+            CHECK(changed);
+            const auto broken_availability =
+                age::engine::codegen::compute_action_availability(
+                    analysis, broken, PolicySnapshot{});
+            bool saw_unknown = false;
+            for (const auto& node : broken_availability.nodes) {
+                if (node.status ==
+                    age::engine::codegen::AvailabilityStatus::UnknownProvenance) {
+                    saw_unknown = true;
+                }
+            }
+            CHECK(saw_unknown);
+            // Effect facts: Nop has the only no-effect proof; aliases.
+            const auto facts =
+                age::engine::codegen::compute_action_effect_facts(
+                    extracted.program, PolicySnapshot{});
+            for (const auto& node_facts : facts.nodes) {
+                if (node_facts.no_effect_proof) {
+                    CHECK(!node_facts.has_side_effect);
+                }
+            }
+            using age::engine::codegen::action::MemoryRef;
+            using age::engine::codegen::action::MemoryKind;
+            MemoryRef a;
+            a.kind = MemoryKind::StackLocal;
+            a.has_base = true;
+            a.base = age::engine::codegen::Gpr32::Ebp;
+            a.disp = -4;
+            a.width_bits = 32;
+            a.may_alias_unknown = false;
+            MemoryRef b = a;
+            b.disp = -8;
+            MemoryRef c = a;
+            c.disp = -2;  // overlaps [-4,0)
+            MemoryRef arg = a;
+            arg.kind = MemoryKind::StackArg;
+            arg.disp = 8;
+            MemoryRef general = a;
+            general.kind = MemoryKind::General;
+            MemoryRef indexed = a;
+            indexed.has_index = true;
+            indexed.index = age::engine::codegen::Gpr32::Ecx;
+            CHECK(!age::engine::codegen::may_alias(a, b));
+            CHECK(!age::engine::codegen::may_alias(a, arg));
+            CHECK(age::engine::codegen::may_alias(a, c));
+            CHECK(age::engine::codegen::may_alias(a, general));
+            CHECK(age::engine::codegen::may_alias(a, indexed));
+        }
+    }
+}
+
+void test_manager_audit_and_failures() {
+    const Bytes code = {
+        0x55, 0x8B, 0xEC,
+        0x39, 0xC8,
+        0x74, 0x02,
+        0x5D, 0xC3,
+        0x5D, 0xC3,
+    };
+    const guest_ea fn = 0x70013000u;
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(code, fn, &analysis)) {
+        return;
+    }
+    // Undeclared IR read => audit violation, pass fails, nothing commits.
+    {
+        PassManifest manifest = manifest_of("T.Undeclared");
+        PassManager manager(base_inputs(share(analysis)));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [](const PassView& view) {
+                PassResult result;
+                result.ok = true;
+                CHECK(view.machine() == nullptr);  // not declared
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(run.executions.size() == 1 && !run.executions[0].committed);
+        CHECK(!run.diagnostics.empty());
+    }
+    // Undeclared analysis read => provider violation + null.
+    {
+        PassManifest manifest = manifest_of("T.UndeclaredAnalysis");
+        PassManager manager(base_inputs(share(analysis)));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [](const PassView& view) {
+                PassResult result;
+                result.ok = true;
+                CacheStamp stamp;
+                std::string error;
+                const bool made = age::engine::codegen::make_cache_stamp(
+                    view.versions(), {InputKind::Machine}, &stamp, &error);
+                CHECK(made);
+                auto value = view.analyses().get<ActionEffectFacts>(
+                    AnalysisId::ActionEffectFacts, stamp);
+                CHECK(value == nullptr);
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(run.executions.size() == 1 && !run.executions[0].committed);
+    }
+    // changed/next_action consistency.
+    auto build_p1 = [&](PipelineInputs inputs) {
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P1MachineToActionPass>());
+        return manager;
+    };
+    (void)build_p1;
+    {
+        PassManifest manifest = manifest_of("T.BadChanged");
+        manifest.reads_ir = {IrKind::Action};
+        manifest.writes_ir = {IrKind::Action};
+        PassManager manager(base_inputs(share(analysis)));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.changed = true;  // no next_action/data
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(run.revision == 1);
+        CHECK(run.action != nullptr && run.action->revision == 1);
+        CHECK(run.executions.size() == 2 &&
+              run.executions[0].committed && !run.executions[1].committed);
+    }
+    {
+        PassManifest manifest = manifest_of("T.OutputWithoutChanged");
+        manifest.reads_ir = {IrKind::Action};
+        manifest.writes_ir = {IrKind::Action};
+        PassManager manager(base_inputs(share(analysis)));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [](const PassView& view) {
+                PassResult result;
+                result.ok = true;
+                result.changed = false;
+                result.next_action = *view.action();
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(run.revision == 1);
+    }
+    // ok=false with outputs/published: nothing commits (fail atomicity).
+    {
+        PassManifest manifest = manifest_of("T.FailedWithOutputs");
+        manifest.reads_ir = {IrKind::Action};
+        manifest.writes_ir = {IrKind::Action};
+        manifest.produces_analysis = {AnalysisId::ActionEffectFacts};
+        PassManager manager(base_inputs(share(analysis)));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [](const PassView& view) {
+                PassResult result;
+                result.ok = false;
+                result.changed = true;
+                result.next_action = *view.action();
+                DataDelta delta;
+                delta.kind = DataUpdateKind::Insert;
+                delta.id = DataId{77};
+                ModuleDataObject object;
+                object.id = DataId{77};
+                object.producer_pass = "T.FailedWithOutputs";
+                delta.data = object;
+                result.data_deltas.push_back(delta);
+                AnalysisSubmission submission;
+                submission.id = AnalysisIdentity{
+                    AnalysisId::ActionEffectFacts, function_unit(0)};
+                submission.stamp = CacheStamp{};
+                submission.value = std::make_shared<const ActionEffectFacts>(
+                    ActionEffectFacts{});
+                result.published_analyses.push_back(submission);
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(run.revision == 1);
+        CHECK(run.action != nullptr && run.action->revision == 1);
+        CHECK(run.module != nullptr && run.module->data.empty());
+        CHECK(manager.analyses().size() == 0);
+        CHECK(manager.ledger()
+                  .entries(BarrierId::B2_MachineToAction)
+                  .size() == analysis.insns.size());
+    }
+    // preserved stale => preflight fails, store/action/ledger unchanged.
+    {
+        PassManifest manifest = manifest_of("T.BadPreserve");
+        manifest.reads_ir = {IrKind::Action};
+        manifest.writes_ir = {IrKind::Action};
+        manifest.preserves = {AnalysisId::ActionEffectFacts};
+        PassManager manager(base_inputs(share(analysis)));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [](const PassView& view) {
+                PassResult result;
+                result.ok = true;
+                result.changed = true;
+                result.next_action = *view.action();
+                result.preserved = {AnalysisId::ActionEffectFacts};
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(run.revision == 1);
+        CHECK(run.action != nullptr && run.action->revision == 1);
+        CHECK(manager.analyses().size() == 3);
+        CHECK(manager.ledger()
+                  .entries(BarrierId::B2_MachineToAction)
+                  .size() == analysis.insns.size());
+    }
+    // Unaffected preserved analysis survives an Action-changing pass; the
+    // affected A1 analyses are invalidated by default.
+    {
+        PassManifest producer = manifest_of("T.MachineProducer");
+        producer.reads_ir = {IrKind::Machine};
+        producer.produces_analysis = {AnalysisId::ActionEffectFacts};
+        PassManifest transform = manifest_of("T.ActionRewrite");
+        transform.reads_ir = {IrKind::Action};
+        transform.writes_ir = {IrKind::Action};
+        transform.preserves = {AnalysisId::ActionEffectFacts};
+        PassManager manager(base_inputs(share(analysis)));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        manager.add_pass(std::make_unique<LambdaPass>(
+            producer, [fn](const PassView& view) {
+                PassResult result;
+                result.ok = true;
+                CacheStamp stamp;
+                std::string error;
+                const bool made = age::engine::codegen::make_cache_stamp(
+                    view.versions(), {InputKind::Machine}, &stamp, &error);
+                CHECK(made);
+                AnalysisSubmission submission;
+                submission.id = AnalysisIdentity{
+                    AnalysisId::ActionEffectFacts, function_unit(fn)};
+                submission.stamp = stamp;
+                submission.value = std::make_shared<const ActionEffectFacts>(
+                    ActionEffectFacts{});
+                result.published_analyses.push_back(submission);
+                return result;
+            }));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            transform, [](const PassView& view) {
+                PassResult result;
+                result.ok = true;
+                result.changed = true;
+                result.next_action = *view.action();
+                result.preserved = {AnalysisId::ActionEffectFacts};
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(run.revision == 2);
+        CHECK(run.action != nullptr && run.action->revision == 2);
+        CHECK(manager.analyses().size() == 1);
+    }
+    // Undeclared published analysis: rejected before any store/ledger/state
+    // change.
+    {
+        PassManifest manifest = manifest_of("T.UndeclaredPublish");
+        PassManager manager(base_inputs(share(analysis)));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [](const PassView& view) {
+                PassResult result;
+                result.ok = true;
+                CacheStamp stamp;
+                std::string error;
+                CHECK(age::engine::codegen::make_cache_stamp(
+                    view.versions(), {InputKind::Machine}, &stamp, &error));
+                AnalysisSubmission submission;
+                submission.id = AnalysisIdentity{
+                    AnalysisId::ActionEffectFacts, function_unit(0)};
+                submission.stamp = stamp;
+                submission.value = std::make_shared<const ActionEffectFacts>(
+                    ActionEffectFacts{});
+                result.published_analyses.push_back(submission);
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(has_diag(run.diagnostics, "pm.published_undeclared"));
+        CHECK(manager.analyses().size() == 0);
+        CHECK(run.revision == 0);
+        CHECK(manager.ledger()
+                  .entries(BarrierId::B2_MachineToAction)
+                  .empty());
+    }
+    // Manager-level wrong stamp: manifest correctly declares produces_analysis
+    // so the failure is pm.published_stamp_mismatch (not undeclared). A prior
+    // valid entry and the old store/ledger/state/revision stay intact.
+    {
+        PassManifest producer = manifest_of("T.StampProducer");
+        producer.reads_ir = {IrKind::Machine};
+        producer.produces_analysis = {AnalysisId::ActionEffectFacts};
+        PassManifest bad = manifest_of("T.WrongStamp");
+        bad.reads_ir = {IrKind::Machine};
+        bad.produces_analysis = {AnalysisId::ActionEffectFacts};
+        PassManager manager(base_inputs(share(analysis)));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            producer, [fn](const PassView& view) {
+                PassResult result;
+                result.ok = true;
+                CacheStamp stamp;
+                std::string error;
+                CHECK(age::engine::codegen::make_cache_stamp(
+                    view.versions(), {InputKind::Machine}, &stamp, &error));
+                AnalysisSubmission submission;
+                submission.id = AnalysisIdentity{
+                    AnalysisId::ActionEffectFacts, function_unit(fn)};
+                submission.stamp = stamp;
+                submission.value = std::make_shared<const ActionEffectFacts>(
+                    ActionEffectFacts{});
+                result.published_analyses.push_back(submission);
+                return result;
+            }));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            bad, [fn](const PassView& view) {
+                PassResult result;
+                result.ok = true;
+                CacheStamp stamp;
+                std::string error;
+                CHECK(age::engine::codegen::make_cache_stamp(
+                    view.versions(), {InputKind::Machine}, &stamp, &error));
+                CHECK(!stamp.deps.empty());
+                if (!stamp.deps.empty()) {
+                    stamp.deps[0].revision += 5;  // not the current revision
+                }
+                AnalysisSubmission submission;
+                submission.id = AnalysisIdentity{
+                    AnalysisId::ActionEffectFacts, function_unit(fn)};
+                submission.stamp = stamp;
+                submission.value = std::make_shared<const ActionEffectFacts>(
+                    ActionEffectFacts{});
+                result.published_analyses.push_back(submission);
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(has_diag(run.diagnostics, "pm.published_stamp_mismatch"));
+        CHECK(run.revision == 0);
+        CHECK(run.action == nullptr);
+        CHECK(run.executions.size() == 2 &&
+              run.executions[0].committed && !run.executions[1].committed);
+        CHECK(manager.analyses().size() == 1);
+        const CacheStamp machine_only =
+            stamp_of({machine_dep(fn, 0)}, PolicyId::M1aDefault);
+        CHECK(manager.analyses().get<ActionEffectFacts>(
+                  identity(AnalysisId::ActionEffectFacts, fn),
+                  machine_only) != nullptr);
+        CHECK(manager.ledger()
+                  .entries(BarrierId::B2_MachineToAction)
+                  .empty());
+    }
+    // Manager-level wrong analysis type under the declared id: rejected by
+    // pm.published_type; the prior entry and state stay intact.
+    {
+        PassManifest producer = manifest_of("T.TypeProducer");
+        producer.reads_ir = {IrKind::Machine};
+        producer.produces_analysis = {AnalysisId::ActionEffectFacts};
+        PassManifest bad = manifest_of("T.WrongType");
+        bad.reads_ir = {IrKind::Machine};
+        bad.produces_analysis = {AnalysisId::ActionEffectFacts};
+        PassManager manager(base_inputs(share(analysis)));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            producer, [fn](const PassView& view) {
+                PassResult result;
+                result.ok = true;
+                CacheStamp stamp;
+                std::string error;
+                CHECK(age::engine::codegen::make_cache_stamp(
+                    view.versions(), {InputKind::Machine}, &stamp, &error));
+                AnalysisSubmission submission;
+                submission.id = AnalysisIdentity{
+                    AnalysisId::ActionEffectFacts, function_unit(fn)};
+                submission.stamp = stamp;
+                submission.value = std::make_shared<const ActionEffectFacts>(
+                    ActionEffectFacts{});
+                result.published_analyses.push_back(submission);
+                return result;
+            }));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            bad, [fn](const PassView& view) {
+                PassResult result;
+                result.ok = true;
+                CacheStamp stamp;
+                std::string error;
+                CHECK(age::engine::codegen::make_cache_stamp(
+                    view.versions(), {InputKind::Machine}, &stamp, &error));
+                AnalysisSubmission submission;
+                submission.id = AnalysisIdentity{
+                    AnalysisId::ActionEffectFacts, function_unit(fn)};
+                submission.stamp = stamp;
+                submission.value = std::make_shared<const ActionFlagsLiveness>(
+                    ActionFlagsLiveness{});  // wrong type for the id
+                result.published_analyses.push_back(submission);
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(has_diag(run.diagnostics, "pm.published_type"));
+        CHECK(run.revision == 0);
+        CHECK(run.action == nullptr);
+        CHECK(manager.analyses().size() == 1);
+        const CacheStamp machine_only =
+            stamp_of({machine_dep(fn, 0)}, PolicyId::M1aDefault);
+        CHECK(manager.analyses().get<ActionEffectFacts>(
+                  identity(AnalysisId::ActionEffectFacts, fn),
+                  machine_only) != nullptr);
+        CHECK(manager.ledger()
+                  .entries(BarrierId::B2_MachineToAction)
+                  .empty());
+    }
+    // Preserved analysis missing from the store (the pass declares preserves,
+    // and its predecessor declares the analysis as produced but never
+    // publishes it): rejected by pm.preserved_missing.
+    {
+        PassManifest declare = manifest_of("T.DeclareOnly");
+        declare.reads_ir = {IrKind::Machine};
+        declare.produces_analysis = {AnalysisId::ActionEffectFacts};
+        PassManifest preserve = manifest_of("T.PreserveMissing");
+        preserve.preserves = {AnalysisId::ActionEffectFacts};
+        PassManager manager(base_inputs(share(analysis)));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            declare, [](const PassView&) {
+                PassResult result;
+                result.ok = true;  // changed=false, no publication
+                return result;
+            }));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            preserve, [](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.changed = false;
+                result.preserved = {AnalysisId::ActionEffectFacts};
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(has_diag(run.diagnostics, "pm.preserved_missing"));
+        CHECK(run.revision == 0);
+        CHECK(run.action == nullptr);
+        CHECK(manager.analyses().size() == 0);
+        CHECK(manager.ledger()
+                  .entries(BarrierId::B2_MachineToAction)
+                  .empty());
+    }
+    // Preserved id not declared in manifest.preserves: rejected by
+    // pm.preserved_undeclared.
+    {
+        PassManifest preserve = manifest_of("T.PreserveUndeclared");
+        preserve.reads_ir = {IrKind::Machine};
+        PassManager manager(base_inputs(share(analysis)));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            preserve, [](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.changed = false;
+                result.preserved = {AnalysisId::ActionEffectFacts};
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(has_diag(run.diagnostics, "pm.preserved_undeclared"));
+        CHECK(run.revision == 0);
+        CHECK(manager.analyses().size() == 0);
+        CHECK(manager.ledger()
+                  .entries(BarrierId::B2_MachineToAction)
+                  .empty());
+    }
+    // Missing Policy requirement fails pipeline validation before any run.
+    {
+        PipelineInputs inputs = base_inputs(share(analysis));
+        inputs.policy = nullptr;
+        PassManager manager(std::move(inputs));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        std::vector<PassDiagnostic> diagnostics;
+        CHECK(!manager.validate_pipeline(&diagnostics));
+        PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(run.executions.empty());
+    }
+    // Empty pipeline is valid and a no-op.
+    {
+        PassManager manager(PipelineInputs{});
+        PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(run.revision == 0);
+        CHECK(run.executions.empty());
+    }
+}
+
+void test_provider_stamps() {
+    const Bytes code = {
+        0x55, 0x8B, 0xEC, 0x39, 0xC8, 0x74, 0x02, 0x5D, 0xC3, 0x5D, 0xC3,
+    };
+    const guest_ea fn = 0x70014000u;
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(code, fn, &analysis)) {
+        return;
+    }
+    bool hit_ok = false;
+    bool tampered_miss = false;
+    PassManifest consumer = manifest_of("T.Consumer");
+    consumer.reads_analysis = {AnalysisId::ActionEffectFacts};
+    PassManager manager(base_inputs(share(analysis)));
+    manager.add_pass(
+        std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+    manager.add_pass(
+        std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
+    manager.add_pass(std::make_unique<LambdaPass>(
+        consumer, [&](const PassView& view) {
+            PassResult result;
+            result.ok = true;
+            CacheStamp expected;
+            std::string error;
+            const bool made = age::engine::codegen::make_cache_stamp(
+                view.versions(), {InputKind::Action, InputKind::Policy},
+                &expected, &error);
+            CHECK(made);
+            auto value = view.analyses().get<ActionEffectFacts>(
+                AnalysisId::ActionEffectFacts, expected);
+            hit_ok = value != nullptr;
+            CacheStamp tampered = expected;
+            if (!tampered.deps.empty()) {
+                tampered.deps[0].revision += 1;
+            }
+            auto miss = view.analyses().get<ActionEffectFacts>(
+                AnalysisId::ActionEffectFacts, tampered);
+            tampered_miss = miss == nullptr;
+            return result;
+        }));
+    PassManagerResult run = manager.run();
+    CHECK(run.ok);
+    CHECK(hit_ok);
+    CHECK(tampered_miss);
+}
+
+void test_module_data_seam() {
+    const DataId id1{11};
+    auto insert_pass = [&](const char* pass_id, bool root,
+                           ModuleDataObject* out) {
+        PassManifest manifest = manifest_of(pass_id);
+        manifest.produces_data = {DataKind::Constant};
+        ModuleDataObject object;
+        object.id = id1;
+        object.display_name = "probe";
+        object.kind = DataKind::Constant;
+        object.owner = Owner::Module03;
+        object.producer_pass = pass_id;
+        object.root = root;
+        *out = object;
+        return manifest;
+    };
+    ModuleDataObject insert_object;
+    {
+        PassManifest manifest =
+            insert_pass("T.DataProducer", false, &insert_object);
+        PassManager manager(PipelineInputs{});
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [insert_object](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.changed = true;
+                DataDelta delta;
+                delta.kind = DataUpdateKind::Insert;
+                delta.id = insert_object.id;
+                delta.data = insert_object;
+                result.data_deltas.push_back(delta);
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(run.revision == 1);
+        CHECK(run.module != nullptr && run.module->revision == 1);
+        CHECK(run.module != nullptr && run.module->data.size() == 1);
+        if (run.module != nullptr && run.module->data.size() == 1) {
+            CHECK(run.module->data.front().revision == 1);
+            CHECK(run.module->data.front().producer_pass == "T.DataProducer");
+        }
+        // Duplicate insert in a second pass fails and leaves module untouched.
+        PassManifest duplicate = manifest_of("T.DuplicateInsert");
+        duplicate.produces_data = {DataKind::Constant};
+        PassManager manager2(std::move(PipelineInputs{}));
+        manager2.add_pass(std::make_unique<LambdaPass>(
+            manifest, [insert_object](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.changed = true;
+                DataDelta delta;
+                delta.kind = DataUpdateKind::Insert;
+                delta.id = insert_object.id;
+                delta.data = insert_object;
+                result.data_deltas.push_back(delta);
+                return result;
+            }));
+        manager2.add_pass(std::make_unique<LambdaPass>(
+            duplicate, [insert_object](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.changed = true;
+                DataDelta delta;
+                delta.kind = DataUpdateKind::Insert;
+                delta.id = insert_object.id;
+                ModuleDataObject object = insert_object;
+                object.producer_pass = "T.DuplicateInsert";
+                delta.data = object;
+                result.data_deltas.push_back(delta);
+                return result;
+            }));
+        PassManagerResult dup_run = manager2.run();
+        CHECK(!dup_run.ok);
+        CHECK(dup_run.revision == 1);
+        CHECK(dup_run.module != nullptr && dup_run.module->data.size() == 1);
+    }
+    // Update: a second pipeline from the committed module with the same
+    // producer id updates the object; old revision stops resolving.
+    {
+        ModuleDataObject object;
+        insert_pass("T.DataProducer", false, &object);
+        ModuleProgram base;
+        base.revision = 1;
+        object.revision = 1;
+        base.data = {object};
+        auto module = std::make_shared<const ModuleProgram>(base);
+        PassManifest manifest = manifest_of("T.DataProducer");
+        manifest.reads_data = {DataKind::Constant};
+        manifest.produces_data = {DataKind::Constant};
+        PipelineInputs inputs;
+        inputs.module = module;
+        inputs.initial_revision = base.revision;
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [object](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.changed = true;
+                DataDelta delta;
+                delta.kind = DataUpdateKind::Update;
+                delta.id = object.id;
+                delta.old_revision = 1;
+                ModuleDataObject updated = object;
+                updated.display_name = "updated";
+                delta.data = updated;
+                result.data_deltas.push_back(delta);
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(run.revision == 2);
+        CHECK(run.module != nullptr && run.module->revision == 2);
+        if (run.module != nullptr) {
+            CHECK(run.module->data.size() == 1);
+            const ModuleDataObject* current =
+                age::engine::codegen::find_module_data(*run.module, id1);
+            CHECK(current != nullptr &&
+                  current->revision == 2 &&
+                  current->display_name == "updated");
+            const ModuleDataObject* old = nullptr;
+            CHECK(!age::engine::codegen::resolve_module_data(
+                *run.module, id1, 1, &old));
+            CHECK(age::engine::codegen::resolve_module_data(
+                *run.module, id1, 2, &old));
+        }
+        // Wrong old_revision fails (also covers updating an absent object).
+        PassManager bad(PipelineInputs{});
+        bad.add_pass(std::make_unique<LambdaPass>(
+            manifest, [object](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.changed = true;
+                DataDelta delta;
+                delta.kind = DataUpdateKind::Update;
+                delta.id = object.id;
+                delta.old_revision = 0;
+                delta.data = object;
+                result.data_deltas.push_back(delta);
+                return result;
+            }));
+        // The manager above has no module input, so an update of an absent
+        // object also fails without changing state.
+        PassManagerResult bad_run = bad.run();
+        CHECK(!bad_run.ok);
+        CHECK(bad_run.module != nullptr && bad_run.module->data.empty());
+    }
+    // Non-producer update is rejected.
+    {
+        ModuleDataObject object;
+        insert_pass("T.DataProducer", false, &object);
+        ModuleProgram base;
+        base.revision = 1;
+        object.revision = 1;
+        base.data = {object};
+        PassManifest manifest = manifest_of("T.OtherProducer");
+        manifest.produces_data = {DataKind::Constant};
+        PipelineInputs inputs;
+        inputs.module = std::make_shared<const ModuleProgram>(base);
+        inputs.initial_revision = base.revision;
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [object](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.changed = true;
+                DataDelta delta;
+                delta.kind = DataUpdateKind::Update;
+                delta.id = object.id;
+                delta.old_revision = 1;
+                ModuleDataObject updated = object;
+                updated.producer_pass = "T.OtherProducer";
+                delta.data = updated;
+                result.data_deltas.push_back(delta);
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(run.module != nullptr && run.module->revision == 1);
+    }
+    // Retire: producer removes a non-root object; root retire is rejected.
+    {
+        ModuleDataObject object;
+        insert_pass("T.DataProducer", false, &object);
+        ModuleProgram base;
+        base.revision = 2;
+        object.revision = 2;
+        base.data = {object};
+        PassManifest manifest = manifest_of("T.DataProducer");
+        manifest.reads_data = {DataKind::Constant};
+        manifest.produces_data = {DataKind::Constant};
+        PipelineInputs inputs;
+        inputs.module = std::make_shared<const ModuleProgram>(base);
+        inputs.initial_revision = base.revision;
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [object](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.changed = true;
+                DataDelta delta;
+                delta.kind = DataUpdateKind::Retire;
+                delta.id = object.id;
+                delta.old_revision = 2;
+                result.data_deltas.push_back(delta);
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(run.revision == 3);
+        CHECK(run.module != nullptr && run.module->data.empty());
+        if (run.module != nullptr) {
+            const ModuleDataObject* old = nullptr;
+            CHECK(!age::engine::codegen::resolve_module_data(
+                *run.module, id1, 2, &old));
+        }
+        ModuleDataObject root_object;
+        insert_pass("T.DataProducer", true, &root_object);
+        ModuleProgram root_base;
+        root_base.revision = 2;
+        root_object.revision = 2;
+        root_base.data = {root_object};
+        PipelineInputs root_inputs;
+        root_inputs.module = std::make_shared<const ModuleProgram>(root_base);
+        root_inputs.initial_revision = root_base.revision;
+        PassManager root_manager(std::move(root_inputs));
+        root_manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [root_object](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.changed = true;
+                DataDelta delta;
+                delta.kind = DataUpdateKind::Retire;
+                delta.id = root_object.id;
+                delta.old_revision = 2;
+                result.data_deltas.push_back(delta);
+                return result;
+            }));
+        PassManagerResult root_run = root_manager.run();
+        CHECK(!root_run.ok);
+        CHECK(root_run.module != nullptr && root_run.module->data.size() == 1);
+    }
+    // Invalidation on ModuleData update: a prior analysis depending on the
+    // old ModuleData entry is removed; unrelated ModuleData keys survive.
+    {
+        ModuleDataObject object;
+        insert_pass("T.Pre", false, &object);
+        object.producer_pass = "T.Pre";
+        object.revision = 1;
+        ModuleProgram base;
+        base.revision = 1;
+        base.data = {object};
+        const DataId id2{12};
+        auto publish_manifest = manifest_of("T.PublishDataAnalysis");
+        publish_manifest.produces_analysis = {AnalysisId::ActionEffectFacts};
+        PassManifest update_manifest = manifest_of("T.Pre");
+        update_manifest.reads_data = {DataKind::Constant};
+        update_manifest.produces_data = {DataKind::Constant};
+        PipelineInputs inputs;
+        inputs.module = std::make_shared<const ModuleProgram>(base);
+        inputs.initial_revision = base.revision;
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            publish_manifest, [](const PassView& view) {
+                PassResult result;
+                result.ok = true;
+                CacheStamp stamp;
+                std::string error;
+                CHECK(age::engine::codegen::make_cache_stamp(
+                    view.versions(), {InputKind::ModuleData}, &stamp, &error));
+                AnalysisSubmission submission;
+                submission.id = AnalysisIdentity{
+                    AnalysisId::ActionEffectFacts, function_unit(0)};
+                submission.stamp = stamp;
+                submission.value = std::make_shared<const ActionEffectFacts>(
+                    ActionEffectFacts{});
+                result.published_analyses.push_back(submission);
+                return result;
+            }));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            update_manifest, [object](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.changed = true;
+                DataDelta delta;
+                delta.kind = DataUpdateKind::Update;
+                delta.id = object.id;
+                delta.old_revision = 1;
+                ModuleDataObject updated = object;
+                updated.revision = 0;
+                delta.data = updated;
+                result.data_deltas.push_back(delta);
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(manager.analyses().size() == 0);
+        (void)id2;
+    }
+    // Insert of an unrelated DataId does not invalidate a ModuleData-keyed
+    // analysis for another id (ModuleFacts has no dependency in that stamp).
+    {
+        ModuleDataObject object;
+        insert_pass("T.Pre", false, &object);
+        object.producer_pass = "T.Pre";
+        object.revision = 1;
+        ModuleProgram base;
+        base.revision = 1;
+        base.data = {object};
+        auto publish_manifest = manifest_of("T.PublishDataAnalysis");
+        publish_manifest.produces_analysis = {AnalysisId::ActionEffectFacts};
+        PassManifest insert_manifest = manifest_of("T.InsertSecond");
+        insert_manifest.produces_data = {DataKind::Constant};
+        PipelineInputs inputs;
+        inputs.module = std::make_shared<const ModuleProgram>(base);
+        inputs.initial_revision = base.revision;
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            publish_manifest, [](const PassView& view) {
+                PassResult result;
+                result.ok = true;
+                CacheStamp stamp;
+                std::string error;
+                CHECK(age::engine::codegen::make_cache_stamp(
+                    view.versions(), {InputKind::ModuleData}, &stamp, &error));
+                AnalysisSubmission submission;
+                submission.id = AnalysisIdentity{
+                    AnalysisId::ActionEffectFacts, function_unit(0)};
+                submission.stamp = stamp;
+                submission.value = std::make_shared<const ActionEffectFacts>(
+                    ActionEffectFacts{});
+                result.published_analyses.push_back(submission);
+                return result;
+            }));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            insert_manifest, [](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.changed = true;
+                DataDelta delta;
+                delta.kind = DataUpdateKind::Insert;
+                delta.id = DataId{99};
+                ModuleDataObject second;
+                second.id = DataId{99};
+                second.kind = DataKind::Constant;
+                second.owner = Owner::Module03;
+                second.producer_pass = "T.InsertSecond";
+                delta.data = second;
+                result.data_deltas.push_back(delta);
+                return result;
+            }));
+        PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(manager.analyses().size() == 1);
+    }
+}
+
+void test_plan_catalog_policy_invalidation() {
+    const guest_ea fn = 0x401000;
+    auto value = std::make_shared<const ActionEffectFacts>(ActionEffectFacts{});
+    // Plan key invalidation (ignore revision), new entry retained.
+    {
+        AnalysisStore store;
+        const CacheStamp stamp = stamp_of(
+            {InputDependency{InputKind::Plan, UnitId{UnitKind::Plan, 0, 7}, 1,
+                             PlanIdentity{PlanKind::FramePlan, 7, 1}}},
+            PolicyId::None);
+        CHECK(store.publish<ActionEffectFacts>(identity(
+                  AnalysisId::ActionEffectFacts, fn), stamp, value));
+        const DependencyKey plan_key{InputKind::Plan,
+                                     UnitId{UnitKind::Plan, 0, 7},
+                                     PlanKind::FramePlan, 7};
+        store.invalidate_dependents(plan_key);
+        CHECK(store.size() == 0);
+        const CacheStamp new_stamp = stamp_of(
+            {InputDependency{InputKind::Plan, UnitId{UnitKind::Plan, 0, 7}, 2,
+                             PlanIdentity{PlanKind::FramePlan, 7, 2}}},
+            PolicyId::None);
+        CHECK(store.publish<ActionEffectFacts>(identity(
+                  AnalysisId::ActionEffectFacts, fn), new_stamp, value));
+        AnalysisCommitPlan plan;
+        plan.invalidate = {plan_key};
+        AnalysisSubmission submission;
+        submission.id = identity(AnalysisId::ActionEffectFacts, fn);
+        submission.stamp = new_stamp;
+        submission.value = value;
+        plan.publish = {submission};
+        std::vector<PassDiagnostic> diagnostics;
+        CHECK(store.preflight_commit(plan, &diagnostics));
+        store.commit_preflighted(plan);
+        CHECK(store.get<ActionEffectFacts>(
+                  identity(AnalysisId::ActionEffectFacts, fn), new_stamp) !=
+              nullptr);
+    }
+    // HelperCatalog version key invalidation.
+    {
+        AnalysisStore store;
+        const CacheStamp stamp = stamp_of(
+            {InputDependency{InputKind::HelperCatalog,
+                             UnitId{UnitKind::HelperCatalog, 0, 0}, 1,
+                             PlanIdentity{}}},
+            PolicyId::None);
+        CHECK(store.publish<ActionEffectFacts>(identity(
+                  AnalysisId::ActionEffectFacts, fn), stamp, value));
+        const DependencyKey catalog_key{
+            InputKind::HelperCatalog, UnitId{UnitKind::HelperCatalog, 0, 0},
+            PlanKind::None, 0};
+        store.invalidate_dependents(catalog_key);
+        CHECK(store.size() == 0);
+    }
+    // Policy revision key invalidation (stamp.policy matches the Policy dep).
+    {
+        AnalysisStore store;
+        const CacheStamp stamp = stamp_of({policy_dep(1)},
+                                          PolicyId::M1aDefault);
+        CHECK(store.publish<ActionEffectFacts>(identity(
+                  AnalysisId::ActionEffectFacts, fn), stamp, value));
+        const DependencyKey policy_key{
+            InputKind::Policy,
+            UnitId{UnitKind::Policy, 0,
+                   static_cast<u64>(PolicyId::M1aDefault)},
+            PlanKind::None, 0};
+        store.invalidate_dependents(policy_key);
+        CHECK(store.size() == 0);
+        const CacheStamp new_stamp = stamp_of({policy_dep(2)},
+                                              PolicyId::M1aDefault);
+        CHECK(store.publish<ActionEffectFacts>(identity(
+                  AnalysisId::ActionEffectFacts, fn), new_stamp, value));
+        CHECK(store.get<ActionEffectFacts>(
+                  identity(AnalysisId::ActionEffectFacts, fn), new_stamp) !=
+              nullptr);
+    }
+}
+
+}  // namespace
+
+int main() {
+    test_canonicalize_and_stamp();
+    test_store_invalidation_and_commit();
+    test_a1_pipeline_and_analyses();
+    test_action_analysis_boundaries();
+    test_manager_audit_and_failures();
+    test_provider_stamps();
+    test_module_data_seam();
+    test_plan_catalog_policy_invalidation();
+    if (g_failures != 0) {
+        std::fprintf(stderr, "pass_data_probe: %d/%d checks failed\n",
+                     g_failures, g_checks);
+        return 1;
+    }
+    std::printf("pass_data_probe: %d checks passed\n", g_checks);
+    return 0;
+}
