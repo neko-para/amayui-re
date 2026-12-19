@@ -154,6 +154,8 @@ add_library(age_engine_gen STATIC
     src/codegen/leaf_codegen.cpp
     src/codegen/straight_line_emitter.cpp
     src/codegen/cfg_emitter.cpp
+    src/codegen/out_writer.cpp
+    src/codegen/out_builder.cpp
     src/codegen/direct_call_codegen.cpp
     src/codegen/cfg.cpp
     src/codegen/validator.cpp
@@ -766,6 +768,19 @@ add_executable(age_engine_03_cfg_emitter_characterization_probe
 )
 target_link_libraries(age_engine_03_cfg_emitter_characterization_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_03_cfg_emitter_characterization_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 03 R1.1 output-side C++ syntax model probe: single writer + builder
+# foundation (types/literals/precedence/Group/labels/comments/signature
+# rendering, HostValueType->Ty and Param/Base mapping, reserved-node
+# fail-closed and writer failure atomicity). Pure synthetic fixtures; no AGE
+# asset. Links age_engine_gen.
+add_executable(age_engine_03_out_model_probe
+    tests/out_model_probe.cpp
+)
+target_link_libraries(age_engine_03_out_model_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_out_model_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1871,6 +1886,8 @@ add_test(NAME age-engine-03-call-stack-hole-surplus COMMAND $<TARGET_FILE:age_en
 add_test(NAME age-engine-03-multi-range COMMAND $<TARGET_FILE:age_engine_03_multi_range_probe>)
 # Module 03 R0 CfgEmitter characterization baseline (synthetic pure tier).
 add_test(NAME age-engine-03-cfg-emitter-characterization COMMAND $<TARGET_FILE:age_engine_03_cfg_emitter_characterization_probe>)
+# Module 03 R1.1 output model/writer/builder pure unit test (synthetic pure tier).
+add_test(NAME age-engine-03-out-model COMMAND $<TARGET_FILE:age_engine_03_out_model_probe>)
 add_test(NAME age-engine-03-direct-call-run COMMAND $<TARGET_FILE:age_engine_03_direct_call_run_probe>)
 add_test(NAME age-engine-03-function-extent COMMAND $<TARGET_FILE:age_engine_03_function_extent_probe>)
 # Module 03 M1b standard C++ EH-frame AbiFacts scope (synthetic pure tier;
