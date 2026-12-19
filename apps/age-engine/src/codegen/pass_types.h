@@ -1,0 +1,261 @@
+// Module 03 pass-pipeline shared value types (design-03-m1a-action-ir §5.1).
+//
+// M1a-1: this header carries only the value/identity types and the shared
+// enums that action_ir/action_extract (and the later M1a-2 AnalysisStore /
+// PassManager / BarrierLedger) need. No pass, analysis store, ledger or
+// manager logic lives here; no product/emitter/analyzer dependency is
+// included. Coverage/drop/gap value structs stay in barrier_ledger.h so the
+// action IR -> coverage item dependency stays one-directional.
+#pragma once
+
+#include <compare>
+#include <cstdint>
+#include <initializer_list>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "age/contracts/types.h"
+#include "codegen/ir.h"
+
+namespace age::engine::codegen {
+
+using Revision = u64;
+using PassId = std::string;  // stable key, not a human-readable reason
+using RuleId = std::string;  // stable rule key
+
+inline constexpr const char* kPassF1MachineFrontend = "F1.MachineFrontend";
+inline constexpr const char* kPassP1MachineToAction = "P1.MachineToAction";
+inline constexpr const char* kPassA1ActionAnalyses = "A1.ActionAnalyses";
+
+enum class Owner : u8 {
+    Unknown = 0,
+    Module01,
+    Module02,
+    Module03,
+    Module04,
+    Module05,
+    Module06,
+    Module10,
+    Module11,
+    Module12,
+};
+
+enum class AnalysisId : u16 {
+    None = 0,
+    ActionFlagsLiveness = 1,
+    ActionAvailability = 2,
+    ActionEffectFacts = 3,
+};
+
+enum class UnitKind : u8 { Function, Module, DataObject, Policy, HelperCatalog, Plan };
+
+struct UnitId {
+    UnitKind kind = UnitKind::Function;
+    u32 module = 0;
+    u64 id = 0;
+    friend bool operator==(const UnitId&, const UnitId&) = default;
+    friend auto operator<=>(const UnitId&, const UnitId&) = default;
+};
+
+struct AnalysisIdentity {
+    AnalysisId id = AnalysisId::None;
+    UnitId unit;
+    friend bool operator==(const AnalysisIdentity&, const AnalysisIdentity&) = default;
+};
+
+enum class InputKind : u8 {
+    Machine,
+    Action,
+    ModuleFacts,
+    ModuleData,
+    Plan,
+    HelperCatalog,
+    Policy,
+};
+
+enum class PlanKind : u8 { None, FramePlan, EhEmitPlan, CallPlan, Route };
+
+struct PlanIdentity {
+    PlanKind kind = PlanKind::None;
+    u64 id = 0;
+    Revision revision = 0;
+    friend bool operator==(const PlanIdentity&, const PlanIdentity&) = default;
+    friend auto operator<=>(const PlanIdentity&, const PlanIdentity&) = default;
+};
+
+struct InputDependency {
+    InputKind kind = InputKind::Machine;
+    UnitId unit;
+    Revision revision = 0;
+    PlanIdentity plan;
+    friend bool operator==(const InputDependency&, const InputDependency&) = default;
+    friend auto operator<=>(const InputDependency&, const InputDependency&) = default;
+};
+
+enum class PolicyId : u16 { None = 0, M1aDefault = 1 };
+
+struct PolicySnapshot {
+    PolicyId id = PolicyId::M1aDefault;
+    Revision revision = 0;
+    FlagsMask tracked_flags = kFlagCf | kFlagZf | kFlagSf | kFlagOf;
+    friend bool operator==(const PolicySnapshot&, const PolicySnapshot&) = default;
+};
+
+// Read-only view of external plans; empty in M1a (identity/revision only).
+struct PlanView {
+    Revision revision = 0;
+    std::vector<PlanIdentity> identities;  // canonical order
+    bool empty() const { return identities.empty(); }
+};
+
+struct CacheStamp {
+    std::vector<InputDependency> deps;  // canonical order
+    PolicyId policy = PolicyId::None;
+    friend bool operator==(const CacheStamp&, const CacheStamp&) = default;
+};
+
+// Current pipeline input revisions (PassView.versions() source).
+struct InputVersions {
+    std::vector<InputDependency> deps;  // canonical order
+    PolicyId policy = PolicyId::None;
+    friend bool operator==(const InputVersions&, const InputVersions&) = default;
+};
+
+// Invalidation key: kind + unit + plan (kind, id), without revisions.
+struct DependencyKey {
+    InputKind kind = InputKind::Machine;
+    UnitId unit;
+    PlanKind plan_kind = PlanKind::None;
+    u64 plan_id = 0;
+    friend bool operator==(const DependencyKey&, const DependencyKey&) = default;
+    friend auto operator<=>(const DependencyKey&, const DependencyKey&) = default;
+};
+
+// Implemented by the M1a-2 store/manager unit; declared here as shared API.
+bool canonicalize(CacheStamp*, std::string* error);
+bool make_cache_stamp(const InputVersions& current,
+                      std::initializer_list<InputKind> kinds,
+                      CacheStamp* out, std::string* error);
+DependencyKey dependency_key(const InputDependency&);
+
+struct SourceRef {
+    guest_ea ea = 0;
+    u16 length = 0;
+    friend bool operator==(const SourceRef&, const SourceRef&) = default;
+    friend auto operator<=>(const SourceRef&, const SourceRef&) = default;
+};
+
+struct DataId {
+    u64 value = 0;
+    friend auto operator<=>(const DataId&, const DataId&) = default;
+};
+
+struct ImportDecisionId {
+    u64 value = 0;
+    friend auto operator<=>(const ImportDecisionId&, const ImportDecisionId&) = default;
+};
+
+// Shared diagnostic value (not the product Diagnostic type).
+struct PassDiagnostic {
+    std::string code;
+    std::string form;
+    std::string reason;
+    std::optional<guest_ea> function_ea;
+    std::optional<guest_ea> insn_ea;
+    std::optional<PassId> pass;
+};
+
+// ---------------------------------------------------------------------------
+// Shared coverage / barrier enums. The single definition of these enums lives
+// in pass_types.h so pass_pipeline.h and barrier_ledger.h never include each
+// other.
+// ---------------------------------------------------------------------------
+
+enum class BarrierId : u8 {
+    None = 0,
+    B0_InstructionToFunction,
+    B1_FunctionToMachine,
+    B2_MachineToAction,
+    B3_PrimitiveToComposite,
+    B4_CallSiteAndPlan,
+    B5_ActionToOutput,
+    B6_OutputToText,
+    B7_ModuleData,
+};
+
+enum class BarrierStatus : u8 { Computed, NotReached, NotApplicable };
+enum class BarrierDomainMode : u8 { Full, RootDiagnosticOnly, NotEnumerated };
+
+enum class InputDomainId : u16 {
+    None = 0,
+    B1_FrontendAnalyzeFailedRoots = 1,
+    B2_FunctionMachineInstructions = 2,
+};
+
+enum class ItemKind : u8 { FunctionRoot, MachineInstruction, ActionNode, DataObject, Other };
+enum class CoverageDisposition : u8 { Transformed, Preserved, ExplicitDrop, KnownGap, Unaccounted };
+
+enum class DropReason : u16 {
+    Padding,
+    Data,
+    Unreachable,
+    Alignment,
+    ExcludedWindow,
+    EhHandlerOrFunclet,
+    DuplicateOrMidEntry,
+    DeadCode,
+    NoObservableEffect,
+    Nop,
+    DeadDef,
+    AbiStructuralAbsorbedIntoFramePlan,
+    ConsumedIntoAbiCall,
+    Other,
+};
+
+enum class DropLifetime : u8 { Permanent, Temporary };
+
+enum class GapReason : u16 {
+    EhConsumeNotImplemented,
+    ActionLoweringNotImplemented,
+    CallResolutionNotImplemented,
+    FrontendInventoryNotImplemented,
+    UnknownTargetPolicyPending,
+    Other,
+};
+
+enum class GapFallback : u8 { FailClosed, Abort, Trap, Unsupported };
+using ProductBehavior = GapFallback;
+
+enum class UnaccountedReason : u16 {
+    None,
+    FrontendReject,
+    FrontendCfgFailed,
+    NoRuleForMachineForm,
+    NoTargetAbi,
+    NoRoute,
+    TargetNotCallable,
+    TargetAbiWritesNotSupported,
+    PlanMissing,
+    PlanMismatch,
+    HelperMissing,
+    HelperCapabilityMissing,
+    ImportUnresolved,
+    ImportMaterializationMissing,
+    DataBindingMissing,
+    UnconsumedData,
+    ValidationFailed,
+    MeasurementError,
+    Other,
+};
+
+enum class DropPolicy : u8 { ExplicitDecisionOnly, NoDrop };
+enum class PreservePolicy : u8 { MustForward, TerminalOnly };
+
+// Pass metadata enums (shared with pass_pipeline.h in M1a-2).
+enum class Scope : u8 { Function, Module, Both };
+enum class PassKind : u8 { Analysis, Transform, Bind, Validate, Lower, Materialize, Emit };
+enum class IrKind : u8 { Machine, Action, Module };
+enum class IterationKind : u8 { Once, BoundedFixpoint, RuleTable };
+
+}  // namespace age::engine::codegen

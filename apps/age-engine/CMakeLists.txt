@@ -180,6 +180,21 @@ target_link_libraries(age_engine_build
            age_engine_core
 )
 
+# Module 03 M1a pass/action seam (internal, test/coverage-only). M1a-1 adds the
+# Action IR and P1 extraction sources; the M1a-2 slice appends the store/pass
+# manager/analysis/ledger/helper-catalog/observer units. Product targets
+# (age-engine) and age_engine_build must not link this library, and
+# age_engine_gen's source list is unchanged.
+add_library(age_engine_pass STATIC
+    src/codegen/action_ir.cpp
+    src/codegen/action_extract.cpp
+)
+target_include_directories(age_engine_pass PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+target_link_libraries(age_engine_pass
+    PUBLIC age_engine_gen
+           age_engine_contracts
+)
+
 # Product entry. The CLI only exposes --version / --help; no guest logic.
 add_executable(age-engine
     src/entry/main.cpp
@@ -892,6 +907,16 @@ set_target_properties(age_engine_03_coverage_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 03 M1a-1 Action IR / P1 MachineToAction synthetic probe (pure tier;
+# no AGE asset, no product generation). Links the internal pass library only.
+add_executable(age_engine_03_action_ir_probe
+    tests/action_ir_probe.cpp
+)
+target_link_libraries(age_engine_03_action_ir_probe PRIVATE age_engine_pass)
+set_target_properties(age_engine_03_action_ir_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 05 R0 probe: run_on_guest_stack + win64 HostStackSwitch. Runs the
 # tracked hand-written fixture (lift_fn_65535_70001000) as a typed host thunk
 # on the 05 arena stack. Links age_engine_core + the tracked fixture source
@@ -1106,6 +1131,9 @@ add_test(NAME age-engine-03-frameless-this COMMAND $<TARGET_FILE:age_engine_03_f
 # Module 03 closure-root coverage probe self-test (pure synthetic tier; no AGE
 # asset, no real bytes, no pin of closure/asset counts).
 add_test(NAME age-engine-03-coverage-selftest COMMAND $<TARGET_FILE:age_engine_03_coverage_probe> --selftest)
+# Module 03 M1a-1 Action IR / P1 MachineToAction (unconditional pure tier;
+# synthetic bytes only, no AGE asset, no real root/EA counts).
+add_test(NAME age-engine-03-action-ir COMMAND $<TARGET_FILE:age_engine_03_action_ir_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
 # hand-built manifests (unconditional pure tier).
