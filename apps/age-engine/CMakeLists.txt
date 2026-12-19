@@ -111,6 +111,11 @@ add_library(age_engine_core STATIC
     src/threads/thread_manager.cpp
     src/threads/thread_wait.cpp
     ${AGE_ENGINE_HOST_STACK_SWITCH_ASM}
+    src/win32-shim/guest_mem.cpp
+    src/win32-shim/time_service.cpp
+    src/win32-shim/shim_runtime.cpp
+    src/win32-shim/kernel32_startup_catalog.cpp
+    src/win32-shim/kernel32_startup.cpp
 )
 target_include_directories(age_engine_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_core
@@ -1729,6 +1734,26 @@ set_target_properties(age_engine_03_direct_call_run_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 10 (win32-shim) 10-S1a: startup-subset catalog probe and typed
+# kernel32 startup wrapper probe. Pure synthetic Arena/05 ctx/fixed TimeService
+# only; no AGE asset, game, save or corpus input. The catalog probe is
+# declaration/trait-only; the wrapper probe uses the real 04 Arena and 05 ctx.
+add_executable(age_engine_10_shim_catalog_probe
+    tests/shim_catalog_probe.cpp
+)
+target_link_libraries(age_engine_10_shim_catalog_probe PRIVATE age_engine_core)
+set_target_properties(age_engine_10_shim_catalog_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+add_executable(age_engine_10_kernel32_startup_probe
+    tests/kernel32_startup_probe.cpp
+)
+target_link_libraries(age_engine_10_kernel32_startup_probe PRIVATE age_engine_core)
+set_target_properties(age_engine_10_kernel32_startup_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Unconditional top-level CTest registration (pure tier).
 enable_testing()
 add_test(NAME age-engine-cli-version COMMAND $<TARGET_FILE:age-engine> --version)
@@ -1785,6 +1810,10 @@ add_test(NAME age-engine-06-eh-plans-code COMMAND $<TARGET_FILE:age_engine_06_eh
 # Module 06 C++ EH + SEH4 06-S0-1 Stage 0 emit-plan data: synthetic in-memory
 # PE + hand-built manifests (unconditional pure tier).
 add_test(NAME age-engine-06-eh-emit-plan COMMAND $<TARGET_FILE:age_engine_06_eh_emit_plan_probe>)
+# Module 10 (win32-shim) 10-S1a startup catalog / typed kernel32 startup
+# wrappers: synthetic Arena/05 ctx/fixed TimeService only (pure tier).
+add_test(NAME age-engine-10-shim-catalog COMMAND $<TARGET_FILE:age_engine_10_shim_catalog_probe>)
+add_test(NAME age-engine-10-kernel32-startup COMMAND $<TARGET_FILE:age_engine_10_kernel32_startup_probe>)
 # Probe-only real-AGE V1 leaf probe. Registered only when the real AGE asset
 # exists at configure time (asset-gated; missing asset registers no test).
 if(AGE_ENGINE_REAL_AGE_PRESENT)

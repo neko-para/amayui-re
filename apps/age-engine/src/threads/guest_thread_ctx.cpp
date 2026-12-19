@@ -132,6 +132,19 @@ bool clearGuestTlsMirror(mem::Arena& arena, std::uint32_t tls_array_handle) {
     return true;
 }
 
+bool setGuestLastError(GuestThreadCtx* ctx, std::uint32_t value) {
+    if (ctx == nullptr || ctx->owner == nullptr) return false;
+    mem::Arena& arena = *ctx->owner;
+    if (!teb_page_ready(arena, ctx->teb)) return false;
+    std::uint8_t* page = arena.host(ctx->teb);
+    if (page == nullptr) return false;
+    // Only LastErrorValue is updated; the truth mirrors it after the page
+    // check so a failed check leaves both untouched.
+    store_u32(page, GuestTebOffsets::LastErrorValue, value);
+    ctx->last_error = value;
+    return true;
+}
+
 bool getGuestTlsValue(const GuestThreadCtx& ctx, std::uint32_t index,
                       std::uint32_t* out) {
     if (out == nullptr || index >= kGuestTlsSlotCount) return false;

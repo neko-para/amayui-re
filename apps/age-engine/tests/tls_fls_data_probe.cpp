@@ -93,6 +93,19 @@ bool truth_arrays_zero(const GuestThreadCtx& ctx) {
     return true;
 }
 
+// Equal pages apart from the 4-byte TEB LastErrorValue mirror at +0x34.
+bool page_equal_except_last_error(const std::uint8_t* a,
+                                  const std::uint8_t* b) {
+    for (std::uint32_t i = 0; i < kGuestPageSize; ++i) {
+        if (i >= GuestTebOffsets::LastErrorValue &&
+            i < GuestTebOffsets::LastErrorValue + sizeof(std::uint32_t)) {
+            continue;
+        }
+        if (a[i] != b[i]) return false;
+    }
+    return true;
+}
+
 bool truth_arrays_equal(const GuestThreadCtx& a, const GuestThreadCtx& b) {
     return std::memcmp(a.tls_values, b.tls_values,
                        sizeof(a.tls_values)) == 0 &&
@@ -277,6 +290,66 @@ int main() {
     CHECK(ctx2.tls_values[kGuestTlsSlotCount - 1] == 0);
     CHECK(ctx2.fls_values[kGuestFlsSlotCount - 1] == 0);
     std::printf("[tlsfls] isolation: ctx1/ctx2 truth and mirrors independent\n");
+
+    // ---- setGuestLastError: truth + TEB+0x34 mirror only ----
+    std::uint8_t* teb1_mut = arena.host(ctx1.teb);
+    std::uint8_t* teb2_mut = arena.host(ctx2.teb);
+    CHECK(teb1_mut != nullptr && teb2_mut != nullptr);
+    // Marker bytes outside the defined TEB fields must survive the setter.
+    teb1_mut[kGuestPageSize - 1] = 0xA5;
+    teb1_mut[0x100] = 0x5A;
+    teb2_mut[kGuestPageSize - 1] = 0x3C;
+    teb2_mut[0x100] = 0xC3;
+    std::uint8_t teb1_before_last_error[kGuestPageSize];
+    std::uint8_t teb2_before_last_error[kGuestPageSize];
+    std::memcpy(teb1_before_last_error, teb1, kGuestPageSize);
+    std::memcpy(teb2_before_last_error, teb2, kGuestPageSize);
+    const std::uint32_t ctx2_truth_before = ctx2.last_error;
+
+    const std::uint32_t le1 = 0x1234ABCDu;
+    CHECK(age::engine::threads::setGuestLastError(&ctx1, le1));
+    CHECK(ctx1.last_error == le1);
+    CHECK(read_u32(teb1, GuestTebOffsets::LastErrorValue) == le1);
+    CHECK(page_equal_except_last_error(teb1, teb1_before_last_error));
+    CHECK(std::memcmp(teb1, teb1_before_last_error, kGuestPageSize) != 0);
+    CHECK(teb1_mut[kGuestPageSize - 1] == 0xA5);
+    CHECK(teb1_mut[0x100] == 0x5A);
+    // The other thread's truth and TEB are untouched.
+    CHECK(ctx2.last_error == ctx2_truth_before);
+    CHECK(std::memcmp(teb2, teb2_before_last_error, kGuestPageSize) == 0);
+
+    std::uint8_t teb1_after_first[kGuestPageSize];
+    std::memcpy(teb1_after_first, teb1, kGuestPageSize);
+    const std::uint32_t le2 = 0xCAFE1234u;
+    CHECK(age::engine::threads::setGuestLastError(&ctx2, le2));
+    CHECK(ctx2.last_error == le2);
+    CHECK(read_u32(teb2, GuestTebOffsets::LastErrorValue) == le2);
+    CHECK(page_equal_except_last_error(teb2, teb2_before_last_error));
+    CHECK(teb2_mut[kGuestPageSize - 1] == 0x3C);
+    CHECK(teb2_mut[0x100] == 0xC3);
+    CHECK(ctx1.last_error == le1);
+    CHECK(std::memcmp(teb1, teb1_after_first, kGuestPageSize) == 0);
+
+    CHECK(!age::engine::threads::setGuestLastError(nullptr, 0x9999u));
+    GuestThreadCtx ownerless = ctx1;
+    ownerless.owner = nullptr;
+    const std::uint32_t ownerless_truth = ownerless.last_error;
+    CHECK(!age::engine::threads::setGuestLastError(&ownerless, 0x8888u));
+    CHECK(ownerless.last_error == ownerless_truth);
+
+    // A non-writable TEB page rejects the setter without changing truth or
+    // any TEB byte (including the old mirror at +0x34).
+    std::uint8_t teb1_before_ro[kGuestPageSize];
+    std::memcpy(teb1_before_ro, teb1, kGuestPageSize);
+    const std::uint32_t truth_before_ro = ctx1.last_error;
+    CHECK(arena.protect(ctx1.teb, kGuestPageSize, Prot::Read).ok);
+    CHECK(!age::engine::threads::setGuestLastError(&ctx1, 0x5555AAAAu));
+    CHECK(ctx1.last_error == truth_before_ro);
+    CHECK(std::memcmp(teb1, teb1_before_ro, kGuestPageSize) == 0);
+    CHECK(arena.protect(ctx1.teb, kGuestPageSize, Prot::ReadWrite).ok);
+    CHECK(page_equal_except_last_error(teb1, teb1_before_ro));
+    std::printf("[tlsfls] last-error: truth+mirror sync, other TEB bytes kept, "
+                "ctx isolation, RO guard\n");
 
     // ---- out-of-range get/set: reject, no partial change ----
     const GuestThreadCtx before_out_of_range = ctx1;
