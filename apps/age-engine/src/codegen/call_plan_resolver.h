@@ -7,7 +7,10 @@
 // adapter passes its T0 closed-table switches through CallResolutionConstraints
 // and maps the structured CallResolutionError to its old diagnostic vocabulary;
 // a unified driver leaves those constraints empty/false and maps
-// NoUsableCallPlan to gen.call_plan_missing.
+// NoUsableCallPlan to gen.call_plan_missing. Target ABI identity/lowering/
+// shape/layout/params/cleanup are always validated regardless of the legacy
+// switches; require_t0_abi_shape only adds the exact {EAX} return-regs
+// restriction.
 //
 // On success *out is replaced with one CallEmitPlan per call site (in
 // call_sites order) and *error is reset; on failure *out is left untouched and

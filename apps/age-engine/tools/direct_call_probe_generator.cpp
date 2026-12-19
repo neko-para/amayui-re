@@ -3,8 +3,9 @@
 // SYNTHETIC fixture; not AGE.EXE; unrelated to any real AGE function; no real
 // AGE bytes/pin/function discovery. It exercises the S2a-2 T0 direct guest
 // call path end to end with hand-built 02 FunctionEntry/GuestAbi records:
-//   03 analyze_function (S2a-1 facts) -> 02 FunctionTable exact lookup ->
-//   03 generate_direct_call_function (CfgEmitter typed host call).
+//   03 analyze_function (unified facts) -> 03 call_plan_resolver (02
+//   FunctionTable exact lookup / target ABI) -> 03 generate_function
+//   (shared generation validation + CfgEmitter typed host call).
 // Writes only direct_call_leaf.{h,cpp} under the supplied output directory.
 //
 // Caller EA 0x70001000 (21 bytes): standard EBP frame, a0/a1 stack params,
@@ -31,8 +32,14 @@
 #include "abi/function_table.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/module.h"
-#include "codegen/direct_call_codegen.h"
+#include "codegen/abi_facts.h"
+#include "codegen/call_plan_resolver.h"
+#include "codegen/emit_util.h"
+#include "codegen/function_codegen.h"
+#include "codegen/generation_validation.h"
 #include "codegen/leaf_codegen.h"
+#include "codegen/out_model.h"
+#include "codegen/validator.h"
 
 namespace {
 
@@ -56,6 +63,17 @@ using age::engine::abi::RangeRole;
 using age::engine::abi::Reg;
 using age::engine::abi::RegSet;
 using age::engine::abi::RetKind;
+using age::engine::codegen::CallEmitPlan;
+using age::engine::codegen::CallResolutionConstraints;
+using age::engine::codegen::CallResolutionError;
+using age::engine::codegen::CallResolutionInputs;
+using age::engine::codegen::CallSiteFact;
+using age::engine::codegen::CallTargetKind;
+using age::engine::codegen::FunctionAnalysis;
+using age::engine::codegen::GenerateInputs;
+using age::engine::codegen::GenerationValidationInputs;
+using age::engine::codegen::LeafCodegenResult;
+using age::engine::codegen::out::CommentLine;
 
 constexpr guest_ea kCallerEa = 0x70001000u;
 constexpr guest_ea kCalleeEa = 0x70002000u;
@@ -133,6 +151,86 @@ bool write_if_changed(const fs::path& path, const std::string& content,
     return true;
 }
 
+RegSet caller_register_parameter_regs(const GuestAbi& abi) {
+    RegSet allowed;
+    auto add = [&allowed](Reg reg) {
+        if (reg == Reg::NONE || reg == Reg::EBP || reg == Reg::ESP) {
+            return;
+        }
+        allowed.add(reg);
+    };
+    for (const GuestParam& param : abi.params) {
+        if (param.loc.kind == Location::Kind::Reg) {
+            add(param.loc.reg);
+        } else if (param.loc.kind == Location::Kind::RegPair) {
+            add(param.loc.reg);
+            add(param.loc.reg_hi);
+        }
+    }
+    return allowed;
+}
+
+// R3 S2 T0 probe path: analyze -> resolver (T0 constraints) ->
+// generate_function (T0 validation inputs and old T0 header comment). This
+// mirrors the legacy adapter's public behavior without calling the adapter.
+bool generate_t0_entry(const FunctionEntry& entry, std::span<const u8> code,
+                       const FunctionTable& table, LeafCodegenResult* result,
+                       Diagnostic* diagnostic) {
+    FunctionAnalysis analysis;
+    if (!age::engine::codegen::analyze_function(
+            code, entry.ea,
+            std::span<const CodeRange>(entry.ranges.data(),
+                                       entry.ranges.size()),
+            &analysis, diagnostic)) {
+        return false;
+    }
+    CallResolutionConstraints constraints;
+    constraints.require_target_writes_eax = true;
+    constraints.require_t0_arg_gprs = true;
+    constraints.require_t0_abi_shape = true;
+    CallResolutionInputs resolution_inputs{entry, analysis, table};
+    std::vector<CallEmitPlan> plans;
+    CallResolutionError resolution_error;
+    if (!age::engine::codegen::resolve_call_plans(
+            resolution_inputs, constraints, &plans, &resolution_error)) {
+        std::fprintf(stderr,
+                     "direct_call probe generator: call plan resolution "
+                     "failed: %s\n",
+                     resolution_error.reason.c_str());
+        return false;
+    }
+    GenerationValidationInputs validation;
+    validation.abi = &entry.abi;
+    validation.whole.entry_live_in = RegSet{};
+    validation.whole.require_exit_writes_equal_abi = true;
+    validation.whole.require_exit_writes_contain_eax = true;
+    validation.whole.require_stack_arg_reads_map_to_abi_params = true;
+    validation.require_return_defs_contain_eax = true;
+    RegSet legacy_exit_writes = analysis.facts.exit_writes;
+    for (const CallSiteFact& site : analysis.facts.call_sites) {
+        if (site.kind == CallTargetKind::Direct) {
+            legacy_exit_writes.add(Reg::EAX);
+            break;
+        }
+    }
+    validation.exit_writes_view = &legacy_exit_writes;
+    validation.enforce_gpr_definedness = true;
+    validation.allowed_entry_live_in =
+        caller_register_parameter_regs(entry.abi);
+
+    GenerateInputs inputs;
+    inputs.calls = std::span<const CallEmitPlan>(plans.data(), plans.size());
+    inputs.header_comments = {
+        CommentLine{"guest fn " +
+                    age::engine::codegen::detail::format_ea(entry.ea) +
+                    " (03-S2a-2 T0 direct guest call; host params from stack "
+                    "args; no guest stack state)"},
+    };
+    inputs.validation = validation;
+    return age::engine::codegen::generate_function(entry, analysis, inputs,
+                                                   result, diagnostic);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -173,22 +271,22 @@ int main(int argc, char** argv) {
     }
 
     Diagnostic diagnostic;
-    age::engine::codegen::LeafCodegenResult callee_result;
-    if (!age::engine::codegen::generate_direct_call_function(
+    LeafCodegenResult callee_result;
+    if (!generate_t0_entry(
             *callee_entry,
-            std::span<const u8>(kCalleeBody.data(), kCalleeBody.size()),
-            kCalleeEa, table, &callee_result, &diagnostic)) {
+            std::span<const u8>(kCalleeBody.data(), kCalleeBody.size()), table,
+            &callee_result, &diagnostic)) {
         std::fprintf(stderr,
                      "direct_call probe generator: callee codegen failed: "
                      "%s/%s\n",
                      diagnostic.code.c_str(), diagnostic.reason.c_str());
         return 1;
     }
-    age::engine::codegen::LeafCodegenResult caller_result;
-    if (!age::engine::codegen::generate_direct_call_function(
+    LeafCodegenResult caller_result;
+    if (!generate_t0_entry(
             *caller_entry,
-            std::span<const u8>(kCallerBody.data(), kCallerBody.size()),
-            kCallerEa, table, &caller_result, &diagnostic)) {
+            std::span<const u8>(kCallerBody.data(), kCallerBody.size()), table,
+            &caller_result, &diagnostic)) {
         std::fprintf(stderr,
                      "direct_call probe generator: caller codegen failed: "
                      "%s/%s\n",

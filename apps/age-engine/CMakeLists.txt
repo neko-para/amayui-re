@@ -158,6 +158,7 @@ add_library(age_engine_gen STATIC
     src/codegen/direct_call_codegen.cpp
     src/codegen/call_plan_resolver.cpp
     src/codegen/function_identity.cpp
+    src/codegen/function_codegen.cpp
     src/codegen/cfg.cpp
     src/codegen/validator.cpp
     src/codegen/analysis_projection.cpp
@@ -854,6 +855,20 @@ add_executable(age_engine_03_generation_validation_probe
 )
 target_link_libraries(age_engine_03_generation_validation_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_03_generation_validation_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 03 R3 S2 generate_function contract probe: the single generation
+# entry (plan-only success via analyze+resolver+generate_function, call-plan
+# completeness, entry/analysis binding, shared validation inputs, out-null and
+# atomicity), the resolver's default-constraint generic target ABI shape, and
+# the call-only caller write/return views. Pure synthetic fixtures; no AGE
+# asset. Links age_engine_gen.
+add_executable(age_engine_03_generate_function_contract_probe
+    tests/generate_function_contract_probe.cpp
+)
+target_link_libraries(age_engine_03_generate_function_contract_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_generate_function_contract_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1960,6 +1975,8 @@ add_test(NAME age-engine-03-eh-frame-facts COMMAND $<TARGET_FILE:age_engine_03_e
 add_test(NAME age-engine-03-facts-projection COMMAND $<TARGET_FILE:age_engine_03_facts_projection_probe>)
 # Module 03 R2 S1b shared generation-input validation (synthetic pure tier).
 add_test(NAME age-engine-03-generation-validation COMMAND $<TARGET_FILE:age_engine_03_generation_validation_probe>)
+# Module 03 R3 S2 single generation entry contract (synthetic pure tier).
+add_test(NAME age-engine-03-generate-function-contract COMMAND $<TARGET_FILE:age_engine_03_generate_function_contract_probe>)
 # Module 03 R2 S2a unified analyzer (synthetic pure tier).
 add_test(NAME age-engine-03-unified-analyzer COMMAND $<TARGET_FILE:age_engine_03_unified_analyzer_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)

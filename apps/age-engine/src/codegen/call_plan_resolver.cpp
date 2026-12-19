@@ -160,22 +160,36 @@ bool stack_argument_layout(const GuestAbi& abi, u32* bytes_out,
     return true;
 }
 
-// Validate the target ABI identity/shape/layout/cleanup. The legacy T0 shape
-// check (require_t0_abi_shape) is optional; stack layout, cleanup and ret-imm
-// cross-checks are always required so a CallEmitPlan maps arguments and
-// cleanup safely.
+// Validate the target ABI identity/shape/layout/cleanup. All generic target
+// ABI checks are unconditional: the target must be a Direct-arg-area I32
+// stack-argument ABI with I32/EAX/32 return, 4-byte aligned strictly
+// increasing stack_off, supported cleanup owner/unique_ret/normal_ret_count
+// and a ret_imm consistent with the layout. The generic shape check accepts
+// any declared return register set that contains EAX (the host call returns in
+// EAX); require_t0_abi_shape additionally applies the legacy T0 closed-table
+// restriction that the declared return regs are exactly {EAX}. It never
+// skips the generic shape/identity/lowering/layout/cleanup checks.
 bool validate_target_abi(const FunctionEntry& entry, bool require_t0_shape,
                          u32* arg_bytes_out, std::string* reason) {
     const GuestAbi& abi = entry.abi;
     const std::string prefix = "target ";
-    if (require_t0_shape) {
-        const AbiShapeConstraints constraints = param_constraints(abi);
-        AbiShapeViolation violation;
-        if (!validate_abi_shape(entry, constraints, &violation)) {
-            *reason = prefix + "ABI shape: " +
-                      shape_violation_text(violation);
-            return false;
-        }
+    const AbiShapeConstraints full_constraints = param_constraints(abi);
+    AbiShapeConstraints shape_constraints = full_constraints;
+    if (!require_t0_shape) {
+        // The generic check keeps the structural constraints and defers the
+        // exact return-regs set to the contains(EAX) check below; the legacy
+        // T0 flag additionally requires exactly {EAX}.
+        shape_constraints.ret_regs = abi.ret.regs;
+    }
+    AbiShapeViolation violation;
+    if (!validate_abi_shape(entry, shape_constraints, &violation)) {
+        *reason = prefix + "ABI shape: " + shape_violation_text(violation);
+        return false;
+    }
+    if (!require_t0_shape &&
+        !abi.ret.regs.contains(age::engine::abi::Reg::EAX)) {
+        *reason = prefix + "ABI shape: return regs do not include EAX";
+        return false;
     }
     u32 arg_bytes = 0;
     std::string layout_reason;

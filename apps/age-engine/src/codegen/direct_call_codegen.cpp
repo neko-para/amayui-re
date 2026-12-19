@@ -1,5 +1,13 @@
 // Module 03 slice S2a-2: T0 direct guest call -> typed host call. See the
 // header comment for the closed table, diagnostics and failure semantics.
+//
+// R3 S2: this legacy adapter is now thin. It keeps only the out==nullptr /
+// range / T0 caller ABI shape prechecks, analyze_function, the T0 precheck
+// over the already-classified facts, the unique call_plan_resolver, the T0
+// GenerateInputs.validation constraints, and the old diagnostic form mapping.
+// The post-analysis core (entry ABI identity/lowering, entry/analysis
+// binding, call-plan completeness, shared validate_generation_inputs, flags
+// liveness, CfgEmitterConfig/CfgEmitter) lives in generate_function.
 #include "codegen/direct_call_codegen.h"
 
 #include <cstddef>
@@ -8,30 +16,26 @@
 #include <utility>
 #include <vector>
 
-#include "abi/abi_lowering.h"
 #include "codegen/abi_facts.h"
 #include "codegen/call_facts.h"
 #include "codegen/call_plan_resolver.h"
-#include "codegen/cfg_emitter.h"
 #include "codegen/classify.h"
 #include "codegen/emit_util.h"
+#include "codegen/function_codegen.h"
 #include "codegen/generation_validation.h"
+#include "codegen/leaf_codegen.h"
+#include "codegen/out_model.h"
 #include "codegen/validator.h"
 
 namespace age::engine::codegen {
 namespace {
 
 using age::engine::abi::AbiClass;
-using age::engine::abi::AbiLoweringError;
 using age::engine::abi::CleanupOwner;
 using age::engine::abi::CodeRange;
 using age::engine::abi::FunctionEntry;
 using age::engine::abi::GuestAbi;
 using age::engine::abi::GuestParam;
-using age::engine::abi::HostAbiContract;
-using age::engine::abi::HostParam;
-using age::engine::abi::HostSignature;
-using age::engine::abi::HostValueType;
 using age::engine::abi::Location;
 using age::engine::abi::RangeRole;
 using age::engine::abi::Reg;
@@ -71,8 +75,8 @@ GuestParamShape i32_stack_param_shape(u16 stack_off) {
     shape.size = 4;
     shape.is_this = false;
     shape.loc.kind = Location::Kind::Stack;
-    shape.loc.reg = Reg::NONE;
-    shape.loc.reg_hi = Reg::NONE;
+    shape.loc.reg = age::engine::abi::Reg::NONE;
+    shape.loc.reg_hi = age::engine::abi::Reg::NONE;
     shape.loc.reg_width = 32;
     shape.loc.stack_off = stack_off;
     shape.loc.size = 4;
@@ -99,7 +103,7 @@ AbiShapeConstraints param_constraints(const GuestAbi& abi) {
     }
     constraints.ret_kind = RetKind::I32;
     constraints.ret_value_cls = AbiClass::I32;
-    constraints.ret_regs = RegSet::of(Reg::EAX);
+    constraints.ret_regs = RegSet::of(age::engine::abi::Reg::EAX);
     constraints.ret_width_bits = 32;
     constraints.check_cleanup = false;
     return constraints;
@@ -154,9 +158,10 @@ bool stack_argument_layout(const GuestAbi& abi, u32* bytes_out,
         const GuestParam& p = abi.params[i];
         if (p.index != static_cast<u16>(i) ||
             p.loc.kind != Location::Kind::Stack || p.cls != AbiClass::I32 ||
-            p.size != 4 || p.loc.size != 4 || p.loc.reg != Reg::NONE ||
-            p.loc.reg_hi != Reg::NONE || p.loc.reg_width != 32 ||
-            p.is_this) {
+            p.size != 4 || p.loc.size != 4 ||
+            p.loc.reg != age::engine::abi::Reg::NONE ||
+            p.loc.reg_hi != age::engine::abi::Reg::NONE ||
+            p.loc.reg_width != 32 || p.is_this) {
             *reason = "parameter " + std::to_string(i) +
                       " is not I32/size 4/Stack(reg NONE,width 32)/"
                       "is_this=false/index i";
@@ -194,8 +199,9 @@ bool stack_argument_layout(const GuestAbi& abi, u32* bytes_out,
     return true;
 }
 
-// Validate the shared ABI shape and cleanup fields for a caller or target.
-// `kind` ("caller"/"target") is only a diagnostic label.
+// T0 legacy caller ABI shape/cleanup precheck. T0 target ABI constraints are
+// the resolver's CallResolutionConstraints; the entry ABI identity/lowering
+// is checked by generate_function.
 bool validate_call_abi(const FunctionEntry& entry, const char* kind,
                        u32* arg_bytes_out, std::string* reason) {
     const GuestAbi& abi = entry.abi;
@@ -242,7 +248,9 @@ bool validate_call_abi(const FunctionEntry& entry, const char* kind,
 abi::RegSet caller_register_parameter_regs(const GuestAbi& abi) {
     abi::RegSet allowed;
     auto add = [&allowed](Reg reg) {
-        if (reg == Reg::NONE || reg == Reg::EBP || reg == Reg::ESP) {
+        if (reg == age::engine::abi::Reg::NONE ||
+            reg == age::engine::abi::Reg::EBP ||
+            reg == age::engine::abi::Reg::ESP) {
             return;
         }
         allowed.add(reg);
@@ -299,99 +307,6 @@ bool validate_entry_range(const FunctionEntry& entry,
     return true;
 }
 
-// Lower a GuestAbi to the base-first host signature and check the closed host
-// shape used by this slice (U32 return, base first, U32 guest stack params).
-bool lower_signature(const GuestAbi& abi, HostSignature* signature,
-                     std::string* reason) {
-    HostAbiContract contract;
-    AbiLoweringError error;
-    if (!age::engine::abi::lower_guest_abi(abi, contract, signature, &error)) {
-        *reason = "host ABI lowering failed: " + error.reason;
-        return false;
-    }
-    if (signature->ret != HostValueType::U32) {
-        *reason = "lowered host return type is not U32";
-        return false;
-    }
-    if (signature->params.empty() ||
-        signature->params.front().origin != HostParam::Origin::Base ||
-        signature->params.front().type != HostValueType::Ptr) {
-        *reason = "lowered host signature has no base-first parameter";
-        return false;
-    }
-    for (std::size_t i = 0; i < signature->params.size(); ++i) {
-        const HostParam& param = signature->params[i];
-        if (i == 0) {
-            continue;
-        }
-        if (param.origin == HostParam::Origin::Base ||
-            param.type != HostValueType::U32) {
-            *reason =
-                "lowered host parameter " + std::to_string(i) +
-                " is not a U32 guest stack parameter";
-            return false;
-        }
-    }
-    return true;
-}
-
-// Map the shared CFG emitter's structured failure to this slice's emit-phase
-// diagnostic. The emitter never sees this vocabulary.
-bool map_emit_error(const FunctionEntry& entry, const CfgEmitError& error,
-                    Diagnostic* diagnostic) {
-    auto reject = [&](const char* code, const char* form,
-                      std::string reason) {
-        return fail(diagnostic,
-                    make_diag(code, form, std::move(reason), entry.ea,
-                              error.insn_ea, error.mnemonic));
-    };
-    switch (error.kind) {
-        case CfgEmitErrorKind::kCallPlanMissing:
-            return reject(kDiagCodeLayoutMismatch, "direct_call_plan",
-                          "CallDirect at " + detail::format_ea(error.insn_ea) +
-                              " has no valid CallEmitPlan (missing plan or "
-                              "not a fully qualified lift_fn symbol)");
-        case CfgEmitErrorKind::kCallArgUnsupported:
-            return reject(kDiagCodeFormUnsupported, "direct_call_arg",
-                          "CallDirect argument register is not available to "
-                          "the emitter");
-        case CfgEmitErrorKind::kCallReturnRegisterMissing:
-            return reject(kDiagCodeAbiMissing, "direct_call_return_register",
-                          "CallDirect requires r_eax in local_registers");
-        case CfgEmitErrorKind::kStructuralUnsupported:
-            return reject(kDiagCodeFormUnsupported, "direct_call_structure",
-                          "structural form is outside the direct-call table");
-        case CfgEmitErrorKind::kRoleUnsupported:
-            return reject(kDiagCodeFormUnsupported, "direct_call_role",
-                          "instruction role is outside the direct-call table");
-        case CfgEmitErrorKind::kRetImmMismatch:
-            return reject(kDiagCodeLayoutMismatch, "direct_call_ret_imm",
-                          "ret immediate does not match ABI "
-                          "cleanup.ret_imm_bytes");
-        case CfgEmitErrorKind::kStackArgUnmapped:
-            return reject(kDiagCodeLayoutMismatch, "direct_call_stack_arg",
-                          "stack-argument read does not map to a declared "
-                          "caller ABI parameter");
-        case CfgEmitErrorKind::kCalleeSavedSaveUnsupported:
-        case CfgEmitErrorKind::kCalleeSavedRestoreUnsupported:
-            return reject(kDiagCodeFormUnsupported, "direct_call_save",
-                          "callee-saved save/restore has no configured slot");
-        case CfgEmitErrorKind::kMovSourceUnsupported:
-        case CfgEmitErrorKind::kOperandNotValueSource:
-        case CfgEmitErrorKind::kJccConditionUnsupported:
-        case CfgEmitErrorKind::kMovzxShape:
-        case CfgEmitErrorKind::kReturnKindUnsupported:
-        case CfgEmitErrorKind::kUnknownOp:
-        case CfgEmitErrorKind::kInternalWriterFailure:
-        case CfgEmitErrorKind::kNone:
-            return reject(kDiagCodeFormUnsupported, "direct_call_emit",
-                          "instruction form is outside the direct-call "
-                          "emission table");
-    }
-    return reject(kDiagCodeFormUnsupported, "direct_call_emit",
-                  "unknown emitter failure");
-}
-
 // Map the resolver's structured error to this legacy adapter's old
 // direct_call_* code/form/EA/mnemonic vocabulary. The resolver itself never
 // emits legacy diagnostic words.
@@ -443,6 +358,62 @@ bool map_resolution_error(const FunctionEntry& entry,
     }
     return reject_call(kDiagCodeFormUnsupported, "direct_call_emit",
                        "unknown call resolution failure");
+}
+
+// Map a failure produced by generate_function back to the legacy adapter's
+// old form vocabulary. Codes and EAs are unchanged; only the form spelling is
+// transitional (R4b deletes this adapter).
+void map_generation_diagnostic(const Diagnostic* source,
+                               Diagnostic* diagnostic) {
+    if (source == nullptr || diagnostic == nullptr) {
+        return;
+    }
+    Diagnostic mapped = *source;
+    if (mapped.form.has_value()) {
+        const std::string& form = *mapped.form;
+        const char* legacy = nullptr;
+        if (form == "function_result") {
+            legacy = "direct_call_result";
+        } else if (form == "function_abi") {
+            legacy = "direct_call_abi";
+        } else if (form == "function_abi_writes") {
+            legacy = "direct_call_abi_writes";
+        } else if (form == "function_entry_live_in") {
+            legacy = "direct_call_entry_live_in";
+        } else if (form == "function_stack_arg") {
+            legacy = "direct_call_stack_arg";
+        } else if (form == "function_ret_imm") {
+            legacy = "direct_call_ret_imm";
+        } else if (form == "flags_undefined") {
+            legacy = "direct_call_entry_flags";
+        } else if (form == "local_undefined") {
+            legacy = "direct_call_local";
+        } else if (form == "gpr_undefined") {
+            legacy = "direct_call_gpr";
+        } else if (form == "gpr_after_restore") {
+            legacy = "direct_call_after_restore";
+        } else if (form == "return_defs") {
+            legacy = "direct_call_return_defs";
+        } else if (form == "function_call_plan") {
+            legacy = "direct_call_plan";
+        } else if (form == "function_call_arg") {
+            legacy = "direct_call_arg";
+        } else if (form == "function_return_register") {
+            legacy = "direct_call_return_register";
+        } else if (form == "function_structure") {
+            legacy = "direct_call_structure";
+        } else if (form == "function_role") {
+            legacy = "direct_call_role";
+        } else if (form == "function_save") {
+            legacy = "direct_call_save";
+        } else if (form == "function_emit") {
+            legacy = "direct_call_emit";
+        }
+        if (legacy != nullptr) {
+            mapped.form = legacy;
+        }
+    }
+    *diagnostic = std::move(mapped);
 }
 
 }  // namespace
@@ -635,12 +606,10 @@ bool generate_direct_call_function(
         return map_resolution_error(entry, resolution_error, diagnostic);
     }
 
-    // Caller checks through the shared generation-validation entry (R2 S1b):
-    // empty entry_live_in, exit_writes == caller ABI writes, exit_writes
-    // contains EAX, stack_arg_reads map to caller ABI stack params,
-    // return_defs contains EAX on every normal return, and the per-instruction
-    // flags/local/GPR/post-restore definedness facts. The legacy T0 caller has
-    // no register parameters, so allowed_entry_live_in is empty.
+    // The legacy T0 validation inputs. The shared generation validation is
+    // called exactly once inside generate_function; this adapter no longer
+    // calls it directly. The legacy T0 caller has no register parameters, so
+    // allowed_entry_live_in is empty (derived from the ABI).
     GenerationValidationInputs validation;
     validation.abi = &entry.abi;
     validation.whole.entry_live_in = RegSet{};
@@ -662,156 +631,19 @@ bool generate_direct_call_function(
     validation.enforce_gpr_definedness = true;
     validation.allowed_entry_live_in =
         caller_register_parameter_regs(entry.abi);
-    GenerationValidationFailure failure;
-    if (!validate_generation_inputs(analysis, validation, &failure)) {
-        if (failure.kind == GenerationValidationFailureKind::WholeFunction) {
-            const WholeFunctionViolation& violation = failure.whole;
-            switch (violation.kind) {
-                case WholeFunctionViolationKind::kEntryLiveIn:
-                    return fail(
-                        diagnostic,
-                        make_diag(kDiagCodeUndefValueUse,
-                                  "direct_call_entry_live_in",
-                                  "caller has a GPR read before write; the "
-                                  "stack-only caller ABI has no register "
-                                  "parameters",
-                                  entry.ea, std::nullopt, std::nullopt));
-                case WholeFunctionViolationKind::kExitWrites:
-                case WholeFunctionViolationKind::kExitWritesRequireEax:
-                    return fail(
-                        diagnostic,
-                        make_diag(
-                            kDiagCodeAbiMissing, "direct_call_abi_writes",
-                            "caller requires GuestAbi.writes to equal the "
-                            "analyzed exit_writes and to contain EAX; "
-                            "abi.writes mask=" +
-                                detail::format_u32_literal(
-                                    violation.expected.mask()) +
-                                " facts.exit_writes mask=" +
-                                detail::format_u32_literal(
-                                    violation.actual.mask()),
-                            entry.ea, std::nullopt, std::nullopt));
-                case WholeFunctionViolationKind::kStackArgUnmapped:
-                    return fail(
-                        diagnostic,
-                        make_diag(kDiagCodeLayoutMismatch,
-                                  "direct_call_stack_arg",
-                                  "caller stack-argument read [ebp+" +
-                                      std::to_string(violation.stack_arg_disp) +
-                                      "] does not map to a declared caller ABI "
-                                      "stack parameter",
-                                  entry.ea, std::nullopt, std::nullopt));
-                default:
-                    return fail(
-                        diagnostic,
-                        make_diag(kDiagCodeAbiMissing, "direct_call_abi",
-                                  "caller whole-function check failed",
-                                  entry.ea, std::nullopt, std::nullopt));
-            }
-        }
-        if (failure.kind ==
-            GenerationValidationFailureKind::ReturnDefsMissingEax) {
-            return fail(
-                diagnostic,
-                make_diag(kDiagCodeUndefValueUse, "direct_call_return_defs",
-                          "caller return path(s) do not all define EAX",
-                          entry.ea, std::nullopt, std::nullopt));
-        }
-        // Preserve the legacy direct-call form names; the insn EA is now the
-        // exact offending instruction from the analysis facts.
-        const char* form = "direct_call_emit";
-        switch (failure.kind) {
-            case GenerationValidationFailureKind::FlagsReadBeforeWrite:
-                form = "direct_call_entry_flags";
-                break;
-            case GenerationValidationFailureKind::LocalReadBeforeWrite:
-                form = "direct_call_local";
-                break;
-            case GenerationValidationFailureKind::GprReadBeforeWrite:
-                form = "direct_call_gpr";
-                break;
-            case GenerationValidationFailureKind::GprReadAfterRestore:
-            case GenerationValidationFailureKind::GprWriteAfterRestore:
-                form = "direct_call_after_restore";
-                break;
-            default:
-                break;
-        }
-        std::optional<guest_ea> insn_ea;
-        if (failure.insn_ea != 0) {
-            insn_ea = failure.insn_ea;
-        }
-        return fail(
-            diagnostic,
-            make_diag(kDiagCodeUndefValueUse, form,
-                      "caller consumes a value that is not must-defined on "
-                      "every path in the shared analysis facts",
-                      entry.ea, insn_ea, std::nullopt));
-    }
 
-    HostSignature host_signature;
-    std::string lower_reason;
-    if (!lower_signature(entry.abi, &host_signature, &lower_reason)) {
-        return fail(diagnostic,
-                    make_diag(kDiagCodeAbiMissing, "direct_call_abi",
-                              std::move(lower_reason), entry.ea, std::nullopt,
-                              std::nullopt));
-    }
-
-    // The flags entry-live undefined-value check is now part of the shared
-    // generation validation above (with the precise instruction EA). flag_plan
-    // is still consumed by the emitter.
-    CfgFlagsPlan flag_plan = analyze_cfg_flags(analysis.cfg);
-
-    const std::string fn_name = "lift_fn_" +
-                                std::to_string(entry.module) + "_" +
-                                detail::format_ea(entry.ea).substr(2);
-    const std::string symbol = "age::engine::generated::" + fn_name;
-
-    CfgEmitterConfig config;
-    config.symbol = symbol;
-    config.function_name = fn_name;
-    config.header_comments = {
+    GenerateInputs inputs;
+    inputs.calls = std::span<const CallEmitPlan>(plan.data(), plan.size());
+    inputs.header_comments = {
         out::CommentLine{"guest fn " + detail::format_ea(entry.ea) +
                          " (03-S2a-2 T0 direct guest call; host params from "
                          "stack args; no guest stack state)"},
     };
-    config.local_registers = {
-        static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),
-        static_cast<u8>(Gpr32::Edx), static_cast<u8>(Gpr32::Ebx),
-        static_cast<u8>(Gpr32::Esi), static_cast<u8>(Gpr32::Edi),
-    };
-    for (const SavedRestored& saved : analysis.facts.saved_restored) {
-        switch (saved.reg) {
-            case age::engine::abi::Reg::EBX:
-                config.saved_slot_registers.push_back(
-                    static_cast<u8>(Gpr32::Ebx));
-                break;
-            case age::engine::abi::Reg::ESI:
-                config.saved_slot_registers.push_back(
-                    static_cast<u8>(Gpr32::Esi));
-                break;
-            case age::engine::abi::Reg::EDI:
-                config.saved_slot_registers.push_back(
-                    static_cast<u8>(Gpr32::Edi));
-                break;
-            default:
-                break;
-        }
-    }
-    for (const LocalSlotFact& local : analysis.facts.local_slots) {
-        CfgLocalSlot slot;
-        slot.ebp_disp = local.ebp_disp;
-        slot.width_bits = local.width_bits;
-        config.local_slots.push_back(slot);
-    }
-    config.calls = std::move(plan);
+    inputs.validation = validation;
 
-    CfgEmitter emitter(entry.abi, host_signature, analysis.cfg, flag_plan,
-                       std::move(config));
-    CfgEmitError emit_error;
-    if (!emitter.emit(out, &emit_error)) {
-        return map_emit_error(entry, emit_error, diagnostic);
+    if (!generate_function(entry, analysis, inputs, out, diagnostic)) {
+        map_generation_diagnostic(diagnostic, diagnostic);
+        return false;
     }
     return true;
 }

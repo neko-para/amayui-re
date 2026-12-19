@@ -68,10 +68,12 @@ struct CallResolutionConstraints {
     // T0 closed table: every pushed argument GPR (including in-layout hole
     // slots) must be EAX/ECX/EDX.
     bool require_t0_arg_gprs = false;
-    // T0 closed table: validate the full target ABI shape (Direct arg area,
-    // no this parameter, I32/size 4/Stack/index i params, return I32/EAX/32).
-    // The stack layout, cleanup and lowering checks are always enforced for
-    // a CallEmitPlan; this switch only gates the legacy T0 shape constraints.
+    // T0 closed table: additionally require the declared return register set
+    // to be exactly {EAX}. All generic target ABI identity/shape/layout/
+    // cleanup/lowering checks (Direct arg area, I32/size 4/Stack/index i
+    // params, return kind I32/value_cls I32/width 32, return regs containing
+    // EAX, stack layout, cleanup) are unconditional; this switch only adds
+    // the legacy T0 return-regs exactness restriction.
     bool require_t0_abi_shape = false;
 };
 
