@@ -5,8 +5,8 @@
 ## 当前阶段
 
 - 03 分析/生成架构重构（R0–R5：唯一 `analyze_function` → `abi_facts_from_analysis` → `resolve_call_plans` → `generate_function` → `CfgEmitter` → `out_writer` 主路径）已完成；旧 probe 路径已退役。
-- 覆盖率测量尚未做；WinMain 新能力，以及 01/10/11 的 shim/CRT/启动/EntryInvoker 尚未完成。
-- 用户口径：先完成架构梳理和重构，再做覆盖率测量与新功能；之后补 codegen/shim 以实现 WinMain 生成并加载执行。下一阶段先做覆盖率测量。
+- 唯一主路径的只读覆盖率测量探针已落地（`age_engine_03_coverage_probe`）；测量读数只作本地报告，不入库。WinMain 新能力，以及 01/10/11 的 shim/CRT/启动/EntryInvoker 尚未完成。
+- 用户口径：先完成架构梳理和重构，再做覆盖率测量与新功能；之后补 codegen/shim 以实现 WinMain 生成并加载执行。覆盖率测量入口已落地，后续按测量桶推进 WinMain 新能力与 01/10/11 shim/CRT/启动/EntryInvoker。
 
 ## 当前边界
 
@@ -20,6 +20,7 @@
 ```bash
 pnpm tools requirements plan                  # 需求/进度真源
 ctest --test-dir apps/age-engine/out -N       # 当前注册的 CTest（不手抄数字）
+ctest --test-dir apps/age-engine/out -R '^age-engine-03-coverage'   # 覆盖率测量（selftest + 资产门 real）
 git log --oneline -- apps/age-engine          # 变更历史
 ```
 

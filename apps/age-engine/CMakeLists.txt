@@ -844,6 +844,23 @@ set_target_properties(age_engine_03_unified_analyzer_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 03 test-only closure-root coverage probe (design-03-coverage-r2):
+# read-only measurement over the single main path (analyze_function ->
+# abi_facts_from_analysis -> infer_generic_abi_from_facts -> local measurement
+# FunctionTable -> resolve_call_plans -> generate_function). Pure synthetic
+# --selftest; the real-AGE branch is registered only under the asset gate.
+# Links age_engine_gen only (no age_engine_build/product table).
+add_executable(age_engine_03_coverage_probe
+    tests/coverage_probe.cpp
+)
+target_link_libraries(age_engine_03_coverage_probe PRIVATE age_engine_gen)
+if(WIN32)
+    target_link_libraries(age_engine_03_coverage_probe PRIVATE psapi)
+endif()
+set_target_properties(age_engine_03_coverage_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 05 R0 probe: run_on_guest_stack + win64 HostStackSwitch. Runs the
 # tracked hand-written fixture (lift_fn_65535_70001000) as a typed host thunk
 # on the 05 arena stack. Links age_engine_core + the tracked fixture source
@@ -1013,6 +1030,9 @@ add_test(NAME age-engine-03-generation-validation COMMAND $<TARGET_FILE:age_engi
 add_test(NAME age-engine-03-generate-function-contract COMMAND $<TARGET_FILE:age_engine_03_generate_function_contract_probe>)
 # Module 03 R2 S2a unified analyzer (synthetic pure tier).
 add_test(NAME age-engine-03-unified-analyzer COMMAND $<TARGET_FILE:age_engine_03_unified_analyzer_probe>)
+# Module 03 closure-root coverage probe self-test (pure synthetic tier; no AGE
+# asset, no real bytes, no pin of closure/asset counts).
+add_test(NAME age-engine-03-coverage-selftest COMMAND $<TARGET_FILE:age_engine_03_coverage_probe> --selftest)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
 # hand-built manifests (unconditional pure tier).
@@ -1068,6 +1088,14 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-03-real-winmain-abi
              COMMAND $<TARGET_FILE:age_engine_03_eh_frame_facts_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
+    # Module 03 closure-root coverage measurement (asset-gated; read-only;
+    # exit 0 means the measurement completed with structural invariants, not
+    # that any coverage bucket is successful). No count/EA pins.
+    add_test(NAME age-engine-03-coverage-real
+             COMMAND $<TARGET_FILE:age_engine_03_coverage_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}"
+                     "${CMAKE_CURRENT_SOURCE_DIR}/../emulator-lift/aot/closure.txt"
+                     --json "${CMAKE_CURRENT_BINARY_DIR}/coverage/closure-coverage.json")
     # Module 12 02-product-binding over the real AGE product load path
     # (loader::load_module -> roots/map/image; S2 discovery in the binding;
     # 0x4EDA71 as the probe-confirmed caller boundary only). Relationship
