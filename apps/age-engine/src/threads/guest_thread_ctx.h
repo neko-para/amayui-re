@@ -101,6 +101,13 @@ bool writeGuestTeb(mem::Arena& arena, std::uint32_t teb_handle,
 // values (zero initially); the ctx holds the truth arrays.
 bool clearGuestTlsMirror(mem::Arena& arena, std::uint32_t tls_array_handle);
 
+// LastError truth + mirror setter (design 10 §4.4). Verifies the ctx is
+// non-null, has an owning arena and a committed host-writable TEB page
+// (RegionKind::Teb, not guard/image_code), then writes only TEB+0x34 and
+// updates ctx->last_error. No other TEB field is touched. Returns false
+// without changing the truth when the page is unavailable or not writable.
+bool setGuestLastError(GuestThreadCtx* ctx, std::uint32_t value);
+
 // TLS truth get/set (index 0..kGuestTlsSlotCount-1). Out-of-range indices and
 // null out/ctx are rejected without modifying anything. setGuestTlsValue
 // updates the mirror slot (index*4 in the RegionKind::Tls page pointed to by
