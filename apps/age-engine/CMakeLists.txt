@@ -131,6 +131,7 @@ add_library(age_engine_gen STATIC
     src/eh/eh_metadata.cpp
     src/eh/eh_seh4_scopes.cpp
     src/eh/eh_windows.cpp
+    src/eh/eh_plans.cpp
     src/codegen/ir.cpp
     src/codegen/decode.cpp
     src/codegen/classify.cpp
@@ -528,6 +529,22 @@ add_executable(age_engine_06_eh_windows_probe
 )
 target_link_libraries(age_engine_06_eh_windows_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_06_eh_windows_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data (design 06
+# §8.4 E1/S0-1 precursor). Consumes only the recognition / FuncInfo / SEH4
+# scope / optional window manifests; derives per-owner EhFunctionPlan,
+# funclet plans and per-frame Seh4FramePlan in two separate vectors. It never
+# reads PE bytes, `.c`, `.lst`, 02 ownership or 03 extent; no FunctionEntry/
+# FunctionTable/ABI/Stage 0/route/lowering/runtime. Synthetic hand-built
+# manifests always run; the asset-gated CTest adds the real-AGE reading and
+# needs no .lst. Old CTest names/gates are unchanged.
+add_executable(age_engine_06_eh_plans_probe
+    tests/eh_plans_probe.cpp
+)
+target_link_libraries(age_engine_06_eh_plans_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_06_eh_plans_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1655,6 +1672,9 @@ add_test(NAME age-engine-03-direct-call-run COMMAND $<TARGET_FILE:age_engine_03_
 add_test(NAME age-engine-03-function-extent COMMAND $<TARGET_FILE:age_engine_03_function_extent_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 add_test(NAME age-engine-v1-leaf COMMAND $<TARGET_FILE:age_engine_v1_leaf_probe>)
+# Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
+# hand-built manifests (unconditional pure tier).
+add_test(NAME age-engine-06-eh-plans COMMAND $<TARGET_FILE:age_engine_06_eh_plans_probe>)
 # Probe-only real-AGE V1 leaf probe. Registered only when the real AGE asset
 # exists at configure time (asset-gated; missing asset registers no test).
 if(AGE_ENGINE_REAL_AGE_PRESENT)
@@ -1756,4 +1776,11 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
                  COMMAND $<TARGET_FILE:age_engine_06_eh_windows_probe>
                          "${AGE_ENGINE_REAL_AGE_PATH}")
     endif()
+    # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data
+    # (asset-gated; synthetic coverage lives in the same binary). The plan
+    # builder never reads .lst and takes only the AGE asset path. Old CTest
+    # names/gates are unchanged.
+    add_test(NAME age-engine-06-eh-plans-real
+             COMMAND $<TARGET_FILE:age_engine_06_eh_plans_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}")
 endif()
