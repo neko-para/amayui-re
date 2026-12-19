@@ -1,4 +1,4 @@
-// Common basic-block CFG builder shared by the probe-only CFG scopes.
+// Common basic-block CFG builder used by the unified analysis path.
 //
 // Scope-neutral: the caller supplies the semantic closed-table classifier.
 // The structural rules here are identical for every caller: direct branch

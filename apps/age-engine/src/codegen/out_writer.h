@@ -1,5 +1,5 @@
 // Module 03: the single writer from the output-side C++ syntax model to the
-// legacy LeafCodegenResult text shape.
+// LeafCodegenResult text shape.
 //
 // The writer owns type spelling, literals, precedence/group rendering,
 // indentation, comment prefixes, labels/goto/if-goto, and signature/declaration

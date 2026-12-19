@@ -11,7 +11,7 @@
 namespace age::engine::codegen {
 namespace {
 
-// V2 memory-scope general guest memory read: [base+disp] with a non-frame
+// General guest memory read: [base+disp] with a non-frame
 // 32-bit GPR base, no index register, 32-bit address width, a signed 32-bit
 // displacement (0 when absent), and the requested element width (32 for
 // mov/arithmetic, 8 for the byte-only movzx form). The displacement is
@@ -49,7 +49,7 @@ bool v2_memory_read_operand_width(const Operand& operand, u32* out_disp,
 
 }  // namespace
 
-// V2 probe-only simple-frame memory operand: 32-bit [ebp+disp] read with a
+// Simple-frame memory operand: 32-bit [ebp+disp] read with a
 // positive, 4-byte-aligned displacement >= 8 (EBP+4 is the return address and
 // EBP+0 is the saved frame pointer), no index register, 32-bit addressing.
 bool v2_simple_frame_arg_slot(const Operand& operand, u32* ebp_disp) {

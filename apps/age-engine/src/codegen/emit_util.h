@@ -1,7 +1,6 @@
-// Small scope-neutral helpers shared by the legacy generators and the
-// straight-line emitter (P4a). They describe decoding values, GPR names and
-// the u32 wrapping arithmetic spelling; none of them selects a function shape,
-// ABI, EA or byte pattern.
+// Small scope-neutral helpers shared by the unified analysis/generation path.
+// They describe decoding values, GPR names and the u32 wrapping arithmetic
+// spelling; none of them selects a function shape, ABI, EA or byte pattern.
 #pragma once
 
 #include <cstddef>

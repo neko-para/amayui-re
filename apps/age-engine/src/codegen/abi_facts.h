@@ -30,8 +30,8 @@ enum class AbiFactsScope : u8 {
     Unanalyzed = 0,
     // Projection provenance only: the canonical FunctionFacts produced by the
     // unified analyze_function path (standard EBP and EH frames alike) and
-    // projected by abi_facts_from_analysis. Consumers use the generic 02
-    // adapter and do not dispatch on scope.
+    // projected by abi_facts_from_analysis. Consumers use generic 02 inference
+    // and do not dispatch on scope.
     UnifiedFunction,
 };
 

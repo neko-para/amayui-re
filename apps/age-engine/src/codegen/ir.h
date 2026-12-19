@@ -183,18 +183,17 @@ enum class Op : u8 {
     // Direct/indirect call. The decoder fills DecodedInsn::branch/branch_target
     // for CALL; only the shared validator decides which call forms have a role
     // (direct call in an argument cluster -> StructuralKind::CallDirect).
-    // Old closed tables keep rejecting Op::Call as op_unclassified.
+    // Indirect/far call forms are rejected by the shared validator.
     Call,
 
     // Value / flags.
     Mov,
-    // movzx r32, r/m8 / r/m16 zero-extension (V2 memory, V2 I64, V2 Shift and
-    // V3 CFG accept only r32, byte ptr [base+disp]; V1/V2 simple-frame/V2 flag
-    // reject it).
+    // movzx r32, r/m8 / r/m16 zero-extension. Not accepted by the current
+    // unified classifier (feature gap); the emitter's movzx emission path is
+    // dormant until the classifier accepts the form.
     Movzx,
     Add,
-    // 32-bit increment (probe-only V2 fastcall frameless CFG scope only;
-    // V1/V2/V3/This/Write/Read/I64/Shift/Fp reject it). Increment writes
+    // 32-bit increment, accepted by the unified classifier. Increment writes
     // PF/AF/ZF/SF/OF but leaves CF unchanged, so it is its own normalized op
     // rather than ADD r,1.
     Inc,
@@ -202,35 +201,35 @@ enum class Op : u8 {
     And,
     Or,
     Xor,
-    // Arithmetic right shift by an immediate (V3 CFG probe scope only;
-    // V1/V2 reject it).
+    // Arithmetic right shift by an immediate, accepted by the unified
+    // classifier.
     Sar,
-    // Logical right shift by an immediate (probe-only V2 fastcall frameless
-    // CFG scope only; V1/V2/V3 reject it). Added as its own normalized op so
-    // every older closed table can keep rejecting it loudly.
+    // Logical right shift by an immediate, accepted by the unified classifier.
+    // Added as its own normalized op so unaccepted forms are rejected loudly.
     Shr,
-    // Logical left shift by an immediate (probe-only V2 I64 and V2 Shift
-    // scopes; V1/V2 simple-frame/V2 memory/V2 flag/V3 reject it).
+    // Logical left shift by an immediate. Not accepted by the current unified
+    // classifier (feature gap).
     Shl,
-    // Double-precision shift left by an immediate (probe-only V2 I64 leaf
-    // scope only; V1/V2/V2-flag/V3 reject it).
+    // Double-precision shift left by an immediate. Not accepted by the current
+    // unified classifier (feature gap).
     Shld,
-    // Sign-extend EAX into EDX (probe-only V2 I64 leaf scope only; V1/V2/
-    // V2-flag/V3 reject it).
+    // Sign-extend EAX into EDX. Not accepted by the current unified classifier
+    // (feature gap).
     Cdq,
+    // Unsigned divide. Not accepted by the current unified classifier (feature
+    // gap).
     Div,
     Cmp,
     Test,
-    // Probe-only V2 flag-leaf scope: flag-consuming arithmetic and the
-    // 32-bit LEA arithmetic form. SBB/NEG are not in the V1/V2/V3 tables and
-    // LEA is arithmetic only (never a memory read or address-taking fact).
+    // Flag-consuming arithmetic: Sbb is accepted by the unified classifier;
+    // Neg is not (feature gap). Lea is arithmetic only (never a memory read or
+    // address-taking fact) and its emitter lowering remains a feature gap.
     Sbb,
     Neg,
     Lea,
-    // x87 fld (probe-only V2 FP leaf scope only): `fld dword ptr [ebp+arg]`
-    // loads a 32-bit float bit pattern into ST0, widened to double by the M1
-    // value model. This is the only x87 op normalized here; other x87 forms
-    // stay Unclassified and are rejected.
+    // x87 fld: `fld dword ptr [ebp+arg]` loads a 32-bit float bit pattern into
+    // ST0, widened to double by the M1 value model. Not accepted by the current
+    // unified classifier (feature gap); other x87 forms stay Unclassified.
     Fld,
 };
 
@@ -313,8 +312,8 @@ enum class StructuralKind : u8 {
     Ret,
     RetImm,
     SubEspImm,      // sub esp, imm8/imm32 (standard frame allocation)
-    PushCalleeSaved, // push esi/edi (V3 CFG probe scope; guest save)
-    PopCalleeSaved,  // pop esi/edi (V3 CFG probe scope; guest restore)
+    PushCalleeSaved, // push esi/edi (structured guest save)
+    PopCalleeSaved,  // pop esi/edi (structured guest restore)
     // 03-S2a direct-call cluster (shared table): push eax/ecx/edx/imm32 as a
     // call argument, a direct call, and the caller-cleanup add esp,imm32.
     // These markers are accepted only in a well-formed call cluster; the guest

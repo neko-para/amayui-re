@@ -239,9 +239,8 @@ Diagnostic make_generation_validation_diagnostic(
                 "caller return path(s) do not all define EAX";
             break;
         case GenerationValidationFailureKind::WholeFunction:
-            // The adapter maps whole-function violations to its existing code
-            // and form; this fallback is deterministic but not the adapter
-            // mapping.
+            // The caller maps whole-function violations to its own code and
+            // form; this fallback is deterministic but not that mapping.
             diagnostic.code = "gen.layout_mismatch";
             diagnostic.form = "whole_function";
             diagnostic.reason = "whole-function constraint violated";

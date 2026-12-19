@@ -1,5 +1,4 @@
-// P4c: shared CFG function emitter. See cfg_emitter.h for the input contract
-// and for what stays in the legacy generate_* wrappers.
+// Shared CFG function emitter. See cfg_emitter.h for the input contract.
 #include "codegen/cfg_emitter.h"
 
 #include <cstddef>

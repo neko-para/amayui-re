@@ -138,9 +138,8 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
         case ZYDIS_MNEMONIC_MOV: return Op::Mov;
         case ZYDIS_MNEMONIC_MOVZX: return Op::Movzx;
         case ZYDIS_MNEMONIC_ADD: return Op::Add;
-        // Probe-only V2 fastcall frameless CFG: only INC is normalized; other
-        // new mnemonics stay Unclassified and are rejected by old closed
-        // tables.
+        // Only the listed mnemonics are normalized; the unified classifier
+        // decides acceptance and rejects other forms loudly.
         case ZYDIS_MNEMONIC_INC: return Op::Inc;
         case ZYDIS_MNEMONIC_SUB: return Op::Sub;
         case ZYDIS_MNEMONIC_AND: return Op::And;
@@ -157,9 +156,8 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
         case ZYDIS_MNEMONIC_SBB: return Op::Sbb;
         case ZYDIS_MNEMONIC_NEG: return Op::Neg;
         case ZYDIS_MNEMONIC_LEA: return Op::Lea;
-        // Probe-only V2 FP Leaf: only FLD is normalized; other x87
-        // mnemonics (fldz/fldcw/fadd/...) stay Unclassified and are rejected
-        // by every closed table.
+        // Only FLD is normalized; other x87 mnemonics (fldz/fldcw/fadd/...)
+        // stay Unclassified and are rejected.
         case ZYDIS_MNEMONIC_FLD: return Op::Fld;
         case ZYDIS_MNEMONIC_LEAVE: return Op::Leave;
         case ZYDIS_MNEMONIC_JMP: return Op::Jmp;

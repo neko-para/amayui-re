@@ -10,15 +10,17 @@
 
 namespace age::engine::codegen {
 
-// True iff `operand` is the V2 simple-frame stack-argument memory operand
+// True iff `operand` is the simple-frame stack-argument memory operand
 // [ebp+disp] with a 32-bit element width, no index register, and a positive
 // 4-byte-aligned displacement of at least 8 (EBP+4 is the return address).
+// The predicate name is retained from the retired V2 path; this is the
+// current shared predicate.
 // Explicit segment overrides are rejected by the analyzer before this
 // predicate is applied; the predicate checks only the normalized memory shape.
 // `ebp_disp` (when non-null) receives the positive displacement.
 bool v2_simple_frame_arg_slot(const Operand& operand, u32* ebp_disp = nullptr);
 
-// True iff `operand` is a V2 memory-scope general 32-bit guest memory read:
+// True iff `operand` is a general 32-bit guest memory read:
 // a 32-bit memory operand [base+disp] with a non-frame 32-bit GPR base, no
 // index register, 32-bit address width, and a displacement that fits a signed
 // 32-bit x86 displacement (0 when absent). `disp` (when non-null) receives
@@ -28,7 +30,7 @@ bool v2_simple_frame_arg_slot(const Operand& operand, u32* ebp_disp = nullptr);
 // ESP/EBP bases so EBP-relative stack arguments stay stack-argument reads.
 bool v2_memory_read_operand(const Operand& operand, u32* disp = nullptr);
 
-// True iff `operand` is the V2 memory-scope byte guest memory read used by
+// True iff `operand` is the byte guest memory read used by
 // `movzx r32, byte ptr [base+disp]`: same non-frame 32-bit base, no index,
 // 32-bit address width and signed 32-bit displacement as
 // v2_memory_read_operand, but with an 8-bit element width. `disp` (when

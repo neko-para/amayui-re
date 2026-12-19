@@ -1,22 +1,20 @@
-// P4c: shared CFG function emitter.
+// Shared CFG function emitter (the single module 03 C++ emitter).
 //
-// This is the one CFG emission body shared by the probe-only CFG scopes
-// (V3 CFG and the V2 single-ECX frameless CFG scopes). It consumes an
-// already-built, already-validated Cfg, the caller-supplied GuestAbi fields,
-// the lowered HostSignature and a shared CFG flags-liveness plan. It does not
-// decode, classify, read guest bytes, inspect a function EA/name, or accept a
-// scope name, ABI name or capability profile.
+// It consumes an already-built, already-validated Cfg, the caller-supplied
+// GuestAbi fields, the lowered HostSignature and a CFG flags-liveness plan.
+// It does not decode, classify, read guest bytes, inspect a function EA/name,
+// or accept a scope name, ABI name or capability profile.
 //
-// The caller (a legacy generate_* wrapper) owns:
-//   - output-pointer/range/ABI-identity-shape validation, whole-function
-//     fact checks, the legacy CFG builder, and the legacy frame/stack-arg/
-//     callee-saved closed-table constraints;
-//   - legacy flag entry-live diagnostics and all diagnostic form/reason text;
-//   - host-signature lowering, function naming/symbol text and the literal
-//     legacy definition comments.
+// The caller (the unique generate_function entry after validation and generic
+// emitter-support checks) owns:
+//   - entry/analysis/range/ABI-identity binding, whole-function fact checks,
+//     call-plan completeness and the generic fail-closed support checks;
+//   - all diagnostic form/reason text;
+//   - host-signature lowering, function naming/symbol text and structured
+//     header comments.
 // The emitter owns:
 //   - basic-block labels, fallthrough blocks and goto/jcc lowering;
-//   - CFG flag liveness/materialization for CF/ZF consumers;
+//   - CFG flag liveness/materialization for CF/ZF/SF/OF consumers;
 //   - guest value-register locals (including register-parameter
 //     initialization from the host signature) and callee-saved save slots;
 //   - 32/8-bit guest memory EA (base + disp) and read-helper expressions;
@@ -27,11 +25,12 @@
 //     out::writer; the caller supplies structured symbol/function_name/header
 //     comments, never pre-formatted declaration/signature strings.
 //
-// The accepted instruction set remains each legacy scope's classifier closed
-// table; this emitter supports the union of forms already implemented by the
-// CFG scopes. All differences between the scopes are provided as structured
-// data (GuestAbi/HostSignature/facts/config and register lists), never by
-// branching on a scope, ABI name, function EA or capability profile.
+// The accepted instruction set is the union classifier table consumed by
+// analyze_function; generate_function's generic emitter-support predicate
+// fails closed on forms the emitter cannot lower. All differences between
+// callers are provided as structured data (GuestAbi/HostSignature/facts/
+// config and register lists), never by branching on a scope, ABI name,
+// function EA or capability profile.
 #pragma once
 
 #include <cstdint>
@@ -59,7 +58,7 @@ inline constexpr FlagsMask kCfgMaterializableFlags =
 // Backward CF/ZF liveness over a validated CFG. `live_after[i]` is the set
 // of CF/ZF bits the successors/next instructions consume before redefining
 // (only these bits are materialized at instruction i). `entry_live` is the
-// set live at function entry; the wrapper keeps the legacy entry diagnostic.
+// set live at function entry; the caller maps the entry-live diagnostic.
 struct CfgFlagsPlan {
     std::vector<FlagsMask> live_after;
     FlagsMask entry_live = 0;
@@ -84,21 +83,21 @@ enum class CfgEmitErrorKind : u8 {
     kJccConditionUnsupported,
     kMovzxShape,
     kUnknownOp,
-    // 03-S2a-2 direct-call emission failures. Added at the end so the legacy
-    // wrappers' existing cases/defaults and generated text are unchanged when
-    // config.calls is empty.
+    // Direct-call emission failures. Added at the end so existing
+    // cases/defaults and generated text are unchanged when config.calls is
+    // empty.
     kCallPlanMissing,          // no CallEmitPlan for this CallDirect call_ea,
                                // or its symbol is not fully qualified
     kCallArgUnsupported,       // call argument source/register not available
     kCallReturnRegisterMissing, // r_eax is not a configured local register
     // Defensive internal failure in the output-model builder/writer. Validated
-    // CfgEmitter inputs never reach this; the legacy error kinds above and
-    // their wrapper mappings are unchanged.
+    // CfgEmitter inputs never reach this; the error kinds above and their
+    // mappings are unchanged.
     kInternalWriterFailure
 };
 
-// Structured failure data. The emitter never builds legacy Diagnostic text;
-// the wrapper maps each kind to its own wording/form/order.
+// Structured failure data. The emitter never builds Diagnostic text; the
+// caller maps each kind to its own wording/form/order.
 struct CfgEmitError {
     CfgEmitErrorKind kind = CfgEmitErrorKind::kNone;
     guest_ea insn_ea = 0;
@@ -121,7 +120,7 @@ struct CfgLocalSlot {
 // emitter consumes it and never reads FunctionTable/target ABI.
 
 // Structured output data. None of these select which instructions are
-// accepted; the scope's classifier/facts own that. The declaration/definition
+// accepted; the unified analyzer's facts own that. The declaration/definition
 // text is rendered by the single writer from the structured HostSignature and
 // function_name; this config carries no pre-formatted C++ signature/comment
 // strings.
@@ -143,8 +142,8 @@ struct CfgEmitterConfig {
     std::vector<u8> saved_slot_registers;
     // Host-local EBP-relative slots, in declaration order.
     std::vector<CfgLocalSlot> local_slots;
-    // Direct-call emission plans, keyed by CallDirect call_ea. Empty for every
-    // legacy scope (old generated text is unchanged).
+    // Direct-call emission plans, keyed by CallDirect call_ea. Empty when the
+    // function has no direct calls.
     std::vector<CallEmitPlan> calls;
 };
 

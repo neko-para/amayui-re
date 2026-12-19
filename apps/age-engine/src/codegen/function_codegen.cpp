@@ -1011,7 +1011,7 @@ bool validate_eh_emit_plan(const FunctionEntry& entry,
 // forms (flags_undefined/local_undefined/gpr_undefined/gpr_after_restore/
 // return_defs); whole-function failures are mapped here so the existing
 // gen.undef_value_use / gen.abi_missing / gen.layout_mismatch semantics are
-// preserved instead of the adapter-less WholeFunction fallback.
+// preserved instead of the generic WholeFunction fallback.
 bool map_validation_failure(const FunctionEntry& entry,
                             const FunctionAnalysis& analysis,
                             const GenerationValidationFailure& failure,

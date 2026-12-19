@@ -40,7 +40,7 @@ endif()
 
 # Read-only real AGE .lst view for the S6 probe. It is a gitignored local
 # corpus extract (not a product input); the S6 CTest is registered only when
-# both the PE asset and this view exist. Old CTest names/gates are unchanged.
+# both the PE asset and this view exist.
 set(AGE_ENGINE_REAL_AGE_LST_PATH
     "${CMAKE_CURRENT_SOURCE_DIR}/../../corpus/disasm/files/AGE.EXE__dumped.sectfix.EXE.lst"
     CACHE FILEPATH "Read-only real AGE .lst view for the S6 probe")
@@ -314,7 +314,7 @@ set_target_properties(age_engine_va_manager_probe PROPERTIES
 )
 
 # Module 04 S5 minimal guest memory helper probe (design 04 §3.4/§4.6;
-# plan §2.3). Tests the probe-only unchecked base-first
+# plan §2.3). Tests the unchecked base-first
 # age::engine::mem::rd8(base, ea)/rd32(base, ea) helpers (base passed by the
 # caller; no global base) against a real 04 Arena. Links age_engine_core
 # (Arena); no generator/Zydis linkage. Explicit source list, no file(GLOB ...).
@@ -405,8 +405,7 @@ set_target_properties(age_engine_abi_table_probe PROPERTIES
 # Exercises the shared 03 analyze_function + abi_facts_from_analysis projection
 # (or hand-built canonical AbiFacts) through abi_evidence_from_facts and the
 # generic infer_generic_abi_from_facts / infer_guest_abi shared policy, plus a
-# FunctionTable insert read-back. Old V1/V2/V3 closed-scope wrappers are not
-# called. No game/saves/corpus inputs.
+# FunctionTable insert read-back. No game/saves/corpus inputs.
 add_executable(age_engine_abi_inference_probe
     tests/abi_inference_probe.cpp
 )
@@ -530,7 +529,7 @@ set_target_properties(age_engine_02_product_binding_probe PROPERTIES
 # inventory and restore-helper calls. No 02 EH windows/ownership, FuncInfo/
 # TryBlockMap parser, FunctionPlan/FunctionEntry/ABI/FunctionTable, lowering,
 # runtime or product. Synthetic fixture always runs; the asset-gated CTest adds
-# the real-AGE reading. Old CTest names/gates are unchanged.
+# the real-AGE reading.
 add_executable(age_engine_06_eh_recognition_probe
     tests/eh_recognition_probe.cpp
 )
@@ -545,7 +544,7 @@ set_target_properties(age_engine_06_eh_recognition_probe PROPERTIES
 # SEH4 frame counts and candidate owner links. No 02 ownership proof,
 # EhFunctionPlan/FunctionEntry/ABI/FunctionTable, Stage 0, lowering, runtime,
 # SEH4 scope parsing/T/E6 or product. Synthetic fixture always runs; the
-# asset-gated CTest adds the real-AGE reading. Old CTest names/gates unchanged.
+# asset-gated CTest adds the real-AGE reading.
 add_executable(age_engine_06_eh_metadata_probe
     tests/eh_metadata_probe.cpp
 )
@@ -560,8 +559,7 @@ set_target_properties(age_engine_06_eh_metadata_probe PROPERTIES
 # frames stay separate from C++ EH FuncInfo metadata. No 02 ownership proof,
 # EhFunctionPlan/FunctionEntry/ABI/FunctionTable, Stage 0, lowering, SEH4
 # T/E6, filter execution, C++ EH runtime or product. Synthetic fixture always
-# runs; the asset-gated CTest adds the real-AGE reading. Old CTest names/gates
-# unchanged.
+# runs; the asset-gated CTest adds the real-AGE reading.
 add_executable(age_engine_06_eh_seh4_scopes_probe
     tests/eh_seh4_scopes_probe.cpp
 )
@@ -579,7 +577,7 @@ set_target_properties(age_engine_06_eh_seh4_scopes_probe PROPERTIES
 # FunctionTable, Stage 0, lowering, runtime, SEH4 T/E6, or product. Synthetic
 # fixture always runs; the asset-gated CTest adds the real-AGE reading. The 06
 # builder never reads `.lst`; the probe only calls the existing 02 S6 API when
-# the local `.lst` view exists. Old CTest names/gates are unchanged.
+# the local `.lst` view exists.
 add_executable(age_engine_06_eh_windows_probe
     tests/eh_windows_probe.cpp
 )
@@ -595,7 +593,7 @@ set_target_properties(age_engine_06_eh_windows_probe PROPERTIES
 # reads PE bytes, `.c`, `.lst`, 02 ownership or 03 extent; no FunctionEntry/
 # FunctionTable/ABI/Stage 0/route/lowering/runtime. Synthetic hand-built
 # manifests always run; the asset-gated CTest adds the real-AGE reading and
-# needs no .lst. Old CTest names/gates are unchanged.
+# needs no .lst.
 add_executable(age_engine_06_eh_plans_probe
     tests/eh_plans_probe.cpp
 )
@@ -610,7 +608,7 @@ set_target_properties(age_engine_06_eh_plans_probe PROPERTIES
 # metadata plan. Product code never includes 03 extent; the probe converts
 # extent normal ranges to EhPlanCodeWindow itself. Synthetic in-memory PE +
 # hand-built manifests always run; the asset-gated CTest adds the real-AGE
-# reading and needs no .lst. Old CTest names/gates are unchanged.
+# reading and needs no .lst.
 add_executable(age_engine_06_eh_plans_code_probe
     tests/eh_plans_code_probe.cpp
 )
@@ -625,7 +623,7 @@ set_target_properties(age_engine_06_eh_plans_code_probe PROPERTIES
 # emitter, no runtime). Product code never includes 03 extent; the probe
 # converts extent normal ranges to EhPlanCodeWindow itself. Synthetic cases
 # always run; the asset-gated CTest adds the real-AGE reading and needs no
-# .lst. Old CTest names/gates are unchanged.
+# .lst.
 add_executable(age_engine_06_eh_emit_plan_probe
     tests/eh_emit_plan_probe.cpp
 )
@@ -1040,23 +1038,20 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     # Module 02 P6 root registration over the real AGE Entry/Export roots.
     # Asset-gated like the other real-AGE probes; synthetic coverage lives in
-    # the same binary and the EA/name readout is derived from PeImage. Old
-    # CTest names/gates are unchanged.
+    # the same binary and the EA/name readout is derived from PeImage.
     add_test(NAME age-engine-02-root-registration-real
              COMMAND $<TARGET_FILE:age_engine_02_root_registration_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     # Module 02 entry-ownership manifest over the real AGE roots/S2/S3 with
     # explicit test-provided extent fixtures (not 03 recovery results). The
-    # synthetic coverage lives in the same binary. Old CTest names/gates are
-    # unchanged.
+    # synthetic coverage lives in the same binary.
     add_test(NAME age-engine-02-entry-ownership-real
              COMMAND $<TARGET_FILE:age_engine_02_entry_ownership_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     # Module 02 02-0c manifest -> FunctionTable consumer over the real AGE
     # roots/S2/S3 with explicit test-provided extent fixtures (not 03 recovery
     # results and not a product claim about real function ranges). The
-    # synthetic coverage lives in the same binary. Old CTest names/gates are
-    # unchanged.
+    # synthetic coverage lives in the same binary.
     add_test(NAME age-engine-02-entry-ownership-table-real
              COMMAND $<TARGET_FILE:age_engine_02_entry_ownership_table_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
@@ -1076,14 +1071,14 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # Module 12 02-product-binding over the real AGE product load path
     # (loader::load_module -> roots/map/image; S2 discovery in the binding;
     # 0x4EDA71 as the probe-confirmed caller boundary only). Relationship
-    # assertions, no asset count/EA-combination pins, no legacy insert, no
+    # assertions, no asset count/EA-combination pins, no legacy path, no
     # guest execution. Asset-gated like the other real-AGE probes.
     add_test(NAME age-engine-02-winmain-callable
              COMMAND $<TARGET_FILE:age_engine_02_product_binding_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     # Module 02 S2 direct call/jmp root discovery (probe-only, linear decode).
     # Asset-gated like the other real-AGE probes; synthetic fixture coverage
-    # lives in the same binary. Old CTest names/gates are unchanged.
+    # lives in the same binary.
     add_test(NAME age-engine-02-direct-call-roots
              COMMAND $<TARGET_FILE:age_engine_02_direct_call_roots_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}"
@@ -1091,14 +1086,14 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # Module 02 S3 address-taken code pointer discovery (probe-only; decoded
     # code immediates/absolute lea + aligned data words). Asset-gated like the
     # other real-AGE probes; synthetic fixture coverage lives in the same
-    # binary. Old CTest names/gates are unchanged.
+    # binary.
     add_test(NAME age-engine-02-address-taken-roots
              COMMAND $<TARGET_FILE:age_engine_02_address_taken_roots_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}"
                      "${CMAKE_CURRENT_SOURCE_DIR}/../emulator-lift/aot/closure.txt")
     # Module 02 S6 .lst candidate/boundary-hint discovery (probe-only).
     # Registered only when both the real AGE asset and its local .lst view
-    # exist. Old CTest names/gates are unchanged.
+    # exist.
     if(AGE_ENGINE_REAL_AGE_LST_PRESENT)
         add_test(NAME age-engine-02-lst-candidates
                  COMMAND $<TARGET_FILE:age_engine_02_lst_candidates_probe>
@@ -1107,27 +1102,24 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
                          "${CMAKE_CURRENT_SOURCE_DIR}/../emulator-lift/aot/closure.txt")
     endif()
     # Module 06 C++ EH + SEH4 recognition first slice (asset-gated; synthetic
-    # coverage lives in the same binary). Old CTest names/gates are unchanged.
+    # coverage lives in the same binary).
     add_test(NAME age-engine-06-eh-recognition
              COMMAND $<TARGET_FILE:age_engine_06_eh_recognition_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     # Module 06 C++ EH + SEH4 metadata parsing first slice (asset-gated;
-    # synthetic coverage lives in the same binary). Old CTest names/gates are
-    # unchanged.
+    # synthetic coverage lives in the same binary).
     add_test(NAME age-engine-06-eh-metadata
              COMMAND $<TARGET_FILE:age_engine_06_eh_metadata_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     # Module 06 C++ EH + SEH4 scope-table metadata first slice (asset-gated;
-    # synthetic coverage lives in the same binary). Old CTest names/gates are
-    # unchanged.
+    # synthetic coverage lives in the same binary).
     add_test(NAME age-engine-06-seh4-scopes
              COMMAND $<TARGET_FILE:age_engine_06_eh_seh4_scopes_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     # Module 06 EH window/owner candidate manifest first slice (asset-gated;
     # synthetic coverage lives in the same binary). The S6 candidate manifest
     # is assembled through the existing 02 API only when the local .lst view
-    # exists; the 06 window builder itself never reads .lst. Old CTest
-    # names/gates are unchanged.
+    # exists; the 06 window builder itself never reads .lst.
     if(AGE_ENGINE_REAL_AGE_LST_PRESENT)
         add_test(NAME age-engine-06-eh-windows
                  COMMAND $<TARGET_FILE:age_engine_06_eh_windows_probe>
@@ -1140,8 +1132,7 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     endif()
     # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data
     # (asset-gated; synthetic coverage lives in the same binary). The plan
-    # builder never reads .lst and takes only the AGE asset path. Old CTest
-    # names/gates are unchanged.
+    # builder never reads .lst and takes only the AGE asset path.
     add_test(NAME age-engine-06-eh-plans-real
              COMMAND $<TARGET_FILE:age_engine_06_eh_plans_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")

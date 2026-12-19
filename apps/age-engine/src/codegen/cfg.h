@@ -1,4 +1,4 @@
-// Common basic-block CFG builder shared by the probe-only CFG scopes.
+// Common basic-block CFG builder used by the unified analysis path.
 //
 // The builder owns only the scope-neutral structure: linear decode, block
 // leaders, basic blocks, branch/fallthrough edges, branch-target validation
@@ -29,9 +29,9 @@ namespace age::engine::codegen {
 struct CfgInsn {
     DecodedInsn insn;
     InsnFacts facts;
-    // R2 S2a: one classification payload. Empty for the frozen V1/V2/V3
-    // classifiers that only fill facts; the unified analyzer consumes this
-    // payload instead of re-classifying the instruction.
+    // One classification payload. It is empty for callers that only fill
+    // facts; the unified analyzer consumes this payload instead of
+    // re-classifying the instruction.
     std::optional<InsnEffects> effects;
 };
 
@@ -58,15 +58,15 @@ using CfgInsnClassifier = ClassifyResult (*)(
     std::optional<guest_ea> fn_ea);
 
 // Diagnostic form names for structural failures. Callers keep their own
-// legacy names; these labels never select instruction semantics.
+// names; these labels never select instruction semantics.
 struct CfgDiagnosticForms {
     const char* instruction = "cfg_instruction";
     const char* branch_target = "cfg_branch_target";
     const char* branch_fallthrough = "cfg_branch_fallthrough";
     const char* terminator = "cfg_terminator";
     const char* unreachable = "cfg_unreachable";
-    // Appended after the legacy fields so existing aggregate initializers keep
-    // working. Reports a NormalBody range-list contract failure.
+    // Appended after the existing fields so existing aggregate initializers
+    // keep working. Reports a NormalBody range-list contract failure.
     const char* range = "cfg_range";
 };
 
@@ -83,8 +83,8 @@ bool validate_normal_ranges(std::span<const u8> code, guest_ea function_ea,
 
 // Build the CFG for `code` (whose first byte is at function_ea). Requires
 // function_ea != 0 and non-empty code; the caller has already validated the
-// function range/code_base. This legacy overload treats the whole code span as
-// one contiguous NormalBody range; its behavior and diagnostics are unchanged.
+// function range/code_base. This overload treats the whole code span as one
+// contiguous NormalBody range; its behavior and diagnostics are unchanged.
 // On failure *out is untouched and *diagnostic is filled with an analyze-phase
 // Diagnostic (gen.decode_error, gen.op_unclassified,
 // gen.form_unsupported, gen.esp_unsupported, gen.layout_mismatch). On success

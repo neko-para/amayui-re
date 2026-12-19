@@ -1,5 +1,5 @@
-// Probe-only minimal guest memory read/write helpers for generated V2
-// simple-frame/memory/write code (design 03 §3.6 / 04 §3.4, §4.6).
+// Minimal guest memory read/write helpers for generated code (design 03
+// §3.6 / 04 §3.4, §4.6).
 //
 // This is the smallest 04 S5 increment: unchecked 8-bit and 32-bit guest
 // memory reads plus an unchecked 32-bit guest memory write through an arena
@@ -20,10 +20,10 @@
 // not enter guest value/EA arithmetic, and does not change guest parameter
 // order, return value or cleanup. The caller owns the base lifetime (it must
 // stay valid for the whole call) and should cache it across calls; reloading
-// it from a global at every call site would only move the load there. Current
-// generated targets are leaves; `base` is only kept in a host argument
-// register until a call clobbers it, so future non-leaf codegen must save /
-// re-pass it (not rely on the argument register surviving a call). The helper
+// it from a global at every call site would only move the load there.
+// Generated functions may be non-leaf (direct guest calls): the generated call
+// passes `base` as the callee's first host argument, so generated code never
+// relies on the host argument register surviving a call. The helper
 // adds the zero-extended 32-bit EA to the supplied base exactly where the
 // design places the conversion. Guest effective addresses are computed by
 // generated code in u32 wrap; host pointer arithmetic never leaks into that
@@ -64,8 +64,8 @@ inline std::uint8_t* host(std::uint8_t* base, g32 ea) noexcept {
 
 // Unchecked 8-bit guest memory read (guest byte; memcpy is used to avoid
 // host alignment/aliasing UB). No bounds/state check and no 07 fault bridge:
-// this is the probe-only unchecked path. `base` is the first argument, the
-// same position as in the generated guest function host signature.
+// this is the unchecked path. `base` is the first argument, the same position
+// as in the generated guest function host signature.
 inline u8 rd8(const std::uint8_t* base, g32 ea) noexcept {
     u8 value = 0;
     std::memcpy(&value, host(base, ea), sizeof(value));
@@ -74,7 +74,7 @@ inline u8 rd8(const std::uint8_t* base, g32 ea) noexcept {
 
 // Unchecked 32-bit guest memory read (little-endian guest bytes; memcpy is
 // used to avoid host alignment/aliasing UB). No bounds/state check and no 07
-// fault bridge: this is the probe-only unchecked path. `base` is the first
+// fault bridge: this is the unchecked path. `base` is the first
 // argument, the same position as in the generated guest function host
 // signature.
 inline u32 rd32(const std::uint8_t* base, g32 ea) noexcept {
@@ -85,11 +85,11 @@ inline u32 rd32(const std::uint8_t* base, g32 ea) noexcept {
 
 // Unchecked 32-bit guest memory write (little-endian guest bytes; memcpy is
 // used to avoid host alignment/aliasing UB). No bounds/state check and no 07
-// fault bridge: this is the probe-only unchecked path. `base` is the first
+// fault bridge: this is the unchecked path. `base` is the first
 // argument, the same position as in the generated guest function host
 // signature. No host pointer is written into guest memory; `value` is the
-// guest u32 value. `wr8`/`wr16` are not provided yet (only the V2 write leaf
-// needs a 32-bit store).
+// guest u32 value. `wr8`/`wr16` are not provided yet; generated code writes
+// guest memory only with this 32-bit store.
 inline void wr32(std::uint8_t* base, g32 ea, u32 value) noexcept {
     std::memcpy(host(base, ea), &value, sizeof(value));
 }

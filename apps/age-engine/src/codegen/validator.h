@@ -1,14 +1,12 @@
 // Shared whole-function constraints over a built CFG / AbiFacts.
 //
-// P2b slice of the common body layer: this module owns the scope-neutral
-// whole-function checks that used to be repeated by the V3 and V2 fastcall
-// facts/codegen paths. It also owns NormalReturn collection from a CFG.
-//
-// There is no scope, ABI-name or capability-profile dispatch here. Callers
-// supply structural expectations as data; a GuestAbi is accepted only as
-// optional data (for the exit-writes check), never as a selector. The
-// instruction closed tables remain the existing classify_* functions (P2b
-// does not migrate them).
+// Scope-neutral whole-function checks and NormalReturn collection. The current
+// unified analysis path is analyze_function (one decode, CFG, union
+// classification and dataflow); validate_instruction over the same union
+// classifier is only a compatibility wrapper. There is no scope, ABI-name or
+// capability-profile dispatch here. Callers supply structural expectations as
+// data; a GuestAbi is accepted only as optional data (for the exit-writes
+// check), never as a selector.
 #pragma once
 
 #include <array>

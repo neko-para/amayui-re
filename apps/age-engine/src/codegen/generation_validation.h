@@ -18,9 +18,9 @@
 // analysis. make_generation_validation_diagnostic maps flags/local/GPR/
 // restore/return_defs failures to gen.undef_value_use with a stable form
 // category (flags_undefined/local_undefined/gpr_undefined/gpr_after_restore/
-// return_defs). Whole-function violations are mapped by the caller/adapter to
-// its existing code/form vocabulary; the fallback produced here is not the
-// adapter mapping.
+// return_defs). Whole-function violations are mapped by the caller (the
+// generation entry) to its own code/form vocabulary; the fallback produced
+// here is not that mapping.
 #pragma once
 
 #include <cstdint>
@@ -87,7 +87,8 @@ bool validate_generation_inputs(const FunctionAnalysis& analysis,
 // Map a flags/local/GPR/restore/return_defs failure to the shared diagnostic
 // code gen.undef_value_use, phase "emit", fn_ea = analysis.function_ea and a
 // precise insn_ea (function-level failures leave insn_ea empty). WholeFunction
-// failures must be mapped by the caller/adapter to its existing code/form.
+// failures must be mapped by the caller (the generation entry) to its own
+// code/form.
 Diagnostic make_generation_validation_diagnostic(
     const FunctionAnalysis& analysis,
     const GenerationValidationFailure& failure);
