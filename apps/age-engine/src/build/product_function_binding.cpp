@@ -1,10 +1,11 @@
 // Module 12 build-time glue (slice 02-product-binding).
 //
 // Orchestrates the 01 roots/map/image, 03 recovered extents, 02 ownership
-// manifest + the 02-0c manifest consumer, 03 EH-frame facts and the 02 generic
-// ABI inference into one fresh FunctionTable. See product_function_binding.h
-// for the full contract. This file contains no per-EA / per-name branch and no
-// real-asset EA constant; it never emits code and never executes a guest.
+// manifest + the 02-0c manifest consumer, the one unified 03 analysis +
+// AbiFacts projection and the 02 generic ABI inference into one fresh
+// FunctionTable. See product_function_binding.h for the full contract. This
+// file contains no per-EA / per-name branch and no real-asset EA constant; it
+// never emits code and never executes a guest.
 #include "build/product_function_binding.h"
 
 #include <algorithm>
@@ -17,7 +18,9 @@
 
 #include "abi/entry_ownership_table.h"
 #include "codegen/abi_facts.h"
+#include "codegen/analysis_projection.h"
 #include "codegen/decode.h"
+#include "codegen/validator.h"
 
 namespace age::engine::build {
 namespace {
@@ -387,9 +390,9 @@ ProductFunctionBindingResult build_product_function_table(
     abi::EntryOwnershipManifest manifest = std::move(ownership.manifest);
     std::vector<FnId> fn_ids = std::move(applied.fn_ids);
 
-    // 7. Per-entry best-effort ABI: hull -> EH-frame facts -> generic
-    //    inference -> attach. Failure leaves the entry unresolved and never
-    //    rolls back other entries.
+    // 7. Per-entry best-effort ABI: hull -> unified analysis -> AbiFacts
+    //    projection -> generic inference -> attach. Failure leaves the entry
+    //    unresolved and never rolls back other entries.
     for (std::size_t i = 0; i < manifest.entries.size(); ++i) {
         ++result.abi.attempted;
         const abi::OwnershipEntry& oe = manifest.entries[i];
@@ -424,17 +427,20 @@ ProductFunctionBindingResult build_product_function_table(
             continue;
         }
 
-        codegen::EhFrameFactsInputs facts_inputs;
-        facts_inputs.normal_code_windows =
+        // Same input set the old EH adapter forwarded: the entry's recovered
+        // normal ranges are the authoritative decode windows; no exclusion
+        // windows are invented here.
+        codegen::FunctionAnalysisOptions analysis_options;
+        analysis_options.normal_ranges =
             std::span<const abi::CodeRange>(entry->ranges.data(),
                                             entry->ranges.size());
-        codegen::AbiFacts facts;
+        codegen::FunctionAnalysis analysis;
         Diagnostic diagnostic;
-        if (!codegen::analyze_eh_frame_facts(
+        if (!codegen::analyze_function(
                 std::span<const u8>(hull.data(), hull.size()), entry->ea,
-                facts_inputs, &facts, &diagnostic)) {
+                analysis_options, &analysis, &diagnostic)) {
             result.abi.unresolved.push_back(fn);
-            std::string message = "abi: eh_frame_facts rejected " +
+            std::string message = "abi: analyze_function rejected " +
                                   hex_ea(entry->ea) + ": " + diagnostic.code;
             if (diagnostic.form.has_value()) {
                 message += " " + *diagnostic.form;
@@ -446,6 +452,8 @@ ProductFunctionBindingResult build_product_function_table(
             result.diagnostics.push_back(message);
             continue;
         }
+        const codegen::AbiFacts facts =
+            codegen::abi_facts_from_analysis(analysis);
 
         abi::GuestAbi guest_abi;
         Diagnostic abi_diagnostic;

@@ -1,15 +1,17 @@
 // Module 12 slice 02-product-binding probe: product binding of 01 roots, 03
-// recovered extents, 02 ownership manifest + consumer, 03 EH-frame facts and
-// the 02 generic ABI inference into one fresh FunctionTable.
+// recovered extents, 02 ownership manifest + consumer, the one unified 03
+// analysis + AbiFacts projection and the 02 generic ABI inference into one
+// fresh FunctionTable.
 //
 // Synthetic branch (always runs, top-level pure CTest): a self-contained PE32
 // x86 fixture (root entry + helper export + tmain extra + WinMain EH shape +
-// plain non-EH callee + an S3 candidate and an in-function jmp label). It
-// checks the end-to-end relationships: WinMain is a non-root callable entry
-// with the expected ABI, roots/extras/confirmed call targets are bound, the
-// in-function label is MidEntry (not an entry), S3/unproven records are not
-// consumed, plain stays unresolved, the adapter negative case proves call
-// clobber is not ABI evidence, and failed bindings deliver no half table.
+// plain standard-EBP callee + an S3 candidate and an in-function jmp label).
+// It checks the end-to-end relationships: WinMain and the plain standard-EBP
+// callee are non-root callable entries with the expected ABIs (the unified
+// analyzer accepts both frame shapes), roots/extras/confirmed call targets
+// are bound, the in-function label is MidEntry (not an entry), S3/unproven
+// records are not consumed, the adapter negative case proves call clobber is
+// not ABI evidence, and failed bindings deliver no half table.
 //
 // Asset branch (argv[1], asset-gated CTest): uses the real 01 product load
 // path `loader::load_module`, lets the binding run S2 itself, supplies
@@ -817,15 +819,42 @@ void test_synthetic_binding() {
     }
     CHECK(s3_unproven);
 
-    // plain is a valid non-root entry but its non-EH shape is unresolved: no
-    // fabricated ABI, callable stays false.
+    // plain is a valid non-root standard-EBP entry: the unified analyzer
+    // accepts that frame shape, so 02 infers and attaches its ABI (one I32
+    // stack argument at [ebp+8], I32/EAX, plain-ret Caller cleanup).
     CHECK(!plain_entry->is_root);
-    CHECK(plain_entry->abi_id == abi::kUnknownAbi);
-    CHECK(!plain_entry->callable);
-    CHECK(contains_fn(result.abi.unresolved, plain_entry->id));
-    CHECK(table.lookup_fn32(f.plain).status == abi::LookupStatus::UnknownAbi);
+    CHECK(plain_entry->abi_id != abi::kUnknownAbi);
+    CHECK(plain_entry->callable);
+    CHECK(!contains_fn(result.abi.unresolved, plain_entry->id));
+    CHECK(table.lookup_fn32(f.plain).status == abi::LookupStatus::Found);
+    const abi::GuestAbi& plain_abi = plain_entry->abi;
+    CHECK(plain_abi.params_count == 1);
+    CHECK(plain_abi.params.size() == 1);
+    if (plain_abi.params.size() == 1) {
+        const abi::GuestParam& param = plain_abi.params[0];
+        CHECK(param.loc.kind == abi::Location::Kind::Stack);
+        CHECK(param.loc.stack_off == 0);
+        CHECK(param.cls == abi::AbiClass::I32);
+        CHECK(param.size == 4);
+        CHECK(!param.is_this);
+    }
+    CHECK(plain_abi.arg_area_mode == abi::ArgAreaMode::Direct);
+    CHECK(plain_abi.ret.kind == abi::RetKind::I32);
+    CHECK(plain_abi.ret.value_cls == abi::AbiClass::I32);
+    CHECK(plain_abi.ret.regs == abi::RegSet::of(abi::Reg::EAX));
+    CHECK(plain_abi.ret.width_bits == 32);
+    CHECK(plain_abi.cleanup.owner == abi::CleanupOwner::Caller);
+    CHECK(plain_abi.cleanup.ret_imm_bytes == 0);
+    CHECK(plain_abi.cleanup.unique_ret);
+    CHECK(plain_abi.cleanup.normal_ret_count == 1);
+    CHECK(plain_abi.this_unused);
+    CHECK(plain_abi.writes.contains(abi::Reg::EAX));
+    CHECK(!plain_abi.writes.contains(abi::Reg::EBX));
+    CHECK(!plain_abi.writes.contains(abi::Reg::ESI));
+    CHECK(!plain_abi.writes.contains(abi::Reg::EDI));
     const std::vector<abi::RootIssue> incomplete = table.incomplete_entries();
-    CHECK(incomplete_has(incomplete, f.plain, abi::RootIssueCode::UnknownAbi));
+    CHECK(!incomplete_has(incomplete, f.plain,
+                          abi::RootIssueCode::UnknownAbi));
     CHECK(!incomplete_has(incomplete, f.winmain,
                           abi::RootIssueCode::UnknownAbi));
 

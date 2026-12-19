@@ -1,8 +1,9 @@
 #pragma once
 
 // Module 12 build-time glue (slice 02-product-binding): product binding of
-// 01 roots, 03 recovered extents, 02 ownership, 03 EH-frame facts and the 02
-// generic ABI inference into one fresh FunctionTable.
+// 01 roots, 03 recovered extents, 02 ownership, the one unified 03 analysis +
+// AbiFacts projection and the 02 generic ABI inference into one fresh
+// FunctionTable.
 //
 // Boundary of this slice (design-02-bind §3/§4/§5):
 //   - Build-time data only. It never emits code, never executes a guest, and
@@ -31,14 +32,17 @@
 //     `s3` is passed only to ownership as unproven evidence; `s6` is always
 //     nullptr. Manifest `unproven`/`edges` are never consumed or written to the
 //     table.
-//   - ABI phase (design §5.4): for each bound manifest entry, copy the hull
-//     bytes `[entry.ea, last_range.end)` from `module.image` using only
-//     executable + raw-backed section bytes (gap bytes stay zero and are never
-//     sent to the decoder), call `analyze_eh_frame_facts` with
-//     `normal_code_windows = entry.ranges`, then
+//   - ABI phase (design-03-unify-analysis §4): for each bound manifest entry,
+//     copy the hull bytes `[entry.ea, last_range.end)` from `module.image`
+//     using only executable + raw-backed section bytes (gap bytes stay zero
+//     and are never sent to the decoder), call the one unified
+//     `analyze_function` with `FunctionAnalysisOptions.normal_ranges =
+//     entry.ranges` (no exclusion windows are added; same input set the old
+//     EH adapter took), project with `abi_facts_from_analysis` (scope =
+//     UnifiedFunction), then
 //     `infer_generic_abi_from_facts(..., inputs.ecx_role, ...)` and
-//     `attach_function_abi`. Non-EH-entry shapes (e.g. ordinary roots) failing
-//     here is expected and does not fail the binding.
+//     `attach_function_abi`. Entries whose unified analysis or inference
+//     rejects stay unresolved; that is expected and does not fail the binding.
 //   - No per-EA / per-name / per-export branch exists in this file. Function
 //     names and EAs are data/diagnostics only. Product code contains no real
 //     asset EA constants; tests supply any probe-confirmed extra boundary.
