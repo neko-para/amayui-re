@@ -14,7 +14,7 @@
 #include "codegen/cfg_emitter.h"
 #include "codegen/emit_util.h"
 #include "codegen/function_identity.h"
-#include "codegen/leaf_codegen.h"
+#include "codegen/result.h"
 #include "codegen/validator.h"
 #include "eh/eh_emit_plan.h"
 #include "threads/frame_plan.h"

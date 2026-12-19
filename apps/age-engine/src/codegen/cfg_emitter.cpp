@@ -11,6 +11,7 @@
 #include <variant>
 
 #include "codegen/emit_util.h"
+#include "codegen/operand_shape.h"
 #include "codegen/out_builder.h"
 #include "codegen/out_writer.h"
 

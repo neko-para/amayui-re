@@ -19,12 +19,11 @@
 #include "codegen/abi_facts.h"
 #include "codegen/call_facts.h"
 #include "codegen/call_plan_resolver.h"
-#include "codegen/classify.h"
 #include "codegen/emit_util.h"
 #include "codegen/function_codegen.h"
 #include "codegen/generation_validation.h"
-#include "codegen/leaf_codegen.h"
 #include "codegen/out_model.h"
+#include "codegen/result.h"
 #include "codegen/validator.h"
 
 namespace age::engine::codegen {

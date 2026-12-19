@@ -112,27 +112,13 @@
 #include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
+#include "codegen/result.h"
 
 namespace age::engine::codegen {
 
-// Diagnostic codes used by this slice that are not already declared by
-// classify.h. They are the design 03 §5.1 spellings, not a new error family.
-inline constexpr const char* kDiagCodeUndefValueUse = "gen.undef_value_use";
-inline constexpr const char* kDiagCodeAbiMissing = "gen.abi_missing";
-inline constexpr const char* kDiagCodeLayoutMismatch = "gen.layout_mismatch";
-
-struct LeafCodegenResult {
-    // Fully-qualified host symbol, e.g.
-    // "age::engine::generated::lift_fn_42_1234abcd".
-    std::string symbol;
-    // Declaration snippet, placed by 12 inside namespace
-    // age::engine::generated, e.g.
-    // "u32 lift_fn_42_1234abcd(std::uint8_t* base);".
-    std::string declaration;
-    // Definition snippet, placed by 12 inside the same namespace. Contains
-    // the straight-line SSA body and the final `return <EAX value>;`.
-    std::string definition;
-};
+// R4a-1: the shared diagnostic codes and `LeafCodegenResult` moved to the
+// neutral result.h (included above). This legacy header keeps the old
+// generate_* declarations until R4b.
 
 // Generate the V1 leaf snippets. See the header comment for the closed table,
 // ABI/range requirements, and failure semantics.

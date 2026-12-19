@@ -9,42 +9,18 @@
 #include <string>
 
 #include "age/contracts/diagnostic.h"
-#include "codegen/insn_effects.h"
+#include "codegen/classify_result.h"
 #include "codegen/ir.h"
+#include "codegen/operand_shape.h"
+#include "codegen/result.h"
 
 namespace age::engine::codegen {
 
-// Stable diagnostic codes recommended by design 03 §5.1; module 12 may
-// unify/publish the final spelling later.
-inline constexpr const char* kDiagCodeDecodeError = "gen.decode_error";
-inline constexpr const char* kDiagCodeDecodeErrorBackend = "gen.decode_backend_unavailable";
-inline constexpr const char* kDiagCodeOpUnclassified = "gen.op_unclassified";
-inline constexpr const char* kDiagCodeFormUnsupported = "gen.form_unsupported";
-inline constexpr const char* kDiagCodeEspUnsupported = "gen.esp_unsupported";
-
-struct InsnFacts {
-    InsnRole role = InsnRole::Abort;
-    StructuralKind structure = StructuralKind::None;
-    FlagsFacts flags;
-};
-
-struct ClassifyResult {
-    std::optional<InsnFacts> facts;
-    std::optional<Diagnostic> diagnostic;
-    // R2 S2a: full validated instruction effects. The union classifier fills
-    // both facts and effects; the frozen V1/V2/V3 classifiers fill only facts
-    // (effects stays empty) and their behavior is unchanged.
-    std::optional<InsnEffects> effects;
-
-    bool ok() const noexcept { return facts.has_value(); }
-};
-
-// Map a decode failure to the shared Diagnostic (phase="analyze",
-// code=gen.decode_error). Backend init failure gets its own tool/config code
-// rather than pretending the guest instruction was invalid.
-Diagnostic diagnostic_from_decode_error(const DecodeError& error,
-                                        std::string module = {},
-                                        std::optional<guest_ea> fn_ea = std::nullopt);
+// R4a-1: the shared diagnostic codes (result.h), `InsnFacts`/`ClassifyResult`
+// (classify_result.h) and the operand-shape predicates (operand_shape.h) moved
+// to neutral headers. This legacy header includes them so old probe/tool
+// sources keep compiling; the legacy V1/V2/V3 classifier declarations below
+// remain until R4b.
 
 // Classify a decoded instruction against the S0a V1 closed table and produce
 // flags read/write/undefined facts. Failure is Diagnostic with
@@ -237,31 +213,5 @@ ClassifyResult classify_v2_fastcall(const DecodedInsn& insn,
 ClassifyResult classify_v3_cfg(const DecodedInsn& insn,
                                std::string module = {},
                                std::optional<guest_ea> fn_ea = std::nullopt);
-
-// True iff `operand` is the V2 simple-frame stack-argument memory operand
-// [ebp+disp] with a 32-bit element width, no index register, and a positive
-// 4-byte-aligned displacement of at least 8 (EBP+4 is the return address).
-// Explicit segment overrides are rejected by classify_v2_simple_frame before
-// this predicate is applied; the predicate checks only the normalized memory
-// shape. `ebp_disp` (when non-null) receives the positive displacement.
-bool v2_simple_frame_arg_slot(const Operand& operand, u32* ebp_disp = nullptr);
-
-// True iff `operand` is a V2 memory-scope general 32-bit guest memory read:
-// a 32-bit memory operand [base+disp] with a non-frame 32-bit GPR base, no
-// index register, 32-bit address width, and a displacement that fits a signed
-// 32-bit x86 displacement (0 when absent). `disp` (when non-null) receives
-// the displacement normalized as a u32 (negative displacements wrap). This
-// predicate checks only the normalized memory shape; the classifier rejects
-// prefixes and non-frame uses before applying it. It deliberately excludes
-// ESP/EBP bases so EBP-relative stack arguments stay stack-argument reads.
-bool v2_memory_read_operand(const Operand& operand, u32* disp = nullptr);
-
-// True iff `operand` is the V2 memory-scope byte guest memory read used by
-// `movzx r32, byte ptr [base+disp]`: same non-frame 32-bit base, no index,
-// 32-bit address width and signed 32-bit displacement as
-// v2_memory_read_operand, but with an 8-bit element width. `disp` (when
-// non-null) receives the same u32-normalized displacement. This is the
-// read-only zero-extension source shape; it never becomes a stack argument.
-bool v2_memory_read8_operand(const Operand& operand, u32* disp = nullptr);
 
 }  // namespace age::engine::codegen

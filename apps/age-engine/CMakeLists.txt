@@ -148,6 +148,8 @@ add_library(age_engine_gen STATIC
     src/eh/eh_emit_plan.cpp
     src/codegen/ir.cpp
     src/codegen/decode.cpp
+    src/codegen/result.cpp
+    src/codegen/operand_shape.cpp
     src/codegen/classify.cpp
     src/codegen/abi_facts.cpp
     src/codegen/leaf_codegen.cpp

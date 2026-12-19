@@ -44,8 +44,7 @@
 #include "age/contracts/types.h"
 #include "codegen/call_plan.h"
 #include "codegen/cfg.h"
-#include "codegen/classify.h"
-#include "codegen/leaf_codegen.h"
+#include "codegen/result.h"
 #include "codegen/out_builder.h"
 #include "codegen/out_model.h"
 

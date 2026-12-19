@@ -37,7 +37,7 @@
 #include "codegen/emit_util.h"
 #include "codegen/function_codegen.h"
 #include "codegen/generation_validation.h"
-#include "codegen/leaf_codegen.h"
+#include "codegen/result.h"
 #include "codegen/out_model.h"
 #include "codegen/validator.h"
 

@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "codegen/emit_util.h"
+#include "codegen/result.h"
 
 namespace age::engine::codegen {
 namespace {
@@ -256,7 +257,6 @@ namespace {
 
 constexpr FlagsMask kUnionTrackedFlags =
     kFlagCf | kFlagZf | kFlagSf | kFlagOf;
-constexpr const char* kDiagCodeLayoutMismatch = "gen.layout_mismatch";
 
 std::string union_format_ea(guest_ea ea) {
     char buffer[16];

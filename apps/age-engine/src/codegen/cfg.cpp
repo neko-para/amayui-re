@@ -15,7 +15,7 @@
 #include <vector>
 
 #include "codegen/decode.h"
-#include "codegen/leaf_codegen.h"
+#include "codegen/result.h"
 
 namespace age::engine::codegen {
 namespace {

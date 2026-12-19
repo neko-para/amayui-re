@@ -21,7 +21,7 @@
 #include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
-#include "codegen/classify.h"
+#include "codegen/classify_result.h"
 #include "codegen/ir.h"
 
 namespace age::engine::codegen {

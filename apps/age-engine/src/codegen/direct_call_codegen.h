@@ -112,7 +112,7 @@
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
 #include "codegen/function_identity.h"
-#include "codegen/leaf_codegen.h"
+#include "codegen/result.h"
 
 namespace age::engine::codegen {
 

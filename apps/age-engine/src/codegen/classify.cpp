@@ -24,21 +24,6 @@ std::string format_ea(guest_ea ea) {
     return buffer;
 }
 
-std::string hex_bytes(const std::array<u8, kMaxInstructionLength>& bytes,
-                      u8 count) {
-    std::string text;
-    text.reserve(static_cast<std::size_t>(count) * 3);
-    for (u8 i = 0; i < count && i < kMaxInstructionLength; ++i) {
-        char buffer[4];
-        std::snprintf(buffer, sizeof(buffer), "%02X", bytes[i]);
-        if (i != 0) {
-            text.push_back(' ');
-        }
-        text += buffer;
-    }
-    return text;
-}
-
 Diagnostic base_diagnostic(std::string module, std::optional<guest_ea> fn_ea,
                            guest_ea insn_ea) {
     Diagnostic diagnostic;
@@ -48,33 +33,6 @@ Diagnostic base_diagnostic(std::string module, std::optional<guest_ea> fn_ea,
     diagnostic.module = std::move(module);
     diagnostic.fn_ea = fn_ea;
     diagnostic.insn_ea = insn_ea;
-    return diagnostic;
-}
-
-Diagnostic diagnostic_from_decode_error_impl(const DecodeError& error,
-                                             std::string module,
-                                             std::optional<guest_ea> fn_ea) {
-    Diagnostic diagnostic =
-        base_diagnostic(std::move(module), fn_ea, error.ea);
-    if (error.kind == DecodeErrorKind::BackendInitFailed) {
-        diagnostic.code = kDiagCodeDecodeErrorBackend;
-        diagnostic.severity = "fatal";
-    } else {
-        diagnostic.code = kDiagCodeDecodeError;
-    }
-    diagnostic.mnemonic = error.mnemonic;
-    diagnostic.form = std::string("decode_error:") +
-                      decode_error_kind_name(error.kind);
-    diagnostic.reason = "decode error at " + format_ea(error.ea) +
-                        " (kind=" + decode_error_kind_name(error.kind) +
-                        ", bytes=[" + hex_bytes(error.bytes, error.byte_count) +
-                        "], zydis_status=0x";
-    char status_text[16];
-    std::snprintf(status_text, sizeof(status_text), "%08X",
-                  static_cast<unsigned>(error.backend_status));
-    diagnostic.reason += status_text;
-    diagnostic.reason += "): ";
-    diagnostic.reason += error.reason;
     return diagnostic;
 }
 
@@ -287,80 +245,6 @@ std::string form_summary(const DecodedInsn& insn) {
 }
 
 
-// V2 probe-only simple-frame memory operand: 32-bit [ebp+disp] read with a
-// positive, 4-byte-aligned displacement >= 8 (EBP+4 is the return address and
-// EBP+0 is the saved frame pointer), no index register, 32-bit addressing.
-bool v2_arg_slot_operand(const Operand& operand, u32* out_disp) {
-    if (operand.kind != OperandKind::Mem || operand.width_bits != 32) {
-        return false;
-    }
-    const MemOperand& mem = operand.mem;
-    if (!mem.has_base || mem.has_index) {
-        return false;
-    }
-    if (mem.base.cls != RegClass::Gpr32 ||
-        mem.base.index != static_cast<u8>(Gpr32::Ebp)) {
-        return false;
-    }
-    if (mem.address_width_bits != 32 || !mem.has_disp) {
-        return false;
-    }
-    if (mem.disp < 8 || mem.disp > 0x7FFFFFFF) {
-        return false;
-    }
-    if ((mem.disp % 4) != 0) {
-        return false;
-    }
-    if (out_disp != nullptr) {
-        *out_disp = static_cast<u32>(mem.disp);
-    }
-    return true;
-}
-
-// V2 memory-scope general guest memory read: [base+disp] with a non-frame
-// 32-bit GPR base, no index register, 32-bit address width, a signed 32-bit
-// displacement (0 when absent), and the requested element width (32 for
-// mov/arithmetic, 8 for the byte-only movzx form). The displacement is
-// returned normalized as a u32 so generated code does 32-bit wrapping EA
-// arithmetic.
-bool v2_memory_read_operand_width(const Operand& operand, u32* out_disp,
-                                  u8 element_width_bits) {
-    if (operand.kind != OperandKind::Mem ||
-        operand.width_bits != element_width_bits) {
-        return false;
-    }
-    const MemOperand& mem = operand.mem;
-    if (!mem.has_base || mem.has_index) {
-        return false;
-    }
-    if (mem.base.cls != RegClass::Gpr32 || mem.base.index >= 8) {
-        return false;
-    }
-    if (mem.base.index == static_cast<u8>(Gpr32::Esp) ||
-        mem.base.index == static_cast<u8>(Gpr32::Ebp)) {
-        return false;
-    }
-    if (mem.address_width_bits != 32) {
-        return false;
-    }
-    const std::int64_t disp = mem.has_disp ? mem.disp : 0;
-    if (disp < -2147483648LL || disp > 2147483647LL) {
-        return false;
-    }
-    if (out_disp != nullptr) {
-        *out_disp = static_cast<u32>(static_cast<std::int32_t>(disp));
-    }
-    return true;
-}
-
-bool v2_memory_read_operand_impl(const Operand& operand, u32* out_disp) {
-    return v2_memory_read_operand_width(operand, out_disp, 32);
-}
-
-bool v2_memory_read8_operand_impl(const Operand& operand, u32* out_disp) {
-    return v2_memory_read_operand_width(operand, out_disp, 8);
-}
-
 // V2 memory uses: mov r32,[ebp+arg] and div [ebp+arg] only. A memory write
 // (mov [ebp+arg],r32) or any other memory base is deliberately not a valid V2
 // use and is reported as ESP/EBP-unsupported or form-unsupported accordingly.
@@ -369,10 +253,10 @@ bool is_v2_frame_memory_use(const DecodedInsn& insn) {
         const Operand& dst = insn.operands[0];
         const Operand& src = insn.operands[1];
         return is_gpr32(dst) && !is_frame_register(dst.reg) &&
-               v2_arg_slot_operand(src, nullptr);
+               v2_simple_frame_arg_slot(src, nullptr);
     }
     if (insn.op == Op::Div && insn.operand_count == 1) {
-        return v2_arg_slot_operand(insn.operands[0], nullptr);
+        return v2_simple_frame_arg_slot(insn.operands[0], nullptr);
     }
     return false;
 }
@@ -385,12 +269,6 @@ bool is_v2_writable_value_gpr(const Operand& operand) {
 }
 
 }  // namespace
-
-Diagnostic diagnostic_from_decode_error(const DecodeError& error,
-                                        std::string module,
-                                        std::optional<guest_ea> fn_ea) {
-    return diagnostic_from_decode_error_impl(error, std::move(module), fn_ea);
-}
 
 ClassifyResult classify_v1(const DecodedInsn& insn, std::string module,
                            std::optional<guest_ea> fn_ea) {
@@ -699,10 +577,6 @@ ClassifyResult classify_v1(const DecodedInsn& insn, std::string module,
 }
 
 
-bool v2_simple_frame_arg_slot(const Operand& operand, u32* ebp_disp) {
-    return v2_arg_slot_operand(operand, ebp_disp);
-}
-
 namespace {
 
 ClassifyResult classify_v2_impl(const DecodedInsn& insn, std::string module,
@@ -798,9 +672,9 @@ ClassifyResult classify_v2_impl(const DecodedInsn& insn, std::string module,
             const Operand& dst = insn.operands[0];
             const Operand& src = insn.operands[1];
             if (src.kind == OperandKind::Mem) {
-                const bool is_arg_slot = v2_arg_slot_operand(src, nullptr);
+                const bool is_arg_slot = v2_simple_frame_arg_slot(src, nullptr);
                 const bool is_general_read =
-                    memory_scope && v2_memory_read_operand_impl(src, nullptr);
+                    memory_scope && v2_memory_read_operand(src, nullptr);
                 if (!is_v2_writable_value_gpr(dst) ||
                     (!is_arg_slot && !is_general_read)) {
                     return failure(
@@ -928,7 +802,7 @@ ClassifyResult classify_v2_impl(const DecodedInsn& insn, std::string module,
                                std::move(module), fn_ea);
             }
             if (src.kind != OperandKind::Mem ||
-                !v2_memory_read8_operand_impl(src, nullptr)) {
+                !v2_memory_read8_operand(src, nullptr)) {
                 return failure(
                     insn, kDiagCodeFormUnsupported, form_summary(insn),
                     "V2 memory only allows movzx r32, byte ptr [base+disp] "
@@ -988,7 +862,7 @@ ClassifyResult classify_v2_impl(const DecodedInsn& insn, std::string module,
                                    std::move(module), fn_ea);
                 }
             } else if (src.kind == OperandKind::Mem && memory_scope &&
-                       v2_memory_read_operand_impl(src, nullptr)) {
+                       v2_memory_read_operand(src, nullptr)) {
                 // 32-bit general guest memory source read.
             } else {
                 return failure(
@@ -1016,7 +890,7 @@ ClassifyResult classify_v2_impl(const DecodedInsn& insn, std::string module,
                                std::move(module), fn_ea);
             }
             if (insn.operand_count != 1 || insn.operands[0].kind != OperandKind::Mem ||
-                !v2_arg_slot_operand(insn.operands[0], nullptr)) {
+                !v2_simple_frame_arg_slot(insn.operands[0], nullptr)) {
                 return failure(insn, kDiagCodeFormUnsupported, form_summary(insn),
                                "V2 simple frame only allows div with a 32-bit "
                                "[ebp+positive] stack-argument divisor",
@@ -1118,8 +992,8 @@ bool is_v2_flag_imm32(const Operand& src) {
 // A read-only 32-bit memory operand: either a standard [ebp+positive]
 // stack-argument slot or the V2 memory [base+disp] general read shape.
 bool is_v2_flag_memory_read(const Operand& operand) {
-    return v2_arg_slot_operand(operand, nullptr) ||
-           v2_memory_read_operand_impl(operand, nullptr);
+    return v2_simple_frame_arg_slot(operand, nullptr) ||
+           v2_memory_read_operand(operand, nullptr);
 }
 
 // Any valid use of an EBP stack slot in this scope is read-only: a mov r32
@@ -1131,14 +1005,14 @@ bool is_v2_flag_frame_memory_use(const DecodedInsn& insn) {
         const Operand& src = insn.operands[1];
         return is_gpr32(dst) && !is_frame_register(dst.reg) &&
                src.kind == OperandKind::Mem &&
-               v2_arg_slot_operand(src, nullptr);
+               v2_simple_frame_arg_slot(src, nullptr);
     }
     if ((insn.op == Op::Cmp || insn.op == Op::Test) &&
         insn.operand_count == 2) {
         for (u8 i = 0; i < 2; ++i) {
             const Operand& operand = insn.operands[i];
             if (operand.kind == OperandKind::Mem &&
-                v2_arg_slot_operand(operand, nullptr)) {
+                v2_simple_frame_arg_slot(operand, nullptr)) {
                 return true;
             }
         }
@@ -1185,14 +1059,6 @@ bool is_v2_flag_lea_source(const Operand& operand) {
 }
 
 }  // namespace
-
-bool v2_memory_read_operand(const Operand& operand, u32* disp) {
-    return v2_memory_read_operand_impl(operand, disp);
-}
-
-bool v2_memory_read8_operand(const Operand& operand, u32* disp) {
-    return v2_memory_read8_operand_impl(operand, disp);
-}
 
 ClassifyResult classify_v2_simple_frame(const DecodedInsn& insn,
                                         std::string module,
@@ -1604,7 +1470,7 @@ bool is_v2_i64_frame_memory_use(const DecodedInsn& insn) {
         const Operand& src = insn.operands[1];
         return is_gpr32(dst) && !is_frame_register(dst.reg) &&
                src.kind == OperandKind::Mem &&
-               v2_arg_slot_operand(src, nullptr);
+               v2_simple_frame_arg_slot(src, nullptr);
     }
     return false;
 }
@@ -1745,8 +1611,8 @@ ClassifyResult classify_v2_i64(const DecodedInsn& insn, std::string module,
                 return success(InsnRole::Direct, StructuralKind::None);
             }
             if (src.kind == OperandKind::Mem) {
-                if (v2_arg_slot_operand(src, nullptr) ||
-                    v2_memory_read_operand_impl(src, nullptr)) {
+                if (v2_simple_frame_arg_slot(src, nullptr) ||
+                    v2_memory_read_operand(src, nullptr)) {
                     return success(InsnRole::Direct, StructuralKind::None);
                 }
                 return failure(
@@ -1778,7 +1644,7 @@ ClassifyResult classify_v2_i64(const DecodedInsn& insn, std::string module,
                                std::move(module), fn_ea);
             }
             if (src.kind != OperandKind::Mem ||
-                !v2_memory_read8_operand_impl(src, nullptr)) {
+                !v2_memory_read8_operand(src, nullptr)) {
                 return failure(
                     insn, kDiagCodeFormUnsupported, form_summary(insn),
                     scope +
@@ -2063,8 +1929,8 @@ ClassifyResult classify_v2_shift(const DecodedInsn& insn, std::string module,
                 return success(InsnRole::Direct, StructuralKind::None);
             }
             if (src.kind == OperandKind::Mem) {
-                if (v2_arg_slot_operand(src, nullptr) ||
-                    v2_memory_read_operand_impl(src, nullptr)) {
+                if (v2_simple_frame_arg_slot(src, nullptr) ||
+                    v2_memory_read_operand(src, nullptr)) {
                     return success(InsnRole::Direct, StructuralKind::None);
                 }
                 return failure(
@@ -2096,7 +1962,7 @@ ClassifyResult classify_v2_shift(const DecodedInsn& insn, std::string module,
                                std::move(module), fn_ea);
             }
             if (src.kind != OperandKind::Mem ||
-                !v2_memory_read8_operand_impl(src, nullptr)) {
+                !v2_memory_read8_operand(src, nullptr)) {
                 return failure(
                     insn, kDiagCodeFormUnsupported, form_summary(insn),
                     scope +
@@ -2233,11 +2099,11 @@ bool is_v2_fp_frame_memory_use(const DecodedInsn& insn) {
         const Operand& src = insn.operands[1];
         if (is_gpr32(dst) && !is_frame_register(dst.reg) &&
             src.kind == OperandKind::Mem &&
-            v2_arg_slot_operand(src, nullptr)) {
+            v2_simple_frame_arg_slot(src, nullptr)) {
             return true;
         }
         if (dst.kind == OperandKind::Mem &&
-            v2_arg_slot_operand(dst, nullptr) && is_gpr32(src) &&
+            v2_simple_frame_arg_slot(dst, nullptr) && is_gpr32(src) &&
             !is_frame_register(src.reg)) {
             return true;
         }
@@ -2245,7 +2111,7 @@ bool is_v2_fp_frame_memory_use(const DecodedInsn& insn) {
     }
     if (insn.op == Op::Fld && insn.operand_count == 1 &&
         insn.operands[0].kind == OperandKind::Mem &&
-        v2_arg_slot_operand(insn.operands[0], nullptr)) {
+        v2_simple_frame_arg_slot(insn.operands[0], nullptr)) {
         return true;
     }
     return false;
@@ -2337,7 +2203,7 @@ ClassifyResult classify_v2_fp(const DecodedInsn& insn, std::string module,
                                StructuralKind::SetFrameBase);
             }
             if (dst.kind == OperandKind::Mem) {
-                if (!v2_arg_slot_operand(dst, nullptr) || !is_gpr32(src) ||
+                if (!v2_simple_frame_arg_slot(dst, nullptr) || !is_gpr32(src) ||
                     is_frame_register(src.reg)) {
                     return failure(
                         insn, kDiagCodeFormUnsupported, form_summary(insn),
@@ -2377,7 +2243,7 @@ ClassifyResult classify_v2_fp(const DecodedInsn& insn, std::string module,
                 return success(InsnRole::Direct, StructuralKind::None);
             }
             if (src.kind == OperandKind::Mem) {
-                if (v2_arg_slot_operand(src, nullptr)) {
+                if (v2_simple_frame_arg_slot(src, nullptr)) {
                     return success(InsnRole::Direct, StructuralKind::None);
                 }
                 return failure(
@@ -2440,7 +2306,7 @@ ClassifyResult classify_v2_fp(const DecodedInsn& insn, std::string module,
             }
             const Operand& src = insn.operands[0];
             if (src.kind != OperandKind::Mem || src.width_bits != 32 ||
-                !v2_arg_slot_operand(src, nullptr)) {
+                !v2_simple_frame_arg_slot(src, nullptr)) {
                 return failure(
                     insn, kDiagCodeFormUnsupported, form_summary(insn),
                     scope +
@@ -2518,7 +2384,7 @@ bool is_v2_write_frame_memory_use(const DecodedInsn& insn) {
         const Operand& src = insn.operands[1];
         return is_gpr32(dst) && !is_frame_register(dst.reg) &&
                src.kind == OperandKind::Mem &&
-               v2_arg_slot_operand(src, nullptr);
+               v2_simple_frame_arg_slot(src, nullptr);
     }
     return false;
 }
@@ -2610,7 +2476,7 @@ ClassifyResult classify_v2_write(const DecodedInsn& insn, std::string module,
             }
             if (dst.kind == OperandKind::Mem) {
                 u32 disp = 0;
-                if (!v2_memory_read_operand_impl(dst, &disp) ||
+                if (!v2_memory_read_operand(dst, &disp) ||
                     !is_gpr32(src) || is_frame_register(src.reg)) {
                     return failure(
                         insn, kDiagCodeFormUnsupported, form_summary(insn),
@@ -2650,7 +2516,7 @@ ClassifyResult classify_v2_write(const DecodedInsn& insn, std::string module,
                 return success(InsnRole::Direct, StructuralKind::None);
             }
             if (src.kind == OperandKind::Mem) {
-                if (v2_arg_slot_operand(src, nullptr)) {
+                if (v2_simple_frame_arg_slot(src, nullptr)) {
                     return success(InsnRole::Direct, StructuralKind::None);
                 }
                 return failure(
@@ -2828,7 +2694,7 @@ ClassifyResult classify_v2_write_read(const DecodedInsn& insn,
             }
             if (dst.kind == OperandKind::Mem) {
                 u32 disp = 0;
-                if (!v2_memory_read_operand_impl(dst, &disp) ||
+                if (!v2_memory_read_operand(dst, &disp) ||
                     !is_gpr32(src) || is_frame_register(src.reg)) {
                     return failure(
                         insn, kDiagCodeFormUnsupported, form_summary(insn),
@@ -2868,8 +2734,8 @@ ClassifyResult classify_v2_write_read(const DecodedInsn& insn,
                 return success(InsnRole::Direct, StructuralKind::None);
             }
             if (src.kind == OperandKind::Mem) {
-                if (v2_arg_slot_operand(src, nullptr) ||
-                    v2_memory_read_operand_impl(src, nullptr)) {
+                if (v2_simple_frame_arg_slot(src, nullptr) ||
+                    v2_memory_read_operand(src, nullptr)) {
                     return success(InsnRole::Direct, StructuralKind::None);
                 }
                 return failure(
@@ -3048,7 +2914,7 @@ ClassifyResult classify_v2_this(const DecodedInsn& insn, std::string module,
             }
             if (dst.kind == OperandKind::Mem) {
                 u32 disp = 0;
-                if (!v2_memory_read_operand_impl(dst, &disp) ||
+                if (!v2_memory_read_operand(dst, &disp) ||
                     !is_gpr32(src) || is_frame_register(src.reg)) {
                     return failure(
                         insn, kDiagCodeFormUnsupported, form_summary(insn),
@@ -3088,7 +2954,7 @@ ClassifyResult classify_v2_this(const DecodedInsn& insn, std::string module,
                 return success(InsnRole::Direct, StructuralKind::None);
             }
             if (src.kind == OperandKind::Mem) {
-                if (v2_arg_slot_operand(src, nullptr)) {
+                if (v2_simple_frame_arg_slot(src, nullptr)) {
                     return success(InsnRole::Direct, StructuralKind::None);
                 }
                 return failure(
