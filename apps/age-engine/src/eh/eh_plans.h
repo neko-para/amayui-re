@@ -1,20 +1,44 @@
 #pragma once
 
-// Module 06 C++ EH + SEH4: 06-M1c-1 pure metadata-derived plan data.
+// Module 06 C++ EH + SEH4: 06-M1c-1 pure metadata-derived plan data, plus
+// 06-M1c-2 narrow byte analysis + explicit caller inputs.
 //
-// This slice consumes ONLY the already-parsed 06 manifests:
+// 06-M1c-1 (`build_eh_plan_metadata`) consumes ONLY the already-parsed 06
+// manifests:
 //   - `EhRecognitionManifest` (required: SEH4 prologue-helper evidence),
 //   - `EhFuncInfoManifest` (required: C++ EH FuncInfo / owner / try /
 //     handler / unwind records),
 //   - `Seh4ScopeManifest` (required: SEH4 frames / scope tables / records),
 //   - `EhWindowManifest` (optional: candidate anchor -> candidate start
 //     association).
-//
 // It never reads PE image bytes, `.c`, `.lst`, the AOT closure, known-EA
 // tables, names, hashes or pins. It has no image/PE parameter and does not
-// depend on 03 function extent or 02 ownership. The 06-M1c-2 byte analysis
-// (state slot / state writes / handler continuation / epilog) is a separate
-// slice and is not pre-declared here.
+// depend on 03 function extent or 02 ownership.
+//
+// 06-M1c-2 (`apply_eh_plan_code_facts`, appended at the end of this header)
+// adds narrow, explicitly sourced code facts on top of an existing metadata
+// plan: it reads PE bytes only through `codegen::decode_instruction` and uses
+// the caller-supplied explicit normal-code windows and state observations.
+// Evidence sources are exact:
+//   - state slot: the same-anchor `CppEhStandardPrologue` recognition
+//     candidate's `push_minus_one` + unique `fs0_write` evidence, then a
+//     linear decode of the standard prologue's `lea reg,[ebp+node_disp]` and
+//     `mov fs:[0],reg` (state = node + 8). NEVER a hardcoded `[ebp-4]`;
+//     `CppEhPrologueHelperCall` stays unknown.
+//   - state writes: normalized `Op` writes to `[ebp+state_slot_ebp_disp]` in
+//     the caller's explicit normal windows only (Store / ReadModifyWrite).
+//     This is NOT a complete state-write set: `Op::Unclassified`/implicit
+//     accesses/overlapping writes are not classified and are only reported as
+//     diagnostics when an explicit unclassified memory operand hits the slot.
+//   - handler exit: a linear decode of each Handler funclet (never followed
+//     into branches) classifies only continuation shape (`mov eax,imm32; ret`)
+//     vs Unknown. It never emits FunctionReturn/NewThrow/Rethrow. A handler
+//     `ret` is that funclet's exit, NEVER a normal function return.
+//   - state observations: ONLY caller inputs (`source == CallerInput`). They
+//     are not byte-derived, not dataflow, not CFG, not constant propagation,
+//     and they are not validated against the try ranges or the windows.
+// `apply_eh_plan_code_facts` never includes 03 extent / FunctionTable / ABI;
+// converting normal ranges to `EhPlanCodeWindow` is the caller's job.
 //
 // This is build-time data only. It does NOT produce FunctionEntry, FunctionTable
 // items, FnId/AbiId/guest_fn32, ABI, Stage 0 disposition, owner route, lowering
@@ -35,12 +59,17 @@
 //   - `frame_anchor_ea` / `prolog_helper_ea` / `shared_handler_ea` are
 //     recognition/evidence anchors, not function entries.
 //
-// Not in this slice (frozen for 06-M1c-2): state slot/writes/observations,
-// FuncletExit/continuation_ea/ret_ea, has_epilog/epilog_ea, try coverage over
-// a call, normal-return sets, SEH4 state/scope ranges, frame extent, routes,
-// Stage 0, ThrowPlan / type matching / exception objects.
+// 06-M1c-2 fields (state slot/writes/observations, FuncletExit/ret_ea/
+// continuation_ea) are appended to the structs below; the 06-M1c-1 metadata
+// fields and `build_eh_plan_metadata` behavior are unchanged.
+//
+// Still NOT in 06-M1c-1/06-M1c-2: SEH4 epilog (`has_epilog/epilog_ea` stays
+// absent), complete state dataflow / try coverage proof over a call,
+// in_try/call-state derivation, normal-return sets, SEH4 state/scope ranges,
+// frame extent, routes, Stage 0, ThrowPlan / type matching / exception objects.
 
 #include <cstdint>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -81,6 +110,59 @@ enum class FuncletKind : u8 {
 };
 
 const char* funclet_kind_name(FuncletKind kind) noexcept;
+
+// Funclet exit classification from design 06 §4.1. 06-M1c-2 only ever emits
+// `Unknown` or `Continuation`; `FunctionReturn`/`NewThrow`/`Rethrow` stay in
+// the enum for later slices but are never produced here. A handler `ret` is
+// never a normal function return. `exit_analyzed` (on FuncletPlan) separates
+// "not analyzed" from "analyzed and Unknown".
+enum class FuncletExit : u8 {
+    Unknown,
+    Continuation,
+    FunctionReturn,
+    NewThrow,
+    Rethrow,
+};
+
+// How a state slot write was performed. `Store` is a direct `mov`/`pop` store;
+// `ReadModifyWrite` is a read-modify-write operation whose destination is the
+// slot (its value is not statically known in this slice).
+enum class StateWriteKind : u8 {
+    Store,
+    ReadModifyWrite,
+};
+
+// Where a state observation came from. `CallerInput` is the ONLY value in this
+// slice: the observation is an explicit caller assertion, not byte-derived.
+enum class StateObservationSource : u8 {
+    CallerInput,
+};
+
+// One state-slot memory write observed in an explicit normal-code window.
+// `width` is the written operand width in bytes (1/2/4), not the slot width.
+// `value` is only meaningful when `value_known` is true and is the immediate
+// sign-extended to int32 according to `width` (e.g. `mov byte [slot],0xFF`
+// gives width 1, value -1). When `width < 4` the value is that write's value
+// only, not the complete 4-byte slot. Register/memory/pop sources are always
+// `value_known == false` (their value is never guessed).
+struct StateWrite {
+    guest_ea ea = 0;
+    u8 width = 0;  // written operand width in bytes: 1/2/4
+    bool value_known = false;
+    std::int32_t value = 0;  // sign-extended by `width`; meaningful iff known
+    StateWriteKind kind = StateWriteKind::Store;
+};
+
+// One explicit state observation at a call/site EA. This is an assertion by
+// the caller (`source == CallerInput`), NOT a byte-derived, dataflow, CFG or
+// constant-propagation result. The builder does not prove that `site_ea` is in
+// a window or in a try range.
+struct StateObservation {
+    guest_ea site_ea = 0;
+    bool known = false;
+    std::int32_t state = 0;  // meaningful iff known
+    StateObservationSource source = StateObservationSource::CallerInput;
+};
 
 // One UnwindMap entry. `to_state` is copied as a signed value (terminal -1 is
 // recorded, not interpreted). `action_ea`/`action_executable` are metadata
@@ -127,6 +209,17 @@ struct FuncletPlan {
     guest_ea owner_candidate_anchor_ea = 0;
     FuncletKind kind = FuncletKind::Handler;
     std::vector<guest_ea> shared_owner_candidate_anchors;
+
+    // 06-M1c-2 (appended; filled only by apply_eh_plan_code_facts, which
+    // recomputes them on every successful call). `exit_analyzed` is true only
+    // for Handler funclets that this apply evaluated (UnwindAction stays
+    // false). `ret_ea` is the Handler's terminating near-ret EA and is NEVER a
+    // normal function return; `continuation_ea` is meaningful only when
+    // `exit_kind == Continuation`. This slice never emits FunctionReturn.
+    FuncletExit exit_kind = FuncletExit::Unknown;
+    bool exit_analyzed = false;
+    guest_ea continuation_ea = 0;
+    guest_ea ret_ea = 0;
 };
 
 // Optional window-candidate association copied from `EhWindowManifest`.
@@ -176,9 +269,43 @@ struct EhFunctionPlan {
     std::vector<FuncletPlan> funclets;   // (kind, ea) deduped, ascending
     std::vector<std::string> diagnostics;  // sorted, deduplicated strings
 
-    // Not in 06-M1c-1: state_slot_known/state_slot_ebp_disp/state_writes/
-    // state_observations, FuncletExit/continuation_ea/ret_ea, has_epilog/
-    // epilog_ea, entry/name/eh_ref_id/stage0.
+    // 06-M1c-2 code facts (appended; filled ONLY by apply_eh_plan_code_facts,
+    // which recomputes all of them on every successful call; failure leaves
+    // them untouched). None of these fields changes any 06-M1c-1 metadata
+    // field/order above.
+    //
+    // `state_slot_analyzed` == the apply evaluated this plan's state slot:
+    //   - true for a CppEhStandardPrologue plan (success AND fail-closed;
+    //     `state_slot_known` says which), and
+    //   - true but always `state_slot_known == false` for helper/non-standard
+    //     families (unsupported prologue, no byte scan), even when
+    //     `recognition` is null;
+    //   - false (and `state_slot_known == false`) only for a standard-prologue
+    //     plan when the recognition manifest is missing.
+    // `state_slot_known` is true only for a byte-derived standard-prologue
+    // slot (node+8); helper-family slots stay unknown (never washed to known
+    // by explicit input). `state_slot_ebp_disp` is meaningful only when known;
+    // audit EAs are 0 when unknown.
+    bool state_slot_analyzed = false;
+    bool state_slot_known = false;
+    std::int32_t state_slot_ebp_disp = 0;
+    guest_ea state_slot_lea_ea = 0;       // audit: paired `lea [ebp+node]` EA
+    guest_ea state_slot_fs_write_ea = 0;  // audit: `mov fs:[0],reg` EA
+    // `state_writes_analyzed` is true only when the slot is known, the caller
+    // supplied at least one normal window, and every window decoded cleanly.
+    // An empty `state_writes` is not proof of "analyzed and no writes". The
+    // write set is limited to normalized explicit writes in those windows and
+    // is NOT a complete state-write proof.
+    bool state_writes_analyzed = false;
+    std::vector<StateWrite> state_writes;  // ea ascending, deduped
+    std::vector<StateObservation> state_observations;  // caller inputs only,
+                                                       // sorted/deduped
+    std::vector<std::string> code_diagnostics;  // sorted, deduped; recomputed
+                                                // by apply, separate from the
+                                                // 06-M1c-1 `diagnostics`
+
+    // Not in 06-M1c-1/06-M1c-2: has_epilog/epilog_ea, entry/name/eh_ref_id,
+    // stage0, in_try/call-state-derived fields.
 };
 
 // One SEH4 scope record copied from a scope table. `kind` is derived from
@@ -270,5 +397,95 @@ struct EhPlanMetadataInputs {
 // sorting are done here and never depend on the input manifest order.
 bool build_eh_plan_metadata(const EhPlanMetadataInputs& inputs,
                             EhPlanManifest* out, std::string* error);
+
+// ---------------------------------------------------------------------------
+// 06-M1c-2: narrow byte analysis + explicit caller inputs.
+// ---------------------------------------------------------------------------
+
+// Half-open caller-supplied normal-code window [begin,end). This is 06's own
+// window type; converting 03 `FunctionExtent.normal_ranges` (or 02-confirmed
+// normal windows) into these is exclusively the caller's job. The 06 product
+// code never includes/calls 03 extent, FunctionTable or ABI. The caller is
+// responsible for these being normal-code windows: 06 does not verify that a
+// window excludes handler/funclet code, and a linear envelope that includes a
+// handler would put that handler's state writes into `state_writes`.
+struct EhPlanCodeWindow {
+    guest_ea begin = 0;
+    guest_ea end = 0;  // exclusive; requires begin < end
+};
+
+// Per-owner code-window input. `owner_candidate_anchor_ea` matches
+// `EhFunctionPlan.owner_candidate_anchor_ea` (a registration-pattern anchor,
+// NOT a function entry). Each owner anchor may appear at most once in
+// `EhPlanCodeInputs.owners`; duplicates are a hard failure. Inside one input,
+// multiple / unsorted / overlapping / duplicate windows are normalized
+// (sorted, deduplicated, merged). Every window must lie entirely inside one
+// executable + raw-backed PE section, and every ORIGINAL window begin must
+// fall on an instruction boundary of the merged decode; otherwise the whole
+// apply is a hard failure.
+struct EhOwnerCodeInput {
+    guest_ea owner_candidate_anchor_ea = 0;
+    std::span<const EhPlanCodeWindow> normal_windows;
+};
+
+// Per-owner explicit state observations. Each owner anchor may appear at most
+// once (duplicates are a hard failure). Observations are caller assertions
+// (`source == CallerInput`); they are stored on the plan as such and are not
+// checked against windows or try ranges. Same-site conflicts (same `site_ea`
+// with different `known`/`state`) are a hard failure; exact duplicates are
+// deduplicated.
+struct EhStateInput {
+    guest_ea owner_candidate_anchor_ea = 0;
+    std::span<const StateObservation> observations;
+};
+
+// Input contract for 06-M1c-2. `recognition` is optional: when null it does
+// not hard-fail. A standard-prologue plan then has `state_slot_analyzed ==
+// false`, `state_slot_known == false` and a `state_slot_recognition_missing`
+// diagnostic; helper/non-standard plans still have `state_slot_analyzed ==
+// true`, `state_slot_known == false` (unsupported-prologue fail-closed, no
+// byte scan). Handler exit analysis still runs in every case. `owners` and
+// `state_inputs` are keyed by owner candidate anchor; an anchor not present in
+// `plans->functions` is a hard failure.
+struct EhPlanCodeInputs {
+    const EhRecognitionManifest* recognition = nullptr;
+    std::span<const EhOwnerCodeInput> owners;
+    std::span<const EhStateInput> state_inputs;
+};
+
+// Recompute all 06-M1c-2 fields on an existing metadata plan manifest.
+//
+// Whole-recompute semantics: every `EhFunctionPlan`'s state_slot_* /
+// state_slot_lea_ea / state_slot_fs_write_ea / state_writes* /
+// state_observations / code_diagnostics and every Handler funclet's
+// exit_kind / exit_analyzed / continuation_ea / ret_ea are derived from THIS
+// call's image + inputs. Plans without windows/observations go back to
+// defaults/empty. Calling twice with the same inputs is idempotent.
+//
+// The 06-M1c-1 metadata fields (`owner_* / funcinfo_* / role /
+// registration_kind / window / magic / unwind / tries / funclets (except the
+// appended exit fields) / diagnostics`) are NEVER modified; the
+// `functions`/`seh4_frames` vectors keep their order and membership. SEH4
+// frames are not code-analyzed by this slice.
+//
+// Failure semantics: `plans == nullptr` is an error. Hard failures (out of the
+// caller's control) are: an `owners`/`state_inputs` anchor not found in
+// `plans->functions` (an SEH4 frame anchor does not count) or duplicated;
+// a window with `begin >= end`, not entirely inside one executable + raw-backed
+// section, failing to decode, crossing a window end, or an original window
+// begin not on the merged decode's instruction boundary; a same-site
+// observation conflict. On ANY error, return false, set `*error` (if non-null)
+// to a readable reason, and leave `*plans` completely unchanged (unlike
+// `build_eh_plan_metadata`, which clears on failure). On success return true
+// and clear `*error`.
+//
+// Non-fatal per-plan problems (helper-family or unknown state slot, missing
+// recognition, handler decode failure/scan limit/unsupported exit shape,
+// `Op::Unclassified` memory operand explicitly hitting the slot) stay in
+// `code_diagnostics` and do not fail the call. A state slot is NEVER taken
+// from an explicit input (there is no slot override) and NEVER hardcoded.
+bool apply_eh_plan_code_facts(const loader::PeImage& image,
+                              const EhPlanCodeInputs& inputs,
+                              EhPlanManifest* plans, std::string* error);
 
 }  // namespace age::engine::eh

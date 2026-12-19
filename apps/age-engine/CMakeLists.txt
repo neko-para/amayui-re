@@ -132,6 +132,7 @@ add_library(age_engine_gen STATIC
     src/eh/eh_seh4_scopes.cpp
     src/eh/eh_windows.cpp
     src/eh/eh_plans.cpp
+    src/eh/eh_plan_code.cpp
     src/codegen/ir.cpp
     src/codegen/decode.cpp
     src/codegen/classify.cpp
@@ -545,6 +546,21 @@ add_executable(age_engine_06_eh_plans_probe
 )
 target_link_libraries(age_engine_06_eh_plans_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_06_eh_plans_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 06 C++ EH + SEH4 06-M1c-2 narrow byte analysis + explicit caller
+# inputs (design 06 §2.4/§2.5/§4.1). Applies state-slot derivation / state
+# writes / handler continuation / explicit observations on top of the 06-M1c-1
+# metadata plan. Product code never includes 03 extent; the probe converts
+# extent normal ranges to EhPlanCodeWindow itself. Synthetic in-memory PE +
+# hand-built manifests always run; the asset-gated CTest adds the real-AGE
+# reading and needs no .lst. Old CTest names/gates are unchanged.
+add_executable(age_engine_06_eh_plans_code_probe
+    tests/eh_plans_code_probe.cpp
+)
+target_link_libraries(age_engine_06_eh_plans_code_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_06_eh_plans_code_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1675,6 +1691,9 @@ add_test(NAME age-engine-v1-leaf COMMAND $<TARGET_FILE:age_engine_v1_leaf_probe>
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
 # hand-built manifests (unconditional pure tier).
 add_test(NAME age-engine-06-eh-plans COMMAND $<TARGET_FILE:age_engine_06_eh_plans_probe>)
+# Module 06 C++ EH + SEH4 06-M1c-2 narrow byte analysis + explicit inputs:
+# synthetic in-memory PE + hand-built manifests (unconditional pure tier).
+add_test(NAME age-engine-06-eh-plans-code COMMAND $<TARGET_FILE:age_engine_06_eh_plans_code_probe>)
 # Probe-only real-AGE V1 leaf probe. Registered only when the real AGE asset
 # exists at configure time (asset-gated; missing asset registers no test).
 if(AGE_ENGINE_REAL_AGE_PRESENT)
@@ -1782,5 +1801,12 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # names/gates are unchanged.
     add_test(NAME age-engine-06-eh-plans-real
              COMMAND $<TARGET_FILE:age_engine_06_eh_plans_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}")
+    # Module 06 06-M1c-2 narrow byte analysis + explicit inputs (asset-gated;
+    # synthetic coverage lives in the same binary). The probe-only WinMain
+    # window conversion uses 03 extent inside the probe; 06 product code never
+    # includes/calls extent. The plan builder never reads .lst.
+    add_test(NAME age-engine-06-eh-plans-code-real
+             COMMAND $<TARGET_FILE:age_engine_06_eh_plans_code_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
 endif()
