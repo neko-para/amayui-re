@@ -79,10 +79,13 @@ GuestParamShape i32_stack_param_shape(u16 stack_off) {
 }
 
 // Structural shape expectations for a caller/target ABI. Parameters are
-// expected to be a contiguous run of I32 Stack(size 4) slots at stack_off
-// 4*i, index i, is_this=false; `check_this` is off (no this parameter is
-// accepted; this_unused may be true or false). Cleanup is checked separately
-// because its ret_imm depends on the caller/target cleanup owner.
+// expected to be I32 Stack(size 4) slots, index i, is_this=false; the
+// declared stack_off is carried through unchanged here and its alignment /
+// strict order / non-overlap is checked separately by
+// stack_argument_layout() (holes are allowed). `check_this` is off (no this
+// parameter is accepted; this_unused may be true or false). Cleanup is
+// checked separately because its ret_imm depends on the caller/target cleanup
+// owner.
 AbiShapeConstraints param_constraints(const GuestAbi& abi) {
     AbiShapeConstraints constraints;
     constraints.require_direct_arg_area = true;
@@ -90,7 +93,8 @@ AbiShapeConstraints param_constraints(const GuestAbi& abi) {
     constraints.params_count = abi.params.size();
     constraints.params.resize(abi.params.size());
     for (std::size_t i = 0; i < abi.params.size(); ++i) {
-        constraints.params[i] = i32_stack_param_shape(static_cast<u16>(i * 4));
+        constraints.params[i] = i32_stack_param_shape(
+            abi.params[i].loc.stack_off);
     }
     constraints.ret_kind = RetKind::I32;
     constraints.ret_value_cls = AbiClass::I32;
@@ -114,8 +118,7 @@ std::string shape_violation_text(const AbiShapeViolation& violation) {
             return "params_count does not match the declared parameter list";
         case AbiShapeViolationKind::kParam:
             return "parameter " + std::to_string(violation.param_index) +
-                   " is not I32/size 4/Stack(stack_off 4*i)/is_this=false/"
-                   "index i";
+                   " is not I32/size 4/Stack/is_this=false/index i";
         case AbiShapeViolationKind::kRetKind:
             return "return kind is not I32";
         case AbiShapeViolationKind::kRetValueClass:
@@ -134,17 +137,57 @@ std::string shape_violation_text(const AbiShapeViolation& violation) {
     return "unexpected shape violation";
 }
 
-// Layout size from the declared stack parameters (only the parameter list
-// contributes; no args.size()*4 tautology). Returns false if the layout is not
-// a contiguous run of 4-byte Stack slots.
-bool layout_bytes(const GuestAbi& abi, u32* bytes_out) {
+// Validate the declared stack-argument layout and compute its span L.
+//
+// Every parameter must be an I32 / size 4 / Stack slot (reg NONE, reg_hi NONE,
+// width 32) with index i and is_this=false. Declared stack_off values must be
+// 4-byte aligned and strictly increasing / non-overlapping in params order:
+// stack_off[i] >= stack_off[i-1] + 4. Gaps are allowed (they are holes inside
+// the layout, not compacted). L = max(stack_off + 4) over the parameter list,
+// or 0 when there are no parameters. L > 0xFFFF is rejected because
+// Cleanup.ret_imm_bytes is a u16.
+bool stack_argument_layout(const GuestAbi& abi, u32* bytes_out,
+                           std::string* reason) {
     u32 bytes = 0;
-    for (const GuestParam& p : abi.params) {
-        if (p.loc.kind != Location::Kind::Stack || p.size != 4 ||
-            p.loc.size != 4 || p.loc.stack_off != bytes) {
+    for (std::size_t i = 0; i < abi.params.size(); ++i) {
+        const GuestParam& p = abi.params[i];
+        if (p.index != static_cast<u16>(i) ||
+            p.loc.kind != Location::Kind::Stack || p.cls != AbiClass::I32 ||
+            p.size != 4 || p.loc.size != 4 || p.loc.reg != Reg::NONE ||
+            p.loc.reg_hi != Reg::NONE || p.loc.reg_width != 32 ||
+            p.is_this) {
+            *reason = "parameter " + std::to_string(i) +
+                      " is not I32/size 4/Stack(reg NONE,width 32)/"
+                      "is_this=false/index i";
             return false;
         }
-        bytes += 4;
+        const u32 off = p.loc.stack_off;
+        if ((off % 4u) != 0u) {
+            *reason = "parameter " + std::to_string(i) + " stack_off " +
+                      std::to_string(off) + " is not 4-byte aligned";
+            return false;
+        }
+        if (i > 0) {
+            const u32 prev = abi.params[i - 1].loc.stack_off;
+            if (off < prev + 4u) {
+                *reason = "parameter " + std::to_string(i) + " stack_off " +
+                          std::to_string(off) +
+                          " overlaps or precedes parameter " +
+                          std::to_string(i - 1) + " stack_off " +
+                          std::to_string(prev) +
+                          " (stack_off must be strictly increasing)";
+                return false;
+            }
+        }
+        const u32 end = off + 4u;
+        if (end > bytes) {
+            bytes = end;
+        }
+    }
+    if (bytes > 0xFFFFu) {
+        *reason = "stack argument layout " + std::to_string(bytes) +
+                  " bytes exceeds 0xFFFF (cleanup.ret_imm_bytes is a u16)";
+        return false;
     }
     *bytes_out = bytes;
     return true;
@@ -163,9 +206,9 @@ bool validate_call_abi(const FunctionEntry& entry, const char* kind,
         return false;
     }
     u32 arg_bytes = 0;
-    if (!layout_bytes(abi, &arg_bytes)) {
-        *reason =
-            prefix + "stack argument layout is not a contiguous 4-byte run";
+    std::string layout_reason;
+    if (!stack_argument_layout(abi, &arg_bytes, &layout_reason)) {
+        *reason = prefix + "stack argument layout: " + layout_reason;
         return false;
     }
     if (abi.cleanup.owner != CleanupOwner::Caller &&
@@ -421,9 +464,9 @@ bool generate_direct_call_function(
                              "target ABI identity is missing or inconsistent "
                              "(abi_id/abi.id)");
         }
-        u32 target_arg_bytes = 0;
+        u32 target_L = 0;
         std::string target_reason;
-        if (!validate_call_abi(*target, "target", &target_arg_bytes,
+        if (!validate_call_abi(*target, "target", &target_L,
                                &target_reason)) {
             return fail_call(kDiagCodeAbiMissing, "direct_call_target_abi",
                              std::move(target_reason));
@@ -442,28 +485,28 @@ bool generate_direct_call_function(
             return fail_call(kDiagCodeAbiMissing, "direct_call_target_lower",
                              std::move(target_lower_reason));
         }
-        if (fact.args.size() != target->abi.params.size()) {
+        // The adjacent push cluster must cover exactly the declared stack
+        // layout span L (fact.args[k] is the guest stack slot at 4*k). A
+        // hole inside L is a surplus slot: it must be pushed so that the
+        // guest stack shape / cleanup is right, but its value is ignored and
+        // never becomes a host call argument. Pushes beyond L are rejected
+        // (this slice does not model out-of-layout surplus).
+        if (fact.args.size() * 4 != static_cast<std::size_t>(target_L)) {
             return fail_call(
                 kDiagCodeAbiMissing, "direct_call_args",
                 "direct call has " + std::to_string(fact.args.size()) +
-                    " argument(s); target ABI declares " +
-                    std::to_string(target->abi.params.size()));
+                    " push slot(s) (" +
+                    std::to_string(fact.args.size() * 4) +
+                    " bytes); target stack layout L is " +
+                    std::to_string(target_L) + " bytes (" +
+                    std::to_string(target_L / 4u) +
+                    " slot(s)); in-layout holes must be pushed and pushes "
+                    "beyond L are rejected");
         }
-        // args[i] is the guest stack slot at stack_off 4*i (args[0] = last
-        // push = stack_off 0 = the target's first declared stack parameter).
-        // The parameter shape check already requires contiguous stack_off
-        // 4*i; this loop makes the positional mapping explicit and keeps the
-        // GPR argument set to EAX/ECX/EDX.
+        // Keep the call-argument GPR set to EAX/ECX/EDX for every pushed
+        // argument, including surplus/hole slots (a tampered fact must fail
+        // closed).
         for (std::size_t i = 0; i < fact.args.size(); ++i) {
-            const GuestParam& param = target->abi.params[i];
-            if (param.loc.kind != Location::Kind::Stack ||
-                param.loc.stack_off != static_cast<u16>(i * 4)) {
-                return fail_call(kDiagCodeAbiMissing, "direct_call_args",
-                                 "direct call argument " + std::to_string(i) +
-                                     " does not map to the target stack "
-                                     "parameter at stack_off " +
-                                     std::to_string(i * 4));
-            }
             if (fact.args[i].kind == CallArgSource::Kind::Gpr) {
                 const u8 gpr = static_cast<u8>(fact.args[i].gpr);
                 if (gpr != static_cast<u8>(Gpr32::Eax) &&
@@ -477,21 +520,46 @@ bool generate_direct_call_function(
                 }
             }
         }
+        // Host call arguments follow the target GuestAbi.params order and
+        // take fact.args[stack_off / 4]; surplus slots are filtered out here
+        // and never reach the host call.
+        CfgCallEmit emit_plan;
+        emit_plan.call_ea = fact.call_ea;
+        emit_plan.symbol = generated_function_symbol(*target);
+        emit_plan.args.reserve(target->abi.params.size());
+        for (std::size_t i = 0; i < target->abi.params.size(); ++i) {
+            const GuestParam& param = target->abi.params[i];
+            if (param.loc.kind != Location::Kind::Stack ||
+                (param.loc.stack_off % 4u) != 0u) {
+                return fail_call(kDiagCodeAbiMissing, "direct_call_args",
+                                 "target argument " + std::to_string(i) +
+                                     " is not a 4-byte-aligned stack slot");
+            }
+            const std::size_t slot =
+                static_cast<std::size_t>(param.loc.stack_off / 4u);
+            if (slot >= fact.args.size()) {
+                return fail_call(
+                    kDiagCodeAbiMissing, "direct_call_args",
+                    "target argument " + std::to_string(i) + " stack_off " +
+                        std::to_string(param.loc.stack_off) +
+                        " is outside the pushed call layout");
+            }
+            emit_plan.args.push_back(fact.args[slot]);
+        }
         // Cleanup agreement between the call fact and the target ABI. The
         // target ABI shape check above already compared ret_imm_bytes with
-        // the target layout; the explicit comparisons below keep the call-site
-        // rule self-contained.
+        // the target layout L; the explicit comparisons below keep the
+        // call-site rule self-contained. L counts in-layout hole slots.
         if (target->abi.cleanup.owner == CleanupOwner::Caller) {
-            // A zero-argument call has no immediate add esp cleanup in normal
-            // source. For Caller cleanup: ret_imm stays 0; non-zero stack
-            // arguments require exactly one immediate add esp of arg_bytes;
-            // zero stack arguments accept no cleanup instruction or add esp,0
-            // (a non-zero cleanup with a zero-argument target is rejected).
+            // A zero-layout call has no immediate add esp cleanup in normal
+            // source. For Caller cleanup: ret_imm stays 0; a non-zero layout
+            // requires exactly one immediate add esp of L bytes; a zero
+            // layout accepts no cleanup instruction or add esp,0 (a non-zero
+            // cleanup with a zero-layout target is rejected).
             const bool cleanup_ok =
-                target_arg_bytes == 0
+                target_L == 0
                     ? (!fact.has_cleanup || fact.cleanup_bytes == 0)
-                    : (fact.has_cleanup &&
-                       fact.cleanup_bytes == target_arg_bytes);
+                    : (fact.has_cleanup && fact.cleanup_bytes == target_L);
             if (!cleanup_ok || target->abi.cleanup.ret_imm_bytes != 0) {
                 return fail_at(
                     fact.has_cleanup ? fact.cleanup_ea : call_ea,
@@ -499,26 +567,22 @@ bool generate_direct_call_function(
                     kDiagCodeLayoutMismatch, "direct_call_cleanup",
                     "target Caller cleanup requires ret_imm 0 and, for "
                     "non-zero stack arguments, one immediate add esp," +
-                        std::to_string(target_arg_bytes) +
+                        std::to_string(target_L) +
                         " after the call (zero stack arguments accept no add "
                         "esp or add esp,0 and reject a non-zero cleanup)");
             }
         } else {
             if (fact.has_cleanup ||
-                target->abi.cleanup.ret_imm_bytes != target_arg_bytes) {
+                target->abi.cleanup.ret_imm_bytes != target_L) {
                 return fail_at(
                     fact.has_cleanup ? fact.cleanup_ea : call_ea,
                     fact.has_cleanup ? "add" : "call",
                     kDiagCodeLayoutMismatch, "direct_call_cleanup",
                     "target Callee cleanup requires no add esp after the call "
                     "and ret_imm " +
-                        std::to_string(target_arg_bytes));
+                        std::to_string(target_L));
             }
         }
-        CfgCallEmit emit_plan;
-        emit_plan.call_ea = fact.call_ea;
-        emit_plan.symbol = generated_function_symbol(*target);
-        emit_plan.args = fact.args;
         plan.push_back(std::move(emit_plan));
     }
 
