@@ -29,7 +29,8 @@ namespace age::engine::codegen {
 enum class AbiFactsScope : u8 {
     Unanalyzed = 0,
     // Projection provenance only: the canonical FunctionFacts produced by the
-    // unified analyze_function path (standard EBP and EH frames alike) and
+    // unified analyze_function path (standard EBP, EH and frameless no-stack
+    // leaves alike) and
     // projected by abi_facts_from_analysis. Consumers use generic 02 inference
     // and do not dispatch on scope.
     UnifiedFunction,
@@ -38,14 +39,16 @@ enum class AbiFactsScope : u8 {
 // Frame model facts emitted by the unified analyzer/projection. EBP/ESP/FPO/
 // fuzzy-sp/EH-prologue models beyond these are not invented here.
 enum class StackBaseModel : u8 {
-    // No structural frame form; no stack/local memory access (ret alone is not
-    // a structural frame form).
+    // Proven no-stack frameless leaf (F2a): the unified structure pass proved
+    // there is no EBP/ESP value use, no local/stack memory, no push/pop/sub/add
+    // esp, no LEA/fs:[0]/absolute/indexed/frame memory form, and no call. This
+    // is a known no-frame model (frame_unknown=false), not an unknown frame.
     NoStackAccess = 0,
     // A structural frame form was seen but no frame model was analyzed
     // (frame_unknown=true); not a claim of "no stack access".
     Unknown,
-    // Standard EBP frame analyzed; stack-argument reads are EBP-relative. No
-    // 05 FramePlan, no locals/alloca, and no general guest memory.
+    // Standard EBP / EH frame analyzed; stack-argument reads are EBP-relative.
+    // No 05 FramePlan, no locals/alloca, and no general guest memory.
     EbpFrame,
 };
 

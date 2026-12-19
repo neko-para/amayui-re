@@ -200,12 +200,20 @@ struct LocalSlotFact {
 // table, not a fact inferred for the target, so consumers must not read the EAX
 // definition as ABI/return evidence. The call-plan resolver and
 // generate_function verify the target FunctionEntry ABI (return I32/{EAX},
-// width 32, writes == {EAX}, cleanup) before emitting. 02 does not simulate
-// caller-saved-register clobber: local SSA values stay live across a call and
-// other GPRs' defined/written state is deliberately left unchanged;
-// `writes == {EAX}` is the generator's support contract that forbids hidden
-// output (e.g. ECX/EDX results), not something needed to keep the caller's
-// registers intact.
+// width 32, writes == {EAX}, cleanup) before emitting.
+//
+// F2a call-clobber facts: alongside the unchanged `defined` state (EAX/ECX/EDX
+// stay marked defined after a call), the analyzer records a per-byte
+// `clobbered` state that a call sets for ECX/EDX (EAX is the modeled return).
+// Same-block/CFG-path bytes are cleared only by an explicit write/restore of
+// those bytes; a join ORs the clobbered bytes conservatively. The clobbered
+// bytes are exposed on each instruction's `gpr_clobbered_before` and on each
+// read's `clobbered_mask`; a read whose needed bytes are clobbered never
+// contributes to `entry_live_in`. F2a uses these facts only for call-argument
+// register sources (a stale ECX after a call cannot be passed as this/Reg);
+// ordinary-read rejection and return_defs tightening are F2b. `defined`,
+// `return_defs`, `exit_writes`, `return_outputs` and `call_sites` values are
+// intentionally unchanged in F2a.
 //
 // R2 S1b per-instruction definedness facts. The shared analyzer records these
 // in its single dataflow (a deterministic replay from the converged block
@@ -220,6 +228,9 @@ struct GprReadDefinednessFact {
     u8 width_bits = 0;
     u8 byte_offset = 0;
     u8 missing_mask = 0;
+    // F2a: bytes this read needed that were clobbered by an earlier call
+    // (missing_mask still reflects only the must-defined `defined` state).
+    u8 clobbered_mask = 0;
 };
 
 // A read or write of a callee-saved GPR after its `pop` restore. The shared
@@ -253,6 +264,9 @@ struct LocalAccessDefinednessFact {
 struct InsnDefinednessFact {
     guest_ea ea = 0;
     std::array<u8, 8> gpr_defined_before{};
+    // F2a: per-GPR byte mask of values clobbered by an earlier call before
+    // this instruction (path-intersection is not implied: a join ORs bytes).
+    std::array<u8, 8> gpr_clobbered_before{};
     FlagsMask flags_defined_before = 0;
     std::vector<GprReadDefinednessFact> gpr_reads;
     FlagsMask flags_read = 0;
@@ -348,8 +362,8 @@ struct FunctionAnalysisOptions {
 
 // Build the unified CFG and machine facts for `code` starting at function_ea.
 // One union classification per instruction (CfgInsn.effects), one dataflow,
-// one standard-EBP structure pass; no ABI is inferred here. On false *out is
-// untouched and *diagnostic filled.
+// one structure pass (standard EBP / EH / F2a frameless no-stack leaf); no ABI
+// is inferred here. On false *out is untouched and *diagnostic filled.
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                       const FunctionAnalysisOptions& options,
                       FunctionAnalysis* out, Diagnostic* diagnostic);

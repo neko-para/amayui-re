@@ -434,7 +434,7 @@ build::ProductBindingInputs make_inputs(
         std::span<const guest_ea>(extras.data(), extras.size());
     inputs.non_normal_windows = {};
     inputs.call_depth = call_depth;
-    inputs.ecx_role = abi::EcxRole::NotAParameter;
+    // F2a default: EcxRolePolicy::AutoFromFacts + the shared facts selector.
     (void)f;
     return inputs;
 }
@@ -967,7 +967,7 @@ void test_real_asset(const std::string& asset) {
         std::span<const guest_ea>(extras.data(), extras.size());
     inputs.non_normal_windows = {};
     inputs.call_depth = 1;
-    inputs.ecx_role = abi::EcxRole::NotAParameter;
+    // F2a default: EcxRolePolicy::AutoFromFacts + the shared facts selector.
 
     const build::ProductFunctionBindingResult result =
         build::build_product_function_table(loaded, inputs);

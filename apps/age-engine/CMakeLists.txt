@@ -859,6 +859,22 @@ set_target_properties(age_engine_03_unified_analyzer_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 03 F2a frameless/no-stack ECX-this probe: frameless leaf facts and
+# facts-auto This ABI, EBP this+stack root, caller/target this+Reg call plans
+# (Kind::Reg), call-argument clobber validation (prior call, redefinition,
+# entry ABI parameter, CFG join) and unchanged target/caller shape negatives.
+# Pure synthetic fixtures always run; the optional argv[1] real-AGE branch
+# locates 0x48E600/0x48E630 as identity fixtures and asserts 0x48E730 stays
+# abi_failed (facts_ecx_role), with no aggregate-count or WinMain claim.
+# Links age_engine_gen.
+add_executable(age_engine_03_frameless_this_probe
+    tests/frameless_this_probe.cpp
+)
+target_link_libraries(age_engine_03_frameless_this_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_frameless_this_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 03 test-only closure-root coverage probe (design-03-coverage-r2):
 # read-only measurement over the single main path (analyze_function ->
 # abi_facts_from_analysis -> infer_generic_abi_from_facts -> local measurement
@@ -1084,6 +1100,9 @@ add_test(NAME age-engine-03-generation-validation COMMAND $<TARGET_FILE:age_engi
 add_test(NAME age-engine-03-generate-function-contract COMMAND $<TARGET_FILE:age_engine_03_generate_function_contract_probe>)
 # Module 03 R2 S2a unified analyzer (synthetic pure tier).
 add_test(NAME age-engine-03-unified-analyzer COMMAND $<TARGET_FILE:age_engine_03_unified_analyzer_probe>)
+# Module 03 F2a frameless/no-stack this + caller/target Reg + call-arg clobber
+# (unconditional pure tier; synthetic fixtures only).
+add_test(NAME age-engine-03-frameless-this COMMAND $<TARGET_FILE:age_engine_03_frameless_this_probe>)
 # Module 03 closure-root coverage probe self-test (pure synthetic tier; no AGE
 # asset, no real bytes, no pin of closure/asset counts).
 add_test(NAME age-engine-03-coverage-selftest COMMAND $<TARGET_FILE:age_engine_03_coverage_probe> --selftest)
@@ -1144,6 +1163,13 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # range/ret/handler/count assertions.
     add_test(NAME age-engine-03-real-winmain-abi
              COMMAND $<TARGET_FILE:age_engine_03_eh_frame_facts_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}")
+    # Module 03 F2a real frameless this targets: 0x48E600/0x48E630 are
+    # identity locators only (analysis/ABI/root generate success); 0x48E730
+    # stays abi_failed with facts_ecx_role. No closure/aggregate count, no
+    # WinMain generation claim.
+    add_test(NAME age-engine-03-real-this-target
+             COMMAND $<TARGET_FILE:age_engine_03_frameless_this_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     # Module 03 general 32-bit guest memory write on the real AGE image
     # (asset-gated): 0x4D88B0 is an identity locator only; the probe asserts

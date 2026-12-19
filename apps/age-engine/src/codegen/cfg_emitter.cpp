@@ -570,18 +570,42 @@ bool CfgEmitter::emit_call(const CfgInsn& entry, CfgEmitError* error) {
     std::vector<out::ExprPtr> arg_exprs;
     arg_exprs.reserve(plan->args.size());
     for (const CallArgSource& arg : plan->args) {
-        if (arg.kind == CallArgSource::Kind::Gpr) {
-            const u8 index = static_cast<u8>(arg.gpr);
-            if (index >= detail::kGprCount ||
-                !local_register_available(index)) {
+        switch (arg.kind) {
+            case CallArgSource::Kind::Gpr: {
+                const u8 index = static_cast<u8>(arg.gpr);
+                if (index >= detail::kGprCount ||
+                    !local_register_available(index)) {
+                    return fail_at(error,
+                                   CfgEmitErrorKind::kCallArgUnsupported,
+                                   insn);
+                }
+                arg_exprs.push_back(
+                    out::var_expr(out::guest_reg_var(index)));
+                break;
+            }
+            case CallArgSource::Kind::Imm32:
+                arg_exprs.push_back(
+                    out::int_lit(out::IntFormat::HexFixed8U32, arg.imm));
+                break;
+            case CallArgSource::Kind::Reg: {
+                // F2a call-point register source: pass the caller's local
+                // value (ECX for this/single-ECX Reg target parameters).
+                const u8 index = static_cast<u8>(arg.gpr);
+                if (index >= detail::kGprCount ||
+                    !local_register_available(index)) {
+                    return fail_at(error,
+                                   CfgEmitErrorKind::kCallArgUnsupported,
+                                   insn);
+                }
+                arg_exprs.push_back(
+                    out::var_expr(out::guest_reg_var(index)));
+                break;
+            }
+            default:
+                // Unknown argument-source kinds fail closed (never fall
+                // through to an immediate value).
                 return fail_at(error, CfgEmitErrorKind::kCallArgUnsupported,
                                insn);
-            }
-            arg_exprs.push_back(
-                out::var_expr(out::guest_reg_var(index)));
-        } else {
-            arg_exprs.push_back(
-                out::int_lit(out::IntFormat::HexFixed8U32, arg.imm));
         }
     }
     out::ExprPtr base;

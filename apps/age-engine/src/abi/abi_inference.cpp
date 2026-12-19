@@ -84,11 +84,11 @@ AbiInferenceCheck ck_frame_known(std::string reason) {
     return check;
 }
 
-AbiInferenceCheck ck_stack_base(codegen::StackBaseModel model,
-                                std::string reason) {
+AbiInferenceCheck ck_stack_base_in(
+    std::vector<codegen::StackBaseModel> models, std::string reason) {
     AbiInferenceCheck check;
-    check.kind = AbiInferenceCheck::Kind::StackBaseModel;
-    check.stack_base_model = model;
+    check.kind = AbiInferenceCheck::Kind::StackBaseModelIn;
+    check.stack_base_models = std::move(models);
     check.reason = std::move(reason);
     return check;
 }
@@ -174,6 +174,20 @@ bool eval_check(const AbiInferenceCheck& check, const AbiEvidence& evidence,
                                   format_reason(check.reason));
             }
             return true;
+        case Kind::StackBaseModelIn: {
+            bool accepted = false;
+            for (codegen::StackBaseModel model : check.stack_base_models) {
+                if (evidence.stack_base_model == model) {
+                    accepted = true;
+                    break;
+                }
+            }
+            if (!accepted) {
+                return fail_error(error, "facts_stack_base_model",
+                                  format_reason(check.reason));
+            }
+            return true;
+        }
         case Kind::EntryLiveInEmpty:
             if (evidence.entry_live_in.mask() != 0) {
                 return fail_error(error, "facts_entry_live_in",
@@ -462,6 +476,36 @@ AbiEvidence abi_evidence_from_facts(const codegen::AbiFacts& facts) {
     return evidence;
 }
 
+bool select_ecx_role_from_facts(const codegen::AbiFacts& facts,
+                                guest_ea function_ea, EcxRole* role,
+                                Diagnostic* diagnostic) {
+    if (role == nullptr) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        "abi_result",
+                        "select_ecx_role_from_facts requires a non-null "
+                        "output pointer",
+                        function_ea));
+    }
+    if (facts.entry_live_in.mask() == 0) {
+        *role = EcxRole::NotAParameter;
+        return true;
+    }
+    if (facts.entry_live_in == RegSet::of(Reg::ECX)) {
+        *role = EcxRole::ThisParameter;
+        return true;
+    }
+    return fail(
+        diagnostic,
+        make_diagnostic(
+            "facts_ecx_role",
+            "AbiFacts.entry_live_in is a non-empty set other than {ECX} (mask " +
+                std::to_string(facts.entry_live_in.mask()) +
+                "); the facts-auto ECX role selector does not guess This/"
+                "Register parameters",
+            function_ea));
+}
+
 bool infer_generic_abi_from_facts(const codegen::AbiFacts& facts,
                                   guest_ea function_ea, EcxRole ecx_role,
                                   GuestAbi* out, Diagnostic* diagnostic) {
@@ -493,6 +537,38 @@ bool infer_generic_abi_from_facts(const codegen::AbiFacts& facts,
     }
     *out = std::move(result);
     return true;
+}
+
+bool infer_generic_abi_from_facts(const codegen::AbiFacts& facts,
+                                  guest_ea function_ea, EcxRolePolicy policy,
+                                  EcxRole fixed_role, GuestAbi* out,
+                                  Diagnostic* diagnostic) {
+    if (out == nullptr) {
+        return fail(diagnostic,
+                    make_diagnostic(
+                        "abi_result",
+                        "infer_generic_abi_from_facts requires a non-null "
+                        "output pointer",
+                        function_ea));
+    }
+    if (function_ea == 0) {
+        return fail(
+            diagnostic,
+            make_diagnostic(
+                "function_ea",
+                "infer_generic_abi_from_facts requires a non-zero function EA; "
+                "0 is the reserved null guest_fn32",
+                function_ea));
+    }
+    EcxRole role = fixed_role;
+    if (policy == EcxRolePolicy::AutoFromFacts) {
+        if (!select_ecx_role_from_facts(facts, function_ea, &role,
+                                        diagnostic)) {
+            return false;
+        }
+    }
+    return infer_generic_abi_from_facts(facts, function_ea, role, out,
+                                        diagnostic);
 }
 
 bool infer_guest_abi(const AbiEvidence& evidence,
@@ -659,9 +735,14 @@ AbiInferencePolicy make_shared_cfg_abi_policy(EcxRole ecx_role) {
     policy.ret = i32_eax_return();
     policy.ecx_role = ecx_role;
     policy.checks = {
-        ck_frame_known("the generic CFG facts do not have a known EBP frame"),
-        ck_stack_base(codegen::StackBaseModel::EbpFrame,
-                      "the generic CFG facts are not the standard EBP frame"),
+        ck_frame_known(
+            "the generic CFG facts do not have a known frame model (standard "
+            "EBP/EH frame or proven no-stack frameless leaf)"),
+        ck_stack_base_in(
+            {codegen::StackBaseModel::EbpFrame,
+             codegen::StackBaseModel::NoStackAccess},
+            "the generic CFG facts are not a supported frame model (standard "
+            "EBP/EH frame or proven no-stack frameless leaf)"),
         ecx_role == EcxRole::NotAParameter
             ? ck_entry_empty("the generic CFG policy with no ECX parameter "
                              "requires an empty entry live-in set")

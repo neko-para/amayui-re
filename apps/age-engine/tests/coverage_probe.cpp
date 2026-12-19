@@ -7,7 +7,9 @@
 //     -> probe-local hull copy (executable+raw-backed bytes, gaps zero)
 //     -> analyze_function (normal_ranges = extent ranges)
 //     -> abi_facts_from_analysis
-//     -> infer_generic_abi_from_facts (EcxRole::NotAParameter)
+//     -> infer_generic_abi_from_facts (EcxRolePolicy::AutoFromFacts; the
+//        shared facts selector: entry_live_in {} -> NotAParameter, {ECX} ->
+//        ThisParameter, other non-empty -> facts_ecx_role)
 //     -> measurement FunctionTable::attach_function_abi
 //     -> (all roots done) resolve_call_plans
 //     -> generate_function (GenerateInputs: calls=plans, frame/EH plan null,
@@ -1123,8 +1125,8 @@ RunStatus run_measurement(const loader::PeImage& image,
         GuestAbi guest_abi;
         Diagnostic abi_diagnostic;
         const bool inferred = abi::infer_generic_abi_from_facts(
-            facts, slot.ea, abi::EcxRole::NotAParameter, &guest_abi,
-            &abi_diagnostic);
+            facts, slot.ea, abi::EcxRolePolicy::AutoFromFacts,
+            abi::EcxRole::NotAParameter, &guest_abi, &abi_diagnostic);
         if (!inferred) {
             outcome.abi_status = "failed";
             outcome.headline = "abi_failed";
@@ -1491,7 +1493,7 @@ bool serialize_report(const MeasurementReport& report, bool force_fail,
     key(2, "non_normal_windows");
     s += "\"none\",\n";
     key(2, "ecx_role");
-    s += "\"NotAParameter\",\n";
+    s += "\"facts-auto\",\n";
     key(2, "frame_plan");
     s += "\"none\",\n";
     key(2, "eh_emit_plan");
@@ -3211,9 +3213,9 @@ void test_generation_failure_atomicity() {
     const AbiFacts facts = codegen::abi_facts_from_analysis(analysis);
     GuestAbi abi;
     Diagnostic abi_diagnostic;
-    CHECK(abi::infer_generic_abi_from_facts(facts, kEaGenerateFail,
-                                            abi::EcxRole::NotAParameter, &abi,
-                                            &abi_diagnostic));
+    CHECK(abi::infer_generic_abi_from_facts(
+        facts, kEaGenerateFail, abi::EcxRolePolicy::AutoFromFacts,
+        abi::EcxRole::NotAParameter, &abi, &abi_diagnostic));
     CHECK(table.attach_function_abi(fn, abi, &issue));
     const FunctionEntry* entry = table.find_by_ea(kEaGenerateFail);
     CHECK(entry != nullptr);

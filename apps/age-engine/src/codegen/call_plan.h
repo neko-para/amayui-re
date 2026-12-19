@@ -21,26 +21,32 @@
 
 namespace age::engine::codegen {
 
-// One argument of a direct guest call: the value of one adjacent `push`.
-// `args[0]` in CallEmitPlan is the LAST push, i.e. the guest stack slot at
-// [esp] on callee entry / the first declared stack parameter.
+// One argument of a direct guest call. Kind::Gpr/Imm32 are adjacent-push
+// stack arguments (`args[0]` for those is the LAST push = target stack_off 0);
+// Kind::Reg (F2a) is a call-point register source: the caller's local value of
+// `gpr` (this batch only ECX, used for a target this / single-ECX Reg
+// parameter). Kind::Reg is NOT supplied by a push and has push_ea == 0.
 struct CallArgSource {
-    enum class Kind : u8 { Gpr, Imm32 };
+    enum class Kind : u8 { Gpr, Imm32, Reg };
 
     Kind kind = Kind::Gpr;
-    // Valid when kind == Gpr. The shared table only produces EAX/ECX/EDX.
+    // Valid when kind == Gpr (a push source) or Reg (the call-point register).
+    // The shared table only produces EAX/ECX/EDX as push GPRs; Reg is ECX.
     Gpr32 gpr = Gpr32::Eax;
     // Valid when kind == Imm32. Sign-extended normalized 32-bit value.
     u32 imm = 0;
-    // EA of the push instruction that supplied this argument.
+    // EA of the push instruction that supplied this argument; 0 for Reg.
     guest_ea push_ea = 0;
 };
 
 // One typed host call to emit at a CallDirect site. The resolver has already
 // resolved the exact target FunctionEntry, validated its per-entry ABI and
-// mapped the adjacent push arguments positionally (args[0] = last push =
-// target stack_off 0; in-layout hole/surplus slots are filtered out here and
-// never reach the host call). `host_symbol` must be fully qualified
+// built `args` in target GuestAbi.params order (after the host base):
+//   - Stack params take the adjacent push at site.args[stack_off / 4]
+//     (in-layout hole/surplus slots are filtered out);
+//   - a Reg param (index 0 this or pure single-ECX Reg) becomes Kind::Reg.
+// So `base + args` matches the lowered host signature order. `host_symbol`
+// must be fully qualified
 // ("age::engine::generated::lift_fn_<module>_<ea8>"); it is emitted verbatim
 // as the callee. The guest argument pushes and the immediate `add esp`
 // cleanup are metadata only and produce no host code.

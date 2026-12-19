@@ -5,11 +5,14 @@
 // canonical call input), reads no guest bytes, does not re-decode/re-analyze,
 // and constructs no emitter/AST. Target ABI identity/lowering/shape/layout/
 // params/cleanup, exact {EAX} return regs and exact {EAX} target writes are
-// always validated. GuestAbi.writes is the target's normal-return write set
-// (including hidden outputs), not the caller's conservative clobber set; the
-// current host call models only the U32/EAX return and does not propagate
-// ECX/EDX target outputs, so any writes beyond {EAX} fail closed (ECX/EDX
-// output propagation is a feature).
+// always validated. F2a target shapes are pure Stack, index-0 this Reg ECX +
+// Stack, and index-0 non-this Reg ECX with no Stack; plan args follow target
+// GuestAbi.params order, with Stack args from adjacent pushes and a Reg arg as
+// CallArgSource::Kind::Reg (push_ea 0). GuestAbi.writes is the target's
+// normal-return write set (including hidden outputs), not the caller's
+// conservative clobber set; the current host call models only the U32/EAX
+// return and does not propagate ECX/EDX target outputs, so any writes beyond
+// {EAX} fail closed (target writes A / ECX-EDX propagation are F2b/later).
 //
 // On success *out is replaced with one CallEmitPlan per call site (in
 // call_sites order) and *error is reset; on failure *out is left untouched and

@@ -18,8 +18,9 @@
 //      entry.ranges (begin/end window identity) -> gen.layout_mismatch /
 //      function_window;
 //   4. call-plan completeness over analysis.facts.call_sites: one CallEmitPlan
-//      per call site matched by call_ea, no duplicate/extra plan, and each
-//      plan argument must come from that site's adjacent-push args ->
+//      per call site matched by call_ea, no duplicate/extra plan; non-Reg plan
+//      arguments must come from that site's adjacent-push args and the F2a
+//      Kind::Reg source must be a single ECX at args[0] with push_ea 0 ->
 //      gen.call_plan_missing / gen.call_plan_mismatch / function_call_plan.
 //      Target ABI/params/stack_off/hole/surplus/lowering checks belong ONLY to
 //      call_plan_resolver;
@@ -41,11 +42,15 @@
 //      allowed_entry_live_in = ABI register params merged with the driver's
 //      allowed set (EBP/ESP excluded), enforce_gpr_definedness is true, and a
 //      stack-only/parameter-less ABI requires an empty entry live-in.
-//      Driver-provided validation only adds extra constraints. flags/local/GPR/
-//      post-restore/return-defs failures keep the R2 gen.undef_value_use
-//      diagnostic forms; whole-function failures map to gen.undef_value_use
-//      (entry live-in), gen.abi_missing (ABI writes) or gen.layout_mismatch
-//      (stack-arg mapping) with function_* forms;
+//      Driver-provided validation only adds extra constraints. generate_function
+//      always sets validation.calls = inputs.calls for the F2a call-argument
+//      Kind::Reg check (must-defined and not clobbered; an entry ABI register
+//      parameter cannot clear a call clobber). flags/local/GPR/post-restore/
+//      return-defs failures keep the R2 gen.undef_value_use diagnostic forms
+//      (call-arg failures use form call_arg_gpr_undefined); whole-function
+//      failures map to gen.undef_value_use (entry live-in), gen.abi_missing
+//      (ABI writes) or gen.layout_mismatch (stack-arg mapping) with
+//      function_* forms;
 //   7. CfgEmitter (the only emitter) with structured CfgEmitterConfig.
 //
 // `GenerateInputs.validation` is owned by the caller/driver for extra

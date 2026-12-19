@@ -44,13 +44,121 @@ GuestParamShape i32_stack_param_shape(u16 stack_off) {
     return shape;
 }
 
+GuestParamShape i32_reg_param_shape(const GuestParam& param) {
+    GuestParamShape shape;
+    shape.cls = AbiClass::I32;
+    shape.size = 4;
+    shape.is_this = param.is_this;
+    shape.loc = param.loc;
+    shape.loc.reg_hi = age::engine::abi::Reg::NONE;
+    shape.loc.reg_width = 32;
+    shape.loc.size = 4;
+    return shape;
+}
+
+// F2a target parameter grammar (data only, no EA/name selector):
+//   - pure Stack parameters (any count, holes allowed by the layout check);
+//   - index 0 `Reg ECX, is_this=true` + 0..N Stack parameters (thiscall);
+//   - index 0 `Reg ECX, is_this=false` and no Stack parameter (single-ECX
+//     Reg equivalence class; never selected automatically).
+// Other GPRs, non-this Reg + Stack, `is_this` on a Stack parameter, a Reg
+// parameter outside index 0, more than one Reg parameter, and a `this_loc`
+// that is not Reg ECX are rejected. `this_unused` is informational.
+bool validate_target_params(const GuestAbi& abi, std::string* reason) {
+    bool saw_reg = false;
+    bool saw_this_param = false;
+    for (std::size_t i = 0; i < abi.params.size(); ++i) {
+        const GuestParam& p = abi.params[i];
+        if (p.index != static_cast<u16>(i)) {
+            *reason = "parameter " + std::to_string(i) + " index does not "
+                      "match its vector position";
+            return false;
+        }
+        if (p.cls != AbiClass::I32 || p.size != 4 || p.loc.size != 4) {
+            *reason = "parameter " + std::to_string(i) +
+                      " is not I32/size 4";
+            return false;
+        }
+        if (p.loc.kind == Location::Kind::Stack) {
+            if (p.is_this) {
+                *reason = "Stack parameter " + std::to_string(i) +
+                          " cannot be is_this; only index 0 Reg ECX may be a "
+                          "this parameter";
+                return false;
+            }
+            if (p.loc.reg != age::engine::abi::Reg::NONE ||
+                p.loc.reg_hi != age::engine::abi::Reg::NONE ||
+                p.loc.reg_width != 32) {
+                *reason = "Stack parameter " + std::to_string(i) +
+                          " must have reg NONE/reg_hi NONE/width 32";
+                return false;
+            }
+        } else if (p.loc.kind == Location::Kind::Reg) {
+            if (p.loc.reg != age::engine::abi::Reg::ECX) {
+                *reason = "target register parameter " + std::to_string(i) +
+                          " must be ECX (other GPR parameters are outside the "
+                          "current contract)";
+                return false;
+            }
+            if (p.loc.reg_hi != age::engine::abi::Reg::NONE ||
+                p.loc.reg_width != 32) {
+                *reason = "target register parameter " + std::to_string(i) +
+                          " must have reg_hi NONE/width 32";
+                return false;
+            }
+            if (i != 0) {
+                *reason = "target register parameter must be at index 0, not " +
+                          std::to_string(i);
+                return false;
+            }
+            if (saw_reg) {
+                *reason = "target has more than one register parameter";
+                return false;
+            }
+            saw_reg = true;
+            if (p.is_this) {
+                saw_this_param = true;
+            }
+        } else {
+            *reason = "target parameter " + std::to_string(i) +
+                      " is neither a Stack slot nor a Reg parameter";
+            return false;
+        }
+    }
+    if (saw_reg) {
+        const GuestParam& first = abi.params[0];
+        if (!first.is_this && abi.params.size() != 1) {
+            *reason = "a non-this register parameter must be the only target "
+                      "parameter (non-this Reg + Stack is rejected)";
+            return false;
+        }
+    }
+    if (abi.this_loc.kind != Location::Kind::None) {
+        if (abi.this_loc.kind != Location::Kind::Reg ||
+            abi.this_loc.reg != age::engine::abi::Reg::ECX ||
+            abi.this_loc.reg_hi != age::engine::abi::Reg::NONE ||
+            abi.this_loc.reg_width != 32) {
+            *reason = "target this_loc must be Reg ECX (or absent)";
+            return false;
+        }
+    }
+    if (saw_this_param &&
+        !(abi.this_loc.kind == Location::Kind::Reg &&
+          abi.this_loc.reg == age::engine::abi::Reg::ECX)) {
+        *reason = "a target this parameter requires this_loc=Reg ECX";
+        return false;
+    }
+    return true;
+}
+
 // Structural shape expectations for a target ABI (generic support contract).
-// Parameters are expected to be I32 Stack(size 4) slots, index i,
-// is_this=false; the declared stack_off is carried through unchanged here and
+// Parameters are expected to be I32 Stack(size 4) slots or the F2a index-0
+// Reg ECX shape; the declared stack_off is carried through unchanged here and
 // its alignment / strict order / non-overlap is checked separately by
-// stack_argument_layout() (holes are allowed). `check_this` is off (no this
-// parameter is accepted; this_unused may be true or false). Cleanup is
-// checked separately because its ret_imm depends on the cleanup owner.
+// stack_argument_layout() (holes are allowed). `check_this` is off (this_loc
+// and placement are validated explicitly in validate_target_params;
+// this_unused may be true or false). Cleanup is checked separately because
+// its ret_imm depends on the cleanup owner.
 AbiShapeConstraints param_constraints(const GuestAbi& abi) {
     AbiShapeConstraints constraints;
     constraints.require_direct_arg_area = true;
@@ -58,8 +166,13 @@ AbiShapeConstraints param_constraints(const GuestAbi& abi) {
     constraints.params_count = abi.params.size();
     constraints.params.resize(abi.params.size());
     for (std::size_t i = 0; i < abi.params.size(); ++i) {
-        constraints.params[i] = i32_stack_param_shape(
-            abi.params[i].loc.stack_off);
+        const GuestParam& param = abi.params[i];
+        if (param.loc.kind == Location::Kind::Reg) {
+            constraints.params[i] = i32_reg_param_shape(param);
+        } else {
+            constraints.params[i] =
+                i32_stack_param_shape(param.loc.stack_off);
+        }
     }
     constraints.ret_kind = RetKind::I32;
     constraints.ret_value_cls = AbiClass::I32;
@@ -83,7 +196,8 @@ std::string shape_violation_text(const AbiShapeViolation& violation) {
             return "params_count does not match the declared parameter list";
         case AbiShapeViolationKind::kParam:
             return "parameter " + std::to_string(violation.param_index) +
-                   " is not I32/size 4/Stack/is_this=false/index i";
+                   " is not a supported I32/size 4 parameter shape (Stack, or "
+                   "index 0 Reg ECX this/single Reg)";
         case AbiShapeViolationKind::kRetKind:
             return "return kind is not I32";
         case AbiShapeViolationKind::kRetValueClass:
@@ -104,18 +218,25 @@ std::string shape_violation_text(const AbiShapeViolation& violation) {
 
 // Validate the declared stack-argument layout and compute its span L.
 //
-// Every parameter must be an I32 / size 4 / Stack slot (reg NONE, reg_hi NONE,
-// width 32) with index i and is_this=false. Declared stack_off values must be
-// 4-byte aligned and strictly increasing / non-overlapping in params order:
-// stack_off[i] >= stack_off[i-1] + 4. Gaps are allowed (they are holes inside
-// the layout, not compacted). L = max(stack_off + 4) over the parameter list,
-// or 0 when there are no parameters. L > 0xFFFF is rejected because
+// Every Stack parameter must be an I32 / size 4 slot (reg NONE, reg_hi NONE,
+// width 32) with index i and is_this=false. Reg parameters (F2a: only index-0
+// Reg ECX, validated by validate_target_params) do not participate in the
+// stack layout or the span L. Declared stack_off values must be 4-byte aligned
+// and strictly increasing / non-overlapping in params order:
+// stack_off[i] >= stack_off[i-1] + 4. Gaps are allowed (holes inside the
+// layout, not compacted). L = max(stack_off + 4) over the Stack parameters,
+// or 0 when there are no Stack parameters. L > 0xFFFF is rejected because
 // Cleanup.ret_imm_bytes is a u16.
 bool stack_argument_layout(const GuestAbi& abi, u32* bytes_out,
                            std::string* reason) {
     u32 bytes = 0;
+    u32 prev_off = 0;
+    bool have_prev = false;
     for (std::size_t i = 0; i < abi.params.size(); ++i) {
         const GuestParam& p = abi.params[i];
+        if (p.loc.kind == Location::Kind::Reg) {
+            continue;
+        }
         if (p.index != static_cast<u16>(i) ||
             p.loc.kind != Location::Kind::Stack || p.cls != AbiClass::I32 ||
             p.size != 4 || p.loc.size != 4 ||
@@ -134,18 +255,17 @@ bool stack_argument_layout(const GuestAbi& abi, u32* bytes_out,
                       std::to_string(off) + " is not 4-byte aligned";
             return false;
         }
-        if (i > 0) {
-            const u32 prev = abi.params[i - 1].loc.stack_off;
-            if (off < prev + 4u) {
-                *reason = "parameter " + std::to_string(i) + " stack_off " +
-                          std::to_string(off) +
-                          " overlaps or precedes parameter " +
-                          std::to_string(i - 1) + " stack_off " +
-                          std::to_string(prev) +
-                          " (stack_off must be strictly increasing)";
-                return false;
-            }
+        if (have_prev && off < prev_off + 4u) {
+            *reason = "parameter " + std::to_string(i) + " stack_off " +
+                      std::to_string(off) +
+                      " overlaps or precedes the previous stack parameter "
+                      "stack_off " +
+                      std::to_string(prev_off) +
+                      " (stack_off must be strictly increasing)";
+            return false;
         }
+        prev_off = off;
+        have_prev = true;
         const u32 end = off + 4u;
         if (end > bytes) {
             bytes = end;
@@ -161,16 +281,22 @@ bool stack_argument_layout(const GuestAbi& abi, u32* bytes_out,
 }
 
 // Validate the target ABI identity/shape/layout/cleanup. All target ABI
-// checks are unconditional: the target must be a Direct-arg-area I32
-// stack-argument ABI with I32/EAX/32 return (return regs exactly {EAX}; the
-// host call returns only U32 in EAX), 4-byte aligned strictly increasing
-// stack_off, supported cleanup owner/unique_ret/normal_ret_count and a
-// ret_imm consistent with the layout. Exact {EAX} is the generator's current
-// target-return support contract.
+// checks are unconditional: the target must be a Direct-arg-area I32 ABI with
+// I32/EAX/32 return (return regs exactly {EAX}; the host call returns only U32
+// in EAX), F2a allowed parameter grammar (pure Stack / index-0 this Reg ECX +
+// Stack / index-0 non-this Reg ECX with no Stack), 4-byte aligned strictly
+// increasing stack_off, supported cleanup owner/unique_ret/normal_ret_count
+// and a ret_imm consistent with the layout. Exact {EAX} target writes is
+// still the F2a support contract (target writes A is F2b).
 bool validate_target_abi(const FunctionEntry& entry, u32* arg_bytes_out,
                          std::string* reason) {
     const GuestAbi& abi = entry.abi;
     const std::string prefix = "target ";
+    std::string params_reason;
+    if (!validate_target_params(abi, &params_reason)) {
+        *reason = prefix + "ABI shape: " + params_reason;
+        return false;
+    }
     const AbiShapeConstraints full_constraints = param_constraints(abi);
     AbiShapeViolation violation;
     if (!validate_abi_shape(entry, full_constraints, &violation)) {
@@ -406,15 +532,37 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                     "beyond L are rejected",
                 std::string("call")));
         }
-        // Host call arguments follow the target GuestAbi.params order and take
-        // site.args[stack_off / 4]; surplus slots are filtered out here and
-        // never reach the host call.
+        // Host call arguments follow the target GuestAbi.params order (after
+        // the host base). Stack params take site.args[stack_off / 4] (surplus
+        // slots are filtered out); F2a Reg params become a Kind::Reg source
+        // with push_ea 0, read from the caller's local register at the call
+        // point. The target shape check above only allows index-0 ECX here;
+        // this is re-checked fail-closed.
         CallEmitPlan plan;
         plan.call_ea = site.ea;
         plan.host_symbol = generated_function_symbol(*target);
         plan.args.reserve(target->abi.params.size());
         for (std::size_t i = 0; i < target->abi.params.size(); ++i) {
             const GuestParam& param = target->abi.params[i];
+            if (param.loc.kind == Location::Kind::Reg) {
+                if (i != 0 ||
+                    param.loc.reg != age::engine::abi::Reg::ECX) {
+                    CallResolutionError value = make_error(
+                        CallResolutionError::Kind::ArgsShape, call_ea,
+                        target_ea,
+                        "target register argument " + std::to_string(i) +
+                            " is not the F2a index-0 ECX shape",
+                        std::string("call"));
+                    value.arg_index = i;
+                    return fail_with(std::move(value));
+                }
+                CallArgSource source;
+                source.kind = CallArgSource::Kind::Reg;
+                source.gpr = Gpr32::Ecx;
+                source.push_ea = 0;
+                plan.args.push_back(source);
+                continue;
+            }
             if (param.loc.kind != Location::Kind::Stack ||
                 (param.loc.stack_off % 4u) != 0u) {
                 CallResolutionError value = make_error(

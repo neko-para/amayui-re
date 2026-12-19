@@ -12,7 +12,11 @@
 //   2. return_defs contains EAX (when requested);
 //   3. per CFG instruction, in instruction order:
 //        flags missing -> local read missing -> post-restore use -> GPR read
-//        missing (when enforce_gpr_definedness is on).
+//        missing (when enforce_gpr_definedness is on);
+//   4. F2a: for every call plan Reg argument (Kind::Reg), its call-point
+//      register must be must-defined or an allowed entry live-in register,
+//      and the needed bytes must not have been clobbered by an earlier call.
+//      An entry ABI register parameter cannot clear a clobber.
 //
 // The function only fills `failure` on a violation and never modifies the
 // analysis. make_generation_validation_diagnostic maps flags/local/GPR/
@@ -24,11 +28,13 @@
 #pragma once
 
 #include <cstdint>
+#include <span>
 #include <string>
 
 #include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
+#include "codegen/call_plan.h"
 #include "codegen/validator.h"
 
 namespace age::engine::codegen {
@@ -52,6 +58,12 @@ struct GenerationValidationInputs {
     // example ABI register parameters). The caller derives this from the ABI;
     // EBP/ESP are never allowed by this set (they are ignored here).
     abi::RegSet allowed_entry_live_in;
+    // F2a call plans. generate_function always sets this to inputs.calls; the
+    // Kind::Reg argument check runs over these plans. A Reg argument is valid
+    // only when its call-point GPR is fully must-defined (or covered by
+    // allowed_entry_live_in) AND its needed bytes are not clobbered by an
+    // earlier call.
+    std::span<const CallEmitPlan> calls;
 };
 
 enum class GenerationValidationFailureKind : u8 {
@@ -63,6 +75,7 @@ enum class GenerationValidationFailureKind : u8 {
     GprReadAfterRestore,
     GprWriteAfterRestore,
     ReturnDefsMissingEax,
+    CallArgReadBeforeWrite,
 };
 
 struct GenerationValidationFailure {
@@ -74,6 +87,7 @@ struct GenerationValidationFailure {
     abi::Reg reg = abi::Reg::NONE;
     u8 byte_offset = 0;
     u8 missing_mask = 0;  // GPR byte missing / local missing mask
+    u8 clobbered_mask = 0;  // F2a call-arg: clobbered bytes of the used GPR
     std::int32_t local_disp = 0;
 };
 

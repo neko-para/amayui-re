@@ -1688,18 +1688,29 @@ void test_failure_atomicity_and_single_classification() {
         CHECK(sentinel.facts.frame_accesses.size() ==
               before.facts.frame_accesses.size());
     }
-    // Missing standard EBP prologue is a function-level frame_prologue.
+    // F2a: a frameless no-stack leaf (mov eax,1; ret) is accepted; instruction
+    // 0 is ordinary body code (no prologue seed) and facts are NoStackAccess.
     {
+        FunctionAnalysis analysis;
         Diagnostic diagnostic;
-        CHECK(!age::engine::codegen::analyze_function(
-            code_of({0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3}), kEa, &sentinel,
+        CHECK(age::engine::codegen::analyze_function(
+            code_of({0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3}), kEa, &analysis,
             &diagnostic));
-        CHECK(diagnostic.code == "gen.form_unsupported");
-        CHECK(diagnostic.form.has_value() &&
-              diagnostic.form.value() == "frame_prologue");
-        CHECK(diagnostic.fn_ea == kEa);
-        CHECK(!diagnostic.insn_ea.has_value());
-        CHECK(sentinel.function_ea == before.function_ea);
+        CHECK(analysis.facts.stack_base_model ==
+              age::engine::codegen::StackBaseModel::NoStackAccess);
+        CHECK(!analysis.facts.frame_unknown);
+        CHECK(analysis.facts.entry_live_in.mask() == 0);
+        CHECK(analysis.facts.exit_writes ==
+              age::engine::abi::RegSet::of(age::engine::abi::Reg::EAX));
+        CHECK(analysis.facts.return_defs ==
+              age::engine::abi::RegSet::of(age::engine::abi::Reg::EAX));
+        CHECK(analysis.facts.normal_returns.size() == 1);
+        CHECK(analysis.facts.prologue_setup_writes.mask() == 0);
+        CHECK(analysis.insns.size() == 2);
+        if (!analysis.insns.empty()) {
+            // mov eax,1 is an ordinary explicit write (not PrologueSetup).
+            CHECK(analysis.insns[0].insn.ea == kEa);
+        }
     }
     // Single classification payload: analysis.insns is constructed from the
     // CFG effects and authoritative roles are synced to cfg.facts.
@@ -1734,6 +1745,72 @@ void test_failure_atomicity_and_single_classification() {
         CHECK(add != nullptr &&
               add->structure == StructuralKind::AddEspImm);
     }
+}
+
+// F2a frameless no-stack negatives: the closed structure table rejects
+// push/pop/call/sub/add esp/EBP-value/LEA/EBP memory with the function-level
+// frame_prologue form; ESP-relative memory fails earlier at classification
+// with gen.esp_unsupported/gen_instruction. Failure must leave *out untouched.
+void test_frameless_no_stack_guard() {
+    constexpr guest_ea kEa = 0x70092000u;
+    FunctionAnalysis sentinel;
+    sentinel.function_ea = 0xDEADBEEFu;
+    const FunctionAnalysis before = sentinel;
+    auto expect_fail = [&](std::initializer_list<u8> bytes,
+                           const char* expected_code,
+                           const char* expected_form,
+                           std::optional<guest_ea> expected_insn,
+                           const char* label) {
+        Diagnostic diagnostic;
+        const bool ok = analyze_bytes(bytes, kEa, &sentinel, &diagnostic);
+        CHECK(!ok);
+        CHECK(diagnostic.code == expected_code);
+        CHECK(diagnostic.form.has_value() &&
+              diagnostic.form.value() == expected_form);
+        CHECK(diagnostic.fn_ea == kEa);
+        CHECK(diagnostic.insn_ea == expected_insn);
+        CHECK(sentinel.function_ea == before.function_ea);
+        CHECK(sentinel.insns.empty());
+        CHECK(sentinel.facts.entry_live_in == before.facts.entry_live_in);
+        if (ok || diagnostic.code != expected_code ||
+            !diagnostic.form.has_value() ||
+            diagnostic.form.value() != expected_form) {
+            std::fprintf(stderr,
+                         "FAIL %s: code=%s form=%s reason=%s\n", label,
+                         diagnostic.code.c_str(),
+                         diagnostic.form.has_value()
+                             ? diagnostic.form->c_str()
+                             : "<none>",
+                         diagnostic.reason.c_str());
+        }
+    };
+    // push eax; ret
+    expect_fail({0x50, 0xC3}, "gen.form_unsupported", "frame_prologue", kEa,
+                "frameless push");
+    // pop eax; ret
+    expect_fail({0x58, 0xC3}, "gen.form_unsupported", "frame_prologue", kEa,
+                "frameless pop");
+    // sub esp,4; ret
+    expect_fail({0x83, 0xEC, 0x04, 0xC3}, "gen.form_unsupported",
+                "frame_prologue", kEa, "frameless sub esp");
+    // add esp,4; ret
+    expect_fail({0x83, 0xC4, 0x04, 0xC3}, "gen.form_unsupported",
+                "frame_prologue", kEa, "frameless add esp");
+    // call rel32 (target = next instruction); ret
+    expect_fail({0xE8, 0x00, 0x00, 0x00, 0x00, 0xC3}, "gen.form_unsupported",
+                "frame_prologue", kEa, "frameless call");
+    // xor eax,ebp; ret (the accepted EBP value use form)
+    expect_fail({0x33, 0xC5, 0xC3}, "gen.form_unsupported", "frame_prologue",
+                kEa, "frameless EBP value");
+    // mov eax,[ebp+8]; ret (EBP-relative memory)
+    expect_fail({0x8B, 0x45, 0x08, 0xC3}, "gen.form_unsupported",
+                "frame_prologue", kEa, "frameless EBP memory");
+    // lea eax,[ecx+4]; ret
+    expect_fail({0x8D, 0x41, 0x04, 0xC3}, "gen.form_unsupported",
+                "frame_prologue", kEa, "frameless LEA");
+    // mov eax,[esp+4]; ret -> classifier rejects ESP-relative memory first.
+    expect_fail({0x8B, 0x44, 0x24, 0x04, 0xC3}, "gen.esp_unsupported",
+                "gen_instruction", kEa, "frameless ESP memory");
 }
 
 // ---------------------------------------------------------------------------
@@ -2631,6 +2708,7 @@ int main() {
     test_exit_writes_and_return_views();
     test_analysis_options_windows();
     test_prologue_control_flow_fail_closed();
+    test_frameless_no_stack_guard();
     test_indexed_address_effects();
     test_value_pop_after_restore_use();
     test_failure_atomicity_and_single_classification();

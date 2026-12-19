@@ -3,7 +3,7 @@
 // This is a build-time analysis library only. It converts 03 AbiFacts to
 // AbiEvidence (abi_evidence_from_facts), runs one generic constraint-based
 // inference (infer_guest_abi), and exposes the shared product adapter
-// (infer_generic_abi_from_facts) plus the shared EBP-frame CFG policy
+// (infer_generic_abi_from_facts) plus the shared CFG-frame policy
 // (make_shared_cfg_abi_policy). It does not decode guest bytes, discover
 // functions/extents, build a CFG/SSA, analyze flags, emit code, or create a
 // function table entry.
@@ -70,6 +70,25 @@ enum class EcxRole : u8 {
     ThisParameter,      // this is params[0] with is_this=true and this_loc=ECX
 };
 
+// F2a: how the per-binding ECX role is selected. AutoFromFacts uses the shared
+// facts selector below (entry_live_in {} -> NotAParameter, {ECX} ->
+// ThisParameter, any other non-empty set -> facts_ecx_role failure); Fixed
+// uses the caller-supplied role and is the explicit fastcall/test policy.
+// RegisterParameter is never selected automatically. There is no per-function
+// policy and no EA/name/byte selector.
+enum class EcxRolePolicy : u8 {
+    AutoFromFacts = 0,
+    Fixed,
+};
+
+// Select the ECX role from interface facts only. `{}` -> NotAParameter;
+// `{ECX}` -> ThisParameter; any other non-empty entry_live_in fails closed
+// with code gen.abi_missing, form facts_ecx_role. On false *role is untouched.
+[[nodiscard]] bool select_ecx_role_from_facts(const codegen::AbiFacts& facts,
+                                              guest_ea function_ea,
+                                              EcxRole* role,
+                                              Diagnostic* diagnostic);
+
 // Interface evidence. The first group is the ABI interface evidence; the
 // second group carries body-shape gate evidence kept for generic policy
 // checks. The second group never influences the inferred GuestAbi fields.
@@ -97,6 +116,7 @@ struct AbiInferenceCheck {
     enum class Kind : u8 {
         FrameKnown,
         StackBaseModel,
+        StackBaseModelIn,
         EntryLiveInEmpty,
         EntryLiveInEquals,
         ArgAddressTakenEmpty,
@@ -135,6 +155,9 @@ struct AbiInferenceCheck {
     u16 min_count = 0;
     u16 max_count = 0;
     codegen::StackBaseModel stack_base_model = codegen::StackBaseModel::Unknown;
+    // StackBaseModelIn: accepted frame models (data only; EbpFrame and/or
+    // proven NoStackAccess). StackBaseModel reads only stack_base_model above.
+    std::vector<codegen::StackBaseModel> stack_base_models;
     RegSet regs;
     u16 ret_imm_bytes = 0;
     bool allow_written_before_read = false;
@@ -189,16 +212,17 @@ struct AbiInferenceError {
                                    const AbiInferencePolicy& policy,
                                    GuestAbi* out, AbiInferenceError* error);
 
-// Shared policy data for the generic EBP-frame CFG path (P5). It performs no
-// per-target count/slot/return-immediate assertions: stack parameters (their
-// stack_off taken from the real EBP displacements relative to [ebp+8], so
-// read-slot holes are preserved), the cleanup ret_imm/normal_ret_count/
-// unique_ret and writes are all derived from AbiEvidence by infer_guest_abi;
-// stack_arg_bytes = max_read_end - arg0_offset is used to cross-check a
-// nonzero ret_imm. The checks only state generic interface invariants: a
-// known EBP frame, ECX role according to the caller's interface evidence,
-// plain 32-bit stack-argument reads, no address-taken arguments, no tail-jump
-// return, EAX in the exit-write set (I32/EAX return contract), and
+// Shared policy data for the generic CFG path (P5). It performs no per-target
+// count/slot/return-immediate assertions: stack parameters (their stack_off
+// taken from the real EBP displacements relative to [ebp+8], so read-slot
+// holes are preserved), the cleanup ret_imm/normal_ret_count/unique_ret and
+// writes are all derived from AbiEvidence by infer_guest_abi; stack_arg_bytes
+// = max_read_end - arg0_offset is used to cross-check a nonzero ret_imm. The
+// checks only state generic interface invariants: a known frame model
+// (standard/EH EBP frame or proven no-stack frameless leaf; stack_arg_reads
+// still require EbpFrame), ECX role according to the caller's interface
+// evidence, plain 32-bit stack-argument reads, no address-taken arguments, no
+// tail-jump return, EAX in the exit-write set (I32/EAX return contract), and
 // saved/restored callee-saved registers from the EBX/ESI/EDI set. There is no
 // scope, ABI name, function EA or byte selector here.
 [[nodiscard]] AbiInferencePolicy make_shared_cfg_abi_policy(EcxRole ecx_role);
@@ -218,12 +242,21 @@ AbiEvidence abi_evidence_from_facts(const codegen::AbiFacts& facts);
 // Generic product build-time adapter: facts -> abi_evidence_from_facts ->
 // infer_guest_abi(evidence, make_shared_cfg_abi_policy(ecx_role), ...). There
 // is no scope/EA/name/byte selector here and it never touches FunctionTable.
-// On failure *out is left completely unchanged and *diagnostic (when non-null)
-// is the existing Diagnostic shape: phase="analyze", code="gen.abi_missing",
+// This overload uses an explicit fixed ECX role (tests/explicit fastcall). On
+// failure *out is left completely unchanged and *diagnostic (when non-null) is
+// the existing Diagnostic shape: phase="analyze", code="gen.abi_missing",
 // fn_ea=function_ea. On success *out is replaced and *diagnostic is untouched.
 // A null *out or function_ea == 0 is rejected defensively in the same shape.
 [[nodiscard]] bool infer_generic_abi_from_facts(
     const codegen::AbiFacts& facts, guest_ea function_ea, EcxRole ecx_role,
     GuestAbi* out, Diagnostic* diagnostic);
+
+// Policy entry shared by product binding and coverage measurement. With
+// EcxRolePolicy::AutoFromFacts the role is chosen per function by
+// select_ecx_role_from_facts; a facts_ecx_role failure leaves *out untouched.
+// With EcxRolePolicy::Fixed, `fixed_role` is used unchanged.
+[[nodiscard]] bool infer_generic_abi_from_facts(
+    const codegen::AbiFacts& facts, guest_ea function_ea, EcxRolePolicy policy,
+    EcxRole fixed_role, GuestAbi* out, Diagnostic* diagnostic);
 
 }  // namespace age::engine::abi

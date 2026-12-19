@@ -687,6 +687,105 @@ void test_multiple_returns_and_saved_restored() {
     }
 }
 
+void test_facts_auto_role() {
+    {
+        // Empty entry live-in -> NotAParameter.
+        const codegen::AbiFacts facts = base_facts();
+        abi::EcxRole role = abi::EcxRole::ThisParameter;
+        Diagnostic diagnostic;
+        CHECK(abi::select_ecx_role_from_facts(facts, kBase, &role,
+                                              &diagnostic));
+        CHECK(role == abi::EcxRole::NotAParameter);
+        abi::GuestAbi out = sentinel_abi();
+        Diagnostic auto_diagnostic;
+        CHECK(abi::infer_generic_abi_from_facts(
+            facts, kBase, abi::EcxRolePolicy::AutoFromFacts,
+            abi::EcxRole::RegisterParameter, &out, &auto_diagnostic));
+        CHECK(out.params_count == 0);
+        CHECK(out.this_unused);
+    }
+    {
+        // {ECX} -> ThisParameter (not RegisterParameter).
+        codegen::AbiFacts facts = base_facts();
+        facts.entry_live_in = abi::RegSet::of(abi::Reg::ECX);
+        abi::EcxRole role = abi::EcxRole::NotAParameter;
+        Diagnostic diagnostic;
+        CHECK(abi::select_ecx_role_from_facts(facts, kBase, &role,
+                                              &diagnostic));
+        CHECK(role == abi::EcxRole::ThisParameter);
+        abi::GuestAbi out = sentinel_abi();
+        Diagnostic auto_diagnostic;
+        CHECK(abi::infer_generic_abi_from_facts(
+            facts, kBase, abi::EcxRolePolicy::AutoFromFacts,
+            abi::EcxRole::RegisterParameter, &out, &auto_diagnostic));
+        CHECK(out.params_count == 1);
+        if (out.params_count == 1) {
+            CHECK(out.params[0].loc.kind == abi::Location::Kind::Reg);
+            CHECK(out.params[0].loc.reg == abi::Reg::ECX);
+            CHECK(out.params[0].is_this);
+        }
+        CHECK(out.this_loc.kind == abi::Location::Kind::Reg);
+        CHECK(out.this_loc.reg == abi::Reg::ECX);
+        CHECK(!out.this_unused);
+        // Explicit fixed RegisterParameter is preserved and yields the
+        // non-this single-ECX shape.
+        abi::GuestAbi fixed = sentinel_abi();
+        Diagnostic fixed_diagnostic;
+        CHECK(abi::infer_generic_abi_from_facts(
+            facts, kBase, abi::EcxRolePolicy::Fixed,
+            abi::EcxRole::RegisterParameter, &fixed, &fixed_diagnostic));
+        CHECK(fixed.params_count == 1);
+        if (fixed.params_count == 1) {
+            CHECK(!fixed.params[0].is_this);
+        }
+        CHECK(fixed.this_loc.kind == abi::Location::Kind::None);
+    }
+    {
+        // Any other non-empty entry live-in set fails facts_ecx_role, and
+        // *out stays sentinel.
+        codegen::AbiFacts facts = base_facts();
+        facts.entry_live_in =
+            abi::RegSet::of(abi::Reg::ECX).with(abi::Reg::EDX);
+        abi::EcxRole role = abi::EcxRole::NotAParameter;
+        Diagnostic diagnostic;
+        CHECK(!abi::select_ecx_role_from_facts(facts, kBase, &role,
+                                               &diagnostic));
+        CHECK(role == abi::EcxRole::NotAParameter);
+        CHECK(diagnostic.code == kCodeAbiMissing);
+        CHECK(diagnostic.form.has_value() &&
+              diagnostic.form.value() == "facts_ecx_role");
+        CHECK(diagnostic.fn_ea.has_value() && *diagnostic.fn_ea == kBase);
+        abi::GuestAbi out = sentinel_abi();
+        Diagnostic auto_diagnostic;
+        CHECK(!abi::infer_generic_abi_from_facts(
+            facts, kBase, abi::EcxRolePolicy::AutoFromFacts,
+            abi::EcxRole::NotAParameter, &out, &auto_diagnostic));
+        CHECK(auto_diagnostic.code == kCodeAbiMissing);
+        CHECK(auto_diagnostic.form.has_value() &&
+              auto_diagnostic.form.value() == "facts_ecx_role");
+        CHECK(same_abi(out, sentinel_abi()));
+        // The explicit ThisParameter fixed policy still fails on the same
+        // facts with facts_entry_live_in.
+        expect_infer_failure("thiscall extra live-in", facts,
+                             abi::EcxRole::ThisParameter, kBase,
+                             "facts_entry_live_in");
+    }
+    {
+        // NoStackAccess is accepted by the F2a shared policy, but
+        // stack_arg_reads still require EbpFrame.
+        codegen::AbiFacts facts = base_facts();
+        facts.stack_base_model = codegen::StackBaseModel::NoStackAccess;
+        const abi::GuestAbi abi = infer_ok("no-stack facts", facts);
+        expect_i32_eax_return(abi);
+        CHECK(abi.params_count == 0);
+        CHECK(abi.this_unused);
+        facts.stack_arg_reads.push_back(stack_read(8));
+        expect_infer_failure("no-stack with stack arg read", facts,
+                             abi::EcxRole::NotAParameter, kBase,
+                             "facts_stack_base_model");
+    }
+}
+
 void test_shared_policy_negative_cases() {
     {
         codegen::AbiFacts facts = base_facts();
@@ -699,13 +798,6 @@ void test_shared_policy_negative_cases() {
         codegen::AbiFacts facts = base_facts();
         facts.stack_base_model = codegen::StackBaseModel::Unknown;
         expect_infer_failure("stack base unknown", facts,
-                             abi::EcxRole::NotAParameter, kBase,
-                             "facts_stack_base_model");
-    }
-    {
-        codegen::AbiFacts facts = base_facts();
-        facts.stack_base_model = codegen::StackBaseModel::NoStackAccess;
-        expect_infer_failure("stack base no-stack", facts,
                              abi::EcxRole::NotAParameter, kBase,
                              "facts_stack_base_model");
     }
@@ -1333,6 +1425,7 @@ int main() {
     test_unified_minimal_and_writes();
     test_unified_stack_params_and_cleanup();
     test_ecx_roles();
+    test_facts_auto_role();
     test_multiple_returns_and_saved_restored();
     test_shared_policy_negative_cases();
     test_out_null_and_diagnostic_contracts();

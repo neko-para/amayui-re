@@ -117,17 +117,20 @@ bool lower_signature(const GuestAbi& abi, HostSignature* signature,
 // The current generator entry supports:
 //   - Direct arg area; I32 return with value_cls I32, width 32, regs exactly
 //     {EAX};
-//   - I32/size 4 parameters in canonical order (index i, is_this=false), either
-//     a Stack slot (reg NONE, reg_hi NONE, width 32, stack_off) or a Reg value
-//     parameter in one of the six emitted value GPRs (EAX/ECX/EDX/EBX/ESI/EDI);
-//     Stack params are 4-byte aligned, strictly increasing/non-overlapping (holes
-//     are allowed), with span <= 0xFFFF;
+//   - I32/size 4 parameters in canonical order (index i), either a Stack slot
+//     (reg NONE, reg_hi NONE, width 32, stack_off) or a Reg value parameter in
+//     one of the six emitted value GPRs (EAX/ECX/EDX/EBX/ESI/EDI);
+//   - F2a: an `is_this` parameter is accepted only as index 0 Reg ECX with
+//     I32/size 4/width 32 metadata, and may be followed by Stack parameters
+//     (this + stack). `this_loc`, when given, must be Reg ECX; a this
+//     parameter requires this_loc=Reg ECX. `this_unused` is informational
+//     (not checked here). Non-this Reg + Stack, this + another Reg, a this
+//     outside index 0 or a duplicate Reg parameter fail closed;
+//   - Stack params are 4-byte aligned, strictly increasing/non-overlapping
+//     (holes are allowed), with span <= 0xFFFF; Reg/this params do not enter
+//     the stack layout or the cleanup span;
 //   - cleanup owner Caller or Callee, unique_ret=true, normal_ret_count=1 and
 //     ret_imm_bytes consistent with the stack layout (Caller 0, Callee span).
-//
-// `this` parameters (is_this=true) are not part of the current generator
-// contract and fail closed. this_unused/this_loc remain informational metadata
-// (same as the legacy caller check; no this parameter is accepted).
 // ---------------------------------------------------------------------------
 struct CallerAbiFailure {
     enum class Kind : u8 { None, Shape, Layout, RetImm };
@@ -167,7 +170,7 @@ GuestParamShape i32_reg_param_shape(const abi::GuestParam& param) {
     GuestParamShape shape;
     shape.cls = AbiClass::I32;
     shape.size = 4;
-    shape.is_this = false;
+    shape.is_this = param.is_this;
     shape.loc = param.loc;
     shape.loc.reg_hi = abi::Reg::NONE;
     shape.loc.reg_width = 32;
@@ -189,8 +192,8 @@ std::string caller_shape_violation_text(const AbiShapeViolation& violation) {
             return "params_count does not match the declared parameter list";
         case AbiShapeViolationKind::kParam:
             return "parameter " + std::to_string(violation.param_index) +
-                   " is not a supported I32/size 4/index i/!"
-                   "is_this Stack or value-GPR parameter";
+                   " is not a supported I32/size 4/index i Stack or value-GPR "
+                   "parameter (is_this only at index 0 Reg ECX)";
         case AbiShapeViolationKind::kRetKind:
             return "return kind is not I32";
         case AbiShapeViolationKind::kRetValueClass:
@@ -222,6 +225,8 @@ bool check_caller_abi(const FunctionEntry& entry, CallerAbiFailure* failure) {
     constraints.check_cleanup = false;
     bool saw_stack_param = false;
     bool saw_reg_param = false;
+    bool saw_this_param = false;
+    abi::RegSet seen_reg_params;
     for (std::size_t i = 0; i < abi.params.size(); ++i) {
         const abi::GuestParam& param = abi.params[i];
         if (param.loc.kind == abi::Location::Kind::Stack) {
@@ -230,7 +235,29 @@ bool check_caller_abi(const FunctionEntry& entry, CallerAbiFailure* failure) {
                 param.loc.stack_off));
         } else if (param.loc.kind == abi::Location::Kind::Reg &&
                    is_supported_value_gpr(param.loc.reg)) {
-            saw_reg_param = true;
+            if (seen_reg_params.contains(param.loc.reg)) {
+                failure->kind = CallerAbiFailure::Kind::Shape;
+                failure->reason = "caller has a duplicate Reg parameter for "
+                                  "one register";
+                return false;
+            }
+            seen_reg_params.add(param.loc.reg);
+            if (param.is_this) {
+                if (i != 0 || param.loc.reg != abi::Reg::ECX) {
+                    failure->kind = CallerAbiFailure::Kind::Shape;
+                    failure->reason =
+                        "caller this parameter must be index 0 Reg ECX";
+                    return false;
+                }
+                if (saw_this_param) {
+                    failure->kind = CallerAbiFailure::Kind::Shape;
+                    failure->reason = "caller has more than one this parameter";
+                    return false;
+                }
+                saw_this_param = true;
+            } else {
+                saw_reg_param = true;
+            }
             constraints.params.push_back(i32_reg_param_shape(param));
         } else {
             failure->kind = CallerAbiFailure::Kind::Shape;
@@ -243,8 +270,31 @@ bool check_caller_abi(const FunctionEntry& entry, CallerAbiFailure* failure) {
     if (saw_stack_param && saw_reg_param) {
         failure->kind = CallerAbiFailure::Kind::Shape;
         failure->reason =
-            "mixed Stack and Reg caller parameters are not supported by the "
-            "current generator";
+            "mixed Stack and non-this Reg caller parameters are not supported "
+            "by the current generator";
+        return false;
+    }
+    if (saw_this_param && saw_reg_param) {
+        failure->kind = CallerAbiFailure::Kind::Shape;
+        failure->reason =
+            "a caller this parameter cannot coexist with another Reg "
+            "parameter";
+        return false;
+    }
+    if (abi.this_loc.kind != abi::Location::Kind::None &&
+        (abi.this_loc.kind != abi::Location::Kind::Reg ||
+         abi.this_loc.reg != abi::Reg::ECX ||
+         abi.this_loc.reg_hi != abi::Reg::NONE ||
+         abi.this_loc.reg_width != 32)) {
+        failure->kind = CallerAbiFailure::Kind::Shape;
+        failure->reason = "caller this_loc must be Reg ECX (or absent)";
+        return false;
+    }
+    if (saw_this_param &&
+        !(abi.this_loc.kind == abi::Location::Kind::Reg &&
+          abi.this_loc.reg == abi::Reg::ECX)) {
+        failure->kind = CallerAbiFailure::Kind::Shape;
+        failure->reason = "a caller this parameter requires this_loc=Reg ECX";
         return false;
     }
     AbiShapeViolation violation;
@@ -492,8 +542,13 @@ bool same_arg(const CallArgSource& plan_arg, const CallArgFact& site_arg) {
                static_cast<u8>(plan_arg.gpr) ==
                    static_cast<u8>(site_arg.gpr);
     }
-    return site_arg.kind == CallArgFact::Kind::Imm32 &&
-           plan_arg.imm == site_arg.imm;
+    if (plan_arg.kind == CallArgSource::Kind::Imm32) {
+        return site_arg.kind == CallArgFact::Kind::Imm32 &&
+               plan_arg.imm == site_arg.imm;
+    }
+    // Kind::Reg is not a push source and is checked separately; no other
+    // source kind may match a push argument.
+    return false;
 }
 
 // Call-plan completeness over analysis.facts.call_sites (the only canonical
@@ -561,11 +616,53 @@ bool validate_call_plans(const FunctionEntry& entry,
                               " has no matching CallEmitPlan",
                           entry.ea, site.ea, std::string("call")));
         }
-        // Each plan argument must come one-to-one from this site's
+        // Each non-Reg plan argument must come one-to-one from this site's
         // direct-cluster push arguments (order/filtering is the resolver's
-        // responsibility; provenance is the entry's).
+        // responsibility; provenance is the entry's). Kind::Reg (F2a) is a
+        // call-point register source, never a push source; fail closed unless
+        // it is the single ECX source at args[0] with push_ea 0.
         std::vector<bool> used(site.args.size(), false);
-        for (const CallArgSource& plan_arg : match->args) {
+        std::size_t reg_arg_count = 0;
+        for (std::size_t arg_index = 0; arg_index < match->args.size();
+             ++arg_index) {
+            const CallArgSource& plan_arg = match->args[arg_index];
+            if (plan_arg.kind == CallArgSource::Kind::Reg) {
+                ++reg_arg_count;
+                if (arg_index != 0 || reg_arg_count > 1) {
+                    return fail(
+                        diagnostic,
+                        make_diag("gen.call_plan_mismatch",
+                                  "function_call_plan",
+                                  "CallEmitPlan for call site " +
+                                      detail::format_ea(site.ea) +
+                                      " has a register source outside args[0] "
+                                      "or more than one register source",
+                                  entry.ea, site.ea, std::string("call")));
+                }
+                if (plan_arg.push_ea != 0) {
+                    return fail(
+                        diagnostic,
+                        make_diag("gen.call_plan_mismatch",
+                                  "function_call_plan",
+                                  "CallEmitPlan register source for call site " +
+                                      detail::format_ea(site.ea) +
+                                      " has a non-zero push EA",
+                                  entry.ea, site.ea, std::string("call")));
+                }
+                const u8 reg_index = static_cast<u8>(plan_arg.gpr);
+                if (reg_index != static_cast<u8>(Gpr32::Ecx)) {
+                    return fail(
+                        diagnostic,
+                        make_diag("gen.call_plan_mismatch",
+                                  "function_call_plan",
+                                  "CallEmitPlan register source for call site " +
+                                      detail::format_ea(site.ea) +
+                                      " is not ECX; F2a register sources are "
+                                      "only ECX",
+                                  entry.ea, site.ea, std::string("call")));
+                }
+                continue;
+            }
             bool found = false;
             for (std::size_t i = 0; i < site.args.size(); ++i) {
                 if (used[i] || !same_arg(plan_arg, site.args[i])) {
@@ -1215,6 +1312,9 @@ bool generate_function(const FunctionEntry& entry,
     // analysis facts. GenerateInputs.validation adds driver constraints only.
     GenerationValidationInputs validation =
         merge_generation_validation(entry, inputs.validation);
+    // F2a: the entry unconditionally supplies the resolved call plans for the
+    // call-argument register-source validation (never left to the driver).
+    validation.calls = inputs.calls;
     GenerationValidationFailure failure;
     if (!validate_generation_inputs(analysis, validation, &failure)) {
         return map_validation_failure(entry, analysis, failure, diagnostic);

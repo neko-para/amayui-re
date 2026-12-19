@@ -1477,12 +1477,12 @@ ClassifyResult classify_union_callback(const DecodedInsn& insn,
 }
 
 // ---------------------------------------------------------------------------
-// R2 S2a structure pass (standard EBP frame only; EH structure is S2b) and
-// one standard-EBP dataflow.
+// R2 S2a structure pass (standard EBP, EH and F2a frameless no-stack leaf) and
+// one dataflow.
 // ---------------------------------------------------------------------------
 
 enum class UnifiedPushRole : u8 { None, Registration, Save, Temp, Body };
-enum class UnifiedFrameKind : u8 { StandardEbp, EhFrame };
+enum class UnifiedFrameKind : u8 { StandardEbp, EhFrame, FramelessNoStack };
 
 struct UnifiedPrologueSaved {
     Gpr32 reg = Gpr32::Ebx;
@@ -1491,6 +1491,9 @@ struct UnifiedPrologueSaved {
 
 struct FunctionStructure {
     UnifiedFrameKind frame_kind = UnifiedFrameKind::StandardEbp;
+    // F2a sentinel: false for the frameless no-stack leaf, so instruction 0 is
+    // never treated as a prologue prefix/seed. Standard EBP and EH set true.
+    bool has_prologue = true;
     std::size_t prologue_last_index = 1;
     std::vector<UnifiedPushRole> push_roles;
     std::vector<UnifiedPrologueSaved> saved;
@@ -1573,21 +1576,22 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                            "a classified instruction has no effects payload");
         }
     }
-    if (cfg->insns.size() < 2) {
-        return fail_fn("frame_prologue",
-                       "the standard EBP frame requires push ebp; mov ebp,esp "
-                       "at function entry");
+    bool entry_push_ebp = false;
+    bool entry_mov_ebp = false;
+    if (cfg->insns.size() >= 2) {
+        const InsnEffects& first_eff = *cfg->insns[0].effects;
+        const InsnEffects& second_eff = *cfg->insns[1].effects;
+        entry_push_ebp =
+            first_eff.is_push && first_eff.push_reg &&
+            first_eff.push_reg_index == Gpr32::Ebp;
+        entry_mov_ebp = second_eff.is_mov_ebp_esp;
     }
-    const InsnEffects& first_eff = *cfg->insns[0].effects;
-    const InsnEffects& second_eff = *cfg->insns[1].effects;
-    const bool entry_push_ebp =
-        first_eff.is_push && first_eff.push_reg &&
-        first_eff.push_reg_index == Gpr32::Ebp;
-    const bool entry_mov_ebp = second_eff.is_mov_ebp_esp;
 
     // R2 S2b: frame shape selection is by instruction order/CFG shape only
     // (no scope/EA/name). A strict standard C++ EH prefix selects the EH frame
-    // grammar; otherwise the standard EBP frame grammar applies.
+    // grammar; otherwise a standard EBP prefix selects the EBP grammar; a
+    // proven no-stack leaf selects the F2a frameless grammar; anything else
+    // fails closed with frame_prologue.
     bool eh_candidate = false;
     u8 eh_fs0_reg = 0;
     if (cfg->insns.size() >= 6 && entry_push_ebp && entry_mov_ebp) {
@@ -1771,17 +1775,7 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                 break;
             }
         }
-    } else {
-        if (!entry_push_ebp) {
-            return fail_fn("frame_prologue",
-                           "the standard EBP frame requires push ebp at "
-                           "entry");
-        }
-        if (!entry_mov_ebp) {
-            return fail_fn("frame_prologue",
-                           "the standard EBP frame requires mov ebp,esp at "
-                           "entry");
-        }
+    } else if (entry_push_ebp && entry_mov_ebp) {
         structure.push_roles[0] = UnifiedPushRole::Registration;
         // R2 S2a review M1: the prologue is only the sequential setup prefix
         // at instruction indices 0..last. Compute it in instruction order (not
@@ -1806,6 +1800,92 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                 continue;
             }
             break;
+        }
+    } else {
+        // F2a frameless no-stack leaf. The closed table is explicit: no
+        // push/pop/call/sub/add esp/EBP-ESP value use/fs:[0]/LEA, no
+        // EBP/ESP base or index, and only a 32-bit no-index general memory
+        // read or write (not RMW). Anything else fails the function-level
+        // frame_prologue form (ESP-relative memory already failed earlier at
+        // classification with gen.esp_unsupported). Instruction 0 is ordinary
+        // body code: has_prologue=false, no prologue seed, no prologue CFG
+        // entry rule.
+        structure.frame_kind = UnifiedFrameKind::FramelessNoStack;
+        structure.has_prologue = false;
+        last = 0;
+        for (std::size_t index = 0; index < cfg->insns.size(); ++index) {
+            const InsnEffects& eff = *cfg->insns[index].effects;
+            auto reject = [&](std::string reason) {
+                return fail_at(cfg->insns[index].insn, "frame_prologue",
+                               std::move(reason));
+            };
+            if (eff.is_push) {
+                return reject(
+                    "push is not part of a proven no-stack frameless leaf");
+            }
+            if (eff.is_pop) {
+                return reject(
+                    "pop is not part of a proven no-stack frameless leaf");
+            }
+            if (eff.is_call) {
+                return reject(
+                    "call is not part of a proven no-stack frameless leaf");
+            }
+            if (eff.is_lea) {
+                return reject(
+                    "LEA is not part of a proven no-stack frameless leaf");
+            }
+            if (eff.is_fs0) {
+                return reject(
+                    "fs:[0] is not part of a proven no-stack frameless leaf");
+            }
+            if (eff.is_sub_esp_imm || eff.is_add_esp_imm) {
+                return reject(
+                    "ESP arithmetic is not part of a proven no-stack "
+                    "frameless leaf");
+            }
+            if (eff.is_mov_ebp_esp || eff.is_mov_esp_ebp ||
+                eff.is_mov_reg_esp || eff.is_mov_mem_ebp_esp ||
+                eff.is_xor_ebp) {
+                return reject(
+                    "an EBP/ESP frame or value form is not part of a proven "
+                    "no-stack frameless leaf");
+            }
+            for (const ValidatedRegEffect& reg : eff.regs) {
+                if ((reg.gpr == Gpr32::Ebp || reg.gpr == Gpr32::Esp) &&
+                    (reg.read || reg.write)) {
+                    return reject(
+                        "a read/write of EBP or ESP is not part of a proven "
+                        "no-stack frameless leaf");
+                }
+            }
+            if (eff.mem.has_value()) {
+                const ValidatedMemAccess& mem = *eff.mem;
+                if ((mem.has_base &&
+                     (mem.base == Gpr32::Ebp || mem.base == Gpr32::Esp)) ||
+                    (mem.has_index &&
+                     (mem.index == Gpr32::Ebp ||
+                      mem.index == Gpr32::Esp))) {
+                    return reject(
+                        "an EBP/ESP-based memory operand is not part of a "
+                        "proven no-stack frameless leaf");
+                }
+                const bool frame_or_absolute =
+                    mem.kind == ValidatedMemKind::StackLocal ||
+                    mem.kind == ValidatedMemKind::StackArg ||
+                    mem.kind == ValidatedMemKind::FrameIndexed ||
+                    mem.kind == ValidatedMemKind::FrameOther ||
+                    mem.kind == ValidatedMemKind::Absolute;
+                if (frame_or_absolute ||
+                    mem.kind != ValidatedMemKind::General || !mem.has_base ||
+                    mem.has_index || mem.width_bits != 32 ||
+                    (mem.read && mem.write)) {
+                    return reject(
+                        "memory is not a plain 32-bit no-index general "
+                        "load/store (outside the proven no-stack frameless "
+                        "leaf)");
+                }
+            }
         }
     }
     structure.prologue_last_index = last;
@@ -1834,7 +1914,7 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
             // Sequential fallthrough inside the setup prefix (source p ->
             // p+1) is the legitimate prologue order; only a non-sequential
             // edge into 0..last is a control-flow entry into the prologue.
-            if (target_index <= last &&
+            if (structure.has_prologue && target_index <= last &&
                 target_index != source_index + 1) {
                 return fail_at(
                     cfg->insns[source_index].insn, prologue_form,
@@ -1955,7 +2035,8 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
     }
 
     // Body push ebp / mov ebp,esp are prologue-only.
-    for (std::size_t i = structure.prologue_last_index + 1;
+    for (std::size_t i =
+             structure.has_prologue ? structure.prologue_last_index + 1 : 0;
          i < cfg->insns.size(); ++i) {
         const InsnEffects& eff = *cfg->insns[i].effects;
         if (eff.is_mov_ebp_esp) {
@@ -2009,7 +2090,8 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
             std::size_t back = pos;
             while (back > 0) {
                 const std::size_t push_index = indices[back - 1];
-                if (push_index <= structure.prologue_last_index) {
+                if (structure.has_prologue &&
+                    push_index <= structure.prologue_last_index) {
                     break;
                 }
                 const InsnEffects& push_eff =
@@ -2037,7 +2119,8 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                 const std::size_t next_index = indices[pos + 1];
                 const InsnEffects& next_eff =
                     *cfg->insns[next_index].effects;
-                if (next_index > structure.prologue_last_index &&
+                if ((!structure.has_prologue ||
+                     next_index > structure.prologue_last_index) &&
                     next_eff.is_add_esp_imm) {
                     site.has_cleanup = true;
                     site.cleanup_ea = cfg->insns[next_index].insn.ea;
@@ -2334,6 +2417,11 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     };
     struct State {
         std::array<u8, 8> defined{};
+        // F2a: per-byte caller-saved clobber state (ECX/EDX after a call).
+        // Kept separate from `defined` so F2a does not change existing
+        // ordinary-read/return_defs behavior; F2b consumes this for
+        // ordinary-read rejection.
+        std::array<u8, 8> clobbered{};
         std::array<u8, 8> explicit_written{};
         std::array<LastSource, 8> last_source{};
         std::array<u8, 8> restored{};
@@ -2352,7 +2440,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         return found == values.end() ? 0 : found->second;
     };
     auto same_state = [](const State& a, const State& b) {
-        if (a.defined != b.defined ||
+        if (a.defined != b.defined || a.clobbered != b.clobbered ||
             a.explicit_written != b.explicit_written ||
             a.restored != b.restored || a.save_stack != b.save_stack ||
             a.local_defined != b.local_defined ||
@@ -2384,6 +2472,10 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         for (std::size_t i = 0; i < 8; ++i) {
             result_state.defined[i] =
                 static_cast<u8>(a.defined[i] & b.defined[i]);
+            // Any path that may have executed a call clobbers the byte on the
+            // merged path (conservative OR).
+            result_state.clobbered[i] =
+                static_cast<u8>(a.clobbered[i] | b.clobbered[i]);
             result_state.explicit_written[i] =
                 static_cast<u8>(a.explicit_written[i] | b.explicit_written[i]);
             result_state.restored[i] =
@@ -2463,7 +2555,9 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                                      function_ea));
         };
         for (std::size_t index = 0;
-             index <= prologue_last && index < result.insns.size(); ++index) {
+             structure.has_prologue && index <= prologue_last &&
+             index < result.insns.size();
+             ++index) {
             const ValidatedInsn& validated = result.insns[index];
             const InsnEffects& eff = validated;
             InsnDefinednessFact& fact = insn_definedness[index];
@@ -2602,7 +2696,9 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             initial.flags_defined &=
                 ~(eff.flags.undefined & kUnionTrackedFlags);
         }
-        initial.frame_pushed = true;
+        // Frameless entry starts with frame_ready=true but no frame pushed or
+        // popped and no epilogue; the prologue seed loop above ran zero times.
+        initial.frame_pushed = structure.has_prologue;
         initial.frame_ready = true;
     }
 
@@ -2624,7 +2720,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             return std::nullopt;
         };
         for (std::size_t idx : block.insn_indices) {
-            if (idx <= prologue_last) {
+            if (structure.has_prologue && idx <= prologue_last) {
                 continue;
             }
             const ValidatedInsn& validated = result.insns[idx];
@@ -2637,6 +2733,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             if (definedness != nullptr) {
                 definedness->ea = insn.ea;
                 definedness->gpr_defined_before = state.defined;
+                definedness->gpr_clobbered_before = state.clobbered;
                 definedness->flags_defined_before = state.flags_defined;
                 definedness->gpr_reads.clear();
                 definedness->flags_read = eff.flags.read & kUnionTrackedFlags;
@@ -2676,6 +2773,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                         fact.byte_offset = byte_offset;
                         fact.missing_mask = static_cast<u8>(
                             mask & ~state.defined[index]);
+                        fact.clobbered_mask = static_cast<u8>(
+                            mask & state.clobbered[index]);
                         definedness->gpr_reads.push_back(fact);
                     }
                 }
@@ -2683,9 +2782,17 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                     record_after_restore(index, false, byte_offset,
                                          width_bits);
                 }
-                if (live_in != nullptr &&
-                    (state.defined[index] & mask) != mask) {
-                    (*live_in)[index] = true;
+                // A byte that is missing only because an earlier call
+                // clobbered it is not entry live-in evidence (F2a; F2b uses
+                // the recorded clobbered mask for ordinary-read rejection).
+                if (live_in != nullptr) {
+                    const u8 missing = static_cast<u8>(
+                        mask & ~state.defined[index]);
+                    const u8 missing_not_clobbered = static_cast<u8>(
+                        missing & ~state.clobbered[index]);
+                    if (missing_not_clobbered != 0) {
+                        (*live_in)[index] = true;
+                    }
                 }
             };
             auto apply_reg_effects = [&]() -> bool {
@@ -2718,6 +2825,11 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                         }
                         state.defined[index] =
                             static_cast<u8>(state.defined[index] | mask);
+                        // An explicit write of the needed bytes makes them
+                        // non-clobbered again (partial writes clear only the
+                        // written bytes).
+                        state.clobbered[index] = static_cast<u8>(
+                            state.clobbered[index] & ~mask);
                         state.explicit_written[index] =
                             static_cast<u8>(state.explicit_written[index] |
                                             mask);
@@ -2742,15 +2854,25 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             }
 
             if (is_ret) {
-                if (!state.frame_ready || !state.frame_popped ||
-                    (is_eh_frame && !state.restore_seen)) {
+                const bool frameless =
+                    structure.frame_kind ==
+                    UnifiedFrameKind::FramelessNoStack;
+                // A frameless no-stack leaf has no frame/ret tail to pop, but
+                // still requires frame_ready and no unrestored saves.
+                if (!state.frame_ready ||
+                    (!frameless &&
+                     (!state.frame_popped ||
+                      (is_eh_frame && !state.restore_seen)))) {
                     return fail_at(
                         validated, frame_epilogue_form,
                         is_eh_frame
                             ? "ret appears outside the mov esp,ebp; pop ebp; "
                               "ret epilogue"
-                            : "ret appears outside the standard EBP "
-                              "epilogue");
+                            : frameless
+                                  ? "ret appears before the frameless leaf "
+                                    "frame is established"
+                                  : "ret appears outside the standard EBP "
+                                    "epilogue");
                 }
                 if (!state.save_stack.empty()) {
                     return fail_at(
@@ -2823,6 +2945,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                     if (top.is_save && top.reg == target) {
                         state.save_stack.pop_back();
                         state.defined[target] = 0x0F;
+                        state.clobbered[target] = 0;
                         state.last_source[target] =
                             LastSource{ReturnSourceKind::Incoming, 0};
                         state.restored[target] = 1;
@@ -2836,6 +2959,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                             record_after_restore(target, true, 0, 32);
                         }
                         state.defined[target] = 0x0F;
+                        state.clobbered[target] = 0;
                         state.explicit_written[target] =
                             static_cast<u8>(state.explicit_written[target] |
                                             0x0F);
@@ -2852,6 +2976,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                         record_after_restore(target, true, 0, 32);
                     }
                     state.defined[target] = 0x0F;
+                    state.clobbered[target] = 0;
                     state.explicit_written[target] =
                         static_cast<u8>(state.explicit_written[target] |
                                         0x0F);
@@ -2909,6 +3034,12 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                     state.last_source[gpr] =
                         LastSource{ReturnSourceKind::CallResult, insn.ea};
                 }
+                // F2a clobber facts (not a `defined` change): ECX/EDX are
+                // caller-saved clobbers and cannot be used as call Reg
+                // arguments until an explicit write/restore of the needed
+                // bytes. EAX is the modeled return, not a clobber.
+                state.clobbered[static_cast<u8>(Gpr32::Ecx)] = 0x0F;
+                state.clobbered[static_cast<u8>(Gpr32::Edx)] = 0x0F;
                 state.flags_defined |= eff.flags.written & kUnionTrackedFlags;
                 state.flags_defined &=
                     ~(eff.flags.undefined & kUnionTrackedFlags);
@@ -3098,7 +3229,10 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     }
 
     FunctionFacts facts;
-    facts.stack_base_model = StackBaseModel::EbpFrame;
+    facts.stack_base_model =
+        structure.frame_kind == UnifiedFrameKind::FramelessNoStack
+            ? StackBaseModel::NoStackAccess
+            : StackBaseModel::EbpFrame;
     facts.frame_unknown = false;
     facts.eh_region.normal_code_windows = result.normal_ranges;
     facts.eh_region.excluded_ranges = result.excluded_ranges;

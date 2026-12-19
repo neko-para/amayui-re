@@ -40,9 +40,14 @@
 //     entry.ranges` (no exclusion windows are added; same input set the old
 //     EH adapter took), project with `abi_facts_from_analysis` (scope =
 //     UnifiedFunction), then
-//     `infer_generic_abi_from_facts(..., inputs.ecx_role, ...)` and
-//     `attach_function_abi`. Entries whose unified analysis or inference
-//     rejects stay unresolved; that is expected and does not fail the binding.
+//     `infer_generic_abi_from_facts(..., inputs.ecx_role_policy,
+//     inputs.fixed_ecx_role, ...)` and `attach_function_abi`. The default
+//     EcxRolePolicy::AutoFromFacts uses the shared facts selector
+//     (entry_live_in {} -> NotAParameter, {ECX} -> ThisParameter, other
+//     non-empty -> facts_ecx_role failure). RegisterParameter is only an
+//     explicit per-binding fixed policy, never auto. Entries whose unified
+//     analysis or inference rejects stay unresolved; that is expected and does
+//     not fail the binding.
 //   - No per-EA / per-name / per-export branch exists in this file. Function
 //     names and EAs are data/diagnostics only. Product code contains no real
 //     asset EA constants; tests supply any probe-confirmed extra boundary.
@@ -88,7 +93,12 @@ struct ProductBindingInputs {
     std::span<const codegen::FunctionExtentWindow> non_normal_windows;
 
     u8 call_depth = 1;
-    abi::EcxRole ecx_role = abi::EcxRole::NotAParameter;
+    // F2a: per-binding ECX role policy. AutoFromFacts (default) selects from
+    // each function's facts with the shared 02 selector; Fixed uses
+    // fixed_ecx_role and is the explicit fastcall/test policy. There is no
+    // per-function fixed role.
+    abi::EcxRolePolicy ecx_role_policy = abi::EcxRolePolicy::AutoFromFacts;
+    abi::EcxRole fixed_ecx_role = abi::EcxRole::NotAParameter;
 };
 
 // Per-entry best-effort ABI outcome. `attempted == attached + unresolved.size()`
