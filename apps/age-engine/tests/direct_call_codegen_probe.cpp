@@ -666,11 +666,14 @@ int main() {
             "target Caller ret_imm 8");
     }
     {
-        // Target stack_off hole (0, 8).
+        // Target stack_off hole (0, 8) is now a legal layout (L=12), but the
+        // two pushed slots cover only 8 bytes, so the call args do not cover
+        // the target layout L: still gen.abi_missing (now direct_call_args).
         GuestAbi hole = make_abi(2, kEax, CleanupOwner::Caller, 0);
         hole.params[1].loc.stack_off = 8;
-        expect_target_abi_failure(hole, 0x70002000u, "gen.abi_missing",
-                                  0x7000100Bu, "target stack_off hole");
+        expect_target_abi_failure(
+            hole, 0x70002000u, "gen.abi_missing", 0x7000100Bu,
+            "target stack_off hole not covered by call args (L=12)");
     }
 
     // --- Callee-cleanup target compatibility --------------------------------
@@ -767,11 +770,15 @@ int main() {
 
     // --- Negative: caller ABI shape / cleanup -------------------------------
     {
+        // Caller stack_off hole {0,8} (L=12) is a legal caller ABI, but the
+        // body reads [ebp+0Ch] (slot 4), which is not declared: the
+        // whole-function stack-arg mapping fails with gen.layout_mismatch.
         GuestAbi hole = make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
         hole.params[1].loc.stack_off = 8;
         expect_failure(with_abi(*caller_entry, hole), kCaller, 0x70001000u,
-                       main_table, no_special, "gen.abi_missing", std::nullopt,
-                       "caller stack_off hole");
+                       main_table, no_special, "gen.layout_mismatch",
+                       std::nullopt,
+                       "caller hole ABI with stack read at undeclared slot");
     }
     {
         GuestAbi void_ret = caller_abi;

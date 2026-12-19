@@ -730,6 +730,20 @@ set_target_properties(age_engine_03_direct_call_codegen_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 03 call-stack hole/surplus probe: direct-call ABI stack layouts with
+# holes (stack_off strictly increasing/non-overlapping), in-layout surplus
+# push slots ignored by the host call, params-ordered host args, and
+# cleanup/ret-imm cross-checks against the layout span L. Pure synthetic
+# fixtures; no generator/emitter link into a probe and no AGE asset. Links
+# age_engine_gen.
+add_executable(age_engine_03_call_stack_hole_surplus_probe
+    tests/direct_call_abi_hole_probe.cpp
+)
+target_link_libraries(age_engine_03_call_stack_hole_surplus_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_call_stack_hole_surplus_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 03 multi-normal-range probe: synthetic 2/3-range fixtures where gap
 # bytes (handler ret / junk) must never reach decoder, classifier, emitter or
 # normal_returns, plus range-contract and gap/branch negatives. Pure synthetic
@@ -1839,6 +1853,8 @@ add_test(NAME age-engine-v3-cfg-facts COMMAND $<TARGET_FILE:age_engine_v3_cfg_fa
 add_test(NAME age-engine-v3-cfg-codegen COMMAND $<TARGET_FILE:age_engine_v3_cfg_codegen_probe>)
 add_test(NAME age-engine-03-direct-call-facts COMMAND $<TARGET_FILE:age_engine_03_direct_call_facts_probe>)
 add_test(NAME age-engine-03-direct-call-codegen COMMAND $<TARGET_FILE:age_engine_03_direct_call_codegen_probe>)
+# Module 03 call-stack holes + in-layout surplus slots (synthetic pure tier).
+add_test(NAME age-engine-03-call-stack-hole-surplus COMMAND $<TARGET_FILE:age_engine_03_call_stack_hole_surplus_probe>)
 add_test(NAME age-engine-03-multi-range COMMAND $<TARGET_FILE:age_engine_03_multi_range_probe>)
 add_test(NAME age-engine-03-direct-call-run COMMAND $<TARGET_FILE:age_engine_03_direct_call_run_probe>)
 add_test(NAME age-engine-03-function-extent COMMAND $<TARGET_FILE:age_engine_03_function_extent_probe>)

@@ -18,38 +18,47 @@
 // and emits include-free declaration/definition snippets for the caller, where
 // an adjacent-argument `push` cluster + direct `call rel32` is emitted as
 //   r_eax = age::engine::generated::lift_fn_<module>_<ea8>(base, <args...>);
-// The argument order follows DirectCallFact.args (args[0] = last push = the
-// guest stack slot at stack_off 0 = the target's first declared parameter).
-// The guest argument pushes and the immediate caller cleanup `add esp` are
-// metadata only and emit no code (the host has no guest stack).
+// The host arguments follow the target GuestAbi.params order and take the
+// pushed slot at param.loc.stack_off / 4 (args[0] = last push = guest stack
+// slot 0). In-layout hole slots are pushed as surplus but ignored: they never
+// reach the host call. The guest argument pushes and the immediate caller
+// cleanup `add esp` are metadata only and emit no code (the host has no guest
+// stack).
 //
 // Closed table (this slice is a probe-only first cut; it is NOT a claim that
 // real T0 targets generally fit):
 //   - caller and target GuestAbi: ArgAreaMode::Direct, no `this` parameter
 //     (this_unused may be true or false; this_loc is not consulted), every
-//     parameter I32 / size 4 / Stack / is_this=false / index=i /
-//     stack_off == 4*i (no holes), params_count == params.size(), return
+//     parameter I32 / size 4 / Stack(reg NONE, reg_hi NONE, width 32) /
+//     is_this=false / index i, params_count == params.size(); declared
+//     stack_off values are 4-byte aligned and strictly increasing /
+//     non-overlapping in params order (holes are allowed; L is
+//     max(stack_off + 4), 0 for no parameters, and L <= 0xFFFF), return
 //     I32 / I32 / {EAX} / width_bits 32, cleanup owner in {Caller, Callee},
 //     cleanup.unique_ret == true, cleanup.normal_ret_count == 1, and
-//     cleanup.ret_imm_bytes == 0 for Caller or == the stack argument layout
-//     size for Callee;
+//     cleanup.ret_imm_bytes == 0 for Caller or == L for Callee;
 //   - target only: writes == {EAX}. This is deliberately tight: any real
 //     callee that uses ECX/EDX as scratch is rejected. It forbids hidden
 //     outputs (ECX/EDX results); 02 does not model caller-saved clobbers, so
 //     this is not needed to keep caller registers intact;
-//   - call site: every DirectCallFact.args entry maps positionally to the
-//     target's declared stack parameter at stack_off 4*i; the target owner
-//     decides cleanup: Caller requires the immediate add esp,arg_bytes after
-//     the call (cleanup_bytes == arg_bytes) and ret_imm 0; Callee requires no
-//     add esp and ret_imm == arg_bytes.
+//   - call site: fact.args.size() * 4 == target L (the adjacent push cluster
+//     must cover the declared layout span including in-layout holes; pushes
+//     beyond L are rejected). Every pushed GPR, including surplus slots, is
+//     EAX/ECX/EDX. Host arguments are taken in target params order from
+//     fact.args[stack_off / 4]; surplus slots are ignored. The target owner
+//     decides cleanup: Caller requires the immediate add esp,L after the call
+//     (L == 0 accepts no add esp or add esp,0) and ret_imm 0; Callee requires
+//     no add esp and ret_imm == L.
 //
 // The target is the exact FunctionEntry returned by FunctionTable::find_by_ea
 // (no nearest/range lookup). A miss, !callable, kind != GuestFunction, or a
 // target EA present in special_target_ea is gen.target_unresolved. Missing /
 // inconsistent target ABI identity or shape (including writes != {EAX}) is
-// gen.abi_missing. Call-site argument/cleanup disagreement is
-// gen.layout_mismatch. Caller whole-function checks require empty
-// entry_live_in, exit_writes == caller GuestAbi.writes and containing EAX,
+// gen.abi_missing. Call-site argument coverage / GPR mismatch is
+// gen.abi_missing (form direct_call_args); call-site cleanup disagreement is
+// gen.layout_mismatch (form direct_call_cleanup). Caller whole-function
+// checks require empty entry_live_in, exit_writes == caller GuestAbi.writes
+// and containing EAX,
 // stack_arg_reads mapping to caller ABI stack params, and return_defs
 // containing EAX (failures map to gen.undef_value_use / gen.abi_missing /
 // gen.layout_mismatch, following the existing generators' convention).
