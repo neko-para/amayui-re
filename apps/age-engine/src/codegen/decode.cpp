@@ -177,6 +177,75 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
     }
 }
 
+// Structural control-flow fact (see FlowClass in ir.h). Uses Zydis's
+// instruction category + branch type (+ a few mnemonics for trap/stop forms);
+// attributes are not used because ZYDIS_ATTRIB has no far-branch/control-flow
+// bit. This is independent of the normalized Op table: far CALL/JMP keep
+// Op::Call/Op::Jmp but are not near transfers and must fail closed.
+FlowClass map_flow(const ZydisDecodedInstruction& instruction, Op op) {
+    const ZydisInstructionCategory category = instruction.meta.category;
+    const ZydisBranchType branch_type = instruction.meta.branch_type;
+    const bool far_branch = branch_type == ZYDIS_BRANCH_TYPE_FAR;
+    const bool no_branch_type = branch_type == ZYDIS_BRANCH_TYPE_NONE;
+
+    switch (category) {
+        case ZYDIS_CATEGORY_CALL:
+            if (!far_branch && !no_branch_type && op == Op::Call) {
+                return FlowClass::Call;
+            }
+            return FlowClass::Unsupported;
+        case ZYDIS_CATEGORY_UNCOND_BR:
+            // Near jmp only. far jmp is FAR; xabort is UNCOND_BR with no branch
+            // type and must stay fail-closed (not a jmp).
+            if (!far_branch && !no_branch_type && op == Op::Jmp) {
+                return FlowClass::Jump;
+            }
+            return FlowClass::Unsupported;
+        case ZYDIS_CATEGORY_COND_BR:
+            // Normalized near jcc only; loop/loope/loopne/jcxz/jecxz and
+            // xbegin/xend are COND_BR but are not Op::Jcc.
+            if (op == Op::Jcc) {
+                return FlowClass::Conditional;
+            }
+            return FlowClass::Unsupported;
+        case ZYDIS_CATEGORY_RET:
+            // ret / ret imm16 are Op::Ret; retf and iret* are Unclassified or
+            // FAR and must fail closed.
+            if (!far_branch && op == Op::Ret) {
+                return FlowClass::Return;
+            }
+            return FlowClass::Unsupported;
+        case ZYDIS_CATEGORY_INTERRUPT:
+        case ZYDIS_CATEGORY_SYSCALL:
+        case ZYDIS_CATEGORY_SYSRET:
+        case ZYDIS_CATEGORY_UINTR:
+            return FlowClass::Unsupported;
+        case ZYDIS_CATEGORY_VTX:
+            // VMCALL/VMLAUNCH/VMRESUME/VMXOFF are control transfers not
+            // represented by the normalized Op table: fail closed.
+            return FlowClass::Unsupported;
+        case ZYDIS_CATEGORY_SYSTEM:
+            // hlt stops the flow; VMMCALL (SYSTEM category) is a control
+            // transfer too. Other SYSTEM-category instructions are not control
+            // transfers for the extent walker.
+            if (instruction.mnemonic == ZYDIS_MNEMONIC_HLT ||
+                instruction.mnemonic == ZYDIS_MNEMONIC_VMMCALL) {
+                return FlowClass::Unsupported;
+            }
+            return FlowClass::None;
+        case ZYDIS_CATEGORY_MISC:
+            // ud0/ud1/ud2 raise an invalid-opcode fault: fail closed.
+            if (instruction.mnemonic == ZYDIS_MNEMONIC_UD0 ||
+                instruction.mnemonic == ZYDIS_MNEMONIC_UD1 ||
+                instruction.mnemonic == ZYDIS_MNEMONIC_UD2) {
+                return FlowClass::Unsupported;
+            }
+            return FlowClass::None;
+        default:
+            return FlowClass::None;
+    }
+}
+
 void copy_bytes(const std::span<const u8> bytes, DecodeError* error) {
     const std::size_t count =
         std::min<std::size_t>(bytes.size(), kMaxInstructionLength);
@@ -277,6 +346,7 @@ DecodeResult decode_instruction(std::span<const u8> bytes, guest_ea ea) {
     out.length = instruction.length;
     std::memcpy(out.raw.data(), bytes.data(), instruction.length);
     out.op = map_op(instruction);
+    out.flow = map_flow(instruction, out.op);
     if (mnemonic) {
         out.mnemonic = *mnemonic;
     }

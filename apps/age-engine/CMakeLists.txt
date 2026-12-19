@@ -143,6 +143,7 @@ add_library(age_engine_gen STATIC
     src/codegen/validator.cpp
     src/codegen/v2_fastcall_cfg.cpp
     src/codegen/v3_cfg.cpp
+    src/codegen/function_extent.cpp
 )
 target_include_directories(age_engine_gen PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_gen
@@ -621,6 +622,20 @@ add_executable(age_engine_03_direct_call_codegen_probe
 )
 target_link_libraries(age_engine_03_direct_call_codegen_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_03_direct_call_codegen_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 03 function extent recovery probe: deterministic worklist over
+# decode_instruction + FlowClass (near/far/unsupported control flow, indirect
+# jmp, tail separation via explicit other entries, windows, overlap, PE
+# vsize/raw_size). Pure synthetic fixtures always run; an optional argv[1]
+# real-AGE branch (asset-gated CTest) checks generic structural invariants only
+# (no fixed ranges/counts, no .lst). Links age_engine_gen.
+add_executable(age_engine_03_function_extent_probe
+    tests/function_extent_probe.cpp
+)
+target_link_libraries(age_engine_03_function_extent_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_function_extent_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1637,6 +1652,7 @@ add_test(NAME age-engine-v3-cfg-codegen COMMAND $<TARGET_FILE:age_engine_v3_cfg_
 add_test(NAME age-engine-03-direct-call-facts COMMAND $<TARGET_FILE:age_engine_03_direct_call_facts_probe>)
 add_test(NAME age-engine-03-direct-call-codegen COMMAND $<TARGET_FILE:age_engine_03_direct_call_codegen_probe>)
 add_test(NAME age-engine-03-direct-call-run COMMAND $<TARGET_FILE:age_engine_03_direct_call_run_probe>)
+add_test(NAME age-engine-03-function-extent COMMAND $<TARGET_FILE:age_engine_03_function_extent_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 add_test(NAME age-engine-v1-leaf COMMAND $<TARGET_FILE:age_engine_v1_leaf_probe>)
 # Probe-only real-AGE V1 leaf probe. Registered only when the real AGE asset
@@ -1676,6 +1692,12 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     # unchanged.
     add_test(NAME age-engine-02-entry-ownership-real
              COMMAND $<TARGET_FILE:age_engine_02_entry_ownership_probe>
+                     "${AGE_ENGINE_REAL_AGE_PATH}")
+    # Module 03 function extent recovery on the real AGE image (PE-entry
+    # derived entry + startup-chain/export probe identities only). Generic
+    # structural invariants; no .lst dependency and no fixed range/count.
+    add_test(NAME age-engine-03-function-extent-real
+             COMMAND $<TARGET_FILE:age_engine_03_function_extent_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
     # Module 02 S2 direct call/jmp root discovery (probe-only, linear decode).
     # Asset-gated like the other real-AGE probes; synthetic fixture coverage

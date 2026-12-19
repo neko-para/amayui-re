@@ -234,6 +234,23 @@ enum class Op : u8 {
     Fld,
 };
 
+// Structural control-flow fact derived from the decoder (separate from `Op`,
+// which is the normalized semantic op). The function-extent recovery dispatches
+// on this field only, so far calls/jumps (whose Op stays Op::Call/Op::Jmp) and
+// control transfers the Op table does not normalize (loop/jcxz/iret/retf/
+// interrupt/trap/...) fail closed instead of being mistaken for fallthrough.
+// The four normalized classes coincide with Op::Call / Op::Jmp / Op::Jcc /
+// Op::Ret; `Op::Unclassified` is not automatically a control transfer (`setne`,
+// `imul`, SSE/x87, pushfd, ... are FlowClass::None and fall through).
+enum class FlowClass : u8 {
+    None = 0,       // no control transfer; extent follows fallthrough
+    Call,           // normalized near call (direct or indirect); extent only falls through
+    Jump,           // normalized near jmp (direct or indirect)
+    Conditional,    // normalized near jcc (Op::Jcc)
+    Return,         // normalized near ret / ret imm (Op::Ret)
+    Unsupported,    // control transfer not represented by the normalized Op table; fail closed
+};
+
 // Decoded normalized instruction. `operands` holds the visible operands only
 // (explicit + implicit); hidden operands are decoder detail. Visible operands
 // above 3 are a decode error (UnsupportedOperandCount), never truncated.
@@ -264,6 +281,10 @@ struct DecodedInsn {
     Cond cond = Cond::None;
     BranchKind branch = BranchKind::None;
     std::optional<guest_ea> branch_target;
+
+    // Appended after the original fields; default None keeps existing decode
+    // behavior/expectations unchanged for non-control-flow instructions.
+    FlowClass flow = FlowClass::None;
 };
 
 struct FlagsFacts {
