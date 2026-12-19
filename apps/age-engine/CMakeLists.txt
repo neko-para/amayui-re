@@ -156,6 +156,8 @@ add_library(age_engine_gen STATIC
     src/codegen/out_writer.cpp
     src/codegen/out_builder.cpp
     src/codegen/direct_call_codegen.cpp
+    src/codegen/call_plan_resolver.cpp
+    src/codegen/function_identity.cpp
     src/codegen/cfg.cpp
     src/codegen/validator.cpp
     src/codegen/analysis_projection.cpp

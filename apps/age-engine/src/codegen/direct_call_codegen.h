@@ -13,7 +13,9 @@
 //     contiguous. Range contract failures are emit-phase
 //     gen.layout_mismatch with form "function_range";
 //   - the 02 FunctionTable (exact target lookup, per-entry ABI only);
-//   - the S2a-1 03-internal DirectCallFact list produced by analyze_function;
+//   - the canonical CallSiteFact list produced by analyze_function (call
+//     planning uses only analysis.facts.call_sites through the unique
+//     call_plan_resolver; the legacy derived DirectCallFact view is not read);
 //   - the shared host ABI lowering and CfgEmitter.
 // and emits include-free declaration/definition snippets for the caller, where
 // an adjacent-argument `push` cluster + direct `call rel32` is emitted as
@@ -50,8 +52,10 @@
 //     (L == 0 accepts no add esp or add esp,0) and ret_imm 0; Callee requires
 //     no add esp and ret_imm == L.
 //
-// The target is the exact FunctionEntry returned by FunctionTable::find_by_ea
-// (no nearest/range lookup). A miss, !callable, kind != GuestFunction, or a
+// The target is the exact FunctionEntry returned by the unique call-plan
+// resolver's FunctionTable::find_by_ea lookup (no nearest/range lookup; this
+// adapter performs no target lookup itself). A miss, !callable,
+// kind != GuestFunction, or a
 // target EA present in special_target_ea is gen.target_unresolved. Missing /
 // inconsistent target ABI identity or shape (including writes != {EAX}) is
 // gen.abi_missing. Call-site argument coverage / GPR mismatch is
@@ -67,7 +71,7 @@
 // validate_generation_inputs entry: flags/local/GPR/restore failures map to
 // gen.undef_value_use with the exact instruction EA and a direct_call_* form.
 //
-// The generator reads only the per-entry target->abi from the table (never a
+// The resolver reads only the per-entry target->abi from the table (never a
 // canonical/cached ABI shape's per-target fields). Function EA / module /
 // name are used only for the exact lookup, symbol spelling and diagnostics;
 // there is no per-EA/per-name/byte ABI or behaviour selector.
@@ -104,6 +108,7 @@
 #include "abi/function_table.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
+#include "codegen/function_identity.h"
 #include "codegen/leaf_codegen.h"
 
 namespace age::engine::codegen {
@@ -113,11 +118,6 @@ namespace age::engine::codegen {
 // prefix.
 inline constexpr const char* kDiagCodeTargetUnresolved =
     "gen.target_unresolved";
-
-// Fully-qualified host symbol for a FunctionEntry:
-// "age::engine::generated::lift_fn_<module>_<8hex>" (the same convention as
-// leaf_codegen). The module id and EA are identity data, not selectors.
-std::string generated_function_symbol(const age::engine::abi::FunctionEntry& entry);
 
 // Generate the T0 direct-call caller snippets. See the header comment for
 // the closed table, diagnostics and failure semantics.

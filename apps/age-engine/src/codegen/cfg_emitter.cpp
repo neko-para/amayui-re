@@ -171,7 +171,7 @@ out::ExprPtr of_mask_expr(out::ExprPtr x1, out::ExprPtr y, out::ExprPtr x2,
         out::int_lit(out::IntFormat::DecU32, 0u)));
 }
 
-// A CfgCallEmit symbol must be the fully qualified leaf_codegen convention:
+// A CallEmitPlan host_symbol must be the fully qualified leaf_codegen convention:
 // "age::engine::generated::lift_fn_<decimal module>_<8 lowercase hex EA>".
 // Symbols are identity/diagnostic data, never a behaviour selector.
 bool is_fully_qualified_call_symbol(const std::string& symbol) {
@@ -558,14 +558,15 @@ bool CfgEmitter::local_register_available(u8 index) const {
 
 bool CfgEmitter::emit_call(const CfgInsn& entry, CfgEmitError* error) {
     const DecodedInsn& insn = entry.insn;
-    const CfgCallEmit* plan = nullptr;
-    for (const CfgCallEmit& candidate : config_.calls) {
+    const CallEmitPlan* plan = nullptr;
+    for (const CallEmitPlan& candidate : config_.calls) {
         if (candidate.call_ea == insn.ea) {
             plan = &candidate;
             break;
         }
     }
-    if (plan == nullptr || !is_fully_qualified_call_symbol(plan->symbol)) {
+    if (plan == nullptr ||
+        !is_fully_qualified_call_symbol(plan->host_symbol)) {
         return fail_at(error, CfgEmitErrorKind::kCallPlanMissing, insn);
     }
     if (!local_register_available(static_cast<u8>(Gpr32::Eax))) {
@@ -599,7 +600,8 @@ bool CfgEmitter::emit_call(const CfgInsn& entry, CfgEmitError* error) {
     for (out::ExprPtr& arg : arg_exprs) {
         call_args.push_back(std::move(arg));
     }
-    out::ExprPtr call = out::direct_call(plan->symbol, std::move(call_args));
+    out::ExprPtr call =
+        out::direct_call(plan->host_symbol, std::move(call_args));
     return append(
         out::assign(out::guest_reg_var(static_cast<u8>(Gpr32::Eax)),
                     std::move(call)),

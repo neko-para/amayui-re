@@ -11,6 +11,7 @@
 #include "abi/abi_lowering.h"
 #include "codegen/abi_facts.h"
 #include "codegen/call_facts.h"
+#include "codegen/call_plan_resolver.h"
 #include "codegen/cfg_emitter.h"
 #include "codegen/classify.h"
 #include "codegen/emit_util.h"
@@ -31,7 +32,6 @@ using age::engine::abi::HostAbiContract;
 using age::engine::abi::HostParam;
 using age::engine::abi::HostSignature;
 using age::engine::abi::HostValueType;
-using age::engine::abi::kUnknownAbi;
 using age::engine::abi::Location;
 using age::engine::abi::RangeRole;
 using age::engine::abi::Reg;
@@ -349,7 +349,7 @@ bool map_emit_error(const FunctionEntry& entry, const CfgEmitError& error,
         case CfgEmitErrorKind::kCallPlanMissing:
             return reject(kDiagCodeLayoutMismatch, "direct_call_plan",
                           "CallDirect at " + detail::format_ea(error.insn_ea) +
-                              " has no valid CfgCallEmit plan (missing plan or "
+                              " has no valid CallEmitPlan (missing plan or "
                               "not a fully qualified lift_fn symbol)");
         case CfgEmitErrorKind::kCallArgUnsupported:
             return reject(kDiagCodeFormUnsupported, "direct_call_arg",
@@ -392,13 +392,60 @@ bool map_emit_error(const FunctionEntry& entry, const CfgEmitError& error,
                   "unknown emitter failure");
 }
 
-}  // namespace
-
-std::string generated_function_symbol(const FunctionEntry& entry) {
-    return "age::engine::generated::lift_fn_" +
-           std::to_string(entry.module) + "_" +
-           detail::format_ea(entry.ea).substr(2);
+// Map the resolver's structured error to this legacy adapter's old
+// direct_call_* code/form/EA/mnemonic vocabulary. The resolver itself never
+// emits legacy diagnostic words.
+bool map_resolution_error(const FunctionEntry& entry,
+                          const CallResolutionError& error,
+                          Diagnostic* diagnostic) {
+    auto reject_call = [&](const char* code, const char* form,
+                           std::string reason) {
+        return fail(diagnostic,
+                    make_diag(code, form, std::move(reason), entry.ea,
+                              error.call_ea, error.mnemonic));
+    };
+    switch (error.kind) {
+        case CallResolutionError::Kind::TargetUnresolved:
+        case CallResolutionError::Kind::TargetNotCallable:
+        case CallResolutionError::Kind::TargetNotGuestFunction:
+            return reject_call(kDiagCodeTargetUnresolved, "direct_call_target",
+                               error.reason);
+        case CallResolutionError::Kind::SpecialTarget:
+            return reject_call(kDiagCodeTargetUnresolved,
+                               "direct_call_special_target", error.reason);
+        case CallResolutionError::Kind::TargetAbiMissing:
+            return reject_call(kDiagCodeAbiMissing, "direct_call_target_abi",
+                               error.reason);
+        case CallResolutionError::Kind::TargetAbiWrites:
+            return reject_call(kDiagCodeAbiMissing, "direct_call_target_writes",
+                               error.reason);
+        case CallResolutionError::Kind::TargetLoweringFailed:
+            return reject_call(kDiagCodeAbiMissing, "direct_call_target_lower",
+                               error.reason);
+        case CallResolutionError::Kind::ArgsShape:
+            return reject_call(kDiagCodeAbiMissing, "direct_call_args",
+                               error.reason);
+        case CallResolutionError::Kind::CleanupMismatch: {
+            const guest_ea at =
+                error.has_cleanup ? error.cleanup_ea : error.call_ea;
+            return fail(diagnostic,
+                        make_diag(kDiagCodeLayoutMismatch,
+                                  "direct_call_cleanup", error.reason,
+                                  entry.ea, at, error.mnemonic));
+        }
+        case CallResolutionError::Kind::NoUsableCallPlan:
+            return reject_call(kDiagCodeFormUnsupported,
+                               "direct_call_structure", error.reason);
+        case CallResolutionError::Kind::None:
+        case CallResolutionError::Kind::InvalidInput:
+            return reject_call(kDiagCodeFormUnsupported, "direct_call_emit",
+                               error.reason);
+    }
+    return reject_call(kDiagCodeFormUnsupported, "direct_call_emit",
+                       "unknown call resolution failure");
 }
+
+}  // namespace
 
 bool generate_direct_call_function(
     const FunctionEntry& entry, std::span<const u8> code, guest_ea code_base,
@@ -570,182 +617,22 @@ bool generate_direct_call_function(
         }
     }
 
-    // Resolve every direct call against an exact FunctionTable entry and build
-    // the CfgCallEmit plan. The target ABI is read strictly from the per-entry
-    // target->abi (never from a canonical/cached shape).
-    std::vector<CfgCallEmit> plan;
-    plan.reserve(analysis.facts.direct_calls.size());
-    for (const DirectCallFact& fact : analysis.facts.direct_calls) {
-        const guest_ea call_ea = fact.call_ea;
-        auto fail_at = [&](guest_ea at, const char* mnemonic, const char* code,
-                           const char* form, std::string why) {
-            return fail(diagnostic,
-                        make_diag(code, form, std::move(why), entry.ea, at,
-                                  std::string(mnemonic)));
-        };
-        auto fail_call = [&](const char* code, const char* form,
-                             std::string why) {
-            return fail_at(call_ea, "call", code, form, std::move(why));
-        };
-
-        const FunctionEntry* target = functions.find_by_ea(fact.target_ea);
-        if (target == nullptr) {
-            return fail_call(kDiagCodeTargetUnresolved, "direct_call_target",
-                             "direct call target " +
-                                 detail::format_ea(fact.target_ea) +
-                                 " is not an exact FunctionTable entry");
-        }
-        if (!target->callable) {
-            return fail_call(kDiagCodeTargetUnresolved, "direct_call_target",
-                             "direct call target " +
-                                 detail::format_ea(fact.target_ea) +
-                                 " is not callable");
-        }
-        if (target->kind != age::engine::abi::FnKind::GuestFunction) {
-            return fail_call(kDiagCodeTargetUnresolved, "direct_call_target",
-                             "direct call target " +
-                                 detail::format_ea(fact.target_ea) +
-                                 " is not a GuestFunction");
-        }
-        bool special = false;
-        for (guest_ea special_ea : special_target_ea) {
-            if (special_ea == target->ea) {
-                special = true;
-                break;
-            }
-        }
-        if (special) {
-            return fail_call(
-                kDiagCodeTargetUnresolved, "direct_call_special_target",
-                "direct call target " + detail::format_ea(target->ea) +
-                    " is in special_target_ea (06 helper/route target)");
-        }
-        if (target->abi_id == kUnknownAbi ||
-            target->abi.id != target->abi_id) {
-            return fail_call(kDiagCodeAbiMissing, "direct_call_target_abi",
-                             "target ABI identity is missing or inconsistent "
-                             "(abi_id/abi.id)");
-        }
-        u32 target_L = 0;
-        std::string target_reason;
-        if (!validate_call_abi(*target, "target", &target_L,
-                               &target_reason)) {
-            return fail_call(kDiagCodeAbiMissing, "direct_call_target_abi",
-                             std::move(target_reason));
-        }
-        if (target->abi.writes !=
-            RegSet::of(age::engine::abi::Reg::EAX)) {
-            return fail_call(kDiagCodeAbiMissing, "direct_call_target_writes",
-                             "target GuestAbi.writes must be {EAX}; got mask " +
-                                 detail::format_u32_literal(
-                                     target->abi.writes.mask()));
-        }
-        HostSignature target_signature;
-        std::string target_lower_reason;
-        if (!lower_signature(target->abi, &target_signature,
-                             &target_lower_reason)) {
-            return fail_call(kDiagCodeAbiMissing, "direct_call_target_lower",
-                             std::move(target_lower_reason));
-        }
-        // The adjacent push cluster must cover exactly the declared stack
-        // layout span L (fact.args[k] is the guest stack slot at 4*k). A
-        // hole inside L is a surplus slot: it must be pushed so that the
-        // guest stack shape / cleanup is right, but its value is ignored and
-        // never becomes a host call argument. Pushes beyond L are rejected
-        // (this slice does not model out-of-layout surplus).
-        if (fact.args.size() * 4 != static_cast<std::size_t>(target_L)) {
-            return fail_call(
-                kDiagCodeAbiMissing, "direct_call_args",
-                "direct call has " + std::to_string(fact.args.size()) +
-                    " push slot(s) (" +
-                    std::to_string(fact.args.size() * 4) +
-                    " bytes); target stack layout L is " +
-                    std::to_string(target_L) + " bytes (" +
-                    std::to_string(target_L / 4u) +
-                    " slot(s)); in-layout holes must be pushed and pushes "
-                    "beyond L are rejected");
-        }
-        // Keep the call-argument GPR set to EAX/ECX/EDX for every pushed
-        // argument, including surplus/hole slots (a tampered fact must fail
-        // closed).
-        for (std::size_t i = 0; i < fact.args.size(); ++i) {
-            if (fact.args[i].kind == CallArgSource::Kind::Gpr) {
-                const u8 gpr = static_cast<u8>(fact.args[i].gpr);
-                if (gpr != static_cast<u8>(Gpr32::Eax) &&
-                    gpr != static_cast<u8>(Gpr32::Ecx) &&
-                    gpr != static_cast<u8>(Gpr32::Edx)) {
-                    return fail_call(
-                        kDiagCodeAbiMissing, "direct_call_args",
-                        "direct call argument " + std::to_string(i) +
-                            " uses a GPR outside the call-argument set "
-                            "EAX/ECX/EDX");
-                }
-            }
-        }
-        // Host call arguments follow the target GuestAbi.params order and
-        // take fact.args[stack_off / 4]; surplus slots are filtered out here
-        // and never reach the host call.
-        CfgCallEmit emit_plan;
-        emit_plan.call_ea = fact.call_ea;
-        emit_plan.symbol = generated_function_symbol(*target);
-        emit_plan.args.reserve(target->abi.params.size());
-        for (std::size_t i = 0; i < target->abi.params.size(); ++i) {
-            const GuestParam& param = target->abi.params[i];
-            if (param.loc.kind != Location::Kind::Stack ||
-                (param.loc.stack_off % 4u) != 0u) {
-                return fail_call(kDiagCodeAbiMissing, "direct_call_args",
-                                 "target argument " + std::to_string(i) +
-                                     " is not a 4-byte-aligned stack slot");
-            }
-            const std::size_t slot =
-                static_cast<std::size_t>(param.loc.stack_off / 4u);
-            if (slot >= fact.args.size()) {
-                return fail_call(
-                    kDiagCodeAbiMissing, "direct_call_args",
-                    "target argument " + std::to_string(i) + " stack_off " +
-                        std::to_string(param.loc.stack_off) +
-                        " is outside the pushed call layout");
-            }
-            emit_plan.args.push_back(fact.args[slot]);
-        }
-        // Cleanup agreement between the call fact and the target ABI. The
-        // target ABI shape check above already compared ret_imm_bytes with
-        // the target layout L; the explicit comparisons below keep the
-        // call-site rule self-contained. L counts in-layout hole slots.
-        if (target->abi.cleanup.owner == CleanupOwner::Caller) {
-            // A zero-layout call has no immediate add esp cleanup in normal
-            // source. For Caller cleanup: ret_imm stays 0; a non-zero layout
-            // requires exactly one immediate add esp of L bytes; a zero
-            // layout accepts no cleanup instruction or add esp,0 (a non-zero
-            // cleanup with a zero-layout target is rejected).
-            const bool cleanup_ok =
-                target_L == 0
-                    ? (!fact.has_cleanup || fact.cleanup_bytes == 0)
-                    : (fact.has_cleanup && fact.cleanup_bytes == target_L);
-            if (!cleanup_ok || target->abi.cleanup.ret_imm_bytes != 0) {
-                return fail_at(
-                    fact.has_cleanup ? fact.cleanup_ea : call_ea,
-                    fact.has_cleanup ? "add" : "call",
-                    kDiagCodeLayoutMismatch, "direct_call_cleanup",
-                    "target Caller cleanup requires ret_imm 0 and, for "
-                    "non-zero stack arguments, one immediate add esp," +
-                        std::to_string(target_L) +
-                        " after the call (zero stack arguments accept no add "
-                        "esp or add esp,0 and reject a non-zero cleanup)");
-            }
-        } else {
-            if (fact.has_cleanup ||
-                target->abi.cleanup.ret_imm_bytes != target_L) {
-                return fail_at(
-                    fact.has_cleanup ? fact.cleanup_ea : call_ea,
-                    fact.has_cleanup ? "add" : "call",
-                    kDiagCodeLayoutMismatch, "direct_call_cleanup",
-                    "target Callee cleanup requires no add esp after the call "
-                    "and ret_imm " +
-                        std::to_string(target_L));
-            }
-        }
-        plan.push_back(std::move(emit_plan));
+    // Resolve every direct call through the unique resolver (the only
+    // FunctionTable / target-ABI reader). The resolver iterates
+    // analysis.facts.call_sites, builds CallEmitPlan and returns a structured
+    // error; this adapter only supplies the legacy T0 constraints and maps the
+    // error to its old diagnostic vocabulary.
+    CallResolutionConstraints constraints;
+    constraints.special_target_ea = special_target_ea;
+    constraints.require_target_writes_eax = true;
+    constraints.require_t0_arg_gprs = true;
+    constraints.require_t0_abi_shape = true;
+    CallResolutionInputs resolution_inputs{entry, analysis, functions};
+    std::vector<CallEmitPlan> plan;
+    CallResolutionError resolution_error;
+    if (!resolve_call_plans(resolution_inputs, constraints, &plan,
+                            &resolution_error)) {
+        return map_resolution_error(entry, resolution_error, diagnostic);
     }
 
     // Caller checks through the shared generation-validation entry (R2 S1b):

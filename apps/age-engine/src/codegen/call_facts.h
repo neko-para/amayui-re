@@ -14,24 +14,12 @@
 #include "age/contracts/types.h"
 
 #include "codegen/abi_facts.h"
-#include "codegen/ir.h"
+#include "codegen/call_plan.h"
 
 namespace age::engine::codegen {
 
-// One argument of a direct guest call: the value of one adjacent `push`.
-// `args[0]` in DirectCallFact is the LAST push, i.e. the guest stack slot at
-// [esp] on callee entry / the first declared stack parameter.
-struct CallArgSource {
-    enum class Kind : u8 { Gpr, Imm32 };
-
-    Kind kind = Kind::Gpr;
-    // Valid when kind == Gpr. The shared table only produces EAX/ECX/EDX.
-    Gpr32 gpr = Gpr32::Eax;
-    // Valid when kind == Imm32. Sign-extended normalized 32-bit value.
-    u32 imm = 0;
-    // EA of the push instruction that supplied this argument.
-    guest_ea push_ea = 0;
-};
+// CallArgSource/CallEmitPlan now live in the neutral call_plan.h. CallArgSource
+// stays visible to this header's consumers through the include above.
 
 // One direct call site recognized by the shared analysis. This is a 03
 // internal provisional fact, not ABI evidence.

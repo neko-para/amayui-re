@@ -18,8 +18,11 @@
 #include "abi/function_table.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/module.h"
+#include "codegen/call_facts.h"
+#include "codegen/call_plan_resolver.h"
 #include "codegen/direct_call_codegen.h"
 #include "codegen/leaf_codegen.h"
+#include "codegen/validator.h"
 
 namespace {
 
@@ -1055,6 +1058,132 @@ int main() {
         }
     }
 
+    // --- Resolver contract: call_sites-only traversal, structured errors ----
+    {
+        using namespace age::engine::codegen;
+        FunctionAnalysis analysis;
+        Diagnostic analysis_diag;
+        CHECK(analyze_function(bytes_span(kCaller), 0x70001000u, &analysis,
+                               &analysis_diag));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        // Prove the resolver does not read the legacy derived direct_calls:
+        // replace it with garbage that would fail a target lookup.
+        analysis.facts.direct_calls.clear();
+        DirectCallFact bogus;
+        bogus.call_ea = 0xDEADBEEFu;
+        bogus.target_ea = 0xDEAD0000u;
+        analysis.facts.direct_calls.push_back(bogus);
+
+        CallResolutionConstraints constraints;
+        constraints.require_target_writes_eax = true;
+        constraints.require_t0_arg_gprs = true;
+        constraints.require_t0_abi_shape = true;
+        CallResolutionInputs inputs{*caller_entry, analysis, main_table};
+        std::vector<CallEmitPlan> plans;
+        CallResolutionError resolution_error;
+        resolution_error.kind = CallResolutionError::Kind::TargetUnresolved;
+        resolution_error.reason = "SENTINEL";
+        CHECK(resolve_call_plans(inputs, constraints, &plans,
+                                 &resolution_error));
+        CHECK(resolution_error.kind == CallResolutionError::Kind::None);
+        CHECK(resolution_error.reason.empty());
+        CHECK(plans.size() == 1);
+        if (plans.size() == 1) {
+            CHECK(plans[0].call_ea == 0x7000100Bu);
+            CHECK(plans[0].host_symbol ==
+                  "age::engine::generated::lift_fn_1_70002000");
+            CHECK(plans[0].args.size() == 2);
+            if (plans[0].args.size() == 2) {
+                CHECK(plans[0].args[0].kind == CallArgSource::Kind::Gpr);
+                CHECK(plans[0].args[0].gpr == Gpr32::Eax);
+                CHECK(plans[0].args[0].push_ea == 0x7000100Au);
+                CHECK(plans[0].args[1].kind == CallArgSource::Kind::Gpr);
+                CHECK(plans[0].args[1].gpr == Gpr32::Ecx);
+                CHECK(plans[0].args[1].push_ea == 0x70001009u);
+            }
+        }
+        // special_target_ea is a resolver constraint only; failure leaves the
+        // output vector untouched.
+        {
+            const std::array<guest_ea, 1> special = {0x70002000u};
+            CallResolutionConstraints special_constraints = constraints;
+            special_constraints.special_target_ea =
+                std::span<const guest_ea>(special.data(), special.size());
+            std::vector<CallEmitPlan> untouched(1);
+            untouched[0].call_ea = 0xDEADBEEFu;
+            untouched[0].host_symbol = "SENTINEL_SYMBOL";
+            CallResolutionError error;
+            CHECK(!resolve_call_plans(inputs, special_constraints, &untouched,
+                                      &error));
+            CHECK(error.kind == CallResolutionError::Kind::SpecialTarget);
+            CHECK(error.call_ea == 0x7000100Bu);
+            CHECK(error.target_ea == 0x70002000u);
+            CHECK(untouched.size() == 1);
+            CHECK(untouched[0].call_ea == 0xDEADBEEFu);
+            CHECK(untouched[0].host_symbol == "SENTINEL_SYMBOL");
+        }
+        // Indirect call (call eax) -> structured NoUsableCallPlan, no plan
+        // written.
+        {
+            const Bytes indirect = {0x55, 0x8B, 0xEC, 0xFF, 0xD0, 0x5D, 0xC3};
+            FunctionAnalysis indirect_analysis;
+            Diagnostic indirect_diag;
+            CHECK(analyze_function(bytes_span(indirect), 0x70001000u,
+                                   &indirect_analysis, &indirect_diag));
+            CHECK(indirect_analysis.facts.call_sites.size() == 1);
+            CallResolutionInputs indirect_inputs{*caller_entry,
+                                                indirect_analysis,
+                                                main_table};
+            std::vector<CallEmitPlan> untouched(1);
+            untouched[0].call_ea = 0xDEADBEEFu;
+            untouched[0].host_symbol = "SENTINEL_SYMBOL";
+            CallResolutionError error;
+            CHECK(!resolve_call_plans(indirect_inputs, constraints, &untouched,
+                                      &error));
+            CHECK(error.kind == CallResolutionError::Kind::NoUsableCallPlan);
+            CHECK(error.call_ea == 0x70001003u);
+            CHECK(error.mnemonic.has_value() && *error.mnemonic == "call");
+            CHECK(!error.reason.empty());
+            CHECK(untouched.size() == 1);
+            CHECK(untouched[0].call_ea == 0xDEADBEEFu);
+            CHECK(untouched[0].host_symbol == "SENTINEL_SYMBOL");
+        }
+        // Legacy constraints gate the T0 closed-table target writes check.
+        {
+            const GuestAbi target_writes_ecx =
+                make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
+            FunctionTable table;
+            CHECK(insert_entry(table, 0x70002000u, 5u, target_writes_ecx));
+            CHECK(insert_entry(table, 0x70001000u, kCaller.size(),
+                               caller_abi));
+            const FunctionEntry* entry = table.find_by_ea(0x70001000u);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                CallResolutionInputs writes_inputs{*entry, analysis, table};
+                std::vector<CallEmitPlan> strict_plans;
+                CallResolutionError strict_error;
+                CHECK(!resolve_call_plans(writes_inputs, constraints,
+                                          &strict_plans, &strict_error));
+                CHECK(strict_error.kind ==
+                      CallResolutionError::Kind::TargetAbiWrites);
+                CHECK(strict_error.write_mask == kEaxEcx.mask());
+                CHECK(strict_plans.empty());
+                CallResolutionConstraints relaxed = constraints;
+                relaxed.require_target_writes_eax = false;
+                std::vector<CallEmitPlan> relaxed_plans;
+                CallResolutionError relaxed_error;
+                CHECK(resolve_call_plans(writes_inputs, relaxed,
+                                         &relaxed_plans, &relaxed_error));
+                CHECK(relaxed_error.kind == CallResolutionError::Kind::None);
+                CHECK(relaxed_plans.size() == 1);
+                if (relaxed_plans.size() == 1) {
+                    CHECK(relaxed_plans[0].host_symbol ==
+                          "age::engine::generated::lift_fn_1_70002000");
+                }
+            }
+        }
+    }
+
     if (g_failures != 0) {
         std::fprintf(stderr,
                      "direct_call_codegen_probe: %d failure(s) in %d checks\n",
@@ -1064,7 +1193,7 @@ int main() {
     std::printf(
         "direct_call_codegen_probe: OK (%d checks; direct call host call, "
         "args order, cleanup, shared-AbiId per-entry ABI, ranges/ABI/call "
-        "negatives)\n",
+        "negatives, resolver call_sites-only/structured-error contract)\n",
         g_checks);
     return 0;
 }
