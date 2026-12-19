@@ -12,8 +12,8 @@
 namespace age::engine::codegen {
 
 // Fully-qualified host symbol for a FunctionEntry:
-// "age::engine::generated::lift_fn_<module>_<8hex>" (the same convention as
-// leaf_codegen). The module id and EA are identity data, not selectors.
+// "age::engine::generated::lift_fn_<module>_<8hex>" (the generated-symbol
+// convention). The module id and EA are identity data, not selectors.
 std::string generated_function_symbol(
     const age::engine::abi::FunctionEntry& entry);
 

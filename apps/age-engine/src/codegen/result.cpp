@@ -2,8 +2,8 @@
 //
 // `diagnostic_from_decode_error` is the decode-failure -> shared Diagnostic
 // mapping used by cfg.cpp and the retained codegen decode probe. Its body was
-// moved verbatim from classify.cpp in R4a-1 so R4b can delete the legacy
-// classifier implementation without breaking the main path.
+// moved verbatim from the legacy classifier in R4a-1 so the legacy classifier
+// implementation could be deleted without breaking the main path.
 #include "codegen/result.h"
 
 #include <array>

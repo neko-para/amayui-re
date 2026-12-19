@@ -1,6 +1,6 @@
 // Module 03 decode probe: x86-32 decode + normalized IR + decode diagnostics.
 //
-// R4a-2a removed the former V1 closed-table classify_v1/flags assertions;
+// R4a-2a removed the former V1 closed-table classifier/flags assertions;
 // this probe now exercises only the shared decode_instruction IR and
 // DecodeError/diagnostic_from_decode_error surface. All expected values below
 // are derived by hand from the Intel SDM. This probe never reads the game,

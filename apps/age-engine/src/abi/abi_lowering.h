@@ -1,7 +1,7 @@
 // Module 02: shared guest ABI data -> host signature lowering (P1).
 //
-// This is the single host-signature lowering for every generator in
-// src/codegen/leaf_codegen.cpp. It is a pure build-time function over the
+// This is the single host-signature lowering for the generators. It is a pure
+// build-time function over the
 // canonical GuestAbi data: no function EA/name/bytes, no body facts, and no
 // per-shape ABI branch. Every ABI shape is expressed only by the GuestAbi
 // fields (params/this location/return/cleanup/ret_imm/this_unused):

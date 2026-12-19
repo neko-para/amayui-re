@@ -1,8 +1,9 @@
 // Module 03: neutral operand-shape predicates.
 //
-// Implementations moved verbatim from classify.cpp in R4a-1 (identical
-// predicate and boundary checks). classify.cpp and the other legacy probe
-// implementations still call these functions through operand_shape.h.
+// Implementations moved verbatim from the legacy classifier in R4a-1
+// (identical predicate and boundary checks). This module is the single
+// implementation after the legacy probe implementations were removed in
+// R4b-1a.
 #include "codegen/operand_shape.h"
 
 #include <cstdint>

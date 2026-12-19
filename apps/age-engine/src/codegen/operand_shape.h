@@ -1,9 +1,8 @@
 // Module 03: neutral operand-shape predicates shared by the CFG emitter and
-// the retained probe classifiers/analyzers.
+// the main analysis path.
 //
-// Extracted from classify.h/.cpp in R4a-1 so `CfgEmitter` no longer includes
-// the legacy probe headers while the legacy classifier implementation keeps
-// calling the exact same predicates (same predicate, same boundary).
+// Extracted in R4a-1 so `CfgEmitter` and the main path no longer include the
+// legacy probe headers (same predicate, same boundary).
 #pragma once
 
 #include "age/contracts/types.h"
@@ -14,9 +13,9 @@ namespace age::engine::codegen {
 // True iff `operand` is the V2 simple-frame stack-argument memory operand
 // [ebp+disp] with a 32-bit element width, no index register, and a positive
 // 4-byte-aligned displacement of at least 8 (EBP+4 is the return address).
-// Explicit segment overrides are rejected by classify_v2_simple_frame before
-// this predicate is applied; the predicate checks only the normalized memory
-// shape. `ebp_disp` (when non-null) receives the positive displacement.
+// Explicit segment overrides are rejected by the analyzer before this
+// predicate is applied; the predicate checks only the normalized memory shape.
+// `ebp_disp` (when non-null) receives the positive displacement.
 bool v2_simple_frame_arg_slot(const Operand& operand, u32* ebp_disp = nullptr);
 
 // True iff `operand` is a V2 memory-scope general 32-bit guest memory read:

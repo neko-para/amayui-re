@@ -22,26 +22,20 @@ find_package(Zydis CONFIG REQUIRED)
 # library explicitly for the C++ thread runtime.
 find_package(Threads REQUIRED)
 
-# Real AGE asset for the probe-only real-leaf slice. Default is the in-repo
-# corpus asset; override with -DAGE_ENGINE_REAL_AGE_PATH=<path>. The file is
-# read-only input. The real generator/target/CTest are only defined when the
+# Real AGE asset for the asset-gated real-AGE probes/tests. Default is the
+# in-repo corpus asset; override with -DAGE_ENGINE_REAL_AGE_PATH=<path>. The
+# file is read-only input. Asset-gated targets/CTests are only defined when the
 # asset exists; a missing asset is reported at configure time and registers no
 # test (no silent skip or synthetic fallback).
 set(AGE_ENGINE_REAL_AGE_PATH
     "${CMAKE_CURRENT_SOURCE_DIR}/../../corpus/assets/age/AGE.EXE__dumped.sectfix.EXE"
-    CACHE FILEPATH "Read-only real AGE.EXE asset for the probe-only real-leaf probes")
+    CACHE FILEPATH "Read-only real AGE.EXE asset for asset-gated real-AGE probes/tests")
 if(EXISTS "${AGE_ENGINE_REAL_AGE_PATH}")
     set(AGE_ENGINE_REAL_AGE_PRESENT TRUE)
 else()
     set(AGE_ENGINE_REAL_AGE_PRESENT FALSE)
     message(STATUS "age-engine: real AGE asset not found at ${AGE_ENGINE_REAL_AGE_PATH}; "
-                   "skipping the probe-only real V1/V2/V2-memory/V2-getter/"
-                   "V3-compare/V2-flag-compare/V2-I64/V2-shift/V2-FP/"
-                   "V2-write/V2-stdcall/V2-thiscall/V2-fastcall/V2-bitlength/"
-                   "P5-thiscall-search "
-                   "generator/target/CTest targets and the real-AGE image-map "
-                   "probe/"
-                   "target/CTest")
+                   "skipping asset-gated real-AGE probe/target/CTest targets")
 endif()
 
 # Read-only real AGE .lst view for the S6 probe. It is a gitignored local
@@ -150,10 +144,6 @@ add_library(age_engine_gen STATIC
     src/codegen/decode.cpp
     src/codegen/result.cpp
     src/codegen/operand_shape.cpp
-    src/codegen/classify.cpp
-    src/codegen/abi_facts.cpp
-    src/codegen/leaf_codegen.cpp
-    src/codegen/straight_line_emitter.cpp
     src/codegen/cfg_emitter.cpp
     src/codegen/out_writer.cpp
     src/codegen/out_builder.cpp
@@ -166,8 +156,6 @@ add_library(age_engine_gen STATIC
     src/codegen/analysis_projection.cpp
     src/codegen/frame_access_bridge.cpp
     src/codegen/generation_validation.cpp
-    src/codegen/v2_fastcall_cfg.cpp
-    src/codegen/v3_cfg.cpp
     src/codegen/function_extent.cpp
     src/threads/frame_plan.cpp
 )
@@ -650,34 +638,12 @@ set_target_properties(age_engine_06_eh_emit_plan_probe PROPERTIES
 # Module 03 decode probe (design 03 §1.3/§2.2/§5.1, §8.4 S0). Uses
 # hand-written byte sequences only; expected values are derived from the Intel
 # SDM, not from the old emulator or corpus listings. R4a-2a removed the former
-# V1 closed-table classify_v1 assertions; decode/DecodeError coverage remains.
+# V1 closed-table classifier assertions; decode/DecodeError coverage remains.
 add_executable(age_engine_codegen_probe
     tests/codegen_decode_probe.cpp
 )
 target_link_libraries(age_engine_codegen_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_codegen_probe PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-
-# Module 03 S1b V1 straight-line leaf AbiFacts machine-fact probe (design 03
-# §4.1/§5/§8.4 S1, design 02 §2.4.2). Hand-written guest bytes only; expected
-# facts come from the Intel SDM and the V1 closed table.
-add_executable(age_engine_codegen_facts_probe
-    tests/abi_facts_probe.cpp
-)
-target_link_libraries(age_engine_codegen_facts_probe PRIVATE age_engine_gen)
-set_target_properties(age_engine_codegen_facts_probe PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-
-# Module 03 S1a V1 leaf function codegen probe (design 03 §3.1/§3.2/§5.1,
-# §8.4 S1). Explicit ABI + FunctionEntry + hand-written guest bytes only;
-# expected values come from the Intel SDM and the V1 closed table.
-add_executable(age_engine_leaf_codegen_probe
-    tests/leaf_codegen_probe.cpp
-)
-target_link_libraries(age_engine_leaf_codegen_probe PRIVATE age_engine_gen)
-set_target_properties(age_engine_leaf_codegen_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -691,17 +657,6 @@ add_executable(age_engine_v5_shared_semantics_probe
 )
 target_link_libraries(age_engine_v5_shared_semantics_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_v5_shared_semantics_probe PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-
-# Module 03/02 V3 CFG facts + ABI inference probe. Hand-embedded V3 closed
-# shape (the real compare body as a fixture) and small negative fixtures; no
-# game/saves/corpus input. Links age_engine_gen.
-add_executable(age_engine_v3_cfg_facts_probe
-    tests/v3_cfg_facts_probe.cpp
-)
-target_link_libraries(age_engine_v3_cfg_facts_probe PRIVATE age_engine_gen)
-set_target_properties(age_engine_v3_cfg_facts_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -892,859 +847,11 @@ set_target_properties(age_engine_03_unified_analyzer_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
-# Module 12 V1 probe-only generation pipeline (design 12 §3.1/§3.4.3,
-# §5; plan §2.3/§3 B1). SYNTHETIC probe fixture (not AGE.EXE; no real AGE
-# bytes/pin/function discovery). Build-time generator executable: in-memory
-# synthetic PE32 x86 (module id/owner 65535, image base 0x70000000, entry EA
-# 0x70001000) -> 01 parse/roots -> 03 analyze_leaf_facts -> 02
-# infer_leaf_abi_from_facts/FunctionTable -> 03 leaf snippets. It writes only
-# under ${CMAKE_BINARY_DIR}/gen/v1 and is not linked by product targets. Not a
-# general generator (no ABI-by-hand path, no function discovery/pin/image
-# mapping/runtime table/manifest).
-add_executable(age_engine_v1_probe_gen
-    tools/v1_probe_generator.cpp
-)
-target_link_libraries(age_engine_v1_probe_gen PRIVATE age_engine_gen)
-set_target_properties(age_engine_v1_probe_gen PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-
-# Probe-only real-AGE leaf generator (design 12 §3.1/§3.4.3; plan §2.1).
-# Reads the real AGE PE read-only, scans non-executable sections for 4-byte
-# aligned address-taken 32-bit absolute values, and selects the lowest V1 zero-return
-# straight-line leaf through 03 facts -> 02 ABI inference -> FunctionTable ->
-# 03 codegen. This is not product function discovery/root classification; the
-# probe root uses module id/owner 1 as a probe-only AGE main-module assignment.
-# It writes only v1_real_leaf.{h,cpp} under ${CMAKE_BINARY_DIR}/gen/v1_real.
-if(AGE_ENGINE_REAL_AGE_PRESENT)
-    add_executable(age_engine_v1_real_probe_gen
-        tools/v1_real_probe_generator.cpp
-    )
-    target_link_libraries(age_engine_v1_real_probe_gen PRIVATE age_engine_gen)
-    set_target_properties(age_engine_v1_real_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    set(AGE_ENGINE_V1_REAL_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v1_real")
-    set(AGE_ENGINE_V1_REAL_HEADER "${AGE_ENGINE_V1_REAL_GEN_DIR}/v1_real_leaf.h")
-    set(AGE_ENGINE_V1_REAL_SOURCE "${AGE_ENGINE_V1_REAL_GEN_DIR}/v1_real_leaf.cpp")
-    add_custom_command(
-        OUTPUT "${AGE_ENGINE_V1_REAL_HEADER}" "${AGE_ENGINE_V1_REAL_SOURCE}"
-        COMMAND $<TARGET_FILE:age_engine_v1_real_probe_gen>
-                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V1_REAL_GEN_DIR}"
-        DEPENDS age_engine_v1_real_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
-        COMMENT "Generating real-AGE V1 leaf probe header/source"
-        VERBATIM
-    )
-    add_custom_target(age_engine_v1_real_probe_gen_files
-        DEPENDS "${AGE_ENGINE_V1_REAL_HEADER}" "${AGE_ENGINE_V1_REAL_SOURCE}"
-    )
-
-    # Host-compiled real-AGE V1 probe: compiles the generated source and calls
-    # the selected symbol. Links only age_engine_contracts (include path); it
-    # does not link age_engine_gen, Zydis, or age_engine_core.
-    add_executable(age_engine_v1_real_leaf_probe
-        tests/v1_real_leaf_probe.cpp
-        "${AGE_ENGINE_V1_REAL_HEADER}"
-        "${AGE_ENGINE_V1_REAL_SOURCE}"
-    )
-    add_dependencies(age_engine_v1_real_leaf_probe age_engine_v1_real_probe_gen_files)
-    target_include_directories(age_engine_v1_real_leaf_probe PRIVATE
-        "${AGE_ENGINE_V1_REAL_GEN_DIR}"
-    )
-    target_link_libraries(age_engine_v1_real_leaf_probe PRIVATE age_engine_contracts)
-    set_target_properties(age_engine_v1_real_leaf_probe PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    # Probe-only real-AGE V2 simple-frame generator. Unlike the V1 real
-    # generator (which scans address-taken candidates), this targets the
-    # parent-selected real function EA 0x4CC2D0 through a probe-only root
-    # seed: 03 V2 facts -> 02 V2 ABI inference -> FunctionTable -> 03 V2
-    # codegen. It writes only v2_real_leaf.{h,cpp} under
-    # ${CMAKE_BINARY_DIR}/gen/v2_real. The generated host function is
-    # base-first mutable: std::uint8_t* base (unused by this memory-free leaf),
-    # then two u32 stack parameters (not guest stack). It uses the header-only
-    # div helper src/core/div_helper.h, and does not link the
-    # generator/decoder into the host probe.
-    add_executable(age_engine_v2_real_probe_gen
-        tools/v2_real_arith_probe_generator.cpp
-    )
-    target_link_libraries(age_engine_v2_real_probe_gen PRIVATE age_engine_gen)
-    set_target_properties(age_engine_v2_real_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    set(AGE_ENGINE_V2_REAL_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_real")
-    set(AGE_ENGINE_V2_REAL_HEADER "${AGE_ENGINE_V2_REAL_GEN_DIR}/v2_real_leaf.h")
-    set(AGE_ENGINE_V2_REAL_SOURCE "${AGE_ENGINE_V2_REAL_GEN_DIR}/v2_real_leaf.cpp")
-    add_custom_command(
-        OUTPUT "${AGE_ENGINE_V2_REAL_HEADER}" "${AGE_ENGINE_V2_REAL_SOURCE}"
-        COMMAND $<TARGET_FILE:age_engine_v2_real_probe_gen>
-                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_REAL_GEN_DIR}"
-        DEPENDS age_engine_v2_real_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
-        COMMENT "Generating real-AGE V2 simple-frame leaf probe header/source"
-        VERBATIM
-    )
-    add_custom_target(age_engine_v2_real_probe_gen_files
-        DEPENDS "${AGE_ENGINE_V2_REAL_HEADER}" "${AGE_ENGINE_V2_REAL_SOURCE}"
-    )
-
-    # Host-compiled real-AGE V2 probe: compiles the generated source and calls
-    # base-first lift_fn_1_004cc2d0(nullptr, 0x120,3)/ (nullptr, 0x100,7)
-    # (base unused; no guest memory read). Links only age_engine_contracts
-    # plus the src include path for the header-only div helper; it does not
-    # link age_engine_gen, Zydis, or age_engine_core.
-    add_executable(age_engine_v2_real_leaf_probe
-        tests/v2_real_arith_probe.cpp
-        "${AGE_ENGINE_V2_REAL_HEADER}"
-        "${AGE_ENGINE_V2_REAL_SOURCE}"
-    )
-    add_dependencies(age_engine_v2_real_leaf_probe age_engine_v2_real_probe_gen_files)
-    target_include_directories(age_engine_v2_real_leaf_probe PRIVATE
-        "${AGE_ENGINE_V2_REAL_GEN_DIR}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    )
-    target_link_libraries(age_engine_v2_real_leaf_probe PRIVATE age_engine_contracts)
-    set_target_properties(age_engine_v2_real_leaf_probe PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    # Probe-only real-AGE V2 memory simple-frame generator. Targets the
-    # parent-selected real function EA 0x4E4BD0 through the same kind of
-    # probe-only root seed (module/owner 1, OtherAddressTaken backed by the
-    # push-offset address-taken evidence at .text:0x4E4CAF): 03 V2 memory
-    # facts -> 02 V2 memory ABI inference -> FunctionTable -> 03 V2 memory
-    # codegen. It writes only v2_mem_leaf.{h,cpp} under
-    # ${CMAKE_BINARY_DIR}/gen/v2_mem. The generated host function is
-    # base-first mutable: std::uint8_t* base (host pointer, not a guest
-    # parameter), then two u32 stack parameters (not guest stack). It reads
-    # general 32-bit guest memory via the header-only base-first mem helper
-    # src/core/mem_helper.h, and does not link the generator/decoder into the
-    # host probe.
-    add_executable(age_engine_v2_real_memory_probe_gen
-        tools/v2_real_memory_probe_generator.cpp
-    )
-    target_link_libraries(age_engine_v2_real_memory_probe_gen PRIVATE age_engine_gen)
-    set_target_properties(age_engine_v2_real_memory_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    set(AGE_ENGINE_V2_MEM_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_mem")
-    set(AGE_ENGINE_V2_MEM_HEADER "${AGE_ENGINE_V2_MEM_GEN_DIR}/v2_mem_leaf.h")
-    set(AGE_ENGINE_V2_MEM_SOURCE "${AGE_ENGINE_V2_MEM_GEN_DIR}/v2_mem_leaf.cpp")
-    add_custom_command(
-        OUTPUT "${AGE_ENGINE_V2_MEM_HEADER}" "${AGE_ENGINE_V2_MEM_SOURCE}"
-        COMMAND $<TARGET_FILE:age_engine_v2_real_memory_probe_gen>
-                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_MEM_GEN_DIR}"
-        DEPENDS age_engine_v2_real_memory_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
-        COMMENT "Generating real-AGE V2 memory simple-frame leaf probe header/source"
-        VERBATIM
-    )
-    add_custom_target(age_engine_v2_real_memory_probe_gen_files
-        DEPENDS "${AGE_ENGINE_V2_MEM_HEADER}" "${AGE_ENGINE_V2_MEM_SOURCE}"
-    )
-
-    # Host-compiled real-AGE V2 memory probe: compiles the generated source,
-    # initializes the 04 Arena, commits real guest pages, caches the arena
-    # base locally and passes it to the generated function, prepares the
-    # two-level pointer data and calls the generated function. Unlike the
-    # V1/V2 arithmetic probes it links age_engine_core (for Arena); it still
-    # does not link age_engine_gen or Zydis.
-    add_executable(age_engine_v2_real_memory_probe
-        tests/v2_real_memory_probe.cpp
-        "${AGE_ENGINE_V2_MEM_HEADER}"
-        "${AGE_ENGINE_V2_MEM_SOURCE}"
-    )
-    add_dependencies(age_engine_v2_real_memory_probe age_engine_v2_real_memory_probe_gen_files)
-    target_include_directories(age_engine_v2_real_memory_probe PRIVATE
-        "${AGE_ENGINE_V2_MEM_GEN_DIR}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    )
-    target_link_libraries(age_engine_v2_real_memory_probe PRIVATE age_engine_core)
-    set_target_properties(age_engine_v2_real_memory_probe PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    # Probe-only real-AGE V2 memory getter generator. Targets the parent-
-    # selected real function EA 0x4D7090 through a probe-only root seed
-    # (module/owner 1, OtherAddressTaken as a placeholder only; the target has
-    # direct-call evidence at .text:0x4D7650 and is NOT address-taken): 03 V2
-    # memory facts -> 02 V2 memory ABI inference (1xI32 stack param) -> 03 V2
-    # memory codegen. It writes only v2_getter_leaf.{h,cpp} under
-    # ${CMAKE_BINARY_DIR}/gen/v2_getter. The generated host function is
-    # base-first mutable: std::uint8_t* base (host pointer, not a guest
-    # parameter), then one u32 stack parameter. It reads the 32-bit pointer via
-    # rd32(base, ea) and the movzx byte via rd8(base, ea) from header-only
-    # src/core/mem_helper.h, and does not link the generator/decoder into the
-    # host probe.
-    add_executable(age_engine_v2_real_getter_probe_gen
-        tools/v2_real_getter_probe_generator.cpp
-    )
-    target_link_libraries(age_engine_v2_real_getter_probe_gen PRIVATE age_engine_gen)
-    set_target_properties(age_engine_v2_real_getter_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    set(AGE_ENGINE_V2_GETTER_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_getter")
-    set(AGE_ENGINE_V2_GETTER_HEADER "${AGE_ENGINE_V2_GETTER_GEN_DIR}/v2_getter_leaf.h")
-    set(AGE_ENGINE_V2_GETTER_SOURCE "${AGE_ENGINE_V2_GETTER_GEN_DIR}/v2_getter_leaf.cpp")
-    add_custom_command(
-        OUTPUT "${AGE_ENGINE_V2_GETTER_HEADER}" "${AGE_ENGINE_V2_GETTER_SOURCE}"
-        COMMAND $<TARGET_FILE:age_engine_v2_real_getter_probe_gen>
-                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_GETTER_GEN_DIR}"
-        DEPENDS age_engine_v2_real_getter_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
-        COMMENT "Generating real-AGE V2 memory getter probe header/source"
-        VERBATIM
-    )
-    add_custom_target(age_engine_v2_real_getter_probe_gen_files
-        DEPENDS "${AGE_ENGINE_V2_GETTER_HEADER}" "${AGE_ENGINE_V2_GETTER_SOURCE}"
-    )
-
-    # Host-compiled real-AGE V2 memory getter probe: compiles the generated
-    # source, initializes the 04 Arena, commits a real guest page, caches the
-    # arena base locally and passes it to the generated function, prepares
-    # a0 -> [a0] -> block and the block+4 byte, then calls
-    # lift_fn_1_004d7090(base, a0). It links age_engine_core (Arena); it does
-    # not link age_engine_gen or Zydis.
-    add_executable(age_engine_v2_real_getter_probe
-        tests/v2_real_getter_probe.cpp
-        "${AGE_ENGINE_V2_GETTER_HEADER}"
-        "${AGE_ENGINE_V2_GETTER_SOURCE}"
-    )
-    add_dependencies(age_engine_v2_real_getter_probe age_engine_v2_real_getter_probe_gen_files)
-    target_include_directories(age_engine_v2_real_getter_probe PRIVATE
-        "${AGE_ENGINE_V2_GETTER_GEN_DIR}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    )
-    target_link_libraries(age_engine_v2_real_getter_probe PRIVATE age_engine_core)
-    set_target_properties(age_engine_v2_real_getter_probe PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    # Probe-only real-AGE V3 CFG compare generator. Targets the parent-selected
-    # real function EA 0x401000 (length-limited signed comparator at .text
-    # start, NOT memcpy/Entry) through a probe-only root seed (direct call
-    # evidence at .text:0x401584; OtherAddressTaken is a placeholder only):
-    # 03 V3 CFG facts -> 02 V3 ABI inference -> FunctionTable -> 03 V3 CFG
-    # codegen. It writes only v3_compare_leaf.{h,cpp} under
-    # ${CMAKE_BINARY_DIR}/gen/v3_compare.
-    add_executable(age_engine_v3_real_compare_probe_gen
-        tools/v3_real_compare_probe_generator.cpp
-    )
-    target_link_libraries(age_engine_v3_real_compare_probe_gen PRIVATE age_engine_gen)
-    set_target_properties(age_engine_v3_real_compare_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    set(AGE_ENGINE_V3_COMPARE_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v3_compare")
-    set(AGE_ENGINE_V3_COMPARE_HEADER "${AGE_ENGINE_V3_COMPARE_GEN_DIR}/v3_compare_leaf.h")
-    set(AGE_ENGINE_V3_COMPARE_SOURCE "${AGE_ENGINE_V3_COMPARE_GEN_DIR}/v3_compare_leaf.cpp")
-    add_custom_command(
-        OUTPUT "${AGE_ENGINE_V3_COMPARE_HEADER}" "${AGE_ENGINE_V3_COMPARE_SOURCE}"
-        COMMAND $<TARGET_FILE:age_engine_v3_real_compare_probe_gen>
-                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V3_COMPARE_GEN_DIR}"
-        DEPENDS age_engine_v3_real_compare_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
-        COMMENT "Generating real-AGE V3 CFG compare probe header/source"
-        VERBATIM
-    )
-    add_custom_target(age_engine_v3_real_compare_probe_gen_files
-        DEPENDS "${AGE_ENGINE_V3_COMPARE_HEADER}" "${AGE_ENGINE_V3_COMPARE_SOURCE}"
-    )
-
-    # Host-compiled real-AGE V3 compare probe: compiles the generated source,
-    # initializes the 04 Arena, commits a real guest page, caches the arena
-    # base locally and passes it to the generated function, prepares arrays
-    # and calls lift_fn_1_00401000(base, a0, a1, a2). It links age_engine_core
-    # (Arena); it does not link age_engine_gen or Zydis.
-    add_executable(age_engine_v3_real_compare_probe
-        tests/v3_real_compare_probe.cpp
-        "${AGE_ENGINE_V3_COMPARE_HEADER}"
-        "${AGE_ENGINE_V3_COMPARE_SOURCE}"
-    )
-    add_dependencies(age_engine_v3_real_compare_probe age_engine_v3_real_compare_probe_gen_files)
-    target_include_directories(age_engine_v3_real_compare_probe PRIVATE
-        "${AGE_ENGINE_V3_COMPARE_GEN_DIR}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    )
-    target_link_libraries(age_engine_v3_real_compare_probe PRIVATE age_engine_core)
-    set_target_properties(age_engine_v3_real_compare_probe PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    # Probe-only real-AGE V2 flag straight-line generator. Targets the
-    # parent-selected real function EA 0x4D9AA0 (27-byte body; not Entry/Export,
-    # no direct call) through a probe-only root seed (module/owner 1,
-    # OtherAddressTaken backed by the address-taken evidence at
-    # .text:0x4D9B85 push 0x004D9AA0): 03 analyze_v2_flag_facts -> 02
-    # infer_v2_flag_abi_from_facts -> FunctionTable -> 03
-    # generate_v2_flag_function. It writes only v2_flag_compare_leaf.{h,cpp}
-    # under ${CMAKE_BINARY_DIR}/gen/v2_flag_compare. The generated host
-    # function is base-first mutable: std::uint8_t* base (host pointer, not a
-    # guest parameter), then two u32 stack parameters. Read-only 32-bit guest
-    # memory uses the header-only base-first mem helper; CF is materialized
-    # only for the sbb consumer; lea is arithmetic.
-    add_executable(age_engine_v2_real_flag_compare_probe_gen
-        tools/v2_real_flag_compare_probe_generator.cpp
-    )
-    target_link_libraries(age_engine_v2_real_flag_compare_probe_gen PRIVATE age_engine_gen)
-    set_target_properties(age_engine_v2_real_flag_compare_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    set(AGE_ENGINE_V2_FLAG_COMPARE_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_flag_compare")
-    set(AGE_ENGINE_V2_FLAG_COMPARE_HEADER "${AGE_ENGINE_V2_FLAG_COMPARE_GEN_DIR}/v2_flag_compare_leaf.h")
-    set(AGE_ENGINE_V2_FLAG_COMPARE_SOURCE "${AGE_ENGINE_V2_FLAG_COMPARE_GEN_DIR}/v2_flag_compare_leaf.cpp")
-    add_custom_command(
-        OUTPUT "${AGE_ENGINE_V2_FLAG_COMPARE_HEADER}" "${AGE_ENGINE_V2_FLAG_COMPARE_SOURCE}"
-        COMMAND $<TARGET_FILE:age_engine_v2_real_flag_compare_probe_gen>
-                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_FLAG_COMPARE_GEN_DIR}"
-        DEPENDS age_engine_v2_real_flag_compare_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
-        COMMENT "Generating real-AGE V2 flag straight-line leaf probe header/source"
-        VERBATIM
-    )
-    add_custom_target(age_engine_v2_real_flag_compare_probe_gen_files
-        DEPENDS "${AGE_ENGINE_V2_FLAG_COMPARE_HEADER}" "${AGE_ENGINE_V2_FLAG_COMPARE_SOURCE}"
-    )
-
-    # Host-compiled real-AGE V2 flag probe: compiles the generated source,
-    # initializes the 04 Arena, commits a real guest page, caches the arena
-    # base locally and passes it as the first host argument, prepares two-level
-    # pointer data and calls lift_fn_1_004d9aa0(base, a0, a1). It links
-    # age_engine_core (Arena) + header-only mem helper include path; it does
-    # not link age_engine_gen or Zydis.
-    add_executable(age_engine_v2_real_flag_compare_probe
-        tests/v2_real_flag_compare_probe.cpp
-        "${AGE_ENGINE_V2_FLAG_COMPARE_HEADER}"
-        "${AGE_ENGINE_V2_FLAG_COMPARE_SOURCE}"
-    )
-    add_dependencies(age_engine_v2_real_flag_compare_probe age_engine_v2_real_flag_compare_probe_gen_files)
-    target_include_directories(age_engine_v2_real_flag_compare_probe PRIVATE
-        "${AGE_ENGINE_V2_FLAG_COMPARE_GEN_DIR}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    )
-    target_link_libraries(age_engine_v2_real_flag_compare_probe PRIVATE age_engine_core)
-    set_target_properties(age_engine_v2_real_flag_compare_probe PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    # Probe-only real-AGE V2 I64 straight-line generator. Targets the
-    # parent-selected real function EA 0x4D7100 (actual body 135 = 0x87 bytes;
-    # parent text said ~0x86 = 134, but the ret is at 0x4D7186; not
-    # Entry/Export) through a probe-only root seed (module/owner 1,
-    # OtherAddressTaken is a PLACEHOLDER only, not an address-taken fact):
-    # 03 analyze_v2_i64_facts -> 02 infer_v2_i64_abi_from_facts ->
-    # FunctionTable -> 03 generate_v2_i64_function. It writes only
-    # v2_i64_leaf.{h,cpp} under ${CMAKE_BINARY_DIR}/gen/v2_i64. The generated
-    # host function is base-first and returns the guest EDX:EAX pair as host
-    # u64: u64 lift_fn_...(std::uint8_t* base, u32 a0). It also verifies
-    # the direct-caller bytes at .text:0x4D7674/0x4D767A/0x4D767D as
-    # return-value evidence (EAX and EDX are both stored by the caller).
-    add_executable(age_engine_v2_real_i64_probe_gen
-        tools/v2_real_i64_probe_generator.cpp
-    )
-    target_link_libraries(age_engine_v2_real_i64_probe_gen PRIVATE age_engine_gen)
-    set_target_properties(age_engine_v2_real_i64_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    set(AGE_ENGINE_V2_I64_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_i64")
-    set(AGE_ENGINE_V2_I64_HEADER "${AGE_ENGINE_V2_I64_GEN_DIR}/v2_i64_leaf.h")
-    set(AGE_ENGINE_V2_I64_SOURCE "${AGE_ENGINE_V2_I64_GEN_DIR}/v2_i64_leaf.cpp")
-    add_custom_command(
-        OUTPUT "${AGE_ENGINE_V2_I64_HEADER}" "${AGE_ENGINE_V2_I64_SOURCE}"
-        COMMAND $<TARGET_FILE:age_engine_v2_real_i64_probe_gen>
-                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_I64_GEN_DIR}"
-        DEPENDS age_engine_v2_real_i64_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
-        COMMENT "Generating real-AGE V2 I64 straight-line leaf probe header/source"
-        VERBATIM
-    )
-    add_custom_target(age_engine_v2_real_i64_probe_gen_files
-        DEPENDS "${AGE_ENGINE_V2_I64_HEADER}" "${AGE_ENGINE_V2_I64_SOURCE}"
-    )
-
-    # Host-compiled real-AGE V2 I64 probe: compiles the generated source,
-    # initializes the 04 Arena, commits a real guest page, caches the arena
-    # base locally and passes it as the first host argument, prepares two-level
-    # pointer data and calls lift_fn_1_004d7100(base, a0), asserting hand-
-    # computed EDX:EAX/I64 results. It links age_engine_core (Arena) + the
-    # header-only mem helper include path; it does not link age_engine_gen or
-    # Zydis.
-    add_executable(age_engine_v2_real_i64_probe
-        tests/v2_real_i64_probe.cpp
-        "${AGE_ENGINE_V2_I64_HEADER}"
-        "${AGE_ENGINE_V2_I64_SOURCE}"
-    )
-    add_dependencies(age_engine_v2_real_i64_probe age_engine_v2_real_i64_probe_gen_files)
-    target_include_directories(age_engine_v2_real_i64_probe PRIVATE
-        "${AGE_ENGINE_V2_I64_GEN_DIR}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    )
-    target_link_libraries(age_engine_v2_real_i64_probe PRIVATE age_engine_core)
-    set_target_properties(age_engine_v2_real_i64_probe PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    # Probe-only real-AGE V2 memory+shift straight-line generator. Targets the
-    # parent-selected real function EA 0x4D7190 (41-byte body; not Entry/Export)
-    # through a probe-only root seed (module/owner 1, OtherAddressTaken is a
-    # PLACEHOLDER only, not an address-taken fact). The direct call at
-    # .text:0x4D7680 is seed/identity evidence only: 03
-    # analyze_v2_shift_facts -> 02 infer_v2_shift_abi_from_facts ->
-    # FunctionTable -> 03 generate_v2_shift_function. It writes only
-    # v2_shift_leaf.{h,cpp} under ${CMAKE_BINARY_DIR}/gen/v2_shift. The
-    # generated host function is base-first and returns I32/EAX:
-    # u32 lift_fn_...(std::uint8_t* base, u32 a0). shl r32,imm8 uses the
-    # x86 count mask; flags are facts only; read-only 32/8-bit guest memory
-    # uses the header-only base-first mem helper.
-    add_executable(age_engine_v2_real_shift_probe_gen
-        tools/v2_real_shift_probe_generator.cpp
-    )
-    target_link_libraries(age_engine_v2_real_shift_probe_gen PRIVATE age_engine_gen)
-    set_target_properties(age_engine_v2_real_shift_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    set(AGE_ENGINE_V2_SHIFT_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_shift")
-    set(AGE_ENGINE_V2_SHIFT_HEADER "${AGE_ENGINE_V2_SHIFT_GEN_DIR}/v2_shift_leaf.h")
-    set(AGE_ENGINE_V2_SHIFT_SOURCE "${AGE_ENGINE_V2_SHIFT_GEN_DIR}/v2_shift_leaf.cpp")
-    add_custom_command(
-        OUTPUT "${AGE_ENGINE_V2_SHIFT_HEADER}" "${AGE_ENGINE_V2_SHIFT_SOURCE}"
-        COMMAND $<TARGET_FILE:age_engine_v2_real_shift_probe_gen>
-                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_SHIFT_GEN_DIR}"
-        DEPENDS age_engine_v2_real_shift_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
-        COMMENT "Generating real-AGE V2 memory+shift straight-line leaf probe header/source"
-        VERBATIM
-    )
-    add_custom_target(age_engine_v2_real_shift_probe_gen_files
-        DEPENDS "${AGE_ENGINE_V2_SHIFT_HEADER}" "${AGE_ENGINE_V2_SHIFT_SOURCE}"
-    )
-
-    # Host-compiled real-AGE V2 memory+shift probe: compiles the generated
-    # source, initializes the 04 Arena, commits a real guest page, caches the
-    # arena base locally and passes it as the first host argument, prepares
-    # two-level pointer data and calls lift_fn_1_004d7190(base, a0), asserting
-    # hand-computed I32/EAX results. It links age_engine_core (Arena) + the
-    # header-only mem helper include path; it does not link age_engine_gen or
-    # Zydis.
-    add_executable(age_engine_v2_real_shift_probe
-        tests/v2_real_shift_probe.cpp
-        "${AGE_ENGINE_V2_SHIFT_HEADER}"
-        "${AGE_ENGINE_V2_SHIFT_SOURCE}"
-    )
-    add_dependencies(age_engine_v2_real_shift_probe age_engine_v2_real_shift_probe_gen_files)
-    target_include_directories(age_engine_v2_real_shift_probe PRIVATE
-        "${AGE_ENGINE_V2_SHIFT_GEN_DIR}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    )
-    target_link_libraries(age_engine_v2_real_shift_probe PRIVATE age_engine_core)
-    set_target_properties(age_engine_v2_real_shift_probe PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    # Probe-only real-AGE V2 FP leaf generator (module 09 first probe slice).
-    # Targets the parent-selected real function EA 0x4D9E30 (24-byte body,
-    # range [0x4D9E30,0x4D9E48), ret at 0x4D9E47; not Entry/Export) through a
-    # probe-only root seed (module/owner 1, OtherAddressTaken is a PLACEHOLDER
-    # only, not an address-taken fact). The real bytes contain `and eax,
-    # 0xBF800000` (25 00 00 80 BF), not the `.c` misprint 0x80000000, and
-    # `fld dword [ebp+8]`; the direct calls at .text:0x4DD56D/0x4DD937 are
-    # seed/identity evidence only. The pipeline is 03 analyze_v2_fp_facts ->
-    # 02 infer_v2_fp_abi_from_facts -> FunctionTable -> 03
-    # generate_v2_fp_function; it writes only v2_fp_leaf.{h,cpp} under
-    # ${CMAKE_BINARY_DIR}/gen/v2_fp. The generated host function is base-first
-    # and returns host double: double lift_fn_...(std::uint8_t* base,
-    # u32 a0); guest ST0 is mapped to host double, the arg-slot write is a
-    # local, and no guest memory/helper/fenv/07 fault bridge is used.
-    add_executable(age_engine_v2_real_fp_probe_gen
-        tools/v2_real_fp_probe_generator.cpp
-    )
-    target_link_libraries(age_engine_v2_real_fp_probe_gen PRIVATE age_engine_gen)
-    set_target_properties(age_engine_v2_real_fp_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    set(AGE_ENGINE_V2_FP_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_fp")
-    set(AGE_ENGINE_V2_FP_HEADER "${AGE_ENGINE_V2_FP_GEN_DIR}/v2_fp_leaf.h")
-    set(AGE_ENGINE_V2_FP_SOURCE "${AGE_ENGINE_V2_FP_GEN_DIR}/v2_fp_leaf.cpp")
-    add_custom_command(
-        OUTPUT "${AGE_ENGINE_V2_FP_HEADER}" "${AGE_ENGINE_V2_FP_SOURCE}"
-        COMMAND $<TARGET_FILE:age_engine_v2_real_fp_probe_gen>
-                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_FP_GEN_DIR}"
-        DEPENDS age_engine_v2_real_fp_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
-        COMMENT "Generating real-AGE V2 FP leaf probe header/source"
-        VERBATIM
-    )
-    add_custom_target(age_engine_v2_real_fp_probe_gen_files
-        DEPENDS "${AGE_ENGINE_V2_FP_HEADER}" "${AGE_ENGINE_V2_FP_SOURCE}"
-    )
-
-    # Host-compiled real-AGE V2 FP probe: compiles the generated source and
-    # calls lift_fn_1_004d9e30(nullptr, a0), asserting hand-computed host
-    # double results. The target reads no guest memory; links only
-    # age_engine_contracts plus the generated source and its include dir. It
-    # does not link age_engine_gen, Zydis, or age_engine_core.
-    add_executable(age_engine_v2_real_fp_probe
-        tests/v2_real_fp_probe.cpp
-        "${AGE_ENGINE_V2_FP_HEADER}"
-        "${AGE_ENGINE_V2_FP_SOURCE}"
-    )
-    add_dependencies(age_engine_v2_real_fp_probe age_engine_v2_real_fp_probe_gen_files)
-    target_include_directories(age_engine_v2_real_fp_probe PRIVATE
-        "${AGE_ENGINE_V2_FP_GEN_DIR}"
-    )
-    target_link_libraries(age_engine_v2_real_fp_probe PRIVATE age_engine_contracts)
-    set_target_properties(age_engine_v2_real_fp_probe PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    # Probe-only real-AGE V2 write/zeroing leaf generator. Targets the
-    # parent-selected real function EA 0x4D88B0 (21-byte body; not Entry/
-    # Export, no address-taken evidence) through a probe-only root seed
-    # (module/owner 1, OtherAddressTaken is a PLACEHOLDER only): the direct
-    # calls at .text:0x48CA3D and .text:0x48D09A are seed/identity evidence
-    # only. Pipeline: 03 analyze_v2_write_facts -> 02
-    # infer_v2_write_abi_from_facts -> FunctionTable -> 03
-    # generate_v2_write_function. It writes only v2_write_leaf.{h,cpp} under
-    # ${CMAKE_BINARY_DIR}/gen/v2_write. The generated host function is
-    # base-first with a mutable base: u32 lift_fn_...(std::uint8_t* base, u32
-    # a0); it zeroes 16 bytes at a0 through age::engine::mem::wr32 and returns
-    # EAX=0. It does not link the generator/decoder into the host probe.
-    add_executable(age_engine_v2_real_write_probe_gen
-        tools/v2_real_write_probe_generator.cpp
-    )
-    target_link_libraries(age_engine_v2_real_write_probe_gen PRIVATE age_engine_gen)
-    set_target_properties(age_engine_v2_real_write_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    set(AGE_ENGINE_V2_WRITE_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_write")
-    set(AGE_ENGINE_V2_WRITE_HEADER "${AGE_ENGINE_V2_WRITE_GEN_DIR}/v2_write_leaf.h")
-    set(AGE_ENGINE_V2_WRITE_SOURCE "${AGE_ENGINE_V2_WRITE_GEN_DIR}/v2_write_leaf.cpp")
-    add_custom_command(
-        OUTPUT "${AGE_ENGINE_V2_WRITE_HEADER}" "${AGE_ENGINE_V2_WRITE_SOURCE}"
-        COMMAND $<TARGET_FILE:age_engine_v2_real_write_probe_gen>
-                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_WRITE_GEN_DIR}"
-        DEPENDS age_engine_v2_real_write_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
-        COMMENT "Generating real-AGE V2 write/zeroing leaf probe header/source"
-        VERBATIM
-    )
-    add_custom_target(age_engine_v2_real_write_probe_gen_files
-        DEPENDS "${AGE_ENGINE_V2_WRITE_HEADER}" "${AGE_ENGINE_V2_WRITE_SOURCE}"
-    )
-
-    # Host-compiled real-AGE V2 write probe: compiles the generated source,
-    # initializes the 04 Arena, commits a real guest page, caches the mutable
-    # arena base locally, pre-fills guest memory with non-zero patterns and
-    # calls lift_fn_1_004d88b0(base, a0) for two groups (interior and
-    # page-end boundary), asserting return 0 and the 16 zeroed bytes. It links
-    # age_engine_core (Arena) + the header-only mem helper include; it does
-    # not link age_engine_gen or Zydis.
-    add_executable(age_engine_v2_real_write_probe
-        tests/v2_real_write_probe.cpp
-        "${AGE_ENGINE_V2_WRITE_HEADER}"
-        "${AGE_ENGINE_V2_WRITE_SOURCE}"
-    )
-    add_dependencies(age_engine_v2_real_write_probe age_engine_v2_real_write_probe_gen_files)
-    target_include_directories(age_engine_v2_real_write_probe PRIVATE
-        "${AGE_ENGINE_V2_WRITE_GEN_DIR}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    )
-    target_link_libraries(age_engine_v2_real_write_probe PRIVATE age_engine_core)
-    set_target_properties(age_engine_v2_real_write_probe PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    # Probe-only real-AGE V2 write/read (stdcall copy) leaf generator. Targets
-    # the parent-selected real function EA 0x4D1820 (20-byte body; retn 8 at
-    # 0x4D1831; not Entry/Export) through a probe-only root seed (module/owner
-    # 1). The target has verified data address-taken evidence .data:0x52F318
-    # (RVA 0x12F318) = dd offset 0x4D1820; OtherAddressTaken is still only a
-    # probe-only seed, not a final root classification or product discovery.
-    # Pipeline: 03 analyze_v2_write_read_facts -> 02
-    # infer_v2_write_read_abi_from_facts -> FunctionTable -> 03
-    # generate_v2_write_read_function. It writes only
-    # v2_stdcall_leaf.{h,cpp} under ${CMAKE_BINARY_DIR}/gen/v2_stdcall. The
-    # generated host function is base-first with a mutable base and two guest
-    # args: u32 lift_fn_...(std::uint8_t* base, u32 a0, u32 a1); it reads
-    # *(u32*)(a0+0x0C) through age::engine::mem::rd32, writes it through
-    # age::engine::mem::wr32 to a1, and returns EAX=0. The inferred ABI has
-    # CleanupOwner::Callee / ret_imm_bytes 8 (stdcall) as guest ABI/function
-    # table metadata only; no guest stack operation is generated (no 05 stack).
-    add_executable(age_engine_v2_real_stdcall_probe_gen
-        tools/v2_real_stdcall_probe_generator.cpp
-    )
-    target_link_libraries(age_engine_v2_real_stdcall_probe_gen PRIVATE age_engine_gen)
-    set_target_properties(age_engine_v2_real_stdcall_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    set(AGE_ENGINE_V2_STDCALL_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_stdcall")
-    set(AGE_ENGINE_V2_STDCALL_HEADER "${AGE_ENGINE_V2_STDCALL_GEN_DIR}/v2_stdcall_leaf.h")
-    set(AGE_ENGINE_V2_STDCALL_SOURCE "${AGE_ENGINE_V2_STDCALL_GEN_DIR}/v2_stdcall_leaf.cpp")
-    add_custom_command(
-        OUTPUT "${AGE_ENGINE_V2_STDCALL_HEADER}" "${AGE_ENGINE_V2_STDCALL_SOURCE}"
-        COMMAND $<TARGET_FILE:age_engine_v2_real_stdcall_probe_gen>
-                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_STDCALL_GEN_DIR}"
-        DEPENDS age_engine_v2_real_stdcall_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
-        COMMENT "Generating real-AGE V2 write-read stdcall copy leaf probe header/source"
-        VERBATIM
-    )
-    add_custom_target(age_engine_v2_real_stdcall_probe_gen_files
-        DEPENDS "${AGE_ENGINE_V2_STDCALL_HEADER}" "${AGE_ENGINE_V2_STDCALL_SOURCE}"
-    )
-
-    # Host-compiled real-AGE V2 write/read (stdcall copy) probe: compiles the
-    # generated source, initializes the 04 Arena, commits a real guest page,
-    # caches the mutable arena base locally, prepares a0+0x0C source values and
-    # a1 destinations, and calls lift_fn_1_004d1820(base, a0, a1) for two
-    # groups (0x11223344 interior, 0xFFFFFFFF with a0+0x0C at the page end),
-    # asserting return 0 and the destination u32. It links age_engine_core
-    # (Arena) + the header-only mem helper include; it does not link
-    # age_engine_gen or Zydis.
-    add_executable(age_engine_v2_real_stdcall_probe
-        tests/v2_real_stdcall_probe.cpp
-        "${AGE_ENGINE_V2_STDCALL_HEADER}"
-        "${AGE_ENGINE_V2_STDCALL_SOURCE}"
-    )
-    add_dependencies(age_engine_v2_real_stdcall_probe age_engine_v2_real_stdcall_probe_gen_files)
-    target_include_directories(age_engine_v2_real_stdcall_probe PRIVATE
-        "${AGE_ENGINE_V2_STDCALL_GEN_DIR}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    )
-    target_link_libraries(age_engine_v2_real_stdcall_probe PRIVATE age_engine_core)
-    set_target_properties(age_engine_v2_real_stdcall_probe PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    # Probe-only real-AGE V2 thiscall straight-line leaf generator. Targets
-    # the parent-selected real function EA 0x4D49E0 (25-byte body; retn 8 at
-    # 0x4D49F6; not Entry/Export) through a probe-only root seed (module/owner
-    # 1, OtherAddressTaken placeholder). The target has verified direct call
-    # evidence .text:0x4D5061 and .text:0x4D518A (E8 rel32 -> 0x4D49E0); this
-    # is seed/identity evidence only, not a final root classification or
-    # product discovery. Pipeline: 03 analyze_v2_this_facts -> 02
-    # infer_v2_this_abi_from_facts -> FunctionTable -> 03
-    # generate_v2_this_function. It writes only v2_thiscall_leaf.{h,cpp} under
-    # ${CMAKE_BINARY_DIR}/gen/v2_thiscall. The generated host function is
-    # base-first with a mutable base, the guest ECX this pointer as the next
-    # host parameter, and two guest stack args: u32
-    # lift_fn_...(std::uint8_t* base, u32 this_ptr, u32 a0, u32 a1); it writes
-    # a0/a1 to this+0x150/this+0x154 through age::engine::mem::wr32 and returns
-    # EAX=a0. The inferred ABI has this_loc=Register ECX (this_unused=false),
-    # CleanupOwner::Callee / ret_imm_bytes 8 (thiscall) as guest ABI/function-
-    # table metadata only; no guest stack operation is generated (no 05 stack).
-    add_executable(age_engine_v2_real_thiscall_probe_gen
-        tools/v2_real_thiscall_probe_generator.cpp
-    )
-    target_link_libraries(age_engine_v2_real_thiscall_probe_gen PRIVATE age_engine_gen)
-    set_target_properties(age_engine_v2_real_thiscall_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    set(AGE_ENGINE_V2_THISCALL_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_thiscall")
-    set(AGE_ENGINE_V2_THISCALL_HEADER "${AGE_ENGINE_V2_THISCALL_GEN_DIR}/v2_thiscall_leaf.h")
-    set(AGE_ENGINE_V2_THISCALL_SOURCE "${AGE_ENGINE_V2_THISCALL_GEN_DIR}/v2_thiscall_leaf.cpp")
-    add_custom_command(
-        OUTPUT "${AGE_ENGINE_V2_THISCALL_HEADER}" "${AGE_ENGINE_V2_THISCALL_SOURCE}"
-        COMMAND $<TARGET_FILE:age_engine_v2_real_thiscall_probe_gen>
-                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_THISCALL_GEN_DIR}"
-        DEPENDS age_engine_v2_real_thiscall_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
-        COMMENT "Generating real-AGE V2 thiscall setter leaf probe header/source"
-        VERBATIM
-    )
-    add_custom_target(age_engine_v2_real_thiscall_probe_gen_files
-        DEPENDS "${AGE_ENGINE_V2_THISCALL_HEADER}" "${AGE_ENGINE_V2_THISCALL_SOURCE}"
-    )
-
-    # Host-compiled real-AGE V2 thiscall probe: compiles the generated source,
-    # initializes the 04 Arena, commits a real guest page, caches the mutable
-    # arena base locally, prepares a guest this object, and calls
-    # lift_fn_1_004d49e0(base, this_ptr, a0, a1) for two groups (0x11223344 /
-    # 0x55667788 interior, 0xFFFFFFFF / 0x80000000 with this+0x154 at the page
-    # end), asserting the fields and return a0. It links age_engine_core
-    # (Arena) + the header-only mem helper include; it does not link
-    # age_engine_gen or Zydis.
-    add_executable(age_engine_v2_real_thiscall_probe
-        tests/v2_real_thiscall_probe.cpp
-        "${AGE_ENGINE_V2_THISCALL_HEADER}"
-        "${AGE_ENGINE_V2_THISCALL_SOURCE}"
-    )
-    add_dependencies(age_engine_v2_real_thiscall_probe age_engine_v2_real_thiscall_probe_gen_files)
-    target_include_directories(age_engine_v2_real_thiscall_probe PRIVATE
-        "${AGE_ENGINE_V2_THISCALL_GEN_DIR}"
-        "${CMAKE_CURRENT_SOURCE_DIR}/src"
-    )
-    target_link_libraries(age_engine_v2_real_thiscall_probe PRIVATE age_engine_core)
-    set_target_properties(age_engine_v2_real_thiscall_probe PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    # Probe-only real-AGE V2 fastcall frameless CFG leaf generator. Targets
-    # the parent-selected real function EA 0x4E2FD0 (18-byte body; plain ret at
-    # 0x4E2FE1; not Entry/Export) through a probe-only root seed (module/owner
-    # 1, OtherAddressTaken placeholder). Direct call evidence .text:0x4E3092
-    # and .text:0x4E3184 (E8 rel32 -> 0x4E2FD0) is seed/identity evidence
-    # only, not a final root classification or product discovery. Pipeline:
-    # 03 analyze_v2_fastcall_facts -> 02 infer_v2_fastcall_abi_from_facts ->
-    # FunctionTable -> 03 generate_v2_fastcall_function. It writes only
-    # v2_fastcall_leaf.{h,cpp} under ${CMAKE_BINARY_DIR}/gen/v2_fastcall. The
-    # inferred ABI is one I32 ECX fastcall register parameter (is_this=false,
-    # this_unused=true, no this_loc), Caller/0, I32/EAX; the target is
-    # frameless (no EBP frame/stack) with a popcount loop and ZF flags.
-    add_executable(age_engine_v2_real_fastcall_probe_gen
-        tools/v2_real_fastcall_probe_generator.cpp
-    )
-    target_link_libraries(age_engine_v2_real_fastcall_probe_gen PRIVATE age_engine_gen)
-    set_target_properties(age_engine_v2_real_fastcall_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    set(AGE_ENGINE_V2_FASTCALL_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_fastcall")
-    set(AGE_ENGINE_V2_FASTCALL_HEADER "${AGE_ENGINE_V2_FASTCALL_GEN_DIR}/v2_fastcall_leaf.h")
-    set(AGE_ENGINE_V2_FASTCALL_SOURCE "${AGE_ENGINE_V2_FASTCALL_GEN_DIR}/v2_fastcall_leaf.cpp")
-    add_custom_command(
-        OUTPUT "${AGE_ENGINE_V2_FASTCALL_HEADER}" "${AGE_ENGINE_V2_FASTCALL_SOURCE}"
-        COMMAND $<TARGET_FILE:age_engine_v2_real_fastcall_probe_gen>
-                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_FASTCALL_GEN_DIR}"
-        DEPENDS age_engine_v2_real_fastcall_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
-        COMMENT "Generating real-AGE V2 fastcall frameless CFG leaf probe header/source"
-        VERBATIM
-    )
-    add_custom_target(age_engine_v2_real_fastcall_probe_gen_files
-        DEPENDS "${AGE_ENGINE_V2_FASTCALL_HEADER}" "${AGE_ENGINE_V2_FASTCALL_SOURCE}"
-    )
-
-    # Host-compiled real-AGE V2 fastcall probe: compiles the generated source
-    # and calls lift_fn_1_004e2fd0(nullptr, a0) (no memory target; base is
-    # unused) for hand-computed popcount values. It links only
-    # age_engine_contracts plus the generated source and its include dir; it
-    # does not link age_engine_gen, Zydis, or age_engine_core.
-    add_executable(age_engine_v2_real_fastcall_probe
-        tests/v2_real_fastcall_probe.cpp
-        "${AGE_ENGINE_V2_FASTCALL_HEADER}"
-        "${AGE_ENGINE_V2_FASTCALL_SOURCE}"
-    )
-    add_dependencies(age_engine_v2_real_fastcall_probe age_engine_v2_real_fastcall_probe_gen_files)
-    target_include_directories(age_engine_v2_real_fastcall_probe PRIVATE
-        "${AGE_ENGINE_V2_FASTCALL_GEN_DIR}"
-    )
-    target_link_libraries(age_engine_v2_real_fastcall_probe PRIVATE age_engine_contracts)
-    set_target_properties(age_engine_v2_real_fastcall_probe PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    # Probe-only real-AGE V2 bit-length frameless CFG leaf generator. Targets
-    # the parent-selected real function EA 0x4E4810 (12-byte body; plain ret at
-    # 0x4E481B; not Entry/Export) through a probe-only root seed (module/owner
-    # 1, OtherAddressTaken placeholder). Direct call evidence .text:0x4E3054,
-    # 0x4E3287, 0x4E5E24, 0x4E5E47, 0x4E623E and 0x4E6256 (E8 rel32 ->
-    # 0x4E4810) is seed/identity evidence only, not a final root classification
-    # or product discovery. Pipeline: 03 analyze_v2_fastcall_facts -> 02
-    # infer_v2_fastcall_abi_from_facts -> FunctionTable -> 03
-    # generate_v2_fastcall_function. It writes only v2_bitlength_leaf.{h,cpp}
-    # under ${CMAKE_BINARY_DIR}/gen/v2_bitlength. It reuses the single-ECX
-    # frameless CFG scope and adds `inc r32` (u32 + 1; INC writes ZF but leaves
-    # CF unchanged). The inferred ABI is one I32 ECX fastcall register
-    # parameter (is_this=false, this_unused=false, no this_loc), Caller/0,
-    # I32/EAX, writes EAX+ECX.
-    add_executable(age_engine_v2_real_bitlength_probe_gen
-        tools/v2_real_bitlength_probe_generator.cpp
-    )
-    target_link_libraries(age_engine_v2_real_bitlength_probe_gen PRIVATE age_engine_gen)
-    set_target_properties(age_engine_v2_real_bitlength_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    set(AGE_ENGINE_V2_BITLENGTH_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v2_bitlength")
-    set(AGE_ENGINE_V2_BITLENGTH_HEADER "${AGE_ENGINE_V2_BITLENGTH_GEN_DIR}/v2_bitlength_leaf.h")
-    set(AGE_ENGINE_V2_BITLENGTH_SOURCE "${AGE_ENGINE_V2_BITLENGTH_GEN_DIR}/v2_bitlength_leaf.cpp")
-    add_custom_command(
-        OUTPUT "${AGE_ENGINE_V2_BITLENGTH_HEADER}" "${AGE_ENGINE_V2_BITLENGTH_SOURCE}"
-        COMMAND $<TARGET_FILE:age_engine_v2_real_bitlength_probe_gen>
-                "${AGE_ENGINE_REAL_AGE_PATH}" "${AGE_ENGINE_V2_BITLENGTH_GEN_DIR}"
-        DEPENDS age_engine_v2_real_bitlength_probe_gen "${AGE_ENGINE_REAL_AGE_PATH}"
-        COMMENT "Generating real-AGE V2 bit-length frameless CFG leaf probe header/source"
-        VERBATIM
-    )
-    add_custom_target(age_engine_v2_real_bitlength_probe_gen_files
-        DEPENDS "${AGE_ENGINE_V2_BITLENGTH_HEADER}" "${AGE_ENGINE_V2_BITLENGTH_SOURCE}"
-    )
-
-    # Host-compiled real-AGE V2 bit-length probe: compiles the generated source
-    # and calls lift_fn_1_004e4810(nullptr, a0) (no memory target; base is
-    # unused) for hand-computed bit-length values. It links only
-    # age_engine_contracts plus the generated source and its include dir; it
-    # does not link age_engine_gen, Zydis, or age_engine_core.
-    add_executable(age_engine_v2_real_bitlength_probe
-        tests/v2_real_bitlength_probe.cpp
-        "${AGE_ENGINE_V2_BITLENGTH_HEADER}"
-        "${AGE_ENGINE_V2_BITLENGTH_SOURCE}"
-    )
-    add_dependencies(age_engine_v2_real_bitlength_probe age_engine_v2_real_bitlength_probe_gen_files)
-    target_include_directories(age_engine_v2_real_bitlength_probe PRIVATE
-        "${AGE_ENGINE_V2_BITLENGTH_GEN_DIR}"
-    )
-    target_link_libraries(age_engine_v2_real_bitlength_probe PRIVATE age_engine_contracts)
-    set_target_properties(age_engine_v2_real_bitlength_probe PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-
-    # P5 real-AGE thiscall string-search generator tool: targets the
-    # parent-selected real function EA 0x476970 (not Entry/Export; thunk
-    # 0x4769F0 is seed evidence only). The pipeline uses the shared P5
-    # body/ABI layer: analyze_function -> AbiEvidence +
-    # make_shared_cfg_abi_policy -> infer_guest_abi -> FunctionTable ->
-    # lower_guest_abi -> CfgEmitter. The probe target and its generated
-    # header/source custom command were retired in R4a (known R2 S2a/S2b
-    # facts_shape regression on entry_live_in; see the R4a report/ledger).
-    # This generator tool target is retained only until R4b deletes it.
-    add_executable(age_engine_v5_real_thiscall_search_probe_gen
-        tools/v5_real_thiscall_search_probe_generator.cpp
-    )
-    target_link_libraries(age_engine_v5_real_thiscall_search_probe_gen PRIVATE age_engine_gen)
-    set_target_properties(age_engine_v5_real_thiscall_search_probe_gen PROPERTIES
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-    )
-endif()
-
-set(AGE_ENGINE_V1_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v1")
-set(AGE_ENGINE_V1_HEADER "${AGE_ENGINE_V1_GEN_DIR}/v1_leaf.h")
-set(AGE_ENGINE_V1_SOURCE "${AGE_ENGINE_V1_GEN_DIR}/v1_leaf.cpp")
-add_custom_command(
-    OUTPUT "${AGE_ENGINE_V1_HEADER}" "${AGE_ENGINE_V1_SOURCE}"
-    COMMAND $<TARGET_FILE:age_engine_v1_probe_gen> "${AGE_ENGINE_V1_GEN_DIR}"
-    DEPENDS age_engine_v1_probe_gen
-    COMMENT "Generating V1 leaf probe header/source"
-    VERBATIM
-)
-add_custom_target(age_engine_v1_probe_gen_files
-    DEPENDS "${AGE_ENGINE_V1_HEADER}" "${AGE_ENGINE_V1_SOURCE}"
-)
-
-# Host-compiled V1 probe: compiles the generated source and calls the
-# generated function. Links only age_engine_contracts (include path); it does
-# not link age_engine_gen, Zydis, or age_engine_core.
-add_executable(age_engine_v1_leaf_probe
-    tests/v1_leaf_probe.cpp
-    "${AGE_ENGINE_V1_HEADER}"
-    "${AGE_ENGINE_V1_SOURCE}"
-)
-add_dependencies(age_engine_v1_leaf_probe age_engine_v1_probe_gen_files)
-target_include_directories(age_engine_v1_leaf_probe PRIVATE
-    "${AGE_ENGINE_V1_GEN_DIR}"
-)
-target_link_libraries(age_engine_v1_leaf_probe PRIVATE age_engine_contracts)
-set_target_properties(age_engine_v1_leaf_probe PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-
 # Module 05 R0 probe: run_on_guest_stack + win64 HostStackSwitch. Runs the
-# tracked hand-written fixture (lift_fn_65535_70001000, formerly the V1
-# generated leaf) as a typed host thunk on the 05 arena stack. Links
-# age_engine_core + the tracked fixture source only; does not link
-# age_engine_gen/Zydis, does not depend on V1 generated files, and reads no
-# real AGE asset. Not a WinMain/entry/startup implementation.
+# tracked hand-written fixture (lift_fn_65535_70001000) as a typed host thunk
+# on the 05 arena stack. Links age_engine_core + the tracked fixture source
+# only; does not link age_engine_gen/Zydis, depends on no generated files, and
+# reads no real AGE asset. Not a WinMain/entry/startup implementation.
 add_executable(age_engine_run_on_guest_stack_probe
     tests/run_on_guest_stack_probe.cpp
     tests/run_on_guest_stack_fixture.cpp
@@ -1766,41 +873,11 @@ set_target_properties(age_engine_frame_plan_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
-# Module 12 synthetic V3 CFG SAR-ZF probe pipeline (design 03 V3 closed
-# scope). SYNTHETIC fixture; not AGE.EXE; unrelated to any real AGE function;
-# no real AGE bytes/pin/function discovery. Build-time generator: in-memory
-# fixture bytes -> 03 analyze_v3_cfg_facts -> 02 infer_v3_cfg_abi_from_facts
-# -> FunctionTable -> 03 generate_v3_cfg_function. It writes only
-# v3_sar_leaf.{h,cpp} under ${CMAKE_BINARY_DIR}/gen/v3_sar.
-add_executable(age_engine_v3_cfg_sar_probe_gen
-    tools/v3_cfg_sar_probe_generator.cpp
-)
-target_link_libraries(age_engine_v3_cfg_sar_probe_gen PRIVATE age_engine_gen)
-set_target_properties(age_engine_v3_cfg_sar_probe_gen PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-
-set(AGE_ENGINE_V3_SAR_GEN_DIR "${CMAKE_BINARY_DIR}/gen/v3_sar")
-set(AGE_ENGINE_V3_SAR_HEADER "${AGE_ENGINE_V3_SAR_GEN_DIR}/v3_sar_leaf.h")
-set(AGE_ENGINE_V3_SAR_SOURCE "${AGE_ENGINE_V3_SAR_GEN_DIR}/v3_sar_leaf.cpp")
-add_custom_command(
-    OUTPUT "${AGE_ENGINE_V3_SAR_HEADER}" "${AGE_ENGINE_V3_SAR_SOURCE}"
-    COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe_gen> "${AGE_ENGINE_V3_SAR_GEN_DIR}"
-    DEPENDS age_engine_v3_cfg_sar_probe_gen
-    COMMENT "Generating synthetic V3 CFG SAR-ZF probe header/source"
-    VERBATIM
-)
-add_custom_target(age_engine_v3_cfg_sar_probe_gen_files
-    DEPENDS "${AGE_ENGINE_V3_SAR_HEADER}" "${AGE_ENGINE_V3_SAR_SOURCE}"
-)
-
 # Host-compiled synthetic V3 SAR-ZF probe (R4a-2b2): the 36-byte fixture is
 # analyzed/emitted in-process through the unified analyze_function + generic
 # ABI inference + CfgEmitter (source-shape checks), and its runtime semantics
 # are exercised through the tracked hand-written fixture
-# tests/v3_cfg_sar_fixture.{h,cpp}. It no longer depends on the old
-# age_engine_v3_cfg_sar_probe_gen_files generated source; the old generator
-# tool/target stay in CMake until R4b deletes them.
+# tests/v3_cfg_sar_fixture.{h,cpp}. It does not depend on any generated source.
 add_executable(age_engine_v3_cfg_sar_probe
     tests/v3_cfg_sar_probe.cpp
     tests/v3_cfg_sar_fixture.cpp
@@ -1909,13 +986,10 @@ add_test(NAME age-engine-02-entry-ownership-table COMMAND $<TARGET_FILE:age_engi
 add_test(NAME age-engine-02-product-binding COMMAND $<TARGET_FILE:age_engine_02_product_binding_probe>)
 add_test(NAME age-engine-02-stack-arg-holes COMMAND $<TARGET_FILE:age_engine_02_stack_arg_holes_probe>)
 add_test(NAME age-engine-codegen-decode COMMAND $<TARGET_FILE:age_engine_codegen_probe>)
-add_test(NAME age-engine-codegen-facts COMMAND $<TARGET_FILE:age_engine_codegen_facts_probe>)
-add_test(NAME age-engine-leaf-codegen COMMAND $<TARGET_FILE:age_engine_leaf_codegen_probe>)
 add_test(NAME age-engine-v5-shift-undefined-flags
          COMMAND $<TARGET_FILE:age_engine_v5_shared_semantics_probe> shift)
 add_test(NAME age-engine-v5-subesp-undefined-flags
          COMMAND $<TARGET_FILE:age_engine_v5_shared_semantics_probe> subesp)
-add_test(NAME age-engine-v3-cfg-facts COMMAND $<TARGET_FILE:age_engine_v3_cfg_facts_probe>)
 add_test(NAME age-engine-v3-cfg-codegen COMMAND $<TARGET_FILE:age_engine_v3_cfg_codegen_probe>)
 add_test(NAME age-engine-03-direct-call-facts COMMAND $<TARGET_FILE:age_engine_03_direct_call_facts_probe>)
 add_test(NAME age-engine-03-direct-call-codegen COMMAND $<TARGET_FILE:age_engine_03_direct_call_codegen_probe>)
@@ -1943,7 +1017,6 @@ add_test(NAME age-engine-03-generate-function-contract COMMAND $<TARGET_FILE:age
 # Module 03 R2 S2a unified analyzer (synthetic pure tier).
 add_test(NAME age-engine-03-unified-analyzer COMMAND $<TARGET_FILE:age_engine_03_unified_analyzer_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
-add_test(NAME age-engine-v1-leaf COMMAND $<TARGET_FILE:age_engine_v1_leaf_probe>)
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
 # hand-built manifests (unconditional pure tier).
 add_test(NAME age-engine-06-eh-plans COMMAND $<TARGET_FILE:age_engine_06_eh_plans_probe>)
@@ -1957,23 +1030,9 @@ add_test(NAME age-engine-06-eh-emit-plan COMMAND $<TARGET_FILE:age_engine_06_eh_
 # wrappers: synthetic Arena/05 ctx/fixed TimeService only (pure tier).
 add_test(NAME age-engine-10-shim-catalog COMMAND $<TARGET_FILE:age_engine_10_shim_catalog_probe>)
 add_test(NAME age-engine-10-kernel32-startup COMMAND $<TARGET_FILE:age_engine_10_kernel32_startup_probe>)
-# Probe-only real-AGE V1 leaf probe. Registered only when the real AGE asset
-# exists at configure time (asset-gated; missing asset registers no test).
+# Asset-gated real-AGE probes (registered only when the real AGE asset exists
+# at configure time; a missing asset registers no test).
 if(AGE_ENGINE_REAL_AGE_PRESENT)
-    add_test(NAME age-engine-v1-real-leaf COMMAND $<TARGET_FILE:age_engine_v1_real_leaf_probe>)
-    add_test(NAME age-engine-v2-real-leaf COMMAND $<TARGET_FILE:age_engine_v2_real_leaf_probe>)
-    add_test(NAME age-engine-v2-real-memory COMMAND $<TARGET_FILE:age_engine_v2_real_memory_probe>)
-    add_test(NAME age-engine-v2-real-getter COMMAND $<TARGET_FILE:age_engine_v2_real_getter_probe>)
-    add_test(NAME age-engine-v3-real-compare COMMAND $<TARGET_FILE:age_engine_v3_real_compare_probe>)
-    add_test(NAME age-engine-v2-real-flag-compare COMMAND $<TARGET_FILE:age_engine_v2_real_flag_compare_probe>)
-    add_test(NAME age-engine-v2-real-i64 COMMAND $<TARGET_FILE:age_engine_v2_real_i64_probe>)
-    add_test(NAME age-engine-v2-real-shift COMMAND $<TARGET_FILE:age_engine_v2_real_shift_probe>)
-    add_test(NAME age-engine-v2-real-fp COMMAND $<TARGET_FILE:age_engine_v2_real_fp_probe>)
-    add_test(NAME age-engine-v2-real-write COMMAND $<TARGET_FILE:age_engine_v2_real_write_probe>)
-    add_test(NAME age-engine-v2-real-stdcall COMMAND $<TARGET_FILE:age_engine_v2_real_stdcall_probe>)
-    add_test(NAME age-engine-v2-real-thiscall COMMAND $<TARGET_FILE:age_engine_v2_real_thiscall_probe>)
-    add_test(NAME age-engine-v2-real-fastcall COMMAND $<TARGET_FILE:age_engine_v2_real_fastcall_probe>)
-    add_test(NAME age-engine-v2-real-bitlength COMMAND $<TARGET_FILE:age_engine_v2_real_bitlength_probe>)
     add_test(NAME age-engine-image-map-real
              COMMAND $<TARGET_FILE:age_engine_image_map_real_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")

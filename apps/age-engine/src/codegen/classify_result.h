@@ -1,9 +1,8 @@
 // Module 03: shared per-instruction classification result types.
 //
-// Extracted from classify.h in R4a-1. `CfgInsn` (cfg.h) carries InsnFacts and
-// ClassifyResult, so this neutral header replaces the main path's dependency
-// on the legacy classify.h. The legacy classifier declarations remain in
-// classify.h and include this header.
+// Extracted in R4a-1. `CfgInsn` (cfg.h) carries InsnFacts and ClassifyResult,
+// so this neutral header keeps the main path independent of the former legacy
+// classifier header (removed in R4b-1a).
 #pragma once
 
 #include <optional>

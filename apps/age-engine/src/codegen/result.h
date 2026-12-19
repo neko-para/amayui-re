@@ -1,10 +1,9 @@
 // Module 03: shared neutral result types and diagnostic codes for the
 // analysis/generation path.
 //
-// Extracted from leaf_codegen.h / classify.h in R4a-1 so the main path
-// (cfg, validator, function_codegen, CfgEmitter, direct-call adapter) no longer
-// includes the legacy probe headers. The legacy headers include this one to
-// keep old probe/tool sources compiling.
+// Extracted from the former legacy probe headers in R4a-1 so the main path
+// (cfg, validator, function_codegen, CfgEmitter, direct-call adapter) includes
+// only this neutral header. Those legacy headers were removed in R4b-1a.
 #pragma once
 
 #include <optional>
@@ -22,8 +21,8 @@ inline constexpr const char* kDiagCodeDecodeErrorBackend = "gen.decode_backend_u
 inline constexpr const char* kDiagCodeOpUnclassified = "gen.op_unclassified";
 inline constexpr const char* kDiagCodeFormUnsupported = "gen.form_unsupported";
 inline constexpr const char* kDiagCodeEspUnsupported = "gen.esp_unsupported";
-// Diagnostic codes used by the codegen slices that were not declared by
-// classify.h. They are the design 03 §5.1 spellings, not a new error family.
+// Diagnostic codes used by the codegen slices; they are the design 03 §5.1
+// spellings, not a new error family.
 inline constexpr const char* kDiagCodeUndefValueUse = "gen.undef_value_use";
 inline constexpr const char* kDiagCodeAbiMissing = "gen.abi_missing";
 inline constexpr const char* kDiagCodeLayoutMismatch = "gen.layout_mismatch";

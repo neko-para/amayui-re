@@ -4,10 +4,10 @@
 // any Zydis type. The Zydis-backed decoder lives in decode.cpp. All addresses
 // and register identities in this IR are normalized guest x86-32 values.
 //
-// S0a scope: the V1 closed table is only what classify_v1 accepts. The IR
-// itself is intentionally a little wider (memory operands, XMM/MM/ST register
-// classes, all x86 condition codes, ...) so later S0 slices can extend the
-// classification table without changing the normalized shape.
+// The IR is intentionally wider than the current union classifier (memory
+// operands, XMM/MM/ST register classes, all x86 condition codes, ...) so later
+// slices can extend the classification table without changing the normalized
+// shape.
 #pragma once
 
 #include <array>

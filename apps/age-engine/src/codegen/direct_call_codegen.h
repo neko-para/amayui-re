@@ -89,7 +89,7 @@
 // EhRecognitionManifest::fs_helpers. This slice's probes pass an empty span.
 //
 // Generated forms/diagnostics:
-//   - symbol/declaration/definition follow the leaf_codegen convention
+//   - symbol/declaration/definition follow the generated-symbol convention
 //     (base-first host signature, fully qualified symbol
 //     "age::engine::generated::lift_fn_<module_id>_<8hex>" with module id in
 //     decimal and EA in lowercase 8-digit hex);

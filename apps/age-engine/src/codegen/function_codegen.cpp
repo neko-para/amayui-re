@@ -33,8 +33,8 @@ using age::engine::abi::HostValueType;
 using age::engine::abi::RetKind;
 using age::engine::abi::kUnknownAbi;
 
-// classify.h owns this spelling, but function_codegen must not include the
-// classifier header. The diagnostic string is the shared public contract.
+// The diagnostic string is the shared public contract (kDiagCodeFormUnsupported
+// in result.h); no classifier header is needed here.
 constexpr const char* kFormUnsupported = "gen.form_unsupported";
 
 Diagnostic make_diag(const char* code, std::string form, std::string reason,

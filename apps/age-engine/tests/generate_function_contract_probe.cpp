@@ -44,7 +44,7 @@
 #include "codegen/direct_call_codegen.h"
 #include "codegen/function_codegen.h"
 #include "codegen/generation_validation.h"
-#include "codegen/leaf_codegen.h"
+#include "codegen/result.h"
 #include "codegen/out_model.h"
 #include "codegen/validator.h"
 #include "eh/eh_emit_plan.h"

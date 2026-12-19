@@ -172,7 +172,8 @@ out::ExprPtr of_mask_expr(out::ExprPtr x1, out::ExprPtr y, out::ExprPtr x2,
         out::int_lit(out::IntFormat::DecU32, 0u)));
 }
 
-// A CallEmitPlan host_symbol must be the fully qualified leaf_codegen convention:
+// A CallEmitPlan host_symbol must be the fully qualified generated-symbol
+// convention:
 // "age::engine::generated::lift_fn_<decimal module>_<8 lowercase hex EA>".
 // Symbols are identity/diagnostic data, never a behaviour selector.
 bool is_fully_qualified_call_symbol(const std::string& symbol) {

@@ -1,210 +1,56 @@
-// Module 03 slice S1b: minimal V1 straight-line leaf AbiFacts (machine facts)
-// plus the probe-only V2 simple-frame scope.
+// Module 03: canonical AbiFacts (machine facts) and the 02 projection DTO.
 //
-// This is an analysis library only. It does not infer an ABI, build a
-// GuestAbi, discover functions/extents, build a CFG/SSA, analyze flags, or
-// emit code. It records the small, explicit machine-fact subset that module 02
-// can consume for a straight-line V1 leaf or a probe-only V2 simple frame.
+// This header is data only. analyze_function produces canonical FunctionFacts
+// and abi_facts_from_analysis projects them into AbiFacts; the former
+// probe-only V1/V2/V3 analyzers and closed scopes were removed in R4b-1a.
 //
-// IMPORTANT: this is NOT a complete S1 AbiFacts. Only the fields declared
-// below are analyzed. Design 03/02 fields that are deliberately NOT present
-// (and must not be treated as "none"/empty facts) include:
+// IMPORTANT: this is NOT a complete S1 AbiFacts. Design 03/02 fields that are
+// deliberately NOT present (and must not be treated as "none"/empty facts)
+// include:
 //   tail_targets, byval_copy_shape, flags_cross_call, address_taken,
 //   function_pointer_uses. The appended call_sites, frame_local_aliases,
-//   return_outputs and eh_region facts are produced by the unified 03 analysis
-//   projection; the older V1/V2/V3 scopes leave those appended fields empty
-//   (unanalyzed).
-// V1 supports only NoStackAccess/Unknown (and rejects memory operands); the
-// V2 probe-only scopes add EbpFrame for a standard EBP frame with positive
-// [ebp+disp] stack-argument reads, and the V2 memory scope additionally
-// accepts read-only general 32-bit [base+disp] reads (still not a general
-// memory analysis). No other frame model is analyzed. V1 rejects all forms
-// that would require the absent facts (calls, branches/tail jumps, memory
-// operands, EH/trap/FP/SSE/MMX, etc.); V2 accepts only its own closed table
-// and is not a general frame/memory analysis. Consumers must treat absent
-// facts as unanalyzed/unknown, never as evidence of absence. In particular,
-// exit_writes is not a substitute for the full per-return
-// return-output/definition-source facts of a complete S1 AbiFacts.
+//   return_outputs and eh_region facts are filled by the unified projection;
+//   consumers must treat absent facts as unanalyzed/unknown, never as
+//   evidence of absence. In particular, exit_writes is not a substitute for
+//   the full per-return return-output/definition-source facts of a complete
+//   S1 AbiFacts.
 #pragma once
 
-#include <span>
 #include <vector>
 
 #include "abi/abi_model.h"
-#include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
 #include "codegen/ir.h"
 
 namespace age::engine::codegen {
 
-// The analyzed scope is explicit so a consumer cannot mistake this subset for
-// the complete S1 AbiFacts. A default-constructed AbiFacts is Unanalyzed; only
-// a successful analyze_leaf_facts call sets V1StraightLineLeaf, only a
-// successful analyze_v2_simple_frame_facts call sets V2SimpleFrameLeaf, only
-// analyze_v2_memory_facts sets V2MemoryLeaf, only analyze_v2_flag_facts sets
-// V2FlagLeaf, only analyze_v2_i64_facts sets V2I64Leaf, only
-// analyze_v2_shift_facts sets V2ShiftLeaf, only analyze_v2_fp_facts sets
-// V2FpLeaf, only analyze_v2_write_facts sets V2WriteLeaf, only
-// analyze_v2_this_facts sets V2ThisLeaf, only analyze_v2_fastcall_facts sets
-// V2FastcallLeaf, and only analyze_v3_cfg_facts sets V3CfgLeaf.
+// Provenance of the facts. A default-constructed AbiFacts is Unanalyzed;
+// the unified projection sets UnifiedFunction.
 enum class AbiFactsScope : u8 {
     Unanalyzed = 0,
-    V1StraightLineLeaf,
-    // Probe-only V2 simple frame: standard EBP prologue/epilogue, stack
-    // argument reads at positive EBP displacements, 32-bit GPR value forms,
-    // and div with a stack-argument divisor (EDX high half provably zero).
-    // This is NOT a general EBP frame analysis and NOT a 05 FramePlan.
-    V2SimpleFrameLeaf,
-    // Probe-only V2 memory simple frame: the same standard EBP frame and
-    // stack-argument reads (one [ebp+8] or two [ebp+8]/[ebp+0Ch] slots),
-    // plus read-only general guest memory reads: 32-bit
-    // (mov r32,[base+disp] and add/sub/and/or/xor r32,[base+disp] with a
-    // non-frame base GPR, no index) and 8-bit
-    // (movzx r32, byte ptr [base+disp] with the same base shape). No div, no
-    // memory writes, no branches/calls, no locals/LEA/address-taking, no 05
-    // FramePlan. This is a narrow probe-only extension, NOT general guest
-    // memory or a complete 03 S2/S3.
-    V2MemoryLeaf,
-    // Probe-only V2 flag straight-line leaf: the standard EBP frame with
-    // exactly two 32-bit EBP-relative stack-argument reads ([ebp+8]/[ebp+0Ch]),
-    // read-only 32-bit guest memory reads (mov r32,[base+disp] and cmp/test
-    // with a read-only memory operand), mov/cmp/test/sbb/neg/lea, and one plain
-    // return. Only CF/ZF are tracked: sbb reads CF and cmp/test/sbb/neg write
-    // CF/ZF. No branches/CFG, calls, memory writes, locals, movzx,
-    // add/sub/and/or/xor, div, FP/SSE/MMX, prefixes, EH or 05 FramePlan. LEA
-    // is 32-bit arithmetic only (base + index*scale + disp) and never produces
-    // a memory read or an address-taken fact.
-    V2FlagLeaf,
-    // Probe-only V2 I64 straight-line leaf: the standard EBP frame with one
-    // 32-bit EBP-relative stack-argument read ([ebp+8]), callee-saved
-    // ESI/EDI guest save/restore, read-only 32-bit [base+disp] and 8-bit
-    // movzx byte [base+disp] guest memory reads, 32-bit GPR
-    // mov/movzx/cdq/shl/shld/or, and one plain return. The return is defined
-    // by both EAX and EDX (EDX:EAX / I64). No branches/calls/memory writes/
-    // div/FP/SSE/MMX/prefixes/EH or 05 FramePlan. Flags written by shl/shld/or
-    // are facts only and are never consumed by this scope. This is a narrow
-    // probe-only scope, NOT general 03 S2/S3.
-    V2I64Leaf,
-    // Probe-only V3 CFG leaf: a standard EBP frame with three 32-bit
-    // EBP-relative stack-argument reads, callee-saved ESI/EDI guest
-    // save/restore, general read-only 32-bit and 8-bit guest memory reads,
-    // integer value/flags forms (mov/movzx/add/sub/and/or/xor/cmp/test/sar),
-    // direct in-function conditional/unconditional branches, loops, and
-    // multiple normal returns. No calls, memory writes, locals, LEA/address
-    // taking, FP/SSE/MMX, rep/lock/segment prefixes, EH or 05 FramePlan.
-    // This is a narrow probe-only CFG scope, NOT a complete 03 S2/S3.
-    V3CfgLeaf,
-    // Probe-only V2 memory+shift straight-line leaf: the standard EBP frame
-    // with exactly one 32-bit EBP-relative stack-argument read ([ebp+8]),
-    // read-only 32-bit [base+disp] and 8-bit movzx byte [base+disp] guest
-    // memory reads, 32-bit GPR mov/movzx/shl (imm8 count, masked by 0x1F)/or,
-    // and one plain I32/EAX return. Writes are limited to EAX/ECX/EDX. No
-    // branches/calls/memory writes/div/FP/SSE/MMX/prefixes/EH or 05 FramePlan.
-    // Flags written by shl/or are facts only and are never consumed by this
-    // scope. This is a narrow probe-only scope, NOT general 03 S2/S3.
-    V2ShiftLeaf,
-    // Probe-only V2 FP leaf: the standard EBP frame with exactly one 32-bit
-    // EBP-relative stack-argument slot ([ebp+8]), 32-bit GPR mov/and/or with
-    // writes limited to EAX/ECX/EDX, the closed arg-slot write
-    // `mov [ebp+8],r32` (modeled as a local, NOT guest memory), and exactly one
-    // x87 `fld dword ptr [ebp+arg]` whose ST0 value is the double (F64)
-    // return. exit_writes records the real EAX push and the ST0 write; the
-    // arg-slot write is not a guest memory write. No general guest memory,
-    // fenv, x87 arithmetic/stack operations, branches/calls/locals/LEA/
-    // address-taking/div/SSE/MMX/prefixes/EH or 05 FramePlan. Flags written by
-    // and/or are facts only and are never consumed by this scope. The `fld`
-    // float-to-double widening is exact and independent of x87 precision/
-    // rounding control; this is a narrow probe-only scope, NOT general 03
-    // S2/S3 and NOT a complete 09 FP/x87 model.
-    V2FpLeaf,
-    // Probe-only V2 write/zeroing straight-line leaf: the standard EBP frame
-    // with exactly one 32-bit EBP-relative stack-argument read ([ebp+8]),
-    // 32-bit GPR mov r32,r32/imm, the zeroing idiom xor r,r, and 32-bit
-    // general guest memory writes `mov [base+disp], r32` (non-frame 32-bit
-    // base, no index). Writes are limited to EAX/ECX/EDX plus guest memory;
-    // memory_writes records each store (base GPR, u32-normalized displacement,
-    // width, instruction EA). No general guest memory reads, branches/calls/
-    // CFG/div/locals/LEA/address-taking/FP/SSE/MMX/prefixes/EH or 05
-    // FramePlan. Flags written by xor are facts only and never consumed.
-    // This is a narrow probe-only scope, NOT general 03 S2/S3.
-    V2WriteLeaf,
-    // Probe-only V2 write/read (stdcall copy) straight-line leaf: the standard
-    // EBP frame with exactly two 32-bit EBP-relative stack-argument reads
-    // ([ebp+8]/[ebp+0Ch]), one read-only 32-bit general guest memory read
-    // `mov r32,[base+disp]` (a0+0Ch style, non-frame base, no index), one
-    // 32-bit general guest memory write `mov [base+disp],r32` (a1 style), the
-    // zeroing idiom xor r,r, and one `ret imm16` with ret_imm_bytes == 8 (the
-    // guest stdcall cleanup metadata; no guest stack operations are generated).
-    // Writes are limited to EAX/ECX/EDX plus guest memory. There are no
-    // branches/calls/CFG/div/locals/LEA/address-taking/FP/SSE/MMX/prefixes/EH
-    // and no 05 FramePlan. Flags written by xor are facts only and never
-    // consumed. memory_reads/memory_writes record the one read and one write;
-    // entry_live_in must be empty (read-before-write of any GPR, including
-    // EBX/ESI/EDI, is rejected here); the caller-side ABI inference derives
-    // CleanupOwner::Callee from the ret_imm and the two 32-bit stack
-    // parameters. This is a narrow probe-only scope, NOT general 03 S2/S3.
-    V2WriteReadLeaf,
-    // Probe-only V2 thiscall straight-line leaf: the standard EBP frame with
-    // exactly two 32-bit EBP-relative stack-argument reads
-    // ([ebp+8]/[ebp+0Ch]), ECX as the incoming this pointer used as the base
-    // of exactly two 32-bit general guest memory writes
-    // `mov [ecx+disp],r32` (ECX is the only entry live-in; no other register
-    // parameter), no general guest memory read, no branches/calls/CFG/div/
-    // locals/LEA/address-taking/FP/SSE/MMX/prefixes/EH and no 05 FramePlan.
-    // Writes are limited to EAX/ECX/EDX plus guest memory. The ret imm16 is
-    // 8 (thiscall Callee cleanup metadata; no guest stack operations are
-    // generated). memory_writes records the two stores; normal return has
-    // ret_imm_bytes 8. This is a narrow probe-only scope, NOT general 03
-    // S2/S3.
-    V2ThisLeaf,
-    // Probe-only V2 single-ECX frameless CFG leaf: no EBP frame, no stack, no
-    // guest memory, no calls/FP/SSE/MMX/EH and no callee-saved registers. The
-    // one incoming ECX register value is the single Register ECX parameter
-    // (entry_live_in == {ECX}); it is used as a typed value and may be
-    // modified by the loop body. Accepted value/flag forms are 32-bit
-    // EAX/ECX/EDX mov/test/and/add/inc/shr, the zeroing idiom xor r,r, direct
-    // in-function jmp/jcc with CF/ZF conditions, nop and ret. This scope's
-    // facts are frameless: stack_base_model == NoStackAccess and
-    // frame_unknown == false (not an EBP frame). It records CFG blocks/branches
-    // and CF/ZF flags for liveness; flags are not ABI inputs or outputs.
-    // This probe-only scope is the single Register ECX parameter equivalence
-    // class: a single-argument fastcall and a zero-stack thiscall behave
-    // identically and are not distinguished here; general call-site/method-slot
-    // classification is not implemented. 02 sets is_this=false,
-    // this_unused=false (the target reads ECX) and this_loc absent in the
-    // canonical ABI; this_loc/this_unused are metadata, not AbiKey fields.
-    // This is a narrow probe-only scope, NOT general 03 S2/S3.
-    V2FastcallLeaf,
-    // Projection provenance only (03 R2 S1a): the canonical FunctionFacts
-    // produced by the unified analyze_function path (standard EBP and EH
-    // frames alike) and projected by abi_facts_from_analysis. Consumers that
-    // use the generic 02 adapter do not dispatch on scope; the older V1/V2/V3
-    // legacy wrappers keep their own provenance checks.
+    // Projection provenance only: the canonical FunctionFacts produced by the
+    // unified analyze_function path (standard EBP and EH frames alike) and
+    // projected by abi_facts_from_analysis. Consumers use the generic 02
+    // adapter and do not dispatch on scope.
     UnifiedFunction,
 };
 
-// Frame model facts. V1 only produces NoStackAccess/Unknown; V2 produces
-// EbpFrame for the probe-only standard `push ebp; mov ebp,esp; ...; pop ebp;
-// ret` shape. EBP/ESP/FPO/fuzzy-sp/EH-prologue models beyond this are not
-// invented here.
+// Frame model facts emitted by the unified analyzer/projection. EBP/ESP/FPO/
+// fuzzy-sp/EH-prologue models beyond these are not invented here.
 enum class StackBaseModel : u8 {
-    // Only a pure value/nop + ret leaf (no structural frame form) gets this.
-    // The analyzer rejects every explicit memory operand, so no stack/local
-    // memory access is present. Ret alone is not a structural frame form.
+    // No structural frame form; no stack/local memory access (ret alone is not
+    // a structural frame form).
     NoStackAccess = 0,
-    // Any structural frame form was seen in a V1 facts analysis (push/pop ebp,
-    // mov ebp,esp, mov esp,ebp, sub esp,imm, leave). V1 performs no 03 frame
-    // analysis and has no 05 FramePlan, so the frame model is unknown
-    // (frame_unknown=true); it is not a claim of "no stack access".
+    // A structural frame form was seen but no frame model was analyzed
+    // (frame_unknown=true); not a claim of "no stack access".
     Unknown,
-    // Probe-only V2 simple frame: the standard EBP frame was analyzed; stack
-    // argument reads are recorded as EBP-relative displacements. There is no
+    // Standard EBP frame analyzed; stack-argument reads are EBP-relative. No
     // 05 FramePlan, no locals/alloca, and no general guest memory.
     EbpFrame,
 };
 
-// One normal return site. This V1 slice only accepts a final near ret/ret
-// imm16, so tail_jump is always false when facts exist.
+// One normal return site (near ret / ret imm16); tail_jump records a
+// tail-jump return.
 struct NormalReturn {
     guest_ea ea = 0;
     u16 ret_imm_bytes = 0;
@@ -213,39 +59,37 @@ struct NormalReturn {
     friend bool operator==(const NormalReturn&, const NormalReturn&) = default;
 };
 
-// A stack-argument read fact. V1 always leaves stack_arg_reads empty because
-// memory/stack reads are rejected. V2 records reads of the standard EBP frame
-// stack arguments; there is no concrete guest EBP value at build time, so the
-// slot address is recorded EBP-relative (`ebp_relative` + positive `ebp_disp`,
-// e.g. [ebp+8] -> 8). `address` stays 0 for V2 (no concrete guest EA).
+// A stack-argument read fact. `address` is a concrete guest EA when known
+// (else 0); for EBP-relative slots `ebp_relative` + positive `ebp_disp`
+// encode [ebp+disp] (e.g. [ebp+8] -> 8) and `address` stays 0 when no
+// concrete guest EA exists.
 struct StackArgRead {
     guest_ea address = 0;
     u8 width_bits = 0;
     bool written_before_read = false;
     bool byval_copy = false;
     bool object_field = false;
-    // V2 simple-frame slot identity: address == EBP + ebp_disp, disp >= 8 and
-    // 4-byte aligned. False/0 for V1 (which never records a read).
+    // EBP-relative slot identity: address == EBP + ebp_disp, disp >= 8 and
+    // 4-byte aligned.
     bool ebp_relative = false;
     u32 ebp_disp = 0;
 
     friend bool operator==(const StackArgRead&, const StackArgRead&) = default;
 };
 
-// One probe-only V2 general guest memory write fact (`mov [base+disp], r32`).
-// `base` is a non-frame 32-bit GPR read by the instruction (not an immediate
-// concrete EA); `disp` is the signed 32-bit displacement normalized as a u32
-// (negative displacements wrap, matching the generated 32-bit EA arithmetic).
-// `width_bits` is the store width (32 in this closed scope). V1/V2 other scopes
-// leave memory_writes empty (general guest memory writes are rejected there).
+// A general guest memory write fact (`mov [base+disp], r32`). `base` is a
+// non-frame 32-bit GPR read by the instruction (not an immediate concrete EA);
+// `disp` is the signed 32-bit displacement normalized as a u32 (negative
+// displacements wrap, matching 32-bit EA arithmetic). `width_bits` is the
+// store width and `ea` is the instruction EA.
 struct MemoryWrite {
     guest_ea ea = 0;       // instruction EA
     abi::Reg base = abi::Reg::NONE;
     u32 disp = 0;
     u8 width_bits = 0;
-    // P5 shared index addressing facts: false/NONE/1 for the older fixed
-    // [base+disp] scopes. When true, the effective address is
-    // base + index*scale + disp with u32-wrapping arithmetic.
+    // Index addressing facts: false/NONE/1 for fixed [base+disp] accesses.
+    // When true, the effective address is base + index*scale + disp with
+    // u32-wrapping arithmetic.
     bool has_index = false;
     abi::Reg index = abi::Reg::NONE;
     u8 scale = 1;
@@ -253,21 +97,17 @@ struct MemoryWrite {
     friend bool operator==(const MemoryWrite&, const MemoryWrite&) = default;
 };
 
-// One probe-only V2 write/read (stdcall copy) general guest memory read fact
-// (`mov r32,[base+disp]`). `base` is a non-frame 32-bit GPR, `disp` is the
-// signed 32-bit displacement normalized as a u32, `width_bits` is the read
-// width (32 in this closed scope), and `ea` is the instruction EA. V2
-// write/read fills memory_reads; all older scopes leave it empty (they record
-// no general read facts and reject guest memory reads or handle them only in
-// the V2 memory scope, which does not populate this field).
+// A general guest memory read fact (`mov r32,[base+disp]`). `base` is a
+// non-frame 32-bit GPR, `disp` is the signed 32-bit displacement normalized as
+// a u32, `width_bits` is the read width, and `ea` is the instruction EA.
 struct MemoryRead {
     guest_ea ea = 0;       // instruction EA
     abi::Reg base = abi::Reg::NONE;
     u32 disp = 0;
     u8 width_bits = 0;
-    // P5 shared index addressing facts: false/NONE/1 for the older fixed
-    // [base+disp] scopes. When true, the effective address is
-    // base + index*scale + disp with u32-wrapping arithmetic.
+    // Index addressing facts: false/NONE/1 for fixed [base+disp] accesses.
+    // When true, the effective address is base + index*scale + disp with
+    // u32-wrapping arithmetic.
     bool has_index = false;
     abi::Reg index = abi::Reg::NONE;
     u8 scale = 1;
@@ -276,9 +116,7 @@ struct MemoryRead {
 };
 
 // A callee-saved guest register saved by `push` and restored by `pop` on
-// normal paths. V1/V2 leave saved_restored empty (not analyzed). In V3 the
-// save must happen before any write to the register, and the restored register
-// must not be used again; such registers are NOT listed in exit_writes.
+// normal paths. Such registers are NOT listed in exit_writes.
 struct SavedRestored {
     abi::Reg reg = abi::Reg::NONE;
     guest_ea save_ea = 0;
@@ -287,9 +125,8 @@ struct SavedRestored {
     friend bool operator==(const SavedRestored&, const SavedRestored&) = default;
 };
 
-// One V3 CFG basic block. begin/end are guest EAs (half-open); successors are
-// the EAs of successor block begins (all inside the function). V1/V2 leave
-// cfg_blocks empty (CFG not analyzed).
+// One CFG basic block. begin/end are guest EAs (half-open); successors are
+// the EAs of successor block begins (all inside the function).
 struct CfgBlockFact {
     guest_ea begin = 0;
     guest_ea end = 0;
@@ -298,9 +135,8 @@ struct CfgBlockFact {
     friend bool operator==(const CfgBlockFact&, const CfgBlockFact&) = default;
 };
 
-// One V3 direct control-transfer instruction. conditional=false for a direct
-// jmp; cond is Cond::None for an unconditional branch. V1/V2 leave branches
-// empty.
+// One direct control-transfer instruction. conditional=false for a direct jmp;
+// cond is Cond::None for an unconditional branch.
 struct BranchFact {
     guest_ea ea = 0;
     guest_ea target = 0;
@@ -520,418 +356,46 @@ struct EhRegionFacts {
 struct AbiFacts {
     AbiFactsScope scope = AbiFactsScope::Unanalyzed;
 
-    // GPRs read before any write on the straight-line path. EBP/ESP
-    // structural uses are excluded. Uses module 02's Reg/RegSet vocabulary.
+    // GPRs read before any write on normal paths. EBP/ESP structural uses are
+    // excluded. Uses module 02's Reg/RegSet vocabulary.
     abi::RegSet entry_live_in;
 
     // GPRs written on the path to ret (the defined-at-ret set). Records every
-    // non-ESP/EBP GPR the function writes (EBX/ESI/EDI included); it is not
-    // limited to the codegen leaf's EAX/ECX/EDX restriction. EBP/ESP
-    // structural uses are excluded.
+    // non-ESP/EBP GPR the function writes (EBX/ESI/EDI included); EBP/ESP
+    // structural uses and saved/restored registers are excluded.
     abi::RegSet exit_writes;
 
-    // Exactly one final near ret/ret imm16 in this slice.
+    // Normal return sites (near ret / ret imm16).
     std::vector<NormalReturn> normal_returns;
 
-    // NoStackAccess only for a pure value/nop + ret leaf; Unknown when any
-    // structural frame form was present (this slice does not analyze frames).
+    // Frame model facts from the unified analyzer/projection; default
+    // Unknown/true until analyzed.
     StackBaseModel stack_base_model = StackBaseModel::Unknown;
-    // True when any structural frame form was present (frame model not
-    // analyzed); false only for a pure value/nop + ret leaf.
     bool frame_unknown = true;
 
-    // V1: always empty. V2/V3: EBP-relative stack-argument reads.
+    // EBP-relative stack-argument reads.
     std::vector<StackArgRead> stack_arg_reads;
-    // V2 write scope: general guest memory writes in instruction order. V1 and
-    // the other V2/V3 scopes reject general guest memory writes, so they leave
-    // this empty.
+    // General guest memory writes in instruction order.
     std::vector<MemoryWrite> memory_writes;
-    // V2 write/read scope: general guest memory reads in instruction order.
-    // Only V2WriteReadLeaf fills this; other scopes leave it empty (V2 memory
-    // tests/records no general read facts here).
+    // General guest memory reads in instruction order.
     std::vector<MemoryRead> memory_reads;
-    // V1/V2/V3: address-taken stack arguments/arg area (always empty in the
-    // closed scopes: no lea/address-taking is accepted).
+    // Address-taken stack arguments/arg area.
     std::vector<guest_ea> arg_address_taken;
 
-    // V3 CFG facts; V1/V2 leave these empty/zero (CFG not analyzed).
+    // Callee-saved save/restore facts, CFG blocks, and direct branches.
     std::vector<SavedRestored> saved_restored;
     std::vector<CfgBlockFact> cfg_blocks;
     std::vector<BranchFact> branches;
-    // Flags consumed by V3 direct jcc instructions (CF/ZF only in this
-    // closed scope) and flags defined by accepted integer forms. CFG not
-    // analyzed in V1/V2 => both 0.
+    // Flags consumed and defined by analyzed instructions.
     FlagsMask flags_read = 0;
     FlagsMask flags_written = 0;
 
-    // Appended canonical facts. Empty/zero/default for the older V1/V2/V3
-    // scopes (unanalyzed, not evidence of absence); the unified projection
-    // fills them.
+    // Appended canonical facts filled by the unified projection (empty/default
+    // when not analyzed, not evidence of absence).
     std::vector<CallSiteFact> call_sites;
     std::vector<FrameLocalAlias> frame_local_aliases;
     std::vector<ReturnOutputFact> return_outputs;
     EhRegionFacts eh_region;
 };
-
-// Analyze the raw guest bytes of one V1 straight-line leaf function.
-//
-// Requirements:
-//   - function_ea != 0 (0 is the reserved null guest_fn32; the caller supplies
-//     the function interval; this slice performs no function discovery/extent
-//     recovery);
-//   - code_base == function_ea;
-//   - code is non-empty and ends with exactly one near ret/ret imm16 with no
-//     trailing bytes.
-//
-// Accepted forms (closed table; everything else is a Diagnostic):
-//   structural (skipped, no guest ESP/EBP live-in/exit-write fact):
-//     nop (single-byte 0x90), push ebp, pop ebp, mov ebp,esp, mov esp,ebp,
-//     sub esp,imm8/imm32, leave, ret, ret imm16
-//   value (32-bit GPR):
-//     mov r32,r32, mov r32,imm32,
-//     add/sub/and/or/xor r32,r32 or r32,imm.
-// cmp/test, direct branches, calls, memory operands, 8/16/64-bit forms,
-// x87/SSE/MMX, rep/lock/segment prefixes, trap/int and all other forms are
-// rejected. Decode/classification use the existing decode_instruction and
-// classify_v1.
-//
-// Frame forms: structural forms are skipped for register facts. If any of
-// push/pop ebp, mov ebp,esp, mov esp,ebp, sub esp,imm or leave is present, the
-// result reports stack_base_model=Unknown and frame_unknown=true (no frame
-// analysis / 05 FramePlan here). A pure value/nop + ret leaf reports
-// NoStackAccess/frame_unknown=false. A bare ret is not a structural frame.
-//
-// Undefined reads are NOT failures here: the first read of a GPR before any
-// write is recorded in entry_live_in. The zeroing idioms xor r,r and sub r,r
-// (same non-ESP/EBP 32-bit GPR on both sides) read neither operand; they only
-// write the destination. Writing any non-ESP/EBP GPR is allowed and recorded in
-// exit_writes (EBX/ESI/EDI included); this is not the codegen leaf's restricted
-// write set.
-//
-// Diagnostics use the shared age/contracts/diagnostic.h shape with
-// phase="analyze" and the design 03 §5.1 codes (gen.decode_error,
-// gen.op_unclassified, gen.form_unsupported, gen.esp_unsupported,
-// gen.layout_mismatch). A zero function_ea is gen.layout_mismatch
-// (form=function_ea). On failure *out is left completely untouched; on success
-// *out is replaced (all fields set by this analyzer, scope=V1StraightLineLeaf)
-// and *diagnostic is left untouched.
-bool analyze_leaf_facts(std::span<const u8> code, guest_ea code_base,
-                        guest_ea function_ea, AbiFacts* out,
-                        Diagnostic* diagnostic);
-
-// Probe-only V2 simple-frame straight-line leaf facts (design 03 S1 subset).
-//
-// This is a distinct closed scope (AbiFactsScope::V2SimpleFrameLeaf), not a
-// relaxation of the V1 analyzer. It accepts exactly the standard EBP frame
-// shape `push ebp; mov ebp,esp; <straight-line body>; pop ebp; ret/ret imm16`
-// where the body is 32-bit GPR mov/add/sub/and/or/xor, nop,
-// `mov r32,[ebp+positive_disp]` stack-argument reads, `div [ebp+positive_disp]`
-// with the EDX high half provably zero (zeroing idiom / mov edx,0), plus the
-// frame instructions. Writes are limited to EAX/ECX/EDX; no memory writes,
-// locals, branches, calls, cmp/test, narrow/wide forms, x87/SSE/MMX, prefixes
-// or non-standard frames are accepted. It is NOT a general EBP frame analysis,
-// NOT 05 FramePlan/alloca/local-address-taken, and does NOT implement general
-// guest memory.
-//
-// On success the facts are: scope=V2SimpleFrameLeaf, stack_base_model=EbpFrame,
-// frame_unknown=false, entry_live_in (GPRs read before any write, including
-// div's EAX/EDX reads when not yet written), exit_writes (all written non-frame
-// GPRs; for the probe target EAX and EDX), one normal return with its plain
-// ret imm, stack_arg_reads with EBP-relative slots (deduplicated by
-// disp/width, in first-read order), arg_address_taken empty (no lea/address
-// taking in this closed table). Div flags are never treated as a return value.
-//
-// Frame order is enforced here (not by the classifier alone): the first two
-// instructions must be push ebp / mov ebp,esp, the epilogue must be pop ebp /
-// ret and must end the range, and no structural form may appear in the body.
-// Decode/classification use the existing decode_instruction and
-// classify_v2_simple_frame.
-//
-// Diagnostics use the shared age/contracts/diagnostic.h shape with
-// phase="analyze" and the design 03 §5.1 codes (gen.decode_error,
-// gen.op_unclassified, gen.form_unsupported, gen.esp_unsupported,
-// gen.layout_mismatch). A zero function_ea / code_base mismatch is
-// gen.layout_mismatch. On failure *out is untouched; on success *out is
-// replaced and *diagnostic is untouched.
-bool analyze_v2_simple_frame_facts(std::span<const u8> code,
-                                   guest_ea code_base, guest_ea function_ea,
-                                   AbiFacts* out, Diagnostic* diagnostic);
-
-// Probe-only V2 memory simple-frame facts (a distinct closed scope).
-//
-// Same standard EBP frame, stack-argument slots and write restriction as
-// analyze_v2_simple_frame_facts, plus read-only general guest memory reads
-// through classify_v2_memory: 32-bit `mov r32,[base+disp]` and
-// `add/sub/and/or/xor r32,[base+disp]`, and the 8-bit zero-extension form
-// `movzx r32, byte ptr [base+disp]`, where base is a non-frame 32-bit GPR,
-// there is no index, and the address width is 32 bits. A [base+disp] read is
-// NOT a stack argument: only the closed [ebp+positive] slots are recorded in
-// stack_arg_reads (one [ebp+8] slot or both [ebp+8]/[ebp+0Ch]). The base GPR
-// is recorded as a read (entry_live_in if not yet written); the destination
-// is recorded as written. div is rejected in this scope (the V2 simple-frame
-// scope owns div); memory writes, locals, indexed/segment/narrow forms,
-// branches/calls and FP/SSE/MMX are rejected. General memory reads are
-// accepted but are not represented as a separate fact field in this subset
-// (like div in the simple-frame scope); codegen re-decodes the same bytes.
-//
-// On success: scope=V2MemoryLeaf, stack_base_model=EbpFrame,
-// frame_unknown=false, entry_live_in/exit_writes from the actual register
-// reads/writes, one normal return with its plain ret imm, stack_arg_reads
-// with only the EBP-relative slots. On failure *out is untouched; on success
-// *diagnostic is untouched. Diagnostics use the same shared shape/codes as
-// the V2 simple-frame analyzer.
-bool analyze_v2_memory_facts(std::span<const u8> code, guest_ea code_base,
-                             guest_ea function_ea, AbiFacts* out,
-                             Diagnostic* diagnostic);
-
-// Probe-only V2 flag straight-line leaf facts (a distinct closed scope).
-//
-// Accepts the standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp;
-// ret`) with exactly two 32-bit EBP-relative stack-argument reads at
-// [ebp+8]/[ebp+0Ch] (both required, no other slot), read-only 32-bit guest
-// memory reads (`mov r32,[base+disp]`, and cmp/test with a memory operand),
-// 32-bit GPR mov/cmp/test/sbb/neg, and 32-bit LEA arithmetic
-// (`base + index*scale + disp`, no guest memory read). Writes are limited to
-// EAX/ECX/EDX. Only CF/ZF are tracked: cmp/test/sbb/neg define CF/ZF, sbb
-// reads CF (which must be must-defined earlier on the straight-line path),
-// and there are no conditional branches. The scope rejects calls, memory
-// writes, branches/CFG, movzx, add/sub/and/or/xor, div, locals, address-taken
-// arguments, FP/SSE/MMX/x87, prefixes, EH and 05 FramePlan. LEA never
-// produces a memory read/address-taken fact.
-//
-// On success: scope=V2FlagLeaf, stack_base_model=EbpFrame,
-// frame_unknown=false, entry_live_in/exit_writes from actual non-frame GPR
-// reads/writes, exactly one normal return at the final ret, stack_arg_reads
-// = the two EBP slots, arg_address_taken empty, flags_read = CF for sbb,
-// flags_written = CF/ZF for cmp/test/sbb/neg. Failure leaves *out untouched;
-// success leaves *diagnostic untouched. Diagnostics use the shared shape and
-// design 03 §5.1 codes.
-bool analyze_v2_flag_facts(std::span<const u8> code, guest_ea code_base,
-                           guest_ea function_ea, AbiFacts* out,
-                           Diagnostic* diagnostic);
-
-// Probe-only V3 CFG leaf facts (a distinct closed scope).
-//
-// Accepts the standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp;
-// ret`), exactly three 32-bit EBP-relative stack-argument reads at
-// [ebp+8]/[ebp+0Ch]/[ebp+10h], callee-saved ESI/EDI guest save/restore
-// (`push esi/edi` before any write, `pop edi/esi` restoring them and no later
-// use), read-only general 32-bit and 8-bit guest memory reads, integer value
-// and flags forms (mov/movzx/add/sub/and/or/xor/cmp/test/sar), and direct
-// in-function jcc (B/Ae/E/Ne/Be/A only; flags CF/ZF) plus direct in-function
-// jmp. There are two normal returns (both plain ret with ret_imm 0), both
-// reachable. Calls, memory writes, locals/LEA/address-taking, other
-// structures, FP/SSE/MMX, rep/lock/segment prefixes, EH, out-of-range or
-// non-instruction branch targets, unreachable code, unknown jcc conditions and
-// unsupported forms are loud Diagnostics.
-//
-// On success: scope=V3CfgLeaf, stack_base_model=EbpFrame, frame_unknown=false,
-// entry_live_in empty (saved callee-saved pushes are saves, not incoming
-// parameter uses), exit_writes = EAX/ECX/EDX for the probe target (saved/
-// restored ESI/EDI excluded), normal_returns = the two ret sites,
-// stack_arg_reads = the three slots in first-read order, saved_restored =
-// ESI/EDI with their save/restore EAs, cfg_blocks/branches, and flags_read/
-// flags_written. The V3 CFG is built from direct branch targets inside the
-// function; every code byte must decode and every block must be reachable.
-// Failure leaves *out untouched; success leaves *diagnostic untouched.
-bool analyze_v3_cfg_facts(std::span<const u8> code, guest_ea code_base,
-                          guest_ea function_ea, AbiFacts* out,
-                          Diagnostic* diagnostic);
-
-
-// Probe-only V2 I64 straight-line leaf facts (a distinct closed scope).
-//
-// Accepts the standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp;
-// ret`), exactly one 32-bit EBP-relative stack-argument read at [ebp+8],
-// callee-saved ESI/EDI guest save/restore (`push esi/edi` before any write to
-// that register, LIFO-matched `pop edi/esi`, no later use), read-only 32-bit
-// [base+disp] and 8-bit `movzx r32, byte ptr [base+disp]` guest memory reads,
-// 32-bit GPR mov/movzx/cdq/shl/shld/or, and one plain return. Writes are
-// limited to EAX/ECX/EDX/ESI/EDI. There are no branches/calls/memory writes/
-// locals/LEA/address-taking/div/FP/SSE/MMX/prefixes/EH and no 05 FramePlan.
-// shl/shld/or flags are recorded in flags_written but no accepted instruction
-// reads flags; the return is EDX:EAX (EAX and EDX must both be defined at the
-// return).
-//
-// On success: scope=V2I64Leaf, stack_base_model=EbpFrame, frame_unknown=false,
-// entry_live_in/exit_writes from actual non-frame GPR reads/writes
-// (saved/restored ESI/EDI are not exit_writes; unsaved ESI/EDI writes remain
-// honest clobbers), normal_returns = the single plain ret, stack_arg_reads =
-// the [ebp+8] read, arg_address_taken empty, saved_restored for ESI/EDI,
-// flags_read = 0, flags_written from shl/shld/or. Failure leaves *out
-// untouched; success leaves *diagnostic untouched. Diagnostics use the shared
-// shape and design 03 §5.1 codes.
-bool analyze_v2_i64_facts(std::span<const u8> code, guest_ea code_base,
-                          guest_ea function_ea, AbiFacts* out,
-                          Diagnostic* diagnostic);
-
-// Probe-only V2 memory+shift straight-line leaf facts (a distinct closed
-// scope).
-//
-// Accepts the standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp;
-// ret`), exactly one 32-bit EBP-relative stack-argument read at [ebp+8],
-// read-only 32-bit [base+disp] and 8-bit `movzx r32, byte ptr [base+disp]`
-// guest memory reads, 32-bit GPR mov/movzx/shl/or (shl is `shl r32, imm8`;
-// count is masked with 0x1F), and one plain return. Writes are limited to
-// EAX/ECX/EDX. There are no branches/calls/memory writes/locals/LEA/
-// address-taking/div/FP/SSE/MMX/prefixes/EH and no 05 FramePlan. shl/or flags
-// are recorded in flags_written (shl with masked count 0 writes no flags) but
-// no accepted instruction reads flags; the return is I32/EAX (EAX must be
-// defined at the return).
-//
-// On success: scope=V2ShiftLeaf, stack_base_model=EbpFrame, frame_unknown=false,
-// entry_live_in/exit_writes from actual non-frame GPR reads/writes,
-// normal_returns = the single plain ret, stack_arg_reads = the [ebp+8] read,
-// arg_address_taken empty, flags_read = 0, flags_written from shl/or. Failure
-// leaves *out untouched; success leaves *diagnostic untouched. Diagnostics use
-// the shared shape and design 03 §5.1 codes.
-bool analyze_v2_shift_facts(std::span<const u8> code, guest_ea code_base,
-                            guest_ea function_ea, AbiFacts* out,
-                            Diagnostic* diagnostic);
-
-// Probe-only V2 FP leaf facts (a distinct closed scope).
-//
-// Accepts the standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp;
-// ret`), exactly one 32-bit EBP-relative stack-argument slot [ebp+8], 32-bit
-// GPR mov/and/or with writes limited to EAX/ECX/EDX, the closed arg-slot write
-// `mov [ebp+8],r32` (modeled as a local slot; NOT guest memory), and exactly
-// one x87 `fld dword ptr [ebp+arg]` (the only x87 instruction accepted). The
-// arg-slot write updates the local slot; later reads of [ebp+8] are recorded
-// as EBP-relative stack-arg reads with written_before_read=true (the initial
-// read-before-write read is the ABI parameter evidence). There is no general
-// guest memory, no other x87 form (fldcw/fenv/fadd/fld st(i)/tbyte), no
-// branch/call/CFG, no locals/LEA/address-taking, no div/SSE/MMX, no prefixes
-// and no EH. Flags written by and/or are recorded in flags_written but no
-// accepted instruction reads flags.
-//
-// On success: scope=V2FpLeaf, stack_base_model=EbpFrame, frame_unknown=false,
-// entry_live_in/exit_writes from actual non-frame GPR reads/writes plus ST0
-// (the fld writes ST0), normal_returns = the single plain ret, stack_arg_reads
-// = the [ebp+8] reads (one read-before-write plus the fld read after the slot
-// write for the target), arg_address_taken empty, flags_read = 0, flags_written
-// from and/or. The ABI return is F64/ST0 (the caller performs the host double
-// mapping); there is no x87 stack/fenv state. Failure leaves *out untouched;
-// success leaves *diagnostic untouched. Diagnostics use the shared shape and
-// design 03 §5.1 codes.
-bool analyze_v2_fp_facts(std::span<const u8> code, guest_ea code_base,
-                         guest_ea function_ea, AbiFacts* out,
-                         Diagnostic* diagnostic);
-
-// Probe-only V2 write/zeroing straight-line leaf facts (a distinct closed
-// scope).
-//
-// Accepts the standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp;
-// ret`), exactly one 32-bit read-before-write EBP stack-argument read at
-// [ebp+8], 32-bit GPR mov r32,r32 / mov r32,imm32, the zeroing idiom xor r,r
-// (reads neither operand; writes flags CF/PF/ZF/SF/OF, AF undefined), and
-// 32-bit general guest memory writes `mov [base+disp], r32` with a non-frame
-// 32-bit base GPR and no index. Writes are limited to EAX/ECX/EDX plus guest
-// memory. There are no general guest memory reads, branches/calls/CFG/div/
-// locals/LEA/address-taking/FP/SSE/MMX/prefixes/EH and no 05 FramePlan.
-// Flags written by xor are recorded in flags_written but no accepted
-// instruction reads flags (flags_read == 0). The base GPR and stored value GPR
-// are recorded as reads (entry_live_in if read before written).
-//
-// On success: scope=V2WriteLeaf, stack_base_model=EbpFrame, frame_unknown=false,
-// entry_live_in/exit_writes from actual non-frame GPR reads/writes,
-// normal_returns = the single plain ret, stack_arg_reads = the [ebp+8] read,
-// memory_writes = each store in instruction order (base GPR, u32-normalized
-// displacement, 32-bit width, instruction EA), arg_address_taken empty,
-// flags_read = 0, flags_written from xor. Failure leaves *out untouched;
-// success leaves *diagnostic untouched. Diagnostics use the shared shape and
-// design 03 §5.1 codes.
-bool analyze_v2_write_facts(std::span<const u8> code, guest_ea code_base,
-                            guest_ea function_ea, AbiFacts* out,
-                            Diagnostic* diagnostic);
-
-// Probe-only V2 write/read (stdcall copy) straight-line leaf facts (a distinct
-// closed scope).
-//
-// Accepts the standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp; ret`),
-// exactly two 32-bit EBP-relative stack-argument reads at [ebp+8]/[ebp+0Ch]
-// (both required, no other slot), exactly one read-only 32-bit general guest
-// memory read `mov r32,[base+disp]` (non-frame base, no index), exactly one
-// 32-bit general guest memory write `mov [base+disp],r32` (non-frame base, no
-// index), the zeroing idiom xor r,r, and one `ret imm16` with
-// ret_imm_bytes == 8. Writes are limited to EAX/ECX/EDX plus guest memory.
-// There are no branches/calls/CFG/div/locals/LEA/address-taking/FP/SSE/MMX/
-// prefixes/EH and no 05 FramePlan. Flags written by xor are recorded in
-// flags_written but no accepted instruction reads flags (flags_read == 0).
-//
-// On success: scope=V2WriteReadLeaf, stack_base_model=EbpFrame,
-// frame_unknown=false, entry_live_in empty (a GPR read before any write, e.g.
-// EBX/ESI/EDI, is rejected by this facts scope), exit_writes from actual
-// non-frame GPR writes, normal_returns = the single ret (ret_imm_bytes 8),
-// stack_arg_reads = the two EBP slots in first-read order, memory_reads = the
-// single read (base GPR, u32-normalized displacement, 32-bit width, instruction
-// EA), memory_writes = the single store, arg_address_taken empty, flags_read =
-// 0, flags_written from xor. Failure leaves *out untouched; success leaves
-// *diagnostic untouched. Diagnostics use the shared shape and design 03 §5.1
-// codes. This is a narrow probe-only scope, NOT general 03 S2/S3.
-bool analyze_v2_write_read_facts(std::span<const u8> code, guest_ea code_base,
-                                 guest_ea function_ea, AbiFacts* out,
-                                 Diagnostic* diagnostic);
-
-// Probe-only V2 thiscall straight-line leaf facts (a distinct closed scope).
-//
-// Accepts the standard EBP frame (`push ebp; mov ebp,esp; ...; pop ebp;
-// ret imm16`), exactly two 32-bit EBP-relative stack-argument reads at
-// [ebp+8]/[ebp+0Ch] (both required, no other slot), 32-bit GPR mov
-// r32,r32/imm32, exactly two 32-bit general guest memory writes
-// `mov [base+disp],r32` whose base is ECX (the incoming this pointer), one
-// `ret imm16` with ret_imm_bytes == 8, and no general guest memory reads.
-// Writes are limited to EAX/ECX/EDX plus guest memory. The only accepted
-// entry live-in is ECX: it is the this pointer read before any write (this is
-// a real incoming value, not an undefined GPR); any other register read
-// before write, including EBX/ESI/EDI, is rejected. There are no branches/
-// calls/CFG/div/locals/LEA/address-taking/FP/SSE/MMX/prefixes/EH and no 05
-// FramePlan. flags_read and flags_written are 0 (the closed table contains no
-// flag reader and no flag-writing instruction).
-//
-// On success: scope=V2ThisLeaf, stack_base_model=EbpFrame, frame_unknown=false,
-// entry_live_in={ECX}, exit_writes from actual non-frame GPR writes,
-// normal_returns = the single ret (ret_imm_bytes 8), stack_arg_reads = the two
-// EBP slots in first-read order, memory_reads empty, memory_writes = the two
-// stores in instruction order (base ECX, u32-normalized displacement, 32-bit
-// width, instruction EA), arg_address_taken empty, flags_read = 0. Failure
-// leaves *out untouched; success leaves *diagnostic untouched. Diagnostics use
-// the shared shape and design 03 §5.1 codes. This is a narrow probe-only
-// scope, NOT general 03 S2/S3.
-bool analyze_v2_this_facts(std::span<const u8> code, guest_ea code_base,
-                           guest_ea function_ea, AbiFacts* out,
-                           Diagnostic* diagnostic);
-
-// Probe-only V2 single-ECX frameless CFG facts (a distinct closed scope).
-//
-// Accepts only a frameless, no-stack body: no EBP frame/prologue and no
-// ESP/EBP operands, no stack arguments, no guest memory, no calls/FP/SSE/MMX/
-// prefixes/EH and no callee-saved registers. Accepted forms are 32-bit
-// EAX/ECX/EDX mov r32,r32 / mov r32,imm32, zeroing xor r,r, test/and/add
-// r32,r32/imm, inc r32 (PF/AF/ZF/SF/OF written, CF unchanged),
-// shr r32,imm8 (x86 0x1F count mask; a zero masked count leaves
-// flags unchanged), direct in-function jmp/jcc for CF/ZF conditions
-// B/Ae/E/Ne/Be/A, nop, and ret/ret imm16. ECX is the sole Register ECX
-// parameter (entry_live_in == {ECX}) and is a typed value; any other
-// read-before-write GPR, including EBX/ESI/EDI, is rejected. The CFG is
-// analyzed with must-defined dataflow: jcc conditions must have their CF/ZF
-// flags defined on every incoming path, and every ret must be reached with
-// EAX defined. Exactly one normal return with ret_imm_bytes == 0 is required.
-// This scope is the probe-only single Register ECX parameter equivalence class
-// (single-argument fastcall vs zero-stack thiscall is deliberately not
-// distinguished; general call-site/method-slot classification is not claimed).
-//
-// On success: scope=V2FastcallLeaf, stack_base_model=NoStackAccess,
-// frame_unknown=false, entry_live_in={ECX}, exit_writes is the union of
-// non-frame GPRs written by reachable instructions (may-write clobber set;
-// target EAX+ECX+EDX), normal_returns = the single plain ret, stack_arg_reads/
-// memory_reads/memory_writes/arg_address_taken/saved_restored empty,
-// cfg_blocks/branches recorded, flags_read from jcc (target ZF) and
-// flags_written from accepted forms (CF/ZF). Failure leaves *out untouched;
-// success leaves *diagnostic untouched. Diagnostics use the shared shape and
-// design 03 §5.1 codes. This is a narrow probe-only scope, NOT general 03
-// S2/S3.
-bool analyze_v2_fastcall_facts(std::span<const u8> code, guest_ea code_base,
-                               guest_ea function_ea, AbiFacts* out,
-                               Diagnostic* diagnostic);
 
 }  // namespace age::engine::codegen

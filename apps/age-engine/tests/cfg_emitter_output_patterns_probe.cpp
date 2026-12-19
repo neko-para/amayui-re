@@ -210,8 +210,8 @@ const u8 kByteLocalBody[] = {
 };
 
 // General guest memory reads with a non-frame GPR base (R4a-2b2 L1): the
-// unified emitter must keep active rd32/rd8 output coverage after the old
-// 118-byte compare fixture (v3_cfg_codegen) and leaf_codegen_probe retire.
+// unified emitter must keep active rd32/rd8 output coverage independent of the
+// retired legacy compare fixture and legacy codegen probe.
 // Both bodies read a stack argument into ECX, then do a general [ecx] read.
 const u8 kGeneralRd32Body[] = {
     0x55u, 0x8Bu, 0xECu,
