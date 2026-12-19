@@ -115,16 +115,6 @@ AbiInferenceCheck ck_arg_address_taken_empty(std::string reason) {
     return check;
 }
 
-AbiInferenceCheck ck_stack_count(u16 min_count, u16 max_count,
-                                 std::string reason) {
-    AbiInferenceCheck check;
-    check.kind = AbiInferenceCheck::Kind::StackArgReadsCount;
-    check.min_count = min_count;
-    check.max_count = max_count;
-    check.reason = std::move(reason);
-    return check;
-}
-
 AbiInferenceCheck ck_stack_plain(std::string reason,
                                  bool allow_written_before_read = false,
                                  bool require_disp = false, u16 disp = 0,
@@ -144,56 +134,10 @@ AbiInferenceCheck ck_stack_plain(std::string reason,
     return check;
 }
 
-AbiInferenceCheck ck_stack_slots(std::vector<std::vector<u16>> slot_sets,
-                                 std::string reason) {
-    AbiInferenceCheck check;
-    check.kind = AbiInferenceCheck::Kind::StackArgSlotSets;
-    check.slot_sets = std::move(slot_sets);
-    check.reason = std::move(reason);
-    return check;
-}
-
-AbiInferenceCheck ck_stack_rbr_at_least(u16 min_count, std::string reason) {
-    AbiInferenceCheck check;
-    check.kind = AbiInferenceCheck::Kind::StackArgReadBeforeWriteAtLeast;
-    check.min_count = min_count;
-    check.reason = std::move(reason);
-    return check;
-}
-
-AbiInferenceCheck ck_normal_count(u16 min_count, u16 max_count,
-                                  std::string reason) {
-    AbiInferenceCheck check;
-    check.kind = AbiInferenceCheck::Kind::NormalReturnCount;
-    check.min_count = min_count;
-    check.max_count = max_count;
-    check.reason = std::move(reason);
-    return check;
-}
-
 AbiInferenceCheck ck_normal_no_tail(std::string reason) {
     AbiInferenceCheck check;
     check.kind = AbiInferenceCheck::Kind::NormalReturnNoTailJump;
     check.reason = std::move(reason);
-    return check;
-}
-
-AbiInferenceCheck ck_normal_ret_imm(u16 ret_imm_bytes, std::string reason) {
-    AbiInferenceCheck check;
-    check.kind = AbiInferenceCheck::Kind::NormalReturnRetImm;
-    check.ret_imm_bytes = ret_imm_bytes;
-    check.reason = std::move(reason);
-    return check;
-}
-
-AbiInferenceCheck ck_normal_shape(u16 ret_imm_bytes,
-                                  std::string tail_reason,
-                                  std::string ret_imm_reason) {
-    AbiInferenceCheck check;
-    check.kind = AbiInferenceCheck::Kind::NormalReturnShape;
-    check.ret_imm_bytes = ret_imm_bytes;
-    check.reason = std::move(tail_reason);
-    check.messages.push_back(std::move(ret_imm_reason));
     return check;
 }
 
@@ -205,79 +149,10 @@ AbiInferenceCheck ck_exit_contains(RegSet regs, std::string reason) {
     return check;
 }
 
-AbiInferenceCheck ck_exit_allowed(RegSet regs, std::string reason) {
-    AbiInferenceCheck check;
-    check.kind = AbiInferenceCheck::Kind::ExitWritesAllowedMask;
-    check.regs = regs;
-    check.reason = std::move(reason);
-    return check;
-}
-
-AbiInferenceCheck ck_saved_empty(std::string reason) {
-    AbiInferenceCheck check;
-    check.kind = AbiInferenceCheck::Kind::SavedRestoredEmpty;
-    check.reason = std::move(reason);
-    return check;
-}
-
 AbiInferenceCheck ck_saved_valid(std::vector<std::string> messages) {
     AbiInferenceCheck check;
     check.kind = AbiInferenceCheck::Kind::SavedRestoredValid;
     check.messages = std::move(messages);
-    return check;
-}
-
-AbiInferenceCheck ck_memory_reads_count(u16 min_count, u16 max_count,
-                                        std::string reason) {
-    AbiInferenceCheck check;
-    check.kind = AbiInferenceCheck::Kind::MemoryReadsCount;
-    check.min_count = min_count;
-    check.max_count = max_count;
-    check.reason = std::move(reason);
-    return check;
-}
-
-AbiInferenceCheck ck_memory_reads_valid(u8 width_bits, std::string reason) {
-    AbiInferenceCheck check;
-    check.kind = AbiInferenceCheck::Kind::MemoryReadsValid;
-    check.width_bits = width_bits;
-    check.reason = std::move(reason);
-    return check;
-}
-
-AbiInferenceCheck ck_memory_writes_count(u16 min_count, u16 max_count,
-                                         std::string reason) {
-    AbiInferenceCheck check;
-    check.kind = AbiInferenceCheck::Kind::MemoryWritesCount;
-    check.min_count = min_count;
-    check.max_count = max_count;
-    check.reason = std::move(reason);
-    return check;
-}
-
-AbiInferenceCheck ck_memory_writes_valid(Reg required_base,
-                                         bool require_non_none_base,
-                                         u8 width_bits, std::string reason) {
-    AbiInferenceCheck check;
-    check.kind = AbiInferenceCheck::Kind::MemoryWritesValid;
-    check.required_base = required_base;
-    check.require_non_none_base = require_non_none_base;
-    check.width_bits = width_bits;
-    check.reason = std::move(reason);
-    return check;
-}
-
-AbiInferenceCheck ck_memory_empty(std::string reason) {
-    AbiInferenceCheck check;
-    check.kind = AbiInferenceCheck::Kind::MemoryReadsWritesEmpty;
-    check.reason = std::move(reason);
-    return check;
-}
-
-AbiInferenceCheck ck_flags_read_zero(std::string reason) {
-    AbiInferenceCheck check;
-    check.kind = AbiInferenceCheck::Kind::FlagsReadZero;
-    check.reason = std::move(reason);
     return check;
 }
 
@@ -555,24 +430,6 @@ ReturnDesc i32_eax_return() {
     ret.value_cls = AbiClass::I32;
     ret.regs = RegSet::of(Reg::EAX);
     ret.width_bits = 32;
-    return ret;
-}
-
-ReturnDesc i64_edx_eax_return() {
-    ReturnDesc ret;
-    ret.kind = RetKind::I64;
-    ret.value_cls = AbiClass::I64;
-    ret.regs = RegSet::of(Reg::EAX).with(Reg::EDX);
-    ret.width_bits = 64;
-    return ret;
-}
-
-ReturnDesc f64_st0_return() {
-    ReturnDesc ret;
-    ret.kind = RetKind::F64;
-    ret.value_cls = AbiClass::F64;
-    ret.regs = RegSet::of(Reg::ST0);
-    ret.width_bits = 64;
     return ret;
 }
 

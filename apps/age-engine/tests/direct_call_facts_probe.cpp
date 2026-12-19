@@ -451,8 +451,9 @@ int main() {
             CHECK(add_esp->flags.undefined == kTrackedFlags);
         }
     }
-    // R2 S2a: opaque register/memory calls are in the union table; the
-    // legacy T0 adapter rejects them (direct_call_codegen_probe covers that).
+    // R2 S2a: opaque register/memory calls are in the union table; the generic
+    // resolver rejects them as NoUsableCallPlan (direct_call_codegen_probe
+    // covers that).
     {
         Diagnostic diagnostic;
         const std::optional<ValidatedInsn> call_reg = decode_validate(
@@ -491,8 +492,8 @@ int main() {
 
     // --- Negatives at analyze_function level ------------------------------
     // R2 S2a: opaque register/memory calls are accepted by the unified
-    // analyzer and recorded as call_sites (not Direct); the legacy T0 adapter
-    // rejects them with gen.form_unsupported at the call EA.
+    // analyzer and recorded as call_sites (not Direct); the call-plan resolver
+    // rejects them as NoUsableCallPlan at the call EA.
     {
         FunctionAnalysis analysis;
         Diagnostic diagnostic;

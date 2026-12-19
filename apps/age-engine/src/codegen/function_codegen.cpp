@@ -615,15 +615,15 @@ abi::RegSet merge_allowed_entry_live_in(const abi::RegSet& abi_regs,
 
 // Generic whole-function constraints derived at the generation entry from
 // entry.abi + analysis facts are unconditional; GenerateInputs.validation only
-// adds caller/driver constraints (T0 adapter) and the legacy exit-writes view.
+// adds caller/driver extra constraints.
 GenerationValidationInputs merge_generation_validation(
     const FunctionEntry& entry, const GenerationValidationInputs& driver) {
     GenerationValidationInputs validation = driver;
     validation.abi = &entry.abi;
     const abi::RegSet abi_regs = abi_register_parameter_regs(entry.abi);
-    // Canonical exit_writes (or the driver's explicit legacy view) must equal
-    // entry.abi.writes; stack-arg reads must map to declared ABI stack
-    // parameters. call clobbers are never written into ABI evidence.
+    // Canonical exit_writes must equal entry.abi.writes; stack-arg reads must
+    // map to declared ABI stack parameters. call clobbers are never written
+    // into ABI evidence.
     validation.whole.require_exit_writes_equal_abi = true;
     validation.whole.require_stack_arg_reads_map_to_abi_params = true;
     // The supported return shape is I32/EAX/32; its return register must be in
@@ -1195,8 +1195,7 @@ bool generate_function(const FunctionEntry& entry,
     // Shared generation validation: exactly one call, with the entry ABI
     // forced as the validation ABI and the generic whole-function/return-defs/
     // allowed-live-in constraints derived unconditionally from entry.abi and
-    // analysis facts. GenerateInputs.validation adds driver constraints and
-    // the legacy exit-writes view only.
+    // analysis facts. GenerateInputs.validation adds driver constraints only.
     GenerationValidationInputs validation =
         merge_generation_validation(entry, inputs.validation);
     GenerationValidationFailure failure;
@@ -1252,7 +1251,6 @@ bool generate_function(const FunctionEntry& entry,
     CfgEmitterConfig config;
     config.symbol = symbol;
     config.function_name = fn_name;
-    config.header_comments = inputs.header_comments;
     config.local_registers = {
         static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),
         static_cast<u8>(Gpr32::Edx), static_cast<u8>(Gpr32::Ebx),

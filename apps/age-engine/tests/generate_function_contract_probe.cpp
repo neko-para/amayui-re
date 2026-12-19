@@ -1,11 +1,9 @@
 // Module 03 R3 S3 generate_function contract probe (built on the S2 probe).
 //
 // Synthetic fixtures only; no AGE asset, old emulator, AOT or .lst is used as
-// an oracle. R4a-2b1: the remaining adapter/T0/GenerateInputs.header_comments
-// assertions below are intentionally kept until R4b (see capability-ledger.md);
-// the generic path does not depend on them. Covers the single generation entry:
+// an oracle. Covers the single generation entry:
 //   - plan-only success through analyze_function -> call_plan_resolver ->
-//     generate_function (no legacy adapter);
+//     generate_function;
 //   - call-plan completeness (missing/duplicate/extra/EA mismatch/provenance);
 //   - entry/analysis field-level identity/window binding;
 //   - unconditional generic whole-function rules with default/empty validation
@@ -18,14 +16,13 @@
 //     plan-check-before-validation ordering, extra plan ignored;
 //   - out==nullptr function_result, failure atomicity, success diagnostic
 //     untouched, generic code/form spellings;
-//   - T0-only inputs (special_target_ea, target ABI shape/writes) stay out of
-//     the generation entry / stay switch-gated in the resolver;
-//   - resolver default-constraint generic target ABI shape positives and
-//     negatives;
+//   - the generation entry emits a caller-supplied plan without any target
+//     lookup, and target ABI shape/writes are enforced by the resolver;
+//   - resolver generic target ABI shape positives and negatives;
 //   - call-only caller: canonical exit_writes not polluted by call clobber,
 //     return_defs contains EAX, codegen_writes contains call clobber, ABI
-//     evidence/entry.abi not rewritten, the legacy narrow exit-writes view is
-//     adapter-only, and the legacy adapter path still succeeds.
+//     evidence/entry.abi not rewritten, and an ABI whose writes do not match
+//     canonical exit_writes fails closed.
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -41,15 +38,12 @@
 #include "age/contracts/module.h"
 #include "codegen/analysis_projection.h"
 #include "codegen/call_plan_resolver.h"
-#include "codegen/direct_call_codegen.h"
 #include "codegen/function_codegen.h"
 #include "codegen/generation_validation.h"
 #include "codegen/result.h"
-#include "codegen/out_model.h"
 #include "codegen/validator.h"
 #include "eh/eh_emit_plan.h"
 #include "threads/frame_plan.h"
-#include "unified_generator_fixture.h"
 
 namespace {
 
@@ -76,7 +70,6 @@ using age::engine::codegen::AbiFacts;
 using age::engine::codegen::CallArgFact;
 using age::engine::codegen::CallArgSource;
 using age::engine::codegen::CallEmitPlan;
-using age::engine::codegen::CallResolutionConstraints;
 using age::engine::codegen::CallResolutionError;
 using age::engine::codegen::CallResolutionInputs;
 using age::engine::codegen::CallSiteFact;
@@ -99,9 +92,7 @@ using age::engine::threads::FrameSlotPurpose;
 using age::engine::codegen::abi_facts_from_analysis;
 using age::engine::codegen::analyze_function;
 using age::engine::codegen::codegen_writes_from_facts;
-using age::engine::codegen::generate_direct_call_function;
 using age::engine::codegen::generate_function;
-using age::engine::codegen::out::CommentLine;
 using age::engine::codegen::validate_generation_inputs;
 
 using Bytes = std::vector<u8>;
@@ -327,16 +318,14 @@ constexpr guest_ea kCallerEa = 0x70001000u;
 constexpr guest_ea kCalleeEa = 0x70002000u;
 constexpr guest_ea kCallEa = kCallerEa + 0x0Bu;
 
-// Resolve the standard two-argument caller with default constraints.
+// Resolve the standard two-argument caller through the generic resolver.
 bool resolve_standard_caller(const FunctionEntry& caller,
                              const FunctionAnalysis& analysis,
                              const FunctionTable& table,
                              std::vector<CallEmitPlan>* plans) {
-    CallResolutionConstraints defaults;
     CallResolutionInputs inputs{caller, analysis, table};
     CallResolutionError error;
-    if (!age::engine::codegen::resolve_call_plans(inputs, defaults, plans,
-                                                  &error)) {
+    if (!age::engine::codegen::resolve_call_plans(inputs, plans, &error)) {
         std::fprintf(stderr, "FAIL: resolver default constraints failed: %s\n",
                      error.reason.c_str());
         ++g_failures;
@@ -500,7 +489,6 @@ int main() {
 
         GenerateInputs inputs =
             make_inputs(plans, generic_validation(*caller, true, false, true));
-        inputs.header_comments = {CommentLine{"contract header comment"}};
         LeafCodegenResult out;
         Diagnostic diagnostic = make_sentinel_diagnostic();
         CHECK(generate_function(*caller, analysis, inputs, &out, &diagnostic));
@@ -508,59 +496,10 @@ int main() {
         CHECK(out.symbol == "age::engine::generated::lift_fn_1_70001000");
         CHECK(out.declaration ==
               "u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0, u32 a1);");
-        CHECK(out.definition.find("// contract header comment") !=
-              std::string::npos);
         CHECK(out.definition.find(
                   "r_eax = age::engine::generated::lift_fn_1_70002000(base, "
                   "r_eax, r_ecx);") != std::string::npos);
         CHECK(out.definition.find("return r_eax;") != std::string::npos);
-    }
-
-    // --- R4a-2b1 helper equivalence with the legacy adapter on a generic
-    // positive: the unified test helper must emit the same symbol/declaration/
-    // definition body as the old adapter; only the adapter's D1 transitional
-    // `// guest fn ...` header comment line differs (the helper uses
-    // GenerateInputs.header_comments = empty). R4b: delete with the adapter.
-    {
-        FunctionTable table;
-        CHECK(insert_entry(table, kCalleeEa, kCallee.size(), callee_abi));
-        CHECK(insert_entry(table, kCallerEa, kCaller.size(), caller_abi));
-        const FunctionEntry* caller = table.find_by_ea(kCallerEa);
-        CHECK(caller != nullptr);
-        if (caller != nullptr) {
-            LeafCodegenResult legacy_out;
-            Diagnostic legacy_diag;
-            CHECK(generate_direct_call_function(
-                *caller, bytes_span(kCaller), kCallerEa, table, &legacy_out,
-                &legacy_diag));
-            LeafCodegenResult unified_out;
-            Diagnostic unified_diag;
-            CHECK(age::engine::codegen::unified_test::
-                      generate_unified_function(*caller, bytes_span(kCaller),
-                                                table, &unified_out,
-                                                &unified_diag));
-            CHECK(legacy_out.symbol == unified_out.symbol);
-            CHECK(legacy_out.declaration == unified_out.declaration);
-            std::string legacy_body;
-            std::size_t pos = 0;
-            while (pos < legacy_out.definition.size()) {
-                const std::size_t nl = legacy_out.definition.find('\n', pos);
-                const std::size_t end =
-                    nl == std::string::npos ? legacy_out.definition.size()
-                                            : nl;
-                const std::string line =
-                    legacy_out.definition.substr(pos, end - pos);
-                if (line.rfind("// guest fn ", 0) != 0) {
-                    legacy_body += line;
-                    if (nl != std::string::npos) {
-                        legacy_body += '\n';
-                    }
-                }
-                pos = nl == std::string::npos ? legacy_out.definition.size()
-                                              : nl + 1;
-            }
-            CHECK(legacy_body == unified_out.definition);
-        }
     }
 
     // --- call-plan completeness (generic code/form; *out untouched) ---------
@@ -1589,7 +1528,7 @@ int main() {
             "xor r32,ebp support predicate");
     }
 
-    // --- out == nullptr and legacy adapter out-null compatibility ----------
+    // --- out == nullptr ----------------------------------------------------
     {
         FunctionTable table;
         CHECK(insert_entry(table, kCallerEa, kCaller.size(), caller_abi));
@@ -1614,20 +1553,12 @@ int main() {
             CHECK(!diagnostic.insn_ea.has_value());
             CHECK(diagnostic.schema_version == 1 &&
                   diagnostic.severity == "error");
-
-            Diagnostic legacy_diag = make_sentinel_diagnostic();
-            CHECK(!generate_direct_call_function(
-                *entry, bytes_span(kCaller), kCallerEa, table, nullptr,
-                &legacy_diag));
-            CHECK(legacy_diag.code == "gen.form_unsupported");
-            CHECK(legacy_diag.form.has_value() &&
-                  legacy_diag.form.value() == "direct_call_result");
         }
     }
 
-    // --- T0 special_target_ea/target ABI shape stay out of the entry: a
-    // manually supplied plan with a symbol not present in any table is
-    // emitted as-is (no FunctionTable/target lookup / special_target input).
+    // --- the generation entry emits a manually supplied plan as-is with no
+    // FunctionTable/target lookup: a symbol not present in any table is
+    // emitted verbatim (target ABI shape/writes belong to the resolver).
     {
         FunctionTable table;
         CHECK(insert_entry(table, kCalleeEa, kCallee.size(), callee_abi));
@@ -1671,7 +1602,7 @@ int main() {
         CHECK(out.definition.find("lift_fn_1_70002000") == std::string::npos);
     }
 
-    // --- resolver default constraints: generic target ABI shape ------------
+    // --- resolver: generic target ABI shape --------------------------------
     {
         FunctionTable table;
         CHECK(insert_entry(table, kCalleeEa, 5u, callee_abi));
@@ -1684,18 +1615,15 @@ int main() {
         FunctionAnalysis analysis;
         Diagnostic analyze_diag;
         CHECK(analyze_entry(*caller, kCaller, &analysis, &analyze_diag));
-        CallResolutionConstraints defaults;
         CallResolutionInputs inputs{*caller, analysis, table};
         std::vector<CallEmitPlan> plans;
         CallResolutionError error;
-        CHECK(age::engine::codegen::resolve_call_plans(inputs, defaults, &plans,
-                                                       &error));
+        CHECK(age::engine::codegen::resolve_call_plans(inputs, &plans, &error));
         CHECK(error.kind == CallResolutionError::Kind::None);
         CHECK(plans.size() == 1);
 
         // Negative: target declares I32 return in EDX (missing EAX). The
-        // generic target ABI shape check must reject it under default
-        // constraints, not only when the T0 switch is on.
+        // generic target ABI shape check rejects it unconditionally.
         {
             GuestAbi bad_ret = callee_abi;
             bad_ret.ret.regs = RegSet::of(Reg::EDX);
@@ -1712,7 +1640,7 @@ int main() {
                 untouched[0].call_ea = 0xDEADBEEFu;
                 CallResolutionError bad_error;
                 CHECK(!age::engine::codegen::resolve_call_plans(
-                    bad_inputs, defaults, &untouched, &bad_error));
+                    bad_inputs, &untouched, &bad_error));
                 CHECK(bad_error.kind ==
                       CallResolutionError::Kind::TargetAbiMissing);
                 CHECK(untouched.size() == 1 &&
@@ -1738,14 +1666,13 @@ int main() {
                 std::vector<CallEmitPlan> untouched(1);
                 CallResolutionError bad_error;
                 CHECK(!age::engine::codegen::resolve_call_plans(
-                    bad_inputs, defaults, &untouched, &bad_error));
+                    bad_inputs, &untouched, &bad_error));
                 CHECK(bad_error.kind ==
                       CallResolutionError::Kind::TargetAbiMissing);
             }
         }
         // Negative: target writes beyond exactly {EAX} (hidden ECX output) are
-        // rejected under generic default constraints too; the T0 exact-{EAX}
-        // switch is now equivalent, not the only gate.
+        // rejected unconditionally.
         {
             const GuestAbi writes_ecx =
                 make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
@@ -1762,25 +1689,15 @@ int main() {
                 std::vector<CallEmitPlan> generic_plans;
                 CallResolutionError generic_error;
                 CHECK(!age::engine::codegen::resolve_call_plans(
-                    writes_inputs, defaults, &generic_plans, &generic_error));
+                    writes_inputs, &generic_plans, &generic_error));
                 CHECK(generic_error.kind ==
                       CallResolutionError::Kind::TargetAbiWrites);
                 CHECK(generic_plans.empty());
-
-                CallResolutionConstraints t0 = defaults;
-                t0.require_target_writes_eax = true;
-                std::vector<CallEmitPlan> t0_plans;
-                CallResolutionError t0_error;
-                CHECK(!age::engine::codegen::resolve_call_plans(
-                    writes_inputs, t0, &t0_plans, &t0_error));
-                CHECK(t0_error.kind ==
-                      CallResolutionError::Kind::TargetAbiWrites);
-                CHECK(t0_plans.empty());
             }
         }
     }
 
-    // --- call-only caller: canonical views not polluted; generic + adapter -
+    // --- call-only caller: canonical views not polluted; writes mismatch ---
     {
         // push ebp; mov ebp,esp; call 0x70007100; pop ebp; ret
         const Bytes body = {0x55, 0x8B, 0xEC, 0xE8, 0xF8,
@@ -1830,41 +1747,27 @@ int main() {
               std::string::npos);
         CHECK(caller->abi.writes.mask() == 0);
 
-        // Legacy adapter path: same bytes/analysis shape, caller ABI with the
-        // legacy T0 writes {EAX}; the adapter supplies its legacy narrow
-        // exit_writes view to generate_function.
-        const GuestAbi legacy_caller_abi =
+        // A caller ABI whose writes are {EAX} does not match the analyzed
+        // canonical exit_writes (empty) for this call-only function: default
+        // validation compares canonical exit_writes against abi.writes and
+        // fails closed.
+        const GuestAbi mismatch_caller_abi =
             make_abi(0, kEax, CleanupOwner::Caller, 0);
-        FunctionTable legacy_table;
-        CHECK(insert_entry(legacy_table, kTargetEa, 5u, target_abi));
-        CHECK(insert_entry(legacy_table, kCallOnlyEa, body.size(),
-                           legacy_caller_abi));
-        const FunctionEntry* legacy_caller =
-            legacy_table.find_by_ea(kCallOnlyEa);
-        CHECK(legacy_caller != nullptr);
-        if (legacy_caller != nullptr) {
-            // The legacy narrow exit-writes view is adapter-only: the same
-            // legacy ABI with default validation (no view) compares canonical
-            // exit_writes (empty) against abi.writes {EAX} and fails.
-            GenerationValidationInputs no_view_validation;
-            GenerateInputs no_view_inputs = make_inputs(
-                std::span<const CallEmitPlan>(plans), no_view_validation);
-            expect_failure(*legacy_caller, analysis, no_view_inputs,
+        FunctionTable mismatch_table;
+        CHECK(insert_entry(mismatch_table, kTargetEa, 5u, target_abi));
+        CHECK(insert_entry(mismatch_table, kCallOnlyEa, body.size(),
+                           mismatch_caller_abi));
+        const FunctionEntry* mismatch_caller =
+            mismatch_table.find_by_ea(kCallOnlyEa);
+        CHECK(mismatch_caller != nullptr);
+        if (mismatch_caller != nullptr) {
+            GenerationValidationInputs default_validation;
+            GenerateInputs mismatch_inputs = make_inputs(
+                std::span<const CallEmitPlan>(plans), default_validation);
+            expect_failure(*mismatch_caller, analysis, mismatch_inputs,
                            "gen.abi_missing", "function_abi_writes",
                            std::nullopt,
-                           "legacy narrow exit_writes view is adapter-only");
-
-            LeafCodegenResult legacy_out;
-            Diagnostic legacy_diag = make_sentinel_diagnostic();
-            CHECK(generate_direct_call_function(
-                *legacy_caller, bytes_span(body), kCallOnlyEa, legacy_table,
-                &legacy_out, &legacy_diag));
-            CHECK(diagnostic_is_sentinel(legacy_diag));
-            CHECK(legacy_out.definition.find(
-                      "r_eax = age::engine::generated::lift_fn_1_70007100("
-                      "base);") != std::string::npos);
-            CHECK(legacy_caller->abi.writes == kEax);
-            CHECK(legacy_caller->abi_id != 0);
+                           "canonical exit_writes vs caller ABI writes");
         }
     }
 
@@ -1879,8 +1782,8 @@ int main() {
         "generate_function_contract_probe: OK (%d checks; plan-only success, "
         "call-plan completeness, entry/analysis binding, default-validation "
         "generic whole-function rules, frame/EH plan fail-closed, out-null "
-        "function_result, failure atomicity, generic diagnostics, "
-        "default-constraint target ABI shape, call-only views)\n",
+        "function_result, failure atomicity, generic diagnostics, generic "
+        "target ABI shape, call-only views)\n",
         g_checks);
     return 0;
 }

@@ -1,13 +1,10 @@
 // Module 03 R4a-3 probe: direct-call generator shape and negatives through
-// the test-only unified helper (analyze_function -> resolve_call_plans with
-// generic constraints -> generate_function). R4a-3 adds the generic
-// emitter-support/caller-ABI fail-closed checks and the exact-{EAX} target
-// writes/return contract; special_target_ea and the T0 arg-GPR closed table
-// remain probe-only (six value GPRs are supported generically), and the T0
-// precheck/legacy direct_call_* spellings stay recorded in capability-ledger.md.
-// Synthetic byte fixtures only; expected values come from the x86 encodings and
-// the generic generator contract. No AGE asset, old emulator, AOT or .lst is
-// used as an oracle.
+// the test-only unified helper (analyze_function -> resolve_call_plans ->
+// generate_function). Covers the generic emitter-support/caller-ABI
+// fail-closed checks, the exact-{EAX} target writes/return contract and six
+// value-GPR call arguments. Synthetic byte fixtures only; expected values come
+// from the x86 encodings and the generic generator contract. No AGE asset, old
+// emulator, AOT or .lst is used as an oracle.
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -317,9 +314,8 @@ int main() {
               std::string::npos);
     }
 
-    // R4a-2b1: the former T0 special_target_ea positive/negative cases are
-    // probe-only (the generic resolver has no special-target constraint); they
-    // are recorded in capability-ledger.md.
+    // Target-exclusion / special-target routing is a 06 concern, not part of
+    // the generic resolver contract; it is recorded in capability-ledger.md.
 
     // --- Positive: this_unused=false is still a no-this ABI -----------------
     {
@@ -525,8 +521,6 @@ int main() {
         }
     }
 
-    // R4a-2b1: special_target_ea hit is T0-only and retired to the ledger.
-
     // --- Negative: !callable product root is not a target -------------------
     {
         FunctionTable table;
@@ -565,12 +559,10 @@ int main() {
         expect_failure(entry, body, main_table, "gen.call_plan_missing",
                        "function_call_plan", 0x70001003u, "call eax");
     }
-    // --- Generic fail-closed coverage for the retired T0 precheck forms -----
-    // The T0 adapter closed table used to reject all of these at
-    // gen.form_unsupported. The generic pipeline now rejects them
-    // unconditionally via its own layers (analyzer / FramePlan / shared
-    // validation / generic emitter-support predicate / emitter). There are no
-    // generic silent-accept remainders for the old T0 precheck forms.
+    // --- Generic fail-closed coverage for unsupported emitter forms --------
+    // The generic pipeline rejects all of these unconditionally via its own
+    // layers (analyzer / FramePlan / shared validation / generic
+    // emitter-support predicate / emitter); none is silently accepted.
     {
         const GuestAbi one_param_eax =
             make_abi(1, kEax, CleanupOwner::Caller, 0);
@@ -663,8 +655,7 @@ int main() {
     }
 
     // --- Positive: generic call args support the six emitted value GPRs -----
-    // The old T0 arg-GPR closed table (EAX/ECX/EDX) was probe-only: the
-    // emitter declares EAX/ECX/EDX/EBX/ESI/EDI and passes any of them as a
+    // The emitter declares EAX/ECX/EDX/EBX/ESI/EDI and passes any of them as a
     // host call argument. EBX/ESI/EDI are tested end-to-end here.
     {
         const auto check_gpr_arg = [&](const char* label, Reg arg_reg,
@@ -1342,16 +1333,13 @@ int main() {
                                &analysis_diag));
         CHECK(analysis.facts.call_sites.size() == 1);
         // The resolver traverses analysis.facts.call_sites (the only canonical
-        // call input); generic constraints leave every T0 switch empty/false.
-
-        CallResolutionConstraints constraints;
+        // call input).
         CallResolutionInputs inputs{*caller_entry, analysis, main_table};
         std::vector<CallEmitPlan> plans;
         CallResolutionError resolution_error;
         resolution_error.kind = CallResolutionError::Kind::TargetUnresolved;
         resolution_error.reason = "SENTINEL";
-        CHECK(resolve_call_plans(inputs, constraints, &plans,
-                                 &resolution_error));
+        CHECK(resolve_call_plans(inputs, &plans, &resolution_error));
         CHECK(resolution_error.kind == CallResolutionError::Kind::None);
         CHECK(resolution_error.reason.empty());
         CHECK(plans.size() == 1);
@@ -1369,8 +1357,6 @@ int main() {
                 CHECK(plans[0].args[1].push_ea == 0x70001009u);
             }
         }
-        // R4a-2b1: the special_target_ea resolver sub-case was T0-only and is
-        // retired to capability-ledger.md.
         // Indirect call (call eax) -> structured NoUsableCallPlan, no plan
         // written.
         {
@@ -1387,8 +1373,7 @@ int main() {
             untouched[0].call_ea = 0xDEADBEEFu;
             untouched[0].host_symbol = "SENTINEL_SYMBOL";
             CallResolutionError error;
-            CHECK(!resolve_call_plans(indirect_inputs, constraints, &untouched,
-                                      &error));
+            CHECK(!resolve_call_plans(indirect_inputs, &untouched, &error));
             CHECK(error.kind == CallResolutionError::Kind::NoUsableCallPlan);
             CHECK(error.call_ea == 0x70001003u);
             CHECK(error.mnemonic.has_value() && *error.mnemonic == "call");
@@ -1397,11 +1382,10 @@ int main() {
             CHECK(untouched[0].call_ea == 0xDEADBEEFu);
             CHECK(untouched[0].host_symbol == "SENTINEL_SYMBOL");
         }
-        // Generic resolver default constraints reject a per-entry target ABI
-        // whose writes are {EAX,ECX}: GuestAbi.writes is the target's
-        // normal-return write set (hidden output), not the caller's clobber
-        // set; the host call does not propagate ECX. The T0 exact-{EAX} switch
-        // is now equivalent, not the only gate.
+        // The generic resolver rejects a per-entry target ABI whose writes are
+        // {EAX,ECX}: GuestAbi.writes is the target's normal-return write set
+        // (hidden output), not the caller's clobber set; the host call does
+        // not propagate ECX.
         {
             const GuestAbi target_writes_ecx =
                 make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
@@ -1415,8 +1399,8 @@ int main() {
                 CallResolutionInputs writes_inputs{*entry, analysis, table};
                 std::vector<CallEmitPlan> generic_plans;
                 CallResolutionError generic_error;
-                CHECK(!resolve_call_plans(writes_inputs, constraints,
-                                          &generic_plans, &generic_error));
+                CHECK(!resolve_call_plans(writes_inputs, &generic_plans,
+                                          &generic_error));
                 CHECK(generic_error.kind ==
                       CallResolutionError::Kind::TargetAbiWrites);
                 CHECK(generic_plans.empty());

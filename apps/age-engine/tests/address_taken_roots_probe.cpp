@@ -1175,7 +1175,7 @@ void test_real(const std::string& asset_path, const std::string& closure_path,
         }
     }
     std::printf(
-        "[s2] instructions_decoded=%zu decode_failures=%zu direct_calls=%zu "
+        "[s2] instructions_decoded=%zu decode_failures=%zu direct_call_sites=%zu "
         "direct_jmps=%zu accepted=%zu rejected=%zu candidates=%zu\n",
         s2.instructions_decoded, s2.decode_failures, s2.direct_call_sites,
         s2.direct_jmp_sites, s2.accepted_edges, s2.rejected_edges,

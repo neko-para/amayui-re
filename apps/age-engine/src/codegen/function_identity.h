@@ -1,8 +1,7 @@
 // Module 03 R3 S1: shared host-function identity spelling.
 //
 // The fully-qualified host symbol is identity/diagnostic data, never a
-// behaviour selector. The resolver, the legacy direct-call adapter and the
-// generator use this single spelling.
+// behaviour selector. The resolver and the generator use this single spelling.
 #pragma once
 
 #include <string>

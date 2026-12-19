@@ -24,8 +24,9 @@
 //   - arithmetic + flags (add -> sbb CF materialization);
 //   - branch / if-goto (V3 CFG closed-shape fixture: cmp/jb, labels, two
 //     returns, CF-only flag materialization);
-//   - failure diagnostics and failure atomicity for the direct-call wrapper
-//     (unresolved target and cleanup mismatch) and for CfgEmitter::emit itself.
+//   - failure diagnostics and failure atomicity for the direct-call generation
+//     entry (unresolved target and cleanup mismatch) and for CfgEmitter::emit
+//     itself.
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -361,17 +362,6 @@ FunctionEntry with_ranges(const FunctionEntry& base,
     return entry;
 }
 
-// D1 transitional legacy header comment (identical to the old T0 adapter's
-// GenerateInputs.header_comments line) so the R0 baseline definition stays
-// byte-identical. R4b removes GenerateInputs.header_comments and updates this
-// baseline explicitly.
-std::vector<CommentLine> direct_call_header(guest_ea ea) {
-    return {CommentLine{"guest fn " +
-                        age::engine::codegen::detail::format_ea(ea) +
-                        " (03-S2a-2 T0 direct guest call; host params from "
-                        "stack args; no guest stack state)"}};
-}
-
 LeafCodegenResult make_sentinel_result() {
     LeafCodegenResult result;
     result.symbol = "SENTINEL_SYMBOL";
@@ -468,8 +458,7 @@ GenerationOutcome run_direct_call_hole_surplus() {
     GenerationOutcome outcome;
     outcome.diagnostic = make_sentinel_diagnostic();
     outcome.ok = generate_unified_function(
-        *entry, bytes_span(body), table, &outcome.result, &outcome.diagnostic,
-        direct_call_header(kCallerEa));
+        *entry, bytes_span(body), table, &outcome.result, &outcome.diagnostic);
     return outcome;
 }
 
@@ -503,8 +492,7 @@ GenerationOutcome run_direct_call_caller_cleanup() {
     GenerationOutcome outcome;
     outcome.diagnostic = make_sentinel_diagnostic();
     outcome.ok = generate_unified_function(
-        *entry, bytes_span(body), table, &outcome.result, &outcome.diagnostic,
-        direct_call_header(kCallerEa));
+        *entry, bytes_span(body), table, &outcome.result, &outcome.diagnostic);
     return outcome;
 }
 
@@ -534,8 +522,7 @@ GenerationOutcome run_multi_range_two_ranges() {
     GenerationOutcome outcome;
     outcome.diagnostic = make_sentinel_diagnostic();
     outcome.ok = generate_unified_function(
-        entry, bytes_span(code), table, &outcome.result, &outcome.diagnostic,
-        direct_call_header(0x70001000u));
+        entry, bytes_span(code), table, &outcome.result, &outcome.diagnostic);
     return outcome;
 }
 
@@ -568,8 +555,7 @@ GenerationOutcome run_multi_range_three_ranges() {
     GenerationOutcome outcome;
     outcome.diagnostic = make_sentinel_diagnostic();
     outcome.ok = generate_unified_function(
-        entry, bytes_span(code), table, &outcome.result, &outcome.diagnostic,
-        direct_call_header(0x70002000u));
+        entry, bytes_span(code), table, &outcome.result, &outcome.diagnostic);
     return outcome;
 }
 
@@ -597,8 +583,7 @@ GenerationOutcome run_arithmetic_flags_add_sbb() {
     GenerationOutcome outcome;
     outcome.diagnostic = make_sentinel_diagnostic();
     outcome.ok = generate_unified_function(
-        *entry, bytes_span(body), table, &outcome.result, &outcome.diagnostic,
-        direct_call_header(kCallerEa));
+        *entry, bytes_span(body), table, &outcome.result, &outcome.diagnostic);
     return outcome;
 }
 
@@ -725,8 +710,7 @@ GenerationOutcome run_failure_target_unresolved() {
     GenerationOutcome outcome;
     outcome.result = make_sentinel_result();
     outcome.ok = generate_unified_function(
-        *entry, bytes_span(body), table, &outcome.result, &outcome.diagnostic,
-        direct_call_header(kCallerEa));
+        *entry, bytes_span(body), table, &outcome.result, &outcome.diagnostic);
     return outcome;
 }
 
@@ -760,8 +744,7 @@ GenerationOutcome run_failure_direct_call_cleanup() {
     GenerationOutcome outcome;
     outcome.result = make_sentinel_result();
     outcome.ok = generate_unified_function(
-        *entry, bytes_span(body), table, &outcome.result, &outcome.diagnostic,
-        direct_call_header(kCallerEa));
+        *entry, bytes_span(body), table, &outcome.result, &outcome.diagnostic);
     return outcome;
 }
 
@@ -814,8 +797,7 @@ EmitterFailureOutcome run_failure_cfg_emitter_ret_imm() {
 const ExpectedResult kExpectedDirectCallHoleSurplus = {
     "age::engine::generated::lift_fn_1_70001000",
     "u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0, u32 a1, u32 a2);",
-    R"AGE03(// guest fn 0x70001000 (03-S2a-2 T0 direct guest call; host params from stack args; no guest stack state)
-u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0, u32 a1, u32 a2) {
+    R"AGE03(u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0, u32 a1, u32 a2) {
     u32 r_eax = 0u;
     u32 r_ecx = 0u;
     u32 r_edx = 0u;
@@ -835,8 +817,7 @@ L_70001000:
 const ExpectedResult kExpectedDirectCallCallerCleanup = {
     "age::engine::generated::lift_fn_1_70001000",
     "u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0, u32 a1);",
-    R"AGE03(// guest fn 0x70001000 (03-S2a-2 T0 direct guest call; host params from stack args; no guest stack state)
-u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0, u32 a1) {
+    R"AGE03(u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0, u32 a1) {
     u32 r_eax = 0u;
     u32 r_ecx = 0u;
     u32 r_edx = 0u;
@@ -855,8 +836,7 @@ L_70001000:
 const ExpectedResult kExpectedMultiRangeTwoRanges = {
     "age::engine::generated::lift_fn_1_70001000",
     "u32 lift_fn_1_70001000(std::uint8_t* base);",
-    R"AGE03(// guest fn 0x70001000 (03-S2a-2 T0 direct guest call; host params from stack args; no guest stack state)
-u32 lift_fn_1_70001000(std::uint8_t* base) {
+    R"AGE03(u32 lift_fn_1_70001000(std::uint8_t* base) {
     u32 r_eax = 0u;
     u32 r_ecx = 0u;
     u32 r_edx = 0u;
@@ -877,8 +857,7 @@ L_7000100f:
 const ExpectedResult kExpectedMultiRangeThreeRanges = {
     "age::engine::generated::lift_fn_1_70002000",
     "u32 lift_fn_1_70002000(std::uint8_t* base);",
-    R"AGE03(// guest fn 0x70002000 (03-S2a-2 T0 direct guest call; host params from stack args; no guest stack state)
-u32 lift_fn_1_70002000(std::uint8_t* base) {
+    R"AGE03(u32 lift_fn_1_70002000(std::uint8_t* base) {
     u32 r_eax = 0u;
     u32 r_ecx = 0u;
     u32 r_edx = 0u;
@@ -903,8 +882,7 @@ L_70002016:
 const ExpectedResult kExpectedArithmeticFlagsAddSbb = {
     "age::engine::generated::lift_fn_1_70001000",
     "u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0, u32 a1);",
-    R"AGE03(// guest fn 0x70001000 (03-S2a-2 T0 direct guest call; host params from stack args; no guest stack state)
-u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0, u32 a1) {
+    R"AGE03(u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0, u32 a1) {
     u32 r_eax = 0u;
     u32 r_ecx = 0u;
     u32 r_edx = 0u;

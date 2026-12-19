@@ -22,7 +22,6 @@
 #include "abi/abi_model.h"
 #include "age/contracts/types.h"
 #include "codegen/abi_facts.h"
-#include "codegen/call_facts.h"
 #include "codegen/cfg.h"
 #include "codegen/insn_effects.h"
 
@@ -196,18 +195,19 @@ struct LocalSlotFact {
 // normal_returns, exit_writes, arg_address_taken); locals/memory/flags/CFG are
 // body facts and do not select an ABI.
 //
-// S2a direct-call assumption (NOT ABI evidence): when `direct_calls` is
-// non-empty, analyze_function treats each direct call as returning I32 in EAX
-// (`CallDirect` defines/writes EAX and clears the tracked CFG flags). That is a
-// fixed convention assumption of the 03-S2a closed table, not a fact inferred
-// for the target, so consumers must not read the EAX definition as ABI/return
-// evidence. The S2a-2 generator verifies the target FunctionEntry ABI (return
-// I32/{EAX}, width 32, writes == {EAX}, cleanup) before emitting. 02 does not
-// simulate caller-saved-register clobber: local SSA values stay live across a
-// call and other GPRs' defined/written state is deliberately left unchanged;
-// `writes == {EAX}` is the generator's conservative closed-table check that
-// forbids hidden output (e.g. ECX/EDX results), not something needed to keep
-// the caller's registers intact.
+// S2a direct-call assumption (NOT ABI evidence): for each direct call site in
+// `call_sites` (CallTargetKind::Direct), analyze_function treats the call as
+// returning I32 in EAX (`CallDirect` defines/writes EAX and clears the tracked
+// CFG flags). That is a fixed convention assumption of the direct-call closed
+// table, not a fact inferred for the target, so consumers must not read the EAX
+// definition as ABI/return evidence. The call-plan resolver and
+// generate_function verify the target FunctionEntry ABI (return I32/{EAX},
+// width 32, writes == {EAX}, cleanup) before emitting. 02 does not simulate
+// caller-saved-register clobber: local SSA values stay live across a call and
+// other GPRs' defined/written state is deliberately left unchanged;
+// `writes == {EAX}` is the generator's support contract that forbids hidden
+// output (e.g. ECX/EDX results), not something needed to keep the caller's
+// registers intact.
 //
 // R2 S1b per-instruction definedness facts. The shared analyzer records these
 // in its single dataflow (a deterministic replay from the converged block
@@ -281,13 +281,6 @@ struct FunctionFacts {
     std::vector<BranchFact> branches;
     std::vector<CfgBlockFact> cfg_blocks;
     std::vector<guest_ea> arg_address_taken;
-    // 03-S2a direct-call clusters (populated from the adjacent push/call/add
-    // esp cluster). Each entry is a 03-internal provisional fact, not a 02
-    // CallSiteAbi and not ABI evidence. Non-empty means the EAX definitions and
-    // cleared flags above include the fixed I32/EAX call-result assumption
-    // documented on FunctionFacts; a consumer that does not verify the target
-    // ABI must not rely on those call results.
-    std::vector<DirectCallFact> direct_calls;
     FlagsMask flags_read = 0;
     FlagsMask flags_written = 0;
     FlagsMask flags_undefined = 0;
@@ -297,9 +290,8 @@ struct FunctionFacts {
     // code keeps compiling; the old fields above keep their meaning (in
     // particular exit_writes/return_defs semantics are unchanged in S1a).
     // -----------------------------------------------------------------------
-    // Unified call-site vocabulary. The shared S1a analyzer still records only
-    // the legacy direct_calls cluster facts and leaves this empty; direct_calls
-    // must not be read as this canonical field.
+    // Unified canonical call-site vocabulary, populated by analyze_function
+    // from direct adjacent-push clusters and opaque register/memory calls.
     std::vector<CallSiteFact> call_sites;
     std::vector<FrameLocalAlias> frame_local_aliases;
     std::vector<ReturnOutputFact> return_outputs;

@@ -1501,7 +1501,6 @@ struct FunctionStructure {
     // load); all other body fs:[0] accesses fail closed.
     std::vector<u8> body_eh_epilogue_fs0;
     std::vector<CallSiteFact> call_sites;
-    std::vector<DirectCallFact> direct_calls;
 };
 
 bool unified_single_write_reg(const InsnEffects& eff, u8* reg) {
@@ -2070,8 +2069,6 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
         cfg->insns[i].facts.structure = eff.structure;
         cfg->insns[i].facts.flags = eff.flags;
     }
-    structure.direct_calls =
-        legacy_direct_calls_from_call_sites(structure.call_sites);
     *out = std::move(structure);
     return true;
 }
@@ -2131,36 +2128,6 @@ bool validate_instruction(const DecodedInsn& insn, ValidatedInsn* out,
     static_cast<InsnEffects&>(validated) = std::move(effects);
     *out = std::move(validated);
     return true;
-}
-
-std::vector<DirectCallFact> legacy_direct_calls_from_call_sites(
-    const std::vector<CallSiteFact>& call_sites) {
-    std::vector<DirectCallFact> calls;
-    for (const CallSiteFact& site : call_sites) {
-        if (site.kind != CallTargetKind::Direct) {
-            continue;
-        }
-        DirectCallFact fact;
-        fact.call_ea = site.ea;
-        fact.target_ea = site.target_ea;
-        for (const CallArgFact& arg : site.args) {
-            CallArgSource source;
-            source.push_ea = arg.source_ea;
-            if (arg.kind == CallArgFact::Kind::Gpr) {
-                source.kind = CallArgSource::Kind::Gpr;
-                source.gpr = arg.gpr;
-            } else {
-                source.kind = CallArgSource::Kind::Imm32;
-                source.imm = arg.imm;
-            }
-            fact.args.push_back(source);
-        }
-        fact.has_cleanup = site.has_cleanup;
-        fact.cleanup_ea = site.cleanup_ea;
-        fact.cleanup_bytes = site.cleanup_bytes;
-        calls.push_back(std::move(fact));
-    }
-    return calls;
 }
 
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
@@ -3388,7 +3355,6 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         facts.cfg_blocks.push_back(std::move(block_fact));
     }
     facts.call_sites = structure.call_sites;
-    facts.direct_calls = structure.direct_calls;
     facts.normal_returns = normal_returns;
 
     for (std::size_t i = 0; i < 8; ++i) {

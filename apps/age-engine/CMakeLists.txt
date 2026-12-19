@@ -147,7 +147,6 @@ add_library(age_engine_gen STATIC
     src/codegen/cfg_emitter.cpp
     src/codegen/out_writer.cpp
     src/codegen/out_builder.cpp
-    src/codegen/direct_call_codegen.cpp
     src/codegen/call_plan_resolver.cpp
     src/codegen/function_identity.cpp
     src/codegen/function_codegen.cpp
@@ -662,7 +661,8 @@ set_target_properties(age_engine_v5_shared_semantics_probe PROPERTIES
 
 # Module 03 V3 CFG codegen probe. Checks generated source shape, two returns,
 # flag liveness, local save/restore, mem helpers, determinism and negative
-# cases without linking a generated TU (the real probe does compile/call it).
+# cases through the unified analyzer/CfgEmitter path without linking a
+# generated TU.
 add_executable(age_engine_v3_cfg_codegen_probe
     tests/v3_cfg_codegen_probe.cpp
 )
@@ -675,8 +675,7 @@ set_target_properties(age_engine_v3_cfg_codegen_probe PROPERTIES
 # PushCallArg/CallDirect/AddEspImm clusters, canonical FunctionFacts.call_sites,
 # the fixed I32/EAX call-result assumption and cleared tracked flags). Pure
 # synthetic fixtures; no generator/emitter and no AGE asset. Links
-# age_engine_gen. The legacy direct_calls view is not asserted here (R4b
-# removes it).
+# age_engine_gen. Only canonical call_sites are asserted here.
 add_executable(age_engine_03_direct_call_facts_probe
     tests/direct_call_facts_probe.cpp
 )
@@ -808,7 +807,7 @@ set_target_properties(age_engine_03_facts_projection_probe PROPERTIES
 
 # Module 03 R2 S1b shared generation-validation probe: flags/local/GPR missing,
 # post-restore use, required return_defs, whole-function violation, allowed
-# entry live-in, the legacy adapter's wired local read-before-write rejection
+# entry live-in, the unified generator's wired local read-before-write rejection
 # (failure atomicity), and codegen_writes_from_facts. Pure synthetic fixtures;
 # no AGE asset. Links age_engine_gen.
 add_executable(age_engine_03_generation_validation_probe
@@ -890,8 +889,8 @@ set_target_properties(age_engine_v3_cfg_sar_probe PROPERTIES
 # Module 12 synthetic 03-S2a-2 direct-call probe pipeline (pure, no AGE
 # asset). SYNTHETIC fixture; not AGE.EXE; no real AGE bytes/pin/function
 # discovery. Build-time generator: hand-built FunctionEntry/GuestAbi records
-# in a 02 FunctionTable -> 03 analyze_function (S2a-1 DirectCallFact) ->
-# generate_direct_call_function -> writes direct_call_leaf.{h,cpp} under
+# in a 02 FunctionTable -> 03 analyze_function -> resolve_call_plans ->
+# generate_function -> writes direct_call_leaf.{h,cpp} under
 # ${CMAKE_BINARY_DIR}/gen/direct_call.
 add_executable(age_engine_03_direct_call_probe_gen
     tools/direct_call_probe_generator.cpp

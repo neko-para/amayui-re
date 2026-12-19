@@ -3,19 +3,16 @@
 // CallEmitPlan is the single host-call emission plan type (promoted from the
 // former emitter-local plan; no second plan type or compatibility alias
 // remains).
-// CallArgSource lives next to the plan and the resolver's plain-data
-// constraints/error so CfgEmitter and other plan consumers include only this
-// neutral header -- never the resolver, validator or adapter header.
+// CallArgSource lives next to the plan and the resolver's structured error so
+// CfgEmitter and other plan consumers include only this neutral header --
+// never the resolver or validator header.
 //
 // The resolver (codegen/call_plan_resolver.h) is the only component that
-// reads FunctionTable / target ABI and fills CallEmitPlan. The T0 constraints
-// below are legacy-adapter-only (R3 transitional; removed with the adapter in
-// R4b). A unified/product driver leaves every field empty/false.
+// reads FunctionTable / target ABI and fills CallEmitPlan.
 #pragma once
 
 #include <cstddef>
 #include <optional>
-#include <span>
 #include <string>
 #include <vector>
 
@@ -25,8 +22,8 @@
 namespace age::engine::codegen {
 
 // One argument of a direct guest call: the value of one adjacent `push`.
-// `args[0]` in DirectCallFact/CallEmitPlan is the LAST push, i.e. the guest
-// stack slot at [esp] on callee entry / the first declared stack parameter.
+// `args[0]` in CallEmitPlan is the LAST push, i.e. the guest stack slot at
+// [esp] on callee entry / the first declared stack parameter.
 struct CallArgSource {
     enum class Kind : u8 { Gpr, Imm32 };
 
@@ -53,38 +50,10 @@ struct CallEmitPlan {
     std::vector<CallArgSource> args;
 };
 
-// LEGACY ONLY (R3 transitional direct-call adapter; removed in R4b).
-// A unified/product driver leaves the span empty and every switch false.
-// `special_target_ea` is read synchronously; the caller must keep the
-// referenced storage alive for the duration of the resolver call.
-struct CallResolutionConstraints {
-    // External target-exclusion set (for example 06 helper targets such as
-    // __EH_prolog3/__SEH_prolog4/__CxxThrowException that may also have
-    // FunctionTable entries). Guards only the target lookup; it is not 06
-    // lowering. Future source: EhEmitPlan / a 06 route.
-    std::span<const guest_ea> special_target_ea;
-    // T0 closed table: target GuestAbi.writes must be exactly {EAX}. The
-    // generic support contract now also requires exactly {EAX} (the host call
-    // models only the U32/EAX return; target ECX/EDX hidden outputs are not
-    // propagated). This legacy switch is equivalent and is retained only until
-    // the adapter is removed in R4b.
-    bool require_target_writes_eax = false;
-    // T0 closed table: every pushed argument GPR (including in-layout hole
-    // slots) must be EAX/ECX/EDX. The generic emitter supports the six value
-    // GPRs (EAX/ECX/EDX/EBX/ESI/EDI); this is a legacy closed-table probe
-    // restriction only (removed with the adapter in R4b).
-    bool require_t0_arg_gprs = false;
-    // Legacy T0 flag retained until R4b. The generic target ABI contract
-    // already requires the declared return register set to be exactly {EAX}
-    // (the host call returns only U32 in EAX); this switch no longer widens or
-    // narrows the resolver's generic shape check.
-    bool require_t0_abi_shape = false;
-};
-
-// Structured failure returned by resolve_call_plans. The fields are data,
-// not legacy diagnostic text: the legacy adapter maps them to its old code/
-// form/EA/mnemonic vocabulary; a unified path maps NoUsableCallPlan to
-// gen.call_plan_missing. `reason` is diagnostic-only and never a selector.
+// Structured failure returned by resolve_call_plans. The fields are data, not
+// diagnostic text: the generation driver maps them to the generic gen.*
+// vocabulary (NoUsableCallPlan -> gen.call_plan_missing, etc). `reason` is
+// diagnostic-only and never a selector.
 struct CallResolutionError {
     enum class Kind : u8 {
         None = 0,
@@ -92,12 +61,10 @@ struct CallResolutionError {
         TargetUnresolved,
         TargetNotCallable,
         TargetNotGuestFunction,
-        // Target present in CallResolutionConstraints::special_target_ea.
-        SpecialTarget,
         // Target ABI identity / shape / stack layout / cleanup mismatch.
         TargetAbiMissing,
-        // Target GuestAbi.writes is not exactly {EAX} (generic support
-        // contract; the legacy T0 exact-{EAX} switch is equivalent).
+        // Target GuestAbi.writes is not exactly {EAX} (support contract: the
+        // host call models only the U32/EAX return).
         TargetAbiWrites,
         // Target host-signature lowering failed (or not U32/base-first).
         TargetLoweringFailed,
@@ -118,7 +85,7 @@ struct CallResolutionError {
     // Cleanup instruction EA when has_cleanup is true.
     guest_ea cleanup_ea = 0;
     bool has_cleanup = false;
-    // "call" / "add" (legacy diagnostic mnemonic).
+    // "call" / "add" diagnostic mnemonic.
     std::optional<std::string> mnemonic;
     // Structured details (filled where applicable).
     std::optional<std::size_t> arg_index;

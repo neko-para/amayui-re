@@ -109,7 +109,7 @@ struct InsnEffects {
     bool is_xor_ebp = false;
     Gpr32 xor_ebp_reg = Gpr32::Eax;
     // `mov r32,esp` (non-frame destination): a union-only value form that the
-    // legacy T0 adapter rejects.
+    // generator's emitter-support predicate rejects.
     bool is_mov_reg_esp = false;
     // The only accepted 16-bit form: test r16,r16.
     bool is_16bit_test = false;

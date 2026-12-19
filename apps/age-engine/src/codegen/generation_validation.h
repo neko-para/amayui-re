@@ -7,8 +7,8 @@
 // that consumes those facts: it reads only FunctionAnalysis (never decodes,
 // rebuilds a CFG or reruns dataflow) and returns the first violation in a
 // fixed order:
-//   1. whole-function constraints via validate_whole_function (using
-//      exit_writes_view when supplied, otherwise canonical facts.exit_writes);
+//   1. whole-function constraints via validate_whole_function over canonical
+//      facts.exit_writes;
 //   2. return_defs contains EAX (when requested);
 //   3. per CFG instruction, in instruction order:
 //        flags missing -> local read missing -> post-restore use -> GPR read
@@ -38,15 +38,12 @@ struct GenerationValidationInputs {
     // need an ABI are skipped by validate_whole_function, matching its
     // existing contract).
     const abi::GuestAbi* abi = nullptr;
-    // Reuses the shared whole-function constraint vocabulary. The legacy
-    // direct-call adapter supplies entry_live_in, exit-writes and
-    // stack-arg-mapping constraints here.
+    // Reuses the shared whole-function constraint vocabulary. The generation
+    // driver may supply extra whole-function constraints here; whole-function
+    // exit-writes checks always use canonical facts.exit_writes.
     WholeFunctionConstraints whole;
     // Function-level check: every normal return path must define EAX.
     bool require_return_defs_contain_eax = false;
-    // Null = canonical facts.exit_writes. A non-null view is used only for the
-    // whole-function exit-writes checks; the caller owns that storage.
-    const abi::RegSet* exit_writes_view = nullptr;
     // When true, a missing GPR read byte is a violation unless the register is
     // covered by allowed_entry_live_in. When false, GPR missing bytes are
     // ignored (flags/local/post-restore are still checked).
@@ -100,8 +97,7 @@ Diagnostic make_generation_validation_diagnostic(
 // prologue_setup_writes. generate_function (the generation entry) derives and
 // uses this full view for a return-register coverage check and contract tests;
 // it is never written back to exit_writes/AbiFacts/entry.abi and must not be
-// compared with ABI writes. The legacy direct-call adapter does not use it;
-// the CfgEmitter does not consume it in R3.
+// compared with ABI writes. The CfgEmitter does not consume it.
 abi::RegSet codegen_writes_from_facts(const FunctionFacts& facts);
 
 }  // namespace age::engine::codegen

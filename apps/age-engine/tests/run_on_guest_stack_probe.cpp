@@ -528,7 +528,7 @@ int main() {
         CHECK(nested.inner_other.calls == 0);
         CHECK(currentGuestThreadCtx() == main_ctx);
         std::printf("[runonstack] nested direct_status=%d direct_value=0x%llx "
-                    "direct_calls=%u inner_sp=0x%llx outer_sp=0x%llx "
+                    "direct_call_count=%u inner_sp=0x%llx outer_sp=0x%llx "
                     "other_status=%d other_calls=%u\n",
                     static_cast<int>(nested.direct_inner_result.status),
                     static_cast<unsigned long long>(

@@ -280,9 +280,8 @@ int main() {
         make_abi({0, 8, 12}, kEax, CleanupOwner::Callee, 16);
     const GuestAbi caller_zero =
         make_abi({}, kEax, CleanupOwner::Caller, 0);
-    // Canonical call-only caller: explicit non-call exit_writes is empty (the
-    // fixed T0 legacy view added EAX for a direct call; the generic path uses
-    // the canonical exit_writes).
+    // Canonical call-only caller: explicit non-call exit_writes is empty; the
+    // generic path compares canonical exit_writes against abi.writes.
     const GuestAbi call_only_caller =
         make_abi({}, RegSet{}, CleanupOwner::Caller, 0);
 

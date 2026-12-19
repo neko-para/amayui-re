@@ -2,8 +2,8 @@
 // analysis/generation path.
 //
 // Extracted from the former legacy probe headers in R4a-1 so the main path
-// (cfg, validator, function_codegen, CfgEmitter, direct-call adapter) includes
-// only this neutral header. Those legacy headers were removed in R4b-1a.
+// (cfg, validator, function_codegen, CfgEmitter) includes only this neutral
+// header. Those legacy headers were removed in R4b-1a.
 #pragma once
 
 #include <optional>

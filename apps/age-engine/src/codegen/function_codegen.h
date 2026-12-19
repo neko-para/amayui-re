@@ -35,14 +35,13 @@
 //      emitter;
 //   6. validate_generation_inputs ONCE with validation.abi = &entry.abi;
 //      generic whole-function rules are unconditional and derived here from
-//      entry.abi + analysis facts: canonical exit_writes (or the driver's
-//      explicit legacy exit_writes_view) == entry.abi.writes, stack_arg_reads
-//      map to declared ABI stack params, supported return shape is I32/EAX/32
-//      and EAX must be in return_defs, allowed_entry_live_in = ABI register
-//      params merged with the driver's allowed set (EBP/ESP excluded),
-//      enforce_gpr_definedness is true, and a stack-only/parameter-less ABI
-//      requires an empty entry live-in. Driver-provided validation only adds
-//      extra constraints and the legacy exit-writes view. flags/local/GPR/
+//      entry.abi + analysis facts: canonical exit_writes == entry.abi.writes,
+//      stack_arg_reads map to declared ABI stack params, supported return
+//      shape is I32/EAX/32 and EAX must be in return_defs,
+//      allowed_entry_live_in = ABI register params merged with the driver's
+//      allowed set (EBP/ESP excluded), enforce_gpr_definedness is true, and a
+//      stack-only/parameter-less ABI requires an empty entry live-in.
+//      Driver-provided validation only adds extra constraints. flags/local/GPR/
 //      post-restore/return-defs failures keep the R2 gen.undef_value_use
 //      diagnostic forms; whole-function failures map to gen.undef_value_use
 //      (entry live-in), gen.abi_missing (ABI writes) or gen.layout_mismatch
@@ -50,8 +49,7 @@
 //   7. CfgEmitter (the only emitter) with structured CfgEmitterConfig.
 //
 // `GenerateInputs.validation` is owned by the caller/driver for extra
-// constraints (T0 adapter), but generic rules above cannot be disabled by it.
-// GenerateInputs does not carry special_target_ea or any T0 constraints.
+// constraints, but generic rules above cannot be disabled by it.
 //
 // `codegen_writes_from_facts` is the generation-side total write set
 // (exit_writes ∪ call_sites[].caller_saved_writes ∪ prologue_setup_writes).
@@ -59,9 +57,7 @@
 // and tests; it is never written back to exit_writes/AbiFacts/entry.abi and is
 // not compared with ABI writes. The emitter does not consume it in R3.
 //
-// `header_comments` is the D1 transitional field: the legacy adapter passes
-// the old T0 comment so R0 stays byte-identical; a unified driver may leave it
-// empty. No signature/declaration/header string is built here.
+// No signature/declaration/header string is built here.
 //
 // Failure semantics: on failure *out is left untouched and *diagnostic is
 // filled (phase "emit", fn_ea = entry.ea, form/reason/insn_ea); on success
@@ -75,7 +71,6 @@
 #include "age/contracts/diagnostic.h"
 #include "codegen/call_plan.h"
 #include "codegen/generation_validation.h"
-#include "codegen/out_model.h"
 
 namespace age::engine::threads {
 struct FramePlan;
@@ -99,8 +94,6 @@ struct GenerateInputs {
     // Required only when the analysis facts show EH/GS/node/FS shape (S3
     // fail-closed); null otherwise. Validated, not consumed by the emitter.
     const eh::EhEmitPlan* eh_emit_plan = nullptr;
-    // D1 transitional legacy header comment channel (see header comment).
-    std::vector<out::CommentLine> header_comments;
     // Driver-supplied shared generation validation inputs. generate_function
     // forces validation.abi = &entry.abi and merges the unconditional generic
     // whole-function/return-defs/allowed-live-in/entry-live-in rules before

@@ -4,14 +4,11 @@
 // generation pipeline in the test process:
 //
 //   analyze_function (entry.ea + entry.ranges)
-//     -> resolve_call_plans (generic CallResolutionConstraints, all
-//        T0 switches left empty/false)
-//     -> generate_function (generic GenerateInputs, default validation, no
-//        header_comments)
+//     -> resolve_call_plans (canonical call_sites, generic target ABI checks)
+//     -> generate_function (generic GenerateInputs, default validation)
 //
 // Failures leave *out untouched. Resolver errors are mapped to the generic
-// diagnostic vocabulary (function_call_* forms / gen.call_plan_missing); the
-// legacy adapter's direct_call_* spelling is intentionally not used here.
+// diagnostic vocabulary (function_call_* forms / gen.call_plan_missing).
 // The helper adds no emission/analysis logic and is not compiled into any
 // product target.
 #pragma once
@@ -80,7 +77,6 @@ inline bool fail_resolution(const abi::FunctionEntry& entry,
         case CallResolutionError::Kind::TargetUnresolved:
         case CallResolutionError::Kind::TargetNotCallable:
         case CallResolutionError::Kind::TargetNotGuestFunction:
-        case CallResolutionError::Kind::SpecialTarget:
             return fail(diagnostic,
                         make_emit_diag("gen.target_unresolved",
                                        "function_call_target", error.reason,
@@ -144,34 +140,26 @@ inline bool analyze_entry(const abi::FunctionEntry& entry,
         analysis, diagnostic);
 }
 
-// Full test pipeline: analyze_function -> resolve_call_plans (generic
-// constraints) -> generate_function (generic inputs). On failure *out is
-// untouched and *diagnostic is filled. On success *out is replaced and
-// *diagnostic is untouched.
-//
-// `header_comments` is the caller-supplied D1 transitional channel
-// (GenerateInputs.header_comments). It defaults to empty for the generic
-// path; R0 characterization passes the legacy header comment so the baseline
-// output stays byte-identical until R4b removes the field.
+// Full test pipeline: analyze_function -> resolve_call_plans ->
+// generate_function (generic inputs). On failure *out is untouched and
+// *diagnostic is filled. On success *out is replaced and *diagnostic is
+// untouched.
 inline bool generate_unified_function(
     const abi::FunctionEntry& entry, std::span<const u8> code,
     const abi::FunctionTable& functions, LeafCodegenResult* out,
-    Diagnostic* diagnostic, std::vector<out::CommentLine> header_comments = {}) {
+    Diagnostic* diagnostic) {
     FunctionAnalysis analysis;
     if (!analyze_entry(entry, code, &analysis, diagnostic)) {
         return false;
     }
-    CallResolutionConstraints constraints;  // generic: no T0 switches
     CallResolutionInputs resolution_inputs{entry, analysis, functions};
     std::vector<CallEmitPlan> plans;
     CallResolutionError resolution_error;
-    if (!resolve_call_plans(resolution_inputs, constraints, &plans,
-                            &resolution_error)) {
+    if (!resolve_call_plans(resolution_inputs, &plans, &resolution_error)) {
         return detail::fail_resolution(entry, resolution_error, diagnostic);
     }
     GenerateInputs inputs;
     inputs.calls = std::span<const CallEmitPlan>(plans.data(), plans.size());
-    inputs.header_comments = std::move(header_comments);
     // inputs.validation stays default (generate_function merges the generic
     // whole-function/return-defs/allowed-live-in rules).
     return generate_function(entry, analysis, inputs, out, diagnostic);

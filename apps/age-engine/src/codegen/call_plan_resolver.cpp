@@ -44,7 +44,7 @@ GuestParamShape i32_stack_param_shape(u16 stack_off) {
     return shape;
 }
 
-// Structural shape expectations for a target ABI (legacy T0 constraints).
+// Structural shape expectations for a target ABI (generic support contract).
 // Parameters are expected to be I32 Stack(size 4) slots, index i,
 // is_this=false; the declared stack_off is carried through unchanged here and
 // its alignment / strict order / non-overlap is checked separately by
@@ -165,9 +165,8 @@ bool stack_argument_layout(const GuestAbi& abi, u32* bytes_out,
 // stack-argument ABI with I32/EAX/32 return (return regs exactly {EAX}; the
 // host call returns only U32 in EAX), 4-byte aligned strictly increasing
 // stack_off, supported cleanup owner/unique_ret/normal_ret_count and a
-// ret_imm consistent with the layout. The legacy T0 require_t0_abi_shape flag
-// no longer widens or narrows this contract (R4b deletes it); exact {EAX} is
-// the generator's current target-return support contract.
+// ret_imm consistent with the layout. Exact {EAX} is the generator's current
+// target-return support contract.
 bool validate_target_abi(const FunctionEntry& entry, u32* arg_bytes_out,
                          std::string* reason) {
     const GuestAbi& abi = entry.abi;
@@ -244,8 +243,7 @@ bool lower_signature(const GuestAbi& abi, HostSignature* signature,
     return true;
 }
 
-// The legacy direct-call view and the canonical call_sites share this exact
-// argument conversion (same kind/gpr/imm/push EA, same stack order).
+// Canonical call_sites argument conversion (kind/gpr/imm/push EA, stack order).
 CallArgSource to_arg_source(const CallArgFact& arg) {
     CallArgSource source;
     source.push_ea = arg.source_ea;
@@ -275,7 +273,6 @@ CallResolutionError make_error(CallResolutionError::Kind kind,
 }  // namespace
 
 bool resolve_call_plans(const CallResolutionInputs& inputs,
-                        const CallResolutionConstraints& constraints,
                         std::vector<CallEmitPlan>* out,
                         CallResolutionError* error) {
     if (out == nullptr) {
@@ -297,8 +294,7 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
         return false;
     };
 
-    // ONLY analysis.facts.call_sites is iterated; the legacy derived
-    // direct_calls view never determines recognition or plan completeness.
+    // ONLY analysis.facts.call_sites (the canonical call input) is iterated.
     std::vector<CallEmitPlan> plans;
     plans.reserve(inputs.analysis.facts.call_sites.size());
     for (const CallSiteFact& site : inputs.analysis.facts.call_sites) {
@@ -311,7 +307,7 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                 std::string("call")));
         }
 
-        // Same argument order/conversion as the legacy direct-call view.
+        // Canonical argument order/conversion (args[0] = last push).
         std::vector<CallArgSource> site_args;
         site_args.reserve(site.args.size());
         for (const CallArgFact& arg : site.args) {
@@ -347,20 +343,6 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                     " is not a GuestFunction",
                 std::string("call")));
         }
-        bool special = false;
-        for (guest_ea special_ea : constraints.special_target_ea) {
-            if (special_ea == target_ea) {
-                special = true;
-                break;
-            }
-        }
-        if (special) {
-            return fail_with(make_error(
-                CallResolutionError::Kind::SpecialTarget, call_ea, target_ea,
-                "direct call target " + detail::format_ea(target_ea) +
-                    " is in special_target_ea (06 helper/route target)",
-                std::string("call")));
-        }
         if (target->abi_id == kUnknownAbi ||
             target->abi.id != target->abi_id) {
             return fail_with(make_error(
@@ -384,8 +366,7 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
         // other target output). Therefore the generic contract is exactly
         // {EAX}; ECX/EDX/callee-saved writes and a missing EAX fail closed.
         // ECX/EDX target output propagation is a future feature (call model /
-        // emitter modeling), not part of R4a-3. The legacy T0 exact-{EAX}
-        // constraint below is now equivalent and is retained only until R4b.
+        // emitter modeling), not part of the current support contract.
         if (target->abi.writes !=
             RegSet::of(age::engine::abi::Reg::EAX)) {
             CallResolutionError value = make_error(
@@ -393,19 +374,6 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                 "target GuestAbi.writes must be exactly {EAX} (the current "
                 "host call models only the U32/EAX return; ECX/EDX target "
                 "output propagation is not implemented); got mask " +
-                    detail::format_u32_literal(target->abi.writes.mask()),
-                std::string("call"));
-            value.write_mask = target->abi.writes.mask();
-            return fail_with(std::move(value));
-        }
-        // Legacy T0 exact-{EAX} switch: equivalent to the generic check above
-        // now; retained until R4b deletes the T0 constraints.
-        if (constraints.require_target_writes_eax &&
-            target->abi.writes !=
-                RegSet::of(age::engine::abi::Reg::EAX)) {
-            CallResolutionError value = make_error(
-                CallResolutionError::Kind::TargetAbiWrites, call_ea, target_ea,
-                "target GuestAbi.writes must be {EAX}; got mask " +
                     detail::format_u32_literal(target->abi.writes.mask()),
                 std::string("call"));
             value.write_mask = target->abi.writes.mask();
@@ -437,28 +405,6 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                     " slot(s)); in-layout holes must be pushed and pushes "
                     "beyond L are rejected",
                 std::string("call")));
-        }
-        // Legacy T0 closed table: every pushed argument GPR, including
-        // surplus/hole slots, must be EAX/ECX/EDX.
-        if (constraints.require_t0_arg_gprs) {
-            for (std::size_t i = 0; i < site.args.size(); ++i) {
-                if (site.args[i].kind == CallArgFact::Kind::Gpr) {
-                    const u8 gpr = static_cast<u8>(site.args[i].gpr);
-                    if (gpr != static_cast<u8>(Gpr32::Eax) &&
-                        gpr != static_cast<u8>(Gpr32::Ecx) &&
-                        gpr != static_cast<u8>(Gpr32::Edx)) {
-                        CallResolutionError value = make_error(
-                            CallResolutionError::Kind::ArgsShape, call_ea,
-                            target_ea,
-                            "direct call argument " + std::to_string(i) +
-                                " uses a GPR outside the call-argument set "
-                                "EAX/ECX/EDX",
-                            std::string("call"));
-                        value.arg_index = i;
-                        return fail_with(std::move(value));
-                    }
-                }
-            }
         }
         // Host call arguments follow the target GuestAbi.params order and take
         // site.args[stack_off / 4]; surplus slots are filtered out here and

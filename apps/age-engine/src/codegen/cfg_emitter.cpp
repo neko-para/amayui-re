@@ -24,13 +24,6 @@ using age::engine::abi::Location;
 
 constexpr FlagsMask kMaterializableFlags = kCfgMaterializableFlags;
 
-const char* reg_short_name(u8 index) {
-    static constexpr const char* kNames[detail::kGprCount] = {
-        "eax", "ecx", "edx", "ebx", "esp", "ebp", "esi", "edi",
-    };
-    return index < detail::kGprCount ? kNames[index] : "unknown";
-}
-
 std::optional<u8> gpr_index_for_reg(abi::Reg reg) {
     switch (reg) {
         case abi::Reg::EAX: return static_cast<u8>(Gpr32::Eax);

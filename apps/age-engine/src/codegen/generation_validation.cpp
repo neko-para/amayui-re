@@ -75,13 +75,11 @@ bool validate_generation_inputs(const FunctionAnalysis& analysis,
     const FunctionFacts& facts = analysis.facts;
 
     // 1. Whole-function constraints through the shared validator. Build a
-    // temporary facts view from analysis facts (or the caller's exit-writes
-    // view); no decode/dataflow is run and analysis is not modified.
+    // temporary facts view from canonical analysis facts; no decode/dataflow
+    // is run and analysis is not modified.
     AbiFacts whole_facts;
     whole_facts.entry_live_in = facts.entry_live_in;
-    whole_facts.exit_writes = inputs.exit_writes_view != nullptr
-                                  ? *inputs.exit_writes_view
-                                  : facts.exit_writes;
+    whole_facts.exit_writes = facts.exit_writes;
     whole_facts.flags_read = facts.flags_read;
     whole_facts.stack_arg_reads = facts.stack_arg_reads;
     whole_facts.memory_reads = facts.memory_reads;

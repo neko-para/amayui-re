@@ -349,7 +349,7 @@ void test_return_defs() {
     }
 }
 
-// --- whole-function violations (including exit_writes_view) ---------------
+// --- whole-function violations (canonical exit_writes) --------------------
 void test_whole_function() {
     constexpr guest_ea kEa = 0x70017000u;
     // push ebp; mov ebp,esp; mov eax,1; pop ebp; ret
@@ -369,20 +369,8 @@ void test_whole_function() {
     CHECK(entry_failure.whole.kind ==
           age::engine::codegen::WholeFunctionViolationKind::kEntryLiveIn);
 
-    // exit_writes_view overrides canonical exit_writes for the whole check.
-    const RegSet empty_view;
-    GenerationValidationInputs view_inputs;
-    view_inputs.whole.require_exit_writes_contain_eax = true;
-    view_inputs.exit_writes_view = &empty_view;
-    GenerationValidationFailure view_failure;
-    CHECK(!validate_generation_inputs(analysis, view_inputs, &view_failure));
-    CHECK(view_failure.kind == GenerationValidationFailureKind::WholeFunction);
-    CHECK(view_failure.whole.kind ==
-          age::engine::codegen::WholeFunctionViolationKind::
-              kExitWritesRequireEax);
-
-    // Canonical exit_writes (contains EAX) passes the same constraint with no
-    // view and no ABI pointer.
+    // Canonical exit_writes (contains EAX) passes the require-EAX constraint
+    // with no ABI pointer.
     GenerationValidationInputs canonical_inputs;
     canonical_inputs.whole.require_exit_writes_contain_eax = true;
     GenerationValidationFailure canonical_failure;
