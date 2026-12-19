@@ -997,6 +997,24 @@ set_target_properties(age_engine_10_kernel32_startup_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 11-S1 CrtRoute pure build-time data/validation probe: five-value
+# CrtRoute{T,R,F,S,Abort} startup-CRT route manifest + resolved table. It
+# compiles only the pure data source and links only the header-only contracts
+# include target; no product/01/03/05/06/10 runtime, no age_engine_gen/Zydis,
+# no AGE asset. It does not run guest code, generate CRT bodies, or implement
+# the 11-S2 memory helpers.
+add_executable(age_engine_11_crt_route_probe
+    tests/crt_route_probe.cpp
+    src/crt/crt_route.cpp
+)
+target_include_directories(age_engine_11_crt_route_probe PRIVATE
+    "${CMAKE_CURRENT_SOURCE_DIR}/src"
+)
+target_link_libraries(age_engine_11_crt_route_probe PRIVATE age_engine_contracts)
+set_target_properties(age_engine_11_crt_route_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Unconditional top-level CTest registration (pure tier).
 enable_testing()
 add_test(NAME age-engine-cli-version COMMAND $<TARGET_FILE:age-engine> --version)
@@ -1083,6 +1101,9 @@ add_test(NAME age-engine-06-eh-emit-plan COMMAND $<TARGET_FILE:age_engine_06_eh_
 # wrappers: synthetic Arena/05 ctx/fixed TimeService only (pure tier).
 add_test(NAME age-engine-10-shim-catalog COMMAND $<TARGET_FILE:age_engine_10_shim_catalog_probe>)
 add_test(NAME age-engine-10-kernel32-startup COMMAND $<TARGET_FILE:age_engine_10_kernel32_startup_probe>)
+# Module 11-S1 CrtRoute pure data/validation (synthetic 02 entry/ABI views;
+# startup-CRT route manifest + resolved table; no guest execution).
+add_test(NAME age-engine-11-crt-route COMMAND $<TARGET_FILE:age_engine_11_crt_route_probe>)
 # Asset-gated real-AGE probes (registered only when the real AGE asset exists
 # at configure time; a missing asset registers no test).
 if(AGE_ENGINE_REAL_AGE_PRESENT)
