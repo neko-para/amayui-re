@@ -28,6 +28,7 @@ const char* op_name(Op op) noexcept {
         case Op::Shld: return "shld";
         case Op::Cdq: return "cdq";
         case Op::Div: return "div";
+        case Op::Idv: return "idv";
         case Op::Cmp: return "cmp";
         case Op::Test: return "test";
         case Op::Sbb: return "sbb";

@@ -217,12 +217,17 @@ enum class Op : u8 {
     // Double-precision shift left by an immediate. Not accepted by the current
     // unified classifier (feature gap).
     Shld,
-    // Sign-extend EAX into EDX. Not accepted by the current unified classifier
-    // (feature gap).
+    // Sign-extend EAX into EDX. Accepted by the current unified classifier as
+    // a zero-operand form (reads EAX, writes EDX; flags untouched); P1 keeps
+    // it Opaque and P6 fails closed.
     Cdq,
     // Unsigned divide. Not accepted by the current unified classifier (feature
     // gap).
     Div,
+    // Signed divide (idiv r32): EDX:EAX / r32 -> quotient EAX, remainder EDX.
+    // Accepted only for a non-frame 32-bit GPR divisor; P1 keeps it Opaque and
+    // P6 fails closed. Separate from unsigned Div so signedness is not lost.
+    Idv,
     Cmp,
     Test,
     // Flag-consuming arithmetic: Sbb is accepted by the unified classifier;

@@ -643,6 +643,109 @@ void test_mul_setcc_flags() {
         CHECK(failure.byte_offset == 0);
         CHECK(failure.missing_mask == 0x0Eu);
     }
+    {
+        // idiv marks the tracked arithmetic flags undefined; the following jz
+        // reads a missing ZF.
+        constexpr guest_ea kEa = 0x70012800u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(
+            {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xB9, 0x02, 0x00,
+             0x00, 0x00, 0xBA, 0x02, 0x00, 0x00, 0x00, 0xF7, 0xF9, 0x74, 0x00,
+             0x5D, 0xC3},
+            kEa, &analysis, &diagnostic));
+        const InsnDefinednessFact* fact = find_fact(analysis, kEa + 20u);
+        CHECK(fact != nullptr);
+        if (fact != nullptr) {
+            CHECK((fact->flags_missing & kFlagZf) != 0);
+        }
+        GenerationValidationInputs inputs;
+        GenerationValidationFailure failure;
+        CHECK(!validate_generation_inputs(analysis, inputs, &failure));
+        CHECK(failure.kind ==
+              GenerationValidationFailureKind::FlagsReadBeforeWrite);
+        CHECK(failure.insn_ea == kEa + 20u);
+        CHECK((failure.flags_missing & kFlagZf) != 0);
+    }
+    {
+        // cdq preserves flags: cmp; cdq; jz keeps ZF defined and valid.
+        constexpr guest_ea kEa = 0x70012900u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(
+            {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x39, 0xC0, 0x99,
+             0x74, 0x00, 0x5D, 0xC3},
+            kEa, &analysis, &diagnostic));
+        const InsnDefinednessFact* fact = find_fact(analysis, kEa + 11u);
+        CHECK(fact != nullptr);
+        if (fact != nullptr) {
+            CHECK(fact->flags_read == kFlagZf);
+            CHECK(fact->flags_missing == 0);
+        }
+        CHECK(analysis.facts.entry_live_in.mask() == 0);
+        CHECK(analysis.facts.exit_writes.contains(Reg::EAX));
+        CHECK(analysis.facts.exit_writes.contains(Reg::EDX));
+        GenerationValidationInputs inputs;
+        GenerationValidationFailure failure;
+        CHECK(validate_generation_inputs(analysis, inputs, &failure));
+        CHECK(failure.kind == GenerationValidationFailureKind::None);
+    }
+    {
+        // cdq defines EDX for the immediately following idiv ecx: no missing
+        // EDX bytes and no entry live-in.
+        constexpr guest_ea kEa = 0x70012A00u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(
+            {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xB9, 0x02, 0x00,
+             0x00, 0x00, 0x99, 0xF7, 0xF9, 0x5D, 0xC3},
+            kEa, &analysis, &diagnostic));
+        const InsnDefinednessFact* fact = find_fact(analysis, kEa + 14u);
+        CHECK(fact != nullptr);
+        if (fact != nullptr) {
+            for (const auto& read : fact->gpr_reads) {
+                CHECK(read.missing_mask == 0);
+            }
+        }
+        CHECK(analysis.facts.entry_live_in.mask() == 0);
+        CHECK(analysis.facts.exit_writes ==
+              RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
+        GenerationValidationInputs inputs;
+        GenerationValidationFailure failure;
+        CHECK(validate_generation_inputs(analysis, inputs, &failure));
+        CHECK(failure.kind == GenerationValidationFailureKind::None);
+    }
+    {
+        // idiv without a preceding cdq reads an undefined EDX and reports the
+        // missing EDX bytes.
+        constexpr guest_ea kEa = 0x70012B00u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(
+            {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xB9, 0x02, 0x00,
+             0x00, 0x00, 0xF7, 0xF9, 0x5D, 0xC3},
+            kEa, &analysis, &diagnostic));
+        const InsnDefinednessFact* fact = find_fact(analysis, kEa + 13u);
+        CHECK(fact != nullptr);
+        bool saw_edx_missing = false;
+        if (fact != nullptr) {
+            for (const auto& read : fact->gpr_reads) {
+                if (read.reg == Reg::EDX && read.missing_mask == 0x0Fu) {
+                    saw_edx_missing = true;
+                }
+            }
+        }
+        CHECK(saw_edx_missing);
+        CHECK(analysis.facts.entry_live_in.contains(Reg::EDX));
+        GenerationValidationInputs inputs;
+        GenerationValidationFailure failure;
+        CHECK(!validate_generation_inputs(analysis, inputs, &failure));
+        CHECK(failure.kind == GenerationValidationFailureKind::GprReadBeforeWrite);
+        CHECK(failure.insn_ea == kEa + 13u);
+        CHECK(failure.reg == Reg::EDX);
+        CHECK(failure.byte_offset == 0);
+        CHECK(failure.missing_mask == 0x0Fu);
+    }
 }
 
 void test_eh_push_cookie_generation_validation() {

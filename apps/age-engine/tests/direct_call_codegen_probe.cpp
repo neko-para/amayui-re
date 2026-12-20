@@ -2094,6 +2094,43 @@ int main() {
                            "mul/setcc Opaque P6 rejection");
         }
     }
+    // --- Negative: analyzer accepts CDQ/IDIV, P6 rejects the Opaque node ---
+    {
+        const guest_ea caller_ea = 0x70004A00u;
+        const Bytes body = {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                            0xB9, 0x02, 0x00, 0x00, 0x00, 0xBA, 0x02, 0x00,
+                            0x00, 0x00, 0x99, 0xF7, 0xF9, 0x5D, 0xC3};
+        const GuestAbi abi =
+            make_abi(0, kEaxEcxEdx, CleanupOwner::Caller, 0);
+        FunctionTable table;
+        CHECK(insert_entry(table, caller_ea, body.size(), abi));
+        const FunctionEntry* entry = table.find_by_ea(caller_ea);
+        CHECK(entry != nullptr);
+        if (entry != nullptr) {
+            expect_failure(*entry, body, table, "gen.form_unsupported",
+                           "function_emit", caller_ea + 18u,
+                           "cdq/idiv Opaque P6 rejection");
+        }
+    }
+    // --- Negative: analyzer accepts a base-less indexed LEA, but generation
+    // still fails closed before emission (the LEA address form requires a
+    // FramePlan, which the unified generator fixture does not supply). -------
+    {
+        const guest_ea caller_ea = 0x70004B00u;
+        const Bytes body = {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                            0x8D, 0x0C, 0x85, 0x04, 0x00, 0x00, 0x00, 0x5D,
+                            0xC3};
+        const GuestAbi abi = make_abi(0, kEaxEcx, CleanupOwner::Caller, 0);
+        FunctionTable table;
+        CHECK(insert_entry(table, caller_ea, body.size(), abi));
+        const FunctionEntry* entry = table.find_by_ea(caller_ea);
+        CHECK(entry != nullptr);
+        if (entry != nullptr) {
+            expect_failure(*entry, body, table, "gen.frame_plan_missing",
+                           "function_frame_plan", caller_ea + 8u,
+                           "base-less indexed LEA fails closed");
+        }
+    }
     // --- Negative: REP STOSD is rejected by the support predicate first ----
     {
         const guest_ea caller_ea = 0x70004900u;

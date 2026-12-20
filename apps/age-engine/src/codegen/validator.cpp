@@ -1150,8 +1150,51 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
                                   "operand");
             }
             ValidatedMemAccess mem;
-            if (!classify_union_memory(insn.operands[1], 32, false, false, &mem,
-                                       code, reason)) {
+            const MemOperand& address = insn.operands[1].mem;
+            if (!address.has_base && address.has_index) {
+                // LEA-only base-less indexed address form: index*scale+disp.
+                // This stays local to LEA: classify_union_memory continues to
+                // reject absolute+index memory reads/writes globally.
+                if (address.address_width_bits != 32) {
+                    return fail_parse(kDiagCodeFormUnsupported,
+                                      "memory address width must be 32 bits");
+                }
+                if (address.index.cls != RegClass::Gpr32 ||
+                    address.index.index >= 8) {
+                    return fail_parse(kDiagCodeFormUnsupported,
+                                      "memory index must be a 32-bit GPR");
+                }
+                if (union_is_esp(address.index) ||
+                    union_is_ebp(address.index)) {
+                    return fail_parse(kDiagCodeFormUnsupported,
+                                      "ESP/EBP cannot be a memory index");
+                }
+                if (address.scale != 1 && address.scale != 2 &&
+                    address.scale != 4 && address.scale != 8) {
+                    return fail_parse(kDiagCodeFormUnsupported,
+                                      "memory index scale must be 1/2/4/8");
+                }
+                const std::int64_t raw_disp =
+                    address.has_disp ? address.disp : 0;
+                if (raw_disp < static_cast<std::int64_t>(
+                                   std::numeric_limits<std::int32_t>::min()) ||
+                    raw_disp > static_cast<std::int64_t>(
+                                   std::numeric_limits<std::int32_t>::max())) {
+                    return fail_parse(kDiagCodeFormUnsupported,
+                                      "memory displacement is outside the "
+                                      "signed 32-bit range");
+                }
+                mem.kind = ValidatedMemKind::General;
+                mem.width_bits = 32;
+                mem.has_base = false;
+                mem.has_index = true;
+                mem.index = static_cast<Gpr32>(address.index.index);
+                mem.scale = address.scale;
+                mem.disp = static_cast<std::int32_t>(raw_disp);
+                mem.read = false;
+                mem.write = false;
+            } else if (!classify_union_memory(insn.operands[1], 32, false, false,
+                                              &mem, code, reason)) {
                 return false;
             }
             mem.is_lea_address = true;
@@ -1389,6 +1432,52 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
             }
             result.flags.read = kFlagCf;
             result.flags.written = kUnionTrackedFlags;
+            direct();
+            break;
+        }
+        case Op::Cdq: {
+            if (insn.operand_count != 0) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "cdq requires no explicit operands");
+            }
+            // cdq sign-extends EAX into EDX; it does not touch flags.
+            union_add_effect(result, static_cast<u8>(Gpr32::Eax), 32, 0, true,
+                             false);
+            union_add_effect(result, static_cast<u8>(Gpr32::Edx), 32, 0, false,
+                             true);
+            direct();
+            break;
+        }
+        case Op::Idv: {
+            if (insn.operand_count != 1) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "idiv requires exactly one operand");
+            }
+            u8 src = 0;
+            if (!union_is_value_gpr32(insn.operands[0], &src)) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "idiv source must be a non-frame 32-bit GPR "
+                                  "(memory, 8/16-bit and imul forms are outside "
+                                  "the unified table)");
+            }
+            // EDX:EAX / src: reads happen before the two writes. EAX and EDX
+            // are always read (EDX must not become a spurious entry live-in),
+            // and the divisor is read only when it is not already EAX/EDX.
+            union_add_effect(result, static_cast<u8>(Gpr32::Eax), 32, 0, true,
+                             false);
+            union_add_effect(result, static_cast<u8>(Gpr32::Edx), 32, 0, true,
+                             false);
+            if (src != static_cast<u8>(Gpr32::Eax) &&
+                src != static_cast<u8>(Gpr32::Edx)) {
+                union_add_effect(result, src, 32, 0, true, false);
+            }
+            union_add_effect(result, static_cast<u8>(Gpr32::Eax), 32, 0, false,
+                             true);
+            union_add_effect(result, static_cast<u8>(Gpr32::Edx), 32, 0, false,
+                             true);
+            // All arithmetic flags are undefined after a divide; #DE
+            // (divide-by-zero/overflow) is not modeled.
+            result.flags.undefined = kArithmeticFlags;
             direct();
             break;
         }

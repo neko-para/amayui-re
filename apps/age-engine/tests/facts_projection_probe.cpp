@@ -1190,6 +1190,64 @@ void test_mul_setcc_stosd_projection() {
     }
 }
 
+void test_cdq_idiv_projection() {
+    {
+        // push ebp; mov ebp,esp; mov eax,1; cdq; idiv ecx; pop ebp; ret
+        // ECX is read before it is defined (entry live-in); cdq defines EDX.
+        constexpr guest_ea kEa = 0x70006300u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(age::engine::codegen::analyze_function(
+            code_of({0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x99,
+                     0xF7, 0xF9, 0x5D, 0xC3}),
+            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.flags_read == 0);
+        CHECK(facts.flags_written == 0);
+        CHECK(facts.flags_undefined == age::engine::codegen::kArithmeticFlags);
+        CHECK(facts.entry_live_in == RegSet::of(Reg::ECX));
+        CHECK(!facts.entry_live_in.contains(Reg::EDX));
+        CHECK(facts.exit_writes == RegSet::of(Reg::EAX).with(Reg::EDX));
+        CHECK(facts.memory_reads.empty());
+        CHECK(facts.memory_writes.empty());
+        const AbiFacts projected = abi_facts_from_analysis(analysis);
+        CHECK(projected.flags_read == facts.flags_read);
+        CHECK(projected.flags_written == facts.flags_written);
+        CHECK(projected.entry_live_in == facts.entry_live_in);
+        CHECK(projected.exit_writes == facts.exit_writes);
+        CHECK(projected.memory_reads == facts.memory_reads);
+        CHECK(projected.memory_writes == facts.memory_writes);
+    }
+    {
+        // push ebp; mov ebp,esp; mov eax,1; mov ecx,2; cdq; idiv ecx;
+        // pop ebp; ret. ECX is written before idiv, so no entry live-in and
+        // ECX joins the exit writes.
+        constexpr guest_ea kEa = 0x70006400u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(age::engine::codegen::analyze_function(
+            code_of({0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xB9,
+                     0x02, 0x00, 0x00, 0x00, 0x99, 0xF7, 0xF9, 0x5D, 0xC3}),
+            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.flags_read == 0);
+        CHECK(facts.flags_written == 0);
+        CHECK(facts.flags_undefined == age::engine::codegen::kArithmeticFlags);
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.exit_writes ==
+              RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
+        CHECK(facts.memory_reads.empty());
+        CHECK(facts.memory_writes.empty());
+        const AbiFacts projected = abi_facts_from_analysis(analysis);
+        CHECK(projected.flags_read == facts.flags_read);
+        CHECK(projected.flags_written == facts.flags_written);
+        CHECK(projected.entry_live_in == facts.entry_live_in);
+        CHECK(projected.exit_writes == facts.exit_writes);
+        CHECK(projected.memory_reads == facts.memory_reads);
+        CHECK(projected.memory_writes == facts.memory_writes);
+    }
+}
+
 // Restricted frameless facts project unchanged: saved_restored, call_sites,
 // entry_live_in, stack_base_model/frame_unknown are carried verbatim (no new
 // projection fields are needed).
@@ -1240,6 +1298,7 @@ int main() {
     test_frame_access_bridge();
     test_noreturn_body_save_projection();
     test_mul_setcc_stosd_projection();
+    test_cdq_idiv_projection();
     test_frameless_save_projection();
 
     if (g_failures != 0) {

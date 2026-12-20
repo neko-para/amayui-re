@@ -179,6 +179,7 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
         case ZYDIS_MNEMONIC_SHLD: return Op::Shld;
         case ZYDIS_MNEMONIC_CDQ: return Op::Cdq;
         case ZYDIS_MNEMONIC_DIV: return Op::Div;
+        case ZYDIS_MNEMONIC_IDIV: return Op::Idv;
         case ZYDIS_MNEMONIC_MUL: return Op::Mul;
         // Only STOSD is normalized; stosb/stosw and other string mnemonics
         // stay Unclassified and are rejected.

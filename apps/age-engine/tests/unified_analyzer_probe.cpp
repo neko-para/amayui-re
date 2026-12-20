@@ -350,6 +350,45 @@ void test_union_validation_matrix() {
     accept({0xF7, 0xE2}, "mul edx");
     accept({0x0F, 0x90, 0xC1}, "seto cl");
     accept({0xF7, 0xD9}, "neg ecx");
+    const auto cdq = accept({0x99}, "cdq");
+    if (cdq.has_value()) {
+        CHECK(cdq->insn.op == Op::Cdq);
+        CHECK(cdq->insn.operand_count == 0);
+        CHECK(cdq->regs.size() == 2);
+        CHECK(has_reg_effect(&*cdq, Gpr32::Eax, true, false));
+        CHECK(has_reg_effect(&*cdq, Gpr32::Edx, false, true));
+        CHECK(cdq->flags.read == 0);
+        CHECK(cdq->flags.written == 0);
+        CHECK(cdq->flags.undefined == 0);
+    }
+    const auto idiv = accept({0xF7, 0xF9}, "idiv ecx");
+    if (idiv.has_value()) {
+        CHECK(idiv->insn.op == Op::Idv);
+        CHECK(idiv->insn.operand_count == 1);
+        CHECK(idiv->regs.size() == 5);
+        CHECK(has_reg_effect(&*idiv, Gpr32::Eax, true, false));
+        CHECK(has_reg_effect(&*idiv, Gpr32::Edx, true, false));
+        CHECK(has_reg_effect(&*idiv, Gpr32::Ecx, true, false));
+        CHECK(has_reg_effect(&*idiv, Gpr32::Eax, false, true));
+        CHECK(has_reg_effect(&*idiv, Gpr32::Edx, false, true));
+        CHECK(idiv->flags.read == 0);
+        CHECK(idiv->flags.written == 0);
+        CHECK(idiv->flags.undefined == age::engine::codegen::kArithmeticFlags);
+        for (const auto& effect : idiv->regs) {
+            CHECK(effect.width_bits == 32);
+            CHECK(effect.byte_offset == 0);
+        }
+    }
+    // A divisor that is already EAX/EDX does not duplicate the implicit read.
+    const auto idiv_edx = accept({0xF7, 0xFA}, "idiv edx");
+    if (idiv_edx.has_value()) {
+        CHECK(idiv_edx->insn.op == Op::Idv);
+        CHECK(idiv_edx->regs.size() == 4);
+        CHECK(has_reg_effect(&*idiv_edx, Gpr32::Eax, true, false));
+        CHECK(has_reg_effect(&*idiv_edx, Gpr32::Edx, true, false));
+        CHECK(has_reg_effect(&*idiv_edx, Gpr32::Eax, false, true));
+        CHECK(has_reg_effect(&*idiv_edx, Gpr32::Edx, false, true));
+    }
     accept({0xF3, 0xAB}, "rep stosd");
     accept({0x83, 0xC4, 0x08}, "add esp,8");
     accept({0x83, 0xEC, 0x08}, "sub esp,8");
@@ -409,6 +448,28 @@ void test_union_validation_matrix() {
             CHECK(lea->mem->is_lea_address);
             CHECK(lea->mem->kind == ValidatedMemKind::StackLocal);
         }
+    }
+    // LEA-only base-less indexed address form: index*scale+disp.
+    const auto lea_indexed =
+        accept({0x8D, 0x0C, 0x85, 0x04, 0x00, 0x00, 0x00},
+               "lea ecx,ds:4[eax*4]");
+    if (lea_indexed.has_value()) {
+        CHECK(lea_indexed->is_lea);
+        CHECK(lea_indexed->lea_dst == Gpr32::Ecx);
+        CHECK(lea_indexed->mem.has_value());
+        if (lea_indexed->mem.has_value()) {
+            CHECK(lea_indexed->mem->is_lea_address);
+            CHECK(!lea_indexed->mem->has_base);
+            CHECK(lea_indexed->mem->has_index);
+            CHECK(lea_indexed->mem->index == Gpr32::Eax);
+            CHECK(lea_indexed->mem->scale == 4);
+            CHECK(lea_indexed->mem->disp == 4);
+            CHECK(lea_indexed->mem->kind == ValidatedMemKind::General);
+            CHECK(!lea_indexed->mem->read);
+            CHECK(!lea_indexed->mem->write);
+        }
+        CHECK(has_reg_effect(&*lea_indexed, Gpr32::Eax, true, false));
+        CHECK(has_reg_effect(&*lea_indexed, Gpr32::Ecx, false, true));
     }
     accept({0x8B, 0x05, 0x78, 0x56, 0x34, 0x12}, "mov eax,[abs]");
     accept({0x89, 0x01}, "mov [ecx],eax");
@@ -512,7 +573,16 @@ void test_union_validation_matrix() {
                             "gen.form_unsupported", "movzx");
     expect_validate_failure({0x0F, 0xA4, 0xC8, 0x01}, 0x70010000u,
                             "gen.form_unsupported", "shld");
-    expect_validate_failure({0x99}, 0x70010000u, "gen.form_unsupported", "cdq");
+    expect_validate_failure({0xF7, 0x39}, 0x70010000u, "gen.form_unsupported",
+                            "idiv [ecx]");
+    expect_validate_failure({0xF7, 0xFD}, 0x70010000u, "gen.form_unsupported",
+                            "idiv ebp");
+    expect_validate_failure({0xF7, 0xFC}, 0x70010000u, "gen.form_unsupported",
+                            "idiv esp");
+    expect_validate_failure({0xF6, 0xF9}, 0x70010000u, "gen.form_unsupported",
+                            "idiv r/m8");
+    expect_validate_failure({0x66, 0xF7, 0xF9}, 0x70010000u,
+                            "gen.form_unsupported", "idiv r/m16");
     expect_validate_failure({0xF7, 0xF1}, 0x70010000u, "gen.form_unsupported",
                             "div");
     expect_validate_failure({0xF7, 0xEA}, 0x70010000u, "gen.op_unclassified",
@@ -556,6 +626,9 @@ void test_union_validation_matrix() {
     expect_validate_failure({0x8B, 0x04, 0x85, 0x78, 0x56, 0x34, 0x12},
                             0x70010000u, "gen.form_unsupported",
                             "absolute+index");
+    expect_validate_failure({0x89, 0x04, 0x85, 0x78, 0x56, 0x34, 0x12},
+                            0x70010000u, "gen.form_unsupported",
+                            "absolute+index write");
     expect_validate_failure({0x66, 0x89, 0xC0}, 0x70010000u,
                             "gen.form_unsupported", "16-bit mov");
     expect_validate_failure({0x9A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},

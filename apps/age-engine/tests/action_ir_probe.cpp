@@ -2174,6 +2174,135 @@ void test_analyzer_accepted_lowering_gap_forms() {
         ActionProgramValidation validation;
         CHECK(validate_action_program(p, &validation));
     }
+    // cdq / idiv ecx: the analyzer accepts both; P1 has no typed rule and must
+    // keep them Opaque{NoExtractionRule} with the concrete Ops and effects.
+    {
+        const Bytes code = {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                            0x99, 0xB9, 0x02, 0x00, 0x00, 0x00, 0xF7, 0xF9,
+                            0x5D, 0xC3};
+        const guest_ea base = 0x7000D200u;
+        FunctionAnalysis analysis;
+        if (!analyze_bytes(code, base, &analysis)) {
+            return;
+        }
+        const P1ExtractionResult result = extract_actions_m1a(analysis);
+        CHECK(check_common("cdq_idiv_opaque", analysis, result));
+        if (!result.ok) {
+            return;
+        }
+        const ActionProgram& p = result.program;
+        const ActionNode* cdq = node_at(p, base + 8u);
+        CHECK(cdq != nullptr);
+        if (cdq != nullptr) {
+            CHECK(cdq->kind == ActionKind::Opaque);
+            const auto& payload = std::get<OpaquePayload>(cdq->payload);
+            CHECK(payload.reason == OpaqueReason::NoExtractionRule);
+            CHECK(payload.op == age::engine::codegen::Op::Cdq);
+            CHECK(cdq->effects.unknown);
+            CHECK(cdq->effects.flags_read == 0);
+            CHECK(cdq->effects.flags_written == 0);
+            CHECK(cdq->effects.flags_undefined == 0);
+            bool saw_eax_read = false;
+            bool saw_edx_write = false;
+            for (const auto& effect : cdq->effects.regs) {
+                if (effect.gpr == Gpr32::Eax && effect.width_bits == 32 &&
+                    effect.read && !effect.write) {
+                    saw_eax_read = true;
+                }
+                if (effect.gpr == Gpr32::Edx && effect.width_bits == 32 &&
+                    effect.write && !effect.read) {
+                    saw_edx_write = true;
+                }
+            }
+            CHECK(saw_eax_read);
+            CHECK(saw_edx_write);
+        }
+        const ActionNode* idiv = node_at(p, base + 14u);
+        CHECK(idiv != nullptr);
+        if (idiv != nullptr) {
+            CHECK(idiv->kind == ActionKind::Opaque);
+            const auto& payload = std::get<OpaquePayload>(idiv->payload);
+            CHECK(payload.reason == OpaqueReason::NoExtractionRule);
+            CHECK(payload.op == age::engine::codegen::Op::Idv);
+            CHECK(idiv->effects.unknown);
+            CHECK(idiv->effects.flags_read == 0);
+            CHECK(idiv->effects.flags_written == 0);
+            CHECK(idiv->effects.flags_undefined ==
+                  age::engine::codegen::kArithmeticFlags);
+            CHECK(idiv->effects.regs.size() == 5);
+            bool saw_eax_read = false;
+            bool saw_edx_read = false;
+            bool saw_ecx_read = false;
+            bool saw_eax_write = false;
+            bool saw_edx_write = false;
+            for (const auto& effect : idiv->effects.regs) {
+                if (effect.gpr != Gpr32::Eax && effect.gpr != Gpr32::Edx &&
+                    effect.gpr != Gpr32::Ecx) {
+                    continue;
+                }
+                if (effect.width_bits != 32 || effect.byte_offset != 0) {
+                    continue;
+                }
+                if (effect.gpr == Gpr32::Eax) {
+                    saw_eax_read |= effect.read;
+                    saw_eax_write |= effect.write;
+                } else if (effect.gpr == Gpr32::Edx) {
+                    saw_edx_read |= effect.read;
+                    saw_edx_write |= effect.write;
+                } else {
+                    saw_ecx_read |= effect.read;
+                }
+            }
+            CHECK(saw_eax_read);
+            CHECK(saw_edx_read);
+            CHECK(saw_ecx_read);
+            CHECK(saw_eax_write);
+            CHECK(saw_edx_write);
+        }
+        ActionProgramValidation validation;
+        CHECK(validate_action_program(p, &validation));
+        CHECK(check_pass_adapter("cdq_idiv_opaque", analysis, result));
+    }
+    // LEA with a base-less indexed address keeps the existing P1 AddressOf
+    // representation and the address fields.
+    {
+        const Bytes code = {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                            0x8D, 0x0C, 0x85, 0x04, 0x00, 0x00, 0x00, 0x5D,
+                            0xC3};
+        const guest_ea base = 0x7000D300u;
+        FunctionAnalysis analysis;
+        if (!analyze_bytes(code, base, &analysis)) {
+            return;
+        }
+        const P1ExtractionResult result = extract_actions_m1a(analysis);
+        CHECK(check_common("lea_base_less_indexed", analysis, result));
+        if (!result.ok) {
+            return;
+        }
+        const ActionProgram& p = result.program;
+        const ActionNode* lea = node_at(p, base + 8u);
+        CHECK(lea != nullptr);
+        if (lea != nullptr) {
+            CHECK(lea->kind == ActionKind::AddressOf);
+            const auto& payload = std::get<
+                age::engine::codegen::action::AddressOfPayload>(lea->payload);
+            CHECK(payload.dst == Gpr32::Ecx);
+            CHECK(payload.width_bits == 32);
+            CHECK(payload.address.is_lea_address);
+            CHECK(payload.address.width_bits == 32);
+            CHECK(!payload.address.has_base);
+            CHECK(payload.address.has_index);
+            CHECK(payload.address.index == Gpr32::Eax);
+            CHECK(payload.address.scale == 4);
+            CHECK(payload.address.disp == 4);
+            CHECK(payload.address.kind == MemoryKind::General);
+            CHECK(!payload.address.read);
+            CHECK(!payload.address.write);
+        }
+        ActionProgramValidation validation;
+        CHECK(validate_action_program(p, &validation));
+        CHECK(check_pass_adapter("lea_base_less_indexed", analysis, result));
+    }
 }
 
 }  // namespace

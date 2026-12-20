@@ -3980,6 +3980,135 @@ void test_p7_real_pipeline_failures() {
                   std::optional<std::string>(kPassP6HelperSelection));
         }
     }
+    // (4) CDQ/IDIV are analyzer-accepted, P1 keeps them Opaque, and P6 fails
+    // closed on the M1b terminal set before P7 runs.
+    {
+        const guest_ea fn = 0x7ff08100u;
+        const Bytes code = {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                            0xB9, 0x02, 0x00, 0x00, 0x00, 0xBA, 0x02, 0x00,
+                            0x00, 0x00, 0x99, 0xF7, 0xF9, 0x5D, 0xC3};
+        FunctionAnalysis machine;
+        if (!analyze_bytes(code, fn, &machine)) {
+            return;
+        }
+        GuestAbi abi = p7_make_abi({});
+        abi.writes = age::engine::abi::RegSet::of(age::engine::abi::Reg::EAX)
+                         .with(age::engine::abi::Reg::ECX)
+                         .with(age::engine::abi::Reg::EDX);
+        HostSignature host;
+        if (!p7_lower_host(abi, &host)) {
+            return;
+        }
+        const FunctionLoweringBinding binding = p7_binding_from_analysis(
+            abi, host, machine, p7_symbol(fn));
+        PipelineInputs inputs = base_inputs(
+            machine,
+            plans_for(fn, std::make_shared<const PlanBundle>(PlanBundle{})),
+            m1b_terminal());
+        inputs.binding =
+            std::make_shared<const FunctionLoweringBinding>(binding);
+        PassManager manager(std::move(inputs));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P4CallResolutionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P3PlanBindingPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P6HelperSelectionPass>());
+        manager.add_pass(std::make_unique<P7CppLoweringPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        const PassExecution* p6 = execution(run, kPassP6HelperSelection);
+        CHECK(p6 != nullptr);
+        if (p6 != nullptr) {
+            CHECK(p6->committed);
+        }
+        const PassExecution* p7 = execution(run, kPassP7CppLowering);
+        CHECK(p7 != nullptr);
+        if (p7 != nullptr) {
+            CHECK(!p7->committed);
+        }
+        CHECK(run.diagnostics.size() == 1);
+        if (run.diagnostics.size() == 1) {
+            const PassDiagnostic& diagnostic = run.diagnostics.front();
+            CHECK(diagnostic.code == "gen.form_unsupported");
+            CHECK(diagnostic.form == "function_emit");
+            CHECK(p7_contains(diagnostic.reason, "M1b terminal set"));
+            CHECK(diagnostic.insn_ea == std::optional<guest_ea>(fn + 18));
+            CHECK(diagnostic.pass ==
+                  std::optional<std::string>(kPassP6HelperSelection));
+        }
+    }
+    // (5) A base-less indexed LEA is analyzer-accepted and P1 keeps the
+    // AddressOf representation, but P6 fails closed on eff.is_lea before P7.
+    {
+        const guest_ea fn = 0x7ff08200u;
+        const Bytes code = {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                            0x8D, 0x0C, 0x85, 0x04, 0x00, 0x00, 0x00, 0x5D,
+                            0xC3};
+        FunctionAnalysis machine;
+        if (!analyze_bytes(code, fn, &machine)) {
+            return;
+        }
+        GuestAbi abi = p7_make_abi({});
+        abi.writes = age::engine::abi::RegSet::of(age::engine::abi::Reg::EAX)
+                         .with(age::engine::abi::Reg::ECX);
+        HostSignature host;
+        if (!p7_lower_host(abi, &host)) {
+            return;
+        }
+        const FunctionLoweringBinding binding = p7_binding_from_analysis(
+            abi, host, machine, p7_symbol(fn));
+        PlanBundle bundle;
+        age::engine::threads::FramePlan frame;
+        frame.function_ea = fn;
+        bundle.frame_plan = frame;
+        PipelineInputs inputs = base_inputs(
+            machine,
+            plans_for(fn, std::make_shared<const PlanBundle>(bundle)),
+            m1b_terminal());
+        inputs.binding =
+            std::make_shared<const FunctionLoweringBinding>(binding);
+        PassManager manager(std::move(inputs));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P4CallResolutionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P3PlanBindingPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P6HelperSelectionPass>());
+        manager.add_pass(std::make_unique<P7CppLoweringPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        const PassExecution* p6 = execution(run, kPassP6HelperSelection);
+        CHECK(p6 != nullptr);
+        if (p6 != nullptr) {
+            CHECK(p6->committed);
+        }
+        const PassExecution* p7 = execution(run, kPassP7CppLowering);
+        CHECK(p7 != nullptr);
+        if (p7 != nullptr) {
+            CHECK(!p7->committed);
+        }
+        CHECK(run.diagnostics.size() == 1);
+        if (run.diagnostics.size() == 1) {
+            const PassDiagnostic& diagnostic = run.diagnostics.front();
+            CHECK(diagnostic.code == "gen.form_unsupported");
+            CHECK(diagnostic.form == "function_emit");
+            CHECK(p7_contains(diagnostic.reason, "LEA is not emitted"));
+            CHECK(diagnostic.insn_ea == std::optional<guest_ea>(fn + 8));
+            CHECK(diagnostic.pass ==
+                  std::optional<std::string>(kPassP6HelperSelection));
+        }
+    }
 }
 
 }  // namespace
