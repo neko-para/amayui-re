@@ -267,6 +267,11 @@ struct BarrierSpec {
     std::vector<DropReason> allowed_drops;
     std::vector<GapReason> allowed_gaps;
     std::vector<action::ActionKind> legal_terminal;
+    // M3b-2 additive per-domain mode eligibility. When a domain has entries
+    // here, barrier_spec_has_mode checks only those modes (the barrier-level
+    // allowed_modes remains the root/default rule). B0/B1 root diagnostic
+    // domains stay RootDiagnosticOnly while their candidate domains are Full.
+    std::vector<std::pair<InputDomainId, BarrierDomainMode>> domain_modes;
 };
 
 std::span<const BarrierSpec> barrier_specs();
@@ -358,6 +363,28 @@ struct RootCandidateBatch {
 RootCandidateBatch make_frontend_candidate_batch(
     std::span<const guest_ea> roots);
 
+// M3b-2 frontend inventory owner batch (design-03-m3-coverage §3.4/H6/M14).
+// The native inventory result is converted by the test-only observer; this
+// batch is the single owner commit path into the one ledger. Inventory never
+// signs Unaccounted: declared items that are absent from evaluated_items and
+// unresolved_items (plus every unresolved item) are computed by the owner with
+// unresolved_reason. evaluated_items may not contain an Unaccounted item.
+struct FrontendInventoryBatch {
+    BarrierId barrier = BarrierId::None;
+    InputDomainId domain = InputDomainId::None;
+    BarrierDomainMode mode = BarrierDomainMode::Full;
+    std::vector<ItemId> declared_items;
+    std::vector<CoverageItem> evaluated_items;
+    std::vector<DropDecision> drops;
+    std::vector<KnownGap> gaps;
+    std::vector<ItemId> unresolved_items;
+    Owner owner = Owner::Module03;
+    PassId recorder;
+    // Deterministic owner-chosen reason for Unaccounted items computed from
+    // unresolved/missing declared items (never reported by the inventory).
+    UnaccountedReason unresolved_reason = UnaccountedReason::FrontendReject;
+};
+
 // M3a-1 additive B6 output-to-text owner batch. Only the unique writer's
 // successful observed run commits: declared OutNode items + Transformed items
 // whose output_refs are canonical TextRanges. Writer failure is observed as
@@ -445,6 +472,11 @@ public:
     // M3a-1 additive B6 output-to-text owner batch (successful writer only).
     bool commit_output_to_text_batch(const OutputToTextBatch& batch,
                                      std::vector<PassDiagnostic>* diagnostics);
+    // M3b-2 additive frontend inventory owner batch (B0/B1 candidate domains).
+    // This is the only inventory commit path; there is no retire/replace API.
+    bool commit_frontend_inventory_batch(
+        const FrontendInventoryBatch& batch,
+        std::vector<PassDiagnostic>* diagnostics);
 
     std::vector<CoverageLedgerEntry> query(const LedgerQuery& query) const;
     std::vector<KnownGap> known_gaps(const LedgerQuery& query = {}) const;

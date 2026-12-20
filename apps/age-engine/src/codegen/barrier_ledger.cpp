@@ -220,10 +220,16 @@ const BarrierSpec kBarrierSpecs[] = {
      false,
      "",
      Owner::Module03,
-     {},
+     {DropReason::Padding, DropReason::Data, DropReason::Unreachable,
+      DropReason::Alignment, DropReason::ExcludedWindow,
+      DropReason::EhHandlerOrFunclet, DropReason::DuplicateOrMidEntry},
      {GapReason::FrontendInventoryNotImplemented,
       GapReason::FrontendHandlerNotImplemented},
-     {}},
+     {},
+     {{InputDomainId::B0_FunctionCandidates,
+       BarrierDomainMode::RootDiagnosticOnly},
+      {InputDomainId::B0_FunctionCandidates, BarrierDomainMode::Full},
+      {InputDomainId::B0_CodeCandidates, BarrierDomainMode::Full}}},
     {BarrierId::B1_FunctionToMachine,
      "B1",
      Scope::Function,
@@ -243,10 +249,17 @@ const BarrierSpec kBarrierSpecs[] = {
      false,
      "",
      Owner::Module03,
-     {},
+     {DropReason::Padding, DropReason::Data, DropReason::Unreachable,
+      DropReason::Alignment, DropReason::ExcludedWindow,
+      DropReason::EhHandlerOrFunclet},
      {GapReason::FrontendInventoryNotImplemented,
       GapReason::FrontendHandlerNotImplemented},
-     {}},
+     {},
+     {{InputDomainId::B1_FrontendAnalyzeFailedRoots,
+       BarrierDomainMode::RootDiagnosticOnly},
+      {InputDomainId::B1_InstructionCandidates, BarrierDomainMode::Full},
+      {InputDomainId::B1_CfgIrObligations, BarrierDomainMode::Full},
+      {InputDomainId::B1_CfgIrMembers, BarrierDomainMode::Full}}},
     {BarrierId::B2_MachineToAction,
      "B2",
      Scope::Function,
@@ -411,7 +424,25 @@ bool barrier_spec_has_mode(BarrierId barrier, InputDomainId domain,
             std::find(spec->extra_domains.begin(), spec->extra_domains.end(),
                       domain) != spec->extra_domains.end();
     }
-    return has_domain && barrier_mode_allowed(*spec, mode);
+    if (!has_domain) {
+        return false;
+    }
+    // M3b-2: a domain with explicit per-domain modes only allows those modes.
+    bool has_domain_modes = false;
+    bool mode_allowed = false;
+    for (const auto& [domain_id, allowed] : spec->domain_modes) {
+        if (domain_id != domain) {
+            continue;
+        }
+        has_domain_modes = true;
+        if (allowed == mode) {
+            mode_allowed = true;
+        }
+    }
+    if (has_domain_modes) {
+        return mode_allowed;
+    }
+    return barrier_mode_allowed(*spec, mode);
 }
 
 BarrierId barrier_for_input_domain(InputDomainId domain) {
@@ -1790,7 +1821,8 @@ bool BarrierLedger::commit_root_candidate_batch(
     const auto existing_domain = domains_.find(
         {BarrierId::B0_InstructionToFunction, batch.domain_id});
     if (existing_domain != domains_.end() &&
-        existing_domain->second.mode != BarrierDomainMode::RootDiagnosticOnly) {
+        existing_domain->second.mode != BarrierDomainMode::RootDiagnosticOnly &&
+        existing_domain->second.mode != BarrierDomainMode::Full) {
         return fail(diagnostics, "ledger.root_mode_conflict",
                     "existing B0 domain mode differs");
     }
@@ -1798,6 +1830,9 @@ bool BarrierLedger::commit_root_candidate_batch(
         {BarrierId::B0_InstructionToFunction, batch.domain_id}];
     stored_domain.barrier = BarrierId::B0_InstructionToFunction;
     stored_domain.id = batch.domain_id;
+    // M3b-2 skip-only mode join: the root batch is diagnostic-only. If a full
+    // candidate domain already existed for other roots, the shared B0 domain
+    // is conservatively RootDiagnosticOnly (some roots remain root-diagnostic).
     stored_domain.mode = BarrierDomainMode::RootDiagnosticOnly;
     merge_items(stored_domain.items, domain_items);
     auto& entries = entries_[BarrierId::B0_InstructionToFunction];
@@ -1819,6 +1854,372 @@ bool BarrierLedger::commit_root_candidate_batch(
                 return existing.item < key;
             });
         entries.insert(position, std::move(entry));
+    }
+    return true;
+}
+
+namespace {
+
+bool frontend_inventory_domain_info(InputDomainId domain, BarrierId* barrier,
+                                    ItemKind* kind) {
+    switch (domain) {
+        case InputDomainId::B0_FunctionCandidates:
+            *barrier = BarrierId::B0_InstructionToFunction;
+            *kind = ItemKind::FunctionCandidate;
+            return true;
+        case InputDomainId::B0_CodeCandidates:
+            *barrier = BarrierId::B0_InstructionToFunction;
+            *kind = ItemKind::CodeCandidate;
+            return true;
+        case InputDomainId::B1_InstructionCandidates:
+            *barrier = BarrierId::B1_FunctionToMachine;
+            *kind = ItemKind::InstructionCandidate;
+            return true;
+        case InputDomainId::B1_CfgIrObligations:
+            *barrier = BarrierId::B1_FunctionToMachine;
+            *kind = ItemKind::FunctionObligation;
+            return true;
+        case InputDomainId::B1_CfgIrMembers:
+            *barrier = BarrierId::B1_FunctionToMachine;
+            *kind = ItemKind::CfgIrMember;
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool frontend_output_ref_kind(ItemKind kind, CoverageOutputKind* out) {
+    switch (kind) {
+        case ItemKind::FunctionCandidate:
+        case ItemKind::CodeCandidate:
+            *out = CoverageOutputKind::FunctionSlice;
+            return true;
+        case ItemKind::InstructionCandidate:
+            *out = CoverageOutputKind::MachineCandidate;
+            return true;
+        case ItemKind::FunctionObligation:
+            *out = CoverageOutputKind::FunctionObligation;
+            return true;
+        case ItemKind::CfgIrMember:
+            *out = CoverageOutputKind::MachineIrMember;
+            return true;
+        default:
+            return false;
+    }
+}
+
+}  // namespace
+
+bool BarrierLedger::commit_frontend_inventory_batch(
+    const FrontendInventoryBatch& batch,
+    std::vector<PassDiagnostic>* diagnostics) {
+    BarrierId domain_barrier = BarrierId::None;
+    ItemKind expected_kind = ItemKind::Other;
+    const BarrierSpec* spec = find_barrier_spec(batch.barrier);
+    if (spec == nullptr || !spec->supports_inventory_batch ||
+        batch.mode != BarrierDomainMode::Full ||
+        !frontend_inventory_domain_info(batch.domain, &domain_barrier,
+                                        &expected_kind) ||
+        domain_barrier != batch.barrier ||
+        !barrier_spec_has_mode(batch.barrier, batch.domain, batch.mode)) {
+        return fail(diagnostics, "ledger.inventory_batch_shape",
+                    "frontend inventory batch must be a B0/B1 candidate "
+                    "domain with mode Full");
+    }
+    if (batch.owner == Owner::Unknown || batch.recorder.empty()) {
+        return fail(diagnostics, "ledger.inventory_batch_owner",
+                    "frontend inventory batch requires owner and recorder");
+    }
+    if (std::find(spec->pass_group.begin(), spec->pass_group.end(),
+                  batch.recorder) == spec->pass_group.end()) {
+        return fail(diagnostics, "ledger.inventory_batch_recorder",
+                    "frontend inventory recorder is not in the barrier "
+                    "pass_group");
+    }
+    if (batch.unresolved_reason == UnaccountedReason::None) {
+        return fail(diagnostics, "ledger.inventory_unresolved_reason",
+                    "frontend inventory Unaccounted requires a reason");
+    }
+    std::vector<ItemId> declared = batch.declared_items;
+    std::sort(declared.begin(), declared.end());
+    if (std::unique(declared.begin(), declared.end()) != declared.end()) {
+        return fail(diagnostics, "ledger.inventory_duplicate_item",
+                    "duplicate declared frontend inventory item");
+    }
+    for (const ItemId& item : declared) {
+        if (item.barrier != batch.barrier || item.kind != expected_kind ||
+            item.function_ea == 0 || !item.path.empty()) {
+            return fail(diagnostics, "ledger.inventory_item",
+                        "declared item is not a canonical frontend inventory "
+                        "item");
+        }
+    }
+    std::set<DropId> batch_drop_ids;
+    for (const DropDecision& drop : batch.drops) {
+        std::string why;
+        if (drop.barrier != batch.barrier ||
+            !same_drop_policy(drop, &why)) {
+            return fail(diagnostics, "ledger.inventory_drop_invalid",
+                        why.empty() ? "drop belongs to another barrier" : why);
+        }
+        if (std::find(spec->allowed_drops.begin(), spec->allowed_drops.end(),
+                      drop.reason) == spec->allowed_drops.end()) {
+            return fail(diagnostics, "ledger.inventory_drop_reason",
+                        "DropDecision reason is not allowed by the barrier "
+                        "spec");
+        }
+        if (!batch_drop_ids.insert(drop.id).second) {
+            return fail(diagnostics, "ledger.inventory_drop_duplicate",
+                        "duplicate DropDecision in inventory batch");
+        }
+    }
+    std::set<GapId> batch_gap_ids;
+    for (const KnownGap& gap : batch.gaps) {
+        std::string why;
+        if (!validate_known_gap_policy(gap, &why)) {
+            return fail(diagnostics, "ledger.inventory_gap_invalid", why);
+        }
+        if (gap.item.barrier != batch.barrier ||
+            gap.item.kind != expected_kind ||
+            gap.recorder != batch.recorder) {
+            return fail(diagnostics, "ledger.inventory_gap_item",
+                        "KnownGap item/recorder does not match the inventory "
+                        "batch");
+        }
+        if (std::find(spec->allowed_gaps.begin(), spec->allowed_gaps.end(),
+                      gap.reason) == spec->allowed_gaps.end()) {
+            return fail(diagnostics, "ledger.inventory_gap_reason",
+                        "KnownGap reason is not allowed by the barrier spec");
+        }
+        if (!batch_gap_ids.insert(gap.id).second) {
+            return fail(diagnostics, "ledger.inventory_gap_duplicate",
+                        "duplicate KnownGap in inventory batch");
+        }
+    }
+    std::set<ItemId> evaluated_set;
+    std::set<DropId> matched_drop_ids;
+    std::set<GapId> matched_gap_ids;
+    CoverageOutputKind expected_output_kind = CoverageOutputKind::OutNode;
+    const bool has_output_kind =
+        frontend_output_ref_kind(expected_kind, &expected_output_kind);
+    for (const CoverageItem& item : batch.evaluated_items) {
+        if (item.barrier != batch.barrier || item.kind != expected_kind ||
+            item.item.barrier != batch.barrier ||
+            item.item.kind != expected_kind ||
+            item.reason != UnaccountedReason::None ||
+            item.owner == Owner::Unknown ||
+            !std::binary_search(declared.begin(), declared.end(),
+                                item.item)) {
+            return fail(diagnostics, "ledger.inventory_evaluated_item",
+                        "evaluated item is malformed or outside the declared "
+                        "inventory domain");
+        }
+        if (!evaluated_set.insert(item.item).second) {
+            return fail(diagnostics, "ledger.inventory_duplicate_eval",
+                        "duplicate evaluated frontend inventory item");
+        }
+        switch (item.disposition) {
+            case CoverageDisposition::Transformed:
+                if (item.disposer != batch.recorder || !item.outputs.empty() ||
+                    item.output_refs.empty() || item.drop.has_value() ||
+                    item.known_gap.has_value() ||
+                    item.forward_to.has_value() || item.terminal_legal ||
+                    !has_output_kind) {
+                    return fail(diagnostics, "ledger.inventory_transformed",
+                                "transformed frontend item is malformed");
+                }
+                for (const CoverageOutputRef& ref : item.output_refs) {
+                    if (ref.kind != expected_output_kind ||
+                        !ref.out_node_path.empty() ||
+                        ref.text_range.has_value()) {
+                        return fail(
+                            diagnostics, "ledger.inventory_output_ref",
+                            "frontend output ref has an unsupported kind or "
+                            "out path/TextRange");
+                    }
+                }
+                break;
+            case CoverageDisposition::Preserved:
+                if (item.drop.has_value() || item.known_gap.has_value() ||
+                    !item.outputs.empty() || !item.output_refs.empty() ||
+                    (!item.forward_to.has_value() && !item.terminal_legal)) {
+                    return fail(diagnostics, "ledger.inventory_preserved",
+                                "preserved frontend item is malformed");
+                }
+                break;
+            case CoverageDisposition::ExplicitDrop:
+                if (item.disposer != batch.recorder ||
+                    !item.drop.has_value() || item.known_gap.has_value() ||
+                    item.forward_to.has_value() || item.terminal_legal ||
+                    !item.outputs.empty() || !item.output_refs.empty()) {
+                    return fail(diagnostics, "ledger.inventory_drop",
+                                "explicit drop frontend item is malformed");
+                }
+                if (item.drop->barrier != batch.barrier ||
+                    item.drop->item != item.item ||
+                    item.drop->pass != batch.recorder ||
+                    batch_drop_ids.count(item.drop->id) == 0 ||
+                    !matched_drop_ids.insert(item.drop->id).second) {
+                    return fail(diagnostics, "ledger.inventory_drop",
+                                "explicit drop has no matching canonical "
+                                "DropDecision in the inventory batch");
+                }
+                break;
+            case CoverageDisposition::KnownGap:
+                if (item.disposer != batch.recorder ||
+                    !item.known_gap.has_value() || item.drop.has_value() ||
+                    item.forward_to.has_value() || item.terminal_legal ||
+                    !item.outputs.empty() || !item.output_refs.empty()) {
+                    return fail(diagnostics, "ledger.inventory_known_gap",
+                                "known gap frontend item is malformed");
+                }
+                if (item.known_gap->item != item.item ||
+                    item.known_gap->recorder != batch.recorder ||
+                    batch_gap_ids.count(item.known_gap->id) == 0 ||
+                    !matched_gap_ids.insert(item.known_gap->id).second) {
+                    return fail(diagnostics, "ledger.inventory_known_gap",
+                                "known gap has no matching canonical KnownGap "
+                                "in the inventory batch");
+                }
+                break;
+            case CoverageDisposition::Unaccounted:
+                return fail(diagnostics, "ledger.inventory_unaccounted",
+                            "inventory/observer must not self-report "
+                            "Unaccounted");
+        }
+    }
+    if (matched_drop_ids.size() != batch_drop_ids.size() ||
+        matched_gap_ids.size() != batch_gap_ids.size()) {
+        return fail(diagnostics, "ledger.inventory_unmatched",
+                    "inventory batch drop/gap list has entries not referenced "
+                    "by evaluated items");
+    }
+    std::set<ItemId> unresolved_set;
+    for (const ItemId& item : batch.unresolved_items) {
+        if (!std::binary_search(declared.begin(), declared.end(), item) ||
+            evaluated_set.count(item) != 0) {
+            return fail(diagnostics, "ledger.inventory_unresolved_item",
+                        "unresolved item is not an unevaluated declared item");
+        }
+        if (!unresolved_set.insert(item).second) {
+            return fail(diagnostics, "ledger.inventory_unresolved_duplicate",
+                        "duplicate unresolved inventory item");
+        }
+    }
+    std::vector<ItemId> unaccounted_items;
+    for (const ItemId& item : declared) {
+        if (evaluated_set.count(item) == 0) {
+            unaccounted_items.push_back(item);
+        }
+    }
+    // Overlap/duplicate checks against committed state (no mutation yet).
+    const auto existing_entries = entries_.find(batch.barrier);
+    for (const ItemId& item : declared) {
+        if (existing_entries != entries_.end()) {
+            const auto it = std::lower_bound(
+                existing_entries->second.begin(), existing_entries->second.end(),
+                item, [](const CoverageLedgerEntry& entry, const ItemId& key) {
+                    return entry.item < key;
+                });
+            if (it != existing_entries->second.end() && it->item == item) {
+                return fail(diagnostics, "ledger.inventory_already_committed",
+                            "inventory item already has a committed "
+                            "disposition");
+            }
+        }
+        for (const auto& [key, other] : domains_) {
+            if (key.first != batch.barrier || key.second == batch.domain) {
+                continue;
+            }
+            if (std::binary_search(other.items.begin(), other.items.end(),
+                                   item)) {
+                return fail(diagnostics, "ledger.inventory_domain_overlap",
+                            "inventory item already belongs to another domain");
+            }
+        }
+    }
+    const auto existing_domain =
+        domains_.find({batch.barrier, batch.domain});
+    if (existing_domain != domains_.end() &&
+        existing_domain->second.mode != BarrierDomainMode::Full &&
+        existing_domain->second.mode != BarrierDomainMode::RootDiagnosticOnly) {
+        return fail(diagnostics, "ledger.inventory_mode_conflict",
+                    "existing inventory domain mode differs");
+    }
+    const bool merge_root_diagnostic =
+        existing_domain != domains_.end() &&
+        existing_domain->second.mode == BarrierDomainMode::RootDiagnosticOnly;
+    // Atomic commit: no failure path below.
+    auto& stored_domain = domains_[{batch.barrier, batch.domain}];
+    stored_domain.barrier = batch.barrier;
+    stored_domain.id = batch.domain;
+    // Skip-only mode join: an existing root-diagnostic domain for the same
+    // domain id stays RootDiagnosticOnly while the full inventory items join
+    // it; a fresh full-only domain is Full.
+    stored_domain.mode = merge_root_diagnostic
+                             ? BarrierDomainMode::RootDiagnosticOnly
+                             : BarrierDomainMode::Full;
+    merge_items(stored_domain.items, declared);
+    // Merge the new committed entries into the sorted ledger entry vector in
+    // one linear pass (no per-item insert shifts). The batch declared/evaluated
+    // checks above guarantee new entries do not overlap existing ones.
+    std::vector<CoverageLedgerEntry> new_entries;
+    new_entries.reserve(batch.evaluated_items.size() +
+                        unaccounted_items.size());
+    for (const CoverageItem& item : batch.evaluated_items) {
+        CoverageLedgerEntry entry;
+        entry.barrier = batch.barrier;
+        entry.item = item.item;
+        entry.function_ea = item.item.function_ea;
+        entry.kind = expected_kind;
+        entry.sources = item.sources;
+        entry.disposition = item.disposition;
+        entry.disposer = item.disposer;
+        entry.outputs = item.outputs;
+        entry.output_refs = item.output_refs;
+        if (item.drop.has_value()) {
+            entry.drop = item.drop->id;
+            entry.drop_decision = item.drop;
+            entry.drop_lifetime = item.drop->lifetime;
+        }
+        entry.known_gap = item.known_gap;
+        entry.forward_to = item.forward_to;
+        entry.terminal_legal = item.terminal_legal;
+        entry.reason = item.reason;
+        entry.owner = item.owner;
+        new_entries.push_back(std::move(entry));
+    }
+    for (const ItemId& item : unaccounted_items) {
+        CoverageLedgerEntry entry;
+        entry.barrier = batch.barrier;
+        entry.item = item;
+        entry.function_ea = item.function_ea;
+        entry.kind = expected_kind;
+        entry.sources = {SourceRef{
+            item.source_ea != 0 ? item.source_ea : item.function_ea, 0}};
+        entry.disposition = CoverageDisposition::Unaccounted;
+        entry.disposer.clear();
+        entry.reason = batch.unresolved_reason;
+        entry.owner = batch.owner;
+        new_entries.push_back(std::move(entry));
+    }
+    std::sort(new_entries.begin(), new_entries.end(),
+              [](const CoverageLedgerEntry& a, const CoverageLedgerEntry& b) {
+                  return a.item < b.item;
+              });
+    auto& entries = entries_[batch.barrier];
+    if (entries.empty()) {
+        entries = std::move(new_entries);
+    } else if (!new_entries.empty()) {
+        std::vector<CoverageLedgerEntry> merged;
+        merged.reserve(entries.size() + new_entries.size());
+        std::merge(entries.begin(), entries.end(), new_entries.begin(),
+                   new_entries.end(), std::back_inserter(merged),
+                   [](const CoverageLedgerEntry& a,
+                      const CoverageLedgerEntry& b) {
+                       return a.item < b.item;
+                   });
+        entries.swap(merged);
     }
     return true;
 }

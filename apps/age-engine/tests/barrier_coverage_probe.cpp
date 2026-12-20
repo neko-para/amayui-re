@@ -27,6 +27,7 @@
 #include "codegen/barrier_ledger.h"
 #include "codegen/barrier_sidecar.h"
 #include "codegen/generation_observer.h"
+#include "codegen/m1a_observer.h"
 #include "codegen/out_model.h"
 #include "codegen/out_trace.h"
 #include "codegen/out_writer.h"
@@ -68,6 +69,69 @@ std::size_t count_occurrences(const std::string& text,
 
 bool contains(const std::string& text, const std::string& needle) {
     return text.find(needle) != std::string::npos;
+}
+
+bool is_identifier_char(char c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+           (c >= '0' && c <= '9') || c == '_';
+}
+
+bool contains_identifier(const std::string& text, const std::string& token) {
+    if (token.empty()) {
+        return false;
+    }
+    for (std::size_t p = text.find(token); p != std::string::npos;
+         p = text.find(token, p + token.size())) {
+        const bool left_ok =
+            p == 0 || !is_identifier_char(text[p - 1]);
+        const bool right_ok =
+            p + token.size() >= text.size() ||
+            !is_identifier_char(text[p + token.size()]);
+        if (left_ok && right_ok) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::string obligation_object(const std::string& barrier_json,
+                              const std::string& id) {
+    const std::string needle =
+        "{\"id\": \"" + id + "\", \"domain\": \"" + id + "\"";
+    const std::size_t begin = barrier_json.find(needle);
+    if (begin == std::string::npos) {
+        return {};
+    }
+    const std::size_t end = barrier_json.find('}', begin);
+    return barrier_json.substr(begin, end == std::string::npos
+                                          ? std::string::npos
+                                          : end - begin + 1);
+}
+
+bool extract_int_field(const std::string& text, const std::string& key,
+                       std::size_t* out) {
+    const std::size_t key_pos = text.find(key);
+    if (key_pos == std::string::npos) {
+        return false;
+    }
+    std::size_t pos = text.find(':', key_pos + key.size());
+    if (pos == std::string::npos) {
+        return false;
+    }
+    ++pos;
+    while (pos < text.size() && text[pos] == ' ') {
+        ++pos;
+    }
+    if (pos >= text.size() || text[pos] < '0' || text[pos] > '9') {
+        return false;
+    }
+    std::size_t value = 0;
+    while (pos < text.size() && text[pos] >= '0' && text[pos] <= '9') {
+        value = value * 10 + static_cast<std::size_t>(text[pos] - '0');
+        ++pos;
+    }
+    *out = value;
+    return true;
 }
 
 std::string global_barrier_substring(const std::string& json,
@@ -1779,6 +1843,1451 @@ void test_old_json_static_compatibility() {
     CHECK(contains(source, "verify_report_invariants("));
 }
 
+abi::CodeRange frontend_normal_range(guest_ea begin, guest_ea end) {
+    abi::CodeRange range;
+    range.begin = begin;
+    range.end = end;
+    range.role = abi::RangeRole::NormalBody;
+    return range;
+}
+
+const FrontendCandidateObservation* find_frontend_observation(
+    const FrontendInventoryResult& result, FrontendBarrier barrier,
+    FrontendCandidateKind kind, guest_ea source_ea) {
+    for (const FrontendCandidateObservation& observation :
+         result.observations) {
+        if (observation.barrier == barrier && observation.kind == kind &&
+            observation.source_ea == source_ea) {
+            return &observation;
+        }
+    }
+    return nullptr;
+}
+
+const CoverageLedgerEntry* find_ledger_entry(const BarrierLedger& ledger,
+                                             BarrierId barrier,
+                                             const ItemId& item) {
+    for (const CoverageLedgerEntry& entry : ledger.entries(barrier)) {
+        if (entry.item == item) {
+            return &entry;
+        }
+    }
+    return nullptr;
+}
+
+void test_m3b2_inventory_native_scan() {
+    const guest_ea fn = 0x62001000u;
+    const std::vector<u8> code = {0x55, 0x8B, 0xEC, 0x5D, 0xC3};
+    FunctionAnalysis analysis;
+    CHECK(analyze_bytes(code, fn, &analysis));
+    std::vector<abi::CodeRange> ranges = {
+        frontend_normal_range(fn, static_cast<guest_ea>(fn + code.size()))};
+    FunctionAnalysisOptions options;
+    options.normal_ranges = ranges;
+    FrontendInventoryInput input;
+    input.function_ea = fn;
+    input.code = std::span<const u8>(code.data(), code.size());
+    input.windows = options;
+    FrontendInventoryResult result;
+    CHECK(run_frontend_inventory(input, &result));
+    CHECK(result.ok);
+    CHECK(result.diagnostics.empty());
+    std::size_t function_candidates = 0;
+    std::size_t code_candidates = 0;
+    std::size_t instruction_candidates = 0;
+    std::vector<std::pair<guest_ea, u16>> instruction_pairs;
+    for (const FrontendCandidateObservation& observation :
+         result.observations) {
+        if (observation.barrier == FrontendBarrier::B0 &&
+            observation.kind == FrontendCandidateKind::FunctionCandidate) {
+            ++function_candidates;
+            CHECK(observation.assessment ==
+                  FrontendAssessment::TransformedCandidate);
+            CHECK(observation.function_ea == fn);
+            CHECK(observation.source_ea == fn);
+        } else if (observation.barrier == FrontendBarrier::B0 &&
+                   observation.kind ==
+                       FrontendCandidateKind::CodeCandidate) {
+            ++code_candidates;
+            CHECK(observation.assessment ==
+                  FrontendAssessment::TransformedCandidate);
+        } else if (observation.barrier == FrontendBarrier::B1 &&
+                   observation.kind ==
+                       FrontendCandidateKind::InstructionCandidate) {
+            ++instruction_candidates;
+            CHECK(observation.assessment ==
+                  FrontendAssessment::TransformedCandidate);
+            instruction_pairs.emplace_back(observation.source_ea,
+                                           observation.length);
+        } else {
+            CHECK(false);
+        }
+    }
+    CHECK(function_candidates == 1);
+    CHECK(code_candidates == analysis.insns.size());
+    CHECK(instruction_candidates == analysis.insns.size());
+    CHECK(instruction_pairs.size() == analysis.insns.size());
+    if (instruction_pairs.size() == analysis.insns.size()) {
+        for (std::size_t i = 0; i < instruction_pairs.size(); ++i) {
+            CHECK(instruction_pairs[i].first == analysis.insns[i].insn.ea);
+            CHECK(instruction_pairs[i].second ==
+                  analysis.insns[i].insn.length);
+        }
+    }
+    // Preconditions/window failures stay native diagnostics, never candidates.
+    CHECK(!run_frontend_inventory(input, nullptr));
+    FrontendInventoryInput zero = input;
+    zero.function_ea = 0;
+    FrontendInventoryResult bad;
+    CHECK(!run_frontend_inventory(zero, &bad));
+    CHECK(!bad.ok && !bad.diagnostics.empty());
+    if (!bad.diagnostics.empty()) {
+        CHECK(!bad.diagnostics.front().stage.has_value());
+    }
+    FrontendInventoryInput empty_code = input;
+    empty_code.code = {};
+    CHECK(!run_frontend_inventory(empty_code, &bad));
+    CHECK(!bad.ok && !bad.diagnostics.empty());
+    if (!bad.diagnostics.empty()) {
+        CHECK(!bad.diagnostics.front().stage.has_value());
+    }
+    FrontendInventoryInput no_windows = input;
+    no_windows.windows = FunctionAnalysisOptions{};
+    CHECK(!run_frontend_inventory(no_windows, &bad));
+    CHECK(!bad.ok);
+    CHECK(!bad.diagnostics.empty());
+    if (!bad.diagnostics.empty()) {
+        CHECK(bad.diagnostics.front().stage.has_value() &&
+              *bad.diagnostics.front().stage == FrontendStage::Windows);
+    }
+}
+
+void test_m3b2_inventory_evidence_and_observer() {
+    // Two normal windows with a 4-byte gap. Named F0/01 evidence drops two gap
+    // segments; the remaining gap byte stays native Unresolved (owner computes
+    // Unaccounted). Unknown-owner evidence is not actionable.
+    const guest_ea fn = 0x62002000u;
+    const std::vector<u8> code = {0x55, 0xCC, 0xCC, 0xCC, 0xCC, 0x5D, 0xC3};
+    std::vector<abi::CodeRange> ranges = {
+        frontend_normal_range(fn, static_cast<guest_ea>(fn + 1)),
+        frontend_normal_range(static_cast<guest_ea>(fn + 5),
+                              static_cast<guest_ea>(fn + 7))};
+    FunctionAnalysisOptions options;
+    options.normal_ranges = ranges;
+    std::vector<FrontendPolicyEvidence> evidence = {
+        {FrontendPolicy::Padding, FrontendOwner::Module01,
+         static_cast<guest_ea>(fn + 1), static_cast<guest_ea>(fn + 3),
+         "padding bytes", "no guest-visible effect"},
+        {FrontendPolicy::WindowExclusion, FrontendOwner::Module03,
+         static_cast<guest_ea>(fn + 3), static_cast<guest_ea>(fn + 4),
+         "window gap", "F0 window exclusion rule"},
+        {FrontendPolicy::Padding, FrontendOwner::Unknown,
+         static_cast<guest_ea>(fn + 4), static_cast<guest_ea>(fn + 5),
+         "unknown owner evidence", "missing proof"},
+    };
+    FrontendInventoryInput input;
+    input.function_ea = fn;
+    input.code = std::span<const u8>(code.data(), code.size());
+    input.windows = options;
+    input.evidence = evidence;
+    FrontendInventoryResult result;
+    CHECK(run_frontend_inventory(input, &result));
+    CHECK(result.ok);
+    const auto* padding_drop = find_frontend_observation(
+        result, FrontendBarrier::B0, FrontendCandidateKind::CodeCandidate,
+        static_cast<guest_ea>(fn + 1));
+    CHECK(padding_drop != nullptr);
+    if (padding_drop != nullptr) {
+        CHECK(padding_drop->assessment ==
+              FrontendAssessment::PolicyDropCandidate);
+        CHECK(padding_drop->policy == FrontendPolicy::Padding);
+        CHECK(padding_drop->owner == FrontendOwner::Module01);
+        CHECK(padding_drop->reason == FrontendReason::Padding);
+        CHECK(!padding_drop->evidence_detail.empty());
+        CHECK(!padding_drop->proof.empty());
+    }
+    const auto* window_drop = find_frontend_observation(
+        result, FrontendBarrier::B0, FrontendCandidateKind::CodeCandidate,
+        static_cast<guest_ea>(fn + 3));
+    CHECK(window_drop != nullptr);
+    if (window_drop != nullptr) {
+        CHECK(window_drop->assessment ==
+              FrontendAssessment::PolicyDropCandidate);
+        CHECK(window_drop->policy == FrontendPolicy::WindowExclusion);
+        CHECK(window_drop->owner == FrontendOwner::Module03);
+    }
+    const auto* unresolved_gap = find_frontend_observation(
+        result, FrontendBarrier::B0, FrontendCandidateKind::CodeCandidate,
+        static_cast<guest_ea>(fn + 4));
+    CHECK(unresolved_gap != nullptr);
+    if (unresolved_gap != nullptr) {
+        CHECK(unresolved_gap->assessment == FrontendAssessment::Unresolved);
+        CHECK(unresolved_gap->reason == FrontendReason::WindowExclusion);
+    }
+    // Gap bytes never become B1 instruction candidates.
+    for (guest_ea ea :
+         {static_cast<guest_ea>(fn + 1), static_cast<guest_ea>(fn + 2),
+          static_cast<guest_ea>(fn + 3), static_cast<guest_ea>(fn + 4)}) {
+        CHECK(find_frontend_observation(
+                  result, FrontendBarrier::B1,
+                  FrontendCandidateKind::InstructionCandidate,
+                  ea) == nullptr);
+    }
+
+    BarrierLedger ledger;
+    std::vector<PassDiagnostic> diagnostics;
+    FrontendInventoryObserverInput observer_input;
+    observer_input.function_ea = fn;
+    observer_input.inventory_ok = true;
+    observer_input.observations = result.observations;
+    CHECK(observe_frontend_inventory(observer_input, &ledger, &diagnostics));
+    std::size_t transformed = 0;
+    std::size_t drops = 0;
+    std::size_t unaccounted = 0;
+    std::size_t known_gaps = 0;
+    for (const CoverageLedgerEntry& entry : ledger.entries(
+             BarrierId::B0_InstructionToFunction)) {
+        if (entry.disposition == CoverageDisposition::Transformed) {
+            ++transformed;
+        } else if (entry.disposition ==
+                   CoverageDisposition::ExplicitDrop) {
+            ++drops;
+            CHECK(entry.drop_decision.has_value());
+            if (entry.drop_decision.has_value()) {
+                const DropDecision& drop = *entry.drop_decision;
+                if (drop.reason == DropReason::Padding) {
+                    CHECK(drop.owner == Owner::Module01);
+                    CHECK(drop.evidence.kind == EvidenceKind::Padding);
+                    CHECK(drop.effect_proof.kind ==
+                          EffectProofKind::NoObservableEffect);
+                    CHECK(drop.pass == kPassF0FrontendCandidates);
+                    CHECK(drop.policy == PolicyId::M1aDefault);
+                    CHECK(drop.item.source_ea == fn + 1);
+                } else if (drop.reason == DropReason::ExcludedWindow) {
+                    CHECK(drop.owner == Owner::Module03);
+                    CHECK(drop.evidence.kind ==
+                          EvidenceKind::WindowExclusion);
+                    CHECK(drop.item.source_ea == fn + 3);
+                } else {
+                    CHECK(false);
+                }
+            }
+        } else if (entry.disposition == CoverageDisposition::Unaccounted) {
+            ++unaccounted;
+            CHECK(entry.reason == UnaccountedReason::FrontendWindowFailed);
+            CHECK(entry.owner == Owner::Module03);
+            CHECK(entry.disposer.empty());
+            CHECK(entry.item.source_ea == fn + 4);
+        } else if (entry.disposition == CoverageDisposition::KnownGap) {
+            ++known_gaps;
+        }
+    }
+    CHECK(transformed == 4);  // FunctionCandidate + 3 normal code candidates
+    CHECK(drops == 2);
+    CHECK(unaccounted == 1);
+    CHECK(known_gaps == 0);
+    // B1 candidate/obligation items are present; no CfgIrMember without F1.
+    std::size_t b1_instruction_items = 0;
+    std::size_t b1_obligations = 0;
+    for (const CoverageLedgerEntry& entry :
+         ledger.entries(BarrierId::B1_FunctionToMachine)) {
+        if (entry.kind == ItemKind::InstructionCandidate) {
+            ++b1_instruction_items;
+            CHECK(entry.disposition == CoverageDisposition::Transformed);
+            CHECK(entry.output_refs.size() == 1);
+            if (!entry.output_refs.empty()) {
+                CHECK(entry.output_refs.front().kind ==
+                      CoverageOutputKind::MachineCandidate);
+            }
+        } else if (entry.kind == ItemKind::FunctionObligation) {
+            ++b1_obligations;
+            CHECK(entry.disposition == CoverageDisposition::Unaccounted);
+            CHECK(entry.reason == UnaccountedReason::FrontendReject);
+        } else {
+            CHECK(entry.kind != ItemKind::CfgIrMember);
+        }
+    }
+    CHECK(b1_instruction_items == 3);
+    CHECK(b1_obligations == 1);
+
+    // Registered handler gap: policy Other + named owner + proof on a
+    // classify-failed candidate becomes a native KnownGapCandidate and only
+    // the observer signs the KnownGap. B0 code candidates stay Transformed.
+    {
+        const guest_ea gap_fn = 0x62003000u;
+        const std::vector<u8> gap_code = {0x0F, 0x0B, 0xC3};
+        std::vector<abi::CodeRange> gap_ranges = {frontend_normal_range(
+            gap_fn, static_cast<guest_ea>(gap_fn + gap_code.size()))};
+        FunctionAnalysisOptions gap_options;
+        gap_options.normal_ranges = gap_ranges;
+        std::vector<FrontendPolicyEvidence> gap_evidence = {
+            {FrontendPolicy::Other, FrontendOwner::Module06, gap_fn,
+             static_cast<guest_ea>(gap_fn + 2), "EH funclet handler missing",
+             "handler evidence registered by module 06"}};
+        FrontendInventoryInput gap_input;
+        gap_input.function_ea = gap_fn;
+        gap_input.code =
+            std::span<const u8>(gap_code.data(), gap_code.size());
+        gap_input.windows = gap_options;
+        gap_input.evidence = gap_evidence;
+        FrontendInventoryResult gap_result;
+        CHECK(run_frontend_inventory(gap_input, &gap_result));
+        CHECK(gap_result.ok);
+        const auto* gap_observation = find_frontend_observation(
+            gap_result, FrontendBarrier::B1,
+            FrontendCandidateKind::InstructionCandidate, gap_fn);
+        CHECK(gap_observation != nullptr);
+        if (gap_observation != nullptr) {
+            CHECK(gap_observation->assessment ==
+                  FrontendAssessment::KnownGapCandidate);
+            CHECK(gap_observation->owner == FrontendOwner::Module06);
+            CHECK(gap_observation->reason ==
+                  FrontendReason::HandlerNotImplemented);
+        }
+        const auto* code_observation = find_frontend_observation(
+            gap_result, FrontendBarrier::B0,
+            FrontendCandidateKind::CodeCandidate, gap_fn);
+        CHECK(code_observation != nullptr);
+        if (code_observation != nullptr) {
+            CHECK(code_observation->assessment ==
+                  FrontendAssessment::TransformedCandidate);
+        }
+        // Non-fail-fast: the classify failure at gap_fn must not stop the
+        // subsequent 0xC3 ret candidate from being enumerated.
+        const auto* later_b1 = find_frontend_observation(
+            gap_result, FrontendBarrier::B1,
+            FrontendCandidateKind::InstructionCandidate,
+            static_cast<guest_ea>(gap_fn + 2));
+        CHECK(later_b1 != nullptr);
+        if (later_b1 != nullptr) {
+            CHECK(later_b1->assessment ==
+                  FrontendAssessment::TransformedCandidate);
+        }
+        const auto* later_b0 = find_frontend_observation(
+            gap_result, FrontendBarrier::B0,
+            FrontendCandidateKind::CodeCandidate,
+            static_cast<guest_ea>(gap_fn + 2));
+        CHECK(later_b0 != nullptr);
+        if (later_b0 != nullptr) {
+            CHECK(later_b0->assessment ==
+                  FrontendAssessment::TransformedCandidate);
+        }
+        BarrierLedger gap_ledger;
+        FrontendInventoryObserverInput gap_observer;
+        gap_observer.function_ea = gap_fn;
+        gap_observer.inventory_ok = true;
+        gap_observer.observations = gap_result.observations;
+        gap_observer.evidence = gap_evidence;
+        CHECK(observe_frontend_inventory(gap_observer, &gap_ledger,
+                                         &diagnostics));
+        bool candidate_gap = false;
+        bool obligation_gap = false;
+        for (const CoverageLedgerEntry& entry :
+             gap_ledger.entries(BarrierId::B1_FunctionToMachine)) {
+            if (entry.disposition != CoverageDisposition::KnownGap) {
+                continue;
+            }
+            CHECK(entry.known_gap.has_value());
+            if (entry.known_gap.has_value()) {
+                CHECK(entry.known_gap->reason ==
+                      GapReason::FrontendHandlerNotImplemented);
+                CHECK(entry.known_gap->owner == Owner::Module06);
+                CHECK(entry.known_gap->recorder ==
+                      kPassF1MachineFrontend);
+                CHECK(entry.known_gap->fallback == GapFallback::FailClosed);
+                CHECK(entry.known_gap->product_behavior ==
+                      ProductBehavior::FailClosed);
+                CHECK(entry.known_gap->target_slice == "D6");
+            }
+            if (entry.kind == ItemKind::InstructionCandidate) {
+                candidate_gap = true;
+            }
+            if (entry.kind == ItemKind::FunctionObligation) {
+                obligation_gap = true;
+            }
+        }
+        CHECK(candidate_gap);
+        CHECK(obligation_gap);
+        for (const CoverageLedgerEntry& entry :
+             gap_ledger.entries(BarrierId::B0_InstructionToFunction)) {
+            CHECK(entry.disposition != CoverageDisposition::KnownGap);
+            CHECK(entry.disposition != CoverageDisposition::ExplicitDrop);
+        }
+    }
+
+    // Decode failure at fn+1/fn+2 must not stop the scan: the 0xC3 ret at
+    // fn+3 is still enumerated as B0/B1 candidates (non-fail-fast).
+    {
+        const guest_ea decode_fn = 0x62003500u;
+        const std::vector<u8> decode_code = {0x55, 0x0F, 0x80, 0xC3};
+        std::vector<abi::CodeRange> decode_ranges = {frontend_normal_range(
+            decode_fn,
+            static_cast<guest_ea>(decode_fn + decode_code.size()))};
+        FunctionAnalysisOptions decode_options;
+        decode_options.normal_ranges = decode_ranges;
+        FrontendInventoryInput decode_input;
+        decode_input.function_ea = decode_fn;
+        decode_input.code =
+            std::span<const u8>(decode_code.data(), decode_code.size());
+        decode_input.windows = decode_options;
+        FrontendInventoryResult decode_result;
+        CHECK(run_frontend_inventory(decode_input, &decode_result));
+        CHECK(decode_result.ok);
+        bool has_decode_diagnostic = false;
+        for (const FrontendDiagnostic& diagnostic :
+             decode_result.diagnostics) {
+            if (diagnostic.stage.has_value() &&
+                *diagnostic.stage == FrontendStage::Decode) {
+                has_decode_diagnostic = true;
+            }
+        }
+        CHECK(has_decode_diagnostic);
+        const auto* failed_b1 = find_frontend_observation(
+            decode_result, FrontendBarrier::B1,
+            FrontendCandidateKind::InstructionCandidate,
+            static_cast<guest_ea>(decode_fn + 1));
+        CHECK(failed_b1 != nullptr);
+        if (failed_b1 != nullptr) {
+            CHECK(failed_b1->assessment == FrontendAssessment::Unresolved);
+            CHECK(failed_b1->reason == FrontendReason::FrontendReject);
+        }
+        const auto* later_b1 = find_frontend_observation(
+            decode_result, FrontendBarrier::B1,
+            FrontendCandidateKind::InstructionCandidate,
+            static_cast<guest_ea>(decode_fn + 3));
+        CHECK(later_b1 != nullptr);
+        if (later_b1 != nullptr) {
+            CHECK(later_b1->assessment ==
+                  FrontendAssessment::TransformedCandidate);
+        }
+        const auto* later_b0 = find_frontend_observation(
+            decode_result, FrontendBarrier::B0,
+            FrontendCandidateKind::CodeCandidate,
+            static_cast<guest_ea>(decode_fn + 3));
+        CHECK(later_b0 != nullptr);
+        if (later_b0 != nullptr) {
+            CHECK(later_b0->assessment ==
+                  FrontendAssessment::TransformedCandidate);
+        }
+    }
+
+    // Padding/Data/Alignment/Unreachable policy evidence overrides decoded
+    // candidates; only the observer signs ExplicitDrop after owner validation.
+    {
+        const guest_ea policy_fn = 0x62002500u;
+        const std::vector<u8> policy_code = {0x55, 0x8B, 0xEC, 0x5D, 0xC3};
+        std::vector<abi::CodeRange> policy_ranges = {frontend_normal_range(
+            policy_fn,
+            static_cast<guest_ea>(policy_fn + policy_code.size()))};
+        FunctionAnalysisOptions policy_options;
+        policy_options.normal_ranges = policy_ranges;
+        std::vector<FrontendPolicyEvidence> policy_evidence = {
+            {FrontendPolicy::Data, FrontendOwner::Module01, policy_fn,
+             static_cast<guest_ea>(policy_fn + 1), "data bytes",
+             "no guest-visible effect"},
+            {FrontendPolicy::Alignment, FrontendOwner::Module01,
+             static_cast<guest_ea>(policy_fn + 1),
+             static_cast<guest_ea>(policy_fn + 3), "alignment bytes",
+             "no guest-visible effect"},
+            {FrontendPolicy::Unreachable, FrontendOwner::Module03,
+             static_cast<guest_ea>(policy_fn + 3),
+             static_cast<guest_ea>(policy_fn + 4), "not reachable",
+             "F0/F1 unreachable evidence"},
+        };
+        FrontendInventoryInput policy_input;
+        policy_input.function_ea = policy_fn;
+        policy_input.code = std::span<const u8>(policy_code.data(),
+                                                policy_code.size());
+        policy_input.windows = policy_options;
+        policy_input.evidence = policy_evidence;
+        FrontendInventoryResult policy_result;
+        CHECK(run_frontend_inventory(policy_input, &policy_result));
+        CHECK(policy_result.ok);
+        const auto check_policy_observation =
+            [&](guest_ea ea, FrontendPolicy policy) {
+                const auto* observation = find_frontend_observation(
+                    policy_result, FrontendBarrier::B1,
+                    FrontendCandidateKind::InstructionCandidate, ea);
+                CHECK(observation != nullptr);
+                if (observation != nullptr) {
+                    CHECK(observation->assessment ==
+                          FrontendAssessment::PolicyDropCandidate);
+                    CHECK(observation->policy == policy);
+                }
+            };
+        check_policy_observation(policy_fn, FrontendPolicy::Data);
+        check_policy_observation(static_cast<guest_ea>(policy_fn + 1),
+                                 FrontendPolicy::Alignment);
+        check_policy_observation(static_cast<guest_ea>(policy_fn + 3),
+                                 FrontendPolicy::Unreachable);
+        BarrierLedger policy_ledger;
+        FrontendInventoryObserverInput policy_observer;
+        policy_observer.function_ea = policy_fn;
+        policy_observer.inventory_ok = true;
+        policy_observer.observations = policy_result.observations;
+        CHECK(observe_frontend_inventory(policy_observer, &policy_ledger,
+                                         &diagnostics));
+        const auto check_policy_drop =
+            [&](guest_ea ea, DropReason reason, Owner owner,
+                EvidenceKind evidence_kind) {
+                const ItemId item =
+                    ItemKey{BarrierId::B1_FunctionToMachine,
+                            ItemKind::InstructionCandidate, policy_fn, ea, 0,
+                            {}};
+                const CoverageLedgerEntry* entry = find_ledger_entry(
+                    policy_ledger, BarrierId::B1_FunctionToMachine, item);
+                CHECK(entry != nullptr);
+                if (entry != nullptr) {
+                    CHECK(entry->disposition ==
+                          CoverageDisposition::ExplicitDrop);
+                    CHECK(entry->drop_decision.has_value());
+                    if (entry->drop_decision.has_value()) {
+                        CHECK(entry->drop_decision->reason == reason);
+                        CHECK(entry->drop_decision->owner == owner);
+                        CHECK(entry->drop_decision->evidence.kind ==
+                              evidence_kind);
+                    }
+                }
+            };
+        check_policy_drop(policy_fn, DropReason::Data, Owner::Module01,
+                          EvidenceKind::Data);
+        check_policy_drop(static_cast<guest_ea>(policy_fn + 1),
+                          DropReason::Alignment, Owner::Module01,
+                          EvidenceKind::Alignment);
+        check_policy_drop(static_cast<guest_ea>(policy_fn + 3),
+                          DropReason::Unreachable, Owner::Module03,
+                          EvidenceKind::Unreachable);
+    }
+}
+
+void test_m3b2_inventory_batches_and_skip_only() {
+    for (const BarrierId barrier :
+         {BarrierId::B0_InstructionToFunction,
+          BarrierId::B1_FunctionToMachine}) {
+        const BarrierSpec* spec = find_barrier_spec(barrier);
+        CHECK(spec != nullptr);
+        if (spec != nullptr) {
+            for (const DropReason reason :
+                 {DropReason::Padding, DropReason::Data,
+                  DropReason::Unreachable, DropReason::Alignment,
+                  DropReason::ExcludedWindow,
+                  DropReason::EhHandlerOrFunclet}) {
+                CHECK(std::find(spec->allowed_drops.begin(),
+                                spec->allowed_drops.end(),
+                                reason) != spec->allowed_drops.end());
+            }
+        }
+    }
+    const guest_ea fn = 0x62004000u;
+    const ItemId code_item =
+        ItemKey{BarrierId::B0_InstructionToFunction, ItemKind::CodeCandidate,
+                fn, static_cast<guest_ea>(fn + 1), 0, {}};
+    const ItemId missing_item =
+        ItemKey{BarrierId::B0_InstructionToFunction, ItemKind::CodeCandidate,
+                fn, static_cast<guest_ea>(fn + 2), 0, {}};
+    const auto transformed_code_item = [&](guest_ea source) {
+        CoverageItem item;
+        item.barrier = BarrierId::B0_InstructionToFunction;
+        item.kind = ItemKind::CodeCandidate;
+        item.item = ItemKey{BarrierId::B0_InstructionToFunction,
+                            ItemKind::CodeCandidate, fn, source, 0, {}};
+        item.sources = {SourceRef{source, 1}};
+        item.disposition = CoverageDisposition::Transformed;
+        item.disposer = kPassF0FrontendCandidates;
+        item.owner = Owner::Module03;
+        CoverageOutputRef ref;
+        ref.kind = CoverageOutputKind::FunctionSlice;
+        ref.item = ItemKey{BarrierId::B0_InstructionToFunction,
+                           ItemKind::FunctionCandidate, fn, fn, 0, {}};
+        ref.source = SourceRef{source, 1};
+        item.output_refs.push_back(std::move(ref));
+        return item;
+    };
+    const auto base_batch = [&]() {
+        FrontendInventoryBatch batch;
+        batch.barrier = BarrierId::B0_InstructionToFunction;
+        batch.domain = InputDomainId::B0_CodeCandidates;
+        batch.mode = BarrierDomainMode::Full;
+        batch.owner = Owner::Module03;
+        batch.recorder = kPassF0FrontendCandidates;
+        batch.unresolved_reason = UnaccountedReason::FrontendReject;
+        return batch;
+    };
+    {
+        // Valid commit: evaluated item + missing declared item -> owner
+        // computes Unaccounted (inventory never signs it).
+        BarrierLedger ledger;
+        std::vector<PassDiagnostic> diagnostics;
+        FrontendInventoryBatch batch = base_batch();
+        batch.declared_items = {code_item, missing_item};
+        batch.evaluated_items = {transformed_code_item(fn + 1)};
+        CHECK(ledger.commit_frontend_inventory_batch(batch, &diagnostics));
+        const auto& entries =
+            ledger.entries(BarrierId::B0_InstructionToFunction);
+        CHECK(entries.size() == 2);
+        const CoverageLedgerEntry* transformed =
+            find_ledger_entry(ledger, BarrierId::B0_InstructionToFunction,
+                              code_item);
+        const CoverageLedgerEntry* missing =
+            find_ledger_entry(ledger, BarrierId::B0_InstructionToFunction,
+                              missing_item);
+        CHECK(transformed != nullptr && missing != nullptr);
+        if (transformed != nullptr) {
+            CHECK(transformed->disposition ==
+                  CoverageDisposition::Transformed);
+            CHECK(transformed->output_refs.size() == 1);
+        }
+        if (missing != nullptr) {
+            CHECK(missing->disposition ==
+                  CoverageDisposition::Unaccounted);
+            CHECK(missing->reason == UnaccountedReason::FrontendReject);
+            CHECK(missing->owner == Owner::Module03);
+            CHECK(missing->disposer.empty());
+        }
+        // Re-committing an existing item is rejected.
+        CHECK(!ledger.commit_frontend_inventory_batch(batch, &diagnostics));
+    }
+    // Validation failures are atomic (no entry/domain mutation).
+    {
+        auto reject = [&](const FrontendInventoryBatch& batch) {
+            BarrierLedger ledger;
+            std::vector<PassDiagnostic> diagnostics;
+            CHECK(!ledger.commit_frontend_inventory_batch(batch,
+                                                          &diagnostics));
+            CHECK(ledger.entries(BarrierId::B0_InstructionToFunction).empty());
+            CHECK(ledger.domains().empty());
+        };
+        FrontendInventoryBatch duplicate = base_batch();
+        duplicate.declared_items = {code_item, code_item};
+        duplicate.evaluated_items = {transformed_code_item(fn + 1)};
+        reject(duplicate);
+        FrontendInventoryBatch outside = base_batch();
+        outside.declared_items = {missing_item};
+        outside.evaluated_items = {transformed_code_item(fn + 1)};
+        reject(outside);
+        FrontendInventoryBatch unaccounted = base_batch();
+        unaccounted.declared_items = {code_item};
+        CoverageItem bad_item = transformed_code_item(fn + 1);
+        bad_item.disposition = CoverageDisposition::Unaccounted;
+        unaccounted.evaluated_items = {bad_item};
+        reject(unaccounted);
+        FrontendInventoryBatch overlap = base_batch();
+        overlap.declared_items = {code_item, missing_item};
+        overlap.evaluated_items = {transformed_code_item(fn + 1)};
+        overlap.unresolved_items = {code_item};
+        reject(overlap);
+        FrontendInventoryBatch unknown_owner = base_batch();
+        unknown_owner.owner = Owner::Unknown;
+        unknown_owner.declared_items = {code_item};
+        unknown_owner.evaluated_items = {transformed_code_item(fn + 1)};
+        reject(unknown_owner);
+        FrontendInventoryBatch root_mode = base_batch();
+        root_mode.mode = BarrierDomainMode::RootDiagnosticOnly;
+        root_mode.declared_items = {code_item};
+        root_mode.evaluated_items = {transformed_code_item(fn + 1)};
+        reject(root_mode);
+        FrontendInventoryBatch wrong_recorder = base_batch();
+        wrong_recorder.recorder = "T.NotInPassGroup";
+        wrong_recorder.declared_items = {code_item};
+        wrong_recorder.evaluated_items = {transformed_code_item(fn + 1)};
+        reject(wrong_recorder);
+        {
+            FrontendInventoryBatch disallowed = base_batch();
+            disallowed.declared_items = {code_item};
+            DropDecision nop_drop;
+            nop_drop.barrier = BarrierId::B0_InstructionToFunction;
+            nop_drop.item = code_item;
+            nop_drop.pass = kPassF0FrontendCandidates;
+            nop_drop.reason = DropReason::Nop;
+            nop_drop.lifetime = DropLifetime::Permanent;
+            nop_drop.owner = Owner::Module03;
+            nop_drop.sources = {SourceRef{fn + 1, 1}};
+            nop_drop.evidence = Evidence{EvidenceKind::Other, "nop"};
+            nop_drop.effect_proof = EffectProof{
+                EffectProofKind::NoObservableEffect, "no effect"};
+            nop_drop.policy = PolicyId::M1aDefault;
+            DropKey nop_key;
+            nop_key.barrier = nop_drop.barrier;
+            nop_key.item = nop_drop.item;
+            nop_key.pass = nop_drop.pass;
+            nop_key.reason = nop_drop.reason;
+            nop_drop.id = make_drop_id(nop_key);
+            CoverageItem dropped = transformed_code_item(fn + 1);
+            dropped.disposition = CoverageDisposition::ExplicitDrop;
+            dropped.output_refs.clear();
+            dropped.drop = nop_drop;
+            dropped.disposer = nop_drop.pass;
+            disallowed.evaluated_items = {dropped};
+            disallowed.drops = {nop_drop};
+            reject(disallowed);
+        }
+        FrontendInventoryBatch extra_drop = base_batch();
+        extra_drop.declared_items = {code_item};
+        extra_drop.evaluated_items = {transformed_code_item(fn + 1)};
+        DropDecision drop;
+        drop.barrier = BarrierId::B0_InstructionToFunction;
+        drop.item = code_item;
+        drop.pass = kPassF0FrontendCandidates;
+        drop.reason = DropReason::Padding;
+        drop.lifetime = DropLifetime::Permanent;
+        drop.owner = Owner::Module03;
+        drop.sources = {SourceRef{fn + 1, 1}};
+        drop.evidence = Evidence{EvidenceKind::Padding, "padding"};
+        drop.effect_proof =
+            EffectProof{EffectProofKind::NoObservableEffect, "no effect"};
+        drop.policy = PolicyId::M1aDefault;
+        DropKey drop_key;
+        drop_key.barrier = drop.barrier;
+        drop_key.item = drop.item;
+        drop_key.pass = drop.pass;
+        drop_key.reason = drop.reason;
+        drop.id = make_drop_id(drop_key);
+        extra_drop.drops = {drop};
+        reject(extra_drop);
+    }
+    // Observer input integrity: mismatched report.function_ea is rejected;
+    // a many-input collection failure happens before any batch commit.
+    {
+        FrontendInventoryObserverInput mismatch;
+        mismatch.function_ea = 0x62008000u;
+        mismatch.has_report = true;
+        mismatch.report.function_ea = 0x62008004u;
+        BarrierLedger ledger;
+        std::vector<PassDiagnostic> diagnostics;
+        CHECK(!observe_frontend_inventory(mismatch, &ledger, &diagnostics));
+        CHECK(ledger.all_entries().empty());
+        CHECK(ledger.domains().empty());
+
+        FrontendInventoryObserverInput good;
+        good.function_ea = 0x62008100u;
+        good.inventory_ok = false;
+        good.has_report = true;
+        good.report.function_ea = good.function_ea;
+        good.report.analyze_ok = false;
+        good.report.failed_stage = FrontendStage::Decode;
+        FrontendInventoryObserverInput bad = mismatch;
+        const std::vector<FrontendInventoryObserverInput> inputs = {good,
+                                                                     bad};
+        CHECK(!observe_frontend_inventory_many(inputs, &ledger, &diagnostics));
+        CHECK(ledger.all_entries().empty());
+        CHECK(ledger.domains().empty());
+    }
+    // A KnownGapCandidate without a real proof is not signed as a KnownGap.
+    {
+        FrontendInventoryObserverInput observer_input;
+        observer_input.function_ea = 0x62008200u;
+        observer_input.inventory_ok = true;
+        FrontendCandidateObservation observation;
+        observation.barrier = FrontendBarrier::B1;
+        observation.kind = FrontendCandidateKind::InstructionCandidate;
+        observation.function_ea = observer_input.function_ea;
+        observation.source_ea = observer_input.function_ea;
+        observation.length = 1;
+        observation.assessment = FrontendAssessment::KnownGapCandidate;
+        observation.owner = FrontendOwner::Module06;
+        observation.reason = FrontendReason::HandlerNotImplemented;
+        observation.policy = FrontendPolicy::Other;
+        observation.evidence_detail = "registered handler is missing";
+        // proof intentionally empty.
+        observer_input.observations = {observation};
+        BarrierLedger ledger;
+        std::vector<PassDiagnostic> diagnostics;
+        CHECK(observe_frontend_inventory(observer_input, &ledger,
+                                         &diagnostics));
+        CHECK(ledger.known_gaps().empty());
+        bool has_unaccounted_instruction = false;
+        for (const CoverageLedgerEntry& entry :
+             ledger.entries(BarrierId::B1_FunctionToMachine)) {
+            if (entry.kind == ItemKind::InstructionCandidate &&
+                entry.disposition == CoverageDisposition::Unaccounted) {
+                has_unaccounted_instruction = true;
+            }
+        }
+        CHECK(has_unaccounted_instruction);
+    }
+    // Skip-only: an inventory item cannot overlap an existing root gap in old
+    // entries (no retire/replace/rewrite API).
+    {
+        const guest_ea root_a = 0x62004100u;
+        const guest_ea root_b = 0x62004200u;
+        const ItemId root_item =
+            ItemKey{BarrierId::B0_InstructionToFunction,
+                    ItemKind::FunctionCandidate, root_a, root_a, 0, {}};
+        CoverageItem transformed_root;
+        transformed_root.barrier = BarrierId::B0_InstructionToFunction;
+        transformed_root.kind = ItemKind::FunctionCandidate;
+        transformed_root.item = root_item;
+        transformed_root.sources = {SourceRef{root_a, 0}};
+        transformed_root.disposition = CoverageDisposition::Transformed;
+        transformed_root.disposer = kPassF0FrontendCandidates;
+        transformed_root.owner = Owner::Module03;
+        CoverageOutputRef ref;
+        ref.kind = CoverageOutputKind::FunctionSlice;
+        ref.item = root_item;
+        ref.source = SourceRef{root_a, 0};
+        transformed_root.output_refs.push_back(std::move(ref));
+
+        BarrierLedger ledger;
+        std::vector<PassDiagnostic> diagnostics;
+        const RootCandidateBatch roots_batch =
+            make_frontend_candidate_batch(
+                std::vector<guest_ea>{root_a, root_b});
+        CHECK(ledger.commit_root_candidate_batch(roots_batch, &diagnostics));
+        FrontendInventoryBatch inventory = base_batch();
+        inventory.domain = InputDomainId::B0_FunctionCandidates;
+        inventory.declared_items = {root_item};
+        inventory.evaluated_items = {transformed_root};
+        CHECK(!ledger.commit_frontend_inventory_batch(inventory,
+                                                       &diagnostics));
+        CHECK(ledger.entries(BarrierId::B0_InstructionToFunction).size() ==
+              2);
+    }
+    // Fresh ledger + root-batch skip: inventory root is represented only by
+    // its candidate items; the non-inventoried root keeps its root KnownGap.
+    {
+        const guest_ea root_a = 0x62004100u;
+        const guest_ea root_b = 0x62004200u;
+        const ItemId root_item =
+            ItemKey{BarrierId::B0_InstructionToFunction,
+                    ItemKind::FunctionCandidate, root_a, root_a, 0, {}};
+        CoverageItem transformed_root;
+        transformed_root.barrier = BarrierId::B0_InstructionToFunction;
+        transformed_root.kind = ItemKind::FunctionCandidate;
+        transformed_root.item = root_item;
+        transformed_root.sources = {SourceRef{root_a, 0}};
+        transformed_root.disposition = CoverageDisposition::Transformed;
+        transformed_root.disposer = kPassF0FrontendCandidates;
+        transformed_root.owner = Owner::Module03;
+        CoverageOutputRef ref;
+        ref.kind = CoverageOutputKind::FunctionSlice;
+        ref.item = root_item;
+        ref.source = SourceRef{root_a, 0};
+        transformed_root.output_refs.push_back(std::move(ref));
+
+        BarrierLedger ledger;
+        std::vector<PassDiagnostic> diagnostics;
+        FrontendInventoryBatch inventory = base_batch();
+        inventory.domain = InputDomainId::B0_FunctionCandidates;
+        inventory.declared_items = {root_item};
+        inventory.evaluated_items = {transformed_root};
+        CHECK(ledger.commit_frontend_inventory_batch(inventory,
+                                                      &diagnostics));
+        const RootCandidateBatch roots_batch =
+            make_frontend_candidate_batch(std::vector<guest_ea>{root_b});
+        CHECK(ledger.commit_root_candidate_batch(roots_batch, &diagnostics));
+        const auto& entries =
+            ledger.entries(BarrierId::B0_InstructionToFunction);
+        CHECK(entries.size() == 2);
+        std::size_t root_a_known_gaps = 0;
+        for (const CoverageLedgerEntry& entry : entries) {
+            if (entry.item.function_ea == root_a &&
+                entry.disposition == CoverageDisposition::KnownGap) {
+                ++root_a_known_gaps;
+            }
+        }
+        CHECK(root_a_known_gaps == 0);
+        bool found_mode_join = false;
+        for (const InputDomain& domain : ledger.domains()) {
+            if (domain.barrier == BarrierId::B0_InstructionToFunction &&
+                domain.id == InputDomainId::B0_FunctionCandidates) {
+                found_mode_join = true;
+                CHECK(domain.mode == BarrierDomainMode::RootDiagnosticOnly);
+                CHECK(domain.items.size() == 2);
+            }
+        }
+        CHECK(found_mode_join);
+    }
+    // A full-only inventory domain (no root batch in a fresh ledger) is Full.
+    {
+        const guest_ea root_a = 0x62004300u;
+        const ItemId root_item =
+            ItemKey{BarrierId::B0_InstructionToFunction,
+                    ItemKind::FunctionCandidate, root_a, root_a, 0, {}};
+        CoverageItem transformed_root;
+        transformed_root.barrier = BarrierId::B0_InstructionToFunction;
+        transformed_root.kind = ItemKind::FunctionCandidate;
+        transformed_root.item = root_item;
+        transformed_root.sources = {SourceRef{root_a, 0}};
+        transformed_root.disposition = CoverageDisposition::Transformed;
+        transformed_root.disposer = kPassF0FrontendCandidates;
+        transformed_root.owner = Owner::Module03;
+        CoverageOutputRef ref;
+        ref.kind = CoverageOutputKind::FunctionSlice;
+        ref.item = root_item;
+        ref.source = SourceRef{root_a, 0};
+        transformed_root.output_refs.push_back(std::move(ref));
+        BarrierLedger ledger;
+        std::vector<PassDiagnostic> diagnostics;
+        FrontendInventoryBatch inventory = base_batch();
+        inventory.domain = InputDomainId::B0_FunctionCandidates;
+        inventory.declared_items = {root_item};
+        inventory.evaluated_items = {transformed_root};
+        CHECK(ledger.commit_frontend_inventory_batch(inventory,
+                                                      &diagnostics));
+        bool found_full = false;
+        for (const InputDomain& domain : ledger.domains()) {
+            if (domain.barrier == BarrierId::B0_InstructionToFunction &&
+                domain.id == InputDomainId::B0_FunctionCandidates) {
+                found_full = true;
+                CHECK(domain.mode == BarrierDomainMode::Full);
+            }
+        }
+        CHECK(found_full);
+    }
+}
+
+void test_m3b2_observer_f1_bridge() {
+    const guest_ea fn = 0x62005000u;
+    const std::vector<u8> code = {0x55, 0x8B, 0xEC, 0x5D, 0xC3};
+    std::vector<abi::CodeRange> ranges = {
+        frontend_normal_range(fn, static_cast<guest_ea>(fn + code.size()))};
+    FunctionAnalysisOptions options;
+    options.normal_ranges = ranges;
+    FrontendInventoryInput input;
+    input.function_ea = fn;
+    input.code = std::span<const u8>(code.data(), code.size());
+    input.windows = options;
+    FrontendInventoryResult inventory;
+    CHECK(run_frontend_inventory(input, &inventory));
+    CHECK(inventory.ok);
+
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    FrontendReport report;
+    CHECK(analyze_function(std::span<const u8>(code.data(), code.size()), fn,
+                           options, &analysis, &diagnostic, &report));
+    CHECK(report.analyze_ok);
+    CHECK(report.cfg_completed);
+    CHECK(report.has_reachable_evidence);
+    CHECK(!report.reachable_insn_eas.empty());
+
+    // Native observations only carry candidate assessment kinds; CfgIr/
+    // MachineIr members are produced by the observer from the F1 report.
+    for (const FrontendCandidateObservation& observation :
+         inventory.observations) {
+        CHECK(observation.assessment ==
+                  FrontendAssessment::TransformedCandidate ||
+              observation.assessment ==
+                  FrontendAssessment::PolicyDropCandidate ||
+              observation.assessment ==
+                  FrontendAssessment::KnownGapCandidate ||
+              observation.assessment == FrontendAssessment::Unresolved);
+    }
+
+    {
+        BarrierLedger ledger;
+        std::vector<PassDiagnostic> diagnostics;
+        FrontendInventoryObserverInput observer_input;
+        observer_input.function_ea = fn;
+        observer_input.inventory_ok = true;
+        observer_input.observations = inventory.observations;
+        observer_input.has_report = true;
+        observer_input.report = report;
+        CHECK(observe_frontend_inventory(observer_input, &ledger,
+                                         &diagnostics));
+        bool obligation_transformed = false;
+        std::size_t cfg_ir_members = 0;
+        for (const CoverageLedgerEntry& entry :
+             ledger.entries(BarrierId::B1_FunctionToMachine)) {
+            CHECK(entry.disposition != CoverageDisposition::Unaccounted);
+            if (entry.kind == ItemKind::FunctionObligation) {
+                CHECK(entry.disposition ==
+                      CoverageDisposition::Transformed);
+                CHECK(entry.output_refs.size() == 1);
+                if (!entry.output_refs.empty()) {
+                    CHECK(entry.output_refs.front().kind ==
+                          CoverageOutputKind::FunctionObligation);
+                }
+                obligation_transformed = true;
+            } else if (entry.kind == ItemKind::CfgIrMember) {
+                ++cfg_ir_members;
+                CHECK(entry.disposition ==
+                      CoverageDisposition::Transformed);
+                CHECK(entry.output_refs.size() == 1);
+                if (!entry.output_refs.empty()) {
+                    CHECK(entry.output_refs.front().kind ==
+                          CoverageOutputKind::MachineIrMember);
+                }
+            } else if (entry.kind ==
+                       ItemKind::InstructionCandidate) {
+                CHECK(entry.disposition ==
+                      CoverageDisposition::Transformed);
+                CHECK(entry.output_refs.size() == 1);
+                if (!entry.output_refs.empty()) {
+                    CHECK(entry.output_refs.front().kind ==
+                          CoverageOutputKind::MachineCandidate);
+                }
+            }
+        }
+        CHECK(obligation_transformed);
+        CHECK(cfg_ir_members == report.reachable_insn_eas.size());
+    }
+    // Observer-only unreachable drop: a candidate outside the F1 reachable set
+    // is ExplicitDrop(Unreachable); it never becomes a CfgIrMember.
+    {
+        std::vector<FrontendCandidateObservation> observations =
+            inventory.observations;
+        FrontendCandidateObservation extra;
+        extra.barrier = FrontendBarrier::B1;
+        extra.kind = FrontendCandidateKind::InstructionCandidate;
+        extra.function_ea = fn;
+        extra.source_ea = static_cast<guest_ea>(fn + 0x10);
+        extra.length = 1;
+        extra.assessment = FrontendAssessment::TransformedCandidate;
+        extra.policy = FrontendPolicy::Other;
+        extra.owner = FrontendOwner::Module03;
+        extra.reason = FrontendReason::Other;
+        observations.push_back(extra);
+        BarrierLedger ledger;
+        std::vector<PassDiagnostic> diagnostics;
+        FrontendInventoryObserverInput observer_input;
+        observer_input.function_ea = fn;
+        observer_input.inventory_ok = true;
+        observer_input.observations = observations;
+        observer_input.has_report = true;
+        observer_input.report = report;
+        CHECK(observe_frontend_inventory(observer_input, &ledger,
+                                         &diagnostics));
+        const ItemId extra_item =
+            ItemKey{BarrierId::B1_FunctionToMachine,
+                    ItemKind::InstructionCandidate, fn,
+                    static_cast<guest_ea>(fn + 0x10), 0, {}};
+        const CoverageLedgerEntry* unreachable =
+            find_ledger_entry(ledger, BarrierId::B1_FunctionToMachine,
+                              extra_item);
+        CHECK(unreachable != nullptr);
+        if (unreachable != nullptr) {
+            CHECK(unreachable->disposition ==
+                  CoverageDisposition::ExplicitDrop);
+            CHECK(unreachable->drop.has_value());
+            if (unreachable->drop.has_value()) {
+                CHECK(unreachable->drop_decision.has_value());
+                if (unreachable->drop_decision.has_value()) {
+                    CHECK(unreachable->drop_decision->reason ==
+                          DropReason::Unreachable);
+                    CHECK(unreachable->drop_decision->owner ==
+                          Owner::Module03);
+                    CHECK(unreachable->drop_decision->evidence.kind ==
+                          EvidenceKind::Unreachable);
+                    CHECK(unreachable->drop_decision->effect_proof.kind ==
+                          EffectProofKind::Unreachable);
+                }
+            }
+        }
+        std::size_t cfg_ir_members = 0;
+        for (const CoverageLedgerEntry& entry :
+             ledger.entries(BarrierId::B1_FunctionToMachine)) {
+            if (entry.kind == ItemKind::CfgIrMember) {
+                ++cfg_ir_members;
+                CHECK(entry.item.source_ea !=
+                      static_cast<guest_ea>(fn + 0x10));
+            }
+        }
+        CHECK(cfg_ir_members == report.reachable_insn_eas.size());
+    }
+    // Failed F1 stage bridge: all failure stages map to Unaccounted with the
+    // owner/reason contract and never produce CfgIrMember.
+    auto check_failure = [&](std::optional<FrontendStage> stage,
+                             bool analyze_ok, bool cfg_completed,
+                             bool reachable_evidence,
+                             UnaccountedReason expected_reason,
+                             Owner expected_owner) {
+        BarrierLedger ledger;
+        std::vector<PassDiagnostic> diagnostics;
+        FrontendInventoryObserverInput observer_input;
+        observer_input.function_ea = fn;
+        observer_input.inventory_ok = false;
+        observer_input.has_report = true;
+        observer_input.report.function_ea = fn;
+        observer_input.report.analyze_ok = analyze_ok;
+        observer_input.report.cfg_completed = cfg_completed;
+        observer_input.report.failed_stage = stage;
+        observer_input.report.failure_code = "gen.test";
+        observer_input.report.has_reachable_evidence = reachable_evidence;
+        if (reachable_evidence) {
+            observer_input.report.reachable_insn_eas = {fn};
+        }
+        CHECK(observe_frontend_inventory(observer_input, &ledger,
+                                         &diagnostics));
+        const auto& entries = ledger.entries(BarrierId::B1_FunctionToMachine);
+        CHECK(entries.size() == 1);
+        if (entries.size() == 1) {
+            CHECK(entries.front().kind == ItemKind::FunctionObligation);
+            CHECK(entries.front().disposition ==
+                  CoverageDisposition::Unaccounted);
+            CHECK(entries.front().reason == expected_reason);
+            CHECK(entries.front().owner == expected_owner);
+            CHECK(entries.front().disposer.empty());
+        }
+        for (const CoverageLedgerEntry& entry : entries) {
+            CHECK(entry.kind != ItemKind::CfgIrMember);
+        }
+        for (const InputDomain& domain : ledger.domains()) {
+            CHECK(domain.id != InputDomainId::B1_CfgIrMembers);
+        }
+    };
+    check_failure(FrontendStage::Windows, false, false, false,
+                  UnaccountedReason::FrontendWindowFailed, Owner::Module01);
+    check_failure(FrontendStage::Decode, false, false, false,
+                  UnaccountedReason::FrontendReject, Owner::Module03);
+    check_failure(FrontendStage::Classify, false, false, false,
+                  UnaccountedReason::FrontendReject, Owner::Module03);
+    check_failure(FrontendStage::Cfg, false, false, false,
+                  UnaccountedReason::FrontendCfgFailed, Owner::Module03);
+    check_failure(FrontendStage::Structure, false, true, false,
+                  UnaccountedReason::FrontendStructureFailed,
+                  Owner::Module03);
+    check_failure(FrontendStage::Dataflow, false, true, false,
+                  UnaccountedReason::FrontendDataflowFailed,
+                  Owner::Module03);
+    check_failure(std::nullopt, true, false, false,
+                  UnaccountedReason::FrontendCfgFailed, Owner::Module03);
+    check_failure(std::nullopt, true, true, false,
+                  UnaccountedReason::FrontendCfgFailed, Owner::Module03);
+
+    // Inventory never runs the CFG: a jump outside the window fails F1 at the
+    // Cfg stage, while the inventory still scans all candidates and the
+    // observer records the CFG failure obligation without CfgIrMember.
+    {
+        const guest_ea cfg_fn = 0x62006000u;
+        const std::vector<u8> cfg_code = {0x55, 0x8B, 0xEC, 0xE9, 0x7F,
+                                          0x00, 0x00, 0x00};
+        std::vector<abi::CodeRange> cfg_ranges = {frontend_normal_range(
+            cfg_fn, static_cast<guest_ea>(cfg_fn + cfg_code.size()))};
+        FunctionAnalysisOptions cfg_options;
+        cfg_options.normal_ranges = cfg_ranges;
+        FunctionAnalysis cfg_analysis;
+        Diagnostic cfg_diagnostic;
+        FrontendReport cfg_report;
+        CHECK(!analyze_function(
+            std::span<const u8>(cfg_code.data(), cfg_code.size()), cfg_fn,
+            cfg_options, &cfg_analysis, &cfg_diagnostic, &cfg_report));
+        CHECK(cfg_report.failed_stage.has_value());
+        if (cfg_report.failed_stage.has_value()) {
+            CHECK(*cfg_report.failed_stage == FrontendStage::Cfg);
+        }
+        FrontendInventoryInput cfg_input;
+        cfg_input.function_ea = cfg_fn;
+        cfg_input.code =
+            std::span<const u8>(cfg_code.data(), cfg_code.size());
+        cfg_input.windows = cfg_options;
+        FrontendInventoryResult cfg_inventory;
+        CHECK(run_frontend_inventory(cfg_input, &cfg_inventory));
+        CHECK(cfg_inventory.ok);
+        std::size_t instruction_candidates = 0;
+        for (const FrontendCandidateObservation& observation :
+             cfg_inventory.observations) {
+            if (observation.barrier == FrontendBarrier::B1 &&
+                observation.kind ==
+                    FrontendCandidateKind::InstructionCandidate) {
+                ++instruction_candidates;
+                CHECK(observation.assessment ==
+                      FrontendAssessment::TransformedCandidate);
+            }
+        }
+        CHECK(instruction_candidates >= 3);
+        BarrierLedger cfg_ledger;
+        std::vector<PassDiagnostic> cfg_diagnostics;
+        FrontendInventoryObserverInput cfg_observer;
+        cfg_observer.function_ea = cfg_fn;
+        cfg_observer.inventory_ok = true;
+        cfg_observer.observations = cfg_inventory.observations;
+        cfg_observer.has_report = true;
+        cfg_observer.report = cfg_report;
+        CHECK(observe_frontend_inventory(cfg_observer, &cfg_ledger,
+                                         &cfg_diagnostics));
+        bool found_cfg_obligation = false;
+        for (const CoverageLedgerEntry& entry :
+             cfg_ledger.entries(BarrierId::B1_FunctionToMachine)) {
+            CHECK(entry.kind != ItemKind::CfgIrMember);
+            if (entry.kind == ItemKind::FunctionObligation) {
+                found_cfg_obligation = true;
+                CHECK(entry.disposition ==
+                      CoverageDisposition::Unaccounted);
+                CHECK(entry.reason ==
+                      UnaccountedReason::FrontendCfgFailed);
+                CHECK(entry.owner == Owner::Module03);
+            }
+        }
+        CHECK(found_cfg_obligation);
+    }
+}
+
+void test_m3b2_sidecar_integration() {
+    const guest_ea fn = 0x62007000u;
+    const std::vector<u8> code = {0x55, 0x8B, 0xEC, 0x5D, 0xC3};
+    std::vector<abi::CodeRange> ranges = {
+        frontend_normal_range(fn, static_cast<guest_ea>(fn + code.size()))};
+    FunctionAnalysisOptions options;
+    options.normal_ranges = ranges;
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    FrontendReport report;
+    CHECK(analyze_function(std::span<const u8>(code.data(), code.size()), fn,
+                           options, &analysis, &diagnostic, &report));
+    CHECK(report.analyze_ok && report.cfg_completed &&
+          report.has_reachable_evidence);
+    FrontendInventoryInput input;
+    input.function_ea = fn;
+    input.code = std::span<const u8>(code.data(), code.size());
+    input.windows = options;
+    FrontendInventoryResult inventory;
+    CHECK(run_frontend_inventory(input, &inventory));
+    CHECK(inventory.ok);
+    std::vector<FrontendCandidateObservation> observations =
+        inventory.observations;
+    FrontendCandidateObservation extra;
+    extra.barrier = FrontendBarrier::B1;
+    extra.kind = FrontendCandidateKind::InstructionCandidate;
+    extra.function_ea = fn;
+    extra.source_ea = static_cast<guest_ea>(fn + 0x10);
+    extra.length = 1;
+    extra.assessment = FrontendAssessment::TransformedCandidate;
+    extra.policy = FrontendPolicy::Other;
+    extra.owner = FrontendOwner::Module03;
+    extra.reason = FrontendReason::Other;
+    observations.push_back(extra);
+    BarrierLedger ledger;
+    std::vector<PassDiagnostic> diagnostics;
+    FrontendInventoryObserverInput observer_input;
+    observer_input.function_ea = fn;
+    observer_input.inventory_ok = true;
+    observer_input.observations = observations;
+    observer_input.has_report = true;
+    observer_input.report = report;
+    CHECK(observe_frontend_inventory(observer_input, &ledger, &diagnostics));
+
+    BarrierSidecarInput sidecar;
+    sidecar.inputs.asset_sha256 = "sha";
+    sidecar.inputs.asset_size_bytes = 1;
+    sidecar.inputs.module_id = 1;
+    sidecar.inputs.module_id_role = "test-fixture";
+    sidecar.inputs.extent_other_entries = "none";
+    sidecar.inputs.non_normal_windows = "none";
+    sidecar.inputs.ecx_role = "facts-auto";
+    sidecar.inputs.frame_plan = "none";
+    sidecar.inputs.eh_emit_plan = "none";
+    sidecar.inputs.function_table = "local";
+    sidecar.inputs.closure_unique_roots = 1;
+    sidecar.inputs.closure_sha256 = "closure";
+    sidecar.root_ledger = snapshot_ledger(ledger);
+    sidecar.roots = {{fn, "pe-entry", "generated"}};
+    std::string json;
+    std::string json_again;
+    std::string error;
+    CHECK(serialize_barrier_sidecar(sidecar, &json, &error));
+    CHECK(serialize_barrier_sidecar(sidecar, &json_again, &error));
+    CHECK(json == json_again);
+    const std::string b0 = global_barrier_substring(json, "B0");
+    const std::string b1 = global_barrier_substring(json, "B1");
+    CHECK(contains(b0, "\"status\": \"computed\""));
+    CHECK(contains(b0, "\"domain_mode\": \"full\""));
+    CHECK(contains(b1, "\"status\": \"computed\""));
+    CHECK(contains(b1, "\"domain_mode\": \"full\""));
+    CHECK(contains(json, "\"kind\": \"FunctionCandidate\""));
+    CHECK(contains(json, "\"kind\": \"CodeCandidate\""));
+    CHECK(contains(json, "\"kind\": \"InstructionCandidate\""));
+    CHECK(contains(json, "\"kind\": \"FunctionObligation\""));
+    CHECK(contains(json, "\"kind\": \"CfgIrMember\""));
+    CHECK(contains(json, "\"kind\": \"MachineCandidate\""));
+    CHECK(contains(json, "\"kind\": \"MachineIrMember\""));
+    CHECK(contains(json, "\"kind\": \"FunctionSlice\""));
+    CHECK(contains(json, "\"reason_code\": \"Unreachable\""));
+    CHECK(contains(json, "\"legacy_headline\": \"generated\""));
+    CHECK(!contains(json, "\"kind\": \"FunctionRoot\""));
+    CHECK(!contains(json, "\"owner\": \"Unknown\""));
+    CHECK(contains(json, "\"id\": \"B1.InstructionCandidates\""));
+    CHECK(contains(json, "\"id\": \"B1.CfgIr\""));
+    std::size_t cfg_ir_covered = 0;
+    CHECK(extract_int_field(b1, "\"cfg_ir_covered\"", &cfg_ir_covered));
+    // CfgIrMember (one per F1 reachable EA) + the transformed FunctionObligation;
+    // the unreachable candidate drop is InstructionCandidate and is excluded.
+    CHECK(cfg_ir_covered == report.reachable_insn_eas.size() + 1);
+    // H-1: every obligation counts only records belonging to its own declared
+    // domain(s). No "unmatched record falls into the main domain" fallback.
+    std::size_t b0_function_entries = 0;
+    std::size_t b0_code_entries = 0;
+    std::size_t b1_instruction_entries = 0;
+    std::size_t b1_cfg_ir_entries = 0;
+    for (const CoverageLedgerEntry& entry :
+         ledger.entries(BarrierId::B0_InstructionToFunction)) {
+        if (entry.kind == ItemKind::FunctionCandidate) {
+            ++b0_function_entries;
+        } else if (entry.kind == ItemKind::CodeCandidate) {
+            ++b0_code_entries;
+        }
+    }
+    for (const CoverageLedgerEntry& entry :
+         ledger.entries(BarrierId::B1_FunctionToMachine)) {
+        if (entry.kind == ItemKind::InstructionCandidate) {
+            ++b1_instruction_entries;
+        } else if (entry.kind == ItemKind::FunctionObligation ||
+                   entry.kind == ItemKind::CfgIrMember) {
+            ++b1_cfg_ir_entries;
+        }
+    }
+    const auto check_obligation = [&](const std::string& barrier_json,
+                                      const std::string& id,
+                                      std::size_t expected) {
+        const std::string object = obligation_object(barrier_json, id);
+        CHECK(!object.empty());
+        std::size_t input_items = 0;
+        std::size_t committed_items = 0;
+        CHECK(extract_int_field(object, "\"input_items\"", &input_items));
+        CHECK(extract_int_field(object, "\"committed_items\"",
+                                &committed_items));
+        CHECK(committed_items <= input_items);
+        CHECK(committed_items == expected);
+        CHECK(input_items == expected);
+    };
+    check_obligation(b0, "B0.FunctionCandidates", b0_function_entries);
+    check_obligation(b0, "B0.CodeCandidates", b0_code_entries);
+    check_obligation(b1, "B1.FrontendAnalyzeFailedRoots", 0);
+    check_obligation(b1, "B1.InstructionCandidates", b1_instruction_entries);
+    check_obligation(b1, "B1.CfgIr", b1_cfg_ir_entries);
+    CHECK(b1_instruction_entries > 0);
+    CHECK(b1_cfg_ir_entries > 0);
+}
+
+void test_m3b2_inventory_static_guards() {
+    std::string validator_header;
+    std::string validator_source;
+    std::string ledger_header;
+    std::string ledger_source;
+    std::string observer_source;
+    std::string sidecar_source;
+    std::string product_source;
+    CHECK(read_text_file(std::string(AGE_ENGINE_SOURCE_DIR) +
+                             "/src/codegen/validator.h",
+                         &validator_header));
+    CHECK(read_text_file(std::string(AGE_ENGINE_SOURCE_DIR) +
+                             "/src/codegen/validator.cpp",
+                         &validator_source));
+    CHECK(read_text_file(std::string(AGE_ENGINE_SOURCE_DIR) +
+                             "/src/codegen/barrier_ledger.h",
+                         &ledger_header));
+    CHECK(read_text_file(std::string(AGE_ENGINE_SOURCE_DIR) +
+                             "/src/codegen/barrier_ledger.cpp",
+                         &ledger_source));
+    CHECK(read_text_file(std::string(AGE_ENGINE_SOURCE_DIR) +
+                             "/src/codegen/m1a_observer.cpp",
+                         &observer_source));
+    CHECK(read_text_file(std::string(AGE_ENGINE_SOURCE_DIR) +
+                             "/src/codegen/barrier_sidecar.cpp",
+                         &sidecar_source));
+    CHECK(read_text_file(std::string(AGE_ENGINE_SOURCE_DIR) +
+                             "/src/codegen/function_codegen.cpp",
+                         &product_source));
+    if (validator_header.empty() || validator_source.empty() ||
+        ledger_header.empty() || ledger_source.empty() ||
+        observer_source.empty() || sidecar_source.empty() ||
+        product_source.empty()) {
+        return;
+    }
+    // Inventory native section: no CFG/structure/dataflow/ABI/call-plan/
+    // codegen calls and no coverage/pass/action types; it reuses the unique
+    // decoder, classifier and window helper.
+    const std::string begin_marker =
+        "M3b-2 frontend inventory implementation begin";
+    const std::string end_marker =
+        "M3b-2 frontend inventory implementation end";
+    const std::size_t begin_pos = validator_source.find(begin_marker);
+    const std::size_t end_pos = validator_source.find(end_marker);
+    CHECK(begin_pos != std::string::npos);
+    CHECK(end_pos != std::string::npos && end_pos > begin_pos);
+    if (begin_pos != std::string::npos && end_pos != std::string::npos &&
+        end_pos > begin_pos) {
+        const std::string segment =
+            validator_source.substr(begin_pos, end_pos - begin_pos);
+        for (const char* token :
+             {"build_cfg", "analyze_function",
+              "recognize_function_structure", "analyze_cfg_flags",
+              "resolve_call_plans", "generate_function", "ActionProgram",
+              "FunctionAnalysis", "PassDiagnostic", "CoverageItem",
+              "BarrierId", "ItemKind", "DropDecision", "KnownGap",
+              "BarrierLedger", "Owner", "CfgIrMember", "MachineIrMember",
+              "FunctionObligation", "TransformedCfgIrMember",
+              "infer_generic_abi_from_facts", "abi_facts_from_analysis",
+              "write_function", "out_builder", "PassManager",
+              "AnalysisStore", "dataflow"}) {
+            CHECK(!contains_identifier(segment, token));
+        }
+        CHECK(contains(segment, "decode_instruction("));
+        CHECK(contains(segment, "classify_union_callback("));
+        CHECK(contains(segment, "normalize_frontend_windows("));
+        CHECK(contains(segment, "run_frontend_inventory("));
+        CHECK(!contains_identifier(segment, "f1_report"));
+    }
+    CHECK(!contains_identifier(validator_source,
+                               "TransformedCfgIrMember"));
+    CHECK(!contains_identifier(validator_header,
+                               "TransformedCfgIrMember"));
+    // FrontendInventoryInput must not carry an F1 report member.
+    const std::size_t input_pos =
+        validator_header.find("struct FrontendInventoryInput");
+    CHECK(input_pos != std::string::npos);
+    if (input_pos != std::string::npos) {
+        const std::size_t input_end =
+            validator_header.find("};", input_pos);
+        CHECK(input_end != std::string::npos);
+        if (input_end != std::string::npos) {
+            const std::string input_block =
+                validator_header.substr(input_pos, input_end - input_pos);
+            CHECK(!contains(input_block, "FrontendReport"));
+            CHECK(!contains(input_block, "f1_report"));
+        }
+    }
+    // Single inventory implementation: only validator.cpp defines it; the
+    // product/generation entry never calls inventory/observer.
+    std::size_t run_definitions = 0;
+    for (std::size_t p = validator_source.find("bool run_frontend_inventory(");
+         p != std::string::npos;
+         p = validator_source.find("bool run_frontend_inventory(",
+                                   p + 1)) {
+        ++run_definitions;
+    }
+    CHECK(run_definitions == 1);
+    for (const std::string* source :
+         {&ledger_source, &observer_source, &sidecar_source, &product_source}) {
+        CHECK(!contains(*source, "bool run_frontend_inventory("));
+    }
+    CHECK(!contains(product_source, "run_frontend_inventory"));
+    CHECK(!contains(product_source, "observe_frontend_inventory"));
+    CHECK(!contains(product_source, "FrontendInventoryBatch"));
+    // Single ledger owner batch; no retire/replace/superseded API.
+    CHECK(contains(ledger_header, "struct FrontendInventoryBatch"));
+    CHECK(contains(ledger_header, "commit_frontend_inventory_batch"));
+    std::size_t commit_definitions = 0;
+    for (std::size_t p = ledger_source.find(
+             "bool BarrierLedger::commit_frontend_inventory_batch(");
+         p != std::string::npos;
+         p = ledger_source.find(
+             "bool BarrierLedger::commit_frontend_inventory_batch(", p + 1)) {
+        ++commit_definitions;
+    }
+    CHECK(commit_definitions == 1);
+    CHECK(contains(ledger_source, "ledger.inventory_unaccounted"));
+    CHECK(contains(ledger_source, "ledger.inventory_unresolved_reason"));
+    for (const char* token :
+         {"retire_inventory", "retire_root", "retire_frontend",
+          "retire_domain", "superseded", "Retired"}) {
+        CHECK(!contains_identifier(ledger_header, token));
+        CHECK(!contains_identifier(ledger_source, token));
+    }
+    // The observer is the only place consuming the F1 report for CfgIr/MachineIr
+    // members and the three-condition trust gate.
+    CHECK(contains(observer_source, "input.report.analyze_ok"));
+    CHECK(contains(observer_source, "input.report.cfg_completed"));
+    CHECK(contains(observer_source, "input.report.has_reachable_evidence"));
+    CHECK(contains(observer_source, "ItemKind::CfgIrMember"));
+    CHECK(contains(observer_source, "CoverageOutputKind::MachineIrMember"));
+    CHECK(!contains_identifier(observer_source,
+                               "TransformedCfgIrMember"));
+    CHECK(contains(sidecar_source, "domain_mode_for("));
+    CHECK(contains(sidecar_source, "root_flags"));
+    CHECK(contains(sidecar_source, "PerRootBarrierFlags"));
+}
+
 int main() {
     test_barrier_registry();
     test_root_batches();
@@ -1792,6 +3301,12 @@ int main() {
     test_m3a2a_fallback_policy_sidecar();
     test_m15_static_guard();
     test_old_json_static_compatibility();
+    test_m3b2_inventory_native_scan();
+    test_m3b2_inventory_evidence_and_observer();
+    test_m3b2_inventory_batches_and_skip_only();
+    test_m3b2_observer_f1_bridge();
+    test_m3b2_sidecar_integration();
+    test_m3b2_inventory_static_guards();
     if (g_failures != 0) {
         std::fprintf(stderr, "barrier_coverage_probe: %d/%d checks failed\n",
                      g_failures, g_checks);

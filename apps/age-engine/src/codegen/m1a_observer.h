@@ -59,4 +59,41 @@ bool observe_frontend_candidate_roots(
     std::span<const guest_ea> roots, BarrierLedger* ledger,
     std::vector<PassDiagnostic>* diagnostics);
 
+// M3b-2 frontend inventory observer (test/coverage-only, design §3.6/§5.2).
+// It is the ONLY place that turns frontend-native inventory observations plus
+// the F1 FrontendReport into coverage items and commits them through the single
+// FrontendInventoryBatch owner path. The inventory itself never receives the
+// F1 report, never runs the CFG and never produces CfgIr/MachineIr members or
+// signed ExplicitDrop/KnownGap/Unaccounted items. CfgIr/MachineIr items are
+// assembled here only from a trusted F1 success report
+// (analyze_ok && cfg_completed && has_reachable_evidence). Failures map to a
+// B1 FunctionObligation Unaccounted reason/owner; unreachable candidates are
+// only dropped with that reachable-set evidence. `evidence` is the same
+// F0/F1/01/06 native evidence used for the inventory scan (needed for a
+// registered handler gap at the function obligation).
+struct FrontendInventoryObserverInput {
+    guest_ea function_ea = 0;
+    bool inventory_ok = false;
+    std::vector<FrontendCandidateObservation> observations;
+    std::vector<FrontendPolicyEvidence> evidence;
+    FrontendReport report;
+    bool has_report = false;
+};
+
+bool observe_frontend_inventory(
+    const FrontendInventoryObserverInput& input, BarrierLedger* ledger,
+    std::vector<PassDiagnostic>* diagnostics);
+
+// Batched form of the same observer: it accumulates the same per-domain
+// owner batches across inputs and commits each (barrier, domain, unresolved
+// owner/reason) group once. Semantics per input are identical; this only
+// avoids per-root domain/entry vector rewrites during the real-root probe.
+// All inputs are collected/validated before the first commit. Each group
+// commit is individually atomic; the many call itself is not a global
+// transaction, so a commit-time failure leaves earlier group batches committed
+// (the normal path has no such failure).
+bool observe_frontend_inventory_many(
+    std::span<const FrontendInventoryObserverInput> inputs,
+    BarrierLedger* ledger, std::vector<PassDiagnostic>* diagnostics);
+
 }  // namespace age::engine::codegen

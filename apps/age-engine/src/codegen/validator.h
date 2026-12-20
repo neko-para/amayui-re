@@ -398,6 +398,118 @@ bool normalize_frontend_windows(std::span<const u8> code, guest_ea function_ea,
                                 FrontendWindowResult* out,
                                 Diagnostic* diagnostic);
 
+// ---------------------------------------------------------------------------
+// M3b-2 native read-only frontend inventory (design-03-m3-coverage §3.6/§5.1).
+//
+// The inventory is a non-fail-fast, read-only scan inside this same frontend
+// TU. It reuses the unique window-normalization helper, decode_instruction and
+// the same union classifier; it never builds a CFG, runs structure/dataflow,
+// ABI inference, call-plan resolution or code generation, and it never
+// produces a FunctionAnalysis/ActionProgram. It returns frontend-native
+// observations only: TransformedCandidate / PolicyDropCandidate /
+// KnownGapCandidate / Unresolved. It does not receive an F1 FrontendReport,
+// does not return CfgIr/MachineIr members and does not sign ExplicitDrop,
+// KnownGap or Unaccounted (the test-only observer/owner batch does that).
+// No coverage/pass/barrier/action types are used here.
+// ---------------------------------------------------------------------------
+enum class FrontendBarrier { B0, B1 };
+enum class FrontendCandidateKind {
+    FunctionCandidate,
+    CodeCandidate,
+    InstructionCandidate,
+};
+enum class FrontendAssessment {
+    TransformedCandidate,  // decode/classify succeeded; not a CFG/IR member
+    PolicyDropCandidate,   // named frontend policy evidence candidate
+    KnownGapCandidate,     // registered handler gap candidate
+    Unresolved,            // raw unknown; owner computes Unaccounted
+};
+enum class FrontendPolicy {
+    WindowExclusion,
+    Padding,
+    Data,
+    Unreachable,
+    Alignment,
+    EhHandlerOrFunclet,
+    Other,
+};
+enum class FrontendOwner {
+    Module01,
+    Module02,
+    Module03,
+    Module06,
+    Module12,
+    Unknown,
+};
+enum class FrontendReason {
+    Other,
+    FrontendReject,
+    FrontendCfgFailed,
+    FrontendWindowFailed,
+    FrontendStructureFailed,
+    FrontendDataflowFailed,
+    HandlerNotImplemented,
+    Padding,
+    Data,
+    Unreachable,
+    Alignment,
+    WindowExclusion,
+};
+
+// Native frontend policy evidence supplied by the owning slice (F0/F1/01/06).
+// An entry is actionable only with a named owner and non-empty detail/proof.
+struct FrontendPolicyEvidence {
+    FrontendPolicy policy = FrontendPolicy::Other;
+    FrontendOwner owner = FrontendOwner::Unknown;
+    guest_ea begin = 0;
+    guest_ea end = 0;
+    std::string detail;
+    std::string proof;
+};
+
+struct FrontendDiagnostic {
+    // Nullopt for an API precondition / empty-input diagnostic (not a real
+    // frontend stage; mirrors the F1 FrontendReport::failed_stage rule).
+    std::optional<FrontendStage> stage;
+    std::string code;
+    std::string detail;
+    std::optional<guest_ea> ea;
+};
+
+// Inventory input: the same hull/window rules as F1. It intentionally has no
+// F1 report member; only the observer consumes the F1 report.
+struct FrontendInventoryInput {
+    guest_ea function_ea = 0;
+    std::span<const u8> code;
+    FunctionAnalysisOptions windows;
+    std::span<const FrontendPolicyEvidence> evidence;
+};
+
+struct FrontendCandidateObservation {
+    FrontendBarrier barrier = FrontendBarrier::B0;
+    FrontendCandidateKind kind = FrontendCandidateKind::FunctionCandidate;
+    guest_ea function_ea = 0;
+    guest_ea source_ea = 0;
+    u16 length = 0;
+    u64 ordinal = 0;
+    FrontendAssessment assessment = FrontendAssessment::Unresolved;
+    FrontendPolicy policy = FrontendPolicy::Other;
+    FrontendOwner owner = FrontendOwner::Module03;
+    FrontendReason reason = FrontendReason::Other;
+    std::string evidence_detail;
+    std::string proof;
+    std::optional<guest_ea> target_ea;
+};
+
+struct FrontendInventoryResult {
+    bool ok = false;  // inventory itself completed; not a product success
+    std::vector<FrontendCandidateObservation> observations;
+    std::vector<FrontendDiagnostic> diagnostics;
+};
+
+bool run_frontend_inventory(const FrontendInventoryInput& input,
+                            FrontendInventoryResult* out);
+
 // Build the unified CFG and machine facts for `code` starting at function_ea.
 // One union classification per instruction (CfgInsn.effects), one dataflow,
 // one structure pass (standard EBP / EH / F2a frameless no-stack leaf); no ABI

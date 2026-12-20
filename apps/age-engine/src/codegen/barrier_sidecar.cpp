@@ -249,6 +249,7 @@ bool same_uncommitted_record(const Record& a, const Record& b) {
 
 struct Aggregated {
     std::vector<Record> records;  // committed records unique
+    std::set<std::string> committed_keys;  // canonical item ids seen
     std::map<std::string, Record> uncommitted;  // keyed by item id + pass
     std::vector<InputDomain> domains;
     std::map<BarrierId, std::string> not_applicable;
@@ -283,13 +284,11 @@ bool add_committed(Aggregated* agg, const CoverageLedgerEntry& entry,
         return false;
     }
     const std::string key = item_id_text(record.item);
-    for (const Record& existing : agg->records) {
-        if (item_id_text(existing.item) == key) {
-            if (error != nullptr) {
-                *error = "duplicate committed item id: " + key;
-            }
-            return false;
+    if (!agg->committed_keys.insert(key).second) {
+        if (error != nullptr) {
+            *error = "duplicate committed item id: " + key;
         }
+        return false;
     }
     if (record.committed) {
         agg->records.push_back(std::move(record));
@@ -816,6 +815,36 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
         }
         return false;
     };
+    // M3b-2: the declared domain modes drive the barrier mode. A barrier with
+    // only Full candidate domains is full; any RootDiagnosticOnly domain keeps
+    // the conservative root-diagnostic mode. No second hard-coded B0/B1 rule.
+    auto domain_mode_for = [&](BarrierId barrier) {
+        bool has_domain = false;
+        bool has_full = false;
+        bool has_root_diagnostic = false;
+        for (const InputDomain& domain : agg.domains) {
+            if (domain.barrier != barrier) {
+                continue;
+            }
+            has_domain = true;
+            if (domain.mode == BarrierDomainMode::Full) {
+                has_full = true;
+            } else if (domain.mode == BarrierDomainMode::RootDiagnosticOnly) {
+                has_root_diagnostic = true;
+            }
+        }
+        if (!has_domain) {
+            return BarrierDomainMode::NotEnumerated;
+        }
+        if (has_full && !has_root_diagnostic) {
+            return BarrierDomainMode::Full;
+        }
+        if (has_root_diagnostic) {
+            return BarrierDomainMode::RootDiagnosticOnly;
+        }
+        return has_full ? BarrierDomainMode::Full
+                        : BarrierDomainMode::NotEnumerated;
+    };
     std::map<BarrierId, BarrierState> states;
     for (const BarrierSpec& spec : barrier_specs()) {
         BarrierState state;
@@ -855,13 +884,14 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
             state.summary.status = has_data ? BarrierStatus::Computed
                                             : BarrierStatus::NotReached;
             if (has_data) {
-                if (spec.id == BarrierId::B0_InstructionToFunction ||
-                    spec.id == BarrierId::B1_FunctionToMachine) {
-                    state.summary.domain_mode =
-                        BarrierDomainMode::RootDiagnosticOnly;
-                } else {
-                    state.summary.domain_mode = BarrierDomainMode::Full;
+                BarrierDomainMode mode = domain_mode_for(spec.id);
+                if (mode == BarrierDomainMode::NotEnumerated) {
+                    mode = (spec.id == BarrierId::B0_InstructionToFunction ||
+                            spec.id == BarrierId::B1_FunctionToMachine)
+                               ? BarrierDomainMode::RootDiagnosticOnly
+                               : BarrierDomainMode::Full;
                 }
+                state.summary.domain_mode = mode;
                 if (f1_success_outside_root_domain) {
                     state.execution_status = "partial";
                     state.status_reason = "not_in_root_failure_domain";
@@ -1122,25 +1152,7 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
                 std::size_t known_gaps = 0;
                 std::size_t unaccounted = 0;
                 for (const Record* record : committed) {
-                    bool in_domain = false;
-                    for (const InputDomain& domain : agg.domains) {
-                        if (domain.barrier != spec.id ||
-                            !is_obligation_domain_for(domain.id,
-                                                      obligation_id)) {
-                            continue;
-                        }
-                        if (std::binary_search(domain.items.begin(),
-                                               domain.items.end(),
-                                               record->item)) {
-                            in_domain = true;
-                            break;
-                        }
-                    }
-                    if (!in_domain &&
-                        obligation_id == spec.domain) {
-                        in_domain = true;
-                    }
-                    if (!in_domain) {
+                    if (declared_domain_items.count(record->item) == 0) {
                         continue;
                     }
                     ++obligation_committed;
@@ -1169,24 +1181,7 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
                     if (record->disposition != CoverageDisposition::Preserved) {
                         continue;
                     }
-                    bool in_domain = false;
-                    for (const InputDomain& domain : agg.domains) {
-                        if (domain.barrier != spec.id ||
-                            !is_obligation_domain_for(domain.id,
-                                                      obligation_id)) {
-                            continue;
-                        }
-                        if (std::binary_search(domain.items.begin(),
-                                               domain.items.end(),
-                                               record->item)) {
-                            in_domain = true;
-                            break;
-                        }
-                    }
-                    if (!in_domain && obligation_id == spec.domain) {
-                        in_domain = true;
-                    }
-                    if (in_domain) {
+                    if (declared_domain_items.count(record->item) != 0) {
                         ++preserved;
                     }
                 }
@@ -1603,6 +1598,100 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
          "\"items\": []},\n";
 
     // projections (per-root barriers)
+    // Pre-index per-root/per-barrier observations once so the per-root barrier
+    // projection below is O(roots * barriers), not O(roots * barriers *
+    // records). This preserves the exact has_data/has_failure/failed_pass/
+    // domain_mode/upstream_gap precedence of the original scans.
+    struct PerRootBarrierFlags {
+        bool has_data = false;
+        bool has_failure = false;
+        std::optional<FailedPassInfo> failed;
+        bool has_domain = false;
+        bool has_full = false;
+        bool has_root_diagnostic = false;
+        std::optional<UpstreamGap> exec_failure;
+        std::optional<UpstreamGap> record_gap;
+        std::optional<UpstreamGap> uncommitted_gap;
+    };
+    std::map<guest_ea, std::map<BarrierId, PerRootBarrierFlags>> root_flags;
+    auto flags_for = [&](guest_ea ea, BarrierId barrier) -> PerRootBarrierFlags& {
+        return root_flags[ea][barrier];
+    };
+    for (const Record& record : agg.records) {
+        PerRootBarrierFlags& flags =
+            flags_for(record.item.function_ea, record.barrier);
+        flags.has_data = true;
+        if (record.disposition == CoverageDisposition::KnownGap &&
+            record.gap.has_value() && !flags.record_gap.has_value()) {
+            flags.record_gap =
+                UpstreamGap{record.barrier,
+                            gap_reason_name(record.gap->reason)};
+        }
+    }
+    for (const auto& [key, record] : agg.uncommitted) {
+        (void)key;
+        PerRootBarrierFlags& flags =
+            flags_for(record.item.function_ea, record.barrier);
+        flags.has_data = true;
+        flags.has_failure = true;
+        if (!flags.uncommitted_gap.has_value()) {
+            flags.uncommitted_gap = UpstreamGap{
+                record.barrier,
+                record.pass.empty() ? std::string("NotReached")
+                                    : record.pass};
+        }
+    }
+    for (const InputDomain& domain : agg.domains) {
+        for (const ItemId& item : domain.items) {
+            PerRootBarrierFlags& flags =
+                flags_for(item.function_ea, domain.barrier);
+            flags.has_data = true;
+            flags.has_domain = true;
+            if (domain.mode == BarrierDomainMode::Full) {
+                flags.has_full = true;
+            } else if (domain.mode ==
+                       BarrierDomainMode::RootDiagnosticOnly) {
+                flags.has_root_diagnostic = true;
+            }
+        }
+    }
+    for (const PassExecution& execution : agg.executions) {
+        const auto barrier = execution_barrier(execution);
+        if (!barrier.has_value()) {
+            continue;
+        }
+        std::set<guest_ea> unique;
+        if (execution.function_ea != 0) {
+            unique.insert(execution.function_ea);
+        }
+        for (const CoverageItem& item : execution.uncommitted_items) {
+            unique.insert(item.item.function_ea);
+        }
+        if (execution.declared_domain.has_value()) {
+            for (const ItemId& item : execution.declared_domain->items) {
+                unique.insert(item.function_ea);
+            }
+        }
+        std::vector<guest_ea> matched_roots(unique.begin(), unique.end());
+        const bool failed_exec = !execution.committed ||
+                                 !execution.report.ok ||
+                                 !execution.uncommitted_items.empty();
+        for (const guest_ea root_ea : matched_roots) {
+            PerRootBarrierFlags& flags = flags_for(root_ea, *barrier);
+            flags.has_data = true;
+            if (failed_exec) {
+                flags.has_failure = true;
+                if (!flags.failed.has_value()) {
+                    flags.failed = FailedPassInfo{
+                        execution.pass, first_execution_code(execution)};
+                }
+                if (!flags.exec_failure.has_value()) {
+                    flags.exec_failure = UpstreamGap{
+                        *barrier, first_execution_code(execution)};
+                }
+            }
+        }
+    }
     auto root_barrier_status = [&](const SidecarRootObservation& root,
                                    const BarrierSpec& spec)
         -> BarrierState {
@@ -1619,124 +1708,50 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
             state.execution_status = "not_run";
             return state;
         }
-        auto execution_matches_root = [&](const PassExecution& execution) {
-            if (execution.function_ea != 0 && execution.function_ea == root.ea) {
-                return true;
+        const auto root_it = root_flags.find(root.ea);
+        const PerRootBarrierFlags* flags = nullptr;
+        if (root_it != root_flags.end()) {
+            const auto barrier_it = root_it->second.find(spec.id);
+            if (barrier_it != root_it->second.end()) {
+                flags = &barrier_it->second;
             }
-            for (const CoverageItem& item : execution.uncommitted_items) {
-                if (item.item.function_ea == root.ea) {
-                    return true;
-                }
-            }
-            if (execution.declared_domain.has_value()) {
-                for (const ItemId& item : execution.declared_domain->items) {
-                    if (item.function_ea == root.ea) {
-                        return true;
-                    }
-                }
-            }
-            return false;
-        };
-        auto has_b2_for_root = [&]() {
-            for (const Record& record : agg.records) {
-                if (record.barrier == BarrierId::B2_MachineToAction &&
-                    record.item.function_ea == root.ea) {
-                    return true;
-                }
-            }
-            for (const auto& [key, record] : agg.uncommitted) {
-                (void)key;
-                if (record.barrier == BarrierId::B2_MachineToAction &&
-                    record.item.function_ea == root.ea) {
-                    return true;
-                }
-            }
-            for (const InputDomain& domain : agg.domains) {
-                if (domain.barrier != BarrierId::B2_MachineToAction) {
-                    continue;
-                }
-                for (const ItemId& item : domain.items) {
-                    if (item.function_ea == root.ea) {
-                        return true;
-                    }
-                }
-            }
-            for (const PassExecution& execution : agg.executions) {
-                const auto barrier = execution_barrier(execution);
-                if (barrier.has_value() &&
-                    *barrier == BarrierId::B2_MachineToAction &&
-                    execution_matches_root(execution)) {
-                    return true;
-                }
-            }
-            return false;
-        };
-        bool has_data = false;
-        bool has_failure = false;
+        }
+        bool has_data = flags != nullptr && flags->has_data;
+        bool has_failure = flags != nullptr && flags->has_failure;
         bool f1_success_outside_root_domain = false;
-        std::optional<FailedPassInfo> failed;
-        for (const Record& record : agg.records) {
-            if (record.barrier == spec.id &&
-                record.item.function_ea == root.ea) {
-                has_data = true;
-            }
-        }
-        for (const auto& [key, record] : agg.uncommitted) {
-            (void)key;
-            if (record.barrier == spec.id &&
-                record.item.function_ea == root.ea) {
-                has_data = true;
-                has_failure = true;
-            }
-        }
-        for (const InputDomain& domain : agg.domains) {
-            if (domain.barrier != spec.id) {
-                continue;
-            }
-            for (const ItemId& item : domain.items) {
-                if (item.function_ea == root.ea) {
-                    has_data = true;
-                    break;
-                }
-            }
-        }
-        for (const PassExecution& execution : agg.executions) {
-            const auto barrier = execution_barrier(execution);
-            if (!barrier.has_value() || *barrier != spec.id) {
-                continue;
-            }
-            const bool matches_root = execution_matches_root(execution);
-            if (!matches_root) {
-                continue;
-            }
-            // M-1: an execution (including an empty declared domain) is an
-            // observed run for this root; it makes the barrier Computed even
-            // when there are no item records.
-            has_data = true;
-            if (!execution.committed || !execution.report.ok ||
-                !execution.uncommitted_items.empty()) {
-                has_failure = true;
-                if (!failed.has_value()) {
-                    failed = FailedPassInfo{execution.pass,
-                                            first_execution_code(execution)};
-                }
-            }
-        }
+        std::optional<FailedPassInfo> failed =
+            flags != nullptr ? flags->failed : std::nullopt;
         if (spec.id == BarrierId::B1_FunctionToMachine && !has_data &&
-            has_b2_for_root()) {
+            root_it != root_flags.end()) {
+            const auto b2_it =
+                root_it->second.find(BarrierId::B2_MachineToAction);
+            if (b2_it != root_it->second.end() && b2_it->second.has_data) {
             // F1 succeeded (B2 observation exists) but this root is not in the
             // B1 root-failure diagnostic domain. Explicit partial state, never
             // a fake B1 not_reached/B0 gap.
             has_data = true;
             f1_success_outside_root_domain = true;
+            }
         }
         if (has_data) {
             state.summary.status = BarrierStatus::Computed;
-            state.summary.domain_mode =
-                (spec.id == BarrierId::B0_InstructionToFunction ||
-                 spec.id == BarrierId::B1_FunctionToMachine)
-                    ? BarrierDomainMode::RootDiagnosticOnly
-                    : BarrierDomainMode::Full;
+            BarrierDomainMode mode = BarrierDomainMode::NotEnumerated;
+            if (flags != nullptr && flags->has_domain) {
+                if (flags->has_full && !flags->has_root_diagnostic) {
+                    mode = BarrierDomainMode::Full;
+                } else if (flags->has_root_diagnostic) {
+                    mode = BarrierDomainMode::RootDiagnosticOnly;
+                } else if (flags->has_full) {
+                    mode = BarrierDomainMode::Full;
+                }
+            }
+            if (mode == BarrierDomainMode::NotEnumerated) {
+                mode = (spec.id == BarrierId::B0_InstructionToFunction ||
+                        spec.id == BarrierId::B1_FunctionToMachine)
+                           ? BarrierDomainMode::RootDiagnosticOnly
+                           : BarrierDomainMode::Full;
+            }
+            state.summary.domain_mode = mode;
             if (f1_success_outside_root_domain) {
                 state.execution_status = "partial";
                 state.status_reason = "not_in_root_failure_domain";
@@ -1758,48 +1773,26 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
                     break;
                 }
                 previous = earlier.id;
-                bool found_at_earlier = false;
-                for (const PassExecution& execution : agg.executions) {
-                    const auto mapped = execution_barrier(execution);
-                    if (mapped.has_value() && *mapped == earlier.id &&
-                        execution_matches_root(execution) &&
-                        (!execution.committed || !execution.report.ok ||
-                         !execution.uncommitted_items.empty())) {
-                        latest = UpstreamGap{earlier.id,
-                                             first_execution_code(execution)};
-                        found_at_earlier = true;
-                        break;
+                const PerRootBarrierFlags* earlier_flags = nullptr;
+                if (root_it != root_flags.end()) {
+                    const auto it = root_it->second.find(earlier.id);
+                    if (it != root_it->second.end()) {
+                        earlier_flags = &it->second;
                     }
                 }
-                if (found_at_earlier) {
+                if (earlier_flags == nullptr) {
                     continue;
                 }
-                for (const Record& record : agg.records) {
-                    if (record.barrier == earlier.id &&
-                        record.item.function_ea == root.ea &&
-                        record.disposition ==
-                            CoverageDisposition::KnownGap &&
-                        record.gap.has_value()) {
-                        latest = UpstreamGap{
-                            earlier.id,
-                            gap_reason_name(record.gap->reason)};
-                        found_at_earlier = true;
-                        break;
-                    }
-                }
-                if (found_at_earlier) {
+                if (earlier_flags->exec_failure.has_value()) {
+                    latest = earlier_flags->exec_failure;
                     continue;
                 }
-                for (const auto& [key, record] : agg.uncommitted) {
-                    (void)key;
-                    if (record.barrier == earlier.id &&
-                        record.item.function_ea == root.ea) {
-                        latest = UpstreamGap{
-                            earlier.id,
-                            record.pass.empty() ? std::string("NotReached")
-                                                : record.pass};
-                        break;
-                    }
+                if (earlier_flags->record_gap.has_value()) {
+                    latest = earlier_flags->record_gap;
+                    continue;
+                }
+                if (earlier_flags->uncommitted_gap.has_value()) {
+                    latest = earlier_flags->uncommitted_gap;
                 }
             }
             if (latest.has_value()) {

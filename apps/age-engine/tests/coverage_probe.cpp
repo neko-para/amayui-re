@@ -1037,6 +1037,14 @@ RunStatus run_measurement(const loader::PeImage& image,
     // separately from MeasurementReport, unchanged).
     codegen::BarrierLedger m1a_ledger;
     std::vector<codegen::RootFrontendObservation> m1a_root_observations;
+    // M3b-2 skip-only: roots whose frontend inventory/observer committed B0/B1
+    // candidate domains are omitted from the root KnownGap batches (fresh
+    // ledger + root batch skip; no retire/replace API).
+    std::set<guest_ea> m3b_inventoried_roots;
+    // M3b-2 observer inputs are batched after pass1 so the single ledger
+    // owner batches are committed once per domain instead of once per root.
+    std::vector<codegen::FrontendInventoryObserverInput> m3b_observer_inputs;
+    std::vector<guest_ea> m3b_inventory_roots;
     // Pass1 P1/A1 observation: executions (including failed P1 declared
     // domain/uncommitted) are the B2 authority retained for M3a-3's
     // BarrierSidecarInput.b2_executions.
@@ -1175,9 +1183,34 @@ RunStatus run_measurement(const loader::PeImage& image,
         options.non_normal_ranges = {};
         FunctionAnalysis analysis;
         Diagnostic diagnostic;
+        codegen::FrontendReport frontend_report;
         const bool analyzed = codegen::analyze_function(
             std::span<const u8>(hull.data(), hull.size()), slot.ea, options,
-            &analysis, &diagnostic);
+            &analysis, &diagnostic, &frontend_report);
+        // M3b-2 test-only frontend inventory + observer. The inventory reuses
+        // the unique decoder/classifier/window helper on the same hull/ranges;
+        // the observer alone consumes the F1 report and commits B0/B1 candidate
+        // domains through the single owner batch. Product results/JSON/exit
+        // never read this.
+        {
+            codegen::FrontendInventoryInput inventory_input;
+            inventory_input.function_ea = slot.ea;
+            inventory_input.code = std::span<const u8>(hull.data(), hull.size());
+            inventory_input.windows = options;
+            inventory_input.evidence = {};
+            codegen::FrontendInventoryResult inventory;
+            if (codegen::run_frontend_inventory(inventory_input, &inventory) &&
+                inventory.ok) {
+                codegen::FrontendInventoryObserverInput observer_input;
+                observer_input.function_ea = slot.ea;
+                observer_input.inventory_ok = true;
+                observer_input.observations = std::move(inventory.observations);
+                observer_input.has_report = true;
+                observer_input.report = frontend_report;
+                m3b_inventory_roots.push_back(slot.ea);
+                m3b_observer_inputs.push_back(std::move(observer_input));
+            }
+        }
         if (!analyzed) {
             outcome.analysis_status = "failed";
             outcome.headline = "analyze_failed";
@@ -1240,38 +1273,83 @@ RunStatus run_measurement(const loader::PeImage& image,
             std::make_unique<FunctionAnalysis>(std::move(analysis));
     }
 
+    // M3b-2 batched observer commit (test-only): every inventory result plus
+    // its F1 report goes through the same single owner-batch ledger path. Only
+    // when that succeeds do the roots count as inventoried for root-batch skip.
+    if (!m3b_observer_inputs.empty()) {
+        std::vector<codegen::PassDiagnostic> inventory_diagnostics;
+        if (codegen::observe_frontend_inventory_many(
+                m3b_observer_inputs, &m1a_ledger, &inventory_diagnostics)) {
+            m3b_inventoried_roots.insert(m3b_inventory_roots.begin(),
+                                         m3b_inventory_roots.end());
+        } else {
+            const char* code = inventory_diagnostics.empty()
+                                   ? "unknown"
+                                   : inventory_diagnostics.front().code.c_str();
+            std::fprintf(stderr,
+                         "coverage probe: M3b inventory observer failed: %s\n",
+                         code);
+        }
+    }
+
     // M1a root observation: only real analyze_function failures enter the B1
     // root-diagnostic domain (owner API, not a pass / not a PassReport). An
     // observer failure is diagnostic only and never changes the report/JSON or
     // exit code.
     {
-        std::vector<codegen::PassDiagnostic> m1a_diagnostics;
-        if (!codegen::observe_frontend_root_observations(
-                m1a_root_observations, &m1a_ledger, &m1a_diagnostics)) {
-            const char* code = m1a_diagnostics.empty()
-                                   ? "unknown"
-                                   : m1a_diagnostics.front().code.c_str();
-            std::fprintf(stderr,
-                         "coverage probe: M1a root observation failed: %s\n",
-                         code);
+        // M3b-2 skip-only: a root whose inventory/observer committed B0/B1
+        // candidate domains is omitted from the root batch (fresh ledger +
+        // root batch skip; no retire/replace API, no old entry rewrite).
+        std::vector<codegen::RootFrontendObservation> root_observations;
+        for (const codegen::RootFrontendObservation& observation :
+             m1a_root_observations) {
+            if (m3b_inventoried_roots.count(observation.root_ea) == 0) {
+                root_observations.push_back(observation);
+            }
         }
-        // M3a-1 B0 root observation: every selected closure root is a
-        // FunctionCandidate root KnownGap (in-memory only).
+        bool has_root_failure = false;
+        for (const codegen::RootFrontendObservation& observation :
+             root_observations) {
+            if (observation.analysis_failed) {
+                has_root_failure = true;
+                break;
+            }
+        }
+        if (has_root_failure) {
+            std::vector<codegen::PassDiagnostic> m1a_diagnostics;
+            if (!codegen::observe_frontend_root_observations(
+                    root_observations, &m1a_ledger, &m1a_diagnostics)) {
+                const char* code =
+                    m1a_diagnostics.empty()
+                        ? "unknown"
+                        : m1a_diagnostics.front().code.c_str();
+                std::fprintf(
+                    stderr,
+                    "coverage probe: M1a root observation failed: %s\n", code);
+            }
+        }
+        // M3a-1 B0 root observation: selected closure roots not already
+        // inventoried stay FunctionCandidate root KnownGaps (in-memory only).
         std::vector<guest_ea> root_eas;
         root_eas.reserve(closure.roots.size());
         for (const RootSpec& root : closure.roots) {
-            root_eas.push_back(root.ea);
+            if (m3b_inventoried_roots.count(root.ea) == 0) {
+                root_eas.push_back(root.ea);
+            }
         }
-        std::vector<codegen::PassDiagnostic> m3a_diagnostics;
-        if (!codegen::observe_frontend_candidate_roots(
-                root_eas, &m1a_ledger, &m3a_diagnostics)) {
-            const char* code = m3a_diagnostics.empty()
-                                   ? "unknown"
-                                   : m3a_diagnostics.front().code.c_str();
-            std::fprintf(stderr,
-                         "coverage probe: M3a B0 root observation failed: "
-                         "%s\n",
-                         code);
+        if (!root_eas.empty()) {
+            std::vector<codegen::PassDiagnostic> m3a_diagnostics;
+            if (!codegen::observe_frontend_candidate_roots(
+                    root_eas, &m1a_ledger, &m3a_diagnostics)) {
+                const char* code =
+                    m3a_diagnostics.empty()
+                        ? "unknown"
+                        : m3a_diagnostics.front().code.c_str();
+                std::fprintf(stderr,
+                             "coverage probe: M3a B0 root observation failed: "
+                             "%s\n",
+                             code);
+            }
         }
     }
 
@@ -3237,7 +3315,21 @@ void test_sidecar_writes_and_failure_atomicity() {
               0) == 0);
     CHECK(expected_sidecar.find("\"kind\": \"FunctionCandidate\"") !=
           std::string::npos);
-    CHECK(expected_sidecar.find("\"kind\": \"FunctionRoot\"") !=
+    // M3b-2 skip-only: the analyze-failed roots whose inventory ran no longer
+    // carry the B1 root FunctionRoot KnownGap; they are represented by the
+    // per-candidate B1 inventory items and the observer's FunctionObligation.
+    CHECK(expected_sidecar.find("\"kind\": \"FunctionRoot\"") ==
+          std::string::npos);
+    CHECK(expected_sidecar.find("\"kind\": \"CodeCandidate\"") !=
+          std::string::npos);
+    CHECK(expected_sidecar.find("\"kind\": \"InstructionCandidate\"") !=
+          std::string::npos);
+    CHECK(expected_sidecar.find("\"kind\": \"FunctionObligation\"") !=
+          std::string::npos);
+    CHECK(expected_sidecar.find("\"kind\": \"CfgIrMember\"") !=
+          std::string::npos);
+    // The old root projection/legacy headline is unchanged.
+    CHECK(expected_sidecar.find("\"legacy_headline\": \"analyze_failed\"") !=
           std::string::npos);
     CHECK(expected_sidecar.find("\"barrier\": \"B2\"") != std::string::npos);
     CHECK(expected_sidecar.find("\"barrier\": \"B5\"") != std::string::npos);

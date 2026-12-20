@@ -10,9 +10,11 @@
 #include <map>
 #include <optional>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
+#include "codegen/decode.h"
 #include "codegen/emit_util.h"
 #include "codegen/result.h"
 
@@ -3760,5 +3762,349 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                       FunctionAnalysis* out, Diagnostic* diagnostic) {
     return analyze_function(code, function_ea, out, diagnostic, nullptr);
 }
+
+// M3b-2 frontend inventory implementation begin
+namespace {
+
+constexpr std::size_t kFrontendGapSegmentMax = 0xFFFFu;
+
+bool frontend_evidence_actionable(const FrontendPolicyEvidence& evidence) {
+    return evidence.owner != FrontendOwner::Unknown &&
+           evidence.begin < evidence.end && !evidence.detail.empty() &&
+           !evidence.proof.empty();
+}
+
+FrontendReason frontend_reason_for_policy(FrontendPolicy policy) {
+    switch (policy) {
+        case FrontendPolicy::WindowExclusion:
+            return FrontendReason::WindowExclusion;
+        case FrontendPolicy::Padding: return FrontendReason::Padding;
+        case FrontendPolicy::Data: return FrontendReason::Data;
+        case FrontendPolicy::Unreachable: return FrontendReason::Unreachable;
+        case FrontendPolicy::Alignment: return FrontendReason::Alignment;
+        case FrontendPolicy::EhHandlerOrFunclet: return FrontendReason::Other;
+        case FrontendPolicy::Other: return FrontendReason::Other;
+    }
+    return FrontendReason::Other;
+}
+
+struct FrontendEvidenceIndex {
+    std::vector<const FrontendPolicyEvidence*> entries;
+};
+
+FrontendEvidenceIndex frontend_evidence_index(
+    std::span<const FrontendPolicyEvidence> evidence) {
+    FrontendEvidenceIndex index;
+    for (const FrontendPolicyEvidence& entry : evidence) {
+        if (frontend_evidence_actionable(entry)) {
+            index.entries.push_back(&entry);
+        }
+    }
+    std::sort(index.entries.begin(), index.entries.end(),
+              [](const FrontendPolicyEvidence* a,
+                 const FrontendPolicyEvidence* b) {
+                  return std::tie(a->begin, a->end, a->policy, a->owner,
+                                  a->detail, a->proof) <
+                         std::tie(b->begin, b->end, b->policy, b->owner,
+                                  b->detail, b->proof);
+              });
+    return index;
+}
+
+const FrontendPolicyEvidence* match_frontend_evidence(
+    const FrontendEvidenceIndex& index, guest_ea begin, guest_ea end) {
+    for (const FrontendPolicyEvidence* evidence : index.entries) {
+        if (evidence->begin <= begin && end <= evidence->end) {
+            return evidence;
+        }
+    }
+    return nullptr;
+}
+
+FrontendCandidateObservation make_frontend_candidate(
+    FrontendBarrier barrier, FrontendCandidateKind kind, guest_ea function_ea,
+    guest_ea source_ea, u16 length, bool transformed_default,
+    FrontendPolicy default_policy, FrontendReason default_reason,
+    const FrontendPolicyEvidence* evidence) {
+    FrontendCandidateObservation observation;
+    observation.barrier = barrier;
+    observation.kind = kind;
+    observation.function_ea = function_ea;
+    observation.source_ea = source_ea;
+    observation.length = length;
+    observation.ordinal = 0;
+    observation.owner = FrontendOwner::Module03;
+    observation.policy = FrontendPolicy::Other;
+    observation.reason = FrontendReason::Other;
+    // A policy-drop/known-gap evidence entry may override a successful or a
+    // failed candidate. "Other" evidence on an otherwise successful candidate
+    // is not a registered handler gap; it only applies to failed/gap
+    // candidates.
+    if (evidence != nullptr &&
+        (!transformed_default ||
+         evidence->policy != FrontendPolicy::Other)) {
+        observation.policy = evidence->policy;
+        observation.owner = evidence->owner;
+        observation.evidence_detail = evidence->detail;
+        observation.proof = evidence->proof;
+        if (evidence->policy == FrontendPolicy::Other) {
+            observation.assessment = FrontendAssessment::KnownGapCandidate;
+            observation.reason = FrontendReason::HandlerNotImplemented;
+        } else {
+            observation.assessment = FrontendAssessment::PolicyDropCandidate;
+            observation.reason =
+                frontend_reason_for_policy(evidence->policy);
+        }
+    } else if (transformed_default) {
+        observation.assessment = FrontendAssessment::TransformedCandidate;
+    } else {
+        observation.assessment = FrontendAssessment::Unresolved;
+        observation.policy = default_policy;
+        observation.reason = default_reason;
+    }
+    return observation;
+}
+
+bool frontend_observation_less(const FrontendCandidateObservation& a,
+                               const FrontendCandidateObservation& b) {
+    return std::tie(a.barrier, a.function_ea, a.kind, a.source_ea, a.ordinal) <
+           std::tie(b.barrier, b.function_ea, b.kind, b.source_ea, b.ordinal);
+}
+
+bool frontend_diagnostic_less(const FrontendDiagnostic& a,
+                              const FrontendDiagnostic& b) {
+    return std::make_tuple(a.stage, a.ea.value_or(0), a.code, a.detail) <
+           std::make_tuple(b.stage, b.ea.value_or(0), b.code, b.detail);
+}
+
+}  // namespace
+
+bool run_frontend_inventory(const FrontendInventoryInput& input,
+                            FrontendInventoryResult* out) {
+    if (out == nullptr) {
+        return false;
+    }
+    *out = FrontendInventoryResult{};
+    auto fail_precondition = [&](const char* code, std::string detail) {
+        FrontendDiagnostic diagnostic;
+        diagnostic.stage = std::nullopt;
+        diagnostic.code = code;
+        diagnostic.detail = std::move(detail);
+        out->diagnostics.push_back(std::move(diagnostic));
+        out->ok = false;
+        return false;
+    };
+    if (input.function_ea == 0) {
+        return fail_precondition(
+            kDiagCodeFormUnsupported,
+            "run_frontend_inventory requires a non-zero function EA");
+    }
+    if (input.code.empty()) {
+        return fail_precondition(kDiagCodeDecodeError,
+                                 "empty guest code range produced no "
+                                 "candidate");
+    }
+
+    FrontendWindowResult window_result;
+    Diagnostic window_diagnostic;
+    if (!normalize_frontend_windows(input.code, input.function_ea,
+                                    input.windows, &window_result,
+                                    &window_diagnostic)) {
+        FrontendDiagnostic diagnostic;
+        diagnostic.stage = FrontendStage::Windows;
+        diagnostic.code = window_diagnostic.code;
+        diagnostic.detail = window_diagnostic.reason;
+        diagnostic.ea = window_diagnostic.insn_ea;
+        out->diagnostics.push_back(std::move(diagnostic));
+        out->ok = false;
+        return false;
+    }
+
+    const FrontendEvidenceIndex evidence_index =
+        frontend_evidence_index(input.evidence);
+
+    // B0 function candidate: the root/function slice is formed by the same
+    // window/formation rule as F1. This is a candidate observation only; the
+    // observer/owner batch signs the Transformed FunctionSlice output.
+    out->observations.push_back(make_frontend_candidate(
+        FrontendBarrier::B0, FrontendCandidateKind::FunctionCandidate,
+        input.function_ea, input.function_ea, 0, true, FrontendPolicy::Other,
+        FrontendReason::Other, nullptr));
+
+    for (const abi::CodeRange& range : window_result.normal_windows) {
+        const std::size_t begin_offset =
+            static_cast<std::size_t>(range.begin - input.function_ea);
+        const std::size_t end_offset =
+            static_cast<std::size_t>(range.end - input.function_ea);
+        const std::span<const u8> window_bytes =
+            input.code.subspan(begin_offset, end_offset - begin_offset);
+        std::size_t offset = begin_offset;
+        while (offset < end_offset) {
+            const guest_ea ea =
+                input.function_ea + static_cast<guest_ea>(offset);
+            const std::size_t local = offset - begin_offset;
+            DecodeResult decoded =
+                decode_instruction(window_bytes.subspan(local), ea);
+            if (!decoded.ok() || !decoded.insn.has_value()) {
+                // Non-fail-fast: record the failed offset as an unresolved
+                // candidate and continue scanning at the next byte.
+                Diagnostic decode_diagnostic =
+                    decoded.error.has_value()
+                        ? diagnostic_from_decode_error(*decoded.error, {},
+                                                       input.function_ea)
+                        : Diagnostic{};
+                FrontendDiagnostic diagnostic;
+                diagnostic.stage = FrontendStage::Decode;
+                diagnostic.code = decode_diagnostic.code;
+                diagnostic.detail = decode_diagnostic.reason;
+                diagnostic.ea = ea;
+                out->diagnostics.push_back(std::move(diagnostic));
+                const guest_ea probe_end = ea + 1;
+                const FrontendPolicyEvidence* evidence =
+                    match_frontend_evidence(evidence_index, ea, probe_end);
+                out->observations.push_back(make_frontend_candidate(
+                    FrontendBarrier::B0, FrontendCandidateKind::CodeCandidate,
+                    input.function_ea, ea, 0, false, FrontendPolicy::Other,
+                    FrontendReason::FrontendReject, evidence));
+                out->observations.push_back(make_frontend_candidate(
+                    FrontendBarrier::B1,
+                    FrontendCandidateKind::InstructionCandidate,
+                    input.function_ea, ea, 0, false, FrontendPolicy::Other,
+                    FrontendReason::FrontendReject, evidence));
+                offset += 1;
+                continue;
+            }
+            const DecodedInsn& insn = *decoded.insn;
+            if (insn.length == 0 || insn.length > end_offset - offset) {
+                FrontendDiagnostic diagnostic;
+                diagnostic.stage = FrontendStage::Classify;
+                diagnostic.code = kDiagCodeFormUnsupported;
+                diagnostic.detail =
+                    "decoder returned an invalid instruction length";
+                diagnostic.ea = ea;
+                out->diagnostics.push_back(std::move(diagnostic));
+                const guest_ea probe_end = ea + 1;
+                const FrontendPolicyEvidence* evidence =
+                    match_frontend_evidence(evidence_index, ea, probe_end);
+                out->observations.push_back(make_frontend_candidate(
+                    FrontendBarrier::B0, FrontendCandidateKind::CodeCandidate,
+                    input.function_ea, ea, 0, false, FrontendPolicy::Other,
+                    FrontendReason::FrontendReject, evidence));
+                out->observations.push_back(make_frontend_candidate(
+                    FrontendBarrier::B1,
+                    FrontendCandidateKind::InstructionCandidate,
+                    input.function_ea, ea, 0, false, FrontendPolicy::Other,
+                    FrontendReason::FrontendReject, evidence));
+                offset += 1;
+                continue;
+            }
+            const u16 length = static_cast<u16>(insn.length);
+            const guest_ea end_ea = ea + length;
+            const FrontendPolicyEvidence* evidence =
+                match_frontend_evidence(evidence_index, ea, end_ea);
+            // B0 code candidate inside a normal window is absorbed by the
+            // function slice (Transformed) unless named evidence says otherwise.
+            out->observations.push_back(make_frontend_candidate(
+                FrontendBarrier::B0, FrontendCandidateKind::CodeCandidate,
+                input.function_ea, ea, length, true, FrontendPolicy::Other,
+                FrontendReason::Other, evidence));
+            // B1 instruction candidate uses the same unique union classifier.
+            ClassifyResult classified =
+                classify_union_callback(insn, {}, input.function_ea);
+            if (!classified.ok()) {
+                FrontendDiagnostic diagnostic;
+                diagnostic.stage = FrontendStage::Classify;
+                diagnostic.code = classified.diagnostic.has_value()
+                                      ? classified.diagnostic->code
+                                      : kDiagCodeFormUnsupported;
+                diagnostic.detail =
+                    classified.diagnostic.has_value()
+                        ? classified.diagnostic->reason
+                        : "instruction classification failed";
+                diagnostic.ea = ea;
+                out->diagnostics.push_back(std::move(diagnostic));
+                out->observations.push_back(make_frontend_candidate(
+                    FrontendBarrier::B1,
+                    FrontendCandidateKind::InstructionCandidate,
+                    input.function_ea, ea, length, false,
+                    FrontendPolicy::Other, FrontendReason::FrontendReject,
+                    evidence));
+            } else {
+                out->observations.push_back(make_frontend_candidate(
+                    FrontendBarrier::B1,
+                    FrontendCandidateKind::InstructionCandidate,
+                    input.function_ea, ea, length, true,
+                    FrontendPolicy::Other, FrontendReason::Other, evidence));
+            }
+            offset += insn.length;
+        }
+    }
+
+    // B0 gap bytes between normal windows are never sent to B1 decode. They
+    // are one CodeCandidate per contiguous gap segment (split at evidence and
+    // u16-length boundaries). Without actionable evidence they stay native
+    // Unresolved; they are never guessed as padding/data.
+    std::vector<std::pair<guest_ea, guest_ea>> gaps;
+    guest_ea cursor = input.function_ea;
+    const guest_ea hull_end =
+        input.function_ea + static_cast<guest_ea>(input.code.size());
+    for (const abi::CodeRange& range : window_result.normal_windows) {
+        if (cursor < range.begin) {
+            gaps.emplace_back(cursor, range.begin);
+        }
+        cursor = std::max(cursor, range.end);
+    }
+    if (cursor < hull_end) {
+        gaps.emplace_back(cursor, hull_end);
+    }
+    for (const auto& [gap_begin, gap_end] : gaps) {
+        if (gap_begin >= gap_end) {
+            continue;
+        }
+        std::vector<guest_ea> cuts = {gap_begin, gap_end};
+        for (const FrontendPolicyEvidence* evidence :
+             evidence_index.entries) {
+            if (evidence->end <= gap_begin || evidence->begin >= gap_end) {
+                continue;
+            }
+            cuts.push_back(std::max(gap_begin,
+                                    std::min(gap_end, evidence->begin)));
+            cuts.push_back(std::max(gap_begin,
+                                    std::min(gap_end, evidence->end)));
+        }
+        std::sort(cuts.begin(), cuts.end());
+        cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
+        for (std::size_t i = 0; i + 1 < cuts.size(); ++i) {
+            guest_ea segment_begin = cuts[i];
+            const guest_ea segment_end = cuts[i + 1];
+            while (segment_begin < segment_end) {
+                const std::size_t remaining = static_cast<std::size_t>(
+                    segment_end - segment_begin);
+                const std::size_t chunk =
+                    std::min(remaining, kFrontendGapSegmentMax);
+                const guest_ea chunk_end =
+                    segment_begin + static_cast<guest_ea>(chunk);
+                const FrontendPolicyEvidence* evidence =
+                    match_frontend_evidence(evidence_index, segment_begin,
+                                            chunk_end);
+                out->observations.push_back(make_frontend_candidate(
+                    FrontendBarrier::B0, FrontendCandidateKind::CodeCandidate,
+                    input.function_ea, segment_begin,
+                    static_cast<u16>(chunk), false,
+                    FrontendPolicy::WindowExclusion,
+                    FrontendReason::WindowExclusion, evidence));
+                segment_begin = chunk_end;
+            }
+        }
+    }
+
+    std::sort(out->observations.begin(), out->observations.end(),
+              frontend_observation_less);
+    std::sort(out->diagnostics.begin(), out->diagnostics.end(),
+              frontend_diagnostic_less);
+    out->ok = true;
+    return true;
+}
+// M3b-2 frontend inventory implementation end
 
 }  // namespace age::engine::codegen
