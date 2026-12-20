@@ -3,7 +3,7 @@
 // The single validate_generation_inputs call (strictly once, steps 1-3), then
 // the M2 F2a Reg-argument rule consuming A1's ActionAvailability and the
 // PlanBundle call plans directly, then the single generation-side
-// codegen_writes return-register coverage check. P5 declares
+// codegen_writes return-register check. P5 declares
 // reads_analysis={ActionAvailability}; it does not declare Policy, does not
 // read the caller ABI observation/frame exposure fields, and does not build a
 // second validation/analyzer.

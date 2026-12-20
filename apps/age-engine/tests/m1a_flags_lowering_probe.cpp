@@ -26,23 +26,20 @@
 #include "codegen/action_lowering.h"
 #include "codegen/action_lowering_flags.h"
 #include "codegen/analysis_store.h"
-#include "codegen/barrier_ledger.h"
 #include "codegen/flags_plan.h"
 #include "codegen/helper_catalog.h"
-#include "codegen/m1a_observer.h"
 #include "codegen/pass_pipeline.h"
 #include "codegen/pass_types.h"
 #include "codegen/validator.h"
 
+#include "action_pipeline_harness.h"
+
 namespace {
 
 using age::engine::guest_ea;
-using age::engine::u32;
 using age::engine::u64;
 using age::engine::u8;
 using age::engine::Diagnostic;
-using age::engine::codegen::ActionAvailabilityFacts;
-using age::engine::codegen::ActionEffectFacts;
 using age::engine::codegen::ActionFlagsLiveness;
 using age::engine::codegen::ActionLoweringFlags;
 using age::engine::codegen::ActionLoweringPlan;
@@ -182,7 +179,6 @@ public:
         manifest.id = "T.CommitAction";
         manifest.owner = age::engine::codegen::Owner::Module03;
         manifest.scope = age::engine::codegen::Scope::Function;
-        manifest.barrier = age::engine::codegen::BarrierId::None;
         manifest.writes_ir = {IrKind::Action};
         return manifest;
     }
@@ -201,8 +197,7 @@ private:
 };
 
 void compare_fixture(const char* label, const Bytes& code, guest_ea fn,
-                     std::vector<ActionKind> expected_kinds,
-                     bool expect_unknown_barrier, bool expect_differs) {
+                     std::vector<ActionKind> expected_kinds, bool expect_differs) {
     FunctionAnalysis analysis;
     if (!analyze_bytes(code, fn, &analysis)) {
         return;
@@ -214,9 +209,8 @@ void compare_fixture(const char* label, const Bytes& code, guest_ea fn,
         ++g_failures;
         return;
     }
-    const age::engine::codegen::ObserveFunctionResult observed =
-        age::engine::codegen::observe_function_action(share(analysis), 0,
-                                                      nullptr);
+    const age::engine::codegen::test_harness::P1A1Result observed =
+        age::engine::codegen::test_harness::run_p1_a1(share(analysis));
     if (!observed.ok || observed.action == nullptr) {
         std::fprintf(stderr, "%s: P1/A1 pipeline failed\n", label);
         ++g_failures;
@@ -278,7 +272,6 @@ void compare_fixture(const char* label, const Bytes& code, guest_ea fn,
                age::engine::codegen::kFlagZf |
                age::engine::codegen::kFlagSf |
                age::engine::codegen::kFlagOf));
-        CHECK(conservative->has_unknown_barrier == expect_unknown_barrier);
         CHECK(conservative->blocks.size() == observed.action->blocks.size());
     }
     bool differs = false;
@@ -318,47 +311,46 @@ void test_fixture_equivalence() {
         "branch_ret",
         {0x55, 0x8B, 0xEC, 0x39, 0xC8, 0x74, 0x02, 0x5D, 0xC3, 0x5D, 0xC3},
         0x70060000u, {K::Compare, K::Branch, K::Return, K::FrameStructure},
-        false, false);
+        false);
     compare_fixture(
         "call_cleanup",
         {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x51, 0x50,
          0xE8, 0xF0, 0x0F, 0x00, 0x00, 0x83, 0xC4, 0x08, 0x5D, 0xC3},
         0x70061000u, {K::CallSite, K::CallArgPush, K::CallCleanup},
-        true, true);
+        true);
     compare_fixture(
         "body_sub_esp",
         {0x55, 0x8B, 0xEC, 0x39, 0xC9, 0x83, 0xEC, 0x08, 0x7C, 0x02, 0x5D,
          0xC3, 0x90, 0x5D, 0xC3},
-        0x70062000u, {K::Compare, K::FrameStructure, K::Branch}, false, false);
+        0x70062000u, {K::Compare, K::FrameStructure, K::Branch}, false);
     compare_fixture(
         "ret_imm",
         {0x55, 0x8B, 0xEC, 0x5D, 0xC2, 0x08, 0x00}, 0x70063000u,
-        {K::Return}, false, false);
+        {K::Return}, false);
     compare_fixture(
         "structural_noop", {0x55, 0x8B, 0xEC, 0x5D, 0xC3}, 0x70064000u,
-        {K::FrameStructure, K::Return}, false, false);
+        {K::FrameStructure, K::Return}, false);
     compare_fixture(
         "eight_bit_compare",
         {0x55, 0x8B, 0xEC, 0x38, 0xC8, 0x74, 0x02, 0x5D, 0xC3, 0x5D, 0xC3},
-        0x70065000u, {K::Compare, K::Branch}, false, false);
+        0x70065000u, {K::Compare, K::Branch}, false);
     compare_fixture(
         "loop_branch",
         {0x55, 0x8B, 0xEC, 0x39, 0xC8, 0x75, 0xFC, 0x5D, 0xC3}, 0x70066000u,
-        {K::Compare, K::Branch}, false, false);
+        {K::Compare, K::Branch}, false);
     compare_fixture(
         "opaque_16bit_test",
         {0x55, 0x8B, 0xEC, 0x66, 0x85, 0xC0, 0x5D, 0xC3}, 0x70067000u,
-        {K::Opaque}, true, true);
+        {K::Opaque}, true);
     compare_fixture(
         "indirect_call",
         {0x55, 0x8B, 0xEC, 0xFF, 0xD0, 0x5D, 0xC3}, 0x70068000u,
-        {K::CallSite}, true, true);
+        {K::CallSite}, true);
     compare_fixture(
         "call_no_cleanup",
         {0x55, 0x8B, 0xEC, 0xE8, 0x00, 0x10, 0x00, 0x00, 0x39, 0xC8, 0x74, 0x02,
          0x5D, 0xC3, 0x5D, 0xC3},
-        0x70068100u, {K::CallSite, K::Compare, K::Branch, K::Return}, true,
-        true);
+        0x70068100u, {K::CallSite, K::Compare, K::Branch, K::Return}, true);
 }
 
 void test_deletion_projection() {
@@ -472,7 +464,6 @@ public:
         manifest.id = "T.FlagsConsumer";
         manifest.owner = age::engine::codegen::Owner::Module03;
         manifest.scope = age::engine::codegen::Scope::Function;
-        manifest.barrier = age::engine::codegen::BarrierId::None;
         manifest.reads_ir = {IrKind::Action};
         manifest.reads_analysis = {AnalysisId::ActionLoweringFlags};
         age::engine::codegen::RequirementRef policy;
@@ -589,9 +580,8 @@ void test_provider_versions_and_stamps() {
     // Policy revision change misses the old stamp and hits the new one.
     const CacheStamp old_stamp = expected_stamp(
         fn, false, 0, 0, 0, {InputKind::Machine, InputKind::Policy});
-    const age::engine::codegen::ObserveFunctionResult old_policy =
-        age::engine::codegen::observe_function_action(share(analysis), 0,
-                                                      nullptr);
+    const age::engine::codegen::test_harness::P1A1Result old_policy =
+        age::engine::codegen::test_harness::run_p1_a1(share(analysis));
     CHECK(old_policy.ok);
     CHECK(old_policy.analyses.get<ActionLoweringFlags>(
               AnalysisIdentity{AnalysisId::ActionLoweringFlags,
@@ -603,9 +593,9 @@ void test_provider_versions_and_stamps() {
               AnalysisIdentity{AnalysisId::ActionLoweringFlags,
                                function_unit(fn)},
               new_stamp) == nullptr);
-    const age::engine::codegen::ObserveFunctionResult new_policy =
-        age::engine::codegen::observe_function_action(
-            share(analysis), 0, nullptr,
+    const age::engine::codegen::test_harness::P1A1Result new_policy =
+        age::engine::codegen::test_harness::run_p1_a1(
+            share(analysis), 0,
             policy_of(1, age::engine::codegen::kFlagCf |
                              age::engine::codegen::kFlagZf |
                              age::engine::codegen::kFlagSf |

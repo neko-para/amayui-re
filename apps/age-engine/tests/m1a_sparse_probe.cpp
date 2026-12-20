@@ -1,10 +1,9 @@
 // Module 03 M1a corrective slice: NodeId sparsity probe (pure synthetic).
 //
 // Covers sparse ActionProgram validation/lookup, map+optional ActionFlagsLiveness,
-// global source-EA uniqueness, A1 fail-closed on malformed input, manager
-// produced/coverage/terminal lookups on high sparse NodeIds, and the B2
-// historical-outputs regression (old outputs pointing at a deleted NodeId are
-// not re-resolved by later passes). No asset, no count/real-EA pins.
+// global source-EA uniqueness, A1 fail-closed on malformed input, and manager
+// produced-NodeId lookups on high sparse NodeIds. No asset, no count/real-EA
+// pins.
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -22,9 +21,6 @@
 #include "codegen/action_analysis.h"
 #include "codegen/action_extract.h"
 #include "codegen/action_ir.h"
-#include "codegen/barrier_ledger.h"
-#include "codegen/helper_catalog.h"
-#include "codegen/m1a_observer.h"
 #include "codegen/pass_pipeline.h"
 #include "codegen/pass_types.h"
 #include "codegen/validator.h"
@@ -35,39 +31,16 @@ using age::engine::guest_ea;
 using age::engine::u64;
 using age::engine::u8;
 using age::engine::Diagnostic;
-using age::engine::codegen::ActionAvailabilityFacts;
-using age::engine::codegen::ActionEffectFacts;
 using age::engine::codegen::ActionFlagsLiveness;
 using age::engine::codegen::AnalysisId;
 using age::engine::codegen::AnalysisIdentity;
-using age::engine::codegen::BarrierId;
-using age::engine::codegen::BarrierLedger;
 using age::engine::codegen::CacheStamp;
-using age::engine::codegen::CoverageDisposition;
-using age::engine::codegen::CoverageItem;
-using age::engine::codegen::CoverageObligation;
-using age::engine::codegen::DropDecision;
-using age::engine::codegen::DropLifetime;
-using age::engine::codegen::DropReason;
-using age::engine::codegen::EffectProof;
-using age::engine::codegen::EffectProofKind;
-using age::engine::codegen::Evidence;
-using age::engine::codegen::EvidenceKind;
 using age::engine::codegen::FlagsMask;
 using age::engine::codegen::FunctionAnalysis;
-using age::engine::codegen::GapFallback;
-using age::engine::codegen::GapKey;
-using age::engine::codegen::GapReason;
 using age::engine::codegen::InputDependency;
-using age::engine::codegen::InputDomainId;
 using age::engine::codegen::InputKind;
 using age::engine::codegen::InputVersions;
 using age::engine::codegen::IrKind;
-using age::engine::codegen::ItemId;
-using age::engine::codegen::ItemKey;
-using age::engine::codegen::ItemKind;
-using age::engine::codegen::KnownGap;
-using age::engine::codegen::LedgerQuery;
 using age::engine::codegen::Owner;
 using age::engine::codegen::Pass;
 using age::engine::codegen::PassDiagnostic;
@@ -76,7 +49,6 @@ using age::engine::codegen::PassManager;
 using age::engine::codegen::PassManagerResult;
 using age::engine::codegen::PassResult;
 using age::engine::codegen::PassView;
-using age::engine::codegen::P7TerminalSet;
 using age::engine::codegen::PipelineInputs;
 using age::engine::codegen::PlanIdentity;
 using age::engine::codegen::PolicyId;
@@ -84,8 +56,6 @@ using age::engine::codegen::PolicySnapshot;
 using age::engine::codegen::Revision;
 using age::engine::codegen::UnitId;
 using age::engine::codegen::UnitKind;
-using age::engine::codegen::kM1aTerminalSetVersion;
-using age::engine::codegen::make_m1a_terminal_set;
 using age::engine::codegen::action::ActionKind;
 using age::engine::codegen::action::ActionNode;
 using age::engine::codegen::action::ActionProgram;
@@ -195,53 +165,11 @@ const ActionNode* node_at(const ActionProgram& program, guest_ea ea) {
     return nullptr;
 }
 
-ItemId b2_item(guest_ea fn, guest_ea ea) {
-    ItemKey key;
-    key.barrier = BarrierId::B2_MachineToAction;
-    key.kind = ItemKind::MachineInstruction;
-    key.function_ea = fn;
-    key.source_ea = ea;
-    key.ordinal = 0;
-    return key;
-}
-
-DropDecision make_drop(const ItemId& item, const char* pass,
-                       DropReason reason) {
-    DropDecision drop;
-    drop.barrier = BarrierId::B2_MachineToAction;
-    drop.item = item;
-    drop.pass = pass;
-    drop.input_revision = 1;
-    drop.reason = reason;
-    drop.lifetime = DropLifetime::Permanent;
-    drop.owner = Owner::Module03;
-    drop.sources.push_back(age::engine::codegen::SourceRef{item.source_ea, 1});
-    drop.evidence = Evidence{EvidenceKind::NoEffect, "structural evidence"};
-    drop.effect_proof = EffectProof{EffectProofKind::NoObservableEffect,
-                                    "no observable effect"};
-    drop.policy = PolicyId::M1aDefault;
-    drop.id = age::engine::codegen::make_drop_id(
-        age::engine::codegen::DropKey{drop.barrier, drop.item, drop.pass,
-                                      drop.reason});
-    return drop;
-}
-
-PassManifest b2_manifest(const char* id) {
+PassManifest sparse_manifest(const char* id) {
     PassManifest manifest;
     manifest.id = id;
     manifest.owner = Owner::Module03;
     manifest.scope = age::engine::codegen::Scope::Function;
-    manifest.barrier = BarrierId::B2_MachineToAction;
-    manifest.coverage.barrier = BarrierId::B2_MachineToAction;
-    manifest.coverage.input_domains = {
-        InputDomainId::B2_FunctionMachineInstructions};
-    CoverageObligation obligation;
-    obligation.domain = InputDomainId::B2_FunctionMachineInstructions;
-    obligation.kinds = {ItemKind::MachineInstruction};
-    manifest.coverage.obligations = {obligation};
-    manifest.coverage.drop_policy =
-        age::engine::codegen::DropPolicy::ExplicitDecisionOnly;
-    manifest.coverage.allowed_drop_reasons = {DropReason::Nop};
     manifest.reads_ir = {IrKind::Machine};
     manifest.writes_ir = {IrKind::Action};
     return manifest;
@@ -255,7 +183,6 @@ public:
         manifest.id = "T.CommitSparseAction";
         manifest.owner = Owner::Module03;
         manifest.scope = age::engine::codegen::Scope::Function;
-        manifest.barrier = BarrierId::None;
         manifest.writes_ir = {IrKind::Action};
         return manifest;
     }
@@ -274,32 +201,24 @@ private:
 class SparseInjectPass final : public Pass {
 public:
     SparseInjectPass(PassManifest manifest, ActionProgram program,
-                     std::vector<CoverageItem> items,
-                     std::vector<NodeId> produced = {},
-                     std::vector<DropDecision> drops = {})
+                     std::vector<NodeId> produced = {})
         : manifest_(std::move(manifest)),
           program_(std::move(program)),
-          items_(std::move(items)),
-          produced_(std::move(produced)),
-          drops_(std::move(drops)) {}
+          produced_(std::move(produced)) {}
     PassManifest manifest() const override { return manifest_; }
     PassResult run(const PassView&) override {
         PassResult result;
         result.ok = true;
         result.changed = true;
         result.next_action = program_;
-        result.coverage_items = items_;
         result.produced = produced_;
-        result.drop_decisions = drops_;
         return result;
     }
 
 private:
     PassManifest manifest_;
     ActionProgram program_;
-    std::vector<CoverageItem> items_;
     std::vector<NodeId> produced_;
-    std::vector<DropDecision> drops_;
 };
 
 void test_sparse_liveness_and_a1() {
@@ -441,48 +360,16 @@ void test_sparse_liveness_and_a1() {
 
 struct SparseManagerScenario {
     ActionProgram program;
-    std::vector<CoverageItem> items;
     std::vector<NodeId> produced;
-    std::vector<DropDecision> drops;
     PassManifest manifest;
-    std::shared_ptr<const P7TerminalSet> terminal;
 };
 
-SparseManagerScenario build_sparse_scenario(const FunctionAnalysis& analysis,
-                                            const ActionProgram& full,
+SparseManagerScenario build_sparse_scenario(const ActionProgram& full,
                                             NodeId removed,
                                             const char* pass_id) {
     SparseManagerScenario scenario;
     scenario.program = without_node(full, removed);
-    scenario.manifest = b2_manifest(pass_id);
-    scenario.manifest.coverage.terminal_legal = {ActionKind::Return};
-    scenario.manifest.coverage.terminal_set_version = kM1aTerminalSetVersion;
-    scenario.terminal = std::make_shared<const P7TerminalSet>(
-        make_m1a_terminal_set());
-    const auto extracted =
-        age::engine::codegen::extract_actions_m1a(analysis);
-    scenario.items = extracted.coverage_items;
-    for (CoverageItem& item : scenario.items) {
-        item.disposer = pass_id;
-        if (item.outputs.size() != 1) {
-            continue;
-        }
-        const NodeId output = item.outputs.front();
-        if (output == removed) {
-            DropDecision drop = make_drop(item.item, pass_id, DropReason::Nop);
-            item.disposition = CoverageDisposition::ExplicitDrop;
-            item.outputs.clear();
-            item.drop = drop;
-            item.owner = Owner::Module03;
-            scenario.drops.push_back(drop);
-            continue;
-        }
-        const ActionNode* node =
-            age::engine::codegen::action::action_node_by_id(full, output);
-        if (node != nullptr && node->kind == ActionKind::Return) {
-            item.terminal_legal = true;
-        }
-    }
+    scenario.manifest = sparse_manifest(pass_id);
     scenario.produced.push_back(full.nodes.back().id);
     return scenario;
 }
@@ -506,17 +393,16 @@ void test_sparse_manager_lookups() {
         return;
     }
     const NodeId removed = nop->id;
-    // Success: high surviving NodeId in produced/coverage/terminal.
+    const NodeId surviving = extracted.program.nodes.back().id;
+    // Success: high surviving NodeId in produced resolves by ID, not index.
     {
         SparseManagerScenario scenario = build_sparse_scenario(
-            analysis, extracted.program, removed, "T.SparseSuccess");
+            extracted.program, removed, "T.SparseSuccess");
         PipelineInputs inputs;
         inputs.machine = share(analysis);
-        inputs.terminal_set = scenario.terminal;
         PassManager manager(std::move(inputs));
         manager.add_pass(std::make_unique<SparseInjectPass>(
-            scenario.manifest, scenario.program, scenario.items,
-            scenario.produced, scenario.drops));
+            scenario.manifest, scenario.program, scenario.produced));
         PassManagerResult run = manager.run();
         if (!run.ok) {
             for (const PassDiagnostic& diagnostic : run.diagnostics) {
@@ -531,148 +417,28 @@ void test_sparse_manager_lookups() {
         CHECK(run.action != nullptr &&
               age::engine::codegen::action::action_node_by_id(
                   *run.action, removed) == nullptr);
-        CHECK(manager.ledger()
-                  .entries(BarrierId::B2_MachineToAction)
-                  .size() == scenario.items.size());
+        CHECK(run.action != nullptr &&
+              age::engine::codegen::action::action_node_by_id(
+                  *run.action, surviving) != nullptr);
         CHECK(run.executions.size() == 1 && run.executions[0].committed);
     }
     // Missing produced NodeId (deleted id) fails before commit.
     {
         SparseManagerScenario scenario = build_sparse_scenario(
-            analysis, extracted.program, removed, "T.SparseProduced");
+            extracted.program, removed, "T.SparseProduced");
         scenario.produced = {removed};
         PipelineInputs inputs;
         inputs.machine = share(analysis);
-        inputs.terminal_set = scenario.terminal;
         PassManager manager(std::move(inputs));
         manager.add_pass(std::make_unique<SparseInjectPass>(
-            scenario.manifest, scenario.program, scenario.items,
-            scenario.produced, scenario.drops));
+            scenario.manifest, scenario.program, scenario.produced));
         PassManagerResult run = manager.run();
         CHECK(!run.ok);
         CHECK(has_diag(run.diagnostics, "pm.produced_missing"));
         CHECK(run.revision == 0);
         CHECK(run.executions.size() == 1 &&
               !run.executions[0].committed);
-        CHECK(manager.ledger()
-                  .entries(BarrierId::B2_MachineToAction)
-                  .empty());
     }
-    // Missing coverage output NodeId (deleted id) fails before commit.
-    {
-        SparseManagerScenario scenario = build_sparse_scenario(
-            analysis, extracted.program, removed, "T.SparseOutput");
-        for (CoverageItem& item : scenario.items) {
-            if (item.disposition == CoverageDisposition::Transformed &&
-                !item.terminal_legal) {
-                item.outputs.front() = removed;
-                break;
-            }
-        }
-        PipelineInputs inputs;
-        inputs.machine = share(analysis);
-        inputs.terminal_set = scenario.terminal;
-        PassManager manager(std::move(inputs));
-        manager.add_pass(std::make_unique<SparseInjectPass>(
-            scenario.manifest, scenario.program, scenario.items,
-            scenario.produced, scenario.drops));
-        PassManagerResult run = manager.run();
-        CHECK(!run.ok);
-        CHECK(has_diag(run.diagnostics, "pm.coverage_output_missing"));
-        CHECK(run.revision == 0);
-        CHECK(manager.ledger()
-                  .entries(BarrierId::B2_MachineToAction)
-                  .empty());
-    }
-}
-
-void test_history_b2_outputs_regression() {
-    const Bytes code_a = {0x55, 0x8B, 0xEC, 0x90, 0x5D, 0xC3};
-    const guest_ea fn_a = 0x70072000u;
-    const Bytes code_b = {0x55, 0x8B, 0xEC, 0x89, 0xC8, 0x5D, 0xC3};
-    const guest_ea fn_b = 0x70073000u;
-    FunctionAnalysis analysis_a;
-    FunctionAnalysis analysis_b;
-    if (!analyze_bytes(code_a, fn_a, &analysis_a) ||
-        !analyze_bytes(code_b, fn_b, &analysis_b)) {
-        return;
-    }
-    const auto extracted_a =
-        age::engine::codegen::extract_actions_m1a(analysis_a);
-    CHECK(extracted_a.ok);
-    if (!extracted_a.ok) {
-        return;
-    }
-    const ActionNode* nop = node_at(extracted_a.program, fn_a + 3);
-    CHECK(nop != nullptr);
-    if (nop == nullptr) {
-        return;
-    }
-    const NodeId removed = nop->id;
-    BarrierLedger ledger;
-    const age::engine::codegen::ObserveFunctionResult first =
-        age::engine::codegen::observe_function_action(share(analysis_a), 0,
-                                                      &ledger);
-    CHECK(first.ok);
-    const auto& before = ledger.entries(BarrierId::B2_MachineToAction);
-    const std::size_t before_count = before.size();
-    bool saw_removed_output = false;
-    for (const auto& entry : before) {
-        if (entry.outputs.size() == 1 && entry.outputs.front() == removed) {
-            saw_removed_output = true;
-        }
-    }
-    CHECK(saw_removed_output);
-    // Later pass commits a sparse Action deleting the historical output node;
-    // historical B2 outputs are not re-resolved or re-validated.
-    {
-        PipelineInputs inputs;
-        inputs.machine = share(analysis_a);
-        inputs.ledger = &ledger;
-        inputs.policy = default_policy();
-        PassManager manager(std::move(inputs));
-        manager.add_pass(std::make_unique<CommitPass>(
-            without_node(extracted_a.program, removed)));
-        PassManagerResult run = manager.run();
-        CHECK(run.ok);
-        CHECK(run.revision == 1);
-        CHECK(run.action != nullptr &&
-              age::engine::codegen::action::action_node_by_id(
-                  *run.action, removed) == nullptr);
-        CHECK(run.action != nullptr &&
-              run.action->nodes.back().id ==
-                  extracted_a.program.nodes.back().id);
-    }
-    const auto& after = ledger.entries(BarrierId::B2_MachineToAction);
-    CHECK(after.size() == before_count);
-    bool still_has_removed_output = false;
-    for (const auto& entry : after) {
-        if (entry.outputs.size() == 1 && entry.outputs.front() == removed) {
-            still_has_removed_output = true;
-        }
-    }
-    CHECK(still_has_removed_output);
-    // Ledger queries still succeed and return the historical entry.
-    LedgerQuery query;
-    query.barrier = BarrierId::B2_MachineToAction;
-    query.pass = "P1.MachineToAction";
-    CHECK(ledger.query(query).size() == before_count);
-    // A new B2 pass on another function commits new entries while the old
-    // historical entry stays queryable.
-    const age::engine::codegen::ObserveFunctionResult second =
-        age::engine::codegen::observe_function_action(share(analysis_b), 0,
-                                                      &ledger);
-    CHECK(second.ok);
-    CHECK(ledger.entries(BarrierId::B2_MachineToAction).size() >
-          before_count);
-    bool old_entry_still_present = false;
-    for (const auto& entry : ledger.entries(BarrierId::B2_MachineToAction)) {
-        if (entry.function_ea == fn_a && entry.outputs.size() == 1 &&
-            entry.outputs.front() == removed) {
-            old_entry_still_present = true;
-        }
-    }
-    CHECK(old_entry_still_present);
 }
 
 }  // namespace
@@ -680,7 +446,6 @@ void test_history_b2_outputs_regression() {
 int main() {
     test_sparse_liveness_and_a1();
     test_sparse_manager_lookups();
-    test_history_b2_outputs_regression();
     if (g_failures != 0) {
         std::fprintf(stderr, "m1a_sparse_probe: %d/%d checks failed\n",
                      g_failures, g_checks);

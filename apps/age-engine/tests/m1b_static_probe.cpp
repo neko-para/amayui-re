@@ -6,9 +6,8 @@
 // retired CfgEmitter/per-instruction path remains. Shared validators stay
 // FunctionEntry/FunctionTable-free with one implementation; P3/P4/P6 keep the
 // Machine-read whitelist; P7 keeps the accessor whitelist and helper decision
-// consumption; age_engine_pass keeps only the test-only observer and depends on
-// gen (never the reverse); product/build targets never link pass; named tests
-// stay top-level. Uses AGE_ENGINE_SOURCE_DIR; reads no asset.
+// consumption; product/build targets link only the generation library; named
+// tests stay top-level. Uses AGE_ENGINE_SOURCE_DIR; reads no asset.
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
@@ -225,15 +224,6 @@ std::vector<std::string> quoted_includes(const std::string& text) {
         }
     }
     return includes;
-}
-
-bool include_line_has(const std::string& text, const std::string& needle) {
-    for (const std::string& include : quoted_includes(text)) {
-        if (include.find(needle) != std::string::npos) {
-            return true;
-        }
-    }
-    return false;
 }
 
 std::string function_slice(const std::string& text, const std::string& begin) {
@@ -553,11 +543,11 @@ void test_candidate_pass_sources() {
         expect(!contains(p6_source, "make_m1a_terminal_set("),
                "action_helper_selection.cpp",
                "P6 uses the M1b terminal set v2 only");
-        expect(contains(p6_source, "make_m1b_terminal_set("),
+        expect(contains(p6_source, "kM1bTerminalSetVersion"),
                "action_helper_selection.cpp",
-               "P6 manifest names the M1b terminal set v2");
+               "P6 enforces the M1b terminal set version");
         for (const char* token :
-             {"PassKind::Lower", "DropReason::AbiStructuralAbsorbedIntoFramePlan"}) {
+             {"PassKind::Lower"}) {
             expect(!contains(p6_source, token), "action_helper_selection.cpp",
                    std::string("P6 boundary token: ") + token);
         }
@@ -1274,10 +1264,6 @@ void test_product_driver_source() {
                    "no NodeId.value - 1 indexing");
             expect(!has_node_id_direct_subscript(code), path,
                    "no NodeId direct nodes[...] subscript");
-            if (path.find("m1a_observer.") == std::string::npos) {
-                expect(!contains(code, "m1a_observer.h"), path,
-                       "no gen/product source includes the test-only observer");
-            }
         }
         expect(generate_defs == 1, "src/codegen",
                "unique generate_function definition");
@@ -1300,118 +1286,6 @@ void test_product_driver_source() {
             expect(!contains(source, token), "function_codegen.cpp",
                    std::string("product entry forbidden token: ") + token);
         }
-    }
-}
-
-// M3a-2a D15/P6/P7 contract (replacement for the old result.h marker guard):
-// the neutral generation_fallback.h is the single D15 definition, result.h
-// includes only it, P6 reads/matches the explicit fallback policy, and P7
-// keeps its existing Policy read/stamp without reading fallback rules or
-// emitting any termination output.
-// L-4: the D15/result portion intentionally overlaps m1a_static_probe as a
-// dual-tier guard (m1a-static owns the neutral/M1a boundary; m1b-static owns
-// the P6/P7/product contract); both named pure tests keep independent
-// coverage and must stay in sync.
-void test_d15_fallback_sources() {
-    std::string fallback_header;
-    std::string result_header;
-    std::string p6;
-    std::string p7;
-    std::string product_entry;
-    expect(read_text("src/codegen/generation_fallback.h", &fallback_header),
-           "generation_fallback.h", "D15 neutral header readable");
-    expect(read_text("src/codegen/result.h", &result_header), "result.h",
-           "product result header readable");
-    expect(read_text("src/codegen/action_helper_selection.cpp", &p6),
-           "action_helper_selection.cpp", "P6 source readable");
-    expect(read_text("src/codegen/action_cpp_lowering.cpp", &p7),
-           "action_cpp_lowering.cpp", "P7 source readable");
-    expect(read_text("src/codegen/function_codegen.cpp", &product_entry),
-           "function_codegen.cpp", "product entry readable");
-
-    for (const char* forbidden :
-         {"pass_types.h", "barrier_ledger.h", "action_ir.h", "out_model.h",
-          "out_builder.h", "out_writer.h", "cfg_emitter.h"}) {
-        expect(!include_line_has(fallback_header, forbidden),
-               "generation_fallback.h",
-               std::string("neutral D15 header must not include ") + forbidden);
-    }
-    const std::string fallback_code =
-        strip_comments_and_strings(fallback_header);
-    expect(contains(fallback_code, "enum class GenerationOutcome") &&
-               contains(fallback_code, "struct KnownGapFallbackMarker") &&
-               contains(fallback_code, "enum class EffectProofKind") &&
-               contains(fallback_code, "struct EffectProof {"),
-           "generation_fallback.h", "single D15 value definition");
-    for (const char* forbidden :
-         {"pass_types.h", "barrier_ledger.h", "out_model.h", "out_builder.h",
-          "out_writer.h"}) {
-        expect(!include_line_has(result_header, forbidden), "result.h",
-               std::string("result.h must not include ") + forbidden);
-    }
-    expect(include_line_has(result_header,
-                            "codegen/generation_fallback.h"),
-           "result.h", "result.h includes the unique D15 neutral header");
-    const std::string result_code = strip_comments_and_strings(result_header);
-    expect(contains(result_code, "GenerationOutcome outcome") &&
-               contains(result_code, "known_gap_fallback"),
-           "result.h", "LeafCodegenResult additive outcome/marker fields");
-
-    const std::string p6_code = strip_comments_and_strings(p6);
-    expect(contains(p6_code, "match_generation_fallback_rule"),
-           "P6", "P6 matches the explicit fallback policy");
-    expect(contains(p6_code, "fallback_policy"),
-           "P6", "P6 reads the policy fallback rules");
-    expect(contains(p6_code, "InputKind::Policy"),
-           "P6", "P6 plan stamp keeps the existing Policy dependency");
-    expect(contains(p6_code, "policy->revision"),
-           "P6", "P6 validates the fallback policy revision in the snapshot");
-    for (const char* forbidden :
-         {"KnownGapFallbackMarker", "GeneratedWithKnownGapFallback",
-          "known_gap_fallback", "std::abort", "std::terminate",
-          "__builtin_trap"}) {
-        expect(!contains(p6_code, forbidden), "P6",
-               std::string("P6 must not construct a marker/termination: ") +
-                   forbidden);
-    }
-
-    const std::string p7_code = strip_comments_and_strings(p7);
-    expect(contains(p7_code, "view.policy()"), "P7",
-           "P7 keeps its existing Policy read/stamp");
-    for (const char* forbidden :
-         {"fallback_policy", "match_generation_fallback_rule",
-          "GenerationFallbackPolicy", "effective_generation_fallback",
-          "KnownGapFallbackMarker", "GeneratedWithKnownGapFallback",
-          "known_gap_fallback", "std::abort", "std::terminate",
-          "__builtin_trap", "FallbackStmt"}) {
-        expect(!contains(p7_code, forbidden), "P7",
-               std::string("P7 must not read fallback rules or emit a "
-                           "termination: ") +
-                   forbidden);
-    }
-
-    const std::string entry_code = strip_comments_and_strings(product_entry);
-    expect(contains(entry_code, "GenerationOutcome::Generated"), "product",
-           "clean product success sets the Generated outcome");
-    for (const char* forbidden :
-         {"KnownGapFallbackMarker", "GeneratedWithKnownGapFallback",
-          "known_gap_fallback", "std::abort", "std::terminate",
-          "__builtin_trap", "FallbackStmt"}) {
-        expect(!contains(entry_code, forbidden), "product",
-               std::string("product entry must not set a marker or emit a "
-                           "termination: ") +
-                   forbidden);
-    }
-    std::string pass_types;
-    if (read_text("src/codegen/pass_types.h", &pass_types)) {
-        const std::string pass_code = strip_comments_and_strings(pass_types);
-        expect(include_line_has(pass_types, "generation_fallback.h"),
-               "pass_types.h", "pass_types.h includes the unique D15 header");
-        expect(contains(pass_code, "GenerationFallbackPolicy fallback_policy"),
-               "pass_types.h",
-               "PolicySnapshot carries the additive fallback policy");
-        expect(contains(pass_code, "GenerationFallbackRule"),
-               "pass_types.h", "fallback rule type is declared once");
     }
 }
 
@@ -1444,7 +1318,6 @@ void test_binding_tu_out_model_guard() {
         "tests/v3_cfg_codegen_probe.cpp",
         "tests/v3_cfg_sar_probe.cpp",
         "tests/pass_data_probe.cpp",
-        "tests/pass_ledger_probe.cpp",
     };
     for (const std::string& file : files) {
         std::string text;
@@ -1473,8 +1346,6 @@ void test_cmake_boundaries() {
     if (!ok) {
         return;
     }
-    const std::string pass_block = strip_cmake_comments(
-        block_after(cmake, "add_library(age_engine_pass STATIC"));
     const std::string gen_block = strip_cmake_comments(
         block_after(cmake, "add_library(age_engine_gen STATIC"));
     const std::string build_block = strip_cmake_comments(
@@ -1489,15 +1360,11 @@ void test_cmake_boundaries() {
         "action_effect_validation.cpp", "action_helper_selection.cpp",
         "action_lowering.cpp",  "action_lowering_binding.cpp",
         "action_cpp_lowering.cpp", "analysis_store.cpp",
-        "module_data_ir.cpp",   "barrier_ledger.cpp",
         "helper_catalog.cpp",   "pass_pipeline.cpp",
     };
     for (const std::string& source : pipeline_sources) {
         expect(gen_block.find(source) != std::string::npos,
                "CMakeLists.txt", "age_engine_gen source " + source);
-        expect(pass_block.find(source) == std::string::npos,
-               "CMakeLists.txt",
-               "age_engine_pass must not duplicate pipeline source " + source);
         expect(build_block.find(source) == std::string::npos,
                "CMakeLists.txt",
                "age_engine_build must not reference pipeline source " + source);
@@ -1505,31 +1372,17 @@ void test_cmake_boundaries() {
                "CMakeLists.txt",
                "product target must not reference pipeline source " + source);
     }
-    // age_engine_pass keeps only the test-only observer and links gen.
-    expect(pass_block.find("m1a_observer.cpp") != std::string::npos,
-           "CMakeLists.txt", "age_engine_pass keeps m1a_observer.cpp");
-    expect(gen_block.find("m1a_observer.cpp") == std::string::npos,
-           "CMakeLists.txt",
-           "age_engine_gen does not contain the test-only observer");
-    expect(pass_block.find("age_engine_gen") != std::string::npos,
-           "CMakeLists.txt", "age_engine_pass links/depends on age_engine_gen");
-    expect(gen_block.find("age_engine_pass") == std::string::npos,
-           "CMakeLists.txt", "age_engine_gen must not depend on age_engine_pass");
     // M1b-1c shared entry unit is a gen source (product + pipeline use it).
     expect(gen_block.find("generation_entry.cpp") != std::string::npos,
            "CMakeLists.txt",
            "age_engine_gen includes the shared generation_entry source");
-    expect(pass_block.find("generation_entry.cpp") == std::string::npos,
-           "CMakeLists.txt",
-           "age_engine_pass does not duplicate shared generation_entry source");
     expect(build_block.find("age_engine_pass") == std::string::npos,
-           "CMakeLists.txt", "age_engine_build must not link age_engine_pass");
+           "CMakeLists.txt", "age_engine_build must not link an observer library");
     expect(product_block.find("age_engine_pass") == std::string::npos,
-           "CMakeLists.txt", "age-engine must not link age_engine_pass");
+           "CMakeLists.txt", "age-engine must not link an observer library");
     for (const char* retired :
          {"cfg_emitter.cpp", "action_generate_candidate.cpp"}) {
-        expect(gen_block.find(retired) == std::string::npos &&
-                   pass_block.find(retired) == std::string::npos,
+        expect(gen_block.find(retired) == std::string::npos,
                "CMakeLists.txt",
                std::string("retired source is not compiled: ") + retired);
     }
@@ -1542,21 +1395,20 @@ void test_cmake_boundaries() {
         expect(position != std::string::npos, "CMakeLists.txt",
                std::string("named test registered: ") + test_name);
         const std::size_t gate =
-            cmake.find("add_test(NAME age-engine-03-coverage-real");
+            cmake.find("add_test(NAME age-engine-image-map-real");
         expect(position != std::string::npos && gate != std::string::npos &&
                    position < gate,
                "CMakeLists.txt",
                std::string("pure test before asset gate: ") + test_name);
     }
-    // P6/P7 probe targets link the test-only pass library (which depends on
-    // gen); the current-output regression probe links gen directly.
+    // P6/P7 and current-output probes link the generation library directly.
     const std::string lowering_block =
         block_after(cmake, "add_executable(age_engine_03_m1b_lowering_probe");
     expect(!lowering_block.empty(), "CMakeLists.txt",
            "age_engine_03_m1b_lowering_probe target exists");
-    expect(lowering_block.find("age_engine_pass") != std::string::npos,
+    expect(lowering_block.find("age_engine_gen") != std::string::npos,
            "CMakeLists.txt",
-           "m1b-lowering probe links the pass library");
+           "m1b-lowering probe links the generation library");
     expect(lowering_block.find("age_engine_build") == std::string::npos,
            "CMakeLists.txt",
            "m1b-lowering probe must not link age_engine_build");
@@ -1567,9 +1419,6 @@ void test_cmake_boundaries() {
     expect(regression_block.find("age_engine_gen") != std::string::npos,
            "CMakeLists.txt",
            "m1b-regression probe links the gen action pipeline");
-    expect(regression_block.find("age_engine_pass") == std::string::npos,
-           "CMakeLists.txt",
-           "m1b-regression probe needs no pass-only observer");
     expect(regression_block.find("age_engine_build") == std::string::npos,
            "CMakeLists.txt",
            "m1b-regression probe must not link age_engine_build");
@@ -1583,7 +1432,6 @@ int main() {
     test_m2_policy_sources();
     test_p7_lowering_sources();
     test_product_driver_source();
-    test_d15_fallback_sources();
     test_binding_tu_out_model_guard();
     test_cmake_boundaries();
     if (g_failures != 0) {

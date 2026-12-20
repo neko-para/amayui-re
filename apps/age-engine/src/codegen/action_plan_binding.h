@@ -2,12 +2,11 @@
 //
 // Validates the FramePlan/EhEmitPlan through the single shared validators
 // (guest function EA + FunctionAnalysis, never FunctionEntry): P4 runs before
-// P3. Plan-bound Action nodes (FrameStructure/AddressOf/plan-bound Opaque/
-// source-EA frame or LEA facts) are the B4_PlanBoundActions domain. Only the
-// five old-emitter-no-op FrameStructure nodes are ExplicitDrop'd
-// (AbiStructuralAbsorbedIntoFramePlan); every other plan-bound node is
-// Preserved forward to B5 and is not interpreted/emitted here. Extra plans for
-// a function that does not require one are ignored by the shared validators.
+// P3. The five old-emitter-no-op FrameStructure nodes are removed (absorbed
+// into the host frame plan); every other plan-bound node
+// (AddressOf/plan-bound Opaque/source-EA frame or LEA facts) is kept for
+// later passes and is not interpreted/emitted here. Extra plans for a
+// function that does not require one are ignored by the shared validators.
 #pragma once
 
 #include "codegen/pass_pipeline.h"

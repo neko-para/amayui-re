@@ -23,10 +23,6 @@ bool dependency_shape_valid(const InputDependency& dep) {
         case InputKind::Machine:
         case InputKind::Action:
             return dep.unit.kind == UnitKind::Function;
-        case InputKind::ModuleFacts:
-            return dep.unit.kind == UnitKind::Module;
-        case InputKind::ModuleData:
-            return dep.unit.kind == UnitKind::DataObject && dep.unit.id != 0;
         case InputKind::Plan:
             return dep.unit.kind == UnitKind::Plan &&
                    dep.plan.kind != PlanKind::None &&

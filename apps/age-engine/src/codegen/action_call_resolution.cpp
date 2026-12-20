@@ -51,15 +51,6 @@ PassManifest p4_call_resolution_manifest() {
     manifest.scope = Scope::Function;
     manifest.kind = PassKind::Transform;
     manifest.iteration = IterationSpec{IterationKind::Once, 0};
-    manifest.barrier = BarrierId::B4_CallSiteAndPlan;
-    manifest.coverage.barrier = BarrierId::B4_CallSiteAndPlan;
-    manifest.coverage.input_domains = {InputDomainId::B4_CallActions};
-    CoverageObligation obligation;
-    obligation.domain = InputDomainId::B4_CallActions;
-    obligation.kinds = {ItemKind::ActionNode};
-    manifest.coverage.obligations = {obligation};
-    manifest.coverage.drop_policy = DropPolicy::NoDrop;
-    manifest.coverage.preserve_policy = PreservePolicy::MustForward;
     manifest.reads_ir = {IrKind::Machine, IrKind::Action};
     manifest.writes_ir = {IrKind::Action};
     RequirementRef plan_requirement;
@@ -137,6 +128,8 @@ PassResult P4CallResolutionPass::run(const PassView& view) {
         }
         const auto& call = std::get<action::CallSitePayload>(node.payload);
         if (call.target_form != action::CallTargetForm::Direct) {
+            // WORKAROUND: indirect call planning is not implemented; leave the
+            // CallSite for the P6 support gate to fail closed.
             continue;
         }
         const auto plan_it = plan_by_ea.find(call.fact.call_ea);
@@ -305,42 +298,6 @@ PassResult P4CallResolutionPass::run(const PassView& view) {
                                }),
                 block.nodes.end());
         }
-    }
-
-    // B4_CallActions coverage is enumerated from the pass-input Action, so
-    // claimed arg/cleanup nodes removed above are still reported (H4).
-    for (const action::ActionNode& node : action->nodes) {
-        if (node.kind != action::ActionKind::CallSite &&
-            node.kind != action::ActionKind::CallArgPush &&
-            node.kind != action::ActionKind::CallCleanup) {
-            continue;
-        }
-        CoverageItem item;
-        item.barrier = BarrierId::B4_CallSiteAndPlan;
-        item.item.barrier = BarrierId::B4_CallSiteAndPlan;
-        item.item.kind = ItemKind::ActionNode;
-        item.item.function_ea = action->function_ea;
-        item.item.source_ea = node.sources.empty() ? 0 : node.sources.front().ea;
-        item.kind = ItemKind::ActionNode;
-        item.sources = node.sources;
-        item.disposer = kPassP4CallResolution;
-        if (converted_sites.count(node.id) != 0) {
-            item.disposition = CoverageDisposition::Transformed;
-            item.outputs = {node.id};
-        } else if ((node.kind == action::ActionKind::CallArgPush ||
-                    node.kind == action::ActionKind::CallCleanup) &&
-                   removed.count(node.id) != 0) {
-            item.disposition = CoverageDisposition::Transformed;
-            item.outputs = claims[node.id];
-            std::sort(item.outputs.begin(), item.outputs.end());
-            item.outputs.erase(
-                std::unique(item.outputs.begin(), item.outputs.end()),
-                item.outputs.end());
-        } else {
-            item.disposition = CoverageDisposition::Preserved;
-            item.forward_to = BarrierId::B5_ActionToOutput;
-        }
-        result.coverage_items.push_back(std::move(item));
     }
 
     result.ok = true;

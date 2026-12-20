@@ -3,7 +3,7 @@
 // Synthetic bytes only: analyze_function (the single existing analyzer) builds
 // the FunctionAnalysis, then P1 extraction and the P1 pass adapter are checked.
 // No AGE asset, no product generate_function call, no global state, no
-// aggregate count/coverage pin. The probe checks total 1:1 extraction,
+// aggregate count pin. The probe checks total 1:1 extraction,
 // typed/Opaque mapping, effect/provenance/CFG preservation, determinism, the
 // absence of 8-bit IntOp, and the reserved AbiCall rejection.
 #include <algorithm>
@@ -23,7 +23,6 @@
 #include "codegen/action_extract.h"
 #include "codegen/action_ir.h"
 #include "codegen/action_lowering.h"
-#include "codegen/barrier_ledger.h"
 #include "codegen/helper_catalog.h"
 #include "codegen/ir.h"
 #include "codegen/insn_effects.h"
@@ -48,10 +47,6 @@ using age::engine::codegen::P1ExtractionResult;
 using age::engine::codegen::P1MachineToActionPass;
 using age::engine::codegen::RuleHit;
 using age::engine::codegen::RuleOutcome;
-using age::engine::codegen::CoverageDisposition;
-using age::engine::codegen::CoverageItem;
-using age::engine::codegen::ItemKind;
-using age::engine::codegen::BarrierId;
 using age::engine::codegen::Gpr32;
 using age::engine::codegen::Cond;
 using age::engine::codegen::CallSiteFact;
@@ -264,42 +259,13 @@ bool check_common(const char* label, const FunctionAnalysis& analysis,
         }
     }
 
-    if (result.coverage_items.size() != analysis.insns.size()) {
-        return fail("B2 coverage item count differs from instruction count");
-    }
     if (result.rule_hits.size() != analysis.insns.size()) {
         return fail("rule_hit count differs from instruction count");
     }
-    for (std::size_t i = 0; i < result.coverage_items.size(); ++i) {
-        const CoverageItem& item = result.coverage_items[i];
-        if (item.barrier != BarrierId::B2_MachineToAction ||
-            item.kind != ItemKind::MachineInstruction ||
-            item.disposition != CoverageDisposition::Transformed ||
-            item.disposer != "P1.MachineToAction" ||
-            item.outputs.size() != 1 || item.terminal_legal ||
-            item.drop.has_value() || item.known_gap.has_value() ||
-            item.forward_to.has_value()) {
-            return fail("B2 coverage item is not a clean Transformed entry");
-        }
-        if (item.item.function_ea != analysis.function_ea ||
-            item.item.source_ea != item.sources.front().ea ||
-            item.item.barrier != BarrierId::B2_MachineToAction ||
-            item.item.kind != ItemKind::MachineInstruction) {
-            return fail("B2 item key is not (function_ea, source_ea)");
-        }
-        if (item.outputs.front().value == 0 ||
-            item.outputs.front().value > program.nodes.size()) {
-            return fail("B2 output NodeId does not exist");
-        }
-    }
-    for (std::size_t i = 0; i < result.rule_hits.size(); ++i) {
-        const RuleHit& hit = result.rule_hits[i];
+    for (const RuleHit& hit : result.rule_hits) {
         if (hit.outcome != RuleOutcome::Matched || hit.rule.empty() ||
             hit.reason_code.empty()) {
             return fail("P1 rule hit is not a structured Matched hit");
-        }
-        if (hit.input != result.coverage_items[i].item) {
-            return fail("rule hit input does not match coverage item");
         }
     }
     return true;
@@ -338,11 +304,9 @@ bool check_pass_adapter(const char* label, const FunctionAnalysis& analysis,
         ++g_failures;
         return false;
     }
-    if (run.executions.front().report.coverage_items !=
-            extraction.coverage_items ||
-        run.executions.front().report.rule_hits != extraction.rule_hits) {
+    if (run.executions.front().report.rule_hits != extraction.rule_hits) {
         std::fprintf(stderr,
-                     "%s: P1 pass coverage/rule_hits differ from extraction\n",
+                     "%s: P1 pass rule_hits differ from extraction\n",
                      label);
         ++g_failures;
         return false;
@@ -369,26 +333,6 @@ void check_manifest() {
     CHECK(manifest.kind == age::engine::codegen::PassKind::Transform);
     CHECK(manifest.iteration.kind ==
           age::engine::codegen::IterationKind::Once);
-    CHECK(manifest.barrier == BarrierId::B2_MachineToAction);
-    CHECK(manifest.coverage.barrier == BarrierId::B2_MachineToAction);
-    CHECK(manifest.coverage.input_domains.size() == 1);
-    CHECK(manifest.coverage.input_domains.size() == 1 &&
-          manifest.coverage.input_domains[0] ==
-              age::engine::codegen::InputDomainId::
-                  B2_FunctionMachineInstructions);
-    CHECK(manifest.coverage.obligations.size() == 1);
-    CHECK(manifest.coverage.obligations.size() == 1 &&
-          manifest.coverage.obligations[0].domain ==
-              age::engine::codegen::InputDomainId::
-                  B2_FunctionMachineInstructions &&
-          manifest.coverage.obligations[0].kinds.size() == 1 &&
-          manifest.coverage.obligations[0].kinds[0] ==
-              ItemKind::MachineInstruction);
-    CHECK(manifest.coverage.drop_policy ==
-          age::engine::codegen::DropPolicy::NoDrop);
-    CHECK(manifest.coverage.allowed_drop_reasons.empty());
-    CHECK(manifest.coverage.allowed_gap_reasons.empty());
-    CHECK(manifest.coverage.terminal_legal.empty());
     CHECK(manifest.reads_ir.size() == 1 &&
           manifest.reads_ir[0] == age::engine::codegen::IrKind::Machine);
     CHECK(manifest.writes_ir.size() == 1 &&
@@ -1072,7 +1016,6 @@ void test_determinism_and_no_ea_special_case() {
         return;
     }
     CHECK(first.program == second.program);
-    CHECK(first.coverage_items == second.coverage_items);
     CHECK(first.rule_hits == second.rule_hits);
 
     const P1ExtractionResult other = extract_actions_m1a(b);
@@ -1477,8 +1420,8 @@ void test_failure_atomicity_and_validation() {
                                     const char* label) {
         const P1ExtractionResult result = extract_actions_m1a(bad);
         if (result.ok || result.changed || !result.program.blocks.empty() ||
-            !result.program.nodes.empty() || !result.coverage_items.empty() ||
-            !result.rule_hits.empty() || result.diagnostics.empty()) {
+            !result.program.nodes.empty() || !result.rule_hits.empty() ||
+            result.diagnostics.empty()) {
             std::fprintf(stderr,
                          "%s: expected failed extraction without a partial "
                          "program\n",
@@ -1568,7 +1511,7 @@ void test_p1_alignment_negatives() {
         const bool rejected =
             !result.ok && !result.changed && result.program.blocks.empty() &&
             result.program.nodes.empty() &&
-            result.coverage_items.empty() && result.rule_hits.empty() &&
+            result.rule_hits.empty() &&
             !result.diagnostics.empty() &&
             result.diagnostics.front().code == "p1.input_invariant" &&
             result.diagnostics.front().form == "p1_input";

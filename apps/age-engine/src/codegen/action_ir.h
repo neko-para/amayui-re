@@ -60,11 +60,6 @@ enum class ActionKind : u8 {
     // Reserved slot for M1b P4. M1a never produces/validates it and the
     // terminal set keeps it outside legal_actions.
     AbiCall,
-    // M4 test-only additive Composite kind (M1b/v2 only; P1 never emits it).
-    // It represents a 32-bit register zeroing with no flags/memory/call
-    // effects. P2 produces it; P6 v3 selects Direct; P7 lowers it through the
-    // single shared zeroing emit helper.
-    ZeroReg,
 };
 
 enum class OpaqueReason : u16 {
@@ -154,25 +149,11 @@ struct EffectSet {
     friend bool operator==(const EffectSet&, const EffectSet&) = default;
 };
 
-struct DataRef {
-    DataId id;
-    Revision revision = 0;
-    friend bool operator==(const DataRef&, const DataRef&) = default;
-};
-
-struct ImportDecisionRef {
-    ImportDecisionId id;
-    Revision revision = 0;
-    friend bool operator==(const ImportDecisionRef&, const ImportDecisionRef&) = default;
-};
-
 enum class ValueKind : u8 {
     GuestGpr,
     Immediate,
     Flags,
     Memory,
-    DataRef,
-    ImportDecisionRef,
 };
 
 struct ValueRef {
@@ -183,12 +164,10 @@ struct ValueRef {
     u32 imm = 0;
     FlagsMask flags = 0;
     MemoryRef mem;
-    DataRef data;
-    ImportDecisionRef import;
     friend bool operator==(const ValueRef&, const ValueRef&) = default;
 };
 
-// M1a P1 leaves this empty; P3/P4/P6/M6 will fill it.
+// M1a P1 leaves this empty; P3/P4/P6 will fill it.
 struct Requirement {
     enum class Kind : u8 {
         Helper,
@@ -196,8 +175,6 @@ struct Requirement {
         EhEmitPlan,
         TargetAbi,
         HostRoute,
-        ModuleData,
-        ImportDecision,
         AddressStorage,
     };
     Kind kind = Kind::Helper;
@@ -249,13 +226,6 @@ struct IntOpPayload {
     bool has_source = false;
     ValueRef source;
     friend bool operator==(const IntOpPayload&, const IntOpPayload&) = default;
-};
-
-// M4 additive Composite payload: 32-bit GPR zeroing (width 32 only).
-struct ZeroRegPayload {
-    Gpr32 dst = Gpr32::Eax;
-    u8 width_bits = 32;
-    friend bool operator==(const ZeroRegPayload&, const ZeroRegPayload&) = default;
 };
 
 struct ComparePayload {
@@ -390,14 +360,8 @@ struct ActionNode {
     std::vector<ValueRef> outputs;
     EffectSet effects;
     std::vector<Requirement> requirements;  // empty in M1a
-    // M4 additive Composite provenance (shape only; validator checks presence,
-    // the audit evidence is B3 coverage/rule hits/tests, not these fields).
-    // origin_nodes lists the consumed/retired input NodeIds; effect_proof is
-    // the owner proof for changed/removed effects.
-    std::vector<NodeId> origin_nodes;
-    std::optional<EffectProof> effect_proof;
     std::variant<AssignPayload, LoadPayload, StorePayload, IntOpPayload,
-                 ZeroRegPayload, ComparePayload, AddressOfPayload, BranchPayload,
+                 ComparePayload, AddressOfPayload, BranchPayload,
                  JumpPayload, ReturnPayload, CallSitePayload, AbiCallPayload,
                  OpaquePayload, FrameStructurePayload, CalleeSavedPayload,
                  CallArgPushPayload, CallCleanupPayload, NopPayload>
@@ -452,11 +416,9 @@ bool action_sources_unique(const ActionProgram& program,
 const char* action_kind_name(ActionKind kind) noexcept;
 const char* opaque_reason_name(OpaqueReason reason) noexcept;
 
-// M4 test-only shared Action-level zeroing predicate: XOR/SUB same non-frame
-// 32-bit GPR. It is the single Action predicate used by P2 ZeroIdiom and by
-// P7's existing IntOp zeroing branch (the F1 machine-level
+// Shared Action-level zeroing predicate: XOR/SUB same non-frame 32-bit GPR.
+// Used by P7's IntOp zeroing branch (the F1 machine-level
 // detail::is_zeroing_idiom matches the same set).
 bool is_zeroing_intop_payload(const IntOpPayload& payload) noexcept;
-bool is_zeroing_intop(const ActionNode& node) noexcept;
 
 }  // namespace age::engine::codegen::action

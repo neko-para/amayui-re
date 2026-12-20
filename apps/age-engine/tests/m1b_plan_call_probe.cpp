@@ -5,15 +5,15 @@
 // aggregate count/EA pins. Covers:
 //   - ActionIrVersion M1a/M1b dispatch and AbiCall payload validation;
 //   - P4 CallResolution over Gpr/Imm32/Reg sources + cleanup, AbiCall payload,
-//     removed claimed arg/cleanup with sparse NodeIds, B4_CallActions Full;
+//     removed claimed arg/cleanup with sparse NodeIds;
 //   - P4 preserved non-Direct CallSite / unclaimed body push+AddEsp (not
 //     dropped) and call-plan failure with no commit;
 //   - P3 PlanBinding FrameStructure ExplicitDrop, plan validation, extra plan
-//     ignored, plan-bound Preserved, B4_PlanBoundActions Full, sparse NodeIds;
+//     ignored, plan-bound Preserved, sparse NodeIds;
 //   - P4 -> P3 -> A1 on an M1b AbiCall action;
 //   - P5 EffectValidation success/failure + PlanBundle-bound calls;
-//   - B3/B6/B7 machine-visible NotApplicable/NotEnumerated status;
-//   - shared support-failure per-EA enumeration equals the old first failure.
+//   - shared support-failure per-EA enumeration equals the old first failure;
+//   - M1a/M1b terminal sets and the P6/P7 manifests/boundaries.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -42,7 +42,6 @@
 #include "codegen/action_lowering_binding.h"
 #include "codegen/action_lowering_inputs.h"
 #include "codegen/action_plan_binding.h"
-#include "codegen/barrier_ledger.h"
 #include "codegen/function_validation.h"
 #include "codegen/helper_catalog.h"
 #include "codegen/ir.h"
@@ -76,20 +75,13 @@ using age::engine::abi::RegSet;
 using age::engine::abi::RetKind;
 using age::engine::codegen::CallArgSource;
 using age::engine::codegen::CallEmitPlan;
-using age::engine::codegen::CoverageDisposition;
-using age::engine::codegen::CoverageItem;
-using age::engine::codegen::DropDecision;
-using age::engine::codegen::DropReason;
 using age::engine::codegen::EmitterSupportFailure;
 using age::engine::codegen::EmitterSupportFailureKind;
 using age::engine::codegen::FunctionAnalysis;
 using age::engine::codegen::FunctionValidationInputs;
 using age::engine::codegen::GenerationValidationInputs;
-using age::engine::codegen::InputDomainId;
 using age::engine::codegen::InputKind;
 using age::engine::codegen::IrKind;
-using age::engine::codegen::ItemId;
-using age::engine::codegen::ItemKind;
 using age::engine::codegen::PassExecution;
 using age::engine::codegen::PassManager;
 using age::engine::codegen::PassManagerResult;
@@ -106,11 +98,6 @@ using age::engine::codegen::P4CallResolutionPass;
 using age::engine::codegen::P5EffectValidationPass;
 using age::engine::codegen::PolicyId;
 using age::engine::codegen::PolicySnapshot;
-using age::engine::codegen::BarrierDomainMode;
-using age::engine::codegen::BarrierLedger;
-using age::engine::codegen::BarrierId;
-using age::engine::codegen::BarrierStatus;
-using age::engine::codegen::BarrierSummary;
 using age::engine::codegen::kFlagCf;
 using age::engine::codegen::kFlagOf;
 using age::engine::codegen::kFlagSf;
@@ -419,7 +406,7 @@ PlanBundle caller_bundle() {
     return bundle;
 }
 
-void test_p4_all_sources_cleanup_and_b4_full() {
+void test_p4_all_sources_cleanup() {
     const guest_ea fn = 0x70001000u;
     FunctionAnalysis analysis;
     if (!analyze_bytes(kCaller, fn, &analysis)) {
@@ -483,26 +470,6 @@ void test_p4_all_sources_cleanup_and_b4_full() {
     ActionProgramValidation validation;
     CHECK(validate_action_program(*run.action, &validation));
 
-    // H4: B4_CallActions domain came from the pass-input Action, so the
-    // deleted arg/cleanup items are still covered (4 input items).
-    const BarrierSummary b4 =
-        manager.ledger().summary(BarrierId::B4_CallSiteAndPlan);
-    CHECK(b4.status == BarrierStatus::Computed);
-    CHECK(b4.domain_mode == BarrierDomainMode::Full);
-    CHECK(b4.input_items == 4);
-    CHECK(b4.transformed == 4);
-    CHECK(b4.explicit_drops == 0);
-    CHECK(b4.known_gaps == 0);
-    CHECK(b4.unaccounted == 0);
-    CHECK(b4.covered == 4);
-    const auto& entries = manager.ledger().entries(BarrierId::B4_CallSiteAndPlan);
-    CHECK(entries.size() == 4);
-    for (const auto& entry : entries) {
-        CHECK(entry.disposition == CoverageDisposition::Transformed);
-        CHECK(entry.outputs.size() == 1);
-        CHECK(entry.outputs.front() == abi->id);
-    }
-    CHECK(manager.ledger().entries(BarrierId::B5_ActionToOutput).empty());
 }
 
 void test_p4_imm32_and_reg_sources() {
@@ -597,11 +564,8 @@ void test_p4_imm32_and_reg_sources() {
             CHECK(payload.args[0].gpr == Gpr32::Ecx);
             CHECK(payload.args[0].push_ea == 0);
         }
-        // B4_CallActions domain has only the CallSite (no arg/cleanup nodes).
-        const BarrierSummary b4 =
-            manager.ledger().summary(BarrierId::B4_CallSiteAndPlan);
-        CHECK(b4.input_items == 1);
-        CHECK(b4.transformed == 1);
+        // The Reg-plan call resolved with no arg/cleanup nodes left behind.
+        CHECK(node_at(*run.action, fn + 3) == abi);
     }
 }
 
@@ -636,14 +600,6 @@ void test_p4_preserved_non_direct_and_unclaimed() {
         const ActionNode* site = node_at(*run.action, fn + 3);
         CHECK(site != nullptr && site->kind == ActionKind::CallSite);
         CHECK(run.action->version == ActionIrVersion::M1a);
-        const auto& entries =
-            manager.ledger().entries(BarrierId::B4_CallSiteAndPlan);
-        CHECK(entries.size() == 1);
-        if (entries.size() == 1) {
-            CHECK(entries[0].disposition == CoverageDisposition::Preserved);
-            CHECK(entries[0].forward_to ==
-                  BarrierId::B5_ActionToOutput);
-        }
     }
     // Unclaimed body push + unclaimed add esp: preserved, never dropped (H1).
     {
@@ -679,18 +635,6 @@ void test_p4_preserved_non_direct_and_unclaimed() {
         }
         CHECK(saw_push);
         CHECK(saw_cleanup);
-        const BarrierSummary b4 =
-            manager.ledger().summary(BarrierId::B4_CallSiteAndPlan);
-        CHECK(b4.input_items == 2);
-        CHECK(b4.preserved == 2);
-        CHECK(b4.explicit_drops == 0);
-        CHECK(b4.unaccounted == 0);
-        const auto& entries =
-            manager.ledger().entries(BarrierId::B4_CallSiteAndPlan);
-        for (const auto& entry : entries) {
-            CHECK(entry.disposition == CoverageDisposition::Preserved);
-            CHECK(entry.forward_to == BarrierId::B5_ActionToOutput);
-        }
     }
 }
 
@@ -736,12 +680,9 @@ void test_p4_failure_atomic() {
         }
     }
     CHECK(saw_call);
-    CHECK(manager.ledger()
-              .entries(BarrierId::B4_CallSiteAndPlan)
-              .empty());
 }
 
-void test_p3_frame_structure_drop_and_b4_full() {
+void test_p3_frame_structure_drop() {
     const guest_ea fn = 0x70008000u;
     FunctionAnalysis analysis;
     if (!analyze_bytes(kSimple, fn, &analysis)) {
@@ -774,27 +715,6 @@ void test_p3_frame_structure_drop_and_b4_full() {
     }
     ActionProgramValidation validation;
     CHECK(validate_action_program(*run.action, &validation));
-    const BarrierSummary b4 =
-        manager.ledger().summary(BarrierId::B4_CallSiteAndPlan);
-    CHECK(b4.status == BarrierStatus::Computed);
-    CHECK(b4.domain_mode == BarrierDomainMode::Full);
-    CHECK(b4.input_items == 3);
-    CHECK(b4.explicit_drops == 3);
-    CHECK(b4.transformed == 0);
-    CHECK(b4.preserved == 0);
-    CHECK(b4.unaccounted == 0);
-    CHECK(b4.covered == 3);
-    const auto& entries =
-        manager.ledger().entries(BarrierId::B4_CallSiteAndPlan);
-    CHECK(entries.size() == 3);
-    for (const auto& entry : entries) {
-        CHECK(entry.disposition == CoverageDisposition::ExplicitDrop);
-        CHECK(entry.drop.has_value());
-        if (entry.drop.has_value()) {
-            CHECK(entry.drop->key.reason ==
-                  DropReason::AbiStructuralAbsorbedIntoFramePlan);
-        }
-    }
 }
 
 void test_p3_plan_validation_and_extra_plan_ignored() {
@@ -826,12 +746,8 @@ void test_p3_plan_validation_and_extra_plan_ignored() {
                       std::optional<std::string>(kPassP3PlanBinding));
             }
         }
-        CHECK(manager.ledger()
-                  .entries(BarrierId::B4_CallSiteAndPlan)
-                  .empty());
     }
-    // Present FramePlan: LEA AddressOf is Preserved to B5, frame structures
-    // dropped, B4_PlanBoundActions Full.
+    // Present FramePlan: LEA AddressOf is Preserved, frame structures dropped.
     {
         const guest_ea fn = 0x7000B000u;
         FunctionAnalysis analysis;
@@ -867,22 +783,6 @@ void test_p3_plan_validation_and_extra_plan_ignored() {
         for (const ActionNode& node : run.action->nodes) {
             CHECK(node.kind != ActionKind::FrameStructure);
         }
-        const BarrierSummary b4 =
-            manager.ledger().summary(BarrierId::B4_CallSiteAndPlan);
-        CHECK(b4.input_items == 4);
-        CHECK(b4.explicit_drops == 3);
-        CHECK(b4.preserved == 1);
-        CHECK(b4.unaccounted == 0);
-        const auto& entries =
-            manager.ledger().entries(BarrierId::B4_CallSiteAndPlan);
-        bool saw_preserved = false;
-        for (const auto& entry : entries) {
-            if (entry.disposition == CoverageDisposition::Preserved) {
-                saw_preserved = true;
-                CHECK(entry.forward_to == BarrierId::B5_ActionToOutput);
-            }
-        }
-        CHECK(saw_preserved);
     }
     // Extra frame/EH plans for a function that does not require them are
     // ignored (wrong identity / incomplete plan never fails P3).
@@ -996,15 +896,6 @@ void test_p4_then_p3_then_a1() {
     CHECK(run.action->version == ActionIrVersion::M1b);
     const ActionNode* abi = node_at(*run.action, fn + 0x0B);
     CHECK(abi != nullptr && abi->kind == ActionKind::AbiCall);
-    const BarrierSummary b4 =
-        manager.ledger().summary(BarrierId::B4_CallSiteAndPlan);
-    CHECK(b4.input_items == 7);
-    CHECK(b4.transformed == 4);
-    CHECK(b4.explicit_drops == 3);
-    CHECK(b4.preserved == 0);
-    CHECK(b4.unaccounted == 0);
-    CHECK(b4.covered == 7);
-    CHECK(manager.ledger().entries(BarrierId::B5_ActionToOutput).empty());
     CHECK(manager.analyses().size() == 4);
     // A1 published ActionEffectFacts for the M1b AbiCall with the control
     // effect consistent with CallSite.
@@ -1030,101 +921,11 @@ void test_p4_then_p3_then_a1() {
         bool saw_control = false;
         for (const auto& node : facts->nodes) {
             if (node.node == abi->id) {
-                saw_control = node.has_control_effect && node.barrier;
+                saw_control = node.has_control_effect;
             }
         }
         CHECK(saw_control);
     }
-}
-
-void test_h4_snapshot_negative() {
-    // A synthetic B4_PlanBoundActions pass that removes the FrameStructure
-    // nodes from the Action but reports no coverage items: the manager still
-    // enumerates the pass-input items and fails with manager-computed
-    // Unaccounted (PlanMissing), not by consulting the post-commit Action.
-    class SnapshotRemovalPass final : public age::engine::codegen::Pass {
-    public:
-        PassManifest manifest() const override {
-            PassManifest manifest;
-            manifest.id = "T.SnapshotRemoval";
-            manifest.owner = age::engine::codegen::Owner::Module03;
-            manifest.kind = age::engine::codegen::PassKind::Transform;
-            manifest.barrier = BarrierId::B4_CallSiteAndPlan;
-            manifest.coverage.barrier = BarrierId::B4_CallSiteAndPlan;
-            manifest.coverage.input_domains = {
-                InputDomainId::B4_PlanBoundActions};
-            age::engine::codegen::CoverageObligation obligation;
-            obligation.domain = InputDomainId::B4_PlanBoundActions;
-            obligation.kinds = {ItemKind::ActionNode};
-            manifest.coverage.obligations = {obligation};
-            manifest.coverage.drop_policy =
-                age::engine::codegen::DropPolicy::NoDrop;
-            manifest.reads_ir = {age::engine::codegen::IrKind::Machine,
-                                 age::engine::codegen::IrKind::Action};
-            manifest.writes_ir = {age::engine::codegen::IrKind::Action};
-            return manifest;
-        }
-        PassResult run(const PassView& view) override {
-            PassResult result;
-            const ActionProgram* action = view.action();
-            if (action == nullptr) {
-                result.ok = false;
-                return result;
-            }
-            ActionProgram next = *action;
-            next.nodes.erase(
-                std::remove_if(next.nodes.begin(), next.nodes.end(),
-                               [](const ActionNode& node) {
-                                   return node.kind ==
-                                          ActionKind::FrameStructure;
-                               }),
-                next.nodes.end());
-            for (auto& block : next.blocks) {
-                block.nodes.erase(
-                    std::remove_if(block.nodes.begin(), block.nodes.end(),
-                                   [&](NodeId id) {
-                                       return action_node_by_id(next, id) ==
-                                              nullptr;
-                                   }),
-                    block.nodes.end());
-            }
-            result.ok = true;
-            result.changed = true;
-            result.next_action = std::move(next);
-            return result;
-        }
-    };
-
-    const guest_ea fn = 0x7000E000u;
-    FunctionAnalysis analysis;
-    if (!analyze_bytes(kSimple, fn, &analysis)) {
-        return;
-    }
-    PlanBundle bundle;
-    PipelineInputs inputs = base_inputs(
-        analysis, plans_for(fn, std::make_shared<const PlanBundle>(bundle)));
-    PassManager manager(std::move(inputs));
-    manager.add_pass(
-        std::make_unique<age::engine::codegen::P1MachineToActionPass>());
-    manager.add_pass(std::make_unique<SnapshotRemovalPass>());
-    const PassManagerResult run = manager.run();
-    CHECK(!run.ok);
-    CHECK(contains_diag(run.diagnostics, "pm.coverage_missing"));
-    CHECK(run.executions.size() == 2);
-    if (run.executions.size() == 2) {
-        int unaccounted = 0;
-        for (const CoverageItem& item : run.executions[1].report.coverage_items) {
-            if (item.disposition == CoverageDisposition::Unaccounted) {
-                ++unaccounted;
-                CHECK(item.reason ==
-                      age::engine::codegen::UnaccountedReason::PassFailed);
-            }
-        }
-        CHECK(unaccounted == 3);
-    }
-    CHECK(manager.ledger()
-              .entries(BarrierId::B4_CallSiteAndPlan)
-              .empty());
 }
 
 bool insert_entry(FunctionTable& table, guest_ea ea, std::size_t length,
@@ -1175,7 +976,7 @@ void test_p5_effect_validation() {
     const RegSet eax = RegSet::of(Reg::EAX);
     // Success: P1 -> A1 -> P5. P5 still reads no Action IR, but it consumes
     // A1's ActionAvailability; the PlanBundle is empty and validation is merged
-    // from entry+driver. P5 itself publishes no coverage items.
+    // from entry+driver.
     {
         const guest_ea fn = 0x70010000u;
         FunctionAnalysis analysis;
@@ -1217,7 +1018,6 @@ void test_p5_effect_validation() {
             CHECK(run.executions[1].committed);
             CHECK(run.executions[2].pass == kPassP5EffectValidation);
             CHECK(run.executions[2].committed);
-            CHECK(run.executions[2].report.coverage_items.empty());
         }
     }
     // Failure: entry ABI writes disagree with canonical exit_writes -> old
@@ -1357,52 +1157,6 @@ void test_p5_effect_validation() {
     }
 }
 
-void test_b3_b6_b7_not_applicable_status() {
-    BarrierLedger ledger;
-    std::vector<age::engine::codegen::PassDiagnostic> diagnostics;
-    CHECK(ledger.mark_barrier_not_applicable(
-        BarrierId::B3_PrimitiveToComposite, "no P2/Composite pass in M1b",
-        &diagnostics));
-    CHECK(ledger.mark_barrier_not_applicable(
-        BarrierId::B7_ModuleData, "product ModuleProgram is empty",
-        &diagnostics));
-    // M3a-1 (M1/M15): B6 is no longer an unconditional NotApplicable barrier;
-    // it has an implemented writer/domain and cannot be marked NotApplicable.
-    CHECK(!ledger.mark_barrier_not_applicable(
-        BarrierId::B6_OutputToText, "P7/P8 has no per-node text drop path",
-        &diagnostics));
-    for (const BarrierId barrier :
-         {BarrierId::B3_PrimitiveToComposite,
-          BarrierId::B7_ModuleData}) {
-        const BarrierSummary summary = ledger.summary(barrier);
-        CHECK(summary.status == BarrierStatus::NotApplicable);
-        CHECK(summary.domain_mode == BarrierDomainMode::NotEnumerated);
-        CHECK(summary.input_items == 0);
-        CHECK(summary.covered == 0);
-        CHECK(summary.accounted == 0);
-        CHECK(summary.not_applicable_reason.has_value());
-        CHECK(ledger.not_applicable_reason(barrier).has_value());
-        CHECK(ledger.entries(barrier).empty());
-    }
-    // Unmarked barriers stay NotReached (never silently NotApplicable).
-    CHECK(ledger.summary(BarrierId::B5_ActionToOutput).status ==
-          BarrierStatus::NotReached);
-    CHECK(ledger.summary(BarrierId::B6_OutputToText).status ==
-          BarrierStatus::NotReached);
-    // Empty reason / duplicate / used barrier fail.
-    CHECK(!ledger.mark_barrier_not_applicable(BarrierId::B2_MachineToAction,
-                                              "", &diagnostics));
-    CHECK(!ledger.mark_barrier_not_applicable(
-        BarrierId::B3_PrimitiveToComposite, "again", &diagnostics));
-    age::engine::codegen::InputDomain b2;
-    b2.barrier = BarrierId::B2_MachineToAction;
-    b2.id = InputDomainId::B2_FunctionMachineInstructions;
-    b2.mode = BarrierDomainMode::Full;
-    CHECK(ledger.declare_domain(b2, &diagnostics));
-    CHECK(!ledger.mark_barrier_not_applicable(BarrierId::B2_MachineToAction,
-                                              "used", &diagnostics));
-}
-
 void test_support_failure_enumeration() {
     const guest_ea fn = 0x70014000u;
     FunctionAnalysis analysis;
@@ -1453,8 +1207,6 @@ void test_p4_shared_reference_protection() {
             manifest.id = "T.CommitSyntheticAction";
             manifest.owner = age::engine::codegen::Owner::Module03;
             manifest.kind = age::engine::codegen::PassKind::Transform;
-            manifest.barrier = BarrierId::None;
-            manifest.coverage.barrier = BarrierId::None;
             manifest.reads_ir = {age::engine::codegen::IrKind::Machine};
             manifest.writes_ir = {age::engine::codegen::IrKind::Action};
             return manifest;
@@ -1575,12 +1327,6 @@ void test_p4_shared_reference_protection() {
     CHECK(still_site != nullptr && still_site->kind == ActionKind::CallSite);
     const ActionNode* shared_arg = node_at(*run.action, push_ea);
     CHECK(shared_arg != nullptr && shared_arg->kind == ActionKind::CallArgPush);
-    const BarrierSummary b4 =
-        manager.ledger().summary(BarrierId::B4_CallSiteAndPlan);
-    CHECK(b4.input_items == 3);
-    CHECK(b4.transformed == 1);
-    CHECK(b4.preserved == 2);
-    CHECK(b4.unaccounted == 0);
 }
 
 void test_m1b_terminal_set() {
@@ -1606,25 +1352,12 @@ void test_m1b_terminal_set() {
 }
 
 void test_p6_manifest_and_boundary() {
-    // M1b-1b P6 boundary: the manifest names B5 Full / terminal set v2 / only
-    // Nop drop / ActionEffectFacts -> ActionLoweringPlan, and AnalysisId=5 is
-    // now a typed publishable analysis (P6 publishes it; P7 consumes later).
+    // M1b-1b P6 boundary: the manifest maps ActionEffectFacts ->
+    // ActionLoweringPlan and AnalysisId=5 is a typed publishable analysis
+    // (P6 publishes it; P7 consumes later).
     const PassManifest manifest = p6_helper_selection_manifest();
     CHECK(manifest.id == "P6.HelperSelection");
     CHECK(manifest.kind == age::engine::codegen::PassKind::Validate);
-    CHECK(manifest.barrier == BarrierId::B5_ActionToOutput);
-    CHECK(manifest.coverage.input_domains ==
-          std::vector<InputDomainId>{InputDomainId::B5_LowerableActions});
-    CHECK(manifest.coverage.allowed_drop_reasons ==
-          std::vector<DropReason>{DropReason::Nop});
-    CHECK(manifest.coverage.allowed_gap_reasons ==
-          std::vector<age::engine::codegen::GapReason>{
-              age::engine::codegen::GapReason::ActionLoweringNotImplemented});
-    CHECK(manifest.coverage.terminal_set_version.has_value());
-    if (manifest.coverage.terminal_set_version.has_value()) {
-        CHECK(*manifest.coverage.terminal_set_version ==
-              age::engine::codegen::kM1bTerminalSetVersion);
-    }
     CHECK(manifest.reads_analysis ==
           std::vector<AnalysisId>{AnalysisId::ActionEffectFacts});
     CHECK(manifest.produces_analysis ==
@@ -1654,7 +1387,7 @@ void test_p6_manifest_and_boundary() {
                             "pipeline.reads_analysis_unavailable"));
     }
     // P1 -> P3 -> A1 -> P6 on a simple synthetic function runs through the real
-    // manager, commits B5 coverage and publishes the ActionLoweringPlan.
+    // manager and publishes the ActionLoweringPlan under AnalysisId=5.
     {
         const guest_ea fn = 0x70019000u;
         FunctionAnalysis analysis;
@@ -1676,12 +1409,26 @@ void test_p6_manifest_and_boundary() {
         const PassManagerResult run = manager.run();
         CHECK(run.ok);
         CHECK(run.output == nullptr);
-        CHECK(manager.ledger()
-                  .summary(BarrierId::B5_ActionToOutput)
-                  .unaccounted == 0);
-        CHECK(manager.ledger()
-                  .summary(BarrierId::B5_ActionToOutput)
-                  .preserved > 0);
+        CHECK(run.action != nullptr);
+        const AnalysisIdentity plan_identity{
+            AnalysisId::ActionLoweringPlan,
+            UnitId{UnitKind::Function, 0, fn}};
+        CacheStamp plan_stamp;
+        CHECK(manager.analyses().find_entry_stamp(plan_identity, &plan_stamp));
+        const std::shared_ptr<const age::engine::codegen::ActionLoweringPlan>
+            plan = manager.analyses()
+                       .get<age::engine::codegen::ActionLoweringPlan>(
+                           plan_identity, plan_stamp);
+        CHECK(plan != nullptr);
+        if (plan != nullptr) {
+            CHECK(!plan->support_failure.has_value());
+            CHECK(plan->terminal_set_version ==
+                  age::engine::codegen::kM1bTerminalSetVersion);
+            CHECK(!plan->decisions.empty());
+            if (run.action != nullptr) {
+                CHECK(plan->action_revision == run.action->revision);
+            }
+        }
         // A1's four analyses plus P6's ActionLoweringPlan.
         CHECK(manager.analyses().size() == 5);
     }
@@ -1692,7 +1439,6 @@ void test_p7_manifest_and_boundary() {
     CHECK(manifest.id == kPassP7CppLowering);
     CHECK(manifest.id == "P7.CppLowering");
     CHECK(manifest.kind == age::engine::codegen::PassKind::Lower);
-    CHECK(manifest.barrier == BarrierId::None);
     CHECK(manifest.reads_ir == std::vector<IrKind>{IrKind::Action});
     CHECK(manifest.writes_ir.empty());
     CHECK((manifest.reads_analysis ==
@@ -1787,16 +1533,14 @@ void test_p7_manifest_and_boundary() {
 
 int main() {
     test_action_ir_m1b_version_and_abicall();
-    test_p4_all_sources_cleanup_and_b4_full();
+    test_p4_all_sources_cleanup();
     test_p4_imm32_and_reg_sources();
     test_p4_preserved_non_direct_and_unclaimed();
     test_p4_failure_atomic();
-    test_p3_frame_structure_drop_and_b4_full();
+    test_p3_frame_structure_drop();
     test_p3_plan_validation_and_extra_plan_ignored();
     test_p4_then_p3_then_a1();
-    test_h4_snapshot_negative();
     test_p5_effect_validation();
-    test_b3_b6_b7_not_applicable_status();
     test_support_failure_enumeration();
     test_p4_shared_reference_protection();
     test_m1b_terminal_set();

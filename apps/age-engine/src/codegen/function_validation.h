@@ -73,7 +73,7 @@ enum class EmitterSupportFailureKind : u8 {
     StructuralForm,
     // Indirect call target form (register/memory). Same old support predicate
     // and diagnostic text as StructuralForm; only the classification differs
-    // so P6 can map it to M6/route (L-7).
+    // so P6 can map it to the route slice (L-7).
     IndirectCall,
     Lea,
     Fs0,

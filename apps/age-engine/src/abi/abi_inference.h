@@ -251,7 +251,7 @@ AbiEvidence abi_evidence_from_facts(const codegen::AbiFacts& facts);
     const codegen::AbiFacts& facts, guest_ea function_ea, EcxRole ecx_role,
     GuestAbi* out, Diagnostic* diagnostic);
 
-// Policy entry shared by product binding and coverage measurement. With
+// Policy entry shared by product binding and probes. With
 // EcxRolePolicy::AutoFromFacts the role is chosen per function by
 // select_ecx_role_from_facts; a facts_ecx_role failure leaves *out untouched.
 // With EcxRolePolicy::Fixed, `fixed_role` is used unchanged.

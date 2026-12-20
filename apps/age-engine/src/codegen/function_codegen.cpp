@@ -26,7 +26,6 @@
 #include "codegen/action_lowering_binding.h"
 #include "codegen/action_lowering_inputs.h"
 #include "codegen/action_plan_binding.h"
-#include "codegen/barrier_ledger.h"
 #include "codegen/diagnostic_util.h"
 #include "codegen/function_identity.h"
 #include "codegen/generation_entry.h"
@@ -111,23 +110,16 @@ Diagnostic map_pass_diagnostic(const PassDiagnostic& failure,
 
 }  // namespace
 
-bool run_generation_core(const FunctionEntry& entry,
-                         const FunctionAnalysis& analysis,
-                         const GenerateInputs& inputs, LeafCodegenResult* out,
-                         Diagnostic* diagnostic,
-                         GenerationObservation* observation) {
-    if (observation != nullptr) {
-        *observation = GenerationObservation{};
-    }
+bool generate_function(const FunctionEntry& entry,
+                       const FunctionAnalysis& analysis,
+                       const GenerateInputs& inputs, LeafCodegenResult* out,
+                       Diagnostic* diagnostic) {
     // 1. Entry checks shared with the old generate_function (out null -> ABI
     // identity/lowering -> caller ABI -> identity/window).
     HostSignature host_signature;
     if (!check_generation_entry(entry, analysis, out, &host_signature,
                                 diagnostic)) {
         return false;
-    }
-    if (observation != nullptr) {
-        observation->entry_ok = true;
     }
 
     // 2. Immutable per-call driver inputs (one synchronous run; no cache).
@@ -214,29 +206,9 @@ bool run_generation_core(const FunctionEntry& entry,
                                          binding.get(), &binding_error)) {
         return fail_internal(entry, diagnostic);
     }
-    if (observation != nullptr) {
-        observation->binding_ok = true;
-    }
 
-    // M3a-2a: carry the driver's additive fallback policy read-only into the
-    // Policy snapshot. A non-default fallback policy's revision becomes the
-    // Policy snapshot revision (so the existing Policy dependency/P6 stamp
-    // changes); the default empty PolicySnapshot{} stays byte-for-byte the old
-    // one (revision 0). P6 validates/matches the rules; P7 keeps its existing
-    // view.policy() read and never reads the fallback rules.
-    PolicySnapshot policy_snapshot;
-    policy_snapshot.fallback_policy = inputs.fallback_policy;
-    if (!is_default_generation_fallback_policy(inputs.fallback_policy)) {
-        // The non-default fallback policy drives both the snapshot id and
-        // revision; the existing Policy dependency/P6 stamp carries both.
-        // (No new PolicyId values are introduced in M3a-2a.)
-        if (inputs.fallback_policy.id != PolicyId::None) {
-            policy_snapshot.id = inputs.fallback_policy.id;
-        }
-        policy_snapshot.revision = inputs.fallback_policy.revision;
-    }
     auto policy =
-        std::make_shared<const PolicySnapshot>(std::move(policy_snapshot));
+        std::make_shared<const PolicySnapshot>(PolicySnapshot{});
     auto helpers = std::make_shared<const HelperCatalog>(
         make_m1a_helper_catalog());
     auto terminal = std::make_shared<const P7TerminalSet>(
@@ -244,7 +216,6 @@ bool run_generation_core(const FunctionEntry& entry,
 
     // 3. One per-call manager: P1 -> P4 -> P3 -> A1 -> P5 -> P6 -> P7 (M2
     // D-M2-1: P5 consumes A1's ActionAvailability).
-    BarrierLedger ledger;
     PipelineInputs pipeline;
     pipeline.machine = share_analysis(analysis);
     pipeline.machine_revision = 0;
@@ -254,7 +225,6 @@ bool run_generation_core(const FunctionEntry& entry,
     pipeline.terminal_set = terminal;
     pipeline.validation = validation;
     pipeline.binding = binding;
-    pipeline.ledger = &ledger;
     pipeline.initial_revision = 0;
 
     PassManager manager(std::move(pipeline));
@@ -266,31 +236,6 @@ bool run_generation_core(const FunctionEntry& entry,
     manager.add_pass(std::make_unique<P6HelperSelectionPass>());
     manager.add_pass(std::make_unique<P7CppLoweringPass>());
     PassManagerResult run = manager.run();
-    if (observation != nullptr) {
-        observation->manager_ok = run.ok;
-        observation->output_present = run.output != nullptr;
-        observation->executions = run.executions;
-        observation->ledger = ledger;
-        observation->diagnostics = run.diagnostics;
-    }
-
-    // Driver-side machine-visible barrier status (B3/B7 have no pass in this
-    // pipeline; B4/B5 stay Full; B6 is observed from the unique writer result,
-    // never marked NotApplicable). Marking is idempotent and ignored on
-    // failure, as in the observer.
-    const auto mark = [&ledger](BarrierId barrier, const char* reason) {
-        if (ledger.not_applicable_reason(barrier).has_value()) {
-            return;
-        }
-        std::vector<PassDiagnostic> ignored;
-        ledger.mark_barrier_not_applicable(barrier, reason, &ignored);
-    };
-    mark(BarrierId::B3_PrimitiveToComposite,
-         "no P2/Composite pass in the M1b pipeline");
-    mark(BarrierId::B7_ModuleData, "product ModuleProgram is empty");
-    if (observation != nullptr) {
-        observation->ledger = ledger;
-    }
 
     if (!run.ok) {
         if (run.diagnostics.empty()) {
@@ -304,46 +249,18 @@ bool run_generation_core(const FunctionEntry& entry,
         return fail_internal(entry, diagnostic);
     }
 
-    // 4. Single out::writer -> LeafCodegenResult. The optional trace is only
-    // filled when a test-only observation exists; the default path passes no
-    // trace and keeps the exact same output bytes.
+    // 4. Single out::writer -> LeafCodegenResult.
     out::RenderedFunction rendered;
     out::WriterError writer_error;
-    WriterTrace* writer_trace =
-        observation != nullptr ? &observation->writer_trace : nullptr;
-    if (observation != nullptr) {
-        observation->writer_attempted = true;
-    }
-    if (!out::write_function(*run.output, &rendered, &writer_error,
-                             writer_trace)) {
-        if (observation != nullptr) {
-            observation->writer_ok = false;
-            observation->writer_error_code =
-                out::write_error_kind_name(writer_error.kind);
-        }
+    if (!out::write_function(*run.output, &rendered, &writer_error)) {
         return fail_internal(entry, diagnostic);
-    }
-    if (observation != nullptr) {
-        observation->writer_ok = true;
     }
     LeafCodegenResult result;
     result.symbol = std::move(rendered.symbol);
     result.declaration = std::move(rendered.declaration);
     result.definition = std::move(rendered.definition);
-    // M3a-2a: a product success is always the clean Generated outcome with no
-    // fallback marker (GeneratedWithKnownGapFallback is unreachable until the
-    // separately designed M3a-2b termination path).
-    result.outcome = GenerationOutcome::Generated;
     *out = std::move(result);
     return true;
-}
-
-bool generate_function(const FunctionEntry& entry,
-                       const FunctionAnalysis& analysis,
-                       const GenerateInputs& inputs, LeafCodegenResult* out,
-                       Diagnostic* diagnostic) {
-    return run_generation_core(entry, analysis, inputs, out, diagnostic,
-                               nullptr);
 }
 
 }  // namespace age::engine::codegen

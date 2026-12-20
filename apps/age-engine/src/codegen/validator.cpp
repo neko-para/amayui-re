@@ -307,65 +307,6 @@ bool union_fail_diag(Diagnostic* diagnostic, Diagnostic value) {
     return false;
 }
 
-// M3b-1 native frontend report helpers. They never change analysis results or
-// the legacy Diagnostic; they only mirror the structured failure/success state
-// into the additive FrontendReport when a caller provides one.
-void reset_frontend_report(FrontendReport* report, guest_ea function_ea) {
-    if (report == nullptr) {
-        return;
-    }
-    report->function_ea = function_ea;
-    report->analyze_ok = false;
-    report->cfg_completed = false;
-    report->failed_stage = std::nullopt;
-    report->failure_code.clear();
-    report->failure_ea = std::nullopt;
-    report->reachable_insn_eas.clear();
-    report->has_reachable_evidence = false;
-}
-
-void fill_frontend_report_failure(FrontendReport* report,
-                                  guest_ea function_ea,
-                                  std::optional<FrontendStage> stage,
-                                  const Diagnostic& diagnostic) {
-    if (report == nullptr) {
-        return;
-    }
-    report->function_ea = function_ea;
-    report->analyze_ok = false;
-    // cfg_completed is intentionally not reset here: a failure after the CFG
-    // stage keeps cfg_completed true while analyze_ok is false.
-    // API precondition failures (out == nullptr / function_ea == 0) pass
-    // nullopt: the six-stage enum has no precondition value, so those are not
-    // disguised as a real analysis stage.
-    report->failed_stage = stage;
-    // Use the existing structured Diagnostic code; never parse reason text.
-    report->failure_code = diagnostic.code;
-    report->failure_ea = diagnostic.insn_ea;
-    report->reachable_insn_eas.clear();
-    report->has_reachable_evidence = false;
-}
-
-// Map a build_cfg failure to the native frontend stage using only structured
-// Diagnostic fields (code/form), never the reason text. Decode failures carry
-// a decode code; range-contract failures carry gen.layout_mismatch; the
-// closed-table classifier failures use form gen_instruction; the remaining
-// branch/fallthrough/terminator/unreachable forms belong to the CFG stage.
-FrontendStage frontend_stage_for_cfg_diagnostic(const Diagnostic& diagnostic) {
-    if (diagnostic.code == kDiagCodeDecodeError ||
-        diagnostic.code == kDiagCodeDecodeErrorBackend) {
-        return FrontendStage::Decode;
-    }
-    if (diagnostic.code == kDiagCodeLayoutMismatch) {
-        return FrontendStage::Windows;
-    }
-    if (diagnostic.form.has_value() &&
-        *diagnostic.form == "gen_instruction") {
-        return FrontendStage::Classify;
-    }
-    return FrontendStage::Cfg;
-}
-
 bool union_is_esp(const Reg& reg) {
     return reg.cls == RegClass::Gpr32 &&
            reg.index == static_cast<u8>(Gpr32::Esp);
@@ -2427,32 +2368,24 @@ bool validate_instruction(const DecodedInsn& insn, ValidatedInsn* out,
 
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                       const FunctionAnalysisOptions& options,
-                      FunctionAnalysis* out, Diagnostic* diagnostic,
-                      FrontendReport* report) {
-    reset_frontend_report(report, function_ea);
-    auto fail_with = [&](std::optional<FrontendStage> stage,
-                         Diagnostic value) {
-        fill_frontend_report_failure(report, function_ea, stage, value);
+                      FunctionAnalysis* out, Diagnostic* diagnostic) {
+    auto fail_with = [&](Diagnostic value) {
         return union_fail_diag(diagnostic, std::move(value));
     };
-    auto fail_function = [&](FrontendStage stage, const char* code_name,
-                             const char* form, std::string reason) {
-        return fail_with(stage, make_union_fn_diag(code_name, form,
-                                                   std::move(reason),
-                                                   function_ea));
+    auto fail_function = [&](const char* code_name, const char* form,
+                             std::string reason) {
+        return fail_with(make_union_fn_diag(code_name, form,
+                                            std::move(reason),
+                                            function_ea));
     };
     if (out == nullptr) {
-        return fail_with(
-            std::nullopt,
-            make_union_fn_diag(kDiagCodeFormUnsupported, "function_analysis",
+        return fail_with(make_union_fn_diag(kDiagCodeFormUnsupported, "function_analysis",
                                "analyze_function requires a non-null output "
                                "pointer",
                                function_ea));
     }
     if (function_ea == 0) {
-        return fail_with(
-            std::nullopt,
-            make_union_fn_diag(kDiagCodeFormUnsupported, "function_ea",
+        return fail_with(make_union_fn_diag(kDiagCodeFormUnsupported, "function_ea",
                                "analyze_function requires a non-zero function "
                                "EA; 0 is the reserved null guest_fn32",
                                function_ea));
@@ -2462,8 +2395,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     Diagnostic window_diagnostic;
     if (!normalize_frontend_windows(code, function_ea, options,
                                     &window_result, &window_diagnostic)) {
-        return fail_with(FrontendStage::Windows,
-                         std::move(window_diagnostic));
+        return fail_with(std::move(window_diagnostic));
     }
 
     FunctionAnalysis result;
@@ -2474,30 +2406,23 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     if (!build_cfg(code, function_ea, window_result.normal_windows,
                    &classify_union_callback, kForms, &result.cfg,
                    &build_diagnostic)) {
-        const FrontendStage stage =
-            frontend_stage_for_cfg_diagnostic(build_diagnostic);
-        return fail_with(stage, std::move(build_diagnostic));
+        return fail_with(std::move(build_diagnostic));
     }
     result.function_ea = function_ea;
     result.normal_ranges = std::move(window_result.normal_windows);
     result.excluded_ranges = std::move(window_result.excluded_ranges);
-    if (report != nullptr) {
-        report->cfg_completed = true;
-    }
 
     FunctionStructure structure;
     Diagnostic structure_diagnostic;
     if (!recognize_function_structure(&result.cfg, function_ea, &structure,
                                       &structure_diagnostic)) {
-        return fail_with(FrontendStage::Structure,
-                         std::move(structure_diagnostic));
+        return fail_with(std::move(structure_diagnostic));
     }
 
     result.insns.reserve(result.cfg.insns.size());
     for (const CfgInsn& entry : result.cfg.insns) {
         if (!entry.effects.has_value()) {
-            return fail_function(FrontendStage::Classify,
-                                 kDiagCodeFormUnsupported, "insn_effects",
+            return fail_function(kDiagCodeFormUnsupported, "insn_effects",
                                  "CFG instruction has no classified effects");
         }
         ValidatedInsn validated;
@@ -2657,9 +2582,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     {
         auto fail_prologue = [&](const ValidatedInsn& validated,
                                  std::string reason) {
-            return fail_with(
-                FrontendStage::Dataflow,
-                make_union_insn_diag(validated.insn,
+            return fail_with(make_union_insn_diag(validated.insn,
                                      kDiagCodeFormUnsupported,
                                      frame_prologue_form, std::move(reason),
                                      function_ea));
@@ -3232,8 +3155,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
 
     std::vector<std::optional<State>> in_states(result.cfg.blocks.size());
     if (result.cfg.entry_block >= in_states.size()) {
-        return fail_function(FrontendStage::Dataflow,
-                             kDiagCodeFormUnsupported, "cfg_entry",
+        return fail_function(kDiagCodeFormUnsupported, "cfg_entry",
                              "CFG entry block is out of range");
     }
     in_states[result.cfg.entry_block] = initial;
@@ -3243,8 +3165,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     std::size_t iterations = 0;
     while (!worklist.empty()) {
         if (++iterations > 100000) {
-            return fail_function(FrontendStage::Dataflow,
-                                 kDiagCodeFormUnsupported, "cfg_dataflow",
+            return fail_function(kDiagCodeFormUnsupported, "cfg_dataflow",
                                  "unified CFG dataflow did not converge");
         }
         const std::size_t block_index = worklist.back();
@@ -3255,7 +3176,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             result.cfg.blocks[block_index], *in_states[block_index], nullptr,
             nullptr, nullptr, &error, nullptr, nullptr);
         if (!out_state.has_value()) {
-            return fail_with(FrontendStage::Dataflow, std::move(error));
+            return fail_with(std::move(error));
         }
         for (std::size_t successor : result.cfg.blocks[block_index].successors) {
             if (!in_states[successor].has_value()) {
@@ -3267,8 +3188,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             } else {
                 State merged;
                 if (!meet_state(*in_states[successor], *out_state, &merged)) {
-                    return fail_function(
-                        FrontendStage::Dataflow, kDiagCodeFormUnsupported,
+                    return fail_function(kDiagCodeFormUnsupported,
                         "cfg_join",
                         "CFG paths join with different frame/callee-saved "
                         "state at " +
@@ -3293,8 +3213,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     for (std::size_t block_index = 0; block_index < result.cfg.blocks.size();
          ++block_index) {
         if (!in_states[block_index].has_value()) {
-            return fail_function(FrontendStage::Dataflow,
-                                 kDiagCodeFormUnsupported, "cfg_state",
+            return fail_function(kDiagCodeFormUnsupported, "cfg_state",
                                  "reachable block has no dataflow state at " +
                                      union_format_ea(
                                          result.cfg.blocks[block_index].begin));
@@ -3305,7 +3224,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             &stack_arg_reads, &restore_eas, &error, &insn_definedness,
             &insn_recorded);
         if (!out_state.has_value()) {
-            return fail_with(FrontendStage::Dataflow, std::move(error));
+            return fail_with(std::move(error));
         }
         const CfgBlock& block = result.cfg.blocks[block_index];
         if (block.insn_indices.empty()) {
@@ -3321,8 +3240,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     }
     for (std::size_t i = 0; i < insn_recorded.size(); ++i) {
         if (insn_recorded[i] == 0) {
-            return fail_function(
-                FrontendStage::Dataflow, kDiagCodeFormUnsupported,
+            return fail_function(kDiagCodeFormUnsupported,
                 "insn_definedness",
                 "CFG instruction at " +
                     union_format_ea(result.insns[i].insn.ea) +
@@ -3332,8 +3250,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     std::vector<NormalReturn> normal_returns =
         collect_normal_returns(result.cfg);
     if (normal_returns.empty() || ret_states.empty()) {
-        return fail_function(FrontendStage::Dataflow,
-                             kDiagCodeFormUnsupported, "normal_returns",
+        return fail_function(kDiagCodeFormUnsupported, "normal_returns",
                              "the unified function table requires at least "
                              "one normal return");
     }
@@ -3352,8 +3269,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         const std::optional<abi::Reg> reg =
             union_value_reg(static_cast<u8>(saved.reg));
         if (!reg.has_value()) {
-            return fail_function(FrontendStage::Dataflow,
-                                 kDiagCodeFormUnsupported,
+            return fail_function(kDiagCodeFormUnsupported,
                                  frame_prologue_form,
                                  "saved prologue register is not a value GPR");
         }
@@ -3365,8 +3281,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         std::sort(sites.begin(), sites.end());
         sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
         if (sites.empty()) {
-            return fail_function(
-                FrontendStage::Dataflow, kDiagCodeFormUnsupported,
+            return fail_function(kDiagCodeFormUnsupported,
                 frame_epilogue_form,
                 "callee-saved register " +
                     std::string(detail::gpr32_name(
@@ -3652,8 +3567,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     for (const NormalReturn& normal_return : normal_returns) {
         const auto found = ret_states.find(normal_return.ea);
         if (found == ret_states.end()) {
-            return fail_function(FrontendStage::Dataflow,
-                                 kDiagCodeFormUnsupported, "normal_returns",
+            return fail_function(kDiagCodeFormUnsupported, "normal_returns",
                                  "no dataflow state recorded for normal "
                                  "return at " +
                                      union_format_ea(normal_return.ea));
@@ -3679,27 +3593,6 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     facts.eh_region.prologue = structure.eh_prologue;
     facts.eh_region.normal_code_windows = result.normal_ranges;
     facts.eh_region.excluded_ranges = result.excluded_ranges;
-    if (report != nullptr) {
-        report->function_ea = function_ea;
-        report->analyze_ok = true;
-        report->cfg_completed = true;
-        report->failed_stage = std::nullopt;
-        report->failure_code.clear();
-        report->failure_ea = std::nullopt;
-        report->reachable_insn_eas.clear();
-        report->reachable_insn_eas.reserve(result.cfg.insns.size());
-        for (const CfgInsn& entry : result.cfg.insns) {
-            report->reachable_insn_eas.push_back(entry.insn.ea);
-        }
-        std::sort(report->reachable_insn_eas.begin(),
-                  report->reachable_insn_eas.end());
-        report->reachable_insn_eas.erase(
-            std::unique(report->reachable_insn_eas.begin(),
-                        report->reachable_insn_eas.end()),
-            report->reachable_insn_eas.end());
-        report->has_reachable_evidence =
-            !report->reachable_insn_eas.empty();
-    }
     result.facts = std::move(facts);
     *out = std::move(result);
     return true;
@@ -3707,404 +3600,33 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
 
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                       std::span<const abi::CodeRange> normal_ranges,
-                      FunctionAnalysis* out, Diagnostic* diagnostic,
-                      FrontendReport* report) {
+                      FunctionAnalysis* out, Diagnostic* diagnostic) {
     if (out == nullptr || function_ea == 0) {
         FunctionAnalysisOptions options;
         options.normal_ranges = normal_ranges;
-        return analyze_function(code, function_ea, options, out, diagnostic,
-                                report);
+        return analyze_function(code, function_ea, options, out, diagnostic);
     }
     if (code.empty()) {
         Diagnostic value = make_union_fn_diag(
             kDiagCodeDecodeError, "decode_error",
             "empty guest code range produced no instruction", function_ea);
-        reset_frontend_report(report, function_ea);
-        fill_frontend_report_failure(report, function_ea,
-                                     FrontendStage::Decode, value);
         return union_fail_diag(diagnostic, std::move(value));
     }
     FunctionAnalysisOptions options;
     options.normal_ranges = normal_ranges;
-    return analyze_function(code, function_ea, options, out, diagnostic,
-                            report);
+    return analyze_function(code, function_ea, options, out, diagnostic);
 }
 
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
-                      FunctionAnalysis* out, Diagnostic* diagnostic,
-                      FrontendReport* report) {
+                      FunctionAnalysis* out, Diagnostic* diagnostic) {
     const abi::CodeRange range{
         function_ea,
         static_cast<guest_ea>(function_ea + static_cast<guest_ea>(code.size())),
         0, abi::RangeRole::NormalBody};
     return analyze_function(code, function_ea,
                             std::span<const abi::CodeRange>(&range, 1), out,
-                            diagnostic, report);
+                            diagnostic);
 }
 
-// Pre-M3b-1 signatures: exact overloads retained; they forward to the single
-// implementation with a null report.
-bool analyze_function(std::span<const u8> code, guest_ea function_ea,
-                      const FunctionAnalysisOptions& options,
-                      FunctionAnalysis* out, Diagnostic* diagnostic) {
-    return analyze_function(code, function_ea, options, out, diagnostic,
-                            nullptr);
-}
-
-bool analyze_function(std::span<const u8> code, guest_ea function_ea,
-                      std::span<const abi::CodeRange> normal_ranges,
-                      FunctionAnalysis* out, Diagnostic* diagnostic) {
-    return analyze_function(code, function_ea, normal_ranges, out, diagnostic,
-                            nullptr);
-}
-
-bool analyze_function(std::span<const u8> code, guest_ea function_ea,
-                      FunctionAnalysis* out, Diagnostic* diagnostic) {
-    return analyze_function(code, function_ea, out, diagnostic, nullptr);
-}
-
-// M3b-2 frontend inventory implementation begin
-namespace {
-
-constexpr std::size_t kFrontendGapSegmentMax = 0xFFFFu;
-
-bool frontend_evidence_actionable(const FrontendPolicyEvidence& evidence) {
-    return evidence.owner != FrontendOwner::Unknown &&
-           evidence.begin < evidence.end && !evidence.detail.empty() &&
-           !evidence.proof.empty();
-}
-
-FrontendReason frontend_reason_for_policy(FrontendPolicy policy) {
-    switch (policy) {
-        case FrontendPolicy::WindowExclusion:
-            return FrontendReason::WindowExclusion;
-        case FrontendPolicy::Padding: return FrontendReason::Padding;
-        case FrontendPolicy::Data: return FrontendReason::Data;
-        case FrontendPolicy::Unreachable: return FrontendReason::Unreachable;
-        case FrontendPolicy::Alignment: return FrontendReason::Alignment;
-        case FrontendPolicy::EhHandlerOrFunclet: return FrontendReason::Other;
-        case FrontendPolicy::Other: return FrontendReason::Other;
-    }
-    return FrontendReason::Other;
-}
-
-struct FrontendEvidenceIndex {
-    std::vector<const FrontendPolicyEvidence*> entries;
-};
-
-FrontendEvidenceIndex frontend_evidence_index(
-    std::span<const FrontendPolicyEvidence> evidence) {
-    FrontendEvidenceIndex index;
-    for (const FrontendPolicyEvidence& entry : evidence) {
-        if (frontend_evidence_actionable(entry)) {
-            index.entries.push_back(&entry);
-        }
-    }
-    std::sort(index.entries.begin(), index.entries.end(),
-              [](const FrontendPolicyEvidence* a,
-                 const FrontendPolicyEvidence* b) {
-                  return std::tie(a->begin, a->end, a->policy, a->owner,
-                                  a->detail, a->proof) <
-                         std::tie(b->begin, b->end, b->policy, b->owner,
-                                  b->detail, b->proof);
-              });
-    return index;
-}
-
-const FrontendPolicyEvidence* match_frontend_evidence(
-    const FrontendEvidenceIndex& index, guest_ea begin, guest_ea end) {
-    for (const FrontendPolicyEvidence* evidence : index.entries) {
-        if (evidence->begin <= begin && end <= evidence->end) {
-            return evidence;
-        }
-    }
-    return nullptr;
-}
-
-FrontendCandidateObservation make_frontend_candidate(
-    FrontendBarrier barrier, FrontendCandidateKind kind, guest_ea function_ea,
-    guest_ea source_ea, u16 length, bool transformed_default,
-    FrontendPolicy default_policy, FrontendReason default_reason,
-    const FrontendPolicyEvidence* evidence) {
-    FrontendCandidateObservation observation;
-    observation.barrier = barrier;
-    observation.kind = kind;
-    observation.function_ea = function_ea;
-    observation.source_ea = source_ea;
-    observation.length = length;
-    observation.ordinal = 0;
-    observation.owner = FrontendOwner::Module03;
-    observation.policy = FrontendPolicy::Other;
-    observation.reason = FrontendReason::Other;
-    // A policy-drop/known-gap evidence entry may override a successful or a
-    // failed candidate. "Other" evidence on an otherwise successful candidate
-    // is not a registered handler gap; it only applies to failed/gap
-    // candidates.
-    if (evidence != nullptr &&
-        (!transformed_default ||
-         evidence->policy != FrontendPolicy::Other)) {
-        observation.policy = evidence->policy;
-        observation.owner = evidence->owner;
-        observation.evidence_detail = evidence->detail;
-        observation.proof = evidence->proof;
-        if (evidence->policy == FrontendPolicy::Other) {
-            observation.assessment = FrontendAssessment::KnownGapCandidate;
-            observation.reason = FrontendReason::HandlerNotImplemented;
-        } else {
-            observation.assessment = FrontendAssessment::PolicyDropCandidate;
-            observation.reason =
-                frontend_reason_for_policy(evidence->policy);
-        }
-    } else if (transformed_default) {
-        observation.assessment = FrontendAssessment::TransformedCandidate;
-    } else {
-        observation.assessment = FrontendAssessment::Unresolved;
-        observation.policy = default_policy;
-        observation.reason = default_reason;
-    }
-    return observation;
-}
-
-bool frontend_observation_less(const FrontendCandidateObservation& a,
-                               const FrontendCandidateObservation& b) {
-    return std::tie(a.barrier, a.function_ea, a.kind, a.source_ea, a.ordinal) <
-           std::tie(b.barrier, b.function_ea, b.kind, b.source_ea, b.ordinal);
-}
-
-bool frontend_diagnostic_less(const FrontendDiagnostic& a,
-                              const FrontendDiagnostic& b) {
-    return std::make_tuple(a.stage, a.ea.value_or(0), a.code, a.detail) <
-           std::make_tuple(b.stage, b.ea.value_or(0), b.code, b.detail);
-}
-
-}  // namespace
-
-bool run_frontend_inventory(const FrontendInventoryInput& input,
-                            FrontendInventoryResult* out) {
-    if (out == nullptr) {
-        return false;
-    }
-    *out = FrontendInventoryResult{};
-    auto fail_precondition = [&](const char* code, std::string detail) {
-        FrontendDiagnostic diagnostic;
-        diagnostic.stage = std::nullopt;
-        diagnostic.code = code;
-        diagnostic.detail = std::move(detail);
-        out->diagnostics.push_back(std::move(diagnostic));
-        out->ok = false;
-        return false;
-    };
-    if (input.function_ea == 0) {
-        return fail_precondition(
-            kDiagCodeFormUnsupported,
-            "run_frontend_inventory requires a non-zero function EA");
-    }
-    if (input.code.empty()) {
-        return fail_precondition(kDiagCodeDecodeError,
-                                 "empty guest code range produced no "
-                                 "candidate");
-    }
-
-    FrontendWindowResult window_result;
-    Diagnostic window_diagnostic;
-    if (!normalize_frontend_windows(input.code, input.function_ea,
-                                    input.windows, &window_result,
-                                    &window_diagnostic)) {
-        FrontendDiagnostic diagnostic;
-        diagnostic.stage = FrontendStage::Windows;
-        diagnostic.code = window_diagnostic.code;
-        diagnostic.detail = window_diagnostic.reason;
-        diagnostic.ea = window_diagnostic.insn_ea;
-        out->diagnostics.push_back(std::move(diagnostic));
-        out->ok = false;
-        return false;
-    }
-
-    const FrontendEvidenceIndex evidence_index =
-        frontend_evidence_index(input.evidence);
-
-    // B0 function candidate: the root/function slice is formed by the same
-    // window/formation rule as F1. This is a candidate observation only; the
-    // observer/owner batch signs the Transformed FunctionSlice output.
-    out->observations.push_back(make_frontend_candidate(
-        FrontendBarrier::B0, FrontendCandidateKind::FunctionCandidate,
-        input.function_ea, input.function_ea, 0, true, FrontendPolicy::Other,
-        FrontendReason::Other, nullptr));
-
-    for (const abi::CodeRange& range : window_result.normal_windows) {
-        const std::size_t begin_offset =
-            static_cast<std::size_t>(range.begin - input.function_ea);
-        const std::size_t end_offset =
-            static_cast<std::size_t>(range.end - input.function_ea);
-        const std::span<const u8> window_bytes =
-            input.code.subspan(begin_offset, end_offset - begin_offset);
-        std::size_t offset = begin_offset;
-        while (offset < end_offset) {
-            const guest_ea ea =
-                input.function_ea + static_cast<guest_ea>(offset);
-            const std::size_t local = offset - begin_offset;
-            DecodeResult decoded =
-                decode_instruction(window_bytes.subspan(local), ea);
-            if (!decoded.ok() || !decoded.insn.has_value()) {
-                // Non-fail-fast: record the failed offset as an unresolved
-                // candidate and continue scanning at the next byte.
-                Diagnostic decode_diagnostic =
-                    decoded.error.has_value()
-                        ? diagnostic_from_decode_error(*decoded.error, {},
-                                                       input.function_ea)
-                        : Diagnostic{};
-                FrontendDiagnostic diagnostic;
-                diagnostic.stage = FrontendStage::Decode;
-                diagnostic.code = decode_diagnostic.code;
-                diagnostic.detail = decode_diagnostic.reason;
-                diagnostic.ea = ea;
-                out->diagnostics.push_back(std::move(diagnostic));
-                const guest_ea probe_end = ea + 1;
-                const FrontendPolicyEvidence* evidence =
-                    match_frontend_evidence(evidence_index, ea, probe_end);
-                out->observations.push_back(make_frontend_candidate(
-                    FrontendBarrier::B0, FrontendCandidateKind::CodeCandidate,
-                    input.function_ea, ea, 0, false, FrontendPolicy::Other,
-                    FrontendReason::FrontendReject, evidence));
-                out->observations.push_back(make_frontend_candidate(
-                    FrontendBarrier::B1,
-                    FrontendCandidateKind::InstructionCandidate,
-                    input.function_ea, ea, 0, false, FrontendPolicy::Other,
-                    FrontendReason::FrontendReject, evidence));
-                offset += 1;
-                continue;
-            }
-            const DecodedInsn& insn = *decoded.insn;
-            if (insn.length == 0 || insn.length > end_offset - offset) {
-                FrontendDiagnostic diagnostic;
-                diagnostic.stage = FrontendStage::Classify;
-                diagnostic.code = kDiagCodeFormUnsupported;
-                diagnostic.detail =
-                    "decoder returned an invalid instruction length";
-                diagnostic.ea = ea;
-                out->diagnostics.push_back(std::move(diagnostic));
-                const guest_ea probe_end = ea + 1;
-                const FrontendPolicyEvidence* evidence =
-                    match_frontend_evidence(evidence_index, ea, probe_end);
-                out->observations.push_back(make_frontend_candidate(
-                    FrontendBarrier::B0, FrontendCandidateKind::CodeCandidate,
-                    input.function_ea, ea, 0, false, FrontendPolicy::Other,
-                    FrontendReason::FrontendReject, evidence));
-                out->observations.push_back(make_frontend_candidate(
-                    FrontendBarrier::B1,
-                    FrontendCandidateKind::InstructionCandidate,
-                    input.function_ea, ea, 0, false, FrontendPolicy::Other,
-                    FrontendReason::FrontendReject, evidence));
-                offset += 1;
-                continue;
-            }
-            const u16 length = static_cast<u16>(insn.length);
-            const guest_ea end_ea = ea + length;
-            const FrontendPolicyEvidence* evidence =
-                match_frontend_evidence(evidence_index, ea, end_ea);
-            // B0 code candidate inside a normal window is absorbed by the
-            // function slice (Transformed) unless named evidence says otherwise.
-            out->observations.push_back(make_frontend_candidate(
-                FrontendBarrier::B0, FrontendCandidateKind::CodeCandidate,
-                input.function_ea, ea, length, true, FrontendPolicy::Other,
-                FrontendReason::Other, evidence));
-            // B1 instruction candidate uses the same unique union classifier.
-            ClassifyResult classified =
-                classify_union_callback(insn, {}, input.function_ea);
-            if (!classified.ok()) {
-                FrontendDiagnostic diagnostic;
-                diagnostic.stage = FrontendStage::Classify;
-                diagnostic.code = classified.diagnostic.has_value()
-                                      ? classified.diagnostic->code
-                                      : kDiagCodeFormUnsupported;
-                diagnostic.detail =
-                    classified.diagnostic.has_value()
-                        ? classified.diagnostic->reason
-                        : "instruction classification failed";
-                diagnostic.ea = ea;
-                out->diagnostics.push_back(std::move(diagnostic));
-                out->observations.push_back(make_frontend_candidate(
-                    FrontendBarrier::B1,
-                    FrontendCandidateKind::InstructionCandidate,
-                    input.function_ea, ea, length, false,
-                    FrontendPolicy::Other, FrontendReason::FrontendReject,
-                    evidence));
-            } else {
-                out->observations.push_back(make_frontend_candidate(
-                    FrontendBarrier::B1,
-                    FrontendCandidateKind::InstructionCandidate,
-                    input.function_ea, ea, length, true,
-                    FrontendPolicy::Other, FrontendReason::Other, evidence));
-            }
-            offset += insn.length;
-        }
-    }
-
-    // B0 gap bytes between normal windows are never sent to B1 decode. They
-    // are one CodeCandidate per contiguous gap segment (split at evidence and
-    // u16-length boundaries). Without actionable evidence they stay native
-    // Unresolved; they are never guessed as padding/data.
-    std::vector<std::pair<guest_ea, guest_ea>> gaps;
-    guest_ea cursor = input.function_ea;
-    const guest_ea hull_end =
-        input.function_ea + static_cast<guest_ea>(input.code.size());
-    for (const abi::CodeRange& range : window_result.normal_windows) {
-        if (cursor < range.begin) {
-            gaps.emplace_back(cursor, range.begin);
-        }
-        cursor = std::max(cursor, range.end);
-    }
-    if (cursor < hull_end) {
-        gaps.emplace_back(cursor, hull_end);
-    }
-    for (const auto& [gap_begin, gap_end] : gaps) {
-        if (gap_begin >= gap_end) {
-            continue;
-        }
-        std::vector<guest_ea> cuts = {gap_begin, gap_end};
-        for (const FrontendPolicyEvidence* evidence :
-             evidence_index.entries) {
-            if (evidence->end <= gap_begin || evidence->begin >= gap_end) {
-                continue;
-            }
-            cuts.push_back(std::max(gap_begin,
-                                    std::min(gap_end, evidence->begin)));
-            cuts.push_back(std::max(gap_begin,
-                                    std::min(gap_end, evidence->end)));
-        }
-        std::sort(cuts.begin(), cuts.end());
-        cuts.erase(std::unique(cuts.begin(), cuts.end()), cuts.end());
-        for (std::size_t i = 0; i + 1 < cuts.size(); ++i) {
-            guest_ea segment_begin = cuts[i];
-            const guest_ea segment_end = cuts[i + 1];
-            while (segment_begin < segment_end) {
-                const std::size_t remaining = static_cast<std::size_t>(
-                    segment_end - segment_begin);
-                const std::size_t chunk =
-                    std::min(remaining, kFrontendGapSegmentMax);
-                const guest_ea chunk_end =
-                    segment_begin + static_cast<guest_ea>(chunk);
-                const FrontendPolicyEvidence* evidence =
-                    match_frontend_evidence(evidence_index, segment_begin,
-                                            chunk_end);
-                out->observations.push_back(make_frontend_candidate(
-                    FrontendBarrier::B0, FrontendCandidateKind::CodeCandidate,
-                    input.function_ea, segment_begin,
-                    static_cast<u16>(chunk), false,
-                    FrontendPolicy::WindowExclusion,
-                    FrontendReason::WindowExclusion, evidence));
-                segment_begin = chunk_end;
-            }
-        }
-    }
-
-    std::sort(out->observations.begin(), out->observations.end(),
-              frontend_observation_less);
-    std::sort(out->diagnostics.begin(), out->diagnostics.end(),
-              frontend_diagnostic_less);
-    out->ok = true;
-    return true;
-}
-// M3b-2 frontend inventory implementation end
 
 }  // namespace age::engine::codegen

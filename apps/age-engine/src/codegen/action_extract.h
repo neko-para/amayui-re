@@ -10,7 +10,6 @@
 #include <vector>
 
 #include "codegen/action_ir.h"
-#include "codegen/barrier_ledger.h"
 #include "codegen/pass_pipeline.h"
 #include "codegen/pass_types.h"
 #include "codegen/validator.h"
@@ -21,7 +20,6 @@ struct P1ExtractionResult {
     bool ok = false;
     bool changed = true;  // success always produces a new ActionProgram
     action::ActionProgram program;             // empty/undefined when !ok
-    std::vector<CoverageItem> coverage_items;  // one B2 Transformed per input
     std::vector<RuleHit> rule_hits;            // one per input, rule/instruction order
     std::vector<PassDiagnostic> diagnostics;   // internal invariant failures only
 };

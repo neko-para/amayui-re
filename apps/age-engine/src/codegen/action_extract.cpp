@@ -541,9 +541,6 @@ void fill_inputs_outputs(ActionNode* node, const InsnEffects& eff,
         case ActionKind::CallCleanup:
         case ActionKind::Nop:
         case ActionKind::AbiCall:
-        // M4: P1 never emits ZeroReg (test-only P2 output); no inputs/outputs
-        // are filled here.
-        case ActionKind::ZeroReg:
             break;
     }
 }
@@ -1131,16 +1128,6 @@ NodeBuildOutcome build_node(const ExtractionContext& ctx,
     return out;
 }
 
-ItemId b2_item(guest_ea function_ea, guest_ea source_ea) {
-    ItemKey key;
-    key.barrier = BarrierId::B2_MachineToAction;
-    key.kind = ItemKind::MachineInstruction;
-    key.function_ea = function_ea;
-    key.source_ea = source_ea;
-    key.ordinal = 0;
-    return key;
-}
-
 P1ExtractionResult failure_result(guest_ea function_ea, const char* code,
                                   const char* form, std::string reason,
                                   std::optional<guest_ea> insn_ea = std::nullopt) {
@@ -1444,9 +1431,7 @@ P1ExtractionResult extract_actions_m1a(const FunctionAnalysis& analysis) {
         }
     }
 
-    std::vector<CoverageItem> coverage_items;
     std::vector<RuleHit> rule_hits;
-    coverage_items.reserve(analysis.insns.size());
     rule_hits.reserve(analysis.insns.size());
     std::map<u32, std::size_t> node_index;
     program.nodes.reserve(analysis.insns.size());
@@ -1465,21 +1450,8 @@ P1ExtractionResult extract_actions_m1a(const FunctionAnalysis& analysis) {
             node_index.emplace(node_id.value, program.nodes.size());
             program.nodes.push_back(std::move(built.node));
 
-            CoverageItem item;
-            item.barrier = BarrierId::B2_MachineToAction;
-            item.item = b2_item(function_ea, ea);
-            item.kind = ItemKind::MachineInstruction;
-            item.sources.push_back(SourceRef{ea, validated.insn.length});
-            item.disposition = CoverageDisposition::Transformed;
-            item.disposer = kPassP1MachineToAction;
-            item.outputs.push_back(node_id);
-            item.terminal_legal = false;
-            item.reason = UnaccountedReason::None;
-            coverage_items.push_back(std::move(item));
-
             RuleHit hit;
             hit.rule = built.rule;
-            hit.input = b2_item(function_ea, ea);
             hit.outcome = RuleOutcome::Matched;
             hit.reason_code = built.reason_code;
             rule_hits.push_back(std::move(hit));
@@ -1553,7 +1525,6 @@ P1ExtractionResult extract_actions_m1a(const FunctionAnalysis& analysis) {
     result.ok = true;
     result.changed = true;
     result.program = std::move(program);
-    result.coverage_items = std::move(coverage_items);
     result.rule_hits = std::move(rule_hits);
     return result;
 }
@@ -1564,18 +1535,6 @@ PassManifest p1_machine_to_action_manifest() {
     manifest.scope = Scope::Function;
     manifest.kind = PassKind::Transform;
     manifest.iteration = IterationSpec{IterationKind::Once, 0};
-    manifest.barrier = BarrierId::B2_MachineToAction;
-    manifest.coverage.barrier = BarrierId::B2_MachineToAction;
-    manifest.coverage.input_domains = {
-        InputDomainId::B2_FunctionMachineInstructions};
-    CoverageObligation obligation;
-    obligation.domain = InputDomainId::B2_FunctionMachineInstructions;
-    obligation.kinds = {ItemKind::MachineInstruction};
-    manifest.coverage.obligations = {obligation};
-    manifest.coverage.drop_policy = DropPolicy::NoDrop;
-    manifest.coverage.allowed_drop_reasons.clear();
-    manifest.coverage.allowed_gap_reasons.clear();
-    manifest.coverage.terminal_legal.clear();
     manifest.rule_order.assign(std::begin(kRuleOrder), std::end(kRuleOrder));
     manifest.reads_ir = {IrKind::Machine};
     manifest.writes_ir = {IrKind::Action};
@@ -1613,7 +1572,6 @@ PassResult P1MachineToActionPass::run(const PassView& view) {
     result.ok = true;
     result.changed = true;
     result.next_action = std::move(extracted.program);
-    result.coverage_items = std::move(extracted.coverage_items);
     result.rule_hits = std::move(extracted.rule_hits);
     result.diagnostics = std::move(extracted.diagnostics);
     return result;

@@ -50,8 +50,6 @@ PassManifest p5_effect_validation_manifest() {
     manifest.scope = Scope::Function;
     manifest.kind = PassKind::Validate;
     manifest.iteration = IterationSpec{IterationKind::Once, 0};
-    manifest.barrier = BarrierId::None;
-    manifest.coverage.barrier = BarrierId::None;
     manifest.reads_ir = {IrKind::Machine};
     manifest.writes_ir.clear();
     manifest.reads_analysis = {AnalysisId::ActionAvailability};

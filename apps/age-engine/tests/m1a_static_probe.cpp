@@ -10,7 +10,6 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <map>
 #include <set>
 #include <sstream>
 #include <string>
@@ -286,12 +285,9 @@ bool basename_is_out_header(const std::string& path) {
     const std::size_t slash = path.find_last_of('/');
     const std::string base =
         slash == std::string::npos ? path : path.substr(slash + 1);
-    // M3a-1: out_trace.h is the neutral B6 path/TextRange/WriterTrace value
-    // header (no out model/writer dependency), so the M1a neutral files may
-    // include it; out_model/out_builder/out_writer stay forbidden.
-    if (base == "out_trace.h") {
-        return false;
-    }
+    // The M1a neutral files may not reach the retired emitter or any out_*
+    // output-model/writer header (out_model/out_builder/out_writer stay
+    // forbidden).
     return base == "cfg_emitter.h" || base.rfind("out_", 0) == 0;
 }
 
@@ -373,8 +369,8 @@ struct CmakeTestEntry {
 };
 
 // Minimal CMake control-block scanner for THIS probe's named-test check only.
-// It does not replace tools/lib/ledger.mjs cmakeTestTier(); tests must not rely
-// on it as the toolchain tier authority.
+// It does not replace the toolchain's cmakeTestTier(); tests must not rely on
+// it as the toolchain tier authority.
 std::vector<CmakeTestEntry> scan_cmake_tests(const std::string& text) {
     std::vector<CmakeTestEntry> tests;
     int depth = 0;
@@ -549,7 +545,6 @@ std::string block_after(const std::string& text, const std::string& begin) {
 void test_new_production_files() {
     const std::vector<std::string> files = {
         "src/codegen/pass_types.h",
-        "src/codegen/generation_fallback.h",
         "src/codegen/action_ir.h",
         "src/codegen/action_ir.cpp",
         "src/codegen/action_extract.h",
@@ -560,18 +555,12 @@ void test_new_production_files() {
         "src/codegen/action_lowering_flags.cpp",
         "src/codegen/analysis_store.h",
         "src/codegen/analysis_store.cpp",
-        "src/codegen/module_data_ir.h",
-        "src/codegen/module_data_ir.cpp",
-        "src/codegen/barrier_ledger.h",
-        "src/codegen/barrier_ledger.cpp",
         "src/codegen/helper_catalog.h",
         "src/codegen/helper_catalog.cpp",
         "src/codegen/pass_pipeline.h",
         "src/codegen/pass_pipeline.cpp",
         "src/codegen/flags_plan.h",
         "src/codegen/flags_plan.cpp",
-        "src/codegen/m1a_observer.h",
-        "src/codegen/m1a_observer.cpp",
     };
     const std::vector<std::string> forbidden_headers = {
         "cfg_emitter.h",          "out_model.h",
@@ -782,14 +771,14 @@ void test_new_production_files() {
     }
 }
 
-void test_frontend_report_boundary() {
-    // M3b-1 H1: the unique frontend and its native FrontendReport may not
-    // (directly or transitively) include/reference coverage/pass/action_ir
-    // types. The classifier/table and window helper stay single-defined.
+void test_frontend_boundary() {
+    // The unique frontend may not (directly or transitively) include/reference
+    // pass/action_ir types. The classifier/table and the window helper stay
+    // single-defined, and the analyzer/window declarations stay in the header.
     const std::vector<std::string> frontend_files = {
         "src/codegen/validator.h", "src/codegen/validator.cpp"};
     const std::vector<std::string> forbidden_headers = {
-        "barrier_ledger.h", "pass_types.h", "action_ir.h"};
+        "pass_types.h", "action_ir.h"};
     std::vector<std::string> unresolved;
     for (const std::string& file : frontend_files) {
         std::string text;
@@ -812,9 +801,7 @@ void test_frontend_report_boundary() {
             }
         }
         const std::string code = strip_comments_and_strings(text);
-        for (const char* token :
-             {"CoverageItem", "PassDiagnostic", "DropDecision", "KnownGap",
-              "BarrierId", "ItemKind", "GapReason", "Owner"}) {
+        for (const char* token : {"PassDiagnostic", "Owner"}) {
             expect(!contains_identifier(code, token), file,
                    std::string("frontend native boundary forbids symbol ") +
                        token);
@@ -828,15 +815,12 @@ void test_frontend_report_boundary() {
         std::string header;
         if (read_text("src/codegen/validator.h", &header)) {
             const std::string code = strip_comments_and_strings(header);
-            for (const char* token :
-                 {"enum class FrontendStage", "struct FrontendReport",
-                  "analyze_ok", "cfg_completed", "failed_stage",
-                  "failure_code", "failure_ea", "reachable_insn_eas",
-                  "has_reachable_evidence"}) {
-                expect(contains(code, token), "src/codegen/validator.h",
-                       std::string("FrontendReport native field/type: ") +
-                           token);
-            }
+            expect(contains(code, "struct FrontendWindowResult"),
+                   "src/codegen/validator.h",
+                   "frontend window result type is declared");
+            expect(contains(code, "bool analyze_function("),
+                   "src/codegen/validator.h",
+                   "unique analyzer is declared");
             expect(contains(code, "normalize_frontend_windows"),
                    "src/codegen/validator.h",
                    "unique frontend window helper is declared");
@@ -913,7 +897,7 @@ void test_frontend_report_boundary() {
            "single frontend window helper definition/call");
 }
 
-void test_product_no_touch_and_fallback_shape() {
+void test_product_no_touch_shape() {
     // Lower-layer product/gen sources stay free of the action-pipeline
     // headers; only the single product entry function_codegen.cpp (and the
     // pipeline units themselves) consume them.
@@ -928,8 +912,8 @@ void test_product_no_touch_and_fallback_shape() {
     };
     const std::vector<std::string> m1a_headers = {
         "action_ir.h",      "action_extract.h",   "action_analysis.h",
-        "analysis_store.h", "pass_pipeline.h",    "barrier_ledger.h",
-        "helper_catalog.h", "module_data_ir.h",   "m1a_observer.h",
+        "analysis_store.h", "pass_pipeline.h",
+        "helper_catalog.h",
         "pass_types.h",     "flags_plan.h",
         "action_lowering_inputs.h", "action_lowering.h",
         "action_call_resolution.h", "action_plan_binding.h",
@@ -978,137 +962,34 @@ void test_product_no_touch_and_fallback_shape() {
                    "missing product entry");
         }
     }
-    // M3a-2a D15 replacement guard (D-M3-8): the old "marker must not appear
-    // in result.h" check is replaced by the single neutral definition rule.
-    // L-4: the overlapping D15/result checks in m1b_static_probe are an
-    // intentional dual-tier guard (m1a-static owns the neutral/M1a boundary;
-    // m1b-static owns the P6/P7/product contract); keep both in sync instead
-    // of removing either named pure test's independent coverage.
-    // generation_fallback.h is the only D15 value header; result.h may include
-    // it (never pass/barrier/out headers); the product path may not construct
-    // a KnownGapFallbackMarker or return GeneratedWithKnownGapFallback.
+    // The shared result header stays neutral: LeafCodegenResult is the product
+    // result value, and result.h may not pull pass/action IR or output
+    // model/writer headers into the generation path.
     {
-        std::string fallback_header;
         std::string result_header;
-        const bool have_fallback =
-            read_text("src/codegen/generation_fallback.h", &fallback_header);
-        expect(have_fallback, "src/codegen/generation_fallback.h",
-               "D15 neutral value header exists");
-        if (have_fallback) {
-            const std::string fallback_comments =
-                strip_comments(fallback_header);
-            const std::string fallback_code =
-                strip_comments_and_strings(fallback_header);
-            for (const char* token :
-                 {"enum class GenerationOutcome",
-                  "struct KnownGapFallbackMarker", "enum class GapFallback",
-                  "using ProductBehavior", "enum class EffectProofKind",
-                  "struct EffectProof {"}) {
-                expect(contains(fallback_code, token),
-                       "src/codegen/generation_fallback.h",
-                       std::string("D15 single definition: ") + token);
-            }
-            for (const char* forbidden :
-                 {"pass_types.h", "barrier_ledger.h", "action_ir.h",
-                  "out_model.h", "out_builder.h", "out_writer.h",
-                  "cfg_emitter.h"}) {
-                expect(!include_line_has(fallback_comments, forbidden),
-                       "src/codegen/generation_fallback.h",
-                       std::string("neutral D15 header must not include ") +
-                           forbidden);
-            }
-        }
         if (read_text("src/codegen/result.h", &result_header)) {
             const std::string result_comments = strip_comments(result_header);
             const std::string result_code =
                 strip_comments_and_strings(result_header);
-            expect(include_line_has(result_comments,
-                                    "codegen/generation_fallback.h"),
-                   "src/codegen/result.h",
-                   "result.h includes the unique neutral D15 header");
             for (const char* forbidden :
-                 {"pass_types.h", "barrier_ledger.h", "action_ir.h",
-                  "out_model.h", "out_builder.h", "out_writer.h",
-                  "cfg_emitter.h"}) {
+                 {"pass_types.h", "action_ir.h", "out_model.h", "out_builder.h",
+                  "out_writer.h", "validator.h", "cfg_emitter.h"}) {
                 expect(!include_line_has(result_comments, forbidden),
                        "src/codegen/result.h",
                        std::string("result.h must not include ") + forbidden);
             }
-            expect(contains(result_code, "GenerationOutcome outcome"),
+            expect(contains(result_code, "struct LeafCodegenResult"),
                    "src/codegen/result.h",
-                   "LeafCodegenResult has additive outcome");
-            expect(contains(result_code, "known_gap_fallback"),
-                   "src/codegen/result.h",
-                   "LeafCodegenResult has additive marker field");
+                   "LeafCodegenResult is the shared product result value");
+            for (const char* member :
+                 {"std::string symbol", "std::string declaration",
+                  "std::string definition"}) {
+                expect(contains(result_code, member), "src/codegen/result.h",
+                       std::string("LeafCodegenResult member ") + member);
+            }
         } else {
             expect(false, "src/codegen/result.h", "missing result header");
         }
-        // Repo-wide scan: exactly one definition of every D15 value; no
-        // product source (outside generation_fallback.h/result.h) names the
-        // marker or the fallback outcome.
-        namespace fs = std::filesystem;
-        std::error_code ec;
-        std::vector<std::string> codegen_files;
-        for (const fs::directory_entry& entry :
-             fs::directory_iterator(source_path("src/codegen"), ec)) {
-            if (!ec && entry.is_regular_file() &&
-                (entry.path().extension() == ".h" ||
-                 entry.path().extension() == ".cpp")) {
-                codegen_files.push_back(entry.path().string());
-            }
-        }
-        std::sort(codegen_files.begin(), codegen_files.end());
-        expect(!codegen_files.empty(), "src/codegen",
-               "enumerated codegen sources for D15 definition scan");
-        std::map<std::string, std::vector<std::string>> definitions;
-        std::vector<std::string> marker_names;
-        std::vector<std::string> fallback_outcomes;
-        std::vector<std::string> marker_fields;
-        for (const std::string& path : codegen_files) {
-            std::ifstream file(path, std::ios::binary);
-            if (!file) {
-                continue;
-            }
-            std::ostringstream stream;
-            stream << file.rdbuf();
-            const std::string code =
-                strip_comments_and_strings(stream.str());
-            const std::string base =
-                std::filesystem::path(path).filename().string();
-            for (const char* token :
-                 {"enum class GenerationOutcome",
-                  "struct KnownGapFallbackMarker", "enum class GapFallback",
-                  "using ProductBehavior", "enum class EffectProofKind",
-                  "struct EffectProof {"}) {
-                if (contains(code, token)) {
-                    definitions[token].push_back(base);
-                }
-            }
-            if (base != "generation_fallback.h" &&
-                base != "result.h" && contains(code, "KnownGapFallbackMarker")) {
-                marker_names.push_back(base);
-            }
-            if (base != "generation_fallback.h" &&
-                contains(code, "GeneratedWithKnownGapFallback")) {
-                fallback_outcomes.push_back(base);
-            }
-            if (base != "result.h" && base != "generation_fallback.h" &&
-                contains(code, "known_gap_fallback")) {
-                marker_fields.push_back(base);
-            }
-        }
-        for (const auto& [token, files] : definitions) {
-            expect(files.size() == 1 && files.front() == "generation_fallback.h",
-                   "src/codegen",
-                   std::string("D15 single definition ") + token +
-                       " only in generation_fallback.h");
-        }
-        expect(marker_names.empty(), "src/codegen",
-               "only generation_fallback.h/result.h name KnownGapFallbackMarker");
-        expect(fallback_outcomes.empty(), "src/codegen",
-               "only generation_fallback.h names GeneratedWithKnownGapFallback");
-        expect(marker_fields.empty(), "src/codegen",
-               "only result.h carries the known_gap_fallback field");
     }
     // A1 manifest reads no helper catalog / plans / data (no P6/P7 hooks).
     std::string analysis_header;
@@ -1213,14 +1094,6 @@ void test_cmake_boundaries() {
         expect(false, "CMakeLists.txt", "missing CMakeLists.txt");
         return;
     }
-    const std::string pass_block =
-        block_after(cmake, "add_library(age_engine_pass STATIC");
-    expect(!pass_block.empty(), "CMakeLists.txt",
-           "age_engine_pass target exists");
-    // M1b-2: age_engine_pass keeps only the test-only observer/glue; all
-    // product action-pipeline units moved into age_engine_gen.
-    expect(pass_block.find("m1a_observer.cpp") != std::string::npos,
-           "CMakeLists.txt", "age_engine_pass keeps m1a_observer.cpp");
     const std::vector<std::string> pipeline_sources = {
         "flags_plan.cpp",       "action_ir.cpp",
         "action_extract.cpp",   "action_analysis.cpp",
@@ -1229,46 +1102,32 @@ void test_cmake_boundaries() {
         "action_effect_validation.cpp", "action_helper_selection.cpp",
         "action_lowering.cpp",  "action_lowering_binding.cpp",
         "action_cpp_lowering.cpp", "analysis_store.cpp",
-        "module_data_ir.cpp",   "barrier_ledger.cpp",
         "helper_catalog.cpp",   "pass_pipeline.cpp",
     };
-    for (const std::string& source : pipeline_sources) {
-        expect(pass_block.find(source) == std::string::npos, "CMakeLists.txt",
-               "age_engine_pass must not duplicate pipeline source " + source);
-    }
     const std::string gen_block =
         block_after(cmake, "add_library(age_engine_gen STATIC");
     for (const std::string& source : pipeline_sources) {
         expect(gen_block.find(source) != std::string::npos, "CMakeLists.txt",
                "age_engine_gen source " + source);
     }
-    expect(gen_block.find("m1a_observer.cpp") == std::string::npos,
-           "CMakeLists.txt",
-           "age_engine_gen must not include test-only m1a_observer.cpp");
     for (const char* retired :
          {"cfg_emitter.cpp", "cfg_emitter.h", "action_generate_candidate"}) {
-        expect(gen_block.find(retired) == std::string::npos &&
-                   pass_block.find(retired) == std::string::npos,
-               "CMakeLists.txt",
+        expect(gen_block.find(retired) == std::string::npos, "CMakeLists.txt",
                std::string("retired source is not compiled: ") + retired);
     }
     const std::string product_block =
         block_after(cmake, "add_executable(age-engine");
-    expect(product_block.find("age_engine_pass") == std::string::npos,
-           "CMakeLists.txt", "age-engine must not link age_engine_pass");
+    expect(product_block.find("age_engine_gen") == std::string::npos,
+           "CMakeLists.txt", "age-engine must not link age_engine_gen");
     expect(product_block.find("target_link_libraries(age-engine PRIVATE "
                               "age_engine_core)") != std::string::npos,
            "CMakeLists.txt", "age-engine links only age_engine_core");
     const std::string build_block =
         block_after(cmake, "add_library(age_engine_build STATIC");
     expect(build_block.find("age_engine_pass") == std::string::npos,
-           "CMakeLists.txt", "age_engine_build must not link age_engine_pass");
-    expect(cmake.find("target_link_libraries(age_engine_03_coverage_probe "
-                      "PRIVATE age_engine_gen age_engine_pass)") !=
-               std::string::npos,
-           "CMakeLists.txt", "coverage probe links age_engine_pass");
-    const std::size_t coverage_real_gate =
-        cmake.find("add_test(NAME age-engine-03-coverage-real");
+           "CMakeLists.txt", "age_engine_build must not link an observer library");
+    const std::size_t asset_gate =
+        cmake.find("add_test(NAME age-engine-image-map-real");
     const std::vector<CmakeTestEntry> parsed_tests =
         scan_cmake_tests(cmake);
     const auto find_parsed = [&](const std::string& name)
@@ -1282,22 +1141,19 @@ void test_cmake_boundaries() {
     };
     for (const char* test_name :
          {"age-engine-03-action-ir", "age-engine-03-pass-data",
-          "age-engine-03-pass-ledger", "age-engine-03-fallback-policy",
           "age-engine-03-m1a-static", "age-engine-03-m1a-flags-lowering",
           "age-engine-03-m1a-sparse", "age-engine-03-m1b-plan-call",
           "age-engine-03-m1b-static", "age-engine-03-m1b-lowering",
           "age-engine-03-m1b-regression",
-          "age-engine-03-m2-availability",
-          "age-engine-03-m4-idiom", "age-engine-03-m4-static"}) {
+          "age-engine-03-m2-availability"}) {
         const std::size_t position =
             cmake.find(std::string("add_test(NAME ") + test_name);
         expect(position != std::string::npos, "CMakeLists.txt",
                std::string("top-level test ") + test_name);
-        expect(coverage_real_gate != std::string::npos &&
-                   position < coverage_real_gate,
+        expect(asset_gate != std::string::npos && position < asset_gate,
                "CMakeLists.txt",
                std::string("pure test must be before the asset-gated "
-                           "coverage-real registration: ") +
+                           "registration: ") +
                    test_name);
         const CmakeTestEntry* parsed = find_parsed(test_name);
         expect(parsed != nullptr && parsed->top_level, "CMakeLists.txt",
@@ -1305,22 +1161,22 @@ void test_cmake_boundaries() {
                            "top-level unconditional: ") +
                    test_name);
     }
-    const CmakeTestEntry* coverage_real =
-        find_parsed("age-engine-03-coverage-real");
-    expect(coverage_real != nullptr && !coverage_real->top_level,
+    const CmakeTestEntry* asset_gated =
+        find_parsed("age-engine-image-map-real");
+    expect(asset_gated != nullptr && !asset_gated->top_level,
            "CMakeLists.txt",
-           "coverage-real registration stays inside the asset gate");
-    // L-6 scanner scope note: the authoritative tier parser is
-    // tools/lib/ledger.mjs cmakeTestTier(); this scanner only serves the
-    // named tests above and must not be cited as that authority.
+           "asset-gated registration stays inside the asset gate");
+    // L-6 scanner scope note: the authoritative tier parser is the
+    // toolchain's cmakeTestTier(); this scanner only serves the named tests
+    // above and must not be cited as that authority.
 }
 
 }  // namespace
 
 int main() {
     test_new_production_files();
-    test_frontend_report_boundary();
-    test_product_no_touch_and_fallback_shape();
+    test_frontend_boundary();
+    test_product_no_touch_shape();
     test_cmake_boundaries();
     if (g_failures != 0) {
         std::fprintf(stderr, "m1a_static_probe: %d/%d checks failed\n",

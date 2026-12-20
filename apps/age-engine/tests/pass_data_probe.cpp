@@ -3,7 +3,7 @@
 // Synthetic bytes only, no AGE asset, no product generate_function call, no
 // aggregate/real-EA pins. Covers AnalysisStore invalidation/commit, the
 // PassManager/PassView read audit + preflight atomicity, A1 analyses, provider
-// stamps, the ModuleData seam and HelperCatalog dependency invalidation.
+// stamps, rule_hits manifest checks and HelperCatalog dependency invalidation.
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -17,6 +17,7 @@
 
 #include "abi/abi_lowering.h"
 #include "abi/abi_model.h"
+#include "action_pipeline_harness.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
 #include "codegen/action_analysis.h"
@@ -26,10 +27,7 @@
 #include "codegen/action_lowering_binding.h"
 #include "codegen/action_lowering_inputs.h"
 #include "codegen/analysis_store.h"
-#include "codegen/barrier_ledger.h"
 #include "codegen/helper_catalog.h"
-#include "codegen/m1a_observer.h"
-#include "codegen/module_data_ir.h"
 #include "codegen/out_model.h"
 #include "codegen/pass_pipeline.h"
 #include "codegen/pass_types.h"
@@ -58,14 +56,6 @@ using age::engine::codegen::AnalysisId;
 using age::engine::codegen::AnalysisIdentity;
 using age::engine::codegen::AnalysisStore;
 using age::engine::codegen::AnalysisSubmission;
-using age::engine::codegen::BarrierId;
-using age::engine::codegen::BarrierLedger;
-using age::engine::codegen::BarrierStatus;
-using age::engine::codegen::BarrierSummary;
-using age::engine::codegen::DataDelta;
-using age::engine::codegen::DataId;
-using age::engine::codegen::DataKind;
-using age::engine::codegen::DataUpdateKind;
 using age::engine::codegen::DependencyKey;
 using age::engine::codegen::FlagsMask;
 using age::engine::codegen::FunctionAnalysis;
@@ -77,9 +67,6 @@ using age::engine::codegen::InputDependency;
 using age::engine::codegen::InputKind;
 using age::engine::codegen::InputVersions;
 using age::engine::codegen::IrKind;
-using age::engine::codegen::ModuleDataObject;
-using age::engine::codegen::ModuleProgram;
-using age::engine::codegen::ObserveFunctionResult;
 using age::engine::codegen::Owner;
 using age::engine::codegen::Pass;
 using age::engine::codegen::PassDiagnostic;
@@ -476,9 +463,8 @@ void test_a1_pipeline_and_analyses() {
     if (!analyze_bytes(code, fn, &analysis)) {
         return;
     }
-    BarrierLedger ledger;
-    ObserveFunctionResult observed = age::engine::codegen::observe_function_action(
-        share(analysis), 0, &ledger);
+    auto observed =
+        age::engine::codegen::test_harness::run_p1_a1(share(analysis));
     CHECK(observed.ok);
     CHECK(observed.revision == 1);
     CHECK(observed.action != nullptr && observed.action->revision == 1);
@@ -488,8 +474,6 @@ void test_a1_pipeline_and_analyses() {
               observed.executions[0].committed);
         CHECK(observed.executions[1].pass == "A1.ActionAnalyses" &&
               observed.executions[1].committed);
-        CHECK(observed.executions[0].report.coverage_items.size() ==
-              analysis.insns.size());
     }
     const UnitId unit = function_unit(fn);
     const CacheStamp liveness_stamp =
@@ -501,7 +485,6 @@ void test_a1_pipeline_and_analyses() {
     if (liveness != nullptr) {
         CHECK(liveness->tracked == (kFlagCf | kFlagZf | kFlagSf | kFlagOf));
         CHECK((liveness->materialized & kFlagZf) != 0);
-        CHECK(!liveness->has_unknown_barrier);
         CHECK(liveness->blocks.size() == observed.action->blocks.size());
         CHECK(liveness->live_after_by_node.size() ==
               observed.action->nodes.size());
@@ -522,44 +505,13 @@ void test_a1_pipeline_and_analyses() {
         AnalysisIdentity{AnalysisId::ActionEffectFacts, unit}, liveness_stamp);
     CHECK(effects != nullptr);
 
-    // B2 ledger: one Transformed per instruction, Opaque counted once.
-    const auto& entries =
-        ledger.entries(BarrierId::B2_MachineToAction);
-    CHECK(entries.size() == analysis.insns.size());
-    for (const auto& entry : entries) {
-        CHECK(entry.disposition ==
-              age::engine::codegen::CoverageDisposition::Transformed);
-        CHECK(entry.outputs.size() == 1);
-        CHECK(!entry.known_gap.has_value());
-        CHECK(!entry.drop.has_value());
-    }
-    const BarrierSummary summary =
-        ledger.summary(BarrierId::B2_MachineToAction);
-    CHECK(summary.status == BarrierStatus::Computed);
-    CHECK(summary.domain_mode == age::engine::codegen::BarrierDomainMode::Full);
-    CHECK(summary.known_gaps == 0 && summary.unaccounted == 0);
-    CHECK(summary.input_items == entries.size());
-    CHECK(summary.covered ==
-          summary.transformed + summary.preserved + summary.explicit_drops);
-    CHECK(summary.accounted == summary.covered + summary.known_gaps);
-    // B0 is never fabricated.
-    CHECK(ledger.entries(BarrierId::B0_InstructionToFunction).empty());
-    const BarrierSummary b0 =
-        ledger.summary(BarrierId::B0_InstructionToFunction);
-    CHECK(b0.status == BarrierStatus::NotReached);
-    CHECK(b0.domain_mode ==
-          age::engine::codegen::BarrierDomainMode::NotEnumerated);
-    CHECK(b0.input_items == 0);
-
     // Policy revision changes: old stamp does not hit; new run publishes a new
     // revision; changed tracked flags change the liveness result.
     auto policy_rev1 =
         default_policy(1, kFlagCf | kFlagZf | kFlagSf | kFlagOf);
     auto policy_zf = default_policy(1, kFlagZf);
-    BarrierLedger ledger2;
-    ObserveFunctionResult observed2 =
-        age::engine::codegen::observe_function_action(share(analysis), 0,
-                                                      &ledger2, policy_rev1);
+    auto observed2 = age::engine::codegen::test_harness::run_p1_a1(
+        share(analysis), 0, policy_rev1);
     CHECK(observed2.ok);
     const CacheStamp liveness_stamp_rev1 =
         stamp_of({action_dep(fn, 1), policy_dep(1)}, PolicyId::M1aDefault);
@@ -569,9 +521,8 @@ void test_a1_pipeline_and_analyses() {
     CHECK(observed2.analyses.get<ActionFlagsLiveness>(
               AnalysisIdentity{AnalysisId::ActionFlagsLiveness, unit},
               liveness_stamp_rev1) != nullptr);
-    ObserveFunctionResult observed3 =
-        age::engine::codegen::observe_function_action(share(analysis), 0,
-                                                      nullptr, policy_zf);
+    auto observed3 = age::engine::codegen::test_harness::run_p1_a1(
+        share(analysis), 0, policy_zf);
     CHECK(observed3.ok);
     auto liveness_zf = observed3.analyses.get<ActionFlagsLiveness>(
         AnalysisIdentity{AnalysisId::ActionFlagsLiveness, unit},
@@ -580,7 +531,7 @@ void test_a1_pipeline_and_analyses() {
 }
 
 void test_action_analysis_boundaries() {
-    // Unknown barrier + liveness conservatism on a call.
+    // Unknown call effects + liveness conservatism on a call.
     const Bytes call_code = {
         0x55, 0x8B, 0xEC,
         0xE8, 0x00, 0x10, 0x00, 0x00,  // call direct outside the function
@@ -599,7 +550,6 @@ void test_action_analysis_boundaries() {
             const auto liveness =
                 age::engine::codegen::compute_action_flags_liveness(
                     extracted.program, tracked);
-            CHECK(liveness.has_unknown_barrier);
             CHECK(liveness.blocks.size() == extracted.program.blocks.size());
             if (!liveness.blocks.empty()) {
                 CHECK((liveness.blocks[0].live_in & tracked) == tracked);
@@ -607,20 +557,19 @@ void test_action_analysis_boundaries() {
             const auto effect_facts =
                 age::engine::codegen::compute_action_effect_facts(
                     extracted.program, PolicySnapshot{});
-            bool saw_barrier = false;
+            bool saw_call_effect = false;
             for (size_t i = 0; i < extracted.program.nodes.size(); ++i) {
                 if (extracted.program.nodes[i].kind ==
                     age::engine::codegen::action::ActionKind::CallSite) {
                     CHECK(i < effect_facts.nodes.size());
                     if (i < effect_facts.nodes.size()) {
-                        CHECK(effect_facts.nodes[i].barrier);
                         CHECK(effect_facts.nodes[i].unknown);
                         CHECK(effect_facts.nodes[i].has_control_effect);
-                        saw_barrier = true;
+                        saw_call_effect = true;
                     }
                 }
             }
-            CHECK(saw_barrier);
+            CHECK(saw_call_effect);
         }
     }
     // Loop liveness fixpoint: a back edge at the cmp converges and keeps the
@@ -643,7 +592,6 @@ void test_action_analysis_boundaries() {
                 const auto liveness =
                     age::engine::codegen::compute_action_flags_liveness(
                         extracted.program, tracked);
-                CHECK(!liveness.has_unknown_barrier);
                 CHECK(liveness.blocks.size() ==
                       extracted.program.blocks.size());
                 CHECK((liveness.materialized & kFlagZf) != 0);
@@ -908,14 +856,6 @@ void test_manager_audit_and_failures() {
                 result.ok = false;
                 result.changed = true;
                 result.next_action = *view.action();
-                DataDelta delta;
-                delta.kind = DataUpdateKind::Insert;
-                delta.id = DataId{77};
-                ModuleDataObject object;
-                object.id = DataId{77};
-                object.producer_pass = "T.FailedWithOutputs";
-                delta.data = object;
-                result.data_deltas.push_back(delta);
                 AnalysisSubmission submission;
                 submission.id = AnalysisIdentity{
                     AnalysisId::ActionEffectFacts, function_unit(0)};
@@ -929,13 +869,9 @@ void test_manager_audit_and_failures() {
         CHECK(!run.ok);
         CHECK(run.revision == 1);
         CHECK(run.action != nullptr && run.action->revision == 1);
-        CHECK(run.module != nullptr && run.module->data.empty());
         CHECK(manager.analyses().size() == 0);
-        CHECK(manager.ledger()
-                  .entries(BarrierId::B2_MachineToAction)
-                  .size() == analysis.insns.size());
     }
-    // preserved stale => preflight fails, store/action/ledger unchanged.
+    // preserved stale => preflight fails, store/action unchanged.
     {
         PassManifest manifest = manifest_of("T.BadPreserve");
         manifest.reads_ir = {IrKind::Action};
@@ -969,9 +905,6 @@ void test_manager_audit_and_failures() {
             CHECK(manager.analyses().find_entry_stamp(
                 AnalysisIdentity{id, function_unit(fn)}, &entry_stamp));
         }
-        CHECK(manager.ledger()
-                  .entries(BarrierId::B2_MachineToAction)
-                  .size() == analysis.insns.size());
     }
     // Unaffected preserved analysis survives an Action-changing pass; the
     // affected A1 analyses are invalidated by default.
@@ -1039,8 +972,7 @@ void test_manager_audit_and_failures() {
         CHECK(!manager.analyses().find_entry_stamp(
             identity(AnalysisId::ActionAvailability, fn), &ignored));
     }
-    // Undeclared published analysis: rejected before any store/ledger/state
-    // change.
+    // Undeclared published analysis: rejected before any store/state change.
     {
         PassManifest manifest = manifest_of("T.UndeclaredPublish");
         PassManager manager(base_inputs(share(analysis)));
@@ -1066,13 +998,10 @@ void test_manager_audit_and_failures() {
         CHECK(has_diag(run.diagnostics, "pm.published_undeclared"));
         CHECK(manager.analyses().size() == 0);
         CHECK(run.revision == 0);
-        CHECK(manager.ledger()
-                  .entries(BarrierId::B2_MachineToAction)
-                  .empty());
     }
     // Manager-level wrong stamp: manifest correctly declares produces_analysis
     // so the failure is pm.published_stamp_mismatch (not undeclared). A prior
-    // valid entry and the old store/ledger/state/revision stay intact.
+    // valid entry and the old store/state/revision stay intact.
     {
         PassManifest producer = manifest_of("T.StampProducer");
         producer.reads_ir = {IrKind::Machine};
@@ -1133,9 +1062,6 @@ void test_manager_audit_and_failures() {
         CHECK(manager.analyses().get<ActionEffectFacts>(
                   identity(AnalysisId::ActionEffectFacts, fn),
                   machine_only) != nullptr);
-        CHECK(manager.ledger()
-                  .entries(BarrierId::B2_MachineToAction)
-                  .empty());
     }
     // Manager-level wrong analysis type under the declared id: rejected by
     // pm.published_type; the prior entry and state stay intact.
@@ -1193,9 +1119,6 @@ void test_manager_audit_and_failures() {
         CHECK(manager.analyses().get<ActionEffectFacts>(
                   identity(AnalysisId::ActionEffectFacts, fn),
                   machine_only) != nullptr);
-        CHECK(manager.ledger()
-                  .entries(BarrierId::B2_MachineToAction)
-                  .empty());
     }
     // Preserved analysis missing from the store (the pass declares preserves,
     // and its predecessor declares the analysis as produced but never
@@ -1227,9 +1150,6 @@ void test_manager_audit_and_failures() {
         CHECK(run.revision == 0);
         CHECK(run.action == nullptr);
         CHECK(manager.analyses().size() == 0);
-        CHECK(manager.ledger()
-                  .entries(BarrierId::B2_MachineToAction)
-                  .empty());
     }
     // Preserved id not declared in manifest.preserves: rejected by
     // pm.preserved_undeclared.
@@ -1250,9 +1170,6 @@ void test_manager_audit_and_failures() {
         CHECK(has_diag(run.diagnostics, "pm.preserved_undeclared"));
         CHECK(run.revision == 0);
         CHECK(manager.analyses().size() == 0);
-        CHECK(manager.ledger()
-                  .entries(BarrierId::B2_MachineToAction)
-                  .empty());
     }
     // L-4: rule_hits without any declared rule_order fails before commit;
     // a hit naming a rule outside a non-empty rule_order keeps pm.rule_unknown.
@@ -1265,7 +1182,6 @@ void test_manager_audit_and_failures() {
                 result.ok = true;
                 age::engine::codegen::RuleHit hit;
                 hit.rule = "P1.Fallback.Opaque";
-                hit.outcome = age::engine::codegen::RuleOutcome::Matched;
                 hit.reason_code = "probe";
                 result.rule_hits.push_back(hit);
                 return result;
@@ -1278,9 +1194,6 @@ void test_manager_audit_and_failures() {
         CHECK(run.executions.size() == 1 &&
               !run.executions[0].committed);
         CHECK(manager.analyses().size() == 0);
-        CHECK(manager.ledger()
-                  .entries(BarrierId::B2_MachineToAction)
-                  .empty());
     }
     {
         PassManifest manifest = manifest_of("T.RuleUnknown");
@@ -1292,7 +1205,6 @@ void test_manager_audit_and_failures() {
                 result.ok = true;
                 age::engine::codegen::RuleHit hit;
                 hit.rule = "T.Rule.Unknown";
-                hit.outcome = age::engine::codegen::RuleOutcome::Matched;
                 result.rule_hits.push_back(hit);
                 return result;
             }));
@@ -1303,7 +1215,7 @@ void test_manager_audit_and_failures() {
         CHECK(manager.analyses().size() == 0);
     }
     // pm.published_identity: a pass publishing a unit other than its scope
-    // unit fails while the predecessor's store entry, state and ledger remain.
+    // unit fails while the predecessor's store entry and state remain.
     {
         auto expect_identity_failure = [&](const UnitId& wrong_unit,
                                            const char* label) {
@@ -1369,9 +1281,6 @@ void test_manager_audit_and_failures() {
             CHECK(manager.analyses().get<ActionEffectFacts>(
                       identity(AnalysisId::ActionEffectFacts, fn),
                       old_stamp) != nullptr);
-            CHECK(manager.ledger()
-                      .entries(BarrierId::B2_MachineToAction)
-                      .empty());
         };
         expect_identity_failure(UnitId{UnitKind::Module, 0, 0},
                                 "module_unit_for_function_scope");
@@ -1447,363 +1356,6 @@ void test_provider_stamps() {
     CHECK(run.ok);
     CHECK(hit_ok);
     CHECK(tampered_miss);
-}
-
-void test_module_data_seam() {
-    const DataId id1{11};
-    auto insert_pass = [&](const char* pass_id, bool root,
-                           ModuleDataObject* out) {
-        PassManifest manifest = manifest_of(pass_id);
-        manifest.produces_data = {DataKind::Constant};
-        ModuleDataObject object;
-        object.id = id1;
-        object.display_name = "probe";
-        object.kind = DataKind::Constant;
-        object.owner = Owner::Module03;
-        object.producer_pass = pass_id;
-        object.root = root;
-        *out = object;
-        return manifest;
-    };
-    ModuleDataObject insert_object;
-    {
-        PassManifest manifest =
-            insert_pass("T.DataProducer", false, &insert_object);
-        PassManager manager(PipelineInputs{});
-        manager.add_pass(std::make_unique<LambdaPass>(
-            manifest, [insert_object](const PassView&) {
-                PassResult result;
-                result.ok = true;
-                result.changed = true;
-                DataDelta delta;
-                delta.kind = DataUpdateKind::Insert;
-                delta.id = insert_object.id;
-                delta.data = insert_object;
-                result.data_deltas.push_back(delta);
-                return result;
-            }));
-        PassManagerResult run = manager.run();
-        CHECK(run.ok);
-        CHECK(run.revision == 1);
-        CHECK(run.module != nullptr && run.module->revision == 1);
-        CHECK(run.module != nullptr && run.module->data.size() == 1);
-        if (run.module != nullptr && run.module->data.size() == 1) {
-            CHECK(run.module->data.front().revision == 1);
-            CHECK(run.module->data.front().producer_pass == "T.DataProducer");
-        }
-        // Duplicate insert in a second pass fails and leaves module untouched.
-        PassManifest duplicate = manifest_of("T.DuplicateInsert");
-        duplicate.produces_data = {DataKind::Constant};
-        PassManager manager2(std::move(PipelineInputs{}));
-        manager2.add_pass(std::make_unique<LambdaPass>(
-            manifest, [insert_object](const PassView&) {
-                PassResult result;
-                result.ok = true;
-                result.changed = true;
-                DataDelta delta;
-                delta.kind = DataUpdateKind::Insert;
-                delta.id = insert_object.id;
-                delta.data = insert_object;
-                result.data_deltas.push_back(delta);
-                return result;
-            }));
-        manager2.add_pass(std::make_unique<LambdaPass>(
-            duplicate, [insert_object](const PassView&) {
-                PassResult result;
-                result.ok = true;
-                result.changed = true;
-                DataDelta delta;
-                delta.kind = DataUpdateKind::Insert;
-                delta.id = insert_object.id;
-                ModuleDataObject object = insert_object;
-                object.producer_pass = "T.DuplicateInsert";
-                delta.data = object;
-                result.data_deltas.push_back(delta);
-                return result;
-            }));
-        PassManagerResult dup_run = manager2.run();
-        CHECK(!dup_run.ok);
-        CHECK(dup_run.revision == 1);
-        CHECK(dup_run.module != nullptr && dup_run.module->data.size() == 1);
-    }
-    // Update: a second pipeline from the committed module with the same
-    // producer id updates the object; old revision stops resolving.
-    {
-        ModuleDataObject object;
-        insert_pass("T.DataProducer", false, &object);
-        ModuleProgram base;
-        base.revision = 1;
-        object.revision = 1;
-        base.data = {object};
-        auto module = std::make_shared<const ModuleProgram>(base);
-        PassManifest manifest = manifest_of("T.DataProducer");
-        manifest.reads_data = {DataKind::Constant};
-        manifest.produces_data = {DataKind::Constant};
-        PipelineInputs inputs;
-        inputs.module = module;
-        inputs.initial_revision = base.revision;
-        PassManager manager(std::move(inputs));
-        manager.add_pass(std::make_unique<LambdaPass>(
-            manifest, [object](const PassView&) {
-                PassResult result;
-                result.ok = true;
-                result.changed = true;
-                DataDelta delta;
-                delta.kind = DataUpdateKind::Update;
-                delta.id = object.id;
-                delta.old_revision = 1;
-                ModuleDataObject updated = object;
-                updated.display_name = "updated";
-                delta.data = updated;
-                result.data_deltas.push_back(delta);
-                return result;
-            }));
-        PassManagerResult run = manager.run();
-        CHECK(run.ok);
-        CHECK(run.revision == 2);
-        CHECK(run.module != nullptr && run.module->revision == 2);
-        if (run.module != nullptr) {
-            CHECK(run.module->data.size() == 1);
-            const ModuleDataObject* current =
-                age::engine::codegen::find_module_data(*run.module, id1);
-            CHECK(current != nullptr &&
-                  current->revision == 2 &&
-                  current->display_name == "updated");
-            const ModuleDataObject* old = nullptr;
-            CHECK(!age::engine::codegen::resolve_module_data(
-                *run.module, id1, 1, &old));
-            CHECK(age::engine::codegen::resolve_module_data(
-                *run.module, id1, 2, &old));
-        }
-        // Wrong old_revision fails (also covers updating an absent object).
-        PassManager bad(PipelineInputs{});
-        bad.add_pass(std::make_unique<LambdaPass>(
-            manifest, [object](const PassView&) {
-                PassResult result;
-                result.ok = true;
-                result.changed = true;
-                DataDelta delta;
-                delta.kind = DataUpdateKind::Update;
-                delta.id = object.id;
-                delta.old_revision = 0;
-                delta.data = object;
-                result.data_deltas.push_back(delta);
-                return result;
-            }));
-        // The manager above has no module input, so an update of an absent
-        // object also fails without changing state.
-        PassManagerResult bad_run = bad.run();
-        CHECK(!bad_run.ok);
-        CHECK(bad_run.module != nullptr && bad_run.module->data.empty());
-    }
-    // Non-producer update is rejected.
-    {
-        ModuleDataObject object;
-        insert_pass("T.DataProducer", false, &object);
-        ModuleProgram base;
-        base.revision = 1;
-        object.revision = 1;
-        base.data = {object};
-        PassManifest manifest = manifest_of("T.OtherProducer");
-        manifest.produces_data = {DataKind::Constant};
-        PipelineInputs inputs;
-        inputs.module = std::make_shared<const ModuleProgram>(base);
-        inputs.initial_revision = base.revision;
-        PassManager manager(std::move(inputs));
-        manager.add_pass(std::make_unique<LambdaPass>(
-            manifest, [object](const PassView&) {
-                PassResult result;
-                result.ok = true;
-                result.changed = true;
-                DataDelta delta;
-                delta.kind = DataUpdateKind::Update;
-                delta.id = object.id;
-                delta.old_revision = 1;
-                ModuleDataObject updated = object;
-                updated.producer_pass = "T.OtherProducer";
-                delta.data = updated;
-                result.data_deltas.push_back(delta);
-                return result;
-            }));
-        PassManagerResult run = manager.run();
-        CHECK(!run.ok);
-        CHECK(run.module != nullptr && run.module->revision == 1);
-    }
-    // Retire: producer removes a non-root object; root retire is rejected.
-    {
-        ModuleDataObject object;
-        insert_pass("T.DataProducer", false, &object);
-        ModuleProgram base;
-        base.revision = 2;
-        object.revision = 2;
-        base.data = {object};
-        PassManifest manifest = manifest_of("T.DataProducer");
-        manifest.reads_data = {DataKind::Constant};
-        manifest.produces_data = {DataKind::Constant};
-        PipelineInputs inputs;
-        inputs.module = std::make_shared<const ModuleProgram>(base);
-        inputs.initial_revision = base.revision;
-        PassManager manager(std::move(inputs));
-        manager.add_pass(std::make_unique<LambdaPass>(
-            manifest, [object](const PassView&) {
-                PassResult result;
-                result.ok = true;
-                result.changed = true;
-                DataDelta delta;
-                delta.kind = DataUpdateKind::Retire;
-                delta.id = object.id;
-                delta.old_revision = 2;
-                result.data_deltas.push_back(delta);
-                return result;
-            }));
-        PassManagerResult run = manager.run();
-        CHECK(run.ok);
-        CHECK(run.revision == 3);
-        CHECK(run.module != nullptr && run.module->data.empty());
-        if (run.module != nullptr) {
-            const ModuleDataObject* old = nullptr;
-            CHECK(!age::engine::codegen::resolve_module_data(
-                *run.module, id1, 2, &old));
-        }
-        ModuleDataObject root_object;
-        insert_pass("T.DataProducer", true, &root_object);
-        ModuleProgram root_base;
-        root_base.revision = 2;
-        root_object.revision = 2;
-        root_base.data = {root_object};
-        PipelineInputs root_inputs;
-        root_inputs.module = std::make_shared<const ModuleProgram>(root_base);
-        root_inputs.initial_revision = root_base.revision;
-        PassManager root_manager(std::move(root_inputs));
-        root_manager.add_pass(std::make_unique<LambdaPass>(
-            manifest, [root_object](const PassView&) {
-                PassResult result;
-                result.ok = true;
-                result.changed = true;
-                DataDelta delta;
-                delta.kind = DataUpdateKind::Retire;
-                delta.id = root_object.id;
-                delta.old_revision = 2;
-                result.data_deltas.push_back(delta);
-                return result;
-            }));
-        PassManagerResult root_run = root_manager.run();
-        CHECK(!root_run.ok);
-        CHECK(root_run.module != nullptr && root_run.module->data.size() == 1);
-    }
-    // Invalidation on ModuleData update: a prior analysis depending on the
-    // old ModuleData entry is removed; unrelated ModuleData keys survive.
-    {
-        ModuleDataObject object;
-        insert_pass("T.Pre", false, &object);
-        object.producer_pass = "T.Pre";
-        object.revision = 1;
-        ModuleProgram base;
-        base.revision = 1;
-        base.data = {object};
-        const DataId id2{12};
-        auto publish_manifest = manifest_of("T.PublishDataAnalysis");
-        publish_manifest.produces_analysis = {AnalysisId::ActionEffectFacts};
-        PassManifest update_manifest = manifest_of("T.Pre");
-        update_manifest.reads_data = {DataKind::Constant};
-        update_manifest.produces_data = {DataKind::Constant};
-        PipelineInputs inputs;
-        inputs.module = std::make_shared<const ModuleProgram>(base);
-        inputs.initial_revision = base.revision;
-        PassManager manager(std::move(inputs));
-        manager.add_pass(std::make_unique<LambdaPass>(
-            publish_manifest, [](const PassView& view) {
-                PassResult result;
-                result.ok = true;
-                CacheStamp stamp;
-                std::string error;
-                CHECK(age::engine::codegen::make_cache_stamp(
-                    view.versions(), {InputKind::ModuleData}, &stamp, &error));
-                AnalysisSubmission submission;
-                submission.id = AnalysisIdentity{
-                    AnalysisId::ActionEffectFacts, function_unit(0)};
-                submission.stamp = stamp;
-                submission.value = std::make_shared<const ActionEffectFacts>(
-                    ActionEffectFacts{});
-                result.published_analyses.push_back(submission);
-                return result;
-            }));
-        manager.add_pass(std::make_unique<LambdaPass>(
-            update_manifest, [object](const PassView&) {
-                PassResult result;
-                result.ok = true;
-                result.changed = true;
-                DataDelta delta;
-                delta.kind = DataUpdateKind::Update;
-                delta.id = object.id;
-                delta.old_revision = 1;
-                ModuleDataObject updated = object;
-                updated.revision = 0;
-                delta.data = updated;
-                result.data_deltas.push_back(delta);
-                return result;
-            }));
-        PassManagerResult run = manager.run();
-        CHECK(run.ok);
-        CHECK(manager.analyses().size() == 0);
-        (void)id2;
-    }
-    // Insert of an unrelated DataId does not invalidate a ModuleData-keyed
-    // analysis for another id (ModuleFacts has no dependency in that stamp).
-    {
-        ModuleDataObject object;
-        insert_pass("T.Pre", false, &object);
-        object.producer_pass = "T.Pre";
-        object.revision = 1;
-        ModuleProgram base;
-        base.revision = 1;
-        base.data = {object};
-        auto publish_manifest = manifest_of("T.PublishDataAnalysis");
-        publish_manifest.produces_analysis = {AnalysisId::ActionEffectFacts};
-        PassManifest insert_manifest = manifest_of("T.InsertSecond");
-        insert_manifest.produces_data = {DataKind::Constant};
-        PipelineInputs inputs;
-        inputs.module = std::make_shared<const ModuleProgram>(base);
-        inputs.initial_revision = base.revision;
-        PassManager manager(std::move(inputs));
-        manager.add_pass(std::make_unique<LambdaPass>(
-            publish_manifest, [](const PassView& view) {
-                PassResult result;
-                result.ok = true;
-                CacheStamp stamp;
-                std::string error;
-                CHECK(age::engine::codegen::make_cache_stamp(
-                    view.versions(), {InputKind::ModuleData}, &stamp, &error));
-                AnalysisSubmission submission;
-                submission.id = AnalysisIdentity{
-                    AnalysisId::ActionEffectFacts, function_unit(0)};
-                submission.stamp = stamp;
-                submission.value = std::make_shared<const ActionEffectFacts>(
-                    ActionEffectFacts{});
-                result.published_analyses.push_back(submission);
-                return result;
-            }));
-        manager.add_pass(std::make_unique<LambdaPass>(
-            insert_manifest, [](const PassView&) {
-                PassResult result;
-                result.ok = true;
-                result.changed = true;
-                DataDelta delta;
-                delta.kind = DataUpdateKind::Insert;
-                delta.id = DataId{99};
-                ModuleDataObject second;
-                second.id = DataId{99};
-                second.kind = DataKind::Constant;
-                second.owner = Owner::Module03;
-                second.producer_pass = "T.InsertSecond";
-                delta.data = second;
-                result.data_deltas.push_back(delta);
-                return result;
-            }));
-        PassManagerResult run = manager.run();
-        CHECK(run.ok);
-        CHECK(manager.analyses().size() == 1);
-    }
 }
 
 void test_plan_catalog_policy_invalidation() {
@@ -2018,8 +1570,6 @@ void test_m1b_inputs_and_output_slot() {
             std::make_shared<const PlanView>(PlanView{});
         PassManifest manifest = manifest_of("T.M1bAccessors");
         manifest.kind = age::engine::codegen::PassKind::Analysis;
-        manifest.barrier = BarrierId::None;
-        manifest.coverage.barrier = BarrierId::None;
         RequirementRef validation_requirement;
         validation_requirement.kind = InputKind::ValidationInputs;
         RequirementRef binding_requirement;
@@ -2047,8 +1597,6 @@ void test_m1b_inputs_and_output_slot() {
     {
         PassManifest manifest = manifest_of("T.M1bUndeclared");
         manifest.kind = age::engine::codegen::PassKind::Analysis;
-        manifest.barrier = BarrierId::None;
-        manifest.coverage.barrier = BarrierId::None;
         PassManager manager(PipelineInputs{});
         manager.add_pass(std::make_unique<LambdaPass>(
             manifest, [](const PassView& v) {
@@ -2067,8 +1615,6 @@ void test_m1b_inputs_and_output_slot() {
     auto lower_manifest = [](const char* id) {
         PassManifest manifest = manifest_of(id);
         manifest.kind = age::engine::codegen::PassKind::Lower;
-        manifest.barrier = BarrierId::None;
-        manifest.coverage.barrier = BarrierId::None;
         return manifest;
     };
     {
@@ -2131,8 +1677,6 @@ void test_m1b_inputs_and_output_slot() {
     }
     {
         PassManifest manifest = manifest_of("T.OutputNotLower");
-        manifest.barrier = BarrierId::None;
-        manifest.coverage.barrier = BarrierId::None;
         PassManager manager(PipelineInputs{});
         manager.add_pass(std::make_unique<LambdaPass>(
             manifest, [](const PassView&) {
@@ -2158,8 +1702,6 @@ void test_m1b_inputs_and_output_slot() {
                 return result;
             }));
         PassManifest after = manifest_of("T.AfterLower");
-        after.barrier = BarrierId::None;
-        after.coverage.barrier = BarrierId::None;
         manager.add_pass(std::make_unique<LambdaPass>(
             after, [](const PassView&) {
                 PassResult result;
@@ -2292,7 +1834,6 @@ int main() {
     test_action_analysis_boundaries();
     test_manager_audit_and_failures();
     test_provider_stamps();
-    test_module_data_seam();
     test_plan_catalog_policy_invalidation();
     test_m1b_inputs_and_output_slot();
     test_p7_lowering_data_layer();

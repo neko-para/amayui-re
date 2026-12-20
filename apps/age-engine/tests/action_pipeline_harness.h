@@ -88,6 +88,49 @@ inline std::shared_ptr<const PlanView> make_empty_plan_view(guest_ea function_ea
         function_ea, std::make_shared<const PlanBundle>(PlanBundle{})));
 }
 
+// Test-only P1 -> A1 run through the real fixed-order PassManager. The
+// returned store snapshot outlives the manager.
+struct P1A1Result {
+    bool ok = false;
+    Revision revision = 0;
+    std::shared_ptr<const action::ActionProgram> action;
+    std::vector<PassExecution> executions;
+    std::vector<PassDiagnostic> diagnostics;
+    AnalysisStore analyses;
+};
+
+inline P1A1Result run_p1_a1(
+    std::shared_ptr<const FunctionAnalysis> analysis,
+    Revision machine_revision = 0,
+    std::shared_ptr<const PolicySnapshot> policy = nullptr,
+    std::shared_ptr<const HelperCatalog> helpers = nullptr) {
+    PipelineInputs inputs;
+    inputs.machine = std::move(analysis);
+    inputs.machine_revision = machine_revision;
+    inputs.helpers = helpers != nullptr
+                         ? std::move(helpers)
+                         : std::make_shared<const HelperCatalog>(
+                               make_m1a_helper_catalog());
+    inputs.policy = policy != nullptr
+                        ? std::move(policy)
+                        : std::make_shared<const PolicySnapshot>(
+                              PolicySnapshot{});
+    inputs.plans = std::make_shared<const PlanView>(PlanView{});
+    inputs.initial_revision = 0;
+    PassManager manager(std::move(inputs));
+    manager.add_pass(std::make_unique<P1MachineToActionPass>());
+    manager.add_pass(std::make_unique<A1ActionAnalysesPass>());
+    PassManagerResult run = manager.run();
+    P1A1Result result;
+    result.ok = run.ok;
+    result.revision = run.revision;
+    result.action = std::move(run.action);
+    result.executions = std::move(run.executions);
+    result.diagnostics = std::move(run.diagnostics);
+    result.analyses = manager.analyses();
+    return result;
+}
+
 // Runs the pre-lowering prefix P1 -> P4 -> P3 (no P5/entry) for direct fixture
 // tests that need the post-P3 ActionProgram (e.g. direct lowerer error fields).
 inline PassManagerResult run_direct_prefix(

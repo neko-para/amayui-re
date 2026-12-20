@@ -280,8 +280,6 @@ private:
                      const LoweringDecision& decision, FlagsMask needed,
                      guest_ea ea);
     bool emit_zero_reg(const out::VarId& dst_var, FlagsMask needed);
-    bool emit_zero(const ActionNode& node, const LoweringDecision& decision,
-                   FlagsMask needed, guest_ea ea);
     bool emit_sbb(const action::IntOpPayload& payload,
                   const out::VarId& dst_var,
                   const LoweringDecision& decision, FlagsMask needed,
@@ -964,8 +962,6 @@ bool Lowerer::emit_node(const ActionNode& node,
             return emit_callee_restore(node, decision, ea);
         case ActionKind::AbiCall:
             return emit_abicall(node, decision, ea);
-        case ActionKind::ZeroReg:
-            return emit_zero(node, decision, needed, ea);
         case ActionKind::FrameStructure:
         case ActionKind::CallArgPush:
         case ActionKind::CallCleanup:
@@ -1153,8 +1149,7 @@ bool Lowerer::emit_intop(const ActionNode& node,
     return fail(LoweringErrorKind::kUnknownOp, ea);
 }
 
-// M4 shared zeroing emitter: both the existing IntOp XOR/SUB same-GPR path
-// and the ZeroReg Composite lower through this single helper. No second
+// Shared zeroing emitter for the IntOp XOR/SUB same-GPR path. No second
 // zeroing lowering/opcode table exists.
 bool Lowerer::emit_zero_reg(const out::VarId& dst_var, FlagsMask needed) {
     if (!append(out::assign(
@@ -1186,28 +1181,6 @@ bool Lowerer::emit_zero_reg(const out::VarId& dst_var, FlagsMask needed) {
         }
     }
     return true;
-}
-
-bool Lowerer::emit_zero(const ActionNode& node,
-                        const LoweringDecision& decision, FlagsMask needed,
-                        guest_ea ea) {
-    const auto& payload = std::get<action::ZeroRegPayload>(node.payload);
-    if (payload.width_bits != 32 || payload.dst == Gpr32::Esp ||
-        payload.dst == Gpr32::Ebp) {
-        return fail(LoweringErrorKind::kInvalidAction, ea,
-                    "ZeroReg payload is not a 32-bit non-frame register");
-    }
-    if (!require_direct(decision, ea)) {
-        return false;
-    }
-    if (needed != 0u) {
-        return fail(LoweringErrorKind::kZeroFlagsLive, ea,
-                    "ZeroReg lowering requires dead legacy flags (flags are "
-                    "live at the ZeroReg source EA)");
-    }
-    const out::VarId dst_var =
-        out::guest_reg_var(static_cast<u8>(payload.dst));
-    return emit_zero_reg(dst_var, 0u);
 }
 
 bool Lowerer::emit_binary(const action::IntOpPayload& payload,

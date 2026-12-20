@@ -48,6 +48,8 @@ bool lower_signature(const GuestAbi& abi, HostSignature* signature,
     // The current generation path supports only the I32/EAX/32 return shape.
     // Fail closed on other declared return registers instead of skipping the
     // return-definition requirement.
+    // WORKAROUND: only I32/EAX/32 returns are modeled; reject other shapes
+    // until multi-register/width return lowering exists.
     if (abi.ret.kind != RetKind::I32 ||
         abi.ret.regs != abi::RegSet::of(abi::Reg::EAX)) {
         *reason = "caller ABI return is not the supported I32/EAX/32 shape";

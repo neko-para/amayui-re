@@ -4,20 +4,19 @@
 // Pure synthetic fixtures (analyze_function / hand-built ActionProgram ->
 // real PassManager pipeline passes). No AGE asset, no product generate_function
 // call, no global state, no aggregate count/EA pins. Covers:
-//   - P6 manifest (Validate, B5 Full, only Nop drop, M1b terminal set v2,
-//     requirements/reads/produces, no rule order);
+//   - P6 manifest (Validate, M1b terminal set v2 requirements/reads/produces,
+//     no rule order);
 //   - the frozen helper matrix (Direct/Helper for Load/Store/IntOp/Compare/
 //     Branch/Jump/Return/CalleeSaved/AbiCall/Nop);
 //   - Nop ExplicitDrop via A1 no_effect_proof (the only P6 drop);
-//   - support failure enumeration / H1 unclaimed body push+AddEsp (KnownGap,
-//     never ExplicitDrop), first-failure ordering and L-7 owner/target mapping
-//     (M5/current-support, M5-EH, M6/route for indirect calls);
-//   - B5 Preserved terminal_legal items through the real manager
-//     validate_terminal_use commit (including M1b AbiCall);
-//   - ActionLoweringPlan AnalysisId=5 type mapping, stamp
-//     {Action,Machine,HelperCatalog,Policy} and TerminalSet version gate;
-//   - helper capability missing -> Unsupported/KnownGap, not silent success;
-//   - support failure whose source EA has no B5 node fails closed;
+//   - support failure enumeration / H1 unclaimed body push+AddEsp (never
+//     ExplicitDrop), first-failure ordering and P6 support failures;
+//   - ActionLoweringPlan AnalysisId=5 type mapping, decisions, support_failure,
+//     terminal_set_version, stamp {Action,Machine,HelperCatalog,Policy} and
+//     TerminalSet version gates;
+//   - helper capability missing -> Unsupported, not silent success;
+//   - support failure whose source EA has no surviving Action node fails
+//     closed;
 //   - P7 gate/versions/flags/plan/binding checks and the M12 binding builder;
 //   - P7 ActionLowerer current-output expectations (the old CfgEmitter is
 //     retired) and the lowering-error reachable/unreachable kind table (L-2).
@@ -51,7 +50,6 @@
 #include "codegen/action_lowering_flags.h"
 #include "codegen/action_lowering_inputs.h"
 #include "codegen/action_plan_binding.h"
-#include "codegen/barrier_ledger.h"
 #include "codegen/emit_util.h"
 #include "codegen/function_validation.h"
 #include "codegen/helper_catalog.h"
@@ -76,32 +74,16 @@ using age::engine::codegen::ActionLoweringFlags;
 using age::engine::codegen::ActionLoweringPlan;
 using age::engine::codegen::AnalysisId;
 using age::engine::codegen::AnalysisIdentity;
-using age::engine::codegen::BarrierId;
-using age::engine::codegen::BarrierSummary;
 using age::engine::codegen::CacheStamp;
 using age::engine::codegen::CatalogVersion;
-using age::engine::codegen::CoverageDisposition;
-using age::engine::codegen::CoverageItem;
-using age::engine::codegen::DropReason;
-using age::engine::codegen::EffectProof;
-using age::engine::codegen::EffectProofKind;
 using age::engine::codegen::EmitterSupportFailure;
 using age::engine::codegen::EmitterSupportFailureKind;
-using age::engine::codegen::EvidenceKind;
 using age::engine::codegen::FunctionAnalysis;
-using age::engine::codegen::GapFallback;
-using age::engine::codegen::GapReason;
-using age::engine::codegen::GenerationFallbackPolicy;
-using age::engine::codegen::GenerationFallbackRule;
 using age::engine::codegen::HelperCatalog;
 using age::engine::codegen::HelperId;
 using age::engine::codegen::InputDependency;
-using age::engine::codegen::InputDomainId;
 using age::engine::codegen::InputKind;
 using age::engine::codegen::IrKind;
-using age::engine::codegen::ItemKind;
-using age::engine::codegen::KnownGap;
-using age::engine::codegen::LedgerQuery;
 using age::engine::codegen::kPassP6HelperSelection;
 using age::engine::codegen::kM1bTerminalSetVersion;
 using age::engine::codegen::LoweringDecision;
@@ -125,7 +107,6 @@ using age::engine::codegen::PlanIdentity;
 using age::engine::codegen::PlanView;
 using age::engine::codegen::PolicyId;
 using age::engine::codegen::PolicySnapshot;
-using age::engine::codegen::ProductBehavior;
 using age::engine::codegen::P7TerminalSet;
 using age::engine::codegen::Revision;
 using age::engine::codegen::SourceRef;
@@ -248,17 +229,6 @@ std::shared_ptr<const PolicySnapshot> default_policy() {
     return std::make_shared<const PolicySnapshot>(PolicySnapshot{});
 }
 
-PolicySnapshot fallback_policy_snapshot(
-    const GenerationFallbackPolicy& fallback_policy) {
-    PolicySnapshot snapshot;
-    snapshot.fallback_policy = fallback_policy;
-    if (!age::engine::codegen::is_default_generation_fallback_policy(
-            fallback_policy)) {
-        snapshot.revision = fallback_policy.revision;
-    }
-    return snapshot;
-}
-
 std::shared_ptr<const P7TerminalSet> m1b_terminal() {
     return std::make_shared<const P7TerminalSet>(make_m1b_terminal_set());
 }
@@ -330,15 +300,6 @@ const LoweringDecision* decision_for_ea(const ActionProgram& action,
     return nullptr;
 }
 
-const KnownGap* gap_for_ea(const std::vector<KnownGap>& gaps, guest_ea ea) {
-    for (const KnownGap& gap : gaps) {
-        if (gap.item.source_ea == ea) {
-            return &gap;
-        }
-    }
-    return nullptr;
-}
-
 // Synthetic test-only pass that commits a hand-built ActionProgram so P6 can
 // be exercised on exact Action shapes through the real PassManager (A1 runs on
 // the committed Action; the Product path is not involved).
@@ -351,8 +312,6 @@ public:
         manifest.id = "T.CommitSyntheticAction";
         manifest.owner = Owner::Module03;
         manifest.kind = PassKind::Transform;
-        manifest.barrier = BarrierId::None;
-        manifest.coverage.barrier = BarrierId::None;
         manifest.reads_ir = {IrKind::Machine};
         manifest.writes_ir = {IrKind::Action};
         return manifest;
@@ -600,29 +559,6 @@ void test_p6_manifest_and_plan_id() {
     const PassManifest manifest = p6_helper_selection_manifest();
     CHECK(manifest.id == kPassP6HelperSelection);
     CHECK(manifest.kind == PassKind::Validate);
-    CHECK(manifest.barrier == BarrierId::B5_ActionToOutput);
-    CHECK(manifest.coverage.barrier == BarrierId::B5_ActionToOutput);
-    CHECK(manifest.coverage.input_domains ==
-          std::vector<InputDomainId>{InputDomainId::B5_LowerableActions});
-    CHECK(manifest.coverage.allowed_drop_reasons ==
-          std::vector<DropReason>{DropReason::Nop});
-    CHECK(std::find(manifest.coverage.allowed_drop_reasons.begin(),
-                    manifest.coverage.allowed_drop_reasons.end(),
-                    DropReason::AbiStructuralAbsorbedIntoFramePlan) ==
-          manifest.coverage.allowed_drop_reasons.end());
-    CHECK(manifest.coverage.allowed_gap_reasons ==
-          std::vector<GapReason>{GapReason::ActionLoweringNotImplemented});
-    CHECK(manifest.coverage.drop_policy ==
-          age::engine::codegen::DropPolicy::ExplicitDecisionOnly);
-    CHECK(manifest.coverage.preserve_policy ==
-          age::engine::codegen::PreservePolicy::TerminalOnly);
-    const P7TerminalSet m1b = make_m1b_terminal_set();
-    CHECK(manifest.coverage.terminal_legal == m1b.legal_actions);
-    CHECK(manifest.coverage.terminal_set_version.has_value());
-    if (manifest.coverage.terminal_set_version.has_value()) {
-        CHECK(*manifest.coverage.terminal_set_version ==
-              kM1bTerminalSetVersion);
-    }
     CHECK((manifest.reads_ir ==
            std::vector<IrKind>{IrKind::Machine, IrKind::Action}));
     CHECK(manifest.writes_ir.empty());
@@ -886,37 +822,13 @@ void test_helper_matrix_and_nop_drop() {
         }
         CHECK(found);
     }
-    const BarrierSummary b5 =
-        manager.ledger().summary(BarrierId::B5_ActionToOutput);
-    CHECK(b5.status == age::engine::codegen::BarrierStatus::Computed);
-    CHECK(b5.domain_mode == age::engine::codegen::BarrierDomainMode::Full);
-    CHECK(b5.input_items == action.nodes.size());
-    CHECK(b5.explicit_drops == 1);
-    CHECK(b5.known_gaps == 0);
-    CHECK(b5.unaccounted == 0);
-    CHECK(b5.preserved == action.nodes.size() - 1);
-    CHECK(b5.covered == action.nodes.size());
-    bool saw_nop_drop = false;
-    bool saw_terminal_preserved = false;
-    for (const auto& entry :
-         manager.ledger().entries(BarrierId::B5_ActionToOutput)) {
-        if (entry.disposition == CoverageDisposition::ExplicitDrop &&
-            entry.item.source_ea == ea_nop) {
-            saw_nop_drop = true;
-            CHECK(entry.drop.has_value());
-            if (entry.drop.has_value()) {
-                CHECK(entry.drop->key.reason == DropReason::Nop);
-                CHECK(entry.owner == Owner::Module03);
-            }
-        }
-        if (entry.disposition == CoverageDisposition::Preserved &&
-            entry.terminal_legal) {
-            saw_terminal_preserved = true;
-            CHECK(!entry.forward_to.has_value());
+    std::size_t explicit_drops = 0;
+    for (const LoweringDecision& decision : plan->decisions) {
+        if (decision.kind == LoweringKind::ExplicitDrop) {
+            ++explicit_drops;
         }
     }
-    CHECK(saw_nop_drop);
-    CHECK(saw_terminal_preserved);
+    CHECK(explicit_drops == 1);
 }
 
 void test_branch_jump_direct() {
@@ -990,201 +902,6 @@ void test_branch_jump_direct() {
     expect_direct(base + 4);
     expect_direct(base + 8);
     expect_direct(base + 12);
-    CHECK(manager.ledger()
-              .summary(BarrierId::B5_ActionToOutput)
-              .preserved == 4);
-}
-
-void test_fallback_policy_p6_and_stamp() {
-    const guest_ea fn = 0x7010D000u;
-    FunctionAnalysis machine;
-    if (!analyze_bytes(kUnclaimed, fn, &machine)) {
-        return;
-    }
-    const auto rule = [](GapFallback fallback, EffectProofKind proof_kind,
-                         const char* detail) {
-        GenerationFallbackRule r;
-        r.reason = GapReason::ActionLoweringNotImplemented;
-        r.owner = Owner::Module03;
-        r.target_slice = "M5/current-support";
-        r.policy = PolicyId::M1aDefault;
-        r.fallback = fallback;
-        r.proof = EffectProof{proof_kind, detail};
-        return r;
-    };
-    const auto run = [&](const GenerationFallbackPolicy& fallback_policy,
-                         PassManagerResult* out,
-                         std::unique_ptr<PassManager>* storage) -> PassManager* {
-        auto snapshot = std::make_shared<const PolicySnapshot>(
-            fallback_policy_snapshot(fallback_policy));
-        PipelineInputs inputs = base_inputs(machine, nullptr, m1b_terminal());
-        inputs.policy = std::move(snapshot);
-        auto manager = std::make_unique<PassManager>(std::move(inputs));
-        manager->add_pass(
-            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
-        manager->add_pass(
-            std::make_unique<age::engine::codegen::P3PlanBindingPass>());
-        manager->add_pass(
-            std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
-        manager->add_pass(
-            std::make_unique<age::engine::codegen::P6HelperSelectionPass>());
-        *out = manager->run();
-        *storage = std::move(manager);
-        return storage->get();
-    };
-    const auto gaps_by_ea = [](const PassManager& manager, guest_ea ea) {
-        std::vector<KnownGap> gaps;
-        const auto all = manager.ledger().known_gaps();
-        for (const KnownGap& gap : all) {
-            if (gap.item.source_ea == ea) {
-                gaps.push_back(gap);
-            }
-        }
-        return gaps;
-    };
-
-    // Explicit FailClosed rule: the rule's proof is recorded verbatim; the
-    // policy revision enters the P6 plan stamp; the old support failure is
-    // unchanged (no new marker/termination).
-    {
-        GenerationFallbackPolicy policy;
-        policy.id = PolicyId::M1aDefault;
-        policy.revision = 7;
-        policy.rules.push_back(rule(GapFallback::FailClosed,
-                                    EffectProofKind::FailClosed,
-                                    "owner fail-closed proof"));
-        PassManagerResult run_result;
-        std::unique_ptr<PassManager> storage;
-        PassManager* manager = run(policy, &run_result, &storage);
-        CHECK(run_result.ok);
-        if (!run_result.ok || run_result.action == nullptr) {
-            return;
-        }
-        const auto plan = published_plan(*manager, fn,
-                                         run_result.action->revision, 0, 1, 7);
-        CHECK(plan != nullptr);
-        CHECK(published_plan(*manager, fn, run_result.action->revision, 0, 1,
-                             0) == nullptr);
-        if (plan == nullptr) {
-            return;
-        }
-        CHECK(plan->support_failure.has_value());
-        if (plan->support_failure.has_value()) {
-            CHECK(plan->support_failure->form == "function_structure");
-            CHECK(plan->support_failure->reason.find("body push") !=
-                  std::string::npos);
-        }
-        const std::vector<KnownGap> gaps = gaps_by_ea(*manager, fn + 3);
-        CHECK(gaps.size() == 1);
-        for (const KnownGap& gap : gaps) {
-            CHECK(gap.target_slice == "M5/current-support");
-            CHECK(gap.fallback == GapFallback::FailClosed);
-            CHECK(gap.product_behavior == ProductBehavior::FailClosed);
-            CHECK(gap.effect_proof.kind == EffectProofKind::FailClosed);
-            CHECK(gap.effect_proof.detail == "owner fail-closed proof");
-            CHECK(gap.policy == PolicyId::M1aDefault);
-        }
-    }
-    // Explicit Unsupported rule: recorded Unsupported with the rule proof.
-    {
-        GenerationFallbackPolicy policy;
-        policy.id = PolicyId::M1aDefault;
-        policy.revision = 8;
-        policy.rules.push_back(rule(GapFallback::Unsupported,
-                                    EffectProofKind::UnsupportedProof,
-                                    "owner unsupported proof"));
-        PassManagerResult run_result;
-        std::unique_ptr<PassManager> storage;
-        PassManager* manager = run(policy, &run_result, &storage);
-        CHECK(run_result.ok);
-        if (!run_result.ok || run_result.action == nullptr) {
-            return;
-        }
-        const auto plan = published_plan(*manager, fn,
-                                         run_result.action->revision, 0, 1, 8);
-        CHECK(plan != nullptr);
-        const std::vector<KnownGap> gaps = gaps_by_ea(*manager, fn + 3);
-        CHECK(gaps.size() == 1);
-        for (const KnownGap& gap : gaps) {
-            CHECK(gap.fallback == GapFallback::Unsupported);
-            CHECK(gap.product_behavior == ProductBehavior::Unsupported);
-            CHECK(gap.effect_proof.kind == EffectProofKind::UnsupportedProof);
-            CHECK(gap.effect_proof.detail == "owner unsupported proof");
-        }
-    }
-    // Explicit Abort/Trap rules: M3a-2a never activates them. The recorded
-    // KnownGap fallback/product_behavior is Unsupported (never Abort/Trap),
-    // the proof states the 07/12 runtime is not ready, and the product still
-    // fails with the old support-gate code/form.
-    for (const GapFallback requested :
-         {GapFallback::Abort, GapFallback::Trap}) {
-        GenerationFallbackPolicy policy;
-        policy.id = PolicyId::M1aDefault;
-        policy.revision = requested == GapFallback::Abort ? 9u : 10u;
-        policy.rules.push_back(rule(requested, EffectProofKind::SafetyProof,
-                                    "owner safety proof"));
-        PassManagerResult run_result;
-        std::unique_ptr<PassManager> storage;
-        PassManager* manager = run(policy, &run_result, &storage);
-        CHECK(run_result.ok);
-        if (!run_result.ok || run_result.action == nullptr) {
-            return;
-        }
-        const auto plan = published_plan(*manager, fn,
-                                         run_result.action->revision, 0, 1,
-                                         policy.revision);
-        CHECK(plan != nullptr);
-        if (plan == nullptr) {
-            return;
-        }
-        CHECK(plan->support_failure.has_value());
-        if (plan->support_failure.has_value()) {
-            CHECK(plan->support_failure->code == "gen.form_unsupported");
-            CHECK(plan->support_failure->form == "function_structure");
-            CHECK(plan->support_failure->reason.find("07/12") !=
-                  std::string::npos);
-            CHECK(plan->support_failure->reason.find("runtime") !=
-                  std::string::npos);
-        }
-        const std::vector<KnownGap> gaps = gaps_by_ea(*manager, fn + 3);
-        CHECK(gaps.size() == 1);
-        for (const KnownGap& gap : gaps) {
-            CHECK(gap.fallback == GapFallback::Unsupported);
-            CHECK(gap.product_behavior == ProductBehavior::Unsupported);
-            CHECK(gap.fallback != requested);
-            CHECK(gap.effect_proof.kind == EffectProofKind::UnsupportedProof);
-            CHECK(gap.effect_proof.detail.find("07/12") != std::string::npos);
-            CHECK(gap.effect_proof.detail.find("owner safety proof") !=
-                  std::string::npos);
-        }
-    }
-    // A snapshot whose revision does not match the non-default fallback
-    // policy is rejected (stale/inconsistent policy gate).
-    {
-        GenerationFallbackPolicy policy;
-        policy.id = PolicyId::M1aDefault;
-        policy.revision = 11;
-        policy.rules.push_back(rule(GapFallback::FailClosed,
-                                    EffectProofKind::FailClosed,
-                                    "owner fail-closed proof"));
-        PolicySnapshot snapshot = fallback_policy_snapshot(policy);
-        snapshot.revision = 0;
-        PipelineInputs inputs = base_inputs(machine, nullptr, m1b_terminal());
-        inputs.policy = std::make_shared<const PolicySnapshot>(snapshot);
-        auto manager = std::make_unique<PassManager>(std::move(inputs));
-        manager->add_pass(
-            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
-        manager->add_pass(
-            std::make_unique<age::engine::codegen::P3PlanBindingPass>());
-        manager->add_pass(
-            std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
-        manager->add_pass(
-            std::make_unique<age::engine::codegen::P6HelperSelectionPass>());
-        const PassManagerResult run_result = manager->run();
-        CHECK(!run_result.ok);
-        CHECK(contains_diag(run_result.diagnostics,
-                            "p6.fallback_policy_invalid"));
-    }
 }
 
 void test_support_failure_h1_unclaimed() {
@@ -1256,43 +973,17 @@ void test_support_failure_h1_unclaimed() {
     if (ret_decision != nullptr) {
         CHECK(ret_decision->kind == LoweringKind::Direct);
     }
-    // H1: unclaimed AddEsp/cleanup is a KnownGap, never an ExplicitDrop;
-    // the only P6 drop reason is Nop (manifest asserted above).
-    LedgerQuery explicit_drop_query;
-    explicit_drop_query.barrier = BarrierId::B5_ActionToOutput;
-    explicit_drop_query.disposition = CoverageDisposition::ExplicitDrop;
-    CHECK(manager.ledger().query(explicit_drop_query).empty());
-    const auto gaps = manager.ledger().known_gaps();
-    CHECK(gaps.size() == 2);
-    const KnownGap* push_gap = gap_for_ea(gaps, fn + 3);
-    const KnownGap* cleanup_gap = gap_for_ea(gaps, fn + 4);
-    CHECK(push_gap != nullptr);
-    CHECK(cleanup_gap != nullptr);
-    for (const KnownGap* gap : {push_gap, cleanup_gap}) {
-        if (gap == nullptr) {
-            continue;
-        }
-        CHECK(gap->recorder == kPassP6HelperSelection);
-        CHECK(gap->owner == Owner::Module03);
-        CHECK(gap->target_slice == "M5/current-support");
-        CHECK(gap->reason == GapReason::ActionLoweringNotImplemented);
-        CHECK(gap->fallback == GapFallback::Unsupported);
-        CHECK(gap->product_behavior == ProductBehavior::Unsupported);
-        CHECK(gap->effect_proof.kind == EffectProofKind::UnsupportedProof);
-        CHECK(!gap->sources.empty());
-        CHECK(!gap->deferred_plan.empty());
-    }
-    const BarrierSummary b5 =
-        manager.ledger().summary(BarrierId::B5_ActionToOutput);
-    CHECK(b5.known_gaps == 2);
-    CHECK(b5.explicit_drops == 0);
-    CHECK(b5.preserved == 1);
-    CHECK(b5.unaccounted == 0);
-    CHECK(b5.input_items == 3);
+    // H1: unclaimed AddEsp/cleanup stays Unsupported, never ExplicitDrop;
+    // the only P6 ExplicitDrop is a Nop with A1 no_effect_proof.
+    CHECK(push_decision != nullptr &&
+          push_decision->kind == LoweringKind::Unsupported);
+    CHECK(cleanup_decision != nullptr &&
+          cleanup_decision->kind == LoweringKind::Unsupported);
     const PassExecution* p6_exec = execution(run, kPassP6HelperSelection);
     CHECK(p6_exec != nullptr);
     if (p6_exec != nullptr) {
-        CHECK(p6_exec->report.drop_decisions.empty());
+        CHECK(p6_exec->committed);
+        CHECK(p6_exec->report.ok);
     }
 }
 
@@ -1385,23 +1076,6 @@ void test_support_failures_order_and_mapping() {
     if (ret_decision != nullptr) {
         CHECK(ret_decision->kind == LoweringKind::Direct);
     }
-    const auto gaps = manager.ledger().known_gaps();
-    CHECK(gaps.size() == 3);
-    for (guest_ea ea : {fn + 3, fn + 4, fn + 7}) {
-        const KnownGap* gap = gap_for_ea(gaps, ea);
-        CHECK(gap != nullptr);
-        if (gap != nullptr) {
-            CHECK(gap->owner == Owner::Module03);
-            CHECK(gap->target_slice == "M5/current-support");
-            CHECK(gap->reason == GapReason::ActionLoweringNotImplemented);
-            CHECK(gap->fallback == GapFallback::Unsupported);
-        }
-    }
-    const BarrierSummary b5 =
-        manager.ledger().summary(BarrierId::B5_ActionToOutput);
-    CHECK(b5.known_gaps == 3);
-    CHECK(b5.preserved == 1);
-    CHECK(b5.unaccounted == 0);
 }
 
 void test_indirect_call_mapping() {
@@ -1455,19 +1129,9 @@ void test_indirect_call_mapping() {
     if (site_decision != nullptr) {
         CHECK(site_decision->kind == LoweringKind::Unsupported);
     }
-    const auto gaps = manager.ledger().known_gaps();
-    const KnownGap* gap = gap_for_ea(gaps, fn + 3);
-    CHECK(gap != nullptr);
-    if (gap != nullptr) {
-        CHECK(gap->owner == Owner::Module03);
-        CHECK(gap->target_slice == "M6/route");
-        CHECK(gap->reason == GapReason::ActionLoweringNotImplemented);
-        CHECK(gap->fallback == GapFallback::Unsupported);
-        CHECK(gap->effect_proof.kind == EffectProofKind::UnsupportedProof);
-    }
 }
 
-void test_eh_segment_owner_mapping() {
+void test_defensive_unsupported_decisions() {
     const guest_ea fn = 0x70105000u;
     FunctionAnalysis machine;
     if (!analyze_bytes(kSimple, fn, &machine)) {
@@ -1480,8 +1144,7 @@ void test_eh_segment_owner_mapping() {
     const guest_ea ea_other_structural = base + 12;
     const guest_ea ea_return = base + 16;
     // No matching Machine support failure for these hand-built nodes: they are
-    // the defensive Unsupported branch, whose owner/target mapping still follows
-    // the L-7 form (EH/segment -> Module06/M5-EH).
+    // the defensive Unsupported branch and store their failure on the decision.
     std::vector<ActionNode> nodes;
     nodes.push_back(make_opaque(ea_eh, OpaqueReason::EhStructuralForm,
                                 age::engine::codegen::Op::Push));
@@ -1535,28 +1198,6 @@ void test_eh_segment_owner_mapping() {
             }
         }
     }
-    const auto gaps = manager.ledger().known_gaps();
-    CHECK(gaps.size() == 4);
-    const auto expect_gap = [&](guest_ea ea, Owner owner,
-                                const char* target) {
-        const KnownGap* gap = gap_for_ea(gaps, ea);
-        CHECK(gap != nullptr);
-        if (gap != nullptr) {
-            CHECK(gap->owner == owner);
-            CHECK(gap->target_slice == target);
-            CHECK(gap->reason == GapReason::ActionLoweringNotImplemented);
-            CHECK(gap->fallback == GapFallback::Unsupported);
-        }
-    };
-    expect_gap(ea_eh, Owner::Module06, "M5-EH");
-    expect_gap(ea_segment, Owner::Module06, "M5-EH");
-    expect_gap(ea_frame_reg, Owner::Module03, "M5/current-support");
-    expect_gap(ea_other_structural, Owner::Module03, "M5/current-support");
-    const BarrierSummary b5 =
-        manager.ledger().summary(BarrierId::B5_ActionToOutput);
-    CHECK(b5.known_gaps == 4);
-    CHECK(b5.preserved == 1);
-    CHECK(b5.unaccounted == 0);
 }
 
 void test_fs0_eh_support_mapping() {
@@ -1568,7 +1209,7 @@ void test_fs0_eh_support_mapping() {
     // The fixture is a complex EH function; P3 plan validation is deliberately
     // not part of this mapping test (P1 -> A1 -> P6 suffices for the support
     // gate). FrameStructure nodes therefore stay as defensive Unsupported
-    // gaps; the assertions below focus on the EH/fs0/LEA support failures.
+    // decisions; the assertions below focus on the EH/fs0/LEA support failures.
     const std::vector<EmitterSupportFailure> failures =
         age::engine::codegen::collect_emitter_support_failures(fn, machine);
     bool saw_fs0 = false;
@@ -1609,27 +1250,9 @@ void test_fs0_eh_support_mapping() {
         CHECK(plan->support_failure->pass ==
               std::optional<std::string>(kPassP6HelperSelection));
     }
-    const auto gaps = manager.ledger().known_gaps();
-    const auto expect_gap = [&](guest_ea ea, Owner owner,
-                                const char* target) {
-        const KnownGap* gap = gap_for_ea(gaps, ea);
-        CHECK(gap != nullptr);
-        if (gap != nullptr) {
-            CHECK(gap->owner == owner);
-            CHECK(gap->target_slice == target);
-            CHECK(gap->reason == GapReason::ActionLoweringNotImplemented);
-            CHECK(gap->fallback == GapFallback::Unsupported);
-            CHECK(gap->effect_proof.kind == EffectProofKind::UnsupportedProof);
-        }
-    };
-    expect_gap(fn + 3, Owner::Module06, "M5-EH");   // EH prologue push
-    expect_gap(fn + 10, Owner::Module06, "M5-EH");  // fs:[0] read (Fs0)
-    expect_gap(fn + 21, Owner::Module03, "M5/current-support");
-    expect_gap(fn + 32, Owner::Module03, "M5/current-support");  // LEA
-    expect_gap(fn + 35, Owner::Module06, "M5-EH");               // fs:[0] write
 }
 
-void test_b5_preserved_terminal_real_manager() {
+void test_p6_plan_real_manager() {
     const guest_ea fn = 0x70001000u;
     FunctionAnalysis machine;
     if (!analyze_bytes(kCaller, fn, &machine)) {
@@ -1690,27 +1313,6 @@ void test_b5_preserved_terminal_real_manager() {
     expect_direct(fn + 6);
     expect_direct(fn + 0x0B);
     expect_direct(fn + 0x14);
-    const BarrierSummary b5 =
-        manager.ledger().summary(BarrierId::B5_ActionToOutput);
-    CHECK(b5.status == age::engine::codegen::BarrierStatus::Computed);
-    CHECK(b5.domain_mode == age::engine::codegen::BarrierDomainMode::Full);
-    CHECK(b5.input_items == 4);
-    CHECK(b5.preserved == 4);
-    CHECK(b5.known_gaps == 0);
-    CHECK(b5.explicit_drops == 0);
-    CHECK(b5.unaccounted == 0);
-    CHECK(b5.covered == 4);
-    bool saw_abicall_terminal = false;
-    for (const auto& entry :
-         manager.ledger().entries(BarrierId::B5_ActionToOutput)) {
-        CHECK(entry.disposition == CoverageDisposition::Preserved);
-        CHECK(entry.terminal_legal);
-        CHECK(!entry.forward_to.has_value());
-        if (entry.item.source_ea == fn + 0x0B) {
-            saw_abicall_terminal = true;
-        }
-    }
-    CHECK(saw_abicall_terminal);
     const PassExecution* p6_exec = execution(run, kPassP6HelperSelection);
     CHECK(p6_exec != nullptr);
     if (p6_exec != nullptr) {
@@ -1749,22 +1351,18 @@ void test_terminal_catalog_version_gates() {
             const PassManagerResult run = manager.run();
             CHECK(!run.ok);
             CHECK(contains_diag(run.diagnostics, code));
-            CHECK(manager.ledger()
-                      .entries(BarrierId::B5_ActionToOutput)
-                      .empty());
             CHECK(manager.analyses().size() == expected_analyses);
         };
-    // M1a terminal set v1 vs the P6 manifest's v2 -> pipeline gate fails before
-    // any pass runs (no analyses, no B5 commit).
+    // M1a terminal set v1 reaches P6, which requires the M1b v2 set; P6 fails
+    // after A1 (four published analyses) and before publishing its plan.
     expect_p6_pipeline_failure(m1a_terminal(), nullptr,
-                               "pm.terminal_set_mismatch", 0);
-    // Missing terminal set -> manifest terminal use fails closed at pipeline
-    // validation (no analyses, no B5 commit).
+                               "p6.terminal_set_version", 4);
+    // Missing terminal set -> the P6 TerminalSet requirement fails closed at
+    // pipeline validation (no analyses, no plan).
     expect_p6_pipeline_failure(nullptr, nullptr,
-                               "pm.terminal_set_missing", 0);
+                               "pipeline.requirement_unavailable", 0);
     // HelperCatalog version differs from the terminal set -> P6 fails closed
-    // after A1 (which published four analyses) and before publishing/committing
-    // its plan or B5 coverage.
+    // after A1 (which published four analyses) and before publishing its plan.
     HelperCatalog bad_catalog = make_m1a_helper_catalog();
     bad_catalog.version = 2;
     expect_p6_pipeline_failure(
@@ -1925,9 +1523,6 @@ void test_action_lowering_plan_stamp_and_dependencies() {
         CHECK(!failed.ok);
         CHECK(contains_diag(failed.diagnostics,
                             "pipeline.reads_analysis_unavailable"));
-        CHECK(no_a1_manager.ledger()
-                  .entries(BarrierId::B5_ActionToOutput)
-                  .empty());
     }
 }
 
@@ -1982,21 +1577,6 @@ void test_helper_capability_missing() {
         if (ret != nullptr) {
             CHECK(ret->kind == LoweringKind::Direct);
         }
-        const auto gaps = manager.ledger().known_gaps();
-        CHECK(gaps.size() == 1);
-        const KnownGap* gap = gap_for_ea(gaps, base);
-        CHECK(gap != nullptr);
-        if (gap != nullptr) {
-            CHECK(gap->owner == Owner::Module03);
-            CHECK(gap->target_slice == "M5/current-support");
-            CHECK(gap->reason == GapReason::ActionLoweringNotImplemented);
-        }
-        CHECK(manager.ledger()
-                  .summary(BarrierId::B5_ActionToOutput)
-                  .known_gaps == 1);
-        CHECK(manager.ledger()
-                  .summary(BarrierId::B5_ActionToOutput)
-                  .preserved == 1);
     };
     HelperCatalog not_implemented = make_m1a_helper_catalog();
     for (auto& capability : not_implemented.capabilities) {
@@ -2029,7 +1609,7 @@ void test_support_failure_missing_node_fails_closed() {
     }
     // A valid Action whose only node has no source EA among the Machine
     // support failures: P6 must fail closed with the old support diagnostic,
-    // not fabricate a B5 gap or drop anything.
+    // not fabricate a plan decision or drop anything.
     ActionProgram action =
         single_block_program(fn, {make_return(fn + 0x900)});
     ActionProgramValidation validation;
@@ -2059,9 +1639,6 @@ void test_support_failure_missing_node_fails_closed() {
         }
     }
     CHECK(saw_first);
-    CHECK(manager.ledger()
-              .entries(BarrierId::B5_ActionToOutput)
-              .empty());
     CHECK(manager.analyses().size() == 4);  // A1 only, no published plan
 }
 
@@ -2524,11 +2101,6 @@ void test_p7_manifest() {
     CHECK(manifest.id == "P7.CppLowering");
     CHECK(manifest.kind == PassKind::Lower);
     CHECK(manifest.scope == age::engine::codegen::Scope::Function);
-    CHECK(manifest.barrier == BarrierId::None);
-    CHECK(manifest.coverage.barrier == BarrierId::None);
-    CHECK(manifest.coverage.input_domains.empty());
-    CHECK(manifest.coverage.terminal_legal.empty());
-    CHECK(!manifest.coverage.terminal_set_version.has_value());
     CHECK(manifest.reads_ir == std::vector<IrKind>{IrKind::Action});
     CHECK(std::find(manifest.reads_ir.begin(), manifest.reads_ir.end(),
                     IrKind::Machine) == manifest.reads_ir.end());
@@ -3649,8 +3221,6 @@ public:
         manifest.kind = PassKind::Validate;
         manifest.iteration = age::engine::codegen::IterationSpec{
             age::engine::codegen::IterationKind::Once, 0};
-        manifest.barrier = BarrierId::None;
-        manifest.coverage.barrier = BarrierId::None;
         manifest.reads_ir = {IrKind::Action};
         manifest.produces_analysis = {AnalysisId::ActionLoweringFlags};
         manifest.owner = Owner::Module03;
@@ -3702,8 +3272,6 @@ public:
         manifest.kind = PassKind::Validate;
         manifest.iteration = age::engine::codegen::IterationSpec{
             age::engine::codegen::IterationKind::Once, 0};
-        manifest.barrier = BarrierId::None;
-        manifest.coverage.barrier = BarrierId::None;
         manifest.reads_ir = {IrKind::Action};
         manifest.produces_analysis = {AnalysisId::ActionLoweringPlan};
         manifest.owner = Owner::Module03;
@@ -3755,8 +3323,6 @@ public:
         manifest.kind = PassKind::Validate;
         manifest.iteration = age::engine::codegen::IterationSpec{
             age::engine::codegen::IterationKind::Once, 0};
-        manifest.barrier = BarrierId::None;
-        manifest.coverage.barrier = BarrierId::None;
         manifest.produces_analysis = {id_};
         manifest.owner = Owner::Module03;
         return manifest;
@@ -3780,8 +3346,6 @@ public:
         manifest.kind = PassKind::Transform;
         manifest.iteration = age::engine::codegen::IterationSpec{
             age::engine::codegen::IterationKind::Once, 0};
-        manifest.barrier = BarrierId::None;
-        manifest.coverage.barrier = BarrierId::None;
         manifest.reads_ir = {IrKind::Action};
         manifest.writes_ir = {IrKind::Action};
         manifest.owner = Owner::Module03;
@@ -4206,9 +3770,15 @@ void test_p7_real_pipeline_failures() {
         if (p7 != nullptr) {
             CHECK(!p7->committed);
         }
-        CHECK(!manager.ledger()
-                   .entries(BarrierId::B5_ActionToOutput)
-                   .empty());
+        CHECK(run.action != nullptr);
+        if (run.action != nullptr) {
+            const auto plan = published_plan(
+                manager, fn, run.action->revision, 0, 1, 0);
+            CHECK(plan != nullptr);
+            if (plan != nullptr) {
+                CHECK(plan->support_failure.has_value());
+            }
+        }
         CHECK(run.diagnostics.size() == 1);
         if (run.diagnostics.size() == 1) {
             const PassDiagnostic& diagnostic = run.diagnostics.front();
@@ -4302,12 +3872,11 @@ int main() {
     test_helper_matrix_and_nop_drop();
     test_branch_jump_direct();
     test_support_failure_h1_unclaimed();
-    test_fallback_policy_p6_and_stamp();
     test_support_failures_order_and_mapping();
     test_indirect_call_mapping();
-    test_eh_segment_owner_mapping();
+    test_defensive_unsupported_decisions();
     test_fs0_eh_support_mapping();
-    test_b5_preserved_terminal_real_manager();
+    test_p6_plan_real_manager();
     test_terminal_catalog_version_gates();
     test_action_lowering_plan_stamp_and_dependencies();
     test_helper_capability_missing();

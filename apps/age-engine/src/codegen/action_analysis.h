@@ -2,8 +2,8 @@
 //
 // ActionFlagsLiveness (conservative backward liveness over ActionProgram),
 // ActionAvailability (projection of the single FunctionAnalysis definedness
-// facts; never recomputed) and ActionEffectFacts (conservative effect/alias/
-// barrier facts). They are published by A1.ActionAnalyses through the real
+// facts; never recomputed) and ActionEffectFacts (conservative effect/alias
+// facts). They are published by A1.ActionAnalyses through the real
 // PassManager. Since M2, P5 consumes ActionAvailability (the only consumer);
 // P7 never runs analyses.
 #pragma once
@@ -39,7 +39,6 @@ struct ActionFlagsLiveness {
     std::vector<BlockLive> blocks;
     FlagsMask entry_live = 0;
     FlagsMask materialized = 0;
-    bool has_unknown_barrier = false;
 
     // Missing/out-of-range NodeId returns nullopt, never a fabricated 0.
     std::optional<FlagsMask> live_after(action::NodeId id) const;
@@ -132,7 +131,6 @@ struct NodeEffectFacts {
     bool has_control_effect = false;
     bool may_throw = true;
     bool unknown = false;
-    bool barrier = false;
     std::vector<NodeMemoryEffect> mems;
 };
 

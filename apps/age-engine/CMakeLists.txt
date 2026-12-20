@@ -125,7 +125,7 @@ target_compile_definitions(age_engine_core PRIVATE
 # action pipeline (P1/P4/P3/P5/A1/P6/P7, Action IR, helper catalog, terminal
 # set and the neutral flags plan) into this library. The runtime product target
 # `age-engine` still links only age_engine_core; build-time tools/probes link
-# this library, and the test-only observer lives in age_engine_pass. The 01
+# this library. The 01
 # L0a/L0b/L1 loader primitives and the product image-load path live in
 # age_engine_core; this library consumes them through its PRIVATE link to
 # age_engine_core. Explicit source list, no file(GLOB ...).
@@ -163,7 +163,7 @@ add_library(age_engine_gen STATIC
     src/codegen/function_extent.cpp
     src/threads/frame_plan.cpp
     # M1b-2: the single action pipeline now lives in the generation library
-    # (gen never depends on age_engine_pass). CfgFlagsPlan/analyze_cfg_flags
+    # CfgFlagsPlan/analyze_cfg_flags
     # moved verbatim to neutral flags_plan.{h,cpp}; the old CfgEmitter and its
     # header are deleted.
     src/codegen/flags_plan.cpp
@@ -180,12 +180,8 @@ add_library(age_engine_gen STATIC
     src/codegen/action_lowering_binding.cpp
     src/codegen/action_cpp_lowering.cpp
     src/codegen/analysis_store.cpp
-    src/codegen/module_data_ir.cpp
-    src/codegen/barrier_ledger.cpp
     src/codegen/helper_catalog.cpp
     src/codegen/pass_pipeline.cpp
-    # M4 test-only P2 IdiomRewrites pass + neutral B3 test profile header.
-    src/codegen/action_idiom.cpp
 )
 target_include_directories(age_engine_gen PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_gen
@@ -206,24 +202,6 @@ target_include_directories(age_engine_build PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/
 target_link_libraries(age_engine_build
     PUBLIC age_engine_gen
            age_engine_core
-)
-
-# Module 03 M1b-2 test-only observer/glue (internal). All product action
-# pipeline units moved into age_engine_gen; this library now contains only the
-# test/coverage-only observer assembly (m1a_observer.cpp). Product targets
-# (age-engine) and age_engine_build must not link this library, and
-# age_engine_gen must not depend on it.
-add_library(age_engine_pass STATIC
-    src/codegen/m1a_observer.cpp
-    src/codegen/generation_observer.cpp
-    src/codegen/barrier_sidecar.cpp
-    # M4 test-only B3 profile implementation (neutral interface is in gen).
-    src/codegen/b3_test_profile_impl.cpp
-)
-target_include_directories(age_engine_pass PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
-target_link_libraries(age_engine_pass
-    PUBLIC age_engine_gen
-           age_engine_contracts
 )
 
 # Product entry. The CLI only exposes --version / --help; no guest logic.
@@ -921,82 +899,31 @@ set_target_properties(age_engine_03_frameless_this_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
-# Module 03 test-only closure-root coverage probe (design-03-coverage-r2):
-# read-only measurement over the single main path (analyze_function ->
-# abi_facts_from_analysis -> infer_generic_abi_from_facts -> local measurement
-# FunctionTable -> resolve_call_plans -> generate_function). Pure synthetic
-# --selftest; the real-AGE branch is registered only under the asset gate.
-# Links age_engine_gen only (no age_engine_build/product table).
-add_executable(age_engine_03_coverage_probe
-    tests/coverage_probe.cpp
-)
-target_link_libraries(age_engine_03_coverage_probe PRIVATE age_engine_gen age_engine_pass)
-if(WIN32)
-    target_link_libraries(age_engine_03_coverage_probe PRIVATE psapi)
-endif()
-set_target_properties(age_engine_03_coverage_probe PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-
-# Module 03 M3a-1 barrier-coverage pure probe (design-03-m3-coverage §6.1):
-# BarrierSpec/whitelist, B0/B1 root batch kinds, B6 path/TextRange/writer trace,
-# failed-pass declared domain/uncommitted, B2 merge authority, sidecar
-# schema/order/determinism and old-JSON static compatibility. Synthetic only,
-# no AGE asset, no count/real-EA pins. Links the test-only pass library.
-add_executable(age_engine_03_barrier_coverage_probe
-    tests/barrier_coverage_probe.cpp
-)
-target_link_libraries(age_engine_03_barrier_coverage_probe PRIVATE
-    age_engine_pass age_engine_gen
-)
-target_compile_definitions(age_engine_03_barrier_coverage_probe PRIVATE
-    AGE_ENGINE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
-)
-set_target_properties(age_engine_03_barrier_coverage_probe PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-
 # Module 03 M1a-1 Action IR / P1 MachineToAction synthetic probe (pure tier;
-# no AGE asset, no product generation). Links the internal pass library only.
+# no AGE asset, no product generation). Links the generation library.
 add_executable(age_engine_03_action_ir_probe
     tests/action_ir_probe.cpp
 )
-target_link_libraries(age_engine_03_action_ir_probe PRIVATE age_engine_pass)
+target_link_libraries(age_engine_03_action_ir_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_03_action_ir_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
-# Module 03 M1a-2 pure synthetic probes (AnalysisStore/PassManager/A1/ledger/
-# ModuleData/HelperCatalog/observer + static source scan). No AGE asset read,
-# no product library link, no age_engine_build link.
+# Module 03 M1a-2 pure synthetic probe (AnalysisStore/PassManager/A1/
+# HelperCatalog + static source scan). No AGE asset read, no product library
+# link, no age_engine_build link.
 add_executable(age_engine_03_pass_data_probe
     tests/pass_data_probe.cpp
 )
-target_link_libraries(age_engine_03_pass_data_probe PRIVATE age_engine_pass)
+target_link_libraries(age_engine_03_pass_data_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_03_pass_data_probe PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-
-add_executable(age_engine_03_pass_ledger_probe
-    tests/pass_ledger_probe.cpp
-)
-target_link_libraries(age_engine_03_pass_ledger_probe PRIVATE age_engine_pass)
-set_target_properties(age_engine_03_pass_ledger_probe PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-
-add_executable(age_engine_03_fallback_policy_probe
-    tests/fallback_policy_probe.cpp
-)
-target_link_libraries(age_engine_03_fallback_policy_probe PRIVATE age_engine_pass)
-set_target_properties(age_engine_03_fallback_policy_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
 add_executable(age_engine_03_m1a_static_probe
     tests/m1a_static_probe.cpp
 )
-target_link_libraries(age_engine_03_m1a_static_probe PRIVATE age_engine_pass)
+target_link_libraries(age_engine_03_m1a_static_probe PRIVATE age_engine_gen)
 target_compile_definitions(age_engine_03_m1a_static_probe PRIVATE
     AGE_ENGINE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
@@ -1011,9 +938,7 @@ set_target_properties(age_engine_03_m1a_static_probe PROPERTIES
 add_executable(age_engine_03_m1a_flags_lowering_probe
     tests/m1a_flags_lowering_probe.cpp
 )
-target_link_libraries(age_engine_03_m1a_flags_lowering_probe PRIVATE
-    age_engine_pass age_engine_gen
-)
+target_link_libraries(age_engine_03_m1a_flags_lowering_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_03_m1a_flags_lowering_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
@@ -1021,19 +946,19 @@ set_target_properties(age_engine_03_m1a_flags_lowering_probe PROPERTIES
 add_executable(age_engine_03_m1a_sparse_probe
     tests/m1a_sparse_probe.cpp
 )
-target_link_libraries(age_engine_03_m1a_sparse_probe PRIVATE age_engine_pass)
+target_link_libraries(age_engine_03_m1a_sparse_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_03_m1a_sparse_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
 # M1b-1a (second half) pure candidate probe: P4 CallResolution / P3
-# PlanBinding / P5 EffectValidation, ActionIrVersion/AbiCall, PlanBundle,
-# B4/B5 domains, pass-input snapshot and B3/B6/B7 machine-visible status.
+# PlanBinding / P5 EffectValidation, ActionIrVersion/AbiCall, PlanBundle and
+# pass-input snapshot.
 # Synthetic fixtures only; no AGE asset, no product link.
 add_executable(age_engine_03_m1b_plan_call_probe
     tests/m1b_plan_call_probe.cpp
 )
-target_link_libraries(age_engine_03_m1b_plan_call_probe PRIVATE age_engine_pass)
+target_link_libraries(age_engine_03_m1b_plan_call_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_03_m1b_plan_call_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
@@ -1043,7 +968,7 @@ set_target_properties(age_engine_03_m1b_plan_call_probe PROPERTIES
 add_executable(age_engine_03_m1b_static_probe
     tests/m1b_static_probe.cpp
 )
-target_link_libraries(age_engine_03_m1b_static_probe PRIVATE age_engine_pass)
+target_link_libraries(age_engine_03_m1b_static_probe PRIVATE age_engine_gen)
 target_compile_definitions(age_engine_03_m1b_static_probe PRIVATE
     AGE_ENGINE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
 )
@@ -1052,12 +977,12 @@ set_target_properties(age_engine_03_m1b_static_probe PROPERTIES
 )
 
 # M1b-1b pure candidate probe: P6 HelperSelection (helper matrix, support
-# gate/H1, Nop drop, terminal v2, ActionLoweringPlan ID=5/stamp, B5 real
-# terminal integration). Synthetic fixtures only; no AGE asset, no product link.
+# gate/H1, Nop drop, terminal v2, ActionLoweringPlan ID=5/stamp).
+# Synthetic fixtures only; no AGE asset, no product link.
 add_executable(age_engine_03_m1b_lowering_probe
     tests/m1b_lowering_probe.cpp
 )
-target_link_libraries(age_engine_03_m1b_lowering_probe PRIVATE age_engine_pass)
+target_link_libraries(age_engine_03_m1b_lowering_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_03_m1b_lowering_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
@@ -1083,32 +1008,6 @@ add_executable(age_engine_03_m2_availability_probe
 )
 target_link_libraries(age_engine_03_m2_availability_probe PRIVATE age_engine_gen)
 set_target_properties(age_engine_03_m2_availability_probe PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-
-# Module 03 M4 test-only P2 IdiomRewrites / Composite ZeroReg / B3 test
-# profile/finalizer / initial Action seam / existing helper positive path probe
-# (unconditional pure tier; synthetic fixtures only, no AGE asset, no product
-# P2/B3 enablement). Links the test-only pass library for the B3 profile impl.
-add_executable(age_engine_03_m4_idiom_probe
-    tests/m4_idiom_probe.cpp
-)
-target_link_libraries(age_engine_03_m4_idiom_probe PRIVATE
-    age_engine_pass age_engine_gen
-)
-set_target_properties(age_engine_03_m4_idiom_probe PROPERTIES
-    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
-)
-
-# Module 03 M4 test-only static source/CMake guards (unconditional pure tier).
-add_executable(age_engine_03_m4_static_probe
-    tests/m4_static_probe.cpp
-)
-target_link_libraries(age_engine_03_m4_static_probe PRIVATE age_engine_pass)
-target_compile_definitions(age_engine_03_m4_static_probe PRIVATE
-    AGE_ENGINE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
-)
-set_target_properties(age_engine_03_m4_static_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1323,20 +1222,12 @@ add_test(NAME age-engine-03-unified-analyzer COMMAND $<TARGET_FILE:age_engine_03
 # Module 03 F2a frameless/no-stack this + caller/target Reg + call-arg clobber
 # (unconditional pure tier; synthetic fixtures only).
 add_test(NAME age-engine-03-frameless-this COMMAND $<TARGET_FILE:age_engine_03_frameless_this_probe>)
-# Module 03 closure-root coverage probe self-test (pure synthetic tier; no AGE
-# asset, no real bytes, no pin of closure/asset counts).
-add_test(NAME age-engine-03-coverage-selftest COMMAND $<TARGET_FILE:age_engine_03_coverage_probe> --selftest)
-# Module 03 M3a-1 barrier-coverage sidecar/B6/failure-domain pure probe
-# (unconditional pure tier; synthetic only, no AGE asset, no count pin).
-add_test(NAME age-engine-03-barrier-coverage COMMAND $<TARGET_FILE:age_engine_03_barrier_coverage_probe>)
 # Module 03 M1a-1 Action IR / P1 MachineToAction (unconditional pure tier;
 # synthetic bytes only, no AGE asset, no real root/EA counts).
 add_test(NAME age-engine-03-action-ir COMMAND $<TARGET_FILE:age_engine_03_action_ir_probe>)
-# Module 03 M1a-2 pass/data/ledger/fallback/static probes (unconditional pure
-# tier; synthetic fixtures only, no AGE asset, no product/age_engine_build).
+# Module 03 M1a-2 pass/data/static probes (unconditional pure tier; synthetic
+# fixtures only, no AGE asset, no product/age_engine_build).
 add_test(NAME age-engine-03-pass-data COMMAND $<TARGET_FILE:age_engine_03_pass_data_probe>)
-add_test(NAME age-engine-03-pass-ledger COMMAND $<TARGET_FILE:age_engine_03_pass_ledger_probe>)
-add_test(NAME age-engine-03-fallback-policy COMMAND $<TARGET_FILE:age_engine_03_fallback_policy_probe>)
 add_test(NAME age-engine-03-m1a-static COMMAND $<TARGET_FILE:age_engine_03_m1a_static_probe>)
 # Module 03 M1a corrective slice: ActionLoweringFlags legacy-view equivalence
 # and NodeId sparsity (unconditional pure tier; synthetic fixtures only).
@@ -1356,10 +1247,6 @@ add_test(NAME age-engine-03-m1b-regression COMMAND $<TARGET_FILE:age_engine_03_m
 # synthetic only): CallerAbi dependency/stamp, A1 availability fields, L-5
 # fail-closed P5 rule, H-2 index guard, exposure boundaries and order.
 add_test(NAME age-engine-03-m2-availability COMMAND $<TARGET_FILE:age_engine_03_m2_availability_probe>)
-# Module 03 M4 test-only P2/Composite/B3-profile/initial-Action probe and static
-# guards (unconditional pure tier; synthetic only; product P2/B3 not enabled).
-add_test(NAME age-engine-03-m4-idiom COMMAND $<TARGET_FILE:age_engine_03_m4_idiom_probe>)
-add_test(NAME age-engine-03-m4-static COMMAND $<TARGET_FILE:age_engine_03_m4_static_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
 # hand-built manifests (unconditional pure tier).
@@ -1432,14 +1319,6 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
     add_test(NAME age-engine-03-general-write-real
              COMMAND $<TARGET_FILE:age_engine_03_general_write_probe>
                      "${AGE_ENGINE_REAL_AGE_PATH}")
-    # Module 03 closure-root coverage measurement (asset-gated; read-only;
-    # exit 0 means the measurement completed with structural invariants, not
-    # that any coverage bucket is successful). No count/EA pins.
-    add_test(NAME age-engine-03-coverage-real
-             COMMAND $<TARGET_FILE:age_engine_03_coverage_probe>
-                     "${AGE_ENGINE_REAL_AGE_PATH}"
-                     "${CMAKE_CURRENT_SOURCE_DIR}/../emulator-lift/aot/closure.txt"
-                     --json "${CMAKE_CURRENT_BINARY_DIR}/coverage/closure-coverage.json")
     # Module 12 02-product-binding over the real AGE product load path
     # (loader::load_module -> roots/map/image; S2 discovery in the binding;
     # 0x4EDA71 as the probe-confirmed caller boundary only). Relationship

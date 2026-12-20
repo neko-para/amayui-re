@@ -15,7 +15,6 @@
 
 #include "age/contracts/types.h"
 #include "codegen/out_model.h"
-#include "codegen/out_trace.h"
 
 namespace age::engine::codegen::out {
 
@@ -52,13 +51,7 @@ struct RenderedFunction {
 // Renders `fn` using the R1 CfgEmitter format. Returns true and replaces *out
 // on success; returns false, fills *error and leaves *out untouched on any
 // unsupported node/type/helper/callee/attribute or invalid function shape.
-//
-// M3a-1 additive optional observer: when `trace` is non-null the unique writer
-// also fills the canonical OutNodePath pre-enumeration, the successful
-// TextRanges, or (on failure) the failed node path with NO partial TextRange.
-// The default (trace == nullptr) keeps output bytes and failure semantics
-// exactly unchanged.
 bool write_function(const Function& fn, RenderedFunction* out,
-                    WriterError* error, WriterTrace* trace = nullptr);
+                    WriterError* error);
 
 }  // namespace age::engine::codegen::out

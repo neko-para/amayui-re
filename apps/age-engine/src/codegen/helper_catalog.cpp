@@ -54,14 +54,6 @@ P7TerminalSet make_m1b_terminal_set() {
     return set;
 }
 
-P7TerminalSet make_m4_terminal_set() {
-    P7TerminalSet set = make_m1b_terminal_set();
-    set.version = kM4TerminalSetVersion;
-    set.legal_actions.push_back(action::ActionKind::ZeroReg);
-    set.reserved_actions.clear();
-    return set;
-}
-
 bool P7TerminalSet::is_legal_action(action::ActionKind kind) const noexcept {
     return std::find(legal_actions.begin(), legal_actions.end(), kind) !=
            legal_actions.end();

@@ -427,8 +427,6 @@ public:
         manifest.scope = Scope::Function;
         manifest.kind = PassKind::Validate;
         manifest.iteration = IterationSpec{IterationKind::Once, 0};
-        manifest.barrier = age::engine::codegen::BarrierId::None;
-        manifest.coverage.barrier = age::engine::codegen::BarrierId::None;
         manifest.reads_ir = {IrKind::Machine};
         manifest.produces_analysis = {AnalysisId::ActionAvailability};
         manifest.owner = Owner::Module03;
@@ -496,8 +494,6 @@ public:
         manifest.scope = Scope::Function;
         manifest.kind = PassKind::Validate;
         manifest.iteration = IterationSpec{IterationKind::Once, 0};
-        manifest.barrier = age::engine::codegen::BarrierId::None;
-        manifest.coverage.barrier = age::engine::codegen::BarrierId::None;
         manifest.reads_ir = {};
         RequirementRef requirement;
         requirement.kind = InputKind::CallerAbi;

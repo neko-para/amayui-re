@@ -12,7 +12,6 @@
 //   - CFG join must-defined fixtures for flags/local/GPR (meet uses AND),
 //   - body fs:[0] fail-closed in a standard (non-EH) frame,
 //   - FunctionAnalysisOptions windows/exclusions normalization.
-#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -56,8 +55,6 @@ using age::engine::codegen::FrameLocalAlias;
 using age::engine::codegen::FunctionAnalysis;
 using age::engine::codegen::FunctionAnalysisOptions;
 using age::engine::codegen::FunctionFacts;
-using age::engine::codegen::FrontendReport;
-using age::engine::codegen::FrontendStage;
 using age::engine::codegen::FrontendWindowResult;
 using age::engine::codegen::GenerationValidationFailure;
 using age::engine::codegen::GenerationValidationFailureKind;
@@ -2699,65 +2696,10 @@ void test_eh_multi_range_windows() {
     }
 }
 
-// --- M3b-1 native FrontendReport + unique window helper ---------------------
-void test_frontend_report_and_window_helper() {
-    // Success: the additive report mirrors the single analyze_function; the
-    // reachable evidence is sorted/de-duplicated and passing a report leaves
-    // the legacy result unchanged.
-    {
-        constexpr guest_ea kEa = 0x70095000u;
-        const std::vector<u8> code = {0x55, 0x8B, 0xEC, 0x5D, 0xC3};
-        FunctionAnalysis analysis;
-        Diagnostic diagnostic;
-        FrontendReport report;
-        // Pre-seed stale failure/reachable state: a successful call must clear
-        // the failure fields and rebuild the reachable set.
-        report.analyze_ok = false;
-        report.cfg_completed = false;
-        report.failed_stage = FrontendStage::Dataflow;
-        report.failure_code = "stale";
-        report.failure_ea = kEa + 0x100u;
-        report.reachable_insn_eas = {kEa + 0x200u};
-        report.has_reachable_evidence = true;
-        CHECK(age::engine::codegen::analyze_function(
-            std::span<const u8>(code.data(), code.size()), kEa, &analysis,
-            &diagnostic, &report));
-        CHECK(report.function_ea == kEa);
-        CHECK(report.analyze_ok);
-        CHECK(report.cfg_completed);
-        CHECK(!report.failed_stage.has_value());
-        CHECK(report.failure_code.empty());
-        CHECK(!report.failure_ea.has_value());
-        CHECK(report.has_reachable_evidence);
-        CHECK(report.reachable_insn_eas.size() == analysis.cfg.insns.size());
-        CHECK(std::is_sorted(report.reachable_insn_eas.begin(),
-                             report.reachable_insn_eas.end()));
-        CHECK(std::adjacent_find(report.reachable_insn_eas.begin(),
-                                 report.reachable_insn_eas.end()) ==
-              report.reachable_insn_eas.end());
-        for (std::size_t i = 0;
-             i < report.reachable_insn_eas.size() &&
-             i < analysis.cfg.insns.size(); ++i) {
-            CHECK(report.reachable_insn_eas[i] ==
-                  analysis.cfg.insns[i].insn.ea);
-        }
-        FunctionAnalysis without_report;
-        Diagnostic without_diagnostic;
-        CHECK(age::engine::codegen::analyze_function(
-            std::span<const u8>(code.data(), code.size()), kEa,
-            &without_report, &without_diagnostic));
-        CHECK(without_report.insns.size() == analysis.insns.size());
-        CHECK(without_report.normal_ranges == analysis.normal_ranges);
-        for (std::size_t i = 0;
-             i < without_report.insns.size() && i < analysis.insns.size();
-             ++i) {
-            CHECK(without_report.insns[i].insn.ea ==
-                  analysis.insns[i].insn.ea);
-        }
-    }
+// --- unique frontend window helper + failure diagnostics --------------------
+void test_frontend_window_helper() {
     // Multi-window success: the shared window helper normalizes the same
-    // windows and the reachable evidence spans the disjoint normal ranges in
-    // sorted order.
+    // windows as analyze_function.
     {
         constexpr guest_ea kEa = 0x70096000u;
         const std::array<u8, 9> code = {0x55, 0x8B, 0xEC, 0xEB, 0x02,
@@ -2771,18 +2713,8 @@ void test_frontend_report_and_window_helper() {
                                               exclusions.size());
         FunctionAnalysis analysis;
         Diagnostic diagnostic;
-        FrontendReport report;
         CHECK(age::engine::codegen::analyze_function(
-            std::span<const u8>(code), kEa, options, &analysis, &diagnostic,
-            &report));
-        const std::array<guest_ea, 5> expected = {
-            kEa, kEa + 1u, kEa + 3u, kEa + 7u, kEa + 8u};
-        CHECK(report.reachable_insn_eas.size() == expected.size());
-        for (std::size_t i = 0;
-             i < report.reachable_insn_eas.size() && i < expected.size();
-             ++i) {
-            CHECK(report.reachable_insn_eas[i] == expected[i]);
-        }
+            std::span<const u8>(code), kEa, options, &analysis, &diagnostic));
         FrontendWindowResult windows;
         Diagnostic window_diagnostic;
         CHECK(age::engine::codegen::normalize_frontend_windows(
@@ -2830,8 +2762,8 @@ void test_frontend_report_and_window_helper() {
               zero_diagnostic.form.value() == "function_ea");
         CHECK(zero_windows.normal_windows.size() == 1);
     }
-    // Compatibility overloads forward the same additive report; the empty
-    // contiguous code precheck stays a decode-stage failure.
+    // Compatibility overloads; the empty contiguous code precheck stays a
+    // decode-stage failure.
     {
         constexpr guest_ea kEa = 0x70096800u;
         const std::vector<u8> code = {0x55, 0x8B, 0xEC, 0x5D, 0xC3};
@@ -2839,229 +2771,98 @@ void test_frontend_report_and_window_helper() {
             CodeRange{kEa, kEa + 5u, 0, RangeRole::NormalBody}};
         FunctionAnalysis analysis;
         Diagnostic diagnostic;
-        FrontendReport report;
         CHECK(age::engine::codegen::analyze_function(
             std::span<const u8>(code), kEa,
             std::span<const CodeRange>(normal.data(), normal.size()),
-            &analysis, &diagnostic, &report));
-        CHECK(report.analyze_ok && report.cfg_completed &&
-              report.has_reachable_evidence);
-        CHECK(report.reachable_insn_eas.size() == 4);
+            &analysis, &diagnostic));
+        CHECK(analysis.function_ea == kEa);
+        CHECK(analysis.normal_ranges ==
+              std::vector<CodeRange>(normal.begin(), normal.end()));
+        CHECK(analysis.insns.size() == 4);
         const std::vector<u8> empty;
         FunctionAnalysis empty_analysis;
         Diagnostic empty_diagnostic;
-        FrontendReport empty_report;
         CHECK(!age::engine::codegen::analyze_function(
             std::span<const u8>(empty.data(), empty.size()), kEa,
-            &empty_analysis, &empty_diagnostic, &empty_report));
-        CHECK(empty_report.failed_stage.has_value() &&
-              empty_report.failed_stage.value() == FrontendStage::Decode);
-        CHECK(empty_report.failure_code == "gen.decode_error");
-        CHECK(!empty_report.cfg_completed);
-        CHECK(!empty_report.failure_ea.has_value());
-        CHECK(empty_report.reachable_insn_eas.empty());
-        CHECK(!empty_report.has_reachable_evidence);
+            &empty_analysis, &empty_diagnostic));
         CHECK(empty_diagnostic.code == "gen.decode_error");
         CHECK(empty_diagnostic.form.has_value() &&
               empty_diagnostic.form.value() == "decode_error");
         CHECK(!empty_diagnostic.insn_ea.has_value());
     }
     // API precondition failures (out == nullptr / function_ea == 0) keep the
-    // old diagnostics and leave failed_stage empty: the six-stage enum has no
-    // precondition value, so observers cannot confuse them with window/stage
-    // failures.
+    // legacy diagnostics.
     {
         constexpr guest_ea kEa = 0x70096c00u;
         const std::vector<u8> code = {0x55, 0x8B, 0xEC, 0x5D, 0xC3};
         // out == nullptr
         {
             Diagnostic diagnostic;
-            FrontendReport report;
-            report.analyze_ok = true;
-            report.cfg_completed = true;
-            report.failed_stage = FrontendStage::Dataflow;
-            report.failure_code = "stale";
-            report.failure_ea = kEa + 0x100u;
-            report.reachable_insn_eas = {kEa + 0x200u};
-            report.has_reachable_evidence = true;
             CHECK(!age::engine::codegen::analyze_function(
                 std::span<const u8>(code), kEa,
-                static_cast<FunctionAnalysis*>(nullptr), &diagnostic,
-                &report));
-            CHECK(report.function_ea == kEa);
-            CHECK(!report.analyze_ok);
-            CHECK(!report.cfg_completed);
-            CHECK(!report.failed_stage.has_value());
-            CHECK(report.failure_code == "gen.form_unsupported");
-            CHECK(!report.failure_ea.has_value());
-            CHECK(report.reachable_insn_eas.empty());
-            CHECK(!report.has_reachable_evidence);
+                static_cast<FunctionAnalysis*>(nullptr), &diagnostic));
             CHECK(diagnostic.code == "gen.form_unsupported");
             CHECK(diagnostic.form.has_value() &&
                   diagnostic.form.value() == "function_analysis");
-            Diagnostic legacy;
-            CHECK(!age::engine::codegen::analyze_function(
-                std::span<const u8>(code), kEa,
-                static_cast<FunctionAnalysis*>(nullptr), &legacy));
-            CHECK(legacy.schema_version == diagnostic.schema_version);
-            CHECK(legacy.phase == diagnostic.phase);
-            CHECK(legacy.severity == diagnostic.severity);
-            CHECK(legacy.module == diagnostic.module);
-            CHECK(legacy.mnemonic == diagnostic.mnemonic);
-            CHECK(legacy.code == diagnostic.code);
-            CHECK(legacy.form == diagnostic.form);
-            CHECK(legacy.reason == diagnostic.reason);
-            CHECK(legacy.insn_ea == diagnostic.insn_ea);
-            CHECK(legacy.fn_ea == diagnostic.fn_ea);
         }
         // function_ea == 0
         {
             FunctionAnalysis analysis;
             Diagnostic diagnostic;
-            FrontendReport report;
-            report.analyze_ok = true;
-            report.failed_stage = FrontendStage::Classify;
-            report.failure_code = "stale";
-            report.failure_ea = 0x1234u;
-            report.reachable_insn_eas = {kEa + 0x200u};
-            report.has_reachable_evidence = true;
             CHECK(!age::engine::codegen::analyze_function(
-                std::span<const u8>(code), 0u, &analysis, &diagnostic,
-                &report));
-            CHECK(report.function_ea == 0);
-            CHECK(!report.analyze_ok);
-            CHECK(!report.cfg_completed);
-            CHECK(!report.failed_stage.has_value());
-            CHECK(report.failure_code == "gen.form_unsupported");
-            CHECK(!report.failure_ea.has_value());
-            CHECK(report.reachable_insn_eas.empty());
-            CHECK(!report.has_reachable_evidence);
+                std::span<const u8>(code), 0u, &analysis, &diagnostic));
             CHECK(diagnostic.code == "gen.form_unsupported");
             CHECK(diagnostic.form.has_value() &&
                   diagnostic.form.value() == "function_ea");
-            FunctionAnalysis legacy_analysis;
-            Diagnostic legacy;
-            CHECK(!age::engine::codegen::analyze_function(
-                std::span<const u8>(code), 0u, &legacy_analysis, &legacy));
-            CHECK(legacy.schema_version == diagnostic.schema_version);
-            CHECK(legacy.phase == diagnostic.phase);
-            CHECK(legacy.severity == diagnostic.severity);
-            CHECK(legacy.module == diagnostic.module);
-            CHECK(legacy.mnemonic == diagnostic.mnemonic);
-            CHECK(legacy.code == diagnostic.code);
-            CHECK(legacy.form == diagnostic.form);
-            CHECK(legacy.reason == diagnostic.reason);
-            CHECK(legacy.insn_ea == diagnostic.insn_ea);
-            CHECK(legacy.fn_ea == diagnostic.fn_ea);
         }
     }
-    // Window-stage failure: the report records the stage/code, clears any
-    // stale reachable evidence, and keeps the legacy first failure.
+    // Window-stage failure keeps the legacy structured diagnostic.
     {
         constexpr guest_ea kEa = 0x70097000u;
         const std::vector<u8> code = {0x55, 0x8B, 0xEC, 0x5D, 0xC3};
         FunctionAnalysis analysis;
         Diagnostic diagnostic;
-        FrontendReport report;
-        report.analyze_ok = true;
-        report.cfg_completed = true;
-        report.failed_stage = FrontendStage::Dataflow;
-        report.failure_code = "stale";
-        report.failure_ea = kEa + 0x100u;
-        report.reachable_insn_eas = {kEa + 0x200u};
-        report.has_reachable_evidence = true;
         FunctionAnalysisOptions options;
         CHECK(!age::engine::codegen::analyze_function(
-            std::span<const u8>(code), kEa, options, &analysis, &diagnostic,
-            &report));
-        CHECK(report.function_ea == kEa);
-        CHECK(!report.analyze_ok);
-        CHECK(!report.cfg_completed);
-        CHECK(report.failed_stage.has_value() &&
-              report.failed_stage.value() == FrontendStage::Windows);
-        CHECK(report.failure_code == "gen.layout_mismatch");
-        CHECK(!report.failure_ea.has_value());
-        CHECK(report.reachable_insn_eas.empty());
-        CHECK(!report.has_reachable_evidence);
+            std::span<const u8>(code), kEa, options, &analysis, &diagnostic));
         CHECK(diagnostic.code == "gen.layout_mismatch");
         CHECK(diagnostic.form.has_value() &&
               diagnostic.form.value() == "gen_function_range");
     }
-    // Decode/classify/cfg/structure/dataflow failures: stage, structured code
-    // and failure EA are recorded; cfg_completed reflects the CFG stage.
+    // Decode/classify/cfg/structure/dataflow failures: structured code and
+    // failure EA are recorded.
     {
         constexpr guest_ea kEa = 0x70098000u;
-        auto expect_report_failure =
-            [&](std::initializer_list<u8> bytes, FrontendStage stage,
-                bool cfg_completed, const char* code,
+        auto expect_analysis_failure =
+            [&](std::initializer_list<u8> bytes, const char* code,
                 std::optional<guest_ea> failure_ea) {
                 FunctionAnalysis analysis;
                 Diagnostic diagnostic;
-                FrontendReport report;
-                report.analyze_ok = true;
-                report.cfg_completed = true;
-                report.failed_stage = FrontendStage::Dataflow;
-                report.failure_code = "stale";
-                report.failure_ea = kEa + 0x100u;
-                report.reachable_insn_eas = {kEa + 0x200u};
-                report.has_reachable_evidence = true;
                 CHECK(!age::engine::codegen::analyze_function(
-                    code_of(bytes), kEa, &analysis, &diagnostic, &report));
-                CHECK(report.function_ea == kEa);
-                CHECK(!report.analyze_ok);
-                CHECK(report.cfg_completed == cfg_completed);
-                CHECK(report.failed_stage.has_value() &&
-                      report.failed_stage.value() == stage);
-                CHECK(report.failure_code == code);
-                CHECK(report.failure_ea == failure_ea);
-                CHECK(report.reachable_insn_eas.empty());
-                CHECK(!report.has_reachable_evidence);
-
-                // Old call without the report: identical legacy result and
-                // diagnostic fields.
-                FunctionAnalysis legacy_analysis;
-                Diagnostic legacy_diagnostic;
-                CHECK(!age::engine::codegen::analyze_function(
-                    code_of(bytes), kEa, &legacy_analysis,
-                    &legacy_diagnostic));
-                CHECK(legacy_diagnostic.schema_version ==
-                      diagnostic.schema_version);
-                CHECK(legacy_diagnostic.phase == diagnostic.phase);
-                CHECK(legacy_diagnostic.severity == diagnostic.severity);
-                CHECK(legacy_diagnostic.module == diagnostic.module);
-                CHECK(legacy_diagnostic.mnemonic == diagnostic.mnemonic);
-                CHECK(legacy_diagnostic.code == diagnostic.code);
-                CHECK(legacy_diagnostic.form == diagnostic.form);
-                CHECK(legacy_diagnostic.reason == diagnostic.reason);
-                CHECK(legacy_diagnostic.insn_ea == diagnostic.insn_ea);
-                CHECK(legacy_diagnostic.fn_ea == diagnostic.fn_ea);
+                    code_of(bytes), kEa, &analysis, &diagnostic));
+                CHECK(diagnostic.code == code);
+                CHECK(diagnostic.insn_ea == failure_ea);
             };
         // Decode: truncated instruction inside the function hull.
-        expect_report_failure({0x55, 0x8B, 0xEC, 0xB8, 0x2A, 0x00},
-                              FrontendStage::Decode, false,
-                              "gen.decode_error", kEa + 3u);
+        expect_analysis_failure({0x55, 0x8B, 0xEC, 0xB8, 0x2A, 0x00},
+                                "gen.decode_error", kEa + 3u);
         // Classify: `leave` is outside the shared union table.
-        expect_report_failure({0x55, 0x8B, 0xEC, 0xC9, 0x5D, 0xC3},
-                              FrontendStage::Classify, false,
-                              "gen.form_unsupported", kEa + 3u);
+        expect_analysis_failure({0x55, 0x8B, 0xEC, 0xC9, 0x5D, 0xC3},
+                                "gen.form_unsupported", kEa + 3u);
         // CFG: jmp targets outside the function body.
-        expect_report_failure({0x55, 0x8B, 0xEC, 0xEB, 0x7F},
-                              FrontendStage::Cfg, false,
-                              "gen.form_unsupported", kEa + 3u);
+        expect_analysis_failure({0x55, 0x8B, 0xEC, 0xEB, 0x7F},
+                                "gen.form_unsupported", kEa + 3u);
         // Structure: frameless push is rejected by the structure stage.
-        expect_report_failure({0x50, 0xC3}, FrontendStage::Structure, true,
-                              "gen.form_unsupported", kEa);
+        expect_analysis_failure({0x50, 0xC3}, "gen.form_unsupported", kEa);
         // Dataflow: code after pop ebp is not the epilogue ret.
-        expect_report_failure(
+        expect_analysis_failure(
             {0x55, 0x8B, 0xEC, 0x5D, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3},
-            FrontendStage::Dataflow, true, "gen.form_unsupported",
-            kEa + 4u);
+            "gen.form_unsupported", kEa + 4u);
         // Dataflow prologue seed: the same callee-saved register saved twice
-        // fails at the second push ebx and must still fill the report.
-        expect_report_failure(
+        // fails at the second push ebx.
+        expect_analysis_failure(
             {0x55, 0x8B, 0xEC, 0x53, 0x53, 0x5B, 0x5D, 0xC3},
-            FrontendStage::Dataflow, true, "gen.form_unsupported",
-            kEa + 4u);
+            "gen.form_unsupported", kEa + 4u);
     }
 }
 
@@ -3089,7 +2890,7 @@ int main() {
     test_eh_body_fs0_policy();
     test_eh_structure_fail_closed();
     test_eh_multi_range_windows();
-    test_frontend_report_and_window_helper();
+    test_frontend_window_helper();
 
     if (g_failures != 0) {
         std::fprintf(stderr,

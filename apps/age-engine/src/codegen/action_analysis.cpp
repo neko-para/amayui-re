@@ -81,7 +81,7 @@ namespace {
 FlagsMask transfer_backward(const action::ActionNode& node, FlagsMask live_after,
                             FlagsMask tracked) {
     if (node.effects.unknown) {
-        return live_after | tracked;  // unknown barrier keeps every flag live
+        return live_after | tracked;  // unknown effect keeps every flag live
     }
     const FlagsMask read = node.effects.flags_read & tracked;
     const FlagsMask kill =
@@ -190,11 +190,6 @@ ActionFlagsLiveness compute_action_flags_liveness(
     for (const auto& [node_id, mask] : result.live_after_by_node) {
         (void)node_id;
         result.materialized |= mask;
-    }
-    for (const action::ActionNode& node : program.nodes) {
-        if (node.effects.unknown) {
-            result.has_unknown_barrier = true;
-        }
     }
     return result;
 }
@@ -325,10 +320,6 @@ ActionEffectFacts compute_action_effect_facts(
         facts.has_control_effect = control;
         facts.unknown = node.effects.unknown;
         facts.may_throw = node.effects.may_throw;
-        facts.barrier = node.effects.unknown ||
-                        node.kind == action::ActionKind::Opaque ||
-                        node.kind == action::ActionKind::CallSite ||
-                        node.effects.is_call;
         const bool no_effects =
             node.effects.regs.empty() && node.effects.mems.empty() &&
             node.effects.flags_read == 0 && node.effects.flags_written == 0 &&
@@ -379,8 +370,6 @@ PassManifest a1_action_analyses_manifest() {
     manifest.scope = Scope::Function;
     manifest.kind = PassKind::Analysis;
     manifest.iteration = IterationSpec{IterationKind::Once, 0};
-    manifest.barrier = BarrierId::None;
-    manifest.coverage.barrier = BarrierId::None;
     manifest.reads_ir = {IrKind::Machine, IrKind::Action};
     manifest.writes_ir.clear();
     manifest.reads_analysis.clear();

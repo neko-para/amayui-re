@@ -10,7 +10,6 @@
 #include <string>
 
 #include "age/contracts/diagnostic.h"
-#include "codegen/generation_fallback.h"
 #include "codegen/ir.h"
 
 namespace age::engine::codegen {
@@ -39,14 +38,6 @@ struct LeafCodegenResult {
     // Definition snippet, placed by 12 inside the same namespace. Contains
     // the straight-line SSA body and the final `return <EAX value>;`.
     std::string definition;
-    // M3a-2a additive D15 outcome/marker. A product success is always the
-    // clean Generated outcome with no marker; failure never produces a
-    // result (the old failure atomicity is unchanged). The
-    // GeneratedWithKnownGapFallback outcome/marker is type-level contract
-    // only until M3a-2b; result.h reaches the neutral value header through
-    // generation_fallback.h and does not include pass/barrier headers.
-    GenerationOutcome outcome = GenerationOutcome::Generated;
-    std::optional<KnownGapFallbackMarker> known_gap_fallback;
 };
 
 // Map a decode failure to the shared Diagnostic (phase="analyze",
