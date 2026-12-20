@@ -200,20 +200,20 @@ struct LocalSlotFact {
 // table, not a fact inferred for the target, so consumers must not read the EAX
 // definition as ABI/return evidence. The call-plan resolver and
 // generate_function verify the target FunctionEntry ABI (return I32/{EAX},
-// width 32, writes == {EAX}, cleanup) before emitting.
+// width 32, writes containing EAX and only EAX/ECX/EDX, cleanup) before
+// emitting.
 //
-// F2a call-clobber facts: alongside the unchanged `defined` state (EAX/ECX/EDX
+// Call-clobber facts: alongside the unchanged `defined` state (EAX/ECX/EDX
 // stay marked defined after a call), the analyzer records a per-byte
 // `clobbered` state that a call sets for ECX/EDX (EAX is the modeled return).
 // Same-block/CFG-path bytes are cleared only by an explicit write/restore of
 // those bytes; a join ORs the clobbered bytes conservatively. The clobbered
 // bytes are exposed on each instruction's `gpr_clobbered_before` and on each
 // read's `clobbered_mask`; a read whose needed bytes are clobbered never
-// contributes to `entry_live_in`. F2a uses these facts only for call-argument
-// register sources (a stale ECX after a call cannot be passed as this/Reg);
-// ordinary-read rejection and return_defs tightening are F2b. `defined`,
-// `return_defs`, `exit_writes`, `return_outputs` and `call_sites` values are
-// intentionally unchanged in F2a.
+// contributes to `entry_live_in`. P5 rejects a clobbered call-argument register
+// source, and generation validation rejects an ordinary read of clobbered
+// bytes. `defined`, `return_defs`, `exit_writes`, `return_outputs` and
+// `call_sites` values are intentionally unchanged here.
 //
 // R2 S1b per-instruction definedness facts. The shared analyzer records these
 // in its single dataflow (a deterministic replay from the converged block

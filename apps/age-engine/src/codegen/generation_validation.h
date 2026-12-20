@@ -12,7 +12,8 @@
 //   2. return_defs contains EAX (when requested);
 //   3. per CFG instruction, in instruction order:
 //        flags missing -> local read missing -> post-restore use -> GPR read
-//        missing (when enforce_gpr_definedness is on).
+//        clobbered by an earlier call -> GPR read missing (when
+//        enforce_gpr_definedness is on).
 //
 // M2 (D-M2-4): the former step 4 (F2a call-plan Reg-argument validation) moved
 // to P5, which consumes A1's ActionAvailability and the PlanBundle call plans
@@ -22,8 +23,8 @@
 // The function only fills `failure` on a violation and never modifies the
 // analysis. make_generation_validation_diagnostic maps flags/local/GPR/
 // restore/return_defs failures to gen.undef_value_use with a stable form
-// category (flags_undefined/local_undefined/gpr_undefined/gpr_after_restore/
-// return_defs). Whole-function violations are mapped by the caller (the
+// category (flags_undefined/local_undefined/gpr_undefined/gpr_clobbered/
+// gpr_after_restore/return_defs). Whole-function violations are mapped by the caller (the
 // generation entry) to its own code/form vocabulary; the fallback produced
 // here is not that mapping.
 #pragma once
@@ -65,6 +66,7 @@ enum class GenerationValidationFailureKind : u8 {
     FlagsReadBeforeWrite,
     LocalReadBeforeWrite,
     GprReadBeforeWrite,
+    GprReadClobbered,
     GprReadAfterRestore,
     GprWriteAfterRestore,
     ReturnDefsMissingEax,
@@ -80,7 +82,7 @@ struct GenerationValidationFailure {
     abi::Reg reg = abi::Reg::NONE;
     u8 byte_offset = 0;
     u8 missing_mask = 0;  // GPR byte missing / local missing mask
-    u8 clobbered_mask = 0;  // F2a call-arg: clobbered bytes of the used GPR
+    u8 clobbered_mask = 0;  // call-clobbered bytes of the used GPR
     std::int32_t local_disp = 0;
 };
 

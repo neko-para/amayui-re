@@ -69,8 +69,8 @@ struct CallResolutionError {
         TargetNotGuestFunction,
         // Target ABI identity / shape / stack layout / cleanup mismatch.
         TargetAbiMissing,
-        // Target GuestAbi.writes is not exactly {EAX} (support contract: the
-        // host call models only the U32/EAX return).
+        // Target GuestAbi.writes missing EAX or containing callee-saved
+        // registers (the host call returns U32/EAX; ECX/EDX are clobbered).
         TargetAbiWrites,
         // Target host-signature lowering failed (or not U32/base-first).
         TargetLoweringFailed,

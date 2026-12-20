@@ -926,7 +926,7 @@ void test_call_arg_validation() {
 }
 
 // ---------------------------------------------------------------------------
-// Target/caller shape negatives (unchanged rejections) and exact {EAX} writes.
+// Target/caller shape negatives and caller-saved target-write handling.
 // ---------------------------------------------------------------------------
 void test_target_shape_and_writes_negatives() {
     // Caller that calls target with no pushes; caller itself is valid.
@@ -1017,16 +1017,9 @@ void test_target_shape_and_writes_negatives() {
                               "function_call_target_abi",
                               "this in non-ECX Reg");
     }
-    // F2a target writes are still exactly {EAX}: {EAX,ECX} fails closed even
-    // with the new this shape (target writes A is F2b).
-    {
-        const GuestAbi abi =
-            make_this_stack_abi(0, RegSet::of(Reg::EAX).with(Reg::ECX),
-                                CleanupOwner::Caller, 0, true);
-        expect_target_failure(abi, "gen.abi_missing",
-                              "function_call_target_writes",
-                              "this target writes {EAX,ECX}");
-    }
+    // Target writes {EAX,ECX} are legal for the this+stack shape: the caller
+    // treats ECX as clobbered after the call. Only callee-saved writes (or a
+    // missing EAX) fail the target-writes contract.
 }
 
 void test_caller_shape_negatives() {

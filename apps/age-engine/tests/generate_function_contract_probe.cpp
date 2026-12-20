@@ -1671,8 +1671,9 @@ int main() {
                       CallResolutionError::Kind::TargetAbiMissing);
             }
         }
-        // Negative: target writes beyond exactly {EAX} (hidden ECX output) are
-        // rejected unconditionally.
+        // Target writes may include ECX/EDX; the caller treats them as
+        // clobbered after the call. Only callee-saved writes or a missing EAX
+        // are rejected.
         {
             const GuestAbi writes_ecx =
                 make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
@@ -1688,11 +1689,11 @@ int main() {
                                                    writes_table};
                 std::vector<CallEmitPlan> generic_plans;
                 CallResolutionError generic_error;
-                CHECK(!age::engine::codegen::resolve_call_plans(
+                CHECK(age::engine::codegen::resolve_call_plans(
                     writes_inputs, &generic_plans, &generic_error));
+                CHECK(generic_plans.size() == 1);
                 CHECK(generic_error.kind ==
-                      CallResolutionError::Kind::TargetAbiWrites);
-                CHECK(generic_plans.empty());
+                      CallResolutionError::Kind::None);
             }
         }
     }

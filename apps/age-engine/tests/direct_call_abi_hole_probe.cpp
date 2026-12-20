@@ -653,12 +653,11 @@ int main() {
         }
     }
 
-    // --- P4: target hole ABI writes {EAX,ECX} fails closed ----------------
-    // R4a-3: GuestAbi.writes is the target's normal-return write set, not the
-    // caller's clobber set; the host call only returns U32/EAX and does not
-    // propagate the hidden ECX output. Generic target writes must be exactly
-    // {EAX}; the former "generic accepts {EAX,ECX}" positive was wrong. See
-    // capability-ledger.md §1.2.
+    // --- P4: target hole ABI writes {EAX,ECX} is callable -------------------
+    // GuestAbi.writes is the target's normal-return write set. The host call
+    // returns U32/EAX and does not propagate ECX; a caller that does not read
+    // ECX after the call may be generated. A stale post-call read is rejected
+    // by generation validation as gpr_clobbered.
     {
         const Bytes body = make_push_body(
             kCallerEa, kTargetEa,
@@ -671,9 +670,13 @@ int main() {
         const FunctionEntry* entry = table.find_by_ea(kCallerEa);
         CHECK(entry != nullptr);
         if (entry != nullptr) {
-            expect_failure(*entry, body, table, "gen.abi_missing",
-                           "function_call_target_writes", kCallerEa + 23u,
-                           "P4 target writes hidden ECX");
+            LeafCodegenResult out;
+            Diagnostic diagnostic;
+            CHECK(age::engine::codegen::unified_test::
+                      generate_unified_function(*entry, bytes_span(body), table,
+                                                &out, &diagnostic));
+            CHECK(out.definition.find("lift_fn_1_70002000") !=
+                  std::string::npos);
         }
     }
 

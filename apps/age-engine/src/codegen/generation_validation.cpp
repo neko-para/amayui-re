@@ -156,6 +156,19 @@ bool validate_generation_inputs(const FunctionAnalysis& analysis,
         }
         if (inputs.enforce_gpr_definedness) {
             for (const GprReadDefinednessFact& read : fact.gpr_reads) {
+                if (read.clobbered_mask != 0) {
+                    GenerationValidationFailure result = make_failure(
+                        analysis,
+                        GenerationValidationFailureKind::GprReadClobbered);
+                    result.insn_ea = fact.ea;
+                    result.reg = read.reg;
+                    result.byte_offset = read.byte_offset;
+                    result.clobbered_mask = read.clobbered_mask;
+                    if (failure != nullptr) {
+                        *failure = result;
+                    }
+                    return false;
+                }
                 if (read.missing_mask == 0) {
                     continue;
                 }
@@ -218,6 +231,15 @@ Diagnostic make_generation_validation_diagnostic(
                 " at byte offset " + std::to_string(failure.byte_offset) +
                 " misses must-defined bytes (mask " +
                 hex_u32(failure.missing_mask) + ")";
+            break;
+        case GenerationValidationFailureKind::GprReadClobbered:
+            diagnostic.form = "gpr_clobbered";
+            diagnostic.reason =
+                "read of GPR " + std::string(reg_name(failure.reg)) +
+                " at byte offset " + std::to_string(failure.byte_offset) +
+                " consumes bytes clobbered by an earlier call (mask " +
+                hex_u32(failure.clobbered_mask) +
+                "); redefine the bytes before reading them";
             break;
         case GenerationValidationFailureKind::GprReadAfterRestore:
             diagnostic.form = "gpr_after_restore";

@@ -821,28 +821,31 @@ int main() {
                                   "target this parameter");
     }
     {
-        // Target writes hidden ECX/EDX output: GuestAbi.writes is the target's
-        // normal-return write set, not the caller's clobber set. The host call
-        // returns only U32/EAX and emit_call only assigns r_eax, so any target
-        // writes beyond exactly {EAX} fail closed. These used to be accepted
-        // as "{EAX,ECX}/{EAX,ECX,EDX} caller-saved subset"; that contract was
-        // wrong (caller reading ECX/EDX after the call would see a stale host
-        // local). ECX/EDX output propagation remains a feature.
-        expect_target_abi_failure(
-            make_abi(2, kEaxEcx, CleanupOwner::Caller, 0), 0x70002000u,
-            "gen.abi_missing", "function_call_target_writes", 0x7000100Bu,
-            "target writes hidden ECX");
-        expect_target_abi_failure(
-            make_abi(2, kEaxEcxEdx, CleanupOwner::Caller, 0), 0x70002000u,
-            "gen.abi_missing", "function_call_target_writes", 0x7000100Bu,
-            "target writes hidden ECX/EDX");
+        // Target writes may include ECX/EDX (the caller treats them as
+        // clobbered after the call). A caller that does not read them can be
+        // generated; the call emits only the U32/EAX result.
+        const GuestAbi target_writes_ecx =
+            make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
+        FunctionTable table;
+        CHECK(insert_entry(table, 0x70002000u, 5u, target_writes_ecx));
+        CHECK(insert_entry(table, 0x70001000u, kCaller.size(), caller_abi));
+        const FunctionEntry* entry = table.find_by_ea(0x70001000u);
+        CHECK(entry != nullptr);
+        if (entry != nullptr) {
+            LeafCodegenResult result;
+            Diagnostic diagnostic;
+            CHECK(age::engine::codegen::unified_test::
+                      generate_unified_function(*entry, bytes_span(kCaller),
+                                                table, &result, &diagnostic));
+            CHECK(result.definition.find("lift_fn_1_70002000") !=
+                  std::string::npos);
+        }
     }
     {
-        // Negative: a target that writes hidden ECX/EDX output must be
-        // rejected even though caller validation treats a call as defining
-        // EAX/ECX/EDX. The host call returns only U32/EAX (emit_call only
-        // assigns r_eax), so a caller reading ECX/EDX after the call would
-        // otherwise observe a stale host local.
+        // A caller that reads ECX/EDX after a call sees them as clobbered:
+        // the host call returns only U32/EAX and does not propagate hidden
+        // outputs. The target write set is legal; generation validation must
+        // reject the stale read.
         const auto check_call_then_read = [&](Reg hidden, u8 mov_eax_from,
                                              const char* label) {
             const GuestAbi target_abi =
@@ -864,9 +867,8 @@ int main() {
             const FunctionEntry* entry = table.find_by_ea(0x70001000u);
             CHECK(entry != nullptr);
             if (entry != nullptr) {
-                expect_failure(*entry, body, table, "gen.abi_missing",
-                               "function_call_target_writes", 0x70001007u,
-                               label);
+                expect_failure(*entry, body, table, "gen.undef_value_use",
+                               "gpr_clobbered", 0x7000100Fu, label);
             }
         };
         // mov eax,ecx = 89 C8 ; mov eax,edx = 89 D0.
@@ -1313,14 +1315,19 @@ int main() {
                            "function_call_cleanup", 0x70001010u,
                            "shared AbiId target B Callee cleanup with add esp");
         }
-        // add esp,8 caller targeting C (writes {EAX,ECX}): generic per-entry
-        // target ABI still sees the hidden ECX write and rejects it; the
-        // shared AbiId must not hide the per-entry writes difference.
+        // add esp,8 caller targeting C (writes {EAX,ECX}): the per-entry write
+        // set is legal; the caller does not read the clobbered ECX, so the
+        // call generates. The shared AbiId must not hide the per-entry writes
+        // difference from the resolver.
         {
             const Bytes to_c = make_caller_bytes(0x70001000u, 0x70002200u, true);
-            expect_failure(*entry, to_c, table, "gen.abi_missing",
-                           "function_call_target_writes", 0x7000100Bu,
-                           "shared AbiId target C hidden ECX writes");
+            LeafCodegenResult result;
+            Diagnostic diagnostic;
+            CHECK(age::engine::codegen::unified_test::
+                      generate_unified_function(*entry, bytes_span(to_c), table,
+                                                &result, &diagnostic));
+            CHECK(result.definition.find("lift_fn_1_70002200") !=
+                  std::string::npos);
         }
         // No-cleanup caller targeting B (Callee/8): positive.
         {
@@ -1407,10 +1414,9 @@ int main() {
             CHECK(untouched[0].call_ea == 0xDEADBEEFu);
             CHECK(untouched[0].host_symbol == "SENTINEL_SYMBOL");
         }
-        // The generic resolver rejects a per-entry target ABI whose writes are
-        // {EAX,ECX}: GuestAbi.writes is the target's normal-return write set
-        // (hidden output), not the caller's clobber set; the host call does
-        // not propagate ECX.
+        // The generic resolver accepts a per-entry target ABI whose writes are
+        // {EAX,ECX}; the caller treats ECX as clobbered after the call. Only
+        // callee-saved writes or a missing EAX fail.
         {
             const GuestAbi target_writes_ecx =
                 make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
@@ -1424,11 +1430,10 @@ int main() {
                 CallResolutionInputs writes_inputs{*entry, analysis, table};
                 std::vector<CallEmitPlan> generic_plans;
                 CallResolutionError generic_error;
-                CHECK(!resolve_call_plans(writes_inputs, &generic_plans,
-                                          &generic_error));
-                CHECK(generic_error.kind ==
-                      CallResolutionError::Kind::TargetAbiWrites);
-                CHECK(generic_plans.empty());
+                CHECK(resolve_call_plans(writes_inputs, &generic_plans,
+                                         &generic_error));
+                CHECK(generic_plans.size() == 1);
+                CHECK(generic_error.kind == CallResolutionError::Kind::None);
             }
         }
     }

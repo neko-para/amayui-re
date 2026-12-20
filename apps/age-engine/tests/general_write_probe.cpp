@@ -549,11 +549,11 @@ void test_caller_target_positive() {
           std::string::npos);
 }
 
-void test_caller_target_writes_negative() {
+void test_caller_target_writes_positive() {
     constexpr guest_ea kCallerEa = 0x70001000u;
     constexpr guest_ea kTargetEa = 0x70002000u;
-    // Target writes {EAX,ECX}: the 0x4D88B0 shape is still blocked as a call
-    // target by the exact-{EAX} target-writes contract.
+    // Target writes {EAX,ECX}: the 0x4D88B0 shape is callable. ECX is treated
+    // as clobbered after the call and is not propagated to the caller.
     const Bytes target = k4d88b0Shape;
     Bytes caller = {0x55, 0x8B, 0xEC, 0x6A, 0x00, 0xE8, 0x00, 0x00, 0x00,
                     0x00, 0x83, 0xC4, 0x04, 0x33, 0xC0, 0x5D, 0xC3};
@@ -595,22 +595,13 @@ void test_caller_target_writes_negative() {
     const bool ok =
         age::engine::codegen::unified_test::generate_unified_function(
             *caller_entry, bytes_span(caller), table, &out, &gen_diag);
-    CHECK(!ok);
-    if (ok) {
-        std::fprintf(stderr,
-                     "target-writes negative unexpectedly generated\n");
+    CHECK(ok);
+    if (!ok) {
+        std::fprintf(stderr, "target-writes caller unexpectedly failed\n");
+        print_diagnostic("target_writes", gen_diag);
         return;
     }
-    CHECK(gen_diag.code == "gen.abi_missing");
-    CHECK(gen_diag.form.has_value() &&
-          gen_diag.form.value() == "function_call_target_writes");
-    CHECK(gen_diag.insn_ea.has_value() &&
-          gen_diag.insn_ea.value() == kCallerEa + 0x05u);
-    CHECK(gen_diag.mnemonic.has_value() && gen_diag.mnemonic.value() == "call");
-    CHECK(is_sentinel(out));
-    if (gen_diag.form.value_or("") != "function_call_target_writes") {
-        print_diagnostic("target_writes", gen_diag);
-    }
+    CHECK(out.definition.find("lift_fn_1_70002000") != std::string::npos);
 }
 
 // ---------------------------------------------------------------------------
@@ -956,7 +947,7 @@ void test_synthetic() {
     test_positive_ecx_negative_disp();
     test_six_gpr_bases();
     test_caller_target_positive();
-    test_caller_target_writes_negative();
+    test_caller_target_writes_positive();
     test_support_negatives();
     test_analysis_negatives();
 }

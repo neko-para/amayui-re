@@ -286,8 +286,9 @@ bool stack_argument_layout(const GuestAbi& abi, u32* bytes_out,
 // in EAX), F2a allowed parameter grammar (pure Stack / index-0 this Reg ECX +
 // Stack / index-0 non-this Reg ECX with no Stack), 4-byte aligned strictly
 // increasing stack_off, supported cleanup owner/unique_ret/normal_ret_count
-// and a ret_imm consistent with the layout. Exact {EAX} target writes is
-// still the F2a support contract (target writes A is F2b).
+// and a ret_imm consistent with the layout. Target writes must contain EAX
+// and may only add ECX/EDX; the caller treats ECX/EDX as clobbered after the
+// call.
 bool validate_target_abi(const FunctionEntry& entry, u32* arg_bytes_out,
                          std::string* reason) {
     const GuestAbi& abi = entry.abi;
@@ -487,19 +488,21 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
         // Generic target-writes support contract: GuestAbi.writes is the set
         // of guest locations written on the target's normal return paths
         // (including hidden outputs), NOT the caller's conservative clobber
-        // set. The current host call returns only U32/EAX and CfgEmitter's
-        // emit_call only assigns r_eax; it does not propagate ECX/EDX (or any
-        // other target output). Therefore the generic contract is exactly
-        // {EAX}; ECX/EDX/callee-saved writes and a missing EAX fail closed.
-        // ECX/EDX target output propagation is a future feature (call model /
-        // emitter modeling), not part of the current support contract.
-        if (target->abi.writes !=
-            RegSet::of(age::engine::abi::Reg::EAX)) {
+        // set. The host call returns only U32/EAX, so EAX must be present and
+        // ECX/EDX may be declared (the caller treats them as clobbered after
+        // the call; their values are not propagated). Any callee-saved write
+        // or a missing EAX fails closed.
+        const RegSet allowed_target_writes =
+            RegSet::of(age::engine::abi::Reg::EAX)
+                .with(age::engine::abi::Reg::ECX)
+                .with(age::engine::abi::Reg::EDX);
+        if (!target->abi.writes.contains(age::engine::abi::Reg::EAX) ||
+            (target->abi.writes.mask() & ~allowed_target_writes.mask()) != 0) {
             CallResolutionError value = make_error(
                 CallResolutionError::Kind::TargetAbiWrites, call_ea, target_ea,
-                "target GuestAbi.writes must be exactly {EAX} (the current "
-                "host call models only the U32/EAX return; ECX/EDX target "
-                "output propagation is not implemented); got mask " +
+                "target GuestAbi.writes must contain EAX and may only add "
+                "ECX/EDX (the host call returns U32/EAX; ECX/EDX are "
+                "clobbered, not propagated); got mask " +
                     detail::format_u32_literal(target->abi.writes.mask()),
                 std::string("call"));
             value.write_mask = target->abi.writes.mask();
