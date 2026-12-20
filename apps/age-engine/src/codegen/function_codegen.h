@@ -17,10 +17,11 @@
 //      merged validation), FunctionLoweringBinding (M12, abi_ret_imm_bytes),
 //      PolicySnapshot, M1b HelperCatalog and M1b TerminalSet v2;
 //   3. one PassManager: P1.MachineToAction -> P4.CallResolution ->
-//      P3.PlanBinding -> P5.EffectValidation -> A1.ActionAnalyses ->
+//      P3.PlanBinding -> A1.ActionAnalyses -> P5.EffectValidation ->
 //      P6.HelperSelection -> P7.CppLowering (the single ActionLowerer). P5
-//      is the single validate_generation_inputs/codegen_writes check; P7 is
-//      the single lowerer and produces out::Function only;
+//      is the single validate_generation_inputs/codegen_writes check (its F2a
+//      Reg-argument rule consumes A1's ActionAvailability); P7 is the single
+//      lowerer and produces out::Function only;
 //   4. the single out::writer renders LeafCodegenResult.
 //
 // The old per-instruction CfgEmitter path is gone. The first manager failure

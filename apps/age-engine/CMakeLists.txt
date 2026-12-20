@@ -1051,6 +1051,17 @@ set_target_properties(age_engine_03_m1b_regression_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 03 M2 policy/ActionAvailability migration probe (unconditional pure
+# tier; synthetic fixtures only, no AGE asset, links the product action
+# pipeline library for PassManager/A1/P5).
+add_executable(age_engine_03_m2_availability_probe
+    tests/m2_availability_probe.cpp
+)
+target_link_libraries(age_engine_03_m2_availability_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_m2_availability_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 05 R0 probe: run_on_guest_stack + win64 HostStackSwitch. Runs the
 # tracked hand-written fixture (lift_fn_65535_70001000) as a typed host thunk
 # on the 05 arena stack. Links age_engine_core + the tracked fixture source
@@ -1288,6 +1299,10 @@ add_test(NAME age-engine-03-m1b-lowering COMMAND $<TARGET_FILE:age_engine_03_m1b
 # Module 03 M1b-2 current-output regression (converted from the retired M1b-1c
 # equivalence oracle; unconditional pure tier, synthetic only).
 add_test(NAME age-engine-03-m1b-regression COMMAND $<TARGET_FILE:age_engine_03_m1b_regression_probe>)
+# Module 03 M2 policy/ActionAvailability migration (unconditional pure tier,
+# synthetic only): CallerAbi dependency/stamp, A1 availability fields, L-5
+# fail-closed P5 rule, H-2 index guard, exposure boundaries and order.
+add_test(NAME age-engine-03-m2-availability COMMAND $<TARGET_FILE:age_engine_03_m2_availability_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
 # hand-built manifests (unconditional pure tier).

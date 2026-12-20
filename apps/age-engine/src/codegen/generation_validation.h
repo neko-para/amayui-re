@@ -12,11 +12,12 @@
 //   2. return_defs contains EAX (when requested);
 //   3. per CFG instruction, in instruction order:
 //        flags missing -> local read missing -> post-restore use -> GPR read
-//        missing (when enforce_gpr_definedness is on);
-//   4. F2a: for every call plan Reg argument (Kind::Reg), its call-point
-//      register must be must-defined or an allowed entry live-in register,
-//      and the needed bytes must not have been clobbered by an earlier call.
-//      An entry ABI register parameter cannot clear a clobber.
+//        missing (when enforce_gpr_definedness is on).
+//
+// M2 (D-M2-4): the former step 4 (F2a call-plan Reg-argument validation) moved
+// to P5, which consumes A1's ActionAvailability and the PlanBundle call plans
+// directly. This header no longer knows call plans; the shared failure kind
+// and diagnostic mapping are retained for P5.
 //
 // The function only fills `failure` on a violation and never modifies the
 // analysis. make_generation_validation_diagnostic maps flags/local/GPR/
@@ -28,13 +29,11 @@
 #pragma once
 
 #include <cstdint>
-#include <span>
 #include <string>
 
 #include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
-#include "codegen/call_plan.h"
 #include "codegen/validator.h"
 
 namespace age::engine::codegen {
@@ -58,12 +57,6 @@ struct GenerationValidationInputs {
     // example ABI register parameters). The caller derives this from the ABI;
     // EBP/ESP are never allowed by this set (they are ignored here).
     abi::RegSet allowed_entry_live_in;
-    // F2a call plans. generate_function always sets this to inputs.calls; the
-    // Kind::Reg argument check runs over these plans. A Reg argument is valid
-    // only when its call-point GPR is fully must-defined (or covered by
-    // allowed_entry_live_in) AND its needed bytes are not clobbered by an
-    // earlier call.
-    std::span<const CallEmitPlan> calls;
 };
 
 enum class GenerationValidationFailureKind : u8 {
@@ -97,6 +90,12 @@ struct GenerationValidationFailure {
 bool validate_generation_inputs(const FunctionAnalysis& analysis,
                                 const GenerationValidationInputs& inputs,
                                 GenerationValidationFailure* failure);
+
+// Shared missing-entry-byte allowance predicate (M-6): the single exported
+// definition used by validate_generation_inputs step 3 and P5's F2a rule.
+// Returns false for NONE/EBP/ESP and otherwise whether `allowed` contains
+// `reg`. This is a validation pure function, not a P6/out codegen helper.
+bool gpr_missing_allowed(const abi::RegSet& allowed, abi::Reg reg);
 
 // Map a flags/local/GPR/restore/return_defs failure to the shared diagnostic
 // code gen.undef_value_use, phase "emit", fn_ea = analysis.function_ea and a

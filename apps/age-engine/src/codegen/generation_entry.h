@@ -50,4 +50,9 @@ bool check_generation_entry(const abi::FunctionEntry& entry,
 GenerationValidationInputs merge_generation_validation(
     const abi::FunctionEntry& entry, const GenerationValidationInputs& driver);
 
+// M2: the single ABI register-parameter interpretation. Used by the merge
+// above and by the driver when it fills the exposure-only
+// CallerAbiObservation. EBP/ESP/NONE are never included; RegPair adds both.
+abi::RegSet abi_register_parameter_regs(const abi::GuestAbi& abi);
+
 }  // namespace age::engine::codegen

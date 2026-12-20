@@ -91,6 +91,11 @@ enum class InputKind : u8 {
     TerminalSet,
     ValidationInputs,
     LoweringBinding,
+    // M2 additive stamp dependency: the caller ABI/merged allowance that A1
+    // copies into ActionAvailability. Added to InputVersions only when a
+    // FunctionValidationInputs is present; Function unit only. Never a
+    // requirement/accessor (D-M2-3/M-3).
+    CallerAbi,
 };
 
 enum class PlanKind : u8 { None, FramePlan, EhEmitPlan, CallPlan, Route };

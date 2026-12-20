@@ -8,6 +8,8 @@
 #include <utility>
 #include <vector>
 
+#include "codegen/action_lowering_inputs.h"
+
 namespace age::engine::codegen {
 
 namespace {
@@ -96,6 +98,17 @@ InputVersions build_input_versions(const PipelineState& state) {
     } else {
         versions.policy = PolicyId::None;
     }
+    // M2 (D-M2-3): CallerAbi is a stamp dependency only when the validation
+    // inputs are present; A1-only fixtures therefore keep the M1a stamp.
+    if (state.validation != nullptr) {
+        versions.deps.push_back(
+            InputDependency{InputKind::CallerAbi,
+                            UnitId{UnitKind::Function, 0,
+                                   state.machine != nullptr
+                                       ? state.machine->function_ea
+                                       : 0},
+                            state.validation->revision, PlanIdentity{}});
+    }
     versions.deps = canonical_deps(std::move(versions.deps));
     return versions;
 }
@@ -111,34 +124,55 @@ UnitId analysis_unit(const PipelineState& state, Scope scope) {
 bool requirement_satisfied(const RequirementRef& requirement,
                            const PipelineState& state,
                            const std::set<IrKind>& available_ir) {
+    bool satisfied = false;
     switch (requirement.kind) {
         case InputKind::Machine:
-            return available_ir.count(IrKind::Machine) != 0;
+            satisfied = available_ir.count(IrKind::Machine) != 0;
+            break;
         case InputKind::Action:
-            return available_ir.count(IrKind::Action) != 0;
+            satisfied = available_ir.count(IrKind::Action) != 0;
+            break;
         case InputKind::ModuleFacts:
-            return state.module != nullptr;
+            satisfied = state.module != nullptr;
+            break;
         case InputKind::ModuleData:
-            return state.module != nullptr &&
-                   find_module_data(*state.module,
-                                    DataId{requirement.unit.id}) != nullptr;
+            satisfied = state.module != nullptr &&
+                        find_module_data(*state.module,
+                                         DataId{requirement.unit.id}) != nullptr;
+            break;
         case InputKind::Plan:
-            return state.plans != nullptr;
+            satisfied = state.plans != nullptr;
+            break;
         case InputKind::HelperCatalog:
-            return state.helpers != nullptr;
+            satisfied = state.helpers != nullptr;
+            break;
         case InputKind::Policy:
-            return state.policy != nullptr &&
-                   (requirement.unit.id == 0 ||
-                    requirement.unit.id ==
-                        static_cast<u64>(state.policy->id));
+            satisfied = state.policy != nullptr &&
+                        (requirement.unit.id == 0 ||
+                         requirement.unit.id ==
+                             static_cast<u64>(state.policy->id));
+            break;
         case InputKind::TerminalSet:
-            return state.terminal_set != nullptr;
+            satisfied = state.terminal_set != nullptr;
+            break;
         case InputKind::ValidationInputs:
-            return state.validation != nullptr;
+            satisfied = state.validation != nullptr;
+            break;
         case InputKind::LoweringBinding:
-            return state.binding != nullptr;
+            satisfied = state.binding != nullptr;
+            break;
+        case InputKind::CallerAbi:
+            // M2: stamp-only dependency kind; if declared as a requirement it
+            // is satisfied by the same validation inputs (H-1).
+            satisfied = state.validation != nullptr;
+            break;
     }
-    return false;
+    // M2 (D-M2-3): an optional requirement may be absent (the accessor then
+    // returns null and the pass must handle it explicitly).
+    if (requirement.optional) {
+        return true;
+    }
+    return satisfied;
 }
 
 UnaccountedReason unaccounted_reason_for(InputDomainId id) {

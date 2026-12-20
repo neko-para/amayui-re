@@ -379,8 +379,29 @@ bool window_matches_entry(const FunctionAnalysis& analysis,
     return true;
 }
 
+// Merge the ABI-derived register-parameter set with the driver's extra
+// allowed set. Neither EBP nor ESP ever enters the allowed entry live-in set.
+abi::RegSet merge_allowed_entry_live_in(const abi::RegSet& abi_regs,
+                                        const abi::RegSet& driver_allowed) {
+    abi::RegSet allowed;
+    for (u8 i = 0; i < static_cast<u8>(abi::Reg::NONE); ++i) {
+        const abi::Reg reg = static_cast<abi::Reg>(i);
+        if (reg == abi::Reg::EBP || reg == abi::Reg::ESP) {
+            continue;
+        }
+        if (abi_regs.contains(reg) || driver_allowed.contains(reg)) {
+            allowed.add(reg);
+        }
+    }
+    return allowed;
+}
+
+}  // namespace
+
 // Registers that an ABI declares as incoming register parameters. EBP/ESP are
-// never incoming value registers for the generation entry.
+// never incoming value registers for the generation entry. Exported (M2) so
+// the driver builds the exposure-only CallerAbiObservation with this single
+// parameter interpretation instead of duplicating it in A1.
 abi::RegSet abi_register_parameter_regs(const GuestAbi& abi) {
     abi::RegSet allowed;
     auto add = [&allowed](abi::Reg reg) {
@@ -400,25 +421,6 @@ abi::RegSet abi_register_parameter_regs(const GuestAbi& abi) {
     }
     return allowed;
 }
-
-// Merge the ABI-derived register-parameter set with the driver's extra
-// allowed set. Neither EBP nor ESP ever enters the allowed entry live-in set.
-abi::RegSet merge_allowed_entry_live_in(const abi::RegSet& abi_regs,
-                                        const abi::RegSet& driver_allowed) {
-    abi::RegSet allowed;
-    for (u8 i = 0; i < static_cast<u8>(abi::Reg::NONE); ++i) {
-        const abi::Reg reg = static_cast<abi::Reg>(i);
-        if (reg == abi::Reg::EBP || reg == abi::Reg::ESP) {
-            continue;
-        }
-        if (abi_regs.contains(reg) || driver_allowed.contains(reg)) {
-            allowed.add(reg);
-        }
-    }
-    return allowed;
-}
-
-}  // namespace
 
 bool check_generation_entry(const abi::FunctionEntry& entry,
                             const FunctionAnalysis& analysis,

@@ -15,6 +15,7 @@
 #include <utility>
 
 #include "codegen/action_lowering.h"
+#include "codegen/action_lowering_inputs.h"
 
 namespace age::engine::codegen {
 
@@ -198,14 +199,73 @@ ActionFlagsLiveness compute_action_flags_liveness(
     return result;
 }
 
+const NodeAvailability* ActionAvailabilityFacts::node_for_source(
+    guest_ea ea) const {
+    const NodeAvailability* found = nullptr;
+    for (const NodeAvailability& node : nodes) {
+        bool has_source = false;
+        for (const SourceRef& candidate : node.sources) {
+            if (candidate.ea == ea) {
+                has_source = true;
+                break;
+            }
+        }
+        if (!has_source) {
+            continue;
+        }
+        if (found != nullptr) {
+            return nullptr;  // ambiguous: multiple nodes claim this source EA
+        }
+        found = &node;
+    }
+    return found;
+}
+
 ActionAvailabilityFacts compute_action_availability(
     const FunctionAnalysis& analysis, const action::ActionProgram& program,
     const PolicySnapshot& policy) {
-    (void)policy;  // M1a only projects provenance; no caller ABI allowance
+    return compute_action_availability(analysis, program, policy, nullptr);
+}
+
+ActionAvailabilityFacts compute_action_availability(
+    const FunctionAnalysis& analysis, const action::ActionProgram& program,
+    const PolicySnapshot& policy,
+    const FunctionValidationInputs* validation) {
+    (void)policy;  // projects provenance only; never re-runs ABI/flags rules
     ActionAvailabilityFacts result;
     result.function_ea = analysis.function_ea;
     result.function_entry_live_in = analysis.facts.entry_live_in;
-    result.entry_abi_allowance_applied = false;
+    result.frame.stack_base_model = analysis.facts.stack_base_model;
+    result.frame.frame_unknown = analysis.facts.frame_unknown;
+    // M2: copy the already-merged caller ABI/allowance interface. Any missing/
+    // mismatched/unmerged input leaves present=false; A1 never fails here and
+    // never re-derives the allowlist or scans GuestAbi.params.
+    if (validation != nullptr && validation->entry != nullptr &&
+        validation->entry->ea == analysis.function_ea &&
+        validation->validation.abi == &validation->entry->abi) {
+        const abi::FunctionEntry& entry = *validation->entry;
+        result.caller_abi.present = true;
+        result.caller_abi.entry_ea = entry.ea;
+        result.caller_abi.abi_id = entry.abi_id;
+        result.caller_abi.table_abi_id = entry.abi.id;
+        result.caller_abi.allowed_entry_live_in =
+            validation->validation.allowed_entry_live_in;
+        if (validation->abi_observation.present) {
+            result.caller_abi.register_parameter_regs =
+                validation->abi_observation.register_parameter_regs;
+            result.caller_abi.this_at_index0_ecx =
+                validation->abi_observation.this_at_index0_ecx;
+            result.caller_abi.this_unused =
+                validation->abi_observation.this_unused;
+            result.caller_abi.has_stack_params =
+                validation->abi_observation.has_stack_params;
+            result.caller_abi.stack_param_count =
+                validation->abi_observation.stack_param_count;
+        }
+    }
+    result.caller_abi.entry_abi_allowance_applied =
+        result.caller_abi.present;
+    result.entry_abi_allowance_applied = result.caller_abi.present;
     std::map<guest_ea, std::vector<std::size_t>> facts_by_ea;
     for (std::size_t i = 0; i < analysis.facts.insn_definedness.size(); ++i) {
         facts_by_ea[analysis.facts.insn_definedness[i].ea].push_back(i);
@@ -214,6 +274,7 @@ ActionAvailabilityFacts compute_action_availability(
     for (const action::ActionNode& node : program.nodes) {
         NodeAvailability view;
         view.node = node.id;
+        view.sources = node.sources;
         const bool tracked = node_has_tracked_inputs(node);
         if (node.sources.size() == 1) {
             view.source = node.sources.front();
@@ -331,7 +392,12 @@ PassManifest a1_action_analyses_manifest() {
     policy_requirement.kind = InputKind::Policy;
     policy_requirement.unit = UnitId{UnitKind::Policy, 0,
                                      static_cast<u64>(PolicyId::M1aDefault)};
-    manifest.requirements = {policy_requirement};
+    // M2 (D-M2-3): optional ValidationInputs lets A1-only fixtures keep
+    // running and keeps the M1a stamp when no validation input is present.
+    RequirementRef validation_requirement;
+    validation_requirement.kind = InputKind::ValidationInputs;
+    validation_requirement.optional = true;
+    manifest.requirements = {policy_requirement, validation_requirement};
     manifest.owner = Owner::Module03;
     return manifest;
 }
@@ -381,21 +447,33 @@ PassResult A1ActionAnalysesPass::run(const PassView& view) {
     }
     ActionFlagsLiveness liveness =
         compute_action_flags_liveness(*action, policy->tracked_flags);
-    ActionAvailabilityFacts availability =
-        compute_action_availability(*machine, *action, *policy);
+    // M2: ValidationInputs is optional; a missing input leaves present=false.
+    // An invalid/unmerged input never fails A1 (P5 owns the entry/validation
+    // diagnostics and the fail-closed allowance check).
+    const FunctionValidationInputs* validation_inputs =
+        view.validation_inputs();
+    ActionAvailabilityFacts availability = compute_action_availability(
+        *machine, *action, *policy, validation_inputs);
     ActionEffectFacts effects = compute_action_effect_facts(*action, *policy);
     CacheStamp liveness_stamp;
     CacheStamp availability_stamp;
     CacheStamp effects_stamp;
     CacheStamp lowering_stamp;
     std::string error;
+    const bool has_availability_stamp =
+        validation_inputs == nullptr
+            ? make_cache_stamp(view.versions(),
+                               {InputKind::Machine, InputKind::Action,
+                                InputKind::Policy},
+                               &availability_stamp, &error)
+            : make_cache_stamp(view.versions(),
+                               {InputKind::Machine, InputKind::Action,
+                                InputKind::Policy, InputKind::CallerAbi},
+                               &availability_stamp, &error);
     if (!make_cache_stamp(view.versions(),
                           {InputKind::Action, InputKind::Policy},
                           &liveness_stamp, &error) ||
-        !make_cache_stamp(view.versions(),
-                          {InputKind::Machine, InputKind::Action,
-                           InputKind::Policy},
-                          &availability_stamp, &error) ||
+        !has_availability_stamp ||
         !make_cache_stamp(view.versions(),
                           {InputKind::Action, InputKind::Policy},
                           &effects_stamp, &error) ||

@@ -2,12 +2,16 @@
 //
 // Converted from the retired M1b-1c equivalence oracle: the old CfgEmitter and
 // its test-only candidate are gone, so this probe exercises the single product
-// generate_function (one P1 -> P4 -> P3 -> P5 -> A1 -> P6 -> P7 pipeline) and
+// generate_function (one P1 -> P4 -> P3 -> A1 -> P5 -> P6 -> P7 pipeline) and
 // checks its current success/failure expectations. Success fixtures must
 // succeed with a well-formed result and leave the diagnostic sentinel
 // untouched; failure fixtures must fail with the expected first-failure
 // code/form/mnemonic and leave *out untouched. Multi-fault fixtures keep the
 // old first-failure order (entry -> P4 -> P3 -> P5 -> P6 support -> P7).
+// M2 (D-M2-1): the product pass order is P1 -> P4 -> P3 -> A1 -> P5 -> P6 ->
+// P7; P5 consumes A1's ActionAvailability. Product expected diagnostics/out
+// are unchanged; only the order/execution-list and P5-only fixture structure
+// assertions reflect the new order.
 //
 // Also covers:
 //   - the P5 full sequence and P5 failure gate (L-2/P6 L-6);
@@ -1860,9 +1864,9 @@ void test_p5_sequence_and_gate() {
                 manager.add_pass(std::make_unique<
                     age::engine::codegen::P3PlanBindingPass>());
                 manager.add_pass(std::make_unique<
-                    age::engine::codegen::P5EffectValidationPass>());
-                manager.add_pass(std::make_unique<
                     age::engine::codegen::A1ActionAnalysesPass>());
+                manager.add_pass(std::make_unique<
+                    age::engine::codegen::P5EffectValidationPass>());
                 manager.add_pass(std::make_unique<
                     age::engine::codegen::P6HelperSelectionPass>());
                 manager.add_pass(std::make_unique<
@@ -1872,8 +1876,8 @@ void test_p5_sequence_and_gate() {
                 CHECK(run.output != nullptr);
                 const std::vector<std::string> expected_order = {
                     kPassP1MachineToAction, kPassP4CallResolution,
-                    kPassP3PlanBinding, kPassP5EffectValidation,
-                    kPassA1ActionAnalyses, kPassP6HelperSelection,
+                    kPassP3PlanBinding, kPassA1ActionAnalyses,
+                    kPassP5EffectValidation, kPassP6HelperSelection,
                     kPassP7CppLowering};
                 CHECK(run.executions.size() == expected_order.size());
                 if (run.executions.size() == expected_order.size()) {
@@ -1910,7 +1914,8 @@ L_73000000:
 }
 })AGE03");
                 }
-                // P5 failure: undefined EBX stops before A1/P6/P7.
+                // P5 failure: undefined EBX stops at P5 (A1 already committed
+                // in the per-call manager; P6/P7 do not run).
                 {
                     const guest_ea fail_ea = 0x73001000u;
                     const Bytes fail_code = {0x55, 0x8B, 0xEC, 0x8B,
@@ -1961,9 +1966,9 @@ L_73000000:
                             fail_manager.add_pass(std::make_unique<age::engine::codegen::
                                                                       P3PlanBindingPass>());
                             fail_manager.add_pass(std::make_unique<age::engine::codegen::
-                                                                      P5EffectValidationPass>());
-                            fail_manager.add_pass(std::make_unique<age::engine::codegen::
                                                                       A1ActionAnalysesPass>());
+                            fail_manager.add_pass(std::make_unique<age::engine::codegen::
+                                                                      P5EffectValidationPass>());
                             fail_manager.add_pass(std::make_unique<age::engine::codegen::
                                                                       P6HelperSelectionPass>());
                             fail_manager.add_pass(std::make_unique<age::engine::codegen::
@@ -1972,15 +1977,17 @@ L_73000000:
                                 fail_manager.run();
                             CHECK(!fail_run.ok);
                             CHECK(fail_run.output == nullptr);
-                            CHECK(fail_run.executions.size() == 4);
-                            if (fail_run.executions.size() >= 4) {
+                            CHECK(fail_run.executions.size() == 5);
+                            if (fail_run.executions.size() >= 5) {
                                 CHECK(fail_run.executions.back().pass ==
                                       kPassP5EffectValidation);
                                 CHECK(!fail_run.executions.back().committed);
                             }
-                            CHECK(find_execution(fail_run,
-                                                 kPassA1ActionAnalyses) ==
-                                  nullptr);
+                            const PassExecution* a1_execution =
+                                find_execution(fail_run,
+                                               kPassA1ActionAnalyses);
+                            CHECK(a1_execution != nullptr &&
+                                  a1_execution->committed);
                             CHECK(find_execution(fail_run,
                                                  kPassP6HelperSelection) ==
                                   nullptr);
@@ -1998,9 +2005,26 @@ L_73000000:
                     p5_inputs.validation = missing_entry;
                     PassManager p5_manager(std::move(p5_inputs));
                     p5_manager.add_pass(std::make_unique<age::engine::codegen::
+                                                            P1MachineToActionPass>());
+                    p5_manager.add_pass(std::make_unique<age::engine::codegen::
+                                                            A1ActionAnalysesPass>());
+                    p5_manager.add_pass(std::make_unique<age::engine::codegen::
                                                             P5EffectValidationPass>());
                     const PassManagerResult run5 = p5_manager.run();
                     CHECK(!run5.ok);
+                    CHECK(run5.output == nullptr);
+                    CHECK(run5.executions.size() == 3);
+                    if (run5.executions.size() == 3) {
+                        CHECK(run5.executions[0].pass ==
+                                  kPassP1MachineToAction &&
+                              run5.executions[0].committed);
+                        CHECK(run5.executions[1].pass ==
+                                  kPassA1ActionAnalyses &&
+                              run5.executions[1].committed);
+                        CHECK(run5.executions[2].pass ==
+                                  kPassP5EffectValidation &&
+                              !run5.executions[2].committed);
+                    }
                     bool saw = false;
                     for (const PassDiagnostic& d : run5.diagnostics) {
                         if (d.code == "p5.entry_missing") {
@@ -2018,9 +2042,26 @@ L_73000000:
                     p5_inputs.validation = unmerged;
                     PassManager p5_manager(std::move(p5_inputs));
                     p5_manager.add_pass(std::make_unique<age::engine::codegen::
+                                                            P1MachineToActionPass>());
+                    p5_manager.add_pass(std::make_unique<age::engine::codegen::
+                                                            A1ActionAnalysesPass>());
+                    p5_manager.add_pass(std::make_unique<age::engine::codegen::
                                                             P5EffectValidationPass>());
                     const PassManagerResult run5 = p5_manager.run();
                     CHECK(!run5.ok);
+                    CHECK(run5.output == nullptr);
+                    CHECK(run5.executions.size() == 3);
+                    if (run5.executions.size() == 3) {
+                        CHECK(run5.executions[0].pass ==
+                                  kPassP1MachineToAction &&
+                              run5.executions[0].committed);
+                        CHECK(run5.executions[1].pass ==
+                                  kPassA1ActionAnalyses &&
+                              run5.executions[1].committed);
+                        CHECK(run5.executions[2].pass ==
+                                  kPassP5EffectValidation &&
+                              !run5.executions[2].committed);
+                    }
                     bool saw = false;
                     for (const PassDiagnostic& d : run5.diagnostics) {
                         if (d.code == "p5.validation_unmerged") {
@@ -2040,9 +2081,26 @@ L_73000000:
                     p5_inputs.validation = fvi2;
                     PassManager p5_manager(std::move(p5_inputs));
                     p5_manager.add_pass(std::make_unique<age::engine::codegen::
+                                                            P1MachineToActionPass>());
+                    p5_manager.add_pass(std::make_unique<age::engine::codegen::
+                                                            A1ActionAnalysesPass>());
+                    p5_manager.add_pass(std::make_unique<age::engine::codegen::
                                                             P5EffectValidationPass>());
                     const PassManagerResult run5 = p5_manager.run();
                     CHECK(!run5.ok);
+                    CHECK(run5.output == nullptr);
+                    CHECK(run5.executions.size() == 3);
+                    if (run5.executions.size() == 3) {
+                        CHECK(run5.executions[0].pass ==
+                                  kPassP1MachineToAction &&
+                              run5.executions[0].committed);
+                        CHECK(run5.executions[1].pass ==
+                                  kPassA1ActionAnalyses &&
+                              run5.executions[1].committed);
+                        CHECK(run5.executions[2].pass ==
+                                  kPassP5EffectValidation &&
+                              !run5.executions[2].committed);
+                    }
                     bool saw = false;
                     for (const PassDiagnostic& d : run5.diagnostics) {
                         if (d.code == "p5.plan_bundle_missing") {

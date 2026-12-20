@@ -35,6 +35,10 @@ bool dependency_shape_valid(const InputDependency& dep) {
             return dep.unit.kind == UnitKind::HelperCatalog;
         case InputKind::Policy:
             return dep.unit.kind == UnitKind::Policy;
+        case InputKind::CallerAbi:
+            // M2 stamp dependency (D-M2-3): Function-unit only, just like
+            // Machine/Action function input revisions (H-1).
+            return dep.unit.kind == UnitKind::Function;
         case InputKind::TerminalSet:
         case InputKind::ValidationInputs:
         case InputKind::LoweringBinding:

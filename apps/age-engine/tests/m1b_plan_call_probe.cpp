@@ -118,6 +118,8 @@ using age::engine::codegen::kFlagZf;
 using age::engine::codegen::kPassP3PlanBinding;
 using age::engine::codegen::kPassP4CallResolution;
 using age::engine::codegen::kPassP5EffectValidation;
+using age::engine::codegen::kPassP1MachineToAction;
+using age::engine::codegen::kPassA1ActionAnalyses;
 using age::engine::codegen::make_m1a_helper_catalog;
 using age::engine::codegen::make_plan_view;
 using age::engine::codegen::p6_helper_selection_manifest;
@@ -1171,8 +1173,9 @@ GenerationValidationInputs merged_validation(const FunctionEntry& entry) {
 
 void test_p5_effect_validation() {
     const RegSet eax = RegSet::of(Reg::EAX);
-    // Success: no Action snapshot at all (P5 never reads Action), calls bound
-    // from the PlanBundle (empty), validation merged from entry+driver.
+    // Success: P1 -> A1 -> P5. P5 still reads no Action IR, but it consumes
+    // A1's ActionAvailability; the PlanBundle is empty and validation is merged
+    // from entry+driver. P5 itself publishes no coverage items.
     {
         const guest_ea fn = 0x70010000u;
         FunctionAnalysis analysis;
@@ -1196,16 +1199,25 @@ void test_p5_effect_validation() {
         inputs.validation =
             std::make_shared<const FunctionValidationInputs>(fvi);
         PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
         manager.add_pass(std::make_unique<P5EffectValidationPass>());
         const PassManagerResult run = manager.run();
         CHECK(run.ok);
-        CHECK(run.revision == 0);
-        CHECK(run.action == nullptr);
+        CHECK(run.revision == 1);
+        CHECK(run.action != nullptr);
         CHECK(run.output == nullptr);
-        CHECK(run.executions.size() == 1);
-        if (run.executions.size() == 1) {
+        CHECK(run.executions.size() == 3);
+        if (run.executions.size() == 3) {
+            CHECK(run.executions[0].pass == kPassP1MachineToAction);
             CHECK(run.executions[0].committed);
-            CHECK(run.executions[0].report.coverage_items.empty());
+            CHECK(run.executions[1].pass == kPassA1ActionAnalyses);
+            CHECK(run.executions[1].committed);
+            CHECK(run.executions[2].pass == kPassP5EffectValidation);
+            CHECK(run.executions[2].committed);
+            CHECK(run.executions[2].report.coverage_items.empty());
         }
     }
     // Failure: entry ABI writes disagree with canonical exit_writes -> old
@@ -1235,6 +1247,10 @@ void test_p5_effect_validation() {
         inputs.validation =
             std::make_shared<const FunctionValidationInputs>(fvi);
         PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
         manager.add_pass(std::make_unique<P5EffectValidationPass>());
         const PassManagerResult run = manager.run();
         CHECK(!run.ok);
@@ -1274,6 +1290,10 @@ void test_p5_effect_validation() {
         inputs.validation =
             std::make_shared<const FunctionValidationInputs>(fvi);
         PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
         manager.add_pass(std::make_unique<P5EffectValidationPass>());
         const PassManagerResult run = manager.run();
         CHECK(!run.ok);
@@ -1320,6 +1340,10 @@ void test_p5_effect_validation() {
         inputs.validation =
             std::make_shared<const FunctionValidationInputs>(fvi);
         PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
         manager.add_pass(std::make_unique<P5EffectValidationPass>());
         const PassManagerResult run = manager.run();
         CHECK(!run.ok);

@@ -1,11 +1,12 @@
-// Module 03 M1b-1a (second half): P5 EffectValidation candidate pass.
+// Module 03 M1b-1a (second half) + M2: P5 EffectValidation pass.
 //
-// The single validate_generation_inputs call (strictly once) plus the
-// generation-side codegen_writes return-register coverage check. P5 binds
-// validation.calls locally from the immutable PlanBundle call plans for the
-// duration of the call (M4; no dangling span) and retains the FunctionEntry
-// rule for abi.ret.regs. It never reads Action/A1 ActionAvailability and does
-// not build a second validation/analyzer.
+// The single validate_generation_inputs call (strictly once, steps 1-3), then
+// the M2 F2a Reg-argument rule consuming A1's ActionAvailability and the
+// PlanBundle call plans directly, then the single generation-side
+// codegen_writes return-register coverage check. P5 declares
+// reads_analysis={ActionAvailability}; it does not declare Policy, does not
+// read the caller ABI observation/frame exposure fields, and does not build a
+// second validation/analyzer.
 #pragma once
 
 #include "codegen/pass_pipeline.h"

@@ -1,7 +1,7 @@
 // Module 03 M1b-1a (second half) static source/link-boundary probe.
 //
 // Read-only scan (comments/strings stripped): M1b-2 final state.
-// The unique action pipeline (P1/P4/P3/P5/A1/P6/P7 + flags plan) lives in
+// The unique action pipeline (P1/P4/P3/A1/P5/P6/P7 + flags plan) lives in
 // age_engine_gen; the product generate_function runs that fixed order and no
 // retired CfgEmitter/per-instruction path remains. Shared validators stay
 // FunctionEntry/FunctionTable-free with one implementation; P3/P4/P6 keep the
@@ -306,7 +306,7 @@ void test_shared_validator() {
            "candidate driver is deleted");
     const std::vector<std::string> pass_order = {
         "P1MachineToActionPass", "P4CallResolutionPass", "P3PlanBindingPass",
-        "P5EffectValidationPass", "A1ActionAnalysesPass",
+        "A1ActionAnalysesPass", "P5EffectValidationPass",
         "P6HelperSelectionPass", "P7CppLoweringPass"};
     std::size_t previous = 0;
     bool saw_all = true;
@@ -319,7 +319,7 @@ void test_shared_validator() {
         }
     }
     expect(saw_all, "function_codegen.cpp",
-           "product entry adds P1->P4->P3->P5->A1->P6->P7 in order");
+           "product entry adds P1->P4->P3->A1->P5->P6->P7 in order (M2)");
     expect(count_occurrences(codegen, "PassManager manager(") == 1,
            "function_codegen.cpp", "one per-call PassManager");
     expect(count_occurrences(codegen, "write_function(") == 1,
@@ -453,11 +453,25 @@ void test_candidate_pass_sources() {
         }
         for (const char* accessor :
              {"view.action()", "view.helpers()", "view.module()",
-              "view.analyses()", "view.policy()", "view.lowering_binding()",
+              "view.policy()", "view.lowering_binding()",
               "view.terminal_set()"}) {
             expect(!contains(code, accessor), file,
-                   std::string("P5 only reads machine/plans/validation: ") +
+                   std::string("P5 only reads machine/plans/validation/"
+                               "analyses: ") +
                        accessor);
+        }
+        if (file == "src/codegen/action_effect_validation.cpp") {
+            expect(contains(code, "view.analyses()"), file,
+                   "P5 reads A1 ActionAvailability through view.analyses() "
+                   "(M2)");
+        }
+        for (const char* exposure :
+             {"register_parameter_regs", "this_at_index0_ecx", "this_unused",
+              "has_stack_params", "stack_param_count", "frame_unknown",
+              "stack_base_model", "caller_abi.frame"}) {
+            expect(!contains(code, exposure), file,
+                   std::string("P5 must not read exposure-only field: ") +
+                       exposure);
         }
         if (file == "src/codegen/action_effect_validation.cpp") {
             expect(count_occurrences(code, "validate_generation_inputs(") == 1,
@@ -466,6 +480,10 @@ void test_candidate_pass_sources() {
             expect(count_occurrences(code, "codegen_writes_from_facts(") == 1,
                    file,
                    "P5 uses the single codegen_writes_from_facts once");
+            expect(contains(code, "AnalysisId::ActionAvailability"), file,
+                   "P5 declares/reads A1 ActionAvailability (M2)");
+            expect(!contains(code, "InputKind::Policy"), file,
+                   "P5 manifest/stamp must not name Policy (M-7)");
         }
     }
     // M1b-1b P6 HelperSelection boundary: only the shared support predicate
@@ -629,6 +647,251 @@ void test_candidate_pass_sources() {
         expect(counts[i] == 1, "src/codegen",
                "unique definition across src/codegen: " +
                    unique_definitions[i]);
+    }
+}
+
+void test_m2_policy_sources() {
+    // M2 (D-M2-4/M-6): the shared validation has no call-plan input/step 4;
+    // the failure kind is still declared and mapped in the shared mapper, and
+    // only P5 constructs it. The missing-entry allowance predicate is exported
+    // under its real name and shared by validate + P5.
+    {
+        std::string header;
+        std::string source;
+        expect_file_readable("src/codegen/generation_validation.h", &header);
+        expect_file_readable("src/codegen/generation_validation.cpp", &source);
+        const std::string h = strip_comments_and_strings(header);
+        const std::string c = strip_comments_and_strings(source);
+        expect(!contains(h, "CallEmitPlan") && !contains(h, "CallArgSource") &&
+                   !contains(h, ".calls"),
+               "generation_validation.h",
+               "no call-plan validation input/step 4 remains (M2)");
+        expect(contains(h, "bool gpr_missing_allowed("),
+               "generation_validation.h",
+               "shared gpr_missing_allowed predicate is declared");
+        expect(contains(c, "bool gpr_missing_allowed("),
+               "generation_validation.cpp",
+               "shared gpr_missing_allowed predicate is defined");
+        expect(!contains(c, "CallEmitPlan") && !contains(c, "CallArgSource"),
+               "generation_validation.cpp",
+               "no call-plan Reg-argument loop remains (M2)");
+        expect(count_occurrences(c, "CallArgReadBeforeWrite") == 1 &&
+                   contains(c, "case GenerationValidationFailureKind::"
+                               "CallArgReadBeforeWrite:"),
+               "generation_validation.cpp",
+               "only the shared mapper case retains CallArgReadBeforeWrite");
+        expect(!contains(c, "plan.args") && !contains(c, "inputs.calls"),
+               "generation_validation.cpp",
+               "validate_generation_inputs has no step 4");
+        expect(contains(h, "validate_generation_inputs(") &&
+                   count_occurrences(c, "bool validate_generation_inputs(") == 1,
+               "generation_validation",
+               "single validate_generation_inputs definition");
+    }
+    {
+        std::string source;
+        expect_file_readable("src/codegen/action_effect_validation.cpp",
+                             &source);
+        const std::string c = strip_comments_and_strings(source);
+        expect(count_occurrences(c, "CallArgReadBeforeWrite") == 1 &&
+                   contains(c, "GenerationValidationFailureKind::"
+                               "CallArgReadBeforeWrite"),
+               "action_effect_validation.cpp",
+               "P5 is the only constructor of the F2a call-arg failure");
+        expect(count_occurrences(c, "gpr_missing_allowed(") == 1,
+               "action_effect_validation.cpp",
+               "P5 uses the shared gpr_missing_allowed predicate once");
+        expect(contains(c, "validate_generation_inputs(") &&
+                   count_occurrences(c, "validate_generation_inputs(") == 1,
+               "action_effect_validation.cpp",
+               "P5 validates with the single shared validator once");
+        expect(contains(c, "node_for_source(") &&
+                   contains(c, "fact_index.has_value()"),
+               "action_effect_validation.cpp",
+               "P5 fails closed on the availability source/fact lookup");
+        expect(contains(c, "index < 8"),
+               "action_effect_validation.cpp",
+               "P5 keeps the index < 8 gpr array guard (H-2)");
+        for (const char* forbidden :
+             {"AbiCall", "FunctionTable", "resolve_call_plans(",
+              "select_ecx_role_from_facts", "infer_generic_abi_from_facts",
+              "infer_guest_abi", "check_caller_abi",
+              "merge_generation_validation"}) {
+            expect(!contains(c, forbidden), "action_effect_validation.cpp",
+                   std::string("P5 forbidden token: ") + forbidden);
+        }
+        expect(!source.empty() &&
+                   source.find("abi/abi_inference.h") == std::string::npos &&
+                   source.find("build/product_function_binding.h") ==
+                       std::string::npos,
+               "action_effect_validation.cpp",
+               "P5 includes no 02 ABI inference/policy header");
+    }
+    // P4 (M2 unchanged ownership): no 02 ABI selector/inference/merge or
+    // FunctionTable/resolver use in the pass or its headers.
+    for (const char* path : {"src/codegen/action_call_resolution.h",
+                             "src/codegen/action_call_resolution.cpp"}) {
+        std::string text;
+        expect_file_readable(path, &text);
+        const std::string c = strip_comments_and_strings(text);
+        for (const char* forbidden :
+             {"select_ecx_role_from_facts", "infer_generic_abi_from_facts",
+              "infer_guest_abi", "check_caller_abi",
+              "merge_generation_validation", "FunctionTable",
+              "resolve_call_plans"}) {
+            expect(!contains(c, forbidden), path,
+                   std::string("P4 forbidden M2 token: ") + forbidden);
+        }
+        expect(text.find("abi/abi_inference.h") == std::string::npos &&
+                   text.find("build/product_function_binding.h") ==
+                       std::string::npos,
+               path, "P4 includes no 02 ABI inference/policy header");
+    }
+    // M2 (D-M2-3): only A1's ValidationInputs requirement is optional.
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        std::size_t optional_assignments = 0;
+        for (const fs::directory_entry& entry :
+             fs::directory_iterator(source_path("src/codegen"), ec)) {
+            if (ec || !entry.is_regular_file() ||
+                entry.path().extension() != ".cpp") {
+                continue;
+            }
+            std::ifstream file(entry.path(), std::ios::binary);
+            if (!file) {
+                continue;
+            }
+            std::ostringstream stream;
+            stream << file.rdbuf();
+            const std::string c =
+                strip_comments_and_strings(stream.str());
+            const std::size_t count =
+                count_occurrences(c, ".optional = true");
+            if (count != 0) {
+                expect(entry.path().filename().string() ==
+                               "action_analysis.cpp" &&
+                           count == 1,
+                       entry.path().string(),
+                       "only A1's ValidationInputs requirement is optional");
+                optional_assignments += count;
+            }
+        }
+        expect(optional_assignments == 1, "src/codegen",
+               "exactly one optional requirement assignment (A1)");
+    }
+    // A1 (M2): optional ValidationInputs, caller-ABI copy only, no ABI
+    // selector/inference/merge, no plan/EH/frame types from the transitive
+    // action_lowering_inputs.h include (L-3), and no AbiCall consumption in
+    // compute_action_availability.
+    {
+        std::string header;
+        std::string source;
+        expect_file_readable("src/codegen/action_analysis.h", &header);
+        expect_file_readable("src/codegen/action_analysis.cpp", &source);
+        const std::string h = strip_comments_and_strings(header);
+        const std::string c = strip_comments_and_strings(source);
+        expect(contains(c, "view.validation_inputs()"),
+               "action_analysis.cpp",
+               "A1 reads the optional ValidationInputs accessor");
+        expect(contains(c, "validation_requirement.optional = true"),
+               "action_analysis.cpp",
+               "A1 ValidationInputs requirement is optional");
+        for (const char* forbidden :
+             {"select_ecx_role_from_facts", "infer_generic_abi_from_facts",
+              "infer_guest_abi", "check_caller_abi",
+              "merge_generation_validation", "FunctionTable",
+              "resolve_call_plans", "CallEmitPlan", "PlanBundle", "FramePlan",
+              "EhEmitPlan", "FunctionLoweringBinding", ".params", "GuestAbi"}) {
+            expect(!contains(c, forbidden) && !contains(h, forbidden),
+                   "action_analysis",
+                   std::string("A1 forbidden token: ") + forbidden);
+        }
+        expect(source.find("abi/abi_inference.h") == std::string::npos &&
+                   source.find("build/product_function_binding.h") ==
+                       std::string::npos,
+               "action_analysis.cpp",
+               "A1 includes no 02 ABI inference/policy header");
+        expect(contains(c, "node.sources"),
+               "action_analysis.cpp",
+               "availability nodes retain all source refs");
+        expect(contains(c, "node_for_source("),
+               "action_analysis.cpp",
+               "availability source-EA lookup is implemented");
+        expect(contains(c, "validation->validation.allowed_entry_live_in"),
+               "action_analysis.cpp",
+               "A1 copies the already-merged allowed entry live-in");
+        expect(contains(c, "entry.abi.id") && !contains(c, "entry.abi.params"),
+               "action_analysis.cpp",
+               "A1 copies ABI identity only, never scans GuestAbi.params");
+        // Function slice of the 4-argument compute implementation: it projects
+        // node sources/facts and never reads AbiCall payload/kind.
+        const std::string marker =
+            "const FunctionValidationInputs* validation) {";
+        const std::size_t start = c.find(marker);
+        const std::size_t end =
+            start == std::string::npos
+                ? std::string::npos
+                : c.find("\n}", start + marker.size());
+        expect(start != std::string::npos && end != std::string::npos,
+               "action_analysis.cpp",
+               "compute_action_availability M2 implementation slice found");
+        if (start != std::string::npos && end != std::string::npos) {
+            const std::string slice = c.substr(start, end - start + 2);
+            for (const char* forbidden :
+                 {"AbiCall", "AbiCallPayload", "AbiCallArg", "target_ea",
+                  "host_symbol", "payload"}) {
+                expect(!contains(slice, forbidden), "action_analysis.cpp",
+                       std::string("action availability must not consume "
+                                   "AbiCall: ") +
+                           forbidden);
+            }
+        }
+    }
+    // H-1: the store accepts Function-unit CallerAbi stamps and the pipeline
+    // feeds CallerAbi from validation inputs only.
+    {
+        std::string store;
+        std::string pipeline;
+        expect_file_readable("src/codegen/analysis_store.cpp", &store);
+        expect_file_readable("src/codegen/pass_pipeline.cpp", &pipeline);
+        const std::string sc = strip_comments_and_strings(store);
+        const std::string pc = strip_comments_and_strings(pipeline);
+        expect(contains(sc, "case InputKind::CallerAbi:") &&
+                   contains(sc, "dep.unit.kind == UnitKind::Function"),
+               "analysis_store.cpp",
+               "CallerAbi dependency shape is Function-unit only (H-1)");
+        expect(contains(pc, "InputKind::CallerAbi") &&
+                   contains(pc, "state.validation->revision"),
+               "pass_pipeline.cpp",
+               "CallerAbi stamp dependency comes from validation revision");
+        expect(contains(pc, "case InputKind::CallerAbi:"),
+               "pass_pipeline.cpp",
+               "requirement_satisfied has a CallerAbi branch (H-1)");
+    }
+    // Driver (M-4): the exposure observation is filled once from the attached
+    // ABI with the shared parameter helper; product revision stays 0.
+    {
+        std::string codegen;
+        expect_file_readable("src/codegen/function_codegen.cpp", &codegen);
+        const std::string c = strip_comments_and_strings(codegen);
+        expect(contains(c, "CallerAbiObservation") &&
+                   contains(c, "abi_register_parameter_regs("),
+               "function_codegen.cpp",
+               "driver fills the CallerAbiObservation with the shared helper");
+        expect(!contains(c, "validation->revision"),
+               "function_codegen.cpp",
+               "product FunctionValidationInputs revision stays 0 (M-3)");
+        std::string entry_header;
+        std::string entry_source;
+        expect_file_readable("src/codegen/generation_entry.h", &entry_header);
+        expect_file_readable("src/codegen/generation_entry.cpp", &entry_source);
+        expect(contains(strip_comments_and_strings(entry_header),
+                        "abi_register_parameter_regs(") &&
+                   contains(strip_comments_and_strings(entry_source),
+                            "abi::RegSet abi_register_parameter_regs("),
+               "generation_entry",
+               "single exported ABI parameter interpretation helper");
     }
 }
 
@@ -1196,6 +1459,7 @@ void test_cmake_boundaries() {
 int main() {
     test_shared_validator();
     test_candidate_pass_sources();
+    test_m2_policy_sources();
     test_p7_lowering_sources();
     test_product_driver_source();
     test_binding_tu_out_model_guard();

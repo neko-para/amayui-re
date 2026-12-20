@@ -3,7 +3,7 @@
 // See the header comment for the public contract and failure semantics. The
 // old per-instruction CfgEmitter path has been deleted; generate_function now
 // runs one per-call PassManager: P1.MachineToAction -> P4.CallResolution ->
-// P3.PlanBinding -> P5.EffectValidation -> A1.ActionAnalyses ->
+// P3.PlanBinding -> A1.ActionAnalyses -> P5.EffectValidation ->
 // P6.HelperSelection -> P7.CppLowering (the single ActionLowerer), then the
 // single out::writer. Every failure is mapped back to the old product
 // Diagnostic shape and ordering.
@@ -139,6 +139,32 @@ bool generate_function(const FunctionEntry& entry,
     auto validation = std::make_shared<FunctionValidationInputs>();
     validation->entry = &entry;
     validation->validation = merge_generation_validation(entry, inputs.validation);
+    // M2 (D-M2-6/M-4): fill the exposure-only caller ABI observation here in
+    // the driver using the existing parameter helper. A1 only copies it; P5
+    // never reads it. revision stays 0 (fresh input per generate_function call).
+    {
+        CallerAbiObservation observation;
+        observation.present = entry.abi_id != abi::kUnknownAbi;
+        if (observation.present) {
+            observation.register_parameter_regs =
+                abi_register_parameter_regs(entry.abi);
+            observation.this_at_index0_ecx =
+                !entry.abi.params.empty() &&
+                entry.abi.params.front().is_this &&
+                entry.abi.params.front().loc.kind ==
+                    abi::Location::Kind::Reg &&
+                entry.abi.params.front().loc.reg == abi::Reg::ECX;
+            observation.this_unused = entry.abi.this_unused;
+            for (const abi::GuestParam& param : entry.abi.params) {
+                if (param.loc.kind != abi::Location::Kind::Stack) {
+                    continue;
+                }
+                observation.has_stack_params = true;
+                ++observation.stack_param_count;
+            }
+        }
+        validation->abi_observation = observation;
+    }
 
     FunctionLoweringBindingConfig config;
     config.symbol = generated_function_symbol(entry);
@@ -188,7 +214,8 @@ bool generate_function(const FunctionEntry& entry,
     auto terminal = std::make_shared<const P7TerminalSet>(
         make_m1b_terminal_set());
 
-    // 3. One per-call manager: P1 -> P4 -> P3 -> P5 -> A1 -> P6 -> P7.
+    // 3. One per-call manager: P1 -> P4 -> P3 -> A1 -> P5 -> P6 -> P7 (M2
+    // D-M2-1: P5 consumes A1's ActionAvailability).
     BarrierLedger ledger;
     PipelineInputs pipeline;
     pipeline.machine = share_analysis(analysis);
@@ -206,8 +233,8 @@ bool generate_function(const FunctionEntry& entry,
     manager.add_pass(std::make_unique<P1MachineToActionPass>());
     manager.add_pass(std::make_unique<P4CallResolutionPass>());
     manager.add_pass(std::make_unique<P3PlanBindingPass>());
-    manager.add_pass(std::make_unique<P5EffectValidationPass>());
     manager.add_pass(std::make_unique<A1ActionAnalysesPass>());
+    manager.add_pass(std::make_unique<P5EffectValidationPass>());
     manager.add_pass(std::make_unique<P6HelperSelectionPass>());
     manager.add_pass(std::make_unique<P7CppLoweringPass>());
     PassManagerResult run = manager.run();

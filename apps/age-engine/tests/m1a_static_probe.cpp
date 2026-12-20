@@ -838,7 +838,31 @@ void test_product_no_touch_and_fallback_shape() {
                    !contains(a1, "view.module()") &&
                    !contains(a1, "view.analyses()"),
                "src/codegen/action_analysis.cpp",
-               "A1 reads only Machine/Action/Policy via declared accessors");
+               "A1 reads Machine/Action/Policy plus optional ValidationInputs");
+        // M2: A1 may read the optional ValidationInputs accessor, but it must
+        // never call the 02 ABI selector/inference or re-merge/validate ABI.
+        expect(contains(a1, "view.validation_inputs()"),
+               "src/codegen/action_analysis.cpp",
+               "A1 reads the optional ValidationInputs accessor (M2)");
+        for (const char* forbidden :
+             {"select_ecx_role_from_facts", "infer_generic_abi_from_facts",
+              "infer_guest_abi", "check_caller_abi",
+              "merge_generation_validation", "FunctionTable",
+              "resolve_call_plans", "CallEmitPlan", "PlanBundle", "FramePlan",
+              "EhEmitPlan", "FunctionLoweringBinding"}) {
+            expect(!contains(a1, forbidden), "src/codegen/action_analysis.cpp",
+                   std::string("A1 forbidden M2 token: ") + forbidden);
+            expect(!contains(strip_comments_and_strings(analysis_header),
+                             forbidden),
+                   "src/codegen/action_analysis.h",
+                   std::string("A1 header forbidden M2 token: ") + forbidden);
+        }
+        expect(analysis_source.find("abi/abi_inference.h") ==
+                       std::string::npos &&
+                   analysis_source.find("build/product_function_binding.h") ==
+                       std::string::npos,
+               "src/codegen/action_analysis.cpp",
+               "A1 includes no 02 ABI inference/policy header (M2)");
     }
 }
 
@@ -979,7 +1003,8 @@ void test_cmake_boundaries() {
           "age-engine-03-m1a-static", "age-engine-03-m1a-flags-lowering",
           "age-engine-03-m1a-sparse", "age-engine-03-m1b-plan-call",
           "age-engine-03-m1b-static", "age-engine-03-m1b-lowering",
-          "age-engine-03-m1b-regression"}) {
+          "age-engine-03-m1b-regression",
+          "age-engine-03-m2-availability"}) {
         const std::size_t position =
             cmake.find(std::string("add_test(NAME ") + test_name);
         expect(position != std::string::npos, "CMakeLists.txt",

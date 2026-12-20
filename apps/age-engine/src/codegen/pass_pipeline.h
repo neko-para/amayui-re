@@ -76,6 +76,11 @@ struct RequirementRef {
     UnitId unit;
     Revision revision = 0;
     PlanIdentity plan;
+    // M2 additive (D-M2-3): only A1's ValidationInputs requirement uses this.
+    // An optional requirement is satisfied when its input is absent; the pass
+    // accessor still returns null and the pass must handle that explicitly.
+    // All other requirements keep their required semantics.
+    bool optional = false;
     friend bool operator==(const RequirementRef&, const RequirementRef&) = default;
 };
 

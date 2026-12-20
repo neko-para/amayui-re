@@ -51,14 +51,6 @@ abi::RegSet merge_reg_sets(const abi::RegSet& a, const abi::RegSet& b) {
     return out;
 }
 
-bool gpr_missing_allowed(const abi::RegSet& allowed, abi::Reg reg) {
-    if (reg == abi::Reg::NONE || reg == abi::Reg::EBP ||
-        reg == abi::Reg::ESP) {
-        return false;
-    }
-    return allowed.contains(reg);
-}
-
 GenerationValidationFailure make_failure(
     const FunctionAnalysis& analysis, GenerationValidationFailureKind kind) {
     GenerationValidationFailure failure;
@@ -68,6 +60,14 @@ GenerationValidationFailure make_failure(
 }
 
 }  // namespace
+
+bool gpr_missing_allowed(const abi::RegSet& allowed, abi::Reg reg) {
+    if (reg == abi::Reg::NONE || reg == abi::Reg::EBP ||
+        reg == abi::Reg::ESP) {
+        return false;
+    }
+    return allowed.contains(reg);
+}
 
 bool validate_generation_inputs(const FunctionAnalysis& analysis,
                                 const GenerationValidationInputs& inputs,
@@ -177,62 +177,8 @@ bool validate_generation_inputs(const FunctionAnalysis& analysis,
             }
         }
     }
-
-    // 4. F2a call-plan register arguments (Kind::Reg). A Reg argument is a
-    // call-point read of the caller's local GPR; it is valid only when the
-    // call-point bytes are fully must-defined (or covered by an allowed entry
-    // live-in register) AND not clobbered by an earlier call. An entry ABI
-    // register parameter cannot clear a clobber. Ordinary-read rejection and
-    // return_defs tightening remain F2b.
-    for (const CallEmitPlan& plan : inputs.calls) {
-        for (const CallArgSource& arg : plan.args) {
-            if (arg.kind != CallArgSource::Kind::Reg) {
-                continue;
-            }
-            const u8 index = static_cast<u8>(arg.gpr);
-            const abi::Reg reg =
-                index < 8 ? static_cast<abi::Reg>(index) : abi::Reg::NONE;
-            const InsnDefinednessFact* fact = nullptr;
-            for (const InsnDefinednessFact& candidate :
-                 facts.insn_definedness) {
-                if (candidate.ea == plan.call_ea) {
-                    fact = &candidate;
-                    break;
-                }
-            }
-            u8 defined = 0;
-            u8 clobbered = 0;
-            if (fact != nullptr && index < 8) {
-                defined = static_cast<u8>(
-                    fact->gpr_defined_before[index] & 0x0Fu);
-                clobbered = static_cast<u8>(
-                    fact->gpr_clobbered_before[index] & 0x0Fu);
-            }
-            const u8 missing = static_cast<u8>(~defined & 0x0Fu);
-            const bool valid_reg =
-                reg != abi::Reg::NONE && reg != abi::Reg::EBP &&
-                reg != abi::Reg::ESP && reg == abi::Reg::ECX;
-            const bool entry_allowed =
-                valid_reg &&
-                gpr_missing_allowed(inputs.allowed_entry_live_in, reg);
-            const bool ok = fact != nullptr && valid_reg &&
-                            clobbered == 0 && (missing == 0 || entry_allowed);
-            if (ok) {
-                continue;
-            }
-            GenerationValidationFailure result = make_failure(
-                analysis,
-                GenerationValidationFailureKind::CallArgReadBeforeWrite);
-            result.insn_ea = plan.call_ea;
-            result.reg = reg;
-            result.missing_mask = missing;
-            result.clobbered_mask = clobbered;
-            if (failure != nullptr) {
-                *failure = result;
-            }
-            return false;
-        }
-    }
+    // M2 (D-M2-4): the F2a call-plan Reg-argument rule now lives only in P5
+    // (consuming ActionAvailability + the PlanBundle call plans).
     return true;
 }
 

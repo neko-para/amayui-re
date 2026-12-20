@@ -4,7 +4,8 @@
 // ActionAvailability (projection of the single FunctionAnalysis definedness
 // facts; never recomputed) and ActionEffectFacts (conservative effect/alias/
 // barrier facts). They are published by A1.ActionAnalyses through the real
-// PassManager. M1a has no P5/P7 consumer and P7 never runs analyses.
+// PassManager. Since M2, P5 consumes ActionAvailability (the only consumer);
+// P7 never runs analyses.
 #pragma once
 
 #include <array>
@@ -51,13 +52,42 @@ enum class AvailabilityStatus : u8 {
     NoTrackedInputs,
 };
 
+// M2 (design §3.2): caller ABI interface copied from an already-merged
+// FunctionValidationInputs. `present`/`entry_abi_allowance_applied` mark that
+// the caller ABI/allowance input was supplied and applied; they do not mean
+// the allowlist is non-empty (stack-only/empty ABIs still apply). The summary
+// fields are exposure only (D-M2-6/M-4): copied from the driver/entry
+// CallerAbiObservation, never reinterpreted here, never read by P5.
+struct CallerAbiAvailability {
+    bool present = false;
+    bool entry_abi_allowance_applied = false;
+    guest_ea entry_ea = 0;
+    AbiId abi_id = abi::kUnknownAbi;
+    AbiId table_abi_id = abi::kUnknownAbi;
+    abi::RegSet allowed_entry_live_in;
+    abi::RegSet register_parameter_regs;  // observation only
+    bool this_at_index0_ecx = false;      // observation only
+    bool this_unused = false;             // observation only
+    bool has_stack_params = false;        // observation only
+    u16 stack_param_count = 0;            // observation only
+};
+
+// M2 (design §3.2): pure copy of the F1 frameless/stack facts. Exposure only;
+// P5 does not read it and M2 does not re-identify frameless functions.
+struct FrameAvailability {
+    StackBaseModel stack_base_model = StackBaseModel::Unknown;
+    bool frame_unknown = true;
+};
+
 // Action-level view copied from the single F1 insn_definedness fact of the
 // node's source EA. No dataflow is recomputed and no entry ABI allowance is
-// applied.
+// applied to the copied definedness/clobber fields.
 struct NodeAvailability {
     action::NodeId node;
-    std::optional<SourceRef> source;
-    std::optional<std::size_t> fact_index;
+    // M2 additive: all node sources, for source-EA lookup/fail-closed checks.
+    std::vector<SourceRef> sources;
+    std::optional<SourceRef> source;  // set iff sources.size() == 1
+    std::optional<std::size_t> fact_index;  // absent => no unique projected fact
     AvailabilityStatus status = AvailabilityStatus::UnknownProvenance;
     std::array<u8, 8> gpr_defined_before{};
     std::array<u8, 8> gpr_clobbered_before{};
@@ -69,11 +99,22 @@ struct NodeAvailability {
     std::vector<GprUseAfterRestoreFact> after_restore_uses;
 };
 
+struct FunctionValidationInputs;
+
 struct ActionAvailabilityFacts {
     guest_ea function_ea = 0;
-    abi::RegSet function_entry_live_in;
-    bool entry_abi_allowance_applied = false;  // M1a never applies it
+    abi::RegSet function_entry_live_in;  // F1 facts copy (unchanged)
+    // M1a compat mirror: equals caller_abi.present (M2). It only says the
+    // caller ABI/allowance input was supplied/applied, not that it is non-empty.
+    bool entry_abi_allowance_applied = false;
+    CallerAbiAvailability caller_abi;  // M2 additive
+    FrameAvailability frame;           // M2 additive (exposure only; P5 must not read)
     std::vector<NodeAvailability> nodes;
+
+    // M2 lookup: unique node whose sources contain `ea` (nullptr when zero or
+    // multiple nodes match). Not a codegen helper; callers must still fail
+    // closed on nullptr / sources.size() != 1 / missing source / fact_index.
+    const NodeAvailability* node_for_source(guest_ea ea) const;
 };
 
 struct NodeMemoryEffect {
@@ -110,9 +151,17 @@ bool validate_a1_action_program(const action::ActionProgram& program,
 // is never partially published.
 ActionFlagsLiveness compute_action_flags_liveness(
     const action::ActionProgram& program, FlagsMask tracked_flags);
+// M1a 3-argument overload (no caller ABI input) retained for M1a fixtures and
+// stamp stability. The 4-argument M2 overload copies the caller ABI/allowance
+// input when one is supplied; it never fails on missing/invalid validation
+// (present=false instead).
 ActionAvailabilityFacts compute_action_availability(
     const FunctionAnalysis& analysis, const action::ActionProgram& program,
     const PolicySnapshot& policy);
+ActionAvailabilityFacts compute_action_availability(
+    const FunctionAnalysis& analysis, const action::ActionProgram& program,
+    const PolicySnapshot& policy,
+    const FunctionValidationInputs* validation);
 ActionEffectFacts compute_action_effect_facts(
     const action::ActionProgram& program, const PolicySnapshot& policy);
 
