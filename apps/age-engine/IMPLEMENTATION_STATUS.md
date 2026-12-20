@@ -1,37 +1,43 @@
 # age-engine 实现状态
 
-> 稳定口径文档：只保留当前阶段/优先级、不可执行边界与“怎么查”，不维护逐模块计数、逐提交快照或逐 CTest 数字。设计真源是 [lift-module-design](../../docs/05-redesign/2026-12-17-lift-module-design/README.md)，构建/落点/口径见 [README.md](README.md)。
+> 状态文档（非稳定契约）：只保留当前阶段、不可执行边界与“怎么查”，不维护逐模块计数、逐提交快照或逐 CTest 数字。设计真源是 [lift-module-design](../../docs/05-redesign/2026-12-17-lift-module-design/README.md)，构建/落点/口径见 [README.md](README.md)。
+> 本文件与 `.tmp/age-engine/winmain-evidence/` 的本地证据只作当前工作的导航；稳定契约以 README、设计真源与代码/具名测试为准。本地证据路径 gitignored，不是必需路径。
 
-## 当前阶段
+## 当前状态
 
-- 03 分析/生成架构重构（R0–R5）已完成：唯一 `analyze_function` → `abi_facts_from_analysis` → `resolve_call_plans` → `generate_function` → `CfgEmitter` → `out_writer` 主路径；旧 probe 路径已退役。
-- 唯一主路径的只读覆盖率测量探针已落地（`age_engine_03_coverage_probe`）；读数只作本地报告，不入库。覆盖率的 `generated` 是逐 root 的 codegen 结果，不等于 target 闭包可链接/可执行。
-- 已落地的能力切片：01-S1 `EntryInvoker`（纯入口调用底座）、03 通用 32-bit guest 写（`mov [base+disp], r32/imm32`，六 GPR base、no index/absolute/frame，发射 `mem::wr32`）、11-S1 `CrtRoute`（纯数据/校验，`StartupSubset` 启动子集）。每片只覆盖自身接口，不是 WinMain/真实启动。
-- **WinMain 仍未生成/执行**：覆盖率测量中 `0x4BA890` 仍停在 `call_plan_failed`（`TargetNotCallable`，`call 0x4BA8E2` → target `0x48E600`）；`0x4D88B0` 等 root 已 generated 不等于作为 caller target 可调用（target writes 仍恰好 `{EAX}`）。
-- **当前 03 下一片尚未实现**：F2（frameless / ECX this / caller-target ABI + target writes/clobber）设计已复审但未通过（H1/M1–M5 待修；需修后短复审），尚未实现；F2a 还不能进入；不得把 this/frameless/target writes/clobber 写成已支持。
-- **01/10/11 启动链未完成**：01-S2 LaunchEnv/PEB/模块表、01-S3 ImportBinding/IAT、01-S4 启动装配/真实入口，10-B1..B5，11-S2 `_memcpy/_memcpy_0/_memmove/_memset` helper，以及 EntryInvoker 接入真实 entry/tmain/WinMain（含 typed entry adapter `03/12-E`、`12/03-E` WinMain-entry one-shot event）均未做。11-S1 不是完整 11 manifest、不是 CRT 运行时、不是真实启动。
-- 其他缺口：05 TlsFlsService/FramePlan 消费、06 Stage0/EH 发射、07 trap/terminate、09 CpuFeature、12 运行期函数表/pin/启动管线，以及 03 的 LEA/FramePlan/EH、RMW/8-bit/indexed/absolute/frame 写等 feature；WinMain 生成前置还包括 23 条 non-seed local read（22 条地址逃逸 + 1 条未初始化/SEH 相关）与 11 条 EBP+index 帧写（见本地 `FEATURE-BLOCKERS.md` §1–§3）。
-- **后续顺序**：10-P0（01/10 端口/数据所有权冻结）可做；11-S2 等 04 `mem::copy/move/fill`；01-S2 在 01/10-P0 之后；F2 需先修设计（H1/M1–M5）并短复审，之后才可进入 F2a。
-- 工程前置与剩余切片是“未达/继续工作”，不是必须由人裁决的硬阻塞。
+- **03 唯一主路径已切到 action pipeline**：唯一 `analyze_function`（decode/CFG/分类/数据流）→ Action IR/P1 → P4 → P3 → P5 → A1 → P6 → P7/ActionLowerer → 唯一 `out::write_function`。`PassManager`/`AnalysisStore`/`BarrierLedger`/`HelperCatalog`/`P7TerminalSet` 与共享 validators/`generation_entry` 各一份；`ActionLoweringFlags`/`ActionLoweringPlan` 由 A1/P6 发布，flags plan 已迁到 neutral `flags_plan.{h,cpp}`。
+- **旧 `CfgEmitter` 产品路径已删除**：`src/codegen/cfg_emitter.*`、旧 per-instruction emit 与候选 `action_generate_candidate.{h,cpp}` 均不在树中；`generate_function` 只跑唯一 action pipeline。没有第二 analyzer/generator/emitter/writer/产品 driver。
+- **M1a/M1b 迁移切片已完成并进入 main**：M1a（Action IR、P1、A1 四项分析、`AnalysisStore`、最小 `BarrierLedger`、`HelperCatalog`、`P7TerminalSet`、observer、M1a 修正）与 M1b（共享 validators、P4/P3/P5/P6/P7、`ActionLowerer`、flags plan neutral 化、M1b-1c 等价硬门、M1b-2 产品原子切换与删除旧路径）均已提交；过程与复审证据见 `.tmp/age-engine/winmain-evidence/` 的 `impl-03-m1a-*.md`、`impl-03-m1b-*.md`、`review-impl-03-m1b-2.md` 与 `REFACTOR-STATUS.md`。
+- **`age_engine_pass` 只剩 test-only observer**（`src/codegen/m1a_observer.cpp`）；`age_engine_gen` 不依赖它，`age_engine_build` 与产品 `age-engine` 不链接它。
+- **F2a 当前行为保留**（`EcxRolePolicy`/frameless/ECX this/Reg 实参）；**F2b 暂停**（target writes/clobber 不实现、不排期），当前 target writes 仍要求恰好 `{EAX}`。F2a 是已落地的纵向切片，其代码组织不等于最终架构；M2 负责把 F2a 的 policy/frameless/call-arg 校验迁到 `ActionAvailability`/P5。
+- **迁移切片待办（尚未实现）**：M2（F2a policy/call-arg 校验迁移）、M3a（pass/node/data 屏障 sidecar）、M3b（D6 frontend inventory）、M4（idiom/Composite 组合样例）、M5（FramePlan/EhEmitPlan 计划绑定移到 P3，M6 前置）、M6（模块数据/Import 例子；需先单独设计/复审 `ModuleCodegenResult`/12 接缝）。它们未完成，不得写成已实现，也不得把 03 重构称为整体完成。
+- **WinMain 仍未生成/执行**：个别 root 的 generated 不能代表 WinMain 可生成，也不能代表其可作为 caller target 调用。当前 WinMain 的失败位置/覆盖率读数以本地 coverage 命令与 `.tmp` 证据为准，不在此冻结；不得声称 WinMain 已生成或可执行。
+- **01/10/11 启动链未完成**：01 的 LaunchEnv/PEB/模块表、ImportBinding/IAT、启动装配，10 的完整启动链余项（B1–B5 等；已有的启动子集 catalog/wrapper 不是真实启动链），11 的 helper/CRT 运行时，以及 `EntryInvoker` 接入真实 entry/tmain/WinMain（含 typed entry adapter、WinMain-entry event）均未做；01 的 `EntryInvoker` 与 11 的 `CrtRoute` 只是各自的纯底座/数据校验，不是 WinMain/启动链。
+- **当前生成前置/边界**：WinMain 仍受地址逃逸 local、未初始化/SEH 相关 local 读、EBP+index 帧写、target writes/clobber、间接/IAT/route、LEA/FramePlan/EH、8-bit/RMW 等约束；旧 probe-only 能力（div、x87/FP/F64、I64/cdq/shld、movzx、混合 Stack/非-this Reg 参数、未覆盖的 this/fastcall target 形状、RMW/8-bit/indexed/absolute/frame 写等）未解决（32-bit base+disp general store 与 F2a 的 ECX this（含 this ECX + Stack）/frameless/单 ECX Reg 实参已由统一路径支持）。这些是继续工作/未达，不是须由人裁决的硬阻塞；详情与证据见本地 `capability-ledger.md`、`FEATURE-BLOCKERS.md`。
+- **后续顺序**：按设计/父级裁决推进 M2 → M3a/M3b/M4/M5/M6 等迁移；F2b 暂停；01/10/11 的启动链按其设计与依赖推进。不要用删检查/灌 seed/旧 probe/第二 backend 让 WinMain 变绿。
 
 ## 当前边界
 
-- **真实 WinMain/PE entry 仍不可执行**：01-S1 `EntryInvoker` 只是纯入口调用底座，不是 WinMain/PE entry/CRT/tmain 启动链；没有真实 entry 的启动装配/IAT/CRT/tmain/WinMain 生成与执行链，也没有产品 invoker/携带 host 签名的函数表/运行期派发、06 EH lowering/runtime。
-- 03 生成器支持合同 fail closed（I32/EAX/32 返回、`writes` 恰好 `{EAX}`、纯 Stack 或纯六值 GPR 参数；target `this`/寄存器参数、target writes 超出 `{EAX}` 仍拒绝）；当前唯一支持的 general store 是 32-bit `mov dword [base+disp], r32/imm32`（六 GPR base、no index/absolute/frame）；其余未支持形态见 README“唯一分析/生成路径（03）”的 feature 清单，不在此复述。
-- **11-S1 `CrtRoute` 边界**：`startup_crt_manifest()` 是 `StartupSubset`，不是完整 11 manifest；未声明入口 fail closed（`crt_manifest_incomplete`），只有 `CompleteRouteTable` 才允许默认 T；R 条目的 `abi_id`/host 元数据是占位（`abi_id_placeholder`/`host_metadata_placeholder`）；无运行期 route 表、无 11-S2 helper、无 CRT 生成/执行。
+- **真实 WinMain/PE entry 仍不可执行**：没有真实 entry 的启动装配/IAT/CRT/tmain/WinMain 生成与执行链，也没有产品 invoker/携带 host 签名的函数表/运行期派发、06 EH lowering/runtime。
+- **03 生成器 fail closed**：ABI/指令形态超出唯一 analyzer 与 P6 共享 support predicate 支持面时拒绝，不静默生成；host call 只建模 EAX 返回，target writes 仍要求恰好 `{EAX}`（隐藏输出传播未支持）。当前支持的 general store 是 32-bit `mov dword [base+disp], r32/imm32`（六 GPR base、无 index/absolute/frame）；其余形态与支持面以具名测试/本地台账为准，不在 README 复述清单。
+- **11 `CrtRoute` 边界**：`startup_crt_manifest()` 是 `StartupSubset`，不是完整 11 manifest；未声明入口 fail closed（`crt_manifest_incomplete`），只有 `CompleteRouteTable` 才允许默认 T；R 条目的 `abi_id`/host 元数据是占位（`abi_id_placeholder`/`host_metadata_placeholder`）；无运行期 route 表、无 helper、无 CRT 生成/执行。
 - 访存 helper 是 unchecked base-first；base 由调用方持有并传入，没有全局 base。契约见 README 与 `src/core/mem_helper.h`。
 - 模块边界/落点与目录映射见 README 的“模块目录映射（01–12）”与设计真源；本文件不重复维护。
+- 非阻塞 follow-up（来自 M1b-2 独立复审，本地台账）：`age-engine-03-m1b-regression` 的成功文本/失败 `reason` 覆盖精度（L-1）、`age-engine-03-m1b-lowering` 合成 case 的 declaration 逐字期望（L-2）、若干源码注释仍引用旧 emitter（L-5），以及 `tests/m1b_regression_probe.cpp` 的换行规范化 follow-up（L-3）；见本地 `review-impl-03-m1b-2.md`，不把本地工作树快照写进本文件。
 
 ## 怎么查
 
 ```bash
 pnpm tools requirements plan                  # 需求/进度真源
 ctest --test-dir apps/age-engine/out -N       # 当前注册的 CTest（不手抄数字）
+ctest --test-dir apps/age-engine/out -R '^age-engine-03-m1b-regression$' # 唯一生成入口 current-output 回归
+ctest --test-dir apps/age-engine/out -R '^age-engine-03-m1b-(static|lowering|plan-call)$' # pass pipeline/边界（按改动面）
+ctest --test-dir apps/age-engine/out -R '^age-engine-03-(action-ir|pass-data|pass-ledger|fallback-policy|m1a-static|m1a-flags-lowering|m1a-sparse)$' # Action IR/A1/账本
 ctest --test-dir apps/age-engine/out -R '^age-engine-03-coverage'   # 覆盖率测量（selftest + 资产门 real）
-ctest --test-dir apps/age-engine/out -R '^age-engine-11-crt-route$' # 11-S1 CrtRoute 纯数据/校验
-ctest --test-dir apps/age-engine/out -R '^age-engine-(01-entry-invoker|03-general-write)' # 01-S1 / general write（按改动面）
+ctest --test-dir apps/age-engine/out -R '^age-engine-11-crt-route$' # CRT route 纯数据/校验
+ctest --test-dir apps/age-engine/out -R '^age-engine-(01-entry-invoker|03-general-write)' # 01 EntryInvoker / general write（按改动面）
 git log --oneline -- apps/age-engine          # 变更历史
 ```
 
 - 构建/测试/口径/落点：`apps/age-engine/README.md`；模块设计：`docs/05-redesign/2026-12-17-lift-module-design/README.md`。
-- 本地任务台账与历史证据在 `.tmp/age-engine/`（gitignored，非必需路径，不作稳定依据）。
+- 本地任务台账与历史证据在 `.tmp/age-engine/winmain-evidence/`（gitignored，非必需路径，不作稳定依据）；当前迁移切片与 M1a/M1b 记录见 `REFACTOR-STATUS.md`，能力与阻塞见 `capability-ledger.md`、`FEATURE-BLOCKERS.md`。
