@@ -1535,7 +1535,8 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
         s += ", \"effect_proof\": {\"kind\": " +
              jstr(effect_proof_kind_name(gap.effect_proof.kind)) +
              ", \"detail\": " + jstr(gap.effect_proof.detail) +
-             "}, \"policy_id\": \"None\", \"ledger_state\": " +
+             "}, \"policy_id\": " + jstr(policy_id_name(gap.policy)) +
+             ", \"ledger_state\": " +
              jstr(record.committed ? "committed" : "uncommitted") + "}";
         if (i + 1 < gap_records.size()) {
             s += ",";

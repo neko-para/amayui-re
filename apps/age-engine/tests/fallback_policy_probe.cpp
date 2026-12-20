@@ -17,14 +17,20 @@
 #include "age/contracts/types.h"
 #include "codegen/action_analysis.h"
 #include "codegen/action_extract.h"
+#include "codegen/action_helper_selection.h"
+#include "codegen/action_lowering.h"
+#include "codegen/action_plan_binding.h"
 #include "codegen/barrier_ledger.h"
+#include "codegen/helper_catalog.h"
 #include "codegen/pass_pipeline.h"
 #include "codegen/pass_types.h"
+#include "codegen/result.h"
 #include "codegen/validator.h"
 
 namespace {
 
 using age::engine::codegen::action::ActionProgram;
+using age::engine::codegen::ActionLoweringPlan;
 using age::engine::codegen::AnalysisId;
 using age::engine::codegen::AnalysisIdentity;
 using age::engine::codegen::CacheStamp;
@@ -42,7 +48,10 @@ using age::engine::codegen::FunctionAnalysis;
 using age::engine::codegen::GapFallback;
 using age::engine::codegen::GapKey;
 using age::engine::codegen::GapReason;
+using age::engine::codegen::GenerationFallbackPolicy;
+using age::engine::codegen::GenerationFallbackRule;
 using age::engine::codegen::GenerationOutcome;
+using age::engine::codegen::HelperCatalog;
 using age::engine::codegen::InputDomain;
 using age::engine::codegen::InputDomainId;
 using age::engine::codegen::ItemId;
@@ -59,14 +68,20 @@ using age::engine::codegen::PassManagerResult;
 using age::engine::codegen::PassReport;
 using age::engine::codegen::PassResult;
 using age::engine::codegen::PassView;
+using age::engine::codegen::P7TerminalSet;
 using age::engine::codegen::PipelineInputs;
+using age::engine::codegen::PlanView;
 using age::engine::codegen::PolicyId;
+using age::engine::codegen::PolicySnapshot;
 using age::engine::codegen::ProductBehavior;
 using age::engine::codegen::UnaccountedReason;
 using age::engine::codegen::UnitId;
 using age::engine::codegen::UnitKind;
+using age::engine::codegen::make_m1a_helper_catalog;
+using age::engine::codegen::make_m1b_terminal_set;
 using age::engine::guest_ea;
 using age::engine::u32;
+using age::engine::u64;
 using age::engine::u8;
 
 using Bytes = std::vector<u8>;
@@ -207,6 +222,255 @@ void test_policy_table() {
     CHECK(marker.product_behavior == marker.fallback);
     // Unaccounted is not a GapFallback value (the enum has no such value).
     CHECK(static_cast<int>(GapFallback::FailClosed) == 0);
+    // M3a-2a clean result defaults: Generated outcome with no marker.
+    const age::engine::codegen::LeafCodegenResult leaf;
+    CHECK(leaf.outcome == GenerationOutcome::Generated);
+    CHECK(!leaf.known_gap_fallback.has_value());
+}
+
+GenerationFallbackRule fallback_rule(GapReason reason, Owner owner,
+                                     const char* target, PolicyId policy,
+                                     GapFallback fallback,
+                                     EffectProofKind proof_kind,
+                                     const char* proof_detail) {
+    GenerationFallbackRule rule;
+    rule.reason = reason;
+    rule.owner = owner;
+    rule.target_slice = target;
+    rule.policy = policy;
+    rule.fallback = fallback;
+    rule.proof = EffectProof{proof_kind, proof_detail};
+    return rule;
+}
+
+void test_generation_fallback_policy() {
+    const GenerationFallbackPolicy empty;
+    CHECK(age::engine::codegen::is_default_generation_fallback_policy(empty));
+    std::string why;
+    CHECK(age::engine::codegen::validate_generation_fallback_policy(empty, &why));
+    CHECK(age::engine::codegen::match_generation_fallback_rule(
+              empty, GapReason::ActionLoweringNotImplemented,
+              Owner::Module03, "M5/current-support", PolicyId::M1aDefault) ==
+          nullptr);
+    // Empty rules = FailClosed, but a labeled non-default policy still needs a
+    // non-zero revision (and id/revision must be consistent).
+    {
+        GenerationFallbackPolicy policy;
+        policy.id = PolicyId::M1aDefault;
+        CHECK(!age::engine::codegen::validate_generation_fallback_policy(policy,
+                                                                         &why));
+        policy.revision = 2;
+        CHECK(age::engine::codegen::validate_generation_fallback_policy(policy,
+                                                                         &why));
+        CHECK(!age::engine::codegen::is_default_generation_fallback_policy(
+            policy));
+        policy.id = PolicyId::None;
+        CHECK(!age::engine::codegen::validate_generation_fallback_policy(policy,
+                                                                         &why));
+    }
+    // Default FailClosed policy has no rule; the product matches/records.
+    {
+        GenerationFallbackPolicy policy;
+        policy.id = PolicyId::M1aDefault;
+        policy.revision = 3;
+        policy.rules.push_back(fallback_rule(
+            GapReason::ActionLoweringNotImplemented, Owner::Module03,
+            "M5/current-support", PolicyId::M1aDefault, GapFallback::FailClosed,
+            EffectProofKind::FailClosed, "owner fail-closed proof"));
+        CHECK(age::engine::codegen::validate_generation_fallback_policy(policy,
+                                                                         &why));
+        const auto* match = age::engine::codegen::match_generation_fallback_rule(
+            policy, GapReason::ActionLoweringNotImplemented, Owner::Module03,
+            "M5/current-support", PolicyId::M1aDefault);
+        CHECK(match != nullptr);
+        if (match != nullptr) {
+            CHECK(match->fallback == GapFallback::FailClosed);
+            CHECK(match->proof.detail == "owner fail-closed proof");
+        }
+        CHECK(age::engine::codegen::match_generation_fallback_rule(
+                  policy, GapReason::ActionLoweringNotImplemented,
+                  Owner::Module03, "M5/current-support", PolicyId::None) ==
+              nullptr);
+        CHECK(age::engine::codegen::match_generation_fallback_rule(
+                  policy, GapReason::ActionLoweringNotImplemented,
+                  Owner::Module06, "M5/current-support",
+                  PolicyId::M1aDefault) == nullptr);
+        CHECK(age::engine::codegen::match_generation_fallback_rule(
+                  policy, GapReason::EhConsumeNotImplemented, Owner::Module03,
+                  "M5/current-support", PolicyId::M1aDefault) == nullptr);
+        CHECK(age::engine::codegen::match_generation_fallback_rule(
+                  policy, GapReason::ActionLoweringNotImplemented,
+                  Owner::Module03, "M5-EH", PolicyId::M1aDefault) == nullptr);
+        // Duplicate/conflicting rule key is rejected.
+        GenerationFallbackPolicy duplicate = policy;
+        duplicate.rules.push_back(fallback_rule(
+            GapReason::ActionLoweringNotImplemented, Owner::Module03,
+            "M5/current-support", PolicyId::M1aDefault, GapFallback::Unsupported,
+            EffectProofKind::UnsupportedProof, "duplicate"));
+        CHECK(!age::engine::codegen::validate_generation_fallback_policy(
+            duplicate, &why));
+    }
+    // A rule needs an owner/target/policy/proof matching its requested
+    // fallback; P6 can never self-generate a proof.
+    {
+        const GenerationFallbackRule base = fallback_rule(
+            GapReason::ActionLoweringNotImplemented, Owner::Module03,
+            "M5/current-support", PolicyId::M1aDefault, GapFallback::FailClosed,
+            EffectProofKind::FailClosed, "proof");
+        GenerationFallbackPolicy policy;
+        policy.id = PolicyId::M1aDefault;
+        policy.revision = 4;
+        {
+            GenerationFallbackPolicy bad = policy;
+            GenerationFallbackRule rule = base;
+            rule.owner = Owner::Unknown;
+            bad.rules.push_back(rule);
+            CHECK(!age::engine::codegen::validate_generation_fallback_policy(
+                bad, &why));
+        }
+        {
+            GenerationFallbackPolicy bad = policy;
+            GenerationFallbackRule rule = base;
+            rule.proof.kind = EffectProofKind::SafetyProof;
+            bad.rules.push_back(rule);
+            CHECK(!age::engine::codegen::validate_generation_fallback_policy(
+                bad, &why));
+        }
+        {
+            GenerationFallbackPolicy bad = policy;
+            GenerationFallbackRule rule = base;
+            rule.proof.detail.clear();
+            bad.rules.push_back(rule);
+            CHECK(!age::engine::codegen::validate_generation_fallback_policy(
+                bad, &why));
+        }
+        {
+            GenerationFallbackPolicy bad = policy;
+            GenerationFallbackRule rule = base;
+            rule.policy = PolicyId::None;
+            bad.rules.push_back(rule);
+            CHECK(!age::engine::codegen::validate_generation_fallback_policy(
+                bad, &why));
+        }
+        {
+            GenerationFallbackPolicy bad = policy;
+            GenerationFallbackRule rule = base;
+            rule.target_slice.clear();
+            bad.rules.push_back(rule);
+            CHECK(!age::engine::codegen::validate_generation_fallback_policy(
+                bad, &why));
+        }
+    }
+    // Abort/Trap are valid type/policy values (with owner SafetyProof) but
+    // M3a-2a never activates them: the effective product behavior is
+    // Unsupported, never Abort/Trap.
+    {
+        GenerationFallbackPolicy policy;
+        policy.id = PolicyId::M1aDefault;
+        policy.revision = 5;
+        policy.rules.push_back(fallback_rule(
+            GapReason::ActionLoweringNotImplemented, Owner::Module03,
+            "M5/current-support", PolicyId::M1aDefault, GapFallback::Abort,
+            EffectProofKind::SafetyProof, "owner safety proof"));
+        policy.rules.push_back(fallback_rule(
+            GapReason::EhConsumeNotImplemented, Owner::Module06, "M5-EH",
+            PolicyId::M1aDefault, GapFallback::Trap,
+            EffectProofKind::SafetyProof, "eh safety proof"));
+        CHECK(age::engine::codegen::validate_generation_fallback_policy(policy,
+                                                                         &why));
+        CHECK(age::engine::codegen::effective_generation_fallback(
+                  GapFallback::Abort) == GapFallback::Unsupported);
+        CHECK(age::engine::codegen::effective_generation_fallback(
+                  GapFallback::Trap) == GapFallback::Unsupported);
+        CHECK(age::engine::codegen::effective_generation_fallback(
+                  GapFallback::FailClosed) == GapFallback::FailClosed);
+        CHECK(age::engine::codegen::effective_generation_fallback(
+                  GapFallback::Unsupported) == GapFallback::Unsupported);
+    }
+    // Marker type-level validation: Abort/Trap only, matching
+    // product_behavior/fallback, canonical non-empty sorted gap ids.
+    {
+        KnownGapFallbackMarker marker;
+        CHECK(!age::engine::codegen::validate_known_gap_fallback_marker(
+            marker, &why));
+        const std::string hex = "0000000090004000";
+        const auto canonical = [](const std::string& fn,
+                                  const std::string& src,
+                                  const std::string& ordinal,
+                                  const std::string& plen,
+                                  const std::string& path,
+                                  const std::string& tlen,
+                                  const std::string& target) {
+            return "gapv1;b=B2;ib=B2;k=MachineInstruction;fn=" + fn +
+                   ";src=" + src + ";ord=" + ordinal + ";plen=" + plen + ":" +
+                   path + ";r=Other;tlen=" + tlen + ":" + target;
+        };
+        const std::string valid_a = canonical(hex, hex, "0", "0", "", "1", "a");
+        const std::string valid_b = canonical(hex, hex, "0", "0", "", "1", "b");
+        const std::string valid_path =
+            canonical(hex, hex, "0", "5", "p;q:r", "5", "a;b:c");
+        marker.product_behavior = ProductBehavior::Abort;
+        marker.fallback = GapFallback::Abort;
+        CHECK(!age::engine::codegen::validate_known_gap_fallback_marker(
+            marker, &why));
+        marker.known_gap_ids = {valid_a, valid_b};
+        CHECK(age::engine::codegen::validate_known_gap_fallback_marker(
+            marker, &why));
+        marker.known_gap_ids = {valid_path};
+        CHECK(age::engine::codegen::validate_known_gap_fallback_marker(
+            marker, &why));
+        // Full canonical grammar negatives: prefix/field order/hex case and
+        // width/decimal leading zeros/length prefixes/trailing bytes/name
+        // characters.
+        const std::vector<std::string> bad_ids = {
+            "gapv1;a",
+            "itemv1;a",
+            "gapv2;b=B2;ib=B2;k=MachineInstruction;fn=" + hex + ";src=" +
+                hex + ";ord=0;plen=0:;r=Other;tlen=1:a",
+            "gapv1;ib=B2;b=B2;k=MachineInstruction;fn=" + hex + ";src=" +
+                hex + ";ord=0;plen=0:;r=Other;tlen=1:a",
+            canonical("000000009000400A", hex, "0", "0", "", "1", "a"),
+            canonical("000000009000400", hex, "0", "0", "", "1", "a"),
+            canonical(hex, hex, "01", "0", "", "1", "a"),
+            canonical(hex, hex, "0", "1", "", "1", "a"),
+            canonical(hex, hex, "0", "0", "", "2", "a"),
+            canonical(hex, hex, "0", "0", "", "1", "aX"),
+            "gapv1;b=B-2;ib=B2;k=MachineInstruction;fn=" + hex + ";src=" +
+                hex + ";ord=0;plen=0:;r=Other;tlen=1:a",
+        };
+        for (const std::string& bad : bad_ids) {
+            marker.known_gap_ids = {bad};
+            CHECK(!age::engine::codegen::validate_known_gap_fallback_marker(
+                marker, &why));
+        }
+        marker.known_gap_ids = {valid_a, valid_b};
+        marker.product_behavior = ProductBehavior::Trap;
+        CHECK(!age::engine::codegen::validate_known_gap_fallback_marker(
+            marker, &why));
+        marker.product_behavior = ProductBehavior::Trap;
+        marker.fallback = GapFallback::Trap;
+        CHECK(age::engine::codegen::validate_known_gap_fallback_marker(
+            marker, &why));
+        marker.fallback = GapFallback::Unsupported;
+        marker.product_behavior = ProductBehavior::Unsupported;
+        CHECK(!age::engine::codegen::validate_known_gap_fallback_marker(
+            marker, &why));
+        marker.fallback = GapFallback::Abort;
+        marker.product_behavior = ProductBehavior::Abort;
+        marker.known_gap_ids = {valid_b, valid_a};
+        CHECK(!age::engine::codegen::validate_known_gap_fallback_marker(
+            marker, &why));
+        marker.known_gap_ids = {"itemv1;a"};
+        CHECK(!age::engine::codegen::validate_known_gap_fallback_marker(
+            marker, &why));
+        marker.known_gap_ids = {};
+        CHECK(!age::engine::codegen::validate_known_gap_fallback_marker(
+            marker, &why));
+        marker.known_gap_ids = {valid_a};
+        marker.outcome = GenerationOutcome::Generated;
+        CHECK(!age::engine::codegen::validate_known_gap_fallback_marker(
+            marker, &why));
+    }
 }
 
 void test_validate_known_gap_policy() {
@@ -559,10 +823,137 @@ void test_known_gap_pipeline_continues() {
     CHECK(summary.accounted == summary.covered + summary.known_gaps);
 }
 
+void test_p6_fallback_rule_explicit_failure() {
+    const Bytes code = {0x55, 0x8B, 0xEC, 0x50,
+                        0x83, 0xC4, 0x04, 0x5D, 0xC3};
+    const guest_ea fn = 0x70050000u;
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(code, fn, &analysis)) {
+        return;
+    }
+    for (const GapFallback requested :
+         {GapFallback::Abort, GapFallback::Trap}) {
+        GenerationFallbackPolicy policy;
+        policy.id = PolicyId::M1aDefault;
+        policy.revision = requested == GapFallback::Abort ? 21u : 22u;
+        GenerationFallbackRule rule;
+        rule.reason = GapReason::ActionLoweringNotImplemented;
+        rule.owner = Owner::Module03;
+        rule.target_slice = "M5/current-support";
+        rule.policy = PolicyId::M1aDefault;
+        rule.fallback = requested;
+        rule.proof =
+            EffectProof{EffectProofKind::SafetyProof, "owner safety proof"};
+        policy.rules.push_back(rule);
+        PolicySnapshot snapshot;
+        snapshot.fallback_policy = policy;
+        snapshot.revision = policy.revision;
+        PipelineInputs inputs;
+        inputs.machine = share(analysis);
+        inputs.helpers =
+            std::make_shared<const HelperCatalog>(make_m1a_helper_catalog());
+        inputs.policy = std::make_shared<const PolicySnapshot>(snapshot);
+        inputs.plans = std::make_shared<const PlanView>(PlanView{});
+        inputs.terminal_set = std::make_shared<const P7TerminalSet>(
+            make_m1b_terminal_set());
+        PassManager manager(std::move(inputs));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P3PlanBindingPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P6HelperSelectionPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        if (!run.ok) {
+            continue;
+        }
+        const UnitId unit{UnitKind::Function, 0, fn};
+        CacheStamp stamp;
+        CHECK(manager.analyses().find_entry_stamp(
+            AnalysisIdentity{AnalysisId::ActionLoweringPlan, unit}, &stamp));
+        bool saw_policy = false;
+        for (const auto& dep : stamp.deps) {
+            if (dep.kind == age::engine::codegen::InputKind::Policy) {
+                saw_policy = true;
+                CHECK(dep.revision == policy.revision);
+                CHECK(dep.unit.id ==
+                      static_cast<u64>(PolicyId::M1aDefault));
+            }
+        }
+        CHECK(saw_policy);
+        const auto plan = manager.analyses().get<ActionLoweringPlan>(
+            AnalysisIdentity{AnalysisId::ActionLoweringPlan, unit}, stamp);
+        CHECK(plan != nullptr);
+        if (plan != nullptr) {
+            CHECK(plan->support_failure.has_value());
+            if (plan->support_failure.has_value()) {
+                CHECK(plan->support_failure->code == "gen.form_unsupported");
+                CHECK(plan->support_failure->reason.find("07/12") !=
+                      std::string::npos);
+                CHECK(plan->support_failure->reason.find("runtime") !=
+                      std::string::npos);
+            }
+        }
+        const auto gaps = manager.ledger().known_gaps();
+        CHECK(!gaps.empty());
+        for (const KnownGap& gap : gaps) {
+            CHECK(gap.fallback == GapFallback::Unsupported);
+            CHECK(gap.product_behavior == ProductBehavior::Unsupported);
+            CHECK(gap.fallback != requested);
+            CHECK(gap.effect_proof.kind == EffectProofKind::UnsupportedProof);
+            CHECK(gap.effect_proof.detail.find("07/12") != std::string::npos);
+            CHECK(gap.policy == PolicyId::M1aDefault);
+        }
+    }
+    // No matching rule (default empty policy): the provenance is None and the
+    // legacy P6 gap stays Unsupported (product still fails closed). No policy
+    // id is fabricated.
+    {
+        PipelineInputs inputs;
+        inputs.machine = share(analysis);
+        inputs.helpers =
+            std::make_shared<const HelperCatalog>(make_m1a_helper_catalog());
+        inputs.policy =
+            std::make_shared<const PolicySnapshot>(PolicySnapshot{});
+        inputs.plans = std::make_shared<const PlanView>(PlanView{});
+        inputs.terminal_set = std::make_shared<const P7TerminalSet>(
+            make_m1b_terminal_set());
+        PassManager manager(std::move(inputs));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P3PlanBindingPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P6HelperSelectionPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        if (run.ok) {
+            const auto gaps = manager.ledger().known_gaps();
+            CHECK(!gaps.empty());
+            for (const KnownGap& gap : gaps) {
+                CHECK(gap.policy == PolicyId::None);
+                CHECK(gap.fallback == GapFallback::Unsupported);
+                CHECK(gap.product_behavior == ProductBehavior::Unsupported);
+                CHECK(gap.effect_proof.kind ==
+                      EffectProofKind::UnsupportedProof);
+                CHECK(gap.effect_proof.detail.find("07/12") ==
+                      std::string::npos);
+            }
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
     test_policy_table();
+    test_generation_fallback_policy();
+    test_p6_fallback_rule_explicit_failure();
     test_validate_known_gap_policy();
     test_ledger_known_gap_vs_drop();
     test_known_gap_pipeline_continues();

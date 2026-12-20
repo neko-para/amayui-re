@@ -9,6 +9,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -617,6 +618,104 @@ const char* gap_fallback_name(GapFallback fallback) {
     return "";
 }
 
+bool is_default_generation_fallback_policy(
+    const GenerationFallbackPolicy& policy) {
+    return policy.id == PolicyId::None && policy.revision == 0 &&
+           policy.rules.empty();
+}
+
+bool validate_generation_fallback_policy(const GenerationFallbackPolicy& policy,
+                                         std::string* reason) {
+    const auto bad = [&](const char* message) {
+        if (reason != nullptr) {
+            *reason = message;
+        }
+        return false;
+    };
+    if (policy.id == PolicyId::None) {
+        if (policy.revision != 0) {
+            return bad("fallback policy id is None but revision is not 0");
+        }
+    } else if (policy.revision == 0) {
+        return bad("non-default fallback policy requires a non-zero revision");
+    }
+    if (!policy.rules.empty() && policy.id == PolicyId::None) {
+        return bad("fallback policy with rules requires a non-None id");
+    }
+    std::set<std::tuple<GapReason, Owner, std::string, PolicyId>> keys;
+    for (const GenerationFallbackRule& rule : policy.rules) {
+        if (rule.owner == Owner::Unknown) {
+            return bad("fallback rule owner is Unknown");
+        }
+        if (rule.target_slice.empty()) {
+            return bad("fallback rule target_slice is empty");
+        }
+        if (rule.policy == PolicyId::None) {
+            return bad("fallback rule policy is None");
+        }
+        if (rule.policy != policy.id) {
+            return bad("fallback rule policy differs from the policy id");
+        }
+        if (rule.proof.detail.empty()) {
+            return bad("fallback rule proof detail is empty");
+        }
+        switch (rule.fallback) {
+            case GapFallback::FailClosed:
+                if (rule.proof.kind != EffectProofKind::FailClosed) {
+                    return bad(
+                        "FailClosed fallback rule requires a FailClosed proof");
+                }
+                break;
+            case GapFallback::Unsupported:
+                if (rule.proof.kind != EffectProofKind::UnsupportedProof) {
+                    return bad(
+                        "Unsupported fallback rule requires an UnsupportedProof");
+                }
+                break;
+            case GapFallback::Abort:
+            case GapFallback::Trap:
+                if (rule.proof.kind != EffectProofKind::SafetyProof) {
+                    return bad(
+                        "Abort/Trap fallback rule requires a SafetyProof");
+                }
+                break;
+        }
+        if (!keys.emplace(rule.reason, rule.owner, rule.target_slice,
+                          rule.policy)
+                 .second) {
+            return bad("duplicate/conflicting fallback rule key");
+        }
+    }
+    return true;
+}
+
+const GenerationFallbackRule* match_generation_fallback_rule(
+    const GenerationFallbackPolicy& policy, GapReason reason, Owner owner,
+    const std::string& target_slice, PolicyId policy_id) {
+    for (const GenerationFallbackRule& rule : policy.rules) {
+        if (rule.reason == reason && rule.owner == owner &&
+            rule.target_slice == target_slice && rule.policy == policy_id) {
+            return &rule;
+        }
+    }
+    return nullptr;
+}
+
+GapFallback effective_generation_fallback(GapFallback requested) {
+    switch (requested) {
+        case GapFallback::FailClosed:
+        case GapFallback::Unsupported:
+            return requested;
+        case GapFallback::Abort:
+        case GapFallback::Trap:
+            // M3a-2a does not activate Abort/Trap termination output (the
+            // 07/12 termination runtime is not ready). The recorded product
+            // behavior and failure are Unsupported.
+            return GapFallback::Unsupported;
+    }
+    return GapFallback::Unsupported;
+}
+
 std::string item_id_text(const ItemId& item) {
     return "itemv1;b=" + std::string(barrier_name(item.barrier)) +
            ";k=" + std::string(item_kind_name(item.kind)) +
@@ -658,22 +757,6 @@ DropId make_drop_id(const DropKey& key) {
     DropId id;
     id.key = key;
     return id;
-}
-
-GenerationOutcome outcome_for_fallback(GapFallback fallback) {
-    switch (fallback) {
-        case GapFallback::FailClosed:
-        case GapFallback::Unsupported:
-            return GenerationOutcome::Failed;
-        case GapFallback::Abort:
-        case GapFallback::Trap:
-            return GenerationOutcome::GeneratedWithKnownGapFallback;
-    }
-    return GenerationOutcome::Failed;
-}
-
-bool is_clean_success(GenerationOutcome outcome) {
-    return outcome == GenerationOutcome::Generated;
 }
 
 bool validate_known_gap_policy(const KnownGap& gap, std::string* reason) {

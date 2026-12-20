@@ -119,6 +119,7 @@ using codegen::FunctionExtent;
 using codegen::FunctionExtentGapKind;
 using codegen::FunctionExtentInputs;
 using codegen::GenerateInputs;
+using codegen::GenerationOutcome;
 using codegen::LeafCodegenResult;
 using codegen::FunctionExtentGap;
 
@@ -1435,6 +1436,22 @@ RunStatus run_measurement(const loader::PeImage& image,
             continue;
         }
         const LeafCodegenResult& result = observed.result;
+        // M3a-2a: the legacy `generated` bucket is only the clean Generated
+        // outcome with no fallback marker. M3a-2a product success is always
+        // clean; the fallback outcome is not produced before M3a-2b, and the
+        // old JSON keeps its 8 buckets (no 9th bucket is added here).
+        if (result.outcome != GenerationOutcome::Generated ||
+            result.known_gap_fallback.has_value()) {
+            outcome.generation_status = "failed";
+            outcome.headline = "generate_failed";
+            outcome.failure = FailureInfo{};
+            outcome.failure.present = true;
+            outcome.failure.stage = std::string("generation");
+            outcome.failure.phase = std::string("emit");
+            outcome.failure.code = std::string("non_clean_outcome");
+            release();
+            continue;
+        }
         if (result.symbol.empty() || result.declaration.empty() ||
             result.definition.empty()) {
             outcome.generation_status = "failed";

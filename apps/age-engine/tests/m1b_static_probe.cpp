@@ -227,6 +227,15 @@ std::vector<std::string> quoted_includes(const std::string& text) {
     return includes;
 }
 
+bool include_line_has(const std::string& text, const std::string& needle) {
+    for (const std::string& include : quoted_includes(text)) {
+        if (include.find(needle) != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string function_slice(const std::string& text, const std::string& begin) {
     const std::size_t start = text.find(begin);
     if (start == std::string::npos) {
@@ -1294,6 +1303,118 @@ void test_product_driver_source() {
     }
 }
 
+// M3a-2a D15/P6/P7 contract (replacement for the old result.h marker guard):
+// the neutral generation_fallback.h is the single D15 definition, result.h
+// includes only it, P6 reads/matches the explicit fallback policy, and P7
+// keeps its existing Policy read/stamp without reading fallback rules or
+// emitting any termination output.
+// L-4: the D15/result portion intentionally overlaps m1a_static_probe as a
+// dual-tier guard (m1a-static owns the neutral/M1a boundary; m1b-static owns
+// the P6/P7/product contract); both named pure tests keep independent
+// coverage and must stay in sync.
+void test_d15_fallback_sources() {
+    std::string fallback_header;
+    std::string result_header;
+    std::string p6;
+    std::string p7;
+    std::string product_entry;
+    expect(read_text("src/codegen/generation_fallback.h", &fallback_header),
+           "generation_fallback.h", "D15 neutral header readable");
+    expect(read_text("src/codegen/result.h", &result_header), "result.h",
+           "product result header readable");
+    expect(read_text("src/codegen/action_helper_selection.cpp", &p6),
+           "action_helper_selection.cpp", "P6 source readable");
+    expect(read_text("src/codegen/action_cpp_lowering.cpp", &p7),
+           "action_cpp_lowering.cpp", "P7 source readable");
+    expect(read_text("src/codegen/function_codegen.cpp", &product_entry),
+           "function_codegen.cpp", "product entry readable");
+
+    for (const char* forbidden :
+         {"pass_types.h", "barrier_ledger.h", "action_ir.h", "out_model.h",
+          "out_builder.h", "out_writer.h", "cfg_emitter.h"}) {
+        expect(!include_line_has(fallback_header, forbidden),
+               "generation_fallback.h",
+               std::string("neutral D15 header must not include ") + forbidden);
+    }
+    const std::string fallback_code =
+        strip_comments_and_strings(fallback_header);
+    expect(contains(fallback_code, "enum class GenerationOutcome") &&
+               contains(fallback_code, "struct KnownGapFallbackMarker") &&
+               contains(fallback_code, "enum class EffectProofKind") &&
+               contains(fallback_code, "struct EffectProof {"),
+           "generation_fallback.h", "single D15 value definition");
+    for (const char* forbidden :
+         {"pass_types.h", "barrier_ledger.h", "out_model.h", "out_builder.h",
+          "out_writer.h"}) {
+        expect(!include_line_has(result_header, forbidden), "result.h",
+               std::string("result.h must not include ") + forbidden);
+    }
+    expect(include_line_has(result_header,
+                            "codegen/generation_fallback.h"),
+           "result.h", "result.h includes the unique D15 neutral header");
+    const std::string result_code = strip_comments_and_strings(result_header);
+    expect(contains(result_code, "GenerationOutcome outcome") &&
+               contains(result_code, "known_gap_fallback"),
+           "result.h", "LeafCodegenResult additive outcome/marker fields");
+
+    const std::string p6_code = strip_comments_and_strings(p6);
+    expect(contains(p6_code, "match_generation_fallback_rule"),
+           "P6", "P6 matches the explicit fallback policy");
+    expect(contains(p6_code, "fallback_policy"),
+           "P6", "P6 reads the policy fallback rules");
+    expect(contains(p6_code, "InputKind::Policy"),
+           "P6", "P6 plan stamp keeps the existing Policy dependency");
+    expect(contains(p6_code, "policy->revision"),
+           "P6", "P6 validates the fallback policy revision in the snapshot");
+    for (const char* forbidden :
+         {"KnownGapFallbackMarker", "GeneratedWithKnownGapFallback",
+          "known_gap_fallback", "std::abort", "std::terminate",
+          "__builtin_trap"}) {
+        expect(!contains(p6_code, forbidden), "P6",
+               std::string("P6 must not construct a marker/termination: ") +
+                   forbidden);
+    }
+
+    const std::string p7_code = strip_comments_and_strings(p7);
+    expect(contains(p7_code, "view.policy()"), "P7",
+           "P7 keeps its existing Policy read/stamp");
+    for (const char* forbidden :
+         {"fallback_policy", "match_generation_fallback_rule",
+          "GenerationFallbackPolicy", "effective_generation_fallback",
+          "KnownGapFallbackMarker", "GeneratedWithKnownGapFallback",
+          "known_gap_fallback", "std::abort", "std::terminate",
+          "__builtin_trap", "FallbackStmt"}) {
+        expect(!contains(p7_code, forbidden), "P7",
+               std::string("P7 must not read fallback rules or emit a "
+                           "termination: ") +
+                   forbidden);
+    }
+
+    const std::string entry_code = strip_comments_and_strings(product_entry);
+    expect(contains(entry_code, "GenerationOutcome::Generated"), "product",
+           "clean product success sets the Generated outcome");
+    for (const char* forbidden :
+         {"KnownGapFallbackMarker", "GeneratedWithKnownGapFallback",
+          "known_gap_fallback", "std::abort", "std::terminate",
+          "__builtin_trap", "FallbackStmt"}) {
+        expect(!contains(entry_code, forbidden), "product",
+               std::string("product entry must not set a marker or emit a "
+                           "termination: ") +
+                   forbidden);
+    }
+    std::string pass_types;
+    if (read_text("src/codegen/pass_types.h", &pass_types)) {
+        const std::string pass_code = strip_comments_and_strings(pass_types);
+        expect(include_line_has(pass_types, "generation_fallback.h"),
+               "pass_types.h", "pass_types.h includes the unique D15 header");
+        expect(contains(pass_code, "GenerationFallbackPolicy fallback_policy"),
+               "pass_types.h",
+               "PolicySnapshot carries the additive fallback policy");
+        expect(contains(pass_code, "GenerationFallbackRule"),
+               "pass_types.h", "fallback rule type is declared once");
+    }
+}
+
 // P6 L-3 / P7 L-6: every TU that constructs/destroys FunctionLoweringBinding
 // must include out_model.h (directly, or through action_lowering_binding.h,
 // which itself must include out_model.h for the complete CommentLine type).
@@ -1462,6 +1583,7 @@ int main() {
     test_m2_policy_sources();
     test_p7_lowering_sources();
     test_product_driver_source();
+    test_d15_fallback_sources();
     test_binding_tu_out_model_guard();
     test_cmake_boundaries();
     if (g_failures != 0) {

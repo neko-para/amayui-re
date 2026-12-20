@@ -145,9 +145,23 @@ PassDiagnostic generic_unsupported(const action::ActionProgram& action,
     return diagnostic;
 }
 
+// M3a-2a: a matched Abort/Trap rule is not activated (no termination output).
+// The caller keeps the old first-failure code/form/mnemonic and only prefixes
+// the reason with the explicit M3a-2a runtime-not-ready explanation.
+PassDiagnostic with_requested_fallback_note(PassDiagnostic diagnostic,
+                                            GapFallback requested) {
+    diagnostic.reason =
+        "M3a-2a: explicit " + std::string(gap_fallback_name(requested)) +
+        " fallback rule is not activated: the 07/12 termination runtime is not "
+        "ready; product fails closed. " +
+        diagnostic.reason;
+    return diagnostic;
+}
+
 KnownGap make_gap(const action::ActionProgram& action,
                   const action::ActionNode& node, const ItemId& item,
-                  const GapTarget& target) {
+                  const GapTarget& target, const PolicySnapshot& policy,
+                  GapFallback* requested_fallback = nullptr) {
     KnownGap gap;
     gap.item = item;
     gap.recorder = kPassP6HelperSelection;
@@ -156,11 +170,45 @@ KnownGap make_gap(const action::ActionProgram& action,
     gap.reason = GapReason::ActionLoweringNotImplemented;
     gap.target_slice = target.target_slice;
     gap.deferred_plan = target.deferred_plan;
-    gap.fallback = GapFallback::Unsupported;
-    gap.product_behavior = ProductBehavior::Unsupported;
     gap.sources = node.sources;
-    gap.effect_proof =
-        EffectProof{EffectProofKind::UnsupportedProof, target.proof_detail};
+    const GenerationFallbackPolicy& fallback_policy = policy.fallback_policy;
+    const GenerationFallbackRule* rule = match_generation_fallback_rule(
+        fallback_policy, gap.reason, target.owner,
+        std::string(target.target_slice), fallback_policy.id);
+    const GapFallback requested =
+        rule != nullptr ? rule->fallback : GapFallback::Unsupported;
+    if (requested_fallback != nullptr) {
+        *requested_fallback = requested;
+    }
+    // M3a-2a records only FailClosed/Unsupported as the actual product
+    // behavior. A requested Abort/Trap rule is explicitly not activated and is
+    // recorded as Unsupported with a proof that states the 2a limitation; the
+    // owner/policy proof detail is carried through, never replaced by a faked
+    // safety proof. A rule's FailClosed/Unsupported proof is used verbatim.
+    // Provenance: a matched rule's policy id; no rule means no policy was
+    // involved (None), matching KnownGap's documented field semantics and the
+    // sidecar's policy_id projection.
+    gap.policy = rule != nullptr ? rule->policy : PolicyId::None;
+    if (rule == nullptr) {
+        gap.fallback = GapFallback::Unsupported;
+        gap.product_behavior = ProductBehavior::Unsupported;
+        gap.effect_proof =
+            EffectProof{EffectProofKind::UnsupportedProof, target.proof_detail};
+    } else if (requested == GapFallback::FailClosed ||
+               requested == GapFallback::Unsupported) {
+        gap.fallback = effective_generation_fallback(requested);
+        gap.product_behavior = gap.fallback;
+        gap.effect_proof = rule->proof;
+    } else {
+        gap.fallback = GapFallback::Unsupported;
+        gap.product_behavior = ProductBehavior::Unsupported;
+        gap.effect_proof = EffectProof{
+            EffectProofKind::UnsupportedProof,
+            "M3a-2a: requested " + std::string(gap_fallback_name(requested)) +
+                " fallback is not activated (the 07/12 termination runtime is "
+                "not ready); product fails closed. owner proof: " +
+                rule->proof.detail};
+    }
     GapKey key;
     key.barrier = item.barrier;
     key.item = item;
@@ -472,6 +520,35 @@ PassResult P6HelperSelectionPass::run(const PassView& view) {
         return fail_with(std::move(result), "p6.policy_invalid",
                          "P6 requires a non-None Policy snapshot", function_ea);
     }
+    // M3a-2a D15 fallback policy: pure validation of the explicit policy, plus
+    // the snapshot consistency gate. A non-default policy must carry a
+    // non-zero revision and the Policy snapshot must carry that same revision,
+    // so the existing Policy dependency/P6 plan stamp changes (stale plans
+    // miss). The default empty policy keeps the legacy PolicySnapshot{}.
+    {
+        std::string policy_error;
+        if (!validate_generation_fallback_policy(policy->fallback_policy,
+                                                 &policy_error)) {
+            return fail_with(std::move(result), "p6.fallback_policy_invalid",
+                             std::move(policy_error), function_ea);
+        }
+        if (!is_default_generation_fallback_policy(policy->fallback_policy)) {
+            if (policy->fallback_policy.id != policy->id) {
+                return fail_with(std::move(result),
+                                 "p6.fallback_policy_invalid",
+                                 "fallback policy id differs from the Policy "
+                                 "snapshot id",
+                                 function_ea);
+            }
+            if (policy->revision != policy->fallback_policy.revision) {
+                return fail_with(std::move(result),
+                                 "p6.fallback_policy_invalid",
+                                 "Policy snapshot revision does not carry the "
+                                 "fallback policy revision",
+                                 function_ea);
+            }
+        }
+    }
     if (!(terminal->version == kM1bTerminalSetVersion)) {
         return fail_with(std::move(result), "p6.terminal_set_version",
                          "P6 requires the M1b terminal set version 2",
@@ -592,14 +669,22 @@ PassResult P6HelperSelectionPass::run(const PassView& view) {
         const auto failure_it = failure_by_node.find(&node);
         if (failure_it != failure_by_node.end()) {
             PassDiagnostic diagnostic = support_diagnostic(*failure_it->second);
+            GapFallback requested = GapFallback::Unsupported;
+            KnownGap gap = make_gap(
+                *action, node, item.item,
+                gap_target_for_failure(*failure_it->second, node), *policy,
+                &requested);
+            if (requested == GapFallback::Abort ||
+                requested == GapFallback::Trap) {
+                diagnostic =
+                    with_requested_fallback_note(std::move(diagnostic),
+                                                 requested);
+            }
             if (!support_failure.has_value()) {
                 support_failure = diagnostic;
             }
             decision.kind = LoweringKind::Unsupported;
             decision.failure = diagnostic;
-            KnownGap gap = make_gap(
-                *action, node, item.item,
-                gap_target_for_failure(*failure_it->second, node));
             item.disposition = CoverageDisposition::KnownGap;
             item.known_gap = gap;
             known_gaps.push_back(gap);
@@ -619,11 +704,17 @@ PassResult P6HelperSelectionPass::run(const PassView& view) {
                 PassDiagnostic diagnostic = generic_unsupported(
                     *action, node,
                     "Nop has no A1 no_effect_proof; not dropped");
+                GapFallback requested = GapFallback::Unsupported;
+                KnownGap gap = make_gap(*action, node, item.item,
+                                        gap_target_for_node(node), *policy,
+                                        &requested);
+                if (requested == GapFallback::Abort ||
+                    requested == GapFallback::Trap) {
+                    diagnostic = with_requested_fallback_note(
+                        std::move(diagnostic), requested);
+                }
                 decision.kind = LoweringKind::Unsupported;
                 decision.failure = diagnostic;
-                KnownGap gap =
-                    make_gap(*action, node, item.item,
-                             gap_target_for_node(node));
                 item.disposition = CoverageDisposition::KnownGap;
                 item.known_gap = gap;
                 known_gaps.push_back(gap);
@@ -648,10 +739,17 @@ PassResult P6HelperSelectionPass::run(const PassView& view) {
             } else {
                 PassDiagnostic diagnostic =
                     generic_unsupported(*action, node, why);
+                GapFallback requested = GapFallback::Unsupported;
+                KnownGap gap = make_gap(*action, node, item.item,
+                                        gap_target_for_node(node), *policy,
+                                        &requested);
+                if (requested == GapFallback::Abort ||
+                    requested == GapFallback::Trap) {
+                    diagnostic = with_requested_fallback_note(
+                        std::move(diagnostic), requested);
+                }
                 decision.kind = LoweringKind::Unsupported;
                 decision.failure = diagnostic;
-                KnownGap gap = make_gap(*action, node, item.item,
-                                        gap_target_for_node(node));
                 item.disposition = CoverageDisposition::KnownGap;
                 item.known_gap = gap;
                 known_gaps.push_back(gap);

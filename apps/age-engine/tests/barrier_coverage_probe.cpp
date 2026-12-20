@@ -759,7 +759,8 @@ bool insert_table_entry(age::engine::abi::FunctionTable* table, guest_ea ea,
 // the unclaimed-body-push P7 support_failure fixture).
 bool run_observed_fixture(const std::vector<u8>& code, guest_ea ea,
                           ObservedGenerationResult* observed,
-                          bool reg_param_eax = false) {
+                          bool reg_param_eax = false,
+                          const GenerateInputs& inputs = GenerateInputs{}) {
     FunctionAnalysis analysis;
     if (!analyze_bytes(code, ea, &analysis)) {
         return false;
@@ -778,8 +779,7 @@ bool run_observed_fixture(const std::vector<u8>& code, guest_ea ea,
     if (entry == nullptr) {
         return false;
     }
-    return observe_generate_function(*entry, analysis, GenerateInputs{},
-                                     observed);
+    return observe_generate_function(*entry, analysis, inputs, observed);
 }
 
 void test_failed_pass_h5() {
@@ -1487,6 +1487,8 @@ void test_wrapper_and_p7_b5() {
     ObservedGenerationResult success;
     CHECK(run_observed_fixture(simple, success_ea, &success));
     CHECK(success.generated);
+    CHECK(success.result.outcome == GenerationOutcome::Generated);
+    CHECK(!success.result.known_gap_fallback.has_value());
     CHECK(success.observation.manager_ok);
     CHECK(success.observation.writer_attempted);
     CHECK(success.observation.writer_ok);
@@ -1570,6 +1572,152 @@ void test_wrapper_and_p7_b5() {
     CHECK(contains(b1, "\"status_reason\": \"not_in_root_failure_domain\""));
 }
 
+// M3a-2a: explicit rules only fail explicitly (no marker / no termination
+// output). The ledger KnownGap fallback/product_behavior/policy_id and the
+// sidecar projection must agree for FailClosed/Unsupported/Abort/Trap rules
+// and for the no-rule (None) path.
+void test_m3a2a_fallback_policy_sidecar() {
+    const guest_ea fail_ea = 0x32002000u;
+    const std::vector<u8> unclaimed = {
+        0x55, 0x8B, 0xEC, 0x50, 0xB8, 0x01, 0x00, 0x00,
+        0x00, 0x83, 0xC4, 0x04, 0x5D, 0xC3};
+    const auto known_gaps_section = [](const std::string& json) {
+        const std::string begin = "\n  \"known_gaps\": [";
+        const std::string end = "\n  \"unaccounted\":";
+        const std::size_t begin_pos = json.find(begin);
+        const std::size_t end_pos = json.find(end);
+        if (begin_pos == std::string::npos ||
+            end_pos == std::string::npos || end_pos <= begin_pos) {
+            return std::string();
+        }
+        return json.substr(begin_pos, end_pos - begin_pos);
+    };
+    const auto serialize_failure =
+        [&](const ObservedGenerationResult& failed, std::string* json) {
+            std::vector<PassDiagnostic> diagnostics;
+            BarrierLedger root_ledger;
+            CHECK(root_ledger.commit_root_candidate_batch(
+                make_frontend_candidate_batch(
+                    std::vector<guest_ea>{fail_ea}),
+                &diagnostics));
+            CHECK(root_ledger.mark_barrier_not_applicable(
+                BarrierId::B3_PrimitiveToComposite, "no P2/Composite",
+                &diagnostics));
+            CHECK(root_ledger.mark_barrier_not_applicable(
+                BarrierId::B7_ModuleData, "no ModuleData", &diagnostics));
+            BarrierSidecarInput input;
+            input.inputs.asset_sha256 = "sha";
+            input.inputs.module_id = 0xFFFFu;
+            input.inputs.module_id_role = "test-fixture";
+            input.inputs.closure_unique_roots = 1;
+            input.inputs.closure_sha256 = "closure";
+            input.root_ledger = snapshot_ledger(root_ledger);
+            input.b2_ledger = snapshot_ledger(failed.observation.ledger);
+            input.roots = {{fail_ea, "pe-entry", "generate_failed"}};
+            SidecarGenerationObservation generation;
+            generation.root_ea = fail_ea;
+            generation.function_ea = fail_ea;
+            generation.ledger = snapshot_ledger(failed.observation.ledger);
+            generation.executions = failed.observation.executions;
+            input.generations = {generation};
+            std::string error;
+            return serialize_barrier_sidecar(input, json, &error);
+        };
+    for (const GapFallback requested :
+         {GapFallback::FailClosed, GapFallback::Unsupported,
+          GapFallback::Abort, GapFallback::Trap}) {
+        GenerationFallbackPolicy policy;
+        policy.id = PolicyId::M1aDefault;
+        policy.revision = requested == GapFallback::FailClosed    ? 12u
+                          : requested == GapFallback::Unsupported ? 13u
+                          : requested == GapFallback::Abort       ? 14u
+                                                                  : 15u;
+        GenerationFallbackRule rule;
+        rule.reason = GapReason::ActionLoweringNotImplemented;
+        rule.owner = Owner::Module03;
+        rule.target_slice = "M5/current-support";
+        rule.policy = PolicyId::M1aDefault;
+        rule.fallback = requested;
+        rule.proof = EffectProof{
+            requested == GapFallback::FailClosed
+                ? EffectProofKind::FailClosed
+                : (requested == GapFallback::Unsupported
+                       ? EffectProofKind::UnsupportedProof
+                       : EffectProofKind::SafetyProof),
+            requested == GapFallback::Abort || requested == GapFallback::Trap
+                ? "owner safety proof"
+                : "owner policy proof"};
+        policy.rules.push_back(rule);
+        GenerateInputs inputs;
+        inputs.fallback_policy = policy;
+        ObservedGenerationResult failed;
+        CHECK(!run_observed_fixture(unclaimed, fail_ea, &failed, true,
+                                    inputs));
+        CHECK(!failed.generated);
+        CHECK(!failed.observation.writer_attempted);
+        const GapFallback recorded =
+            requested == GapFallback::FailClosed ? GapFallback::FailClosed
+                                                 : GapFallback::Unsupported;
+        const EffectProofKind recorded_proof =
+            recorded == GapFallback::FailClosed ? EffectProofKind::FailClosed
+                                                : EffectProofKind::UnsupportedProof;
+        const auto gaps = failed.observation.ledger.known_gaps();
+        CHECK(!gaps.empty());
+        for (const KnownGap& gap : gaps) {
+            CHECK(gap.fallback == recorded);
+            CHECK(gap.product_behavior == recorded);
+            CHECK(gap.fallback != GapFallback::Abort);
+            CHECK(gap.fallback != GapFallback::Trap);
+            CHECK(gap.effect_proof.kind == recorded_proof);
+            if (requested == GapFallback::Abort ||
+                requested == GapFallback::Trap) {
+                CHECK(gap.effect_proof.detail.find("07/12") !=
+                      std::string::npos);
+                CHECK(gap.effect_proof.detail.find("owner safety proof") !=
+                      std::string::npos);
+            } else {
+                CHECK(gap.effect_proof.detail == "owner policy proof");
+            }
+            CHECK(gap.policy == PolicyId::M1aDefault);
+        }
+        std::string json;
+        CHECK(serialize_failure(failed, &json));
+        const std::string gap_json = known_gaps_section(json);
+        CHECK(!gap_json.empty());
+        CHECK(contains(gap_json, "\"fallback\": \"" +
+                                     std::string(gap_fallback_name(recorded)) + "\""));
+        CHECK(contains(gap_json, "\"product_behavior\": \"" +
+                                     std::string(gap_fallback_name(recorded)) + "\""));
+        CHECK(contains(gap_json, "\"policy_id\": \"M1aDefault\""));
+        CHECK(!contains(gap_json, "\"fallback\": \"Abort\""));
+        CHECK(!contains(gap_json, "\"fallback\": \"Trap\""));
+        CHECK(!contains(gap_json, "\"product_behavior\": \"Abort\""));
+        CHECK(!contains(gap_json, "\"product_behavior\": \"Trap\""));
+    }
+    // No matching rule (default empty policy): no policy provenance is
+    // fabricated; the sidecar must project policy_id None and the old
+    // Unsupported KnownGap.
+    {
+        ObservedGenerationResult failed;
+        CHECK(!run_observed_fixture(unclaimed, fail_ea, &failed, true));
+        CHECK(!failed.generated);
+        const auto gaps = failed.observation.ledger.known_gaps();
+        CHECK(!gaps.empty());
+        for (const KnownGap& gap : gaps) {
+            CHECK(gap.fallback == GapFallback::Unsupported);
+            CHECK(gap.product_behavior == ProductBehavior::Unsupported);
+            CHECK(gap.policy == PolicyId::None);
+        }
+        std::string json;
+        CHECK(serialize_failure(failed, &json));
+        const std::string gap_json = known_gaps_section(json);
+        CHECK(!gap_json.empty());
+        CHECK(contains(gap_json, "\"fallback\": \"Unsupported\""));
+        CHECK(contains(gap_json, "\"policy_id\": \"None\""));
+        CHECK(!contains(gap_json, "\"policy_id\": \"M1aDefault\""));
+    }
+}
+
 void test_m15_static_guard() {
     std::string ledger_source;
     std::string sidecar_source;
@@ -1641,6 +1789,7 @@ int main() {
     test_sidecar_schema_and_m2();
     test_sidecar_empty_domains_and_b2_failure();
     test_wrapper_and_p7_b5();
+    test_m3a2a_fallback_policy_sidecar();
     test_m15_static_guard();
     test_old_json_static_compatibility();
     if (g_failures != 0) {

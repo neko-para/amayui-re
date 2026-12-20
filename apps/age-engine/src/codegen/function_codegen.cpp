@@ -218,7 +218,25 @@ bool run_generation_core(const FunctionEntry& entry,
         observation->binding_ok = true;
     }
 
-    auto policy = std::make_shared<const PolicySnapshot>(PolicySnapshot{});
+    // M3a-2a: carry the driver's additive fallback policy read-only into the
+    // Policy snapshot. A non-default fallback policy's revision becomes the
+    // Policy snapshot revision (so the existing Policy dependency/P6 stamp
+    // changes); the default empty PolicySnapshot{} stays byte-for-byte the old
+    // one (revision 0). P6 validates/matches the rules; P7 keeps its existing
+    // view.policy() read and never reads the fallback rules.
+    PolicySnapshot policy_snapshot;
+    policy_snapshot.fallback_policy = inputs.fallback_policy;
+    if (!is_default_generation_fallback_policy(inputs.fallback_policy)) {
+        // The non-default fallback policy drives both the snapshot id and
+        // revision; the existing Policy dependency/P6 stamp carries both.
+        // (No new PolicyId values are introduced in M3a-2a.)
+        if (inputs.fallback_policy.id != PolicyId::None) {
+            policy_snapshot.id = inputs.fallback_policy.id;
+        }
+        policy_snapshot.revision = inputs.fallback_policy.revision;
+    }
+    auto policy =
+        std::make_shared<const PolicySnapshot>(std::move(policy_snapshot));
     auto helpers = std::make_shared<const HelperCatalog>(
         make_m1a_helper_catalog());
     auto terminal = std::make_shared<const P7TerminalSet>(
@@ -312,6 +330,10 @@ bool run_generation_core(const FunctionEntry& entry,
     result.symbol = std::move(rendered.symbol);
     result.declaration = std::move(rendered.declaration);
     result.definition = std::move(rendered.definition);
+    // M3a-2a: a product success is always the clean Generated outcome with no
+    // fallback marker (GeneratedWithKnownGapFallback is unreachable until the
+    // separately designed M3a-2b termination path).
+    result.outcome = GenerationOutcome::Generated;
     *out = std::move(result);
     return true;
 }

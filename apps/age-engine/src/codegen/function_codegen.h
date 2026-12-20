@@ -82,6 +82,12 @@ struct GenerateInputs {
     // whole-function/return-defs/allowed-live-in/entry-live-in rules before
     // calling validate_generation_inputs exactly once.
     GenerationValidationInputs validation;
+    // M3a-2a additive read-only D15 fallback policy (design-03-m3-coverage
+    // §3.5). Default/empty = FailClosed. P6 reads/matches/records rules; a
+    // non-default policy's revision/id enters the Policy snapshot and thus the
+    // P6 plan stamp. M3a-2a never activates Abort/Trap termination output:
+    // those rules fail explicitly and produce no result/marker.
+    GenerationFallbackPolicy fallback_policy;
 };
 
 bool generate_function(const abi::FunctionEntry& entry,

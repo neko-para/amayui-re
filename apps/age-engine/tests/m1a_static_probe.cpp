@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <set>
@@ -526,6 +527,7 @@ std::string block_after(const std::string& text, const std::string& begin) {
 void test_new_production_files() {
     const std::vector<std::string> files = {
         "src/codegen/pass_types.h",
+        "src/codegen/generation_fallback.h",
         "src/codegen/action_ir.h",
         "src/codegen/action_ir.cpp",
         "src/codegen/action_extract.h",
@@ -823,15 +825,137 @@ void test_product_no_touch_and_fallback_shape() {
                    "missing product entry");
         }
     }
-    // D15 marker is not added to LeafCodegenResult in M1a.
-    std::string result_header;
-    if (read_text("src/codegen/result.h", &result_header)) {
-        expect(!contains(strip_comments_and_strings(result_header),
-                         "KnownGapFallbackMarker"),
-               "src/codegen/result.h",
-               "M1a must not add KnownGapFallbackMarker to product result");
-    } else {
-        expect(false, "src/codegen/result.h", "missing result header");
+    // M3a-2a D15 replacement guard (D-M3-8): the old "marker must not appear
+    // in result.h" check is replaced by the single neutral definition rule.
+    // L-4: the overlapping D15/result checks in m1b_static_probe are an
+    // intentional dual-tier guard (m1a-static owns the neutral/M1a boundary;
+    // m1b-static owns the P6/P7/product contract); keep both in sync instead
+    // of removing either named pure test's independent coverage.
+    // generation_fallback.h is the only D15 value header; result.h may include
+    // it (never pass/barrier/out headers); the product path may not construct
+    // a KnownGapFallbackMarker or return GeneratedWithKnownGapFallback.
+    {
+        std::string fallback_header;
+        std::string result_header;
+        const bool have_fallback =
+            read_text("src/codegen/generation_fallback.h", &fallback_header);
+        expect(have_fallback, "src/codegen/generation_fallback.h",
+               "D15 neutral value header exists");
+        if (have_fallback) {
+            const std::string fallback_comments =
+                strip_comments(fallback_header);
+            const std::string fallback_code =
+                strip_comments_and_strings(fallback_header);
+            for (const char* token :
+                 {"enum class GenerationOutcome",
+                  "struct KnownGapFallbackMarker", "enum class GapFallback",
+                  "using ProductBehavior", "enum class EffectProofKind",
+                  "struct EffectProof {"}) {
+                expect(contains(fallback_code, token),
+                       "src/codegen/generation_fallback.h",
+                       std::string("D15 single definition: ") + token);
+            }
+            for (const char* forbidden :
+                 {"pass_types.h", "barrier_ledger.h", "action_ir.h",
+                  "out_model.h", "out_builder.h", "out_writer.h",
+                  "cfg_emitter.h"}) {
+                expect(!include_line_has(fallback_comments, forbidden),
+                       "src/codegen/generation_fallback.h",
+                       std::string("neutral D15 header must not include ") +
+                           forbidden);
+            }
+        }
+        if (read_text("src/codegen/result.h", &result_header)) {
+            const std::string result_comments = strip_comments(result_header);
+            const std::string result_code =
+                strip_comments_and_strings(result_header);
+            expect(include_line_has(result_comments,
+                                    "codegen/generation_fallback.h"),
+                   "src/codegen/result.h",
+                   "result.h includes the unique neutral D15 header");
+            for (const char* forbidden :
+                 {"pass_types.h", "barrier_ledger.h", "action_ir.h",
+                  "out_model.h", "out_builder.h", "out_writer.h",
+                  "cfg_emitter.h"}) {
+                expect(!include_line_has(result_comments, forbidden),
+                       "src/codegen/result.h",
+                       std::string("result.h must not include ") + forbidden);
+            }
+            expect(contains(result_code, "GenerationOutcome outcome"),
+                   "src/codegen/result.h",
+                   "LeafCodegenResult has additive outcome");
+            expect(contains(result_code, "known_gap_fallback"),
+                   "src/codegen/result.h",
+                   "LeafCodegenResult has additive marker field");
+        } else {
+            expect(false, "src/codegen/result.h", "missing result header");
+        }
+        // Repo-wide scan: exactly one definition of every D15 value; no
+        // product source (outside generation_fallback.h/result.h) names the
+        // marker or the fallback outcome.
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        std::vector<std::string> codegen_files;
+        for (const fs::directory_entry& entry :
+             fs::directory_iterator(source_path("src/codegen"), ec)) {
+            if (!ec && entry.is_regular_file() &&
+                (entry.path().extension() == ".h" ||
+                 entry.path().extension() == ".cpp")) {
+                codegen_files.push_back(entry.path().string());
+            }
+        }
+        std::sort(codegen_files.begin(), codegen_files.end());
+        expect(!codegen_files.empty(), "src/codegen",
+               "enumerated codegen sources for D15 definition scan");
+        std::map<std::string, std::vector<std::string>> definitions;
+        std::vector<std::string> marker_names;
+        std::vector<std::string> fallback_outcomes;
+        std::vector<std::string> marker_fields;
+        for (const std::string& path : codegen_files) {
+            std::ifstream file(path, std::ios::binary);
+            if (!file) {
+                continue;
+            }
+            std::ostringstream stream;
+            stream << file.rdbuf();
+            const std::string code =
+                strip_comments_and_strings(stream.str());
+            const std::string base =
+                std::filesystem::path(path).filename().string();
+            for (const char* token :
+                 {"enum class GenerationOutcome",
+                  "struct KnownGapFallbackMarker", "enum class GapFallback",
+                  "using ProductBehavior", "enum class EffectProofKind",
+                  "struct EffectProof {"}) {
+                if (contains(code, token)) {
+                    definitions[token].push_back(base);
+                }
+            }
+            if (base != "generation_fallback.h" &&
+                base != "result.h" && contains(code, "KnownGapFallbackMarker")) {
+                marker_names.push_back(base);
+            }
+            if (base != "generation_fallback.h" &&
+                contains(code, "GeneratedWithKnownGapFallback")) {
+                fallback_outcomes.push_back(base);
+            }
+            if (base != "result.h" && base != "generation_fallback.h" &&
+                contains(code, "known_gap_fallback")) {
+                marker_fields.push_back(base);
+            }
+        }
+        for (const auto& [token, files] : definitions) {
+            expect(files.size() == 1 && files.front() == "generation_fallback.h",
+                   "src/codegen",
+                   std::string("D15 single definition ") + token +
+                       " only in generation_fallback.h");
+        }
+        expect(marker_names.empty(), "src/codegen",
+               "only generation_fallback.h/result.h name KnownGapFallbackMarker");
+        expect(fallback_outcomes.empty(), "src/codegen",
+               "only generation_fallback.h names GeneratedWithKnownGapFallback");
+        expect(marker_fields.empty(), "src/codegen",
+               "only result.h carries the known_gap_fallback field");
     }
     // A1 manifest reads no helper catalog / plans / data (no P6/P7 hooks).
     std::string analysis_header;

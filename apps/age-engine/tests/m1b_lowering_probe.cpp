@@ -83,6 +83,7 @@ using age::engine::codegen::CatalogVersion;
 using age::engine::codegen::CoverageDisposition;
 using age::engine::codegen::CoverageItem;
 using age::engine::codegen::DropReason;
+using age::engine::codegen::EffectProof;
 using age::engine::codegen::EffectProofKind;
 using age::engine::codegen::EmitterSupportFailure;
 using age::engine::codegen::EmitterSupportFailureKind;
@@ -90,6 +91,8 @@ using age::engine::codegen::EvidenceKind;
 using age::engine::codegen::FunctionAnalysis;
 using age::engine::codegen::GapFallback;
 using age::engine::codegen::GapReason;
+using age::engine::codegen::GenerationFallbackPolicy;
+using age::engine::codegen::GenerationFallbackRule;
 using age::engine::codegen::HelperCatalog;
 using age::engine::codegen::HelperId;
 using age::engine::codegen::InputDependency;
@@ -243,6 +246,17 @@ std::shared_ptr<const PlanView> plans_for(
 
 std::shared_ptr<const PolicySnapshot> default_policy() {
     return std::make_shared<const PolicySnapshot>(PolicySnapshot{});
+}
+
+PolicySnapshot fallback_policy_snapshot(
+    const GenerationFallbackPolicy& fallback_policy) {
+    PolicySnapshot snapshot;
+    snapshot.fallback_policy = fallback_policy;
+    if (!age::engine::codegen::is_default_generation_fallback_policy(
+            fallback_policy)) {
+        snapshot.revision = fallback_policy.revision;
+    }
+    return snapshot;
 }
 
 std::shared_ptr<const P7TerminalSet> m1b_terminal() {
@@ -979,6 +993,198 @@ void test_branch_jump_direct() {
     CHECK(manager.ledger()
               .summary(BarrierId::B5_ActionToOutput)
               .preserved == 4);
+}
+
+void test_fallback_policy_p6_and_stamp() {
+    const guest_ea fn = 0x7010D000u;
+    FunctionAnalysis machine;
+    if (!analyze_bytes(kUnclaimed, fn, &machine)) {
+        return;
+    }
+    const auto rule = [](GapFallback fallback, EffectProofKind proof_kind,
+                         const char* detail) {
+        GenerationFallbackRule r;
+        r.reason = GapReason::ActionLoweringNotImplemented;
+        r.owner = Owner::Module03;
+        r.target_slice = "M5/current-support";
+        r.policy = PolicyId::M1aDefault;
+        r.fallback = fallback;
+        r.proof = EffectProof{proof_kind, detail};
+        return r;
+    };
+    const auto run = [&](const GenerationFallbackPolicy& fallback_policy,
+                         PassManagerResult* out,
+                         std::unique_ptr<PassManager>* storage) -> PassManager* {
+        auto snapshot = std::make_shared<const PolicySnapshot>(
+            fallback_policy_snapshot(fallback_policy));
+        PipelineInputs inputs = base_inputs(machine, nullptr, m1b_terminal());
+        inputs.policy = std::move(snapshot);
+        auto manager = std::make_unique<PassManager>(std::move(inputs));
+        manager->add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager->add_pass(
+            std::make_unique<age::engine::codegen::P3PlanBindingPass>());
+        manager->add_pass(
+            std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
+        manager->add_pass(
+            std::make_unique<age::engine::codegen::P6HelperSelectionPass>());
+        *out = manager->run();
+        *storage = std::move(manager);
+        return storage->get();
+    };
+    const auto gaps_by_ea = [](const PassManager& manager, guest_ea ea) {
+        std::vector<KnownGap> gaps;
+        const auto all = manager.ledger().known_gaps();
+        for (const KnownGap& gap : all) {
+            if (gap.item.source_ea == ea) {
+                gaps.push_back(gap);
+            }
+        }
+        return gaps;
+    };
+
+    // Explicit FailClosed rule: the rule's proof is recorded verbatim; the
+    // policy revision enters the P6 plan stamp; the old support failure is
+    // unchanged (no new marker/termination).
+    {
+        GenerationFallbackPolicy policy;
+        policy.id = PolicyId::M1aDefault;
+        policy.revision = 7;
+        policy.rules.push_back(rule(GapFallback::FailClosed,
+                                    EffectProofKind::FailClosed,
+                                    "owner fail-closed proof"));
+        PassManagerResult run_result;
+        std::unique_ptr<PassManager> storage;
+        PassManager* manager = run(policy, &run_result, &storage);
+        CHECK(run_result.ok);
+        if (!run_result.ok || run_result.action == nullptr) {
+            return;
+        }
+        const auto plan = published_plan(*manager, fn,
+                                         run_result.action->revision, 0, 1, 7);
+        CHECK(plan != nullptr);
+        CHECK(published_plan(*manager, fn, run_result.action->revision, 0, 1,
+                             0) == nullptr);
+        if (plan == nullptr) {
+            return;
+        }
+        CHECK(plan->support_failure.has_value());
+        if (plan->support_failure.has_value()) {
+            CHECK(plan->support_failure->form == "function_structure");
+            CHECK(plan->support_failure->reason.find("body push") !=
+                  std::string::npos);
+        }
+        const std::vector<KnownGap> gaps = gaps_by_ea(*manager, fn + 3);
+        CHECK(gaps.size() == 1);
+        for (const KnownGap& gap : gaps) {
+            CHECK(gap.target_slice == "M5/current-support");
+            CHECK(gap.fallback == GapFallback::FailClosed);
+            CHECK(gap.product_behavior == ProductBehavior::FailClosed);
+            CHECK(gap.effect_proof.kind == EffectProofKind::FailClosed);
+            CHECK(gap.effect_proof.detail == "owner fail-closed proof");
+            CHECK(gap.policy == PolicyId::M1aDefault);
+        }
+    }
+    // Explicit Unsupported rule: recorded Unsupported with the rule proof.
+    {
+        GenerationFallbackPolicy policy;
+        policy.id = PolicyId::M1aDefault;
+        policy.revision = 8;
+        policy.rules.push_back(rule(GapFallback::Unsupported,
+                                    EffectProofKind::UnsupportedProof,
+                                    "owner unsupported proof"));
+        PassManagerResult run_result;
+        std::unique_ptr<PassManager> storage;
+        PassManager* manager = run(policy, &run_result, &storage);
+        CHECK(run_result.ok);
+        if (!run_result.ok || run_result.action == nullptr) {
+            return;
+        }
+        const auto plan = published_plan(*manager, fn,
+                                         run_result.action->revision, 0, 1, 8);
+        CHECK(plan != nullptr);
+        const std::vector<KnownGap> gaps = gaps_by_ea(*manager, fn + 3);
+        CHECK(gaps.size() == 1);
+        for (const KnownGap& gap : gaps) {
+            CHECK(gap.fallback == GapFallback::Unsupported);
+            CHECK(gap.product_behavior == ProductBehavior::Unsupported);
+            CHECK(gap.effect_proof.kind == EffectProofKind::UnsupportedProof);
+            CHECK(gap.effect_proof.detail == "owner unsupported proof");
+        }
+    }
+    // Explicit Abort/Trap rules: M3a-2a never activates them. The recorded
+    // KnownGap fallback/product_behavior is Unsupported (never Abort/Trap),
+    // the proof states the 07/12 runtime is not ready, and the product still
+    // fails with the old support-gate code/form.
+    for (const GapFallback requested :
+         {GapFallback::Abort, GapFallback::Trap}) {
+        GenerationFallbackPolicy policy;
+        policy.id = PolicyId::M1aDefault;
+        policy.revision = requested == GapFallback::Abort ? 9u : 10u;
+        policy.rules.push_back(rule(requested, EffectProofKind::SafetyProof,
+                                    "owner safety proof"));
+        PassManagerResult run_result;
+        std::unique_ptr<PassManager> storage;
+        PassManager* manager = run(policy, &run_result, &storage);
+        CHECK(run_result.ok);
+        if (!run_result.ok || run_result.action == nullptr) {
+            return;
+        }
+        const auto plan = published_plan(*manager, fn,
+                                         run_result.action->revision, 0, 1,
+                                         policy.revision);
+        CHECK(plan != nullptr);
+        if (plan == nullptr) {
+            return;
+        }
+        CHECK(plan->support_failure.has_value());
+        if (plan->support_failure.has_value()) {
+            CHECK(plan->support_failure->code == "gen.form_unsupported");
+            CHECK(plan->support_failure->form == "function_structure");
+            CHECK(plan->support_failure->reason.find("07/12") !=
+                  std::string::npos);
+            CHECK(plan->support_failure->reason.find("runtime") !=
+                  std::string::npos);
+        }
+        const std::vector<KnownGap> gaps = gaps_by_ea(*manager, fn + 3);
+        CHECK(gaps.size() == 1);
+        for (const KnownGap& gap : gaps) {
+            CHECK(gap.fallback == GapFallback::Unsupported);
+            CHECK(gap.product_behavior == ProductBehavior::Unsupported);
+            CHECK(gap.fallback != requested);
+            CHECK(gap.effect_proof.kind == EffectProofKind::UnsupportedProof);
+            CHECK(gap.effect_proof.detail.find("07/12") != std::string::npos);
+            CHECK(gap.effect_proof.detail.find("owner safety proof") !=
+                  std::string::npos);
+        }
+    }
+    // A snapshot whose revision does not match the non-default fallback
+    // policy is rejected (stale/inconsistent policy gate).
+    {
+        GenerationFallbackPolicy policy;
+        policy.id = PolicyId::M1aDefault;
+        policy.revision = 11;
+        policy.rules.push_back(rule(GapFallback::FailClosed,
+                                    EffectProofKind::FailClosed,
+                                    "owner fail-closed proof"));
+        PolicySnapshot snapshot = fallback_policy_snapshot(policy);
+        snapshot.revision = 0;
+        PipelineInputs inputs = base_inputs(machine, nullptr, m1b_terminal());
+        inputs.policy = std::make_shared<const PolicySnapshot>(snapshot);
+        auto manager = std::make_unique<PassManager>(std::move(inputs));
+        manager->add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager->add_pass(
+            std::make_unique<age::engine::codegen::P3PlanBindingPass>());
+        manager->add_pass(
+            std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
+        manager->add_pass(
+            std::make_unique<age::engine::codegen::P6HelperSelectionPass>());
+        const PassManagerResult run_result = manager->run();
+        CHECK(!run_result.ok);
+        CHECK(contains_diag(run_result.diagnostics,
+                            "p6.fallback_policy_invalid"));
+    }
 }
 
 void test_support_failure_h1_unclaimed() {
@@ -4096,6 +4302,7 @@ int main() {
     test_helper_matrix_and_nop_drop();
     test_branch_jump_direct();
     test_support_failure_h1_unclaimed();
+    test_fallback_policy_p6_and_stamp();
     test_support_failures_order_and_mapping();
     test_indirect_call_mapping();
     test_eh_segment_owner_mapping();

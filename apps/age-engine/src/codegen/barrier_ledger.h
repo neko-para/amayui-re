@@ -69,21 +69,8 @@ struct GapId {
     friend bool operator==(const GapId&, const GapId&) = default;
 };
 
-enum class EffectProofKind : u8 {
-    None = 0,
-    NoObservableEffect,
-    CoveredByOverwrite,
-    Unreachable,
-    FailClosed,
-    SafetyProof,
-    UnsupportedProof,
-};
-
-struct EffectProof {
-    EffectProofKind kind = EffectProofKind::None;
-    std::string detail;
-    friend bool operator==(const EffectProof&, const EffectProof&) = default;
-};
+// EffectProofKind/EffectProof are the neutral D15 values defined once in
+// generation_fallback.h (included via pass_types.h).
 
 enum class EvidenceKind : u8 {
     None = 0,
@@ -133,6 +120,9 @@ struct KnownGap {
     ProductBehavior product_behavior = ProductBehavior::FailClosed;
     std::vector<SourceRef> sources;
     EffectProof effect_proof;
+    // M3a-2a additive provenance: the policy that supplied the recorded
+    // fallback rule (None when no policy rule was involved).
+    PolicyId policy = PolicyId::None;
     friend bool operator==(const KnownGap&, const KnownGap&) = default;
 };
 
@@ -230,22 +220,10 @@ struct BarrierSummary {
     bool domain_complete = false;
 };
 
-enum class GenerationOutcome : u8 {
-    Generated,
-    GeneratedWithKnownGapFallback,
-    Failed,
-};
+// GenerationOutcome/KnownGapFallbackMarker/outcome_for_fallback/is_clean_success
+// are the neutral D15 values defined once in generation_fallback.h.
 
-struct KnownGapFallbackMarker {
-    GenerationOutcome outcome = GenerationOutcome::GeneratedWithKnownGapFallback;
-    std::vector<GapId> known_gap_ids;
-    ProductBehavior product_behavior = ProductBehavior::FailClosed;
-    GapFallback fallback = GapFallback::FailClosed;  // must equal product_behavior
-};
-
-// D15 pure policy functions (M1a data/policy layer only; not wired to product).
-GenerationOutcome outcome_for_fallback(GapFallback fallback);
-bool is_clean_success(GenerationOutcome outcome);
+// D15 pure policy function (M1a data/policy layer; P6 records KnownGaps).
 bool validate_known_gap_policy(const KnownGap& gap, std::string* reason);
 
 // Canonical value-key constructors (not traversal ordinals).

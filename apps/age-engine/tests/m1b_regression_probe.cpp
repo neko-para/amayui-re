@@ -116,7 +116,14 @@ using age::engine::threads::FrameSlotPurpose;
 using age::engine::codegen::FunctionAnalysis;
 using age::engine::codegen::FunctionLoweringBinding;
 using age::engine::codegen::FunctionLoweringBindingConfig;
+using age::engine::codegen::EffectProof;
+using age::engine::codegen::EffectProofKind;
+using age::engine::codegen::GapFallback;
+using age::engine::codegen::GapReason;
 using age::engine::codegen::GenerateInputs;
+using age::engine::codegen::GenerationFallbackPolicy;
+using age::engine::codegen::GenerationFallbackRule;
+using age::engine::codegen::GenerationOutcome;
 using age::engine::codegen::GenerationValidationInputs;
 using age::engine::codegen::Gpr32;
 using age::engine::codegen::HelperCatalog;
@@ -149,6 +156,7 @@ using age::engine::codegen::PlanView;
 using age::engine::codegen::P7TerminalSet;
 using age::engine::codegen::PolicyId;
 using age::engine::codegen::PolicySnapshot;
+using age::engine::codegen::Revision;
 using age::engine::codegen::Scope;
 using age::engine::codegen::UnitId;
 using age::engine::codegen::UnitKind;
@@ -2547,6 +2555,112 @@ void test_old_map_emit_error_table() {
     }
 }
 
+// M3a-2a: product-level clean/fallback behavior with an explicit D15 policy.
+// Old product output/first failure is unchanged; a clean success is Generated
+// with no marker, and explicit Abort/Trap rules fail explicitly (no
+// termination output, no GeneratedWithKnownGapFallback, no marker).
+void test_m3a2a_fallback_policy_product() {
+    const auto make_policy = [](GapFallback fallback,
+                                EffectProofKind proof_kind,
+                                const char* proof_detail, Revision revision) {
+        GenerationFallbackPolicy policy;
+        policy.id = PolicyId::M1aDefault;
+        policy.revision = revision;
+        GenerationFallbackRule rule;
+        rule.reason = GapReason::ActionLoweringNotImplemented;
+        rule.owner = Owner::Module03;
+        rule.target_slice = "M5/current-support";
+        rule.policy = PolicyId::M1aDefault;
+        rule.fallback = fallback;
+        rule.proof = EffectProof{proof_kind, proof_detail};
+        policy.rules.push_back(rule);
+        return policy;
+    };
+    // Clean function: explicit Abort rule is never activated (no matching
+    // KnownGap), so the product is still clean Generated with no marker.
+    {
+        const guest_ea ea = 0x7250A000u;
+        const Bytes code = {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00,
+                            0x00, 0x5D, 0xC3};
+        FunctionAnalysis analysis;
+        if (analyze_whole(code, ea, &analysis)) {
+            const AbiFacts facts =
+                age::engine::codegen::abi_facts_from_analysis(analysis);
+            FunctionTable table;
+            CHECK(insert_entry(table, ea, code.size(),
+                               make_abi_offsets({}, facts.exit_writes,
+                                                CleanupOwner::Caller, 0)));
+            const FunctionEntry* entry = table.find_by_ea(ea);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                GenerateInputs inputs;
+                inputs.fallback_policy = make_policy(
+                    GapFallback::Abort, EffectProofKind::SafetyProof,
+                    "owner safety proof", 3);
+                LeafCodegenResult out = make_sentinel_result();
+                Diagnostic diag = make_sentinel_diagnostic();
+                CHECK(age::engine::codegen::generate_function(
+                    *entry, analysis, inputs, &out, &diag));
+                CHECK(out.symbol ==
+                      age::engine::codegen::generated_function_symbol(*entry));
+                CHECK(out.outcome == GenerationOutcome::Generated);
+                CHECK(!out.known_gap_fallback.has_value());
+                CHECK(diagnostic_is_sentinel(diag));
+            }
+        }
+    }
+    // Support failure with an explicit Abort/Trap rule: the product still fails
+    // with the old support-gate code/form, the reason states the 07/12
+    // runtime is not ready, and *out stays the untouched sentinel.
+    for (const GapFallback requested :
+         {GapFallback::FailClosed, GapFallback::Unsupported, GapFallback::Abort,
+          GapFallback::Trap}) {
+        const guest_ea ea = 0x7250B000u;
+        const Bytes code = {0x55, 0x8B, 0xEC, 0x50, 0xB8, 0x01, 0x00,
+                            0x00, 0x00, 0x83, 0xC4, 0x04, 0x5D, 0xC3};
+        FunctionAnalysis analysis;
+        if (!analyze_whole(code, ea, &analysis)) {
+            continue;
+        }
+        const AbiFacts facts =
+            age::engine::codegen::abi_facts_from_analysis(analysis);
+        FunctionTable table;
+        CHECK(insert_entry(table, ea, code.size(),
+                           make_reg_param_abi(Reg::EAX, facts.exit_writes,
+                                              CleanupOwner::Caller, 0)));
+        const FunctionEntry* entry = table.find_by_ea(ea);
+        CHECK(entry != nullptr);
+        if (entry == nullptr) {
+            continue;
+        }
+        const EffectProofKind proof_kind =
+            requested == GapFallback::FailClosed
+                ? EffectProofKind::FailClosed
+                : (requested == GapFallback::Unsupported
+                       ? EffectProofKind::UnsupportedProof
+                       : EffectProofKind::SafetyProof);
+        GenerateInputs inputs;
+        inputs.fallback_policy = make_policy(
+            requested, proof_kind, "owner policy proof", 7);
+        LeafCodegenResult out = make_sentinel_result();
+        Diagnostic diag = make_sentinel_diagnostic();
+        const bool ok = age::engine::codegen::generate_function(
+            *entry, analysis, inputs, &out, &diag);
+        CHECK(!ok);
+        CHECK(result_is_sentinel(out));
+        CHECK(diag.code == "gen.form_unsupported");
+        CHECK(diag.form == std::optional<std::string>("function_structure"));
+        CHECK(diag.mnemonic == std::optional<std::string>("push"));
+        if (requested == GapFallback::Abort ||
+            requested == GapFallback::Trap) {
+            CHECK(diag.reason.find("07/12") != std::string::npos);
+            CHECK(diag.reason.find("runtime") != std::string::npos);
+        } else {
+            CHECK(diag.reason.find("07/12") == std::string::npos);
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2555,6 +2669,7 @@ int main() {
     test_p5_sequence_and_gate();
     test_p7_only_gate_harness();
     test_old_map_emit_error_table();
+    test_m3a2a_fallback_policy_product();
     if (g_failures != 0) {
         std::fprintf(stderr, "m1b_regression_probe: %d/%d checks failed\n",
                      g_failures, g_checks);

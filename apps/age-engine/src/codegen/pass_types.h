@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "age/contracts/types.h"
+#include "codegen/generation_fallback.h"
 #include "codegen/ir.h"
 
 namespace age::engine::codegen {
@@ -123,10 +124,61 @@ struct InputDependency {
 
 enum class PolicyId : u16 { None = 0, M1aDefault = 1 };
 
+enum class GapReason : u16 {
+    EhConsumeNotImplemented,
+    ActionLoweringNotImplemented,
+    CallResolutionNotImplemented,
+    FrontendInventoryNotImplemented,
+    UnknownTargetPolicyPending,
+    Other,
+    FrontendHandlerNotImplemented,
+};
+
+// M3a-2a D15 fallback policy value (design-03-m3-coverage §3.5). The empty/
+// default policy is FailClosed. A rule matches by the fixed key
+// (reason, owner, target_slice, policy_id); there is no wildcard/default
+// Abort/Trap rule. Abort/Trap remain type/policy contract values only: M3a-2a
+// never activates them and never emits termination output.
+struct GenerationFallbackRule {
+    GapReason reason = GapReason::Other;
+    Owner owner = Owner::Unknown;
+    std::string target_slice;
+    PolicyId policy = PolicyId::None;
+    GapFallback fallback = GapFallback::FailClosed;
+    EffectProof proof;  // supplied by owner/policy, never invented by P6
+    friend bool operator==(const GenerationFallbackRule&,
+                           const GenerationFallbackRule&) = default;
+};
+
+struct GenerationFallbackPolicy {
+    PolicyId id = PolicyId::None;
+    Revision revision = 0;
+    std::vector<GenerationFallbackRule> rules;
+    friend bool operator==(const GenerationFallbackPolicy&,
+                           const GenerationFallbackPolicy&) = default;
+};
+
+bool is_default_generation_fallback_policy(
+    const GenerationFallbackPolicy& policy);
+bool validate_generation_fallback_policy(const GenerationFallbackPolicy& policy,
+                                         std::string* reason);
+const GenerationFallbackRule* match_generation_fallback_rule(
+    const GenerationFallbackPolicy& policy, GapReason reason, Owner owner,
+    const std::string& target_slice, PolicyId policy_id);
+// M3a-2a product behavior for a requested fallback: FailClosed/Unsupported are
+// explicit failure; Abort/Trap are not activated and fail as Unsupported.
+GapFallback effective_generation_fallback(GapFallback requested);
+
 struct PolicySnapshot {
     PolicyId id = PolicyId::M1aDefault;
     Revision revision = 0;
     FlagsMask tracked_flags = kFlagCf | kFlagZf | kFlagSf | kFlagOf;
+    // M3a-2a additive read-only D15 fallback policy. P6 matches/records rules;
+    // P7 keeps its existing Policy read/stamp and never reads these rules.
+    // A non-default fallback policy carries a non-zero revision which the
+    // caller folds into `revision` so the existing Policy dependency (and the
+    // P6 plan stamp) changes.
+    GenerationFallbackPolicy fallback_policy;
     friend bool operator==(const PolicySnapshot&, const PolicySnapshot&) = default;
 };
 
@@ -275,19 +327,6 @@ enum class DropReason : u16 {
 };
 
 enum class DropLifetime : u8 { Permanent, Temporary };
-
-enum class GapReason : u16 {
-    EhConsumeNotImplemented,
-    ActionLoweringNotImplemented,
-    CallResolutionNotImplemented,
-    FrontendInventoryNotImplemented,
-    UnknownTargetPolicyPending,
-    Other,
-    FrontendHandlerNotImplemented,
-};
-
-enum class GapFallback : u8 { FailClosed, Abort, Trap, Unsupported };
-using ProductBehavior = GapFallback;
 
 enum class UnaccountedReason : u16 {
     None,
