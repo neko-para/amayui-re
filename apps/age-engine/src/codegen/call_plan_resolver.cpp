@@ -1,5 +1,6 @@
-// Module 03 R3 S1: unique FunctionTable / target-ABI call-plan resolver. See
-// the header comment for the boundary and failure semantics.
+// Module 03 R3 S1: unique FunctionTable / target-ABI call-plan resolver. Direct
+// T1 import thunks may additionally resolve through the supplied import table.
+// See the header comment for the boundary and failure semantics.
 #include "codegen/call_plan_resolver.h"
 
 #include <cstddef>
@@ -10,6 +11,7 @@
 
 #include "abi/abi_lowering.h"
 #include "codegen/emit_util.h"
+#include "codegen/import_thunks.h"
 #include "codegen/function_identity.h"
 
 namespace age::engine::codegen {
@@ -442,9 +444,43 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
         }
 
         // Exact per-entry target lookup (no nearest/enclosing lookup). The
-        // target ABI is read strictly from target->abi.
+        // target ABI is read strictly from target->abi. A direct import-thunk
+        // target (jmp [IAT]) has no guest ABI; when the exact entry is absent
+        // or not callable, the optional T1 import table supplies its host
+        // target.
         const FunctionEntry* target =
             inputs.functions.find_by_ea(site.target_ea);
+        const ImportThunkTarget* import = nullptr;
+        if ((target == nullptr || !target->callable) &&
+            inputs.imports != nullptr) {
+            import = inputs.imports->find(site.target_ea);
+        }
+        if (import != nullptr) {
+            // WORKAROUND: 02/10 import binding/shim ABI catalog is not
+            // implemented yet; derive the T1 stack argument order and caller
+            // cleanup from the observed direct call site. The host target is
+            // base-first and returns U32/EAX; ECX/EDX are clobbered by the
+            // existing call fact.
+            if (site.has_cleanup &&
+                site.cleanup_bytes != site.args.size() * 4u) {
+                CallResolutionError value = make_error(
+                    CallResolutionError::Kind::CleanupMismatch, call_ea,
+                    site.target_ea,
+                    "import thunk call site cleanup bytes do not match the "
+                    "observed push count",
+                    site.has_cleanup ? std::string("add")
+                                     : std::string("call"));
+                value.cleanup_ea = site.cleanup_ea;
+                value.has_cleanup = site.has_cleanup;
+                return fail_with(std::move(value));
+            }
+            CallEmitPlan plan;
+            plan.call_ea = site.ea;
+            plan.host_symbol = import->host_symbol;
+            plan.args = site_args;
+            plans.push_back(std::move(plan));
+            continue;
+        }
         if (target == nullptr) {
             return fail_with(make_error(
                 CallResolutionError::Kind::TargetUnresolved, call_ea,

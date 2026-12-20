@@ -20,12 +20,17 @@
 #include "age/contracts/module.h"
 #include "codegen/abi_facts.h"
 #include "codegen/call_plan_resolver.h"
+#include "codegen/function_codegen.h"
 #include "codegen/function_identity.h"
+#include "codegen/import_thunks.h"
 #include "codegen/result.h"
 #include "codegen/validator.h"
+#include "loader/pe_image.h"
 #include "unified_generator_fixture.h"
 
 namespace {
+
+namespace loader = age::engine::loader;
 
 using age::engine::Diagnostic;
 using age::engine::guest_ea;
@@ -1434,6 +1439,80 @@ int main() {
                                          &generic_error));
                 CHECK(generic_plans.size() == 1);
                 CHECK(generic_error.kind == CallResolutionError::Kind::None);
+            }
+        }
+    }
+
+    // --- Import thunk resolution: direct target absent from FunctionTable ----
+    {
+        using namespace age::engine::codegen;
+        loader::PeImage image;
+        image.image_base = 0x400000u;
+        loader::PeSection section;
+        section.name = ".text";
+        section.va = 0x1000u;
+        section.vsize = 0x20u;
+        section.raw_offset = 0u;
+        section.raw_size = 0x20u;
+        section.characteristics = 0x20000000u;
+        image.sections.push_back(section);
+        image.bytes.assign(0x20u, 0xCCu);
+        constexpr guest_ea kImportSlot = 0x405000u;
+        image.bytes[0] = 0xFFu;
+        image.bytes[1] = 0x25u;
+        image.bytes[2] = static_cast<u8>(kImportSlot & 0xFFu);
+        image.bytes[3] = static_cast<u8>((kImportSlot >> 8) & 0xFFu);
+        image.bytes[4] = static_cast<u8>((kImportSlot >> 16) & 0xFFu);
+        image.bytes[5] = static_cast<u8>((kImportSlot >> 24) & 0xFFu);
+        loader::ImportSlot slot;
+        slot.slot_ea = kImportSlot;
+        image.imports.push_back(slot);
+        ImportThunkTable thunks;
+        std::string error;
+        CHECK(build_import_thunk_table(image, &thunks, &error));
+        CHECK(thunks.targets.size() == 1);
+        if (thunks.targets.size() == 1) {
+            CHECK(thunks.targets[0].thunk_ea == 0x401000u);
+            CHECK(thunks.targets[0].slot_ea == kImportSlot);
+            CHECK(thunks.targets[0].host_symbol ==
+                  "age::engine::generated::lift_import_00405000");
+        }
+        const Bytes body = make_caller_bytes(0x70001000u, 0x401000u, true);
+        FunctionTable table;
+        CHECK(insert_entry(table, 0x70001000u, body.size(), caller_abi));
+        const FunctionEntry* entry = table.find_by_ea(0x70001000u);
+        CHECK(entry != nullptr);
+        if (entry != nullptr) {
+            FunctionAnalysis analysis;
+            Diagnostic analysis_diag;
+            CHECK(analyze_function(bytes_span(body), 0x70001000u, &analysis,
+                                   &analysis_diag));
+            CallResolutionInputs input{*entry, analysis, table, &thunks};
+            std::vector<CallEmitPlan> plans;
+            CallResolutionError resolution_error;
+            CHECK(resolve_call_plans(input, &plans, &resolution_error));
+            CHECK(plans.size() == 1);
+            if (plans.size() == 1) {
+                CHECK(plans[0].host_symbol ==
+                      "age::engine::generated::lift_import_00405000");
+                CHECK(plans[0].args.size() == 2);
+                if (plans[0].args.size() == 2) {
+                    CHECK(plans[0].args[0].kind ==
+                          CallArgSource::Kind::Gpr);
+                    CHECK(plans[0].args[0].gpr == Gpr32::Eax);
+                    CHECK(plans[0].args[1].kind ==
+                          CallArgSource::Kind::Gpr);
+                    CHECK(plans[0].args[1].gpr == Gpr32::Ecx);
+                }
+                GenerateInputs generate_inputs;
+                generate_inputs.calls = std::span<const CallEmitPlan>(
+                    plans.data(), plans.size());
+                LeafCodegenResult leaf;
+                Diagnostic gen_diag;
+                CHECK(generate_function(*entry, analysis, generate_inputs,
+                                        &leaf, &gen_diag));
+                CHECK(leaf.definition.find("lift_import_00405000") !=
+                      std::string::npos);
             }
         }
     }

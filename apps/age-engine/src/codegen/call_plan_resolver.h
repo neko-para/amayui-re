@@ -1,9 +1,11 @@
 // Module 03 R3 S1: unique FunctionTable / target-ABI call-plan resolver.
 //
 // This is the only component that reads FunctionTable::find_by_ea and target
-// GuestAbi for call emission. It iterates ONLY analysis.facts.call_sites (the
-// canonical call input), reads no guest bytes, does not re-decode/re-analyze,
-// and constructs no emitter/AST. Target ABI identity/lowering/shape/layout/
+// GuestAbi for call emission. It may additionally consume a caller-supplied T1
+// ImportThunkTable for a direct call target with no usable FunctionTable entry.
+// It iterates ONLY analysis.facts.call_sites (the canonical call input), reads
+// no guest bytes, does not re-decode/re-analyze, and constructs no emitter/AST.
+// Target ABI identity/lowering/shape/layout/
 // params/cleanup, exact {EAX} return regs and target writes are always
 // validated. Target writes must contain EAX and may only add ECX/EDX; the
 // caller treats ECX/EDX as clobbered after the call. F2a target shapes are
@@ -29,10 +31,15 @@
 
 namespace age::engine::codegen {
 
+struct ImportThunkTable;
+
 struct CallResolutionInputs {
     const abi::FunctionEntry& entry;
     const FunctionAnalysis& analysis;
     const abi::FunctionTable& functions;
+    // Optional T1 import-thunk targets. Used only when a direct call target has
+    // no usable FunctionTable entry.
+    const ImportThunkTable* imports = nullptr;
 };
 
 bool resolve_call_plans(const CallResolutionInputs& inputs,

@@ -122,11 +122,25 @@ out::ExprPtr of_mask_expr(out::ExprPtr x1, out::ExprPtr y, out::ExprPtr x2,
 }
 
 bool is_fully_qualified_call_symbol(const std::string& symbol) {
-    const std::string prefix = "age::engine::generated::lift_fn_";
-    if (symbol.compare(0, prefix.size(), prefix) != 0) {
+    const std::string fn_prefix = "age::engine::generated::lift_fn_";
+    const std::string import_prefix =
+        "age::engine::generated::lift_import_";
+    if (symbol.compare(0, import_prefix.size(), import_prefix) == 0) {
+        const std::string ea = symbol.substr(import_prefix.size());
+        if (ea.size() != 8) {
+            return false;
+        }
+        for (char c : ea) {
+            if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+                return false;
+            }
+        }
+        return true;
+    }
+    if (symbol.compare(0, fn_prefix.size(), fn_prefix) != 0) {
         return false;
     }
-    const std::string rest = symbol.substr(prefix.size());
+    const std::string rest = symbol.substr(fn_prefix.size());
     const std::size_t separator = rest.find('_');
     if (separator == std::string::npos || separator == 0) {
         return false;

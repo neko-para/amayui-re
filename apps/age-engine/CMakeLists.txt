@@ -167,6 +167,7 @@ add_library(age_engine_gen STATIC
     # moved verbatim to neutral flags_plan.{h,cpp}; the old CfgEmitter and its
     # header are deleted.
     src/codegen/flags_plan.cpp
+    src/codegen/import_thunks.cpp
     src/codegen/action_ir.cpp
     src/codegen/action_extract.cpp
     src/codegen/action_analysis.cpp
