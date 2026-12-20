@@ -322,9 +322,21 @@ struct PipelineState {
 
 struct PassExecution {
     PassId pass;
+    // M3a-1 additive: function identity of the pass run (0 when unknown). Used
+    // by the test-only sidecar to attribute empty-domain/owner-batch failures
+    // to their root without changing any product value.
+    guest_ea function_ea = 0;
     bool committed = false;
     PassReport report;
     std::vector<PassDiagnostic> validation_diagnostics;
+    // M3a-1 (H5): manager-declared input domain and the uncommitted failure
+    // observation. The manager enumerates the domain from the pass-input
+    // snapshot before the pass runs; a failed pass keeps its declared domain
+    // and marks every declared item uncommitted (missing items as
+    // Unaccounted(PassFailed) with the manifest/owner, never Unknown). Failure
+    // reports still never write ledger dispositions.
+    std::optional<InputDomain> declared_domain;
+    std::vector<CoverageItem> uncommitted_items;
 };
 
 struct PassManagerResult {

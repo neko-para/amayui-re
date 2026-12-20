@@ -1117,7 +1117,7 @@ void test_h4_snapshot_negative() {
             if (item.disposition == CoverageDisposition::Unaccounted) {
                 ++unaccounted;
                 CHECK(item.reason ==
-                      age::engine::codegen::UnaccountedReason::PlanMissing);
+                      age::engine::codegen::UnaccountedReason::PassFailed);
             }
         }
         CHECK(unaccounted == 3);
@@ -1364,13 +1364,15 @@ void test_b3_b6_b7_not_applicable_status() {
         BarrierId::B3_PrimitiveToComposite, "no P2/Composite pass in M1b",
         &diagnostics));
     CHECK(ledger.mark_barrier_not_applicable(
-        BarrierId::B6_OutputToText, "P7/P8 has no per-node text drop path",
-        &diagnostics));
-    CHECK(ledger.mark_barrier_not_applicable(
         BarrierId::B7_ModuleData, "product ModuleProgram is empty",
         &diagnostics));
+    // M3a-1 (M1/M15): B6 is no longer an unconditional NotApplicable barrier;
+    // it has an implemented writer/domain and cannot be marked NotApplicable.
+    CHECK(!ledger.mark_barrier_not_applicable(
+        BarrierId::B6_OutputToText, "P7/P8 has no per-node text drop path",
+        &diagnostics));
     for (const BarrierId barrier :
-         {BarrierId::B3_PrimitiveToComposite, BarrierId::B6_OutputToText,
+         {BarrierId::B3_PrimitiveToComposite,
           BarrierId::B7_ModuleData}) {
         const BarrierSummary summary = ledger.summary(barrier);
         CHECK(summary.status == BarrierStatus::NotApplicable);
@@ -1384,6 +1386,8 @@ void test_b3_b6_b7_not_applicable_status() {
     }
     // Unmarked barriers stay NotReached (never silently NotApplicable).
     CHECK(ledger.summary(BarrierId::B5_ActionToOutput).status ==
+          BarrierStatus::NotReached);
+    CHECK(ledger.summary(BarrierId::B6_OutputToText).status ==
           BarrierStatus::NotReached);
     // Empty reason / duplicate / used barrier fail.
     CHECK(!ledger.mark_barrier_not_applicable(BarrierId::B2_MachineToAction,

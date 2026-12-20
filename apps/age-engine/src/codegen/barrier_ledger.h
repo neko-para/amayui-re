@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "codegen/action_ir.h"
+#include "codegen/out_trace.h"
 #include "codegen/pass_types.h"
 
 namespace age::engine::codegen {
@@ -33,6 +34,8 @@ struct ItemKey {
     guest_ea function_ea = 0;
     guest_ea source_ea = 0;
     u64 ordinal = 0;  // only when necessary; B2 uses (function_ea, source_ea)
+    // M3a-1 additive: B6 canonical OutNodePath; empty for every other barrier.
+    OutNodePath path;
     friend auto operator<=>(const ItemKey&, const ItemKey&) = default;
     friend bool operator==(const ItemKey&, const ItemKey&) = default;
 };
@@ -133,6 +136,33 @@ struct KnownGap {
     friend bool operator==(const KnownGap&, const KnownGap&) = default;
 };
 
+// M3a-1 additive: non-Action coverage outputs (B0/B1/B6/B7). Action barriers
+// (B2/B4/B5) keep using CoverageItem::outputs + the Action snapshot; for every
+// Transformed item exactly one of outputs / output_refs is the canonical form.
+enum class CoverageOutputKind : u8 {
+    ActionNode,
+    MachineCandidate,
+    MachineIrMember,
+    FunctionObligation,
+    FunctionSlice,
+    OutNode,
+    TextRange,
+    DataObject,
+    OutputRoot,
+};
+
+struct CoverageOutputRef {
+    CoverageOutputKind kind = CoverageOutputKind::OutNode;
+    action::NodeId action_node;
+    ItemId item;
+    OutNodePath out_node_path;
+    std::optional<OutputTextRange> text_range;
+    DataId data;
+    SourceRef source;
+    friend bool operator==(const CoverageOutputRef&,
+                           const CoverageOutputRef&) = default;
+};
+
 struct CoverageItem {
     BarrierId barrier = BarrierId::None;
     ItemId item;
@@ -141,6 +171,7 @@ struct CoverageItem {
     CoverageDisposition disposition = CoverageDisposition::Unaccounted;
     PassId disposer;  // Unaccounted must be empty (passes may not self-report)
     std::vector<action::NodeId> outputs;
+    std::vector<CoverageOutputRef> output_refs;  // M3a-1 non-Action outputs
     std::optional<DropDecision> drop;
     std::optional<KnownGap> known_gap;
     std::optional<BarrierId> forward_to;
@@ -163,7 +194,11 @@ struct CoverageLedgerEntry {
     CoverageDisposition disposition = CoverageDisposition::Unaccounted;
     PassId disposer;
     std::vector<action::NodeId> outputs;
+    std::vector<CoverageOutputRef> output_refs;  // M3a-1 additive
     std::optional<DropId> drop;
+    // M3a-1 additive: the full canonical DropDecision so the sidecar can
+    // serialize reason/lifetime/owner/sources/evidence/effect_proof/policy.
+    std::optional<DropDecision> drop_decision;
     // Retained for LedgerQuery::drop_lifetime/summary (the DropId key does not
     // carry the lifetime).
     std::optional<DropLifetime> drop_lifetime;
@@ -190,6 +225,9 @@ struct BarrierSummary {
     std::size_t unaccounted = 0;
     std::size_t covered = 0;   // transformed + preserved + explicit_drops
     std::size_t accounted = 0; // covered + known_gaps; Unaccounted excluded
+    // M3a-1 descriptive only (never a gate): true only for a Full barrier whose
+    // declared domain is fully committed with no uncommitted observation.
+    bool domain_complete = false;
 };
 
 enum class GenerationOutcome : u8 {
@@ -213,6 +251,76 @@ bool validate_known_gap_policy(const KnownGap& gap, std::string* reason);
 // Canonical value-key constructors (not traversal ordinals).
 GapId make_gap_id(const GapKey& key);
 DropId make_drop_id(const DropKey& key);
+
+// ---------------------------------------------------------------------------
+// M3a-1 canonical barrier registry (design-03-m3-coverage §3.2, M15).
+// The single BarrierSpec table is the only whitelist source for barrier
+// mode/domain validity, root/inventory/output batch eligibility, manager
+// Unaccounted eligibility and NotApplicable status. Ledger/observer/sidecar
+// code must derive these rules from this table rather than keeping a second
+// hard-coded barrier list.
+// ---------------------------------------------------------------------------
+struct BarrierSpec {
+    BarrierId id = BarrierId::None;
+    const char* name = "";
+    Scope scope = Scope::Function;
+    std::vector<PassId> pass_group;
+    std::vector<std::string> observers;
+    InputDomainId domain = InputDomainId::None;
+    // Additional domains for one barrier (B4 has two mutually exclusive
+    // domains); empty for every other barrier.
+    std::vector<InputDomainId> extra_domains;
+    const char* input_domain_rule = "";
+    std::vector<BarrierDomainMode> allowed_modes;
+    bool supports_root_batch = false;
+    bool supports_inventory_batch = false;
+    bool supports_output_batch = false;
+    bool supports_manager_unaccounted = false;
+    bool supports_not_applicable = false;
+    // True only for the Action barriers (B2/B4/B5): Transformed outputs are
+    // Action NodeIds checked against the Action snapshot. Non-Action barriers
+    // use CoverageItem::output_refs and never the Action snapshot.
+    bool uses_action_outputs = false;
+    // Deterministic default machine-visible reason for NotApplicable barriers.
+    const char* default_not_applicable_reason = "";
+    // Default owner for manager/owner-computed dispositions when a manifest or
+    // owner batch does not provide one (never Unknown).
+    Owner default_owner = Owner::Module03;
+    std::vector<DropReason> allowed_drops;
+    std::vector<GapReason> allowed_gaps;
+    std::vector<action::ActionKind> legal_terminal;
+};
+
+std::span<const BarrierSpec> barrier_specs();
+const BarrierSpec* find_barrier_spec(BarrierId barrier);
+BarrierId barrier_for_input_domain(InputDomainId domain);
+bool barrier_mode_allowed(const BarrierSpec& spec, BarrierDomainMode mode);
+bool barrier_spec_has_mode(BarrierId barrier, InputDomainId domain,
+                           BarrierDomainMode mode);
+
+// Canonical enum-name text used by the canonical item/gap ids and sidecar
+// (stable English names, never numeric enum order).
+const char* barrier_name(BarrierId barrier);
+const char* barrier_scope_name(Scope scope);
+const char* barrier_status_name(BarrierStatus status);
+const char* barrier_domain_mode_name(BarrierDomainMode mode);
+const char* item_kind_name(ItemKind kind);
+const char* gap_reason_name(GapReason reason);
+const char* unaccounted_reason_name(UnaccountedReason reason);
+const char* drop_reason_name(DropReason reason);
+const char* drop_lifetime_name(DropLifetime lifetime);
+const char* coverage_disposition_name(CoverageDisposition disposition);
+const char* coverage_output_kind_name(CoverageOutputKind kind);
+const char* owner_name(Owner owner);
+const char* gap_fallback_name(GapFallback fallback);
+
+// L-r2-3 canonical text GapId/item key. Fixed field names, fixed order, enum
+// names, fixed 16-digit lowercase hex EAs and length-prefixed raw UTF-8 text
+// make the encoding injective and stably sortable. The marker, sidecar and
+// items must all use this one encoder.
+std::string gap_id_text(const GapId& id);
+std::string item_id_text(const ItemId& item);
+std::string drop_id_text(const DropId& id);
 
 struct InputDomain {
     BarrierId barrier = BarrierId::None;
@@ -258,6 +366,43 @@ struct RootDiagnosticBatch {
 RootDiagnosticBatch make_frontend_inventory_batch(
     std::span<const RootFrontendObservation> observations);
 
+// M3a-1 additive B0 root owner batch (design-03-m3-coverage §3.4/M3): every
+// selected closure root is a FunctionCandidate item with a root-level KnownGap
+// (recorder F0, owner 03, target M3b, FailClosed). B0 has its own canonical
+// kind/validation; it never reuses the B1 FunctionRoot check.
+struct RootCandidateBatch {
+    BarrierId barrier = BarrierId::B0_InstructionToFunction;
+    InputDomainId domain_id = InputDomainId::B0_FunctionCandidates;
+    BarrierDomainMode mode = BarrierDomainMode::RootDiagnosticOnly;
+    std::vector<guest_ea> roots;
+    std::vector<KnownGap> gaps;
+};
+RootCandidateBatch make_frontend_candidate_batch(
+    std::span<const guest_ea> roots);
+
+// M3a-1 additive B6 output-to-text owner batch. Only the unique writer's
+// successful observed run commits: declared OutNode items + Transformed items
+// whose output_refs are canonical TextRanges. Writer failure is observed as
+// uncommitted items and never committed to the ledger.
+struct OutputToTextBatch {
+    BarrierId barrier = BarrierId::B6_OutputToText;
+    InputDomainId domain_id = InputDomainId::B6_OutNodes;
+    BarrierDomainMode mode = BarrierDomainMode::Full;
+    guest_ea function_ea = 0;
+    std::vector<ItemId> declared_items;
+    std::vector<CoverageItem> transformed_items;
+    PassId recorder = kStageP8OutWriter;
+    Owner owner = Owner::Module03;
+};
+ItemId make_out_node_item(guest_ea function_ea, const OutNodePath& path);
+// Build the same declared B6 domain items from writer trace paths.
+std::vector<ItemId> out_node_items_from_paths(
+    guest_ea function_ea, std::span<const OutNodePath> paths);
+// Observed writer failure: every declared node is an uncommitted
+// Unaccounted(OutputWriterFailed, owner 03) item, no TextRange/drop/gap.
+std::vector<CoverageItem> make_output_writer_failed_items(
+    guest_ea function_ea, std::span<const OutNodePath> declared_paths);
+
 // B2 declared machine-instruction domain for one analyzed function, in
 // CFG-block -> instruction order.
 std::vector<ItemId> enumerate_b2_machine_domain(
@@ -297,9 +442,10 @@ public:
                                  std::vector<PassDiagnostic>* diagnostics);
 
     // Manager/owner-only explicit Unaccounted append (never exposed to passes).
+    // M3a-1 (M5): owner is required and must not be Unknown.
     bool append_manager_unaccounted(BarrierId barrier,
                                     const std::vector<ItemId>& items,
-                                    UnaccountedReason reason,
+                                    UnaccountedReason reason, Owner owner,
                                     std::vector<PassDiagnostic>* diagnostics);
 
     // M1b additive machine-visible barrier status: mark a barrier with no
@@ -315,11 +461,21 @@ public:
     // M1a-2 root owner API: atomic B1 root-diagnostic domain + KnownGap commit.
     bool commit_root_diagnostic_batch(const RootDiagnosticBatch& batch,
                                       std::vector<PassDiagnostic>* diagnostics);
+    // M3a-1 additive B0 root candidate owner batch (its own canonical kind).
+    bool commit_root_candidate_batch(const RootCandidateBatch& batch,
+                                     std::vector<PassDiagnostic>* diagnostics);
+    // M3a-1 additive B6 output-to-text owner batch (successful writer only).
+    bool commit_output_to_text_batch(const OutputToTextBatch& batch,
+                                     std::vector<PassDiagnostic>* diagnostics);
 
     std::vector<CoverageLedgerEntry> query(const LedgerQuery& query) const;
     std::vector<KnownGap> known_gaps(const LedgerQuery& query = {}) const;
     const std::vector<CoverageLedgerEntry>& entries(BarrierId barrier) const;
     BarrierSummary summary(BarrierId barrier) const;
+    // M3a-1 additive read-only snapshots (registry order / canonical order).
+    std::vector<BarrierSummary> all_summaries() const;
+    std::vector<CoverageLedgerEntry> all_entries() const;
+    std::vector<InputDomain> domains() const;
 
 private:
     std::map<BarrierId, std::vector<CoverageLedgerEntry>> entries_;

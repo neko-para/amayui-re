@@ -505,10 +505,12 @@ void test_b2_observation() {
     CHECK(ledger.entries(BarrierId::B5_ActionToOutput).empty());
     CHECK(ledger.known_gaps().empty());
     // M1b additive machine-visible status from the observer pipeline driver:
-    // B3/B6/B7 are NotApplicable/NotEnumerated with a reason, never a zero-
-    // valued Full/covered summary; B5 remains NotReached (no B5 pass yet).
+    // B3/B7 are NotApplicable/NotEnumerated with a reason, never a zero-valued
+    // Full/covered summary; M3a-1 removes the unconditional B6 NotApplicable
+    // (B6 is observed from the unique writer), so an unmarked B6 stays
+    // NotReached; B5 remains NotReached (no B5 pass yet).
     for (const BarrierId barrier :
-         {BarrierId::B3_PrimitiveToComposite, BarrierId::B6_OutputToText,
+         {BarrierId::B3_PrimitiveToComposite,
           BarrierId::B7_ModuleData}) {
         const BarrierSummary summary = ledger.summary(barrier);
         CHECK(summary.status == BarrierStatus::NotApplicable);
@@ -518,6 +520,8 @@ void test_b2_observation() {
         CHECK(summary.not_applicable_reason.has_value());
         CHECK(ledger.entries(barrier).empty());
     }
+    CHECK(ledger.summary(BarrierId::B6_OutputToText).status ==
+          BarrierStatus::NotReached);
     CHECK(ledger.summary(BarrierId::B5_ActionToOutput).status ==
           BarrierStatus::NotReached);
     LedgerQuery query;
@@ -1005,7 +1009,8 @@ void test_append_validation() {
         // item1 is not in the declared domain => Unaccounted append fails.
         CHECK(!mixed.append_manager_unaccounted(
             BarrierId::B2_MachineToAction, {item1()},
-            UnaccountedReason::NoRuleForMachineForm, &diagnostics));
+            UnaccountedReason::NoRuleForMachineForm, Owner::Module03,
+            &diagnostics));
         // Extend the declared domain with item1 (no entries yet) and append it
         // as manager Unaccounted. declare_domain merges the same domain id with
         // new disjoint items.
@@ -1017,7 +1022,8 @@ void test_append_validation() {
         CHECK(mixed.declare_domain(rest, &diagnostics));
         CHECK(mixed.append_manager_unaccounted(
             BarrierId::B2_MachineToAction, {item1()},
-            UnaccountedReason::NoRuleForMachineForm, &diagnostics));
+            UnaccountedReason::NoRuleForMachineForm, Owner::Module03,
+            &diagnostics));
         const BarrierSummary summary =
             mixed.summary(BarrierId::B2_MachineToAction);
         CHECK(summary.transformed == 1);
@@ -1036,10 +1042,15 @@ void test_append_validation() {
         // Duplicate Unaccounted append fails.
         CHECK(!mixed.append_manager_unaccounted(
             BarrierId::B2_MachineToAction, {item1()},
-            UnaccountedReason::NoRuleForMachineForm, &diagnostics));
-        // Invalid Unaccounted reason / undeclared barrier domain.
+            UnaccountedReason::NoRuleForMachineForm, Owner::Module03,
+            &diagnostics));
+        // Invalid Unaccounted reason / undeclared barrier domain / Unknown owner.
         CHECK(!mixed.append_manager_unaccounted(
             BarrierId::B2_MachineToAction, {item1()}, UnaccountedReason::None,
+            Owner::Module03, &diagnostics));
+        CHECK(!mixed.append_manager_unaccounted(
+            BarrierId::B2_MachineToAction, {item1()},
+            UnaccountedReason::NoRuleForMachineForm, Owner::Unknown,
             &diagnostics));
     }
     // Empty domain / empty report boundary and invalid domain declarations.
@@ -1147,7 +1158,7 @@ void test_manager_missing_and_dangling() {
             if (item.disposition == CoverageDisposition::Unaccounted) {
                 saw_unaccounted = true;
                 CHECK(item.disposer.empty());
-                CHECK(item.reason == UnaccountedReason::NoRuleForMachineForm);
+                CHECK(item.reason == UnaccountedReason::PassFailed);
             }
         }
         CHECK(saw_unaccounted);
@@ -1495,13 +1506,15 @@ void test_m1b_b4_b5_domains_and_not_applicable() {
         CHECK(ledger.mark_barrier_not_applicable(
             BarrierId::B3_PrimitiveToComposite, "no P2/Composite", &diagnostics));
         CHECK(ledger.mark_barrier_not_applicable(
-            BarrierId::B6_OutputToText, "no node-level text lowering",
-            &diagnostics));
-        CHECK(ledger.mark_barrier_not_applicable(
             BarrierId::B7_ModuleData, "product ModuleProgram is empty",
             &diagnostics));
+        // M3a-1 (M1/M15): B6 has an implemented writer/domain and cannot be
+        // marked NotApplicable.
+        CHECK(!ledger.mark_barrier_not_applicable(
+            BarrierId::B6_OutputToText, "no node-level text lowering",
+            &diagnostics));
         for (const BarrierId barrier :
-             {BarrierId::B3_PrimitiveToComposite, BarrierId::B6_OutputToText,
+             {BarrierId::B3_PrimitiveToComposite,
               BarrierId::B7_ModuleData}) {
             const BarrierSummary summary = ledger.summary(barrier);
             CHECK(summary.status == BarrierStatus::NotApplicable);
@@ -1542,7 +1555,7 @@ void test_m1b_b4_b5_domains_and_not_applicable() {
         CHECK(ledger.declare_domain(domain4, &diagnostics));
         CHECK(ledger.append_manager_unaccounted(
             BarrierId::B4_CallSiteAndPlan, {item4},
-            UnaccountedReason::PlanMissing, &diagnostics));
+            UnaccountedReason::PlanMissing, Owner::Module03, &diagnostics));
         const BarrierSummary summary4 =
             ledger.summary(BarrierId::B4_CallSiteAndPlan);
         CHECK(summary4.status == BarrierStatus::Computed);
@@ -1564,7 +1577,8 @@ void test_m1b_b4_b5_domains_and_not_applicable() {
         CHECK(ledger.declare_domain(domain5, &diagnostics));
         CHECK(ledger.append_manager_unaccounted(
             BarrierId::B5_ActionToOutput, {item5},
-            UnaccountedReason::NoRuleForMachineForm, &diagnostics));
+            UnaccountedReason::NoRuleForMachineForm, Owner::Module03,
+            &diagnostics));
         const BarrierSummary summary5 =
             ledger.summary(BarrierId::B5_ActionToOutput);
         CHECK(summary5.unaccounted == 1);
@@ -1599,7 +1613,7 @@ void test_m1b_b4_b5_domains_and_not_applicable() {
                  run.executions[1].report.coverage_items) {
                 if (item.disposition == CoverageDisposition::Unaccounted) {
                     ++unaccounted;
-                    CHECK(item.reason == UnaccountedReason::PlanMissing);
+                    CHECK(item.reason == UnaccountedReason::PassFailed);
                 }
             }
             CHECK(unaccounted == 1);
@@ -1640,8 +1654,7 @@ void test_m1b_b4_b5_domains_and_not_applicable() {
                  run.executions[1].report.coverage_items) {
                 if (item.disposition == CoverageDisposition::Unaccounted) {
                     ++unaccounted;
-                    CHECK(item.reason ==
-                          UnaccountedReason::NoRuleForMachineForm);
+                    CHECK(item.reason == UnaccountedReason::PassFailed);
                 }
             }
             CHECK(static_cast<std::size_t>(unaccounted) ==

@@ -111,16 +111,23 @@ Diagnostic map_pass_diagnostic(const PassDiagnostic& failure,
 
 }  // namespace
 
-bool generate_function(const FunctionEntry& entry,
-                       const FunctionAnalysis& analysis,
-                       const GenerateInputs& inputs, LeafCodegenResult* out,
-                       Diagnostic* diagnostic) {
+bool run_generation_core(const FunctionEntry& entry,
+                         const FunctionAnalysis& analysis,
+                         const GenerateInputs& inputs, LeafCodegenResult* out,
+                         Diagnostic* diagnostic,
+                         GenerationObservation* observation) {
+    if (observation != nullptr) {
+        *observation = GenerationObservation{};
+    }
     // 1. Entry checks shared with the old generate_function (out null -> ABI
     // identity/lowering -> caller ABI -> identity/window).
     HostSignature host_signature;
     if (!check_generation_entry(entry, analysis, out, &host_signature,
                                 diagnostic)) {
         return false;
+    }
+    if (observation != nullptr) {
+        observation->entry_ok = true;
     }
 
     // 2. Immutable per-call driver inputs (one synchronous run; no cache).
@@ -207,6 +214,9 @@ bool generate_function(const FunctionEntry& entry,
                                          binding.get(), &binding_error)) {
         return fail_internal(entry, diagnostic);
     }
+    if (observation != nullptr) {
+        observation->binding_ok = true;
+    }
 
     auto policy = std::make_shared<const PolicySnapshot>(PolicySnapshot{});
     auto helpers = std::make_shared<const HelperCatalog>(
@@ -238,10 +248,18 @@ bool generate_function(const FunctionEntry& entry,
     manager.add_pass(std::make_unique<P6HelperSelectionPass>());
     manager.add_pass(std::make_unique<P7CppLoweringPass>());
     PassManagerResult run = manager.run();
+    if (observation != nullptr) {
+        observation->manager_ok = run.ok;
+        observation->output_present = run.output != nullptr;
+        observation->executions = run.executions;
+        observation->ledger = ledger;
+        observation->diagnostics = run.diagnostics;
+    }
 
-    // Driver-side machine-visible barrier status (B3/B6/B7 have no pass in
-    // this pipeline and no per-node output-to-text enumeration; B4/B5 stay
-    // Full). Marking is idempotent and ignored on failure, as in the observer.
+    // Driver-side machine-visible barrier status (B3/B7 have no pass in this
+    // pipeline; B4/B5 stay Full; B6 is observed from the unique writer result,
+    // never marked NotApplicable). Marking is idempotent and ignored on
+    // failure, as in the observer.
     const auto mark = [&ledger](BarrierId barrier, const char* reason) {
         if (ledger.not_applicable_reason(barrier).has_value()) {
             return;
@@ -251,9 +269,10 @@ bool generate_function(const FunctionEntry& entry,
     };
     mark(BarrierId::B3_PrimitiveToComposite,
          "no P2/Composite pass in the M1b pipeline");
-    mark(BarrierId::B6_OutputToText,
-         "no per-node output-to-text lowering in this pipeline");
     mark(BarrierId::B7_ModuleData, "product ModuleProgram is empty");
+    if (observation != nullptr) {
+        observation->ledger = ledger;
+    }
 
     if (!run.ok) {
         if (run.diagnostics.empty()) {
@@ -267,11 +286,27 @@ bool generate_function(const FunctionEntry& entry,
         return fail_internal(entry, diagnostic);
     }
 
-    // 4. Single out::writer -> LeafCodegenResult.
+    // 4. Single out::writer -> LeafCodegenResult. The optional trace is only
+    // filled when a test-only observation exists; the default path passes no
+    // trace and keeps the exact same output bytes.
     out::RenderedFunction rendered;
     out::WriterError writer_error;
-    if (!out::write_function(*run.output, &rendered, &writer_error)) {
+    WriterTrace* writer_trace =
+        observation != nullptr ? &observation->writer_trace : nullptr;
+    if (observation != nullptr) {
+        observation->writer_attempted = true;
+    }
+    if (!out::write_function(*run.output, &rendered, &writer_error,
+                             writer_trace)) {
+        if (observation != nullptr) {
+            observation->writer_ok = false;
+            observation->writer_error_code =
+                out::write_error_kind_name(writer_error.kind);
+        }
         return fail_internal(entry, diagnostic);
+    }
+    if (observation != nullptr) {
+        observation->writer_ok = true;
     }
     LeafCodegenResult result;
     result.symbol = std::move(rendered.symbol);
@@ -279,6 +314,14 @@ bool generate_function(const FunctionEntry& entry,
     result.definition = std::move(rendered.definition);
     *out = std::move(result);
     return true;
+}
+
+bool generate_function(const FunctionEntry& entry,
+                       const FunctionAnalysis& analysis,
+                       const GenerateInputs& inputs, LeafCodegenResult* out,
+                       Diagnostic* diagnostic) {
+    return run_generation_core(entry, analysis, inputs, out, diagnostic,
+                               nullptr);
 }
 
 }  // namespace age::engine::codegen

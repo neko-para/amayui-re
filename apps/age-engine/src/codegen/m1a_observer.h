@@ -51,4 +51,12 @@ bool observe_frontend_root_observations(
     std::span<const RootFrontendObservation> observations,
     BarrierLedger* ledger, std::vector<PassDiagnostic>* diagnostics);
 
+// M3a-1 B0 root observer: builds the canonical B0 root-candidate batch (every
+// selected closure root is a FunctionCandidate KnownGap) and commits it
+// atomically. It is not a pass, never enumerates code/instruction candidates
+// and never fabricates per-item coverage.
+bool observe_frontend_candidate_roots(
+    std::span<const guest_ea> roots, BarrierLedger* ledger,
+    std::vector<PassDiagnostic>* diagnostics);
+
 }  // namespace age::engine::codegen

@@ -1,4 +1,9 @@
 // Module 03: single writer for the output-side C++ syntax model.
+//
+// M3a-1 additive observation (design-03-m3-coverage §4.6): when an optional
+// WriterTrace is passed, the same traversal also records the canonical
+// structural OutNodePath pre-enumeration and TextRange byte offsets. The
+// default path (no trace) emits the exact same bytes and failure semantics.
 #include "codegen/out_writer.h"
 
 #include <cstdint>
@@ -7,6 +12,7 @@
 #include <type_traits>
 #include <utility>
 #include <variant>
+#include <vector>
 
 namespace age::engine::codegen::out {
 namespace {
@@ -32,6 +38,30 @@ bool fail(WriterError* error, WriteErrorKind kind, std::string detail) {
     }
     return false;
 }
+
+struct LocalRange {
+    std::string path;
+    u64 begin = 0;
+    u64 end = 0;
+};
+
+struct TraceState {
+    WriterTrace* trace = nullptr;
+    std::vector<OutputTextRange> ranges;
+    std::string failed_path;
+
+    void add(OutputDocument document, const std::string& path, u64 begin,
+             u64 end) {
+        if (trace != nullptr) {
+            ranges.push_back(OutputTextRange{path, document, begin, end});
+        }
+    }
+    void mark_failed(const std::string& path) {
+        if (trace != nullptr && failed_path.empty()) {
+            failed_path = path;
+        }
+    }
+};
 
 bool ty_text(Ty ty, const char** out) {
     switch (ty) {
@@ -202,14 +232,17 @@ bool var_name(const VarId& var, const FunctionSignature& signature,
     return fail(error, WriteErrorKind::InvalidVar, "unknown variable kind");
 }
 
-bool render_expr(const Expr& expr, const FunctionSignature& signature,
-                 std::string* out, WriterError* error);
+bool render_expr(const Expr& expr, const std::string& path,
+                 const FunctionSignature& signature, std::string* out,
+                 WriterError* error, TraceState& trace);
 
-bool render_operand(const Expr& child, int parent_precedence, bool is_right,
+bool render_operand(const Expr& child, const std::string& path,
+                    int parent_precedence, bool is_right,
                     const FunctionSignature& signature, std::string* out,
-                    WriterError* error) {
+                    WriterError* error, TraceState& trace) {
     const int child_precedence = expr_precedence(child);
     if (child_precedence < 0) {
+        trace.mark_failed(path);
         return fail(error, WriteErrorKind::UnsupportedNode,
                     "unsupported expression operator");
     }
@@ -220,7 +253,7 @@ bool render_operand(const Expr& child, int parent_precedence, bool is_right,
     if (needs_parens) {
         *out += "(";
     }
-    if (!render_expr(child, signature, out, error)) {
+    if (!render_expr(child, path, signature, out, error, trace)) {
         return false;
     }
     if (needs_parens) {
@@ -229,13 +262,16 @@ bool render_operand(const Expr& child, int parent_precedence, bool is_right,
     return true;
 }
 
-bool render_expr(const Expr& expr, const FunctionSignature& signature,
-                 std::string* out, WriterError* error) {
+bool render_expr(const Expr& expr, const std::string& path,
+                 const FunctionSignature& signature, std::string* out,
+                 WriterError* error, TraceState& trace) {
     if (expr.node.valueless_by_exception()) {
+        trace.mark_failed(path);
         return fail(error, WriteErrorKind::UnsupportedNode,
                     "empty expression node");
     }
-    return std::visit(
+    const u64 begin = static_cast<u64>(out->size());
+    const bool ok = std::visit(
         [&](const auto& node) -> bool {
             using T = std::decay_t<decltype(node)>;
             if constexpr (std::is_same_v<T, IntLit>) {
@@ -262,7 +298,8 @@ bool render_expr(const Expr& expr, const FunctionSignature& signature,
                                 "null grouped expression");
                 }
                 *out += "(";
-                if (!render_expr(*node.inner, signature, out, error)) {
+                if (!render_expr(*node.inner, path + ".inner", signature, out,
+                                 error, trace)) {
                     return false;
                 }
                 *out += ")";
@@ -277,8 +314,8 @@ bool render_expr(const Expr& expr, const FunctionSignature& signature,
                                 "null unary operand");
                 }
                 *out += "!";
-                return render_operand(*node.value, kPrecUnary, false, signature,
-                                      out, error);
+                return render_operand(*node.value, path + ".value", kPrecUnary,
+                                      false, signature, out, error, trace);
             } else if constexpr (std::is_same_v<T, BinaryExpr>) {
                 const char* op_text = binary_op_text(node.op);
                 const int precedence = binary_precedence(node.op);
@@ -290,32 +327,35 @@ bool render_expr(const Expr& expr, const FunctionSignature& signature,
                     return fail(error, WriteErrorKind::InvalidFunction,
                                 "null binary operand");
                 }
-                if (!render_operand(*node.lhs, precedence, false, signature,
-                                    out, error)) {
+                if (!render_operand(*node.lhs, path + ".lhs", precedence, false,
+                                    signature, out, error, trace)) {
                     return false;
                 }
                 *out += " ";
                 *out += op_text;
                 *out += " ";
-                return render_operand(*node.rhs, precedence, true, signature,
-                                      out, error);
+                return render_operand(*node.rhs, path + ".rhs", precedence, true,
+                                      signature, out, error, trace);
             } else if constexpr (std::is_same_v<T, ConditionalExpr>) {
                 if (!node.cond || !node.then_value || !node.else_value) {
                     return fail(error, WriteErrorKind::InvalidFunction,
                                 "null conditional operand");
                 }
-                if (!render_operand(*node.cond, kPrecConditional + 1, false,
-                                    signature, out, error)) {
+                if (!render_operand(*node.cond, path + ".cond",
+                                    kPrecConditional + 1, false, signature, out,
+                                    error, trace)) {
                     return false;
                 }
                 *out += " ? ";
-                if (!render_operand(*node.then_value, kPrecConditional + 1,
-                                    false, signature, out, error)) {
+                if (!render_operand(*node.then_value, path + ".then_value",
+                                    kPrecConditional + 1, false, signature, out,
+                                    error, trace)) {
                     return false;
                 }
                 *out += " : ";
-                return render_operand(*node.else_value, kPrecConditional + 1,
-                                      false, signature, out, error);
+                return render_operand(*node.else_value, path + ".else_value",
+                                      kPrecConditional + 1, false, signature,
+                                      out, error, trace);
             } else if constexpr (std::is_same_v<T, CastExpr>) {
                 const char* type_text = nullptr;
                 if (!ty_text(node.type, &type_text)) {
@@ -329,7 +369,8 @@ bool render_expr(const Expr& expr, const FunctionSignature& signature,
                 *out += "static_cast<";
                 *out += type_text;
                 *out += ">(";
-                if (!render_expr(*node.value, signature, out, error)) {
+                if (!render_expr(*node.value, path + ".value", signature, out,
+                                 error, trace)) {
                     return false;
                 }
                 *out += ")";
@@ -382,7 +423,9 @@ bool render_expr(const Expr& expr, const FunctionSignature& signature,
                     if (i != 0) {
                         *out += ", ";
                     }
-                    if (!render_expr(*node.args[i], signature, out, error)) {
+                    if (!render_expr(*node.args[i],
+                                     path + ".args[" + std::to_string(i) + "]",
+                                     signature, out, error, trace)) {
                         return false;
                     }
                 }
@@ -394,58 +437,86 @@ bool render_expr(const Expr& expr, const FunctionSignature& signature,
             }
         },
         expr.node);
+    if (!ok) {
+        trace.mark_failed(path);
+        return false;
+    }
+    trace.add(kOutputDocumentDefinition, path, begin,
+              static_cast<u64>(out->size()));
+    return true;
 }
 
-bool render_signature(const FunctionSignature& signature, std::string* out,
-                      WriterError* error) {
+bool render_signature(const FunctionSignature& signature,
+                      const std::string& path, std::string* out,
+                      WriterError* error, TraceState& trace,
+                      std::vector<LocalRange>* locals) {
     const char* ret_text = nullptr;
     if (!ty_text(signature.ret.ty, &ret_text)) {
+        trace.mark_failed(path);
         return fail(error, WriteErrorKind::UnsupportedType,
                     "unsupported return type");
     }
     if (signature.name.empty()) {
+        trace.mark_failed(path);
         return fail(error, WriteErrorKind::InvalidFunction,
                     "empty function name");
     }
-    std::string text = ret_text;
+    std::string text;
+    const u64 ret_begin = 0;
+    text += ret_text;
+    const u64 ret_end = static_cast<u64>(text.size());
+    locals->push_back(LocalRange{path + ".ret", ret_begin, ret_end});
     text += " ";
+    const u64 name_begin = static_cast<u64>(text.size());
     text += signature.name;
+    const u64 name_end = static_cast<u64>(text.size());
+    locals->push_back(LocalRange{path + ".name", name_begin, name_end});
     text += "(";
     for (std::size_t i = 0; i < signature.params.size(); ++i) {
         const ParamDecl& param = signature.params[i];
         const char* param_text = nullptr;
         if (!ty_text(param.type.ty, &param_text)) {
+            trace.mark_failed(path);
             return fail(error, WriteErrorKind::UnsupportedType,
                         "unsupported parameter type");
         }
         if (param.name.empty()) {
+            trace.mark_failed(path);
             return fail(error, WriteErrorKind::InvalidFunction,
                         "empty parameter name");
         }
         if (i != 0) {
             text += ", ";
         }
+        const u64 param_begin = static_cast<u64>(text.size());
         text += param_text;
         text += " ";
         text += param.name;
+        const u64 param_end = static_cast<u64>(text.size());
+        locals->push_back(LocalRange{
+            path + ".params[" + std::to_string(i) + "]", param_begin,
+            param_end});
     }
     text += ")";
     *out = std::move(text);
     return true;
 }
 
-bool render_stmt_text(const Stmt& stmt, const FunctionSignature& signature,
-                      std::string* out, WriterError* error);
+bool render_stmt_text(const Stmt& stmt, const std::string& path,
+                      const FunctionSignature& signature, std::string* out,
+                      WriterError* error, TraceState& trace);
 
 bool render_stmt_list(const std::vector<StmtPtr>& body, int indent,
                       const FunctionSignature& signature, std::string* out,
-                      WriterError* error, bool top_level);
+                      WriterError* error, bool top_level,
+                      const std::string& list_parent, TraceState& trace);
 
 bool render_block(const BlockStmt& block, int base_indent,
-                  const FunctionSignature& signature, std::string* out,
-                  WriterError* error) {
+                  const std::string& path, const FunctionSignature& signature,
+                  std::string* out, WriterError* error, TraceState& trace) {
     if (block.emit_label) {
         if (!block.label_ea.has_value()) {
+            trace.mark_failed(path);
             return fail(error, WriteErrorKind::InvalidLabel,
                         "block has emit_label but no label EA");
         }
@@ -459,7 +530,7 @@ bool render_block(const BlockStmt& block, int base_indent,
     }
     const int body_indent = base_indent + (block.emit_braces ? 2 : 1);
     if (!render_stmt_list(block.body, body_indent, signature, out, error,
-                          false)) {
+                          false, path, trace)) {
         return false;
     }
     if (block.emit_braces) {
@@ -471,35 +542,53 @@ bool render_block(const BlockStmt& block, int base_indent,
 
 bool render_stmt_list(const std::vector<StmtPtr>& body, int indent,
                       const FunctionSignature& signature, std::string* out,
-                      WriterError* error, bool top_level) {
-    for (const StmtPtr& stmt : body) {
+                      WriterError* error, bool top_level,
+                      const std::string& list_parent, TraceState& trace) {
+    for (std::size_t index = 0; index < body.size(); ++index) {
+        const StmtPtr& stmt = body[index];
+        const std::string path =
+            list_parent + ".body[" + std::to_string(index) + "]";
         if (!stmt) {
+            trace.mark_failed(path);
             return fail(error, WriteErrorKind::InvalidFunction,
                         "null statement");
         }
         if (stmt->node.valueless_by_exception()) {
+            trace.mark_failed(path);
             return fail(error, WriteErrorKind::InvalidFunction,
                         "empty statement node");
         }
         if (const auto* block = std::get_if<BlockStmt>(&stmt->node)) {
             const int base_indent = top_level ? 0 : indent;
-            if (!render_block(*block, base_indent, signature, out, error)) {
+            const u64 begin = static_cast<u64>(out->size());
+            if (!render_block(*block, base_indent, path, signature, out,
+                              error, trace)) {
                 return false;
             }
+            u64 end = static_cast<u64>(out->size());
+            if (end > begin && (*out)[static_cast<std::size_t>(end - 1)] == '\n') {
+                --end;
+            }
+            trace.add(kOutputDocumentDefinition, path, begin, end);
             continue;
         }
         append_indent(out, indent);
-        if (!render_stmt_text(*stmt, signature, out, error)) {
+        const u64 begin = static_cast<u64>(out->size());
+        if (!render_stmt_text(*stmt, path, signature, out, error, trace)) {
             return false;
         }
+        const u64 end = static_cast<u64>(out->size());
+        trace.add(kOutputDocumentDefinition, path, begin, end);
         *out += "\n";
     }
     return true;
 }
 
-bool render_stmt_text(const Stmt& stmt, const FunctionSignature& signature,
-                      std::string* out, WriterError* error) {
-    return std::visit(
+bool render_stmt_text(const Stmt& stmt, const std::string& path,
+                      const FunctionSignature& signature, std::string* out,
+                      WriterError* error, TraceState& trace) {
+    const u64 begin = static_cast<u64>(out->size());
+    const bool ok = std::visit(
         [&](const auto& node) -> bool {
             using T = std::decay_t<decltype(node)>;
             if constexpr (std::is_same_v<T, VarDeclStmt>) {
@@ -524,8 +613,8 @@ bool render_stmt_text(const Stmt& stmt, const FunctionSignature& signature,
                                     "null declaration initializer");
                     }
                     *out += " = ";
-                    if (!render_expr(*node.init.value(), signature, out,
-                                     error)) {
+                    if (!render_expr(*node.init.value(), path + ".init",
+                                     signature, out, error, trace)) {
                         return false;
                     }
                 }
@@ -542,7 +631,8 @@ bool render_stmt_text(const Stmt& stmt, const FunctionSignature& signature,
                 }
                 *out += name;
                 *out += " = ";
-                if (!render_expr(*node.rhs, signature, out, error)) {
+                if (!render_expr(*node.rhs, path + ".rhs", signature, out,
+                                 error, trace)) {
                     return false;
                 }
                 *out += ";";
@@ -555,8 +645,8 @@ bool render_stmt_text(const Stmt& stmt, const FunctionSignature& signature,
                                     "null return value");
                     }
                     *out += " ";
-                    if (!render_expr(*node.value.value(), signature, out,
-                                     error)) {
+                    if (!render_expr(*node.value.value(), path + ".value",
+                                     signature, out, error, trace)) {
                         return false;
                     }
                 }
@@ -573,7 +663,8 @@ bool render_stmt_text(const Stmt& stmt, const FunctionSignature& signature,
                                 "null if-goto condition");
                 }
                 *out += "if (";
-                if (!render_expr(*node.cond, signature, out, error)) {
+                if (!render_expr(*node.cond, path + ".cond", signature, out,
+                                 error, trace)) {
                     return false;
                 }
                 *out += ") goto ";
@@ -581,9 +672,6 @@ bool render_stmt_text(const Stmt& stmt, const FunctionSignature& signature,
                 *out += ";";
                 return true;
             } else if constexpr (std::is_same_v<T, HelperCallStmt>) {
-                // Statement context whitelist: void MemWr32 with exactly three
-                // non-null args. Value helpers and unknown helpers fail closed;
-                // wrong arity or a null arg is an invalid function.
                 if (node.helper != HelperId::MemWr32) {
                     return fail(error, WriteErrorKind::UnsupportedHelper,
                                 "unsupported statement helper");
@@ -603,7 +691,9 @@ bool render_stmt_text(const Stmt& stmt, const FunctionSignature& signature,
                     if (i != 0) {
                         *out += ", ";
                     }
-                    if (!render_expr(*node.args[i], signature, out, error)) {
+                    if (!render_expr(*node.args[i],
+                                     path + ".args[" + std::to_string(i) + "]",
+                                     signature, out, error, trace)) {
                         return false;
                     }
                 }
@@ -613,51 +703,210 @@ bool render_stmt_text(const Stmt& stmt, const FunctionSignature& signature,
                 return fail(error, WriteErrorKind::Internal,
                             "nested block reached statement renderer");
             } else {
-                // HostCall/Switch/TryCatch/Guard/Throw are reserved extension
-                // points: the current writer fails closed.
                 return fail(error, WriteErrorKind::UnsupportedNode,
                             "reserved statement node");
             }
         },
         stmt.node);
+    if (!ok) {
+        trace.mark_failed(path);
+        return false;
+    }
+    trace.add(kOutputDocumentDefinition, path, begin,
+              static_cast<u64>(out->size()));
+    return true;
+}
+
+void collect_expr_paths(const Expr& expr, const std::string& path,
+                        std::vector<std::string>* paths) {
+    if (expr.node.valueless_by_exception()) {
+        return;
+    }
+    paths->push_back(path);
+    std::visit(
+        [&](const auto& node) {
+            using T = std::decay_t<decltype(node)>;
+            if constexpr (std::is_same_v<T, GroupExpr>) {
+                if (node.inner) {
+                    collect_expr_paths(*node.inner, path + ".inner", paths);
+                }
+            } else if constexpr (std::is_same_v<T, UnaryExpr>) {
+                if (node.value) {
+                    collect_expr_paths(*node.value, path + ".value", paths);
+                }
+            } else if constexpr (std::is_same_v<T, BinaryExpr>) {
+                if (node.lhs) {
+                    collect_expr_paths(*node.lhs, path + ".lhs", paths);
+                }
+                if (node.rhs) {
+                    collect_expr_paths(*node.rhs, path + ".rhs", paths);
+                }
+            } else if constexpr (std::is_same_v<T, ConditionalExpr>) {
+                if (node.cond) {
+                    collect_expr_paths(*node.cond, path + ".cond", paths);
+                }
+                if (node.then_value) {
+                    collect_expr_paths(*node.then_value, path + ".then_value",
+                                       paths);
+                }
+                if (node.else_value) {
+                    collect_expr_paths(*node.else_value, path + ".else_value",
+                                       paths);
+                }
+            } else if constexpr (std::is_same_v<T, CastExpr>) {
+                if (node.value) {
+                    collect_expr_paths(*node.value, path + ".value", paths);
+                }
+            } else if constexpr (std::is_same_v<T, CallExpr>) {
+                for (std::size_t i = 0; i < node.args.size(); ++i) {
+                    if (node.args[i]) {
+                        collect_expr_paths(
+                            *node.args[i],
+                            path + ".args[" + std::to_string(i) + "]", paths);
+                    }
+                }
+            }
+        },
+        expr.node);
+}
+
+void collect_stmt_list_paths(const std::vector<StmtPtr>& body,
+                             const std::string& list_parent,
+                             std::vector<std::string>* paths) {
+    for (std::size_t index = 0; index < body.size(); ++index) {
+        if (!body[index] || body[index]->node.valueless_by_exception()) {
+            continue;
+        }
+        const std::string path =
+            list_parent + ".body[" + std::to_string(index) + "]";
+        const Stmt& stmt = *body[index];
+        if (const auto* block = std::get_if<BlockStmt>(&stmt.node)) {
+            paths->push_back(path);
+            collect_stmt_list_paths(block->body, path, paths);
+            continue;
+        }
+        if (std::holds_alternative<HostCallStmt>(stmt.node) ||
+            std::holds_alternative<SwitchStmt>(stmt.node) ||
+            std::holds_alternative<TryCatchStmt>(stmt.node) ||
+            std::holds_alternative<GuardStmt>(stmt.node) ||
+            std::holds_alternative<ThrowStmt>(stmt.node)) {
+            continue;  // reserved nodes are not B6 nodes; writer fails closed
+        }
+        paths->push_back(path);
+        std::visit(
+            [&](const auto& node) {
+                using T = std::decay_t<decltype(node)>;
+                if constexpr (std::is_same_v<T, VarDeclStmt>) {
+                    if (node.init.has_value() && node.init.value()) {
+                        collect_expr_paths(*node.init.value(), path + ".init",
+                                           paths);
+                    }
+                } else if constexpr (std::is_same_v<T, AssignStmt>) {
+                    if (node.rhs) {
+                        collect_expr_paths(*node.rhs, path + ".rhs", paths);
+                    }
+                } else if constexpr (std::is_same_v<T, ReturnStmt>) {
+                    if (node.value.has_value() && node.value.value()) {
+                        collect_expr_paths(*node.value.value(), path + ".value",
+                                           paths);
+                    }
+                } else if constexpr (std::is_same_v<T, IfGotoStmt>) {
+                    if (node.cond) {
+                        collect_expr_paths(*node.cond, path + ".cond", paths);
+                    }
+                } else if constexpr (std::is_same_v<T, HelperCallStmt>) {
+                    for (std::size_t i = 0; i < node.args.size(); ++i) {
+                        if (node.args[i]) {
+                            collect_expr_paths(
+                                *node.args[i],
+                                path + ".args[" + std::to_string(i) + "]",
+                                paths);
+                        }
+                    }
+                }
+            },
+            stmt.node);
+    }
+}
+
+void collect_out_paths(const Function& fn, std::vector<std::string>* paths) {
+    paths->push_back("fn");
+    paths->push_back("fn.signature");
+    paths->push_back("fn.signature.ret");
+    paths->push_back("fn.signature.name");
+    for (std::size_t i = 0; i < fn.signature.params.size(); ++i) {
+        paths->push_back("fn.signature.params[" + std::to_string(i) + "]");
+    }
+    for (std::size_t i = 0; i < fn.header_comments.size(); ++i) {
+        paths->push_back("fn.header_comment[" + std::to_string(i) + "]");
+    }
+    collect_stmt_list_paths(fn.body, "fn", paths);
 }
 
 bool render_function(const Function& fn, RenderedFunction* out,
-                     WriterError* error) {
+                     WriterError* error, TraceState& trace) {
     if (fn.symbol.empty()) {
+        trace.mark_failed("fn");
         return fail(error, WriteErrorKind::InvalidFunction,
                     "empty function symbol");
     }
     if (fn.attrs.is_noexcept || fn.attrs.is_noreturn) {
+        trace.mark_failed("fn");
         return fail(error, WriteErrorKind::UnsupportedAttrs,
                     "function attributes are reserved");
     }
     std::string signature;
-    if (!render_signature(fn.signature, &signature, error)) {
+    std::vector<LocalRange> locals;
+    if (!render_signature(fn.signature, "fn.signature", &signature, error,
+                          trace, &locals)) {
         return false;
     }
 
     RenderedFunction result;
     result.symbol = fn.symbol;
     result.declaration = signature + ";";
+    trace.add(kOutputDocumentDeclaration, "fn", 0,
+              static_cast<u64>(result.declaration.size()));
+    trace.add(kOutputDocumentDeclaration, "fn.signature", 0,
+              static_cast<u64>(signature.size()));
+    for (const LocalRange& range : locals) {
+        trace.add(kOutputDocumentDeclaration, range.path, range.begin,
+                  range.end);
+    }
 
     std::string definition;
-    for (const CommentLine& comment : fn.header_comments) {
+    for (std::size_t i = 0; i < fn.header_comments.size(); ++i) {
+        const CommentLine& comment = fn.header_comments[i];
         if (comment.body.find('\n') != std::string::npos ||
             comment.body.find('\r') != std::string::npos) {
+            trace.mark_failed("fn.header_comment[" + std::to_string(i) + "]");
             return fail(error, WriteErrorKind::InvalidFunction,
                         "comment body contains a line terminator");
         }
+        const u64 begin = static_cast<u64>(definition.size());
         definition += "// ";
         definition += comment.body;
         definition += "\n";
+        trace.add(kOutputDocumentDefinition,
+                  "fn.header_comment[" + std::to_string(i) + "]", begin,
+                  static_cast<u64>(definition.size()));
     }
+    const u64 signature_begin = static_cast<u64>(definition.size());
     definition += signature;
+    trace.add(kOutputDocumentDefinition, "fn.signature", signature_begin,
+              signature_begin + static_cast<u64>(signature.size()));
+    for (const LocalRange& range : locals) {
+        trace.add(kOutputDocumentDefinition, range.path,
+                  signature_begin + range.begin, signature_begin + range.end);
+    }
     definition += " {\n";
-    if (!render_stmt_list(fn.body, 1, fn.signature, &definition, error, true)) {
+    if (!render_stmt_list(fn.body, 1, fn.signature, &definition, error, true,
+                          "fn", trace)) {
         return false;
     }
     definition += "}";
+    trace.add(kOutputDocumentDefinition, "fn", 0,
+              static_cast<u64>(definition.size()));
     result.definition = std::move(definition);
     *out = std::move(result);
     return true;
@@ -665,18 +914,55 @@ bool render_function(const Function& fn, RenderedFunction* out,
 
 }  // namespace
 
+const char* write_error_kind_name(WriteErrorKind kind) {
+    switch (kind) {
+        case WriteErrorKind::None: return "None";
+        case WriteErrorKind::UnsupportedNode: return "UnsupportedNode";
+        case WriteErrorKind::UnsupportedType: return "UnsupportedType";
+        case WriteErrorKind::UnsupportedHelper: return "UnsupportedHelper";
+        case WriteErrorKind::UnsupportedCallee: return "UnsupportedCallee";
+        case WriteErrorKind::UnsupportedAttrs: return "UnsupportedAttrs";
+        case WriteErrorKind::InvalidVar: return "InvalidVar";
+        case WriteErrorKind::InvalidLabel: return "InvalidLabel";
+        case WriteErrorKind::InvalidFunction: return "InvalidFunction";
+        case WriteErrorKind::Internal: return "Internal";
+    }
+    return "";
+}
+
 bool write_function(const Function& fn, RenderedFunction* out,
-                    WriterError* error) {
+                    WriterError* error, WriterTrace* trace) {
+    if (trace != nullptr) {
+        *trace = WriterTrace{};
+        trace->declared_paths.clear();
+        collect_out_paths(fn, &trace->declared_paths);
+    }
+    TraceState state;
+    state.trace = trace;
     RenderedFunction rendered;
     WriterError local_error;
-    if (!render_function(fn, &rendered, &local_error)) {
+    if (!render_function(fn, &rendered, &local_error, state)) {
         if (error != nullptr) {
             *error = std::move(local_error);
+        }
+        if (trace != nullptr) {
+            trace->success = false;
+            trace->ranges.clear();
+            trace->failed_node_path.reset();
+            if (!state.failed_path.empty()) {
+                trace->failed_node_path = state.failed_path;
+            }
         }
         return false;
     }
     if (out != nullptr) {
         *out = std::move(rendered);
+    }
+    if (trace != nullptr) {
+        trace->success = true;
+        trace->ranges = std::move(state.ranges);
+        canonicalize_output_text_ranges(&trace->ranges);
+        trace->failed_node_path.reset();
     }
     return true;
 }

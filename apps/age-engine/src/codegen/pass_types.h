@@ -25,7 +25,11 @@ using Revision = u64;
 using PassId = std::string;  // stable key, not a human-readable reason
 using RuleId = std::string;  // stable rule key
 
+inline constexpr const char* kPassF0FrontendCandidates =
+    "F0.FrontendCandidates";
 inline constexpr const char* kPassF1MachineFrontend = "F1.MachineFrontend";
+// M3a-1 P8 syntax stage (writer); not a PassManager pass.
+inline constexpr const char* kStageP8OutWriter = "P8.OutWriter";
 inline constexpr const char* kPassP1MachineToAction = "P1.MachineToAction";
 inline constexpr const char* kPassP4CallResolution = "P4.CallResolution";
 inline constexpr const char* kPassP3PlanBinding = "P3.PlanBinding";
@@ -225,9 +229,32 @@ enum class InputDomainId : u16 {
     B4_CallActions = 3,
     B4_PlanBoundActions = 4,
     B5_LowerableActions = 5,
+    // M3a-1 additive domains. B0/B1 root diagnostic domains are distinct from
+    // the (M3b) per-candidate/CFG-IR domains; B6 is the writer out-node domain.
+    B0_FunctionCandidates = 6,
+    B0_CodeCandidates = 7,
+    B1_InstructionCandidates = 8,
+    B1_CfgIrObligations = 9,
+    B1_CfgIrMembers = 10,
+    B6_OutNodes = 11,
+    B7_DataObjects = 12,
 };
 
-enum class ItemKind : u8 { FunctionRoot, MachineInstruction, ActionNode, DataObject, Other };
+enum class ItemKind : u8 {
+    FunctionRoot,
+    MachineInstruction,
+    ActionNode,
+    DataObject,
+    Other,
+    // M3a-1 additive kinds. B0 root items are FunctionCandidate; B6 items are
+    // OutNode; the rest are reserved for the M3b inventory (additive only).
+    FunctionCandidate,
+    CodeCandidate,
+    FunctionObligation,
+    InstructionCandidate,
+    CfgIrMember,
+    OutNode,
+};
 enum class CoverageDisposition : u8 { Transformed, Preserved, ExplicitDrop, KnownGap, Unaccounted };
 
 enum class DropReason : u16 {
@@ -256,6 +283,7 @@ enum class GapReason : u16 {
     FrontendInventoryNotImplemented,
     UnknownTargetPolicyPending,
     Other,
+    FrontendHandlerNotImplemented,
 };
 
 enum class GapFallback : u8 { FailClosed, Abort, Trap, Unsupported };
@@ -281,6 +309,14 @@ enum class UnaccountedReason : u16 {
     ValidationFailed,
     MeasurementError,
     Other,
+    // M3a-1 additive reasons: failed pass declared-domain gaps (PassFailed),
+    // B6 writer failure (OutputWriterFailed) and the F1 failed-stage vocabulary
+    // reserved for the M3b frontend inventory bridge.
+    OutputWriterFailed,
+    PassFailed,
+    FrontendWindowFailed,
+    FrontendStructureFailed,
+    FrontendDataflowFailed,
 };
 
 enum class DropPolicy : u8 { ExplicitDecisionOnly, NoDrop };

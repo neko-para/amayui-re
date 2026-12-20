@@ -74,6 +74,7 @@
 #include "age/contracts/types.h"
 #include "codegen/analysis_projection.h"
 #include "codegen/barrier_ledger.h"
+#include "codegen/generation_observer.h"
 #include "codegen/m1a_observer.h"
 #include "codegen/call_plan.h"
 #include "codegen/call_plan_resolver.h"
@@ -984,9 +985,19 @@ RunStatus run_measurement(const loader::PeImage& image,
 
     // M1a test-only observation state (in-memory only; never part of the
     // report/JSON/exit semantics). B2 entries aggregate across roots; B1 root
-    // observations are collected from real analyze_function results.
+    // observations are collected from real analyze_function results. M3a-1
+    // also records B0 root candidates and (pass 2) the observed generation
+    // snapshot (B4/B5/B6 authority) in memory; M3a-1 does NOT write the real
+    // root sidecar (that is M3a-3).
     codegen::BarrierLedger m1a_ledger;
     std::vector<codegen::RootFrontendObservation> m1a_root_observations;
+    // M3a-1 pass1 P1/A1 observation: executions (including failed P1 declared
+    // domain/uncommitted) are the B2 authority retained for M3a-3's
+    // BarrierSidecarInput.b2_executions; M3a-1 does not serialize/write them.
+    std::vector<codegen::PassExecution> m3a_b2_executions;
+    // M3a-1 pass2 observed core snapshots (B4/B5/B6 authority), retained for
+    // M3a-3 sidecar aggregation; M3a-1 keeps them in memory only.
+    std::vector<codegen::GenerationObservation> m3a_generation_observations;
 
     FunctionTable table;
     RootIssue issue;
@@ -1137,8 +1148,12 @@ RunStatus run_measurement(const loader::PeImage& image,
             // PassManager. Never changes the product analysis/result.
             std::shared_ptr<const FunctionAnalysis> borrowed(
                 &analysis, [](const FunctionAnalysis*) {});
-            const codegen::ObserveFunctionResult m1a_observed =
+            codegen::ObserveFunctionResult m1a_observed =
                 codegen::observe_function_action(borrowed, 0, &m1a_ledger);
+            for (const codegen::PassExecution& execution :
+                 m1a_observed.executions) {
+                m3a_b2_executions.push_back(execution);
+            }
             if (!m1a_observed.ok) {
                 const char* code =
                     m1a_observed.diagnostics.empty()
@@ -1192,6 +1207,24 @@ RunStatus run_measurement(const loader::PeImage& image,
                                    : m1a_diagnostics.front().code.c_str();
             std::fprintf(stderr,
                          "coverage probe: M1a root observation failed: %s\n",
+                         code);
+        }
+        // M3a-1 B0 root observation: every selected closure root is a
+        // FunctionCandidate root KnownGap (in-memory only).
+        std::vector<guest_ea> root_eas;
+        root_eas.reserve(closure.roots.size());
+        for (const RootSpec& root : closure.roots) {
+            root_eas.push_back(root.ea);
+        }
+        std::vector<codegen::PassDiagnostic> m3a_diagnostics;
+        if (!codegen::observe_frontend_candidate_roots(
+                root_eas, &m1a_ledger, &m3a_diagnostics)) {
+            const char* code = m3a_diagnostics.empty()
+                                   ? "unknown"
+                                   : m3a_diagnostics.front().code.c_str();
+            std::fprintf(stderr,
+                         "coverage probe: M3a B0 root observation failed: "
+                         "%s\n",
                          code);
         }
     }
@@ -1334,23 +1367,28 @@ RunStatus run_measurement(const loader::PeImage& image,
         outcome.call_sites = slot.retained_analysis->facts.call_sites.size();
         outcome.plans = plans.size();
 
-        LeafCodegenResult result;
         GenerateInputs inputs;
         inputs.calls =
             std::span<const CallEmitPlan>(plans.data(), plans.size());
         inputs.frame_plan = nullptr;
         inputs.eh_emit_plan = nullptr;
-        Diagnostic generation_diagnostic;
-        const bool generated = codegen::generate_function(
-            caller, *slot.retained_analysis, inputs, &result,
-            &generation_diagnostic);
+        // M3a-1: the test-only observed wrapper calls the SAME generation
+        // core once and keeps the pass executions/ledger/writer trace in
+        // memory (B4/B5/B6 authority). Success/failure and the old root
+        // report/JSON stay exactly as the product generate_function path.
+        codegen::ObservedGenerationResult observed;
+        const bool generated = codegen::observe_generate_function(
+            caller, *slot.retained_analysis, inputs, &observed);
+        m3a_generation_observations.push_back(
+            std::move(observed.observation));
         if (!generated) {
             outcome.generation_status = "failed";
             outcome.headline = "generate_failed";
-            outcome.failure = diag_failure("generation", generation_diagnostic);
+            outcome.failure = diag_failure("generation", observed.diagnostic);
             release();
             continue;
         }
+        const LeafCodegenResult& result = observed.result;
         if (result.symbol.empty() || result.declaration.empty() ||
             result.definition.empty()) {
             outcome.generation_status = "failed";

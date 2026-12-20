@@ -263,6 +263,12 @@ bool basename_is_out_header(const std::string& path) {
     const std::size_t slash = path.find_last_of('/');
     const std::string base =
         slash == std::string::npos ? path : path.substr(slash + 1);
+    // M3a-1: out_trace.h is the neutral B6 path/TextRange/WriterTrace value
+    // header (no out model/writer dependency), so the M1a neutral files may
+    // include it; out_model/out_builder/out_writer stay forbidden.
+    if (base == "out_trace.h") {
+        return false;
+    }
     return base == "cfg_emitter.h" || base.rfind("out_", 0) == 0;
 }
 

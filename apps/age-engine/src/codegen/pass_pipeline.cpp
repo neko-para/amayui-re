@@ -175,18 +175,63 @@ bool requirement_satisfied(const RequirementRef& requirement,
     return satisfied;
 }
 
-UnaccountedReason unaccounted_reason_for(InputDomainId id) {
-    switch (id) {
-        case InputDomainId::B4_CallActions:
-        case InputDomainId::B4_PlanBoundActions:
-            return UnaccountedReason::PlanMissing;
-        case InputDomainId::B5_LowerableActions:
-            return UnaccountedReason::NoRuleForMachineForm;
-        case InputDomainId::B2_FunctionMachineInstructions:
-            return UnaccountedReason::NoRuleForMachineForm;
-        default:
-            return UnaccountedReason::NoRuleForMachineForm;
+Owner manifest_owner(const PassManifest& manifest) {
+    if (manifest.owner != Owner::Unknown) {
+        return manifest.owner;
     }
+    const BarrierSpec* spec = find_barrier_spec(manifest.barrier);
+    if (spec != nullptr && spec->default_owner != Owner::Unknown) {
+        return spec->default_owner;
+    }
+    return Owner::Module03;
+}
+
+// H5: on any failure after the manager declared the pass input domain, retain
+// that domain and expose every declared item as an uncommitted observation.
+// Pass-reported items keep their reported disposition (marked uncommitted by
+// the execution state); missing declared items become Unaccounted(PassFailed)
+// with a concrete owner. The report is unchanged except where the manager
+// already staged missing items; the ledger is never mutated.
+void stage_uncommitted(PassExecution* execution, Owner owner) {
+    if (execution == nullptr || !execution->declared_domain.has_value()) {
+        return;
+    }
+    const InputDomain& domain = *execution->declared_domain;
+    std::vector<CoverageItem> items = execution->report.coverage_items;
+    for (CoverageItem& item : items) {
+        if (item.owner == Owner::Unknown) {
+            if (item.drop.has_value()) {
+                item.owner = item.drop->owner;
+            } else if (item.known_gap.has_value()) {
+                item.owner = item.known_gap->owner;
+            }
+        }
+        if (item.owner == Owner::Unknown) {
+            item.owner = owner;
+        }
+    }
+    for (const ItemId& domain_item : domain.items) {
+        bool present = false;
+        for (const CoverageItem& item : items) {
+            if (item.item == domain_item) {
+                present = true;
+                break;
+            }
+        }
+        if (present) {
+            continue;
+        }
+        CoverageItem unaccounted;
+        unaccounted.barrier = domain.barrier;
+        unaccounted.item = domain_item;
+        unaccounted.kind = domain_item.kind;
+        unaccounted.disposition = CoverageDisposition::Unaccounted;
+        unaccounted.disposer.clear();
+        unaccounted.reason = UnaccountedReason::PassFailed;
+        unaccounted.owner = owner;
+        items.push_back(std::move(unaccounted));
+    }
+    execution->uncommitted_items = std::move(items);
 }
 
 }  // namespace
@@ -641,25 +686,11 @@ PassManagerResult PassManager::run() {
                       state_.policy.get(), state_.validation.get(),
                       state_.binding.get(), state_.terminal_set.get(),
                       &store_, scope_unit);
-        PassResult result = passes_[index]->run(view);
-
         PassExecution execution;
         execution.pass = manifest.id;
+        execution.function_ea =
+            state_.machine != nullptr ? state_.machine->function_ea : 0;
         execution.report.manifest = manifest;
-        execution.report.rule_hits = result.rule_hits;
-        execution.report.produced = result.produced;
-        execution.report.drop_decisions = result.drop_decisions;
-        execution.report.known_gaps = result.known_gaps;
-        execution.report.coverage_items = result.coverage_items;
-        execution.report.diagnostics = result.diagnostics;
-        execution.report.analysis_reads = audit.analysis_reads;
-        for (const DataDelta& delta : result.data_deltas) {
-            if (delta.kind == DataUpdateKind::Insert) {
-                execution.report.created_data.push_back(delta.id);
-            } else {
-                execution.report.consumed_data.push_back(delta.id);
-            }
-        }
 
         auto fail_execution =
             [&](std::vector<PassDiagnostic> diagnostics) -> PassManagerResult {
@@ -669,6 +700,7 @@ PassManagerResult PassManager::run() {
             for (const PassDiagnostic& diagnostic : diagnostics) {
                 execution.report.diagnostics.push_back(diagnostic);
             }
+            stage_uncommitted(&execution, manifest_owner(manifest));
             manager_result.ok = false;
             manager_result.revision = state_.revision;
             manager_result.action = state_.action;
@@ -691,6 +723,107 @@ PassManagerResult PassManager::run() {
             return diagnostics;
         };
 
+        // M3a-1 H5: enumerate and declare the pass input domain from the
+        // pass-input snapshots BEFORE the pass runs. A failing pass keeps this
+        // declared domain; missing items become uncommitted Unaccounted.
+        if (manifest.barrier != BarrierId::None) {
+            if (manifest.coverage.input_domains.size() != 1) {
+                return fail_execution(make_diag(
+                    "pm.domain_missing",
+                    "pass must declare exactly one input domain"));
+            }
+            const InputDomainId domain_id =
+                manifest.coverage.input_domains.front();
+            const BarrierId expected_barrier =
+                barrier_for_input_domain(domain_id);
+            const BarrierSpec* spec =
+                expected_barrier != BarrierId::None
+                    ? find_barrier_spec(expected_barrier)
+                    : nullptr;
+            // M3a-1 L-5: the manager only enumerates the Action barriers
+            // (B2/B4/B5, from BarrierSpec.uses_action_outputs). Non-Action
+            // barriers (B0/B1/B6/B7) are owner-batch observations, not
+            // PassManager passes; a pass declaring one is rejected here.
+            if (expected_barrier == BarrierId::None || spec == nullptr ||
+                !spec->uses_action_outputs) {
+                return fail_execution(make_diag(
+                    "pm.domain_unsupported",
+                    "manager does not enumerate this input domain"));
+            }
+            if (manifest.barrier != expected_barrier) {
+                return fail_execution(make_diag(
+                    "pm.domain_barrier_mismatch",
+                    "declared input domain does not belong to the pass "
+                    "barrier"));
+            }
+            InputDomain built_domain;
+            built_domain.barrier = expected_barrier;
+            built_domain.id = domain_id;
+            built_domain.mode = BarrierDomainMode::Full;
+            if (domain_id ==
+                InputDomainId::B2_FunctionMachineInstructions) {
+                if (state_.machine == nullptr) {
+                    return fail_execution(make_diag(
+                        "pm.domain_machine_missing",
+                        "B2 domain requires a Machine snapshot"));
+                }
+                built_domain.items =
+                    enumerate_b2_machine_domain(*state_.machine);
+            } else if (domain_id == InputDomainId::B4_CallActions) {
+                if (state_.machine == nullptr || pass_input_action == nullptr) {
+                    return fail_execution(make_diag(
+                        "pm.domain_action_missing",
+                        "B4 domain requires Machine and pass-input Action "
+                        "snapshots"));
+                }
+                built_domain.items =
+                    enumerate_b4_call_action_domain(*pass_input_action);
+            } else if (domain_id == InputDomainId::B4_PlanBoundActions) {
+                if (state_.machine == nullptr || pass_input_action == nullptr) {
+                    return fail_execution(make_diag(
+                        "pm.domain_action_missing",
+                        "B4 plan-bound domain requires Machine and pass-input "
+                        "Action snapshots"));
+                }
+                built_domain.items = enumerate_b4_plan_bound_domain(
+                    *state_.machine, *pass_input_action);
+            } else if (domain_id == InputDomainId::B5_LowerableActions) {
+                if (pass_input_action == nullptr) {
+                    return fail_execution(make_diag(
+                        "pm.domain_action_missing",
+                        "B5 domain requires a pass-input Action snapshot"));
+                }
+                built_domain.items =
+                    enumerate_b5_lowerable_domain(*pass_input_action);
+            } else {
+                return fail_execution(make_diag(
+                    "pm.domain_unsupported",
+                    "manager does not enumerate this input domain"));
+            }
+            std::sort(built_domain.items.begin(), built_domain.items.end());
+            built_domain.items.erase(
+                std::unique(built_domain.items.begin(),
+                            built_domain.items.end()),
+                built_domain.items.end());
+            execution.declared_domain = std::move(built_domain);
+        }
+
+        PassResult result = passes_[index]->run(view);
+        execution.report.rule_hits = result.rule_hits;
+        execution.report.produced = result.produced;
+        execution.report.drop_decisions = result.drop_decisions;
+        execution.report.known_gaps = result.known_gaps;
+        execution.report.coverage_items = result.coverage_items;
+        execution.report.diagnostics = result.diagnostics;
+        execution.report.analysis_reads = audit.analysis_reads;
+        for (const DataDelta& delta : result.data_deltas) {
+            if (delta.kind == DataUpdateKind::Insert) {
+                execution.report.created_data.push_back(delta.id);
+            } else {
+                execution.report.consumed_data.push_back(delta.id);
+            }
+        }
+
         if (!result.ok) {
             execution.committed = false;
             execution.report.ok = false;
@@ -698,6 +831,7 @@ PassManagerResult PassManager::run() {
                 execution.report.diagnostics.push_back(violation);
             }
             execution.validation_diagnostics = audit.violations;
+            stage_uncommitted(&execution, manifest_owner(manifest));
             manager_result.ok = false;
             manager_result.revision = state_.revision;
             manager_result.action = state_.action;
@@ -970,104 +1104,18 @@ PassManagerResult PassManager::run() {
             return fail_execution(std::move(store_diagnostics));
         }
 
-        InputDomain built_domain;
-        const InputDomain* domain_ptr = nullptr;
-        if (manifest.barrier != BarrierId::None) {
-            if (manifest.coverage.input_domains.size() != 1) {
-                return fail_execution(make_diag(
-                    "pm.domain_missing",
-                    "pass must declare exactly one input domain"));
-            }
-            const InputDomainId domain_id =
-                manifest.coverage.input_domains.front();
-            BarrierId expected_barrier = BarrierId::None;
-            switch (domain_id) {
-                case InputDomainId::B2_FunctionMachineInstructions:
-                    expected_barrier = BarrierId::B2_MachineToAction;
-                    break;
-                case InputDomainId::B4_CallActions:
-                case InputDomainId::B4_PlanBoundActions:
-                    expected_barrier = BarrierId::B4_CallSiteAndPlan;
-                    break;
-                case InputDomainId::B5_LowerableActions:
-                    expected_barrier = BarrierId::B5_ActionToOutput;
-                    break;
-                default:
-                    break;
-            }
-            if (expected_barrier == BarrierId::None) {
-                return fail_execution(make_diag(
-                    "pm.domain_unsupported",
-                    "manager does not enumerate this input domain"));
-            }
-            if (manifest.barrier != expected_barrier) {
-                return fail_execution(make_diag(
-                    "pm.domain_barrier_mismatch",
-                    "declared input domain does not belong to the pass "
-                    "barrier"));
-            }
-            if (domain_id ==
-                InputDomainId::B2_FunctionMachineInstructions) {
-                if (state_.machine == nullptr) {
-                    return fail_execution(make_diag(
-                        "pm.domain_machine_missing",
-                        "B2 domain requires a Machine snapshot"));
-                }
-                built_domain.barrier = expected_barrier;
-                built_domain.id = domain_id;
-                built_domain.mode = BarrierDomainMode::Full;
-                built_domain.items =
-                    enumerate_b2_machine_domain(*state_.machine);
-            } else if (domain_id == InputDomainId::B4_CallActions) {
-                // H4: B4 domains are enumerated from the pass-input Action.
-                if (state_.machine == nullptr || pass_input_action == nullptr) {
-                    return fail_execution(make_diag(
-                        "pm.domain_action_missing",
-                        "B4 domain requires Machine and pass-input Action "
-                        "snapshots"));
-                }
-                built_domain.barrier = expected_barrier;
-                built_domain.id = domain_id;
-                built_domain.mode = BarrierDomainMode::Full;
-                built_domain.items =
-                    enumerate_b4_call_action_domain(*pass_input_action);
-            } else if (domain_id == InputDomainId::B4_PlanBoundActions) {
-                if (state_.machine == nullptr || pass_input_action == nullptr) {
-                    return fail_execution(make_diag(
-                        "pm.domain_action_missing",
-                        "B4 plan-bound domain requires Machine and pass-input "
-                        "Action snapshots"));
-                }
-                built_domain.barrier = expected_barrier;
-                built_domain.id = domain_id;
-                built_domain.mode = BarrierDomainMode::Full;
-                built_domain.items = enumerate_b4_plan_bound_domain(
-                    *state_.machine, *pass_input_action);
-            } else {  // B5_LowerableActions
-                if (pass_input_action == nullptr) {
-                    return fail_execution(make_diag(
-                        "pm.domain_action_missing",
-                        "B5 domain requires a pass-input Action snapshot"));
-                }
-                built_domain.barrier = expected_barrier;
-                built_domain.id = domain_id;
-                built_domain.mode = BarrierDomainMode::Full;
-                built_domain.items =
-                    enumerate_b5_lowerable_domain(*pass_input_action);
-            }
-            std::sort(built_domain.items.begin(), built_domain.items.end());
-            built_domain.items.erase(
-                std::unique(built_domain.items.begin(),
-                            built_domain.items.end()),
-                built_domain.items.end());
-            domain_ptr = &built_domain;
-        }
+        const InputDomain* domain_ptr =
+            execution.declared_domain.has_value()
+                ? &*execution.declared_domain
+                : nullptr;
 
         // Manager-computed Unaccounted: declared-domain items without any pass
         // disposition are staged into the failure report and fail the commit.
+        // M3a-1: the missing items are Unaccounted(PassFailed) with a concrete
+        // owner; they stay uncommitted (the ledger is never mutated).
         if (domain_ptr != nullptr) {
             bool missing = false;
-            for (const ItemId& domain_item : built_domain.items) {
+            for (const ItemId& domain_item : domain_ptr->items) {
                 bool covered = false;
                 for (const CoverageItem& item : result.coverage_items) {
                     if (item.item == domain_item) {
@@ -1080,12 +1128,13 @@ PassManagerResult PassManager::run() {
                 }
                 missing = true;
                 CoverageItem unaccounted;
-                unaccounted.barrier = built_domain.barrier;
+                unaccounted.barrier = domain_ptr->barrier;
                 unaccounted.item = domain_item;
                 unaccounted.kind = domain_item.kind;
                 unaccounted.disposition = CoverageDisposition::Unaccounted;
                 unaccounted.disposer.clear();
-                unaccounted.reason = unaccounted_reason_for(built_domain.id);
+                unaccounted.reason = UnaccountedReason::PassFailed;
+                unaccounted.owner = manifest_owner(manifest);
                 execution.report.coverage_items.push_back(
                     std::move(unaccounted));
             }

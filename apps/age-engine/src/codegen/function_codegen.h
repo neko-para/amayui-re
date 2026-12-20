@@ -44,12 +44,16 @@
 #pragma once
 
 #include <span>
+#include <string>
 #include <vector>
 
 #include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
+#include "codegen/barrier_ledger.h"
 #include "codegen/call_plan.h"
 #include "codegen/generation_validation.h"
+#include "codegen/out_trace.h"
+#include "codegen/pass_pipeline.h"
 
 namespace age::engine::threads {
 struct FramePlan;
@@ -84,5 +88,35 @@ bool generate_function(const abi::FunctionEntry& entry,
                        const FunctionAnalysis& analysis,
                        const GenerateInputs& inputs, LeafCodegenResult* out,
                        Diagnostic* diagnostic);
+
+// M3a-1 optional observation snapshot for the same single generation run
+// (design-03-m3-coverage §4.5). It is filled only through the internal shared
+// core; the public generate_function passes nullptr and its behavior/output/
+// first failure is unchanged. The snapshot holds the pass executions (with
+// declared domains/uncommitted failure items), the per-run ledger copy and the
+// unique writer trace. The test-only observer wrapper adds the B6 owner batch
+// / writer-failure observation; product code never consumes this type.
+struct GenerationObservation {
+    bool entry_ok = false;
+    bool binding_ok = false;
+    bool manager_ok = false;
+    bool output_present = false;
+    bool writer_attempted = false;
+    bool writer_ok = false;
+    std::string writer_error_code;
+    std::vector<PassExecution> executions;
+    BarrierLedger ledger;
+    WriterTrace writer_trace;
+    std::vector<PassDiagnostic> diagnostics;
+};
+
+// Internal shared core used by the public generate_function and the test-only
+// observed wrapper (one implementation, one PassManager, one writer call).
+// Failure semantics are those of generate_function.
+bool run_generation_core(const abi::FunctionEntry& entry,
+                         const FunctionAnalysis& analysis,
+                         const GenerateInputs& inputs, LeafCodegenResult* out,
+                         Diagnostic* diagnostic,
+                         GenerationObservation* observation);
 
 }  // namespace age::engine::codegen

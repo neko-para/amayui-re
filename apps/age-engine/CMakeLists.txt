@@ -213,6 +213,8 @@ target_link_libraries(age_engine_build
 # age_engine_gen must not depend on it.
 add_library(age_engine_pass STATIC
     src/codegen/m1a_observer.cpp
+    src/codegen/generation_observer.cpp
+    src/codegen/barrier_sidecar.cpp
 )
 target_include_directories(age_engine_pass PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_pass
@@ -932,6 +934,24 @@ set_target_properties(age_engine_03_coverage_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 03 M3a-1 barrier-coverage pure probe (design-03-m3-coverage §6.1):
+# BarrierSpec/whitelist, B0/B1 root batch kinds, B6 path/TextRange/writer trace,
+# failed-pass declared domain/uncommitted, B2 merge authority, sidecar
+# schema/order/determinism and old-JSON static compatibility. Synthetic only,
+# no AGE asset, no count/real-EA pins. Links the test-only pass library.
+add_executable(age_engine_03_barrier_coverage_probe
+    tests/barrier_coverage_probe.cpp
+)
+target_link_libraries(age_engine_03_barrier_coverage_probe PRIVATE
+    age_engine_pass age_engine_gen
+)
+target_compile_definitions(age_engine_03_barrier_coverage_probe PRIVATE
+    AGE_ENGINE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+)
+set_target_properties(age_engine_03_barrier_coverage_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 03 M1a-1 Action IR / P1 MachineToAction synthetic probe (pure tier;
 # no AGE asset, no product generation). Links the internal pass library only.
 add_executable(age_engine_03_action_ir_probe
@@ -1276,6 +1296,9 @@ add_test(NAME age-engine-03-frameless-this COMMAND $<TARGET_FILE:age_engine_03_f
 # Module 03 closure-root coverage probe self-test (pure synthetic tier; no AGE
 # asset, no real bytes, no pin of closure/asset counts).
 add_test(NAME age-engine-03-coverage-selftest COMMAND $<TARGET_FILE:age_engine_03_coverage_probe> --selftest)
+# Module 03 M3a-1 barrier-coverage sidecar/B6/failure-domain pure probe
+# (unconditional pure tier; synthetic only, no AGE asset, no count pin).
+add_test(NAME age-engine-03-barrier-coverage COMMAND $<TARGET_FILE:age_engine_03_barrier_coverage_probe>)
 # Module 03 M1a-1 Action IR / P1 MachineToAction (unconditional pure tier;
 # synthetic bytes only, no AGE asset, no real root/EA counts).
 add_test(NAME age-engine-03-action-ir COMMAND $<TARGET_FILE:age_engine_03_action_ir_probe>)

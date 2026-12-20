@@ -3,6 +3,7 @@
 #include "codegen/barrier_ledger.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <iterator>
 #include <map>
 #include <set>
@@ -54,36 +55,18 @@ bool is_later_barrier(BarrierId from, BarrierId to) {
     return static_cast<u8>(to) > static_cast<u8>(from);
 }
 
-bool barrier_mode_valid(BarrierId barrier, InputDomainId id,
-                        BarrierDomainMode mode) {
-    if (barrier == BarrierId::B1_FunctionToMachine &&
-        id == InputDomainId::B1_FrontendAnalyzeFailedRoots) {
-        return mode == BarrierDomainMode::RootDiagnosticOnly;
-    }
-    if (barrier == BarrierId::B2_MachineToAction &&
-        id == InputDomainId::B2_FunctionMachineInstructions) {
-        return mode == BarrierDomainMode::Full;
-    }
-    if (barrier == BarrierId::B4_CallSiteAndPlan &&
-        (id == InputDomainId::B4_CallActions ||
-         id == InputDomainId::B4_PlanBoundActions)) {
-        return mode == BarrierDomainMode::Full;
-    }
-    if (barrier == BarrierId::B5_ActionToOutput &&
-        id == InputDomainId::B5_LowerableActions) {
-        return mode == BarrierDomainMode::Full;
-    }
-    return false;
-}
-
-KnownGap make_frontend_inventory_gap(guest_ea root_ea) {
+KnownGap make_root_gap(BarrierId barrier, guest_ea root_ea) {
     KnownGap gap;
-    gap.item.barrier = BarrierId::B1_FunctionToMachine;
-    gap.item.kind = ItemKind::FunctionRoot;
+    gap.item.barrier = barrier;
+    gap.item.kind = barrier == BarrierId::B0_InstructionToFunction
+                        ? ItemKind::FunctionCandidate
+                        : ItemKind::FunctionRoot;
     gap.item.function_ea = root_ea;
     gap.item.source_ea = root_ea;
     gap.item.ordinal = 0;
-    gap.recorder = kPassF1MachineFrontend;
+    gap.recorder = barrier == BarrierId::B0_InstructionToFunction
+                       ? kPassF0FrontendCandidates
+                       : kPassF1MachineFrontend;
     gap.owner = Owner::Module03;
     gap.input_revision = 0;
     gap.reason = GapReason::FrontendInventoryNotImplemented;
@@ -96,7 +79,7 @@ KnownGap make_frontend_inventory_gap(guest_ea root_ea) {
     gap.effect_proof = EffectProof{EffectProofKind::FailClosed,
                                    "product generation fails closed; no output"};
     GapKey key;
-    key.barrier = BarrierId::B1_FunctionToMachine;
+    key.barrier = barrier;
     key.item = gap.item;
     key.reason = gap.reason;
     key.target_slice = gap.target_slice;
@@ -104,22 +87,33 @@ KnownGap make_frontend_inventory_gap(guest_ea root_ea) {
     return gap;
 }
 
-bool root_gap_canonical(const KnownGap& gap, guest_ea root_ea,
-                        std::string* why) {
+KnownGap make_frontend_inventory_gap(guest_ea root_ea) {
+    return make_root_gap(BarrierId::B1_FunctionToMachine, root_ea);
+}
+
+bool root_gap_canonical(const KnownGap& gap, BarrierId barrier,
+                        guest_ea root_ea, std::string* why) {
     const auto bad = [&](const char* message) {
         if (why != nullptr) {
             *why = message;
         }
         return false;
     };
-    if (gap.item.barrier != BarrierId::B1_FunctionToMachine ||
-        gap.item.kind != ItemKind::FunctionRoot ||
+    const ItemKind expected_kind =
+        barrier == BarrierId::B0_InstructionToFunction
+            ? ItemKind::FunctionCandidate
+            : ItemKind::FunctionRoot;
+    const PassId expected_recorder =
+        barrier == BarrierId::B0_InstructionToFunction
+            ? kPassF0FrontendCandidates
+            : kPassF1MachineFrontend;
+    if (gap.item.barrier != barrier || gap.item.kind != expected_kind ||
         gap.item.function_ea != root_ea || gap.item.source_ea != root_ea ||
-        gap.item.ordinal != 0) {
-        return bad("root gap item key is not the canonical B1 root item");
+        gap.item.ordinal != 0 || !gap.item.path.empty()) {
+        return bad("root gap item key is not the canonical root item");
     }
-    if (gap.recorder != kPassF1MachineFrontend) {
-        return bad("root gap recorder is not the F1 frontend recorder");
+    if (gap.recorder != expected_recorder) {
+        return bad("root gap recorder is not the barrier frontend recorder");
     }
     if (gap.owner != Owner::Module03) {
         return bad("root gap owner is not Module03");
@@ -149,7 +143,7 @@ bool root_gap_canonical(const KnownGap& gap, guest_ea root_ea,
         return bad("root gap effect proof is not FailClosed");
     }
     GapKey key;
-    key.barrier = BarrierId::B1_FunctionToMachine;
+    key.barrier = barrier;
     key.item = gap.item;
     key.reason = gap.reason;
     key.target_slice = gap.target_slice;
@@ -200,7 +194,459 @@ bool same_drop_policy(const DropDecision& drop, std::string* why) {
     return true;
 }
 
+std::string hex16(u64 value) {
+    char buffer[24];
+    std::snprintf(buffer, sizeof(buffer), "%016llx",
+                  static_cast<unsigned long long>(value));
+    return std::string(buffer);
+}
+
+const BarrierSpec kBarrierSpecs[] = {
+    {BarrierId::B0_InstructionToFunction,
+     "B0",
+     Scope::Function,
+     {kPassF0FrontendCandidates},
+     {"CoverageObserver"},
+     InputDomainId::B0_FunctionCandidates,
+     {InputDomainId::B0_CodeCandidates},
+     "selected closure roots as FunctionCandidate items",
+     {BarrierDomainMode::RootDiagnosticOnly},
+     true,
+     true,
+     false,
+     false,
+     false,
+     false,
+     "",
+     Owner::Module03,
+     {},
+     {GapReason::FrontendInventoryNotImplemented,
+      GapReason::FrontendHandlerNotImplemented},
+     {}},
+    {BarrierId::B1_FunctionToMachine,
+     "B1",
+     Scope::Function,
+     {kPassF1MachineFrontend},
+     {"CoverageObserver"},
+     InputDomainId::B1_FrontendAnalyzeFailedRoots,
+     {InputDomainId::B1_InstructionCandidates,
+      InputDomainId::B1_CfgIrObligations,
+      InputDomainId::B1_CfgIrMembers},
+     "roots whose real analyze_function failed",
+     {BarrierDomainMode::RootDiagnosticOnly},
+     true,
+     true,
+     false,
+     false,
+     false,
+     false,
+     "",
+     Owner::Module03,
+     {},
+     {GapReason::FrontendInventoryNotImplemented,
+      GapReason::FrontendHandlerNotImplemented},
+     {}},
+    {BarrierId::B2_MachineToAction,
+     "B2",
+     Scope::Function,
+     {kPassP1MachineToAction},
+     {"CoverageObserver"},
+     InputDomainId::B2_FunctionMachineInstructions,
+     {},
+     "F1 accepted function machine instructions (CFG block/instruction order)",
+     {BarrierDomainMode::Full},
+     false,
+     false,
+     false,
+     true,
+     false,
+     true,
+     "",
+     Owner::Module03,
+     {DropReason::Padding, DropReason::Data, DropReason::Unreachable,
+      DropReason::Alignment, DropReason::ExcludedWindow,
+      DropReason::EhHandlerOrFunclet, DropReason::DuplicateOrMidEntry,
+      DropReason::DeadCode, DropReason::NoObservableEffect, DropReason::Nop,
+      DropReason::DeadDef, DropReason::AbiStructuralAbsorbedIntoFramePlan,
+      DropReason::ConsumedIntoAbiCall, DropReason::Other},
+     {GapReason::ActionLoweringNotImplemented, GapReason::Other},
+     {}},
+    {BarrierId::B3_PrimitiveToComposite,
+     "B3",
+     Scope::Function,
+     {},
+     {},
+     InputDomainId::None,
+     {},
+     "no P2/Composite pass in the pipeline",
+     {BarrierDomainMode::NotEnumerated},
+     false,
+     false,
+     false,
+     false,
+     true,
+     false,
+     "no P2/Composite pass in the M1b pipeline",
+     Owner::Module03,
+     {},
+     {},
+     {}},
+    {BarrierId::B4_CallSiteAndPlan,
+     "B4",
+     Scope::Function,
+     {kPassP4CallResolution, kPassP3PlanBinding},
+     {"CoverageObserver"},
+     InputDomainId::B4_CallActions,
+     {InputDomainId::B4_PlanBoundActions},
+     "pass-input CallSite/CallArgPush/CallCleanup and plan-bound actions",
+     {BarrierDomainMode::Full},
+     false,
+     false,
+     false,
+     true,
+     false,
+     true,
+     "",
+     Owner::Module03,
+     {DropReason::Padding, DropReason::Data, DropReason::Unreachable,
+      DropReason::Alignment, DropReason::ExcludedWindow,
+      DropReason::DuplicateOrMidEntry, DropReason::Other},
+     {GapReason::CallResolutionNotImplemented, GapReason::Other},
+     {}},
+    {BarrierId::B5_ActionToOutput,
+     "B5",
+     Scope::Function,
+     {kPassP6HelperSelection, kPassP7CppLowering},
+     {"CoverageObserver"},
+     InputDomainId::B5_LowerableActions,
+     {},
+     "every remaining Action node at the P6 input snapshot",
+     {BarrierDomainMode::Full},
+     false,
+     false,
+     false,
+     true,
+     false,
+     true,
+     "",
+     Owner::Module03,
+     {DropReason::Padding, DropReason::Data, DropReason::Unreachable,
+      DropReason::Alignment, DropReason::ExcludedWindow,
+      DropReason::EhHandlerOrFunclet, DropReason::Other},
+     {GapReason::ActionLoweringNotImplemented,
+      GapReason::EhConsumeNotImplemented, GapReason::Other},
+     {}},
+    {BarrierId::B6_OutputToText,
+     "B6",
+     Scope::Function,
+     {kStageP8OutWriter},
+     {"CoverageObserver", kStageP8OutWriter},
+     InputDomainId::B6_OutNodes,
+     {},
+     "all printed out::Function syntax nodes; canonical structural path",
+     {BarrierDomainMode::Full},
+     false,
+     false,
+     true,
+     false,
+     false,
+     false,
+     "",
+     Owner::Module03,
+     {},
+     {},
+     {}},
+    {BarrierId::B7_ModuleData,
+     "B7",
+     Scope::Module,
+     {},
+     {},
+     InputDomainId::None,
+     {InputDomainId::B7_DataObjects},
+     "no ModuleProgram/ModuleData/Import (M6 not implemented)",
+     {BarrierDomainMode::NotEnumerated},
+     false,
+     false,
+     false,
+     false,
+     true,
+     false,
+     "no ModuleProgram/ModuleData; M6 not implemented",
+     Owner::Module03,
+     {},
+     {},
+     {}},
+};
+
 }  // namespace
+
+std::span<const BarrierSpec> barrier_specs() {
+    return std::span<const BarrierSpec>(kBarrierSpecs);
+}
+
+const BarrierSpec* find_barrier_spec(BarrierId barrier) {
+    for (const BarrierSpec& spec : kBarrierSpecs) {
+        if (spec.id == barrier) {
+            return &spec;
+        }
+    }
+    return nullptr;
+}
+
+bool barrier_mode_allowed(const BarrierSpec& spec, BarrierDomainMode mode) {
+    return std::find(spec.allowed_modes.begin(), spec.allowed_modes.end(),
+                     mode) != spec.allowed_modes.end();
+}
+
+bool barrier_spec_has_mode(BarrierId barrier, InputDomainId domain,
+                           BarrierDomainMode mode) {
+    const BarrierSpec* spec = find_barrier_spec(barrier);
+    if (spec == nullptr || domain == InputDomainId::None) {
+        return false;
+    }
+    bool has_domain = spec->domain == domain;
+    if (!has_domain) {
+        has_domain =
+            std::find(spec->extra_domains.begin(), spec->extra_domains.end(),
+                      domain) != spec->extra_domains.end();
+    }
+    return has_domain && barrier_mode_allowed(*spec, mode);
+}
+
+BarrierId barrier_for_input_domain(InputDomainId domain) {
+    if (domain == InputDomainId::None) {
+        return BarrierId::None;
+    }
+    for (const BarrierSpec& spec : kBarrierSpecs) {
+        if (spec.domain == domain ||
+            std::find(spec.extra_domains.begin(), spec.extra_domains.end(),
+                      domain) != spec.extra_domains.end()) {
+            return spec.id;
+        }
+    }
+    return BarrierId::None;
+}
+
+const char* barrier_name(BarrierId barrier) {
+    const BarrierSpec* spec = find_barrier_spec(barrier);
+    return spec != nullptr ? spec->name : "";
+}
+
+const char* barrier_scope_name(Scope scope) {
+    switch (scope) {
+        case Scope::Function: return "Function";
+        case Scope::Module: return "Module";
+        case Scope::Both: return "Both";
+    }
+    return "";
+}
+
+const char* barrier_status_name(BarrierStatus status) {
+    switch (status) {
+        case BarrierStatus::Computed: return "computed";
+        case BarrierStatus::NotReached: return "not_reached";
+        case BarrierStatus::NotApplicable: return "not_applicable";
+    }
+    return "";
+}
+
+const char* barrier_domain_mode_name(BarrierDomainMode mode) {
+    switch (mode) {
+        case BarrierDomainMode::Full: return "full";
+        case BarrierDomainMode::RootDiagnosticOnly:
+            return "root_diagnostic_only";
+        case BarrierDomainMode::NotEnumerated: return "not_enumerated";
+    }
+    return "";
+}
+
+const char* item_kind_name(ItemKind kind) {
+    switch (kind) {
+        case ItemKind::FunctionRoot: return "FunctionRoot";
+        case ItemKind::MachineInstruction: return "MachineInstruction";
+        case ItemKind::ActionNode: return "ActionNode";
+        case ItemKind::DataObject: return "DataObject";
+        case ItemKind::Other: return "Other";
+        case ItemKind::FunctionCandidate: return "FunctionCandidate";
+        case ItemKind::CodeCandidate: return "CodeCandidate";
+        case ItemKind::FunctionObligation: return "FunctionObligation";
+        case ItemKind::InstructionCandidate: return "InstructionCandidate";
+        case ItemKind::CfgIrMember: return "CfgIrMember";
+        case ItemKind::OutNode: return "OutNode";
+    }
+    return "";
+}
+
+const char* gap_reason_name(GapReason reason) {
+    switch (reason) {
+        case GapReason::EhConsumeNotImplemented:
+            return "EhConsumeNotImplemented";
+        case GapReason::ActionLoweringNotImplemented:
+            return "ActionLoweringNotImplemented";
+        case GapReason::CallResolutionNotImplemented:
+            return "CallResolutionNotImplemented";
+        case GapReason::FrontendInventoryNotImplemented:
+            return "FrontendInventoryNotImplemented";
+        case GapReason::UnknownTargetPolicyPending:
+            return "UnknownTargetPolicyPending";
+        case GapReason::Other: return "Other";
+        case GapReason::FrontendHandlerNotImplemented:
+            return "FrontendHandlerNotImplemented";
+    }
+    return "";
+}
+
+const char* unaccounted_reason_name(UnaccountedReason reason) {
+    switch (reason) {
+        case UnaccountedReason::None: return "None";
+        case UnaccountedReason::FrontendReject: return "FrontendReject";
+        case UnaccountedReason::FrontendCfgFailed: return "FrontendCfgFailed";
+        case UnaccountedReason::NoRuleForMachineForm:
+            return "NoRuleForMachineForm";
+        case UnaccountedReason::NoTargetAbi: return "NoTargetAbi";
+        case UnaccountedReason::NoRoute: return "NoRoute";
+        case UnaccountedReason::TargetNotCallable: return "TargetNotCallable";
+        case UnaccountedReason::TargetAbiWritesNotSupported:
+            return "TargetAbiWritesNotSupported";
+        case UnaccountedReason::PlanMissing: return "PlanMissing";
+        case UnaccountedReason::PlanMismatch: return "PlanMismatch";
+        case UnaccountedReason::HelperMissing: return "HelperMissing";
+        case UnaccountedReason::HelperCapabilityMissing:
+            return "HelperCapabilityMissing";
+        case UnaccountedReason::ImportUnresolved: return "ImportUnresolved";
+        case UnaccountedReason::ImportMaterializationMissing:
+            return "ImportMaterializationMissing";
+        case UnaccountedReason::DataBindingMissing: return "DataBindingMissing";
+        case UnaccountedReason::UnconsumedData: return "UnconsumedData";
+        case UnaccountedReason::ValidationFailed: return "ValidationFailed";
+        case UnaccountedReason::MeasurementError: return "MeasurementError";
+        case UnaccountedReason::Other: return "Other";
+        case UnaccountedReason::OutputWriterFailed:
+            return "OutputWriterFailed";
+        case UnaccountedReason::PassFailed: return "PassFailed";
+        case UnaccountedReason::FrontendWindowFailed:
+            return "FrontendWindowFailed";
+        case UnaccountedReason::FrontendStructureFailed:
+            return "FrontendStructureFailed";
+        case UnaccountedReason::FrontendDataflowFailed:
+            return "FrontendDataflowFailed";
+    }
+    return "";
+}
+
+const char* drop_reason_name(DropReason reason) {
+    switch (reason) {
+        case DropReason::Padding: return "Padding";
+        case DropReason::Data: return "Data";
+        case DropReason::Unreachable: return "Unreachable";
+        case DropReason::Alignment: return "Alignment";
+        case DropReason::ExcludedWindow: return "ExcludedWindow";
+        case DropReason::EhHandlerOrFunclet: return "EhHandlerOrFunclet";
+        case DropReason::DuplicateOrMidEntry: return "DuplicateOrMidEntry";
+        case DropReason::DeadCode: return "DeadCode";
+        case DropReason::NoObservableEffect: return "NoObservableEffect";
+        case DropReason::Nop: return "Nop";
+        case DropReason::DeadDef: return "DeadDef";
+        case DropReason::AbiStructuralAbsorbedIntoFramePlan:
+            return "AbiStructuralAbsorbedIntoFramePlan";
+        case DropReason::ConsumedIntoAbiCall: return "ConsumedIntoAbiCall";
+        case DropReason::Other: return "Other";
+    }
+    return "";
+}
+
+const char* drop_lifetime_name(DropLifetime lifetime) {
+    switch (lifetime) {
+        case DropLifetime::Permanent: return "Permanent";
+        case DropLifetime::Temporary: return "Temporary";
+    }
+    return "";
+}
+
+const char* coverage_disposition_name(CoverageDisposition disposition) {
+    switch (disposition) {
+        case CoverageDisposition::Transformed: return "Transformed";
+        case CoverageDisposition::Preserved: return "Preserved";
+        case CoverageDisposition::ExplicitDrop: return "ExplicitDrop";
+        case CoverageDisposition::KnownGap: return "KnownGap";
+        case CoverageDisposition::Unaccounted: return "Unaccounted";
+    }
+    return "";
+}
+
+const char* coverage_output_kind_name(CoverageOutputKind kind) {
+    switch (kind) {
+        case CoverageOutputKind::ActionNode: return "ActionNode";
+        case CoverageOutputKind::MachineCandidate:
+            return "MachineCandidate";
+        case CoverageOutputKind::MachineIrMember: return "MachineIrMember";
+        case CoverageOutputKind::FunctionObligation:
+            return "FunctionObligation";
+        case CoverageOutputKind::FunctionSlice: return "FunctionSlice";
+        case CoverageOutputKind::OutNode: return "OutNode";
+        case CoverageOutputKind::TextRange: return "TextRange";
+        case CoverageOutputKind::DataObject: return "DataObject";
+        case CoverageOutputKind::OutputRoot: return "OutputRoot";
+    }
+    return "";
+}
+
+const char* owner_name(Owner owner) {
+    switch (owner) {
+        case Owner::Unknown: return "Unknown";
+        case Owner::Module01: return "Module01";
+        case Owner::Module02: return "Module02";
+        case Owner::Module03: return "Module03";
+        case Owner::Module04: return "Module04";
+        case Owner::Module05: return "Module05";
+        case Owner::Module06: return "Module06";
+        case Owner::Module10: return "Module10";
+        case Owner::Module11: return "Module11";
+        case Owner::Module12: return "Module12";
+    }
+    return "Unknown";
+}
+
+const char* gap_fallback_name(GapFallback fallback) {
+    switch (fallback) {
+        case GapFallback::FailClosed: return "FailClosed";
+        case GapFallback::Abort: return "Abort";
+        case GapFallback::Trap: return "Trap";
+        case GapFallback::Unsupported: return "Unsupported";
+    }
+    return "";
+}
+
+std::string item_id_text(const ItemId& item) {
+    return "itemv1;b=" + std::string(barrier_name(item.barrier)) +
+           ";k=" + std::string(item_kind_name(item.kind)) +
+           ";fn=" + hex16(item.function_ea) +
+           ";src=" + hex16(item.source_ea) +
+           ";ord=" + std::to_string(item.ordinal) +
+           ";plen=" + std::to_string(item.path.size()) + ":" + item.path;
+}
+
+std::string drop_id_text(const DropId& id) {
+    return "dropv1;item=" + item_id_text(id.key.item) +
+           ";plen=" + std::to_string(id.key.pass.size()) + ":" +
+           id.key.pass +
+           ";r=" + std::string(drop_reason_name(id.key.reason));
+}
+
+std::string gap_id_text(const GapId& id) {
+    const GapKey& key = id.key;
+    return "gapv1;b=" + std::string(barrier_name(key.barrier)) +
+           ";ib=" + std::string(barrier_name(key.item.barrier)) +
+           ";k=" + std::string(item_kind_name(key.item.kind)) +
+           ";fn=" + hex16(key.item.function_ea) +
+           ";src=" + hex16(key.item.source_ea) +
+           ";ord=" + std::to_string(key.item.ordinal) +
+           ";plen=" + std::to_string(key.item.path.size()) + ":" +
+           key.item.path +
+           ";r=" + std::string(gap_reason_name(key.reason)) +
+           ";tlen=" + std::to_string(key.target_slice.size()) + ":" +
+           key.target_slice;
+}
 
 GapId make_gap_id(const GapKey& key) {
     GapId id;
@@ -301,6 +747,59 @@ RootDiagnosticBatch make_frontend_inventory_batch(
         }
     }
     return batch;
+}
+
+RootCandidateBatch make_frontend_candidate_batch(
+    std::span<const guest_ea> roots) {
+    RootCandidateBatch batch;
+    batch.barrier = BarrierId::B0_InstructionToFunction;
+    batch.domain_id = InputDomainId::B0_FunctionCandidates;
+    batch.mode = BarrierDomainMode::RootDiagnosticOnly;
+    batch.roots.assign(roots.begin(), roots.end());
+    for (const guest_ea root_ea : roots) {
+        batch.gaps.push_back(
+            make_root_gap(BarrierId::B0_InstructionToFunction, root_ea));
+    }
+    return batch;
+}
+
+ItemId make_out_node_item(guest_ea function_ea, const OutNodePath& path) {
+    ItemKey key;
+    key.barrier = BarrierId::B6_OutputToText;
+    key.kind = ItemKind::OutNode;
+    key.function_ea = function_ea;
+    key.source_ea = 0;
+    key.ordinal = 0;
+    key.path = path;
+    return key;
+}
+
+std::vector<ItemId> out_node_items_from_paths(
+    guest_ea function_ea, std::span<const OutNodePath> paths) {
+    std::vector<ItemId> items;
+    items.reserve(paths.size());
+    for (const OutNodePath& path : paths) {
+        items.push_back(make_out_node_item(function_ea, path));
+    }
+    return items;
+}
+
+std::vector<CoverageItem> make_output_writer_failed_items(
+    guest_ea function_ea, std::span<const OutNodePath> declared_paths) {
+    std::vector<CoverageItem> items;
+    items.reserve(declared_paths.size());
+    for (const OutNodePath& path : declared_paths) {
+        CoverageItem item;
+        item.barrier = BarrierId::B6_OutputToText;
+        item.item = make_out_node_item(function_ea, path);
+        item.kind = ItemKind::OutNode;
+        item.disposition = CoverageDisposition::Unaccounted;
+        item.disposer.clear();
+        item.reason = UnaccountedReason::OutputWriterFailed;
+        item.owner = Owner::Module03;
+        items.push_back(std::move(item));
+    }
+    return items;
 }
 
 std::vector<ItemId> enumerate_b2_machine_domain(
@@ -429,7 +928,7 @@ bool BarrierLedger::declare_domain(
     const InputDomain& domain,
     std::vector<PassDiagnostic>* diagnostics) {
     if (domain.barrier == BarrierId::None ||
-        !barrier_mode_valid(domain.barrier, domain.id, domain.mode)) {
+        !barrier_spec_has_mode(domain.barrier, domain.id, domain.mode)) {
         return fail(diagnostics, "ledger.domain_invalid",
                     "domain barrier/id/mode is not an instantiated domain");
     }
@@ -518,7 +1017,7 @@ bool BarrierLedger::preflight_append(
                     "pass report has no declared input domain", manifest.id);
     }
     if (domain->barrier != manifest.barrier ||
-        !barrier_mode_valid(domain->barrier, domain->id, domain->mode)) {
+        !barrier_spec_has_mode(domain->barrier, domain->id, domain->mode)) {
         return fail(diagnostics, "ledger.domain_invalid",
                     "input domain barrier/id/mode is invalid for M1a",
                     manifest.id);
@@ -639,9 +1138,37 @@ bool BarrierLedger::preflight_append(
     for (const CoverageItem& item : report.coverage_items) {
         switch (item.disposition) {
             case CoverageDisposition::Transformed: {
-                if (item.outputs.empty()) {
-                    return fail(diagnostics, "ledger.transformed_no_output",
-                                "Transformed item has no output", manifest.id);
+                const BarrierSpec* spec =
+                    find_barrier_spec(manifest.barrier);
+                const bool action_outputs =
+                    spec != nullptr && spec->uses_action_outputs;
+                if (action_outputs) {
+                    if (item.outputs.empty()) {
+                        return fail(diagnostics,
+                                    "ledger.transformed_no_output",
+                                    "Transformed Action item has no output",
+                                    manifest.id);
+                    }
+                    if (!item.output_refs.empty()) {
+                        return fail(diagnostics, "ledger.item_extra_fields",
+                                    "Action Transformed item carries "
+                                    "output_refs",
+                                    manifest.id);
+                    }
+                } else {
+                    if (item.output_refs.empty()) {
+                        return fail(diagnostics,
+                                    "ledger.transformed_no_output",
+                                    "Transformed non-Action item has no "
+                                    "output_refs",
+                                    manifest.id);
+                    }
+                    if (!item.outputs.empty()) {
+                        return fail(diagnostics, "ledger.item_extra_fields",
+                                    "non-Action Transformed item carries "
+                                    "Action outputs",
+                                    manifest.id);
+                    }
                 }
                 if (item.drop.has_value() || item.known_gap.has_value() ||
                     item.forward_to.has_value()) {
@@ -665,7 +1192,7 @@ bool BarrierLedger::preflight_append(
                                 manifest.id);
                 }
                 if (item.drop.has_value() || item.known_gap.has_value() ||
-                    !item.outputs.empty()) {
+                    !item.outputs.empty() || !item.output_refs.empty()) {
                     return fail(diagnostics, "ledger.item_extra_fields",
                                 "Preserved item carries unexpected fields",
                                 manifest.id);
@@ -701,7 +1228,8 @@ bool BarrierLedger::preflight_append(
                 }
                 if (item.known_gap.has_value() ||
                     item.forward_to.has_value() ||
-                    !item.outputs.empty() || item.terminal_legal) {
+                    !item.outputs.empty() || !item.output_refs.empty() ||
+                    item.terminal_legal) {
                     return fail(diagnostics, "ledger.item_extra_fields",
                                 "ExplicitDrop item carries unexpected fields",
                                 manifest.id);
@@ -735,7 +1263,8 @@ bool BarrierLedger::preflight_append(
                                 manifest.id);
                 }
                 if (item.drop.has_value() || item.forward_to.has_value() ||
-                    !item.outputs.empty() || item.terminal_legal) {
+                    !item.outputs.empty() || !item.output_refs.empty() ||
+                    item.terminal_legal) {
                     return fail(diagnostics, "ledger.item_extra_fields",
                                 "KnownGap item carries unexpected fields",
                                 manifest.id);
@@ -853,8 +1382,10 @@ void BarrierLedger::append_preflighted(const PassReport& report,
         entry.disposition = item.disposition;
         entry.disposer = item.disposer;
         entry.outputs = item.outputs;
+        entry.output_refs = item.output_refs;
         if (item.drop.has_value()) {
             entry.drop = item.drop->id;
+            entry.drop_decision = item.drop;
             entry.drop_lifetime = item.drop->lifetime;
         }
         entry.known_gap = item.known_gap;
@@ -893,11 +1424,10 @@ bool BarrierLedger::append_committed_report(
 
 bool BarrierLedger::append_manager_unaccounted(
     BarrierId barrier, const std::vector<ItemId>& items,
-    UnaccountedReason reason, std::vector<PassDiagnostic>* diagnostics) {
-    if (barrier != BarrierId::B1_FunctionToMachine &&
-        barrier != BarrierId::B2_MachineToAction &&
-        barrier != BarrierId::B4_CallSiteAndPlan &&
-        barrier != BarrierId::B5_ActionToOutput) {
+    UnaccountedReason reason, Owner owner,
+    std::vector<PassDiagnostic>* diagnostics) {
+    const BarrierSpec* spec = find_barrier_spec(barrier);
+    if (spec == nullptr || !spec->supports_manager_unaccounted) {
         return fail(diagnostics, "ledger.unaccounted_barrier",
                     "Unaccounted is only instantiated for a domain barrier");
     }
@@ -909,6 +1439,10 @@ bool BarrierLedger::append_manager_unaccounted(
     if (reason == UnaccountedReason::None) {
         return fail(diagnostics, "ledger.unaccounted_reason",
                     "Unaccounted requires a concrete reason");
+    }
+    if (owner == Owner::Unknown) {
+        return fail(diagnostics, "ledger.unaccounted_owner",
+                    "Unaccounted owner must not be Unknown");
     }
     std::vector<ItemId> sorted = items;
     std::sort(sorted.begin(), sorted.end());
@@ -953,7 +1487,7 @@ bool BarrierLedger::append_manager_unaccounted(
         entry.disposition = CoverageDisposition::Unaccounted;
         entry.disposer.clear();
         entry.reason = reason;
-        entry.owner = Owner::Unknown;
+        entry.owner = owner;
         const auto position = std::lower_bound(
             entries.begin(), entries.end(), item,
             [](const CoverageLedgerEntry& existing, const ItemId& key) {
@@ -967,9 +1501,12 @@ bool BarrierLedger::append_manager_unaccounted(
 bool BarrierLedger::commit_root_diagnostic_batch(
     const RootDiagnosticBatch& batch,
     std::vector<PassDiagnostic>* diagnostics) {
-    if (batch.barrier != BarrierId::B1_FunctionToMachine ||
-        batch.domain_id != InputDomainId::B1_FrontendAnalyzeFailedRoots ||
-        batch.mode != BarrierDomainMode::RootDiagnosticOnly) {
+    const BarrierSpec* spec = find_barrier_spec(batch.barrier);
+    if (batch.barrier != BarrierId::B1_FunctionToMachine || spec == nullptr ||
+        !spec->supports_root_batch ||
+        batch.domain_id != spec->domain ||
+        batch.mode != BarrierDomainMode::RootDiagnosticOnly ||
+        !barrier_mode_allowed(*spec, batch.mode)) {
         return fail(diagnostics, "ledger.root_batch_shape",
                     "root diagnostic batch must be B1/RootDiagnosticOnly");
     }
@@ -991,7 +1528,7 @@ bool BarrierLedger::commit_root_diagnostic_batch(
     for (const KnownGap& gap : batch.gaps) {
         const guest_ea root_ea = gap.item.function_ea;
         std::string why;
-        if (!root_gap_canonical(gap, root_ea, &why)) {
+        if (!root_gap_canonical(gap, batch.barrier, root_ea, &why)) {
             return fail(diagnostics, "ledger.root_gap_invalid", why);
         }
         if (!gaps_by_root.emplace(root_ea, &gap).second) {
@@ -1077,6 +1614,266 @@ bool BarrierLedger::commit_root_diagnostic_batch(
         entry.known_gap = gap;
         entry.reason = UnaccountedReason::None;
         entry.owner = gap.owner;
+        const auto position = std::lower_bound(
+            entries.begin(), entries.end(), entry.item,
+            [](const CoverageLedgerEntry& existing, const ItemId& key) {
+                return existing.item < key;
+            });
+        entries.insert(position, std::move(entry));
+    }
+    return true;
+}
+
+bool BarrierLedger::commit_root_candidate_batch(
+    const RootCandidateBatch& batch,
+    std::vector<PassDiagnostic>* diagnostics) {
+    const BarrierSpec* spec = find_barrier_spec(batch.barrier);
+    if (batch.barrier != BarrierId::B0_InstructionToFunction ||
+        spec == nullptr || !spec->supports_root_batch ||
+        batch.domain_id != spec->domain ||
+        batch.mode != BarrierDomainMode::RootDiagnosticOnly ||
+        !barrier_mode_allowed(*spec, batch.mode)) {
+        return fail(diagnostics, "ledger.root_candidate_batch_shape",
+                    "root candidate batch must be B0/RootDiagnosticOnly");
+    }
+    std::map<guest_ea, bool> roots;
+    for (const guest_ea root_ea : batch.roots) {
+        if (root_ea == 0) {
+            return fail(diagnostics, "ledger.root_zero",
+                        "root candidate has EA 0");
+        }
+        if (!roots.emplace(root_ea, true).second) {
+            return fail(diagnostics, "ledger.root_duplicate",
+                        "duplicate root EA in candidate batch");
+        }
+    }
+    std::map<guest_ea, const KnownGap*> gaps_by_root;
+    std::vector<ItemId> domain_items;
+    for (const KnownGap& gap : batch.gaps) {
+        const guest_ea root_ea = gap.item.function_ea;
+        std::string why;
+        if (!root_gap_canonical(gap, BarrierId::B0_InstructionToFunction,
+                                root_ea, &why)) {
+            return fail(diagnostics, "ledger.root_candidate_gap_invalid", why);
+        }
+        if (!gaps_by_root.emplace(root_ea, &gap).second) {
+            return fail(diagnostics, "ledger.root_candidate_gap_duplicate",
+                        "duplicate gap for one root EA");
+        }
+        if (roots.find(root_ea) == roots.end()) {
+            return fail(diagnostics, "ledger.root_candidate_gap_unobserved",
+                        "gap root is not in the candidate root set");
+        }
+        domain_items.push_back(gap.item);
+    }
+    for (const auto& [root_ea, unused] : roots) {
+        if (gaps_by_root.find(root_ea) == gaps_by_root.end()) {
+            return fail(diagnostics, "ledger.root_candidate_gap_missing",
+                        "candidate root has no canonical KnownGap");
+        }
+    }
+    std::sort(domain_items.begin(), domain_items.end());
+    if (std::unique(domain_items.begin(), domain_items.end()) !=
+        domain_items.end()) {
+        return fail(diagnostics, "ledger.root_duplicate_item",
+                    "duplicate B0 root domain item");
+    }
+    const auto existing_entries =
+        entries_.find(BarrierId::B0_InstructionToFunction);
+    for (const ItemId& item : domain_items) {
+        if (existing_entries != entries_.end()) {
+            const auto it = std::lower_bound(
+                existing_entries->second.begin(), existing_entries->second.end(),
+                item, [](const CoverageLedgerEntry& entry, const ItemId& key) {
+                    return entry.item < key;
+                });
+            if (it != existing_entries->second.end() && it->item == item) {
+                return fail(diagnostics, "ledger.root_already_committed",
+                            "root already has a committed B0 disposition");
+            }
+        }
+        for (const auto& [key, other] : domains_) {
+            if (key.first != BarrierId::B0_InstructionToFunction ||
+                key.second == batch.domain_id) {
+                continue;
+            }
+            if (std::binary_search(other.items.begin(), other.items.end(),
+                                   item)) {
+                return fail(diagnostics, "ledger.root_domain_overlap",
+                            "root item already belongs to another domain");
+            }
+        }
+    }
+    const auto existing_domain = domains_.find(
+        {BarrierId::B0_InstructionToFunction, batch.domain_id});
+    if (existing_domain != domains_.end() &&
+        existing_domain->second.mode != BarrierDomainMode::RootDiagnosticOnly) {
+        return fail(diagnostics, "ledger.root_mode_conflict",
+                    "existing B0 domain mode differs");
+    }
+    auto& stored_domain = domains_[
+        {BarrierId::B0_InstructionToFunction, batch.domain_id}];
+    stored_domain.barrier = BarrierId::B0_InstructionToFunction;
+    stored_domain.id = batch.domain_id;
+    stored_domain.mode = BarrierDomainMode::RootDiagnosticOnly;
+    merge_items(stored_domain.items, domain_items);
+    auto& entries = entries_[BarrierId::B0_InstructionToFunction];
+    for (const KnownGap& gap : batch.gaps) {
+        CoverageLedgerEntry entry;
+        entry.barrier = BarrierId::B0_InstructionToFunction;
+        entry.item = gap.item;
+        entry.function_ea = gap.item.function_ea;
+        entry.kind = ItemKind::FunctionCandidate;
+        entry.sources = gap.sources;
+        entry.disposition = CoverageDisposition::KnownGap;
+        entry.disposer = gap.recorder;
+        entry.known_gap = gap;
+        entry.reason = UnaccountedReason::None;
+        entry.owner = gap.owner;
+        const auto position = std::lower_bound(
+            entries.begin(), entries.end(), entry.item,
+            [](const CoverageLedgerEntry& existing, const ItemId& key) {
+                return existing.item < key;
+            });
+        entries.insert(position, std::move(entry));
+    }
+    return true;
+}
+
+bool BarrierLedger::commit_output_to_text_batch(
+    const OutputToTextBatch& batch,
+    std::vector<PassDiagnostic>* diagnostics) {
+    const BarrierSpec* spec = find_barrier_spec(batch.barrier);
+    if (batch.barrier != BarrierId::B6_OutputToText || spec == nullptr ||
+        !spec->supports_output_batch ||
+        batch.domain_id != spec->domain ||
+        batch.mode != BarrierDomainMode::Full ||
+        !barrier_mode_allowed(*spec, batch.mode)) {
+        return fail(diagnostics, "ledger.output_batch_shape",
+                    "output-to-text batch must be B6/Full");
+    }
+    if (batch.recorder.empty() || batch.owner == Owner::Unknown) {
+        return fail(diagnostics, "ledger.output_batch_owner",
+                    "output-to-text batch requires recorder and owner");
+    }
+    std::vector<ItemId> declared = batch.declared_items;
+    std::sort(declared.begin(), declared.end());
+    if (std::unique(declared.begin(), declared.end()) != declared.end()) {
+        return fail(diagnostics, "ledger.output_batch_duplicate_item",
+                    "duplicate OutNode item in declared domain");
+    }
+    if (declared.empty()) {
+        return fail(diagnostics, "ledger.output_batch_empty",
+                    "output-to-text batch has no declared OutNode items");
+    }
+    for (const ItemId& item : declared) {
+        if (item.barrier != BarrierId::B6_OutputToText ||
+            item.kind != ItemKind::OutNode ||
+            item.function_ea != batch.function_ea ||
+            item.function_ea == 0 || item.source_ea != 0 ||
+            item.ordinal != 0 || item.path.empty()) {
+            return fail(diagnostics, "ledger.output_batch_item",
+                        "declared item is not a canonical B6 OutNode item");
+        }
+    }
+    std::map<ItemId, const CoverageItem*> transformed;
+    for (const CoverageItem& item : batch.transformed_items) {
+        if (item.barrier != BarrierId::B6_OutputToText ||
+            item.kind != ItemKind::OutNode ||
+            item.kind != item.item.kind ||
+            item.item.barrier != BarrierId::B6_OutputToText ||
+            !std::binary_search(declared.begin(), declared.end(),
+                                item.item)) {
+            return fail(diagnostics, "ledger.output_batch_item",
+                        "transformed item is not in the declared B6 domain");
+        }
+        if (!transformed.emplace(item.item, &item).second) {
+            return fail(diagnostics, "ledger.output_batch_duplicate_item",
+                        "duplicate transformed B6 item");
+        }
+        if (item.disposition != CoverageDisposition::Transformed ||
+            item.disposer != batch.recorder ||
+            item.owner == Owner::Unknown ||
+            !item.outputs.empty() || item.output_refs.empty() ||
+            item.drop.has_value() || item.known_gap.has_value() ||
+            item.forward_to.has_value() || item.terminal_legal) {
+            return fail(diagnostics, "ledger.output_batch_item",
+                        "B6 transformed item is malformed");
+        }
+        for (const CoverageOutputRef& ref : item.output_refs) {
+            if (ref.kind != CoverageOutputKind::TextRange ||
+                !ref.text_range.has_value() ||
+                ref.out_node_path != item.item.path ||
+                ref.text_range->path != item.item.path ||
+                ref.text_range->document > kOutputDocumentDefinition ||
+                ref.text_range->byte_begin > ref.text_range->byte_end) {
+                return fail(diagnostics, "ledger.output_batch_range",
+                            "B6 output_ref is not a canonical TextRange for "
+                            "its OutNode path");
+            }
+        }
+    }
+    for (const ItemId& item : declared) {
+        if (transformed.find(item) == transformed.end()) {
+            return fail(diagnostics, "ledger.output_batch_missing",
+                        "declared OutNode has no transformed TextRange");
+        }
+    }
+    // Overlap/duplicate checks against committed state (no mutation yet).
+    const auto existing_entries =
+        entries_.find(BarrierId::B6_OutputToText);
+    for (const ItemId& item : declared) {
+        if (existing_entries != entries_.end()) {
+            const auto it = std::lower_bound(
+                existing_entries->second.begin(), existing_entries->second.end(),
+                item, [](const CoverageLedgerEntry& entry, const ItemId& key) {
+                    return entry.item < key;
+                });
+            if (it != existing_entries->second.end() && it->item == item) {
+                return fail(diagnostics, "ledger.output_already_committed",
+                            "OutNode already has a committed B6 disposition");
+            }
+        }
+        for (const auto& [key, other] : domains_) {
+            if (key.first != BarrierId::B6_OutputToText ||
+                key.second == batch.domain_id) {
+                continue;
+            }
+            if (std::binary_search(other.items.begin(), other.items.end(),
+                                   item)) {
+                return fail(diagnostics, "ledger.output_domain_overlap",
+                            "OutNode already belongs to another domain");
+            }
+        }
+    }
+    const auto existing_domain =
+        domains_.find({BarrierId::B6_OutputToText, batch.domain_id});
+    if (existing_domain != domains_.end() &&
+        existing_domain->second.mode != BarrierDomainMode::Full) {
+        return fail(diagnostics, "ledger.output_mode_conflict",
+                    "existing B6 domain mode differs");
+    }
+    // Atomic commit: no failure path below.
+    auto& stored_domain =
+        domains_[{BarrierId::B6_OutputToText, batch.domain_id}];
+    stored_domain.barrier = BarrierId::B6_OutputToText;
+    stored_domain.id = batch.domain_id;
+    stored_domain.mode = BarrierDomainMode::Full;
+    merge_items(stored_domain.items, declared);
+    auto& entries = entries_[BarrierId::B6_OutputToText];
+    for (const ItemId& item_key : declared) {
+        const CoverageItem& item = *transformed.at(item_key);
+        CoverageLedgerEntry entry;
+        entry.barrier = BarrierId::B6_OutputToText;
+        entry.item = item.item;
+        entry.function_ea = item.item.function_ea;
+        entry.kind = ItemKind::OutNode;
+        entry.sources = item.sources;
+        entry.disposition = CoverageDisposition::Transformed;
+        entry.disposer = item.disposer;
+        entry.output_refs = item.output_refs;
+        entry.reason = UnaccountedReason::None;
+        entry.owner = item.owner;
         const auto position = std::lower_bound(
             entries.begin(), entries.end(), entry.item,
             [](const CoverageLedgerEntry& existing, const ItemId& key) {
@@ -1198,6 +1995,12 @@ bool BarrierLedger::mark_barrier_not_applicable(
         return fail(diagnostics, "ledger.not_applicable_barrier",
                     "BarrierId::None cannot be marked NotApplicable");
     }
+    const BarrierSpec* spec = find_barrier_spec(barrier);
+    if (spec == nullptr || !spec->supports_not_applicable) {
+        return fail(diagnostics, "ledger.not_applicable_barrier",
+                    "barrier has an implemented pass/domain and cannot be "
+                    "marked NotApplicable");
+    }
     if (reason.empty()) {
         return fail(diagnostics, "ledger.not_applicable_reason",
                     "NotApplicable requires a non-empty reason");
@@ -1289,7 +2092,38 @@ BarrierSummary BarrierLedger::summary(BarrierId barrier) const {
     summary.covered = summary.transformed + summary.preserved +
                       summary.explicit_drops;
     summary.accounted = summary.covered + summary.known_gaps;
+    summary.domain_complete =
+        summary.status == BarrierStatus::Computed &&
+        summary.domain_mode == BarrierDomainMode::Full &&
+        summary.input_items == summary.covered + summary.known_gaps +
+                                   summary.unaccounted;
     return summary;
+}
+
+std::vector<BarrierSummary> BarrierLedger::all_summaries() const {
+    std::vector<BarrierSummary> result;
+    for (const BarrierSpec& spec : barrier_specs()) {
+        result.push_back(summary(spec.id));
+    }
+    return result;
+}
+
+std::vector<CoverageLedgerEntry> BarrierLedger::all_entries() const {
+    std::vector<CoverageLedgerEntry> result;
+    for (const auto& [barrier, entries] : entries_) {
+        for (const CoverageLedgerEntry& entry : entries) {
+            result.push_back(entry);
+        }
+    }
+    return result;
+}
+
+std::vector<InputDomain> BarrierLedger::domains() const {
+    std::vector<InputDomain> result;
+    for (const auto& [key, domain] : domains_) {
+        result.push_back(domain);
+    }
+    return result;
 }
 
 }  // namespace age::engine::codegen
