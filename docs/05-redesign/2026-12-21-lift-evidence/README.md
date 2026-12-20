@@ -2,7 +2,7 @@
 
 > **性质**：2026-12-21 `age-engine` ABI-only 原型、清理、反汇编/数据流调研、语料形态评估、方案 adversarial review 与 addendum 的**报告归档**。不是实现报告；不改方案/审计正文，不实现新 lift，不改产品代码。
 > **日期**：2026-12-21（Asia/Shanghai）。**迁移基线**：`HEAD 930bb6f1`（`main`，win32）。各报告正文自记的基线（多为 `6a889a40`，并含当时未提交工作树读数）是报告写作时的快照。
-> **口径**：本目录只保存 **6 份 markdown 报告**，报告正文逐字节保留；它们是**归档快照，不是稳定 truth**。报告中的 `.tmp/...` 路径、相对链接、HEAD、读数与判断都是当时现场；当前状态/读数/路径以 git、`docs/` 与 `apps/age-engine` 为准。
+> **口径**：本目录只保存 **6 份 markdown 报告**，报告正文未改写（`cleanup.md` 仅按仓库 `.gitattributes` 做 CRLF→LF 行尾规范化，见 §2）；它们是**归档快照，不是稳定 truth**。报告中的 `.tmp/...` 路径、相对链接、HEAD、读数与判断都是当时现场；当前状态/读数/路径以 git、`docs/` 与 `apps/age-engine` 为准。
 
 ## 1. 文件清单
 
@@ -15,18 +15,20 @@
 | [plan-review.md](plan-review.md) | `.tmp/lift-plan-review/report.md` | 对 2026-12-21 方案/范围的 adversarial review（F1–F13、开放问题、建议编辑）。 | 评审依据与发现来源；其中部分结论已被 addendum 修订，须与 addendum 一起读。 |
 | [plan-review-addendum.md](plan-review-addendum.md) | `.tmp/lift-plan-review/addendum.md` | 用户澄清后的 addendum：撤回 F4/AGENTS 冲突、改为函数内**局部手动**、修订 F2/F5 与 P0 口径；其余 F1/F3/F6–F13 仍成立。 | 它改写了主评审的结论，必须与主报告一起读。 |
 
-## 2. sha256（迁移时核对）
+## 2. sha256（迁移前源文件 / HEAD blob / 工作区）
 
-迁移方式：复制到本目录 → 核对源/目标 sha256 一致 → 删除 `.tmp` 原文件。下表为归档文件的字节数与 sha256（与迁移前原文件逐字节一致）。
+迁移方式：复制到本目录 → 核对源/目标 sha256 一致 → 删除 `.tmp` 原文件。报告正文未润色、未改写。`cleanup.md` 的原文件是 CRLF；入库时按 `.gitattributes`（`* text=auto eol=lf`）规范为 LF，因此**只有它的入库 blob 与迁移前源文件字节不同**（206 个 CRLF→LF，23583 → 23377 字节；行尾之外的正文未改写）。其余 5 份的迁移前源文件、HEAD blob、工作区三者一致。
 
-| 文件 | 字节 | sha256 |
-|---|---:|---|
-| `abi-only-prototype.md` | 18261 | `BD2FAE2EEB5C4BE8DE78BC9E0EC0FA4F53DB12EC7CD0EE8A05072ED80EA3E9AE` |
-| `cleanup.md` | 23583 | `0B31377B25318B76D9E6F82B037DBEC21C186FFA8907090FAAE09FDA0D91104B` |
-| `disasm-research.md` | 63973 | `CC1E99398DFBE1ABE0AA998AD248E0D77B1F9190D3F5EE467378393358E90E59` |
-| `corpus-shape.md` | 50561 | `C726435C8C4DD3A4C2BCE93FB13D6AB02934F752BBD61BEF365EFDEDC7B6ADC4` |
-| `plan-review.md` | 65405 | `9A5C52E8F59AD29C695682399DE03B44BD54D021D3D1B823AC68E9A1C86A2EFB` |
-| `plan-review-addendum.md` | 18456 | `ED25C6B552E5020F4C107BB8FB71948479ADB2721A94182AA09A47BB32D586C2` |
+下表为实测读数；“迁移前源文件”是迁移时在 `.tmp` 核对的值，“HEAD blob”取自 `HEAD d855bdfc` 的 `git cat-file blob`（`docs: archive 2026-12-21 lift evidence reports`），“工作区”为当前工作树文件。
+
+| 文件 | 迁移前源文件 sha256 | HEAD blob sha256 | 工作区 sha256 | 字节（源 / blob / 工作区） |
+|---|---|---|---|---|
+| `abi-only-prototype.md` | `BD2FAE2EEB5C4BE8DE78BC9E0EC0FA4F53DB12EC7CD0EE8A05072ED80EA3E9AE` | `BD2FAE2EEB5C4BE8DE78BC9E0EC0FA4F53DB12EC7CD0EE8A05072ED80EA3E9AE` | `BD2FAE2EEB5C4BE8DE78BC9E0EC0FA4F53DB12EC7CD0EE8A05072ED80EA3E9AE` | 18261 / 18261 / 18261 |
+| `cleanup.md` | `0B31377B25318B76D9E6F82B037DBEC21C186FFA8907090FAAE09FDA0D91104B` | `98F15C4692ADDA9E6B6D506A0F221ADFB8332DC61B7102AD9DA1726247EC5541` | `0B31377B25318B76D9E6F82B037DBEC21C186FFA8907090FAAE09FDA0D91104B` | 23583 / 23377 / 23583 |
+| `disasm-research.md` | `CC1E99398DFBE1ABE0AA998AD248E0D77B1F9190D3F5EE467378393358E90E59` | `CC1E99398DFBE1ABE0AA998AD248E0D77B1F9190D3F5EE467378393358E90E59` | `CC1E99398DFBE1ABE0AA998AD248E0D77B1F9190D3F5EE467378393358E90E59` | 63973 / 63973 / 63973 |
+| `corpus-shape.md` | `C726435C8C4DD3A4C2BCE93FB13D6AB02934F752BBD61BEF365EFDEDC7B6ADC4` | `C726435C8C4DD3A4C2BCE93FB13D6AB02934F752BBD61BEF365EFDEDC7B6ADC4` | `C726435C8C4DD3A4C2BCE93FB13D6AB02934F752BBD61BEF365EFDEDC7B6ADC4` | 50561 / 50561 / 50561 |
+| `plan-review.md` | `9A5C52E8F59AD29C695682399DE03B44BD54D021D3D1B823AC68E9A1C86A2EFB` | `9A5C52E8F59AD29C695682399DE03B44BD54D021D3D1B823AC68E9A1C86A2EFB` | `9A5C52E8F59AD29C695682399DE03B44BD54D021D3D1B823AC68E9A1C86A2EFB` | 65405 / 65405 / 65405 |
+| `plan-review-addendum.md` | `ED25C6B552E5020F4C107BB8FB71948479ADB2721A94182AA09A47BB32D586C2` | `ED25C6B552E5020F4C107BB8FB71948479ADB2721A94182AA09A47BB32D586C2` | `ED25C6B552E5020F4C107BB8FB71948479ADB2721A94182AA09A47BB32D586C2` | 18456 / 18456 / 18456 |
 
 ## 3. 仍留 `.tmp/` 的相关原始产物
 
