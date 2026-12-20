@@ -236,6 +236,12 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
         const guest_ea end =
             function_ea + static_cast<guest_ea>(code.size());
         if (target < function_ea || target >= end) {
+            if (insn.op == Op::Jmp) {
+                // Direct tail jmp: the target is outside this function's
+                // body and is recorded as a tail return. The function extent
+                // owns the executable/target evidence.
+                continue;
+            }
             return fail(
                 diagnostic,
                 make_diagnostic("analyze", kDiagCodeFormUnsupported,
@@ -280,9 +286,15 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
         const DecodedInsn& insn = result.insns[i].insn;
         if (insn.op == Op::Jmp || insn.op == Op::Jcc) {
             const guest_ea target = insn.branch_target.value_or(0);
+            const guest_ea end =
+                function_ea + static_cast<guest_ea>(code.size());
             const std::optional<std::size_t> target_index =
                 instruction_index_for_ea(result.insns, target);
             if (!target_index.has_value()) {
+                if (insn.op == Op::Jmp &&
+                    (target < function_ea || target >= end)) {
+                    continue;
+                }
                 return fail(
                     diagnostic,
                     make_diagnostic("analyze", kDiagCodeFormUnsupported,
@@ -341,9 +353,17 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
             continue;
         }
         if (last.op == Op::Jmp) {
+            const guest_ea target_ea = last.branch_target.value_or(0);
             const std::optional<std::size_t> target =
-                block_index_for_ea(last.branch_target.value_or(0));
+                block_index_for_ea(target_ea);
             if (!target.has_value()) {
+                const guest_ea end =
+                    function_ea + static_cast<guest_ea>(code.size());
+                if (target_ea < function_ea || target_ea >= end) {
+                    // Direct tail jmp: terminal block with no in-function
+                    // successor.
+                    continue;
+                }
                 return fail(
                     diagnostic,
                     make_diagnostic("analyze", kDiagCodeFormUnsupported,

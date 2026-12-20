@@ -222,10 +222,12 @@ struct AbiInferenceError {
 // (standard/EH EBP frame or proven no-stack frameless leaf; stack_arg_reads
 // still require EbpFrame), ECX role according to the caller's interface
 // evidence, plain 32-bit stack-argument reads, no address-taken arguments, no
-// tail-jump return, EAX in the exit-write set (I32/EAX return contract), and
-// saved/restored callee-saved registers from the EBX/ESI/EDI set. There is no
-// scope, ABI name, function EA or byte selector here.
-[[nodiscard]] AbiInferencePolicy make_shared_cfg_abi_policy(EcxRole ecx_role);
+// tail-jump return (unless allow_tail_jump is set), EAX in the exit-write set
+// (I32/EAX return contract), and saved/restored callee-saved registers from
+// the EBX/ESI/EDI set. There is no scope, ABI name, function EA or byte
+// selector here.
+[[nodiscard]] AbiInferencePolicy make_shared_cfg_abi_policy(
+    EcxRole ecx_role, bool allow_tail_jump = false);
 
 // 02-product-binding generic facts adapter (design-02-bind §5.1/§5.2).
 //
@@ -247,9 +249,13 @@ AbiEvidence abi_evidence_from_facts(const codegen::AbiFacts& facts);
 // the existing Diagnostic shape: phase="analyze", code="gen.abi_missing",
 // fn_ea=function_ea. On success *out is replaced and *diagnostic is untouched.
 // A null *out or function_ea == 0 is rejected defensively in the same shape.
+// When allow_tail_jump is true, a direct tail-jump return is treated as an
+// I32/EAX return by the project convention (EAX is added to the inferred
+// exit-write set); this is the product-binding bridge for tail thunks whose
+// target ABI is not yet modeled.
 [[nodiscard]] bool infer_generic_abi_from_facts(
     const codegen::AbiFacts& facts, guest_ea function_ea, EcxRole ecx_role,
-    GuestAbi* out, Diagnostic* diagnostic);
+    GuestAbi* out, Diagnostic* diagnostic, bool allow_tail_jump = false);
 
 // Policy entry shared by product binding and probes. With
 // EcxRolePolicy::AutoFromFacts the role is chosen per function by
@@ -257,6 +263,7 @@ AbiEvidence abi_evidence_from_facts(const codegen::AbiFacts& facts);
 // With EcxRolePolicy::Fixed, `fixed_role` is used unchanged.
 [[nodiscard]] bool infer_generic_abi_from_facts(
     const codegen::AbiFacts& facts, guest_ea function_ea, EcxRolePolicy policy,
-    EcxRole fixed_role, GuestAbi* out, Diagnostic* diagnostic);
+    EcxRole fixed_role, GuestAbi* out, Diagnostic* diagnostic,
+    bool allow_tail_jump = false);
 
 }  // namespace age::engine::abi

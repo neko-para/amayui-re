@@ -459,7 +459,8 @@ ProductFunctionBindingResult build_product_function_table(
         Diagnostic abi_diagnostic;
         if (!abi::infer_generic_abi_from_facts(
                 facts, entry->ea, inputs.ecx_role_policy,
-                inputs.fixed_ecx_role, &guest_abi, &abi_diagnostic)) {
+                inputs.fixed_ecx_role, &guest_abi, &abi_diagnostic,
+                /*allow_tail_jump=*/true)) {
             result.abi.unresolved.push_back(fn);
             std::string message = "abi: generic inference rejected " +
                                   hex_ea(entry->ea) + ": " +

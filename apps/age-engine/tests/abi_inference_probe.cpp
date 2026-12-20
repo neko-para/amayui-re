@@ -936,6 +936,15 @@ void test_shared_policy_negative_cases() {
         expect_infer_failure("tail jump return", facts,
                              abi::EcxRole::NotAParameter, kBase,
                              "facts_tail_jump");
+        abi::GuestAbi out;
+        Diagnostic diagnostic;
+        CHECK(abi::infer_generic_abi_from_facts(
+            facts, kBase, abi::EcxRole::NotAParameter, &out, &diagnostic,
+            /*allow_tail_jump=*/true));
+        CHECK(out.ret.kind == abi::RetKind::I32);
+        CHECK(out.ret.regs.contains(abi::Reg::EAX));
+        CHECK(out.writes.contains(abi::Reg::EAX));
+        CHECK(out.cleanup.normal_ret_count == 1);
     }
     {
         codegen::AbiFacts facts = base_facts();

@@ -28,10 +28,27 @@ bool reg_sets_equal(const abi::RegSet& a, const abi::RegSet& b) {
 }  // namespace
 
 std::vector<NormalReturn> collect_normal_returns(const Cfg& cfg) {
+    // A direct jmp to an out-of-body target is a tail-jump return. The CFG
+    // models it as a terminal block with no in-function successor.
+    std::vector<guest_ea> tail_jmp_eas;
+    for (const CfgBlock& block : cfg.blocks) {
+        if (block.insn_indices.empty() || !block.successors.empty()) {
+            continue;
+        }
+        const CfgInsn& last = cfg.insns[block.insn_indices.back()];
+        if (last.insn.op == Op::Jmp) {
+            tail_jmp_eas.push_back(last.insn.ea);
+        }
+    }
     std::vector<NormalReturn> returns;
     for (const CfgInsn& entry : cfg.insns) {
-        if (entry.facts.structure != StructuralKind::Ret &&
-            entry.facts.structure != StructuralKind::RetImm) {
+        const bool is_ret =
+            entry.facts.structure == StructuralKind::Ret ||
+            entry.facts.structure == StructuralKind::RetImm;
+        const bool is_tail_jmp =
+            std::find(tail_jmp_eas.begin(), tail_jmp_eas.end(),
+                      entry.insn.ea) != tail_jmp_eas.end();
+        if (!is_ret && !is_tail_jmp) {
             continue;
         }
         NormalReturn normal_return;
@@ -40,7 +57,7 @@ std::vector<NormalReturn> collect_normal_returns(const Cfg& cfg) {
             entry.facts.structure == StructuralKind::RetImm
                 ? static_cast<u16>(entry.insn.operands[0].imm & 0xFFFFu)
                 : 0;
-        normal_return.tail_jump = false;
+        normal_return.tail_jump = is_tail_jmp;
         returns.push_back(normal_return);
     }
     return returns;
@@ -1389,8 +1406,8 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
         case Op::Jmp: {
             if (!union_direct_branch_form(insn)) {
                 return fail_parse(kDiagCodeFormUnsupported,
-                                  "only a direct in-function jmp is accepted; "
-                                  "indirect/tail jmp is outside the table");
+                                  "only a direct near jmp is accepted; "
+                                  "indirect jmp is outside the table");
             }
             direct();
             break;
@@ -3324,8 +3341,11 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         const std::size_t last_index = block.insn_indices.back();
         const InsnEffects& last_eff =
             *result.cfg.insns[last_index].effects;
+        const bool tail_jmp_block =
+            result.cfg.insns[last_index].insn.op == Op::Jmp &&
+            block.successors.empty();
         if (last_eff.structure == StructuralKind::Ret ||
-            last_eff.structure == StructuralKind::RetImm) {
+            last_eff.structure == StructuralKind::RetImm || tail_jmp_block) {
             ret_states[result.cfg.insns[last_index].insn.ea] = *out_state;
         }
     }

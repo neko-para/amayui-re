@@ -284,6 +284,14 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
         }
 
         if (target < entry_ea) {
+            if (edge.kind == EdgeKind::JmpTarget) {
+                // A direct jmp to lower executable code is a tail target (a
+                // shared/compiler chunk or a tail-called function). It is
+                // evidence, not a range of this function; the ownership layer
+                // decides whether it is another entry.
+                tails.push_back(FunctionTailTarget{site, target});
+                continue;
+            }
             add_gap(gaps, FunctionExtentGapKind::TargetBeforeEntry, site,
                     target, "edge from " + hex_ea(site) + " targets " +
                                 hex_ea(target) + " below entry " +

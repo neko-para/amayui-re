@@ -18,14 +18,16 @@
 //   - every range begins at an instruction boundary, ends at an instruction
 //     boundary, and every begin >= entry_ea; the first range begins at entry_ea
 //     (this preserves the 02 `begin >= entry_ea` / at-least-one-range-at-entry
-//     invariants: a normal edge to an EA below entry becomes a
-//     TargetBeforeEntry gap, never a range);
+//     invariants: non-jmp normal edges to an EA below entry become a
+//     TargetBeforeEntry gap, never a range; a direct jmp to lower executable
+//     code is recorded as a tail target instead);
 //   - ranges merge only adjacent reachable instructions; unreachable holes
 //     (EH handlers, padding, data) are never included and produce no gap;
 //   - tail_targets sorted by (site_ea,target_ea), deduplicated; they record
-//     direct jmp edges to caller-supplied other_function_entries only. A tail
-//     target is evidence, not a proof that the target is an entry/alias, and
-//     is not included in normal_ranges;
+//     direct jmp edges to caller-supplied other_function_entries and direct
+//     jmp edges to lower executable targets that are not known entries. A
+//     tail target is evidence, not a proof that the target is an entry/alias,
+//     and is not included in normal_ranges;
 //   - gaps sorted by (site_ea,target_ea,kind), deduplicated;
 //   - complete == gaps.empty();
 //   - reachable_instructions == number of successfully decoded visited
@@ -40,7 +42,7 @@
 //   OverlappingInstruction           incoming edge source EA overlapping EA
 //   TargetNotExecutable              branch instruction EA   target EA
 //   FallthroughNotExecutable         previous instruction EA  fallthrough EA
-//   TargetBeforeEntry                incoming edge source EA target EA (< entry)
+//   TargetBeforeEntry                non-jmp incoming edge source EA target EA (< entry)
 //   EdgeIntoNonNormalWindow          incoming edge source EA target EA in window
 //   ConditionalBranchToOtherFunction jcc instruction EA      target EA (other entry)
 //   FallthroughIntoOtherFunction     previous instruction EA  fallthrough EA (other entry)

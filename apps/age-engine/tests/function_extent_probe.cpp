@@ -11,8 +11,9 @@
 //     retf/iret, int/int1/int3/into, ud2, hlt, syscall/sysenter/sysret):
 //     gap, no fallthrough, no target follow; entry unsupported is success+gap;
 //   - FlowClass::None for non-control-flow Op::Unclassified (setne/imul);
-//   - jcc/fallthrough into other_function_entries, TargetBeforeEntry,
-//     tail-target overlap, multiple tail sites, vsize > raw_size;
+//   - jcc/fallthrough into other_function_entries, lower-address direct-jmp
+//     tail targets, TargetBeforeEntry for non-jmp edges, tail-target overlap,
+//     multiple tail sites, vsize > raw_size;
 //   - producer invariants (complete == gaps.empty(), sorted/dedup
 //     tails/gaps, ranges merged only when adjacent, all ranges begin >= entry,
 //     instruction boundaries).
@@ -1305,19 +1306,16 @@ void case_target_before_entry() {
     pe.put_text(0x1010, emit_e9(entry, lower));
     const auto image = pe.parse();
     {
-        g_case = "synthetic #27a target below entry gap";
+        g_case = "synthetic #27a lower target is a tail";
         const auto run = run_extent(image, entry);
         CHECK(run.returned);
         if (run.returned) {
             print_extent(g_case, run.extent);
             check_extent_invariants(run.extent, image, entry, kModule);
-            CHECK(!run.extent.complete);
-            CHECK(run.extent.gaps.size() == 1);
-            CHECK(has_gap(run.extent,
-                          codegen::FunctionExtentGapKind::TargetBeforeEntry,
-                          entry, lower));
+            CHECK(run.extent.complete);
+            CHECK(run.extent.gaps.empty());
+            CHECK(has_tail(run.extent, entry, lower));
             CHECK(single_range(run.extent, entry, entry + 5));
-            CHECK(run.extent.tail_targets.empty());
         }
     }
     {

@@ -717,6 +717,22 @@ void test_stack_hint_dec_and_body_save() {
     CHECK(found_dec_write);
 }
 
+// --- direct tail jmp outside the hull is a tail-jump return ------------------
+void test_tail_jump_return() {
+    constexpr guest_ea kEa = 0x7002B000u;
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    CHECK(analyze_bytes({0xB8, 0x01, 0x00, 0x00, 0x00, 0xE9, 0xF6, 0x00, 0x00,
+                         0x00},
+                        kEa, &analysis, &diagnostic));
+    CHECK(analysis.facts.normal_returns.size() == 1);
+    if (analysis.facts.normal_returns.size() == 1) {
+        CHECK(analysis.facts.normal_returns[0].ea == kEa + 5u);
+        CHECK(analysis.facts.normal_returns[0].tail_jump);
+    }
+    CHECK(analysis.facts.exit_writes.contains(Reg::EAX));
+}
+
 // --- frame_accesses fixed/FrameOther/LEA + bridge ---------------------------
 void test_frame_accesses_and_lea() {
     constexpr guest_ea kEa = 0x70028000u;
@@ -2903,8 +2919,8 @@ void test_frontend_window_helper() {
         // Classify: `leave` is outside the shared union table.
         expect_analysis_failure({0x55, 0x8B, 0xEC, 0xC9, 0x5D, 0xC3},
                                 "gen.form_unsupported", kEa + 3u);
-        // CFG: jmp targets outside the function body.
-        expect_analysis_failure({0x55, 0x8B, 0xEC, 0xEB, 0x7F},
+        // CFG: indirect jmp is outside the table (direct tail jmp is accepted).
+        expect_analysis_failure({0x55, 0x8B, 0xEC, 0xFF, 0xE0},
                                 "gen.form_unsupported", kEa + 3u);
         // Structure: frameless push is rejected by the structure stage.
         expect_analysis_failure({0x50, 0xC3}, "gen.form_unsupported", kEa);
@@ -2926,6 +2942,7 @@ int main() {
     test_union_validation_matrix();
     test_standard_frame_union_forms();
     test_stack_hint_dec_and_body_save();
+    test_tail_jump_return();
     test_frame_accesses_and_lea();
     test_call_sites_all_kinds();
     test_prologue_local_seed();

@@ -508,7 +508,8 @@ bool select_ecx_role_from_facts(const codegen::AbiFacts& facts,
 
 bool infer_generic_abi_from_facts(const codegen::AbiFacts& facts,
                                   guest_ea function_ea, EcxRole ecx_role,
-                                  GuestAbi* out, Diagnostic* diagnostic) {
+                                  GuestAbi* out, Diagnostic* diagnostic,
+                                  bool allow_tail_jump) {
     if (out == nullptr) {
         return fail(diagnostic,
                     make_diagnostic(
@@ -527,11 +528,25 @@ bool infer_generic_abi_from_facts(const codegen::AbiFacts& facts,
                 function_ea));
     }
     // Generic adapter: no facts.scope dispatch, no EA/name/byte selector.
-    const AbiEvidence evidence = abi_evidence_from_facts(facts);
+    const bool has_tail_jump =
+        std::any_of(facts.normal_returns.begin(), facts.normal_returns.end(),
+                    [](const codegen::NormalReturn& normal_return) {
+                        return normal_return.tail_jump;
+                    });
+    AbiEvidence evidence = abi_evidence_from_facts(facts);
+    if (allow_tail_jump && has_tail_jump) {
+        // WORKAROUND: a direct tail-jump function has no explicit EAX write in
+        // its own body. The project's default I32/EAX convention is used for
+        // the tail-return value until the target ABI is modeled.
+        evidence.exit_writes.add(Reg::EAX);
+    }
     AbiInferenceError error;
     GuestAbi result;
-    if (!infer_guest_abi(evidence, make_shared_cfg_abi_policy(ecx_role),
-                         &result, &error)) {
+    if (!infer_guest_abi(
+            evidence,
+            make_shared_cfg_abi_policy(ecx_role,
+                                       allow_tail_jump && has_tail_jump),
+            &result, &error)) {
         return fail(diagnostic,
                     make_diagnostic(error.form, error.reason, function_ea));
     }
@@ -542,7 +557,8 @@ bool infer_generic_abi_from_facts(const codegen::AbiFacts& facts,
 bool infer_generic_abi_from_facts(const codegen::AbiFacts& facts,
                                   guest_ea function_ea, EcxRolePolicy policy,
                                   EcxRole fixed_role, GuestAbi* out,
-                                  Diagnostic* diagnostic) {
+                                  Diagnostic* diagnostic,
+                                  bool allow_tail_jump) {
     if (out == nullptr) {
         return fail(diagnostic,
                     make_diagnostic(
@@ -568,7 +584,7 @@ bool infer_generic_abi_from_facts(const codegen::AbiFacts& facts,
         }
     }
     return infer_generic_abi_from_facts(facts, function_ea, role, out,
-                                        diagnostic);
+                                        diagnostic, allow_tail_jump);
 }
 
 bool infer_guest_abi(const AbiEvidence& evidence,
@@ -730,7 +746,8 @@ bool infer_guest_abi(const AbiEvidence& evidence,
     return true;
 }
 
-AbiInferencePolicy make_shared_cfg_abi_policy(EcxRole ecx_role) {
+AbiInferencePolicy make_shared_cfg_abi_policy(EcxRole ecx_role,
+                                              bool allow_tail_jump) {
     AbiInferencePolicy policy;
     policy.ret = i32_eax_return();
     policy.ecx_role = ecx_role;
@@ -756,28 +773,27 @@ AbiInferencePolicy make_shared_cfg_abi_policy(EcxRole ecx_role) {
         ck_stack_plain(
             "AbiEvidence.stack_arg_reads contains a read that is not a plain "
             "32-bit read-before-write EBP-relative stack argument"),
-        ck_normal_no_tail("AbiEvidence.normal_returns contains a tail jump; "
-                          "the generic CFG policy does not infer tail-jump/"
-                          "forwarder ABIs"),
-        ck_exit_contains(RegSet::of(Reg::EAX),
-                         "AbiEvidence.exit_writes does not contain EAX; the "
-                         "generic CFG policy uses the I32/EAX return "
-                         "contract"),
-        [&] {
-            AbiInferenceCheck saved = ck_saved_valid(
-                {"AbiEvidence.saved_restored contains a register outside "
-                 "the x86 callee-saved EBX/ESI/EDI set",
-                 kSavedNoRestoreReason, kSavedInExitWritesReason,
-                 kSavedDuplicateReason,
-                 "AbiEvidence.saved_restored contains more than the three "
-                 "callee-saved EBX/ESI/EDI registers"});
-            saved.saved_allowed = RegSet::of(Reg::EBX)
-                                      .with(Reg::ESI)
-                                      .with(Reg::EDI);
-            saved.max_saved_count = 3;
-            return saved;
-        }(),
     };
+    if (!allow_tail_jump) {
+        policy.checks.push_back(ck_normal_no_tail(
+            "AbiEvidence.normal_returns contains a tail jump; the generic CFG "
+            "policy does not infer tail-jump/forwarder ABIs"));
+    }
+    policy.checks.push_back(ck_exit_contains(
+        RegSet::of(Reg::EAX),
+        "AbiEvidence.exit_writes does not contain EAX; the generic CFG policy "
+        "uses the I32/EAX return contract"));
+    AbiInferenceCheck saved = ck_saved_valid(
+        {"AbiEvidence.saved_restored contains a register outside the x86 "
+         "callee-saved EBX/ESI/EDI set",
+         kSavedNoRestoreReason, kSavedInExitWritesReason,
+         kSavedDuplicateReason,
+         "AbiEvidence.saved_restored contains more than the three "
+         "callee-saved EBX/ESI/EDI registers"});
+    saved.saved_allowed =
+        RegSet::of(Reg::EBX).with(Reg::ESI).with(Reg::EDI);
+    saved.max_saved_count = 3;
+    policy.checks.push_back(saved);
     return policy;
 }
 
