@@ -97,8 +97,14 @@ PassResult P4CallResolutionPass::run(const PassView& view) {
     }
 
     std::map<guest_ea, const CallEmitPlan*> plan_by_ea;
+    std::set<guest_ea> plan_push_eas;
     for (const CallEmitPlan& plan : call_plans) {
         plan_by_ea.emplace(plan.call_ea, &plan);
+        for (const CallArgSource& plan_arg : plan.args) {
+            if (plan_arg.kind != CallArgSource::Kind::Reg) {
+                plan_push_eas.insert(plan_arg.push_ea);
+            }
+        }
     }
     std::set<guest_ea> site_eas;
     for (const action::ActionNode& node : action->nodes) {
@@ -190,6 +196,11 @@ PassResult P4CallResolutionPass::run(const PassView& view) {
                 case CallArgSource::Kind::Gpr:
                 case CallArgSource::Kind::Imm32:
                 case CallArgSource::Kind::StackArg: {
+                    // Claim by the plan's push EA across the whole function
+                    // Action, not through call.arg_nodes: the analyzer's
+                    // per-site args are candidate clusters, and an early
+                    // deferred push may belong to a later call's plan while it
+                    // remains a candidate of the earlier call site.
                     const action::ActionNode* push = nullptr;
                     for (const action::ActionNode& candidate : action->nodes) {
                         if (candidate.kind != action::ActionKind::CallArgPush ||
@@ -202,12 +213,10 @@ PassResult P4CallResolutionPass::run(const PassView& view) {
                             break;
                         }
                     }
-                    if (push == nullptr ||
-                        std::find(call.arg_nodes.begin(), call.arg_nodes.end(),
-                                  push->id) == call.arg_nodes.end()) {
+                    if (push == nullptr) {
                         return fail_result(
                             std::move(result), "p4.action_arg_mismatch",
-                            "CallEmitPlan argument does not match a CallSite "
+                            "CallEmitPlan argument does not match a "
                             "CallArgPush node of the Action input",
                             machine->function_ea, call.fact.call_ea);
                     }
@@ -251,6 +260,7 @@ PassResult P4CallResolutionPass::run(const PassView& view) {
                         arg.stack_disp = plan_arg.stack_disp;
                     }
                     arg.push_ea = plan_arg.push_ea;
+                    claims[push->id].push_back(node.id);
                     break;
                 }
                 case CallArgSource::Kind::Reg:
@@ -289,8 +299,21 @@ PassResult P4CallResolutionPass::run(const PassView& view) {
         abi.payload = payload;
         replacements.emplace(node.id, std::move(abi));
         converted_sites.insert(node.id);
+        // Keep the call-site's in-layout hole/surplus pushes (pushed for the
+        // guest stack shape but filtered out of plan.args) claimed and
+        // removed. A candidate push used by ANY plan argument is preserved
+        // for that plan (deferred early push) instead of being deleted here.
         for (const action::NodeId arg_node : call.arg_nodes) {
-            claims[arg_node].push_back(node.id);
+            const action::ActionNode* candidate =
+                action::action_node_by_id(*action, arg_node);
+            const bool is_plan_push =
+                candidate != nullptr &&
+                candidate->kind == action::ActionKind::CallArgPush &&
+                !candidate->sources.empty() &&
+                plan_push_eas.count(candidate->sources.front().ea) != 0;
+            if (!is_plan_push) {
+                claims[arg_node].push_back(node.id);
+            }
         }
         if (call.cleanup_node.has_value()) {
             claims[*call.cleanup_node].push_back(node.id);

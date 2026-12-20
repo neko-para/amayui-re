@@ -43,6 +43,10 @@ struct FrameAccessFact;
 // Call-plan completeness over analysis.facts.call_sites. Duplicate/extra/
 // missing plans and argument provenance are checked in the historical order;
 // target ABI/params/stack_off/hole/surplus/lowering belong to the resolver.
+// Non-Reg plan arguments are matched against all recorded candidate pushes
+// (the analyzer's per-site args are candidate clusters; a deferred push may be
+// attributed to a later call) and each candidate push may be used at most once
+// across the function's plans.
 bool validate_call_plans(guest_ea function_ea,
                          const FunctionAnalysis& analysis,
                          std::span<const CallEmitPlan> calls,

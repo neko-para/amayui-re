@@ -101,6 +101,29 @@ GuestAbi make_abi(std::size_t params, RegSet writes, CleanupOwner owner,
     return abi;
 }
 
+GuestAbi make_this_abi(RegSet writes, CleanupOwner owner, u16 ret_imm) {
+    GuestAbi abi = make_abi(0, writes, owner, ret_imm);
+    GuestParam this_param;
+    this_param.index = 0;
+    this_param.cls = AbiClass::I32;
+    this_param.size = 4;
+    this_param.is_this = true;
+    this_param.loc.kind = Location::Kind::Reg;
+    this_param.loc.reg = Reg::ECX;
+    this_param.loc.reg_hi = Reg::NONE;
+    this_param.loc.reg_width = 32;
+    this_param.loc.size = 4;
+    abi.params.push_back(this_param);
+    abi.params_count = 1;
+    abi.this_unused = false;
+    abi.this_loc.kind = Location::Kind::Reg;
+    abi.this_loc.reg = Reg::ECX;
+    abi.this_loc.reg_hi = Reg::NONE;
+    abi.this_loc.reg_width = 32;
+    abi.this_loc.size = 4;
+    return abi;
+}
+
 bool insert_entry(FunctionTable& table, guest_ea ea, std::size_t length,
                   const GuestAbi& abi) {
     ModuleFnDesc root{};
@@ -1707,7 +1730,7 @@ int main() {
         }
     }
 
-    // --- Resolver contract: call_sites-only traversal, structured errors ----
+    // --- Resolver contract: canonical facts traversal, structured errors ---
     {
         using namespace age::engine::codegen;
         FunctionAnalysis analysis;
@@ -1715,8 +1738,10 @@ int main() {
         CHECK(analyze_function(bytes_span(kCaller), 0x70001000u, &analysis,
                                &analysis_diag));
         CHECK(analysis.facts.call_sites.size() == 1);
-        // The resolver traverses analysis.facts.call_sites (the only canonical
-        // call input).
+        // The resolver consumes analysis.facts.call_sites together with the
+        // canonical analysis.cfg / analysis.insns facts (call order and stack
+        // adjustments); facts.args is a candidate cluster, not final
+        // attribution.
         CallResolutionInputs inputs{*caller_entry, analysis, main_table};
         std::vector<CallEmitPlan> plans;
         CallResolutionError resolution_error;
@@ -2132,6 +2157,170 @@ int main() {
         }
     }
 
+    // --- Early push across argless thiscall + register target setup --------
+    // Synthetic thiscall A(L=0) + pure Stack B(L=8): the early immediate push
+    // is deferred across A and becomes B's stack_off 4 argument.
+    {
+        constexpr guest_ea caller_ea = 0x7000A000u;
+        constexpr guest_ea target_a_ea = 0x7000B000u;
+        constexpr guest_ea target_b_ea = 0x7000C000u;
+        const guest_ea call_a_ea = caller_ea + 15u;
+        const guest_ea call_b_ea = caller_ea + 25u;
+        const guest_ea early_push_ea = caller_ea + 8u;
+        const guest_ea own_push_ea = caller_ea + 20u;
+        const GuestAbi target_a = make_this_abi(kEax, CleanupOwner::Caller, 0);
+        const GuestAbi target_b =
+            make_abi(2, kEax, CleanupOwner::Callee, 8);
+        const GuestAbi caller_abi =
+            make_abi(0, kEaxEcxEdx, CleanupOwner::Caller, 0);
+        const auto patch_rel = [](Bytes& bytes, std::size_t rel_at,
+                                  guest_ea call_ea, guest_ea target_ea) {
+            const u32 rel = static_cast<u32>(target_ea - (call_ea + 5u));
+            bytes[rel_at + 0] = static_cast<u8>(rel & 0xFFu);
+            bytes[rel_at + 1] = static_cast<u8>((rel >> 8) & 0xFFu);
+            bytes[rel_at + 2] = static_cast<u8>((rel >> 16) & 0xFFu);
+            bytes[rel_at + 3] = static_cast<u8>((rel >> 24) & 0xFFu);
+        };
+        FunctionTable table;
+        CHECK(insert_entry(table, target_a_ea, 4, target_a));
+        CHECK(insert_entry(table, target_b_ea, 4, target_b));
+
+        // Positive: mov ecx,edx (non-LEA) setup so generation is not blocked
+        // by an LEA; B's callee cleanup ret 8 needs no add esp.
+        {
+            Bytes body = {0x55, 0x8B, 0xEC, 0xBA, 0x34, 0x12, 0x00, 0x00, 0x68,
+                          0x11, 0x11, 0x11, 0x11, 0x89, 0xD1, 0xE8, 0x00, 0x00,
+                          0x00, 0x00, 0x68, 0x22, 0x22, 0x22, 0x22, 0xE8, 0x00,
+                          0x00, 0x00, 0x00, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D,
+                          0xC3};
+            patch_rel(body, 16, call_a_ea, target_a_ea);
+            patch_rel(body, 26, call_b_ea, target_b_ea);
+            FunctionTable positive_table = table;
+            CHECK(insert_entry(positive_table, caller_ea, body.size(),
+                               caller_abi));
+            const FunctionEntry* entry =
+                positive_table.find_by_ea(caller_ea);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                LeafCodegenResult result;
+                Diagnostic diagnostic;
+                CHECK(age::engine::codegen::unified_test::
+                          generate_unified_function(*entry, bytes_span(body),
+                                                    positive_table, &result,
+                                                    &diagnostic));
+                CHECK(result.symbol ==
+                      "age::engine::generated::lift_fn_1_7000a000");
+                CHECK(result.definition.find(
+                          "lift_fn_1_7000b000(base, r_ecx)") !=
+                      std::string::npos);
+                CHECK(result.definition.find(
+                          "lift_fn_1_7000c000(base, 0x22222222u, "
+                          "0x11111111u)") != std::string::npos);
+                CHECK(result.definition.find("push") == std::string::npos);
+                CHECK(result.definition.find("pop") == std::string::npos);
+            }
+        }
+
+        // Negative: an early Gpr push may not cross a call; generation must
+        // fail at B's call site instead of emitting the call-point register.
+        {
+            Bytes body = {0x55, 0x8B, 0xEC, 0xBA, 0x34, 0x12, 0x00, 0x00,
+                          0xB8, 0x55, 0x00, 0x00, 0x00, 0x50, 0x89, 0xD1,
+                          0xE8, 0x00, 0x00, 0x00, 0x00, 0x68, 0x22, 0x22,
+                          0x22, 0x22, 0xE8, 0x00, 0x00, 0x00, 0x00, 0xB8,
+                          0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3};
+            const guest_ea gpr_call_a_ea = caller_ea + 16u;
+            const guest_ea gpr_call_b_ea = caller_ea + 26u;
+            patch_rel(body, 17, gpr_call_a_ea, target_a_ea);
+            patch_rel(body, 27, gpr_call_b_ea, target_b_ea);
+            FunctionTable negative_table = table;
+            CHECK(insert_entry(negative_table, caller_ea, body.size(),
+                               caller_abi));
+            const FunctionEntry* entry =
+                negative_table.find_by_ea(caller_ea);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                expect_failure(*entry, body, negative_table, "gen.abi_missing",
+                               "function_call_args", gpr_call_b_ea,
+                               "early Gpr push across call fails closed");
+            }
+        }
+
+        // Negative: an early immediate with no later consumer reaches block end
+        // and fails closed (not silently dropped).
+        {
+            Bytes body = {0x55, 0x8B, 0xEC, 0xBA, 0x34, 0x12, 0x00, 0x00, 0x68,
+                          0x11, 0x11, 0x11, 0x11, 0x89, 0xD1, 0xE8, 0x00, 0x00,
+                          0x00, 0x00, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3};
+            patch_rel(body, 16, call_a_ea, target_a_ea);
+            FunctionTable negative_table = table;
+            CHECK(insert_entry(negative_table, caller_ea, body.size(),
+                               caller_abi));
+            const FunctionEntry* entry =
+                negative_table.find_by_ea(caller_ea);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                expect_failure(*entry, body, negative_table, "gen.abi_missing",
+                               "function_call_args", call_a_ea,
+                               "unconsumed early push fails closed");
+            }
+        }
+        // Negative: a memory write between the deferred push and B fails
+        // closed (the pending stack slot could be overwritten), even though B
+        // would otherwise consume it.
+        {
+            Bytes body = {0x55, 0x8B, 0xEC, 0xBA, 0x34, 0x12, 0x00, 0x00, 0x68,
+                          0x11, 0x11, 0x11, 0x11, 0x89, 0xD1, 0xE8, 0x00, 0x00,
+                          0x00, 0x00, 0xC7, 0x45, 0xFC, 0xEF, 0xBE, 0xAD, 0xDE,
+                          0x68, 0x22, 0x22, 0x22, 0x22, 0xE8, 0x00, 0x00, 0x00,
+                          0x00, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3};
+            const guest_ea store_call_a_ea = caller_ea + 15u;
+            const guest_ea store_call_b_ea = caller_ea + 32u;
+            patch_rel(body, 16, store_call_a_ea, target_a_ea);
+            patch_rel(body, 33, store_call_b_ea, target_b_ea);
+            FunctionTable negative_table = table;
+            CHECK(insert_entry(negative_table, caller_ea, body.size(),
+                               caller_abi));
+            const FunctionEntry* entry =
+                negative_table.find_by_ea(caller_ea);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                expect_failure(*entry, body, negative_table, "gen.abi_missing",
+                               "function_call_args", store_call_a_ea,
+                               "memory write with pending early push fails "
+                               "closed");
+            }
+        }
+
+        // Negative: a body save/temp push between the deferred push and B
+        // fails closed; only a candidate push of the NEXT call is allowed.
+        {
+            Bytes body = {0x55, 0x8B, 0xEC, 0x53, 0xBA, 0x34, 0x12, 0x00, 0x00,
+                          0x68, 0x11, 0x11, 0x11, 0x11, 0x89, 0xD1, 0xE8, 0x00,
+                          0x00, 0x00, 0x00, 0x53, 0x90, 0x68, 0x22, 0x22, 0x22,
+                          0x22, 0xE8, 0x00, 0x00, 0x00, 0x00, 0xB8, 0x01, 0x00,
+                          0x00, 0x00, 0x5B, 0x5D, 0xC3};
+            const guest_ea save_call_a_ea = caller_ea + 16u;
+            const guest_ea save_call_b_ea = caller_ea + 28u;
+            patch_rel(body, 17, save_call_a_ea, target_a_ea);
+            patch_rel(body, 29, save_call_b_ea, target_b_ea);
+            FunctionTable negative_table = table;
+            CHECK(insert_entry(negative_table, caller_ea, body.size(),
+                               caller_abi));
+            const FunctionEntry* entry =
+                negative_table.find_by_ea(caller_ea);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                expect_failure(*entry, body, negative_table, "gen.abi_missing",
+                               "function_call_args", save_call_a_ea,
+                               "body save push with pending early push fails "
+                               "closed");
+            }
+        }
+        (void)early_push_ea;
+        (void)own_push_ea;
+    }
+
     // --- Negative: analyzer accepts MUL/SETcc, P6 rejects the Opaque node --
     {
         const guest_ea caller_ea = 0x70004800u;
@@ -2215,7 +2404,7 @@ int main() {
     std::printf(
         "direct_call_codegen_probe: OK (%d checks; direct call host call, "
         "args order, cleanup, shared-AbiId per-entry ABI, ranges/ABI/call "
-        "negatives, resolver call_sites-only/structured-error contract)\n",
+        "negatives, resolver canonical-facts/structured-error contract)\n",
         g_checks);
     return 0;
 }

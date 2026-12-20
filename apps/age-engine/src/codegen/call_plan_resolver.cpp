@@ -410,6 +410,43 @@ CallResolutionError make_error(CallResolutionError::Kind kind,
     return error;
 }
 
+// One early push deferred to a later call in the same basic block (top-first
+// stack order). `origin_*` identifies the call whose candidate cluster left
+// the push pending for diagnostics on a block-end / stack-barrier failure.
+struct PendingStackArg {
+    CallArgSource source;
+    guest_ea origin_call_ea = 0;
+    guest_ea origin_target_ea = 0;
+};
+
+guest_ea call_site_target_ea(const CallSiteFact& site) {
+    switch (site.kind) {
+        case CallTargetKind::Direct:
+            return site.target_ea;
+        case CallTargetKind::Register:
+            return site.target_reg_abs_source;
+        case CallTargetKind::Memory:
+            return static_cast<guest_ea>(site.target_disp);
+    }
+    return 0;
+}
+
+// A non-push stack adjustment while deferred pushes are pending breaks the
+// top-of-stack assumption. Calls and pushes are handled as instructions in the
+// block scan; `ret`/branches are caught by the block-end pending check.
+bool is_stack_adjustment(const InsnEffects& eff) {
+    if (eff.is_add_esp_imm || eff.is_sub_esp_imm || eff.is_pop ||
+        eff.is_mov_esp_ebp || eff.structure == StructuralKind::Leave) {
+        return true;
+    }
+    for (const ValidatedRegEffect& effect : eff.regs) {
+        if (effect.write && effect.gpr == Gpr32::Esp) {
+            return true;
+        }
+    }
+    return false;
+}
+
 }  // namespace
 
 bool resolve_call_plans(const CallResolutionInputs& inputs,
@@ -434,11 +471,35 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
         return false;
     };
 
-    // ONLY analysis.facts.call_sites (the canonical call input) is iterated.
-    std::vector<CallEmitPlan> plans;
-    plans.reserve(inputs.analysis.facts.call_sites.size());
-    for (const CallSiteFact& site : inputs.analysis.facts.call_sites) {
+    const std::vector<CallSiteFact>& sites = inputs.analysis.facts.call_sites;
+    std::vector<CallEmitPlan> plans(sites.size());
+    std::vector<u8> processed(sites.size(), 0);
+
+    auto find_site_index = [&](guest_ea ea) -> std::size_t {
+        for (std::size_t i = 0; i < sites.size(); ++i) {
+            if (sites[i].ea == ea) {
+                return i;
+            }
+        }
+        return sites.size();
+    };
+    auto is_claimed_cleanup = [&](guest_ea ea) {
+        for (const CallSiteFact& candidate : sites) {
+            if (candidate.has_cleanup && candidate.cleanup_ea == ea) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    // Canonical per-call attribution reads the canonical CFG/instruction facts
+    // only to order calls inside a block and to observe stack adjustments; it
+    // never reads guest bytes or re-decodes/re-analyzes an instruction.
+    auto process_site = [&](const CallSiteFact& site,
+                            std::vector<PendingStackArg>& pending,
+                            CallEmitPlan* plan_out) -> bool {
         const guest_ea call_ea = site.ea;
+        const guest_ea site_target_ea = call_site_target_ea(site);
 
         // Canonical argument order/conversion (args[0] = last push).
         std::vector<CallArgSource> site_args;
@@ -446,6 +507,57 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
         for (const CallArgFact& arg : site.args) {
             site_args.push_back(to_arg_source(arg));
         }
+
+        // Candidate pushes closest to this call first, followed by pushes
+        // deferred by earlier calls in the same block (top-first stack order).
+        struct CombinedArg {
+            CallArgSource source;
+            bool from_pending = false;
+            guest_ea origin_call_ea = 0;
+            guest_ea origin_target_ea = 0;
+        };
+        std::vector<CombinedArg> combined;
+        combined.reserve(site_args.size() + pending.size());
+        for (const CallArgSource& source : site_args) {
+            CombinedArg entry;
+            entry.source = source;
+            entry.from_pending = false;
+            entry.origin_call_ea = call_ea;
+            entry.origin_target_ea = site_target_ea;
+            combined.push_back(entry);
+        }
+        for (const PendingStackArg& early : pending) {
+            CombinedArg entry;
+            entry.source = early.source;
+            entry.from_pending = true;
+            entry.origin_call_ea = early.origin_call_ea;
+            entry.origin_target_ea = early.origin_target_ea;
+            combined.push_back(entry);
+        }
+
+        auto check_consumed_pending_values =
+            [&](std::size_t consumed_count, guest_ea target_ea,
+                const char* route) -> bool {
+            for (std::size_t i = 0; i < consumed_count; ++i) {
+                const CombinedArg& entry = combined[i];
+                if (entry.from_pending &&
+                    entry.source.kind != CallArgSource::Kind::Imm32) {
+                    // P7 reads a Gpr/StackArg value at the call point. A push
+                    // deferred across a call cannot preserve a register's
+                    // push-time value (or a caller stack read), so only an
+                    // immediate may cross a call.
+                    return fail_with(make_error(
+                        CallResolutionError::Kind::ArgsShape, call_ea,
+                        target_ea,
+                        std::string("deferred early push consumed by a later ") +
+                            route +
+                            " call must be an immediate; register/stack "
+                            "argument values are not preserved across calls",
+                        std::string("call")));
+                }
+            }
+            return true;
+        };
 
         // T1b: `call dword ptr [IAT slot]` is a direct import call through a
         // memory target. The call site has no guest FunctionTable target.
@@ -458,7 +570,7 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                 // WORKAROUND: 02/10 import binding/shim ABI catalog is not
                 // implemented yet; derive the T1 stack argument order and
                 // caller cleanup from the observed call site.
-                if (site.args_across_ecx_setup) {
+                if (site.args_across_ecx_setup && !site.args.empty()) {
                     return fail_with(make_error(
                         CallResolutionError::Kind::ArgsShape, call_ea,
                         site.target_disp,
@@ -468,7 +580,7 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                         std::string("call")));
                 }
                 if (site.has_cleanup &&
-                    site.cleanup_bytes != site.args.size() * 4u) {
+                    site.cleanup_bytes != combined.size() * 4u) {
                     CallResolutionError value = make_error(
                         CallResolutionError::Kind::CleanupMismatch, call_ea,
                         site.target_disp,
@@ -479,12 +591,20 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                     value.has_cleanup = site.has_cleanup;
                     return fail_with(std::move(value));
                 }
+                if (!check_consumed_pending_values(
+                        combined.size(), site_target_ea, "import-slot")) {
+                    return false;
+                }
                 CallEmitPlan plan;
                 plan.call_ea = site.ea;
                 plan.host_symbol = slot->host_symbol;
-                plan.args = site_args;
-                plans.push_back(std::move(plan));
-                continue;
+                plan.args.reserve(combined.size());
+                for (const CombinedArg& entry : combined) {
+                    plan.args.push_back(entry.source);
+                }
+                *plan_out = std::move(plan);
+                pending.clear();
+                return true;
             }
         }
 
@@ -498,7 +618,7 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                 // WORKAROUND: 02/10 import binding/shim ABI catalog is not
                 // implemented yet; derive the T1 stack argument order and
                 // caller cleanup from the observed call site.
-                if (site.args_across_ecx_setup) {
+                if (site.args_across_ecx_setup && !site.args.empty()) {
                     return fail_with(make_error(
                         CallResolutionError::Kind::ArgsShape, call_ea,
                         site.target_reg_abs_source,
@@ -508,7 +628,7 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                         std::string("call")));
                 }
                 if (site.has_cleanup &&
-                    site.cleanup_bytes != site.args.size() * 4u) {
+                    site.cleanup_bytes != combined.size() * 4u) {
                     CallResolutionError value = make_error(
                         CallResolutionError::Kind::CleanupMismatch, call_ea,
                         site.target_reg_abs_source,
@@ -519,12 +639,20 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                     value.has_cleanup = site.has_cleanup;
                     return fail_with(std::move(value));
                 }
+                if (!check_consumed_pending_values(
+                        combined.size(), site_target_ea, "import-register")) {
+                    return false;
+                }
                 CallEmitPlan plan;
                 plan.call_ea = site.ea;
                 plan.host_symbol = slot->host_symbol;
-                plan.args = site_args;
-                plans.push_back(std::move(plan));
-                continue;
+                plan.args.reserve(combined.size());
+                for (const CombinedArg& entry : combined) {
+                    plan.args.push_back(entry.source);
+                }
+                *plan_out = std::move(plan);
+                pending.clear();
+                return true;
             }
         }
 
@@ -555,7 +683,7 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
             // cleanup from the observed direct call site. The host target is
             // base-first and returns U32/EAX; ECX/EDX are clobbered by the
             // existing call fact.
-            if (site.args_across_ecx_setup) {
+            if (site.args_across_ecx_setup && !site.args.empty()) {
                 return fail_with(make_error(
                     CallResolutionError::Kind::ArgsShape, call_ea,
                     site.target_ea,
@@ -565,7 +693,7 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                     std::string("call")));
             }
             if (site.has_cleanup &&
-                site.cleanup_bytes != site.args.size() * 4u) {
+                site.cleanup_bytes != combined.size() * 4u) {
                 CallResolutionError value = make_error(
                     CallResolutionError::Kind::CleanupMismatch, call_ea,
                     site.target_ea,
@@ -577,12 +705,20 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                 value.has_cleanup = site.has_cleanup;
                 return fail_with(std::move(value));
             }
+            if (!check_consumed_pending_values(
+                    combined.size(), site_target_ea, "import-thunk")) {
+                return false;
+            }
             CallEmitPlan plan;
             plan.call_ea = site.ea;
             plan.host_symbol = import->host_symbol;
-            plan.args = site_args;
-            plans.push_back(std::move(plan));
-            continue;
+            plan.args.reserve(combined.size());
+            for (const CombinedArg& entry : combined) {
+                plan.args.push_back(entry.source);
+            }
+            *plan_out = std::move(plan);
+            pending.clear();
+            return true;
         }
         if (target == nullptr) {
             return fail_with(make_error(
@@ -676,26 +812,66 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                 target_ea, std::move(target_lower_reason),
                 std::string("call")));
         }
-        // The adjacent push cluster must cover exactly the declared stack
-        // layout span L (site.args[k] is the guest stack slot at 4*k). A hole
-        // inside L is a surplus slot: it must be pushed so the guest stack
-        // shape / cleanup is right, but its value is ignored and never becomes
-        // a host call argument. Pushes beyond L are rejected.
-        if (site.args.size() * 4 != static_cast<std::size_t>(target_L)) {
+        // The candidate cluster plus deferred early pushes must cover at least
+        // the declared stack layout span L (combined[k] is the guest stack
+        // slot at 4*k). A hole inside L is a surplus slot: it must be pushed
+        // so the guest stack shape / cleanup is right, but its value is
+        // ignored and never becomes a host call argument. Slots beyond L are
+        // deferred as pending early pushes for a later call (or fail closed at
+        // block end / on a stack adjustment).
+        const std::size_t slots = static_cast<std::size_t>(target_L / 4u);
+        if (combined.size() < slots) {
             return fail_with(make_error(
                 CallResolutionError::Kind::ArgsShape, call_ea, target_ea,
-                "direct call has " + std::to_string(site.args.size()) +
+                "direct call has " + std::to_string(combined.size()) +
                     " push slot(s) (" +
-                    std::to_string(site.args.size() * 4) +
+                    std::to_string(combined.size() * 4) +
                     " bytes); target stack layout L is " +
                     std::to_string(target_L) + " bytes (" +
-                    std::to_string(target_L / 4u) +
-                    " slot(s)); in-layout holes must be pushed and pushes "
-                    "beyond L are rejected",
+                    std::to_string(slots) +
+                    " slot(s)); deferred early pushes may fill remaining "
+                    "slots but a target slot may not be left empty",
                 std::string("call")));
         }
+        const bool caller_cleanup =
+            target->abi.cleanup.owner == CleanupOwner::Caller;
+        const bool cleanup_ok =
+            caller_cleanup
+                ? (target_L == 0
+                       ? (!site.has_cleanup || site.cleanup_bytes == 0)
+                       : (site.has_cleanup &&
+                          site.cleanup_bytes == target_L))
+                : (!site.has_cleanup &&
+                   target->abi.cleanup.ret_imm_bytes == target_L);
+        if (combined.size() > slots && !cleanup_ok) {
+            // Surplus pushes are normally deferred to a later call, but when
+            // the call's own cleanup claim does not match the target cleanup
+            // rule (for example add esp,8 with L=4, or a Caller/0 target with
+            // no add esp), the call-site stack claim is inconsistent with the
+            // target shape. Keep the historical ArgsShape classification for
+            // surplus-slot mismatches; an exact-slot call still reports the
+            // existing CleanupMismatch below.
+            return fail_with(make_error(
+                CallResolutionError::Kind::ArgsShape, call_ea, target_ea,
+                "direct call has " + std::to_string(combined.size()) +
+                    " push slot(s) (" +
+                    std::to_string(combined.size() * 4) +
+                    " bytes); target stack layout L is " +
+                    std::to_string(target_L) + " bytes (" +
+                    std::to_string(slots) +
+                    " slot(s)) and the call's cleanup (has_cleanup=" +
+                    (site.has_cleanup ? "true" : "false") +
+                    ", cleanup_bytes=" +
+                    std::to_string(site.cleanup_bytes) +
+                    ") does not satisfy the target cleanup rule",
+                std::string("call")));
+        }
+        if (!check_consumed_pending_values(slots, target_ea,
+                                           "direct guest")) {
+            return false;
+        }
         // Host call arguments follow the target GuestAbi.params order (after
-        // the host base). Stack params take site.args[stack_off / 4] (surplus
+        // the host base). Stack params take combined[stack_off / 4] (surplus
         // slots are filtered out); F2a Reg params become a Kind::Reg source
         // with push_ea 0, read from the caller's local register at the call
         // point. The target shape check above only allows index-0 ECX here;
@@ -738,7 +914,7 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
             }
             const std::size_t slot =
                 static_cast<std::size_t>(param.loc.stack_off / 4u);
-            if (slot >= site_args.size()) {
+            if (slot >= slots) {
                 CallResolutionError value = make_error(
                     CallResolutionError::Kind::ArgsShape, call_ea, target_ea,
                     "target argument " + std::to_string(i) + " stack_off " +
@@ -749,7 +925,7 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                 value.stack_off = param.loc.stack_off;
                 return fail_with(std::move(value));
             }
-            plan.args.push_back(site_args[slot]);
+            plan.args.push_back(combined[slot].source);
         }
         // Cleanup agreement between the call site and the target ABI. The
         // target ABI check above already compared ret_imm_bytes with target L;
@@ -796,7 +972,160 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                 return fail_with(std::move(value));
             }
         }
-        plans.push_back(std::move(plan));
+        *plan_out = std::move(plan);
+        pending.clear();
+        for (std::size_t i = slots; i < combined.size(); ++i) {
+            PendingStackArg early;
+            early.source = combined[i].source;
+            early.origin_call_ea = combined[i].origin_call_ea;
+            early.origin_target_ea = combined[i].origin_target_ea;
+            pending.push_back(std::move(early));
+        }
+        return true;
+    };
+
+    for (const CfgBlock& block : inputs.analysis.cfg.blocks) {
+        std::vector<PendingStackArg> pending;
+        for (std::size_t pos = 0; pos < block.insn_indices.size(); ++pos) {
+            const std::size_t cfg_index = block.insn_indices[pos];
+            if (cfg_index >= inputs.analysis.cfg.insns.size()) {
+                return fail_with(make_error(
+                    CallResolutionError::Kind::InvalidInput, 0, 0,
+                    "canonical CFG instruction index is out of range",
+                    std::nullopt));
+            }
+            const CfgInsn& cfg_insn = inputs.analysis.cfg.insns[cfg_index];
+            const InsnEffects* eff =
+                cfg_insn.effects.has_value() ? &*cfg_insn.effects : nullptr;
+            const std::size_t site_index =
+                find_site_index(cfg_insn.insn.ea);
+            if (eff != nullptr && eff->is_call) {
+                if (site_index >= sites.size()) {
+                    if (!pending.empty()) {
+                        const PendingStackArg& early = pending.front();
+                        return fail_with(make_error(
+                            CallResolutionError::Kind::ArgsShape,
+                            early.origin_call_ea, early.origin_target_ea,
+                            "deferred early push cannot be carried across an "
+                            "unrecorded call in the same block",
+                            std::string("call")));
+                    }
+                    continue;
+                }
+                if (processed[site_index] != 0) {
+                    return fail_with(make_error(
+                        CallResolutionError::Kind::ArgsShape,
+                        sites[site_index].ea,
+                        call_site_target_ea(sites[site_index]),
+                        "duplicate call-site EA in the canonical CFG",
+                        std::string("call")));
+                }
+                if (!process_site(sites[site_index], pending,
+                                  &plans[site_index])) {
+                    return false;
+                }
+                processed[site_index] = 1;
+                continue;
+            }
+            if (pending.empty()) {
+                continue;
+            }
+            if (eff == nullptr) {
+                const PendingStackArg& early = pending.front();
+                return fail_with(make_error(
+                    CallResolutionError::Kind::ArgsShape,
+                    early.origin_call_ea, early.origin_target_ea,
+                    "deferred early push cannot be carried across an "
+                    "instruction without canonical effects",
+                    std::string("call")));
+            }
+            if (eff->is_push) {
+                // A push while early args are pending must be a candidate
+                // argument of the NEXT call in this block. A body save/temp
+                // push (or a push belonging to a later call) changes the
+                // stack slot above the early push and cannot be carried.
+                bool allowed = false;
+                for (std::size_t next = pos + 1;
+                     next < block.insn_indices.size(); ++next) {
+                    const std::size_t next_cfg_index =
+                        block.insn_indices[next];
+                    if (next_cfg_index >= inputs.analysis.cfg.insns.size()) {
+                        break;
+                    }
+                    const CfgInsn& next_cfg =
+                        inputs.analysis.cfg.insns[next_cfg_index];
+                    if (!next_cfg.effects.has_value() ||
+                        !next_cfg.effects->is_call) {
+                        continue;
+                    }
+                    const std::size_t next_site_index =
+                        find_site_index(next_cfg.insn.ea);
+                    if (next_site_index < sites.size()) {
+                        for (const CallArgFact& arg :
+                             sites[next_site_index].args) {
+                            if (arg.source_ea == cfg_insn.insn.ea) {
+                                allowed = true;
+                                break;
+                            }
+                        }
+                    }
+                    break;
+                }
+                if (!allowed) {
+                    const PendingStackArg& early = pending.front();
+                    return fail_with(make_error(
+                        CallResolutionError::Kind::ArgsShape,
+                        early.origin_call_ea, early.origin_target_ea,
+                        "deferred early push cannot be carried across a push "
+                        "that is not a candidate argument of the next call in "
+                        "the same block (body save/temp push or a push for a "
+                        "later call)",
+                        std::string("call")));
+                }
+                continue;
+            }
+            if (eff->mem.has_value() && eff->mem->write) {
+                const PendingStackArg& early = pending.front();
+                return fail_with(make_error(
+                    CallResolutionError::Kind::ArgsShape,
+                    early.origin_call_ea, early.origin_target_ea,
+                    "deferred early push cannot be carried across a memory "
+                    "write (the pending stack slot may be overwritten)",
+                    std::string("call")));
+            }
+            if (is_stack_adjustment(*eff) &&
+                !is_claimed_cleanup(cfg_insn.insn.ea)) {
+                const PendingStackArg& early = pending.front();
+                return fail_with(make_error(
+                    CallResolutionError::Kind::ArgsShape,
+                    early.origin_call_ea, early.origin_target_ea,
+                    "deferred early push cannot be carried across a stack "
+                    "adjustment (add/sub esp, pop, leave, mov esp) that is "
+                    "not an immediately adjacent call cleanup",
+                    std::string("call")));
+            }
+        }
+        if (!pending.empty()) {
+            const PendingStackArg& early = pending.front();
+            return fail_with(make_error(
+                CallResolutionError::Kind::ArgsShape,
+                early.origin_call_ea, early.origin_target_ea,
+                "deferred early push is not consumed before the end of its "
+                "basic block; cross-block/conditional carry is rejected",
+                std::string("call")));
+        }
+    }
+
+    for (std::size_t i = 0; i < sites.size(); ++i) {
+        if (processed[i] != 0) {
+            continue;
+        }
+        return fail_with(make_error(
+            CallResolutionError::Kind::ArgsShape, sites[i].ea,
+            call_site_target_ea(sites[i]),
+            "call site is not present in the canonical CFG instruction "
+            "stream; deferred call attribution requires the canonical CFG",
+            std::string("call")));
     }
 
     *out = std::move(plans);

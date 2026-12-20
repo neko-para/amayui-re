@@ -1972,6 +1972,56 @@ bool unified_is_ecx_setup(const DecodedInsn& insn, const InsnEffects& eff) {
     return wrote_ecx;
 }
 
+// Exact register-call target setup shapes allowed immediately before a
+// Register call when call-argument pushes precede the setup:
+//   - `mov reg, imm32`           (32-bit immediate, no flags, no memory);
+//   - `mov reg, dword ptr [abs]` (32-bit absolute memory read, no base/index,
+//                                  not LEA, no segment override/RMW).
+// The instruction must write only the call's target register as a full 32-bit
+// GPR and read/write no other register or flags. The setup itself stays an
+// ordinary Direct node.
+bool unified_is_register_call_target_setup(const DecodedInsn& insn,
+                                           const InsnEffects& eff,
+                                           u8 target_reg) {
+    if (insn.op != Op::Mov || insn.operand_count != 2 ||
+        eff.role != InsnRole::Direct ||
+        eff.structure != StructuralKind::None || eff.is_lea || eff.is_fs0 ||
+        eff.is_push || eff.is_pop || eff.is_call || eff.flags.read != 0 ||
+        eff.flags.written != 0 || eff.flags.undefined != 0) {
+        return false;
+    }
+    u8 dst = 0;
+    if (!union_is_gpr32(insn.operands[0], &dst) || dst != target_reg) {
+        return false;
+    }
+    const Operand& src = insn.operands[1];
+    if (eff.mem.has_value()) {
+        const ValidatedMemAccess& mem = *eff.mem;
+        if (src.kind != OperandKind::Mem ||
+            mem.kind != ValidatedMemKind::Absolute || mem.width_bits != 32 ||
+            !mem.read || mem.write || mem.has_base || mem.has_index ||
+            mem.segment != SegOverride::None || mem.is_lea_address ||
+            mem.is_call_target) {
+            return false;
+        }
+    } else {
+        if (src.kind != OperandKind::Imm ||
+            !union_immediate_matches(src, 32)) {
+            return false;
+        }
+    }
+    bool wrote = false;
+    for (const ValidatedRegEffect& effect : eff.regs) {
+        if (effect.width_bits != 32 || effect.byte_offset != 0 ||
+            !effect.write || effect.read ||
+            static_cast<u8>(effect.gpr) != dst || wrote) {
+            return false;
+        }
+        wrote = true;
+    }
+    return wrote;
+}
+
 // Total number of pure argument value-computation instructions the call
 // cluster scan may step across before it stops and leaves earlier pushes
 // uncollected.
@@ -2870,6 +2920,8 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
             std::size_t back = pos;
             std::vector<std::size_t> collected_push_indices;
             bool skipped_ecx_setup = false;
+            bool skipped_register_target_setup = false;
+            u8 register_target_gpr = 0;
             u8 clobbered_gprs_mask = 0;
             u32 value_computation_count = 0;
             bool has_pending_push_reg = false;
@@ -2885,6 +2937,23 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                         cfg->insns[setup_index].insn;
                     if (unified_is_ecx_setup(setup_insn, setup_eff)) {
                         skipped_ecx_setup = true;
+                        --back;
+                    }
+                }
+            } else if (site.kind == CallTargetKind::Register && back > 0) {
+                const std::size_t setup_index = indices[back - 1];
+                if (!(structure.has_prologue &&
+                      setup_index <= structure.prologue_last_index)) {
+                    const InsnEffects& setup_eff =
+                        *cfg->insns[setup_index].effects;
+                    const DecodedInsn& setup_insn =
+                        cfg->insns[setup_index].insn;
+                    const u8 target_gpr =
+                        static_cast<u8>(call_eff.call_target_reg);
+                    if (unified_is_register_call_target_setup(
+                            setup_insn, setup_eff, target_gpr)) {
+                        skipped_register_target_setup = true;
+                        register_target_gpr = target_gpr;
                         --back;
                     }
                 }
@@ -2978,8 +3047,24 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                     }
                 }
             }
+            if (!abandon && skipped_register_target_setup &&
+                !site.args.empty()) {
+                for (const std::size_t push_index : collected_push_indices) {
+                    const InsnEffects& push_eff =
+                        *cfg->insns[push_index].effects;
+                    if (push_eff.push_reg &&
+                        static_cast<u8>(push_eff.push_reg_index) ==
+                            register_target_gpr) {
+                        // The target setup overwrites the pushed register, so
+                        // the pushed value is not the call-point target value.
+                        abandon = true;
+                        break;
+                    }
+                }
+            }
             if (!abandon && !site.args.empty() &&
-                (skipped_ecx_setup || value_computation_count > 0)) {
+                (skipped_ecx_setup || skipped_register_target_setup ||
+                 value_computation_count > 0)) {
                 for (const std::size_t push_index : collected_push_indices) {
                     const InsnEffects& push_eff =
                         *cfg->insns[push_index].effects;

@@ -2409,6 +2409,193 @@ void test_call_args_across_value_computation() {
     }
 }
 
+// --- register-call target setup collected across --------------------------
+void test_register_call_target_setup() {
+    // Positive: push imm32; mov esi,[abs32]; call esi. The immediately
+    // preceding absolute-memory target setup is skipped, the push is collected
+    // as the candidate argument, and the setup stays an ordinary Direct node.
+    {
+        constexpr guest_ea kEa = 0x70120000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x68, 0x11, 0x00, 0x00, 0x00,
+                             0x8B, 0x35, 0x00, 0x50, 0x40, 0x00, 0xFF, 0xD6,
+                             0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.ea == kEa + 14u);
+            CHECK(site.kind == CallTargetKind::Register);
+            CHECK(site.target_reg == Reg::ESI);
+            CHECK(site.target_reg_abs_source == 0x405000u);
+            CHECK(site.args.size() == 1);
+            if (site.args.size() == 1) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Imm32);
+                CHECK(site.args[0].imm == 0x11u);
+                CHECK(site.args[0].source_ea == kEa + 3u);
+                CHECK(site.args[0].stack_off == 0u);
+            }
+            CHECK(!site.args_across_ecx_setup);
+            CHECK(!site.args_across_value_computation);
+            CHECK(!site.has_cleanup);
+        }
+        const ValidatedInsn* push = find_insn(analysis, kEa + 3u);
+        CHECK(push != nullptr &&
+              push->structure == StructuralKind::PushCallArg);
+        const ValidatedInsn* setup = find_insn(analysis, kEa + 8u);
+        CHECK(setup != nullptr);
+        if (setup != nullptr) {
+            CHECK(setup->insn.op == Op::Mov);
+            CHECK(setup->role == age::engine::codegen::InsnRole::Direct);
+            CHECK(setup->structure == StructuralKind::None);
+            CHECK(setup->mem.has_value());
+            if (setup->mem.has_value()) {
+                CHECK(setup->mem->kind == ValidatedMemKind::Absolute);
+                CHECK(setup->mem->width_bits == 32);
+                CHECK(setup->mem->read && !setup->mem->write);
+                CHECK(!setup->mem->has_base && !setup->mem->has_index);
+                CHECK(!setup->mem->is_lea_address);
+            }
+            CHECK(setup->regs.size() == 1);
+            if (setup->regs.size() == 1) {
+                CHECK(setup->regs[0].gpr == Gpr32::Esi);
+                CHECK(setup->regs[0].width_bits == 32);
+                CHECK(setup->regs[0].byte_offset == 0);
+                CHECK(!setup->regs[0].read && setup->regs[0].write);
+            }
+            CHECK(setup->flags.read == 0 && setup->flags.written == 0 &&
+                  setup->flags.undefined == 0);
+        }
+    }
+    // Positive: mov reg,imm32 setup is also a target setup.
+    {
+        constexpr guest_ea kEa = 0x70121000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x68, 0x22, 0x00, 0x00, 0x00,
+                             0xBE, 0x34, 0x12, 0x00, 0x00, 0xFF, 0xD6, 0x5D,
+                             0xC3},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.ea == kEa + 13u);
+            CHECK(site.kind == CallTargetKind::Register);
+            CHECK(site.target_reg == Reg::ESI);
+            CHECK(site.target_reg_abs_source == 0u);
+            CHECK(site.args.size() == 1);
+            if (site.args.size() == 1) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Imm32);
+                CHECK(site.args[0].imm == 0x22u);
+                CHECK(site.args[0].source_ea == kEa + 3u);
+            }
+            CHECK(!site.args_across_ecx_setup);
+        }
+        const ValidatedInsn* setup = find_insn(analysis, kEa + 8u);
+        CHECK(setup != nullptr &&
+              setup->role == age::engine::codegen::InsnRole::Direct);
+    }
+    // Negative: the setup writes the pushed target register; the whole cluster
+    // is abandoned (the pushed value is not the call-point target value).
+    {
+        constexpr guest_ea kEa = 0x70122000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x56, 0x8B, 0x35, 0x00, 0x50,
+                             0x40, 0x00, 0xFF, 0xD6, 0x5E, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.kind == CallTargetKind::Register);
+            CHECK(site.target_reg == Reg::ESI);
+            CHECK(site.target_reg_abs_source == 0x405000u);
+            CHECK(site.args.empty());
+        }
+    }
+    // Negative (save ambiguity): an unsaved callee-saved push with a later pop
+    // is left to the original Save path when the target setup is skipped.
+    {
+        constexpr guest_ea kEa = 0x70122800u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x53, 0x8B, 0x35, 0x00, 0x50,
+                             0x40, 0x00, 0xFF, 0xD6, 0x5B, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.kind == CallTargetKind::Register);
+            CHECK(site.args.empty());
+        }
+        const ValidatedInsn* push_ebx = find_insn(analysis, kEa + 3u);
+        CHECK(push_ebx != nullptr &&
+              push_ebx->structure == StructuralKind::PushCalleeSaved);
+        CHECK(facts.saved_restored.size() == 1);
+        if (facts.saved_restored.size() == 1) {
+            CHECK(facts.saved_restored[0].reg == Reg::EBX);
+            CHECK(facts.saved_restored[0].save_ea == kEa + 3u);
+        }
+    }
+    // Negative: the setup writes a different register and is not skipped.
+    {
+        constexpr guest_ea kEa = 0x70123000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x68, 0x11, 0x00, 0x00, 0x00,
+                             0x8B, 0x15, 0x00, 0x50, 0x40, 0x00, 0xFF, 0xD6,
+                             0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.kind == CallTargetKind::Register);
+            CHECK(site.target_reg == Reg::ESI);
+            CHECK(site.args.empty());
+        }
+    }
+    // Negative: the setup is not immediately adjacent to the call.
+    {
+        constexpr guest_ea kEa = 0x70123800u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x68, 0x11, 0x00, 0x00, 0x00,
+                             0x8B, 0x35, 0x00, 0x50, 0x40, 0x00, 0x90, 0xFF,
+                             0xD6, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.kind == CallTargetKind::Register);
+            CHECK(site.args.empty());
+        }
+    }
+    // Negative: a non-Register call does not use the register target setup.
+    {
+        constexpr guest_ea kEa = 0x70124000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x68, 0x11, 0x00, 0x00, 0x00,
+                             0x8B, 0x35, 0x00, 0x50, 0x40, 0x00, 0xE8, 0x00,
+                             0x00, 0x00, 0x00, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.args.empty());
+        }
+    }
+}
+
 // --- prologue local seed (S1b M2) -----------------------------------------
 void test_prologue_local_seed() {
     // Positive: push ebx save defines [ebp-4]; the later read has no missing
@@ -5722,6 +5909,7 @@ int main() {
     test_call_sites_all_kinds();
     test_call_args_across_ecx_setup();
     test_call_args_across_value_computation();
+    test_register_call_target_setup();
     test_prologue_local_seed();
     test_join_must_defined();
     test_body_fs0_negative();

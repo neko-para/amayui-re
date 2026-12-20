@@ -5,8 +5,20 @@
 // ImportThunkTable for a direct call target with no usable FunctionTable entry,
 // a T1b absolute `call dword ptr [IAT slot]` memory target, or a T1b
 // `mov reg,[IAT]; call reg` register target whose source the analyzer recorded.
-// It iterates ONLY analysis.facts.call_sites (the canonical call input), reads
-// no guest bytes, does not re-decode/re-analyze, and constructs no emitter/AST.
+// It consumes analysis.facts.call_sites (the canonical call input) together
+// with the canonical analysis.cfg / analysis.insns facts to order calls inside
+// each basic block and to observe stack adjustments between them. It reads no
+// guest bytes, does not re-decode/re-analyze, and constructs no emitter/AST.
+//
+// FunctionFacts.call_sites[].args is the analyzer's candidate push cluster,
+// not the final attribution: the resolver may defer a candidate push across a
+// later call whose target ABI consumes fewer stack slots and attribute it to a
+// later call in the same block (pending early push). A deferred push consumed
+// later must be an immediate (push-time value is not preserved across calls for
+// Gpr/StackArg). Pending pushes cannot cross a block/branch boundary or a
+// non-adjacent stack adjustment (add/sub esp, pop, leave, mov esp). The final
+// attribution is recorded in each CallEmitPlan and claimed by P4.
+//
 // Target ABI identity/lowering/shape/layout/
 // params/cleanup, exact {EAX} return regs and target writes are always
 // validated. Target writes may only be EAX/ECX/EDX; the caller treats
@@ -15,7 +27,8 @@
 // target shapes are
 // pure Stack, index-0 this Reg ECX + Stack, and index-0 non-this Reg ECX with
 // no Stack; plan args follow target GuestAbi.params order, with Stack args
-// from adjacent pushes and a Reg arg as CallArgSource::Kind::Reg (push_ea 0).
+// from adjacent/pending pushes and a Reg arg as CallArgSource::Kind::Reg
+// (push_ea 0).
 // GuestAbi.writes is the target's normal-return write set (including hidden
 // outputs), not the caller's conservative clobber set; the host call does not
 // propagate ECX/EDX target outputs.

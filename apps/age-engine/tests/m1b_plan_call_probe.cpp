@@ -42,8 +42,10 @@
 #include "codegen/action_lowering_binding.h"
 #include "codegen/action_lowering_inputs.h"
 #include "codegen/action_plan_binding.h"
+#include "codegen/call_plan_resolver.h"
 #include "codegen/function_validation.h"
 #include "codegen/helper_catalog.h"
+#include "codegen/import_thunks.h"
 #include "codegen/ir.h"
 #include "codegen/out_model.h"
 #include "codegen/pass_pipeline.h"
@@ -76,7 +78,11 @@ using age::engine::abi::RetKind;
 using age::engine::codegen::CallArgFact;
 using age::engine::codegen::CallArgSource;
 using age::engine::codegen::CallEmitPlan;
+using age::engine::codegen::CallResolutionError;
+using age::engine::codegen::CallResolutionInputs;
 using age::engine::codegen::CallSiteFact;
+using age::engine::codegen::CallTargetKind;
+using age::engine::codegen::ImportThunkTable;
 using age::engine::codegen::EmitterSupportFailure;
 using age::engine::codegen::EmitterSupportFailureKind;
 using age::engine::codegen::FunctionAnalysis;
@@ -1232,6 +1238,48 @@ GuestAbi make_abi(RegSet writes, RegSet ret_regs) {
     return abi;
 }
 
+GuestAbi make_call_target_abi(bool is_this, std::size_t stack_params,
+                              CleanupOwner owner, u16 ret_imm) {
+    GuestAbi abi = make_abi(RegSet::of(Reg::EAX), RegSet::of(Reg::EAX));
+    abi.cleanup.owner = owner;
+    abi.cleanup.ret_imm_bytes = ret_imm;
+    if (is_this) {
+        GuestParam this_param;
+        this_param.index = 0;
+        this_param.cls = AbiClass::I32;
+        this_param.size = 4;
+        this_param.is_this = true;
+        this_param.loc.kind = Location::Kind::Reg;
+        this_param.loc.reg = Reg::ECX;
+        this_param.loc.reg_hi = Reg::NONE;
+        this_param.loc.reg_width = 32;
+        this_param.loc.size = 4;
+        abi.params.push_back(this_param);
+        abi.this_unused = false;
+        abi.this_loc.kind = Location::Kind::Reg;
+        abi.this_loc.reg = Reg::ECX;
+        abi.this_loc.reg_hi = Reg::NONE;
+        abi.this_loc.reg_width = 32;
+        abi.this_loc.size = 4;
+    }
+    for (std::size_t i = 0; i < stack_params; ++i) {
+        GuestParam p;
+        p.index = static_cast<u16>(abi.params.size());
+        p.cls = AbiClass::I32;
+        p.size = 4;
+        p.is_this = false;
+        p.loc.kind = Location::Kind::Stack;
+        p.loc.reg = Reg::NONE;
+        p.loc.reg_hi = Reg::NONE;
+        p.loc.reg_width = 32;
+        p.loc.stack_off = static_cast<u16>(i * 4);
+        p.loc.size = 4;
+        abi.params.push_back(p);
+    }
+    abi.params_count = static_cast<u16>(abi.params.size());
+    return abi;
+}
+
 GenerationValidationInputs merged_validation(const FunctionEntry& entry) {
     GenerationValidationInputs validation;
     validation.abi = &entry.abi;
@@ -1428,6 +1476,313 @@ void test_p5_effect_validation() {
                 CHECK(diagnostic.insn_ea == fn + 8);
             }
         }
+    }
+}
+
+void test_early_push_p4_p5() {
+    // Synthetic thiscall A(L=0) + pure Stack B(L=8): early immediate push is
+    // deferred across A and consumed by B; P4 claims/removes by plan push_ea.
+    {
+        constexpr guest_ea fn = 0x7000A000u;
+        constexpr guest_ea target_a_ea = 0x7000B000u;
+        constexpr guest_ea target_b_ea = 0x7000C000u;
+        const guest_ea early_push_ea = fn + 8u;
+        const guest_ea call_a_ea = fn + 15u;
+        const guest_ea own_push_ea = fn + 20u;
+        const guest_ea call_b_ea = fn + 25u;
+        const guest_ea setup_ea = fn + 13u;
+        Bytes code = {0x55, 0x8B, 0xEC, 0xBA, 0x34, 0x12, 0x00, 0x00, 0x68,
+                      0x11, 0x11, 0x11, 0x11, 0x89, 0xD1, 0xE8, 0x00, 0x00,
+                      0x00, 0x00, 0x68, 0x22, 0x22, 0x22, 0x22, 0xE8, 0x00,
+                      0x00, 0x00, 0x00, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D,
+                      0xC3};
+        const auto patch_call = [](Bytes& bytes, std::size_t rel_at,
+                                   guest_ea call_ea, guest_ea target_ea) {
+            const u32 rel = static_cast<u32>(target_ea - (call_ea + 5u));
+            bytes[rel_at + 0] = static_cast<u8>(rel & 0xFFu);
+            bytes[rel_at + 1] = static_cast<u8>((rel >> 8) & 0xFFu);
+            bytes[rel_at + 2] = static_cast<u8>((rel >> 16) & 0xFFu);
+            bytes[rel_at + 3] = static_cast<u8>((rel >> 24) & 0xFFu);
+        };
+        patch_call(code, 16, call_a_ea, target_a_ea);
+        patch_call(code, 26, call_b_ea, target_b_ea);
+
+        FunctionTable table;
+        CHECK(insert_entry(
+            table, target_a_ea, 4,
+            make_call_target_abi(true, 0, CleanupOwner::Caller, 0)));
+        CHECK(insert_entry(
+            table, target_b_ea, 4,
+            make_call_target_abi(false, 2, CleanupOwner::Callee, 8)));
+        const GuestAbi caller_abi = make_abi(
+            RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX),
+            RegSet::of(Reg::EAX));
+        CHECK(insert_entry(table, fn, code.size(), caller_abi));
+        const FunctionEntry* caller = table.find_by_ea(fn);
+        CHECK(caller != nullptr);
+        if (caller == nullptr) {
+            return;
+        }
+        FunctionAnalysis analysis;
+        if (!analyze_bytes(code, fn, &analysis)) {
+            return;
+        }
+        CHECK(analysis.facts.call_sites.size() == 2);
+        if (analysis.facts.call_sites.size() == 2) {
+            const CallSiteFact& a_site = analysis.facts.call_sites[0];
+            CHECK(a_site.ea == call_a_ea);
+            CHECK(a_site.args_across_ecx_setup);
+            CHECK(a_site.args.size() == 1);
+            if (a_site.args.size() == 1) {
+                CHECK(a_site.args[0].kind == CallArgFact::Kind::Imm32);
+                CHECK(a_site.args[0].source_ea == early_push_ea);
+                CHECK(a_site.args[0].imm == 0x11111111u);
+            }
+            const CallSiteFact& b_site = analysis.facts.call_sites[1];
+            CHECK(b_site.ea == call_b_ea);
+            CHECK(b_site.args.size() == 1);
+            if (b_site.args.size() == 1) {
+                CHECK(b_site.args[0].kind == CallArgFact::Kind::Imm32);
+                CHECK(b_site.args[0].source_ea == own_push_ea);
+                CHECK(b_site.args[0].imm == 0x22222222u);
+            }
+        }
+        CallResolutionInputs resolution{*caller, analysis, table};
+        std::vector<CallEmitPlan> plans;
+        CallResolutionError resolution_error;
+        CHECK(age::engine::codegen::resolve_call_plans(
+            resolution, &plans, &resolution_error));
+        CHECK(plans.size() == 2);
+        if (plans.size() != 2) {
+            return;
+        }
+        CHECK(plans[0].args.size() == 1);
+        if (plans[0].args.size() == 1) {
+            CHECK(plans[0].args[0].kind == CallArgSource::Kind::Reg);
+            CHECK(plans[0].args[0].gpr == Gpr32::Ecx);
+            CHECK(plans[0].args[0].push_ea == 0u);
+        }
+        CHECK(plans[1].args.size() == 2);
+        if (plans[1].args.size() == 2) {
+            CHECK(plans[1].args[0].kind == CallArgSource::Kind::Imm32);
+            CHECK(plans[1].args[0].imm == 0x22222222u);
+            CHECK(plans[1].args[0].push_ea == own_push_ea);
+            CHECK(plans[1].args[1].kind == CallArgSource::Kind::Imm32);
+            CHECK(plans[1].args[1].imm == 0x11111111u);
+            CHECK(plans[1].args[1].push_ea == early_push_ea);
+        }
+
+        PlanBundle bundle;
+        bundle.call_plans_revision = 1;
+        bundle.call_plans = plans;
+        const auto shared_bundle =
+            std::make_shared<const PlanBundle>(bundle);
+
+        // P1 -> P4: both calls become AbiCall, both push nodes are removed by
+        // the plans' push_eas, the setup node is preserved, and no CallSite
+        // arg_nodes remain.
+        {
+            PipelineInputs inputs =
+                base_inputs(analysis, plans_for(fn, shared_bundle));
+            PassManager manager(std::move(inputs));
+            manager.add_pass(std::make_unique<
+                             age::engine::codegen::P1MachineToActionPass>());
+            manager.add_pass(std::make_unique<P4CallResolutionPass>());
+            const PassManagerResult run = manager.run();
+            CHECK(run.ok);
+            CHECK(run.action != nullptr);
+            if (run.action == nullptr) {
+                return;
+            }
+            const ActionNode* a_call = node_at(*run.action, call_a_ea);
+            const ActionNode* b_call = node_at(*run.action, call_b_ea);
+            CHECK(a_call != nullptr && a_call->kind == ActionKind::AbiCall);
+            CHECK(b_call != nullptr && b_call->kind == ActionKind::AbiCall);
+            if (a_call != nullptr) {
+                const auto& a_payload =
+                    std::get<AbiCallPayload>(a_call->payload);
+                CHECK(a_payload.args.size() == 1);
+                if (a_payload.args.size() == 1) {
+                    CHECK(a_payload.args[0].kind == AbiCallArgKind::Reg);
+                    CHECK(a_payload.args[0].gpr == Gpr32::Ecx);
+                    CHECK(a_payload.args[0].push_ea == 0u);
+                }
+            }
+            if (b_call != nullptr) {
+                const auto& b_payload =
+                    std::get<AbiCallPayload>(b_call->payload);
+                CHECK(b_payload.args.size() == 2);
+                if (b_payload.args.size() == 2) {
+                    CHECK(b_payload.args[0].kind == AbiCallArgKind::Imm32);
+                    CHECK(b_payload.args[0].imm == 0x22222222u);
+                    CHECK(b_payload.args[0].push_ea == own_push_ea);
+                    CHECK(b_payload.args[1].kind == AbiCallArgKind::Imm32);
+                    CHECK(b_payload.args[1].imm == 0x11111111u);
+                    CHECK(b_payload.args[1].push_ea == early_push_ea);
+                }
+            }
+            CHECK(node_at(*run.action, early_push_ea) == nullptr);
+            CHECK(node_at(*run.action, own_push_ea) == nullptr);
+            const ActionNode* setup = node_at(*run.action, setup_ea);
+            CHECK(setup != nullptr && setup->kind == ActionKind::Assign);
+            bool has_call_site = false;
+            for (const ActionNode& node : run.action->nodes) {
+                if (node.kind == ActionKind::CallSite) {
+                    has_call_site = true;
+                }
+            }
+            CHECK(!has_call_site);
+            ActionProgramValidation validation;
+            CHECK(validate_action_program(*run.action, &validation));
+        }
+
+        // P1 -> P4 -> A1 -> P5: Reg ECX is defined by the preserved setup and
+        // the deferred early immediate is not a P5 register-argument source.
+        {
+            FunctionValidationInputs fvi;
+            fvi.entry = caller;
+            fvi.validation = merged_validation(*caller);
+            PipelineInputs inputs =
+                base_inputs(analysis, plans_for(fn, shared_bundle));
+            inputs.validation =
+                std::make_shared<const FunctionValidationInputs>(fvi);
+            PassManager manager(std::move(inputs));
+            manager.add_pass(std::make_unique<
+                             age::engine::codegen::P1MachineToActionPass>());
+            manager.add_pass(std::make_unique<P4CallResolutionPass>());
+            manager.add_pass(std::make_unique<
+                             age::engine::codegen::A1ActionAnalysesPass>());
+            manager.add_pass(std::make_unique<P5EffectValidationPass>());
+            const PassManagerResult run = manager.run();
+            CHECK(run.ok);
+            CHECK(run.action != nullptr);
+        }
+    }
+
+    // Register import pair (LoadIconA shape): early immediate push across an
+    // argless thiscall, then push eax and `mov esi,[IAT]; call esi`. The import
+    // plan consumes both pushes in stack order; P4 claims both by push_ea. The
+    // absolute IAT load and setup remain for P6/P7 to fail closed.
+    {
+        constexpr guest_ea fn = 0x7000D000u;
+        constexpr guest_ea target_a_ea = 0x7000E000u;
+        constexpr guest_ea iat_slot_ea = 0x405000u;
+        const guest_ea early_push_ea = fn + 8u;
+        const guest_ea call_a_ea = fn + 15u;
+        const guest_ea push_eax_ea = fn + 20u;
+        const guest_ea iat_setup_ea = fn + 21u;
+        const guest_ea import_call_ea = fn + 27u;
+        Bytes code = {0x55, 0x8B, 0xEC, 0xBA, 0x34, 0x12, 0x00, 0x00, 0x68,
+                      0x11, 0x11, 0x11, 0x11, 0x89, 0xD1, 0xE8, 0x00, 0x00,
+                      0x00, 0x00, 0x50, 0x8B, 0x35, 0x00, 0x50, 0x40, 0x00,
+                      0xFF, 0xD6, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3};
+        const u32 rel =
+            static_cast<u32>(target_a_ea - (call_a_ea + 5u));
+        code[16] = static_cast<u8>(rel & 0xFFu);
+        code[17] = static_cast<u8>((rel >> 8) & 0xFFu);
+        code[18] = static_cast<u8>((rel >> 16) & 0xFFu);
+        code[19] = static_cast<u8>((rel >> 24) & 0xFFu);
+
+        ImportThunkTable thunks;
+        thunks.slots.push_back(
+            age::engine::codegen::ImportSlotTarget{
+                iat_slot_ea,
+                "age::engine::generated::lift_import_00405000"});
+        FunctionTable table;
+        CHECK(insert_entry(
+            table, target_a_ea, 4,
+            make_call_target_abi(true, 0, CleanupOwner::Caller, 0)));
+        const GuestAbi caller_abi = make_abi(
+            RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX),
+            RegSet::of(Reg::EAX));
+        CHECK(insert_entry(table, fn, code.size(), caller_abi));
+        const FunctionEntry* caller = table.find_by_ea(fn);
+        CHECK(caller != nullptr);
+        if (caller == nullptr) {
+            return;
+        }
+        FunctionAnalysis analysis;
+        if (!analyze_bytes(code, fn, &analysis)) {
+            return;
+        }
+        CHECK(analysis.facts.call_sites.size() == 2);
+        if (analysis.facts.call_sites.size() == 2) {
+            const CallSiteFact& a_site = analysis.facts.call_sites[0];
+            CHECK(a_site.ea == call_a_ea);
+            CHECK(a_site.args_across_ecx_setup);
+            const CallSiteFact& import_site = analysis.facts.call_sites[1];
+            CHECK(import_site.ea == import_call_ea);
+            CHECK(import_site.kind == CallTargetKind::Register);
+            CHECK(import_site.target_reg == Reg::ESI);
+            CHECK(import_site.target_reg_abs_source == iat_slot_ea);
+            CHECK(import_site.args.size() == 1);
+            if (import_site.args.size() == 1) {
+                CHECK(import_site.args[0].kind == CallArgFact::Kind::Gpr);
+                CHECK(import_site.args[0].gpr == Gpr32::Eax);
+                CHECK(import_site.args[0].source_ea == push_eax_ea);
+            }
+        }
+        CallResolutionInputs resolution{*caller, analysis, table, &thunks};
+        std::vector<CallEmitPlan> plans;
+        CallResolutionError resolution_error;
+        CHECK(age::engine::codegen::resolve_call_plans(
+            resolution, &plans, &resolution_error));
+        CHECK(plans.size() == 2);
+        if (plans.size() != 2) {
+            return;
+        }
+        CHECK(plans[0].args.size() == 1);
+        CHECK(plans[1].host_symbol ==
+              "age::engine::generated::lift_import_00405000");
+        CHECK(plans[1].args.size() == 2);
+        if (plans[1].args.size() == 2) {
+            CHECK(plans[1].args[0].kind == CallArgSource::Kind::Gpr);
+            CHECK(plans[1].args[0].gpr == Gpr32::Eax);
+            CHECK(plans[1].args[0].push_ea == push_eax_ea);
+            CHECK(plans[1].args[1].kind == CallArgSource::Kind::Imm32);
+            CHECK(plans[1].args[1].imm == 0x11111111u);
+            CHECK(plans[1].args[1].push_ea == early_push_ea);
+        }
+        PlanBundle bundle;
+        bundle.call_plans_revision = 1;
+        bundle.call_plans = plans;
+        PipelineInputs inputs = base_inputs(
+            analysis, plans_for(fn, std::make_shared<const PlanBundle>(bundle)));
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<P4CallResolutionPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(run.action != nullptr);
+        if (run.action == nullptr) {
+            return;
+        }
+        const ActionNode* a_call = node_at(*run.action, call_a_ea);
+        const ActionNode* import_call =
+            node_at(*run.action, import_call_ea);
+        CHECK(a_call != nullptr && a_call->kind == ActionKind::AbiCall);
+        CHECK(import_call != nullptr &&
+              import_call->kind == ActionKind::AbiCall);
+        if (import_call != nullptr) {
+            const auto& payload =
+                std::get<AbiCallPayload>(import_call->payload);
+            CHECK(payload.args.size() == 2);
+            if (payload.args.size() == 2) {
+                CHECK(payload.args[0].kind == AbiCallArgKind::Gpr);
+                CHECK(payload.args[0].gpr == Gpr32::Eax);
+                CHECK(payload.args[0].push_ea == push_eax_ea);
+                CHECK(payload.args[1].kind == AbiCallArgKind::Imm32);
+                CHECK(payload.args[1].imm == 0x11111111u);
+                CHECK(payload.args[1].push_ea == early_push_ea);
+            }
+        }
+        CHECK(node_at(*run.action, early_push_ea) == nullptr);
+        CHECK(node_at(*run.action, push_eax_ea) == nullptr);
+        const ActionNode* setup = node_at(*run.action, iat_setup_ea);
+        CHECK(setup != nullptr);
+        ActionProgramValidation validation;
+        CHECK(validate_action_program(*run.action, &validation));
     }
 }
 
@@ -1932,8 +2287,10 @@ void test_p4_shared_reference_protection() {
     ActionProgramValidation validation;
     CHECK(validate_action_program(program, &validation));
 
-    // Machine facts for validate_call_plans: two call sites both claiming the
-    // same push argument (the shared-reference guard is exercised).
+    // Machine facts for validate_call_plans: the push is a recorded candidate
+    // of both call sites, but only the direct plan claims it. The preserved
+    // (non-converted) register CallSite still references the same push through
+    // arg_nodes, so the shared-reference guard must keep the node.
     FunctionAnalysis machine;
     machine.function_ea = fn;
     age::engine::codegen::CallArgFact arg;
@@ -1966,7 +2323,7 @@ void test_p4_shared_reference_protection() {
     CallEmitPlan register_plan;
     register_plan.call_ea = register_ea;
     register_plan.host_symbol = "unused::register";
-    register_plan.args = {plan_arg};
+    register_plan.args = {};
     bundle.call_plans = {direct_plan, register_plan};
 
     PipelineInputs inputs = base_inputs(
@@ -1986,6 +2343,26 @@ void test_p4_shared_reference_protection() {
     CHECK(still_site != nullptr && still_site->kind == ActionKind::CallSite);
     const ActionNode* shared_arg = node_at(*run.action, push_ea);
     CHECK(shared_arg != nullptr && shared_arg->kind == ActionKind::CallArgPush);
+
+    // A candidate push may be attributed to at most one plan argument across
+    // all plans; a second plan claiming the same push_ea fails validation.
+    {
+        PlanBundle duplicate_bundle = bundle;
+        duplicate_bundle.call_plans[1].args = {plan_arg};
+        PipelineInputs duplicate_inputs = base_inputs(
+            machine,
+            plans_for(fn,
+                      std::make_shared<const PlanBundle>(duplicate_bundle)));
+        PassManager duplicate_manager(std::move(duplicate_inputs));
+        duplicate_manager.add_pass(
+            std::make_unique<CommitActionPass>(program));
+        duplicate_manager.add_pass(
+            std::make_unique<P4CallResolutionPass>());
+        const PassManagerResult duplicate_run = duplicate_manager.run();
+        CHECK(!duplicate_run.ok);
+        CHECK(contains_diag(duplicate_run.diagnostics,
+                            "gen.call_plan_mismatch"));
+    }
 }
 
 void test_m1b_terminal_set() {
@@ -2201,6 +2578,7 @@ int main() {
     test_p3_plan_validation_and_extra_plan_ignored();
     test_p4_then_p3_then_a1();
     test_p5_effect_validation();
+    test_early_push_p4_p5();
     test_p4_p5_args_across_ecx_setup();
     test_p4_p5_args_across_ecx_memory_setup();
     test_p4_p5_args_across_value_computation();

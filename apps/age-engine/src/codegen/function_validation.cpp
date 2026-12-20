@@ -407,6 +407,18 @@ bool validate_call_plans(guest_ea function_ea,
                           std::string("call")));
         }
     }
+    // Function-wide candidate pushes: every recorded call site contributes its
+    // analyzer-observed candidate push cluster. The resolver may attribute a
+    // push to a later call (deferred early push), so provenance is global, not
+    // per-site; each candidate push may still be consumed by at most one plan
+    // argument across all plans.
+    std::vector<const CallArgFact*> candidates;
+    for (const CallSiteFact& site : sites) {
+        for (const CallArgFact& arg : site.args) {
+            candidates.push_back(&arg);
+        }
+    }
+    std::vector<guest_ea> used_push_eas;
     for (const CallSiteFact& site : sites) {
         const CallEmitPlan* match = nullptr;
         for (const CallEmitPlan* plan : plans) {
@@ -423,12 +435,11 @@ bool validate_call_plans(guest_ea function_ea,
                               " has no matching CallEmitPlan",
                           function_ea, site.ea, std::string("call")));
         }
-        // Each non-Reg plan argument must come one-to-one from this site's
-        // direct-cluster push arguments (order/filtering is the resolver's
-        // responsibility; provenance is the entry's). Kind::Reg (F2a) is a
+        // Each non-Reg plan argument must come from a recorded candidate push
+        // (order/filtering and deferred attribution are the resolver's
+        // responsibility; provenance is the function's). Kind::Reg (F2a) is a
         // call-point register source, never a push source; fail closed unless
         // it is the single ECX source at args[0] with push_ea 0.
-        std::vector<bool> used(site.args.size(), false);
         std::size_t reg_arg_count = 0;
         for (std::size_t arg_index = 0; arg_index < match->args.size();
              ++arg_index) {
@@ -470,14 +481,25 @@ bool validate_call_plans(guest_ea function_ea,
                 }
                 continue;
             }
+            if (std::find(used_push_eas.begin(), used_push_eas.end(),
+                          plan_arg.push_ea) != used_push_eas.end()) {
+                return fail(
+                    diagnostic,
+                    make_diag("gen.call_plan_mismatch", "function_call_plan",
+                              "CallEmitPlan argument for call site " +
+                                  detail::format_ea(site.ea) +
+                                  " reuses candidate push EA " +
+                                  detail::format_ea(plan_arg.push_ea) +
+                                  " already attributed to another plan "
+                                  "argument",
+                              function_ea, site.ea, std::string("call")));
+            }
             bool found = false;
-            for (std::size_t i = 0; i < site.args.size(); ++i) {
-                if (used[i] || !same_arg(plan_arg, site.args[i])) {
-                    continue;
+            for (const CallArgFact* candidate : candidates) {
+                if (same_arg(plan_arg, *candidate)) {
+                    found = true;
+                    break;
                 }
-                used[i] = true;
-                found = true;
-                break;
             }
             if (!found) {
                 return fail(
@@ -485,11 +507,12 @@ bool validate_call_plans(guest_ea function_ea,
                     make_diag("gen.call_plan_mismatch", "function_call_plan",
                               "CallEmitPlan argument for call site " +
                                   detail::format_ea(site.ea) +
-                                  " does not come from the call site's push "
-                                  "arguments (push EA " +
+                                  " does not match a candidate push "
+                                  "argument (push EA " +
                                   detail::format_ea(plan_arg.push_ea) + ")",
                               function_ea, site.ea, std::string("call")));
             }
+            used_push_eas.push_back(plan_arg.push_ea);
         }
     }
     return true;

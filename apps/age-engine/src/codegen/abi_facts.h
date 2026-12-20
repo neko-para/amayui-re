@@ -162,12 +162,14 @@ struct BranchFact {
 // ABI/call semantics are inferred here.
 enum class CallTargetKind : u8 { Direct = 0, Register, Memory };
 
-// One known call argument slot (03 R2 canonical call_sites schema). `kind`
-// is the existing push-cluster source vocabulary; later slices may append
-// kinds without changing the existing values. `source_ea` is the push
-// instruction EA, `width_bits` is the guest stack-slot width, and
-// `stack_off` is relative to callee arg0 (the last push is 0); `args` is in
-// guest stack order.
+// One analyzer-observed candidate call argument slot (03 R2 canonical
+// call_sites schema). `kind` is the existing push-cluster source vocabulary;
+// later slices may append kinds without changing the existing values.
+// `source_ea` is the push instruction EA, `width_bits` is the guest stack-slot
+// width, and `stack_off` is relative to the observed cluster's top slot (the
+// last push is 0); `args` is in guest stack order. This is a candidate, not
+// the final attribution: the resolver may defer a push to a later call in the
+// same block and P4 claims the plan's `push_ea`.
 struct CallArgFact {
     enum class Kind : u8 { Gpr, Imm32, StackArg };
     Kind kind = Kind::Gpr;
@@ -196,8 +198,15 @@ struct CallReturnUseFact {
 // Register call target (T1b); 0 means provenance was not proven.
 //
 // R2 S1a appends the unified call-site fields consumed by the R3 resolver:
-// args in guest stack order (direct/register/memory sites share the adjacent
-// body-push cluster rule), immediate cleanup after the call, the fallthrough
+// args is the analyzer's candidate push cluster in guest stack order
+// (direct/register/memory sites share the adjacent body-push cluster rule; a
+// Direct call may collect across an immediately preceding ECX setup and a
+// Register call across an immediately preceding `mov reg,imm32` or
+// `mov reg,dword ptr [abs32]` target setup, with the setup kept as an ordinary
+// node). Candidate `args` is not the final attribution: the resolver also
+// consumes canonical `analysis.cfg` / `analysis.insns` to order calls in each
+// block and may defer a candidate push to a later call's CallEmitPlan. The
+// remaining fields are immediate cleanup after the call, the fallthrough
 // instruction EA, an EH-funclet marker, and a return-consumption placeholder
 // (empty / not analyzed by default; nothing is invented here).
 struct CallSiteFact {

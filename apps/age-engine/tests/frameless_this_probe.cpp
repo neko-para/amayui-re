@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
+#include <initializer_list>
 #include <optional>
 #include <span>
 #include <string>
@@ -61,8 +62,11 @@ using age::engine::abi::RegSet;
 using age::engine::abi::RetKind;
 using age::engine::RootKind;
 using age::engine::codegen::AbiFacts;
+using age::engine::codegen::CallArgFact;
 using age::engine::codegen::CallArgSource;
 using age::engine::codegen::CallEmitPlan;
+using age::engine::codegen::CallSiteFact;
+using age::engine::codegen::CallTargetKind;
 using age::engine::codegen::Gpr32;
 using age::engine::codegen::CallResolutionError;
 using age::engine::codegen::CallResolutionInputs;
@@ -1437,6 +1441,418 @@ void test_frameless_caller_call_plan() {
     }
 }
 
+void test_early_push_pending_resolution() {
+    const GuestAbi target_a =
+        make_this_stack_abi(0, RegSet::of(Reg::EAX), CleanupOwner::Caller, 0,
+                            true);
+    const GuestAbi target_b =
+        make_stack_abi(2, RegSet::of(Reg::EAX), CleanupOwner::Callee, 8);
+    auto make_table = [&](FunctionTable* table) {
+        CHECK(insert_entry(table, kTargetAEa, 4, target_a));
+        CHECK(insert_entry(table, kTargetBEa, 4, target_b));
+    };
+
+    // Positive: thiscall A(L=0) + pure Stack B(L=8). The early immediate push
+    // is a candidate of A but A consumes no stack slots, so it stays pending
+    // and B consumes [own, early] in stack order.
+    {
+        FunctionTable table;
+        make_table(&table);
+        Asm a(kCallerEa);
+        a.emit({0x55, 0x8B, 0xEC});
+        a.emit({0xBA});
+        a.le32(0x1234u);  // mov edx,0x1234
+        const guest_ea early_push_ea = a.ea();
+        a.push_imm32(0x11111111u);
+        a.emit({0x89, 0xD1});  // mov ecx,edx
+        const guest_ea call_a_ea = a.ea();
+        a.call(kTargetAEa);
+        const guest_ea own_push_ea = a.ea();
+        a.push_imm32(0x22222222u);
+        const guest_ea call_b_ea = a.ea();
+        a.call(kTargetBEa);
+        a.mov_eax_imm(1u);
+        a.emit({0x5D, 0xC3});
+        const Bytes code = a.code;
+
+        GuestAbi caller_abi;
+        Diagnostic diagnostic;
+        CHECK(insert_analyzed_root(code, kCallerEa, &table, &caller_abi,
+                                   &diagnostic));
+        const FunctionEntry* caller = table.find_by_ea(kCallerEa);
+        CHECK(caller != nullptr);
+        if (caller == nullptr) {
+            return;
+        }
+        FunctionAnalysis analysis;
+        CHECK(analyze_bytes(code, kCallerEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 2);
+        if (analysis.facts.call_sites.size() == 2) {
+            const CallSiteFact& a_site = analysis.facts.call_sites[0];
+            CHECK(a_site.ea == call_a_ea);
+            CHECK(a_site.kind == CallTargetKind::Direct);
+            CHECK(a_site.target_ea == kTargetAEa);
+            CHECK(a_site.args_across_ecx_setup);
+            CHECK(a_site.args.size() == 1);
+            if (a_site.args.size() == 1) {
+                CHECK(a_site.args[0].kind == CallArgFact::Kind::Imm32);
+                CHECK(a_site.args[0].imm == 0x11111111u);
+                CHECK(a_site.args[0].source_ea == early_push_ea);
+            }
+            const CallSiteFact& b_site = analysis.facts.call_sites[1];
+            CHECK(b_site.ea == call_b_ea);
+            CHECK(b_site.kind == CallTargetKind::Direct);
+            CHECK(b_site.target_ea == kTargetBEa);
+            CHECK(b_site.args.size() == 1);
+            if (b_site.args.size() == 1) {
+                CHECK(b_site.args[0].kind == CallArgFact::Kind::Imm32);
+                CHECK(b_site.args[0].imm == 0x22222222u);
+                CHECK(b_site.args[0].source_ea == own_push_ea);
+            }
+        }
+        CallResolutionInputs inputs{*caller, analysis, table};
+        std::vector<CallEmitPlan> plans;
+        CallResolutionError resolution_error;
+        CHECK(age::engine::codegen::resolve_call_plans(
+            inputs, &plans, &resolution_error));
+        CHECK(plans.size() == 2);
+        if (plans.size() == 2) {
+            CHECK(plans[0].call_ea == call_a_ea);
+            CHECK(plans[0].host_symbol ==
+                  "age::engine::generated::lift_fn_1_70002000");
+            CHECK(plans[0].args.size() == 1);
+            if (plans[0].args.size() == 1) {
+                CHECK(plans[0].args[0].kind == CallArgSource::Kind::Reg);
+                CHECK(plans[0].args[0].gpr == Gpr32::Ecx);
+                CHECK(plans[0].args[0].push_ea == 0u);
+            }
+            CHECK(plans[1].call_ea == call_b_ea);
+            CHECK(plans[1].host_symbol ==
+                  "age::engine::generated::lift_fn_1_70003000");
+            CHECK(plans[1].args.size() == 2);
+            if (plans[1].args.size() == 2) {
+                CHECK(plans[1].args[0].kind == CallArgSource::Kind::Imm32);
+                CHECK(plans[1].args[0].imm == 0x22222222u);
+                CHECK(plans[1].args[0].push_ea == own_push_ea);
+                CHECK(plans[1].args[1].kind == CallArgSource::Kind::Imm32);
+                CHECK(plans[1].args[1].imm == 0x11111111u);
+                CHECK(plans[1].args[1].push_ea == early_push_ea);
+            }
+        }
+    }
+
+    // Negative: no later consumer; the pending early push reaches the end of
+    // its basic block and fails closed.
+    {
+        FunctionTable table;
+        make_table(&table);
+        Asm a(kCallerEa);
+        a.emit({0x55, 0x8B, 0xEC});
+        a.emit({0xBA});
+        a.le32(0x1234u);
+        a.push_imm32(0x11111111u);
+        a.emit({0x89, 0xD1});
+        const guest_ea call_a_ea = a.ea();
+        a.call(kTargetAEa);
+        a.mov_eax_imm(1u);
+        a.emit({0x5D, 0xC3});
+        const Bytes code = a.code;
+        GuestAbi caller_abi;
+        Diagnostic diagnostic;
+        if (insert_analyzed_root(code, kCallerEa, &table, &caller_abi,
+                                 &diagnostic)) {
+            const FunctionEntry* caller = table.find_by_ea(kCallerEa);
+            FunctionAnalysis analysis;
+            if (caller != nullptr &&
+                analyze_bytes(code, kCallerEa, &analysis, &diagnostic)) {
+                CallResolutionInputs inputs{*caller, analysis, table};
+                std::vector<CallEmitPlan> plans;
+                CallResolutionError resolution_error;
+                CHECK(!age::engine::codegen::resolve_call_plans(
+                    inputs, &plans, &resolution_error));
+                CHECK(resolution_error.kind ==
+                      CallResolutionError::Kind::ArgsShape);
+                CHECK(resolution_error.call_ea == call_a_ea);
+                CHECK(resolution_error.target_ea == kTargetAEa);
+            } else {
+                CHECK(false);
+            }
+        } else {
+            CHECK(false);
+        }
+    }
+
+    // Negative: an early Gpr push may not cross a call; the later call's
+    // consumption fails closed instead of reading the call-point register.
+    {
+        FunctionTable table;
+        make_table(&table);
+        Asm a(kCallerEa);
+        a.emit({0x55, 0x8B, 0xEC});
+        a.emit({0xBA});
+        a.le32(0x1234u);
+        a.mov_eax_imm(0x55u);
+        a.emit({0x50});  // push eax (early Gpr)
+        a.emit({0x89, 0xD1});
+        a.call(kTargetAEa);
+        a.push_imm32(0x22222222u);
+        const guest_ea call_b_ea = a.ea();
+        a.call(kTargetBEa);
+        a.mov_eax_imm(1u);
+        a.emit({0x5D, 0xC3});
+        const Bytes code = a.code;
+        GuestAbi caller_abi;
+        Diagnostic diagnostic;
+        if (insert_analyzed_root(code, kCallerEa, &table, &caller_abi,
+                                 &diagnostic)) {
+            const FunctionEntry* caller = table.find_by_ea(kCallerEa);
+            FunctionAnalysis analysis;
+            if (caller != nullptr &&
+                analyze_bytes(code, kCallerEa, &analysis, &diagnostic)) {
+                CallResolutionInputs inputs{*caller, analysis, table};
+                std::vector<CallEmitPlan> plans;
+                CallResolutionError resolution_error;
+                CHECK(!age::engine::codegen::resolve_call_plans(
+                    inputs, &plans, &resolution_error));
+                CHECK(resolution_error.kind ==
+                      CallResolutionError::Kind::ArgsShape);
+                CHECK(resolution_error.call_ea == call_b_ea);
+                CHECK(resolution_error.target_ea == kTargetBEa);
+            } else {
+                CHECK(false);
+            }
+        } else {
+            CHECK(false);
+        }
+    }
+
+    // Negative: pending is not carried across a branch/block boundary.
+    {
+        FunctionTable table;
+        make_table(&table);
+        Asm a(kCallerEa);
+        a.emit({0x55, 0x8B, 0xEC});
+        a.emit({0xBA});
+        a.le32(0x1234u);
+        a.push_imm32(0x11111111u);
+        a.emit({0x89, 0xD1});
+        a.call(kTargetAEa);
+        a.emit({0xEB, 0x00});  // jmp next (block boundary)
+        a.push_imm32(0x22222222u);
+        a.call(kTargetBEa);
+        a.mov_eax_imm(1u);
+        a.emit({0x5D, 0xC3});
+        const Bytes code = a.code;
+        GuestAbi caller_abi;
+        Diagnostic diagnostic;
+        if (insert_analyzed_root(code, kCallerEa, &table, &caller_abi,
+                                 &diagnostic)) {
+            const FunctionEntry* caller = table.find_by_ea(kCallerEa);
+            FunctionAnalysis analysis;
+            if (caller != nullptr &&
+                analyze_bytes(code, kCallerEa, &analysis, &diagnostic)) {
+                CallResolutionInputs inputs{*caller, analysis, table};
+                std::vector<CallEmitPlan> plans;
+                CallResolutionError resolution_error;
+                CHECK(!age::engine::codegen::resolve_call_plans(
+                    inputs, &plans, &resolution_error));
+                CHECK(resolution_error.kind ==
+                      CallResolutionError::Kind::ArgsShape);
+            } else {
+                CHECK(false);
+            }
+        } else {
+            CHECK(false);
+        }
+    }
+
+    // Negative: a non-adjacent stack adjustment while pending is non-empty
+    // (add/sub esp, pop, leave, mov esp) fails closed.
+    {
+        struct BarrierCase {
+            const char* label;
+            std::initializer_list<u8> barrier;
+        };
+        const BarrierCase cases[] = {
+            {"add esp,4", {0x83, 0xC4, 0x04}},
+            {"sub esp,4", {0x83, 0xEC, 0x04}},
+            {"pop ebp", {0x5D}},
+            {"leave", {0xC9}},
+            {"mov esp,ebp", {0x8B, 0xE5}},
+        };
+        for (const BarrierCase& barrier_case : cases) {
+            FunctionTable table;
+            make_table(&table);
+            Asm a(kCallerEa);
+            a.emit({0x55, 0x8B, 0xEC});
+            a.emit({0xBA});
+            a.le32(0x1234u);
+            a.push_imm32(0x11111111u);
+            a.emit({0x89, 0xD1});
+            a.call(kTargetAEa);
+            a.emit({0x90});  // keep the adjustment non-adjacent to the call
+            a.emit(barrier_case.barrier);
+            if (barrier_case.label == std::string("add esp,4") ||
+                barrier_case.label == std::string("sub esp,4") ||
+                barrier_case.label == std::string("mov esp,ebp")) {
+                a.emit({0x5D});  // pop ebp: keep a complete standard epilogue
+            }
+            a.emit({0xC3});
+            const Bytes code = a.code;
+            GuestAbi caller_abi;
+            Diagnostic diagnostic;
+            if (insert_analyzed_root(code, kCallerEa, &table, &caller_abi,
+                                     &diagnostic)) {
+                const FunctionEntry* caller = table.find_by_ea(kCallerEa);
+                FunctionAnalysis analysis;
+                if (caller != nullptr &&
+                    analyze_bytes(code, kCallerEa, &analysis, &diagnostic)) {
+                    CallResolutionInputs inputs{*caller, analysis, table};
+                    std::vector<CallEmitPlan> plans;
+                    CallResolutionError resolution_error;
+                    CHECK(!age::engine::codegen::resolve_call_plans(
+                        inputs, &plans, &resolution_error));
+                    CHECK(resolution_error.kind ==
+                          CallResolutionError::Kind::ArgsShape);
+                } else {
+                    std::fprintf(stderr,
+                                 "early-push barrier fixture failed to "
+                                 "analyze: %s\n",
+                                 barrier_case.label);
+                    CHECK(false);
+                }
+            } else {
+                std::fprintf(stderr,
+                             "early-push barrier root failed to analyze: %s\n",
+                             barrier_case.label);
+                CHECK(false);
+            }
+        }
+    }
+
+    // Negative: barriers with a later consumer call in the same block. These
+    // fail at the barrier itself, not merely because the pending push reaches
+    // the block end.
+    {
+        auto expect_barrier_failure =
+            [&](const Bytes& code, guest_ea origin_call_ea,
+                const char* label) {
+                FunctionTable table;
+                make_table(&table);
+                GuestAbi caller_abi;
+                Diagnostic diagnostic;
+                if (!insert_analyzed_root(code, kCallerEa, &table,
+                                          &caller_abi, &diagnostic)) {
+                    std::fprintf(stderr,
+                                 "early-push barrier root failed to analyze: "
+                                 "%s (%s/%s: %s)\n",
+                                 label, diagnostic.code.c_str(),
+                                 diagnostic.form.value_or("").c_str(),
+                                 diagnostic.reason.c_str());
+                    CHECK(false);
+                    return;
+                }
+                const FunctionEntry* caller = table.find_by_ea(kCallerEa);
+                FunctionAnalysis analysis;
+                if (caller == nullptr ||
+                    !analyze_bytes(code, kCallerEa, &analysis, &diagnostic)) {
+                    std::fprintf(stderr,
+                                 "early-push barrier fixture failed to "
+                                 "analyze: %s (%s/%s: %s)\n",
+                                 label, diagnostic.code.c_str(),
+                                 diagnostic.form.value_or("").c_str(),
+                                 diagnostic.reason.c_str());
+                    CHECK(false);
+                    return;
+                }
+                CallResolutionInputs inputs{*caller, analysis, table};
+                std::vector<CallEmitPlan> plans;
+                CallResolutionError resolution_error;
+                CHECK(!age::engine::codegen::resolve_call_plans(
+                    inputs, &plans, &resolution_error));
+                CHECK(resolution_error.kind ==
+                      CallResolutionError::Kind::ArgsShape);
+                CHECK(resolution_error.call_ea == origin_call_ea);
+                CHECK(resolution_error.target_ea == kTargetAEa);
+            };
+        auto finish_with_b = [](Asm& a) {
+            a.push_imm32(0x22222222u);
+            a.call(kTargetBEa);
+            a.mov_eax_imm(1u);
+            a.emit({0x5D, 0xC3});
+        };
+        const std::initializer_list<u8> adjustments[] = {
+            {0x83, 0xC4, 0x04}, {0x83, 0xEC, 0x04}};
+        for (const std::initializer_list<u8>& adjustment : adjustments) {
+            Asm a(kCallerEa);
+            a.emit({0x55, 0x8B, 0xEC});
+            a.emit({0xBA});
+            a.le32(0x1234u);
+            a.push_imm32(0x11111111u);
+            a.emit({0x89, 0xD1});
+            const guest_ea call_a_ea = a.ea();
+            a.call(kTargetAEa);
+            a.emit({0x90});
+            a.emit(adjustment);
+            finish_with_b(a);
+            expect_barrier_failure(a.code, call_a_ea,
+                                   "add/sub esp then consumer call");
+        }
+        {
+            Asm a(kCallerEa);
+            a.emit({0x55, 0x8B, 0xEC});
+            a.emit({0xBA});
+            a.le32(0x1234u);
+            a.push_imm32(0x11111111u);
+            a.emit({0x89, 0xD1});
+            const guest_ea call_a_ea = a.ea();
+            a.call(kTargetAEa);
+            a.emit({0xC7, 0x45, 0xFC, 0xEF, 0xBE, 0xAD, 0xDE});
+            finish_with_b(a);
+            expect_barrier_failure(a.code, call_a_ea,
+                                   "memory write then consumer call");
+        }
+        {
+            Asm a(kCallerEa);
+            a.emit({0x55, 0x8B, 0xEC, 0x53});  // prologue save ebx
+            a.emit({0xBB});
+            a.le32(0x5555u);  // define ebx so the entry live-in is empty
+            a.emit({0xBA});
+            a.le32(0x1234u);
+            a.push_imm32(0x11111111u);
+            a.emit({0x89, 0xD1});
+            const guest_ea call_a_ea = a.ea();
+            a.call(kTargetAEa);
+            a.emit({0x53, 0x90});  // body save/temp push then nop
+            a.push_imm32(0x22222222u);
+            a.call(kTargetBEa);
+            a.mov_eax_imm(1u);
+            a.emit({0x5B, 0x5D, 0xC3});
+            expect_barrier_failure(a.code, call_a_ea,
+                                   "body save push then consumer call");
+        }
+        {
+            Asm a(kCallerEa);
+            a.emit({0x55, 0x8B, 0xEC, 0x53});  // prologue save ebx
+            a.emit({0xBB});
+            a.le32(0x5555u);  // define ebx so the entry live-in is empty
+            a.emit({0xBA});
+            a.le32(0x1234u);
+            a.push_imm32(0x11111111u);
+            a.emit({0x89, 0xD1});
+            const guest_ea call_a_ea = a.ea();
+            a.call(kTargetAEa);
+            a.emit({0x5B});  // pop ebx restore
+            a.push_imm32(0x22222222u);
+            a.call(kTargetBEa);
+            a.mov_eax_imm(1u);
+            a.emit({0x5D, 0xC3});
+            expect_barrier_failure(a.code, call_a_ea,
+                                   "pop cb restore then consumer call");
+        }
+    }
+}
+
 void test_pure_reg_ecx_target() {
     // Explicit single-ECX Reg parameter (no stack, is_this=false) is accepted
     // as a target shape; plan is just [Reg ECX].
@@ -2223,6 +2639,7 @@ void test_synthetic() {
     test_call_args_across_ecx_memory_setup();
     test_call_args_across_value_computation();
     test_frameless_caller_call_plan();
+    test_early_push_pending_resolution();
     test_pure_reg_ecx_target();
     test_call_arg_validation();
     test_target_shape_and_writes_negatives();
