@@ -5,8 +5,9 @@
 ## 当前阶段
 
 - **2026-12-21 清理已完成**：删除了 Action IR/P1–P7/ActionLowerer、guest 寄存器/flags 输出模型、静态 vtable/call-plan、旧输出/生成校验、旧 x86-state 测试，以及本 app 的 EH/threads/memory/shim/CRT/旧 loader 运行期等非 ABI 原型所需模块。保留的是解码/IR、函数发现、extent、CFG/统一分析、`AbiFacts`、ABI model/inference/FunctionTable、只读 PE 读取和最小入口。**不保留旧 pipeline 作为兼容路径。**
-- **ABI-only 原型已可运行**：seed 为 `WinMain@16`（`0x004BA890`）及其直接调用闭包，走 PE 读取 → 函数发现 → extent → 解码/统一分析 → `AbiFacts` → generic ABI 推断 → ABI 报告。原型不生成 C++ 函数体、不执行 WinMain。
-- 原型的 ABI 是 **body-only inferred**，不是调用点确认的最终 ABI；不解析间接/vtable 目标，不引入 FFI/任意参数派发。ABI 失败的形态（如尾跳转、`ret_imm`/栈参数不一致、部分帧/指令形态）会显式报告；分析失败（未统一分类指令、部分 frameless prologue、legacy prefix、间接 jmp tail/import thunk 等）也保留为显式失败。
+- **ABI-only 原型已可运行**：seed 为 `WinMain@16`（`0x004BA890`）及其直接调用闭包，走 PE 读取 → 函数发现 → import-thunk 分类 → extent → 解码/统一分析 → `AbiFacts` → generic ABI 推断 → ABI 报告。原型不生成 C++ 函数体、不执行 WinMain。
+- 原型的 ABI 是 **body-only inferred**，不是调用点确认的最终 ABI；不解析间接/vtable 目标，不引入 FFI/任意参数派发。ABI 失败的形态（如尾跳转、`ret_imm`/栈参数不一致、部分帧/指令形态）会显式报告；分析失败（未统一分类指令、部分 frameless prologue、legacy prefix 等）也保留为显式失败。
+- **import thunk 单独分类**：入口严格匹配 6 字节 `FF 25 <PE import slot>`（executable raw-backed 节、无任何前缀、disp32 命中 PE imports 的 slot）时，在 extent/analysis 之前分类为 import thunk；不读 IAT 槽值、不跟踪 DLL/符号、不推断 typed ABI（不生成 `GuestAbi`），也不改变 analyzer 对 `jmp [mem]` 的拒绝。thunk 仍保留在 seed 闭包与 `functions[]` 中，并另在 `import_thunks[]` 记录 import 身份；它们不再计入 extent/analysis/ABI 失败，指向 thunk 的调用点按 import 身份绑定（无 typed signature）。原型内另有独立 raw-byte + PE imports 自检，分类不一致时退出码非 0（CTest `age-engine-abi-prototype` 会失败）。
 - **没有真 C++ 函数体 emitter**：当前 `age_engine_analysis` 只到解码/CFG/事实/ABI；没有 flags→C++ 条件、x87/SSE/fenv/进位溢出 intrinsic/soft、typed 调用/vtable 分派、host stack/LEA/地址分析，也没有运行期。
 - ABI-only 原型中仍有未解决形态和 body-only 局限；这些不能用 x86 状态/旧 pipeline 兜底。当前没有“WinMain 可执行”或“已生成全部/大部分真 C++ 函数体”的声称。
 
@@ -20,9 +21,9 @@
 ## 当前 ABI-only 原型的边界
 
 - 输入：当前 AGE PE 文件与 seed EA；当前 seed 的直接调用闭包，不是最终目标分母。
-- 流程：PE 读取 → 函数发现 → extent → 解码/统一分析 → `AbiFacts` → generic ABI 推断 → 诊断/签名报告。
-- 输出：ABI facts/签名/失败诊断的文本与 JSON 报告；`generated_function_bodies: 0`，`x86_state_cxx_emitted: false`。
-- 限制：body-only 推断、未做调用点签名确认、未做间接调用/函数指针解析、未覆盖 x87/SSE/fenv/取整/进位/typed vtable 等后续语义；部分未验证形态明确失败。
+- 流程：PE 读取 → 函数发现 → import-thunk 分类 → extent → 解码/统一分析 → `AbiFacts` → generic ABI 推断 → 诊断/签名报告。
+- 输出：ABI facts/签名/失败诊断与 import-thunk 身份（`import_thunks[]`/`functions[]`）的文本与 JSON 报告；`generated_function_bodies: 0`，`x86_state_cxx_emitted: false`。
+- 限制：body-only 推断、未做调用点签名确认、import thunk 只分类并绑定 import 身份而未建模 typed ABI/shim 契约、未做间接调用/函数指针解析、未覆盖 x87/SSE/fenv/取整/进位/typed vtable 等后续语义；部分未验证形态明确失败。
 
 ## 怎么查
 

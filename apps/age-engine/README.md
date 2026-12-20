@@ -50,7 +50,7 @@ out\bin\age_engine_abi_prototype.exe `
   0x004BA890 | Out-Host
 ```
 
-原型以 PE 字节/EA 为输入，走 `PE 读取 → 函数发现 → extent → 解码/统一分析 → AbiFacts → generic ABI 推断 → ABI 报告`；不产生 C++ 函数体。当前它的输入只取 seed 的直接调用闭包，ABI 是 body-only 推断，尚非调用点确认的最终 ABI。
+原型以 PE 字节/EA 为输入，走 `PE 读取 → 函数发现 → import-thunk 分类 → extent → 解码/统一分析 → AbiFacts → generic ABI 推断 → ABI 报告`；不产生 C++ 函数体。当前它的输入只取 seed 的直接调用闭包，ABI 是 body-only 推断，尚非调用点确认的最终 ABI。import-thunk 形入口（严格 6 字节 `FF 25 <PE import slot>`）单独分类、保留在闭包中但不推断 typed ABI（不读 IAT 槽值、不跟踪 DLL）；原型内的独立 raw-byte + PE imports 自检不一致时以非 0 退出。
 
 ## 源码布局
 

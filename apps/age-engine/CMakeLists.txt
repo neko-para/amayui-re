@@ -65,6 +65,7 @@ add_library(age_engine_analysis STATIC
     src/abi/abi_inference.cpp
     src/abi/function_table.cpp
     src/analysis/function_discovery.cpp
+    src/analysis/thunk_classification.cpp
     src/codegen/analysis_projection.cpp
     src/codegen/cfg.cpp
     src/codegen/decode.cpp

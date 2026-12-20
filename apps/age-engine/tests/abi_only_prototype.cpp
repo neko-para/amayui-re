@@ -11,6 +11,7 @@
 // not from a hand-written function list. The seed label is diagnostic only.
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -32,6 +33,7 @@
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
 #include "analysis/function_discovery.h"
+#include "analysis/thunk_classification.h"
 #include "codegen/abi_facts.h"
 #include "codegen/analysis_projection.h"
 #include "codegen/decode.h"
@@ -60,6 +62,20 @@ std::string hex32(u32 value) {
 }
 
 std::string hex_ea(guest_ea value) { return hex32(static_cast<u32>(value)); }
+
+std::string hex_bytes(const u8* data, const std::size_t count) {
+    std::string out;
+    char buffer[4];
+    for (std::size_t i = 0; i < count; ++i) {
+        if (i != 0) {
+            out.push_back(' ');
+        }
+        std::snprintf(buffer, sizeof(buffer), "%02X",
+                      static_cast<unsigned>(data[i]));
+        out += buffer;
+    }
+    return out;
+}
 
 std::string json_escape(std::string_view text) {
     std::string out;
@@ -404,9 +420,14 @@ std::string abi_json(const GuestAbi& abi, guest_ea entry) {
 }
 
 struct FunctionRecord {
+    enum class EntryClass : u8 { Body, ImportThunk };
+
     guest_ea entry = 0;
     std::string role;
     bool s2_candidate = false;
+
+    EntryClass entry_class = EntryClass::Body;
+    ThunkClassification thunk;  // valid iff entry_class == ImportThunk
 
     bool extent_ok = false;
     std::string extent_error;
@@ -523,6 +544,17 @@ FunctionRecord process_function(const PeImage& image, guest_ea entry,
     record.entry = entry;
     record.role = std::move(role);
 
+    // Structural classification before extent/analysis: an import thunk is a
+    // single `jmp dword ptr [PE import slot]`, not an ordinary body. It is
+    // reported separately with no extent/ABI facts (and no typed ABI).
+    ThunkClassification thunk = classify_import_thunk(image, entry);
+    if (thunk.kind != ThunkKind::None) {
+        record.entry_class = FunctionRecord::EntryClass::ImportThunk;
+        record.thunk = std::move(thunk);
+        record.decoded_insns = 1;
+        return record;
+    }
+
     FunctionExtentInputs inputs;
     inputs.other_function_entries = std::span<const guest_ea>(
         other_entries.data(), other_entries.size());
@@ -626,6 +658,13 @@ struct BindingInfo {
     std::string status;
     std::string signature;
     std::string target_abi_diagnostic;
+    bool import_target = false;
+    std::string import_dll;
+    std::string import_name;
+    bool import_by_ordinal = false;
+    u16 import_ordinal = 0;
+    guest_ea iat_slot_ea = 0;
+    u32 iat_slot_rva = 0;
 };
 
 BindingInfo bind_call_target(const CallSiteFact& site,
@@ -641,6 +680,19 @@ BindingInfo bind_call_target(const CallSiteFact& site,
         return info;
     }
     const FunctionRecord& target = *it->second;
+    if (target.entry_class == FunctionRecord::EntryClass::ImportThunk) {
+        const ImportThunkFact& fact = target.thunk.import;
+        info.status = "import_thunk";
+        info.import_target = true;
+        info.import_dll = fact.dll_name;
+        info.import_name = fact.key.name;
+        info.import_by_ordinal = fact.key.by_ordinal;
+        info.import_ordinal = fact.key.ordinal;
+        info.iat_slot_ea = fact.iat_slot_ea;
+        info.iat_slot_rva = fact.iat_slot_rva;
+        // No signature/ABI is modeled for import thunks.
+        return info;
+    }
     if (target.abi_ok) {
         info.status = "body_inferred_signature";
         info.signature = format_signature(target.abi, target.entry);
@@ -655,6 +707,203 @@ BindingInfo bind_call_target(const CallSiteFact& site,
         }
     }
     return info;
+}
+
+std::string import_symbol_text(const BindingInfo& binding) {
+    std::string out = binding.import_dll + "!";
+    if (binding.import_by_ordinal) {
+        out += "#" + std::to_string(binding.import_ordinal);
+    } else {
+        out += binding.import_name;
+    }
+    out += " slot=" + hex_ea(binding.iat_slot_ea);
+    return out;
+}
+
+std::string import_symbol_text(const ImportThunkFact& fact) {
+    std::string out = fact.dll_name + "!";
+    if (fact.key.by_ordinal) {
+        out += "#" + std::to_string(fact.key.ordinal);
+    } else {
+        out += fact.key.name;
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Independent import-thunk guard. This deliberately does NOT call
+// classify_import_thunk or the decoder: it re-derives the predicate from the
+// PE raw bytes and PeImage::imports only, and cross-checks the report's
+// classification, slot and bytes for every closure entry. A disagreement prints
+// IMPORT_THUNK_CLASSIFICATION_MISMATCH and makes the process exit non-zero.
+
+struct IndependentImportThunkCheck {
+    bool is_import_thunk = false;
+    u32 slot_ea = 0;
+    u32 slot_rva = 0;
+    std::array<u8, 6> bytes{};
+    const ImportSlot* slot = nullptr;
+    std::string detail;
+};
+
+bool independent_executable_raw_region(const PeImage& image,
+                                       guest_ea address, std::size_t* offset,
+                                       std::size_t* available) {
+    if (address < image.image_base) {
+        return false;
+    }
+    const u64 rva64 = static_cast<u64>(address) - image.image_base;
+    if (rva64 > 0xFFFFFFFFull) {
+        return false;
+    }
+    const u32 rva = static_cast<u32>(rva64);
+    const PeSection* section = image.section_of_rva(rva);
+    if (section == nullptr || !section->executable()) {
+        return false;
+    }
+    const u64 delta = rva64 - section->va;
+    if (delta >= section->raw_size) {
+        return false;
+    }
+    const u64 span = std::min<u64>(section->vsize, section->raw_size);
+    if (delta >= span) {
+        return false;
+    }
+    const u64 file_offset = static_cast<u64>(section->raw_offset) + delta;
+    if (file_offset >= image.bytes.size()) {
+        return false;
+    }
+    u64 count = std::min<u64>(span - delta, image.bytes.size() - file_offset);
+    if (count == 0) {
+        return false;
+    }
+    *offset = static_cast<std::size_t>(file_offset);
+    *available = static_cast<std::size_t>(count);
+    return true;
+}
+
+IndependentImportThunkCheck independent_import_thunk_check(
+    const PeImage& image, guest_ea entry) {
+    IndependentImportThunkCheck out;
+    std::size_t offset = 0;
+    std::size_t available = 0;
+    if (!independent_executable_raw_region(image, entry, &offset, &available)) {
+        out.detail = "entry is not in an executable raw-backed PE section";
+        return out;
+    }
+    if (available < out.bytes.size()) {
+        out.detail = "fewer than 6 raw-backed bytes at the entry";
+        return out;
+    }
+    for (std::size_t i = 0; i < out.bytes.size(); ++i) {
+        out.bytes[i] = image.bytes[offset + i];
+    }
+    if (out.bytes[0] != 0xFF || out.bytes[1] != 0x25) {
+        out.detail = "raw entry bytes are not FF 25";
+        return out;
+    }
+    const u32 disp = static_cast<u32>(out.bytes[2]) |
+                     (static_cast<u32>(out.bytes[3]) << 8) |
+                     (static_cast<u32>(out.bytes[4]) << 16) |
+                     (static_cast<u32>(out.bytes[5]) << 24);
+    for (const ImportSlot& slot : image.imports) {
+        if (slot.slot_ea != disp) {
+            continue;
+        }
+        if (out.slot != nullptr) {
+            out.detail = "disp32 matches more than one PE import slot";
+            return out;
+        }
+        out.slot = &slot;
+        out.slot_ea = slot.slot_ea;
+        out.slot_rva = slot.slot_rva;
+    }
+    if (out.slot == nullptr) {
+        out.detail = "disp32 is not a PE import slot EA";
+        return out;
+    }
+    out.is_import_thunk = true;
+    return out;
+}
+
+struct ImportThunkGuardResult {
+    bool ok = true;
+    std::size_t expected_import_thunks = 0;
+    std::size_t classified_import_thunks = 0;
+};
+
+ImportThunkGuardResult check_import_thunk_classification(
+    const PeImage& image, const std::vector<guest_ea>& closure_list,
+    const std::map<guest_ea, FunctionRecord>& records) {
+    ImportThunkGuardResult result;
+    for (const guest_ea entry : closure_list) {
+        const auto it = records.find(entry);
+        const FunctionRecord* record = it == records.end() ? nullptr : &it->second;
+        const IndependentImportThunkCheck expected =
+            independent_import_thunk_check(image, entry);
+        if (expected.is_import_thunk) {
+            ++result.expected_import_thunks;
+            bool match = true;
+            std::string got;
+            if (record == nullptr) {
+                match = false;
+                got = "missing_record";
+            } else if (record->entry_class !=
+                       FunctionRecord::EntryClass::ImportThunk) {
+                match = false;
+                got = "body";
+            } else {
+                const ImportThunkFact& fact = record->thunk.import;
+                got = "import_thunk kind=" +
+                      std::string(record->thunk.kind == ThunkKind::ImportJmpIat
+                                      ? "ImportJmpIat"
+                                      : "other") +
+                      " slot=" + hex_ea(fact.iat_slot_ea) +
+                      " slot_rva=" + hex32(fact.iat_slot_rva) +
+                      " bytes=" + hex_bytes(fact.bytes.data(), fact.length);
+                if (record->thunk.kind != ThunkKind::ImportJmpIat ||
+                    fact.entry_ea != entry || fact.jmp_ea != entry ||
+                    fact.iat_slot_ea != expected.slot_ea ||
+                    fact.iat_slot_rva != expected.slot_rva ||
+                    fact.length != 6 || fact.bytes != expected.bytes ||
+                    fact.dll_name != expected.slot->dll_name ||
+                    fact.key.by_ordinal != expected.slot->key.by_ordinal ||
+                    fact.key.name != expected.slot->key.name ||
+                    fact.key.ordinal != expected.slot->key.ordinal ||
+                    fact.hint != expected.slot->hint) {
+                    match = false;
+                }
+            }
+            if (!match) {
+                std::cout << "IMPORT_THUNK_CLASSIFICATION_MISMATCH entry="
+                          << hex_ea(entry) << " expected={import_thunk slot="
+                          << hex_ea(expected.slot_ea)
+                          << " bytes="
+                          << hex_bytes(expected.bytes.data(),
+                                       expected.bytes.size())
+                          << "} got={" << got << "}\n";
+                result.ok = false;
+            }
+        } else if (record != nullptr &&
+                   record->entry_class ==
+                       FunctionRecord::EntryClass::ImportThunk) {
+            std::cout << "IMPORT_THUNK_CLASSIFICATION_MISMATCH entry="
+                      << hex_ea(entry) << " expected={body} got={import_thunk slot="
+                      << hex_ea(record->thunk.import.iat_slot_ea)
+                      << " bytes="
+                      << hex_bytes(record->thunk.import.bytes.data(),
+                                   record->thunk.import.length)
+                      << "}\n";
+            result.ok = false;
+        }
+    }
+    for (const auto& [entry, record] : records) {
+        (void)entry;
+        if (record.entry_class == FunctionRecord::EntryClass::ImportThunk) {
+            ++result.classified_import_thunks;
+        }
+    }
+    return result;
 }
 
 std::string call_arg_json(const CallArgFact& arg) {
@@ -713,6 +962,19 @@ std::string call_site_json(const CallSiteFact& site,
     out += binding.target_abi_diagnostic.empty()
                ? "null"
                : jstr(binding.target_abi_diagnostic);
+    out += ", \"import\": ";
+    if (binding.import_target) {
+        out += "{\"dll\": " + jstr(binding.import_dll);
+        out += ", \"name\": " + jstr(binding.import_name);
+        out += ", \"by_ordinal\": ";
+        out += binding.import_by_ordinal ? "true" : "false";
+        out += ", \"ordinal\": " + std::to_string(binding.import_ordinal);
+        out += ", \"slot_ea\": " + jstr(hex_ea(binding.iat_slot_ea));
+        out += ", \"slot_rva\": " + jstr(hex32(binding.iat_slot_rva));
+        out += ", \"abi_modeled\": false}";
+    } else {
+        out += "null";
+    }
     out += "}";
     out += ", \"args\": [";
     for (std::size_t i = 0; i < site.args.size(); ++i) {
@@ -874,6 +1136,30 @@ std::string extent_json(const FunctionRecord& record) {
     return out;
 }
 
+std::string import_thunk_json(const FunctionRecord& record) {
+    const ImportThunkFact& fact = record.thunk.import;
+    std::string out = "{";
+    out += "\"kind\": " + jstr("ImportJmpIat");
+    out += ", \"role\": " + jstr(record.role);
+    out += ", \"entry_ea\": " + jstr(hex_ea(fact.entry_ea));
+    out += ", \"jmp_ea\": " + jstr(hex_ea(fact.jmp_ea));
+    out += ", \"iat_slot_ea\": " + jstr(hex_ea(fact.iat_slot_ea));
+    out += ", \"iat_slot_rva\": " + jstr(hex32(fact.iat_slot_rva));
+    out += ", \"dll\": " + jstr(fact.dll_name);
+    out += ", \"name\": " + jstr(fact.key.name);
+    out += ", \"by_ordinal\": ";
+    out += fact.key.by_ordinal ? "true" : "false";
+    out += ", \"ordinal\": " + std::to_string(fact.key.ordinal);
+    out += ", \"hint\": " + std::to_string(fact.hint);
+    out += ", \"length\": " + std::to_string(fact.length);
+    out += ", \"bytes\": " + jstr(hex_bytes(fact.bytes.data(), fact.length));
+    out += ", \"iat_slot_value_read\": false";
+    out += ", \"dll_target_tracked\": false";
+    out += ", \"abi_modeled\": false";
+    out += "}";
+    return out;
+}
+
 std::string function_json(
     const FunctionRecord& record,
     const std::map<guest_ea, const FunctionRecord*>& records) {
@@ -882,6 +1168,19 @@ std::string function_json(
     out += ", \"entry\": " + jstr(hex_ea(record.entry));
     out += ", \"s2_direct_call_candidate\": ";
     out += record.s2_candidate ? "true" : "false";
+    if (record.entry_class == FunctionRecord::EntryClass::ImportThunk) {
+        out += ", \"entry_class\": \"import_thunk\"";
+        out += ", \"extent\": null";
+        out += ", \"hull\": null";
+        out += ", \"decode\": {\"instructions\": 1, \"analysis_attempted\": false, \"note\": \"one classified jmp [IAT] instruction; no body extent/analysis/ABI facts are produced\"}";
+        out += ", \"abi\": null";
+        out += ", \"facts\": null";
+        out += ", \"call_sites\": []";
+        out += ", \"import_thunk\": " + import_thunk_json(record);
+        out += "}";
+        return out;
+    }
+    out += ", \"entry_class\": \"body\"";
     out += ", \"extent\": " + extent_json(record);
     out += ", \"hull\": {\"ok\": ";
     out += record.hull_ok ? "true" : "false";
@@ -952,6 +1251,10 @@ void print_call_sites(const FunctionRecord& record,
         if (!binding.signature.empty()) {
             std::cout << " [" << binding.signature << "]";
         }
+        if (binding.import_target) {
+            std::cout << " [import=" << import_symbol_text(binding)
+                      << " abi=not_modeled]";
+        }
         if (!binding.target_abi_diagnostic.empty()) {
             std::cout << " (" << binding.target_abi_diagnostic << ")";
         }
@@ -962,6 +1265,19 @@ void print_call_sites(const FunctionRecord& record,
 void print_function_summary(
     const FunctionRecord& record,
     const std::map<guest_ea, const FunctionRecord*>& records) {
+    if (record.entry_class == FunctionRecord::EntryClass::ImportThunk) {
+        const ImportThunkFact& fact = record.thunk.import;
+        std::cout << "[import_thunk] " << hex_ea(record.entry)
+                  << " role=" << record.role
+                  << " s2_candidate=" << (record.s2_candidate ? "yes" : "no")
+                  << " import=" << import_symbol_text(fact)
+                  << " iat_slot=" << hex_ea(fact.iat_slot_ea)
+                  << " slot_rva=" << hex32(fact.iat_slot_rva)
+                  << " bytes=" << hex_bytes(fact.bytes.data(), fact.length)
+                  << " insns=1"
+                  << " (no body ABI; import/shim contract not modeled)\n";
+        return;
+    }
     std::cout << "[" << record.role << "] " << hex_ea(record.entry);
     if (record.role == "seed") {
         std::cout << " (" << kSeedLabel << ")";
@@ -1143,6 +1459,9 @@ int main(int argc, char** argv) {
         record_ptrs.emplace(entry, &record);
     }
 
+    const ImportThunkGuardResult thunk_guard =
+        check_import_thunk_classification(image, closure_list, records);
+
     std::cout << "closure: " << closure_list.size()
               << " functions (seed + depth-1 direct call targets; "
                  "indirect/register/memory calls are not resolved)\n\n";
@@ -1152,19 +1471,30 @@ int main(int argc, char** argv) {
         print_function_summary(record, record_ptrs);
     }
 
+    std::size_t import_thunks = 0;
+    std::size_t body_functions = 0;
     std::size_t extent_ok = 0;
     std::size_t extent_complete = 0;
     std::size_t analysis_ok = 0;
     std::size_t abi_ok = 0;
     std::size_t total_insns = 0;
+    std::size_t body_insns = 0;
     std::size_t total_call_sites = 0;
     std::size_t direct_call_sites = 0;
     std::size_t indirect_call_sites = 0;
     std::size_t unresolved_indirect = 0;
     std::size_t direct_target_abi_failed = 0;
+    std::size_t direct_target_import_thunk = 0;
     std::size_t direct_target_outside_closure = 0;
     for (const guest_ea entry : closure_list) {
         const FunctionRecord& record = records.at(entry);
+        total_insns += record.decoded_insns;
+        if (record.entry_class == FunctionRecord::EntryClass::ImportThunk) {
+            ++import_thunks;
+            continue;  // classified entry: no extent/analysis/ABI counters
+        }
+        ++body_functions;
+        body_insns += record.decoded_insns;
         if (record.extent_ok) {
             ++extent_ok;
             if (record.extent.complete) {
@@ -1177,7 +1507,6 @@ int main(int argc, char** argv) {
         if (record.abi_ok) {
             ++abi_ok;
         }
-        total_insns += record.decoded_insns;
         if (record.facts_ok) {
             total_call_sites += record.facts.call_sites.size();
             for (const CallSiteFact& site : record.facts.call_sites) {
@@ -1186,6 +1515,9 @@ int main(int argc, char** argv) {
                     const auto target = records.find(site.target_ea);
                     if (target == records.end()) {
                         ++direct_target_outside_closure;
+                    } else if (target->second.entry_class ==
+                               FunctionRecord::EntryClass::ImportThunk) {
+                        ++direct_target_import_thunk;
                     } else if (!target->second.abi_ok) {
                         ++direct_target_abi_failed;
                     }
@@ -1198,31 +1530,53 @@ int main(int argc, char** argv) {
     }
     const auto seed_it = records.find(seed);
     const bool seed_ok = seed_it != records.end() &&
+                         seed_it->second.entry_class ==
+                             FunctionRecord::EntryClass::Body &&
                          seed_it->second.extent_ok &&
                          seed_it->second.analysis_ok &&
                          seed_it->second.abi_ok;
 
     std::cout << "\n--- summary ---\n";
     std::cout << "functions=" << closure_list.size()
+              << " import_thunks=" << import_thunks
+              << " body_functions=" << body_functions
               << " extent_ok=" << extent_ok
               << " extent_complete=" << extent_complete
               << " analysis_ok=" << analysis_ok
               << " abi_ok=" << abi_ok
-              << " total_instructions=" << total_insns << "\n";
+              << " total_instructions=" << total_insns
+              << " body_instructions=" << body_insns << "\n";
     std::cout << "call_sites=" << total_call_sites
               << " direct=" << direct_call_sites
               << " indirect_unresolved=" << unresolved_indirect
               << " direct_target_abi_failed=" << direct_target_abi_failed
+              << " direct_target_import_thunk=" << direct_target_import_thunk
               << " direct_target_outside_closure="
               << direct_target_outside_closure << "\n";
     std::cout << "seed_ok=" << (seed_ok ? "yes" : "no")
               << " generated_function_bodies=0 x86_state_cxx_emitted=no\n";
 
-    // Failures and explicit unsupported forms.
+    std::cout << "\n--- import-thunk classification guard ---\n";
+    std::cout << "classification_ok=" << (thunk_guard.ok ? "yes" : "no")
+              << " expected_import_thunks="
+              << thunk_guard.expected_import_thunks
+              << " classified_import_thunks="
+              << thunk_guard.classified_import_thunks << "\n";
+    if (!thunk_guard.ok) {
+        std::cout << "IMPORT_THUNK_CLASSIFICATION_MISMATCH "
+                     "(independent raw-byte + PE imports check disagrees with "
+                     "the reported classification; exit code will be non-zero)\n";
+    }
+
+    // Failures and explicit unsupported forms. Classified import thunks are
+    // not failures and are excluded from the body counters above.
     std::cout << "\n--- failures / unresolved ---\n";
     bool any_failure = false;
     for (const guest_ea entry : closure_list) {
         const FunctionRecord& record = records.at(entry);
+        if (record.entry_class == FunctionRecord::EntryClass::ImportThunk) {
+            continue;
+        }
         if (!record.extent_ok) {
             std::cout << "FAIL extent " << hex_ea(entry) << ": "
                       << record.extent_error << "\n";
@@ -1283,6 +1637,21 @@ int main(int argc, char** argv) {
             out << jstr(hex_ea(closure_list[i]));
         }
         out << "]\n  },\n";
+        out << "  \"import_thunks\": [";
+        bool first_thunk = true;
+        for (const guest_ea entry : closure_list) {
+            const FunctionRecord& record = records.at(entry);
+            if (record.entry_class !=
+                FunctionRecord::EntryClass::ImportThunk) {
+                continue;
+            }
+            if (!first_thunk) {
+                out << ", ";
+            }
+            first_thunk = false;
+            out << import_thunk_json(record);
+        }
+        out << "],\n";
         out << "  \"stages\": {\n";
         out << "    \"pe_load\": {\"ok\": true, \"sections\": "
             << image.sections.size() << ", \"imports\": " << image.imports.size()
@@ -1303,19 +1672,27 @@ int main(int argc, char** argv) {
         out << "}\n  },\n";
         out << "  \"summary\": {\n";
         out << "    \"functions\": " << closure_list.size() << ",\n";
+        out << "    \"import_thunks\": " << import_thunks << ",\n";
+        out << "    \"body_functions\": " << body_functions << ",\n";
+        out << "    \"counters_scope\": \"extent_ok/extent_complete/analysis_ok/abi_ok count body functions only; import thunks are classified closure entries with no body extent/analysis/ABI facts\",\n";
         out << "    \"extent_ok\": " << extent_ok << ",\n";
         out << "    \"extent_complete\": " << extent_complete << ",\n";
         out << "    \"analysis_ok\": " << analysis_ok << ",\n";
         out << "    \"abi_ok\": " << abi_ok << ",\n";
         out << "    \"total_instructions\": " << total_insns << ",\n";
+        out << "    \"body_instructions\": " << body_insns << ",\n";
         out << "    \"call_sites\": " << total_call_sites << ",\n";
         out << "    \"direct_call_sites\": " << direct_call_sites << ",\n";
         out << "    \"indirect_call_sites\": " << indirect_call_sites << ",\n";
         out << "    \"unresolved_indirect_call_sites\": " << unresolved_indirect << ",\n";
         out << "    \"direct_call_sites_target_abi_failed\": "
             << direct_target_abi_failed << ",\n";
+        out << "    \"direct_call_sites_target_import_thunk\": "
+            << direct_target_import_thunk << ",\n";
         out << "    \"direct_call_sites_outside_closure\": "
             << direct_target_outside_closure << ",\n";
+        out << "    \"classification_ok\": "
+            << (thunk_guard.ok ? "true" : "false") << ",\n";
         out << "    \"seed_ok\": " << (seed_ok ? "true" : "false") << ",\n";
         out << "    \"generated_function_bodies\": 0,\n";
         out << "    \"x86_state_cxx_emitted\": false\n";
@@ -1334,6 +1711,10 @@ int main(int argc, char** argv) {
         };
         for (const guest_ea entry : closure_list) {
             const FunctionRecord& record = records.at(entry);
+            if (record.entry_class ==
+                FunctionRecord::EntryClass::ImportThunk) {
+                continue;  // classified entry, not a body failure
+            }
             if (!record.extent_ok) {
                 add_failure(record, "extent", record.extent_error);
             } else if (!record.extent.complete) {
@@ -1366,6 +1747,10 @@ int main(int argc, char** argv) {
                     if (target == records.end()) {
                         continue;  // depth-2 target: reported per call site
                     }
+                    if (target->second.entry_class ==
+                        FunctionRecord::EntryClass::ImportThunk) {
+                        continue;  // bound as import_thunk, not an ABI failure
+                    }
                     if (!target->second.abi_ok) {
                         add_failure(record, "call_site_target_abi_failed",
                                     "target " + hex_ea(site.target_ea) + " " +
@@ -1379,6 +1764,8 @@ int main(int argc, char** argv) {
         out << "    \"ABI is body-only inferred from AbiFacts; nothing here is a call-site-confirmed prototype.\",\n";
         out << "    \"Call-site facts are analyzer observations; argument clusters are candidates and are not final typed call arguments.\",\n";
         out << "    \"Indirect/register/memory call targets are reported, not statically resolved. There is no object/vtable target attribution and no FFI/arbitrary-arg dispatch.\",\n";
+        out << "    \"Import thunks are classified structurally (entry bytes FF 25 <disp32> where disp32 is a PE import slot); classification does not read the IAT slot value, follow the import into a DLL, or infer a typed ABI/shim contract.\",\n";
+        out << "    \"Import thunks remain closure members and are reported separately; extent/analysis/ABI counters cover body functions only.\",\n";
         out << "    \"No function body or x86-state C++ is generated by this prototype.\",\n";
         out << "    \"The seed closure is a prototype sample, not the final corpus denominator.\"\n";
         out << "  ],\n";
@@ -1401,5 +1788,5 @@ int main(int argc, char** argv) {
         std::cout << "json_report=" << *json_path << "\n";
     }
 
-    return seed_ok ? 0 : 1;
+    return (seed_ok && thunk_guard.ok) ? 0 : 1;
 }
