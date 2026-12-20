@@ -9,58 +9,31 @@
 // analyze_function/decode/build_cfg/find_by_ea, and never re-implements the
 // shared generation validation.
 //
-// Order (fail closed):
-//   1. out == nullptr -> gen.form_unsupported / function_result;
-//   2. entry ABI identity/lowering (abi_id/abi.id, lower_guest_abi + host
-//      signature) -> gen.abi_missing / function_abi;
-//   3. entry/analysis field-level binding: analysis.function_ea == entry.ea
-//      -> gen.layout_mismatch / function_identity; analysis.normal_ranges ==
-//      entry.ranges (begin/end window identity) -> gen.layout_mismatch /
-//      function_window;
-//   4. call-plan completeness over analysis.facts.call_sites: one CallEmitPlan
-//      per call site matched by call_ea, no duplicate/extra plan; non-Reg plan
-//      arguments must come from that site's adjacent-push args and the F2a
-//      Kind::Reg source must be a single ECX at args[0] with push_ea 0 ->
-//      gen.call_plan_missing / gen.call_plan_mismatch / function_call_plan.
-//      Target ABI/params/stack_off/hole/surplus/lowering checks belong ONLY to
-//      call_plan_resolver;
-//   5. frame/EH plan completeness, required-ness derived from canonical
-//      analysis facts (never from plan presence): a required FramePlan/EhEmitPlan
-//      that is null -> gen.frame_plan_missing / gen.eh_emit_plan_missing; a
-//      non-null plan with a bad identity/coverage/complete/entry-bound/site ->
-//      gen.frame_plan_mismatch / gen.eh_emit_plan_mismatch; forms
-//      function_frame_plan / function_eh_emit_plan. Plans are validated only:
-//      they are not consumed by the emitter as an emission capability.
-//      Standard fixed-ebp/stack-arg accesses and non-EH functions need no plan;
-//      an extra plan for a function that does not need one is not passed to the
-//      emitter;
-//   6. validate_generation_inputs ONCE with validation.abi = &entry.abi;
-//      generic whole-function rules are unconditional and derived here from
-//      entry.abi + analysis facts: canonical exit_writes == entry.abi.writes,
-//      stack_arg_reads map to declared ABI stack params, supported return
-//      shape is I32/EAX/32 and EAX must be in return_defs,
-//      allowed_entry_live_in = ABI register params merged with the driver's
-//      allowed set (EBP/ESP excluded), enforce_gpr_definedness is true, and a
-//      stack-only/parameter-less ABI requires an empty entry live-in.
-//      Driver-provided validation only adds extra constraints. generate_function
-//      always sets validation.calls = inputs.calls for the F2a call-argument
-//      Kind::Reg check (must-defined and not clobbered; an entry ABI register
-//      parameter cannot clear a call clobber). flags/local/GPR/post-restore/
-//      return-defs failures keep the R2 gen.undef_value_use diagnostic forms
-//      (call-arg failures use form call_arg_gpr_undefined); whole-function
-//      failures map to gen.undef_value_use (entry live-in), gen.abi_missing
-//      (ABI writes) or gen.layout_mismatch (stack-arg mapping) with
-//      function_* forms;
-//   7. CfgEmitter (the only emitter) with structured CfgEmitterConfig.
+// M1b-2 order (fail closed; unique action pipeline):
+//   1. entry checks (shared generation_entry): out == nullptr, entry ABI
+//      identity/lowering, caller ABI shape/layout/cleanup/ret_imm, entry/
+//      analysis identity/window;
+//   2. build per-call PlanBundle/PlanView, FunctionValidationInputs (entry +
+//      merged validation), FunctionLoweringBinding (M12, abi_ret_imm_bytes),
+//      PolicySnapshot, M1b HelperCatalog and M1b TerminalSet v2;
+//   3. one PassManager: P1.MachineToAction -> P4.CallResolution ->
+//      P3.PlanBinding -> P5.EffectValidation -> A1.ActionAnalyses ->
+//      P6.HelperSelection -> P7.CppLowering (the single ActionLowerer). P5
+//      is the single validate_generation_inputs/codegen_writes check; P7 is
+//      the single lowerer and produces out::Function only;
+//   4. the single out::writer renders LeafCodegenResult.
+//
+// The old per-instruction CfgEmitter path is gone. The first manager failure
+// is mapped to the old product Diagnostic (schema=1, phase=emit, severity=error,
+// code/form/reason/fn_ea/insn_ea/mnemonic); P7/P6 defensive failures get the
+// old mnemonic from analysis.insns by insn_ea. The old first-failure order is
+// preserved: entry -> P4 call plans -> P3 frame/EH plans -> P5 shared
+// validation + codegen writes -> P6 support -> P7 lowering reason (including
+// ret imm).
 //
 // `GenerateInputs.validation` is owned by the caller/driver for extra
-// constraints, but generic rules above cannot be disabled by it.
-//
-// `codegen_writes_from_facts` is the generation-side total write set
-// (exit_writes ∪ call_sites[].caller_saved_writes ∪ prologue_setup_writes).
-// generate_function derives and uses it for a return-register coverage check
-// and tests; it is never written back to exit_writes/AbiFacts/entry.abi and is
-// not compared with ABI writes. The emitter does not consume it in R3.
+// constraints, but the generic rules merged by merge_generation_validation
+// cannot be disabled by it.
 //
 // No signature/declaration/header string is built here.
 //

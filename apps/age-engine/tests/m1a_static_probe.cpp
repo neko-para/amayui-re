@@ -538,6 +538,8 @@ void test_new_production_files() {
         "src/codegen/helper_catalog.cpp",
         "src/codegen/pass_pipeline.h",
         "src/codegen/pass_pipeline.cpp",
+        "src/codegen/flags_plan.h",
+        "src/codegen/flags_plan.cpp",
         "src/codegen/m1a_observer.h",
         "src/codegen/m1a_observer.cpp",
     };
@@ -551,7 +553,8 @@ void test_new_production_files() {
     const std::vector<std::string> forbidden_identifiers = {
         "out::", "CfgEmitter", "out_writer", "out_builder", "FunctionTable",
     };
-    const std::string bridge_file = "src/codegen/action_lowering_flags.cpp";
+    const std::string flags_view = "src/codegen/action_lowering_flags.cpp";
+    const std::string flags_plan = "src/codegen/flags_plan.cpp";
     for (const std::string& file : files) {
         std::string text;
         if (!read_text(file, &text)) {
@@ -560,17 +563,27 @@ void test_new_production_files() {
         }
         const std::string comments = strip_comments(text);
         const std::string code = strip_comments_and_strings(text);
-        // H-1: the ONLY exception allowed to include cfg_emitter.h (and accept
-        // its transitive out_* includes) is action_lowering_flags.cpp. Every
-        // other M1a production file keeps the direct include ban; the recursive
-        // closure check below also proves zero transitive hits.
-        if (file != bridge_file) {
-            for (const std::string& header : forbidden_headers) {
-                expect(!include_line_has(comments, header), file,
-                       "forbidden include " + header);
-            }
+        // M1b-2: there is no cfg_emitter.h include exception anymore. The
+        // flags plan is neutral flags_plan.{h,cpp}; only its definition
+        // (flags_plan.cpp) and the single flags view projection
+        // (action_lowering_flags.cpp) may mention analyze_cfg_flags.
+        for (const std::string& header : forbidden_headers) {
+            expect(!include_line_has(comments, header), file,
+                   "forbidden include " + header);
+        }
+        if (file == flags_plan) {
+            expect(contains(code, "CfgFlagsPlan analyze_cfg_flags("), file,
+                   "single flags plan definition");
+        } else if (file == "src/codegen/flags_plan.h") {
+            expect(contains(code, "CfgFlagsPlan analyze_cfg_flags("), file,
+                   "neutral flags plan declaration");
+        } else if (file == flags_view) {
+            expect(contains(code, "analyze_cfg_flags(cfg)"), file,
+                   "flags view calls the single flags plan");
+        } else {
             expect(!contains(code, "analyze_cfg_flags"), file,
-                   "only the bridge TU may call analyze_cfg_flags");
+                   "only the flags view/flags plan may reference "
+                   "analyze_cfg_flags");
         }
         for (const std::string& identifier : forbidden_identifiers) {
             if (file == "src/codegen/pass_pipeline.h" &&
@@ -613,46 +626,52 @@ void test_new_production_files() {
         expect(!has_node_id_direct_subscript(code), file,
                "no NodeId direct nodes[...] subscript");
     }
-    // H-1 bridge whitelist: it may call the single analyze_cfg_flags and read
-    // CfgFlagsPlan, but no product/emitter symbol or raw bytes, and its direct
-    // includes are limited to the neutral view header, cfg_emitter.h and
-    // validator.h (transitive out includes come via cfg_emitter.h).
+    // M1b-2 flags plan migration: the old bridge/exception is gone. The flags
+    // view is a product gen TU that calls the single neutral analyze_cfg_flags
+    // from flags_plan.h; its direct includes are limited to the view, the
+    // neutral flags plan and validator.h.
     {
         std::string text;
-        if (read_text(bridge_file, &text)) {
+        if (read_text(flags_view, &text)) {
             const std::string comments = strip_comments(text);
             const std::string code = strip_comments_and_strings(text);
-            expect(contains(code, "analyze_cfg_flags"), bridge_file,
-                   "bridge calls the single analyze_cfg_flags");
-            expect(contains(code, "CfgFlagsPlan"), bridge_file,
-                   "bridge reads the existing CfgFlagsPlan");
+            expect(contains(code, "analyze_cfg_flags"), flags_view,
+                   "flags view calls the single analyze_cfg_flags");
+            expect(contains(code, "CfgFlagsPlan"), flags_view,
+                   "flags view reads the neutral CfgFlagsPlan");
             for (const char* token :
-                 {"CfgEmitter", "out::", "FunctionTable", "analyze_function(",
-                  "decode_instruction(", "build_cfg(", "generate_function(",
-                  "resolve_call_plans(", ".raw", "emit_insn("}) {
-                expect(!contains(code, token), bridge_file,
-                       std::string("bridge forbidden symbol ") + token);
+                 {"CfgEmitter", "CfgEmitError", "out::", "FunctionTable",
+                  "analyze_function(", "decode_instruction(", "build_cfg(",
+                  "generate_function(", "resolve_call_plans(", ".raw",
+                  "emit_insn("}) {
+                expect(!contains(code, token), flags_view,
+                       std::string("flags view forbidden symbol ") + token);
             }
             for (const std::string& include : quoted_includes(text)) {
                 const std::string base = basename_of(include);
                 const bool allowed =
                     base == "action_lowering_flags.h" ||
-                    base == "cfg_emitter.h" || base == "validator.h";
-                expect(allowed, bridge_file,
-                       "bridge direct include is whitelisted: " + include);
+                    base == "flags_plan.h" || base == "validator.h";
+                expect(allowed, flags_view,
+                       "flags view direct include is whitelisted: " + include);
             }
-            expect(include_line_has(comments, "cfg_emitter.h"), bridge_file,
-                   "bridge includes cfg_emitter.h");
+            expect(!include_line_has(comments, "cfg_emitter.h"), flags_view,
+                   "flags view does not include cfg_emitter.h");
         } else {
-            expect(false, bridge_file, "missing bridge TU");
+            expect(false, flags_view, "missing flags view TU");
         }
     }
-    // Recursive local include closure: ONLY the bridge TU's closure may reach
-    // cfg_emitter.h / out_*. Unresolved local includes fail the guard.
+    expect(!file_exists("src/codegen/cfg_emitter.h"),
+           "src/codegen/cfg_emitter.h",
+           "retired emitter header is deleted");
+    expect(!file_exists("src/codegen/cfg_emitter.cpp"),
+           "src/codegen/cfg_emitter.cpp",
+           "retired emitter source is deleted");
+    // Recursive local include closure: every neutral M1a file has zero
+    // cfg_emitter.h / out_* hits. Unresolved local includes fail the guard.
     {
         std::vector<std::string> unresolved;
-        std::vector<std::string> bridge_hits;
-        std::size_t non_bridge_hits = 0;
+        std::size_t hits_total = 0;
         for (const std::string& file : files) {
             std::set<std::string> closure;
             collect_include_closure(file, &closure, &unresolved);
@@ -664,34 +683,19 @@ void test_new_production_files() {
             }
             std::sort(hits.begin(), hits.end());
             hits.erase(std::unique(hits.begin(), hits.end()), hits.end());
-            if (file == bridge_file) {
-                bridge_hits = hits;
-            } else {
-                non_bridge_hits += hits.size();
-                expect(hits.empty(), file,
-                       "transitive cfg_emitter.h/out_* include is forbidden");
-            }
+            hits_total += hits.size();
+            expect(hits.empty(), file,
+                   "transitive cfg_emitter.h/out_* include is forbidden");
         }
         for (const std::string& item : unresolved) {
             expect(false, "include-closure", "unresolved local include: " + item);
         }
-        expect(bridge_hits.end() !=
-                   std::find(bridge_hits.begin(), bridge_hits.end(),
-                             "cfg_emitter.h"),
-               bridge_file,
-               "bridge closure reaches cfg_emitter.h");
-        expect(non_bridge_hits == 0, "include-closure",
-               "all non-bridge M1a files have zero cfg_emitter.h/out_* hits");
+        expect(hits_total == 0, "include-closure",
+               "all neutral M1a files have zero cfg_emitter.h/out_* hits");
         std::printf(
-            "m1a_static_probe: H-1 bridge closure hits (%zu):",
-            bridge_hits.size());
-        for (const std::string& hit : bridge_hits) {
-            std::printf(" %s", hit.c_str());
-        }
-        std::printf("; non-bridge hits: %zu (M1b-2 must migrate "
-                    "CfgFlagsPlan/analyze_cfg_flags to a neutral flags_plan and "
-                    "delete this exception)\n",
-                    non_bridge_hits);
+            "m1a_static_probe: M1b-2 flags plan closure hits: %zu "
+            "(no cfg_emitter.h exception)\n",
+            hits_total);
     }
     // P1/A1 implementation files do not call the analyzer/decoder/emitter
     // entry points and do not read raw instruction bytes.
@@ -749,13 +753,15 @@ void test_new_production_files() {
 }
 
 void test_product_no_touch_and_fallback_shape() {
+    // Lower-layer product/gen sources stay free of the action-pipeline
+    // headers; only the single product entry function_codegen.cpp (and the
+    // pipeline units themselves) consume them.
     const std::vector<std::string> product_files = {
-        "src/codegen/function_codegen.cpp", "src/codegen/cfg_emitter.cpp",
-        "src/codegen/cfg_emitter.h",        "src/codegen/out_writer.cpp",
-        "src/codegen/out_builder.cpp",      "src/codegen/generation_validation.cpp",
-        "src/codegen/validator.cpp",        "src/codegen/call_plan_resolver.cpp",
+        "src/codegen/out_writer.cpp", "src/codegen/out_builder.cpp",
+        "src/codegen/generation_validation.cpp", "src/codegen/validator.cpp",
+        "src/codegen/call_plan_resolver.cpp",
         // M1b-1a shared validator (product/gen source) must stay free of
-        // M1a/M1b pass headers as well (L-3).
+        // M1a/M1b pipeline headers as well (L-3).
         "src/codegen/function_validation.h", "src/codegen/function_validation.cpp",
         "src/codegen/diagnostic_util.h",
     };
@@ -763,11 +769,11 @@ void test_product_no_touch_and_fallback_shape() {
         "action_ir.h",      "action_extract.h",   "action_analysis.h",
         "analysis_store.h", "pass_pipeline.h",    "barrier_ledger.h",
         "helper_catalog.h", "module_data_ir.h",   "m1a_observer.h",
-        "pass_types.h",
-        // M1b pass/action data headers are test-only too.
+        "pass_types.h",     "flags_plan.h",
         "action_lowering_inputs.h", "action_lowering.h",
         "action_call_resolution.h", "action_plan_binding.h",
         "action_effect_validation.h", "action_helper_selection.h",
+        "action_lowering_binding.h", "action_cpp_lowering.h",
     };
     for (const std::string& file : product_files) {
         std::string text;
@@ -779,6 +785,36 @@ void test_product_no_touch_and_fallback_shape() {
         for (const std::string& header : m1a_headers) {
             expect(!include_line_has(comments, header), file,
                    "product file must not include M1a header " + header);
+        }
+    }
+    // M1b-2 product entry: function_codegen.cpp is the single action-pipeline
+    // caller. It must run the fixed pass order, use the single writer, and
+    // contain no retired per-instruction emitter/support/flags logic.
+    {
+        std::string text;
+        if (read_text("src/codegen/function_codegen.cpp", &text)) {
+            const std::string code = strip_comments_and_strings(text);
+            for (const char* token :
+                 {"CfgEmitter", "CfgEmitError", "cfg_emitter.h", "emit_insn(",
+                  "emit_mov(", "emit_binary(", "emit_call(",
+                  "validate_emitter_support(", "analyze_cfg_flags",
+                  "CfgFlagsPlan", "lower_via_action", "FunctionTable", ".raw",
+                  "map_emit_error("}) {
+                expect(!contains(code, token), "function_codegen.cpp",
+                       std::string("product entry forbidden token ") + token);
+            }
+            for (const char* token :
+                 {"check_generation_entry(", "PassManager manager(",
+                  "P1MachineToActionPass", "P4CallResolutionPass",
+                  "P3PlanBindingPass", "P5EffectValidationPass",
+                  "A1ActionAnalysesPass", "P6HelperSelectionPass",
+                  "P7CppLoweringPass", "write_function("}) {
+                expect(contains(code, token), "function_codegen.cpp",
+                       std::string("product entry uses ") + token);
+            }
+        } else {
+            expect(false, "src/codegen/function_codegen.cpp",
+                   "missing product entry");
         }
     }
     // D15 marker is not added to LeafCodegenResult in M1a.
@@ -874,27 +910,40 @@ void test_cmake_boundaries() {
         block_after(cmake, "add_library(age_engine_pass STATIC");
     expect(!pass_block.empty(), "CMakeLists.txt",
            "age_engine_pass target exists");
-    for (const char* source :
-         {"action_ir.cpp", "action_extract.cpp", "action_analysis.cpp",
-          "action_lowering_flags.cpp", "action_lowering_inputs.cpp",
-          "action_call_resolution.cpp", "action_plan_binding.cpp",
-          "action_effect_validation.cpp", "action_helper_selection.cpp",
-          "analysis_store.cpp", "module_data_ir.cpp", "barrier_ledger.cpp",
-          "helper_catalog.cpp", "pass_pipeline.cpp", "m1a_observer.cpp"}) {
-        expect(pass_block.find(source) != std::string::npos, "CMakeLists.txt",
-               std::string("age_engine_pass source ") + source);
+    // M1b-2: age_engine_pass keeps only the test-only observer/glue; all
+    // product action-pipeline units moved into age_engine_gen.
+    expect(pass_block.find("m1a_observer.cpp") != std::string::npos,
+           "CMakeLists.txt", "age_engine_pass keeps m1a_observer.cpp");
+    const std::vector<std::string> pipeline_sources = {
+        "flags_plan.cpp",       "action_ir.cpp",
+        "action_extract.cpp",   "action_analysis.cpp",
+        "action_lowering_flags.cpp", "action_lowering_inputs.cpp",
+        "action_call_resolution.cpp", "action_plan_binding.cpp",
+        "action_effect_validation.cpp", "action_helper_selection.cpp",
+        "action_lowering.cpp",  "action_lowering_binding.cpp",
+        "action_cpp_lowering.cpp", "analysis_store.cpp",
+        "module_data_ir.cpp",   "barrier_ledger.cpp",
+        "helper_catalog.cpp",   "pass_pipeline.cpp",
+    };
+    for (const std::string& source : pipeline_sources) {
+        expect(pass_block.find(source) == std::string::npos, "CMakeLists.txt",
+               "age_engine_pass must not duplicate pipeline source " + source);
     }
     const std::string gen_block =
         block_after(cmake, "add_library(age_engine_gen STATIC");
-    for (const char* source :
-         {"action_ir.cpp", "action_extract.cpp", "action_analysis.cpp",
-          "action_lowering_flags.cpp", "action_lowering_inputs.cpp",
-          "action_call_resolution.cpp", "action_plan_binding.cpp",
-          "action_effect_validation.cpp", "action_helper_selection.cpp",
-          "analysis_store.cpp", "module_data_ir.cpp", "barrier_ledger.cpp",
-          "helper_catalog.cpp", "pass_pipeline.cpp", "m1a_observer.cpp"}) {
-        expect(gen_block.find(source) == std::string::npos, "CMakeLists.txt",
-               std::string("age_engine_gen must not include ") + source);
+    for (const std::string& source : pipeline_sources) {
+        expect(gen_block.find(source) != std::string::npos, "CMakeLists.txt",
+               "age_engine_gen source " + source);
+    }
+    expect(gen_block.find("m1a_observer.cpp") == std::string::npos,
+           "CMakeLists.txt",
+           "age_engine_gen must not include test-only m1a_observer.cpp");
+    for (const char* retired :
+         {"cfg_emitter.cpp", "cfg_emitter.h", "action_generate_candidate"}) {
+        expect(gen_block.find(retired) == std::string::npos &&
+                   pass_block.find(retired) == std::string::npos,
+               "CMakeLists.txt",
+               std::string("retired source is not compiled: ") + retired);
     }
     const std::string product_block =
         block_after(cmake, "add_executable(age-engine");
@@ -930,7 +979,7 @@ void test_cmake_boundaries() {
           "age-engine-03-m1a-static", "age-engine-03-m1a-flags-lowering",
           "age-engine-03-m1a-sparse", "age-engine-03-m1b-plan-call",
           "age-engine-03-m1b-static", "age-engine-03-m1b-lowering",
-          "age-engine-03-m1b-equivalence"}) {
+          "age-engine-03-m1b-regression"}) {
         const std::size_t position =
             cmake.find(std::string("add_test(NAME ") + test_name);
         expect(position != std::string::npos, "CMakeLists.txt",

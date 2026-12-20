@@ -1,25 +1,23 @@
-// Module 03 M1b-1c equivalent-output hard gate (pure synthetic fixtures).
+// Module 03 M1b-2 current-output regression probe (pure synthetic fixtures).
 //
-// This probe is the M1b-1c zero-diff gate (design §7.1 M-4/M-7/M8): the old
-// generate_function (still the product path with the single old CfgEmitter) is
-// the oracle and the test-only lower_via_action candidate body runs the full
-// P1 -> P4 -> P3 -> P5 -> A1 -> P6 -> P7 pipeline. Every fixture compares the
-// full LeafCodegenResult (symbol/declaration/definition bytes), the full
-// Diagnostic fields (code/form/reason/fn_ea/insn_ea/mnemonic and the rest),
-// failure atomicity (*out untouched on failure, *diagnostic untouched on
-// success) and the first-failure order for multi-fault inputs.
+// Converted from the retired M1b-1c equivalence oracle: the old CfgEmitter and
+// its test-only candidate are gone, so this probe exercises the single product
+// generate_function (one P1 -> P4 -> P3 -> P5 -> A1 -> P6 -> P7 pipeline) and
+// checks its current success/failure expectations. Success fixtures must
+// succeed with a well-formed result and leave the diagnostic sentinel
+// untouched; failure fixtures must fail with the expected first-failure
+// code/form/mnemonic and leave *out untouched. Multi-fault fixtures keep the
+// old first-failure order (entry -> P4 -> P3 -> P5 -> P6 support -> P7).
 //
 // Also covers:
 //   - the P5 full sequence and P5 failure gate (L-2/P6 L-6);
 //   - P7 reachable error diagnostics with mnemonic filling (L-3/L-7);
 //   - the P7-only gate harness over a hand-built legal plan (L-4) and direct
 //     lowerer contradictory-plan fail-closed checks;
-//   - direct CfgEmitter fixture migration paths (M8): old direct emitter vs
-//     P1 -> P4 -> P3 -> A1 -> P6 -> P7 with the same binding/config; the old
-//     fixture expected bytes stay identical.
+//   - the P7 error-mapping table over every LoweringErrorKind.
 //
 // Synthetic bytes only; no AGE asset, no real EA, no aggregate count pins, no
-// mutation. The old emitter/generate_function are only the test oracle here.
+// mutation. No old emitter or old flags plan is referenced.
 #include <algorithm>
 #include <array>
 #include <cstdint>
@@ -46,7 +44,6 @@
 #include "codegen/action_cpp_lowering.h"
 #include "codegen/action_effect_validation.h"
 #include "codegen/action_extract.h"
-#include "codegen/action_generate_candidate.h"
 #include "codegen/action_helper_selection.h"
 #include "codegen/action_lowering.h"
 #include "codegen/action_lowering_binding.h"
@@ -57,7 +54,6 @@
 #include "codegen/barrier_ledger.h"
 #include "codegen/call_plan.h"
 #include "codegen/call_plan_resolver.h"
-#include "codegen/cfg_emitter.h"
 #include "codegen/emit_util.h"
 #include "codegen/function_codegen.h"
 #include "codegen/function_identity.h"
@@ -106,12 +102,6 @@ using age::engine::codegen::BarrierId;
 using age::engine::codegen::CallEmitPlan;
 using age::engine::codegen::CallResolutionError;
 using age::engine::codegen::CallResolutionInputs;
-using age::engine::codegen::CfgEmitError;
-using age::engine::codegen::CfgEmitErrorKind;
-using age::engine::codegen::CfgEmitter;
-using age::engine::codegen::CfgEmitterConfig;
-using age::engine::codegen::CfgFlagsPlan;
-using age::engine::codegen::CfgLocalSlot;
 using age::engine::eh::EhEmitPlan;
 using age::engine::eh::EhEmitSite;
 using age::engine::eh::EhEmitSiteKind;
@@ -171,7 +161,6 @@ using age::engine::codegen::kPassP5EffectValidation;
 using age::engine::codegen::kPassP6HelperSelection;
 using age::engine::codegen::kPassP7CppLowering;
 using age::engine::codegen::kM1bTerminalSetVersion;
-using age::engine::codegen::lower_via_action;
 using age::engine::codegen::lowering_error_to_pass_diagnostic;
 using age::engine::codegen::out::CommentLine;
 using age::engine::codegen::out::RenderedFunction;
@@ -251,21 +240,6 @@ bool diagnostic_is_sentinel(const Diagnostic& diagnostic) {
            diagnostic.report_anchor == "SENTINEL_ANCHOR";
 }
 
-bool same_result(const LeafCodegenResult& a, const LeafCodegenResult& b) {
-    return a.symbol == b.symbol && a.declaration == b.declaration &&
-           a.definition == b.definition;
-}
-
-bool same_diagnostic(const Diagnostic& a, const Diagnostic& b) {
-    return a.schema_version == b.schema_version && a.phase == b.phase &&
-           a.code == b.code && a.severity == b.severity &&
-           a.module == b.module && a.fn_ea == b.fn_ea &&
-           a.insn_ea == b.insn_ea && a.mnemonic == b.mnemonic &&
-           a.form == b.form && a.reason == b.reason &&
-           a.candidates == b.candidates &&
-           a.report_anchor == b.report_anchor;
-}
-
 void print_diagnostic(const char* label, const Diagnostic& d) {
     std::fprintf(stderr,
                  "  %s: code=%s form=%s reason=%s fn=%s insn=%s mnem=%s\n",
@@ -275,29 +249,6 @@ void print_diagnostic(const char* label, const Diagnostic& d) {
                  d.fn_ea.has_value() ? "set" : "null",
                  d.insn_ea.has_value() ? "set" : "null",
                  d.mnemonic.has_value() ? d.mnemonic->c_str() : "<none>");
-}
-
-void print_result_diff(const char* label, const LeafCodegenResult& old_result,
-                       const LeafCodegenResult& new_result) {
-    std::fprintf(stderr, "FAIL %s: candidate result differs from oracle\n",
-                 label);
-    if (old_result.symbol != new_result.symbol) {
-        std::fprintf(stderr, "  symbol: old=%s new=%s\n",
-                     old_result.symbol.c_str(), new_result.symbol.c_str());
-    }
-    if (old_result.declaration != new_result.declaration) {
-        std::fprintf(stderr, "  declaration: old=%s new=%s\n",
-                     old_result.declaration.c_str(),
-                     new_result.declaration.c_str());
-    }
-    if (old_result.definition != new_result.definition) {
-        std::fprintf(stderr, "  old definition (%zu bytes):\n<<<\n%s\n>>>\n",
-                     old_result.definition.size(),
-                     old_result.definition.c_str());
-        std::fprintf(stderr, "  new definition (%zu bytes):\n<<<\n%s\n>>>\n",
-                     new_result.definition.size(),
-                     new_result.definition.c_str());
-    }
 }
 
 bool analyze_whole(const Bytes& bytes, guest_ea ea, FunctionAnalysis* analysis) {
@@ -406,103 +357,65 @@ bool make_direct_binding(const FunctionAnalysis& analysis,
                          const std::vector<CommentLine>& comments,
                          FunctionLoweringBinding* out);
 
-// Compare the old product generate_function (oracle) and the candidate
-// lower_via_action on the exact same inputs: full result bytes, full diagnostic
-// fields, failure atomicity and optional expected first-failure identity.
+// Runs the single product generate_function on the given inputs and checks the
+// current expected outcome (current-output regression, not an old-oracle
+// comparison). Success fixtures must succeed and leave the diagnostic sentinel
+// untouched; failure fixtures must fail with the expected first-failure
+// code/form/mnemonic and leave *out untouched.
 void compare_generation(const FunctionEntry& entry,
                         const FunctionAnalysis& analysis,
                         const GenerateInputs& inputs, const char* label,
                         const char* expect_code = nullptr,
                         const char* expect_form = nullptr,
                         const char* expect_mnemonic = nullptr) {
-    LeafCodegenResult old_out = make_sentinel_result();
-    LeafCodegenResult new_out = make_sentinel_result();
-    Diagnostic old_diag = make_sentinel_diagnostic();
-    Diagnostic new_diag = make_sentinel_diagnostic();
-    const bool old_ok =
-        age::engine::codegen::generate_function(entry, analysis, inputs,
-                                                &old_out, &old_diag);
-    const bool new_ok =
-        lower_via_action(entry, analysis, inputs, &new_out, &new_diag);
-    CHECK(old_ok == new_ok);
-    if (old_ok != new_ok) {
-        std::fprintf(stderr, "FAIL %s: old_ok=%d new_ok=%d\n", label,
-                     static_cast<int>(old_ok), static_cast<int>(new_ok));
-        if (!old_ok) {
-            print_diagnostic("old", old_diag);
-        }
-        if (!new_ok) {
-            print_diagnostic("new", new_diag);
-        }
-        return;
-    }
-    // No expected failure given => this is a success fixture; both must
-    // succeed (not merely fail identically).
-    if (expect_code == nullptr && !old_ok) {
-        std::fprintf(stderr, "FAIL %s: success fixture failed\n", label);
-        print_diagnostic("old", old_diag);
-        ++g_failures;
-        return;
-    }
-    // L-1: a fixture that declares an expected failure must actually fail in
-    // both the oracle and the candidate. Without this check a fixture that
-    // accidentally became a success would be compared on the success path and
-    // silently lose its expected code/form/mnemonic coverage.
-    if (expect_code != nullptr) {
-        CHECK(!old_ok);
-        CHECK(!new_ok);
-        if (old_ok || new_ok) {
-            std::fprintf(stderr,
-                         "FAIL %s: failure fixture unexpectedly succeeded\n",
-                         label);
-            print_diagnostic("old", old_diag);
-            print_diagnostic("new", new_diag);
+    LeafCodegenResult out = make_sentinel_result();
+    Diagnostic diag = make_sentinel_diagnostic();
+    const bool ok = age::engine::codegen::generate_function(
+        entry, analysis, inputs, &out, &diag);
+    if (expect_code == nullptr) {
+        CHECK(ok);
+        if (!ok) {
+            std::fprintf(stderr, "FAIL %s: success fixture failed\n", label);
+            print_diagnostic("actual", diag);
             ++g_failures;
             return;
         }
-    }
-    if (old_ok) {
-        if (!same_result(old_out, new_out)) {
-            print_result_diff(label, old_out, new_out);
-            ++g_failures;
-        }
-        CHECK(!old_out.symbol.empty());
-        CHECK(diagnostic_is_sentinel(old_diag));
-        CHECK(diagnostic_is_sentinel(new_diag));
+        CHECK(!result_is_sentinel(out));
+        CHECK(!out.symbol.empty());
+        CHECK(!out.declaration.empty());
+        CHECK(!out.definition.empty());
+        CHECK(out.symbol ==
+              age::engine::codegen::generated_function_symbol(entry));
+        CHECK(diagnostic_is_sentinel(diag));
         return;
     }
-    CHECK(result_is_sentinel(old_out));
-    CHECK(result_is_sentinel(new_out));
-    if (!same_diagnostic(old_diag, new_diag)) {
-        std::fprintf(stderr, "FAIL %s: candidate diagnostic differs\n", label);
-        print_diagnostic("old", old_diag);
-        print_diagnostic("new", new_diag);
+    CHECK(!ok);
+    if (ok) {
+        std::fprintf(stderr, "FAIL %s: failure fixture unexpectedly succeeded\n",
+                     label);
+        ++g_failures;
+        return;
+    }
+    CHECK(result_is_sentinel(out));
+    CHECK(diag.schema_version == 1);
+    CHECK(diag.phase == "emit");
+    CHECK(diag.severity == "error");
+    CHECK(diag.fn_ea == std::optional<guest_ea>(entry.ea));
+    if (diag.code != expect_code || !diag.form.has_value() ||
+        *diag.form != expect_form) {
+        std::fprintf(stderr, "FAIL %s: fixture expected %s/%s, got %s/%s\n",
+                     label, expect_code, expect_form, diag.code.c_str(),
+                     diag.form.has_value() ? diag.form->c_str() : "<none>");
+        print_diagnostic("actual", diag);
         ++g_failures;
     }
-    if (expect_code != nullptr) {
-        if (old_diag.code != expect_code ||
-            !old_diag.form.has_value() ||
-            *old_diag.form != expect_form) {
-            std::fprintf(stderr,
-                         "FAIL %s: fixture expected %s/%s, got %s/%s\n", label,
-                         expect_code, expect_form, old_diag.code.c_str(),
-                         old_diag.form.has_value() ? old_diag.form->c_str()
-                                                   : "<none>");
-            print_diagnostic("old", old_diag);
-            ++g_failures;
-        }
-    }
-    if (expect_mnemonic != nullptr) {
-        if (old_diag.mnemonic !=
-            std::optional<std::string>(expect_mnemonic)) {
-            std::fprintf(stderr,
-                         "FAIL %s: fixture expected mnemonic %s, got %s\n",
-                         label, expect_mnemonic,
-                         old_diag.mnemonic.has_value()
-                             ? old_diag.mnemonic->c_str()
-                             : "<none>");
-            ++g_failures;
-        }
+    if (expect_mnemonic != nullptr &&
+        diag.mnemonic != std::optional<std::string>(expect_mnemonic)) {
+        std::fprintf(stderr, "FAIL %s: fixture expected mnemonic %s, got %s\n",
+                     label, expect_mnemonic,
+                     diag.mnemonic.has_value() ? diag.mnemonic->c_str()
+                                               : "<none>");
+        ++g_failures;
     }
 }
 
@@ -1121,6 +1034,97 @@ void test_success_fixtures() {
             if (entry != nullptr) {
                 compare_generation(*entry, analysis, GenerateInputs{},
                                    "jcc_condition_family");
+                // Current-output check for every supported Jcc condition: the
+                // generated branch must consume exactly the flags of that
+                // condition family.
+                LeafCodegenResult result;
+                Diagnostic diag = make_sentinel_diagnostic();
+                CHECK(age::engine::codegen::generate_function(
+                    *entry, analysis, GenerateInputs{}, &result, &diag));
+                const auto has = [&result](const char* token) {
+                    return result.definition.find(token) != std::string::npos;
+                };
+                const char* expected_condition = nullptr;
+                switch (opcode) {
+                    case 0x72:  // B
+                        CHECK(has("f_cf"));
+                        expected_condition = "if (f_cf) goto";
+                        break;
+                    case 0x73:  // Ae
+                        CHECK(has("f_cf"));
+                        expected_condition = "if (!f_cf) goto";
+                        break;
+                    case 0x74:  // E
+                        CHECK(has("f_zf"));
+                        expected_condition = "if (f_zf) goto";
+                        break;
+                    case 0x75:  // Ne
+                        CHECK(has("f_zf"));
+                        expected_condition = "if (!f_zf) goto";
+                        break;
+                    case 0x76:  // Be
+                        CHECK(has("f_cf"));
+                        CHECK(has("f_zf"));
+                        expected_condition =
+                            "if ((f_cf || f_zf)) goto";
+                        break;
+                    case 0x77:  // A
+                        CHECK(has("f_cf"));
+                        CHECK(has("f_zf"));
+                        expected_condition =
+                            "if ((!f_cf && !f_zf)) goto";
+                        break;
+                    case 0x78:  // S
+                        CHECK(has("f_sf"));
+                        expected_condition = "if (f_sf) goto";
+                        break;
+                    case 0x79:  // Ns
+                        CHECK(has("f_sf"));
+                        expected_condition = "if (!f_sf) goto";
+                        break;
+                    case 0x70:  // O
+                        CHECK(has("f_of"));
+                        expected_condition = "if (f_of) goto";
+                        break;
+                    case 0x71:  // No
+                        CHECK(has("f_of"));
+                        expected_condition = "if (!f_of) goto";
+                        break;
+                    case 0x7C:  // L
+                        CHECK(has("f_sf"));
+                        CHECK(has("f_of"));
+                        expected_condition =
+                            "if ((f_sf != f_of)) goto";
+                        break;
+                    case 0x7D:  // Ge
+                        CHECK(has("f_sf"));
+                        CHECK(has("f_of"));
+                        expected_condition =
+                            "if ((f_sf == f_of)) goto";
+                        break;
+                    case 0x7E:  // Le
+                        CHECK(has("f_zf"));
+                        CHECK(has("f_sf"));
+                        CHECK(has("f_of"));
+                        expected_condition =
+                            "if ((f_zf || (f_sf != f_of))) goto";
+                        break;
+                    case 0x7F:  // G
+                        CHECK(has("f_zf"));
+                        CHECK(has("f_sf"));
+                        CHECK(has("f_of"));
+                        expected_condition =
+                            "if ((!f_zf && (f_sf == f_of))) goto";
+                        break;
+                    default:
+                        CHECK(false);
+                        break;
+                }
+                if (expected_condition != nullptr) {
+                    CHECK(result.definition.find(expected_condition) !=
+                          std::string::npos);
+                }
+                CHECK(has("goto L_"));
             }
         }
     }
@@ -1148,15 +1152,11 @@ void test_failure_and_multifault_fixtures() {
                 bad.abi_id = 0;
                 FunctionAnalysis bad_analysis = analysis;
                 bad_analysis.function_ea = ea + 2;
-                Diagnostic old_diag = make_sentinel_diagnostic();
-                Diagnostic new_diag = make_sentinel_diagnostic();
+                Diagnostic diag = make_sentinel_diagnostic();
                 CHECK(!age::engine::codegen::generate_function(
-                    bad, bad_analysis, GenerateInputs{}, nullptr, &old_diag));
-                CHECK(!lower_via_action(bad, bad_analysis, GenerateInputs{},
-                                        nullptr, &new_diag));
-                CHECK(same_diagnostic(old_diag, new_diag));
-                CHECK(old_diag.code == "gen.form_unsupported");
-                CHECK(old_diag.form ==
+                    bad, bad_analysis, GenerateInputs{}, nullptr, &diag));
+                CHECK(diag.code == "gen.form_unsupported");
+                CHECK(diag.form ==
                       std::optional<std::string>("function_result"));
             }
         }
@@ -1882,21 +1882,33 @@ void test_p5_sequence_and_gate() {
                         CHECK(run.executions[i].committed);
                     }
                 }
-                // The P7 output equals the old generate_function output.
+                // The P7 output has the current expected product shape.
                 if (run.output != nullptr) {
                     RenderedFunction rendered;
                     age::engine::codegen::out::WriterError writer_error;
                     CHECK(write_function(*run.output, &rendered,
                                          &writer_error));
-                    GenerateInputs inputs;
-                    inputs.calls = std::span<const CallEmitPlan>(plans);
-                    LeafCodegenResult old_result;
-                    Diagnostic old_diag = make_sentinel_diagnostic();
-                    CHECK(age::engine::codegen::generate_function(
-                        *entry, analysis, inputs, &old_result, &old_diag));
-                    CHECK(rendered.symbol == old_result.symbol);
-                    CHECK(rendered.declaration == old_result.declaration);
-                    CHECK(rendered.definition == old_result.definition);
+                    CHECK(rendered.symbol ==
+                          "age::engine::generated::lift_fn_1_73000000");
+                    CHECK(rendered.declaration ==
+                          "u32 lift_fn_1_73000000(std::uint8_t* base, u32 a0, "
+                          "u32 a1);");
+                    CHECK(rendered.definition ==
+                          R"AGE03(u32 lift_fn_1_73000000(std::uint8_t* base, u32 a0, u32 a1) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+L_73000000:
+{
+        r_eax = a0;
+        r_ecx = a1;
+        r_eax = age::engine::generated::lift_fn_1_73000100(base, r_eax, r_ecx);
+        return r_eax;
+}
+})AGE03");
                 }
                 // P5 failure: undefined EBX stops before A1/P6/P7.
                 {
@@ -2061,64 +2073,6 @@ void test_p5_sequence_and_gate() {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Direct CfgEmitter fixture migration (M8): old direct emitter vs
-// P1 -> P4 -> P3 -> A1 -> P6 -> P7 with the same binding/config.
-// ---------------------------------------------------------------------------
-bool run_direct_old_emitter(const FunctionAnalysis& analysis,
-                            const GuestAbi& abi, const std::string& symbol,
-                            const std::string& fn_name,
-                            const std::vector<CommentLine>& comments,
-                            LeafCodegenResult* out, CfgEmitError* error) {
-    HostAbiContract contract;
-    HostSignature host;
-    AbiLoweringError lowering_error;
-    if (!age::engine::abi::lower_guest_abi(abi, contract, &host,
-                                           &lowering_error)) {
-        ++g_failures;
-        return false;
-    }
-    const CfgFlagsPlan flags =
-        age::engine::codegen::analyze_cfg_flags(analysis.cfg);
-    CfgEmitterConfig config;
-    config.symbol = symbol;
-    config.function_name = fn_name;
-    config.header_comments = comments;
-    config.local_registers = {
-        static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),
-        static_cast<u8>(Gpr32::Edx), static_cast<u8>(Gpr32::Ebx),
-        static_cast<u8>(Gpr32::Esi), static_cast<u8>(Gpr32::Edi),
-    };
-    for (const age::engine::codegen::SavedRestored& saved :
-         analysis.facts.saved_restored) {
-        switch (saved.reg) {
-            case Reg::EBX:
-                config.saved_slot_registers.push_back(
-                    static_cast<u8>(Gpr32::Ebx));
-                break;
-            case Reg::ESI:
-                config.saved_slot_registers.push_back(
-                    static_cast<u8>(Gpr32::Esi));
-                break;
-            case Reg::EDI:
-                config.saved_slot_registers.push_back(
-                    static_cast<u8>(Gpr32::Edi));
-                break;
-            default:
-                break;
-        }
-    }
-    for (const age::engine::codegen::LocalSlotFact& local :
-         analysis.facts.local_slots) {
-        CfgLocalSlot slot;
-        slot.ebp_disp = local.ebp_disp;
-        slot.width_bits = local.width_bits;
-        config.local_slots.push_back(slot);
-    }
-    CfgEmitter emitter(abi, host, analysis.cfg, flags, std::move(config));
-    return emitter.emit(out, error);
-}
-
 bool make_direct_binding(const FunctionAnalysis& analysis,
                          const GuestAbi& abi, const HostSignature& host,
                          const std::string& symbol,
@@ -2208,315 +2162,6 @@ bool run_direct_p7_path(const FunctionAnalysis& analysis,
     return true;
 }
 
-void compare_direct_fixture(const FunctionAnalysis& analysis,
-                            const GuestAbi& abi, const std::string& symbol,
-                            const std::string& fn_name,
-                            const std::vector<CommentLine>& comments,
-                            const char* label) {
-    HostAbiContract contract;
-    HostSignature host;
-    AbiLoweringError lowering_error;
-    if (!age::engine::abi::lower_guest_abi(abi, contract, &host,
-                                           &lowering_error)) {
-        std::fprintf(stderr, "FAIL %s: lower_guest_abi failed\n", label);
-        ++g_failures;
-        return;
-    }
-    LeafCodegenResult old_result = make_sentinel_result();
-    CfgEmitError old_error;
-    const bool old_ok = run_direct_old_emitter(analysis, abi, symbol, fn_name,
-                                               comments, &old_result,
-                                               &old_error);
-    CHECK(old_ok);
-    if (!old_ok) {
-        std::fprintf(stderr, "FAIL %s: old CfgEmitter failed kind=%d\n", label,
-                     static_cast<int>(old_error.kind));
-        return;
-    }
-    FunctionLoweringBinding binding;
-    if (!make_direct_binding(analysis, abi, host, symbol, fn_name, comments,
-                             &binding)) {
-        std::fprintf(stderr, "FAIL %s: binding builder failed\n", label);
-        ++g_failures;
-        return;
-    }
-    LeafCodegenResult new_result = make_sentinel_result();
-    std::vector<PassDiagnostic> diagnostics;
-    const bool new_ok =
-        run_direct_p7_path(analysis, binding, &new_result, &diagnostics);
-    CHECK(new_ok);
-    if (!new_ok) {
-        std::fprintf(stderr, "FAIL %s: P7 direct path failed\n", label);
-        for (const PassDiagnostic& diagnostic : diagnostics) {
-            std::fprintf(stderr, "  diag %s (%s) insn=%s pass=%s\n",
-                         diagnostic.code.c_str(), diagnostic.form.c_str(),
-                         diagnostic.insn_ea.has_value() ? "set" : "null",
-                         diagnostic.pass.has_value()
-                             ? diagnostic.pass->c_str()
-                             : "<none>");
-        }
-        return;
-    }
-    if (!same_result(old_result, new_result)) {
-        print_result_diff(label, old_result, new_result);
-        ++g_failures;
-    }
-}
-
-void test_direct_fixture_migration() {
-    // cfg_emitter_output_patterns direct fixtures: f_of, byteLocal, rd32, rd8.
-    {
-        const Bytes fof = {0x55u, 0x8Bu, 0xECu, 0x8Bu, 0x45u, 0x08u,
-                           0x8Bu, 0x4Du, 0x0Cu, 0x39u, 0xC8u, 0x70u,
-                           0x02u, 0x5Du, 0xC3u, 0xB8u, 0x01u, 0x00u,
-                           0x00u, 0x00u, 0x5Du, 0xC3u};
-        const Bytes byte_local = {
-            0x55u, 0x8Bu, 0xECu, 0x8Bu, 0x45u, 0x08u, 0x8Bu, 0x4Du,
-            0x0Cu, 0x89u, 0xC3u, 0x89u, 0x5Du, 0xFCu, 0x88u, 0x5Du,
-            0xFCu, 0x88u, 0x7Du, 0xFCu, 0x5Du, 0xC3u};
-        const Bytes rd32 = {0x55u, 0x8Bu, 0xECu, 0x8Bu, 0x4Du, 0x08u,
-                            0x8Bu, 0x01u, 0x5Du, 0xC3u};
-        const Bytes rd8 = {0x55u, 0x8Bu, 0xECu, 0x8Bu, 0x4Du, 0x08u,
-                           0x8Au, 0x01u, 0x5Du, 0xC3u};
-        struct Case {
-            const char* label;
-            guest_ea ea;
-            const Bytes* bytes;
-            const char* header;
-        };
-        const std::vector<Case> cases = {
-            {"direct_fof", 0x70001000u, &fof,
-             "pattern fixture: f_of nested mask (cmp/jo)"},
-            {"direct_byte_local", 0x70002000u, &byte_local,
-             "pattern fixture: 8-bit reads/local writes"},
-            {"direct_rd32", 0x70003000u, &rd32,
-             "pattern fixture: general memory read (rd32)"},
-            {"direct_rd8", 0x70004000u, &rd8,
-             "pattern fixture: general memory read (rd8)"},
-        };
-        for (const Case& item : cases) {
-            FunctionAnalysis analysis;
-            if (!analyze_whole(*item.bytes, item.ea, &analysis)) {
-                continue;
-            }
-            const std::string fn_name =
-                "lift_fn_1_" +
-                age::engine::codegen::detail::format_ea(item.ea).substr(2);
-            const std::string symbol =
-                "age::engine::generated::" + fn_name;
-            const GuestAbi abi = make_abi_offsets(
-                {0, 4},
-                RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EBX),
-                CleanupOwner::Caller, 0);
-            compare_direct_fixture(analysis, abi, symbol, fn_name,
-                                   {CommentLine{item.header}}, item.label);
-        }
-    }
-    // cfg_emitter_characterization fixture 6 (two-return V3 CF branch, direct
-    // CfgEmitter because the inferred ABI is normal_ret_count=2).
-    {
-        const std::array<u8, 33> body = {
-            0x55u, 0x89u, 0xE5u, 0x56u, 0x57u, 0x8Bu, 0x45u, 0x08u, 0x8Bu,
-            0x4Du, 0x0Cu, 0x8Bu, 0x55u, 0x10u, 0x39u, 0xC8u, 0x72u, 0x06u,
-            0x31u, 0xC0u, 0x5Fu, 0x5Eu, 0x5Du, 0xC3u, 0xB8u, 0x01u, 0x00u,
-            0x00u, 0x00u, 0x5Fu, 0x5Eu, 0x5Du, 0xC3u,
-        };
-        const guest_ea ea = 0x00402000u;
-        FunctionAnalysis analysis;
-        if (analyze_whole(Bytes(body.begin(), body.end()), ea, &analysis)) {
-            const AbiFacts facts =
-                age::engine::codegen::abi_facts_from_analysis(analysis);
-            GuestAbi abi;
-            Diagnostic infer_diag;
-            if (age::engine::abi::infer_generic_abi_from_facts(
-                    facts, ea, EcxRole::NotAParameter, &abi, &infer_diag)) {
-                compare_direct_fixture(
-                    analysis, abi,
-                    "age::engine::generated::lift_fn_1_00402000",
-                    "lift_fn_1_00402000",
-                    {CommentLine{"guest fn 0x00402000 (probe-only V3 CFG leaf; "
-                                 "host params from stack args; guest memory "
-                                 "reads via age::engine::mem::rd32/rd8; no "
-                                 "guest stack)"},
-                     CommentLine{"Guest callee-saved ESI/EDI have no host "
-                                 "register state: they are function-local u32s "
-                                 "initialized to 0; push saves and pop restores "
-                                 "the local, preserving the guest save/restore "
-                                 "without a guest stack. Both ret sites return "
-                                 "r_eax."}},
-                    "direct_branch_v3_cf_only");
-            }
-        }
-    }
-    // v3_cfg_codegen direct fixtures (CF-only, SAR) and v3_cfg_sar fixture.
-    {
-        const std::array<u8, 33> cf_only = {
-            0x55, 0x89, 0xE5, 0x56, 0x57, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C,
-            0x8B, 0x55, 0x10, 0x39, 0xC8, 0x72, 0x06, 0x31, 0xC0, 0x5F, 0x5E,
-            0x5D, 0xC3, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5F, 0x5E, 0x5D, 0xC3,
-        };
-        const std::array<u8, 36> sar = {
-            0x55, 0x89, 0xE5, 0x56, 0x57, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C,
-            0x8B, 0x55, 0x10, 0x39, 0xC8, 0xC1, 0xF8, 0x1F, 0x74, 0x09, 0xB8,
-            0x01, 0x00, 0x00, 0x00, 0x5F, 0x5E, 0x5D, 0xC3, 0x31, 0xC0, 0x5F,
-            0x5E, 0x5D, 0xC3,
-        };
-        struct Case {
-            const char* label;
-            guest_ea ea;
-            const u8* data;
-            std::size_t size;
-            const char* symbol;
-            const char* fn_name;
-        };
-        const std::vector<Case> cases = {
-            {"direct_v3_cf_only", 0x00402000u, cf_only.data(), cf_only.size(),
-             "age::engine::generated::lift_fn_1_00402000",
-             "lift_fn_1_00402000"},
-            {"direct_v3_sar", 0x00407000u, sar.data(), sar.size(),
-             "age::engine::generated::lift_fn_1_00407000",
-             "lift_fn_1_00407000"},
-            {"direct_v3_sar_fixture", 0x70002000u, sar.data(), sar.size(),
-             "age::engine::generated::lift_fn_65535_70002000",
-             "lift_fn_65535_70002000"},
-        };
-        for (const Case& item : cases) {
-            FunctionAnalysis analysis;
-            if (!analyze_whole(Bytes(item.data, item.data + item.size),
-                               item.ea, &analysis)) {
-                continue;
-            }
-            const AbiFacts facts =
-                age::engine::codegen::abi_facts_from_analysis(analysis);
-            GuestAbi abi;
-            Diagnostic infer_diag;
-            if (age::engine::abi::infer_generic_abi_from_facts(
-                    facts, item.ea, EcxRole::NotAParameter, &abi,
-                    &infer_diag)) {
-                compare_direct_fixture(analysis, abi, item.symbol,
-                                       item.fn_name, {}, item.label);
-            }
-        }
-    }
-    // Characterization direct failure: ret-imm mismatch (ABI ret_imm 8 vs a
-    // real ret with 0). The old direct CfgEmitter error fields and the P7
-    // structured/diagnostic fields must match.
-    {
-        const guest_ea ea = 0x70004000u;
-        const Bytes code = {0x55u, 0x8Bu, 0xECu, 0x5Du, 0xC3u};
-        FunctionAnalysis analysis;
-        if (analyze_whole(code, ea, &analysis)) {
-            const GuestAbi abi =
-                make_abi_offsets({}, RegSet::of(Reg::EAX),
-                                 CleanupOwner::Caller, 8);
-            HostAbiContract contract;
-            HostSignature host;
-            AbiLoweringError lowering_error;
-            CHECK(age::engine::abi::lower_guest_abi(
-                abi, contract, &host, &lowering_error));
-            const std::string symbol =
-                "age::engine::generated::lift_fn_1_70004000";
-            const std::string fn_name = "lift_fn_1_70004000";
-            const std::vector<CommentLine> comments = {
-                CommentLine{"guest fn 0x70004000 (characterization direct "
-                            "CfgEmitter failure fixture)"}};
-            LeafCodegenResult old_result = make_sentinel_result();
-            CfgEmitError old_error;
-            CHECK(!run_direct_old_emitter(analysis, abi, symbol, fn_name,
-                                          comments, &old_result, &old_error));
-            CHECK(result_is_sentinel(old_result));
-            CHECK(old_error.kind == CfgEmitErrorKind::kRetImmMismatch);
-            CHECK(old_error.insn_ea == ea + 4);
-            CHECK(old_error.mnemonic ==
-                  std::optional<std::string>("ret"));
-            CHECK(old_error.ret_imm == 0);
-            CHECK(old_error.abi_ret_imm == 8);
-
-            FunctionLoweringBinding binding;
-            CHECK(make_direct_binding(analysis, abi, host, symbol, fn_name,
-                                      comments, &binding));
-            LeafCodegenResult new_result = make_sentinel_result();
-            std::vector<PassDiagnostic> diagnostics;
-            CHECK(!run_direct_p7_path(analysis, binding, &new_result,
-                                      &diagnostics));
-            CHECK(result_is_sentinel(new_result));
-            CHECK(diagnostics.size() == 1);
-            if (diagnostics.size() == 1) {
-                PassDiagnostic diagnostic = diagnostics.front();
-                // The M1b-2 driver fills the old instruction mnemonic by
-                // insn_ea for P7 errors (P7 itself never reads Machine).
-                CHECK(!diagnostic.mnemonic.has_value());
-                for (const auto& validated : analysis.insns) {
-                    if (diagnostic.insn_ea.has_value() &&
-                        validated.insn.ea == *diagnostic.insn_ea &&
-                        !validated.insn.mnemonic.empty()) {
-                        diagnostic.mnemonic = validated.insn.mnemonic;
-                    }
-                }
-                CHECK(diagnostic.code == "gen.layout_mismatch");
-                CHECK(diagnostic.form == "function_ret_imm");
-                CHECK(diagnostic.reason ==
-                      "ret immediate does not match ABI cleanup.ret_imm_bytes");
-                CHECK(diagnostic.function_ea ==
-                      std::optional<guest_ea>(ea));
-                CHECK(diagnostic.insn_ea ==
-                      std::optional<guest_ea>(old_error.insn_ea));
-                CHECK(diagnostic.mnemonic == old_error.mnemonic);
-                CHECK(diagnostic.pass ==
-                      std::optional<std::string>(kPassP7CppLowering));
-            }
-            // Structured P7 lowerer error fields (after P1/P4/P3).
-            {
-                PipelineInputs dry_inputs =
-                    base_inputs(analysis, empty_plans(ea));
-                dry_inputs.binding =
-                    std::make_shared<const FunctionLoweringBinding>(binding);
-                PassManager dry(std::move(dry_inputs));
-                dry.add_pass(std::make_unique<
-                    age::engine::codegen::P1MachineToActionPass>());
-                dry.add_pass(std::make_unique<
-                    age::engine::codegen::P4CallResolutionPass>());
-                dry.add_pass(std::make_unique<
-                    age::engine::codegen::P3PlanBindingPass>());
-                const PassManagerResult dry_run = dry.run();
-                CHECK(dry_run.ok);
-                CHECK(dry_run.action != nullptr);
-                if (dry_run.action != nullptr) {
-                    ActionLoweringFlags flags;
-                    std::string flags_error;
-                    CHECK(build_action_lowering_flags(analysis, &flags,
-                                                      &flags_error));
-                    ActionLoweringPlan plan;
-                    plan.action_revision = dry_run.action->revision;
-                    plan.terminal_set_version = kM1bTerminalSetVersion;
-                    plan.helper_catalog_version = 1;
-                    for (const ActionNode& node : dry_run.action->nodes) {
-                        LoweringDecision decision;
-                        decision.node = node.id;
-                        decision.kind = LoweringKind::Direct;
-                        plan.decisions.push_back(decision);
-                    }
-                    std::sort(plan.decisions.begin(), plan.decisions.end(),
-                              [](const LoweringDecision& a,
-                                 const LoweringDecision& b) {
-                                  return a.node < b.node;
-                              });
-                    age::engine::codegen::out::Function out;
-                    LoweringError error;
-                    ActionLowerer lowerer;
-                    CHECK(!lowerer.lower(*dry_run.action, flags, plan, binding,
-                                         make_m1b_terminal_set(), &out,
-                                         &error));
-                    CHECK(error.kind == LoweringErrorKind::kRetImmMismatch);
-                    CHECK(error.insn_ea == old_error.insn_ea);
-                    CHECK(!error.mnemonic.has_value());
-                    CHECK(error.ret_imm == old_error.ret_imm);
-                    CHECK(error.abi_ret_imm == old_error.abi_ret_imm);
-                }
-            }
-        }
-    }
-}
 
 // ---------------------------------------------------------------------------
 // P7-only gate harness (L-4): P1 -> P4 -> P3 -> A1 -> hand-built legal plan
@@ -2605,12 +2250,9 @@ void test_p7_only_gate_harness() {
         return manager.run();
     };
 
-    // Legal hand-built plan: P7 succeeds and equals the old direct emitter.
+    // Legal hand-built plan: P7 succeeds with the current expected product
+    // output (the old direct-emitter oracle was retired in M1b-2).
     {
-        LeafCodegenResult old_result = make_sentinel_result();
-        CfgEmitError old_error;
-        CHECK(run_direct_old_emitter(analysis, abi, symbol, fn_name, {},
-                                     &old_result, &old_error));
         const PassManagerResult run = run_harness(legal_plan);
         CHECK(run.ok);
         CHECK(run.output != nullptr);
@@ -2618,9 +2260,24 @@ void test_p7_only_gate_harness() {
             RenderedFunction rendered;
             age::engine::codegen::out::WriterError writer_error;
             CHECK(write_function(*run.output, &rendered, &writer_error));
-            CHECK(rendered.symbol == old_result.symbol);
-            CHECK(rendered.declaration == old_result.declaration);
-            CHECK(rendered.definition == old_result.definition);
+            CHECK(rendered.symbol ==
+                  "age::engine::generated::lift_fn_1_7ff05000");
+            CHECK(rendered.declaration ==
+                  "u32 lift_fn_1_7ff05000(std::uint8_t* base, u32 a0);");
+            CHECK(rendered.definition ==
+                  R"AGE03(u32 lift_fn_1_7ff05000(std::uint8_t* base, u32 a0) {
+    u32 r_eax = 0u;
+    u32 r_ecx = a0;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+L_7ff05000:
+{
+        r_eax = r_ecx;
+        return r_eax;
+}
+})AGE03");
         }
         const PassExecution* p7 = find_execution(run, kPassP7CppLowering);
         CHECK(p7 != nullptr);
@@ -2749,11 +2406,11 @@ void test_p7_only_gate_harness() {
     }
 }
 
-// Old map_emit_error full kind table: every old CfgEmitErrorKind stays mapped
-// to the same code/form/reason (the P7-only contract kinds are not old emitter
-// errors). kMovzxShape is covered for completeness but never produced (F1 has
-// no Movzx ActionKind, L-1); kNone is success; kInternalWriterFailure is the
-// writer/P8 mapping. This is the L-2 diagnostic gate.
+// Full LoweringErrorKind mapping table: every old emitter error kind stays
+// mapped to the same code/form/reason (the P7-only contract kinds are not old
+// emitter errors). kMovzxShape is covered for completeness but never produced
+// (F1 has no Movzx ActionKind, L-1); kNone is success; kInternalWriterFailure
+// is the writer/P8 mapping. This is the L-2 diagnostic gate.
 void test_old_map_emit_error_table() {
     const std::string generic =
         "instruction form is outside the generation emission table";
@@ -2838,14 +2495,13 @@ int main() {
     test_success_fixtures();
     test_failure_and_multifault_fixtures();
     test_p5_sequence_and_gate();
-    test_direct_fixture_migration();
     test_p7_only_gate_harness();
     test_old_map_emit_error_table();
     if (g_failures != 0) {
-        std::fprintf(stderr, "m1b_equivalence_probe: %d/%d checks failed\n",
+        std::fprintf(stderr, "m1b_regression_probe: %d/%d checks failed\n",
                      g_failures, g_checks);
         return 1;
     }
-    std::printf("m1b_equivalence_probe: %d checks passed\n", g_checks);
+    std::printf("m1b_regression_probe: %d checks passed\n", g_checks);
     return 0;
 }

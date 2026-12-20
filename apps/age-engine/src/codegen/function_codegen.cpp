@@ -1,25 +1,39 @@
-// Module 03 R3 S2: the single generation entry. See the header comment for
-// the contract, order and failure semantics.
+// Module 03 M1b-2: the single generation entry on the action pipeline.
 //
-// M1b-1c: the entry-only checks (out null, ABI identity/lowering, caller ABI,
-// identity/window) live in generation_entry.{h,cpp} so the test-only
-// lower_via_action candidate body runs the same implementation. This product
-// entry still uses the single old CfgEmitter until M1b-2.
+// See the header comment for the public contract and failure semantics. The
+// old per-instruction CfgEmitter path has been deleted; generate_function now
+// runs one per-call PassManager: P1.MachineToAction -> P4.CallResolution ->
+// P3.PlanBinding -> P5.EffectValidation -> A1.ActionAnalyses ->
+// P6.HelperSelection -> P7.CppLowering (the single ActionLowerer), then the
+// single out::writer. Every failure is mapped back to the old product
+// Diagnostic shape and ordering.
 #include "codegen/function_codegen.h"
 
-#include <cstdint>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "abi/abi_lowering.h"
-#include "abi/abi_model.h"
-#include "codegen/cfg_emitter.h"
+#include "codegen/action_analysis.h"
+#include "codegen/action_call_resolution.h"
+#include "codegen/action_cpp_lowering.h"
+#include "codegen/action_effect_validation.h"
+#include "codegen/action_extract.h"
+#include "codegen/action_helper_selection.h"
+#include "codegen/action_lowering.h"
+#include "codegen/action_lowering_binding.h"
+#include "codegen/action_lowering_inputs.h"
+#include "codegen/action_plan_binding.h"
+#include "codegen/barrier_ledger.h"
 #include "codegen/diagnostic_util.h"
-#include "codegen/emit_util.h"
 #include "codegen/function_identity.h"
-#include "codegen/function_validation.h"
 #include "codegen/generation_entry.h"
+#include "codegen/helper_catalog.h"
+#include "codegen/out_model.h"
+#include "codegen/out_writer.h"
+#include "codegen/pass_pipeline.h"
 #include "codegen/result.h"
 #include "codegen/validator.h"
 
@@ -29,70 +43,70 @@ namespace {
 using age::engine::abi::FunctionEntry;
 using age::engine::abi::HostSignature;
 
-// The diagnostic string is the shared public contract (kDiagCodeFormUnsupported
-// in result.h); no classifier header is needed here.
 constexpr const char* kFormUnsupported = "gen.form_unsupported";
 
-using detail::fail;
-using detail::make_diag;
+// Shared non-owning view over the caller-owned FunctionAnalysis for the
+// synchronous manager run (never outlives generate_function).
+std::shared_ptr<const FunctionAnalysis> share_analysis(
+    const FunctionAnalysis& analysis) {
+    return std::shared_ptr<const FunctionAnalysis>(
+        &analysis, [](const FunctionAnalysis*) {});
+}
 
-// Map the shared CFG emitter's structured failure to the generation-entry
-// diagnostic (emit phase, fn_ea = entry.ea, instruction EA/mnemonic kept).
-bool map_emit_error(const FunctionEntry& entry, const CfgEmitError& error,
-                    Diagnostic* diagnostic) {
-    auto reject = [&](const char* code, const char* form,
-                      std::string reason) {
-        return fail(diagnostic,
-                    make_diag(code, form, std::move(reason), entry.ea,
-                              error.insn_ea, error.mnemonic));
-    };
-    switch (error.kind) {
-        case CfgEmitErrorKind::kCallPlanMissing:
-            return reject(kDiagCodeLayoutMismatch, "function_call_plan",
-                          "CallDirect at " + detail::format_ea(error.insn_ea) +
-                              " has no valid CallEmitPlan (missing plan or "
-                              "not a fully qualified lift_fn symbol)");
-        case CfgEmitErrorKind::kCallArgUnsupported:
-            return reject(kFormUnsupported, "function_call_arg",
-                          "CallDirect argument register is not available to "
-                          "the emitter");
-        case CfgEmitErrorKind::kCallReturnRegisterMissing:
-            return reject(kDiagCodeAbiMissing, "function_return_register",
-                          "CallDirect requires r_eax in local_registers");
-        case CfgEmitErrorKind::kStructuralUnsupported:
-            return reject(kFormUnsupported, "function_structure",
-                          "structural form is outside the generation "
-                          "emission table");
-        case CfgEmitErrorKind::kRoleUnsupported:
-            return reject(kFormUnsupported, "function_role",
-                          "instruction role is outside the generation "
-                          "emission table");
-        case CfgEmitErrorKind::kRetImmMismatch:
-            return reject(kDiagCodeLayoutMismatch, "function_ret_imm",
-                          "ret immediate does not match ABI "
-                          "cleanup.ret_imm_bytes");
-        case CfgEmitErrorKind::kStackArgUnmapped:
-            return reject(kDiagCodeLayoutMismatch, "function_stack_arg",
-                          "stack-argument read does not map to a declared "
-                          "caller ABI parameter");
-        case CfgEmitErrorKind::kCalleeSavedSaveUnsupported:
-        case CfgEmitErrorKind::kCalleeSavedRestoreUnsupported:
-            return reject(kFormUnsupported, "function_save",
-                          "callee-saved save/restore has no configured slot");
-        case CfgEmitErrorKind::kMovSourceUnsupported:
-        case CfgEmitErrorKind::kOperandNotValueSource:
-        case CfgEmitErrorKind::kJccConditionUnsupported:
-        case CfgEmitErrorKind::kMovzxShape:
-        case CfgEmitErrorKind::kReturnKindUnsupported:
-        case CfgEmitErrorKind::kUnknownOp:
-        case CfgEmitErrorKind::kInternalWriterFailure:
-        case CfgEmitErrorKind::kNone:
-            return reject(kFormUnsupported, "function_emit",
-                          "instruction form is outside the generation "
-                          "emission table");
+// Old generate_function's internal emitter failure mapping
+// (kInternalWriterFailure): gen.form_unsupported / function_emit,
+// fn_ea = entry.ea, insn_ea = 0, no mnemonic.
+bool fail_internal(const FunctionEntry& entry, Diagnostic* diagnostic) {
+    return detail::fail(
+        diagnostic,
+        detail::make_diag(kFormUnsupported, "function_emit",
+                          "instruction form is outside the generation emission "
+                          "table",
+                          entry.ea, std::optional<guest_ea>(0),
+                          std::nullopt));
+}
+
+// Map the first manager failure back to the single product Diagnostic shape.
+// The old product fields are carried as-is (code/form/reason/fn_ea/insn_ea/
+// mnemonic). P7 lowering errors carry no mnemonic by design (P7 never reads
+// Machine); generate_function fills it from analysis.insns by insn_ea, exactly
+// like the old map_emit_error kept the failing instruction's mnemonic. P7 and
+// P6 defensive Unsupported failures are filled here (P6 support failures
+// already carry the old mnemonic); P4/P3/P5 validation diagnostics never had a
+// mnemonic in the old path, so they are not filled.
+Diagnostic map_pass_diagnostic(const PassDiagnostic& failure,
+                               const FunctionEntry& entry,
+                               const FunctionAnalysis& analysis) {
+    Diagnostic diagnostic;
+    diagnostic.schema_version = 1;
+    diagnostic.phase = "emit";
+    diagnostic.code = failure.code;
+    diagnostic.severity = "error";
+    diagnostic.fn_ea = failure.function_ea.has_value()
+                           ? failure.function_ea
+                           : std::optional<guest_ea>(entry.ea);
+    diagnostic.insn_ea = failure.insn_ea;
+    if (!failure.form.empty()) {
+        diagnostic.form = failure.form;
     }
-    return reject(kFormUnsupported, "function_emit",
-                  "unknown emitter failure");
+    diagnostic.reason = failure.reason;
+    if (failure.mnemonic.has_value() && !failure.mnemonic->empty()) {
+        diagnostic.mnemonic = failure.mnemonic;
+    } else if (failure.pass.has_value() &&
+               (*failure.pass == kPassP7CppLowering ||
+                *failure.pass == kPassP6HelperSelection) &&
+               diagnostic.insn_ea.has_value()) {
+        for (const ValidatedInsn& validated : analysis.insns) {
+            if (validated.insn.ea != *diagnostic.insn_ea) {
+                continue;
+            }
+            if (!validated.insn.mnemonic.empty()) {
+                diagnostic.mnemonic = validated.insn.mnemonic;
+            }
+            break;
+        }
+    }
+    return diagnostic;
 }
 
 }  // namespace
@@ -101,93 +115,37 @@ bool generate_function(const FunctionEntry& entry,
                        const FunctionAnalysis& analysis,
                        const GenerateInputs& inputs, LeafCodegenResult* out,
                        Diagnostic* diagnostic) {
-    // Shared entry checks: out null -> ABI identity/lowering -> caller ABI
-    // support contract -> entry/analysis identity/window (same order and
-    // diagnostics as before; shared with the M1b candidate body).
+    // 1. Entry checks shared with the old generate_function (out null -> ABI
+    // identity/lowering -> caller ABI -> identity/window).
     HostSignature host_signature;
     if (!check_generation_entry(entry, analysis, out, &host_signature,
                                 diagnostic)) {
         return false;
     }
 
-    // Call-plan completeness (after binding, before shared validation).
-    if (!validate_call_plans(entry.ea, analysis, inputs.calls, diagnostic)) {
-        return false;
+    // 2. Immutable per-call driver inputs (one synchronous run; no cache).
+    auto bundle = std::make_shared<PlanBundle>();
+    bundle->call_plans.assign(inputs.calls.begin(), inputs.calls.end());
+    if (inputs.frame_plan != nullptr) {
+        bundle->frame_plan = *inputs.frame_plan;
     }
-
-    // Frame/EH plan completeness (after call plans, before shared validation;
-    // required-ness comes from analysis facts, never from plan presence).
-    if (!validate_frame_plan(entry.ea, analysis, inputs.frame_plan,
-                             diagnostic)) {
-        return false;
+    if (inputs.eh_emit_plan != nullptr) {
+        bundle->eh_emit_plan = *inputs.eh_emit_plan;
     }
-    if (!validate_eh_emit_plan(entry.ea, analysis, inputs.eh_emit_plan,
-                               diagnostic)) {
-        return false;
-    }
+    std::shared_ptr<const PlanBundle> const_bundle = bundle;
+    auto plans = std::make_shared<const PlanView>(
+        make_plan_view(entry.ea, std::move(const_bundle)));
 
-    // Shared generation validation: exactly one call, with the entry ABI
-    // forced as the validation ABI and the generic whole-function/return-defs/
-    // allowed-live-in constraints derived unconditionally from entry.abi and
-    // analysis facts. GenerateInputs.validation adds driver constraints only.
-    GenerationValidationInputs validation =
-        merge_generation_validation(entry, inputs.validation);
-    // F2a: the entry unconditionally supplies the resolved call plans for the
-    // call-argument register-source validation (never left to the driver).
-    validation.calls = inputs.calls;
-    GenerationValidationFailure failure;
-    if (!validate_generation_inputs(analysis, validation, &failure)) {
-        return map_validation_failure(entry.ea, analysis, failure, diagnostic);
-    }
+    auto validation = std::make_shared<FunctionValidationInputs>();
+    validation->entry = &entry;
+    validation->validation = merge_generation_validation(entry, inputs.validation);
 
-    // Generation-side derived write set: explicit exit_writes union call-site
-    // caller-saved clobbers union prologue setup writes. It never flows back
-    // into exit_writes/AbiFacts/entry.abi and is NOT compared with ABI writes;
-    // here it is used for a generation-side coverage check of the ABI return
-    // register(s). The emitter does not consume the full set in R3 (it does
-    // not model call clobbers); see impl-03-r3-s3.md.
-    const abi::RegSet codegen_writes = codegen_writes_from_facts(analysis.facts);
-    for (u8 i = 0; i < static_cast<u8>(abi::Reg::NONE); ++i) {
-        const abi::Reg reg = static_cast<abi::Reg>(i);
-        if (!entry.abi.ret.regs.contains(reg) ||
-            codegen_writes.contains(reg)) {
-            continue;
-        }
-        return fail(
-            diagnostic,
-            make_diag(kDiagCodeAbiMissing, "function_abi_writes",
-                      "generation-side codegen write set (exit_writes ∪ call "
-                      "clobbers ∪ prologue setup) does not cover the ABI return "
-                      "register(s): abi.ret.regs mask=" +
-                          detail::format_u32_literal(entry.abi.ret.regs.mask()) +
-                          " codegen_writes mask=" +
-                          detail::format_u32_literal(codegen_writes.mask()),
-                      entry.ea, std::nullopt, std::nullopt));
-    }
-
-    // Generic emitter-support fail-closed: reject forms the current emitter
-    // cannot lower correctly even when a FramePlan/EhEmitPlan is supplied
-    // (silent push drop, 16-bit flags, undeclared r_esp/r_ebp, unsupported
-    // memory/LEA/FS shapes). Runs after shared validation so validation
-    // diagnostics are unchanged, and before the emitter so nothing is emitted
-    // or silently lost.
-    if (!validate_emitter_support(entry.ea, analysis, diagnostic)) {
-        return false;
-    }
-
-    // Emitter flags liveness plan (the emitter still consumes it). Entry-live
-    // undefined flags are enforced by the shared generation validation above.
-    CfgFlagsPlan flag_plan = analyze_cfg_flags(analysis.cfg);
-
-    const std::string symbol = generated_function_symbol(entry);
-    const std::string fn_name =
-        symbol.substr(symbol.rfind("::") == std::string::npos
-                          ? 0
-                          : symbol.rfind("::") + 2);
-
-    CfgEmitterConfig config;
-    config.symbol = symbol;
-    config.function_name = fn_name;
+    FunctionLoweringBindingConfig config;
+    config.symbol = generated_function_symbol(entry);
+    config.function_name =
+        config.symbol.substr(config.symbol.rfind("::") == std::string::npos
+                                 ? 0
+                                 : config.symbol.rfind("::") + 2);
     config.local_registers = {
         static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),
         static_cast<u8>(Gpr32::Edx), static_cast<u8>(Gpr32::Ebx),
@@ -212,19 +170,87 @@ bool generate_function(const FunctionEntry& entry,
         }
     }
     for (const LocalSlotFact& local : analysis.facts.local_slots) {
-        CfgLocalSlot slot;
+        LoweringLocalSlot slot;
         slot.ebp_disp = local.ebp_disp;
         slot.width_bits = local.width_bits;
         config.local_slots.push_back(slot);
     }
-    config.calls.assign(inputs.calls.begin(), inputs.calls.end());
-
-    CfgEmitter emitter(entry.abi, host_signature, analysis.cfg, flag_plan,
-                       std::move(config));
-    CfgEmitError emit_error;
-    if (!emitter.emit(out, &emit_error)) {
-        return map_emit_error(entry, emit_error, diagnostic);
+    auto binding = std::make_shared<FunctionLoweringBinding>();
+    std::string binding_error;
+    if (!build_function_lowering_binding(entry.abi, host_signature, config,
+                                         binding.get(), &binding_error)) {
+        return fail_internal(entry, diagnostic);
     }
+
+    auto policy = std::make_shared<const PolicySnapshot>(PolicySnapshot{});
+    auto helpers = std::make_shared<const HelperCatalog>(
+        make_m1a_helper_catalog());
+    auto terminal = std::make_shared<const P7TerminalSet>(
+        make_m1b_terminal_set());
+
+    // 3. One per-call manager: P1 -> P4 -> P3 -> P5 -> A1 -> P6 -> P7.
+    BarrierLedger ledger;
+    PipelineInputs pipeline;
+    pipeline.machine = share_analysis(analysis);
+    pipeline.machine_revision = 0;
+    pipeline.helpers = helpers;
+    pipeline.policy = policy;
+    pipeline.plans = plans;
+    pipeline.terminal_set = terminal;
+    pipeline.validation = validation;
+    pipeline.binding = binding;
+    pipeline.ledger = &ledger;
+    pipeline.initial_revision = 0;
+
+    PassManager manager(std::move(pipeline));
+    manager.add_pass(std::make_unique<P1MachineToActionPass>());
+    manager.add_pass(std::make_unique<P4CallResolutionPass>());
+    manager.add_pass(std::make_unique<P3PlanBindingPass>());
+    manager.add_pass(std::make_unique<P5EffectValidationPass>());
+    manager.add_pass(std::make_unique<A1ActionAnalysesPass>());
+    manager.add_pass(std::make_unique<P6HelperSelectionPass>());
+    manager.add_pass(std::make_unique<P7CppLoweringPass>());
+    PassManagerResult run = manager.run();
+
+    // Driver-side machine-visible barrier status (B3/B6/B7 have no pass in
+    // this pipeline and no per-node output-to-text enumeration; B4/B5 stay
+    // Full). Marking is idempotent and ignored on failure, as in the observer.
+    const auto mark = [&ledger](BarrierId barrier, const char* reason) {
+        if (ledger.not_applicable_reason(barrier).has_value()) {
+            return;
+        }
+        std::vector<PassDiagnostic> ignored;
+        ledger.mark_barrier_not_applicable(barrier, reason, &ignored);
+    };
+    mark(BarrierId::B3_PrimitiveToComposite,
+         "no P2/Composite pass in the M1b pipeline");
+    mark(BarrierId::B6_OutputToText,
+         "no per-node output-to-text lowering in this pipeline");
+    mark(BarrierId::B7_ModuleData, "product ModuleProgram is empty");
+
+    if (!run.ok) {
+        if (run.diagnostics.empty()) {
+            return fail_internal(entry, diagnostic);
+        }
+        detail::fail(diagnostic, map_pass_diagnostic(run.diagnostics.front(),
+                                                     entry, analysis));
+        return false;
+    }
+    if (run.output == nullptr) {
+        return fail_internal(entry, diagnostic);
+    }
+
+    // 4. Single out::writer -> LeafCodegenResult.
+    out::RenderedFunction rendered;
+    out::WriterError writer_error;
+    if (!out::write_function(*run.output, &rendered, &writer_error)) {
+        return fail_internal(entry, diagnostic);
+    }
+    LeafCodegenResult result;
+    result.symbol = std::move(rendered.symbol);
+    result.declaration = std::move(rendered.declaration);
+    result.definition = std::move(rendered.definition);
+    *out = std::move(result);
     return true;
 }
 

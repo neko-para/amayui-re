@@ -371,8 +371,8 @@ PassResult A1ActionAnalysesPass::run(const PassView& view) {
     if (!validate_a1_action_program(*action, &action_invalid_reason)) {
         return fail("a1.invalid_action", std::move(action_invalid_reason));
     }
-    // Legacy flags-lowering view from the single existing analyze_cfg_flags
-    // (via the only test-only bridge TU). No second flags dataflow.
+    // Legacy flags-lowering view from the single neutral analyze_cfg_flags
+    // (flags_plan.h). No second flags dataflow.
     ActionLoweringFlags lowering_flags;
     std::string lowering_error;
     if (!build_action_lowering_flags(*machine, &lowering_flags,

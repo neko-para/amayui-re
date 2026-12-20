@@ -29,10 +29,11 @@
 #include "abi/abi_lowering.h"
 #include "abi/abi_model.h"
 #include "abi/function_table.h"
+#include "action_pipeline_harness.h"
 #include "codegen/analysis_projection.h"
-#include "codegen/cfg_emitter.h"
 #include "codegen/function_identity.h"
 #include "codegen/ir.h"
+#include "codegen/pass_types.h"
 #include "codegen/result.h"
 #include "codegen/validator.h"
 #include "unified_generator_fixture.h"
@@ -62,14 +63,10 @@ using age::engine::abi::Reg;
 using age::engine::abi::RegSet;
 using age::engine::abi::RetKind;
 using age::engine::codegen::AbiFacts;
-using age::engine::codegen::CfgEmitError;
-using age::engine::codegen::CfgEmitter;
-using age::engine::codegen::CfgEmitterConfig;
-using age::engine::codegen::CfgFlagsPlan;
 using age::engine::codegen::FunctionAnalysis;
-using age::engine::codegen::Gpr32;
 using age::engine::codegen::LeafCodegenResult;
-using age::engine::codegen::out::CommentLine;
+using age::engine::codegen::PassDiagnostic;
+using age::engine::codegen::PlanBundle;
 using age::engine::codegen::unified_test::generate_unified_function;
 
 int g_failures = 0;
@@ -228,14 +225,14 @@ bool analyze_and_infer(std::span<const u8> bytes, guest_ea ea,
     return ok;
 }
 
-// Direct public CfgEmitter structured fixture: unified analysis/facts + generic
-// inferred ABI (multi-return fixtures cannot pass generate_function's
-// normal_ret_count == 1 caller contract). Mirrors the emitter config that
-// generate_function builds; no legacy V3 wrapper is involved.
+// Direct action-pipeline fixture: unified analysis/facts + generic inferred ABI
+// (multi-return fixtures cannot pass generate_function's normal_ret_count == 1
+// caller contract). Runs the product passes P1 -> P4 -> P3 -> A1 -> P6 -> P7
+// and the single out::writer; no legacy V3 wrapper is involved.
 bool emit_unified_cfg(const FunctionEntry& entry,
-                      const FunctionAnalysis& analysis, const AbiFacts& facts,
-                      const GuestAbi& abi, LeafCodegenResult* out,
-                      CfgEmitError* error) {
+                      const FunctionAnalysis& analysis, const GuestAbi& abi,
+                      LeafCodegenResult* out,
+                      std::vector<PassDiagnostic>* diagnostics) {
     HostAbiContract contract;
     HostSignature host;
     AbiLoweringError lowering_error;
@@ -243,48 +240,21 @@ bool emit_unified_cfg(const FunctionEntry& entry,
                                            &lowering_error)) {
         return false;
     }
-    const CfgFlagsPlan flag_plan =
-        age::engine::codegen::analyze_cfg_flags(analysis.cfg);
     const std::string symbol =
         age::engine::codegen::generated_function_symbol(entry);
     const std::string fn_name =
         symbol.substr(symbol.rfind("::") == std::string::npos
                           ? 0
                           : symbol.rfind("::") + 2);
-    CfgEmitterConfig config;
-    config.symbol = symbol;
-    config.function_name = fn_name;
-    config.local_registers = {
-        static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),
-        static_cast<u8>(Gpr32::Edx), static_cast<u8>(Gpr32::Ebx),
-        static_cast<u8>(Gpr32::Esi), static_cast<u8>(Gpr32::Edi),
-    };
-    for (const auto& saved : facts.saved_restored) {
-        switch (saved.reg) {
-            case Reg::EBX:
-                config.saved_slot_registers.push_back(
-                    static_cast<u8>(Gpr32::Ebx));
-                break;
-            case Reg::ESI:
-                config.saved_slot_registers.push_back(
-                    static_cast<u8>(Gpr32::Esi));
-                break;
-            case Reg::EDI:
-                config.saved_slot_registers.push_back(
-                    static_cast<u8>(Gpr32::Edi));
-                break;
-            default:
-                break;
-        }
+    age::engine::codegen::FunctionLoweringBinding binding;
+    std::string binding_error;
+    if (!age::engine::codegen::test_harness::build_direct_binding(
+            analysis, abi, host, symbol, fn_name, {}, &binding,
+            &binding_error)) {
+        return false;
     }
-    for (const auto& local : analysis.facts.local_slots) {
-        age::engine::codegen::CfgLocalSlot slot;
-        slot.ebp_disp = local.ebp_disp;
-        slot.width_bits = local.width_bits;
-        config.local_slots.push_back(slot);
-    }
-    CfgEmitter emitter(abi, host, analysis.cfg, flag_plan, std::move(config));
-    return emitter.emit(out, error);
+    return age::engine::codegen::test_harness::run_direct_pipeline(
+        analysis, binding, PlanBundle{}, out, diagnostics);
 }
 
 LeafCodegenResult make_sentinel() {
@@ -321,9 +291,9 @@ int main() {
     CHECK(cf_entry != nullptr);
     if (cf_entry != nullptr) {
         LeafCodegenResult cf_result;
-        CfgEmitError cf_error;
-        CHECK(emit_unified_cfg(*cf_entry, cf_analysis, cf_facts, cf_abi,
-                               &cf_result, &cf_error));
+        std::vector<PassDiagnostic> cf_error;
+        CHECK(emit_unified_cfg(*cf_entry, cf_analysis, cf_abi, &cf_result,
+                               &cf_error));
         CHECK(cf_result.symbol ==
               "age::engine::generated::lift_fn_1_00402000");
         CHECK(cf_result.declaration ==
@@ -369,9 +339,9 @@ int main() {
 
         // Determinism.
         LeafCodegenResult cf_again;
-        CfgEmitError cf_error_again;
-        CHECK(emit_unified_cfg(*cf_entry, cf_analysis, cf_facts, cf_abi,
-                               &cf_again, &cf_error_again));
+        std::vector<PassDiagnostic> cf_error_again;
+        CHECK(emit_unified_cfg(*cf_entry, cf_analysis, cf_abi, &cf_again,
+                               &cf_error_again));
         CHECK(cf_again.symbol == cf_result.symbol);
         CHECK(cf_again.declaration == cf_result.declaration);
         CHECK(cf_again.definition == cf_result.definition);
@@ -400,8 +370,8 @@ int main() {
         CHECK(sar_entry != nullptr);
         if (sar_entry != nullptr) {
             LeafCodegenResult sar_result;
-            CfgEmitError sar_error;
-            CHECK(emit_unified_cfg(*sar_entry, sar_analysis, sar_facts, sar_abi,
+            std::vector<PassDiagnostic> sar_error;
+            CHECK(emit_unified_cfg(*sar_entry, sar_analysis, sar_abi,
                                    &sar_result, &sar_error));
             CHECK(sar_result.declaration ==
                   "u32 lift_fn_1_00407000(std::uint8_t* base, u32 a0, u32 a1, "

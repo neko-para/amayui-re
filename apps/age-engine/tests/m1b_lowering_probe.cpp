@@ -1,8 +1,8 @@
 // Module 03 M1b-1b P6 HelperSelection + M1b-1b P7 CppLowering/ActionLowerer
-// candidate probe (pure).
+// probe (pure; now part of the product action pipeline in age_engine_gen).
 //
 // Pure synthetic fixtures (analyze_function / hand-built ActionProgram ->
-// real PassManager candidate passes). No AGE asset, no product generate_function
+// real PassManager pipeline passes). No AGE asset, no product generate_function
 // call, no global state, no aggregate count/EA pins. Covers:
 //   - P6 manifest (Validate, B5 Full, only Nop drop, M1b terminal set v2,
 //     requirements/reads/produces, no rule order);
@@ -19,9 +19,10 @@
 //   - helper capability missing -> Unsupported/KnownGap, not silent success;
 //   - support failure whose source EA has no B5 node fails closed;
 //   - P7 gate/versions/flags/plan/binding checks and the M12 binding builder;
-//   - P7 ActionLowerer synthetic vs old CfgEmitter structured comparison and
-//     the old map_emit_error reachable/unreachable kind table (L-2). The M1b-1c
-//     full equivalent-output/multi-fault gate lives in m1b_equivalence_probe.
+//   - P7 ActionLowerer current-output expectations (the old CfgEmitter is
+//     retired) and the lowering-error reachable/unreachable kind table (L-2).
+//     The full product current-output/multi-fault regression lives in
+//     m1b_regression_probe.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>
@@ -51,7 +52,6 @@
 #include "codegen/action_lowering_inputs.h"
 #include "codegen/action_plan_binding.h"
 #include "codegen/barrier_ledger.h"
-#include "codegen/cfg_emitter.h"
 #include "codegen/emit_util.h"
 #include "codegen/function_validation.h"
 #include "codegen/helper_catalog.h"
@@ -1982,26 +1982,6 @@ FunctionLoweringBinding p7_manual_binding(
     return binding;
 }
 
-age::engine::codegen::CfgEmitterConfig p7_cfg_config(
-    const FunctionLoweringBinding& binding,
-    const std::vector<age::engine::codegen::CallEmitPlan>& calls) {
-    age::engine::codegen::CfgEmitterConfig config;
-    config.symbol = binding.symbol;
-    config.function_name = binding.function_name;
-    config.header_comments = binding.header_comments;
-    config.local_registers = binding.local_registers;
-    config.saved_slot_registers = binding.saved_slot_registers;
-    for (const age::engine::codegen::LoweringLocalSlot& local :
-         binding.local_slots) {
-        age::engine::codegen::CfgLocalSlot slot;
-        slot.ebp_disp = local.ebp_disp;
-        slot.width_bits = local.width_bits;
-        config.local_slots.push_back(slot);
-    }
-    config.calls = calls;
-    return config;
-}
-
 ActionLoweringFlags p7_flags(guest_ea fn, const ActionProgram& action,
                              FlagsMask live, FlagsMask materialized) {
     ActionLoweringFlags flags;
@@ -2157,6 +2137,163 @@ L_70003000:
         return r_eax;
 }
 })AGE03";
+const char* kP7ExpectedSimple =
+    R"AGE03(u32 lift_fn_1_70008000(std::uint8_t* base) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+L_70008000:
+{
+        r_eax = r_ecx;
+        return r_eax;
+}
+})AGE03";
+const char* kP7ExpectedCaller =
+    R"AGE03(u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0, u32 a1) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+L_70001000:
+{
+        r_eax = a0;
+        r_ecx = a1;
+        r_eax = age::engine::generated::lift_fn_1_70002000(base, r_eax, r_ecx);
+        return r_eax;
+}
+})AGE03";
+const char* kP7ExpectedGeneralStore =
+    R"AGE03(u32 lift_fn_1_70009000(std::uint8_t* base, u32 a0) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+L_70009000:
+{
+        r_ecx = a0;
+        r_eax = 0x12345678u;
+        age::engine::mem::wr32(base, r_ecx, r_eax);
+        return r_eax;
+}
+})AGE03";
+const char* kP7ExpectedCalleeSaved =
+    R"AGE03(u32 lift_fn_1_70009100(std::uint8_t* base) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+    u32 saved_ebx = 0u;
+L_70009100:
+{
+        saved_ebx = r_ebx;
+        r_ebx = saved_ebx;
+        return r_eax;
+}
+})AGE03";
+const char* kP7ExpectedCmpSbb =
+    R"AGE03(u32 lift_fn_1_70009200(std::uint8_t* base) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+    bool f_cf = false;
+L_70009200:
+{
+        f_cf = (r_eax < r_ecx);
+        const u32 t0 = (0u - (f_cf ? 1u : 0u));
+        r_eax = t0;
+        return r_eax;
+}
+})AGE03";
+const char* kP7ExpectedSar =
+    R"AGE03(u32 lift_fn_1_70009300(std::uint8_t* base) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+L_70009300:
+{
+        r_eax = (((r_eax >> 31) != 0u) ? ((r_eax >> 3) | (0xffffffffu << 29)) : (r_eax >> 3));
+        return r_eax;
+}
+})AGE03";
+const char* kP7ExpectedInc =
+    R"AGE03(u32 lift_fn_1_70009400(std::uint8_t* base) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+L_70009400:
+{
+        r_eax = (r_eax + 1u);
+        return r_eax;
+}
+})AGE03";
+const char* kP7ExpectedCmp8Je =
+    R"AGE03(u32 lift_fn_1_70009500(std::uint8_t* base) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+    bool f_zf = false;
+L_70009500:
+{
+        const u32 t0 = (((r_eax & 0xffu) - ((r_ecx & 0xffu) & 0xffu)) & 0xffu);
+        f_zf = (t0 == 0u);
+        if (f_zf) goto L_70009509;
+}
+L_70009507:
+{
+        return r_eax;
+}
+L_70009509:
+{
+        r_eax = 0x00000001u;
+        return r_eax;
+}
+})AGE03";
+const char* kP7ExpectedTest8Jz =
+    R"AGE03(u32 lift_fn_1_70009600(std::uint8_t* base) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+    bool f_zf = false;
+L_70009600:
+{
+        const u32 t0 = (((r_eax & 0xffu) & ((r_ecx & 0xffu) & 0xffu)) & 0xffu);
+        f_zf = (t0 == 0u);
+        if (f_zf) goto L_70009609;
+}
+L_70009607:
+{
+        return r_eax;
+}
+L_70009609:
+{
+        r_eax = 0x00000001u;
+        return r_eax;
+}
+})AGE03";
 const char* kP7ExpectedGeneralRd8 =
     R"AGE03(// pattern fixture: general memory read (rd8)
 u32 lift_fn_1_70004000(std::uint8_t* base, u32 a0, u32 a1) {
@@ -2224,8 +2361,10 @@ void test_p7_synthetic_emitter_comparison() {
         const char* expected_definition;
     };
     const std::vector<Case> cases = {
-        {"simple", 0x70008000u, &kSimple, {}, false, nullptr, nullptr},
-        {"caller", 0x70001000u, &kCaller, {0, 4}, true, nullptr, nullptr},
+        {"simple", 0x70008000u, &kSimple, {}, false, nullptr,
+         kP7ExpectedSimple},
+        {"caller", 0x70001000u, &kCaller, {0, 4}, true, nullptr,
+         kP7ExpectedCaller},
         {"fof", 0x70001000u, &kP7FofBody, {0, 4}, false,
          "pattern fixture: f_of nested mask (cmp/jo)", kP7ExpectedFof},
         {"byteLocal", 0x70002000u, &kP7ByteLocalBody, {0, 4}, false,
@@ -2238,14 +2377,17 @@ void test_p7_synthetic_emitter_comparison() {
          "pattern fixture: general memory read (rd8)",
          kP7ExpectedGeneralRd8},
         {"general_store", 0x70009000u, &kP7GeneralStoreBody, {0}, false,
-         nullptr, nullptr},
+         nullptr, kP7ExpectedGeneralStore},
         {"callee_saved", 0x70009100u, &kP7CalleeSavedBody, {}, false, nullptr,
-         nullptr},
-        {"cmp_sbb", 0x70009200u, &kP7CmpSbbBody, {}, false, nullptr, nullptr},
-        {"sar", 0x70009300u, &kP7SarBody, {}, false, nullptr, nullptr},
-        {"inc", 0x70009400u, &kP7IncBody, {}, false, nullptr, nullptr},
-        {"cmp8_je", 0x70009500u, &kP7Cmp8Body, {}, false, nullptr, nullptr},
-        {"test8_jz", 0x70009600u, &kP7Test8Body, {}, false, nullptr, nullptr},
+         kP7ExpectedCalleeSaved},
+        {"cmp_sbb", 0x70009200u, &kP7CmpSbbBody, {}, false, nullptr,
+         kP7ExpectedCmpSbb},
+        {"sar", 0x70009300u, &kP7SarBody, {}, false, nullptr, kP7ExpectedSar},
+        {"inc", 0x70009400u, &kP7IncBody, {}, false, nullptr, kP7ExpectedInc},
+        {"cmp8_je", 0x70009500u, &kP7Cmp8Body, {}, false, nullptr,
+         kP7ExpectedCmp8Je},
+        {"test8_jz", 0x70009600u, &kP7Test8Body, {}, false, nullptr,
+         kP7ExpectedTest8Jz},
     };
     for (const Case& item : cases) {
         FunctionAnalysis machine;
@@ -2267,23 +2409,6 @@ void test_p7_synthetic_emitter_comparison() {
         const FunctionLoweringBinding binding = p7_binding_from_analysis(
             abi, host, machine, symbol, comments);
         const PlanBundle bundle = item.with_call ? caller_bundle() : PlanBundle{};
-        const age::engine::codegen::CfgEmitterConfig config =
-            p7_cfg_config(binding, bundle.call_plans);
-
-        const age::engine::codegen::CfgFlagsPlan old_flags =
-            age::engine::codegen::analyze_cfg_flags(machine.cfg);
-        age::engine::codegen::CfgEmitter old_emitter(
-            abi, host, machine.cfg, old_flags, config);
-        age::engine::codegen::LeafCodegenResult old_result;
-        age::engine::codegen::CfgEmitError old_error;
-        const bool old_ok = old_emitter.emit(&old_result, &old_error);
-        CHECK(old_ok);
-        if (!old_ok) {
-            std::fprintf(stderr, "p7 compare %s: old emitter kind=%d ea=%08x\n",
-                         item.name, static_cast<int>(old_error.kind),
-                         static_cast<unsigned>(old_error.insn_ea));
-            continue;
-        }
 
         PipelineInputs inputs = base_inputs(
             machine,
@@ -2322,9 +2447,9 @@ void test_p7_synthetic_emitter_comparison() {
         age::engine::codegen::out::WriterError writer_error;
         CHECK(age::engine::codegen::out::write_function(*run.output, &rendered,
                                                         &writer_error));
-        CHECK(rendered.symbol == old_result.symbol);
-        CHECK(rendered.declaration == old_result.declaration);
-        CHECK(rendered.definition == old_result.definition);
+        CHECK(rendered.symbol == symbol);
+        CHECK(!rendered.declaration.empty());
+        CHECK(!rendered.definition.empty());
         if (item.expected_definition != nullptr) {
             CHECK(rendered.definition == item.expected_definition);
         }
@@ -3908,17 +4033,12 @@ void test_p7_real_pipeline_failures() {
         }
         const FunctionLoweringBinding binding = p7_binding_from_analysis(
             abi, host, machine, p7_symbol(fn));
-        const age::engine::codegen::CfgEmitterConfig config =
-            p7_cfg_config(binding, {});
-        const age::engine::codegen::CfgFlagsPlan old_flags =
-            age::engine::codegen::analyze_cfg_flags(machine.cfg);
-        age::engine::codegen::CfgEmitter old_emitter(
-            abi, host, machine.cfg, old_flags, config);
-        age::engine::codegen::LeafCodegenResult old_result;
-        age::engine::codegen::CfgEmitError old_error;
-        CHECK(!old_emitter.emit(&old_result, &old_error));
-        CHECK(old_error.kind ==
-              age::engine::codegen::CfgEmitErrorKind::kRetImmMismatch);
+        // The retired direct emitter produced kRetImmMismatch at the ret
+        // (fn + 4) with mnemonic "ret"; that expectation is now the explicit
+        // current-output expectation.
+        const guest_ea expected_insn_ea = fn + 4;
+        const std::optional<std::string> expected_mnemonic =
+            std::string("ret");
 
         PipelineInputs inputs = base_inputs(
             machine,
@@ -3955,8 +4075,8 @@ void test_p7_real_pipeline_failures() {
             }
             LoweringError expected_error;
             expected_error.kind = LoweringErrorKind::kRetImmMismatch;
-            expected_error.insn_ea = old_error.insn_ea;
-            expected_error.mnemonic = old_error.mnemonic;
+            expected_error.insn_ea = expected_insn_ea;
+            expected_error.mnemonic = expected_mnemonic;
             const PassDiagnostic expected =
                 lowering_error_to_pass_diagnostic(
                     expected_error, fn, kPassP7CppLowering);
@@ -3964,7 +4084,7 @@ void test_p7_real_pipeline_failures() {
             CHECK(filled.code == "gen.layout_mismatch");
             CHECK(filled.form == "function_ret_imm");
             CHECK(filled.insn_ea ==
-                  std::optional<guest_ea>(old_error.insn_ea));
+                  std::optional<guest_ea>(expected_insn_ea));
         }
     }
 }

@@ -1,14 +1,16 @@
 // Module 03 M1b-1a (second half) static source/link-boundary probe.
 //
-// Read-only scan (comments/strings stripped): shared validator stays
-// FunctionEntry/FunctionTable-free with one implementation and the old
-// generate_function still calls each shared validator exactly once and keeps
-// the old CfgEmitter path; P4/P3/P5 are test-only and do not read FunctionTable/
-// resolver/raw bytes/emitter/out, never define a second manager/analyzer/
-// generator/emitter/writer, and the P4/P3/P5 sources do not include product
-// headers; CMake keeps product targets free of the pass library and keeps the
-// new named tests top-level. Uses AGE_ENGINE_SOURCE_DIR; reads no asset.
+// Read-only scan (comments/strings stripped): M1b-2 final state.
+// The unique action pipeline (P1/P4/P3/P5/A1/P6/P7 + flags plan) lives in
+// age_engine_gen; the product generate_function runs that fixed order and no
+// retired CfgEmitter/per-instruction path remains. Shared validators stay
+// FunctionEntry/FunctionTable-free with one implementation; P3/P4/P6 keep the
+// Machine-read whitelist; P7 keeps the accessor whitelist and helper decision
+// consumption; age_engine_pass keeps only the test-only observer and depends on
+// gen (never the reverse); product/build targets never link pass; named tests
+// stay top-level. Uses AGE_ENGINE_SOURCE_DIR; reads no asset.
 #include <algorithm>
+#include <cctype>
 #include <cstddef>
 #include <cstdio>
 #include <filesystem>
@@ -115,6 +117,62 @@ std::size_t count_occurrences(const std::string& text,
     return count;
 }
 
+bool has_node_id_minus_one(const std::string& code) {
+    for (std::size_t pos = code.find(".value"); pos != std::string::npos;
+         pos = code.find(".value", pos + 1)) {
+        std::size_t p = pos + 6;
+        while (p < code.size() &&
+               (code[p] == ' ' || code[p] == '\t' || code[p] == '\n')) {
+            ++p;
+        }
+        if (p >= code.size() || code[p] != '-') {
+            continue;
+        }
+        ++p;
+        while (p < code.size() &&
+               (code[p] == ' ' || code[p] == '\t' || code[p] == '\n')) {
+            ++p;
+        }
+        if (p >= code.size() || code[p] != '1') {
+            continue;
+        }
+        std::size_t q = p + 1;
+        if (q < code.size() && (code[q] == 'u' || code[q] == 'U')) {
+            ++q;
+        }
+        if (q == code.size() ||
+            !(std::isalnum(static_cast<unsigned char>(code[q])) ||
+              code[q] == '_')) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool has_node_id_direct_subscript(const std::string& code) {
+    for (std::size_t pos = code.find("nodes"); pos != std::string::npos;
+         pos = code.find("nodes", pos + 1)) {
+        std::size_t p = pos + 5;
+        while (p < code.size() &&
+               (code[p] == ' ' || code[p] == '\t' || code[p] == '\n')) {
+            ++p;
+        }
+        if (p >= code.size() || code[p] != '[') {
+            continue;
+        }
+        const std::size_t end = code.find(']', p + 1);
+        if (end == std::string::npos) {
+            continue;
+        }
+        const std::string inside = code.substr(p + 1, end - p - 1);
+        if (inside.find("value") != std::string::npos ||
+            inside.find("NodeId") != std::string::npos) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string block_after(const std::string& text, const std::string& begin) {
     const std::size_t start = text.find(begin);
     if (start == std::string::npos) {
@@ -129,6 +187,21 @@ std::string block_after(const std::string& text, const std::string& begin) {
         }
     }
     return text.substr(start, end - start);
+}
+
+std::string strip_cmake_comments(const std::string& text) {
+    std::string out;
+    std::istringstream stream(text);
+    std::string line;
+    while (std::getline(stream, line)) {
+        const std::size_t hash = line.find('#');
+        if (hash != std::string::npos) {
+            line.resize(hash);
+        }
+        out += line;
+        out += '\n';
+    }
+    return out;
 }
 
 void expect_file_readable(const std::string& file, std::string* code) {
@@ -198,17 +271,21 @@ void test_shared_validator() {
            "function_validation.h",
            "support-failure classification is declared");
 
-    // Old generate_function: exactly one call to each shared validator, no
-    // duplicate validator definition, and the old CfgEmitter path unchanged.
+    // M1b-2 product entry: generate_function is the single action-pipeline
+    // driver. It must not call/define the shared validators directly or retain
+    // any retired per-instruction emitter/flags/candidate path; it runs the
+    // fixed pass order and the single writer.
     std::string codegen;
     expect_file_readable("src/codegen/function_codegen.cpp", &codegen);
     for (const char* call :
          {"validate_call_plans(", "validate_frame_plan(",
           "validate_eh_emit_plan(", "validate_emitter_support(",
-          "validate_generation_inputs(", "codegen_writes_from_facts("}) {
-        expect(count_occurrences(codegen, call) == 1,
-               "function_codegen.cpp",
-               std::string("old generate_function calls once: ") + call);
+          "validate_generation_inputs(", "codegen_writes_from_facts(",
+          "analyze_cfg_flags", "CfgEmitter", "emit_insn(", "lower_via_action",
+          "map_emit_error("}) {
+        expect(!contains(codegen, call), "function_codegen.cpp",
+               std::string("product entry no longer calls retired/direct path: ") +
+                   call);
     }
     for (const char* definition :
          {"bool validate_call_plans(", "bool validate_frame_plan(",
@@ -218,22 +295,37 @@ void test_shared_validator() {
         expect(!contains(codegen, definition), "function_codegen.cpp",
                std::string("no duplicate validator definition: ") + definition);
     }
-    expect(contains(codegen, "CfgEmitter"), "function_codegen.cpp",
-           "product still uses the single old CfgEmitter");
-    expect(contains(codegen, "emitter.emit(out, &emit_error)"),
-           "function_codegen.cpp",
-           "old per-instruction emit call is unchanged in this half");
-    // M1b-1c: the entry checks are the shared neutral generation_entry unit;
-    // the product still does not call the candidate body.
     expect(contains(codegen, "check_generation_entry("),
            "function_codegen.cpp",
-           "old generate_function uses the shared entry checks");
+           "product entry uses the shared entry checks");
     expect(contains(codegen, "merge_generation_validation("),
            "function_codegen.cpp",
-           "old generate_function uses the shared validation merge");
-    expect(!contains(codegen, "lower_via_action"),
+           "product entry uses the shared validation merge");
+    expect(!contains(codegen, "action_generate_candidate"),
            "function_codegen.cpp",
-           "product generate_function does not call the candidate body");
+           "candidate driver is deleted");
+    const std::vector<std::string> pass_order = {
+        "P1MachineToActionPass", "P4CallResolutionPass", "P3PlanBindingPass",
+        "P5EffectValidationPass", "A1ActionAnalysesPass",
+        "P6HelperSelectionPass", "P7CppLoweringPass"};
+    std::size_t previous = 0;
+    bool saw_all = true;
+    for (const std::string& pass : pass_order) {
+        const std::size_t position = codegen.find(pass);
+        if (position == std::string::npos || position < previous) {
+            saw_all = false;
+        } else {
+            previous = position;
+        }
+    }
+    expect(saw_all, "function_codegen.cpp",
+           "product entry adds P1->P4->P3->P5->A1->P6->P7 in order");
+    expect(count_occurrences(codegen, "PassManager manager(") == 1,
+           "function_codegen.cpp", "one per-call PassManager");
+    expect(count_occurrences(codegen, "write_function(") == 1,
+           "function_codegen.cpp", "one out::writer call");
+    expect(count_occurrences(codegen, "bool generate_function(") == 1,
+           "function_codegen.cpp", "one generate_function definition");
     std::string entry_header;
     std::string entry_source;
     expect_file_readable("src/codegen/generation_entry.h", &entry_header);
@@ -253,20 +345,6 @@ void test_shared_validator() {
         expect(!contains(entry_header, token) && !contains(entry_source, token),
                "generation_entry",
                std::string("shared entry unit forbidden token: ") + token);
-    }
-    for (const char* pass_token :
-         {"P4CallResolutionPass", "P3PlanBindingPass",
-          "P5EffectValidationPass", "P6HelperSelectionPass",
-          "P7CppLoweringPass", "ActionLowerer",
-          "action_lowering_inputs.h", "action_call_resolution.h",
-          "action_plan_binding.h", "action_effect_validation.h",
-          "action_helper_selection.h", "action_cpp_lowering.h",
-          "action_lowering_binding.h", "ActionLoweringPlan",
-          "ActionLoweringFlags", "p6_helper_selection_manifest",
-          "p7_cpp_lowering_manifest"}) {
-        expect(!contains(codegen, pass_token), "function_codegen.cpp",
-               std::string("product does not reference M1b pass: ") +
-                   pass_token);
     }
 }
 
@@ -531,6 +609,8 @@ void test_candidate_pass_sources() {
         "std::vector<EmitterSupportFailure> "
         "collect_emitter_support_failures(",
         "PassManager::run(",
+        "bool generate_function(",
+        "bool write_function(",
     };
     std::vector<std::size_t> counts(unique_definitions.size(), 0);
     for (const std::string& path : codegen_sources) {
@@ -842,76 +922,112 @@ void test_p7_lowering_sources() {
     }
 }
 
-void test_candidate_driver_source() {
+void test_product_driver_source() {
     std::string header;
     std::string source;
-    expect_file_readable("src/codegen/action_generate_candidate.h", &header);
-    expect_file_readable("src/codegen/action_generate_candidate.cpp", &source);
-    expect(contains(header, "lower_via_action("), "action_generate_candidate.h",
-           "candidate body declaration");
-    expect(contains(source, "bool lower_via_action("),
-           "action_generate_candidate.cpp", "candidate body definition");
-    // The candidate body is one manager running the exact M1b order.
-    const std::vector<std::string> order = {
-        "P1MachineToActionPass", "P4CallResolutionPass", "P3PlanBindingPass",
-        "P5EffectValidationPass", "A1ActionAnalysesPass",
-        "P6HelperSelectionPass", "P7CppLoweringPass"};
-    std::size_t previous = 0;
-    bool saw_all = true;
-    for (const std::string& pass : order) {
-        const std::size_t position = source.find(pass);
-        if (position == std::string::npos || position < previous) {
-            saw_all = false;
-        } else {
-            previous = position;
-        }
+    expect(read_text("src/codegen/function_codegen.h", &header),
+           "function_codegen.h", "readable product entry header");
+    expect_file_readable("src/codegen/function_codegen.cpp", &source);
+    expect(contains(header, "struct GenerateInputs"), "function_codegen.h",
+           "public GenerateInputs contract is kept");
+    expect(contains(header, "bool generate_function(const abi::FunctionEntry"),
+           "function_codegen.h", "public generate_function signature is kept");
+    expect(contains(source, "bool generate_function("),
+           "function_codegen.cpp", "product generate_function definition");
+    // M1b-2 deleted the test-only candidate and the old per-instruction
+    // emitter; no source may retain them.
+    expect(!contains(source, "ActionLowerer"), "function_codegen.cpp",
+           "product entry does not bypass the P7 pass");
+    expect(!contains(source, "action_generate_candidate"),
+           "function_codegen.cpp", "candidate driver is deleted");
+    for (const char* retired :
+         {"src/codegen/action_generate_candidate.h",
+          "src/codegen/action_generate_candidate.cpp",
+          "src/codegen/cfg_emitter.h", "src/codegen/cfg_emitter.cpp"}) {
+        std::ifstream file(source_path(retired), std::ios::binary);
+        expect(!static_cast<bool>(file), retired,
+               "retired source/header is deleted");
     }
-    expect(saw_all, "action_generate_candidate.cpp",
-           "single manager adds P1->P4->P3->P5->A1->P6->P7 in order");
-    expect(count_occurrences(source, "PassManager manager(") == 1,
-           "action_generate_candidate.cpp", "one PassManager in candidate body");
-    expect(count_occurrences(source, "write_function(") == 1,
-           "action_generate_candidate.cpp", "one out::writer call");
-    expect(!contains(source, "bool generate_function("),
-           "action_generate_candidate.cpp",
-           "no second generate_function definition");
-    expect(!contains(source, "CfgEmitter") &&
-               !contains(source, "emit_insn(") &&
-               !contains(source, "analyze_cfg_flags"),
-           "action_generate_candidate.cpp",
-           "candidate body uses no old emitter/flags recomputation");
-    for (const char* token :
-         {"out::FunctionBuilder", "thread_local", "static std::map",
-          "static std::vector", "static std::unordered_map", ".raw"}) {
-        expect(!contains(source, token), "action_generate_candidate.cpp",
-               std::string("candidate body forbidden token: ") + token);
-    }
-    // Unique candidate definition across src/codegen.
+    // Repo-wide uniqueness/absence scan over src/codegen sources + headers.
     {
         namespace fs = std::filesystem;
-        std::vector<std::string> codegen_sources;
+        std::vector<std::string> codegen_files;
         std::error_code ec;
         for (const fs::directory_entry& entry :
              fs::directory_iterator(source_path("src/codegen"), ec)) {
             if (!ec && entry.is_regular_file() &&
-                entry.path().extension() == ".cpp") {
-                codegen_sources.push_back(entry.path().string());
+                (entry.path().extension() == ".cpp" ||
+                 entry.path().extension() == ".h")) {
+                codegen_files.push_back(entry.path().string());
             }
         }
-        std::size_t counts = 0;
-        for (const std::string& path : codegen_sources) {
+        std::sort(codegen_files.begin(), codegen_files.end());
+        expect(!codegen_files.empty(), "src/codegen",
+               "enumerated codegen sources for absence scan");
+        std::size_t generate_defs = 0;
+        std::size_t flags_plan_defs = 0;
+        std::size_t flags_plan_calls = 0;
+        std::size_t old_emitter_symbols = 0;
+        std::size_t lower_via_action_symbols = 0;
+        for (const std::string& path : codegen_files) {
             std::ifstream file(path, std::ios::binary);
             if (!file) {
                 continue;
             }
             std::ostringstream stream;
             stream << file.rdbuf();
-            counts += count_occurrences(
-                strip_comments_and_strings(stream.str()),
-                "bool lower_via_action(");
+            const std::string code =
+                strip_comments_and_strings(stream.str());
+            const bool is_cpp =
+                path.size() >= 4 &&
+                path.compare(path.size() - 4, 4, ".cpp") == 0;
+            if (is_cpp) {
+                generate_defs +=
+                    count_occurrences(code, "bool generate_function(");
+                flags_plan_defs +=
+                    count_occurrences(code, "CfgFlagsPlan analyze_cfg_flags(");
+                flags_plan_calls +=
+                    count_occurrences(code, "analyze_cfg_flags(");
+            }
+            for (const char* token :
+                 {"CfgEmitter", "CfgEmitError", "CfgEmitterConfig",
+                  "CfgLocalSlot"}) {
+                old_emitter_symbols += count_occurrences(code, token);
+            }
+            lower_via_action_symbols +=
+                count_occurrences(code, "lower_via_action");
+            expect(!contains(code, "cfg_emitter.h"), path,
+                   "no retired cfg_emitter.h include/reference");
+            expect(!has_node_id_minus_one(code), path,
+                   "no NodeId.value - 1 indexing");
+            expect(!has_node_id_direct_subscript(code), path,
+                   "no NodeId direct nodes[...] subscript");
+            if (path.find("m1a_observer.") == std::string::npos) {
+                expect(!contains(code, "m1a_observer.h"), path,
+                       "no gen/product source includes the test-only observer");
+            }
         }
-        expect(counts == 1, "src/codegen",
-               "unique lower_via_action definition");
+        expect(generate_defs == 1, "src/codegen",
+               "unique generate_function definition");
+        expect(flags_plan_defs == 1, "src/codegen",
+               "unique CfgFlagsPlan/analyze_cfg_flags definition");
+        // definition + one call from action_lowering_flags.cpp only
+        expect(flags_plan_calls == 2, "src/codegen",
+               "single flags plan call site (A1 flags view)");
+        expect(old_emitter_symbols == 0, "src/codegen",
+               "retired CfgEmitter symbols are absent (comments stripped)");
+        expect(lower_via_action_symbols == 0, "src/codegen",
+               "retired lower_via_action candidate is absent");
+        expect(count_occurrences(source, "PassManager manager(") == 1 &&
+                   count_occurrences(source, "write_function(") == 1,
+               "function_codegen.cpp",
+               "one per-call manager and one out::writer call");
+        for (const char* token :
+             {"thread_local", "static std::map", "static std::vector",
+              "static std::unordered_map", ".raw"}) {
+            expect(!contains(source, token), "function_codegen.cpp",
+                   std::string("product entry forbidden token: ") + token);
+        }
     }
 }
 
@@ -934,10 +1050,15 @@ void test_binding_tu_out_model_guard() {
         "src/codegen/action_lowering_binding.cpp",
         "src/codegen/action_cpp_lowering.cpp",
         "src/codegen/action_lowering.cpp",
-        "src/codegen/action_generate_candidate.cpp",
+        "src/codegen/function_codegen.cpp",
+        "tests/action_pipeline_harness.h",
         "tests/m1b_lowering_probe.cpp",
         "tests/m1b_plan_call_probe.cpp",
-        "tests/m1b_equivalence_probe.cpp",
+        "tests/m1b_regression_probe.cpp",
+        "tests/cfg_emitter_characterization_probe.cpp",
+        "tests/cfg_emitter_output_patterns_probe.cpp",
+        "tests/v3_cfg_codegen_probe.cpp",
+        "tests/v3_cfg_sar_probe.cpp",
         "tests/pass_data_probe.cpp",
         "tests/pass_ledger_probe.cpp",
     };
@@ -951,7 +1072,8 @@ void test_binding_tu_out_model_guard() {
         bool has_out_model = false;
         for (const std::string& include : quoted_includes(text)) {
             if (include == "codegen/out_model.h" ||
-                include == "codegen/action_lowering_binding.h") {
+                include == "codegen/action_lowering_binding.h" ||
+                include == "action_pipeline_harness.h") {
                 has_out_model = true;
             }
         }
@@ -967,29 +1089,49 @@ void test_cmake_boundaries() {
     if (!ok) {
         return;
     }
-    const std::string pass_block =
-        block_after(cmake, "add_library(age_engine_pass STATIC");
-    const std::string gen_block =
-        block_after(cmake, "add_library(age_engine_gen STATIC");
-    const std::string build_block =
-        block_after(cmake, "add_library(age_engine_build STATIC");
-    const std::string product_block =
-        block_after(cmake, "add_executable(age-engine");
-    const std::vector<std::string> pass_sources = {
-        "action_lowering_inputs.cpp", "action_call_resolution.cpp",
-        "action_plan_binding.cpp", "action_effect_validation.cpp",
-        "action_helper_selection.cpp", "action_lowering.cpp",
-        "action_lowering_binding.cpp", "action_cpp_lowering.cpp",
-        "action_generate_candidate.cpp",
+    const std::string pass_block = strip_cmake_comments(
+        block_after(cmake, "add_library(age_engine_pass STATIC"));
+    const std::string gen_block = strip_cmake_comments(
+        block_after(cmake, "add_library(age_engine_gen STATIC"));
+    const std::string build_block = strip_cmake_comments(
+        block_after(cmake, "add_library(age_engine_build STATIC"));
+    const std::string product_block = strip_cmake_comments(
+        block_after(cmake, "add_executable(age-engine"));
+    const std::vector<std::string> pipeline_sources = {
+        "flags_plan.cpp",       "action_ir.cpp",
+        "action_extract.cpp",   "action_analysis.cpp",
+        "action_lowering_flags.cpp", "action_lowering_inputs.cpp",
+        "action_call_resolution.cpp", "action_plan_binding.cpp",
+        "action_effect_validation.cpp", "action_helper_selection.cpp",
+        "action_lowering.cpp",  "action_lowering_binding.cpp",
+        "action_cpp_lowering.cpp", "analysis_store.cpp",
+        "module_data_ir.cpp",   "barrier_ledger.cpp",
+        "helper_catalog.cpp",   "pass_pipeline.cpp",
     };
-    for (const std::string& source : pass_sources) {
-        expect(pass_block.find(source) != std::string::npos,
-               "CMakeLists.txt", "age_engine_pass source " + source);
-        expect(gen_block.find(source) == std::string::npos,
+    for (const std::string& source : pipeline_sources) {
+        expect(gen_block.find(source) != std::string::npos,
+               "CMakeLists.txt", "age_engine_gen source " + source);
+        expect(pass_block.find(source) == std::string::npos,
                "CMakeLists.txt",
-               "age_engine_gen must not include pass source " + source);
+               "age_engine_pass must not duplicate pipeline source " + source);
+        expect(build_block.find(source) == std::string::npos,
+               "CMakeLists.txt",
+               "age_engine_build must not reference pipeline source " + source);
+        expect(product_block.find(source) == std::string::npos,
+               "CMakeLists.txt",
+               "product target must not reference pipeline source " + source);
     }
-    // M1b-1c shared entry unit is a gen source (product + candidate use it).
+    // age_engine_pass keeps only the test-only observer and links gen.
+    expect(pass_block.find("m1a_observer.cpp") != std::string::npos,
+           "CMakeLists.txt", "age_engine_pass keeps m1a_observer.cpp");
+    expect(gen_block.find("m1a_observer.cpp") == std::string::npos,
+           "CMakeLists.txt",
+           "age_engine_gen does not contain the test-only observer");
+    expect(pass_block.find("age_engine_gen") != std::string::npos,
+           "CMakeLists.txt", "age_engine_pass links/depends on age_engine_gen");
+    expect(gen_block.find("age_engine_pass") == std::string::npos,
+           "CMakeLists.txt", "age_engine_gen must not depend on age_engine_pass");
+    // M1b-1c shared entry unit is a gen source (product + pipeline use it).
     expect(gen_block.find("generation_entry.cpp") != std::string::npos,
            "CMakeLists.txt",
            "age_engine_gen includes the shared generation_entry source");
@@ -1000,10 +1142,17 @@ void test_cmake_boundaries() {
            "CMakeLists.txt", "age_engine_build must not link age_engine_pass");
     expect(product_block.find("age_engine_pass") == std::string::npos,
            "CMakeLists.txt", "age-engine must not link age_engine_pass");
+    for (const char* retired :
+         {"cfg_emitter.cpp", "action_generate_candidate.cpp"}) {
+        expect(gen_block.find(retired) == std::string::npos &&
+                   pass_block.find(retired) == std::string::npos,
+               "CMakeLists.txt",
+               std::string("retired source is not compiled: ") + retired);
+    }
     for (const char* test_name :
          {"age-engine-03-m1b-plan-call", "age-engine-03-m1b-static",
           "age-engine-03-m1b-lowering",
-          "age-engine-03-m1b-equivalence"}) {
+          "age-engine-03-m1b-regression"}) {
         const std::size_t position =
             cmake.find(std::string("add_test(NAME ") + test_name);
         expect(position != std::string::npos, "CMakeLists.txt",
@@ -1015,8 +1164,8 @@ void test_cmake_boundaries() {
                "CMakeLists.txt",
                std::string("pure test before asset gate: ") + test_name);
     }
-    // New P6 probe target links only the pass library and is not referenced by
-    // the product/build libraries.
+    // P6/P7 probe targets link the test-only pass library (which depends on
+    // gen); the current-output regression probe links gen directly.
     const std::string lowering_block =
         block_after(cmake, "add_executable(age_engine_03_m1b_lowering_probe");
     expect(!lowering_block.empty(), "CMakeLists.txt",
@@ -1027,38 +1176,19 @@ void test_cmake_boundaries() {
     expect(lowering_block.find("age_engine_build") == std::string::npos,
            "CMakeLists.txt",
            "m1b-lowering probe must not link age_engine_build");
-    expect(product_block.find("action_helper_selection") == std::string::npos,
+    const std::string regression_block =
+        block_after(cmake, "add_executable(age_engine_03_m1b_regression_probe");
+    expect(!regression_block.empty(), "CMakeLists.txt",
+           "age_engine_03_m1b_regression_probe target exists");
+    expect(regression_block.find("age_engine_gen") != std::string::npos,
            "CMakeLists.txt",
-           "product target must not reference the P6 source");
-    expect(product_block.find("action_generate_candidate") ==
-               std::string::npos,
+           "m1b-regression probe links the gen action pipeline");
+    expect(regression_block.find("age_engine_pass") == std::string::npos,
            "CMakeLists.txt",
-           "product target must not reference the M1b-1c candidate source");
-    // The temporary equivalence gate links only the pass library.
-    const std::string equivalence_block =
-        block_after(cmake, "add_executable(age_engine_03_m1b_equivalence_probe");
-    expect(!equivalence_block.empty(), "CMakeLists.txt",
-           "age_engine_03_m1b_equivalence_probe target exists");
-    expect(equivalence_block.find("age_engine_pass") != std::string::npos,
+           "m1b-regression probe needs no pass-only observer");
+    expect(regression_block.find("age_engine_build") == std::string::npos,
            "CMakeLists.txt",
-           "m1b-equivalence probe links the pass library");
-    expect(equivalence_block.find("age_engine_build") == std::string::npos,
-           "CMakeLists.txt",
-           "m1b-equivalence probe must not link age_engine_build");
-    for (const char* p7_source :
-         {"action_lowering.cpp", "action_lowering_binding.cpp",
-          "action_cpp_lowering.cpp"}) {
-        const std::string source = p7_source;
-        expect(product_block.find(source) == std::string::npos,
-               "CMakeLists.txt",
-               "product target must not reference P7 source " + source);
-        expect(build_block.find(source) == std::string::npos,
-               "CMakeLists.txt",
-               "age_engine_build must not reference P7 source " + source);
-        expect(gen_block.find(source) == std::string::npos,
-               "CMakeLists.txt",
-               "age_engine_gen must not reference P7 source " + source);
-    }
+           "m1b-regression probe must not link age_engine_build");
 }
 
 }  // namespace
@@ -1067,7 +1197,7 @@ int main() {
     test_shared_validator();
     test_candidate_pass_sources();
     test_p7_lowering_sources();
-    test_candidate_driver_source();
+    test_product_driver_source();
     test_binding_tu_out_model_guard();
     test_cmake_boundaries();
     if (g_failures != 0) {

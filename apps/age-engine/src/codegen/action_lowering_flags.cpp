@@ -1,15 +1,15 @@
-// Module 03 M1a corrective slice: the ONLY test-only bridge TU allowed to
-// include cfg_emitter.h. Only links into age_engine_pass (never age_engine_gen
-// or the product). It calls the single existing analyze_cfg_flags and projects
-// its plan by F1 instruction EA; it does not rewrite flags rules, does not call
-// CfgEmitter/emit/product code and does not read raw bytes.
+// Module 03 M1a corrective slice / M1b-2: the single F1 flags-lowering view.
+// It calls the single neutral analyze_cfg_flags (flags_plan.h) and projects its
+// plan by F1 instruction EA; it does not rewrite flags rules and does not read
+// raw bytes. Product generation source (age_engine_gen).
 #include "codegen/action_lowering_flags.h"
 
+#include <cstddef>
 #include <set>
 #include <string>
 #include <utility>
 
-#include "codegen/cfg_emitter.h"
+#include "codegen/flags_plan.h"
 #include "codegen/validator.h"
 
 namespace age::engine::codegen {
@@ -23,7 +23,7 @@ bool fail_with(std::string* error, const char* message) {
     return false;
 }
 
-// The legacy view is defined as the old emitter's materializable mask.
+// The legacy view is defined as the neutral flags plan's materializable mask.
 static_assert(kLegacyFlagsLoweringMask == kCfgMaterializableFlags,
               "ActionLoweringFlags mask must equal kCfgMaterializableFlags");
 
@@ -68,7 +68,7 @@ bool build_action_lowering_flags(const FunctionAnalysis& machine,
     }
     const CfgFlagsPlan plan = analyze_cfg_flags(cfg);
     if (plan.live_after.size() != cfg.insns.size()) {
-        return fail_with(error, "old flags plan size differs from cfg.insns");
+        return fail_with(error, "flags plan size differs from cfg.insns");
     }
     ActionLoweringFlags view;
     view.function_ea = machine.function_ea;

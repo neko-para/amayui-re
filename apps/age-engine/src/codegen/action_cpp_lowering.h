@@ -7,7 +7,7 @@
 // appears in the expected {Machine,Policy}/{Action,Machine,HelperCatalog,Policy}
 // stamps built from view.versions() metadata), never reads plan/validation
 // content, never calls view.helpers() to re-select helpers and never calls the
-// old CfgEmitter/writer. The product still uses the old CfgEmitter.
+// old per-instruction path are retired; M1b-2 makes this the product lowerer.
 #pragma once
 
 #include "codegen/action_lowering.h"

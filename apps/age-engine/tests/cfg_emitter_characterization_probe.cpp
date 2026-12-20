@@ -27,6 +27,7 @@
 //   - failure diagnostics and failure atomicity for the direct-call generation
 //     entry (unresolved target and cleanup mismatch) and for CfgEmitter::emit
 //     itself.
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstdio>
@@ -41,13 +42,21 @@
 #include "abi/abi_lowering.h"
 #include "abi/abi_model.h"
 #include "abi/function_table.h"
+#include "action_pipeline_harness.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/module.h"
 #include "codegen/abi_facts.h"
+#include "codegen/action_analysis.h"
+#include "codegen/action_call_resolution.h"
+#include "codegen/action_extract.h"
+#include "codegen/action_lowering.h"
+#include "codegen/action_lowering_flags.h"
+#include "codegen/action_lowering_inputs.h"
+#include "codegen/action_plan_binding.h"
 #include "codegen/analysis_projection.h"
-#include "codegen/cfg_emitter.h"
 #include "codegen/emit_util.h"
 #include "codegen/ir.h"
+#include "codegen/pass_pipeline.h"
 #include "codegen/validator.h"
 #include "unified_generator_fixture.h"
 
@@ -76,14 +85,22 @@ using age::engine::abi::Reg;
 using age::engine::abi::RegSet;
 using age::engine::abi::RetKind;
 using age::engine::codegen::AbiFacts;
-using age::engine::codegen::CfgEmitter;
-using age::engine::codegen::CfgEmitterConfig;
-using age::engine::codegen::CfgEmitError;
-using age::engine::codegen::CfgEmitErrorKind;
-using age::engine::codegen::CfgFlagsPlan;
+using age::engine::codegen::ActionLowerer;
+using age::engine::codegen::ActionLoweringFlags;
+using age::engine::codegen::ActionLoweringPlan;
 using age::engine::codegen::FunctionAnalysis;
-using age::engine::codegen::Gpr32;
+using age::engine::codegen::FunctionLoweringBinding;
 using age::engine::codegen::LeafCodegenResult;
+using age::engine::codegen::LoweringDecision;
+using age::engine::codegen::LoweringError;
+using age::engine::codegen::LoweringErrorKind;
+using age::engine::codegen::LoweringKind;
+using age::engine::codegen::PassDiagnostic;
+using age::engine::codegen::PassManager;
+using age::engine::codegen::PassManagerResult;
+using age::engine::codegen::PlanBundle;
+using age::engine::codegen::kM1bTerminalSetVersion;
+using age::engine::codegen::make_m1b_terminal_set;
 using age::engine::codegen::out::CommentLine;
 using age::engine::codegen::unified_test::generate_unified_function;
 
@@ -128,7 +145,7 @@ struct ExpectedDiagnostic {
 };
 
 struct ExpectedEmitError {
-    CfgEmitErrorKind kind = CfgEmitErrorKind::kNone;
+    LoweringErrorKind kind = LoweringErrorKind::kNone;
     guest_ea insn_ea = 0;
     std::optional<std::string> mnemonic;
     u32 stack_disp = 0;
@@ -145,7 +162,9 @@ struct GenerationOutcome {
 struct EmitterFailureOutcome {
     bool ok = true;
     LeafCodegenResult result;
-    CfgEmitError error;
+    LoweringError error;
+    bool lowerer_raw_mnemonic_present = false;
+    PassDiagnostic diagnostic;
 };
 
 void expect_text(const char* label, const std::string& actual,
@@ -259,7 +278,7 @@ void expect_diagnostic(const Diagnostic& actual,
                 actual.report_anchor, expected.report_anchor);
 }
 
-void expect_emit_error(const CfgEmitError& actual,
+void expect_emit_error(const LoweringError& actual,
                        const ExpectedEmitError& expected, const char* label) {
     ++g_checks;
     if (actual.kind != expected.kind) {
@@ -630,12 +649,7 @@ GenerationOutcome run_branch_v3_cf_only() {
     AbiLoweringError lowering_error;
     CHECK(age::engine::abi::lower_guest_abi(abi, contract, &signature,
                                             &lowering_error));
-    const CfgFlagsPlan flag_plan =
-        age::engine::codegen::analyze_cfg_flags(analysis.cfg);
-    CfgEmitterConfig config;
-    config.symbol = "age::engine::generated::lift_fn_1_00402000";
-    config.function_name = "lift_fn_1_00402000";
-    config.header_comments = {
+    const std::vector<CommentLine> comments = {
         CommentLine{"guest fn 0x00402000 (probe-only V3 CFG leaf; host params "
                     "from stack args; guest memory reads via "
                     "age::engine::mem::rd32/rd8; no guest stack)"},
@@ -645,41 +659,17 @@ GenerationOutcome run_branch_v3_cf_only() {
                     "save/restore without a guest stack. Both ret sites return "
                     "r_eax."},
     };
-    config.local_registers = {
-        static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),
-        static_cast<u8>(Gpr32::Edx), static_cast<u8>(Gpr32::Ebx),
-        static_cast<u8>(Gpr32::Esi), static_cast<u8>(Gpr32::Edi),
-    };
-    for (const auto& saved : facts.saved_restored) {
-        switch (saved.reg) {
-            case Reg::EBX:
-                config.saved_slot_registers.push_back(
-                    static_cast<u8>(Gpr32::Ebx));
-                break;
-            case Reg::ESI:
-                config.saved_slot_registers.push_back(
-                    static_cast<u8>(Gpr32::Esi));
-                break;
-            case Reg::EDI:
-                config.saved_slot_registers.push_back(
-                    static_cast<u8>(Gpr32::Edi));
-                break;
-            default:
-                break;
-        }
-    }
-    for (const auto& local : analysis.facts.local_slots) {
-        age::engine::codegen::CfgLocalSlot slot;
-        slot.ebp_disp = local.ebp_disp;
-        slot.width_bits = local.width_bits;
-        config.local_slots.push_back(slot);
-    }
-    CfgEmitter emitter(abi, signature, analysis.cfg, flag_plan,
-                       std::move(config));
+    FunctionLoweringBinding binding;
+    std::string binding_error;
+    CHECK(age::engine::codegen::test_harness::build_direct_binding(
+        analysis, abi, signature,
+        "age::engine::generated::lift_fn_1_00402000", "lift_fn_1_00402000",
+        comments, &binding, &binding_error));
     GenerationOutcome outcome;
     outcome.diagnostic = make_sentinel_diagnostic();
-    CfgEmitError emit_error;
-    outcome.ok = emitter.emit(&outcome.result, &emit_error);
+    std::vector<PassDiagnostic> diagnostics;
+    outcome.ok = age::engine::codegen::test_harness::run_direct_pipeline(
+        analysis, binding, PlanBundle{}, &outcome.result, &diagnostics);
     return outcome;
 }
 
@@ -748,7 +738,10 @@ GenerationOutcome run_failure_direct_call_cleanup() {
     return outcome;
 }
 
-// --- Failure fixture: CfgEmitter ret-imm mismatch leaves *out untouched. ----
+// --- Failure fixture: ret-imm mismatch leaves *out untouched. --------------
+// Migrated per the M8 audit: P1 -> P4 -> P3 -> A1 -> P6 -> P7 runs the product
+// passes (skipping the entry checks and P5 the direct fixture bypassed), and
+// the single ActionLowerer's structured error is checked separately.
 EmitterFailureOutcome run_failure_cfg_emitter_ret_imm() {
     const Bytes code = {0x55u, 0x8Bu, 0xECu, 0x5Du, 0xC3u};
     FunctionAnalysis analysis;
@@ -763,31 +756,80 @@ EmitterFailureOutcome run_failure_cfg_emitter_ret_imm() {
     AbiLoweringError lowering_error;
     CHECK(age::engine::abi::lower_guest_abi(abi, contract, &signature,
                                             &lowering_error));
-    const CfgFlagsPlan flag_plan = age::engine::codegen::analyze_cfg_flags(
-        analysis.cfg);
-    CfgEmitterConfig config;
-    config.symbol = "age::engine::generated::lift_fn_1_70004000";
-    config.function_name = "lift_fn_1_70004000";
-    config.header_comments = {
+    const std::vector<CommentLine> comments = {
         CommentLine{"guest fn 0x70004000 (characterization direct CfgEmitter "
                     "failure fixture)"},
     };
-    config.local_registers = {
-        static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),
-        static_cast<u8>(Gpr32::Edx), static_cast<u8>(Gpr32::Ebx),
-        static_cast<u8>(Gpr32::Esi), static_cast<u8>(Gpr32::Edi),
-    };
-    CfgEmitter emitter(abi, signature, analysis.cfg, flag_plan,
-                       std::move(config));
+    FunctionLoweringBinding binding;
+    std::string binding_error;
+    CHECK(age::engine::codegen::test_harness::build_direct_binding(
+        analysis, abi, signature,
+        "age::engine::generated::lift_fn_1_70004000", "lift_fn_1_70004000",
+        comments, &binding, &binding_error));
     EmitterFailureOutcome outcome;
     outcome.result = make_sentinel_result();
-    outcome.error.kind = CfgEmitErrorKind::kNone;
-    outcome.error.insn_ea = 0xDEADBEEFu;
-    outcome.error.mnemonic = "SENTINEL_MNEMONIC";
-    outcome.error.stack_disp = 0xAAAAAAAAu;
-    outcome.error.ret_imm = 0xBBBBBBBBu;
-    outcome.error.abi_ret_imm = 0xCCCCCCCCu;
-    outcome.ok = emitter.emit(&outcome.result, &outcome.error);
+    std::vector<PassDiagnostic> diagnostics;
+    outcome.ok = age::engine::codegen::test_harness::run_direct_pipeline(
+        analysis, binding, PlanBundle{}, &outcome.result, &diagnostics);
+    if (!diagnostics.empty()) {
+        outcome.diagnostic = diagnostics.front();
+        // Driver behaviour: fill the old mnemonic from analysis.insns by EA.
+        if (!outcome.diagnostic.mnemonic.has_value() &&
+            outcome.diagnostic.insn_ea.has_value()) {
+            for (const auto& validated : analysis.insns) {
+                if (validated.insn.ea == *outcome.diagnostic.insn_ea &&
+                    !validated.insn.mnemonic.empty()) {
+                    outcome.diagnostic.mnemonic = validated.insn.mnemonic;
+                    break;
+                }
+            }
+        }
+    }
+    // Structured lowerer error fields from the single ActionLowerer.
+    const PassManagerResult dry = age::engine::codegen::test_harness::
+        run_direct_prefix(analysis, binding, PlanBundle{});
+    CHECK(dry.ok);
+    CHECK(dry.action != nullptr);
+    if (dry.action != nullptr) {
+        ActionLoweringFlags flags;
+        std::string flags_error;
+        CHECK(age::engine::codegen::build_action_lowering_flags(
+            analysis, &flags, &flags_error));
+        ActionLoweringPlan plan;
+        plan.action_revision = dry.action->revision;
+        plan.terminal_set_version = kM1bTerminalSetVersion;
+        plan.helper_catalog_version = 1;
+        for (const age::engine::codegen::action::ActionNode& node :
+             dry.action->nodes) {
+            LoweringDecision decision;
+            decision.node = node.id;
+            decision.kind = LoweringKind::Direct;
+            plan.decisions.push_back(decision);
+        }
+        std::sort(plan.decisions.begin(), plan.decisions.end(),
+                  [](const LoweringDecision& a, const LoweringDecision& b) {
+                      return a.node < b.node;
+                  });
+        age::engine::codegen::out::Function function;
+        ActionLowerer lowerer;
+        CHECK(!lowerer.lower(*dry.action, flags, plan, binding,
+                             make_m1b_terminal_set(), &function,
+                             &outcome.error));
+        outcome.lowerer_raw_mnemonic_present =
+            outcome.error.mnemonic.has_value();
+        // Driver/diagnostic path fills the mnemonic from analysis.insns; the
+        // pure lowerer itself never reads Machine (P7 contract).
+        if (!outcome.error.mnemonic.has_value() &&
+            outcome.error.insn_ea != 0) {
+            for (const auto& validated : analysis.insns) {
+                if (validated.insn.ea == outcome.error.insn_ea &&
+                    !validated.insn.mnemonic.empty()) {
+                    outcome.error.mnemonic = validated.insn.mnemonic;
+                    break;
+                }
+            }
+        }
+    }
     return outcome;
 }
 
@@ -973,7 +1015,7 @@ const ExpectedDiagnostic kExpectedDiagDirectCallCleanup = {
     "",
 };
 const ExpectedEmitError kExpectedEmitterErrorRetImm = {
-    CfgEmitErrorKind::kRetImmMismatch,
+    LoweringErrorKind::kRetImmMismatch,
     0x70004004u,
     std::optional<std::string>("ret"),
     0x00000000u,
@@ -1063,6 +1105,16 @@ int main() {
                                "failure_cfg_emitter_ret_imm");
         expect_emit_error(outcome.error, kExpectedEmitterErrorRetImm,
                           "failure_cfg_emitter_ret_imm.error");
+        CHECK(!outcome.lowerer_raw_mnemonic_present);
+        CHECK(outcome.diagnostic.code == "gen.layout_mismatch");
+        CHECK(outcome.diagnostic.form == "function_ret_imm");
+        CHECK(outcome.diagnostic.insn_ea ==
+              std::optional<guest_ea>(0x70004004u));
+        CHECK(outcome.diagnostic.mnemonic ==
+              std::optional<std::string>("ret"));
+        CHECK(outcome.diagnostic.pass ==
+              std::optional<std::string>(
+                  age::engine::codegen::kPassP7CppLowering));
     }
 
     if (g_failures != 0) {

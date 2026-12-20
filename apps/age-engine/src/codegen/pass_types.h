@@ -215,7 +215,8 @@ enum class InputDomainId : u16 {
     None = 0,
     B1_FrontendAnalyzeFailedRoots = 1,
     B2_FunctionMachineInstructions = 2,
-    // M1b additive domains (P4/P3/P6 candidates; P6/P7 passes arrive in 1b).
+    // M1b additive domains (P4/P3/P6; P6/P7 passes are part of the product
+    // action pipeline since M1b-2).
     B4_CallActions = 3,
     B4_PlanBoundActions = 4,
     B5_LowerableActions = 5,

@@ -4,8 +4,8 @@
 // PlanBundle is the driver-built snapshot consumed by P4 (call plans), P3
 // (frame/EH plans) and P5 (call plans for the F2a Reg-argument validation).
 // FunctionValidationInputs is the merged entry+driver validation input for P5;
-// its entry pointer is read only by P5 and never enters P7. This header is
-// test-only pass data and is not included by product files.
+// its entry pointer is read only by P5 and never enters P7. M1b-2 moves this
+// pass data into the product generation library (age_engine_gen).
 #pragma once
 
 #include <memory>

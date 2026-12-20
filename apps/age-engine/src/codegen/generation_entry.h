@@ -1,9 +1,9 @@
 // Module 03 M1b-1c: shared generation-entry checks (design §7.1/§7.2).
 //
 // These are the exact pre-pass checks of the single old generate_function
-// entry, extracted so the M1b-1c test-only lower_via_action candidate body and
-// the current product generate_function (the oracle in M1b-1c) run the same
-// implementation while the product still uses the single old CfgEmitter:
+// entry, extracted so the M1b-1c test-only candidate body and the old product
+// entry ran the same implementation; since M1b-2 they are the pre-pass checks
+// of the single action-pipeline generate_function:
 //   1. out == nullptr -> gen.form_unsupported / function_result;
 //   2. entry ABI identity (abi_id/abi.id) and lowering of the base-first
 //      U32 host signature -> gen.abi_missing / function_abi;
@@ -18,8 +18,8 @@
 // entry.abi-derived generic rules with the driver's extra constraints that the
 // old generate_function applied before validate_generation_inputs. Both are
 // neutral gen sources: no pass/action/out-writer include and no static state.
-// M1b-2 will make lower_via_action the generate_function implementation and
-// delete the old per-instruction path; this file stays the single entry-check
+// M1b-2 made the action pipeline the generate_function implementation and
+// deleted the old per-instruction path; this file stays the single entry-check
 // implementation.
 #pragma once
 

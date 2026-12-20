@@ -27,7 +27,7 @@
 #include "codegen/action_lowering_flags.h"
 #include "codegen/analysis_store.h"
 #include "codegen/barrier_ledger.h"
-#include "codegen/cfg_emitter.h"
+#include "codegen/flags_plan.h"
 #include "codegen/helper_catalog.h"
 #include "codegen/m1a_observer.h"
 #include "codegen/pass_pipeline.h"

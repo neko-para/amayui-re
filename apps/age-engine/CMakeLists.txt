@@ -121,12 +121,14 @@ target_compile_definitions(age_engine_core PRIVATE
     AGE_ENGINE_VERSION="${PROJECT_VERSION}"
 )
 
-# Build-time/generation static library (plan §1.3 B0). Product targets must not
-# link this library; it is for analysis/read-out phases and probes only. The
-# 01 L0a/L0b/L1 loader primitives and the product image-load path now live in
-# age_engine_core (the product still links only age_engine_core); this library
-# consumes them through its PRIVATE link to age_engine_core. Explicit source
-# list, no file(GLOB ...).
+# Build-time/generation static library (plan §1.3 B0). M1b-2 moved the single
+# action pipeline (P1/P4/P3/P5/A1/P6/P7, Action IR, helper catalog, terminal
+# set and the neutral flags plan) into this library. The runtime product target
+# `age-engine` still links only age_engine_core; build-time tools/probes link
+# this library, and the test-only observer lives in age_engine_pass. The 01
+# L0a/L0b/L1 loader primitives and the product image-load path live in
+# age_engine_core; this library consumes them through its PRIVATE link to
+# age_engine_core. Explicit source list, no file(GLOB ...).
 add_library(age_engine_gen STATIC
     src/abi/function_table.cpp
     src/abi/entry_ownership.cpp
@@ -145,7 +147,6 @@ add_library(age_engine_gen STATIC
     src/codegen/decode.cpp
     src/codegen/result.cpp
     src/codegen/operand_shape.cpp
-    src/codegen/cfg_emitter.cpp
     src/codegen/out_writer.cpp
     src/codegen/out_builder.cpp
     src/codegen/call_plan_resolver.cpp
@@ -161,6 +162,28 @@ add_library(age_engine_gen STATIC
     src/codegen/generation_validation.cpp
     src/codegen/function_extent.cpp
     src/threads/frame_plan.cpp
+    # M1b-2: the single action pipeline now lives in the generation library
+    # (gen never depends on age_engine_pass). CfgFlagsPlan/analyze_cfg_flags
+    # moved verbatim to neutral flags_plan.{h,cpp}; the old CfgEmitter and its
+    # header are deleted.
+    src/codegen/flags_plan.cpp
+    src/codegen/action_ir.cpp
+    src/codegen/action_extract.cpp
+    src/codegen/action_analysis.cpp
+    src/codegen/action_lowering_flags.cpp
+    src/codegen/action_lowering_inputs.cpp
+    src/codegen/action_call_resolution.cpp
+    src/codegen/action_plan_binding.cpp
+    src/codegen/action_effect_validation.cpp
+    src/codegen/action_helper_selection.cpp
+    src/codegen/action_lowering.cpp
+    src/codegen/action_lowering_binding.cpp
+    src/codegen/action_cpp_lowering.cpp
+    src/codegen/analysis_store.cpp
+    src/codegen/module_data_ir.cpp
+    src/codegen/barrier_ledger.cpp
+    src/codegen/helper_catalog.cpp
+    src/codegen/pass_pipeline.cpp
 )
 target_include_directories(age_engine_gen PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_gen
@@ -183,40 +206,12 @@ target_link_libraries(age_engine_build
            age_engine_core
 )
 
-# Module 03 M1a pass/action seam (internal, test/coverage-only). M1a-1 added
-# the Action IR and P1 extraction sources; M1a-2 appended the store/pass
-# manager/analysis/ledger/helper-catalog/observer units. M1b-1a (second half)
-# appends the P4/P3/P5 candidate passes and the PlanBundle/view builder; it
-# does not move sources into age_engine_gen (M1b-2). Product targets (age-engine)
-# and age_engine_build must not link this library, and age_engine_gen's source
-# list does not contain any M1a/M1b pass source (the M1b-1a shared validator
-# function_validation.cpp is a product/gen source, not a pass source).
+# Module 03 M1b-2 test-only observer/glue (internal). All product action
+# pipeline units moved into age_engine_gen; this library now contains only the
+# test/coverage-only observer assembly (m1a_observer.cpp). Product targets
+# (age-engine) and age_engine_build must not link this library, and
+# age_engine_gen must not depend on it.
 add_library(age_engine_pass STATIC
-    src/codegen/action_ir.cpp
-    src/codegen/action_extract.cpp
-    src/codegen/action_analysis.cpp
-    # M1a corrective slice: the only test-only bridge TU allowed to include
-    # cfg_emitter.h (calls the single analyze_cfg_flags); pass library only.
-    src/codegen/action_lowering_flags.cpp
-    src/codegen/action_lowering_inputs.cpp
-    src/codegen/action_call_resolution.cpp
-    src/codegen/action_plan_binding.cpp
-    src/codegen/action_effect_validation.cpp
-    # M1b-1b: P6 HelperSelection (support gate/helper matrix/ActionLoweringPlan).
-    src/codegen/action_helper_selection.cpp
-    # M1b-1b: P7 CppLowering + pure ActionLowerer + M12 binding builder
-    # (test-only; the product still uses the single old CfgEmitter).
-    src/codegen/action_lowering.cpp
-    src/codegen/action_lowering_binding.cpp
-    src/codegen/action_cpp_lowering.cpp
-    # M1b-1c: test-only lower_via_action candidate body (future
-    # generate_function body; product still uses the old CfgEmitter).
-    src/codegen/action_generate_candidate.cpp
-    src/codegen/analysis_store.cpp
-    src/codegen/module_data_ir.cpp
-    src/codegen/barrier_ledger.cpp
-    src/codegen/helper_catalog.cpp
-    src/codegen/pass_pipeline.cpp
     src/codegen/m1a_observer.cpp
 )
 target_include_directories(age_engine_pass PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
@@ -1043,15 +1038,16 @@ set_target_properties(age_engine_03_m1b_lowering_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
-# M1b-1c equivalent-output hard gate (temporary; retired/converted in M1b-2):
-# old generate_function/CfgEmitter oracle vs lower_via_action (full
-# P1->P4->P3->P5->A1->P6->P7), multi-fault ordering and direct fixture audit.
-# Synthetic fixtures only; no AGE asset, no product link.
-add_executable(age_engine_03_m1b_equivalence_probe
-    tests/m1b_equivalence_probe.cpp
+# M1b-2 current-output regression (converted from the retired M1b-1c
+# equivalence oracle): generate_function success/failure diagnostics,
+# multi-fault first-failure order, P5 sequence/gate, P7-only gate harness and
+# the P7 error-mapping table. Synthetic fixtures only; no AGE asset. Links
+# age_engine_gen (the product action pipeline library).
+add_executable(age_engine_03_m1b_regression_probe
+    tests/m1b_regression_probe.cpp
 )
-target_link_libraries(age_engine_03_m1b_equivalence_probe PRIVATE age_engine_pass)
-set_target_properties(age_engine_03_m1b_equivalence_probe PROPERTIES
+target_link_libraries(age_engine_03_m1b_regression_probe PRIVATE age_engine_gen)
+set_target_properties(age_engine_03_m1b_regression_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
@@ -1289,9 +1285,9 @@ add_test(NAME age-engine-03-m1b-static COMMAND $<TARGET_FILE:age_engine_03_m1b_s
 # Module 03 M1b-1b P6 HelperSelection candidate probe (unconditional pure tier;
 # synthetic fixtures only, no AGE asset, no product/age_engine_build link).
 add_test(NAME age-engine-03-m1b-lowering COMMAND $<TARGET_FILE:age_engine_03_m1b_lowering_probe>)
-# Module 03 M1b-1c equivalent-output hard gate (temporary; M1b-2 retires or
-# converts it with the old oracle; unconditional pure tier, synthetic only).
-add_test(NAME age-engine-03-m1b-equivalence COMMAND $<TARGET_FILE:age_engine_03_m1b_equivalence_probe>)
+# Module 03 M1b-2 current-output regression (converted from the retired M1b-1c
+# equivalence oracle; unconditional pure tier, synthetic only).
+add_test(NAME age-engine-03-m1b-regression COMMAND $<TARGET_FILE:age_engine_03_m1b_regression_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
 # hand-built manifests (unconditional pure tier).

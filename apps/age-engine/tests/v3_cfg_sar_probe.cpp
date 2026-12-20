@@ -33,10 +33,11 @@
 #include "abi/abi_lowering.h"
 #include "abi/abi_model.h"
 #include "abi/function_table.h"
+#include "action_pipeline_harness.h"
 #include "codegen/analysis_projection.h"
-#include "codegen/cfg_emitter.h"
 #include "codegen/function_identity.h"
 #include "codegen/ir.h"
+#include "codegen/pass_types.h"
 #include "codegen/validator.h"
 #include "v3_cfg_sar_fixture.h"
 
@@ -56,13 +57,10 @@ using age::engine::abi::RangeRole;
 using age::engine::abi::Reg;
 using age::engine::abi::RegSet;
 using age::engine::codegen::AbiFacts;
-using age::engine::codegen::CfgEmitError;
-using age::engine::codegen::CfgEmitter;
-using age::engine::codegen::CfgEmitterConfig;
-using age::engine::codegen::CfgFlagsPlan;
 using age::engine::codegen::FunctionAnalysis;
-using age::engine::codegen::Gpr32;
 using age::engine::codegen::LeafCodegenResult;
+using age::engine::codegen::PassDiagnostic;
+using age::engine::codegen::PlanBundle;
 
 constexpr guest_ea kFixtureEa = 0x70002000u;
 constexpr age::engine::u32 kProbeModuleId = 65535u;
@@ -165,40 +163,17 @@ int main() {
             AbiLoweringError lowering_error;
             CHECK(age::engine::abi::lower_guest_abi(abi, contract, &host,
                                                     &lowering_error));
-            const CfgFlagsPlan flag_plan =
-                age::engine::codegen::analyze_cfg_flags(analysis.cfg);
-            CfgEmitterConfig config;
-            config.symbol =
+            const std::string symbol =
                 age::engine::codegen::generated_function_symbol(*entry);
-            config.function_name = "lift_fn_65535_70002000";
-            config.local_registers = {
-                static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),
-                static_cast<u8>(Gpr32::Edx), static_cast<u8>(Gpr32::Ebx),
-                static_cast<u8>(Gpr32::Esi), static_cast<u8>(Gpr32::Edi),
-            };
-            for (const auto& saved : facts.saved_restored) {
-                switch (saved.reg) {
-                    case Reg::EBX:
-                        config.saved_slot_registers.push_back(
-                            static_cast<u8>(Gpr32::Ebx));
-                        break;
-                    case Reg::ESI:
-                        config.saved_slot_registers.push_back(
-                            static_cast<u8>(Gpr32::Esi));
-                        break;
-                    case Reg::EDI:
-                        config.saved_slot_registers.push_back(
-                            static_cast<u8>(Gpr32::Edi));
-                        break;
-                    default:
-                        break;
-                }
-            }
-            CfgEmitter emitter(abi, host, analysis.cfg, flag_plan,
-                               std::move(config));
+            age::engine::codegen::FunctionLoweringBinding binding;
+            std::string binding_error;
+            CHECK(age::engine::codegen::test_harness::build_direct_binding(
+                analysis, abi, host, symbol, "lift_fn_65535_70002000", {},
+                &binding, &binding_error));
             LeafCodegenResult result;
-            CfgEmitError emit_error;
-            CHECK(emitter.emit(&result, &emit_error));
+            std::vector<PassDiagnostic> diagnostics;
+            CHECK(age::engine::codegen::test_harness::run_direct_pipeline(
+                analysis, binding, PlanBundle{}, &result, &diagnostics));
             CHECK(result.symbol ==
                   "age::engine::generated::lift_fn_65535_70002000");
             CHECK(result.declaration ==

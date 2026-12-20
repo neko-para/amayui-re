@@ -17,9 +17,8 @@
 //     Unsupported, matching the old emitter's return_expression switch) and
 //     abi_ret_imm_bytes from guest_abi.cleanup.ret_imm_bytes (H2).
 //
-// P7 itself never reads GuestAbi and never calls this builder; the product
-// still uses the old CfgEmitter. This file is test-only (age_engine_pass) and
-// is not referenced by any product target.
+// P7 itself never reads GuestAbi and never calls this builder. M1b-2 makes
+// this builder part of the product generation library (age_engine_gen).
 #pragma once
 
 #include <string>

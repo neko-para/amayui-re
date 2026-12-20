@@ -19,9 +19,10 @@
 #include "abi/abi_lowering.h"
 #include "abi/abi_model.h"
 #include "abi/function_table.h"
+#include "action_pipeline_harness.h"
 #include "age/contracts/types.h"
-#include "codegen/cfg_emitter.h"
 #include "codegen/emit_util.h"
+#include "codegen/flags_plan.h"
 #include "codegen/function_codegen.h"
 #include "codegen/result.h"
 #include "codegen/validator.h"
@@ -48,10 +49,10 @@ using age::engine::abi::RangeRole;
 using age::engine::abi::Reg;
 using age::engine::abi::RegSet;
 using age::engine::abi::RetKind;
-using age::engine::codegen::CfgEmitter;
-using age::engine::codegen::CfgEmitterConfig;
-using age::engine::codegen::CfgEmitError;
 using age::engine::codegen::CfgFlagsPlan;
+using age::engine::codegen::FunctionLoweringBinding;
+using age::engine::codegen::PassDiagnostic;
+using age::engine::codegen::PlanBundle;
 using age::engine::codegen::FunctionAnalysis;
 using age::engine::codegen::GenerateInputs;
 using age::engine::codegen::Gpr32;
@@ -156,29 +157,28 @@ EmitOutcome run_emitter(std::span<const u8> code, guest_ea ea,
     }
     const std::string fn_name =
         "lift_fn_1_" + age::engine::codegen::detail::format_ea(ea).substr(2);
-    CfgEmitterConfig config;
-    config.symbol = "age::engine::generated::" + fn_name;
-    config.function_name = fn_name;
-    config.header_comments = {CommentLine{header_body}};
-    config.local_registers = {
-        static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),
-        static_cast<u8>(Gpr32::Edx), static_cast<u8>(Gpr32::Ebx),
-        static_cast<u8>(Gpr32::Esi), static_cast<u8>(Gpr32::Edi),
-    };
-    for (const age::engine::codegen::LocalSlotFact& local :
-         analysis.facts.local_slots) {
-        age::engine::codegen::CfgLocalSlot slot;
-        slot.ebp_disp = local.ebp_disp;
-        slot.width_bits = local.width_bits;
-        config.local_slots.push_back(slot);
+    const std::string symbol = "age::engine::generated::" + fn_name;
+    FunctionLoweringBinding binding;
+    std::string binding_error;
+    if (!age::engine::codegen::test_harness::build_direct_binding(
+            analysis, abi, host, symbol, fn_name, {CommentLine{header_body}},
+            &binding, &binding_error)) {
+        std::fprintf(stderr, "binding builder failed: %s\n",
+                     binding_error.c_str());
+        ++g_failures;
+        return outcome;
     }
-    CfgEmitter emitter(abi, host, analysis.cfg, flag_plan, std::move(config));
-    CfgEmitError error;
-    outcome.ok = emitter.emit(&outcome.result, &error);
+    std::vector<PassDiagnostic> diagnostics;
+    outcome.ok = age::engine::codegen::test_harness::run_direct_pipeline(
+        analysis, binding, PlanBundle{}, &outcome.result, &diagnostics);
     if (!outcome.ok) {
-        std::fprintf(stderr, "CfgEmitter failed at 0x%08x kind=%d\n",
-                     static_cast<unsigned>(error.insn_ea),
-                     static_cast<int>(error.kind));
+        std::fprintf(stderr, "action pipeline failed");
+        for (const PassDiagnostic& diagnostic : diagnostics) {
+            std::fprintf(stderr, " [%s/%s insn=%s]",
+                         diagnostic.code.c_str(), diagnostic.form.c_str(),
+                         diagnostic.insn_ea.has_value() ? "set" : "null");
+        }
+        std::fprintf(stderr, "\n");
         ++g_failures;
     }
     return outcome;
