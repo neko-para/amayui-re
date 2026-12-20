@@ -211,8 +211,13 @@ void mark_written_gpr32(const codegen::DecodedInsn& insn,
             mark(2);
             return;
         case codegen::Op::Div:
+        case codegen::Op::Mul:
             mark(0);
             mark(2);
+            return;
+        case codegen::Op::Stosd:
+            mark(1);
+            mark(7);
             return;
         case codegen::Op::Cdq:
             mark(2);

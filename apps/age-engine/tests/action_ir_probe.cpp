@@ -1950,6 +1950,166 @@ void test_sparse_node_lookup_and_source_uniqueness() {
     CHECK(second.value == same_node_duplicate.nodes[0].id.value);
 }
 
+void test_analyzer_accepted_lowering_gap_forms() {
+    // mul edx / seto cl: the analyzer accepts both; P1 has no typed rule and
+    // must keep them as Opaque{NoExtractionRule} with the new concrete Op
+    // (not Unclassified), or validate_action_program fails action.opaque_shape.
+    {
+        const Bytes code = {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                            0xBA, 0x02, 0x00, 0x00, 0x00, 0xF7, 0xE2, 0x0F,
+                            0x90, 0xC1, 0x5D, 0xC3};
+        const guest_ea base = 0x7000D000u;
+        FunctionAnalysis analysis;
+        if (!analyze_bytes(code, base, &analysis)) {
+            return;
+        }
+        const P1ExtractionResult result = extract_actions_m1a(analysis);
+        CHECK(check_common("mul_setcc_opaque", analysis, result));
+        if (!result.ok) {
+            return;
+        }
+        const ActionProgram& p = result.program;
+        const ActionNode* mul = node_at(p, base + 13u);
+        CHECK(mul != nullptr);
+        if (mul != nullptr) {
+            CHECK(mul->kind == ActionKind::Opaque);
+            const auto& payload = std::get<OpaquePayload>(mul->payload);
+            CHECK(payload.reason == OpaqueReason::NoExtractionRule);
+            CHECK(payload.op == age::engine::codegen::Op::Mul);
+            CHECK(mul->effects.unknown);
+            CHECK(mul->effects.flags_written ==
+                  (age::engine::codegen::kFlagCf |
+                   age::engine::codegen::kFlagOf));
+            CHECK((mul->effects.flags_undefined &
+                   (age::engine::codegen::kFlagZf |
+                    age::engine::codegen::kFlagSf)) ==
+                  (age::engine::codegen::kFlagZf |
+                   age::engine::codegen::kFlagSf));
+            bool saw_eax_write = false;
+            bool saw_edx_write = false;
+            bool saw_eax_read = false;
+            bool saw_edx_read = false;
+            for (const auto& effect : mul->effects.regs) {
+                if (effect.gpr != Gpr32::Eax || effect.width_bits != 32) {
+                    if (effect.gpr == Gpr32::Edx && effect.width_bits == 32) {
+                        saw_edx_write |= effect.write;
+                        saw_edx_read |= effect.read;
+                    }
+                    continue;
+                }
+                saw_eax_write |= effect.write;
+                saw_eax_read |= effect.read;
+            }
+            CHECK(saw_eax_read);
+            CHECK(saw_eax_write);
+            CHECK(saw_edx_read);
+            CHECK(saw_edx_write);
+        }
+        const ActionNode* seto = node_at(p, base + 15u);
+        CHECK(seto != nullptr);
+        if (seto != nullptr) {
+            CHECK(seto->kind == ActionKind::Opaque);
+            const auto& payload = std::get<OpaquePayload>(seto->payload);
+            CHECK(payload.reason == OpaqueReason::NoExtractionRule);
+            CHECK(payload.op == age::engine::codegen::Op::Setcc);
+            CHECK(seto->effects.unknown);
+            CHECK(seto->effects.flags_read == age::engine::codegen::kFlagOf);
+            CHECK(seto->effects.flags_written == 0);
+            bool saw_cl_write = false;
+            for (const auto& effect : seto->effects.regs) {
+                if (effect.gpr == Gpr32::Ecx && effect.width_bits == 8 &&
+                    effect.byte_offset == 0 && !effect.read && effect.write) {
+                    saw_cl_write = true;
+                }
+            }
+            CHECK(saw_cl_write);
+        }
+        ActionProgramValidation validation;
+        CHECK(validate_action_program(p, &validation));
+        CHECK(check_pass_adapter("mul_setcc_opaque", analysis, result));
+    }
+    // neg / shl / rep stosd: same Opaque fallback and effect preservation.
+    {
+        const Bytes code = {0x55, 0x8B, 0xEC, 0xB9, 0x03, 0x00, 0x00, 0x00,
+                            0xB8, 0x01, 0x00, 0x00, 0x00, 0xBA, 0x02, 0x00,
+                            0x00, 0x00, 0xF7, 0xE2, 0x0F, 0x90, 0xC1, 0xF7,
+                            0xD9, 0xC1, 0xE0, 0x10, 0xBF, 0x00, 0x01, 0x00,
+                            0x00, 0xB9, 0x04, 0x00, 0x00, 0x00, 0xF3, 0xAB,
+                            0x5D, 0xC3};
+        const guest_ea base = 0x7000D100u;
+        FunctionAnalysis analysis;
+        if (!analyze_bytes(code, base, &analysis)) {
+            return;
+        }
+        const P1ExtractionResult result = extract_actions_m1a(analysis);
+        CHECK(check_common("neg_shl_stosd_opaque", analysis, result));
+        if (!result.ok) {
+            return;
+        }
+        const ActionProgram& p = result.program;
+        const auto expect_opaque = [&](guest_ea ea,
+                                       age::engine::codegen::Op op) {
+            const ActionNode* node = node_at(p, ea);
+            if (node == nullptr || node->kind != ActionKind::Opaque) {
+                std::fprintf(stderr, "EA 0x%08X: expected Opaque\n",
+                             static_cast<unsigned>(ea));
+                ++g_failures;
+                return static_cast<const ActionNode*>(nullptr);
+            }
+            const auto& payload = std::get<OpaquePayload>(node->payload);
+            CHECK(payload.reason == OpaqueReason::NoExtractionRule);
+            CHECK(payload.op == op);
+            CHECK(node->effects.unknown);
+            return node;
+        };
+        const ActionNode* neg =
+            expect_opaque(base + 23u, age::engine::codegen::Op::Neg);
+        if (neg != nullptr) {
+            CHECK(neg->effects.flags_written ==
+                  (age::engine::codegen::kFlagCf |
+                   age::engine::codegen::kFlagZf |
+                   age::engine::codegen::kFlagSf |
+                   age::engine::codegen::kFlagOf));
+            bool saw_ecx_rw = false;
+            for (const auto& effect : neg->effects.regs) {
+                if (effect.gpr == Gpr32::Ecx && effect.width_bits == 32 &&
+                    effect.read && effect.write) {
+                    saw_ecx_rw = true;
+                }
+            }
+            CHECK(saw_ecx_rw);
+        }
+        const ActionNode* shl =
+            expect_opaque(base + 25u, age::engine::codegen::Op::Shl);
+        if (shl != nullptr) {
+            CHECK(shl->effects.flags_written ==
+                  (age::engine::codegen::kFlagCf |
+                   age::engine::codegen::kFlagZf));
+            CHECK(shl->effects.flags_undefined ==
+                  (age::engine::codegen::kFlagSf |
+                   age::engine::codegen::kFlagOf));
+        }
+        const ActionNode* stosd =
+            expect_opaque(base + 38u, age::engine::codegen::Op::Stosd);
+        if (stosd != nullptr) {
+            CHECK(stosd->effects.flags_read == 0);
+            CHECK(stosd->effects.flags_written == 0);
+            CHECK(stosd->effects.mems.size() == 1);
+            if (stosd->effects.mems.size() == 1) {
+                const auto& mem = stosd->effects.mems[0];
+                CHECK(mem.kind == MemoryKind::General);
+                CHECK(mem.width_bits == 32);
+                CHECK(mem.has_base);
+                CHECK(mem.base == Gpr32::Edi);
+                CHECK(mem.write);
+                CHECK(!mem.read);
+            }
+        }
+        ActionProgramValidation validation;
+        CHECK(validate_action_program(p, &validation));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1974,6 +2134,7 @@ int main() {
     test_failure_atomicity_and_validation();
     test_p1_alignment_negatives();
     test_sparse_node_lookup_and_source_uniqueness();
+    test_analyzer_accepted_lowering_gap_forms();
     if (g_failures != 0) {
         std::fprintf(stderr, "action_ir_probe: %d/%d checks failed\n",
                      g_failures, g_checks);

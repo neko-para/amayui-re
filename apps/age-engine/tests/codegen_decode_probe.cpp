@@ -810,7 +810,7 @@ void test_negative_forms() {
         auto insn = must_decode("0x48 dec eax (no long mode)", {0x48});
         CHECK(insn);
         if (insn) {
-            CHECK(insn->op == Op::Unclassified);
+            CHECK(insn->op == Op::Dec);
             CHECK(insn->mnemonic == "dec");
             CHECK(insn->operand_width_bits == 32);
         }

@@ -699,13 +699,15 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
         insn.operands[1].reg.cls == RegClass::Gpr16 &&
         insn.operands[1].reg.index < 8 &&
         insn.operands[1].width_bits == 16;
-    if (insn.lock || insn.rep != 0 || insn.address_size_override ||
-        insn.has_other_prefix ||
+    // Only REP STOSD accepts a rep prefix; every other rep form stays out.
+    const bool is_stosd_rep = insn.op == Op::Stosd && insn.rep == 0xF3;
+    if (insn.lock || (insn.rep != 0 && !is_stosd_rep) ||
+        insn.address_size_override || insn.has_other_prefix ||
         (insn.operand_size_override && !is_16bit_test)) {
         return fail_parse(kDiagCodeFormUnsupported,
                           "legacy prefixes other than the fs segment override "
-                          "on fs:[0] moves and the 16-bit register test are "
-                          "outside the unified table");
+                          "on fs:[0] moves, the 16-bit register test, and the "
+                          "rep prefix on stosd are outside the unified table");
     }
     if (insn.seg_override != SegOverride::None &&
         insn.seg_override != SegOverride::Fs) {
@@ -719,6 +721,9 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
             ++expected_prefixes;
         }
         if (insn.operand_size_override) {
+            ++expected_prefixes;
+        }
+        if (is_stosd_rep) {
             ++expected_prefixes;
         }
         if (insn.legacy_prefix_count > expected_prefixes) {
@@ -1387,6 +1392,75 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
             direct();
             break;
         }
+        case Op::Mul: {
+            if (insn.operand_count != 1) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "mul requires exactly one operand");
+            }
+            u8 src = 0;
+            if (!union_is_value_gpr32(insn.operands[0], &src)) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "mul source must be a non-frame 32-bit GPR "
+                                  "(memory, 16-bit and imul forms are outside "
+                                  "the unified table)");
+            }
+            // EDX:EAX = EAX * src: reads happen before the two writes.
+            union_add_effect(result, static_cast<u8>(Gpr32::Eax), 32, 0, true,
+                             false);
+            if (src != static_cast<u8>(Gpr32::Eax)) {
+                union_add_effect(result, src, 32, 0, true, false);
+            }
+            union_add_effect(result, static_cast<u8>(Gpr32::Eax), 32, 0, false,
+                             true);
+            union_add_effect(result, static_cast<u8>(Gpr32::Edx), 32, 0, false,
+                             true);
+            // CF/OF are architecturally defined; PF/AF/ZF/SF are undefined.
+            result.flags.written = kFlagCf | kFlagOf;
+            result.flags.undefined = kFlagPf | kFlagAf | kFlagZf | kFlagSf;
+            direct();
+            break;
+        }
+        case Op::Setcc: {
+            if (insn.operand_count != 1) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "setcc requires exactly one operand");
+            }
+            u8 parent = 0;
+            u8 offset = 0;
+            if (!union_is_gpr8(insn.operands[0], &parent, &offset) ||
+                offset != 0) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "setcc destination must be a low-byte 8-bit "
+                                  "GPR (memory and high-byte forms are outside "
+                                  "the unified table)");
+            }
+            bool supported = false;
+            const FlagsMask read = union_condition_reads(insn.cond, &supported);
+            if (!supported) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "setcc condition is not in the shared "
+                                  "CF/ZF/SF/OF table");
+            }
+            result.flags.read = read;
+            union_add_effect(result, parent, 8, offset, false, true);
+            direct();
+            break;
+        }
+        case Op::Neg: {
+            if (insn.operand_count != 1) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "neg requires exactly one operand");
+            }
+            u8 idx = 0;
+            if (!union_is_value_gpr32(insn.operands[0], &idx)) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "neg requires a non-frame 32-bit GPR operand");
+            }
+            union_add_effect(result, idx, 32, 0, true, true);
+            result.flags.written = kUnionTrackedFlags;
+            direct();
+            break;
+        }
         case Op::Inc:
         case Op::Dec: {
             if (insn.operand_count != 1) {
@@ -1419,7 +1493,8 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
             break;
         }
         case Op::Sar:
-        case Op::Shr: {
+        case Op::Shr:
+        case Op::Shl: {
             if (insn.operand_count != 2 ||
                 !union_is_value_gpr32(insn.operands[0])) {
                 return fail_parse(kDiagCodeFormUnsupported,
@@ -1548,6 +1623,47 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
             }
             return fail_parse(kDiagCodeFormUnsupported,
                               "only ret and ret imm16 are accepted");
+        }
+        case Op::Stosd: {
+            if (insn.operand_count != 0) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "stosd requires no explicit operands");
+            }
+            if (insn.rep != 0xF3) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "only rep stosd (F3 AB) is accepted");
+            }
+            // REP STOSD reads EAX as the stored value, reads/writes ECX and
+            // EDI, and stores EAX to [EDI]. Like the other store forms, the
+            // source EAX read is part of the effects (so an undefined EAX
+            // becomes entry live-in / a missing-read fact).
+            // WORKAROUND: the repeat count and the DF direction are not
+            // modeled (the flag model tracks only CF/ZF/SF/OF), so this is a
+            // single synthetic 32-bit [EDI] write assuming DF=0. P1 keeps the
+            // node Opaque and P6 fails closed; no typed lowering is claimed.
+            union_add_effect(result, static_cast<u8>(Gpr32::Eax), 32, 0, true,
+                             false);
+            union_add_effect(result, static_cast<u8>(Gpr32::Ecx), 32, 0, true,
+                             false);
+            union_add_effect(result, static_cast<u8>(Gpr32::Edi), 32, 0, true,
+                             false);
+            union_add_effect(result, static_cast<u8>(Gpr32::Ecx), 32, 0, false,
+                             true);
+            union_add_effect(result, static_cast<u8>(Gpr32::Edi), 32, 0, false,
+                             true);
+            ValidatedMemAccess mem;
+            mem.kind = ValidatedMemKind::General;
+            mem.width_bits = 32;
+            mem.has_base = true;
+            mem.base = Gpr32::Edi;
+            mem.has_index = false;
+            mem.scale = 1;
+            mem.disp = 0;
+            mem.write = true;
+            mem.read = false;
+            result.mem = mem;
+            direct();
+            break;
         }
         case Op::Unclassified:
             return fail_parse(kDiagCodeOpUnclassified,

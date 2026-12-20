@@ -203,8 +203,13 @@ void mark_written_gpr32(const codegen::DecodedInsn& insn,
             mark(2);  // EDX
             return;
         case codegen::Op::Div:
+        case codegen::Op::Mul:
             mark(0);  // EAX
             mark(2);  // EDX
+            return;
+        case codegen::Op::Stosd:
+            mark(1);  // ECX
+            mark(7);  // EDI
             return;
         case codegen::Op::Cdq:
             mark(2);  // EDX

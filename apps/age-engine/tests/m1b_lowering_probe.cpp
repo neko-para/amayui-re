@@ -3916,6 +3916,70 @@ void test_p7_real_pipeline_failures() {
                   std::optional<guest_ea>(expected_insn_ea));
         }
     }
+    // (3) MUL/SETcc are analyzer-accepted, P1 keeps them Opaque, and P6 fails
+    // closed on the M1b terminal set before P7 runs. The ABI writes match the
+    // canonical exit writes so no earlier layout/ABI check masks the result.
+    {
+        const guest_ea fn = 0x7ff08000u;
+        const Bytes code = {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                            0xBA, 0x02, 0x00, 0x00, 0x00, 0xF7, 0xE2, 0x0F,
+                            0x90, 0xC1, 0x5D, 0xC3};
+        FunctionAnalysis machine;
+        if (!analyze_bytes(code, fn, &machine)) {
+            return;
+        }
+        GuestAbi abi = p7_make_abi({});
+        abi.writes = age::engine::abi::RegSet::of(Reg::EAX)
+                         .with(Reg::ECX)
+                         .with(Reg::EDX);
+        HostSignature host;
+        if (!p7_lower_host(abi, &host)) {
+            return;
+        }
+        const FunctionLoweringBinding binding = p7_binding_from_analysis(
+            abi, host, machine, p7_symbol(fn));
+        PipelineInputs inputs = base_inputs(
+            machine,
+            plans_for(fn, std::make_shared<const PlanBundle>(PlanBundle{})),
+            m1b_terminal());
+        inputs.binding =
+            std::make_shared<const FunctionLoweringBinding>(binding);
+        PassManager manager(std::move(inputs));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P4CallResolutionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P3PlanBindingPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P6HelperSelectionPass>());
+        manager.add_pass(std::make_unique<P7CppLoweringPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        const PassExecution* p6 = execution(run, kPassP6HelperSelection);
+        CHECK(p6 != nullptr);
+        if (p6 != nullptr) {
+            CHECK(p6->committed);
+        }
+        const PassExecution* p7 = execution(run, kPassP7CppLowering);
+        CHECK(p7 != nullptr);
+        if (p7 != nullptr) {
+            CHECK(!p7->committed);
+        }
+        CHECK(run.diagnostics.size() == 1);
+        if (run.diagnostics.size() == 1) {
+            const PassDiagnostic& diagnostic = run.diagnostics.front();
+            CHECK(diagnostic.code == "gen.form_unsupported");
+            CHECK(diagnostic.form == "function_emit");
+            CHECK(p7_contains(diagnostic.reason, "M1b terminal set"));
+            CHECK(diagnostic.insn_ea == std::optional<guest_ea>(fn + 13));
+            CHECK(diagnostic.pass ==
+                  std::optional<std::string>(kPassP6HelperSelection));
+        }
+    }
 }
 
 }  // namespace

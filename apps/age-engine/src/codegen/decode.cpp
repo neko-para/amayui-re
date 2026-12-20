@@ -127,9 +127,36 @@ Cond map_condition(ZydisMnemonic mnemonic) {
     }
 }
 
+// SETcc mnemonics as emitted by Zydis. Kept separate from the Jcc table so a
+// normalized SETcc never enters the branch/CFG paths.
+Cond map_setcc_condition(ZydisMnemonic mnemonic) {
+    switch (mnemonic) {
+        case ZYDIS_MNEMONIC_SETO: return Cond::O;
+        case ZYDIS_MNEMONIC_SETNO: return Cond::No;
+        case ZYDIS_MNEMONIC_SETB: return Cond::B;
+        case ZYDIS_MNEMONIC_SETNB: return Cond::Ae;
+        case ZYDIS_MNEMONIC_SETZ: return Cond::E;
+        case ZYDIS_MNEMONIC_SETNZ: return Cond::Ne;
+        case ZYDIS_MNEMONIC_SETBE: return Cond::Be;
+        case ZYDIS_MNEMONIC_SETNBE: return Cond::A;
+        case ZYDIS_MNEMONIC_SETS: return Cond::S;
+        case ZYDIS_MNEMONIC_SETNS: return Cond::Ns;
+        case ZYDIS_MNEMONIC_SETP: return Cond::P;
+        case ZYDIS_MNEMONIC_SETNP: return Cond::Np;
+        case ZYDIS_MNEMONIC_SETL: return Cond::L;
+        case ZYDIS_MNEMONIC_SETNL: return Cond::Ge;
+        case ZYDIS_MNEMONIC_SETLE: return Cond::Le;
+        case ZYDIS_MNEMONIC_SETNLE: return Cond::G;
+        default: return Cond::None;
+    }
+}
+
 Op map_op(const ZydisDecodedInstruction& instruction) {
     if (map_condition(instruction.mnemonic) != Cond::None) {
         return Op::Jcc;
+    }
+    if (map_setcc_condition(instruction.mnemonic) != Cond::None) {
+        return Op::Setcc;
     }
     switch (instruction.mnemonic) {
         case ZYDIS_MNEMONIC_NOP: return Op::Nop;
@@ -152,6 +179,10 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
         case ZYDIS_MNEMONIC_SHLD: return Op::Shld;
         case ZYDIS_MNEMONIC_CDQ: return Op::Cdq;
         case ZYDIS_MNEMONIC_DIV: return Op::Div;
+        case ZYDIS_MNEMONIC_MUL: return Op::Mul;
+        // Only STOSD is normalized; stosb/stosw and other string mnemonics
+        // stay Unclassified and are rejected.
+        case ZYDIS_MNEMONIC_STOSD: return Op::Stosd;
         case ZYDIS_MNEMONIC_CMP: return Op::Cmp;
         case ZYDIS_MNEMONIC_TEST: return Op::Test;
         case ZYDIS_MNEMONIC_SBB: return Op::Sbb;
@@ -473,9 +504,13 @@ DecodeResult decode_instruction(std::span<const u8> bytes, guest_ea ea) {
     }
 
     out.cond = map_condition(instruction.mnemonic);
-    const bool is_branch = instruction.mnemonic == ZYDIS_MNEMONIC_JMP ||
-                           instruction.mnemonic == ZYDIS_MNEMONIC_CALL ||
-                           out.cond != Cond::None;
+    if (out.cond == Cond::None) {
+        out.cond = map_setcc_condition(instruction.mnemonic);
+    }
+    // Branch facts are driven by the normalized op, not by cond: SETcc also
+    // carries a condition but never produces CFG edges.
+    const bool is_branch = out.op == Op::Jmp || out.op == Op::Call ||
+                           out.op == Op::Jcc;
     if (is_branch) {
         for (u8 i = 0; i < visible; ++i) {
             const Operand& operand = out.operands[i];

@@ -328,6 +328,11 @@ void test_union_validation_matrix() {
     accept({0x40}, "inc eax");
     accept({0xC1, 0xF8, 0x01}, "sar eax,1");
     accept({0xC1, 0xE8, 0x01}, "shr eax,1");
+    accept({0xC1, 0xE0, 0x10}, "shl eax,10h");
+    accept({0xF7, 0xE2}, "mul edx");
+    accept({0x0F, 0x90, 0xC1}, "seto cl");
+    accept({0xF7, 0xD9}, "neg ecx");
+    accept({0xF3, 0xAB}, "rep stosd");
     accept({0x83, 0xC4, 0x08}, "add esp,8");
     accept({0x83, 0xEC, 0x08}, "sub esp,8");
     accept({0x50}, "push eax");
@@ -487,15 +492,35 @@ void test_union_validation_matrix() {
     // Rejections (both-not forms and ESP/segment/prefix limits).
     expect_validate_failure({0x0F, 0xB6, 0xC0}, 0x70010000u,
                             "gen.form_unsupported", "movzx");
-    expect_validate_failure({0xC1, 0xE0, 0x01}, 0x70010000u,
-                            "gen.form_unsupported", "shl");
     expect_validate_failure({0x0F, 0xA4, 0xC8, 0x01}, 0x70010000u,
                             "gen.form_unsupported", "shld");
     expect_validate_failure({0x99}, 0x70010000u, "gen.form_unsupported", "cdq");
     expect_validate_failure({0xF7, 0xF1}, 0x70010000u, "gen.form_unsupported",
                             "div");
-    expect_validate_failure({0xF7, 0xD8}, 0x70010000u, "gen.form_unsupported",
-                            "neg");
+    expect_validate_failure({0xF7, 0xEA}, 0x70010000u, "gen.op_unclassified",
+                            "imul");
+    expect_validate_failure({0xF7, 0x21}, 0x70010000u, "gen.form_unsupported",
+                            "mul [ecx]");
+    expect_validate_failure({0xF7, 0xE5}, 0x70010000u, "gen.form_unsupported",
+                            "mul ebp");
+    expect_validate_failure({0x0F, 0x90, 0x00}, 0x70010000u,
+                            "gen.form_unsupported", "seto [eax]");
+    expect_validate_failure({0x0F, 0x90, 0xC4}, 0x70010000u,
+                            "gen.form_unsupported", "seto ah");
+    expect_validate_failure({0xF7, 0x19}, 0x70010000u, "gen.form_unsupported",
+                            "neg [ecx]");
+    expect_validate_failure({0xD3, 0xE0}, 0x70010000u, "gen.form_unsupported",
+                            "shl eax,cl");
+    expect_validate_failure({0xAB}, 0x70010000u, "gen.form_unsupported",
+                            "bare stosd");
+    expect_validate_failure({0xF2, 0xAB}, 0x70010000u, "gen.form_unsupported",
+                            "repne stosd");
+    expect_validate_failure({0xAA}, 0x70010000u, "gen.op_unclassified",
+                            "stosb");
+    expect_validate_failure({0x66, 0xAB}, 0x70010000u,
+                            "gen.form_unsupported", "stosw");
+    expect_validate_failure({0xF3, 0xAA}, 0x70010000u,
+                            "gen.form_unsupported", "rep stosb");
     expect_validate_failure({0xD9, 0x00}, 0x70010000u, "gen.form_unsupported",
                             "fld");
     expect_validate_failure({0xF3, 0xA4}, 0x70010000u,
@@ -1796,11 +1821,11 @@ void test_failure_atomicity_and_single_classification() {
     sentinel.facts.frame_accesses.push_back(FrameAccessFact{});
     const FunctionAnalysis before = sentinel;
 
-    // Instruction-level classification failure (neg) at the exact EA.
+    // Instruction-level classification failure (div) at the exact EA.
     {
         Diagnostic diagnostic;
         CHECK(!age::engine::codegen::analyze_function(
-            code_of({0x55, 0x8B, 0xEC, 0xF7, 0xD8, 0x5D, 0xC3}), kEa,
+            code_of({0x55, 0x8B, 0xEC, 0xF7, 0xF0, 0x5D, 0xC3}), kEa,
             &sentinel, &diagnostic));
         CHECK(diagnostic.code == "gen.form_unsupported");
         CHECK(diagnostic.form.has_value() &&
@@ -3236,8 +3261,8 @@ void test_frontend_window_helper() {
         // Decode: truncated instruction inside the function hull.
         expect_analysis_failure({0x55, 0x8B, 0xEC, 0xB8, 0x2A, 0x00},
                                 "gen.decode_error", kEa + 3u);
-        // Classify: `neg eax` is outside the shared union table.
-        expect_analysis_failure({0x55, 0x8B, 0xEC, 0xF7, 0xD8, 0x5D, 0xC3},
+        // Classify: `div eax` is outside the shared union table.
+        expect_analysis_failure({0x55, 0x8B, 0xEC, 0xF7, 0xF0, 0x5D, 0xC3},
                                 "gen.form_unsupported", kEa + 3u);
         // CFG: indirect-memory jmp is outside the table (direct and
         // indirect-register tail jmps are accepted).
@@ -3255,6 +3280,242 @@ void test_frontend_window_helper() {
             {0x55, 0x8B, 0xEC, 0x53, 0x53, 0x5B, 0x5D, 0xC3},
             "gen.form_unsupported", kEa + 4u);
     }
+}
+
+// --- MUL / SETcc / NEG / SHL / REP STOSD classifier forms -------------------
+void test_mul_setcc_neg_shl_stosd_forms() {
+    const auto has_effect = [](const ValidatedInsn* insn, Gpr32 gpr, u8 width,
+                               u8 offset, bool read, bool write) {
+        if (insn == nullptr) {
+            return false;
+        }
+        for (const auto& effect : insn->regs) {
+            if (effect.gpr == gpr && effect.width_bits == width &&
+                effect.byte_offset == offset && effect.read == read &&
+                effect.write == write) {
+                return true;
+            }
+        }
+        return false;
+    };
+
+    {
+        // push ebp; mov ebp,esp; mov eax,1; mov edx,2; mul edx; seto cl;
+        // pop ebp; ret
+        constexpr guest_ea kEa = 0x70003000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(
+            {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xBA, 0x02, 0x00,
+             0x00, 0x00, 0xF7, 0xE2, 0x0F, 0x90, 0xC1, 0x5D, 0xC3},
+            kEa, &analysis, &diagnostic));
+        const ValidatedInsn* mul = find_insn(analysis, kEa + 13u);
+        CHECK(mul != nullptr);
+        if (mul != nullptr) {
+            CHECK(mul->insn.op == Op::Mul);
+            CHECK(mul->insn.cond == age::engine::codegen::Cond::None);
+            CHECK(mul->insn.branch == age::engine::codegen::BranchKind::None);
+            CHECK(mul->insn.flow == age::engine::codegen::FlowClass::None);
+            CHECK(mul->role == age::engine::codegen::InsnRole::Direct);
+            // EDX:EAX = EAX * EDX: EAX/EDX read, then EAX/EDX written.
+            CHECK(has_effect(mul, Gpr32::Eax, 32, 0, true, false));
+            CHECK(has_effect(mul, Gpr32::Edx, 32, 0, true, false));
+            CHECK(has_effect(mul, Gpr32::Eax, 32, 0, false, true));
+            CHECK(has_effect(mul, Gpr32::Edx, 32, 0, false, true));
+            CHECK(mul->flags.written == (kFlagCf | kFlagOf));
+            CHECK((mul->flags.undefined & (kFlagZf | kFlagSf)) ==
+                  (kFlagZf | kFlagSf));
+            CHECK(mul->flags.read == 0);
+        }
+        const ValidatedInsn* seto = find_insn(analysis, kEa + 15u);
+        CHECK(seto != nullptr);
+        if (seto != nullptr) {
+            CHECK(seto->insn.op == Op::Setcc);
+            CHECK(seto->insn.cond == age::engine::codegen::Cond::O);
+            CHECK(seto->insn.branch == age::engine::codegen::BranchKind::None);
+            CHECK(!seto->insn.branch_target.has_value());
+            CHECK(seto->insn.flow == age::engine::codegen::FlowClass::None);
+            CHECK(seto->flags.read == kFlagOf);
+            CHECK(seto->flags.written == 0);
+            CHECK(seto->flags.undefined == 0);
+            CHECK(seto->regs.size() == 1);
+            CHECK(has_effect(seto, Gpr32::Ecx, 8, 0, false, true));
+        }
+        const InsnDefinednessFact* seto_fact = find_fact(analysis, kEa + 15u);
+        CHECK(seto_fact != nullptr);
+        if (seto_fact != nullptr) {
+            CHECK(seto_fact->flags_missing == 0);
+        }
+        GenerationValidationInputs inputs;
+        GenerationValidationFailure failure;
+        CHECK(age::engine::codegen::validate_generation_inputs(
+            analysis, inputs, &failure));
+        CHECK(failure.kind == GenerationValidationFailureKind::None);
+    }
+
+    {
+        // push ebp; mov ebp,esp; mov ecx,3; mov eax,1; mov edx,2; mul edx;
+        // seto cl; neg ecx; shl eax,10h; mov edi,0x100; mov ecx,4;
+        // rep stosd; pop ebp; ret
+        constexpr guest_ea kEa = 0x70004000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(
+            {0x55, 0x8B, 0xEC, 0xB9, 0x03, 0x00, 0x00, 0x00, 0xB8, 0x01, 0x00,
+             0x00, 0x00, 0xBA, 0x02, 0x00, 0x00, 0x00, 0xF7, 0xE2, 0x0F, 0x90,
+             0xC1, 0xF7, 0xD9, 0xC1, 0xE0, 0x10, 0xBF, 0x00, 0x01, 0x00, 0x00,
+             0xB9, 0x04, 0x00, 0x00, 0x00, 0xF3, 0xAB, 0x5D, 0xC3},
+            kEa, &analysis, &diagnostic));
+        const ValidatedInsn* neg = find_insn(analysis, kEa + 23u);
+        CHECK(neg != nullptr);
+        if (neg != nullptr) {
+            CHECK(neg->insn.op == Op::Neg);
+            CHECK(has_effect(neg, Gpr32::Ecx, 32, 0, true, true));
+            CHECK(neg->flags.read == 0);
+            CHECK(neg->flags.written ==
+                  (kFlagCf | kFlagZf | kFlagSf | kFlagOf));
+            CHECK(neg->flags.undefined == 0);
+        }
+        const ValidatedInsn* shl = find_insn(analysis, kEa + 25u);
+        CHECK(shl != nullptr);
+        if (shl != nullptr) {
+            CHECK(shl->insn.op == Op::Shl);
+            CHECK(has_effect(shl, Gpr32::Eax, 32, 0, true, true));
+            CHECK(shl->flags.read == 0);
+            CHECK(shl->flags.written == (kFlagCf | kFlagZf));
+            CHECK(shl->flags.undefined == (kFlagSf | kFlagOf));
+        }
+        const ValidatedInsn* stosd = find_insn(analysis, kEa + 38u);
+        CHECK(stosd != nullptr);
+        if (stosd != nullptr) {
+            CHECK(stosd->insn.op == Op::Stosd);
+            CHECK(stosd->insn.rep == 0xF3);
+            CHECK(stosd->role == age::engine::codegen::InsnRole::Direct);
+            CHECK(stosd->regs.size() == 5);
+            CHECK(has_effect(stosd, Gpr32::Eax, 32, 0, true, false));
+            CHECK(has_effect(stosd, Gpr32::Ecx, 32, 0, true, false));
+            CHECK(has_effect(stosd, Gpr32::Edi, 32, 0, true, false));
+            CHECK(has_effect(stosd, Gpr32::Ecx, 32, 0, false, true));
+            CHECK(has_effect(stosd, Gpr32::Edi, 32, 0, false, true));
+            CHECK(stosd->flags.read == 0);
+            CHECK(stosd->flags.written == 0);
+            CHECK(stosd->flags.undefined == 0);
+            CHECK(stosd->mem.has_value());
+            if (stosd->mem.has_value()) {
+                CHECK(stosd->mem->kind == ValidatedMemKind::General);
+                CHECK(stosd->mem->width_bits == 32);
+                CHECK(stosd->mem->has_base);
+                CHECK(stosd->mem->base == Gpr32::Edi);
+                CHECK(!stosd->mem->has_index);
+                CHECK(stosd->mem->disp == 0);
+                CHECK(stosd->mem->write);
+                CHECK(!stosd->mem->read);
+            }
+        }
+        // The synthetic single [EDI] write is recorded as a general memory
+        // write fact with the stosd EA.
+        bool saw_stosd_write = false;
+        for (const MemoryWrite& write : analysis.facts.memory_writes) {
+            if (write.ea == kEa + 38u && write.base == Reg::EDI &&
+                write.width_bits == 32 && !write.has_index && write.disp == 0) {
+                saw_stosd_write = true;
+            }
+        }
+        CHECK(saw_stosd_write);
+    }
+
+    {
+        // Bare `seto cl` has no flag definition: analysis succeeds, generation
+        // validation reports OF read before write.
+        constexpr guest_ea kEa = 0x70005000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x0F, 0x90, 0xC1, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const InsnDefinednessFact* fact = find_fact(analysis, kEa + 3u);
+        CHECK(fact != nullptr);
+        if (fact != nullptr) {
+            CHECK((fact->flags_missing & kFlagOf) != 0);
+        }
+        GenerationValidationInputs inputs;
+        GenerationValidationFailure failure;
+        CHECK(!age::engine::codegen::validate_generation_inputs(
+            analysis, inputs, &failure));
+        CHECK(failure.kind ==
+              GenerationValidationFailureKind::FlagsReadBeforeWrite);
+        CHECK(failure.insn_ea == kEa + 3u);
+        CHECK((failure.flags_missing & kFlagOf) != 0);
+    }
+
+    {
+        // `mul edx; jz` reads an undefined ZF (Mul defines only CF/OF).
+        constexpr guest_ea kEa = 0x70006000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(
+            {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xBA, 0x02, 0x00,
+             0x00, 0x00, 0xF7, 0xE2, 0x74, 0x00, 0x5D, 0xC3},
+            kEa, &analysis, &diagnostic));
+        const InsnDefinednessFact* fact = find_fact(analysis, kEa + 15u);
+        CHECK(fact != nullptr);
+        if (fact != nullptr) {
+            CHECK((fact->flags_missing & kFlagZf) != 0);
+        }
+        GenerationValidationInputs inputs;
+        GenerationValidationFailure failure;
+        CHECK(!age::engine::codegen::validate_generation_inputs(
+            analysis, inputs, &failure));
+        CHECK(failure.kind ==
+              GenerationValidationFailureKind::FlagsReadBeforeWrite);
+        CHECK(failure.insn_ea == kEa + 15u);
+        CHECK((failure.flags_missing & kFlagZf) != 0);
+    }
+
+    // Unsupported forms remain rejected (fail closed).
+    {
+        constexpr guest_ea kEa = 0x70007000u;
+        expect_analyze_failure({0x55, 0x8B, 0xEC, 0xF7, 0xEA, 0x5D, 0xC3},
+                               kEa, "gen.op_unclassified", kEa + 3u,
+                               "gen_instruction", "imul edx");
+        expect_analyze_failure({0x55, 0x8B, 0xEC, 0xF7, 0xF2, 0x5D, 0xC3},
+                               kEa, "gen.form_unsupported", kEa + 3u,
+                               "gen_instruction", "div edx");
+        expect_analyze_failure({0x55, 0x8B, 0xEC, 0xF7, 0x21, 0x5D, 0xC3},
+                               kEa, "gen.form_unsupported", kEa + 3u,
+                               "gen_instruction", "mul [ecx]");
+        expect_analyze_failure({0x55, 0x8B, 0xEC, 0x0F, 0x90, 0x00, 0x5D, 0xC3},
+                               kEa, "gen.form_unsupported", kEa + 3u,
+                               "gen_instruction", "seto [eax]");
+    }
+}
+
+// REP STOSD stores EAX, so the value read must contribute an EAX read fact.
+// A function with no prior EAX write therefore has EAX in entry_live_in.
+void test_stosd_eax_source_read() {
+    constexpr guest_ea kEa = 0x70008000u;
+    // push ebp; mov ebp,esp; mov ecx,4; mov edi,0x100; rep stosd;
+    // pop ebp; ret
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    CHECK(analyze_bytes(
+        {0x55, 0x8B, 0xEC, 0xB9, 0x04, 0x00, 0x00, 0x00, 0xBF, 0x00, 0x01,
+         0x00, 0x00, 0xF3, 0xAB, 0x5D, 0xC3},
+        kEa, &analysis, &diagnostic));
+    CHECK(analysis.facts.entry_live_in.contains(Reg::EAX));
+    const ValidatedInsn* stosd = find_insn(analysis, kEa + 13u);
+    CHECK(stosd != nullptr);
+    if (stosd != nullptr) {
+        CHECK(stosd->insn.op == Op::Stosd);
+        CHECK(stosd->regs.size() == 5);
+        CHECK(has_reg_effect(stosd, Gpr32::Eax, true, false));
+        CHECK(!has_reg_effect(stosd, Gpr32::Eax, false, true));
+        CHECK(has_reg_effect(stosd, Gpr32::Ecx, true, false));
+        CHECK(has_reg_effect(stosd, Gpr32::Ecx, false, true));
+        CHECK(has_reg_effect(stosd, Gpr32::Edi, true, false));
+        CHECK(has_reg_effect(stosd, Gpr32::Edi, false, true));
+    }
+    const InsnDefinednessFact* fact = find_fact(analysis, kEa + 13u);
+    CHECK(has_gpr_read_missing(fact, Reg::EAX, 0x0F));
 }
 
 }  // namespace
@@ -3430,6 +3691,8 @@ int main() {
     test_eh_structure_fail_closed();
     test_eh_multi_range_windows();
     test_frontend_window_helper();
+    test_mul_setcc_neg_shl_stosd_forms();
+    test_stosd_eax_source_read();
     test_body_save_reachability();
 
     if (g_failures != 0) {

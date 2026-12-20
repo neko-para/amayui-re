@@ -34,6 +34,9 @@ const char* op_name(Op op) noexcept {
         case Op::Neg: return "neg";
         case Op::Lea: return "lea";
         case Op::Fld: return "fld";
+        case Op::Mul: return "mul";
+        case Op::Setcc: return "setcc";
+        case Op::Stosd: return "stosd";
     }
     return "unclassified";
 }

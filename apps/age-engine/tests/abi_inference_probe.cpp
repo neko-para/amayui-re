@@ -1531,6 +1531,33 @@ void test_function_table_insert() {
     }
 }
 
+void test_mul_setcc_facts_abi() {
+    // push ebp; mov ebp,esp; mov eax,1; mov edx,2; mul edx; seto cl;
+    // pop ebp; ret
+    const codegen::AbiFacts facts = analyze_ok(
+        "mul edx; seto cl",
+        {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xBA, 0x02, 0x00,
+         0x00, 0x00, 0xF7, 0xE2, 0x0F, 0x90, 0xC1, 0x5D, 0xC3});
+    use_shared_facts_projection(facts);
+    CHECK(facts.entry_live_in.mask() == 0);
+    CHECK(facts.exit_writes ==
+          abi::RegSet::of(abi::Reg::EAX)
+              .with(abi::Reg::ECX)
+              .with(abi::Reg::EDX));
+    CHECK((facts.flags_read & codegen::kFlagOf) != 0);
+    CHECK(facts.stack_arg_reads.empty());
+    CHECK(facts.normal_returns.size() == 1);
+    const abi::GuestAbi abi = infer_ok("mul/setcc exit writes", facts);
+    expect_minimal_abi(abi,
+                       abi::RegSet::of(abi::Reg::EAX)
+                           .with(abi::Reg::ECX)
+                           .with(abi::Reg::EDX),
+                       0, abi::CleanupOwner::Caller);
+    CHECK(abi.ret.kind == abi::RetKind::I32);
+    CHECK(abi.ret.regs == abi::RegSet::of(abi::Reg::EAX));
+    CHECK(abi.writes == facts.exit_writes);
+}
+
 }  // namespace
 
 int main() {
@@ -1545,6 +1572,7 @@ int main() {
     test_abi_evidence_mapping_and_non_abi_facts();
     test_direct_infer_guest_abi();
     test_function_table_insert();
+    test_mul_setcc_facts_abi();
 
     if (g_failures != 0) {
         std::fprintf(stderr,

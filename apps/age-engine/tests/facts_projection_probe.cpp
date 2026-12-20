@@ -822,12 +822,12 @@ void test_failure_atomicity_and_window_contract() {
           before.facts.frame_accesses.size());
     CHECK(sentinel.cfg.insns.size() == before_insns);
 
-    // Instruction failure (neg eax is outside the union table) leaves *out
+    // Instruction failure (div eax is outside the union table) leaves *out
     // untouched. (R2 S2a: indirect call eax is accepted by the union table;
     // leave is now a standard-EBP epilogue form in the union table.)
     Diagnostic diagnostic2;
     CHECK(!age::engine::codegen::analyze_function(
-        code_of({0x55, 0x8B, 0xEC, 0xF7, 0xD8, 0xC3}), 0x70007000u,
+        code_of({0x55, 0x8B, 0xEC, 0xF7, 0xF0, 0xC3}), 0x70007000u,
         &sentinel, &diagnostic2));
     CHECK(!diagnostic2.code.empty());
     CHECK(sentinel.function_ea == before.function_ea);
@@ -1049,6 +1049,72 @@ void test_noreturn_body_save_projection() {
     }
 }
 
+void test_mul_setcc_stosd_projection() {
+    {
+        // push ebp; mov ebp,esp; mov eax,1; mov edx,2; mul edx; seto cl;
+        // pop ebp; ret
+        constexpr guest_ea kEa = 0x70006100u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(age::engine::codegen::analyze_function(
+            code_of({0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xBA,
+                     0x02, 0x00, 0x00, 0x00, 0xF7, 0xE2, 0x0F, 0x90, 0xC1, 0x5D,
+                     0xC3}),
+            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK((facts.flags_read & age::engine::codegen::kFlagOf) != 0);
+        CHECK(facts.flags_written ==
+              (age::engine::codegen::kFlagCf | age::engine::codegen::kFlagOf));
+        CHECK((facts.flags_undefined &
+               (age::engine::codegen::kFlagZf |
+                age::engine::codegen::kFlagSf)) ==
+              (age::engine::codegen::kFlagZf |
+               age::engine::codegen::kFlagSf));
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.exit_writes ==
+              RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX));
+        const AbiFacts projected = abi_facts_from_analysis(analysis);
+        CHECK(projected.flags_read == facts.flags_read);
+        CHECK(projected.flags_written == facts.flags_written);
+        CHECK(projected.entry_live_in == facts.entry_live_in);
+        CHECK(projected.exit_writes == facts.exit_writes);
+        CHECK(projected.memory_reads == facts.memory_reads);
+        CHECK(projected.memory_writes == facts.memory_writes);
+    }
+    {
+        // push ebp; mov ebp,esp; mov ecx,4; mov edi,0x100; rep stosd;
+        // pop ebp; ret
+        constexpr guest_ea kEa = 0x70006200u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(age::engine::codegen::analyze_function(
+            code_of({0x55, 0x8B, 0xEC, 0xB9, 0x04, 0x00, 0x00, 0x00, 0xBF,
+                     0x00, 0x01, 0x00, 0x00, 0xF3, 0xAB, 0x5D, 0xC3}),
+            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.flags_read == 0);
+        CHECK(facts.flags_written == 0);
+        CHECK(facts.memory_reads.empty());
+        CHECK(facts.memory_writes.size() == 1);
+        if (facts.memory_writes.size() == 1) {
+            const MemoryWrite& write = facts.memory_writes[0];
+            CHECK(write.ea == kEa + 13u);
+            CHECK(write.base == Reg::EDI);
+            CHECK(!write.has_index);
+            CHECK(write.width_bits == 32);
+            CHECK(write.disp == 0);
+        }
+        CHECK(facts.exit_writes ==
+              RegSet::of(Reg::ECX).with(Reg::EDI));
+        const AbiFacts projected = abi_facts_from_analysis(analysis);
+        CHECK(projected.memory_writes == facts.memory_writes);
+        CHECK(projected.memory_reads == facts.memory_reads);
+        CHECK(projected.exit_writes == facts.exit_writes);
+        CHECK(projected.flags_read == 0);
+        CHECK(projected.flags_written == 0);
+    }
+}
+
 int main() {
     test_projection_field_by_field();
     test_shared_analyzer_canonical_facts();
@@ -1059,6 +1125,7 @@ int main() {
     test_failure_atomicity_and_window_contract();
     test_frame_access_bridge();
     test_noreturn_body_save_projection();
+    test_mul_setcc_stosd_projection();
 
     if (g_failures != 0) {
         std::fprintf(stderr,

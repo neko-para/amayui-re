@@ -210,8 +210,9 @@ enum class Op : u8 {
     // Logical right shift by an immediate, accepted by the unified classifier.
     // Added as its own normalized op so unaccepted forms are rejected loudly.
     Shr,
-    // Logical left shift by an immediate. Not accepted by the current unified
-    // classifier (feature gap).
+    // Logical left shift by an immediate. Accepted by the unified classifier
+    // only as a non-frame 32-bit GPR destination with an imm8 count; lowering
+    // remains a feature gap.
     Shl,
     // Double-precision shift left by an immediate. Not accepted by the current
     // unified classifier (feature gap).
@@ -225,8 +226,9 @@ enum class Op : u8 {
     Cmp,
     Test,
     // Flag-consuming arithmetic: Sbb is accepted by the unified classifier;
-    // Neg is not (feature gap). Lea is arithmetic only (never a memory read or
-    // address-taking fact) and its emitter lowering remains a feature gap.
+    // Neg is accepted only as a non-frame 32-bit GPR read-modify-write.
+    // Lea is arithmetic only (never a memory read or address-taking fact) and
+    // its emitter lowering remains a feature gap.
     Sbb,
     Neg,
     Lea,
@@ -234,6 +236,16 @@ enum class Op : u8 {
     // ST0, widened to double by the M1 value model. Not accepted by the current
     // unified classifier (feature gap); other x87 forms stay Unclassified.
     Fld,
+    // Unsigned multiply with the implicit EDX:EAX result. Accepted only with
+    // a non-frame 32-bit GPR source; P1 keeps it Opaque and P6 fails closed.
+    Mul,
+    // SETcc r/m8. The decoded condition is in DecodedInsn::cond, but this is
+    // not a branch: only Op::Jcc carries CFG branch facts. P1 keeps it Opaque
+    // and P6 fails closed.
+    Setcc,
+    // REP STOSD (`F3 AB`). Accepted as a rep-only form; P1 keeps it Opaque and
+    // P6 fails closed (no loop/mem-fill lowering exists).
+    Stosd,
 };
 
 // Structural control-flow fact derived from the decoder (separate from `Op`,

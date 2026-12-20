@@ -53,6 +53,7 @@ using age::engine::codegen::GenerationValidationInputs;
 using age::engine::codegen::InsnDefinednessFact;
 using age::engine::codegen::LeafCodegenResult;
 using age::engine::codegen::codegen_writes_from_facts;
+using age::engine::codegen::kFlagOf;
 using age::engine::codegen::kFlagZf;
 using age::engine::codegen::make_generation_validation_diagnostic;
 using age::engine::codegen::validate_generation_inputs;
@@ -542,6 +543,105 @@ void test_hotpatch_entry_no_frame_live_in() {
     CHECK(validate_generation_inputs(analysis, inputs, &failure));
 }
 
+// --- MUL/SETcc flag facts and partial-byte GPR writes ---------------------
+void test_mul_setcc_flags() {
+    {
+        // push ebp; mov ebp,esp; mov eax,1; mov edx,2; mul edx; seto cl;
+        // pop ebp; ret
+        constexpr guest_ea kEa = 0x70012400u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(
+            {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xBA, 0x02, 0x00,
+             0x00, 0x00, 0xF7, 0xE2, 0x0F, 0x90, 0xC1, 0x5D, 0xC3},
+            kEa, &analysis, &diagnostic));
+        const InsnDefinednessFact* seto = find_fact(analysis, kEa + 15u);
+        CHECK(seto != nullptr);
+        if (seto != nullptr) {
+            CHECK(seto->flags_read == kFlagOf);
+            CHECK(seto->flags_missing == 0);
+        }
+        GenerationValidationInputs inputs;
+        GenerationValidationFailure failure;
+        CHECK(validate_generation_inputs(analysis, inputs, &failure));
+        CHECK(failure.kind == GenerationValidationFailureKind::None);
+    }
+    {
+        // Bare seto cl: analysis succeeds, generation validation rejects the
+        // OF read before write.
+        constexpr guest_ea kEa = 0x70012500u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x0F, 0x90, 0xC1, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const InsnDefinednessFact* fact = find_fact(analysis, kEa + 3u);
+        CHECK(fact != nullptr);
+        if (fact != nullptr) {
+            CHECK((fact->flags_missing & kFlagOf) != 0);
+        }
+        GenerationValidationInputs inputs;
+        GenerationValidationFailure failure;
+        CHECK(!validate_generation_inputs(analysis, inputs, &failure));
+        CHECK(failure.kind ==
+              GenerationValidationFailureKind::FlagsReadBeforeWrite);
+        CHECK(failure.insn_ea == kEa + 3u);
+        CHECK((failure.flags_missing & kFlagOf) != 0);
+    }
+    {
+        // mul edx leaves ZF undefined; the following jz reads a missing ZF.
+        constexpr guest_ea kEa = 0x70012600u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(
+            {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xBA, 0x02, 0x00,
+             0x00, 0x00, 0xF7, 0xE2, 0x74, 0x00, 0x5D, 0xC3},
+            kEa, &analysis, &diagnostic));
+        const InsnDefinednessFact* fact = find_fact(analysis, kEa + 15u);
+        CHECK(fact != nullptr);
+        if (fact != nullptr) {
+            CHECK((fact->flags_missing & kFlagZf) != 0);
+        }
+        GenerationValidationInputs inputs;
+        GenerationValidationFailure failure;
+        CHECK(!validate_generation_inputs(analysis, inputs, &failure));
+        CHECK(failure.kind ==
+              GenerationValidationFailureKind::FlagsReadBeforeWrite);
+        CHECK(failure.insn_ea == kEa + 15u);
+        CHECK((failure.flags_missing & kFlagZf) != 0);
+    }
+    {
+        // seto cl writes only the low byte; the later 32-bit read of ECX is
+        // missing the three untouched high bytes.
+        constexpr guest_ea kEa = 0x70012700u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(
+            {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xBA, 0x02, 0x00,
+             0x00, 0x00, 0xF7, 0xE2, 0x0F, 0x90, 0xC1, 0x8B, 0xC1, 0x5D, 0xC3},
+            kEa, &analysis, &diagnostic));
+        const InsnDefinednessFact* fact = find_fact(analysis, kEa + 18u);
+        CHECK(fact != nullptr);
+        bool saw_ecx_high_missing = false;
+        if (fact != nullptr) {
+            for (const auto& read : fact->gpr_reads) {
+                if (read.reg == Reg::ECX && read.missing_mask == 0x0Eu) {
+                    saw_ecx_high_missing = true;
+                }
+            }
+        }
+        CHECK(saw_ecx_high_missing);
+        GenerationValidationInputs inputs;
+        GenerationValidationFailure failure;
+        CHECK(!validate_generation_inputs(analysis, inputs, &failure));
+        CHECK(failure.kind ==
+              GenerationValidationFailureKind::GprReadBeforeWrite);
+        CHECK(failure.insn_ea == kEa + 18u);
+        CHECK(failure.reg == Reg::ECX);
+        CHECK(failure.byte_offset == 0);
+        CHECK(failure.missing_mask == 0x0Eu);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -556,6 +656,7 @@ int main() {
     test_instruction_order();
     test_unified_generator_local_rejected();
     test_codegen_writes_from_facts();
+    test_mul_setcc_flags();
 
     if (g_failures != 0) {
         std::fprintf(stderr,

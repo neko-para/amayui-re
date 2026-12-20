@@ -1948,6 +1948,43 @@ int main() {
         }
     }
 
+    // --- Negative: analyzer accepts MUL/SETcc, P6 rejects the Opaque node --
+    {
+        const guest_ea caller_ea = 0x70004800u;
+        const Bytes body = {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                            0xBA, 0x02, 0x00, 0x00, 0x00, 0xF7, 0xE2, 0x0F,
+                            0x90, 0xC1, 0x5D, 0xC3};
+        const GuestAbi abi =
+            make_abi(0, kEaxEcxEdx, CleanupOwner::Caller, 0);
+        FunctionTable table;
+        CHECK(insert_entry(table, caller_ea, body.size(), abi));
+        const FunctionEntry* entry = table.find_by_ea(caller_ea);
+        CHECK(entry != nullptr);
+        if (entry != nullptr) {
+            expect_failure(*entry, body, table, "gen.form_unsupported",
+                           "function_emit", caller_ea + 13u,
+                           "mul/setcc Opaque P6 rejection");
+        }
+    }
+    // --- Negative: REP STOSD is rejected by the support predicate first ----
+    {
+        const guest_ea caller_ea = 0x70004900u;
+        const Bytes body = {0x55, 0x8B, 0xEC, 0x57, 0xB8, 0x01, 0x00, 0x00,
+                            0x00, 0xB9, 0x04, 0x00, 0x00, 0x00, 0xBF, 0x00,
+                            0x01, 0x00, 0x00, 0xF3, 0xAB, 0x5F, 0x5D, 0xC3};
+        const GuestAbi abi =
+            make_abi(0, kEaxEcx, CleanupOwner::Caller, 0);
+        FunctionTable table;
+        CHECK(insert_entry(table, caller_ea, body.size(), abi));
+        const FunctionEntry* entry = table.find_by_ea(caller_ea);
+        CHECK(entry != nullptr);
+        if (entry != nullptr) {
+            expect_failure(*entry, body, table, "gen.form_unsupported",
+                           "function_emit", caller_ea + 19u,
+                           "rep stosd non-local write");
+        }
+    }
+
     if (g_failures != 0) {
         std::fprintf(stderr,
                      "direct_call_codegen_probe: %d failure(s) in %d checks\n",

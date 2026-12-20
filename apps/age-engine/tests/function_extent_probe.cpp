@@ -1842,8 +1842,10 @@ void case_flow_fields() {
                "xend");
     // UIRET (F3 0F 01 EC) is not decodable by Zydis in LEGACY_32 (invalid
     // encoding), so there is no legacy-32 flow assertion for the UINTR path.
+    // SETcc is normalized to Op::Setcc but is not a control transfer: the
+    // decoded condition must not turn it into a CFG branch.
     check_flow("flow setne", {0x0F, 0x95, 0xC0},
-               codegen::FlowClass::None, codegen::Op::Unclassified);
+               codegen::FlowClass::None, codegen::Op::Setcc);
     check_flow("flow imul", {0x0F, 0xAF, 0xC0}, codegen::FlowClass::None,
                codegen::Op::Unclassified);
     if (g_failures != before) {
