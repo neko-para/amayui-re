@@ -96,6 +96,9 @@ struct InsnEffects {
 
     // LEA / fs:[0] / frame structural shape.
     bool is_lea = false;
+    // `jmp reg`: accepted as an indirect tail return for analysis/ABI; the
+    // Action lowering for this dynamic tail call is not implemented.
+    bool is_indirect_tail_jmp = false;
     // `lea esp,[esp+0]` is a no-effect stack hint (observed at function entry).
     bool is_lea_esp_noop = false;
     Gpr32 lea_dst = Gpr32::Eax;

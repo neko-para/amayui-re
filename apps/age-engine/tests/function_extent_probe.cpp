@@ -2,7 +2,8 @@
 //
 // Synthetic PE32 fixtures exercise the deterministic worklist:
 //   - basic ret / branch arms / loop back-edge / call fallthrough / tail vs
-//     non-tail direct jmp / no-boundary follow / indirect jmp / indirect call;
+//     non-tail direct jmp / no-boundary follow / indirect-register tail jmp /
+//     indirect-memory jmp / indirect call;
 //   - DecodeFailed, entry decode failure (hard failure, *out untouched),
 //     entry-side hard failures (null out, entry in window, invalid window);
 //   - unreachable holes, non-normal windows (fallthrough/branch/tail/wide),
@@ -722,11 +723,8 @@ void case_indirect_jmp() {
             print_extent(g_case, run.extent);
             check_extent_invariants(run.extent, image, entry, kModule);
             CHECK(run.error.empty());
-            CHECK(!run.extent.complete);
-            CHECK(run.extent.gaps.size() == 1);
-            CHECK(has_gap(run.extent,
-                          codegen::FunctionExtentGapKind::IndirectJmp, entry,
-                          0));
+            CHECK(run.extent.complete);
+            CHECK(run.extent.gaps.empty());
             CHECK(single_range(run.extent, entry, entry + 2));
             CHECK(run.extent.tail_targets.empty());
         }

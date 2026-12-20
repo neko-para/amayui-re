@@ -490,8 +490,8 @@ void test_union_validation_matrix() {
                             "gen.form_unsupported", "16-bit mov");
     expect_validate_failure({0x9A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
                             0x70010000u, "gen.form_unsupported", "call far");
-    expect_validate_failure({0xFF, 0xE0}, 0x70010000u,
-                            "gen.form_unsupported", "indirect jmp");
+    expect_validate_failure({0xFF, 0x20}, 0x70010000u,
+                            "gen.form_unsupported", "indirect memory jmp");
     expect_validate_failure({0xFF, 0x75, 0x08}, 0x70010000u,
                             "gen.form_unsupported", "push mem");
     expect_validate_failure({0x54}, 0x70010000u, "gen.esp_unsupported",
@@ -731,6 +731,20 @@ void test_tail_jump_return() {
         CHECK(analysis.facts.normal_returns[0].tail_jump);
     }
     CHECK(analysis.facts.exit_writes.contains(Reg::EAX));
+
+    // Indirect-register tail jmp (virtual dispatch) is also a terminal tail
+    // return; the dynamic target is unknown.
+    constexpr guest_ea kIndirectEa = 0x7002B100u;
+    FunctionAnalysis indirect_analysis;
+    Diagnostic indirect_diagnostic;
+    CHECK(analyze_bytes({0x8B, 0xC1, 0xFF, 0xE0}, kIndirectEa, &indirect_analysis,
+                        &indirect_diagnostic));
+    CHECK(indirect_analysis.facts.normal_returns.size() == 1);
+    if (indirect_analysis.facts.normal_returns.size() == 1) {
+        CHECK(indirect_analysis.facts.normal_returns[0].ea == kIndirectEa + 2u);
+        CHECK(indirect_analysis.facts.normal_returns[0].tail_jump);
+    }
+    CHECK(indirect_analysis.facts.exit_writes.contains(Reg::EAX));
 }
 
 // --- frame_accesses fixed/FrameOther/LEA + bridge ---------------------------
@@ -2919,8 +2933,9 @@ void test_frontend_window_helper() {
         // Classify: `leave` is outside the shared union table.
         expect_analysis_failure({0x55, 0x8B, 0xEC, 0xC9, 0x5D, 0xC3},
                                 "gen.form_unsupported", kEa + 3u);
-        // CFG: indirect jmp is outside the table (direct tail jmp is accepted).
-        expect_analysis_failure({0x55, 0x8B, 0xEC, 0xFF, 0xE0},
+        // CFG: indirect-memory jmp is outside the table (direct and
+        // indirect-register tail jmps are accepted).
+        expect_analysis_failure({0x55, 0x8B, 0xEC, 0xFF, 0x20},
                                 "gen.form_unsupported", kEa + 3u);
         // Structure: frameless push is rejected by the structure stage.
         expect_analysis_failure({0x50, 0xC3}, "gen.form_unsupported", kEa);

@@ -2,10 +2,11 @@
 //
 // This is the only component that reads FunctionTable::find_by_ea and target
 // GuestAbi for call emission. It may additionally consume a caller-supplied T1
-// ImportThunkTable for a direct call target with no usable FunctionTable entry
-// or for a T1b absolute `call dword ptr [IAT slot]` memory target. It iterates
-// ONLY analysis.facts.call_sites (the canonical call input), reads no guest
-// bytes, does not re-decode/re-analyze, and constructs no emitter/AST.
+// ImportThunkTable for a direct call target with no usable FunctionTable entry,
+// a T1b absolute `call dword ptr [IAT slot]` memory target, or a T1b
+// `mov reg,[IAT]; call reg` register target whose source the analyzer recorded.
+// It iterates ONLY analysis.facts.call_sites (the canonical call input), reads
+// no guest bytes, does not re-decode/re-analyze, and constructs no emitter/AST.
 // Target ABI identity/lowering/shape/layout/
 // params/cleanup, exact {EAX} return regs and target writes are always
 // validated. Target writes must contain EAX and may only add ECX/EDX; the

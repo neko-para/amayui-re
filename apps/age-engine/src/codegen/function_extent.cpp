@@ -386,9 +386,14 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
                     insn.branch_target.has_value()) {
                     pending.insert(PendingEdge{*insn.branch_target, target,
                                                EdgeKind::JmpTarget});
+                } else if (insn.branch == BranchKind::IndirectReg) {
+                    // Indirect-register tail jump (virtual dispatch): the
+                    // target is dynamic, so the block is a terminal without an
+                    // in-function successor. Indirect-memory jumps (switch
+                    // tables) remain an unsupported gap.
                 } else {
                     add_gap(gaps, FunctionExtentGapKind::IndirectJmp, target, 0,
-                            "near jmp with indirect or missing target at " +
+                            "near jmp with indirect-memory or missing target at " +
                                 hex_ea(target));
                 }
                 break;

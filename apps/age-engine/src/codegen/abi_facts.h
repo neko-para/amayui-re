@@ -184,6 +184,8 @@ struct CallReturnUseFact {
 // `target_base` / `target_has_index` / `target_index` / `target_scale` /
 // `target_disp` describe a Memory target; target_disp is the signed 32-bit
 // displacement (the u32-normalized absolute EA when there is no base/index).
+// `target_reg_abs_source` carries the in-block absolute-load provenance of a
+// Register call target (T1b); 0 means provenance was not proven.
 //
 // R2 S1a appends the unified call-site fields consumed by the R3 resolver:
 // args in guest stack order (direct/register/memory sites share the adjacent
@@ -201,6 +203,10 @@ struct CallSiteFact {
     abi::Reg target_index = abi::Reg::NONE;
     u8 target_scale = 1;
     std::int32_t target_disp = 0;
+    // T1b register-call provenance: when the last in-block write to the
+    // target register is `mov reg, dword ptr [abs32]`, this is that absolute
+    // EA (0 when no such in-block provenance was proven).
+    guest_ea target_reg_abs_source = 0;
     abi::RegSet caller_saved_writes;
 
     std::vector<CallArgFact> args;

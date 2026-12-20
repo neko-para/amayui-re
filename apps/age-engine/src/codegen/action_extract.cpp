@@ -375,6 +375,7 @@ bool build_call_payload(const ValidatedInsn& validated,
             return true;
         case CallTargetKind::Register:
             payload->target_form = CallTargetForm::Register;
+            payload->target_reg_abs_source = fact.target_reg_abs_source;
             if (!abi_reg_to_gpr(fact.target_reg, &payload->target_reg)) {
                 *error = "register call fact target is not a GPR";
                 return false;
@@ -1039,7 +1040,14 @@ NodeBuildOutcome build_node(const ExtractionContext& ctx,
         rule = kRuleBranch;
         matched = true;
     }
-    // 22. Direct jump.
+    // 22. Direct jump; an indirect tail jmp has no concrete target and is kept
+    // as Opaque for the P6 support gate (dynamic tail-call lowering is not
+    // implemented).
+    if (!matched && op == Op::Jmp && !insn.branch_target.has_value()) {
+        set_memory_opaque(OpaqueReason::UnsupportedStructuralForm,
+                          kRuleOpaqueStructuralOther);
+    }
+    // 22b. Direct jump.
     if (!matched && op == Op::Jmp) {
         if (!insn.branch_target.has_value()) {
             return fail("p1.jump_target_missing",

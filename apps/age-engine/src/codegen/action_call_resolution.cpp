@@ -143,7 +143,10 @@ PassResult P4CallResolutionPass::run(const PassView& view) {
                     machine->function_ea, call.fact.call_ea);
             }
         } else if (call.target_form == action::CallTargetForm::Memory &&
-                   plan_it != plan_by_ea.end()) {
+                   plan_it != plan_by_ea.end() &&
+                   !call.target_mem.has_base &&
+                   !call.target_mem.has_index &&
+                   call.target_mem.disp != 0) {
             // T1b import-slot memory call: the IAT slot EA is the resolved
             // target identity carried into the AbiCall node.
             resolved_target_ea =
@@ -154,10 +157,22 @@ PassResult P4CallResolutionPass::run(const PassView& view) {
                     "Memory CallSite has no resolved import-slot EA",
                     machine->function_ea, call.fact.call_ea);
             }
+        } else if (call.target_form == action::CallTargetForm::Register &&
+                   plan_it != plan_by_ea.end() &&
+                   call.target_reg_abs_source != 0) {
+            // T1b import-sourced register call: the in-block IAT load EA is
+            // the resolved target identity.
+            resolved_target_ea = call.target_reg_abs_source;
+            if (resolved_target_ea == 0) {
+                return fail_result(
+                    std::move(result), "p4.target_missing",
+                    "Register CallSite has no resolved import-slot EA",
+                    machine->function_ea, call.fact.call_ea);
+            }
         } else {
-            // WORKAROUND: only direct and T1b import-slot memory call plans
-            // are implemented; register indirect calls remain CallSite for the
-            // P6 support gate to fail closed.
+            // WORKAROUND: only direct, import-slot memory and import-sourced
+            // register call plans are implemented; other indirect calls remain
+            // CallSite for the P6 support gate to fail closed.
             continue;
         }
         const CallEmitPlan& plan = *plan_it->second;

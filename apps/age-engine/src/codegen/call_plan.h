@@ -45,9 +45,10 @@ struct CallArgSource {
 //   - Stack params take the adjacent push at site.args[stack_off / 4]
 //     (in-layout hole/surplus slots are filtered out);
 //   - a Reg param (index 0 this or pure single-ECX Reg) becomes Kind::Reg.
-// A direct T1 import thunk or a T1b `call dword ptr [IAT slot]` instead carries
-// the observed stack arguments and a stable import symbol; the host call
-// remains base-first. `host_symbol` must be fully qualified:
+// A direct T1 import thunk, a T1b `call dword ptr [IAT slot]`, or a T1b
+// `mov reg,[IAT]; call reg` instead carries the observed stack arguments and a
+// stable import symbol; the host call remains base-first. `host_symbol` must be
+// fully qualified:
 //   - "age::engine::generated::lift_fn_<module>_<ea8>" for guest targets;
 //   - "age::engine::generated::lift_import_<slot_ea8>" for import thunks/slots.
 // It is emitted verbatim as the callee. The guest argument pushes and the

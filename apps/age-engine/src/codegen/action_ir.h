@@ -272,6 +272,9 @@ struct CallSitePayload {
     CallTargetForm target_form = CallTargetForm::Direct;
     guest_ea target_ea = 0;
     Gpr32 target_reg = Gpr32::Eax;
+    // Register-call target provenance (T1b): absolute EA of the in-block
+    // `mov reg, [abs]` load, or 0 when not proven.
+    guest_ea target_reg_abs_source = 0;
     MemoryRef target_mem;
     CallSiteFactRef fact;
     std::vector<NodeId> arg_nodes;  // guest stack order (args[0] first)

@@ -37,6 +37,8 @@
 // must not be branched on):
 //   kind                             site_ea                 target_ea
 //   IndirectJmp                      jmp instruction EA      0
+//                                    (indirect-memory / missing target only;
+//                                     indirect-register jmp is a terminal)
 //   UnsupportedControlFlow           instruction EA          0
 //   DecodeFailed                     incoming edge source EA decode-failed EA
 //   OverlappingInstruction           incoming edge source EA overlapping EA
@@ -49,6 +51,8 @@
 // A single instruction that itself produces a gap (IndirectJmp /
 // UnsupportedControlFlow) is still part of normal_ranges. For DecodeFailed /
 // OverlappingInstruction the smallest incoming edge source EA is recorded.
+// An indirect-register jmp is a terminal tail return without a concrete target
+// and therefore produces no gap and no tail_target record.
 //
 // Inputs:
 //   - other_function_entries: other entry EAs the caller has confirmed (or is
@@ -110,7 +114,7 @@ struct FunctionTailTarget {
 };
 
 enum class FunctionExtentGapKind : u8 {
-    IndirectJmp,                      // near jmp whose branch is not Direct / has no target
+    IndirectJmp,                      // indirect-memory / missing-target jmp (register tail jmp is terminal)
     UnsupportedControlFlow,           // FlowClass::Unsupported (loop/far/iret/int/trap...)
     DecodeFailed,                     // reachable successor could not be decoded (entry failure is hard)
     OverlappingInstruction,           // new instruction span intersects already-decoded instructions

@@ -1404,13 +1404,28 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
             break;
         }
         case Op::Jmp: {
-            if (!union_direct_branch_form(insn)) {
-                return fail_parse(kDiagCodeFormUnsupported,
-                                  "only a direct near jmp is accepted; "
-                                  "indirect jmp is outside the table");
+            if (union_direct_branch_form(insn)) {
+                direct();
+                break;
             }
-            direct();
-            break;
+            if (insn.op == Op::Jmp && insn.branch == BranchKind::IndirectReg &&
+                insn.operand_count == 1 &&
+                insn.operands[0].kind == OperandKind::Reg) {
+                u8 reg = 0;
+                if (union_is_value_gpr32(insn.operands[0], &reg)) {
+                    // Indirect register tail jump (virtual dispatch). The
+                    // analyzer treats it as a terminal tail return; Action
+                    // lowering rejects it until a dynamic tail-call form exists.
+                    union_add_effect(result, reg, 32, 0, true, false);
+                    result.is_indirect_tail_jmp = true;
+                    direct();
+                    break;
+                }
+            }
+            return fail_parse(kDiagCodeFormUnsupported,
+                              "only a direct near jmp or an indirect-register "
+                              "tail jmp is accepted; other indirect jmp forms "
+                              "are outside the table");
         }
         case Op::Jcc: {
             if (!union_direct_branch_form(insn)) {
@@ -2142,6 +2157,49 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                     site.target_scale = mem.scale;
                 }
                 site.target_disp = mem.disp;
+            }
+            if (site.kind == CallTargetKind::Register) {
+                const u8 target_gpr =
+                    static_cast<u8>(call_eff.call_target_reg);
+                for (std::size_t back = pos; back > 0; --back) {
+                    const std::size_t prev_index = indices[back - 1];
+                    if (structure.has_prologue &&
+                        prev_index <= structure.prologue_last_index) {
+                        break;
+                    }
+                    const InsnEffects& prev =
+                        *cfg->insns[prev_index].effects;
+                    const DecodedInsn& prev_insn =
+                        cfg->insns[prev_index].insn;
+                    bool writes_target = false;
+                    for (const ValidatedRegEffect& effect : prev.regs) {
+                        if (effect.write &&
+                            static_cast<u8>(effect.gpr) == target_gpr) {
+                            writes_target = true;
+                            break;
+                        }
+                    }
+                    if (prev.is_pop &&
+                        static_cast<u8>(prev.pop_reg_index) == target_gpr) {
+                        writes_target = true;
+                    }
+                    if (prev.is_call && !union_is_callee_saved(target_gpr)) {
+                        writes_target = true;
+                    }
+                    if (!writes_target) {
+                        continue;
+                    }
+                    if (prev_insn.op == Op::Mov && prev.mem.has_value() &&
+                        !prev.is_lea && !prev.is_fs0 &&
+                        prev.mem->kind == ValidatedMemKind::Absolute &&
+                        prev.mem->read && !prev.mem->write &&
+                        prev.mem->width_bits == 32 &&
+                        !prev.mem->has_base && !prev.mem->has_index) {
+                        site.target_reg_abs_source = static_cast<guest_ea>(
+                            static_cast<u32>(prev.mem->disp));
+                    }
+                    break;
+                }
             }
             std::size_t back = pos;
             while (back > 0) {

@@ -470,11 +470,43 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
             }
         }
 
+        // T1b register call: the target register's last in-block write was an
+        // absolute memory load from an import slot (`mov reg,[IAT]; call reg`).
+        if (site.kind == CallTargetKind::Register &&
+            inputs.imports != nullptr && site.target_reg_abs_source != 0) {
+            const ImportSlotTarget* slot =
+                inputs.imports->find_slot(site.target_reg_abs_source);
+            if (slot != nullptr) {
+                // WORKAROUND: 02/10 import binding/shim ABI catalog is not
+                // implemented yet; derive the T1 stack argument order and
+                // caller cleanup from the observed call site.
+                if (site.has_cleanup &&
+                    site.cleanup_bytes != site.args.size() * 4u) {
+                    CallResolutionError value = make_error(
+                        CallResolutionError::Kind::CleanupMismatch, call_ea,
+                        site.target_reg_abs_source,
+                        "import-register call cleanup bytes do not match the "
+                        "observed push count",
+                        std::string("call"));
+                    value.cleanup_ea = site.cleanup_ea;
+                    value.has_cleanup = site.has_cleanup;
+                    return fail_with(std::move(value));
+                }
+                CallEmitPlan plan;
+                plan.call_ea = site.ea;
+                plan.host_symbol = slot->host_symbol;
+                plan.args = site_args;
+                plans.push_back(std::move(plan));
+                continue;
+            }
+        }
+
         if (site.kind != CallTargetKind::Direct) {
             return fail_with(make_error(
                 CallResolutionError::Kind::NoUsableCallPlan, call_ea, 0,
-                "call site is not a direct guest call or an import-slot memory "
-                "call; no usable CallEmitPlan exists",
+                "call site is not a direct guest call, an import-slot memory "
+                "call, or an import-sourced register call; no usable "
+                "CallEmitPlan exists",
                 std::string("call")));
         }
 

@@ -1574,6 +1574,48 @@ int main() {
                           "lift_import_00405000") != std::string::npos);
             }
         }
+
+        // T1b: mov reg,[IAT slot]; call reg resolves through the in-block
+        // provenance fact.
+        const Bytes register_body = {
+            0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x56, 0x8B,
+            0x35, 0x00, 0x50, 0x40, 0x00, 0x51, 0x50, 0xFF, 0xD6, 0x83, 0xC4,
+            0x08, 0x5E, 0x5D, 0xC3};
+        FunctionTable register_table;
+        CHECK(insert_entry(register_table, 0x70001000u,
+                           register_body.size(), caller_abi));
+        const FunctionEntry* register_entry =
+            register_table.find_by_ea(0x70001000u);
+        CHECK(register_entry != nullptr);
+        if (register_entry != nullptr) {
+            FunctionAnalysis register_analysis;
+            Diagnostic register_diag;
+            CHECK(analyze_function(bytes_span(register_body), 0x70001000u,
+                                   &register_analysis, &register_diag));
+            CHECK(register_analysis.facts.call_sites.size() == 1);
+            if (register_analysis.facts.call_sites.size() == 1) {
+                const CallSiteFact& site =
+                    register_analysis.facts.call_sites[0];
+                CHECK(site.kind == CallTargetKind::Register);
+                CHECK(site.target_reg == age::engine::abi::Reg::ESI);
+                CHECK(site.target_reg_abs_source == kImportSlot);
+            }
+            CallResolutionInputs register_input{*register_entry,
+                                                register_analysis,
+                                                register_table, &thunks};
+            std::vector<CallEmitPlan> register_plans;
+            CallResolutionError register_error;
+            CHECK(resolve_call_plans(register_input, &register_plans,
+                                     &register_error));
+            CHECK(register_plans.size() == 1);
+            if (register_plans.size() == 1) {
+                CHECK(register_plans[0].host_symbol ==
+                      "age::engine::generated::lift_import_00405000");
+                CHECK(register_plans[0].args.size() == 2);
+                // The source `mov esi,[IAT]` instruction itself still needs
+                // T1 folding/lowering; this slice verifies the call plan only.
+            }
+        }
     }
 
     if (g_failures != 0) {
