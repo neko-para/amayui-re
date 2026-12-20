@@ -1058,6 +1058,24 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
                                   "lea requires exactly two operands");
             }
             u8 dst32 = 0;
+            if (union_is_gpr32(insn.operands[0], &dst32) &&
+                dst32 == static_cast<u8>(Gpr32::Esp) &&
+                insn.operands[1].kind == OperandKind::Mem &&
+                insn.operands[1].width_bits == 32) {
+                const MemOperand& address = insn.operands[1].mem;
+                if (address.address_width_bits == 32 && address.has_base &&
+                    address.base.cls == RegClass::Gpr32 &&
+                    address.base.index ==
+                        static_cast<u8>(Gpr32::Esp) &&
+                    !address.has_index &&
+                    (!address.has_disp || address.disp == 0)) {
+                    // Stack-alignment hint emitted by the compiler: ESP is the
+                    // same value before and after, so this is a true no-op.
+                    result.is_lea_esp_noop = true;
+                    direct();
+                    break;
+                }
+            }
             if (!union_is_value_gpr32(insn.operands[0], &dst32)) {
                 return fail_parse(kDiagCodeFormUnsupported,
                                   "lea destination must be a non-frame 32-bit "
@@ -1312,15 +1330,33 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
             direct();
             break;
         }
-        case Op::Inc: {
-            if (insn.operand_count != 1 ||
-                !union_is_value_gpr32(insn.operands[0])) {
+        case Op::Inc:
+        case Op::Dec: {
+            if (insn.operand_count != 1) {
                 return fail_parse(kDiagCodeFormUnsupported,
-                                  "inc requires a non-frame 32-bit GPR");
+                                  "inc/dec requires exactly one operand");
             }
-            u8 idx = 0;
-            union_is_value_gpr32(insn.operands[0], &idx);
-            union_add_effect(result, idx, 32, 0, true, true);
+            if (insn.operands[0].kind == OperandKind::Reg) {
+                u8 idx = 0;
+                if (!union_is_value_gpr32(insn.operands[0], &idx)) {
+                    return fail_parse(kDiagCodeFormUnsupported,
+                                      "inc/dec requires a non-frame 32-bit "
+                                      "GPR");
+                }
+                union_add_effect(result, idx, 32, 0, true, true);
+            } else if (insn.operands[0].kind == OperandKind::Mem) {
+                ValidatedMemAccess mem;
+                if (!classify_union_memory(insn.operands[0], 32, true, true,
+                                           &mem, code, reason)) {
+                    return false;
+                }
+                result.mem = mem;
+                union_add_mem_address_reads(result, mem);
+            } else {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "inc/dec requires a non-frame 32-bit GPR or "
+                                  "a 32-bit memory operand");
+            }
             result.flags.written = kFlagZf | kFlagSf | kFlagOf;
             direct();
             break;
@@ -2055,6 +2091,7 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
     // arguments (last push = args[0] = stack_off 0); an immediately following
     // add esp,imm is the single cleanup.
     std::vector<u8> cleanup_claimed(cfg->insns.size(), 0);
+    std::vector<u8> call_arg_push(cfg->insns.size(), 0);
     for (const CfgBlock& block : cfg->blocks) {
         const std::vector<std::size_t>& indices = block.insn_indices;
         for (std::size_t pos = 0; pos < indices.size(); ++pos) {
@@ -2115,6 +2152,7 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                     break;
                 }
                 site.args.push_back(arg);
+                call_arg_push[push_index] = 1;
                 --back;
             }
             if (pos + 1 < indices.size()) {
@@ -2144,6 +2182,39 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
             structure.call_sites.push_back(std::move(site));
         }
     }
+    // Callee-saved pushes that are not call-argument pushes are saves even
+    // when they are not in the contiguous prologue (conditional/shrink-wrapped
+    // saves). The dataflow still requires a matching pop before return.
+    for (std::size_t i = 0; i < cfg->insns.size(); ++i) {
+        if (call_arg_push[i] != 0) {
+            continue;
+        }
+        InsnEffects& eff = *cfg->insns[i].effects;
+        if (!eff.is_push || !eff.push_reg ||
+            structure.push_roles[i] != UnifiedPushRole::Body) {
+            continue;
+        }
+        const u8 reg = static_cast<u8>(eff.push_reg_index);
+        if (!union_is_callee_saved(reg)) {
+            continue;
+        }
+        bool already_saved = false;
+        for (const UnifiedPrologueSaved& saved : structure.saved) {
+            if (saved.reg == eff.push_reg_index) {
+                already_saved = true;
+                break;
+            }
+        }
+        if (already_saved) {
+            continue;
+        }
+        structure.push_roles[i] = UnifiedPushRole::Save;
+        structure.saved.push_back(
+            UnifiedPrologueSaved{eff.push_reg_index,
+                                 cfg->insns[i].insn.ea});
+        eff.structure = StructuralKind::PushCalleeSaved;
+    }
+
     for (std::size_t i = 0; i < cfg->insns.size(); ++i) {
         InsnEffects& eff = *cfg->insns[i].effects;
         if (eff.is_add_esp_imm && cleanup_claimed[i] == 0) {
@@ -2840,7 +2911,13 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                         union_reg_mask(effect.width_bits,
                                        effect.byte_offset);
                     if (effect.read) {
-                        if (index != 4 && index != 5) {
+                        const bool save_push =
+                            eff.is_push && eff.push_reg &&
+                            structure.push_roles[idx] ==
+                                UnifiedPushRole::Save &&
+                            index ==
+                                static_cast<u8>(eff.push_reg_index);
+                        if (!save_push && index != 4 && index != 5) {
                             record_read(index, effect.byte_offset,
                                         effect.width_bits, mask);
                         }
@@ -3081,6 +3158,20 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             if (eff.is_lea || eff.is_push) {
                 if (!apply_reg_effects()) {
                     return std::nullopt;
+                }
+                if (eff.is_push && eff.push_reg &&
+                    structure.push_roles[idx] == UnifiedPushRole::Save) {
+                    const u8 saved_reg =
+                        static_cast<u8>(eff.push_reg_index);
+                    for (const SaveEntry& existing : state.save_stack) {
+                        if (existing.is_save && existing.reg == saved_reg) {
+                            (void)fail_at(validated, frame_epilogue_form,
+                                          "callee-saved register is saved "
+                                          "twice");
+                            return std::nullopt;
+                        }
+                    }
+                    state.save_stack.push_back(SaveEntry{true, saved_reg});
                 }
                 state.flags_defined |= eff.flags.written & kUnionTrackedFlags;
                 state.flags_defined &=

@@ -598,6 +598,14 @@ NodeBuildOutcome build_node(const ExtractionContext& ctx,
                mem_kind == ValidatedMemKind::General;
     };
 
+    // 0. No-op stack hints.
+    if (!matched && eff.is_lea_esp_noop) {
+        node.payload = NopPayload{};
+        kind = ActionKind::Nop;
+        rule = kRuleNop;
+        matched = true;
+    }
+
     // 1. Frame-structure forms.
     if (!matched && eff.role == InsnRole::Structural &&
         (eff.structure == StructuralKind::PushEbp ||

@@ -141,6 +141,7 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
         // Only the listed mnemonics are normalized; the unified classifier
         // decides acceptance and rejects other forms loudly.
         case ZYDIS_MNEMONIC_INC: return Op::Inc;
+        case ZYDIS_MNEMONIC_DEC: return Op::Dec;
         case ZYDIS_MNEMONIC_SUB: return Op::Sub;
         case ZYDIS_MNEMONIC_AND: return Op::And;
         case ZYDIS_MNEMONIC_OR: return Op::Or;

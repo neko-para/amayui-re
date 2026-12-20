@@ -96,6 +96,8 @@ struct InsnEffects {
 
     // LEA / fs:[0] / frame structural shape.
     bool is_lea = false;
+    // `lea esp,[esp+0]` is a no-effect stack hint (observed at function entry).
+    bool is_lea_esp_noop = false;
     Gpr32 lea_dst = Gpr32::Eax;
     bool is_fs0 = false;
     bool fs0_read = false;

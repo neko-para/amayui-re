@@ -197,6 +197,9 @@ enum class Op : u8 {
     // PF/AF/ZF/SF/OF but leaves CF unchanged, so it is its own normalized op
     // rather than ADD r,1.
     Inc,
+    // 32-bit decrement; like Inc, writes PF/AF/ZF/SF/OF and leaves CF
+    // unchanged. Accepted by the analyzer; lowering remains a feature gap.
+    Dec,
     Sub,
     And,
     Or,

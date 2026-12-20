@@ -1483,7 +1483,7 @@ void test_p5_rule_matrix() {
         }
     }
 
-    // (h) ordinary read after a call is still not rejected (F2b paused).
+    // (h) ordinary read of a call-clobbered register is rejected.
     {
         const guest_ea fn2 = 0x70026000u;
         FunctionAnalysis analysis;
@@ -1500,7 +1500,15 @@ void test_p5_rule_matrix() {
                     "age::engine::generated::lift_fn_1_7002F000";
                 const auto run = run_p1_a1_p5(
                     analysis, fvi, plan_with(fn2, plan));
-                CHECK(run.ok);
+                CHECK(!run.ok);
+                const PassDiagnostic* diagnostic =
+                    find_diag(run, "gen.undef_value_use");
+                CHECK(diagnostic != nullptr);
+                if (diagnostic != nullptr) {
+                    CHECK(diagnostic->form == "gpr_clobbered");
+                    CHECK(diagnostic->insn_ea.has_value() &&
+                          *diagnostic->insn_ea == fn2 + 13u);
+                }
             }
         }
     }

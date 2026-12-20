@@ -17,6 +17,7 @@ const char* op_name(Op op) noexcept {
         case Op::Movzx: return "movzx";
         case Op::Add: return "add";
         case Op::Inc: return "inc";
+        case Op::Dec: return "dec";
         case Op::Sub: return "sub";
         case Op::And: return "and";
         case Op::Or: return "or";

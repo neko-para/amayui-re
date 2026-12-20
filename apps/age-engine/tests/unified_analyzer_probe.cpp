@@ -63,6 +63,7 @@ using age::engine::codegen::Gpr32;
 using age::engine::codegen::InsnDefinednessFact;
 using age::engine::codegen::LeaFact;
 using age::engine::codegen::LocalSlotFact;
+using age::engine::codegen::MemoryWrite;
 using age::engine::codegen::Op;
 using age::engine::codegen::ReturnOutputFact;
 using age::engine::codegen::ReturnSourceKind;
@@ -661,6 +662,59 @@ void test_standard_frame_union_forms() {
               FrameAccessResolution::DynamicUnresolved);
         CHECK(unresolved[0].fail_closed);
     }
+}
+
+// --- stack hint, dec/rmw analysis, conditional callee-saved save ------------
+void test_stack_hint_dec_and_body_save() {
+    constexpr guest_ea kEa = 0x7002A000u;
+    Diagnostic diagnostic;
+    const std::optional<ValidatedInsn> hint = validate_code(
+        {0x8D, 0xA4, 0x24, 0x00, 0x00, 0x00, 0x00}, kEa, &diagnostic);
+    CHECK(hint.has_value());
+    if (hint.has_value()) {
+        CHECK(hint->is_lea_esp_noop);
+        CHECK(!hint->is_lea);
+    }
+    const std::optional<ValidatedInsn> dec = validate_code({0x49}, kEa, &diagnostic);
+    CHECK(dec.has_value());
+    if (dec.has_value()) {
+        CHECK(dec->insn.op == Op::Dec);
+        CHECK(dec->role == age::engine::codegen::InsnRole::Direct);
+    }
+
+    FunctionAnalysis analysis;
+    Diagnostic analyze_diag;
+    CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x8D, 0xA4, 0x24, 0x00, 0x00, 0x00,
+                         0x00, 0x56, 0x8B, 0x75, 0x08, 0xFF, 0x0E, 0x5E, 0x8B,
+                         0xE5, 0x5D, 0xC3},
+                        kEa, &analysis, &analyze_diag));
+    const FunctionFacts& facts = analysis.facts;
+    CHECK(facts.entry_live_in.mask() == 0);
+    CHECK(facts.stack_arg_reads.size() == 1);
+    if (facts.stack_arg_reads.size() == 1) {
+        CHECK(facts.stack_arg_reads[0].ebp_disp == 8u);
+        CHECK(facts.stack_arg_reads[0].width_bits == 32);
+    }
+    bool found_esi_save = false;
+    for (const SavedRestored& saved : facts.saved_restored) {
+        if (saved.reg != Reg::ESI) {
+            continue;
+        }
+        found_esi_save = true;
+        CHECK(saved.save_ea == kEa + 10u);
+        CHECK(saved.restore_eas.size() == 1 &&
+              saved.restore_eas[0] == kEa + 16u);
+    }
+    CHECK(found_esi_save);
+    bool found_dec_write = false;
+    for (const MemoryWrite& write : facts.memory_writes) {
+        if (write.ea == kEa + 14u) {
+            found_dec_write = true;
+            CHECK(write.base == Reg::ESI);
+            CHECK(write.width_bits == 32);
+        }
+    }
+    CHECK(found_dec_write);
 }
 
 // --- frame_accesses fixed/FrameOther/LEA + bridge ---------------------------
@@ -2871,6 +2925,7 @@ void test_frontend_window_helper() {
 int main() {
     test_union_validation_matrix();
     test_standard_frame_union_forms();
+    test_stack_hint_dec_and_body_save();
     test_frame_accesses_and_lea();
     test_call_sites_all_kinds();
     test_prologue_local_seed();
