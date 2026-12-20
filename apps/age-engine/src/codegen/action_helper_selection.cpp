@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <set>
 #include <optional>
 #include <string>
 #include <utility>
@@ -383,8 +384,22 @@ PassResult P6HelperSelectionPass::run(const PassView& view) {
     // the support gate and its instruction mnemonics.
     const std::vector<EmitterSupportFailure> failures =
         collect_emitter_support_failures(function_ea, *machine);
+    // P4 resolves a planned indirect call into an AbiCall. The legacy support
+    // predicate still reports the Machine call form as IndirectCall; a
+    // resolved AbiCall at the same EA is the authority that the call is now
+    // lowerable. Unconverted indirect calls stay CallSite and remain rejected.
+    std::set<guest_ea> resolved_call_eas;
+    for (const action::ActionNode& node : action->nodes) {
+        if (node.kind == action::ActionKind::AbiCall) {
+            resolved_call_eas.insert(
+                std::get<action::AbiCallPayload>(node.payload).call_ea);
+        }
+    }
     std::map<guest_ea, const EmitterSupportFailure*> failures_by_ea;
     for (const EmitterSupportFailure& failure : failures) {
+        if (resolved_call_eas.count(failure.insn_ea) != 0) {
+            continue;
+        }
         failures_by_ea.emplace(failure.insn_ea, &failure);
     }
     std::map<guest_ea, const action::ActionNode*> node_by_source_ea;

@@ -127,28 +127,43 @@ PassResult P4CallResolutionPass::run(const PassView& view) {
             continue;
         }
         const auto& call = std::get<action::CallSitePayload>(node.payload);
-        if (call.target_form != action::CallTargetForm::Direct) {
-            // WORKAROUND: indirect call planning is not implemented; leave the
-            // CallSite for the P6 support gate to fail closed.
-            continue;
-        }
         const auto plan_it = plan_by_ea.find(call.fact.call_ea);
-        if (plan_it == plan_by_ea.end()) {
-            return fail_result(
-                std::move(result), "p4.call_site_without_plan",
-                "Direct CallSite has no CallEmitPlan in the PlanBundle",
-                machine->function_ea, call.fact.call_ea);
+        guest_ea resolved_target_ea = call.target_ea;
+        if (call.target_form == action::CallTargetForm::Direct) {
+            if (plan_it == plan_by_ea.end()) {
+                return fail_result(
+                    std::move(result), "p4.call_site_without_plan",
+                    "Direct CallSite has no CallEmitPlan in the PlanBundle",
+                    machine->function_ea, call.fact.call_ea);
+            }
+            if (resolved_target_ea == 0) {
+                return fail_result(
+                    std::move(result), "p4.target_missing",
+                    "Direct CallSite has no resolved target EA",
+                    machine->function_ea, call.fact.call_ea);
+            }
+        } else if (call.target_form == action::CallTargetForm::Memory &&
+                   plan_it != plan_by_ea.end()) {
+            // T1b import-slot memory call: the IAT slot EA is the resolved
+            // target identity carried into the AbiCall node.
+            resolved_target_ea =
+                static_cast<guest_ea>(call.target_mem.disp);
+            if (resolved_target_ea == 0) {
+                return fail_result(
+                    std::move(result), "p4.target_missing",
+                    "Memory CallSite has no resolved import-slot EA",
+                    machine->function_ea, call.fact.call_ea);
+            }
+        } else {
+            // WORKAROUND: only direct and T1b import-slot memory call plans
+            // are implemented; register indirect calls remain CallSite for the
+            // P6 support gate to fail closed.
+            continue;
         }
         const CallEmitPlan& plan = *plan_it->second;
         action::AbiCallPayload payload;
         payload.call_ea = call.fact.call_ea;
-        payload.target_ea = call.target_ea;
-        if (payload.target_ea == 0) {
-            return fail_result(
-                std::move(result), "p4.target_missing",
-                "Direct CallSite has no resolved target EA",
-                machine->function_ea, call.fact.call_ea);
-        }
+        payload.target_ea = resolved_target_ea;
         payload.host_symbol = plan.host_symbol;
         payload.caller_saved_writes = call.caller_saved_writes;
         payload.result_gpr = Gpr32::Eax;

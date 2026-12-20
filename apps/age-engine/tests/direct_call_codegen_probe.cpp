@@ -890,15 +890,32 @@ int main() {
             "target cleanup owner unknown");
     }
     {
-        // Target unique_ret false / normal_ret_count != 1.
+        // Target unique_ret false is still rejected.
         expect_target_abi_failure(
             make_abi(2, kEax, CleanupOwner::Caller, 0, false, 1), 0x70002000u,
             "gen.abi_missing", "function_call_target_abi", 0x7000100Bu,
             "target unique_ret false");
-        expect_target_abi_failure(
-            make_abi(2, kEax, CleanupOwner::Caller, 0, true, 2), 0x70002000u,
-            "gen.abi_missing", "function_call_target_abi", 0x7000100Bu,
-            "target normal_ret_count 2");
+        // Multiple normal returns sharing one unique ret imm are callable.
+        using namespace age::engine::codegen;
+        const GuestAbi target_multi =
+            make_abi(2, kEax, CleanupOwner::Caller, 0, true, 2);
+        FunctionTable table;
+        CHECK(insert_entry(table, 0x70002000u, 5u, target_multi));
+        CHECK(insert_entry(table, 0x70001000u, kCaller.size(), caller_abi));
+        const FunctionEntry* entry = table.find_by_ea(0x70001000u);
+        CHECK(entry != nullptr);
+        if (entry != nullptr) {
+            FunctionAnalysis analysis;
+            Diagnostic analysis_diag;
+            CHECK(analyze_function(bytes_span(kCaller), 0x70001000u, &analysis,
+                                   &analysis_diag));
+            CallResolutionInputs multi_inputs{*entry, analysis, table};
+            std::vector<CallEmitPlan> multi_plans;
+            CallResolutionError multi_error;
+            CHECK(resolve_call_plans(multi_inputs, &multi_plans,
+                                     &multi_error));
+            CHECK(multi_plans.size() == 1);
+        }
     }
     {
         // Target Caller cleanup with a ret-imm inconsistent with the layout.
@@ -1513,6 +1530,48 @@ int main() {
                                         &leaf, &gen_diag));
                 CHECK(leaf.definition.find("lift_import_00405000") !=
                       std::string::npos);
+            }
+        }
+
+        // T1b: call dword ptr [IAT slot] resolves through the same import
+        // slot table and is converted by P4 into an AbiCall.
+        CHECK(thunks.slots.size() == 1);
+        CHECK(thunks.find_slot(kImportSlot) != nullptr);
+        const Bytes memory_body = {
+            0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x51, 0x50,
+            0xFF, 0x15, 0x00, 0x50, 0x40, 0x00, 0x83, 0xC4, 0x08, 0x5D, 0xC3};
+        FunctionTable memory_table;
+        CHECK(insert_entry(memory_table, 0x70001000u, memory_body.size(),
+                           caller_abi));
+        const FunctionEntry* memory_entry =
+            memory_table.find_by_ea(0x70001000u);
+        CHECK(memory_entry != nullptr);
+        if (memory_entry != nullptr) {
+            FunctionAnalysis memory_analysis;
+            Diagnostic memory_diag;
+            CHECK(analyze_function(bytes_span(memory_body), 0x70001000u,
+                                   &memory_analysis, &memory_diag));
+            CallResolutionInputs memory_input{*memory_entry, memory_analysis,
+                                              memory_table, &thunks};
+            std::vector<CallEmitPlan> memory_plans;
+            CallResolutionError memory_error;
+            CHECK(resolve_call_plans(memory_input, &memory_plans,
+                                     &memory_error));
+            CHECK(memory_plans.size() == 1);
+            if (memory_plans.size() == 1) {
+                CHECK(memory_plans[0].host_symbol ==
+                      "age::engine::generated::lift_import_00405000");
+                CHECK(memory_plans[0].args.size() == 2);
+                GenerateInputs memory_inputs;
+                memory_inputs.calls = std::span<const CallEmitPlan>(
+                    memory_plans.data(), memory_plans.size());
+                LeafCodegenResult memory_leaf;
+                Diagnostic memory_gen_diag;
+                CHECK(generate_function(*memory_entry, memory_analysis,
+                                        memory_inputs, &memory_leaf,
+                                        &memory_gen_diag));
+                CHECK(memory_leaf.definition.find(
+                          "lift_import_00405000") != std::string::npos);
             }
         }
     }

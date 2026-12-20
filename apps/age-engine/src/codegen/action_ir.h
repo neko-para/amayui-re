@@ -299,7 +299,9 @@ struct AbiCallArg {
 
 struct AbiCallPayload {
     guest_ea call_ea = 0;
-    guest_ea target_ea = 0;   // direct resolved target; no target ABI read
+    // Resolved target identity: guest target EA for direct guest calls, thunk
+    // EA for direct import thunks, or IAT slot EA for T1b memory calls.
+    guest_ea target_ea = 0;
     std::string host_symbol;  // resolver output; P4 does not revalidate
     std::vector<AbiCallArg> args;  // plan order
     bool has_cleanup = false;

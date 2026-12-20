@@ -29,6 +29,15 @@ const ImportThunkTarget* ImportThunkTable::find(guest_ea thunk_ea) const {
     return it != targets.end() && it->thunk_ea == thunk_ea ? &*it : nullptr;
 }
 
+const ImportSlotTarget* ImportThunkTable::find_slot(guest_ea slot_ea) const {
+    const auto it = std::lower_bound(
+        slots.begin(), slots.end(), slot_ea,
+        [](const ImportSlotTarget& target, guest_ea ea) {
+            return target.slot_ea < ea;
+        });
+    return it != slots.end() && it->slot_ea == slot_ea ? &*it : nullptr;
+}
+
 bool build_import_thunk_table(const loader::PeImage& image,
                               ImportThunkTable* out, std::string* error) {
     if (out == nullptr) {
@@ -38,9 +47,24 @@ bool build_import_thunk_table(const loader::PeImage& image,
         return false;
     }
     std::set<guest_ea> import_slots;
+    std::vector<ImportSlotTarget> slots;
     for (const loader::ImportSlot& slot : image.imports) {
         import_slots.insert(slot.slot_ea);
+        ImportSlotTarget target;
+        target.slot_ea = slot.slot_ea;
+        target.host_symbol = import_host_symbol(slot.slot_ea);
+        slots.push_back(std::move(target));
     }
+    std::sort(slots.begin(), slots.end(),
+              [](const ImportSlotTarget& a, const ImportSlotTarget& b) {
+                  return a.slot_ea < b.slot_ea;
+              });
+    slots.erase(std::unique(slots.begin(), slots.end(),
+                            [](const ImportSlotTarget& a,
+                               const ImportSlotTarget& b) {
+                                return a.slot_ea == b.slot_ea;
+                            }),
+                slots.end());
     std::vector<ImportThunkTarget> targets;
     for (const loader::PeSection& section : image.sections) {
         if (!section.executable()) {
@@ -101,6 +125,7 @@ bool build_import_thunk_table(const loader::PeImage& image,
                     }),
         targets.end());
     out->targets = std::move(targets);
+    out->slots = std::move(slots);
     return true;
 }
 

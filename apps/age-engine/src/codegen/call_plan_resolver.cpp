@@ -287,8 +287,9 @@ bool stack_argument_layout(const GuestAbi& abi, u32* bytes_out,
 // I32/EAX/32 return (return regs exactly {EAX}; the host call returns only U32
 // in EAX), F2a allowed parameter grammar (pure Stack / index-0 this Reg ECX +
 // Stack / index-0 non-this Reg ECX with no Stack), 4-byte aligned strictly
-// increasing stack_off, supported cleanup owner/unique_ret/normal_ret_count
-// and a ret_imm consistent with the layout. Target writes must contain EAX
+// increasing stack_off, a supported cleanup owner, a unique ret_imm (more than
+// one normal return site is allowed when all sites share that cleanup), and a
+// ret_imm consistent with the layout. Target writes must contain EAX
 // and may only add ECX/EDX; the caller treats ECX/EDX as clobbered after the
 // call.
 bool validate_target_abi(const FunctionEntry& entry, u32* arg_bytes_out,
@@ -317,8 +318,9 @@ bool validate_target_abi(const FunctionEntry& entry, u32* arg_bytes_out,
         *reason = prefix + "cleanup owner must be Caller or Callee";
         return false;
     }
-    if (!abi.cleanup.unique_ret || abi.cleanup.normal_ret_count != 1) {
-        *reason = prefix + "cleanup requires unique_ret and normal_ret_count 1";
+    if (!abi.cleanup.unique_ret || abi.cleanup.normal_ret_count == 0) {
+        *reason = prefix + "cleanup requires a unique ret and at least one "
+                          "normal return";
         return false;
     }
     const u16 expected_ret_imm =
@@ -428,19 +430,52 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
     plans.reserve(inputs.analysis.facts.call_sites.size());
     for (const CallSiteFact& site : inputs.analysis.facts.call_sites) {
         const guest_ea call_ea = site.ea;
-        if (site.kind != CallTargetKind::Direct) {
-            return fail_with(make_error(
-                CallResolutionError::Kind::NoUsableCallPlan, call_ea, 0,
-                "call site is not a direct guest call; no usable CallEmitPlan "
-                "exists (call target kind is not Direct)",
-                std::string("call")));
-        }
 
         // Canonical argument order/conversion (args[0] = last push).
         std::vector<CallArgSource> site_args;
         site_args.reserve(site.args.size());
         for (const CallArgFact& arg : site.args) {
             site_args.push_back(to_arg_source(arg));
+        }
+
+        // T1b: `call dword ptr [IAT slot]` is a direct import call through a
+        // memory target. The call site has no guest FunctionTable target.
+        if (site.kind == CallTargetKind::Memory &&
+            inputs.imports != nullptr && !site.target_has_base &&
+            !site.target_has_index) {
+            const ImportSlotTarget* slot =
+                inputs.imports->find_slot(site.target_disp);
+            if (slot != nullptr) {
+                // WORKAROUND: 02/10 import binding/shim ABI catalog is not
+                // implemented yet; derive the T1 stack argument order and
+                // caller cleanup from the observed call site.
+                if (site.has_cleanup &&
+                    site.cleanup_bytes != site.args.size() * 4u) {
+                    CallResolutionError value = make_error(
+                        CallResolutionError::Kind::CleanupMismatch, call_ea,
+                        site.target_disp,
+                        "import-slot memory call cleanup bytes do not match "
+                        "the observed push count",
+                        std::string("call"));
+                    value.cleanup_ea = site.cleanup_ea;
+                    value.has_cleanup = site.has_cleanup;
+                    return fail_with(std::move(value));
+                }
+                CallEmitPlan plan;
+                plan.call_ea = site.ea;
+                plan.host_symbol = slot->host_symbol;
+                plan.args = site_args;
+                plans.push_back(std::move(plan));
+                continue;
+            }
+        }
+
+        if (site.kind != CallTargetKind::Direct) {
+            return fail_with(make_error(
+                CallResolutionError::Kind::NoUsableCallPlan, call_ea, 0,
+                "call site is not a direct guest call or an import-slot memory "
+                "call; no usable CallEmitPlan exists",
+                std::string("call")));
         }
 
         // Exact per-entry target lookup (no nearest/enclosing lookup). The
