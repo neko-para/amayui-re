@@ -305,6 +305,65 @@ bool union_fail_diag(Diagnostic* diagnostic, Diagnostic value) {
     return false;
 }
 
+// M3b-1 native frontend report helpers. They never change analysis results or
+// the legacy Diagnostic; they only mirror the structured failure/success state
+// into the additive FrontendReport when a caller provides one.
+void reset_frontend_report(FrontendReport* report, guest_ea function_ea) {
+    if (report == nullptr) {
+        return;
+    }
+    report->function_ea = function_ea;
+    report->analyze_ok = false;
+    report->cfg_completed = false;
+    report->failed_stage = std::nullopt;
+    report->failure_code.clear();
+    report->failure_ea = std::nullopt;
+    report->reachable_insn_eas.clear();
+    report->has_reachable_evidence = false;
+}
+
+void fill_frontend_report_failure(FrontendReport* report,
+                                  guest_ea function_ea,
+                                  std::optional<FrontendStage> stage,
+                                  const Diagnostic& diagnostic) {
+    if (report == nullptr) {
+        return;
+    }
+    report->function_ea = function_ea;
+    report->analyze_ok = false;
+    // cfg_completed is intentionally not reset here: a failure after the CFG
+    // stage keeps cfg_completed true while analyze_ok is false.
+    // API precondition failures (out == nullptr / function_ea == 0) pass
+    // nullopt: the six-stage enum has no precondition value, so those are not
+    // disguised as a real analysis stage.
+    report->failed_stage = stage;
+    // Use the existing structured Diagnostic code; never parse reason text.
+    report->failure_code = diagnostic.code;
+    report->failure_ea = diagnostic.insn_ea;
+    report->reachable_insn_eas.clear();
+    report->has_reachable_evidence = false;
+}
+
+// Map a build_cfg failure to the native frontend stage using only structured
+// Diagnostic fields (code/form), never the reason text. Decode failures carry
+// a decode code; range-contract failures carry gen.layout_mismatch; the
+// closed-table classifier failures use form gen_instruction; the remaining
+// branch/fallthrough/terminator/unreachable forms belong to the CFG stage.
+FrontendStage frontend_stage_for_cfg_diagnostic(const Diagnostic& diagnostic) {
+    if (diagnostic.code == kDiagCodeDecodeError ||
+        diagnostic.code == kDiagCodeDecodeErrorBackend) {
+        return FrontendStage::Decode;
+    }
+    if (diagnostic.code == kDiagCodeLayoutMismatch) {
+        return FrontendStage::Windows;
+    }
+    if (diagnostic.form.has_value() &&
+        *diagnostic.form == "gen_instruction") {
+        return FrontendStage::Classify;
+    }
+    return FrontendStage::Cfg;
+}
+
 bool union_is_esp(const Reg& reg) {
     return reg.cls == RegClass::Gpr32 &&
            reg.index == static_cast<u8>(Gpr32::Esp);
@@ -2158,6 +2217,157 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
 
 }  // namespace
 
+bool normalize_frontend_windows(std::span<const u8> code, guest_ea function_ea,
+                                const FunctionAnalysisOptions& options,
+                                FrontendWindowResult* out,
+                                Diagnostic* diagnostic) {
+    auto fail = [&](const char* code_name, const char* form,
+                    std::string reason) {
+        return union_fail_diag(
+            diagnostic,
+            make_union_fn_diag(code_name, form, std::move(reason),
+                               function_ea));
+    };
+    if (out == nullptr) {
+        return fail(kDiagCodeFormUnsupported, "frontend_windows",
+                    "normalize_frontend_windows requires a non-null output "
+                    "pointer");
+    }
+    if (function_ea == 0) {
+        return fail(kDiagCodeFormUnsupported, "function_ea",
+                    "normalize_frontend_windows requires a non-zero function "
+                    "EA; 0 is the reserved null guest_fn32");
+    }
+    if (options.normal_ranges.empty() &&
+        options.non_normal_ranges.empty()) {
+        return fail(
+            kDiagCodeLayoutMismatch, "gen_function_range",
+            "explicit code windows are required: both normal_ranges and "
+            "non_normal_ranges are empty");
+    }
+
+    // Normalize non-normal exclusion windows (begin < end, sorted, exact
+    // duplicates removed; roles preserved). Overlaps are allowed; their union
+    // feeds the complement.
+    FrontendWindowResult result;
+    result.excluded_ranges.reserve(options.non_normal_ranges.size());
+    for (const EhFactsExclusion& exclusion : options.non_normal_ranges) {
+        if (exclusion.begin >= exclusion.end) {
+            return fail(
+                kDiagCodeLayoutMismatch, "gen_function_range",
+                "non-normal range [" + union_format_ea(exclusion.begin) +
+                    ", " + union_format_ea(exclusion.end) +
+                    ") is empty or reversed");
+        }
+        result.excluded_ranges.push_back(exclusion);
+    }
+    std::sort(result.excluded_ranges.begin(), result.excluded_ranges.end(),
+              [](const EhFactsExclusion& a, const EhFactsExclusion& b) {
+                  if (a.begin != b.begin) {
+                      return a.begin < b.begin;
+                  }
+                  if (a.end != b.end) {
+                      return a.end < b.end;
+                  }
+                  return a.kind < b.kind;
+              });
+    result.excluded_ranges.erase(
+        std::unique(
+            result.excluded_ranges.begin(), result.excluded_ranges.end(),
+            [](const EhFactsExclusion& a, const EhFactsExclusion& b) {
+                return a.begin == b.begin && a.end == b.end &&
+                       a.kind == b.kind;
+            }),
+        result.excluded_ranges.end());
+
+    if (!options.normal_ranges.empty()) {
+        result.normal_windows.assign(options.normal_ranges.begin(),
+                                     options.normal_ranges.end());
+        std::string reason;
+        if (!validate_normal_ranges(code, function_ea,
+                                    result.normal_windows, &reason)) {
+            return fail(kDiagCodeLayoutMismatch, "gen_function_range",
+                        std::move(reason));
+        }
+        for (const EhFactsExclusion& exclusion : result.excluded_ranges) {
+            for (const abi::CodeRange& range : result.normal_windows) {
+                if (exclusion.begin < range.end &&
+                    range.begin < exclusion.end) {
+                    return fail(
+                        kDiagCodeLayoutMismatch, "gen_function_range",
+                        "non-normal range [" +
+                            union_format_ea(exclusion.begin) + ", " +
+                            union_format_ea(exclusion.end) +
+                            ") intersects normal window [" +
+                            union_format_ea(range.begin) + ", " +
+                            union_format_ea(range.end) + ")");
+                }
+            }
+        }
+    } else {
+        const u64 hull_end =
+            static_cast<u64>(function_ea) + static_cast<u64>(code.size());
+        std::vector<std::pair<u64, u64>> union_ranges;
+        for (const EhFactsExclusion& exclusion : result.excluded_ranges) {
+            u64 begin = exclusion.begin;
+            u64 end = exclusion.end;
+            if (end <= function_ea || begin >= hull_end) {
+                continue;
+            }
+            begin = std::max<u64>(begin, function_ea);
+            end = std::min<u64>(end, hull_end);
+            if (begin >= end) {
+                continue;
+            }
+            if (!union_ranges.empty() &&
+                begin <= union_ranges.back().second) {
+                union_ranges.back().second =
+                    std::max(union_ranges.back().second, end);
+            } else {
+                union_ranges.emplace_back(begin, end);
+            }
+        }
+        for (const auto& [begin, end] : union_ranges) {
+            if (begin <= function_ea && function_ea < end) {
+                return fail(
+                    kDiagCodeLayoutMismatch, "gen_function_range",
+                    "non-normal ranges cover the function entry " +
+                        union_format_ea(function_ea));
+            }
+        }
+        u64 cursor = function_ea;
+        for (const auto& [begin, end] : union_ranges) {
+            if (cursor < begin) {
+                result.normal_windows.push_back(abi::CodeRange{
+                    static_cast<guest_ea>(cursor),
+                    static_cast<guest_ea>(begin), 0,
+                    abi::RangeRole::NormalBody});
+            }
+            cursor = std::max(cursor, end);
+        }
+        if (cursor < hull_end) {
+            result.normal_windows.push_back(abi::CodeRange{
+                static_cast<guest_ea>(cursor),
+                static_cast<guest_ea>(hull_end), 0,
+                abi::RangeRole::NormalBody});
+        }
+        if (result.normal_windows.empty()) {
+            return fail(
+                kDiagCodeLayoutMismatch, "gen_function_range",
+                "no normal code window remains after subtracting the "
+                "non-normal ranges");
+        }
+        std::string reason;
+        if (!validate_normal_ranges(code, function_ea,
+                                    result.normal_windows, &reason)) {
+            return fail(kDiagCodeLayoutMismatch, "gen_function_range",
+                        std::move(reason));
+        }
+    }
+    *out = std::move(result);
+    return true;
+}
+
 bool validate_instruction(const DecodedInsn& insn, ValidatedInsn* out,
                           Diagnostic* diagnostic, std::string module,
                           std::optional<guest_ea> fn_ea) {
@@ -2215,179 +2425,77 @@ bool validate_instruction(const DecodedInsn& insn, ValidatedInsn* out,
 
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                       const FunctionAnalysisOptions& options,
-                      FunctionAnalysis* out, Diagnostic* diagnostic) {
-    auto fail_function = [&](const char* code_name, const char* form,
-                             std::string reason) {
-        return union_fail_diag(
-            diagnostic,
-            make_union_fn_diag(code_name, form, std::move(reason),
-                               function_ea));
+                      FunctionAnalysis* out, Diagnostic* diagnostic,
+                      FrontendReport* report) {
+    reset_frontend_report(report, function_ea);
+    auto fail_with = [&](std::optional<FrontendStage> stage,
+                         Diagnostic value) {
+        fill_frontend_report_failure(report, function_ea, stage, value);
+        return union_fail_diag(diagnostic, std::move(value));
+    };
+    auto fail_function = [&](FrontendStage stage, const char* code_name,
+                             const char* form, std::string reason) {
+        return fail_with(stage, make_union_fn_diag(code_name, form,
+                                                   std::move(reason),
+                                                   function_ea));
     };
     if (out == nullptr) {
-        return fail_function(kDiagCodeFormUnsupported, "function_analysis",
-                             "analyze_function requires a non-null output "
-                             "pointer");
+        return fail_with(
+            std::nullopt,
+            make_union_fn_diag(kDiagCodeFormUnsupported, "function_analysis",
+                               "analyze_function requires a non-null output "
+                               "pointer",
+                               function_ea));
     }
     if (function_ea == 0) {
-        return fail_function(kDiagCodeFormUnsupported, "function_ea",
-                             "analyze_function requires a non-zero function "
-                             "EA; 0 is the reserved null guest_fn32");
-    }
-    if (options.normal_ranges.empty() &&
-        options.non_normal_ranges.empty()) {
-        return fail_function(
-            kDiagCodeLayoutMismatch, "gen_function_range",
-            "explicit code windows are required: both normal_ranges and "
-            "non_normal_ranges are empty");
+        return fail_with(
+            std::nullopt,
+            make_union_fn_diag(kDiagCodeFormUnsupported, "function_ea",
+                               "analyze_function requires a non-zero function "
+                               "EA; 0 is the reserved null guest_fn32",
+                               function_ea));
     }
 
-    // Normalize non-normal exclusion windows (begin < end, sorted, exact
-    // duplicates removed; roles preserved). Overlaps are allowed; their union
-    // feeds the complement.
-    std::vector<EhFactsExclusion> exclusions;
-    exclusions.reserve(options.non_normal_ranges.size());
-    for (const EhFactsExclusion& exclusion : options.non_normal_ranges) {
-        if (exclusion.begin >= exclusion.end) {
-            return fail_function(
-                kDiagCodeLayoutMismatch, "gen_function_range",
-                "non-normal range [" + union_format_ea(exclusion.begin) +
-                    ", " + union_format_ea(exclusion.end) +
-                    ") is empty or reversed");
-        }
-        exclusions.push_back(exclusion);
-    }
-    std::sort(exclusions.begin(), exclusions.end(),
-              [](const EhFactsExclusion& a, const EhFactsExclusion& b) {
-                  if (a.begin != b.begin) {
-                      return a.begin < b.begin;
-                  }
-                  if (a.end != b.end) {
-                      return a.end < b.end;
-                  }
-                  return a.kind < b.kind;
-              });
-    exclusions.erase(
-        std::unique(exclusions.begin(), exclusions.end(),
-                    [](const EhFactsExclusion& a,
-                       const EhFactsExclusion& b) {
-                        return a.begin == b.begin && a.end == b.end &&
-                               a.kind == b.kind;
-                    }),
-        exclusions.end());
-
-    std::vector<abi::CodeRange> normal_windows;
-    if (!options.normal_ranges.empty()) {
-        normal_windows.assign(options.normal_ranges.begin(),
-                              options.normal_ranges.end());
-        std::string reason;
-        if (!validate_normal_ranges(code, function_ea, normal_windows,
-                                    &reason)) {
-            return fail_function(kDiagCodeLayoutMismatch,
-                                 "gen_function_range", std::move(reason));
-        }
-        for (const EhFactsExclusion& exclusion : exclusions) {
-            for (const abi::CodeRange& range : normal_windows) {
-                if (exclusion.begin < range.end &&
-                    range.begin < exclusion.end) {
-                    return fail_function(
-                        kDiagCodeLayoutMismatch, "gen_function_range",
-                        "non-normal range [" +
-                            union_format_ea(exclusion.begin) + ", " +
-                            union_format_ea(exclusion.end) +
-                            ") intersects normal window [" +
-                            union_format_ea(range.begin) + ", " +
-                            union_format_ea(range.end) + ")");
-                }
-            }
-        }
-    } else {
-        const u64 hull_end =
-            static_cast<u64>(function_ea) + static_cast<u64>(code.size());
-        std::vector<std::pair<u64, u64>> union_ranges;
-        for (const EhFactsExclusion& exclusion : exclusions) {
-            u64 begin = exclusion.begin;
-            u64 end = exclusion.end;
-            if (end <= function_ea || begin >= hull_end) {
-                continue;
-            }
-            begin = std::max<u64>(begin, function_ea);
-            end = std::min<u64>(end, hull_end);
-            if (begin >= end) {
-                continue;
-            }
-            if (!union_ranges.empty() &&
-                begin <= union_ranges.back().second) {
-                union_ranges.back().second =
-                    std::max(union_ranges.back().second, end);
-            } else {
-                union_ranges.emplace_back(begin, end);
-            }
-        }
-        for (const auto& [begin, end] : union_ranges) {
-            if (begin <= function_ea && function_ea < end) {
-                return fail_function(
-                    kDiagCodeLayoutMismatch, "gen_function_range",
-                    "non-normal ranges cover the function entry " +
-                        union_format_ea(function_ea));
-            }
-        }
-        u64 cursor = function_ea;
-        for (const auto& [begin, end] : union_ranges) {
-            if (cursor < begin) {
-                normal_windows.push_back(abi::CodeRange{
-                    static_cast<guest_ea>(cursor),
-                    static_cast<guest_ea>(begin), 0,
-                    abi::RangeRole::NormalBody});
-            }
-            cursor = std::max(cursor, end);
-        }
-        if (cursor < hull_end) {
-            normal_windows.push_back(abi::CodeRange{
-                static_cast<guest_ea>(cursor),
-                static_cast<guest_ea>(hull_end), 0,
-                abi::RangeRole::NormalBody});
-        }
-        if (normal_windows.empty()) {
-            return fail_function(
-                kDiagCodeLayoutMismatch, "gen_function_range",
-                "no normal code window remains after subtracting the "
-                "non-normal ranges");
-        }
-        std::string reason;
-        if (!validate_normal_ranges(code, function_ea, normal_windows,
-                                    &reason)) {
-            return fail_function(kDiagCodeLayoutMismatch,
-                                 "gen_function_range", std::move(reason));
-        }
+    FrontendWindowResult window_result;
+    Diagnostic window_diagnostic;
+    if (!normalize_frontend_windows(code, function_ea, options,
+                                    &window_result, &window_diagnostic)) {
+        return fail_with(FrontendStage::Windows,
+                         std::move(window_diagnostic));
     }
 
     FunctionAnalysis result;
     static constexpr CfgDiagnosticForms kForms{
         "gen_instruction", "gen_branch_target", "gen_branch_fallthrough",
         "gen_terminator", "gen_unreachable", "gen_function_range"};
-    if (!build_cfg(code, function_ea, normal_windows,
+    Diagnostic build_diagnostic;
+    if (!build_cfg(code, function_ea, window_result.normal_windows,
                    &classify_union_callback, kForms, &result.cfg,
-                   diagnostic)) {
-        return false;
+                   &build_diagnostic)) {
+        const FrontendStage stage =
+            frontend_stage_for_cfg_diagnostic(build_diagnostic);
+        return fail_with(stage, std::move(build_diagnostic));
     }
     result.function_ea = function_ea;
-    result.normal_ranges = normal_windows;
-    result.excluded_ranges = exclusions;
+    result.normal_ranges = std::move(window_result.normal_windows);
+    result.excluded_ranges = std::move(window_result.excluded_ranges);
+    if (report != nullptr) {
+        report->cfg_completed = true;
+    }
 
     FunctionStructure structure;
     Diagnostic structure_diagnostic;
     if (!recognize_function_structure(&result.cfg, function_ea, &structure,
                                       &structure_diagnostic)) {
-        if (diagnostic != nullptr) {
-            *diagnostic = std::move(structure_diagnostic);
-        }
-        return false;
+        return fail_with(FrontendStage::Structure,
+                         std::move(structure_diagnostic));
     }
 
     result.insns.reserve(result.cfg.insns.size());
     for (const CfgInsn& entry : result.cfg.insns) {
         if (!entry.effects.has_value()) {
-            return fail_function(kDiagCodeFormUnsupported, "insn_effects",
+            return fail_function(FrontendStage::Classify,
+                                 kDiagCodeFormUnsupported, "insn_effects",
                                  "CFG instruction has no classified effects");
         }
         ValidatedInsn validated;
@@ -2547,8 +2655,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     {
         auto fail_prologue = [&](const ValidatedInsn& validated,
                                  std::string reason) {
-            return union_fail_diag(
-                diagnostic,
+            return fail_with(
+                FrontendStage::Dataflow,
                 make_union_insn_diag(validated.insn,
                                      kDiagCodeFormUnsupported,
                                      frame_prologue_form, std::move(reason),
@@ -3122,7 +3230,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
 
     std::vector<std::optional<State>> in_states(result.cfg.blocks.size());
     if (result.cfg.entry_block >= in_states.size()) {
-        return fail_function(kDiagCodeFormUnsupported, "cfg_entry",
+        return fail_function(FrontendStage::Dataflow,
+                             kDiagCodeFormUnsupported, "cfg_entry",
                              "CFG entry block is out of range");
     }
     in_states[result.cfg.entry_block] = initial;
@@ -3132,7 +3241,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     std::size_t iterations = 0;
     while (!worklist.empty()) {
         if (++iterations > 100000) {
-            return fail_function(kDiagCodeFormUnsupported, "cfg_dataflow",
+            return fail_function(FrontendStage::Dataflow,
+                                 kDiagCodeFormUnsupported, "cfg_dataflow",
                                  "unified CFG dataflow did not converge");
         }
         const std::size_t block_index = worklist.back();
@@ -3143,10 +3253,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             result.cfg.blocks[block_index], *in_states[block_index], nullptr,
             nullptr, nullptr, &error, nullptr, nullptr);
         if (!out_state.has_value()) {
-            if (diagnostic != nullptr) {
-                *diagnostic = std::move(error);
-            }
-            return false;
+            return fail_with(FrontendStage::Dataflow, std::move(error));
         }
         for (std::size_t successor : result.cfg.blocks[block_index].successors) {
             if (!in_states[successor].has_value()) {
@@ -3159,7 +3266,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                 State merged;
                 if (!meet_state(*in_states[successor], *out_state, &merged)) {
                     return fail_function(
-                        kDiagCodeFormUnsupported, "cfg_join",
+                        FrontendStage::Dataflow, kDiagCodeFormUnsupported,
+                        "cfg_join",
                         "CFG paths join with different frame/callee-saved "
                         "state at " +
                             union_format_ea(
@@ -3183,7 +3291,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     for (std::size_t block_index = 0; block_index < result.cfg.blocks.size();
          ++block_index) {
         if (!in_states[block_index].has_value()) {
-            return fail_function(kDiagCodeFormUnsupported, "cfg_state",
+            return fail_function(FrontendStage::Dataflow,
+                                 kDiagCodeFormUnsupported, "cfg_state",
                                  "reachable block has no dataflow state at " +
                                      union_format_ea(
                                          result.cfg.blocks[block_index].begin));
@@ -3194,10 +3303,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             &stack_arg_reads, &restore_eas, &error, &insn_definedness,
             &insn_recorded);
         if (!out_state.has_value()) {
-            if (diagnostic != nullptr) {
-                *diagnostic = std::move(error);
-            }
-            return false;
+            return fail_with(FrontendStage::Dataflow, std::move(error));
         }
         const CfgBlock& block = result.cfg.blocks[block_index];
         if (block.insn_indices.empty()) {
@@ -3214,7 +3320,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     for (std::size_t i = 0; i < insn_recorded.size(); ++i) {
         if (insn_recorded[i] == 0) {
             return fail_function(
-                kDiagCodeFormUnsupported, "insn_definedness",
+                FrontendStage::Dataflow, kDiagCodeFormUnsupported,
+                "insn_definedness",
                 "CFG instruction at " +
                     union_format_ea(result.insns[i].insn.ea) +
                     " has no definedness fact");
@@ -3223,7 +3330,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     std::vector<NormalReturn> normal_returns =
         collect_normal_returns(result.cfg);
     if (normal_returns.empty() || ret_states.empty()) {
-        return fail_function(kDiagCodeFormUnsupported, "normal_returns",
+        return fail_function(FrontendStage::Dataflow,
+                             kDiagCodeFormUnsupported, "normal_returns",
                              "the unified function table requires at least "
                              "one normal return");
     }
@@ -3242,7 +3350,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         const std::optional<abi::Reg> reg =
             union_value_reg(static_cast<u8>(saved.reg));
         if (!reg.has_value()) {
-            return fail_function(kDiagCodeFormUnsupported,
+            return fail_function(FrontendStage::Dataflow,
+                                 kDiagCodeFormUnsupported,
                                  frame_prologue_form,
                                  "saved prologue register is not a value GPR");
         }
@@ -3255,7 +3364,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
         if (sites.empty()) {
             return fail_function(
-                kDiagCodeFormUnsupported, frame_epilogue_form,
+                FrontendStage::Dataflow, kDiagCodeFormUnsupported,
+                frame_epilogue_form,
                 "callee-saved register " +
                     std::string(detail::gpr32_name(
                         static_cast<u8>(saved.reg))) +
@@ -3540,7 +3650,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     for (const NormalReturn& normal_return : normal_returns) {
         const auto found = ret_states.find(normal_return.ea);
         if (found == ret_states.end()) {
-            return fail_function(kDiagCodeFormUnsupported, "normal_returns",
+            return fail_function(FrontendStage::Dataflow,
+                                 kDiagCodeFormUnsupported, "normal_returns",
                                  "no dataflow state recorded for normal "
                                  "return at " +
                                      union_format_ea(normal_return.ea));
@@ -3566,6 +3677,27 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     facts.eh_region.prologue = structure.eh_prologue;
     facts.eh_region.normal_code_windows = result.normal_ranges;
     facts.eh_region.excluded_ranges = result.excluded_ranges;
+    if (report != nullptr) {
+        report->function_ea = function_ea;
+        report->analyze_ok = true;
+        report->cfg_completed = true;
+        report->failed_stage = std::nullopt;
+        report->failure_code.clear();
+        report->failure_ea = std::nullopt;
+        report->reachable_insn_eas.clear();
+        report->reachable_insn_eas.reserve(result.cfg.insns.size());
+        for (const CfgInsn& entry : result.cfg.insns) {
+            report->reachable_insn_eas.push_back(entry.insn.ea);
+        }
+        std::sort(report->reachable_insn_eas.begin(),
+                  report->reachable_insn_eas.end());
+        report->reachable_insn_eas.erase(
+            std::unique(report->reachable_insn_eas.begin(),
+                        report->reachable_insn_eas.end()),
+            report->reachable_insn_eas.end());
+        report->has_reachable_evidence =
+            !report->reachable_insn_eas.empty();
+    }
     result.facts = std::move(facts);
     *out = std::move(result);
     return true;
@@ -3573,42 +3705,60 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
 
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                       std::span<const abi::CodeRange> normal_ranges,
-                      FunctionAnalysis* out, Diagnostic* diagnostic) {
-    auto fail_function = [&](const char* code_name, const char* form,
-                             std::string reason) {
-        return union_fail_diag(
-            diagnostic,
-            make_union_fn_diag(code_name, form, std::move(reason),
-                               function_ea));
-    };
-    if (out == nullptr) {
-        return fail_function(kDiagCodeFormUnsupported, "function_analysis",
-                             "analyze_function requires a non-null output "
-                             "pointer");
-    }
-    if (function_ea == 0) {
-        return fail_function(kDiagCodeFormUnsupported, "function_ea",
-                             "analyze_function requires a non-zero function "
-                             "EA; 0 is the reserved null guest_fn32");
+                      FunctionAnalysis* out, Diagnostic* diagnostic,
+                      FrontendReport* report) {
+    if (out == nullptr || function_ea == 0) {
+        FunctionAnalysisOptions options;
+        options.normal_ranges = normal_ranges;
+        return analyze_function(code, function_ea, options, out, diagnostic,
+                                report);
     }
     if (code.empty()) {
-        return fail_function(kDiagCodeDecodeError, "decode_error",
-                             "empty guest code range produced no instruction");
+        Diagnostic value = make_union_fn_diag(
+            kDiagCodeDecodeError, "decode_error",
+            "empty guest code range produced no instruction", function_ea);
+        reset_frontend_report(report, function_ea);
+        fill_frontend_report_failure(report, function_ea,
+                                     FrontendStage::Decode, value);
+        return union_fail_diag(diagnostic, std::move(value));
     }
     FunctionAnalysisOptions options;
     options.normal_ranges = normal_ranges;
-    return analyze_function(code, function_ea, options, out, diagnostic);
+    return analyze_function(code, function_ea, options, out, diagnostic,
+                            report);
 }
 
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
-                      FunctionAnalysis* out, Diagnostic* diagnostic) {
+                      FunctionAnalysis* out, Diagnostic* diagnostic,
+                      FrontendReport* report) {
     const abi::CodeRange range{
         function_ea,
         static_cast<guest_ea>(function_ea + static_cast<guest_ea>(code.size())),
         0, abi::RangeRole::NormalBody};
     return analyze_function(code, function_ea,
                             std::span<const abi::CodeRange>(&range, 1), out,
-                            diagnostic);
+                            diagnostic, report);
+}
+
+// Pre-M3b-1 signatures: exact overloads retained; they forward to the single
+// implementation with a null report.
+bool analyze_function(std::span<const u8> code, guest_ea function_ea,
+                      const FunctionAnalysisOptions& options,
+                      FunctionAnalysis* out, Diagnostic* diagnostic) {
+    return analyze_function(code, function_ea, options, out, diagnostic,
+                            nullptr);
+}
+
+bool analyze_function(std::span<const u8> code, guest_ea function_ea,
+                      std::span<const abi::CodeRange> normal_ranges,
+                      FunctionAnalysis* out, Diagnostic* diagnostic) {
+    return analyze_function(code, function_ea, normal_ranges, out, diagnostic,
+                            nullptr);
+}
+
+bool analyze_function(std::span<const u8> code, guest_ea function_ea,
+                      FunctionAnalysis* out, Diagnostic* diagnostic) {
+    return analyze_function(code, function_ea, out, diagnostic, nullptr);
 }
 
 }  // namespace age::engine::codegen

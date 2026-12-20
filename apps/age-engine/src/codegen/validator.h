@@ -360,18 +360,66 @@ struct FunctionAnalysisOptions {
     std::span<const EhFactsExclusion> non_normal_ranges;
 };
 
+// M3b-1 native frontend report. It is filled only by the single
+// analyze_function; callers that do not pass it keep the old behavior. It
+// carries frontend-native facts only (no coverage/pass/ledger types).
+enum class FrontendStage { Windows, Decode, Classify, Cfg, Structure, Dataflow };
+
+struct FrontendReport {
+    guest_ea function_ea = 0;
+    bool analyze_ok = false;
+    // True once the CFG stage completed. A later structure/dataflow failure
+    // can therefore leave cfg_completed true with analyze_ok false.
+    bool cfg_completed = false;
+    std::optional<FrontendStage> failed_stage;
+    // Structured Diagnostic code (never parsed from the reason text).
+    std::string failure_code;
+    std::optional<guest_ea> failure_ea;
+    // Valid only when analyze_ok && cfg_completed; sorted and de-duplicated.
+    // Empty on every failure or when no evidence exists.
+    std::vector<guest_ea> reachable_insn_eas;
+    bool has_reachable_evidence = false;
+};
+
+// M3b-1 unique frontend window-normalization helper shared by
+// analyze_function and the read-only frontend inventory (M3b-2). It applies
+// the same normal-range/exclusion rules as analyze_function and performs no
+// decode, classification, CFG, structure or dataflow work. Preconditions:
+// non-null *out, function_ea != 0, and at least one of the normal/exclusion
+// range lists non-empty. On false *out is untouched and *diagnostic is filled.
+// Native neutral types only.
+struct FrontendWindowResult {
+    std::vector<abi::CodeRange> normal_windows;
+    std::vector<EhFactsExclusion> excluded_ranges;
+};
+
+bool normalize_frontend_windows(std::span<const u8> code, guest_ea function_ea,
+                                const FunctionAnalysisOptions& options,
+                                FrontendWindowResult* out,
+                                Diagnostic* diagnostic);
+
 // Build the unified CFG and machine facts for `code` starting at function_ea.
 // One union classification per instruction (CfgInsn.effects), one dataflow,
 // one structure pass (standard EBP / EH / F2a frameless no-stack leaf); no ABI
 // is inferred here. On false *out is untouched and *diagnostic filled.
+// The additive FrontendReport* is only a read-only diagnostic outlet; the
+// old overloads (without the report parameter) keep their exact signatures,
+// results, first failure and diagnostics and forward to the single core.
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                       const FunctionAnalysisOptions& options,
                       FunctionAnalysis* out, Diagnostic* diagnostic);
+bool analyze_function(std::span<const u8> code, guest_ea function_ea,
+                      const FunctionAnalysisOptions& options,
+                      FunctionAnalysis* out, Diagnostic* diagnostic,
+                      FrontendReport* report);
 
 // Compatibility overload treating the whole code span as one contiguous
 // NormalBody range (legacy diagnostics unchanged).
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                       FunctionAnalysis* out, Diagnostic* diagnostic);
+bool analyze_function(std::span<const u8> code, guest_ea function_ea,
+                      FunctionAnalysis* out, Diagnostic* diagnostic,
+                      FrontendReport* report);
 
 // Compatibility overload: only instructions inside `normal_ranges` are
 // decoded and classified. Range contract failures are analyze-phase
@@ -379,5 +427,9 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                       std::span<const abi::CodeRange> normal_ranges,
                       FunctionAnalysis* out, Diagnostic* diagnostic);
+bool analyze_function(std::span<const u8> code, guest_ea function_ea,
+                      std::span<const abi::CodeRange> normal_ranges,
+                      FunctionAnalysis* out, Diagnostic* diagnostic,
+                      FrontendReport* report);
 
 }  // namespace age::engine::codegen

@@ -157,6 +157,28 @@ bool contains(const std::string& text, const std::string& token) {
     return text.find(token) != std::string::npos;
 }
 
+bool is_identifier_char(char c) {
+    return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '_';
+}
+
+// Whole-identifier scan for native-boundary symbol checks. It avoids matching
+// unrelated compounds such as abi::CleanupOwner when the forbidden token is
+// "Owner".
+bool contains_identifier(const std::string& text, const std::string& token) {
+    for (std::size_t pos = text.find(token); pos != std::string::npos;
+         pos = text.find(token, pos + 1)) {
+        const bool left =
+            pos == 0 || !is_identifier_char(text[pos - 1]);
+        const std::size_t end = pos + token.size();
+        const bool right =
+            end >= text.size() || !is_identifier_char(text[end]);
+        if (left && right) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool include_line_has(const std::string& comment_stripped,
                       const std::string& header) {
     std::istringstream stream(comment_stripped);
@@ -760,6 +782,137 @@ void test_new_production_files() {
     }
 }
 
+void test_frontend_report_boundary() {
+    // M3b-1 H1: the unique frontend and its native FrontendReport may not
+    // (directly or transitively) include/reference coverage/pass/action_ir
+    // types. The classifier/table and window helper stay single-defined.
+    const std::vector<std::string> frontend_files = {
+        "src/codegen/validator.h", "src/codegen/validator.cpp"};
+    const std::vector<std::string> forbidden_headers = {
+        "barrier_ledger.h", "pass_types.h", "action_ir.h"};
+    std::vector<std::string> unresolved;
+    for (const std::string& file : frontend_files) {
+        std::string text;
+        if (!read_text(file, &text)) {
+            expect(false, file, "missing frontend source");
+            continue;
+        }
+        const std::string comments = strip_comments(text);
+        for (const std::string& header : forbidden_headers) {
+            expect(!include_line_has(comments, header), file,
+                   "frontend file must not include " + header);
+        }
+        std::set<std::string> closure;
+        collect_include_closure(file, &closure, &unresolved);
+        for (const std::string& reached : closure) {
+            const std::string base = basename_of(reached);
+            for (const std::string& header : forbidden_headers) {
+                expect(base != header, file,
+                       "frontend transitive include must not reach " + header);
+            }
+        }
+        const std::string code = strip_comments_and_strings(text);
+        for (const char* token :
+             {"CoverageItem", "PassDiagnostic", "DropDecision", "KnownGap",
+              "BarrierId", "ItemKind", "GapReason", "Owner"}) {
+            expect(!contains_identifier(code, token), file,
+                   std::string("frontend native boundary forbids symbol ") +
+                       token);
+        }
+    }
+    for (const std::string& item : unresolved) {
+        expect(false, "frontend-include-closure",
+               "unresolved local include: " + item);
+    }
+    {
+        std::string header;
+        if (read_text("src/codegen/validator.h", &header)) {
+            const std::string code = strip_comments_and_strings(header);
+            for (const char* token :
+                 {"enum class FrontendStage", "struct FrontendReport",
+                  "analyze_ok", "cfg_completed", "failed_stage",
+                  "failure_code", "failure_ea", "reachable_insn_eas",
+                  "has_reachable_evidence"}) {
+                expect(contains(code, token), "src/codegen/validator.h",
+                       std::string("FrontendReport native field/type: ") +
+                           token);
+            }
+            expect(contains(code, "normalize_frontend_windows"),
+                   "src/codegen/validator.h",
+                   "unique frontend window helper is declared");
+            expect(!contains(code, "classify_union_callback") &&
+                       !contains(code, "classify_union_instruction_impl"),
+                   "src/codegen/validator.h",
+                   "classifier table stays in the validator TU");
+        } else {
+            expect(false, "src/codegen/validator.h",
+                   "missing validator header");
+        }
+    }
+    // Single analyzer/classifier/structure/window implementation in
+    // src/codegen. Other sources may call the public analyzer/window helper
+    // but may not define a second copy of the union classifier or window
+    // normalization.
+    namespace fs = std::filesystem;
+    std::error_code ec;
+    std::vector<std::string> files;
+    for (const fs::directory_entry& entry :
+         fs::directory_iterator(source_path("src/codegen"), ec)) {
+        if (!ec && entry.is_regular_file() &&
+            (entry.path().extension() == ".h" ||
+             entry.path().extension() == ".cpp")) {
+            files.push_back(entry.path().string());
+        }
+    }
+    std::sort(files.begin(), files.end());
+    expect(!files.empty(), "src/codegen",
+           "enumerated codegen sources for frontend boundary scan");
+    bool validator_cpp_has_analyzer = false;
+    bool validator_cpp_has_classifier = false;
+    bool validator_cpp_has_window_helper = false;
+    for (const std::string& path : files) {
+        std::ifstream file(path, std::ios::binary);
+        if (!file) {
+            continue;
+        }
+        std::ostringstream stream;
+        stream << file.rdbuf();
+        const std::string code = strip_comments_and_strings(stream.str());
+        const std::string base =
+            std::filesystem::path(path).filename().string();
+        if (base == "validator.cpp") {
+            validator_cpp_has_analyzer =
+                contains(code, "bool analyze_function(");
+            validator_cpp_has_classifier =
+                contains(code, "classify_union_instruction_impl(") &&
+                contains(code, "classify_union_callback(");
+            validator_cpp_has_window_helper =
+                contains(code, "bool normalize_frontend_windows(") &&
+                contains(code, "normalize_frontend_windows(code");
+            continue;
+        }
+        const bool is_cpp = base.size() > 4 &&
+                            base.compare(base.size() - 4, 4, ".cpp") == 0;
+        if (is_cpp) {
+            expect(!contains(code, "bool analyze_function("), base,
+                   "no second analyze_function definition");
+        }
+        expect(!contains(code, "classify_union_instruction_impl") &&
+                   !contains(code, "classify_union_callback") &&
+                   !contains(code, "recognize_function_structure"),
+               base, "no second union classifier/structure table");
+        expect(base == "validator.h" ||
+                   !contains(code, "normalize_frontend_windows"),
+               base, "no second frontend window helper");
+    }
+    expect(validator_cpp_has_analyzer, "src/codegen/validator.cpp",
+           "single analyze_function definition");
+    expect(validator_cpp_has_classifier, "src/codegen/validator.cpp",
+           "single union classifier table");
+    expect(validator_cpp_has_window_helper, "src/codegen/validator.cpp",
+           "single frontend window helper definition/call");
+}
+
 void test_product_no_touch_and_fallback_shape() {
     // Lower-layer product/gen sources stay free of the action-pipeline
     // headers; only the single product entry function_codegen.cpp (and the
@@ -1165,6 +1318,7 @@ void test_cmake_boundaries() {
 
 int main() {
     test_new_production_files();
+    test_frontend_report_boundary();
     test_product_no_touch_and_fallback_shape();
     test_cmake_boundaries();
     if (g_failures != 0) {
