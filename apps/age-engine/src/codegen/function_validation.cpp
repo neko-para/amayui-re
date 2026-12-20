@@ -42,6 +42,10 @@ bool same_arg(const CallArgSource& plan_arg, const CallArgFact& site_arg) {
         return site_arg.kind == CallArgFact::Kind::Imm32 &&
                plan_arg.imm == site_arg.imm;
     }
+    if (plan_arg.kind == CallArgSource::Kind::StackArg) {
+        return site_arg.kind == CallArgFact::Kind::StackArg &&
+               plan_arg.stack_disp == site_arg.stack_disp;
+    }
     // Kind::Reg is not a push source and is checked separately; no other
     // source kind may match a push argument.
     return false;

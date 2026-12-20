@@ -655,12 +655,180 @@ int main() {
         CHECK(memory_write_result.definition.find("r_ecx = a1;") !=
               std::string::npos);
     }
-    // --- Negative: push memory operand is not a call argument ---------------
+    // --- Positive: push dword ptr [ebp+disp] as a call argument ------------
+    // The push reads the caller's incoming [ebp+8] stack parameter, the
+    // resolver keeps that provenance, and P7 folds it to the caller's host
+    // parameter (a0).
     {
-        const Bytes body = {0x55, 0x8B, 0xEC, 0xFF, 0x75, 0x08, 0x5D, 0xC3};
-        const FunctionEntry entry = with_range(*caller_entry, body.size());
-        expect_failure(entry, body, main_table, "gen.form_unsupported",
-                       "gen_instruction", 0x70001003u, "push [ebp+8]");
+        using namespace age::engine::codegen;
+        const guest_ea caller_ea = 0x70004200u;
+        const guest_ea target_ea = 0x70004300u;
+        Bytes body = {0x55, 0x8B, 0xEC, 0xFF, 0x75, 0x08, 0xE8,
+                      0x00, 0x00, 0x00, 0x00, 0x83, 0xC4, 0x04, 0x5D, 0xC3};
+        const u32 rel = static_cast<u32>(target_ea - (caller_ea + 0x0Bu));
+        body[7] = static_cast<u8>(rel & 0xFFu);
+        body[8] = static_cast<u8>((rel >> 8) & 0xFFu);
+        body[9] = static_cast<u8>((rel >> 16) & 0xFFu);
+        body[10] = static_cast<u8>((rel >> 24) & 0xFFu);
+        const GuestAbi caller_one =
+            make_abi(1, RegSet{}, CleanupOwner::Caller, 0);
+        const GuestAbi target_one =
+            make_abi(1, kEax, CleanupOwner::Caller, 0);
+        FunctionTable table;
+        CHECK(insert_entry(table, target_ea, 5u, target_one));
+        CHECK(insert_entry(table, caller_ea, body.size(), caller_one));
+        const FunctionEntry* entry = table.find_by_ea(caller_ea);
+        CHECK(entry != nullptr);
+        if (entry != nullptr) {
+            FunctionAnalysis analysis;
+            Diagnostic analyze_diag;
+            CHECK(analyze_function(bytes_span(body), caller_ea, &analysis,
+                                   &analyze_diag));
+            CHECK(analysis.facts.call_sites.size() == 1);
+            if (analysis.facts.call_sites.size() == 1) {
+                const CallSiteFact& site = analysis.facts.call_sites[0];
+                CHECK(site.ea == caller_ea + 6u);
+                CHECK(site.args.size() == 1);
+                if (site.args.size() == 1) {
+                    CHECK(site.args[0].kind == CallArgFact::Kind::StackArg);
+                    CHECK(site.args[0].stack_disp == 8);
+                    CHECK(site.args[0].source_ea == caller_ea + 3u);
+                    CHECK(site.args[0].stack_off == 0u);
+                }
+                CHECK(site.has_cleanup && site.cleanup_bytes == 4u);
+                CHECK(site.cleanup_ea == caller_ea + 0x0Bu);
+            }
+            CHECK(analysis.facts.stack_arg_reads.size() == 1);
+            if (analysis.facts.stack_arg_reads.size() == 1) {
+                const auto& read = analysis.facts.stack_arg_reads[0];
+                CHECK(read.ebp_relative && read.ebp_disp == 8u);
+                CHECK(read.width_bits == 32);
+            }
+            CallResolutionInputs resolution{*entry, analysis, table};
+            std::vector<CallEmitPlan> plans;
+            CallResolutionError resolution_error;
+            CHECK(resolve_call_plans(resolution, &plans, &resolution_error));
+            CHECK(plans.size() == 1);
+            if (plans.size() == 1) {
+                CHECK(plans[0].args.size() == 1);
+                if (plans[0].args.size() == 1) {
+                    CHECK(plans[0].args[0].kind ==
+                          CallArgSource::Kind::StackArg);
+                    CHECK(plans[0].args[0].stack_disp == 8);
+                    CHECK(plans[0].args[0].push_ea == caller_ea + 3u);
+                }
+            }
+            LeafCodegenResult result;
+            Diagnostic diagnostic;
+            CHECK(age::engine::codegen::unified_test::
+                      generate_unified_function(*entry, bytes_span(body),
+                                                table, &result, &diagnostic));
+            CHECK(result.symbol ==
+                  "age::engine::generated::lift_fn_1_70004200");
+            CHECK(result.declaration ==
+                  "u32 lift_fn_1_70004200(std::uint8_t* base, u32 a0);");
+            CHECK(result.definition.find(
+                      "r_eax = age::engine::generated::lift_fn_1_70004300("
+                      "base, a0);") != std::string::npos);
+            CHECK(result.definition.find("r_esp") == std::string::npos);
+            CHECK(result.definition.find("r_ebp") == std::string::npos);
+            CHECK(result.definition.find("push") == std::string::npos);
+            CHECK(result.definition.find("pop") == std::string::npos);
+        }
+    }
+    // --- Negative: unclaimed body push [ebp+8] is rejected by P6 -----------
+    {
+        const guest_ea caller_ea = 0x70004400u;
+        const Bytes body = {0x55, 0x8B, 0xEC, 0xFF, 0x75, 0x08, 0xB8, 0x01,
+                            0x00, 0x00, 0x00, 0x5D, 0xC3};
+        const GuestAbi caller_one =
+            make_abi(1, kEax, CleanupOwner::Caller, 0);
+        FunctionTable table;
+        CHECK(insert_entry(table, caller_ea, body.size(), caller_one));
+        const FunctionEntry* entry = table.find_by_ea(caller_ea);
+        CHECK(entry != nullptr);
+        if (entry != nullptr) {
+            expect_failure(*entry, body, table, "gen.form_unsupported",
+                           "function_structure", caller_ea + 3u,
+                           "unclaimed push [ebp+8]");
+        }
+    }
+    // --- Negative: only the [ebp+disp] stack-argument push form is allowed ---
+    {
+        const auto fail_analyzer = [&](const Bytes& body, const char* code,
+                                       guest_ea insn_ea, const char* label) {
+            const guest_ea caller_ea = 0x70004500u;
+            const GuestAbi caller_one =
+                make_abi(1, RegSet{}, CleanupOwner::Caller, 0);
+            FunctionTable table;
+            CHECK(insert_entry(table, caller_ea, body.size(), caller_one));
+            const FunctionEntry* entry = table.find_by_ea(caller_ea);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                expect_failure(*entry, body, table, code, "gen_instruction",
+                               insn_ea, label);
+            }
+        };
+        fail_analyzer({0x55, 0x8B, 0xEC, 0xFF, 0x33, 0x5D, 0xC3},
+                      "gen.form_unsupported", 0x70004503u, "push [ebx]");
+        fail_analyzer({0x55, 0x8B, 0xEC, 0xFF, 0x35, 0x78, 0x56, 0x34, 0x12,
+                       0x5D, 0xC3},
+                      "gen.form_unsupported", 0x70004503u, "push [abs]");
+        fail_analyzer({0x55, 0x8B, 0xEC, 0xFF, 0x75, 0xFC, 0x5D, 0xC3},
+                      "gen.form_unsupported", 0x70004503u, "push [ebp-4]");
+        fail_analyzer({0x55, 0x8B, 0xEC, 0xFF, 0x74, 0x24, 0x04, 0x5D, 0xC3},
+                      "gen.esp_unsupported", 0x70004503u, "push [esp+4]");
+    }
+    // --- Negative: an address-taken or written stack argument stays closed --
+    {
+        const guest_ea caller_ea = 0x70004600u;
+        const guest_ea target_ea = 0x70004700u;
+        const GuestAbi caller_one =
+            make_abi(1, RegSet{}, CleanupOwner::Caller, 0);
+        const GuestAbi target_one =
+            make_abi(1, kEax, CleanupOwner::Caller, 0);
+        const auto call_block = [&](Bytes& body) {
+            const u32 rel =
+                static_cast<u32>(target_ea - (caller_ea + 0x0Bu));
+            body[7] = static_cast<u8>(rel & 0xFFu);
+            body[8] = static_cast<u8>((rel >> 8) & 0xFFu);
+            body[9] = static_cast<u8>((rel >> 16) & 0xFFu);
+            body[10] = static_cast<u8>((rel >> 24) & 0xFFu);
+        };
+        {
+            Bytes body = {0x55, 0x8B, 0xEC, 0xFF, 0x75, 0x08,
+                          0xE8, 0x00, 0x00, 0x00, 0x00,
+                          0x83, 0xC4, 0x04,
+                          0x8D, 0x45, 0x08, 0x5D, 0xC3};
+            call_block(body);
+            FunctionTable table;
+            CHECK(insert_entry(table, target_ea, 5u, target_one));
+            CHECK(insert_entry(table, caller_ea, body.size(), caller_one));
+            const FunctionEntry* entry = table.find_by_ea(caller_ea);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                expect_failure(*entry, body, table, "gen.frame_plan_missing",
+                               "function_frame_plan", caller_ea + 0x0Eu,
+                               "stack arg address taken");
+            }
+        }
+        {
+            Bytes body = {0x55, 0x8B, 0xEC, 0xFF, 0x75, 0x08,
+                          0xE8, 0x00, 0x00, 0x00, 0x00,
+                          0x83, 0xC4, 0x04,
+                          0x89, 0x45, 0x08, 0x5D, 0xC3};
+            call_block(body);
+            FunctionTable table;
+            CHECK(insert_entry(table, target_ea, 5u, target_one));
+            CHECK(insert_entry(table, caller_ea, body.size(), caller_one));
+            const FunctionEntry* entry = table.find_by_ea(caller_ea);
+            CHECK(entry != nullptr);
+            if (entry != nullptr) {
+                expect_failure(*entry, body, table, "gen.form_unsupported",
+                               "function_emit", caller_ea + 0x0Eu,
+                               "stack arg written");
+            }
+        }
     }
     // --- Negative: push ebx is a callee-saved save, not a call argument -----
     {

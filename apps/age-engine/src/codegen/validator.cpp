@@ -761,6 +761,20 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
                 result.push_reg_index = static_cast<Gpr32>(index);
                 result.push_ebp = index == static_cast<u8>(Gpr32::Ebp);
                 union_add_effect(result, index, 32, 0, true, false);
+            } else if (src.kind == OperandKind::Mem) {
+                ValidatedMemAccess mem;
+                if (!classify_union_memory(src, 32, true, false, &mem, code,
+                                           reason)) {
+                    return false;
+                }
+                if (mem.kind != ValidatedMemKind::StackArg) {
+                    return fail_parse(
+                        kDiagCodeFormUnsupported,
+                        "push memory source is outside the unified table (only "
+                        "32-bit [ebp+disp] stack arguments are accepted)");
+                }
+                result.mem = mem;
+                union_add_mem_address_reads(result, mem);
             } else {
                 return fail_parse(kDiagCodeFormUnsupported,
                                   "push source is outside the unified table");
@@ -2223,6 +2237,10 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                 } else if (push_eff.push_reg) {
                     arg.kind = CallArgFact::Kind::Gpr;
                     arg.gpr = push_eff.push_reg_index;
+                } else if (push_eff.mem.has_value() &&
+                           push_eff.mem->kind == ValidatedMemKind::StackArg) {
+                    arg.kind = CallArgFact::Kind::StackArg;
+                    arg.stack_disp = push_eff.mem->disp;
                 } else {
                     break;
                 }
@@ -3230,9 +3248,44 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                     ~(eff.flags.undefined & kUnionTrackedFlags);
                 continue;
             }
+            auto record_stack_arg_mem = [&](const ValidatedMemAccess& mem) {
+                if (mem.read && stack_arg_reads != nullptr) {
+                    bool duplicate = false;
+                    for (const StackArgRead& existing : *stack_arg_reads) {
+                        if (existing.ebp_relative &&
+                            existing.ebp_disp ==
+                                static_cast<u32>(mem.disp) &&
+                            existing.width_bits == mem.width_bits) {
+                            duplicate = true;
+                            break;
+                        }
+                    }
+                    if (!duplicate) {
+                        StackArgRead read;
+                        read.address = 0;
+                        read.width_bits = mem.width_bits;
+                        read.written_before_read =
+                            (map_get(state.arg_written, mem.disp) & 0x0F) ==
+                            0x0F;
+                        read.byval_copy = false;
+                        read.object_field = false;
+                        read.ebp_relative = true;
+                        read.ebp_disp = static_cast<u32>(mem.disp);
+                        stack_arg_reads->push_back(read);
+                    }
+                }
+                if (mem.write) {
+                    state.arg_written[mem.disp] = static_cast<u8>(
+                        state.arg_written[mem.disp] | 0x0F);
+                }
+            };
             if (eff.is_lea || eff.is_push) {
                 if (!apply_reg_effects()) {
                     return std::nullopt;
+                }
+                if (eff.is_push && eff.mem.has_value() &&
+                    eff.mem->kind == ValidatedMemKind::StackArg) {
+                    record_stack_arg_mem(*eff.mem);
                 }
                 if (eff.is_push && eff.push_reg &&
                     structure.push_roles[idx] == UnifiedPushRole::Save) {
@@ -3280,36 +3333,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                             state.local_defined[mem.disp] | mask);
                     }
                 } else if (mem.kind == ValidatedMemKind::StackArg) {
-                    if (mem.read && stack_arg_reads != nullptr) {
-                        bool duplicate = false;
-                        for (const StackArgRead& existing :
-                             *stack_arg_reads) {
-                            if (existing.ebp_relative &&
-                                existing.ebp_disp ==
-                                    static_cast<u32>(mem.disp) &&
-                                existing.width_bits == mem.width_bits) {
-                                duplicate = true;
-                                break;
-                            }
-                        }
-                        if (!duplicate) {
-                            StackArgRead read;
-                            read.address = 0;
-                            read.width_bits = mem.width_bits;
-                            read.written_before_read =
-                                (map_get(state.arg_written, mem.disp) &
-                                 0x0F) == 0x0F;
-                            read.byval_copy = false;
-                            read.object_field = false;
-                            read.ebp_relative = true;
-                            read.ebp_disp = static_cast<u32>(mem.disp);
-                            stack_arg_reads->push_back(read);
-                        }
-                    }
-                    if (mem.write) {
-                        state.arg_written[mem.disp] = static_cast<u8>(
-                            state.arg_written[mem.disp] | 0x0F);
-                    }
+                    record_stack_arg_mem(mem);
                 }
             }
             state.flags_defined |= eff.flags.written & kUnionTrackedFlags;

@@ -164,6 +164,9 @@ bool valid_abi_call_arg(const AbiCallArg& arg, std::size_t index,
             }
             *reg_seen = true;
             return true;
+        case AbiCallArgKind::StackArg:
+            return arg.push_ea != 0 && arg.stack_disp >= 8 &&
+                   ((arg.stack_disp - 8) % 4) == 0;
     }
     return false;
 }
@@ -555,11 +558,25 @@ bool validate_action_program(const ActionProgram& program,
             }
             case ActionKind::CallArgPush: {
                 const auto& p = std::get<CallArgPushPayload>(node.payload);
-                if (p.width_bits != 32 || p.is_imm == p.is_reg ||
+                const int sources = (p.is_imm ? 1 : 0) + (p.is_reg ? 1 : 0) +
+                                    (p.is_mem ? 1 : 0);
+                if (p.width_bits != 32 || sources != 1 ||
                     (p.is_reg && p.reg == Gpr32::Esp)) {
                     return fail(error, "action.callarg_shape",
                                 "CallArgPush source/width shape is invalid",
                                 node.id);
+                }
+                if (p.is_mem) {
+                    const MemoryRef& mem = p.mem;
+                    if (mem.kind != MemoryKind::StackArg ||
+                        mem.width_bits != 32 || !mem.has_base ||
+                        mem.base != Gpr32::Ebp || mem.has_index ||
+                        mem.disp < 8 || ((mem.disp - 8) % 4) != 0 ||
+                        !mem.read || mem.write || mem.is_lea_address) {
+                        return fail(error, "action.callarg_shape",
+                                    "CallArgPush memory source is invalid",
+                                    node.id);
+                    }
                 }
                 break;
             }

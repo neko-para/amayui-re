@@ -498,6 +498,16 @@ void fill_inputs_outputs(ActionNode* node, const InsnEffects& eff,
                 for (const CallArgFact& arg : call_fact->args) {
                     if (arg.kind == CallArgFact::Kind::Gpr) {
                         node->inputs.push_back(make_gpr_value(arg.gpr, 32, 0));
+                    } else if (arg.kind == CallArgFact::Kind::StackArg) {
+                        MemoryRef mem;
+                        mem.kind = MemoryKind::StackArg;
+                        mem.has_base = true;
+                        mem.base = Gpr32::Ebp;
+                        mem.disp = arg.stack_disp;
+                        mem.width_bits = arg.width_bits;
+                        mem.read = true;
+                        mem.may_alias_unknown = false;
+                        node->inputs.push_back(make_mem_value(mem));
                     } else {
                         node->inputs.push_back(make_imm_value(arg.imm, 32));
                     }
@@ -533,6 +543,8 @@ void fill_inputs_outputs(ActionNode* node, const InsnEffects& eff,
                 node->inputs.push_back(make_imm_value(p.imm, p.width_bits));
             } else if (p.is_reg) {
                 node->inputs.push_back(make_gpr_value(p.reg, p.width_bits, 0));
+            } else if (p.is_mem) {
+                node->inputs.push_back(make_mem_value(p.mem));
             }
             break;
         }
@@ -673,6 +685,10 @@ NodeBuildOutcome build_node(const ExtractionContext& ctx,
         payload.imm = eff.push_imm_value;
         payload.is_reg = eff.push_reg;
         payload.reg = eff.push_reg_index;
+        if (eff.mem.has_value()) {
+            payload.is_mem = true;
+            payload.mem = to_memory_ref(*eff.mem);
+        }
         payload.width_bits = 32;
         const auto it = ctx.push_stack_off->find(insn.ea);
         if (it != ctx.push_stack_off->end()) {

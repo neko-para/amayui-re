@@ -164,10 +164,13 @@ enum class CallTargetKind : u8 { Direct = 0, Register, Memory };
 // `stack_off` is relative to callee arg0 (the last push is 0); `args` is in
 // guest stack order.
 struct CallArgFact {
-    enum class Kind : u8 { Gpr, Imm32 };
+    enum class Kind : u8 { Gpr, Imm32, StackArg };
     Kind kind = Kind::Gpr;
     Gpr32 gpr = Gpr32::Eax;
     u32 imm = 0;
+    // Valid when kind == StackArg: the EBP-relative read displacement
+    // (32-bit [ebp+disp], disp >= 8, 4-byte aligned).
+    std::int32_t stack_disp = 0;
     guest_ea source_ea = 0;
     u8 width_bits = 32;
     u32 stack_off = 0;

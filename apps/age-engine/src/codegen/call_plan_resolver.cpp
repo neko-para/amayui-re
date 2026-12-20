@@ -374,16 +374,25 @@ bool lower_signature(const GuestAbi& abi, HostSignature* signature,
     return true;
 }
 
-// Canonical call_sites argument conversion (kind/gpr/imm/push EA, stack order).
+// Canonical call_sites argument conversion (kind/gpr/imm/stack_disp/push EA,
+// stack order). Explicit switch so a new CallArgFact kind can never silently
+// fall into Imm32.
 CallArgSource to_arg_source(const CallArgFact& arg) {
     CallArgSource source;
     source.push_ea = arg.source_ea;
-    if (arg.kind == CallArgFact::Kind::Gpr) {
-        source.kind = CallArgSource::Kind::Gpr;
-        source.gpr = arg.gpr;
-    } else {
-        source.kind = CallArgSource::Kind::Imm32;
-        source.imm = arg.imm;
+    switch (arg.kind) {
+        case CallArgFact::Kind::Gpr:
+            source.kind = CallArgSource::Kind::Gpr;
+            source.gpr = arg.gpr;
+            break;
+        case CallArgFact::Kind::Imm32:
+            source.kind = CallArgSource::Kind::Imm32;
+            source.imm = arg.imm;
+            break;
+        case CallArgFact::Kind::StackArg:
+            source.kind = CallArgSource::Kind::StackArg;
+            source.stack_disp = arg.stack_disp;
+            break;
     }
     return source;
 }

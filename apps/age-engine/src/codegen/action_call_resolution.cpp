@@ -188,7 +188,8 @@ PassResult P4CallResolutionPass::run(const PassView& view) {
             arg.width_bits = 32;
             switch (plan_arg.kind) {
                 case CallArgSource::Kind::Gpr:
-                case CallArgSource::Kind::Imm32: {
+                case CallArgSource::Kind::Imm32:
+                case CallArgSource::Kind::StackArg: {
                     const action::ActionNode* push = nullptr;
                     for (const action::ActionNode& candidate : action->nodes) {
                         if (candidate.kind != action::ActionKind::CallArgPush ||
@@ -223,7 +224,7 @@ PassResult P4CallResolutionPass::run(const PassView& view) {
                         }
                         arg.kind = action::AbiCallArgKind::Gpr;
                         arg.gpr = plan_arg.gpr;
-                    } else {
+                    } else if (plan_arg.kind == CallArgSource::Kind::Imm32) {
                         if (!push_payload.is_imm ||
                             push_payload.imm != plan_arg.imm) {
                             return fail_result(
@@ -235,6 +236,19 @@ PassResult P4CallResolutionPass::run(const PassView& view) {
                         arg.kind = action::AbiCallArgKind::Imm32;
                         arg.gpr = plan_arg.gpr;
                         arg.imm = plan_arg.imm;
+                    } else {
+                        if (!push_payload.is_mem ||
+                            push_payload.mem.kind !=
+                                action::MemoryKind::StackArg ||
+                            push_payload.mem.disp != plan_arg.stack_disp) {
+                            return fail_result(
+                                std::move(result), "p4.action_arg_mismatch",
+                                "CallEmitPlan stack-argument push disagrees "
+                                "with the CallArgPush payload",
+                                machine->function_ea, call.fact.call_ea);
+                        }
+                        arg.kind = action::AbiCallArgKind::StackArg;
+                        arg.stack_disp = plan_arg.stack_disp;
                     }
                     arg.push_ea = plan_arg.push_ea;
                     break;

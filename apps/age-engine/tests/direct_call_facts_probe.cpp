@@ -483,8 +483,43 @@ int main() {
     }
     expect_validate_failure({0x9A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00},
                             0x7000D000u, "gen.form_unsupported", "call far");
-    expect_validate_failure({0xFF, 0x75, 0x08}, 0x7000D000u,
-                            "gen.form_unsupported", "push [ebp+8]");
+    {
+        Diagnostic diagnostic;
+        const std::optional<ValidatedInsn> push_mem =
+            decode_validate({0xFF, 0x75, 0x08}, 0x7000D000u, &diagnostic);
+        CHECK(push_mem.has_value());
+        if (push_mem.has_value()) {
+            CHECK(push_mem->insn.op == Op::Push);
+            CHECK(push_mem->is_push);
+            CHECK(!push_mem->push_imm);
+            CHECK(!push_mem->push_reg);
+            CHECK(push_mem->mem.has_value());
+            if (push_mem->mem.has_value()) {
+                CHECK(push_mem->mem->kind ==
+                      age::engine::codegen::ValidatedMemKind::StackArg);
+                CHECK(push_mem->mem->width_bits == 32);
+                CHECK(push_mem->mem->has_base);
+                CHECK(push_mem->mem->base == Gpr32::Ebp);
+                CHECK(!push_mem->mem->has_index);
+                CHECK(push_mem->mem->disp == 8);
+                CHECK(push_mem->mem->read);
+                CHECK(!push_mem->mem->write);
+            }
+        }
+    }
+    expect_validate_failure({0xFF, 0x33}, 0x7000D000u,
+                            "gen.form_unsupported", "push [ebx]");
+    expect_validate_failure({0xFF, 0x35, 0x78, 0x56, 0x34, 0x12},
+                            0x7000D000u, "gen.form_unsupported",
+                            "push [abs]");
+    expect_validate_failure({0xFF, 0x75, 0xFC}, 0x7000D000u,
+                            "gen.form_unsupported", "push [ebp-4]");
+    expect_validate_failure({0xFF, 0x74, 0x8D, 0x08}, 0x7000D000u,
+                            "gen.form_unsupported", "push [ebp+ecx*4+8]");
+    expect_validate_failure({0xFF, 0x74, 0x24, 0x04}, 0x7000D000u,
+                            "gen.esp_unsupported", "push [esp+4]");
+    expect_validate_failure({0x66, 0xFF, 0x75, 0x08}, 0x7000D000u,
+                            "gen.form_unsupported", "16-bit push [ebp+8]");
     expect_validate_failure({0x54}, 0x7000D000u, "gen.esp_unsupported",
                             "push esp");
     expect_validate_failure({0x01, 0xC4}, 0x7000D000u, "gen.esp_unsupported",
@@ -532,10 +567,62 @@ int main() {
     expect_analysis_failure(
         {0x55, 0x8B, 0xEC, 0x9A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3},
         0x70007000u, "gen.form_unsupported", 0x70007003u, "call far");
-    // push memory / push esp remain rejected by the classifier.
-    expect_analysis_failure({0x55, 0x8B, 0xEC, 0xFF, 0x75, 0x08, 0x5D, 0xC3},
-                            0x70007000u, "gen.form_unsupported", 0x70007003u,
-                            "push [ebp+8]");
+    // push [ebp+disp] is an adjacent call argument: CallArgFact::StackArg and a
+    // StackArgRead dataflow fact must both be recorded.
+    {
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0xFF, 0x75, 0x08, 0xE8, 0x00,
+                             0x00, 0x00, 0x00, 0x83, 0xC4, 0x04, 0x5D, 0xC3},
+                            0x70007000u, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.ea == 0x70007006u);
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.target_ea == 0x7000700Bu);
+            CHECK(site.args.size() == 1);
+            if (site.args.size() == 1) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::StackArg);
+                CHECK(site.args[0].stack_disp == 8);
+                CHECK(site.args[0].source_ea == 0x70007003u);
+                CHECK(site.args[0].stack_off == 0u);
+                CHECK(site.args[0].width_bits == 32);
+            }
+            CHECK(site.has_cleanup);
+            CHECK(site.cleanup_bytes == 4u);
+            CHECK(site.cleanup_ea == 0x7000700Bu);
+            CHECK(site.fallthrough_ea == 0x7000700Bu);
+        }
+        CHECK(analysis.facts.stack_arg_reads.size() == 1);
+        if (analysis.facts.stack_arg_reads.size() == 1) {
+            const auto& read = analysis.facts.stack_arg_reads[0];
+            CHECK(read.ebp_relative);
+            CHECK(read.ebp_disp == 8u);
+            CHECK(read.width_bits == 32);
+            CHECK(!read.written_before_read);
+        }
+        const ValidatedInsn* push = find_insn(analysis, 0x70007003u);
+        CHECK(push != nullptr &&
+              push->structure == StructuralKind::PushCallArg);
+        CHECK(push != nullptr && push->is_push);
+        CHECK(push != nullptr && push->mem.has_value() &&
+              push->mem->kind ==
+                  age::engine::codegen::ValidatedMemKind::StackArg);
+    }
+    // A body push [ebp+8] outside any call cluster is still accepted by the
+    // analyzer and marked PushCallArg (P6 rejects it as unclaimed).
+    {
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0xFF, 0x75, 0x08, 0x5D, 0xC3},
+                            0x70007100u, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.empty());
+        CHECK(analysis.facts.stack_arg_reads.size() == 1);
+        const ValidatedInsn* push = find_insn(analysis, 0x70007103u);
+        CHECK(push != nullptr &&
+              push->structure == StructuralKind::PushCallArg);
+    }
     expect_analysis_failure({0x55, 0x8B, 0xEC, 0x54, 0x5D, 0xC3},
                             0x70007000u, "gen.esp_unsupported", 0x70007003u,
                             "push esp");

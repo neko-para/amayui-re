@@ -803,6 +803,145 @@ void test_direct_call() {
     CHECK(check_pass_adapter("direct_call", analysis, result));
 }
 
+void test_direct_call_stack_arg_push() {
+    const Bytes code = {
+        0x55, 0x8B, 0xEC,
+        0xFF, 0x75, 0x08,              // push dword ptr [ebp+8]
+        0xE8, 0x00, 0x00, 0x00, 0x00,  // call next
+        0x83, 0xC4, 0x04,              // add esp,4
+        0x5D, 0xC3,
+    };
+    const guest_ea base = 0x70003000u;
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(code, base, &analysis)) {
+        return;
+    }
+    const P1ExtractionResult result = extract_actions_m1a(analysis);
+    CHECK(result.ok);
+    CHECK(check_common("direct_call_stack_arg", analysis, result));
+    if (!result.ok) {
+        return;
+    }
+    const ActionProgram& p = result.program;
+    const ActionNode* push = node_at(p, base + 3);
+    const ActionNode* call = node_at(p, base + 6);
+    CHECK(push != nullptr && push->kind == ActionKind::CallArgPush);
+    CHECK(call != nullptr && call->kind == ActionKind::CallSite);
+    if (push != nullptr) {
+        const auto& payload = std::get<
+            age::engine::codegen::action::CallArgPushPayload>(push->payload);
+        CHECK(payload.is_mem && !payload.is_imm && !payload.is_reg);
+        CHECK(payload.width_bits == 32);
+        CHECK(payload.mem.kind == MemoryKind::StackArg);
+        CHECK(payload.mem.has_base && payload.mem.base == Gpr32::Ebp);
+        CHECK(!payload.mem.has_index);
+        CHECK(payload.mem.disp == 8);
+        CHECK(payload.mem.width_bits == 32);
+        CHECK(payload.mem.read && !payload.mem.write);
+        CHECK(payload.stack_off.has_value() && *payload.stack_off == 0);
+        bool mem_input = false;
+        for (const auto& input : push->inputs) {
+            if (input.kind ==
+                    age::engine::codegen::action::ValueKind::Memory &&
+                input.mem.kind == MemoryKind::StackArg &&
+                input.mem.disp == 8) {
+                mem_input = true;
+            }
+        }
+        CHECK(mem_input);
+    }
+    if (call != nullptr) {
+        const auto& cp = std::get<CallSitePayload>(call->payload);
+        CHECK(cp.arg_nodes.size() == 1);
+        if (push != nullptr && cp.arg_nodes.size() == 1) {
+            CHECK(cp.arg_nodes[0] == push->id);
+        }
+        bool call_mem_input = false;
+        for (const auto& input : call->inputs) {
+            if (input.kind ==
+                    age::engine::codegen::action::ValueKind::Memory &&
+                input.mem.kind == MemoryKind::StackArg &&
+                input.mem.disp == 8) {
+                call_mem_input = true;
+            }
+        }
+        CHECK(call_mem_input);
+    }
+    CHECK(check_pass_adapter("direct_call_stack_arg", analysis, result));
+
+    // Analyzer acceptance must be representable as valid M1a Action IR, and
+    // the shape check rejects any non-StackArg / multi-source payload.
+    ActionProgramValidation validation;
+    CHECK(validate_action_program(p, &validation));
+    if (push != nullptr) {
+        const auto find_push = [](ActionProgram& program,
+                                  NodeId id) -> ActionNode* {
+            for (ActionNode& node : program.nodes) {
+                if (node.id == id) {
+                    return &node;
+                }
+            }
+            return nullptr;
+        };
+        const auto expect_bad_shape = [&](ActionProgram bad,
+                                          const char* label) {
+            bool ok = validate_action_program(bad, &validation);
+            if (ok || validation.code != "action.callarg_shape") {
+                std::fprintf(stderr,
+                             "%s: expected action.callarg_shape, got ok=%d "
+                             "code=%s\n",
+                             label, ok ? 1 : 0, validation.code.c_str());
+                ++g_failures;
+            }
+            ++g_checks;
+        };
+        {
+            ActionProgram bad = p;
+            ActionNode* node = find_push(bad, push->id);
+            CHECK(node != nullptr);
+            if (node != nullptr) {
+                std::get<age::engine::codegen::action::CallArgPushPayload>(
+                    node->payload)
+                    .is_mem = false;
+                expect_bad_shape(bad, "no_source");
+            }
+        }
+        {
+            ActionProgram bad = p;
+            ActionNode* node = find_push(bad, push->id);
+            CHECK(node != nullptr);
+            if (node != nullptr) {
+                std::get<age::engine::codegen::action::CallArgPushPayload>(
+                    node->payload)
+                    .is_imm = true;
+                expect_bad_shape(bad, "two_sources");
+            }
+        }
+        {
+            ActionProgram bad = p;
+            ActionNode* node = find_push(bad, push->id);
+            CHECK(node != nullptr);
+            if (node != nullptr) {
+                std::get<age::engine::codegen::action::CallArgPushPayload>(
+                    node->payload)
+                    .mem.base = Gpr32::Esp;
+                expect_bad_shape(bad, "esp_base");
+            }
+        }
+        {
+            ActionProgram bad = p;
+            ActionNode* node = find_push(bad, push->id);
+            CHECK(node != nullptr);
+            if (node != nullptr) {
+                std::get<age::engine::codegen::action::CallArgPushPayload>(
+                    node->payload)
+                    .mem.disp = 10;
+                expect_bad_shape(bad, "unaligned_disp");
+            }
+        }
+    }
+}
+
 void test_indirect_calls() {
     const guest_ea base = 0x70005000u;
     {
@@ -1399,6 +1538,41 @@ void test_m1b_abicall_validation() {
     bad_version.version = static_cast<ActionIrVersion>(3);
     CHECK(!validate_action_program(bad_version, &validation));
     CHECK(validation.code == "action.version");
+
+    // StackArg AbiCall argument: valid shape preserves the push source, while
+    // a zero push EA or a misaligned stack displacement fails closed.
+    {
+        ActionProgram stack_program = program;
+        for (ActionNode& node : stack_program.nodes) {
+            if (node.kind != ActionKind::AbiCall) {
+                continue;
+            }
+            auto& p = std::get<AbiCallPayload>(node.payload);
+            p.args.clear();
+            AbiCallArg arg;
+            arg.kind = AbiCallArgKind::StackArg;
+            arg.stack_disp = 8;
+            arg.push_ea = base + 1;
+            p.args.push_back(arg);
+        }
+        CHECK(validate_action_program(stack_program, &validation));
+        ActionProgram bad_push_ea = stack_program;
+        for (ActionNode& node : bad_push_ea.nodes) {
+            if (node.kind == ActionKind::AbiCall) {
+                std::get<AbiCallPayload>(node.payload).args[0].push_ea = 0;
+            }
+        }
+        CHECK(!validate_action_program(bad_push_ea, &validation));
+        CHECK(validation.code == "action.abicall_arg");
+        ActionProgram bad_disp = stack_program;
+        for (ActionNode& node : bad_disp.nodes) {
+            if (node.kind == ActionKind::AbiCall) {
+                std::get<AbiCallPayload>(node.payload).args[0].stack_disp = 10;
+            }
+        }
+        CHECK(!validate_action_program(bad_disp, &validation));
+        CHECK(validation.code == "action.abicall_arg");
+    }
 }
 
 void test_failure_atomicity_and_validation() {
@@ -1669,6 +1843,7 @@ int main() {
     test_opaque_forms();
     test_cfg_branch_jump_nop();
     test_direct_call();
+    test_direct_call_stack_arg_push();
     test_indirect_calls();
     test_callee_saved_body_push_cleanup();
     test_eh_lea_fs0();

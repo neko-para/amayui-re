@@ -12,6 +12,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <vector>
@@ -23,11 +24,13 @@ namespace age::engine::codegen {
 
 // One argument of a direct guest call. Kind::Gpr/Imm32 are adjacent-push
 // stack arguments (`args[0]` for those is the LAST push = target stack_off 0);
-// Kind::Reg (F2a) is a call-point register source: the caller's local value of
-// `gpr` (this batch only ECX, used for a target this / single-ECX Reg
-// parameter). Kind::Reg is NOT supplied by a push and has push_ea == 0.
+// Kind::StackArg is an adjacent `push dword ptr [ebp+disp]` whose value is the
+// caller's incoming stack parameter at that displacement; Kind::Reg (F2a) is a
+// call-point register source: the caller's local value of `gpr` (this batch
+// only ECX, used for a target this / single-ECX Reg parameter). Kind::Reg is
+// NOT supplied by a push and has push_ea == 0.
 struct CallArgSource {
-    enum class Kind : u8 { Gpr, Imm32, Reg };
+    enum class Kind : u8 { Gpr, Imm32, Reg, StackArg };
 
     Kind kind = Kind::Gpr;
     // Valid when kind == Gpr (a push source) or Reg (the call-point register).
@@ -35,6 +38,8 @@ struct CallArgSource {
     Gpr32 gpr = Gpr32::Eax;
     // Valid when kind == Imm32. Sign-extended normalized 32-bit value.
     u32 imm = 0;
+    // Valid when kind == StackArg: the EBP-relative read displacement.
+    std::int32_t stack_disp = 0;
     // EA of the push instruction that supplied this argument; 0 for Reg.
     guest_ea push_ea = 0;
 };

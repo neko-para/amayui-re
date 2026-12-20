@@ -2485,6 +2485,59 @@ void test_p7_direct_abicall() {
     CHECK(!p7_contains(rendered.definition, "add esp"));
     CHECK(!p7_contains(rendered.definition, "cleanup"));
 
+    // StackArg AbiCall argument reuses stack_arg_expr: the current function's
+    // GuestAbi stack parameter at [ebp+8] maps to host parameter a0.
+    {
+        const GuestAbi stack_abi = p7_make_abi({0});
+        HostSignature stack_host;
+        if (p7_lower_host(stack_abi, &stack_host)) {
+            FunctionLoweringBinding stack_binding = p7_manual_binding(
+                stack_abi, stack_host, symbol, {0, 1}, {}, {},
+                LoweringReturnShape::I32, 0);
+            ActionNode stack_call = make_abicall(fn + 4, fn + 0x100);
+            auto& sp = std::get<AbiCallPayload>(stack_call.payload);
+            sp.call_ea = fn + 4;
+            sp.host_symbol = p7_symbol(fn + 0x100);
+            sp.args.clear();
+            action::AbiCallArg arg;
+            arg.kind = action::AbiCallArgKind::StackArg;
+            arg.stack_disp = 8;
+            arg.width_bits = 32;
+            arg.push_ea = fn + 1;
+            sp.args.push_back(arg);
+            ActionProgram stack_action =
+                single_block_program(fn, {stack_call, make_return(fn + 16)});
+            ActionProgramValidation stack_validation;
+            CHECK(action::validate_action_program(stack_action,
+                                                  &stack_validation));
+            age::engine::codegen::out::Function stack_function;
+            LoweringError stack_error;
+            CHECK(p7_lower(stack_action,
+                           p7_flags(fn, stack_action, 0, 0),
+                           p7_plan_direct(stack_action), stack_binding,
+                           &stack_function, &stack_error));
+            age::engine::codegen::out::RenderedFunction stack_rendered;
+            age::engine::codegen::out::WriterError stack_writer_error;
+            CHECK(age::engine::codegen::out::write_function(
+                stack_function, &stack_rendered, &stack_writer_error));
+            CHECK(p7_contains(stack_rendered.definition,
+                              "r_eax = " + p7_symbol(fn + 0x100) +
+                                  "(base, a0);"));
+
+            // Without a binding for [ebp+8] the old kStackArgUnmapped failure
+            // is preserved at the call source EA.
+            age::engine::codegen::out::Function missing_out;
+            LoweringError missing_error;
+            CHECK(!p7_lower(stack_action,
+                            p7_flags(fn, stack_action, 0, 0),
+                            p7_plan_direct(stack_action), binding,
+                            &missing_out, &missing_error));
+            CHECK(missing_error.kind == LoweringErrorKind::kStackArgUnmapped);
+            CHECK(missing_error.stack_disp == 8u);
+            CHECK(missing_error.insn_ea == fn + 4);
+        }
+    }
+
     // Old emit_call error surface: malformed symbol, missing EAX, missing arg
     // register.
     {

@@ -335,6 +335,23 @@ void test_union_validation_matrix() {
     accept({0x55}, "push ebp");
     accept({0x6A, 0x07}, "push imm8");
     accept({0x68, 0x03, 0x00, 0x00, 0x00}, "push imm32");
+    const auto push_mem = accept({0xFF, 0x75, 0x08}, "push [ebp+8]");
+    if (push_mem.has_value()) {
+        CHECK(push_mem->is_push);
+        CHECK(!push_mem->push_reg);
+        CHECK(!push_mem->push_imm);
+        CHECK(push_mem->mem.has_value());
+        if (push_mem->mem.has_value()) {
+            CHECK(push_mem->mem->kind == ValidatedMemKind::StackArg);
+            CHECK(push_mem->mem->width_bits == 32);
+            CHECK(push_mem->mem->has_base);
+            CHECK(push_mem->mem->base == Gpr32::Ebp);
+            CHECK(!push_mem->mem->has_index);
+            CHECK(push_mem->mem->disp == 8);
+            CHECK(push_mem->mem->read);
+            CHECK(!push_mem->mem->write);
+        }
+    }
     accept({0x58}, "pop eax");
     accept({0x5B}, "pop ebx");
     accept({0x5D}, "pop ebp");
@@ -492,8 +509,22 @@ void test_union_validation_matrix() {
                             0x70010000u, "gen.form_unsupported", "call far");
     expect_validate_failure({0xFF, 0x20}, 0x70010000u,
                             "gen.form_unsupported", "indirect memory jmp");
-    expect_validate_failure({0xFF, 0x75, 0x08}, 0x70010000u,
-                            "gen.form_unsupported", "push mem");
+    // Push memory is accepted only as a 32-bit [ebp+disp] stack-argument read.
+    expect_validate_failure({0xFF, 0x33}, 0x70010000u,
+                            "gen.form_unsupported", "push [ebx]");
+    expect_validate_failure({0xFF, 0x35, 0x78, 0x56, 0x34, 0x12},
+                            0x70010000u, "gen.form_unsupported",
+                            "push [abs]");
+    expect_validate_failure({0xFF, 0x75, 0xFC}, 0x70010000u,
+                            "gen.form_unsupported", "push [ebp-4]");
+    expect_validate_failure({0xFF, 0x75, 0x09}, 0x70010000u,
+                            "gen.form_unsupported", "push [ebp+9]");
+    expect_validate_failure({0xFF, 0x74, 0x8D, 0x08}, 0x70010000u,
+                            "gen.form_unsupported", "push [ebp+ecx*4+8]");
+    expect_validate_failure({0xFF, 0x74, 0x24, 0x04}, 0x70010000u,
+                            "gen.esp_unsupported", "push [esp+4]");
+    expect_validate_failure({0x66, 0xFF, 0x75, 0x08}, 0x70010000u,
+                            "gen.form_unsupported", "16-bit push [ebp+8]");
     expect_validate_failure({0x54}, 0x70010000u, "gen.esp_unsupported",
                             "push esp");
     expect_validate_failure({0x01, 0xC4}, 0x70010000u, "gen.esp_unsupported",

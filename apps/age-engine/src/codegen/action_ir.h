@@ -289,14 +289,16 @@ struct CallSitePayload {
 // It carries the call source EA, resolved direct target/host symbol, plan-order
 // arguments, cleanup metadata and observed caller-saved clobber set. It does
 // not claim `this`/AEI/target ABI identity and is not read from FunctionTable.
-enum class AbiCallArgKind : u8 { Gpr, Imm32, Reg };
+enum class AbiCallArgKind : u8 { Gpr, Imm32, Reg, StackArg };
 
 struct AbiCallArg {
     AbiCallArgKind kind = AbiCallArgKind::Gpr;
     Gpr32 gpr = Gpr32::Eax;  // Gpr / Reg
     u8 width_bits = 32;
     u32 imm = 0;
-    guest_ea push_ea = 0;  // Gpr/Imm32 source push; Reg is 0
+    // Valid when kind == StackArg: the push's [ebp+disp] slot.
+    std::int32_t stack_disp = 0;
+    guest_ea push_ea = 0;  // Gpr/Imm32/StackArg source push; Reg is 0
     friend bool operator==(const AbiCallArg&, const AbiCallArg&) = default;
 };
 
@@ -343,6 +345,9 @@ struct CallArgPushPayload {
     u32 imm = 0;
     bool is_reg = false;
     Gpr32 reg = Gpr32::Eax;
+    // Restricted memory source: only a 32-bit [ebp+disp] stack-argument read.
+    bool is_mem = false;
+    MemoryRef mem;
     u8 width_bits = 32;
     std::optional<u32> stack_off;  // observed by F1 call facts when claimed
     friend bool operator==(const CallArgPushPayload&, const CallArgPushPayload&) = default;

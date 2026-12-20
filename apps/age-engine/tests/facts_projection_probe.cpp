@@ -100,8 +100,8 @@ bool same_call_args(const std::vector<CallArgFact>& a,
         const CallArgFact& x = a[i];
         const CallArgFact& y = b[i];
         if (x.kind != y.kind || x.gpr != y.gpr || x.imm != y.imm ||
-            x.source_ea != y.source_ea || x.width_bits != y.width_bits ||
-            x.stack_off != y.stack_off) {
+            x.stack_disp != y.stack_disp || x.source_ea != y.source_ea ||
+            x.width_bits != y.width_bits || x.stack_off != y.stack_off) {
             return false;
         }
     }
@@ -260,6 +260,13 @@ CallSiteFact make_full_call_site() {
     imm_arg.width_bits = 32;
     imm_arg.stack_off = 4;
     call.args.push_back(imm_arg);
+    CallArgFact stack_arg;
+    stack_arg.kind = CallArgFact::Kind::StackArg;
+    stack_arg.stack_disp = 12;
+    stack_arg.source_ea = 0x7000AFFDu;
+    stack_arg.width_bits = 32;
+    stack_arg.stack_off = 8;
+    call.args.push_back(stack_arg);
     call.has_cleanup = true;
     call.cleanup_ea = 0x7000B002u;
     call.cleanup_bytes = 8;
@@ -374,6 +381,15 @@ void test_projection_field_by_field() {
     CHECK(out.flags_read == analysis.facts.flags_read);
     CHECK(out.flags_written == analysis.facts.flags_written);
     CHECK(same_call_sites(out.call_sites, analysis.facts.call_sites));
+    CHECK(out.call_sites.size() == 1);
+    if (out.call_sites.size() == 1) {
+        CHECK(out.call_sites[0].args.size() == 3);
+        if (out.call_sites[0].args.size() == 3) {
+            CHECK(out.call_sites[0].args[2].kind ==
+                  CallArgFact::Kind::StackArg);
+            CHECK(out.call_sites[0].args[2].stack_disp == 12);
+        }
+    }
     CHECK(same_alias_list(out.frame_local_aliases,
                           analysis.facts.frame_local_aliases));
     CHECK(same_return_outputs(out.return_outputs,

@@ -73,8 +73,10 @@ using age::engine::abi::RangeRole;
 using age::engine::abi::Reg;
 using age::engine::abi::RegSet;
 using age::engine::abi::RetKind;
+using age::engine::codegen::CallArgFact;
 using age::engine::codegen::CallArgSource;
 using age::engine::codegen::CallEmitPlan;
+using age::engine::codegen::CallSiteFact;
 using age::engine::codegen::EmitterSupportFailure;
 using age::engine::codegen::EmitterSupportFailureKind;
 using age::engine::codegen::FunctionAnalysis;
@@ -242,6 +244,10 @@ const Bytes kImmCall = {0x55, 0x8B, 0xEC, 0x6A, 0x05, 0xE8,
                         0x02, 0x00, 0x00, 0x00, 0x5D, 0xC3};
 // kIndirect: prologue + call eax + return.
 const Bytes kIndirect = {0x55, 0x8B, 0xEC, 0xFF, 0xD0, 0x5D, 0xC3};
+// kStackArgCall: prologue + push [ebp+8] + direct call + add esp,4 + return.
+const Bytes kStackArgCall = {0x55, 0x8B, 0xEC, 0xFF, 0x75, 0x08, 0xE8,
+                             0x00, 0x00, 0x00, 0x00, 0x83, 0xC4, 0x04,
+                             0x5D, 0xC3};
 // kUnclaimed: prologue + body push eax + add esp,4 (no call) + return.
 const Bytes kUnclaimed = {0x55, 0x8B, 0xEC, 0x50,
                           0x83, 0xC4, 0x04, 0x5D, 0xC3};
@@ -567,6 +573,90 @@ void test_p4_imm32_and_reg_sources() {
         // The Reg-plan call resolved with no arg/cleanup nodes left behind.
         CHECK(node_at(*run.action, fn + 3) == abi);
     }
+}
+
+void test_p4_stack_arg_source() {
+    const guest_ea fn = 0x7000D000u;
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(kStackArgCall, fn, &analysis)) {
+        return;
+    }
+    CHECK(analysis.facts.call_sites.size() == 1);
+    if (analysis.facts.call_sites.size() == 1) {
+        const CallSiteFact& site = analysis.facts.call_sites[0];
+        CHECK(site.ea == fn + 6);
+        CHECK(site.args.size() == 1);
+        if (site.args.size() == 1) {
+            CHECK(site.args[0].kind == CallArgFact::Kind::StackArg);
+            CHECK(site.args[0].stack_disp == 8);
+            CHECK(site.args[0].source_ea == fn + 3);
+            CHECK(site.args[0].stack_off == 0u);
+        }
+    }
+    const auto run_with_disp = [&](std::int32_t stack_disp,
+                                   CallArgSource::Kind kind,
+                                   PassManagerResult* out) {
+        PlanBundle bundle;
+        bundle.call_plans_revision = 1;
+        CallEmitPlan plan;
+        plan.call_ea = fn + 6;
+        plan.host_symbol = "age::engine::generated::lift_fn_1_7000D100";
+        CallArgSource arg;
+        arg.kind = kind;
+        arg.stack_disp = stack_disp;
+        arg.imm = static_cast<u32>(stack_disp);
+        arg.push_ea = fn + 3;
+        plan.args = {arg};
+        bundle.call_plans = {plan};
+        PipelineInputs inputs = base_inputs(
+            analysis,
+            plans_for(fn, std::make_shared<const PlanBundle>(bundle)));
+        PassManager manager(std::move(inputs));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<P4CallResolutionPass>());
+        *out = manager.run();
+    };
+
+    PassManagerResult run;
+    run_with_disp(8, CallArgSource::Kind::StackArg, &run);
+    CHECK(run.ok);
+    CHECK(run.revision == 2);
+    CHECK(run.action != nullptr);
+    if (run.action == nullptr) {
+        return;
+    }
+    const ActionNode* abi = node_at(*run.action, fn + 6);
+    CHECK(abi != nullptr && abi->kind == ActionKind::AbiCall);
+    if (abi != nullptr) {
+        const auto& payload = std::get<AbiCallPayload>(abi->payload);
+        CHECK(payload.args.size() == 1);
+        if (payload.args.size() == 1) {
+            CHECK(payload.args[0].kind == AbiCallArgKind::StackArg);
+            CHECK(payload.args[0].stack_disp == 8);
+            CHECK(payload.args[0].push_ea == fn + 3);
+        }
+    }
+    CHECK(node_at(*run.action, fn + 3) == nullptr);
+    ActionProgramValidation validation;
+    CHECK(validate_action_program(*run.action, &validation));
+
+    // A plan stack dispersion that disagrees with the CallArgFact is rejected
+    // by validate_call_plans; P4 does not commit.
+    PassManagerResult bad;
+    run_with_disp(12, CallArgSource::Kind::StackArg, &bad);
+    CHECK(!bad.ok);
+    CHECK(bad.revision == 1);
+    CHECK(bad.action != nullptr &&
+          bad.action->version == ActionIrVersion::M1a);
+    CHECK(contains_diag(bad.diagnostics, "gen.call_plan_mismatch"));
+
+    // A plan that claims Imm32 for a StackArg fact is likewise rejected.
+    PassManagerResult wrong_kind;
+    run_with_disp(8, CallArgSource::Kind::Imm32, &wrong_kind);
+    CHECK(!wrong_kind.ok);
+    CHECK(wrong_kind.revision == 1);
+    CHECK(contains_diag(wrong_kind.diagnostics, "gen.call_plan_mismatch"));
 }
 
 void test_p4_preserved_non_direct_and_unclaimed() {
@@ -1535,6 +1625,7 @@ int main() {
     test_action_ir_m1b_version_and_abicall();
     test_p4_all_sources_cleanup();
     test_p4_imm32_and_reg_sources();
+    test_p4_stack_arg_source();
     test_p4_preserved_non_direct_and_unclaimed();
     test_p4_failure_atomic();
     test_p3_frame_structure_drop();

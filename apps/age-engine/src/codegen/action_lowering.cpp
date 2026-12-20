@@ -1947,6 +1947,15 @@ bool Lowerer::emit_abicall(const ActionNode& node,
                 arg_exprs.push_back(
                     out::int_lit(out::IntFormat::HexFixed8U32, arg.imm));
                 break;
+            case action::AbiCallArgKind::StackArg: {
+                out::ExprPtr expr;
+                if (!stack_arg_expr(static_cast<u32>(arg.stack_disp), &expr,
+                                    ea)) {
+                    return false;
+                }
+                arg_exprs.push_back(std::move(expr));
+                break;
+            }
             default:
                 return fail(LoweringErrorKind::kCallArgUnsupported, ea);
         }
