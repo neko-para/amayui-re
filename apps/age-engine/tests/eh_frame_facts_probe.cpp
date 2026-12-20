@@ -1255,6 +1255,124 @@ void case_loop_direct_branch() {
     CHECK(facts.saved_restored.empty());
 }
 
+void case_gs_push_cookie() {
+    // Standard C++ EH prologue whose GS cookie triple ends in `push eax`
+    // instead of `mov [ebp-0x14],eax`: the cookie is a stack temp, not an EBP
+    // local slot, and the epilogue pops it with `pop ecx`.
+    constexpr guest_ea kBase = 0x70004000u;
+    Asm a(kBase);
+    a.emit({0x55, 0x8B, 0xEC});
+    const guest_ea push_minus_one_ea = a.ea();
+    a.emit({0x6A, 0xFF});
+    const guest_ea push_handler_ea = a.ea();
+    a.emit({0x68});
+    a.le32(kHandlerImm);
+    const guest_ea fs0_read_ea = a.ea();
+    a.emit({0x64, 0xA1, 0, 0, 0, 0});
+    const guest_ea fs0_push_ea = a.ea();
+    a.emit({0x50});
+    a.emit({0x83, 0xEC, 0x20});
+    a.emit({0x53, 0x56, 0x57});  // push ebx/esi/edi
+    a.emit({0xA1, 0x68, 0x9A, 0x55, 0x00});
+    a.emit({0x33, 0xC5});
+    const guest_ea gs_push_ea = a.ea();
+    a.emit({0x50});
+    const guest_ea node_lea_ea = a.ea();
+    a.emit({0x8D, 0x45, 0xF4});
+    const guest_ea fs0_write_ea = a.ea();
+    a.emit({0x64, 0xA3, 0, 0, 0, 0});
+    a.emit({0xB8, 0x01, 0x00, 0x00, 0x00});  // body mov eax,1
+    a.emit({0x8B, 0x4D, 0xF4});              // mov ecx,[ebp-0xC]
+    const guest_ea epilogue_fs0_ea = a.ea();
+    a.emit({0x64, 0x89, 0x0D, 0, 0, 0, 0});
+    a.emit({0x59});                          // pop ecx (GS temp)
+    a.emit({0x5F, 0x5E, 0x5B});              // pop edi/esi/ebx
+    a.emit({0x8B, 0xE5, 0x5D, 0xC3});
+    const guest_ea end = a.ea();
+    const std::vector<u8> code = a.code;
+
+    const std::vector<CodeRange> normals = whole_window(kBase, end);
+    const std::vector<EhFactsExclusion> no_exclusions;
+    const codegen::FunctionAnalysisOptions options =
+        make_options(normals, no_exclusions);
+    codegen::FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    if (!codegen::analyze_function(bytes_span(code), kBase, options, &analysis,
+                                   &diagnostic)) {
+        std::fprintf(stderr,
+                     "FAIL gs push cookie: analyze failed code=%s form=%s "
+                     "reason=%s\n",
+                     diagnostic.code.c_str(),
+                     diagnostic.form.value_or("").c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return;
+    }
+    const AbiFacts facts = codegen::abi_facts_from_analysis(analysis);
+    CHECK(facts.eh_region.has_eh_frame_prologue);
+    const EhFramePrologueFacts& prologue = facts.eh_region.prologue;
+    CHECK(prologue.push_minus_one_ea == push_minus_one_ea);
+    CHECK(prologue.push_handler_ea == push_handler_ea);
+    CHECK(prologue.handler_push_imm == kHandlerImm);
+    CHECK(prologue.fs0_read_ea == fs0_read_ea);
+    CHECK(prologue.fs0_push_ea == fs0_push_ea);
+    CHECK(prologue.node_lea_ea == node_lea_ea);
+    CHECK(prologue.node_ebp_disp == -0xC);
+    CHECK(prologue.fs0_write_ea == fs0_write_ea);
+
+    CHECK(analysis.facts.segment_accesses.size() == 3);
+    if (analysis.facts.segment_accesses.size() == 3) {
+        const auto& accesses = analysis.facts.segment_accesses;
+        CHECK(accesses[0].site_ea == fs0_read_ea);
+        CHECK(accesses[0].access == codegen::SegmentAccessFact::Access::Read);
+        CHECK(accesses[0].eh_node);
+        CHECK(accesses[1].site_ea == fs0_write_ea);
+        CHECK(accesses[1].access ==
+              codegen::SegmentAccessFact::Access::Write);
+        CHECK(accesses[1].eh_node);
+        CHECK(accesses[2].site_ea == epilogue_fs0_ea);
+        CHECK(accesses[2].access ==
+              codegen::SegmentAccessFact::Access::Write);
+        CHECK(!accesses[2].eh_node);
+    }
+
+    RegSet saved;
+    for (const SavedRestored& item : facts.saved_restored) {
+        saved.add(item.reg);
+        CHECK(!item.restore_eas.empty());
+    }
+    CHECK(saved == RegSet::of(Reg::EBX).with(Reg::ESI).with(Reg::EDI));
+    CHECK(!saved.contains(Reg::EAX));
+    CHECK(!facts.entry_live_in.contains(Reg::EAX));
+    CHECK(facts.entry_live_in.mask() == 0);
+    CHECK(facts.exit_writes.contains(Reg::EAX));
+
+    bool has_gs_local_slot = false;
+    for (const auto& slot : analysis.facts.local_slots) {
+        if (slot.ebp_disp == -0x14) {
+            has_gs_local_slot = true;
+        }
+    }
+    CHECK(!has_gs_local_slot);
+
+    bool saw_push = false;
+    bool saw_eax_read = false;
+    for (const auto& fact : analysis.facts.insn_definedness) {
+        if (fact.ea != gs_push_ea) {
+            continue;
+        }
+        saw_push = true;
+        for (const auto& read : fact.gpr_reads) {
+            if (read.reg == Reg::EAX) {
+                saw_eax_read = true;
+                CHECK(read.missing_mask == 0);
+            }
+        }
+    }
+    CHECK(saw_push);
+    CHECK(saw_eax_read);
+}
+
 void test_synthetic() {
     case_p1_standard();
     case_n1_window_empty();
@@ -1269,6 +1387,7 @@ void test_synthetic() {
     case_16bit_test_no_gpr_write();
     case_16bit_exception_negatives();
     case_loop_direct_branch();
+    case_gs_push_cookie();
 }
 
 // ---------------------------------------------------------------------------

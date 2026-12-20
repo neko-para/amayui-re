@@ -694,6 +694,77 @@ void test_synthetic_eh_projection_and_inference() {
     CHECK(abi.cleanup.owner == CleanupOwner::Caller);
 }
 
+void test_eh_push_cookie_projection() {
+    // Real analyze_function over a synthetic EH push-cookie fixture: the
+    // ABI projection must match the analyzer facts field by field.
+    constexpr guest_ea kEa = 0x700B1000u;
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    const bool ok = age::engine::codegen::analyze_function(
+        code_of({0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68, 0x02, 0x99, 0x51, 0x00,
+                 0x64, 0xA1, 0, 0, 0, 0, 0x50, 0x83, 0xEC, 0x20,
+                 0x53, 0x56, 0x57, 0xA1, 0x68, 0x9A, 0x55, 0x00, 0x33, 0xC5,
+                 0x50, 0x8D, 0x45, 0xF4, 0x64, 0xA3, 0, 0, 0, 0,
+                 0xB8, 0x01, 0, 0, 0, 0x8B, 0x4D, 0xF4, 0x64, 0x89, 0x0D, 0, 0,
+                 0, 0, 0x59, 0x5F, 0x5E, 0x5B, 0x8B, 0xE5, 0x5D, 0xC3}),
+        kEa, &analysis, &diagnostic);
+    CHECK(ok);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL EH push-cookie projection: code=%s form=%s "
+                     "reason=%s\n",
+                     diagnostic.code.c_str(),
+                     diagnostic.form.value_or("").c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+        return;
+    }
+    const FunctionFacts& facts = analysis.facts;
+    const AbiFacts projected = abi_facts_from_analysis(analysis);
+    CHECK(projected.scope == AbiFactsScope::UnifiedFunction);
+    CHECK(facts.eh_region.has_eh_frame_prologue);
+    CHECK(projected.eh_region.has_eh_frame_prologue);
+    CHECK(same_prologue(projected.eh_region.prologue,
+                        facts.eh_region.prologue));
+    const EhFramePrologueFacts& prologue = projected.eh_region.prologue;
+    CHECK(prologue.push_minus_one_ea == kEa + 3u);
+    CHECK(prologue.push_handler_ea == kEa + 5u);
+    CHECK(prologue.handler_push_imm == 0x00519902u);
+    CHECK(prologue.fs0_read_ea == kEa + 0x0Au);
+    CHECK(prologue.fs0_push_ea == kEa + 0x10u);
+    CHECK(prologue.node_lea_ea == kEa + 0x1Fu);
+    CHECK(prologue.node_ebp_disp == -0xC);
+    CHECK(prologue.fs0_write_ea == kEa + 0x22u);
+
+    CHECK(projected.entry_live_in == facts.entry_live_in);
+    CHECK(projected.entry_live_in.mask() == 0);
+    CHECK(!projected.entry_live_in.contains(Reg::EAX));
+    CHECK(projected.exit_writes == facts.exit_writes);
+    CHECK(projected.exit_writes.contains(Reg::EAX));
+    CHECK(projected.saved_restored == facts.saved_restored);
+    RegSet saved;
+    for (const SavedRestored& item : projected.saved_restored) {
+        saved.add(item.reg);
+        CHECK(!item.restore_eas.empty());
+    }
+    CHECK(saved == RegSet::of(Reg::EBX).with(Reg::ESI).with(Reg::EDI));
+    CHECK(!saved.contains(Reg::EAX));
+    CHECK(projected.flags_read == facts.flags_read);
+    CHECK(projected.flags_written == facts.flags_written);
+    CHECK(same_call_sites(projected.call_sites, facts.call_sites));
+    CHECK(same_return_outputs(projected.return_outputs,
+                              facts.return_outputs));
+    CHECK(projected.eh_region.normal_code_windows == analysis.normal_ranges);
+
+    bool has_gs_local_slot = false;
+    for (const LocalSlotFact& slot : facts.local_slots) {
+        if (slot.ebp_disp == -0x14) {
+            has_gs_local_slot = true;
+        }
+    }
+    CHECK(!has_gs_local_slot);
+}
+
 // Standard EBP leave epilogue projects through the existing canonical facts:
 // no entry live-in, no added exit/return definitions, no frame access or LEA.
 void test_leave_epilogue_projection() {
@@ -1120,6 +1191,7 @@ int main() {
     test_shared_analyzer_canonical_facts();
     test_shared_call_sites_projection();
     test_synthetic_eh_projection_and_inference();
+    test_eh_push_cookie_projection();
     test_leave_epilogue_projection();
     test_hotpatch_entry_projection();
     test_failure_atomicity_and_window_contract();

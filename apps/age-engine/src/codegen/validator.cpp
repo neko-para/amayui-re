@@ -1944,7 +1944,9 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                 ++index;
                 continue;
             }
-            // GS cookie triple: mov rB,[abs32]; xor rB,ebp; mov [ebp+neg],rB.
+            // GS cookie triple: mov rB,[abs32]; xor rB,ebp; then either
+            // mov [ebp+neg],rB (GS cookie local slot) or push rB (GS cookie
+            // stack slot popped by the epilogue).
             u8 abs_reg = 0;
             const bool is_abs_read =
                 cfg->insns[index].insn.op == Op::Mov && !eff.is_lea &&
@@ -1982,10 +1984,23 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                     last_insn.mem->write && !last_insn.mem->read &&
                     unified_single_read_reg(last_insn, &local_reg) &&
                     local_reg == abs_reg;
-                if (!middle_ok || !last_ok) {
+                // Third form: push rB (the GS cookie stack slot). `push_reg`
+                // excludes immediate/memory pushes; `push esp` is rejected by
+                // the classifier; `push ebp` cannot match abs_reg (EBP is not
+                // a value GPR), and `!push_ebp` is a redundant guard.
+                const bool last_push_ok =
+                    cfg->insns[index + 2].insn.op == Op::Push &&
+                    last_insn.is_push && last_insn.push_reg &&
+                    static_cast<u8>(last_insn.push_reg_index) == abs_reg &&
+                    !last_insn.push_ebp;
+                if (!middle_ok || (!last_ok && !last_push_ok)) {
                     return fail_at(cfg->insns[index].insn,
                                    "eh_frame_prologue",
                                    "malformed GS cookie setup triple");
+                }
+                if (last_push_ok) {
+                    structure.push_roles[index + 2] =
+                        UnifiedPushRole::Temp;
                 }
                 gs_seen = true;
                 written_in_prologue[abs_reg] = true;

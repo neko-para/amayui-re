@@ -1113,6 +1113,72 @@ void test_eh_lea_fs0() {
     CHECK(check_pass_adapter("eh_lea_fs0", analysis, result));
 }
 
+void test_eh_push_cookie_structural_push() {
+    // Same EH shape as test_eh_lea_fs0, but the GS triple ends in push eax
+    // instead of mov [ebp-0x14],eax. P1 must keep the GS push as the existing
+    // EH prologue Structural/None opaque push, never a CallArgPush.
+    const Bytes code = {
+        0x55, 0x8B, 0xEC,
+        0x6A, 0xFF,                                      // push -1
+        0x68, 0x78, 0x56, 0x34, 0x12,                    // push handler imm32
+        0x64, 0x8B, 0x05, 0x00, 0x00, 0x00, 0x00,        // mov eax,fs:[0]
+        0x50,                                            // push eax
+        0x83, 0xEC, 0x10,                                // sub esp,0x10
+        0x8B, 0x05, 0x00, 0x30, 0x00, 0x70,              // mov eax,[0x70003000]
+        0x33, 0xC5,                                      // xor eax,ebp
+        0x50,                                            // push eax (GS cookie)
+        0x8D, 0x45, 0xF4,                                // lea eax,[ebp-0xC]
+        0x64, 0x89, 0x05, 0x00, 0x00, 0x00, 0x00,        // mov fs:[0],eax
+        0x8B, 0x4D, 0xF4,                                // mov ecx,[ebp-0xC]
+        0x64, 0x89, 0x0D, 0x00, 0x00, 0x00, 0x00,        // mov fs:[0],ecx
+        0x59,                                            // pop ecx (GS temp)
+        0x8B, 0xE5,                                      // mov esp,ebp
+        0x5D, 0xC3,
+    };
+    const guest_ea base = 0x7000D000u;
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(code, base, &analysis)) {
+        return;
+    }
+    const P1ExtractionResult result = extract_actions_m1a(analysis);
+    CHECK(check_common("eh_push_cookie", analysis, result));
+    if (!result.ok) {
+        return;
+    }
+    const ActionProgram& p = result.program;
+    CHECK(kind_at(p, base + 0, ActionKind::FrameStructure));  // push ebp
+    CHECK(kind_at(p, base + 1, ActionKind::FrameStructure));  // mov ebp,esp
+    CHECK(opaque_at(p, base + 3, OpaqueReason::EhStructuralForm));
+    CHECK(opaque_at(p, base + 5, OpaqueReason::EhStructuralForm));
+    CHECK(opaque_at(p, base + 10, OpaqueReason::SegmentAccessForm));
+    CHECK(opaque_at(p, base + 17, OpaqueReason::EhStructuralForm));
+    CHECK(kind_at(p, base + 18, ActionKind::FrameStructure));  // sub esp
+    CHECK(opaque_at(p, base + 21,
+                    OpaqueReason::UnsupportedMemoryAddressForm));
+    CHECK(opaque_at(p, base + 27, OpaqueReason::FrameRegisterValue));
+    CHECK(opaque_at(p, base + 29, OpaqueReason::EhStructuralForm));
+    const ActionNode* gs_push = node_at(p, base + 29);
+    CHECK(gs_push != nullptr);
+    if (gs_push != nullptr) {
+        CHECK(gs_push->kind == ActionKind::Opaque);
+        CHECK(gs_push->kind != ActionKind::CallArgPush);
+        CHECK(gs_push->effects.stack.has_value() &&
+              gs_push->effects.stack->op ==
+                  age::engine::codegen::action::StackOp::Push &&
+              gs_push->effects.stack->width_bits == 32 &&
+              gs_push->effects.stack->imm == 0);
+        CHECK(gs_push->effects.unknown && gs_push->effects.may_throw);
+    }
+    CHECK(kind_at(p, base + 30, ActionKind::AddressOf));
+    CHECK(opaque_at(p, base + 33, OpaqueReason::SegmentAccessForm));
+    CHECK(kind_at(p, base + 40, ActionKind::Load));
+    CHECK(opaque_at(p, base + 43, OpaqueReason::SegmentAccessForm));
+    CHECK(kind_at(p, base + 51, ActionKind::FrameStructure));  // mov esp,ebp
+    CHECK(kind_at(p, base + 53, ActionKind::FrameStructure));  // pop ebp
+    CHECK(kind_at(p, base + 54, ActionKind::Return));
+    CHECK(check_pass_adapter("eh_push_cookie", analysis, result));
+}
+
 void test_leave_frame_structure() {
     // Standard EBP leave epilogue: the analyzer accepts it and P1 must map the
     // single source instruction to FrameStructure/Leave, not the fallback
@@ -2124,6 +2190,7 @@ int main() {
     test_indirect_calls();
     test_callee_saved_body_push_cleanup();
     test_eh_lea_fs0();
+    test_eh_push_cookie_structural_push();
     test_leave_frame_structure();
     test_hotpatch_entry_nop();
     test_ret_imm();

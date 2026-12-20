@@ -123,7 +123,8 @@ std::optional<ValidatedInsn> validate_code(std::initializer_list<u8> bytes,
 bool expect_analyze_failure(std::initializer_list<u8> bytes, guest_ea ea,
                             const char* expected_code,
                             std::optional<guest_ea> expected_insn_ea,
-                            const char* expected_form, const char* label) {
+                            const char* expected_form, const char* label,
+                            const char* expected_reason = nullptr) {
     FunctionAnalysis analysis;
     Diagnostic diagnostic;
     if (analyze_bytes(bytes, ea, &analysis, &diagnostic)) {
@@ -158,6 +159,13 @@ bool expect_analyze_failure(std::initializer_list<u8> bytes, guest_ea ea,
         ++g_failures;
         return false;
     }
+    if (expected_reason != nullptr &&
+        diagnostic.reason.find(expected_reason) == std::string::npos) {
+        std::fprintf(stderr, "FAIL %s: reason=%s expected substring=%s\n",
+                     label, diagnostic.reason.c_str(), expected_reason);
+        ++g_failures;
+        return false;
+    }
     CHECK(diagnostic.schema_version == 1);
     CHECK(diagnostic.phase == "analyze");
     CHECK(diagnostic.severity == "error");
@@ -167,7 +175,8 @@ bool expect_analyze_failure(std::initializer_list<u8> bytes, guest_ea ea,
 bool expect_analyze_failure(const std::vector<u8>& bytes, guest_ea ea,
                             const char* expected_code,
                             std::optional<guest_ea> expected_insn_ea,
-                            const char* expected_form, const char* label) {
+                            const char* expected_form, const char* label,
+                            const char* expected_reason = nullptr) {
     FunctionAnalysis analysis;
     Diagnostic diagnostic;
     if (analyze_bytes(bytes, ea, &analysis, &diagnostic)) {
@@ -198,6 +207,13 @@ bool expect_analyze_failure(const std::vector<u8>& bytes, guest_ea ea,
                          ? diagnostic.form->c_str()
                          : "<none>",
                      expected_form);
+        ++g_failures;
+        return false;
+    }
+    if (expected_reason != nullptr &&
+        diagnostic.reason.find(expected_reason) == std::string::npos) {
+        std::fprintf(stderr, "FAIL %s: reason=%s expected substring=%s\n",
+                     label, diagnostic.reason.c_str(), expected_reason);
         ++g_failures;
         return false;
     }
@@ -2142,6 +2158,138 @@ MainEhFixture make_main_eh_fixture(bool use_leave_epilogue = false) {
     return f;
 }
 
+struct EhPushCookieOptions {
+    bool wrong_push_reg = false;
+    bool missing_push = false;
+    bool push_before_xor = false;
+    bool xor_before_mov = false;
+    bool push_ebp = false;
+    bool push_imm = false;
+    bool duplicate_triple = false;
+    bool omit_temp_pop = false;
+    bool jump_to_gs_push = false;
+};
+
+struct EhPushCookieFixture {
+    std::vector<u8> code;
+    guest_ea entry = 0;
+    guest_ea push_minus_one_ea = 0;
+    guest_ea push_handler_ea = 0;
+    guest_ea fs0_read_ea = 0;
+    guest_ea fs0_push_ea = 0;
+    guest_ea save_ebx_ea = 0;
+    guest_ea save_esi_ea = 0;
+    guest_ea save_edi_ea = 0;
+    guest_ea gs_abs_ea = 0;
+    guest_ea gs_xor_ea = 0;
+    guest_ea gs_push_ea = 0;
+    guest_ea duplicate_gs_abs_ea = 0;
+    guest_ea node_lea_ea = 0;
+    guest_ea node_fs0_write_ea = 0;
+    guest_ea jz_ea = 0;
+    guest_ea body_ea = 0;
+    guest_ea epilogue_load_ea = 0;
+    guest_ea epilogue_fs0_ea = 0;
+    guest_ea temp_pop_ea = 0;
+    guest_ea mov_esp_ebp_ea = 0;
+    guest_ea ret_ea = 0;
+    guest_ea end = 0;
+};
+
+// Standard C++ EH frame whose GS cookie triple ends in `push r` (no GS local
+// slot). The cookie stack item is popped by the epilogue's `pop ecx`.
+EhPushCookieFixture make_eh_push_cookie_fixture(
+    const EhPushCookieOptions& options = {}) {
+    EhPushCookieFixture f;
+    f.entry = 0x700A9000u;
+    EhAsm a(f.entry);
+    a.emit({0x55});              // push ebp
+    a.emit({0x8B, 0xEC});        // mov ebp,esp
+    f.push_minus_one_ea = a.ea();
+    a.emit({0x6A, 0xFF});        // push -1
+    f.push_handler_ea = a.ea();
+    a.emit({0x68});
+    a.le32(0x00519902u);         // push handler imm
+    f.fs0_read_ea = a.ea();
+    a.emit({0x64, 0xA1, 0, 0, 0, 0});  // mov eax,fs:[0]
+    f.fs0_push_ea = a.ea();
+    a.emit({0x50});              // push eax (old fs0)
+    a.emit({0x83, 0xEC, 0x20});  // sub esp,0x20
+    f.save_ebx_ea = a.ea();
+    a.emit({0x53});              // push ebx
+    f.save_esi_ea = a.ea();
+    a.emit({0x56});              // push esi
+    f.save_edi_ea = a.ea();
+    a.emit({0x57});              // push edi
+    if (options.xor_before_mov) {
+        f.gs_xor_ea = a.ea();
+        a.emit({0x33, 0xC5});    // xor eax,ebp (before the absolute read)
+        f.gs_abs_ea = a.ea();
+        a.emit({0xA1, 0x68, 0x9A, 0x55, 0x00});
+        f.gs_push_ea = a.ea();
+        a.emit({0x50});
+    } else if (options.push_before_xor) {
+        f.gs_abs_ea = a.ea();
+        a.emit({0xA1, 0x68, 0x9A, 0x55, 0x00});
+        f.gs_push_ea = a.ea();
+        a.emit({0x50});          // push eax before xor
+        f.gs_xor_ea = a.ea();
+        a.emit({0x33, 0xC5});
+    } else {
+        f.gs_abs_ea = a.ea();
+        a.emit({0xA1, 0x68, 0x9A, 0x55, 0x00});  // mov eax,[abs32]
+        f.gs_xor_ea = a.ea();
+        a.emit({0x33, 0xC5});    // xor eax,ebp
+        f.gs_push_ea = a.ea();
+        if (!options.missing_push) {
+            if (options.wrong_push_reg) {
+                a.emit({0x51});  // push ecx (wrong register)
+            } else if (options.push_ebp) {
+                a.emit({0x55});  // push ebp
+            } else if (options.push_imm) {
+                a.emit({0x6A, 0x00});  // push immediate
+            } else {
+                a.emit({0x50});  // push eax (GS cookie stack slot)
+            }
+        }
+    }
+    if (options.duplicate_triple) {
+        f.duplicate_gs_abs_ea = a.ea();
+        a.emit({0xA1, 0x68, 0x9A, 0x55, 0x00});
+        a.emit({0x33, 0xC5});
+        a.emit({0x50});
+    }
+    f.node_lea_ea = a.ea();
+    a.emit({0x8D, 0x45, 0xF4});  // lea eax,[ebp-0xC]
+    f.node_fs0_write_ea = a.ea();
+    a.emit({0x64, 0xA3, 0, 0, 0, 0});  // mov fs:[0],eax
+    if (options.jump_to_gs_push) {
+        f.jz_ea = a.ea();
+        a.jz_rel8(f.gs_push_ea);  // jz back into the GS push prologue slice
+    }
+    f.body_ea = a.ea();
+    a.emit({0xB8, 0x01, 0x00, 0x00, 0x00});  // mov eax,1
+    f.epilogue_load_ea = a.ea();
+    a.emit({0x8B, 0x4D, 0xF4});  // mov ecx,[ebp-0xC]
+    f.epilogue_fs0_ea = a.ea();
+    a.emit({0x64, 0x89, 0x0D, 0, 0, 0, 0});  // mov fs:[0],ecx
+    if (!options.omit_temp_pop) {
+        f.temp_pop_ea = a.ea();
+        a.emit({0x59});          // pop ecx (GS cookie temp pop)
+    }
+    a.emit({0x5F});              // pop edi
+    a.emit({0x5E});              // pop esi
+    a.emit({0x5B});              // pop ebx
+    f.mov_esp_ebp_ea = a.ea();
+    a.emit({0x8B, 0xE5});        // mov esp,ebp
+    a.emit({0x5D});              // pop ebp
+    f.ret_ea = a.ea();
+    a.emit({0xC3});              // ret
+    f.end = a.ea();
+    f.code = std::move(a.code);
+    return f;
+}
+
 const FrameAccessFact* find_frame_access(const FunctionFacts& facts,
                                          guest_ea ea) {
     for (const FrameAccessFact& access : facts.frame_accesses) {
@@ -3023,6 +3171,178 @@ void test_eh_structure_fail_closed() {
     }
 }
 
+// GS cookie triple with a `push r` third instruction: the analyzer accepts the
+// prologue, records the push as a Temp prologue item (not a callee-saved
+// save), and keeps the GS cookie out of EBP local slots. Malformed triples and
+// epilogue/CFG mismatches stay fail-closed at their exact EAs.
+void test_eh_push_cookie_triple() {
+    const EhPushCookieFixture f = make_eh_push_cookie_fixture();
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    const bool ok = analyze_bytes(f.code, f.entry, &analysis, &diagnostic);
+    CHECK(ok);
+    if (!ok) {
+        std::fprintf(stderr,
+                     "FAIL EH push-cookie positive: code=%s form=%s reason=%s\n",
+                     diagnostic.code.c_str(),
+                     diagnostic.form.value_or("").c_str(),
+                     diagnostic.reason.c_str());
+        ++g_failures;
+    } else {
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.eh_region.has_eh_frame_prologue);
+        const EhFramePrologueFacts& prologue = facts.eh_region.prologue;
+        CHECK(prologue.push_minus_one_ea == f.push_minus_one_ea);
+        CHECK(prologue.push_handler_ea == f.push_handler_ea);
+        CHECK(prologue.handler_push_imm == 0x00519902u);
+        CHECK(prologue.fs0_read_ea == f.fs0_read_ea);
+        CHECK(prologue.fs0_push_ea == f.fs0_push_ea);
+        CHECK(prologue.node_lea_ea == f.node_lea_ea);
+        CHECK(prologue.node_ebp_disp == -0xC);
+        CHECK(prologue.fs0_write_ea == f.node_fs0_write_ea);
+
+        RegSet saved;
+        for (const SavedRestored& item : facts.saved_restored) {
+            saved.add(item.reg);
+            CHECK(!item.restore_eas.empty());
+        }
+        CHECK(saved == RegSet::of(Reg::EBX).with(Reg::ESI).with(Reg::EDI));
+        CHECK(!facts.entry_live_in.contains(Reg::EAX));
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.prologue_setup_writes.contains(Reg::EAX));
+        CHECK(facts.exit_writes.contains(Reg::EAX));
+
+        const InsnDefinednessFact* push_fact =
+            find_fact(analysis, f.gs_push_ea);
+        CHECK(push_fact != nullptr);
+        bool saw_eax_read = false;
+        if (push_fact != nullptr) {
+            for (const auto& read : push_fact->gpr_reads) {
+                if (read.reg == Reg::EAX) {
+                    saw_eax_read = true;
+                    CHECK(read.missing_mask == 0);
+                }
+            }
+        }
+        CHECK(saw_eax_read);
+
+        bool has_gs_local_slot = false;
+        for (const LocalSlotFact& slot : facts.local_slots) {
+            if (slot.ebp_disp == -0x14) {
+                has_gs_local_slot = true;
+            }
+        }
+        CHECK(!has_gs_local_slot);
+
+        CHECK(facts.segment_accesses.size() == 3);
+        if (facts.segment_accesses.size() == 3) {
+            CHECK(facts.segment_accesses[0].site_ea == f.fs0_read_ea);
+            CHECK(facts.segment_accesses[0].access ==
+                  SegmentAccessFact::Access::Read);
+            CHECK(facts.segment_accesses[0].eh_node);
+            CHECK(facts.segment_accesses[1].site_ea == f.node_fs0_write_ea);
+            CHECK(facts.segment_accesses[1].access ==
+                  SegmentAccessFact::Access::Write);
+            CHECK(facts.segment_accesses[1].eh_node);
+            CHECK(facts.segment_accesses[2].site_ea == f.epilogue_fs0_ea);
+            CHECK(facts.segment_accesses[2].access ==
+                  SegmentAccessFact::Access::Write);
+            CHECK(!facts.segment_accesses[2].eh_node);
+        }
+    }
+
+    // Wrong push register: push ecx while the XOR register is EAX.
+    {
+        EhPushCookieOptions options;
+        options.wrong_push_reg = true;
+        const EhPushCookieFixture bad = make_eh_push_cookie_fixture(options);
+        expect_analyze_failure(bad.code, bad.entry, "gen.form_unsupported",
+                               bad.gs_abs_ea, "eh_frame_prologue",
+                               "EH GS push wrong register",
+                               "malformed GS cookie setup triple");
+    }
+    // Missing third instruction.
+    {
+        EhPushCookieOptions options;
+        options.missing_push = true;
+        const EhPushCookieFixture bad = make_eh_push_cookie_fixture(options);
+        expect_analyze_failure(bad.code, bad.entry, "gen.form_unsupported",
+                               bad.gs_abs_ea, "eh_frame_prologue",
+                               "EH GS push missing",
+                               "malformed GS cookie setup triple");
+    }
+    // Wrong order: mov; push; xor.
+    {
+        EhPushCookieOptions options;
+        options.push_before_xor = true;
+        const EhPushCookieFixture bad = make_eh_push_cookie_fixture(options);
+        expect_analyze_failure(bad.code, bad.entry, "gen.form_unsupported",
+                               bad.gs_abs_ea, "eh_frame_prologue",
+                               "EH GS push before xor",
+                               "malformed GS cookie setup triple");
+    }
+    // Wrong order: xor; mov; push fails at the xor as a non-setup operation.
+    {
+        EhPushCookieOptions options;
+        options.xor_before_mov = true;
+        const EhPushCookieFixture bad = make_eh_push_cookie_fixture(options);
+        expect_analyze_failure(
+            bad.code, bad.entry, "gen.form_unsupported", bad.gs_xor_ea,
+            "eh_frame_prologue", "EH GS xor before mov",
+            "instruction is not a standard C++ EH frame-setup operation");
+    }
+    // push ebp and push imm are not accepted as the GS third instruction.
+    {
+        EhPushCookieOptions options;
+        options.push_ebp = true;
+        const EhPushCookieFixture bad = make_eh_push_cookie_fixture(options);
+        expect_analyze_failure(bad.code, bad.entry, "gen.form_unsupported",
+                               bad.gs_abs_ea, "eh_frame_prologue",
+                               "EH GS push ebp",
+                               "malformed GS cookie setup triple");
+    }
+    {
+        EhPushCookieOptions options;
+        options.push_imm = true;
+        const EhPushCookieFixture bad = make_eh_push_cookie_fixture(options);
+        expect_analyze_failure(bad.code, bad.entry, "gen.form_unsupported",
+                               bad.gs_abs_ea, "eh_frame_prologue",
+                               "EH GS push imm",
+                               "malformed GS cookie setup triple");
+    }
+    // A second GS triple fails at its own mov (gs_seen).
+    {
+        EhPushCookieOptions options;
+        options.duplicate_triple = true;
+        const EhPushCookieFixture bad = make_eh_push_cookie_fixture(options);
+        expect_analyze_failure(bad.code, bad.entry, "gen.form_unsupported",
+                               bad.duplicate_gs_abs_ea, "eh_frame_prologue",
+                               "EH duplicate GS push triple",
+                               "more than one GS cookie setup triple");
+    }
+    // Omitting the epilogue temp pop leaves the GS push on the save stack.
+    {
+        EhPushCookieOptions options;
+        options.omit_temp_pop = true;
+        const EhPushCookieFixture bad = make_eh_push_cookie_fixture(options);
+        expect_analyze_failure(
+            bad.code, bad.entry, "gen.form_unsupported", bad.mov_esp_ebp_ea,
+            "eh_frame_epilogue", "EH GS push without temp pop",
+            "mov esp,ebp appears before all prologue save/temp items are "
+            "restored");
+    }
+    // A body jz entering the GS push prologue slice fails at the branch.
+    {
+        EhPushCookieOptions options;
+        options.jump_to_gs_push = true;
+        const EhPushCookieFixture bad = make_eh_push_cookie_fixture(options);
+        expect_analyze_failure(
+            bad.code, bad.entry, "gen.form_unsupported", bad.jz_ea,
+            "eh_frame_prologue", "EH jz into GS push",
+            "control flow enters the function prologue region");
+    }
+}
+
 // EH multi-range windows/exclusions: the gap (handler ret) is excluded from
 // both the authoritative-normal and the complement-derived paths; eh_region
 // mirrors the actual windows and normalized exclusions.
@@ -3689,6 +4009,7 @@ int main() {
     test_eh_gs_local_seed();
     test_eh_body_fs0_policy();
     test_eh_structure_fail_closed();
+    test_eh_push_cookie_triple();
     test_eh_multi_range_windows();
     test_frontend_window_helper();
     test_mul_setcc_neg_shl_stosd_forms();

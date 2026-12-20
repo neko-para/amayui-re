@@ -1558,6 +1558,44 @@ void test_mul_setcc_facts_abi() {
     CHECK(abi.writes == facts.exit_writes);
 }
 
+void test_eh_push_cookie_facts_abi() {
+    // Standard C++ EH frame with a push-form GS cookie triple; the GS push is
+    // a prologue temp (not a callee-saved save), so EAX is neither entry
+    // live-in nor saved_restored, while the body write makes it an exit write.
+    const codegen::AbiFacts facts = analyze_ok(
+        "EH GS push-cookie",
+        {0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68, 0x02, 0x99, 0x51, 0x00,
+         0x64, 0xA1, 0, 0, 0, 0, 0x50, 0x83, 0xEC, 0x20,
+         0x53, 0x56, 0x57, 0xA1, 0x68, 0x9A, 0x55, 0x00, 0x33, 0xC5,
+         0x50, 0x8D, 0x45, 0xF4, 0x64, 0xA3, 0, 0, 0, 0,
+         0xB8, 0x01, 0, 0, 0, 0x8B, 0x4D, 0xF4, 0x64, 0x89, 0x0D, 0, 0, 0, 0,
+         0x59, 0x5F, 0x5E, 0x5B, 0x8B, 0xE5, 0x5D, 0xC3});
+    use_shared_facts_projection(facts);
+    CHECK(facts.stack_base_model == codegen::StackBaseModel::EbpFrame);
+    CHECK(!facts.frame_unknown);
+    CHECK(!facts.entry_live_in.contains(abi::Reg::EAX));
+    CHECK(facts.entry_live_in.mask() == 0);
+    CHECK(facts.exit_writes.contains(abi::Reg::EAX));
+    CHECK(facts.exit_writes ==
+          abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::ECX));
+    CHECK(facts.saved_restored.size() == 3);
+    abi::RegSet saved;
+    for (const codegen::SavedRestored& item : facts.saved_restored) {
+        saved.add(item.reg);
+        CHECK(!item.restore_eas.empty());
+    }
+    CHECK(saved == abi::RegSet::of(abi::Reg::EBX)
+                        .with(abi::Reg::ESI)
+                        .with(abi::Reg::EDI));
+    CHECK(!saved.contains(abi::Reg::EAX));
+
+    const abi::GuestAbi abi = infer_ok("EH GS push-cookie", facts);
+    expect_minimal_abi(abi, facts.exit_writes, 0, abi::CleanupOwner::Caller);
+    CHECK(abi.ret.kind == abi::RetKind::I32);
+    CHECK(abi.ret.regs == abi::RegSet::of(abi::Reg::EAX));
+    CHECK(abi.writes == facts.exit_writes);
+}
+
 }  // namespace
 
 int main() {
@@ -1573,6 +1611,7 @@ int main() {
     test_direct_infer_guest_abi();
     test_function_table_insert();
     test_mul_setcc_facts_abi();
+    test_eh_push_cookie_facts_abi();
 
     if (g_failures != 0) {
         std::fprintf(stderr,

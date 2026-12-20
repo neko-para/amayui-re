@@ -642,6 +642,42 @@ void test_mul_setcc_flags() {
     }
 }
 
+void test_eh_push_cookie_generation_validation() {
+    // Standard C++ EH frame with push-form GS cookie triple and a body that
+    // writes EAX: the GS push reads an EAX already defined by prologue setup,
+    // so there is no entry live-in or LocalReadBeforeWrite, and the canonical
+    // exit_writes contain EAX.
+    constexpr guest_ea kEa = 0x7001A000u;
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    CHECK(analyze_bytes(
+        {0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68, 0x02, 0x99, 0x51, 0x00,
+         0x64, 0xA1, 0, 0, 0, 0, 0x50, 0x83, 0xEC, 0x20,
+         0x53, 0x56, 0x57, 0xA1, 0x68, 0x9A, 0x55, 0x00, 0x33, 0xC5,
+         0x50, 0x8D, 0x45, 0xF4, 0x64, 0xA3, 0, 0, 0, 0,
+         0xB8, 0x01, 0, 0, 0, 0x8B, 0x4D, 0xF4, 0x64, 0x89, 0x0D, 0, 0, 0, 0,
+         0x59, 0x5F, 0x5E, 0x5B, 0x8B, 0xE5, 0x5D, 0xC3},
+        kEa, &analysis, &diagnostic));
+    CHECK(analysis.facts.entry_live_in.mask() == 0);
+    CHECK(analysis.facts.exit_writes.contains(Reg::EAX));
+    const InsnDefinednessFact* push_fact = find_fact(analysis, kEa + 0x1Eu);
+    CHECK(push_fact != nullptr);
+    if (push_fact != nullptr) {
+        bool saw_eax_read = false;
+        for (const auto& read : push_fact->gpr_reads) {
+            if (read.reg == Reg::EAX) {
+                saw_eax_read = true;
+                CHECK(read.missing_mask == 0);
+            }
+        }
+        CHECK(saw_eax_read);
+    }
+    GenerationValidationInputs inputs;
+    inputs.whole.require_exit_writes_contain_eax = true;
+    GenerationValidationFailure failure;
+    CHECK(validate_generation_inputs(analysis, inputs, &failure));
+}
+
 }  // namespace
 
 int main() {
@@ -657,6 +693,7 @@ int main() {
     test_unified_generator_local_rejected();
     test_codegen_writes_from_facts();
     test_mul_setcc_flags();
+    test_eh_push_cookie_generation_validation();
 
     if (g_failures != 0) {
         std::fprintf(stderr,
