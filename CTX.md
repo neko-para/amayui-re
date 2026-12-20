@@ -17,7 +17,7 @@
 | 测试现状 | 只有 3 条 CTest：CLI、contracts、ABI 原型（资产门）；本次清理后具名 build 与这 3 条已通过，未跑全量 |
 | 旧 x86 对照 | `apps/emulator-lift` 的 x86 AOT 保留不动；本线不改它，后续 shim/runtime 只按当前方案复制/适配 |
 
-代码/头/测试保留约 42 文件、15,310 行；原 `apps/age-engine` 253 个 tracked 文件中删除 205 个（清理报告读数，`.tmp/lift-cleanup/report.md`）。
+代码/头/测试保留约 42 文件、15,310 行；原 `apps/age-engine` 253 个 tracked 文件中删除 205 个（清理报告读数，`docs/05-redesign/2026-12-21-lift-evidence/cleanup.md`）。
 
 ## 2. 当前目标口径（2026-12-21 三审/当前）
 
@@ -37,11 +37,11 @@
 - 显式失败保留：25 个分析失败（op_unclassified、部分 frameless frame、legacy prefix、间接 jmp/import thunk 等）、4 个 ABI 失败（尾跳转、`ret_imm`/栈参数不一致）、14 个 extent incomplete；这些不能用 x86 状态或旧 pipeline 兜底。
 - 原型 JSON/标准输出记录 `generated_function_bodies: 0`、`x86_state_cxx_emitted: false`；保留树没有 emitter 源码。
 
-完整原型报告：`.tmp/lift-abi-prototype/report.md`（gitignored）。清理报告：`.tmp/lift-cleanup/report.md`。
+完整原型报告：`docs/05-redesign/2026-12-21-lift-evidence/abi-only-prototype.md`（归档快照）。清理报告：`docs/05-redesign/2026-12-21-lift-evidence/cleanup.md`。
 
 ## 4. 技术调研结论（反汇编/数据流）
 
-本地报告：`.tmp/lift-disasm-research/report.md`（gitignored，2026-12-21 只读调研）。
+调研报告：`docs/05-redesign/2026-12-21-lift-evidence/disasm-research.md`（归档快照，2026-12-21 只读调研）。
 
 - ABI 探测是成熟数据流问题：最小集合为 CFG/函数边界、栈/帧 abstract interpretation、entry live-in、栈参数读、liveness、reaching definitions、normal return/`ret imm`、call-site/返回使用事实、caller+callee 约束式调用约定推断；**ABI-only 不需要全 SSA/dominators/源码类型推断/decompiler variable merging**。
 - 后续函数体生成需要函数内 value/flag graph、flag liveness/condition fusion、idiom recognition；仍不需要通用 decompiler；SSA/寄存器分配/优化交给宿主 C++ 编译器；guest memory 作为不透明 helper；不做 memory SSA/points-to/源变量类型恢复。
@@ -74,7 +74,7 @@ out\bin\age_engine_abi_prototype.exe corpus\assets\age\AGE.EXE__dumped.sectfix.E
 - 当前审计：[docs/05-redesign/2026-12-21-lift-plan-audit.md](docs/05-redesign/2026-12-21-lift-plan-audit.md)
 - 代码/构建/测试：[apps/age-engine/README.md](apps/age-engine/README.md)
 - 当前实现边界：[apps/age-engine/IMPLEMENTATION_STATUS.md](apps/age-engine/IMPLEMENTATION_STATUS.md)
-- 本地调研/评审/语料/原型报告在 `.tmp/lift-*`（gitignored，不作为稳定 truth）：`lift-disasm-research`、`lift-plan-review`、`lift-corpus-shape`、`lift-cleanup`、`lift-abi-prototype`。
+- 调研/评审/语料/原型报告（`lift-disasm-research`、`lift-plan-review`、`lift-corpus-shape`、`lift-cleanup`、`lift-abi-prototype`）已归档到 [docs/05-redesign/2026-12-21-lift-evidence/README.md](docs/05-redesign/2026-12-21-lift-evidence/README.md)（归档快照，不作为稳定 truth）；相关原始产物仍在 `.tmp/lift-*`。
 
 ## 8. 交接口径
 

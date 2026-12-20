@@ -144,7 +144,7 @@ x86 guest 指令/函数
 
 ## 7. 已有算法/方法结论（2026-12-21 技术调研）
 
-本地调研报告：`.tmp/lift-disasm-research/report.md`（gitignored，非稳定 truth；以下为其结论摘要）。
+调研报告：`docs/05-redesign/2026-12-21-lift-evidence/disasm-research.md`（归档快照，非稳定 truth；以下为其结论摘要）。
 
 - **ABI 探测是成熟的数据流问题，不需要从零设计。** ABI-only 所需的最小集合是：函数边界/CFG、栈/帧 abstract interpretation、entry live-in、栈参数读写、liveness、reaching definitions、normal return/`ret imm`、call-site/返回使用事实、以及基于约束的调用约定推断；不需要全 SSA、dominators、源码类型恢复或 decompiler-style variable merging。当前 `AbiFacts → AbiEvidence/policy → AbiInference` 的分离方向正确，应补事实而不是换 decompiler。
 - **后续函数体生成**需要函数内的 value/flag graph、flag liveness/condition fusion 和 idiom recognition；仍不需要通用 decompiler。SSA/寄存器分配/优化由宿主 C++ 编译器负责；guest registers/EFLAGS 只存在于分析域；guest memory 作为不透明 helper 边界，不做 memory SSA/points-to、不做源变量/类型/结构恢复。

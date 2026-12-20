@@ -33,5 +33,5 @@ git log --oneline -- apps/age-engine
 ```
 
 - 原型命令/seed 与输出约定见 [`README.md`](README.md)。
-- 本地原型/清理报告（gitignored，非稳定 truth）：`.tmp/lift-abi-prototype/report.md`、`.tmp/lift-cleanup/report.md`。
+- 原型/清理报告（归档快照，非稳定 truth）：`docs/05-redesign/2026-12-21-lift-evidence/abi-only-prototype.md`、`docs/05-redesign/2026-12-21-lift-evidence/cleanup.md`。
 - 设计范围/审计见 [`2026-12-21 技术方案`](../../docs/05-redesign/2026-12-21-lift-technical-plan-revision.md) 与 [`审计`](../../docs/05-redesign/2026-12-21-lift-plan-audit.md)。
