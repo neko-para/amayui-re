@@ -1501,6 +1501,56 @@ void test_real_asset(const std::string& asset) {
                             CHECK(entry->callable);
                         }
                     }
+                    // 0x418940: WinMain direct callee that is now analyzable
+                    // with `rol eax,0Bh`. It must be a callable thiscall
+                    // entry with no stack args, ret 0 (Caller cleanup), and
+                    // writes {EAX, ECX}.
+                    const abi::FunctionEntry* rol_callee =
+                        deeper_table.find_by_ea(0x00418940u);
+                    CHECK(rol_callee != nullptr);
+                    if (rol_callee != nullptr) {
+                        CHECK(rol_callee->callable);
+                        CHECK(rol_callee->abi_id != abi::kUnknownAbi);
+                        CHECK(rol_callee->abi.params_count == 1);
+                        CHECK(rol_callee->abi.params.size() == 1);
+                        if (!rol_callee->abi.params.empty()) {
+                            const abi::GuestParam& this_param =
+                                rol_callee->abi.params[0];
+                            CHECK(this_param.loc.kind ==
+                                  abi::Location::Kind::Reg);
+                            CHECK(this_param.loc.reg == abi::Reg::ECX);
+                            CHECK(this_param.is_this);
+                        }
+                        CHECK(rol_callee->abi.this_loc.kind ==
+                              abi::Location::Kind::Reg);
+                        CHECK(rol_callee->abi.this_loc.reg == abi::Reg::ECX);
+                        CHECK(!rol_callee->abi.this_unused);
+                        CHECK(rol_callee->abi.arg_area_mode ==
+                              abi::ArgAreaMode::Direct);
+                        CHECK(rol_callee->abi.ret.kind == abi::RetKind::I32);
+                        CHECK(rol_callee->abi.ret.regs ==
+                              abi::RegSet::of(abi::Reg::EAX));
+                        CHECK(rol_callee->abi.cleanup.owner ==
+                              abi::CleanupOwner::Caller);
+                        CHECK(rol_callee->abi.cleanup.ret_imm_bytes == 0);
+                        CHECK(rol_callee->abi.cleanup.unique_ret);
+                        CHECK(rol_callee->abi.cleanup.normal_ret_count > 0);
+                        CHECK(rol_callee->abi.writes ==
+                              abi::RegSet::of(abi::Reg::EAX)
+                                  .with(abi::Reg::ECX));
+                        std::printf(
+                            "[product-binding-real] depth2 rol callee "
+                            "ea=0x%08X callable=%d params=%u ret_imm=%u "
+                            "writes=0x%X\n",
+                            static_cast<unsigned>(0x00418940u),
+                            rol_callee->callable ? 1 : 0,
+                            static_cast<unsigned>(
+                                rol_callee->abi.params_count),
+                            static_cast<unsigned>(
+                                rol_callee->abi.cleanup.ret_imm_bytes),
+                            static_cast<unsigned>(
+                                rol_callee->abi.writes.mask()));
+                    }
                     const abi::FunctionEntry* deeper_winmain =
                         deeper_table.find_by_ea(kWinMainEa);
                     CHECK(deeper_winmain != nullptr);
@@ -1526,9 +1576,10 @@ void test_real_asset(const std::string& asset) {
                                             deeper_error.call_ea),
                                         static_cast<int>(deeper_error.kind),
                                         deeper_error.reason.c_str());
-                            // The full plan must at least advance past the
-                            // first confirmed vtable site (0x4BAB63).
-                            CHECK(deeper_error.call_ea > 0x004BAB63u);
+                            // The full plan must advance past the direct call
+                            // site 0x4BAB89 -> 0x418940 that previously failed
+                            // with TargetNotCallable.
+                            CHECK(deeper_error.call_ea > 0x004BAB89u);
                         }
                         if (filtered.size() == 19) {
                             check_scoped_plans(deeper_table, *deeper_winmain,

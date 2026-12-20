@@ -1648,6 +1648,52 @@ void test_cdq_idiv_facts_abi() {
           abi::RegSet::of(abi::Reg::EAX).with(abi::Reg::EDX));
 }
 
+void test_rol_facts_abi() {
+    // push ebp; mov ebp,esp; mov eax,ecx; rol eax,0Bh; pop ebp; ret
+    // ECX is the this parameter; the ROL read-modify-write adds no memory
+    // access and leaves the ABI shape unchanged.
+    const std::vector<u8> code = {0x55, 0x8B, 0xEC, 0x8B, 0xC1, 0xC1,
+                                  0xC0, 0x0B, 0x5D, 0xC3};
+    codegen::FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    CHECK(codegen::analyze_function(code_span(code), kBase, &analysis,
+                                    &diagnostic));
+    CHECK(diagnostic.code.empty());
+    const codegen::AbiFacts facts = codegen::abi_facts_from_analysis(analysis);
+    use_shared_facts_projection(facts);
+    CHECK(facts.entry_live_in == abi::RegSet::of(abi::Reg::ECX));
+    CHECK(facts.exit_writes == abi::RegSet::of(abi::Reg::EAX));
+    CHECK(analysis.facts.flags_read == 0);
+    CHECK(analysis.facts.flags_written == codegen::kFlagCf);
+    CHECK(analysis.facts.flags_undefined == codegen::kFlagOf);
+    CHECK(facts.memory_reads.empty());
+    CHECK(facts.memory_writes.empty());
+    CHECK(facts.stack_arg_reads.empty());
+    CHECK(facts.normal_returns.size() == 1);
+    const abi::GuestAbi abi =
+        infer_ok("rol thiscall", facts, abi::EcxRole::ThisParameter);
+    expect_i32_eax_return(abi);
+    CHECK(abi.this_loc.kind == abi::Location::Kind::Reg);
+    CHECK(abi.this_loc.reg == abi::Reg::ECX);
+    CHECK(abi.this_loc.reg_width == 32);
+    CHECK(!abi.this_unused);
+    CHECK(abi.params_count == 1);
+    CHECK(abi.params.size() == 1);
+    if (abi.params.size() == 1) {
+        CHECK(abi.params[0].index == 0);
+        CHECK(abi.params[0].is_this);
+        CHECK(abi.params[0].loc.kind == abi::Location::Kind::Reg);
+        CHECK(abi.params[0].loc.reg == abi::Reg::ECX);
+        CHECK(abi.params[0].loc.reg_width == 32);
+    }
+    CHECK(abi.cleanup.owner == abi::CleanupOwner::Caller);
+    CHECK(abi.cleanup.ret_imm_bytes == 0);
+    CHECK(abi.cleanup.unique_ret);
+    CHECK(abi.cleanup.normal_ret_count == 1);
+    CHECK(abi.writes == facts.exit_writes);
+    CHECK(abi.writes == abi::RegSet::of(abi::Reg::EAX));
+}
+
 void test_eh_push_cookie_facts_abi() {
     // Standard C++ EH frame with a push-form GS cookie triple; the GS push is
     // a prologue temp (not a callee-saved save), so EAX is neither entry
@@ -1703,6 +1749,7 @@ int main() {
     test_function_table_insert();
     test_mul_setcc_facts_abi();
     test_cdq_idiv_facts_abi();
+    test_rol_facts_abi();
     test_eh_push_cookie_facts_abi();
 
     if (g_failures != 0) {

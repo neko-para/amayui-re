@@ -2263,6 +2263,47 @@ void test_analyzer_accepted_lowering_gap_forms() {
         CHECK(validate_action_program(p, &validation));
         CHECK(check_pass_adapter("cdq_idiv_opaque", analysis, result));
     }
+    // rol eax,0Bh: the analyzer accepts it; P1 has no typed rule and must keep
+    // it Opaque{NoExtractionRule} with the concrete Op and RMW/flag effects.
+    {
+        const Bytes code = {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                            0xC1, 0xC0, 0x0B, 0x5D, 0xC3};
+        const guest_ea base = 0x7000D280u;
+        FunctionAnalysis analysis;
+        if (!analyze_bytes(code, base, &analysis)) {
+            return;
+        }
+        const P1ExtractionResult result = extract_actions_m1a(analysis);
+        CHECK(check_common("rol_opaque", analysis, result));
+        if (!result.ok) {
+            return;
+        }
+        const ActionProgram& p = result.program;
+        const ActionNode* rol = node_at(p, base + 8u);
+        CHECK(rol != nullptr);
+        if (rol != nullptr) {
+            CHECK(rol->kind == ActionKind::Opaque);
+            const auto& payload = std::get<OpaquePayload>(rol->payload);
+            CHECK(payload.reason == OpaqueReason::NoExtractionRule);
+            CHECK(payload.op == age::engine::codegen::Op::Rol);
+            CHECK(rol->effects.unknown);
+            CHECK(rol->effects.flags_read == 0);
+            CHECK(rol->effects.flags_written == age::engine::codegen::kFlagCf);
+            CHECK(rol->effects.flags_undefined ==
+                  age::engine::codegen::kFlagOf);
+            bool saw_eax_rmw = false;
+            for (const auto& effect : rol->effects.regs) {
+                if (effect.gpr == Gpr32::Eax && effect.width_bits == 32 &&
+                    effect.byte_offset == 0 && effect.read && effect.write) {
+                    saw_eax_rmw = true;
+                }
+            }
+            CHECK(saw_eax_rmw);
+        }
+        ActionProgramValidation validation;
+        CHECK(validate_action_program(p, &validation));
+        CHECK(check_pass_adapter("rol_opaque", analysis, result));
+    }
     // LEA with a base-less indexed address keeps the existing P1 AddressOf
     // representation and the address fields.
     {

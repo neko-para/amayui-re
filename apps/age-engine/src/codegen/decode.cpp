@@ -177,6 +177,9 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
         case ZYDIS_MNEMONIC_SHR: return Op::Shr;
         case ZYDIS_MNEMONIC_SHL: return Op::Shl;
         case ZYDIS_MNEMONIC_SHLD: return Op::Shld;
+        // Only ROL is normalized (32-bit GPR + imm8); ROR/RCL/RCR stay
+        // Unclassified and are rejected.
+        case ZYDIS_MNEMONIC_ROL: return Op::Rol;
         case ZYDIS_MNEMONIC_CDQ: return Op::Cdq;
         case ZYDIS_MNEMONIC_DIV: return Op::Div;
         case ZYDIS_MNEMONIC_IDIV: return Op::Idv;

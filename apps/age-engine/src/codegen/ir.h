@@ -251,6 +251,11 @@ enum class Op : u8 {
     // REP STOSD (`F3 AB`). Accepted as a rep-only form; P1 keeps it Opaque and
     // P6 fails closed (no loop/mem-fill lowering exists).
     Stosd,
+    // 32-bit rotate left by an imm8 count (`rol r32, imm8` only). Accepted by
+    // the unified classifier as a non-frame 32-bit GPR read-modify-write with
+    // CF/OF flag facts; P1 keeps it Opaque (NoExtractionRule) and P6 fails
+    // closed. Appended last so existing enum values do not move.
+    Rol,
 };
 
 // Structural control-flow fact derived from the decoder (separate from `Op`,

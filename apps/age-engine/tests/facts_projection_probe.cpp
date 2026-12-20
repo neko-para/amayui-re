@@ -1248,6 +1248,79 @@ void test_cdq_idiv_projection() {
     }
 }
 
+void test_rol_projection() {
+    {
+        // push ebp; mov ebp,esp; mov eax,ecx; rol eax,0Bh; pop ebp; ret
+        // ECX is read before it is defined (entry live-in); ROL is an EAX
+        // read-modify-write and defines CF while leaving OF undefined.
+        constexpr guest_ea kEa = 0x70006500u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(age::engine::codegen::analyze_function(
+            code_of({0x55, 0x8B, 0xEC, 0x8B, 0xC1, 0xC1, 0xC0, 0x0B, 0x5D,
+                     0xC3}),
+            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.flags_read == 0);
+        CHECK(facts.flags_written == age::engine::codegen::kFlagCf);
+        CHECK(facts.flags_undefined == age::engine::codegen::kFlagOf);
+        CHECK(facts.entry_live_in == RegSet::of(Reg::ECX));
+        CHECK(facts.exit_writes == RegSet::of(Reg::EAX));
+        CHECK(facts.memory_reads.empty());
+        CHECK(facts.memory_writes.empty());
+        const AbiFacts projected = abi_facts_from_analysis(analysis);
+        CHECK(projected.flags_read == facts.flags_read);
+        CHECK(projected.flags_written == facts.flags_written);
+        CHECK(projected.entry_live_in == facts.entry_live_in);
+        CHECK(projected.exit_writes == facts.exit_writes);
+        CHECK(projected.memory_reads == facts.memory_reads);
+        CHECK(projected.memory_writes == facts.memory_writes);
+    }
+    {
+        // rol eax,1 defines both CF and OF.
+        constexpr guest_ea kEa = 0x70006600u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(age::engine::codegen::analyze_function(
+            code_of({0x55, 0x8B, 0xEC, 0x8B, 0xC1, 0xC1, 0xC0, 0x01, 0x5D,
+                     0xC3}),
+            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.flags_read == 0);
+        CHECK(facts.flags_written ==
+              (age::engine::codegen::kFlagCf | age::engine::codegen::kFlagOf));
+        CHECK(facts.flags_undefined == 0);
+        CHECK(facts.entry_live_in == RegSet::of(Reg::ECX));
+        CHECK(facts.exit_writes == RegSet::of(Reg::EAX));
+        const AbiFacts projected = abi_facts_from_analysis(analysis);
+        CHECK(projected.flags_written == facts.flags_written);
+        CHECK(projected.entry_live_in == facts.entry_live_in);
+        CHECK(projected.exit_writes == facts.exit_writes);
+    }
+    {
+        // rol eax,0x20 masks the count to zero: flags are untouched while the
+        // EAX read-modify-write and ABI facts stay the same.
+        constexpr guest_ea kEa = 0x70006700u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(age::engine::codegen::analyze_function(
+            code_of({0x55, 0x8B, 0xEC, 0x8B, 0xC1, 0xC1, 0xC0, 0x20, 0x5D,
+                     0xC3}),
+            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.flags_read == 0);
+        CHECK(facts.flags_written == 0);
+        CHECK(facts.flags_undefined == 0);
+        CHECK(facts.entry_live_in == RegSet::of(Reg::ECX));
+        CHECK(facts.exit_writes == RegSet::of(Reg::EAX));
+        const AbiFacts projected = abi_facts_from_analysis(analysis);
+        CHECK(projected.flags_read == 0);
+        CHECK(projected.flags_written == 0);
+        CHECK(projected.entry_live_in == facts.entry_live_in);
+        CHECK(projected.exit_writes == facts.exit_writes);
+    }
+}
+
 // Restricted frameless facts project unchanged: saved_restored, call_sites,
 // entry_live_in, stack_base_model/frame_unknown are carried verbatim (no new
 // projection fields are needed).
@@ -1299,6 +1372,7 @@ int main() {
     test_noreturn_body_save_projection();
     test_mul_setcc_stosd_projection();
     test_cdq_idiv_projection();
+    test_rol_projection();
     test_frameless_save_projection();
 
     if (g_failures != 0) {

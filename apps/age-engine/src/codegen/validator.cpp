@@ -1613,6 +1613,38 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
             direct();
             break;
         }
+        case Op::Rol: {
+            if (insn.operand_count != 2 ||
+                !union_is_value_gpr32(insn.operands[0])) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "rol requires a non-frame 32-bit GPR "
+                                  "destination and an imm8 count");
+            }
+            const Operand& count = insn.operands[1];
+            if (count.kind != OperandKind::Imm || count.imm_relative ||
+                count.imm_width_bits != 8) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "rol count must be an 8-bit immediate");
+            }
+            u8 idx = 0;
+            union_is_value_gpr32(insn.operands[0], &idx);
+            union_add_effect(result, idx, 32, 0, true, true);
+            // 32-bit rotate counts are masked to 5 bits. CF is defined for any
+            // nonzero count; OF is defined only for count 1 and undefined for
+            // larger counts. A zero masked count leaves every flag unchanged.
+            // ROL never reads CF and does not touch PF/AF/ZF/SF.
+            const u32 masked = static_cast<u32>(count.imm) & 0x1Fu;
+            if (masked != 0) {
+                result.flags.written = kFlagCf;
+                if (masked == 1) {
+                    result.flags.written |= kFlagOf;
+                } else {
+                    result.flags.undefined = kFlagOf;
+                }
+            }
+            direct();
+            break;
+        }
         case Op::Jmp: {
             if (union_direct_branch_form(insn)) {
                 direct();

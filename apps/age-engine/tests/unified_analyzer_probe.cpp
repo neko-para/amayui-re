@@ -347,6 +347,30 @@ void test_union_validation_matrix() {
     accept({0xC1, 0xF8, 0x01}, "sar eax,1");
     accept({0xC1, 0xE8, 0x01}, "shr eax,1");
     accept({0xC1, 0xE0, 0x10}, "shl eax,10h");
+    const auto rol = accept({0xC1, 0xC0, 0x0B}, "rol eax,0Bh");
+    if (rol.has_value()) {
+        CHECK(rol->insn.op == Op::Rol);
+        CHECK(rol->insn.operand_count == 2);
+        CHECK(has_reg_effect(&*rol, Gpr32::Eax, true, true));
+        CHECK(rol->flags.read == 0);
+        CHECK(rol->flags.written == kFlagCf);
+        CHECK(rol->flags.undefined == kFlagOf);
+    }
+    const auto rol_one = accept({0xC1, 0xC0, 0x01}, "rol eax,1");
+    if (rol_one.has_value()) {
+        CHECK(rol_one->insn.op == Op::Rol);
+        CHECK(rol_one->flags.read == 0);
+        CHECK(rol_one->flags.written == (kFlagCf | kFlagOf));
+        CHECK(rol_one->flags.undefined == 0);
+    }
+    const auto rol_zero = accept({0xC1, 0xC0, 0x20}, "rol eax,0x20");
+    if (rol_zero.has_value()) {
+        CHECK(rol_zero->insn.op == Op::Rol);
+        CHECK(has_reg_effect(&*rol_zero, Gpr32::Eax, true, true));
+        CHECK(rol_zero->flags.read == 0);
+        CHECK(rol_zero->flags.written == 0);
+        CHECK(rol_zero->flags.undefined == 0);
+    }
     accept({0xF7, 0xE2}, "mul edx");
     accept({0x0F, 0x90, 0xC1}, "seto cl");
     accept({0xF7, 0xD9}, "neg ecx");
@@ -599,6 +623,22 @@ void test_union_validation_matrix() {
                             "neg [ecx]");
     expect_validate_failure({0xD3, 0xE0}, 0x70010000u, "gen.form_unsupported",
                             "shl eax,cl");
+    expect_validate_failure({0xC1, 0x00, 0x0B}, 0x70010000u,
+                            "gen.form_unsupported", "rol [eax],0Bh");
+    expect_validate_failure({0xC0, 0xC0, 0x0B}, 0x70010000u,
+                            "gen.form_unsupported", "rol al,0Bh");
+    expect_validate_failure({0x66, 0xC1, 0xC0, 0x0B}, 0x70010000u,
+                            "gen.form_unsupported", "rol ax,0Bh");
+    expect_validate_failure({0xD3, 0xC0}, 0x70010000u, "gen.form_unsupported",
+                            "rol eax,cl");
+    expect_validate_failure({0xC1, 0xC5, 0x01}, 0x70010000u,
+                            "gen.form_unsupported", "rol ebp,1");
+    expect_validate_failure({0xC1, 0xC8, 0x01}, 0x70010000u,
+                            "gen.op_unclassified", "ror eax,1");
+    expect_validate_failure({0xC1, 0xD0, 0x01}, 0x70010000u,
+                            "gen.op_unclassified", "rcl eax,1");
+    expect_validate_failure({0xC1, 0xD8, 0x01}, 0x70010000u,
+                            "gen.op_unclassified", "rcr eax,1");
     expect_validate_failure({0xAB}, 0x70010000u, "gen.form_unsupported",
                             "bare stosd");
     expect_validate_failure({0xF2, 0xAB}, 0x70010000u, "gen.form_unsupported",

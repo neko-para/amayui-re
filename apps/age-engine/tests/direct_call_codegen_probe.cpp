@@ -2479,6 +2479,22 @@ int main() {
                            "cdq/idiv Opaque P6 rejection");
         }
     }
+    // --- Negative: analyzer accepts ROL, P6 rejects the Opaque node ---------
+    {
+        const guest_ea caller_ea = 0x70004C00u;
+        const Bytes body = {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                            0xC1, 0xC0, 0x0B, 0x5D, 0xC3};
+        const GuestAbi abi = make_abi(0, kEax, CleanupOwner::Caller, 0);
+        FunctionTable table;
+        CHECK(insert_entry(table, caller_ea, body.size(), abi));
+        const FunctionEntry* entry = table.find_by_ea(caller_ea);
+        CHECK(entry != nullptr);
+        if (entry != nullptr) {
+            expect_failure(*entry, body, table, "gen.form_unsupported",
+                           "function_emit", caller_ea + 8u,
+                           "rol Opaque P6 rejection");
+        }
+    }
     // --- Negative: analyzer accepts a base-less indexed LEA, but generation
     // still fails closed before emission (the LEA address form requires a
     // FramePlan, which the unified generator fixture does not supply). -------

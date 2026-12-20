@@ -748,6 +748,94 @@ void test_mul_setcc_flags() {
     }
 }
 
+// --- ROL flag facts -------------------------------------------------------
+void test_rol_flags() {
+    {
+        // test eax,eax defines ZF; rol eax,0Bh writes CF and marks OF
+        // undefined but leaves ZF untouched, so the following jz has no
+        // missing flag.
+        constexpr guest_ea kEa = 0x70012C00u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(
+            {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x85, 0xC0,
+             0xC1, 0xC0, 0x0B, 0x74, 0x00, 0x5D, 0xC3},
+            kEa, &analysis, &diagnostic));
+        const InsnDefinednessFact* fact = find_fact(analysis, kEa + 13u);
+        CHECK(fact != nullptr);
+        if (fact != nullptr) {
+            CHECK(fact->flags_missing == 0);
+        }
+        GenerationValidationInputs inputs;
+        GenerationValidationFailure failure;
+        CHECK(validate_generation_inputs(analysis, inputs, &failure));
+        CHECK(failure.kind == GenerationValidationFailureKind::None);
+    }
+    {
+        // rol eax,0Bh leaves OF undefined (count > 1); a following jo reads a
+        // missing OF.
+        constexpr guest_ea kEa = 0x70012D00u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(
+            {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC1, 0xC0,
+             0x0B, 0x70, 0x00, 0x5D, 0xC3},
+            kEa, &analysis, &diagnostic));
+        const InsnDefinednessFact* fact = find_fact(analysis, kEa + 11u);
+        CHECK(fact != nullptr);
+        if (fact != nullptr) {
+            CHECK((fact->flags_missing & kFlagOf) != 0);
+        }
+        GenerationValidationInputs inputs;
+        GenerationValidationFailure failure;
+        CHECK(!validate_generation_inputs(analysis, inputs, &failure));
+        CHECK(failure.kind ==
+              GenerationValidationFailureKind::FlagsReadBeforeWrite);
+        CHECK(failure.insn_ea == kEa + 11u);
+        CHECK((failure.flags_missing & kFlagOf) != 0);
+    }
+    {
+        // rol eax,1 defines both CF and OF; the following jo has no missing
+        // OF.
+        constexpr guest_ea kEa = 0x70012E00u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(
+            {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC1, 0xC0,
+             0x01, 0x70, 0x00, 0x5D, 0xC3},
+            kEa, &analysis, &diagnostic));
+        const InsnDefinednessFact* fact = find_fact(analysis, kEa + 11u);
+        CHECK(fact != nullptr);
+        if (fact != nullptr) {
+            CHECK(fact->flags_missing == 0);
+        }
+        GenerationValidationInputs inputs;
+        GenerationValidationFailure failure;
+        CHECK(validate_generation_inputs(analysis, inputs, &failure));
+        CHECK(failure.kind == GenerationValidationFailureKind::None);
+    }
+    {
+        // rol eax,0Bh defines CF for any nonzero count; the following jc has
+        // no missing CF.
+        constexpr guest_ea kEa = 0x70012F00u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(
+            {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC1, 0xC0,
+             0x0B, 0x72, 0x00, 0x5D, 0xC3},
+            kEa, &analysis, &diagnostic));
+        const InsnDefinednessFact* fact = find_fact(analysis, kEa + 11u);
+        CHECK(fact != nullptr);
+        if (fact != nullptr) {
+            CHECK(fact->flags_missing == 0);
+        }
+        GenerationValidationInputs inputs;
+        GenerationValidationFailure failure;
+        CHECK(validate_generation_inputs(analysis, inputs, &failure));
+        CHECK(failure.kind == GenerationValidationFailureKind::None);
+    }
+}
+
 void test_eh_push_cookie_generation_validation() {
     // Standard C++ EH frame with push-form GS cookie triple and a body that
     // writes EAX: the GS push reads an EAX already defined by prologue setup,
@@ -841,6 +929,7 @@ int main() {
     test_unified_generator_local_rejected();
     test_codegen_writes_from_facts();
     test_mul_setcc_flags();
+    test_rol_flags();
     test_eh_push_cookie_generation_validation();
     test_frameless_shape_validation_positive();
 
