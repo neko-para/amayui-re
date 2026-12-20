@@ -140,6 +140,32 @@ void expect_file_readable(const std::string& file, std::string* code) {
     }
 }
 
+std::vector<std::string> quoted_includes(const std::string& text) {
+    std::vector<std::string> includes;
+    const std::string marker = "#include \"";
+    for (std::size_t p = text.find(marker); p != std::string::npos;
+         p = text.find(marker, p + marker.size())) {
+        const std::size_t start = p + marker.size();
+        const std::size_t end = text.find('"', start);
+        if (end != std::string::npos) {
+            includes.push_back(text.substr(start, end - start));
+        }
+    }
+    return includes;
+}
+
+std::string function_slice(const std::string& text, const std::string& begin) {
+    const std::size_t start = text.find(begin);
+    if (start == std::string::npos) {
+        return {};
+    }
+    const std::size_t end = text.find("\n}", start + begin.size());
+    if (end == std::string::npos) {
+        return {};
+    }
+    return text.substr(start, end - start + 2);
+}
+
 void test_shared_validator() {
     std::string header;
     std::string source;
@@ -200,10 +226,13 @@ void test_shared_validator() {
     for (const char* pass_token :
          {"P4CallResolutionPass", "P3PlanBindingPass",
           "P5EffectValidationPass", "P6HelperSelectionPass",
+          "P7CppLoweringPass", "ActionLowerer",
           "action_lowering_inputs.h", "action_call_resolution.h",
           "action_plan_binding.h", "action_effect_validation.h",
-          "action_helper_selection.h", "ActionLoweringPlan",
-          "p6_helper_selection_manifest"}) {
+          "action_helper_selection.h", "action_cpp_lowering.h",
+          "action_lowering_binding.h", "ActionLoweringPlan",
+          "ActionLoweringFlags", "p6_helper_selection_manifest",
+          "p7_cpp_lowering_manifest"}) {
         expect(!contains(codegen, pass_token), "function_codegen.cpp",
                std::string("product does not reference M1b pass: ") +
                    pass_token);
@@ -421,33 +450,6 @@ void test_candidate_pass_sources() {
                        forbidden);
         }
     }
-    // P7/ActionLowerer is not implemented in this step: no candidate source
-    // defines it and the product still uses the old CfgEmitter path.
-    {
-        namespace fs = std::filesystem;
-        std::error_code ec;
-        for (const fs::directory_entry& entry :
-             fs::directory_iterator(source_path("src/codegen"), ec)) {
-            if (ec || !entry.is_regular_file() ||
-                entry.path().extension() != ".cpp") {
-                continue;
-            }
-            std::ifstream file(entry.path(), std::ios::binary);
-            if (!file) {
-                continue;
-            }
-            std::ostringstream stream;
-            stream << file.rdbuf();
-            const std::string code =
-                strip_comments_and_strings(stream.str());
-            for (const char* p7_token :
-                 {"P7CppLoweringPass", "ActionLowerer"}) {
-                expect(!contains(code, p7_token), entry.path().filename().string(),
-                       std::string("no P7/ActionLowerer implementation: ") +
-                           p7_token);
-            }
-        }
-    }
     // No candidate pass defines a second manager/analyzer/generator/emitter/
     // writer or a second support/validation implementation.
     for (const std::string& file :
@@ -519,6 +521,284 @@ void test_candidate_pass_sources() {
     }
 }
 
+void test_p7_lowering_sources() {
+    // Pure ActionLowerer source/header boundary.
+    std::string lowering_header;
+    std::string lowering_source;
+    expect(read_text("src/codegen/action_lowering.h", &lowering_header),
+           "action_lowering.h", "readable P7 header");
+    expect(read_text("src/codegen/action_lowering.cpp", &lowering_source),
+           "action_lowering.cpp", "readable ActionLowerer source");
+    {
+        const std::string code = strip_comments_and_strings(lowering_header);
+        for (const char* token :
+             {"ActionLowerer", "LoweringError", "LoweringErrorKind",
+              "FunctionLoweringBinding", "ActionLoweringPlan",
+              "ActionLoweringFlags", "kUnsupportedDecision",
+              "kRetImmMismatch", "kStackArgUnmapped", "kCallPlanMissing",
+              "kMovSourceUnsupported", "kReturnKindUnsupported",
+              "kCallReturnRegisterMissing", "kCalleeSavedSaveUnsupported",
+              "kCalleeSavedRestoreUnsupported", "kOperandNotValueSource",
+              "kJccConditionUnsupported", "kStructuralUnsupported",
+              "kRoleUnsupported", "kUnknownOp", "kMovzxShape",
+              "kInternalWriterFailure"}) {
+            expect(contains(code, token), "action_lowering.h",
+                   std::string("P7 header declares ") + token);
+        }
+        // L-4: direct self-contained includes; no out/validator/emitter closure.
+        const std::vector<std::string> header_includes =
+            quoted_includes(lowering_header);
+        for (const char* include : {"codegen/action_ir.h",
+                                    "codegen/pass_types.h",
+                                    "codegen/helper_catalog.h",
+                                    "abi/abi_lowering.h"}) {
+            expect(std::find(header_includes.begin(), header_includes.end(),
+                             include) != header_includes.end(),
+                   "action_lowering.h",
+                   std::string("P7 header directly includes ") + include);
+        }
+        for (const char* token :
+             {"FunctionEntry", "FunctionTable", "cfg_emitter.h",
+              "function_codegen.h", "call_plan_resolver.h", "out_model.h",
+              "out_builder.h", "out_writer.h", "decode.h", "cfg.h",
+              "action_analysis.h", "action_extract.h", "validator.h",
+              "GuestAbi", "resolve_call_plans", "Op::"}) {
+            expect(!contains(code, token), "action_lowering.h",
+                   std::string("P7 header must not reference ") + token);
+        }
+    }
+    {
+        std::string text;
+        expect(read_text("src/codegen/action_lowering.cpp", &text),
+               "action_lowering.cpp", "readable ActionLowerer source");
+        const std::string code = strip_comments_and_strings(text);
+        const std::vector<std::string> includes = quoted_includes(text);
+        const std::vector<std::string> allowed = {
+            "codegen/action_lowering.h", "codegen/action_lowering_flags.h",
+            "codegen/out_builder.h", "codegen/out_model.h"};
+        for (const std::string& include : includes) {
+            expect(std::find(allowed.begin(), allowed.end(), include) !=
+                       allowed.end(),
+                   "action_lowering.cpp",
+                   "allowed direct include: " + include);
+        }
+        for (const std::string& include : includes) {
+            for (const char* token :
+                 {"validator.h", "cfg.h", "cfg_emitter.h", "decode.h",
+                  "call_plan_resolver.h", "abi/function_table.h",
+                  "eh/eh_emit_plan.h", "threads/frame_plan.h",
+                  "action_analysis.h", "action_extract.h",
+                  "function_codegen.h", "out_writer.h",
+                  "action_lowering_binding.h", "helper_catalog.h",
+                  "pass_pipeline.h"}) {
+                expect(include.find(token) == std::string::npos,
+                       "action_lowering.cpp",
+                       std::string("forbidden direct include ") + token);
+            }
+        }
+        // out::BinaryOp::/UnaryOp:: are output-model ops, not decoded Op
+        // dispatch: scrub those two spellings before the old `Op::` check.
+        std::string scrubbed = code;
+        for (const char* allowed_op :
+             {"out::BinaryOp::", "out::UnaryOp::", "BinaryOp::",
+              "UnaryOp::"}) {
+            const std::string token = allowed_op;
+            for (std::size_t p = scrubbed.find(token); p != std::string::npos;
+                 p = scrubbed.find(token, p + token.size())) {
+                scrubbed.replace(p, token.size(), "OUTPUT_OP");
+            }
+        }
+        for (const char* token :
+             {"ActionFlagsLiveness", "ActionAvailability", "ActionEffectFacts",
+              "Cfg", "DecodedInsn", "Op::", "CfgEmitter", "CallEmitPlan",
+              "FunctionAnalysis", "FunctionEntry", "GuestAbi",
+              "resolve_call_plans", "validate_emitter_support",
+              "analyze_function(", "decode_instruction(", "build_cfg(",
+              ".raw", "thread_local", "MemoryKind", "PassView", "view."}) {
+            expect(!contains(scrubbed, token), "action_lowering.cpp",
+                   std::string("ActionLowerer forbidden token ") + token);
+        }
+        for (const char* pattern :
+             {"static std::unordered_map", "static std::map",
+              "static std::vector", "static std::set",
+              "static std::unordered_set"}) {
+            expect(!contains(code, pattern), "action_lowering.cpp",
+                   std::string("static container pattern ") + pattern);
+        }
+        expect(!contains(code, "0x48E") && !contains(code, "0x4BA"),
+               "action_lowering.cpp", "no real root EA literals");
+        expect(!contains(code, "analyze_cfg_flags") &&
+                   !contains(code, "emit_insn(") &&
+                   !contains(code, "write_function("),
+               "action_lowering.cpp",
+               "P7 lowerer does not call the old flags/emitter/writer");
+        // M13: the only HelperId:: tokens are the 1:1 mapping function; the
+        // helper id comes from decision.helper, never from MemoryKind/width.
+        const std::string helper_slice = function_slice(
+            code, "out::HelperId to_out_helper(HelperId id)");
+        expect(!helper_slice.empty(), "action_lowering.cpp",
+               "single decision->out helper mapping function exists");
+        for (const char* helper_token :
+             {"HelperId::MemRd32", "HelperId::MemRd8", "HelperId::MemWr32"}) {
+            expect(count_occurrences(code, helper_token) ==
+                       count_occurrences(helper_slice, helper_token),
+                   "action_lowering.cpp",
+                   std::string("helper id token only in 1:1 mapping: ") +
+                       helper_token);
+        }
+        expect(contains(code, "decision.helper"), "action_lowering.cpp",
+               "P7 consumes decision.helper");
+        expect(!contains(code, "MemoryKind"), "action_lowering.cpp",
+               "P7 never selects a helper by MemoryKind/width");
+    }
+    // M12 binding builder is a separate driver data TU; it is the only P7-side
+    // file that reads GuestAbi, and it is not included by the lowerer.
+    {
+        std::string binding_header;
+        std::string binding_source;
+        expect(read_text("src/codegen/action_lowering_binding.h",
+                         &binding_header),
+               "action_lowering_binding.h", "readable binding builder header");
+        expect(read_text("src/codegen/action_lowering_binding.cpp",
+                         &binding_source),
+               "action_lowering_binding.cpp",
+               "readable binding builder source");
+        const std::string header_code =
+            strip_comments_and_strings(binding_header);
+        const std::string code = strip_comments_and_strings(binding_source);
+        for (const char* token :
+             {"fill_function_lowering_binding", "GuestAbi", "HostSignature"}) {
+            expect(contains(header_code, token), "action_lowering_binding.h",
+                   std::string("binding builder header declares ") + token);
+        }
+        for (const char* token :
+             {"guest_abi", "host_signature", "param_var_for_guest"}) {
+            expect(contains(code, token), "action_lowering_binding.cpp",
+                   std::string("binding builder uses ") + token);
+        }
+        for (const char* token :
+             {"CfgEmitter", "emit_insn(", "analyze_function(",
+              "decode_instruction(", "generate_function(", "FunctionTable",
+              "FunctionEntry", "ActionFlagsLiveness", "thread_local",
+              "out_writer", "resolve_call_plans("}) {
+            expect(!contains(code, token), "action_lowering_binding.cpp",
+                   std::string("binding builder forbidden token ") + token);
+        }
+    }
+    // P7 pass adapter: thin, whitelisted accessors only, versions() metadata
+    // stamps, no Machine content/old emitter/writer/helper re-selection.
+    {
+        std::string pass_header;
+        std::string pass_source;
+        expect(read_text("src/codegen/action_cpp_lowering.h", &pass_header),
+               "action_cpp_lowering.h", "readable P7 pass header");
+        expect(read_text("src/codegen/action_cpp_lowering.cpp", &pass_source),
+               "action_cpp_lowering.cpp", "readable P7 pass source");
+        const std::string header_code =
+            strip_comments_and_strings(pass_header);
+        const std::string code = strip_comments_and_strings(pass_source);
+        for (const char* token :
+             {"P7CppLoweringPass", "p7_cpp_lowering_manifest",
+              "lowering_error_to_pass_diagnostic"}) {
+            expect(contains(header_code, token), "action_cpp_lowering.h",
+                   std::string("P7 pass header declares ") + token);
+        }
+        for (const char* include :
+             {"cfg_emitter.h", "function_codegen.h", "call_plan_resolver.h",
+              "abi/function_table.h", "action_analysis.h", "action_extract.h",
+              "cfg.h", "decode.h", "out_writer.h", "validator.h",
+              "action_lowering_binding.h", "eh/eh_emit_plan.h",
+              "threads/frame_plan.h"}) {
+            expect(!contains(pass_source, include), "action_cpp_lowering.cpp",
+                   std::string("P7 pass must not include/reference ") + include);
+        }
+        for (const char* accessor :
+             {"view.versions()", "view.analyses()", "view.action()",
+              "view.lowering_binding()", "view.terminal_set()",
+              "view.policy()"}) {
+            expect(contains(code, accessor), "action_cpp_lowering.cpp",
+                   std::string("P7 pass uses allowed accessor ") + accessor);
+        }
+        for (const char* accessor :
+             {"view.machine()", "view.plans()", "view.module()",
+              "view.validation_inputs()", "view.helpers()"}) {
+            expect(!contains(code, accessor), "action_cpp_lowering.cpp",
+                   std::string("P7 pass must not use accessor ") + accessor);
+        }
+        for (const char* token :
+             {"IrKind::Machine", "FunctionEntry", "FunctionTable",
+              "CfgEmitter", "out_writer", "out_builder", "emit_insn(",
+              "analyze_cfg_flags", "CfgFlagsPlan", "CallEmitPlan",
+              "DecodedInsn", "Op::", "ActionFlagsLiveness",
+              "ActionAvailability", "ActionEffectFacts", "analysis.insns",
+              "analysis.cfg", "machine->", "ValidatedInsn", "InsnEffects",
+              "resolve_call_plans(", "analyze_function(", "decode_instruction(",
+              "build_cfg(", ".raw", "thread_local"}) {
+            expect(!contains(code, token), "action_cpp_lowering.cpp",
+                   std::string("P7 pass forbidden token ") + token);
+        }
+        for (const char* pattern :
+             {"static std::unordered_map", "static std::map",
+              "static std::vector", "static std::set",
+              "static std::unordered_set"}) {
+            expect(!contains(code, pattern), "action_cpp_lowering.cpp",
+                   std::string("static container pattern ") + pattern);
+        }
+        for (const char* stamp :
+             {"make_cache_stamp(view.versions(),",
+              "InputKind::Action, InputKind::Machine",
+              "InputKind::HelperCatalog, InputKind::Policy",
+              "InputKind::Machine, InputKind::Policy"}) {
+            expect(contains(code, stamp), "action_cpp_lowering.cpp",
+                   std::string("P7 expected stamp uses ") + stamp);
+        }
+        expect(contains(code, "PassKind::Lower"), "action_cpp_lowering.cpp",
+               "P7 manifest is PassKind::Lower");
+        expect(contains(code, "lowerer.lower("), "action_cpp_lowering.cpp",
+               "P7 pass calls the single ActionLowerer");
+        expect(count_occurrences(code, "lowerer.lower(") == 1,
+               "action_cpp_lowering.cpp",
+               "P7 pass calls the lowerer exactly once");
+    }
+    // Unique P7 definitions across src/codegen (no second lowerer/pass/builder).
+    {
+        namespace fs = std::filesystem;
+        std::vector<std::string> codegen_sources;
+        std::error_code ec;
+        for (const fs::directory_entry& entry :
+             fs::directory_iterator(source_path("src/codegen"), ec)) {
+            if (!ec && entry.is_regular_file() &&
+                entry.path().extension() == ".cpp") {
+                codegen_sources.push_back(entry.path().string());
+            }
+        }
+        const std::vector<std::string> unique = {
+            "bool ActionLowerer::lower(",
+            "PassResult P7CppLoweringPass::run(",
+            "PassManifest p7_cpp_lowering_manifest(",
+            "bool fill_function_lowering_binding(",
+        };
+        std::vector<std::size_t> counts(unique.size(), 0);
+        for (const std::string& path : codegen_sources) {
+            std::ifstream file(path, std::ios::binary);
+            if (!file) {
+                continue;
+            }
+            std::ostringstream stream;
+            stream << file.rdbuf();
+            const std::string code =
+                strip_comments_and_strings(stream.str());
+            for (std::size_t i = 0; i < unique.size(); ++i) {
+                counts[i] += count_occurrences(code, unique[i]);
+            }
+        }
+        for (std::size_t i = 0; i < unique.size(); ++i) {
+            expect(counts[i] == 1, "src/codegen",
+                   "unique definition across src/codegen: " + unique[i]);
+        }
+    }
+}
+
 void test_cmake_boundaries() {
     std::string cmake;
     const bool ok = read_text("CMakeLists.txt", &cmake);
@@ -537,7 +817,8 @@ void test_cmake_boundaries() {
     const std::vector<std::string> pass_sources = {
         "action_lowering_inputs.cpp", "action_call_resolution.cpp",
         "action_plan_binding.cpp", "action_effect_validation.cpp",
-        "action_helper_selection.cpp",
+        "action_helper_selection.cpp", "action_lowering.cpp",
+        "action_lowering_binding.cpp", "action_cpp_lowering.cpp",
     };
     for (const std::string& source : pass_sources) {
         expect(pass_block.find(source) != std::string::npos,
@@ -579,6 +860,20 @@ void test_cmake_boundaries() {
     expect(product_block.find("action_helper_selection") == std::string::npos,
            "CMakeLists.txt",
            "product target must not reference the P6 source");
+    for (const char* p7_source :
+         {"action_lowering.cpp", "action_lowering_binding.cpp",
+          "action_cpp_lowering.cpp"}) {
+        const std::string source = p7_source;
+        expect(product_block.find(source) == std::string::npos,
+               "CMakeLists.txt",
+               "product target must not reference P7 source " + source);
+        expect(build_block.find(source) == std::string::npos,
+               "CMakeLists.txt",
+               "age_engine_build must not reference P7 source " + source);
+        expect(gen_block.find(source) == std::string::npos,
+               "CMakeLists.txt",
+               "age_engine_gen must not reference P7 source " + source);
+    }
 }
 
 }  // namespace
@@ -586,6 +881,7 @@ void test_cmake_boundaries() {
 int main() {
     test_shared_validator();
     test_candidate_pass_sources();
+    test_p7_lowering_sources();
     test_cmake_boundaries();
     if (g_failures != 0) {
         std::fprintf(stderr, "m1b_static_probe: %d/%d checks failed\n",

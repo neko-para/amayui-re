@@ -202,6 +202,11 @@ add_library(age_engine_pass STATIC
     src/codegen/action_effect_validation.cpp
     # M1b-1b: P6 HelperSelection (support gate/helper matrix/ActionLoweringPlan).
     src/codegen/action_helper_selection.cpp
+    # M1b-1b: P7 CppLowering + pure ActionLowerer + M12 binding builder
+    # (test-only; the product still uses the single old CfgEmitter).
+    src/codegen/action_lowering.cpp
+    src/codegen/action_lowering_binding.cpp
+    src/codegen/action_cpp_lowering.cpp
     src/codegen/analysis_store.cpp
     src/codegen/module_data_ir.cpp
     src/codegen/barrier_ledger.cpp

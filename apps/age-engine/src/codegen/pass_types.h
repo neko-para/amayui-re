@@ -32,6 +32,7 @@ inline constexpr const char* kPassP3PlanBinding = "P3.PlanBinding";
 inline constexpr const char* kPassP5EffectValidation = "P5.EffectValidation";
 inline constexpr const char* kPassA1ActionAnalyses = "A1.ActionAnalyses";
 inline constexpr const char* kPassP6HelperSelection = "P6.HelperSelection";
+inline constexpr const char* kPassP7CppLowering = "P7.CppLowering";
 
 enum class Owner : u8 {
     Unknown = 0,

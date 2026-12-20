@@ -26,23 +26,27 @@
 #include <utility>
 #include <vector>
 
+#include "abi/abi_lowering.h"
 #include "abi/abi_model.h"
 #include "abi/function_table.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/module.h"
 #include "codegen/action_analysis.h"
 #include "codegen/action_call_resolution.h"
+#include "codegen/action_cpp_lowering.h"
 #include "codegen/action_effect_validation.h"
 #include "codegen/action_extract.h"
 #include "codegen/action_helper_selection.h"
 #include "codegen/action_ir.h"
 #include "codegen/action_lowering.h"
+#include "codegen/action_lowering_binding.h"
 #include "codegen/action_lowering_inputs.h"
 #include "codegen/action_plan_binding.h"
 #include "codegen/barrier_ledger.h"
 #include "codegen/function_validation.h"
 #include "codegen/helper_catalog.h"
 #include "codegen/ir.h"
+#include "codegen/out_model.h"
 #include "codegen/pass_pipeline.h"
 #include "codegen/pass_types.h"
 #include "codegen/result.h"
@@ -82,6 +86,8 @@ using age::engine::codegen::FunctionAnalysis;
 using age::engine::codegen::FunctionValidationInputs;
 using age::engine::codegen::GenerationValidationInputs;
 using age::engine::codegen::InputDomainId;
+using age::engine::codegen::InputKind;
+using age::engine::codegen::IrKind;
 using age::engine::codegen::ItemId;
 using age::engine::codegen::ItemKind;
 using age::engine::codegen::PassExecution;
@@ -115,6 +121,15 @@ using age::engine::codegen::kPassP5EffectValidation;
 using age::engine::codegen::make_m1a_helper_catalog;
 using age::engine::codegen::make_plan_view;
 using age::engine::codegen::p6_helper_selection_manifest;
+using age::engine::codegen::kPassP7CppLowering;
+using age::engine::codegen::P7CppLoweringPass;
+using age::engine::codegen::p7_cpp_lowering_manifest;
+using age::engine::codegen::FunctionLoweringBinding;
+using age::engine::codegen::LoweringReturnShape;
+using age::engine::codegen::fill_function_lowering_binding;
+using age::engine::abi::AbiLoweringError;
+using age::engine::abi::HostAbiContract;
+using age::engine::abi::HostSignature;
 using age::engine::codegen::action::AbiCallArg;
 using age::engine::codegen::action::AbiCallArgKind;
 using age::engine::codegen::action::AbiCallPayload;
@@ -1644,6 +1659,102 @@ void test_p6_manifest_and_boundary() {
     }
 }
 
+void test_p7_manifest_and_boundary() {
+    const PassManifest manifest = p7_cpp_lowering_manifest();
+    CHECK(manifest.id == kPassP7CppLowering);
+    CHECK(manifest.id == "P7.CppLowering");
+    CHECK(manifest.kind == age::engine::codegen::PassKind::Lower);
+    CHECK(manifest.barrier == BarrierId::None);
+    CHECK(manifest.reads_ir == std::vector<IrKind>{IrKind::Action});
+    CHECK(manifest.writes_ir.empty());
+    CHECK((manifest.reads_analysis ==
+           std::vector<AnalysisId>{AnalysisId::ActionLoweringFlags,
+                                   AnalysisId::ActionLoweringPlan}));
+    CHECK(manifest.produces_analysis.empty());
+    bool saw_helpers = false;
+    bool saw_terminal = false;
+    bool saw_policy = false;
+    bool saw_binding = false;
+    for (const auto& requirement : manifest.requirements) {
+        saw_helpers |= requirement.kind == InputKind::HelperCatalog;
+        saw_terminal |= requirement.kind == InputKind::TerminalSet;
+        saw_policy |= requirement.kind == InputKind::Policy;
+        saw_binding |= requirement.kind == InputKind::LoweringBinding;
+    }
+    CHECK(saw_helpers && saw_terminal && saw_policy && saw_binding);
+
+    // Real P1 -> P3 -> A1 -> P6 -> P7 pipeline: P6 publishes the plan, P7 is
+    // the terminal Lower pass and sets the manager output; P7 still declares
+    // no Machine IR read.
+    const guest_ea fn = 0x7001a000u;
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(kSimple, fn, &analysis)) {
+        return;
+    }
+    GuestAbi abi;
+    abi.arg_area_mode = ArgAreaMode::Direct;
+    abi.params_count = 0;
+    abi.ret.kind = RetKind::I32;
+    abi.ret.value_cls = AbiClass::I32;
+    abi.ret.regs = RegSet::of(Reg::EAX);
+    abi.ret.width_bits = 32;
+    abi.cleanup.owner = CleanupOwner::Caller;
+    abi.cleanup.ret_imm_bytes = 0;
+    abi.cleanup.unique_ret = true;
+    abi.cleanup.normal_ret_count = 1;
+    HostSignature host;
+    AbiLoweringError lower_error;
+    CHECK(age::engine::abi::lower_guest_abi(abi, HostAbiContract{}, &host,
+                                            &lower_error));
+    FunctionLoweringBinding binding;
+    binding.symbol = "age::engine::generated::lift_fn_1_7001a000";
+    binding.function_name = "lift_fn_1_7001a000";
+    binding.local_registers = {0, 1, 2, 3, 6, 7};
+    binding.return_shape = LoweringReturnShape::I32;
+    binding.abi_ret_imm_bytes = 0;
+    std::string binding_error;
+    CHECK(fill_function_lowering_binding(abi, host, &binding, &binding_error));
+
+    PipelineInputs inputs = base_inputs(
+        analysis,
+        std::make_shared<const PlanView>(make_plan_view(fn, nullptr)));
+    inputs.terminal_set =
+        std::make_shared<const age::engine::codegen::P7TerminalSet>(
+            age::engine::codegen::make_m1b_terminal_set());
+    inputs.binding =
+        std::make_shared<const FunctionLoweringBinding>(binding);
+    PassManager manager(std::move(inputs));
+    manager.add_pass(
+        std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+    manager.add_pass(std::make_unique<P3PlanBindingPass>());
+    manager.add_pass(
+        std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
+    manager.add_pass(
+        std::make_unique<age::engine::codegen::P6HelperSelectionPass>());
+    manager.add_pass(std::make_unique<P7CppLoweringPass>());
+    const PassManagerResult run = manager.run();
+    CHECK(run.ok);
+    CHECK(run.output != nullptr);
+    if (run.output != nullptr) {
+        CHECK(run.output->symbol ==
+              "age::engine::generated::lift_fn_1_7001a000");
+        CHECK(!run.output->body.empty());
+    }
+    bool saw_p7 = false;
+    for (const PassExecution& execution : run.executions) {
+        if (execution.pass != kPassP7CppLowering) {
+            continue;
+        }
+        saw_p7 = true;
+        CHECK(execution.committed);
+        CHECK((execution.report.analysis_reads ==
+               std::vector<AnalysisId>{AnalysisId::ActionLoweringPlan,
+                                       AnalysisId::ActionLoweringFlags}));
+    }
+    CHECK(saw_p7);
+    CHECK(manager.analyses().size() == 5);
+}
+
 }  // namespace
 
 int main() {
@@ -1662,6 +1773,7 @@ int main() {
     test_p4_shared_reference_protection();
     test_m1b_terminal_set();
     test_p6_manifest_and_boundary();
+    test_p7_manifest_and_boundary();
     if (g_failures != 0) {
         std::fprintf(stderr, "m1b_plan_call_probe: %d/%d checks failed\n",
                      g_failures, g_checks);

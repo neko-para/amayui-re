@@ -15,12 +15,20 @@
 #include <utility>
 #include <vector>
 
+#include "abi/abi_lowering.h"
 #include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
+#include "codegen/action_analysis.h"
+#include "codegen/action_cpp_lowering.h"
 #include "codegen/action_extract.h"
+#include "codegen/action_helper_selection.h"
+#include "codegen/action_lowering_binding.h"
+#include "codegen/action_plan_binding.h"
 #include "codegen/barrier_ledger.h"
+#include "codegen/helper_catalog.h"
 #include "codegen/m1a_observer.h"
+#include "codegen/out_model.h"
 #include "codegen/pass_pipeline.h"
 #include "codegen/pass_types.h"
 #include "codegen/validator.h"
@@ -65,7 +73,10 @@ using age::engine::codegen::PassManagerResult;
 using age::engine::codegen::PassReport;
 using age::engine::codegen::PassResult;
 using age::engine::codegen::PassView;
+using age::engine::codegen::HelperCatalog;
+using age::engine::codegen::make_m1a_helper_catalog;
 using age::engine::codegen::PolicyId;
+using age::engine::codegen::PolicySnapshot;
 using age::engine::codegen::ProductBehavior;
 using age::engine::codegen::RootDiagnosticBatch;
 using age::engine::codegen::RootFrontendObservation;
@@ -84,6 +95,21 @@ using age::engine::codegen::make_m1a_terminal_set;
 using age::engine::codegen::make_m1b_terminal_set;
 using age::engine::codegen::SourceRef;
 using age::engine::codegen::validate_terminal_use;
+using age::engine::codegen::FunctionLoweringBinding;
+using age::engine::codegen::LoweringReturnShape;
+using age::engine::codegen::P7CppLoweringPass;
+using age::engine::codegen::fill_function_lowering_binding;
+using age::engine::codegen::kPassP7CppLowering;
+using age::engine::abi::AbiClass;
+using age::engine::abi::AbiLoweringError;
+using age::engine::abi::ArgAreaMode;
+using age::engine::abi::CleanupOwner;
+using age::engine::abi::GuestAbi;
+using age::engine::abi::HostAbiContract;
+using age::engine::abi::HostSignature;
+using age::engine::abi::Reg;
+using age::engine::abi::RegSet;
+using age::engine::abi::RetKind;
 
 using Bytes = std::vector<u8>;
 
@@ -1897,6 +1923,169 @@ void test_manager_terminal_and_ledger_negatives() {
     }
 }
 
+void test_p7_lower_output_slot_real_pipeline() {
+    const auto make_binding = [](const GuestAbi& abi,
+                                 const HostSignature& host,
+                                 const std::string& symbol) {
+        FunctionLoweringBinding binding;
+        binding.symbol = symbol;
+        binding.function_name = symbol.substr(symbol.rfind("::") + 2);
+        binding.local_registers = {0, 1, 2, 3, 6, 7};
+        binding.return_shape = LoweringReturnShape::I32;
+        binding.abi_ret_imm_bytes = abi.cleanup.ret_imm_bytes;
+        std::string error;
+        CHECK(fill_function_lowering_binding(abi, host, &binding, &error));
+        return binding;
+    };
+    const auto make_abi = []() {
+        GuestAbi abi;
+        abi.arg_area_mode = ArgAreaMode::Direct;
+        abi.params_count = 0;
+        abi.ret.kind = RetKind::I32;
+        abi.ret.value_cls = AbiClass::I32;
+        abi.ret.regs = RegSet::of(Reg::EAX);
+        abi.ret.width_bits = 32;
+        abi.cleanup.owner = CleanupOwner::Caller;
+        abi.cleanup.ret_imm_bytes = 0;
+        abi.cleanup.unique_ret = true;
+        abi.cleanup.normal_ret_count = 1;
+        return abi;
+    };
+    // Success: P6's committed B5 terminal coverage stays visible and P7 (the
+    // terminal Lower pass) sets the manager output without changing revision.
+    {
+        const guest_ea fn = 0x70052000u;
+        const Bytes code = {0x55, 0x8B, 0xEC, 0x89, 0xC8, 0x5D, 0xC3};
+        FunctionAnalysis analysis;
+        if (!analyze_bytes(code, fn, &analysis)) {
+            return;
+        }
+        const GuestAbi abi = make_abi();
+        HostSignature host;
+        AbiLoweringError lower_error;
+        CHECK(age::engine::abi::lower_guest_abi(abi, HostAbiContract{}, &host,
+                                                &lower_error));
+        const std::string symbol =
+            "age::engine::generated::lift_fn_1_70052000";
+        const FunctionLoweringBinding binding =
+            make_binding(abi, host, symbol);
+        PipelineInputs inputs;
+        inputs.machine = share(analysis);
+        inputs.policy =
+            std::make_shared<const PolicySnapshot>(PolicySnapshot{});
+        inputs.helpers =
+            std::make_shared<const HelperCatalog>(make_m1a_helper_catalog());
+        inputs.terminal_set =
+            std::make_shared<const P7TerminalSet>(make_m1b_terminal_set());
+        inputs.binding =
+            std::make_shared<const FunctionLoweringBinding>(binding);
+        inputs.plans = std::make_shared<const age::engine::codegen::PlanView>(
+            age::engine::codegen::PlanView{});
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P3PlanBindingPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P6HelperSelectionPass>());
+        manager.add_pass(std::make_unique<P7CppLoweringPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(run.output != nullptr);
+        if (run.output != nullptr) {
+            CHECK(run.output->symbol == symbol);
+        }
+        const age::engine::codegen::BarrierSummary b5 =
+            manager.ledger().summary(BarrierId::B5_ActionToOutput);
+        CHECK(b5.status == BarrierStatus::Computed);
+        CHECK(b5.domain_mode == BarrierDomainMode::Full);
+        CHECK(b5.preserved > 0);
+        CHECK(b5.unaccounted == 0);
+        CHECK(b5.known_gaps == 0);
+        CHECK(manager.analyses().size() == 5);
+        bool saw_p7 = false;
+        for (const auto& execution : run.executions) {
+            if (execution.pass != kPassP7CppLowering) {
+                continue;
+            }
+            saw_p7 = true;
+            CHECK(execution.committed);
+            CHECK((execution.report.analysis_reads ==
+                   std::vector<age::engine::codegen::AnalysisId>{
+                       age::engine::codegen::AnalysisId::ActionLoweringPlan,
+                       age::engine::codegen::AnalysisId::ActionLoweringFlags}));
+        }
+        CHECK(saw_p7);
+    }
+    // Failure: P6 commits B5, P7 fails the ret-imm check and never sets output.
+    {
+        const guest_ea fn = 0x70053000u;
+        const Bytes code = {0x55, 0x8B, 0xEC, 0x5D, 0xC2, 0x04, 0x00};
+        FunctionAnalysis analysis;
+        if (!analyze_bytes(code, fn, &analysis)) {
+            return;
+        }
+        const GuestAbi abi = make_abi();
+        HostSignature host;
+        AbiLoweringError lower_error;
+        CHECK(age::engine::abi::lower_guest_abi(abi, HostAbiContract{}, &host,
+                                                &lower_error));
+        const std::string symbol =
+            "age::engine::generated::lift_fn_1_70053000";
+        const FunctionLoweringBinding binding =
+            make_binding(abi, host, symbol);
+        PipelineInputs inputs;
+        inputs.machine = share(analysis);
+        inputs.policy =
+            std::make_shared<const PolicySnapshot>(PolicySnapshot{});
+        inputs.helpers =
+            std::make_shared<const HelperCatalog>(make_m1a_helper_catalog());
+        inputs.terminal_set =
+            std::make_shared<const P7TerminalSet>(make_m1b_terminal_set());
+        inputs.binding =
+            std::make_shared<const FunctionLoweringBinding>(binding);
+        inputs.plans = std::make_shared<const age::engine::codegen::PlanView>(
+            age::engine::codegen::PlanView{});
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P3PlanBindingPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P6HelperSelectionPass>());
+        manager.add_pass(std::make_unique<P7CppLoweringPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(!manager.ledger()
+                   .entries(BarrierId::B5_ActionToOutput)
+                   .empty());
+        bool saw_p6 = false;
+        bool saw_p7 = false;
+        for (const auto& execution : run.executions) {
+            if (execution.pass == "P6.HelperSelection") {
+                saw_p6 = true;
+                CHECK(execution.committed);
+            }
+            if (execution.pass == kPassP7CppLowering) {
+                saw_p7 = true;
+                CHECK(!execution.committed);
+            }
+        }
+        CHECK(saw_p6);
+        CHECK(saw_p7);
+        CHECK(!run.diagnostics.empty());
+        if (!run.diagnostics.empty()) {
+            CHECK(run.diagnostics.front().code == "gen.layout_mismatch");
+            CHECK(run.diagnostics.front().form == "function_ret_imm");
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1907,6 +2096,7 @@ int main() {
     test_terminal_use_helper();
     test_m1b_b4_b5_domains_and_not_applicable();
     test_manager_terminal_and_ledger_negatives();
+    test_p7_lower_output_slot_real_pipeline();
     if (g_failures != 0) {
         std::fprintf(stderr, "pass_ledger_probe: %d/%d checks failed\n",
                      g_failures, g_checks);

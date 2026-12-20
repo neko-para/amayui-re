@@ -15,12 +15,15 @@
 #include <utility>
 #include <vector>
 
+#include "abi/abi_lowering.h"
 #include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
 #include "codegen/action_analysis.h"
+#include "codegen/action_cpp_lowering.h"
 #include "codegen/action_extract.h"
 #include "codegen/action_lowering.h"
+#include "codegen/action_lowering_binding.h"
 #include "codegen/action_lowering_inputs.h"
 #include "codegen/analysis_store.h"
 #include "codegen/barrier_ledger.h"
@@ -67,6 +70,7 @@ using age::engine::codegen::DependencyKey;
 using age::engine::codegen::FlagsMask;
 using age::engine::codegen::FunctionAnalysis;
 using age::engine::codegen::FunctionLoweringBinding;
+using age::engine::codegen::build_function_lowering_binding;
 using age::engine::codegen::FunctionValidationInputs;
 using age::engine::codegen::HelperCatalog;
 using age::engine::codegen::InputDependency;
@@ -2184,6 +2188,101 @@ void test_m1b_inputs_and_output_slot() {
     }
 }
 
+void test_p7_lowering_data_layer() {
+    // M12 binding builder (driver/candidate data layer): same reg/param/stack
+    // predicates as the old emitter, H2 ret_imm retained, no product link.
+    using namespace age::engine::abi;
+    GuestAbi abi;
+    abi.arg_area_mode = ArgAreaMode::Direct;
+    {
+        GuestParam param;
+        param.index = 0;
+        param.cls = AbiClass::I32;
+        param.size = 4;
+        param.loc.kind = Location::Kind::Reg;
+        param.loc.reg = Reg::ECX;
+        param.loc.reg_hi = Reg::NONE;
+        param.loc.reg_width = 32;
+        param.loc.size = 4;
+        abi.params.push_back(param);
+    }
+    {
+        GuestParam param;
+        param.index = 1;
+        param.cls = AbiClass::I32;
+        param.size = 4;
+        param.loc.kind = Location::Kind::Stack;
+        param.loc.reg = Reg::NONE;
+        param.loc.reg_hi = Reg::NONE;
+        param.loc.reg_width = 32;
+        param.loc.stack_off = 0;
+        param.loc.size = 4;
+        abi.params.push_back(param);
+    }
+    abi.params_count = 2;
+    abi.ret.kind = RetKind::I32;
+    abi.ret.value_cls = AbiClass::I32;
+    abi.ret.regs = RegSet::of(Reg::EAX);
+    abi.ret.width_bits = 32;
+    abi.cleanup.owner = CleanupOwner::Caller;
+    abi.cleanup.ret_imm_bytes = 0;
+    abi.cleanup.unique_ret = true;
+    abi.cleanup.normal_ret_count = 1;
+
+    HostSignature host;
+    AbiLoweringError lowering_error;
+    CHECK(lower_guest_abi(abi, HostAbiContract{}, &host, &lowering_error));
+    CHECK(host.params.size() == 3);
+    abi.cleanup.ret_imm_bytes = 6;
+
+    age::engine::codegen::FunctionLoweringBindingConfig config;
+    config.symbol = "age::engine::generated::lift_fn_1_70020000";
+    config.function_name = "lift_fn_1_70020000";
+    config.local_registers = {0, 1};
+    FunctionLoweringBinding binding;
+    std::string error;
+    CHECK(build_function_lowering_binding(abi, host, config, &binding,
+                                          &error));
+    CHECK(binding.host_signature.params.size() == 3);
+    CHECK(binding.reg_params.size() == 1);
+    if (binding.reg_params.size() == 1) {
+        CHECK(binding.reg_params[0].guest_gpr == 1);
+        CHECK(binding.reg_params[0].host_param_index == 1);
+    }
+    CHECK(binding.stack_args.size() == 1);
+    if (binding.stack_args.size() == 1) {
+        CHECK(binding.stack_args[0].stack_disp == 8);
+        CHECK(binding.stack_args[0].host_param_index == 2);
+        CHECK(binding.stack_args[0].mapped);
+    }
+    CHECK(binding.abi_ret_imm_bytes == 6);
+    CHECK(binding.return_shape ==
+          age::engine::codegen::LoweringReturnShape::I32);
+
+    // P7 declaration (test-only Lower pass; Action + flags/plan only; no
+    // Machine IR read; HelperCatalog/TerminalSet/Policy/LoweringBinding).
+    const PassManifest manifest =
+        age::engine::codegen::p7_cpp_lowering_manifest();
+    CHECK(manifest.id == "P7.CppLowering");
+    CHECK(manifest.kind == age::engine::codegen::PassKind::Lower);
+    CHECK(manifest.reads_ir == std::vector<IrKind>{IrKind::Action});
+    CHECK((manifest.reads_analysis ==
+           std::vector<AnalysisId>{AnalysisId::ActionLoweringFlags,
+                                   AnalysisId::ActionLoweringPlan}));
+    CHECK(manifest.produces_analysis.empty());
+    bool saw_helpers = false;
+    bool saw_terminal = false;
+    bool saw_policy = false;
+    bool saw_binding = false;
+    for (const RequirementRef& requirement : manifest.requirements) {
+        saw_helpers |= requirement.kind == InputKind::HelperCatalog;
+        saw_terminal |= requirement.kind == InputKind::TerminalSet;
+        saw_policy |= requirement.kind == InputKind::Policy;
+        saw_binding |= requirement.kind == InputKind::LoweringBinding;
+    }
+    CHECK(saw_helpers && saw_terminal && saw_policy && saw_binding);
+}
+
 }  // namespace
 
 int main() {
@@ -2196,6 +2295,7 @@ int main() {
     test_module_data_seam();
     test_plan_catalog_policy_invalidation();
     test_m1b_inputs_and_output_slot();
+    test_p7_lowering_data_layer();
     if (g_failures != 0) {
         std::fprintf(stderr, "pass_data_probe: %d/%d checks failed\n",
                      g_failures, g_checks);

@@ -29,31 +29,43 @@
 #include <utility>
 #include <vector>
 
+#include "abi/abi_lowering.h"
+#include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/module.h"
 #include "age/contracts/types.h"
 #include "codegen/action_analysis.h"
 #include "codegen/action_call_resolution.h"
+#include "codegen/action_cpp_lowering.h"
 #include "codegen/action_extract.h"
 #include "codegen/action_helper_selection.h"
 #include "codegen/action_ir.h"
 #include "codegen/action_lowering.h"
+#include "codegen/action_lowering_binding.h"
+#include "codegen/action_lowering_flags.h"
 #include "codegen/action_lowering_inputs.h"
 #include "codegen/action_plan_binding.h"
 #include "codegen/barrier_ledger.h"
+#include "codegen/cfg_emitter.h"
+#include "codegen/emit_util.h"
 #include "codegen/function_validation.h"
 #include "codegen/helper_catalog.h"
+#include "codegen/out_model.h"
+#include "codegen/out_writer.h"
 #include "codegen/pass_pipeline.h"
 #include "codegen/pass_types.h"
+#include "codegen/result.h"
 #include "codegen/validator.h"
 
 namespace {
 
 using age::engine::Diagnostic;
 using age::engine::guest_ea;
+using age::engine::u16;
 using age::engine::u32;
 using age::engine::u64;
 using age::engine::u8;
+using age::engine::codegen::FlagsMask;
 using age::engine::codegen::ActionEffectFacts;
 using age::engine::codegen::ActionLoweringFlags;
 using age::engine::codegen::ActionLoweringPlan;
@@ -140,7 +152,34 @@ using age::engine::codegen::action::ValueKind;
 using age::engine::codegen::action::ValueRef;
 using age::engine::codegen::Cond;
 using age::engine::codegen::Gpr32;
+using age::engine::codegen::kFlagZf;
 using age::engine::codegen::SegOverride;
+namespace action = age::engine::codegen::action;
+using age::engine::codegen::ActionLowerer;
+using age::engine::codegen::ActionLoweringFlags;
+using age::engine::codegen::ActionLoweringPlan;
+using age::engine::codegen::FunctionLoweringBinding;
+using age::engine::codegen::FunctionLoweringBindingConfig;
+using age::engine::codegen::build_function_lowering_binding;
+using age::engine::codegen::HelperCatalog;
+using age::engine::codegen::kPassP7CppLowering;
+using age::engine::codegen::LoweringError;
+using age::engine::codegen::LoweringErrorKind;
+using age::engine::codegen::LoweringReturnShape;
+using age::engine::codegen::P7CppLoweringPass;
+using age::engine::codegen::p7_cpp_lowering_manifest;
+using age::engine::codegen::lowering_error_to_pass_diagnostic;
+using age::engine::codegen::fill_function_lowering_binding;
+using age::engine::abi::ArgAreaMode;
+using age::engine::abi::CleanupOwner;
+using age::engine::abi::GuestAbi;
+using age::engine::abi::GuestParam;
+using age::engine::abi::HostAbiContract;
+using age::engine::abi::HostParam;
+using age::engine::abi::HostSignature;
+using age::engine::abi::HostValueType;
+using age::engine::abi::Location;
+using age::engine::abi::Reg;
 
 using Bytes = std::vector<u8>;
 
@@ -1815,6 +1854,2116 @@ void test_support_failure_missing_node_fails_closed() {
     CHECK(manager.analyses().size() == 4);  // A1 only, no published plan
 }
 
+// ---------------------------------------------------------------------------
+// M1b-1b P7 CppLowering / ActionLowerer / M12 binding builder tests.
+// ---------------------------------------------------------------------------
+
+GuestAbi p7_make_abi(const std::vector<u16>& stack_offs) {
+    GuestAbi abi;
+    abi.arg_area_mode = ArgAreaMode::Direct;
+    abi.this_unused = true;
+    abi.params_count = static_cast<u16>(stack_offs.size());
+    u16 index = 0;
+    for (u16 off : stack_offs) {
+        GuestParam param;
+        param.index = index++;
+        param.cls = age::engine::abi::AbiClass::I32;
+        param.size = 4;
+        param.is_this = false;
+        param.loc.kind = Location::Kind::Stack;
+        param.loc.reg = Reg::NONE;
+        param.loc.reg_hi = Reg::NONE;
+        param.loc.reg_width = 32;
+        param.loc.stack_off = off;
+        param.loc.size = 4;
+        abi.params.push_back(param);
+    }
+    abi.ret.kind = age::engine::abi::RetKind::I32;
+    abi.ret.value_cls = age::engine::abi::AbiClass::I32;
+    abi.ret.regs = age::engine::abi::RegSet::of(Reg::EAX);
+    abi.ret.width_bits = 32;
+    abi.cleanup.owner = CleanupOwner::Caller;
+    abi.cleanup.ret_imm_bytes = 0;
+    abi.cleanup.unique_ret = true;
+    abi.cleanup.normal_ret_count = 1;
+    abi.writes = age::engine::abi::RegSet::of(Reg::EAX)
+                     .with(Reg::ECX)
+                     .with(Reg::EBX);
+    return abi;
+}
+
+bool p7_lower_host(const GuestAbi& abi, HostSignature* host) {
+    age::engine::abi::AbiLoweringError error;
+    if (!age::engine::abi::lower_guest_abi(abi, HostAbiContract{}, host,
+                                           &error)) {
+        std::fprintf(stderr, "lower_guest_abi failed: %s %s\n",
+                     error.code.c_str(), error.reason.c_str());
+        ++g_failures;
+        return false;
+    }
+    return true;
+}
+
+std::string p7_symbol(guest_ea fn) {
+    return "age::engine::generated::lift_fn_1_" +
+           age::engine::codegen::detail::format_ea(fn).substr(2);
+}
+
+FunctionLoweringBinding p7_binding_from_analysis(
+    const GuestAbi& abi, const HostSignature& host,
+    const FunctionAnalysis& analysis, const std::string& symbol,
+    const std::vector<age::engine::codegen::out::CommentLine>& comments = {}) {
+    FunctionLoweringBindingConfig config;
+    config.symbol = symbol;
+    config.function_name = symbol.substr(symbol.rfind("::") + 2);
+    config.header_comments = comments;
+    config.local_registers = {
+        static_cast<u8>(Gpr32::Eax), static_cast<u8>(Gpr32::Ecx),
+        static_cast<u8>(Gpr32::Edx), static_cast<u8>(Gpr32::Ebx),
+        static_cast<u8>(Gpr32::Esi), static_cast<u8>(Gpr32::Edi),
+    };
+    for (const age::engine::codegen::SavedRestored& saved :
+         analysis.facts.saved_restored) {
+        switch (saved.reg) {
+            case Reg::EBX:
+                config.saved_slot_registers.push_back(
+                    static_cast<u8>(Gpr32::Ebx));
+                break;
+            case Reg::ESI:
+                config.saved_slot_registers.push_back(
+                    static_cast<u8>(Gpr32::Esi));
+                break;
+            case Reg::EDI:
+                config.saved_slot_registers.push_back(
+                    static_cast<u8>(Gpr32::Edi));
+                break;
+            default:
+                break;
+        }
+    }
+    for (const age::engine::codegen::LocalSlotFact& local :
+         analysis.facts.local_slots) {
+        age::engine::codegen::LoweringLocalSlot slot;
+        slot.ebp_disp = local.ebp_disp;
+        slot.width_bits = local.width_bits;
+        config.local_slots.push_back(slot);
+    }
+    FunctionLoweringBinding binding;
+    std::string error;
+    CHECK(build_function_lowering_binding(abi, host, config, &binding,
+                                          &error));
+    return binding;
+}
+
+FunctionLoweringBinding p7_manual_binding(
+    const GuestAbi& abi, const HostSignature& host, const std::string& symbol,
+    std::vector<u8> local_registers, std::vector<u8> saved_slot_registers,
+    std::vector<age::engine::codegen::LoweringLocalSlot> local_slots,
+    LoweringReturnShape return_shape, u16 abi_ret_imm_bytes) {
+    FunctionLoweringBindingConfig config;
+    config.symbol = symbol;
+    config.function_name = symbol.substr(symbol.rfind("::") + 2);
+    config.local_registers = std::move(local_registers);
+    config.saved_slot_registers = std::move(saved_slot_registers);
+    config.local_slots = std::move(local_slots);
+    FunctionLoweringBinding binding;
+    std::string error;
+    CHECK(build_function_lowering_binding(abi, host, config, &binding,
+                                          &error));
+    // Direct-lowerer fixtures may intentionally override the ABI-derived
+    // return shape/ret-imm to exercise defensive paths.
+    binding.return_shape = return_shape;
+    binding.abi_ret_imm_bytes = abi_ret_imm_bytes;
+    return binding;
+}
+
+age::engine::codegen::CfgEmitterConfig p7_cfg_config(
+    const FunctionLoweringBinding& binding,
+    const std::vector<age::engine::codegen::CallEmitPlan>& calls) {
+    age::engine::codegen::CfgEmitterConfig config;
+    config.symbol = binding.symbol;
+    config.function_name = binding.function_name;
+    config.header_comments = binding.header_comments;
+    config.local_registers = binding.local_registers;
+    config.saved_slot_registers = binding.saved_slot_registers;
+    for (const age::engine::codegen::LoweringLocalSlot& local :
+         binding.local_slots) {
+        age::engine::codegen::CfgLocalSlot slot;
+        slot.ebp_disp = local.ebp_disp;
+        slot.width_bits = local.width_bits;
+        config.local_slots.push_back(slot);
+    }
+    config.calls = calls;
+    return config;
+}
+
+ActionLoweringFlags p7_flags(guest_ea fn, const ActionProgram& action,
+                             FlagsMask live, FlagsMask materialized) {
+    ActionLoweringFlags flags;
+    flags.function_ea = fn;
+    flags.tracked = age::engine::codegen::kLegacyFlagsLoweringMask;
+    flags.materialized = materialized;
+    for (const ActionNode& node : action.nodes) {
+        if (!node.sources.empty()) {
+            flags.live_after_by_ea[node.sources.front().ea] = live;
+        }
+    }
+    return flags;
+}
+
+LoweringDecision p7_direct_decision(NodeId id) {
+    LoweringDecision decision;
+    decision.node = id;
+    decision.kind = LoweringKind::Direct;
+    return decision;
+}
+
+ActionLoweringPlan p7_plan_direct(const ActionProgram& action) {
+    ActionLoweringPlan plan;
+    plan.action_revision = action.revision;
+    plan.terminal_set_version = kM1bTerminalSetVersion;
+    plan.helper_catalog_version = 1;
+    for (const ActionNode& node : action.nodes) {
+        plan.decisions.push_back(p7_direct_decision(node.id));
+    }
+    return plan;
+}
+
+bool p7_lower(const ActionProgram& action,
+              const ActionLoweringFlags& flags,
+              const ActionLoweringPlan& plan,
+              const FunctionLoweringBinding& binding,
+              age::engine::codegen::out::Function* out,
+              LoweringError* error) {
+    ActionLowerer lowerer;
+    return lowerer.lower(action, flags, plan, binding, make_m1b_terminal_set(),
+                         out, error);
+}
+
+bool p7_contains(const std::string& text, const std::string& needle) {
+    return text.find(needle) != std::string::npos;
+}
+
+// Reused synthetic byte fixtures (same shapes as the old emitter pattern
+// probe; pure, no asset input).
+const Bytes kP7FofBody = {
+    0x55u, 0x8Bu, 0xECu, 0x8Bu, 0x45u, 0x08u, 0x8Bu, 0x4Du, 0x0Cu,
+    0x39u, 0xC8u, 0x70u, 0x02u, 0x5Du, 0xC3u, 0xB8u, 0x01u, 0x00u,
+    0x00u, 0x00u, 0x5Du, 0xC3u,
+};
+const Bytes kP7ByteLocalBody = {
+    0x55u, 0x8Bu, 0xECu, 0x8Bu, 0x45u, 0x08u, 0x8Bu, 0x4Du, 0x0Cu,
+    0x89u, 0xC3u, 0x89u, 0x5Du, 0xFCu, 0x88u, 0x5Du, 0xFCu, 0x88u,
+    0x7Du, 0xFCu, 0x5Du, 0xC3u,
+};
+const Bytes kP7GeneralRd32Body = {
+    0x55u, 0x8Bu, 0xECu, 0x8Bu, 0x4Du, 0x08u, 0x8Bu, 0x01u, 0x5Du, 0xC3u,
+};
+const Bytes kP7GeneralRd8Body = {
+    0x55u, 0x8Bu, 0xECu, 0x8Bu, 0x4Du, 0x08u, 0x8Au, 0x01u, 0x5Du, 0xC3u,
+};
+const Bytes kP7GeneralStoreBody = {
+    0x55u, 0x8Bu, 0xECu, 0x8Bu, 0x4Du, 0x08u, 0xB8u, 0x78u, 0x56u,
+    0x34u, 0x12u, 0x89u, 0x01u, 0x5Du, 0xC3u,
+};
+const Bytes kP7CalleeSavedBody = {
+    0x55u, 0x8Bu, 0xECu, 0x53u, 0x5Bu, 0x5Du, 0xC3u,
+};
+const Bytes kP7CmpSbbBody = {
+    0x55u, 0x8Bu, 0xECu, 0x39u, 0xC8u, 0x19u, 0xC0u, 0x5Du, 0xC3u,
+};
+const Bytes kP7SarBody = {
+    0x55u, 0x8Bu, 0xECu, 0xC1u, 0xF8u, 0x03u, 0x5Du, 0xC3u,
+};
+const Bytes kP7IncBody = {
+    0x55u, 0x8Bu, 0xECu, 0x40u, 0x5Du, 0xC3u,
+};
+const Bytes kP7Cmp8Body = {
+    0x55u, 0x8Bu, 0xECu, 0x3Au, 0xC1u, 0x74u, 0x02u, 0x5Du,
+    0xC3u, 0xB8u, 0x01u, 0x00u, 0x00u, 0x00u, 0x5Du, 0xC3u,
+};
+const Bytes kP7Test8Body = {
+    0x55u, 0x8Bu, 0xECu, 0x84u, 0xC8u, 0x74u, 0x02u, 0x5Du,
+    0xC3u, 0xB8u, 0x01u, 0x00u, 0x00u, 0x00u, 0x5Du, 0xC3u,
+};
+
+const char* kP7ExpectedFof =
+    R"AGE03(// pattern fixture: f_of nested mask (cmp/jo)
+u32 lift_fn_1_70001000(std::uint8_t* base, u32 a0, u32 a1) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+    bool f_of = false;
+L_70001000:
+{
+        r_eax = a0;
+        r_ecx = a1;
+        const u32 t0 = (r_eax - r_ecx);
+        f_of = ((((r_eax ^ r_ecx) & (r_eax ^ t0)) & 0x80000000u) != 0u);
+        if (f_of) goto L_7000100f;
+}
+L_7000100d:
+{
+        return r_eax;
+}
+L_7000100f:
+{
+        r_eax = 0x00000001u;
+        return r_eax;
+}
+})AGE03";
+const char* kP7ExpectedByteLocal =
+    R"AGE03(// pattern fixture: 8-bit reads/local writes
+u32 lift_fn_1_70002000(std::uint8_t* base, u32 a0, u32 a1) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+    u32 local_m4 = 0u;
+L_70002000:
+{
+        r_eax = a0;
+        r_ecx = a1;
+        r_ebx = r_eax;
+        local_m4 = r_ebx;
+        local_m4 = (local_m4 & 0xffffff00u) | (static_cast<u32>((r_ebx & 0xffu)) & 0xffu);
+        local_m4 = (local_m4 & 0xffffff00u) | (static_cast<u32>(((r_ebx >> 8) & 0xffu)) & 0xffu);
+        return r_eax;
+}
+})AGE03";
+const char* kP7ExpectedGeneralRd32 =
+    R"AGE03(// pattern fixture: general memory read (rd32)
+u32 lift_fn_1_70003000(std::uint8_t* base, u32 a0, u32 a1) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+L_70003000:
+{
+        r_ecx = a0;
+        r_eax = age::engine::mem::rd32(base, r_ecx);
+        return r_eax;
+}
+})AGE03";
+const char* kP7ExpectedGeneralRd8 =
+    R"AGE03(// pattern fixture: general memory read (rd8)
+u32 lift_fn_1_70004000(std::uint8_t* base, u32 a0, u32 a1) {
+    u32 r_eax = 0u;
+    u32 r_ecx = 0u;
+    u32 r_edx = 0u;
+    u32 r_ebx = 0u;
+    u32 r_esi = 0u;
+    u32 r_edi = 0u;
+L_70004000:
+{
+        r_ecx = a0;
+        const u32 t0 = static_cast<u32>(age::engine::mem::rd8(base, r_ecx));
+        r_eax = (r_eax & 0xffffff00u) | (static_cast<u32>(t0) & 0xffu);
+        return r_eax;
+}
+})AGE03";
+
+void test_p7_manifest() {
+    const PassManifest manifest = p7_cpp_lowering_manifest();
+    CHECK(manifest.id == kPassP7CppLowering);
+    CHECK(manifest.id == "P7.CppLowering");
+    CHECK(manifest.kind == PassKind::Lower);
+    CHECK(manifest.scope == age::engine::codegen::Scope::Function);
+    CHECK(manifest.barrier == BarrierId::None);
+    CHECK(manifest.coverage.barrier == BarrierId::None);
+    CHECK(manifest.coverage.input_domains.empty());
+    CHECK(manifest.coverage.terminal_legal.empty());
+    CHECK(!manifest.coverage.terminal_set_version.has_value());
+    CHECK(manifest.reads_ir == std::vector<IrKind>{IrKind::Action});
+    CHECK(std::find(manifest.reads_ir.begin(), manifest.reads_ir.end(),
+                    IrKind::Machine) == manifest.reads_ir.end());
+    CHECK(manifest.writes_ir.empty());
+    CHECK((manifest.reads_analysis ==
+           std::vector<AnalysisId>{AnalysisId::ActionLoweringFlags,
+                                   AnalysisId::ActionLoweringPlan}));
+    CHECK(manifest.produces_analysis.empty());
+    CHECK(manifest.rule_order.empty());
+    CHECK(manifest.owner == Owner::Module03);
+    bool saw_helpers = false;
+    bool saw_terminal = false;
+    bool saw_policy = false;
+    bool saw_binding = false;
+    for (const auto& requirement : manifest.requirements) {
+        saw_helpers |= requirement.kind == InputKind::HelperCatalog;
+        saw_terminal |= requirement.kind == InputKind::TerminalSet;
+        saw_policy |= requirement.kind == InputKind::Policy;
+        saw_binding |= requirement.kind == InputKind::LoweringBinding;
+    }
+    CHECK(saw_helpers);
+    CHECK(saw_terminal);
+    CHECK(saw_policy);
+    CHECK(saw_binding);
+    CHECK(manifest.requirements.size() == 4);
+}
+
+void test_p7_synthetic_emitter_comparison() {
+    struct Case {
+        const char* name;
+        guest_ea ea;
+        const Bytes* code;
+        std::vector<u16> stack_offs;
+        bool with_call;
+        const char* header;
+        const char* expected_definition;
+    };
+    const std::vector<Case> cases = {
+        {"simple", 0x70008000u, &kSimple, {}, false, nullptr, nullptr},
+        {"caller", 0x70001000u, &kCaller, {0, 4}, true, nullptr, nullptr},
+        {"fof", 0x70001000u, &kP7FofBody, {0, 4}, false,
+         "pattern fixture: f_of nested mask (cmp/jo)", kP7ExpectedFof},
+        {"byteLocal", 0x70002000u, &kP7ByteLocalBody, {0, 4}, false,
+         "pattern fixture: 8-bit reads/local writes",
+         kP7ExpectedByteLocal},
+        {"rd32", 0x70003000u, &kP7GeneralRd32Body, {0, 4}, false,
+         "pattern fixture: general memory read (rd32)",
+         kP7ExpectedGeneralRd32},
+        {"rd8", 0x70004000u, &kP7GeneralRd8Body, {0, 4}, false,
+         "pattern fixture: general memory read (rd8)",
+         kP7ExpectedGeneralRd8},
+        {"general_store", 0x70009000u, &kP7GeneralStoreBody, {0}, false,
+         nullptr, nullptr},
+        {"callee_saved", 0x70009100u, &kP7CalleeSavedBody, {}, false, nullptr,
+         nullptr},
+        {"cmp_sbb", 0x70009200u, &kP7CmpSbbBody, {}, false, nullptr, nullptr},
+        {"sar", 0x70009300u, &kP7SarBody, {}, false, nullptr, nullptr},
+        {"inc", 0x70009400u, &kP7IncBody, {}, false, nullptr, nullptr},
+        {"cmp8_je", 0x70009500u, &kP7Cmp8Body, {}, false, nullptr, nullptr},
+        {"test8_jz", 0x70009600u, &kP7Test8Body, {}, false, nullptr, nullptr},
+    };
+    for (const Case& item : cases) {
+        FunctionAnalysis machine;
+        if (!analyze_bytes(*item.code, item.ea, &machine)) {
+            continue;
+        }
+        const GuestAbi abi = p7_make_abi(item.stack_offs);
+        HostSignature host;
+        if (!p7_lower_host(abi, &host)) {
+            continue;
+        }
+        const std::string symbol = p7_symbol(item.ea);
+        std::vector<age::engine::codegen::out::CommentLine> comments;
+        if (item.header != nullptr) {
+            age::engine::codegen::out::CommentLine line;
+            line.body = item.header;
+            comments.push_back(line);
+        }
+        const FunctionLoweringBinding binding = p7_binding_from_analysis(
+            abi, host, machine, symbol, comments);
+        const PlanBundle bundle = item.with_call ? caller_bundle() : PlanBundle{};
+        const age::engine::codegen::CfgEmitterConfig config =
+            p7_cfg_config(binding, bundle.call_plans);
+
+        const age::engine::codegen::CfgFlagsPlan old_flags =
+            age::engine::codegen::analyze_cfg_flags(machine.cfg);
+        age::engine::codegen::CfgEmitter old_emitter(
+            abi, host, machine.cfg, old_flags, config);
+        age::engine::codegen::LeafCodegenResult old_result;
+        age::engine::codegen::CfgEmitError old_error;
+        const bool old_ok = old_emitter.emit(&old_result, &old_error);
+        CHECK(old_ok);
+        if (!old_ok) {
+            std::fprintf(stderr, "p7 compare %s: old emitter kind=%d ea=%08x\n",
+                         item.name, static_cast<int>(old_error.kind),
+                         static_cast<unsigned>(old_error.insn_ea));
+            continue;
+        }
+
+        PipelineInputs inputs = base_inputs(
+            machine,
+            plans_for(item.ea, std::make_shared<const PlanBundle>(bundle)),
+            m1b_terminal());
+        inputs.binding =
+            std::make_shared<const FunctionLoweringBinding>(binding);
+        PassManager manager(std::move(inputs));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P4CallResolutionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P3PlanBindingPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P6HelperSelectionPass>());
+        manager.add_pass(std::make_unique<P7CppLoweringPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        if (!run.ok) {
+            for (const PassDiagnostic& diagnostic : run.diagnostics) {
+                std::fprintf(stderr, "p7 compare %s diag %s (%s): %s\n",
+                             item.name, diagnostic.code.c_str(),
+                             diagnostic.form.c_str(),
+                             diagnostic.reason.c_str());
+            }
+            continue;
+        }
+        CHECK(run.output != nullptr);
+        if (run.output == nullptr) {
+            continue;
+        }
+        age::engine::codegen::out::RenderedFunction rendered;
+        age::engine::codegen::out::WriterError writer_error;
+        CHECK(age::engine::codegen::out::write_function(*run.output, &rendered,
+                                                        &writer_error));
+        CHECK(rendered.symbol == old_result.symbol);
+        CHECK(rendered.declaration == old_result.declaration);
+        CHECK(rendered.definition == old_result.definition);
+        if (item.expected_definition != nullptr) {
+            CHECK(rendered.definition == item.expected_definition);
+        }
+        const PassExecution* p7_exec = execution(run, kPassP7CppLowering);
+        CHECK(p7_exec != nullptr);
+        if (p7_exec != nullptr) {
+            CHECK(p7_exec->committed);
+            CHECK(p7_exec->report.ok);
+            CHECK((p7_exec->report.analysis_reads ==
+                   std::vector<AnalysisId>{AnalysisId::ActionLoweringPlan,
+                                           AnalysisId::ActionLoweringFlags}));
+        }
+    }
+}
+
+void test_p7_direct_lowerer_basic() {
+    const guest_ea fn = 0x7ff00000u;
+    const GuestAbi abi = p7_make_abi({});
+    HostSignature host;
+    if (!p7_lower_host(abi, &host)) {
+        return;
+    }
+    const std::string symbol = p7_symbol(fn);
+    FunctionLoweringBinding binding = p7_manual_binding(
+        abi, host, symbol, {0, 1, 3}, {3}, {{-4, 32}},
+        LoweringReturnShape::I32, 0);
+
+    std::vector<ActionNode> nodes;
+    ActionNode assign = make_assign(fn + 4);
+    {
+        auto& payload = std::get<AssignPayload>(assign.payload);
+        payload.source_is_imm = true;
+        payload.imm = 0x12345678u;
+        payload.src_width_bits = 32;
+    }
+    nodes.push_back(assign);
+    ActionNode assign8 = make_assign(fn + 8);
+    {
+        auto& payload = std::get<AssignPayload>(assign8.payload);
+        payload.dst = Gpr32::Eax;
+        payload.dst_width_bits = 8;
+        payload.dst_byte_offset = 0;
+        payload.source_is_imm = true;
+        payload.imm = 0x7fu;
+        payload.src_width_bits = 8;
+        payload.src_byte_offset = 0;
+    }
+    nodes.push_back(assign8);
+    ActionNode assign_hi = make_assign(fn + 12);
+    {
+        auto& payload = std::get<AssignPayload>(assign_hi.payload);
+        payload.dst = Gpr32::Ebx;
+        payload.dst_width_bits = 8;
+        payload.dst_byte_offset = 1;
+        payload.source_is_imm = false;
+        payload.src = Gpr32::Ecx;
+        payload.src_width_bits = 8;
+        payload.src_byte_offset = 0;
+    }
+    nodes.push_back(assign_hi);
+    nodes.push_back(make_callee(fn + 16, true));
+    nodes.push_back(make_callee(fn + 20, false));
+    nodes.push_back(make_intop(fn + 24, IntOpKind::Add, true,
+                               make_value_gpr(Gpr32::Ecx, 32)));
+    nodes.push_back(make_return(fn + 28));
+    ActionProgram action = single_block_program(fn, std::move(nodes));
+    action.revision = 7;
+    ActionProgramValidation validation;
+    CHECK(action::validate_action_program(action, &validation));
+    ActionLoweringFlags flags =
+        p7_flags(fn, action, 0,
+                 age::engine::codegen::kLegacyFlagsLoweringMask);
+    flags.live_after_by_ea[fn + 24] =
+        age::engine::codegen::kLegacyFlagsLoweringMask;
+    const ActionLoweringPlan plan = p7_plan_direct(action);
+    age::engine::codegen::out::Function function;
+    LoweringError error;
+    CHECK(p7_lower(action, flags, plan, binding, &function, &error));
+    age::engine::codegen::out::RenderedFunction rendered;
+    age::engine::codegen::out::WriterError writer_error;
+    CHECK(age::engine::codegen::out::write_function(function, &rendered,
+                                                    &writer_error));
+    CHECK(p7_contains(rendered.definition, "u32 local_m4 = 0u;"));
+    CHECK(p7_contains(rendered.definition, "u32 saved_ebx = 0u;"));
+    CHECK(p7_contains(rendered.definition, "bool f_cf = false;"));
+    CHECK(p7_contains(rendered.definition, "bool f_zf = false;"));
+    CHECK(p7_contains(rendered.definition, "bool f_sf = false;"));
+    CHECK(p7_contains(rendered.definition, "bool f_of = false;"));
+    CHECK(p7_contains(rendered.definition, "r_eax = 0x12345678u;"));
+    CHECK(p7_contains(rendered.definition, "r_eax = (r_eax & 0xffffff00u)"));
+    CHECK(p7_contains(rendered.definition, "r_ebx = (r_ebx & 0xffff00ffu)"));
+    CHECK(p7_contains(rendered.definition, "saved_ebx = r_ebx;"));
+    CHECK(p7_contains(rendered.definition, "r_ebx = saved_ebx;"));
+    CHECK(p7_contains(rendered.definition,
+                      "const u32 t0 = (r_eax + r_ecx);"));
+    CHECK(p7_contains(rendered.definition, "return r_eax;"));
+
+    // Return I64 shape keeps the old edx:eax expression.
+    FunctionLoweringBinding i64_binding = p7_manual_binding(
+        abi, host, symbol, {0, 1, 3}, {}, {}, LoweringReturnShape::I64, 0);
+    ActionProgram i64_action =
+        single_block_program(fn, {make_return(fn + 40)});
+    const auto i64_plan = p7_plan_direct(i64_action);
+    const auto i64_flags = p7_flags(fn, i64_action, 0, 0);
+    age::engine::codegen::out::Function i64_fn;
+    LoweringError i64_error;
+    CHECK(p7_lower(i64_action, i64_flags, i64_plan, i64_binding, &i64_fn,
+                   &i64_error));
+    age::engine::codegen::out::RenderedFunction i64_rendered;
+    CHECK(age::engine::codegen::out::write_function(i64_fn, &i64_rendered,
+                                                    &writer_error));
+    CHECK(p7_contains(i64_rendered.definition, "static_cast<u64>(r_edx)"));
+    CHECK(p7_contains(i64_rendered.definition, "static_cast<u64>(r_eax)"));
+}
+
+void test_p7_direct_sparse_branch_jump() {
+    const guest_ea fn = 0x7ff01000u;
+    const guest_ea ea_branch = fn + 4;
+    const guest_ea ea_jump = fn + 0x10;
+    const guest_ea ea_ret = fn + 0x20;
+    const GuestAbi abi = p7_make_abi({});
+    HostSignature host;
+    if (!p7_lower_host(abi, &host)) {
+        return;
+    }
+    FunctionLoweringBinding binding = p7_manual_binding(
+        abi, host, p7_symbol(fn), {0, 1}, {}, {}, LoweringReturnShape::I32,
+        0);
+
+    ActionProgram action;
+    action.function_ea = fn;
+    action.version = ActionIrVersion::M1a;
+    action.revision = 3;
+    action.entry = action::BlockId{0};
+    action.blocks.resize(3);
+    action.blocks[0].label_ea = fn;
+    action.blocks[0].successors = {action::BlockId{1}};
+    action.blocks[1].label_ea = ea_jump;
+    action.blocks[1].successors = {action::BlockId{2}};
+    action.blocks[2].label_ea = ea_ret;
+    ActionNode compare =
+        make_compare(fn, 32, make_value_gpr(Gpr32::Ecx, 32));
+    compare.id = NodeId{2};
+    ActionNode branch = base_node(ActionKind::Branch, ea_branch);
+    {
+        BranchPayload payload;
+        payload.cond = Cond::E;
+        payload.flags_read = age::engine::codegen::kFlagZf;
+        payload.target = action::BlockId{1};
+        branch.payload = payload;
+    }
+    branch.id = NodeId{5};
+    ActionNode jump = base_node(ActionKind::Jump, ea_jump);
+    {
+        JumpPayload payload;
+        payload.target = action::BlockId{2};
+        jump.payload = payload;
+    }
+    jump.id = NodeId{9};
+    ActionNode ret = make_return(ea_ret);
+    ret.id = NodeId{12};
+    action.blocks[0].nodes = {NodeId{2}, NodeId{5}};
+    action.blocks[1].nodes = {NodeId{9}};
+    action.blocks[2].nodes = {NodeId{12}};
+    action.nodes = {compare, branch, jump, ret};
+    ActionProgramValidation validation;
+    CHECK(action::validate_action_program(action, &validation));
+    ActionLoweringFlags flags = p7_flags(fn, action, 0, kFlagZf);
+    flags.live_after_by_ea[fn] = kFlagZf;
+    const ActionLoweringPlan plan = p7_plan_direct(action);
+    age::engine::codegen::out::Function function;
+    LoweringError error;
+    CHECK(p7_lower(action, flags, plan, binding, &function, &error));
+    age::engine::codegen::out::RenderedFunction rendered;
+    age::engine::codegen::out::WriterError writer_error;
+    CHECK(age::engine::codegen::out::write_function(function, &rendered,
+                                                    &writer_error));
+    CHECK(p7_contains(rendered.definition, "bool f_zf = false;"));
+    CHECK(p7_contains(rendered.definition, "f_zf = (r_eax == r_ecx);"));
+    CHECK(p7_contains(rendered.definition,
+                      "if (f_zf) goto " +
+                          std::string("L_") +
+                          age::engine::codegen::detail::format_ea(ea_jump)
+                              .substr(2) +
+                          ";"));
+    CHECK(p7_contains(rendered.definition,
+                      "goto " + std::string("L_") +
+                          age::engine::codegen::detail::format_ea(ea_ret)
+                              .substr(2) +
+                          ";"));
+}
+
+void test_p7_direct_abicall() {
+    const guest_ea fn = 0x7ff02000u;
+    const GuestAbi abi = p7_make_abi({});
+    HostSignature host;
+    if (!p7_lower_host(abi, &host)) {
+        return;
+    }
+    const std::string symbol = p7_symbol(fn);
+    FunctionLoweringBinding binding = p7_manual_binding(
+        abi, host, symbol, {0, 1}, {}, {}, LoweringReturnShape::I32, 0);
+    ActionNode call = make_abicall(fn + 4, fn + 0x100);
+    call.id = NodeId{1};
+    auto& payload = std::get<AbiCallPayload>(call.payload);
+    payload.call_ea = fn + 4;
+    payload.host_symbol = p7_symbol(fn + 0x100);
+    payload.has_cleanup = true;
+    payload.cleanup_bytes = 8;
+    payload.cleanup_ea = fn + 9;
+    payload.args.clear();
+    {
+        action::AbiCallArg arg;
+        arg.kind = action::AbiCallArgKind::Reg;
+        arg.gpr = Gpr32::Ecx;
+        arg.width_bits = 32;
+        arg.push_ea = 0;
+        payload.args.push_back(arg);
+    }
+    {
+        action::AbiCallArg arg;
+        arg.kind = action::AbiCallArgKind::Gpr;
+        arg.gpr = Gpr32::Eax;
+        arg.width_bits = 32;
+        arg.push_ea = fn + 1;
+        payload.args.push_back(arg);
+    }
+    {
+        action::AbiCallArg arg;
+        arg.kind = action::AbiCallArgKind::Imm32;
+        arg.gpr = Gpr32::Eax;
+        arg.width_bits = 32;
+        arg.imm = 0xcafebabeu;
+        arg.push_ea = fn + 2;
+        payload.args.push_back(arg);
+    }
+    ActionProgram action = single_block_program(
+        fn, {call, make_return(fn + 16)});
+    ActionProgramValidation validation;
+    CHECK(action::validate_action_program(action, &validation));
+    const ActionLoweringFlags flags = p7_flags(fn, action, 0, 0);
+    const ActionLoweringPlan plan = p7_plan_direct(action);
+    age::engine::codegen::out::Function function;
+    LoweringError error;
+    CHECK(p7_lower(action, flags, plan, binding, &function, &error));
+    age::engine::codegen::out::RenderedFunction rendered;
+    age::engine::codegen::out::WriterError writer_error;
+    CHECK(age::engine::codegen::out::write_function(function, &rendered,
+                                                    &writer_error));
+    const std::string expected_call =
+        "r_eax = " + p7_symbol(fn + 0x100) +
+        "(base, r_ecx, r_eax, 0xcafebabeu);";
+    CHECK(p7_contains(rendered.definition, expected_call));
+    // Cleanup metadata produces no statement (the host has no guest stack).
+    CHECK(!p7_contains(rendered.definition, "add esp"));
+    CHECK(!p7_contains(rendered.definition, "cleanup"));
+
+    // Old emit_call error surface: malformed symbol, missing EAX, missing arg
+    // register.
+    {
+        ActionNode bad = call;
+        std::get<AbiCallPayload>(bad.payload).host_symbol =
+            "lift_fn_1_7ff02100";
+        ActionProgram action_bad =
+            single_block_program(fn, {bad, make_return(fn + 16)});
+        const auto flags_bad = p7_flags(fn, action_bad, 0, 0);
+        const auto plan_bad = p7_plan_direct(action_bad);
+        age::engine::codegen::out::Function out_bad;
+        LoweringError error_bad;
+        CHECK(!p7_lower(action_bad, flags_bad, plan_bad, binding, &out_bad,
+                        &error_bad));
+        CHECK(error_bad.kind == LoweringErrorKind::kCallPlanMissing);
+    }
+    {
+        FunctionLoweringBinding no_eax = p7_manual_binding(
+            abi, host, symbol, {1, 3}, {}, {}, LoweringReturnShape::I32, 0);
+        ActionProgram action_bad =
+            single_block_program(fn, {call, make_return(fn + 16)});
+        const auto flags_bad = p7_flags(fn, action_bad, 0, 0);
+        const auto plan_bad = p7_plan_direct(action_bad);
+        age::engine::codegen::out::Function out_bad;
+        LoweringError error_bad;
+        CHECK(!p7_lower(action_bad, flags_bad, plan_bad, no_eax, &out_bad,
+                        &error_bad));
+        CHECK(error_bad.kind ==
+              LoweringErrorKind::kCallReturnRegisterMissing);
+    }
+    {
+        FunctionLoweringBinding no_ecx = p7_manual_binding(
+            abi, host, symbol, {0, 3}, {}, {}, LoweringReturnShape::I32, 0);
+        ActionProgram action_bad =
+            single_block_program(fn, {call, make_return(fn + 16)});
+        const auto flags_bad = p7_flags(fn, action_bad, 0, 0);
+        const auto plan_bad = p7_plan_direct(action_bad);
+        age::engine::codegen::out::Function out_bad;
+        LoweringError error_bad;
+        CHECK(!p7_lower(action_bad, flags_bad, plan_bad, no_ecx, &out_bad,
+                        &error_bad));
+        CHECK(error_bad.kind == LoweringErrorKind::kCallArgUnsupported);
+    }
+}
+
+LoweringError p7_run_lower_error(const ActionProgram& action,
+                                 const ActionLoweringFlags& flags,
+                                 const ActionLoweringPlan& plan,
+                                 const FunctionLoweringBinding& binding,
+                                 bool* ok) {
+    age::engine::codegen::out::Function out;
+    LoweringError error;
+    *ok = p7_lower(action, flags, plan, binding, &out, &error);
+    return error;
+}
+
+void test_p7_direct_lowerer_failures() {
+    const guest_ea fn = 0x7ff03000u;
+    const GuestAbi abi = p7_make_abi({});
+    HostSignature host;
+    if (!p7_lower_host(abi, &host)) {
+        return;
+    }
+    const std::string symbol = p7_symbol(fn);
+    const FunctionLoweringBinding base = p7_manual_binding(
+        abi, host, symbol, {0, 1}, {}, {{-4, 32}},
+        LoweringReturnShape::I32, 0);
+    const FunctionLoweringBinding no_saved = p7_manual_binding(
+        abi, host, symbol, {0, 1}, {}, {{-4, 32}},
+        LoweringReturnShape::I32, 0);
+    const FunctionLoweringBinding no_local = p7_manual_binding(
+        abi, host, symbol, {0, 1}, {}, {}, LoweringReturnShape::I32, 0);
+
+    // H2 ret imm mismatch carries the old ret/abi fields.
+    {
+        ActionNode ret = make_return(fn + 4);
+        std::get<ReturnPayload>(ret.payload).ret_imm_bytes = 4;
+        ActionProgram action = single_block_program(fn, {ret});
+        const auto flags = p7_flags(fn, action, 0, 0);
+        const auto plan = p7_plan_direct(action);
+        bool ok = true;
+        const LoweringError error =
+            p7_run_lower_error(action, flags, plan, base, &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kRetImmMismatch);
+        CHECK(error.insn_ea == fn + 4);
+        CHECK(error.ret_imm == 4u);
+        CHECK(error.abi_ret_imm == 0u);
+    }
+    // Return shape Unsupported.
+    {
+        const FunctionLoweringBinding unsupported = p7_manual_binding(
+            abi, host, symbol, {0, 1}, {}, {}, LoweringReturnShape::Unsupported,
+            0);
+        ActionProgram action =
+            single_block_program(fn, {make_return(fn + 4)});
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), p7_plan_direct(action),
+            unsupported, &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kReturnKindUnsupported);
+    }
+    // Callee-saved without a configured slot.
+    {
+        ActionProgram action =
+            single_block_program(fn, {make_callee(fn + 4, true)});
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), p7_plan_direct(action),
+            no_saved, &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kCalleeSavedSaveUnsupported);
+    }
+    {
+        ActionProgram action =
+            single_block_program(fn, {make_callee(fn + 4, false)});
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), p7_plan_direct(action),
+            no_saved, &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kCalleeSavedRestoreUnsupported);
+    }
+    // StackArg with no matching ABI stack parameter (old kStackArgUnmapped).
+    {
+        ActionProgram action =
+            single_block_program(fn, {make_load(fn + 4, MemoryKind::StackArg,
+                                                32)});
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), p7_plan_direct(action), base,
+            &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kStackArgUnmapped);
+        CHECK(error.stack_disp == 8u);
+        CHECK(error.insn_ea == fn + 4);
+    }
+    // param_for_disp matched but the host signature position is missing: old
+    // internal emitter error (param_expr), no fabricated mapping.
+    {
+        FunctionLoweringBinding mapped_false = base;
+        age::engine::codegen::StackArgBinding entry;
+        entry.stack_disp = 8;
+        entry.host_param_index = 0;
+        entry.mapped = false;
+        mapped_false.stack_args.push_back(entry);
+        ActionProgram action =
+            single_block_program(fn, {make_load(fn + 4, MemoryKind::StackArg,
+                                                32)});
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), p7_plan_direct(action),
+            mapped_false, &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kInternalWriterFailure);
+        CHECK(error.insn_ea == 0u);
+    }
+    // Stack local load with no configured local slot (old kMovSourceUnsupported).
+    {
+        ActionProgram action = single_block_program(
+            fn, {make_load(fn + 4, MemoryKind::StackLocal, 32)});
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), p7_plan_direct(action),
+            no_local, &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kMovSourceUnsupported);
+        CHECK(error.insn_ea == fn + 4);
+    }
+    // Compare with a non-value source (Flags) is a defensive old error.
+    {
+        ActionNode cmp = make_compare(fn + 4, 32, make_value_imm(1, 32));
+        auto& payload = std::get<ComparePayload>(cmp.payload);
+        payload.rhs.kind = ValueKind::Flags;
+        payload.rhs.flags = kFlagZf;
+        payload.rhs.width_bits = 32;
+        ActionProgram action = single_block_program(fn, {cmp});
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), p7_plan_direct(action), base,
+            &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kOperandNotValueSource);
+    }
+    // Unsupported Jcc condition (P/Np are outside the old condition table).
+    {
+        ActionNode branch = base_node(ActionKind::Branch, fn + 4);
+        BranchPayload payload;
+        payload.cond = Cond::P;
+        payload.target = action::BlockId{0};
+        branch.payload = payload;
+        ActionProgram action = single_block_program(fn, {branch});
+        action.blocks[0].successors = {action::BlockId{0}};
+        ActionProgramValidation validation;
+        CHECK(action::validate_action_program(action, &validation));
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), p7_plan_direct(action), base,
+            &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kJccConditionUnsupported);
+    }
+    // Direct Nop/Opaque decisions are plan-contract violations: fail closed
+    // with the old generic emitter error, never silently drop.
+    {
+        ActionProgram action =
+            single_block_program(fn, {make_nop(fn + 4)});
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), p7_plan_direct(action), base,
+            &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kUnknownOp);
+    }
+    {
+        ActionProgram action = single_block_program(
+            fn, {make_opaque(fn + 4, OpaqueReason::NoExtractionRule,
+                             age::engine::codegen::Op::Nop)});
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), p7_plan_direct(action), base,
+            &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kUnknownOp);
+    }
+    // Unsupported decisions surface the stored P6 diagnostic (or the caller's
+    // generic wording when absent).
+    {
+        ActionProgram action =
+            single_block_program(fn, {make_return(fn + 4)});
+        ActionLoweringPlan plan = p7_plan_direct(action);
+        PassDiagnostic stored;
+        stored.code = "gen.form_unsupported";
+        stored.form = "function_structure";
+        stored.reason = "body push is not part of an adjacent direct-call "
+                        "argument cluster";
+        stored.function_ea = fn;
+        stored.insn_ea = fn + 4;
+        stored.pass = kPassP6HelperSelection;
+        plan.decisions[0].kind = LoweringKind::Unsupported;
+        plan.decisions[0].failure = stored;
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), plan, base, &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kUnsupportedDecision);
+        CHECK(error.diagnostic.has_value());
+        if (error.diagnostic.has_value()) {
+            CHECK(same_pass_diag(*error.diagnostic, stored));
+        }
+    }
+    {
+        ActionProgram action =
+            single_block_program(fn, {make_return(fn + 4)});
+        ActionLoweringPlan plan = p7_plan_direct(action);
+        plan.decisions[0].kind = LoweringKind::Unsupported;
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), plan, base, &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kUnsupportedDecision);
+        CHECK(!error.diagnostic.has_value());
+        CHECK(error.insn_ea == fn + 4);
+    }
+    // ExplicitDrop skips the only old-emitter no-op (Nop); dropping anything
+    // else fails closed (M-2).
+    {
+        ActionProgram action =
+            single_block_program(fn, {make_nop(fn + 4)});
+        ActionLoweringPlan plan = p7_plan_direct(action);
+        plan.decisions[0].kind = LoweringKind::ExplicitDrop;
+        age::engine::codegen::out::Function out;
+        LoweringError error;
+        CHECK(p7_lower(action, p7_flags(fn, action, 0, 0), plan, base, &out,
+                       &error));
+    }
+    {
+        ActionProgram action =
+            single_block_program(fn, {make_assign(fn + 4)});
+        ActionLoweringPlan plan = p7_plan_direct(action);
+        plan.decisions[0].kind = LoweringKind::ExplicitDrop;
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), plan, base, &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kInvalidPlan);
+    }
+    // Decision coverage: missing, duplicate, extra, out of order.
+    {
+        ActionProgram action = single_block_program(
+            fn, {make_assign(fn + 4), make_assign(fn + 8)});
+        const auto flags = p7_flags(fn, action, 0, 0);
+        {
+            ActionLoweringPlan plan = p7_plan_direct(action);
+            plan.decisions.pop_back();
+            bool ok = true;
+            const LoweringError error =
+                p7_run_lower_error(action, flags, plan, base, &ok);
+            CHECK(!ok);
+            CHECK(error.kind == LoweringErrorKind::kInvalidPlan);
+        }
+        {
+            ActionLoweringPlan plan = p7_plan_direct(action);
+            plan.decisions[1] = plan.decisions[0];
+            bool ok = true;
+            const LoweringError error =
+                p7_run_lower_error(action, flags, plan, base, &ok);
+            CHECK(!ok);
+            CHECK(error.kind == LoweringErrorKind::kInvalidPlan);
+        }
+        {
+            ActionLoweringPlan plan = p7_plan_direct(action);
+            plan.decisions.push_back(p7_direct_decision(NodeId{999}));
+            bool ok = true;
+            const LoweringError error =
+                p7_run_lower_error(action, flags, plan, base, &ok);
+            CHECK(!ok);
+            CHECK(error.kind == LoweringErrorKind::kInvalidPlan);
+        }
+        {
+            ActionLoweringPlan plan = p7_plan_direct(action);
+            std::swap(plan.decisions[0], plan.decisions[1]);
+            bool ok = true;
+            const LoweringError error =
+                p7_run_lower_error(action, flags, plan, base, &ok);
+            CHECK(!ok);
+            CHECK(error.kind == LoweringErrorKind::kInvalidPlan);
+        }
+    }
+    // Duplicate source EA and multi-source nodes fail the lowerer contract.
+    {
+        ActionProgram action = single_block_program(
+            fn, {make_assign(fn + 4), make_assign(fn + 4)});
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), p7_plan_direct(action), base,
+            &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kInvalidAction);
+    }
+    {
+        ActionNode node = make_assign(fn + 4);
+        node.sources.push_back(SourceRef{fn + 8, 1});
+        ActionProgram action = single_block_program(fn, {node});
+        ActionProgramValidation validation;
+        CHECK(action::validate_action_program(action, &validation));
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), p7_plan_direct(action), base,
+            &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kInvalidAction);
+    }
+    // Flags view failures.
+    {
+        ActionProgram action =
+            single_block_program(fn, {make_assign(fn + 4)});
+        ActionLoweringFlags flags = p7_flags(fn, action, 0, 0);
+        flags.live_after_by_ea.erase(fn + 4);
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, flags, p7_plan_direct(action), base, &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kMissingFlagsView);
+        CHECK(error.insn_ea == fn + 4);
+    }
+    {
+        ActionProgram action =
+            single_block_program(fn, {make_assign(fn + 4)});
+        ActionLoweringFlags flags = p7_flags(fn, action, 0, 0);
+        flags.function_ea = fn + 1;
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, flags, p7_plan_direct(action), base, &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kMissingFlagsView);
+    }
+    // Version gates.
+    {
+        ActionProgram action =
+            single_block_program(fn, {make_assign(fn + 4)});
+        const auto flags = p7_flags(fn, action, 0, 0);
+        {
+            ActionLoweringPlan plan = p7_plan_direct(action);
+            plan.terminal_set_version = age::engine::codegen::kM1aTerminalSetVersion;
+            bool ok = true;
+            const LoweringError error =
+                p7_run_lower_error(action, flags, plan, base, &ok);
+            CHECK(!ok);
+            CHECK(error.kind == LoweringErrorKind::kInvalidPlan);
+        }
+        {
+            ActionLoweringPlan plan = p7_plan_direct(action);
+            plan.helper_catalog_version = 2;
+            bool ok = true;
+            const LoweringError error =
+                p7_run_lower_error(action, flags, plan, base, &ok);
+            CHECK(!ok);
+            CHECK(error.kind == LoweringErrorKind::kInvalidPlan);
+        }
+        {
+            ActionLoweringPlan plan = p7_plan_direct(action);
+            plan.action_revision = action.revision + 1;
+            bool ok = true;
+            const LoweringError error =
+                p7_run_lower_error(action, flags, plan, base, &ok);
+            CHECK(!ok);
+            CHECK(error.kind == LoweringErrorKind::kInvalidPlan);
+        }
+    }
+    // M13: P7 uses decision.helper 1:1 and does not re-select by width.
+    {
+        ActionProgram action = single_block_program(
+            fn, {make_load(fn + 4, MemoryKind::General, 8)});
+        const auto flags = p7_flags(fn, action, 0, 0);
+        {
+            ActionLoweringPlan plan = p7_plan_direct(action);
+            plan.decisions[0].kind = LoweringKind::Helper;
+            plan.decisions[0].helper = HelperId::MemRd32;
+            age::engine::codegen::out::Function out;
+            LoweringError error;
+            CHECK(p7_lower(action, flags, plan, base, &out, &error));
+            age::engine::codegen::out::RenderedFunction rendered;
+            age::engine::codegen::out::WriterError writer_error;
+            CHECK(age::engine::codegen::out::write_function(out, &rendered,
+                                                            &writer_error));
+            CHECK(p7_contains(rendered.definition, "age::engine::mem::rd32("));
+            CHECK(!p7_contains(rendered.definition, "age::engine::mem::rd8("));
+        }
+        {
+            ActionLoweringPlan plan = p7_plan_direct(action);
+            bool ok = true;
+            const LoweringError error =
+                p7_run_lower_error(action, flags, plan, base, &ok);
+            CHECK(!ok);
+            CHECK(error.kind == LoweringErrorKind::kInvalidPlan);
+        }
+        {
+            ActionLoweringPlan plan = p7_plan_direct(action);
+            plan.decisions[0].kind = LoweringKind::Helper;
+            bool ok = true;
+            const LoweringError error =
+                p7_run_lower_error(action, flags, plan, base, &ok);
+            CHECK(!ok);
+            CHECK(error.kind == LoweringErrorKind::kInvalidPlan);
+        }
+    }
+    {
+        // A Helper decision on a direct local load is a plan contradiction.
+        ActionProgram action = single_block_program(
+            fn, {make_load(fn + 4, MemoryKind::StackLocal, 32)});
+        ActionLoweringPlan plan = p7_plan_direct(action);
+        plan.decisions[0].kind = LoweringKind::Helper;
+        plan.decisions[0].helper = HelperId::MemRd32;
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), plan, base, &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kInvalidPlan);
+    }
+}
+
+void test_p7_binding_builder() {
+    const guest_ea fn = 0x7ff04000u;
+    GuestAbi abi;
+    abi.arg_area_mode = ArgAreaMode::Direct;
+    abi.this_loc.kind = Location::Kind::Reg;
+    abi.this_loc.reg = Reg::ECX;
+    abi.this_loc.reg_width = 32;
+    auto add_reg = [&abi](Reg reg, bool is_this) {
+        GuestParam param;
+        param.index = static_cast<u16>(abi.params.size());
+        param.cls = age::engine::abi::AbiClass::I32;
+        param.size = 4;
+        param.is_this = is_this;
+        param.loc.kind = Location::Kind::Reg;
+        param.loc.reg = reg;
+        param.loc.reg_hi = Reg::NONE;
+        param.loc.reg_width = 32;
+        param.loc.size = 4;
+        abi.params.push_back(param);
+    };
+    auto add_stack = [&abi](u16 off) {
+        GuestParam param;
+        param.index = static_cast<u16>(abi.params.size());
+        param.cls = age::engine::abi::AbiClass::I32;
+        param.size = 4;
+        param.loc.kind = Location::Kind::Stack;
+        param.loc.reg = Reg::NONE;
+        param.loc.reg_hi = Reg::NONE;
+        param.loc.reg_width = 32;
+        param.loc.stack_off = off;
+        param.loc.size = 4;
+        abi.params.push_back(param);
+    };
+    add_reg(Reg::EAX, false);  // 0
+    add_reg(Reg::EAX, false);  // 1 duplicate register
+    add_stack(0);              // 2
+    add_stack(0);              // 3 duplicate stack slot
+    add_stack(2);              // 4 unaligned stack slot
+    add_reg(Reg::ECX, true);   // 5 this (Origin::This, not Base)
+    add_reg(Reg::EDX, false);  // 6
+    add_stack(4);              // 7
+    abi.params_count = static_cast<u16>(abi.params.size());
+    abi.ret.kind = age::engine::abi::RetKind::I32;
+    abi.ret.value_cls = age::engine::abi::AbiClass::I32;
+    abi.ret.regs = age::engine::abi::RegSet::of(Reg::EAX);
+    abi.ret.width_bits = 32;
+    abi.cleanup.owner = CleanupOwner::Caller;
+    abi.cleanup.ret_imm_bytes = 0;
+    abi.cleanup.unique_ret = true;
+    abi.cleanup.normal_ret_count = 1;
+
+    HostSignature host;
+    host.ret = HostValueType::U32;
+    auto add_host = [&host](HostValueType type, const char* name,
+                            HostParam::Origin origin, u16 guest_index) {
+        HostParam param;
+        param.type = type;
+        param.name = name;
+        param.origin = origin;
+        param.guest_param_index = guest_index;
+        host.params.push_back(param);
+    };
+    add_host(HostValueType::Ptr, "base", HostParam::Origin::Base, 0);
+    add_host(HostValueType::U32, "a", HostParam::Origin::Param, 0);
+    add_host(HostValueType::U32, "b", HostParam::Origin::Param, 1);
+    add_host(HostValueType::U32, "c", HostParam::Origin::Param, 2);
+    add_host(HostValueType::U32, "d", HostParam::Origin::Param, 3);
+    add_host(HostValueType::U32, "e", HostParam::Origin::Param, 4);
+    add_host(HostValueType::U32, "this_ptr", HostParam::Origin::This, 5);
+    add_host(HostValueType::U32, "f", HostParam::Origin::Param, 6);
+    add_host(HostValueType::U32, "g", HostParam::Origin::Param, 7);
+
+    FunctionLoweringBinding binding = p7_manual_binding(
+        abi, host, p7_symbol(fn), {0, 1, 2}, {}, {},
+        LoweringReturnShape::I32, 8);
+    CHECK(binding.host_signature.params.size() == 9);
+    CHECK(binding.abi_ret_imm_bytes == 8);
+    CHECK(binding.reg_params.size() == 4);
+    if (binding.reg_params.size() == 4) {
+        CHECK(binding.reg_params[0].guest_gpr ==
+              static_cast<u8>(Gpr32::Eax));
+        CHECK(binding.reg_params[0].host_param_index == 1);
+        CHECK(binding.reg_params[1].guest_gpr ==
+              static_cast<u8>(Gpr32::Eax));
+        CHECK(binding.reg_params[1].host_param_index == 2);
+        CHECK(binding.reg_params[2].guest_gpr ==
+              static_cast<u8>(Gpr32::Ecx));
+        CHECK(binding.reg_params[2].host_param_index == 6);
+        CHECK(binding.reg_params[3].guest_gpr ==
+              static_cast<u8>(Gpr32::Edx));
+        CHECK(binding.reg_params[3].host_param_index == 7);
+    }
+    CHECK(binding.stack_args.size() == 3);
+    if (binding.stack_args.size() == 3) {
+        CHECK(binding.stack_args[0].stack_disp == 8);
+        CHECK(binding.stack_args[0].host_param_index == 3);
+        CHECK(binding.stack_args[0].mapped);
+        CHECK(binding.stack_args[1].stack_disp == 8);
+        CHECK(binding.stack_args[1].host_param_index == 4);
+        CHECK(binding.stack_args[1].mapped);
+        CHECK(binding.stack_args[2].stack_disp == 12);
+        CHECK(binding.stack_args[2].host_param_index == 8);
+        CHECK(binding.stack_args[2].mapped);
+    }
+    // P7 uses the M12 first-match/This/Base/duplicate predicates in its output.
+    {
+        ActionProgram action = single_block_program(
+            fn, {make_load(fn + 4, MemoryKind::StackArg, 32)});
+        age::engine::codegen::out::Function out;
+        LoweringError error;
+        CHECK(p7_lower(action, p7_flags(fn, action, 0, 0),
+                       p7_plan_direct(action), binding, &out, &error));
+        age::engine::codegen::out::RenderedFunction rendered;
+        age::engine::codegen::out::WriterError writer_error;
+        CHECK(age::engine::codegen::out::write_function(out, &rendered,
+                                                        &writer_error));
+        CHECK(p7_contains(rendered.definition, "r_eax = a;"));
+        CHECK(p7_contains(rendered.definition, "r_ecx = this_ptr;"));
+        CHECK(p7_contains(rendered.definition, "r_edx = f;"));
+        CHECK(p7_contains(rendered.definition, "r_eax = c;"));
+    }
+    // The full builder derives H2 abi_ret_imm_bytes and return_shape from the
+    // GuestAbi (matching the old emitter's abi_->cleanup/ret switch).
+    {
+        GuestAbi h2_abi = abi;
+        h2_abi.cleanup.ret_imm_bytes = 8;
+        FunctionLoweringBindingConfig config;
+        config.symbol = p7_symbol(fn);
+        config.function_name = "lift_fn_1_7ff04000";
+        config.local_registers = {0, 1, 2};
+        FunctionLoweringBinding built;
+        std::string error;
+        CHECK(build_function_lowering_binding(h2_abi, host, config, &built,
+                                              &error));
+        CHECK(built.abi_ret_imm_bytes == 8);
+        CHECK(built.return_shape == LoweringReturnShape::I32);
+        CHECK(built.symbol == config.symbol);
+        CHECK(built.function_name == config.function_name);
+        GuestAbi i64_abi = abi;
+        i64_abi.ret.kind = age::engine::abi::RetKind::I64;
+        FunctionLoweringBinding built_i64;
+        CHECK(build_function_lowering_binding(i64_abi, host, config,
+                                              &built_i64, &error));
+        CHECK(built_i64.return_shape == LoweringReturnShape::I64);
+        GuestAbi void_abi = abi;
+        void_abi.ret.kind = age::engine::abi::RetKind::Void;
+        FunctionLoweringBinding built_void;
+        CHECK(build_function_lowering_binding(void_abi, host, config,
+                                              &built_void, &error));
+        CHECK(built_void.return_shape == LoweringReturnShape::Unsupported);
+    }
+    // Missing host signature position is recorded as mapped=false and P7 fails
+    // with the old internal emitter error.
+    {
+        GuestAbi stack_abi = p7_make_abi({0});
+        HostSignature base_only;
+        base_only.ret = HostValueType::U32;
+        HostParam base_param;
+        base_param.type = HostValueType::Ptr;
+        base_param.name = "base";
+        base_param.origin = HostParam::Origin::Base;
+        base_param.guest_param_index = 0;
+        base_only.params.push_back(base_param);
+        FunctionLoweringBinding missing = p7_manual_binding(
+            stack_abi, base_only, p7_symbol(fn), {0}, {}, {},
+            LoweringReturnShape::I32, 0);
+        CHECK(missing.stack_args.size() == 1);
+        if (missing.stack_args.size() == 1) {
+            CHECK(!missing.stack_args[0].mapped);
+        }
+        ActionProgram action = single_block_program(
+            fn, {make_load(fn + 4, MemoryKind::StackArg, 32)});
+        bool ok = true;
+        const LoweringError error = p7_run_lower_error(
+            action, p7_flags(fn, action, 0, 0), p7_plan_direct(action),
+            missing, &ok);
+        CHECK(!ok);
+        CHECK(error.kind == LoweringErrorKind::kInternalWriterFailure);
+        CHECK(error.insn_ea == 0u);
+    }
+}
+
+void test_p7_error_mapping_complete() {
+    struct Expect {
+        LoweringErrorKind kind;
+        const char* code;
+        const char* form;
+        std::string reason;
+    };
+    const std::string generic =
+        "instruction form is outside the generation emission table";
+    const std::string at_ea =
+        "CallDirect at " + age::engine::codegen::detail::format_ea(0x1234) +
+        " has no valid CallEmitPlan (missing plan or not a fully qualified "
+        "lift_fn symbol)";
+    const std::vector<Expect> table = {
+        {LoweringErrorKind::kNone, "gen.form_unsupported", "function_emit",
+         generic},
+        {LoweringErrorKind::kStructuralUnsupported, "gen.form_unsupported",
+         "function_structure",
+         "structural form is outside the generation emission table"},
+        {LoweringErrorKind::kRoleUnsupported, "gen.form_unsupported",
+         "function_role",
+         "instruction role is outside the generation emission table"},
+        {LoweringErrorKind::kRetImmMismatch, "gen.layout_mismatch",
+         "function_ret_imm",
+         "ret immediate does not match ABI cleanup.ret_imm_bytes"},
+        {LoweringErrorKind::kReturnKindUnsupported, "gen.form_unsupported",
+         "function_emit", generic},
+        {LoweringErrorKind::kCalleeSavedSaveUnsupported,
+         "gen.form_unsupported", "function_save",
+         "callee-saved save/restore has no configured slot"},
+        {LoweringErrorKind::kCalleeSavedRestoreUnsupported,
+         "gen.form_unsupported", "function_save",
+         "callee-saved save/restore has no configured slot"},
+        {LoweringErrorKind::kMovSourceUnsupported, "gen.form_unsupported",
+         "function_emit", generic},
+        {LoweringErrorKind::kStackArgUnmapped, "gen.layout_mismatch",
+         "function_stack_arg",
+         "stack-argument read does not map to a declared caller ABI "
+         "parameter"},
+        {LoweringErrorKind::kOperandNotValueSource, "gen.form_unsupported",
+         "function_emit", generic},
+        {LoweringErrorKind::kJccConditionUnsupported, "gen.form_unsupported",
+         "function_emit", generic},
+        // L-1: F1 never accepts Movzx and M1a has no ActionKind; P7 never
+        // produces kMovzxShape, but the complete old mapping stays covered.
+        {LoweringErrorKind::kMovzxShape, "gen.form_unsupported",
+         "function_emit", generic},
+        {LoweringErrorKind::kUnknownOp, "gen.form_unsupported",
+         "function_emit", generic},
+        {LoweringErrorKind::kCallPlanMissing, "gen.layout_mismatch",
+         "function_call_plan", at_ea},
+        {LoweringErrorKind::kCallArgUnsupported, "gen.form_unsupported",
+         "function_call_arg",
+         "CallDirect argument register is not available to the emitter"},
+        {LoweringErrorKind::kCallReturnRegisterMissing, "gen.abi_missing",
+         "function_return_register",
+         "CallDirect requires r_eax in local_registers"},
+        {LoweringErrorKind::kInternalWriterFailure, "gen.form_unsupported",
+         "function_emit", generic},
+    };
+    for (const Expect& expect : table) {
+        LoweringError error;
+        error.kind = expect.kind;
+        error.insn_ea = 0x1234;
+        error.mnemonic = std::string("mov");
+        const PassDiagnostic diagnostic = lowering_error_to_pass_diagnostic(
+            error, 0x70009000u, kPassP7CppLowering);
+        CHECK(diagnostic.code == expect.code);
+        CHECK(diagnostic.form == expect.form);
+        CHECK(diagnostic.reason == expect.reason);
+        CHECK(diagnostic.function_ea ==
+              std::optional<guest_ea>(0x70009000u));
+        CHECK(diagnostic.insn_ea == std::optional<guest_ea>(0x1234));
+        CHECK(diagnostic.mnemonic == std::optional<std::string>("mov"));
+        CHECK(diagnostic.pass ==
+              std::optional<std::string>(kPassP7CppLowering));
+    }
+}
+
+// Test-only publish/declare/transform passes for the P7 gate harness.
+class P7PublishFlagsPass final : public Pass {
+public:
+    explicit P7PublishFlagsPass(ActionLoweringFlags view)
+        : view_(std::move(view)) {}
+    PassManifest manifest() const override {
+        PassManifest manifest;
+        manifest.id = "T.P7.PublishFlags";
+        manifest.scope = age::engine::codegen::Scope::Function;
+        manifest.kind = PassKind::Validate;
+        manifest.iteration = age::engine::codegen::IterationSpec{
+            age::engine::codegen::IterationKind::Once, 0};
+        manifest.barrier = BarrierId::None;
+        manifest.coverage.barrier = BarrierId::None;
+        manifest.reads_ir = {IrKind::Action};
+        manifest.produces_analysis = {AnalysisId::ActionLoweringFlags};
+        manifest.owner = Owner::Module03;
+        return manifest;
+    }
+    PassResult run(const PassView& view) override {
+        PassResult result;
+        const ActionProgram* action = view.action();
+        age::engine::codegen::CacheStamp stamp;
+        std::string error;
+        if (action == nullptr ||
+            !age::engine::codegen::make_cache_stamp(
+                view.versions(),
+                {InputKind::Machine, InputKind::Policy}, &stamp, &error)) {
+            result.ok = false;
+            PassDiagnostic diagnostic;
+            diagnostic.code = "t.publish_flags";
+            diagnostic.form = "test";
+            diagnostic.reason =
+                action == nullptr ? "missing action" : error;
+            diagnostic.pass = "T.P7.PublishFlags";
+            result.diagnostics.push_back(std::move(diagnostic));
+            return result;
+        }
+        age::engine::codegen::AnalysisSubmission submission;
+        submission.id = AnalysisIdentity{
+            AnalysisId::ActionLoweringFlags,
+            UnitId{UnitKind::Function, 0, action->function_ea}};
+        submission.stamp = std::move(stamp);
+        submission.value =
+            std::make_shared<const ActionLoweringFlags>(view_);
+        result.ok = true;
+        result.published_analyses.push_back(std::move(submission));
+        return result;
+    }
+
+private:
+    ActionLoweringFlags view_;
+};
+
+class P7PublishPlanPass final : public Pass {
+public:
+    explicit P7PublishPlanPass(ActionLoweringPlan plan)
+        : plan_(std::move(plan)) {}
+    PassManifest manifest() const override {
+        PassManifest manifest;
+        manifest.id = "T.P7.PublishPlan";
+        manifest.scope = age::engine::codegen::Scope::Function;
+        manifest.kind = PassKind::Validate;
+        manifest.iteration = age::engine::codegen::IterationSpec{
+            age::engine::codegen::IterationKind::Once, 0};
+        manifest.barrier = BarrierId::None;
+        manifest.coverage.barrier = BarrierId::None;
+        manifest.reads_ir = {IrKind::Action};
+        manifest.produces_analysis = {AnalysisId::ActionLoweringPlan};
+        manifest.owner = Owner::Module03;
+        return manifest;
+    }
+    PassResult run(const PassView& view) override {
+        PassResult result;
+        const ActionProgram* action = view.action();
+        age::engine::codegen::CacheStamp stamp;
+        std::string error;
+        if (action == nullptr ||
+            !age::engine::codegen::make_cache_stamp(
+                view.versions(),
+                {InputKind::Action, InputKind::Machine,
+                 InputKind::HelperCatalog, InputKind::Policy},
+                &stamp, &error)) {
+            result.ok = false;
+            PassDiagnostic diagnostic;
+            diagnostic.code = "t.publish_plan";
+            diagnostic.form = "test";
+            diagnostic.reason =
+                action == nullptr ? "missing action" : error;
+            diagnostic.pass = "T.P7.PublishPlan";
+            result.diagnostics.push_back(std::move(diagnostic));
+            return result;
+        }
+        age::engine::codegen::AnalysisSubmission submission;
+        submission.id = AnalysisIdentity{
+            AnalysisId::ActionLoweringPlan,
+            UnitId{UnitKind::Function, 0, action->function_ea}};
+        submission.stamp = std::move(stamp);
+        submission.value = std::make_shared<const ActionLoweringPlan>(plan_);
+        result.ok = true;
+        result.published_analyses.push_back(std::move(submission));
+        return result;
+    }
+
+private:
+    ActionLoweringPlan plan_;
+};
+
+class P7DeclareOnlyPass final : public Pass {
+public:
+    explicit P7DeclareOnlyPass(AnalysisId id) : id_(id) {}
+    PassManifest manifest() const override {
+        PassManifest manifest;
+        manifest.id = "T.P7.DeclareOnly";
+        manifest.scope = age::engine::codegen::Scope::Function;
+        manifest.kind = PassKind::Validate;
+        manifest.iteration = age::engine::codegen::IterationSpec{
+            age::engine::codegen::IterationKind::Once, 0};
+        manifest.barrier = BarrierId::None;
+        manifest.coverage.barrier = BarrierId::None;
+        manifest.produces_analysis = {id_};
+        manifest.owner = Owner::Module03;
+        return manifest;
+    }
+    PassResult run(const PassView&) override {
+        PassResult result;
+        result.ok = true;
+        return result;
+    }
+
+private:
+    AnalysisId id_;
+};
+
+class P7ActionRevisionPass final : public Pass {
+public:
+    PassManifest manifest() const override {
+        PassManifest manifest;
+        manifest.id = "T.P7.ActionRevision";
+        manifest.scope = age::engine::codegen::Scope::Function;
+        manifest.kind = PassKind::Transform;
+        manifest.iteration = age::engine::codegen::IterationSpec{
+            age::engine::codegen::IterationKind::Once, 0};
+        manifest.barrier = BarrierId::None;
+        manifest.coverage.barrier = BarrierId::None;
+        manifest.reads_ir = {IrKind::Action};
+        manifest.writes_ir = {IrKind::Action};
+        manifest.owner = Owner::Module03;
+        return manifest;
+    }
+    PassResult run(const PassView& view) override {
+        PassResult result;
+        const ActionProgram* action = view.action();
+        if (action == nullptr) {
+            result.ok = false;
+            PassDiagnostic diagnostic;
+            diagnostic.code = "t.action_revision";
+            diagnostic.form = "test";
+            diagnostic.reason = "missing action";
+            diagnostic.pass = "T.P7.ActionRevision";
+            result.diagnostics.push_back(std::move(diagnostic));
+            return result;
+        }
+        result.ok = true;
+        result.changed = true;
+        result.next_action = *action;
+        return result;
+    }
+};
+
+void test_p7_pass_gates() {
+    const guest_ea fn = 0x7ff05000u;
+    FunctionAnalysis machine;
+    if (!analyze_bytes(kSimple, fn, &machine)) {
+        return;
+    }
+    const GuestAbi abi = p7_make_abi({});
+    HostSignature host;
+    if (!p7_lower_host(abi, &host)) {
+        return;
+    }
+    const std::string symbol = p7_symbol(fn);
+    const FunctionLoweringBinding binding =
+        p7_binding_from_analysis(abi, host, machine, symbol);
+
+    ActionProgram action = single_block_program(
+        fn, {make_assign(fn + 3), make_return(fn + 6)});
+    action.revision = 1;
+    ActionProgramValidation validation;
+    CHECK(action::validate_action_program(action, &validation));
+    const ActionLoweringFlags base_flags = p7_flags(fn, action, 0, 0);
+    const ActionLoweringPlan base_plan = p7_plan_direct(action);
+
+    const auto run_pipeline =
+        [&](std::vector<std::unique_ptr<Pass>> passes,
+            std::shared_ptr<const PolicySnapshot> policy = nullptr) {
+            PipelineInputs inputs = base_inputs(machine, nullptr,
+                                                m1b_terminal());
+            if (policy != nullptr) {
+                inputs.policy = std::move(policy);
+            }
+            inputs.binding =
+                std::make_shared<const FunctionLoweringBinding>(binding);
+            PassManager manager(std::move(inputs));
+            for (std::unique_ptr<Pass>& pass : passes) {
+                manager.add_pass(std::move(pass));
+            }
+            return manager.run();
+        };
+    const auto p7_success_passes = [&]() {
+        std::vector<std::unique_ptr<Pass>> passes;
+        passes.push_back(std::make_unique<CommitActionPass>(action));
+        passes.push_back(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        passes.push_back(std::make_unique<P7PublishPlanPass>(base_plan));
+        passes.push_back(std::make_unique<P7CppLoweringPass>());
+        return passes;
+    };
+
+    // Success: P7 is the terminal Lower pass and sets the manager output; the
+    // read audit records only the two declared analyses.
+    {
+        PassManagerResult run = run_pipeline(p7_success_passes());
+        CHECK(run.ok);
+        CHECK(run.revision == 1);
+        CHECK(run.output != nullptr);
+        if (run.output != nullptr) {
+            age::engine::codegen::out::RenderedFunction rendered;
+            age::engine::codegen::out::WriterError writer_error;
+            CHECK(age::engine::codegen::out::write_function(*run.output,
+                                                            &rendered,
+                                                            &writer_error));
+            CHECK(p7_contains(rendered.definition, "r_eax = r_ecx;"));
+            CHECK(p7_contains(rendered.definition, "return r_eax;"));
+        }
+        const PassExecution* p7_exec = execution(run, kPassP7CppLowering);
+        CHECK(p7_exec != nullptr);
+        if (p7_exec != nullptr) {
+            CHECK(p7_exec->committed);
+            CHECK((p7_exec->report.analysis_reads ==
+                   std::vector<AnalysisId>{AnalysisId::ActionLoweringPlan,
+                                           AnalysisId::ActionLoweringFlags}));
+        }
+    }
+    // Failure leaves output null and the P7 execution uncommitted.
+    {
+        ActionLoweringPlan plan = base_plan;
+        plan.action_revision = 99;
+        std::vector<std::unique_ptr<Pass>> passes;
+        passes.push_back(std::make_unique<CommitActionPass>(action));
+        passes.push_back(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        passes.push_back(std::make_unique<P7PublishPlanPass>(plan));
+        passes.push_back(std::make_unique<P7CppLoweringPass>());
+        PassManagerResult run = run_pipeline(std::move(passes));
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(contains_diag(run.diagnostics, "lower.plan_action_revision"));
+        const PassExecution* p7_exec = execution(run, kPassP7CppLowering);
+        CHECK(p7_exec != nullptr);
+        if (p7_exec != nullptr) {
+            CHECK(!p7_exec->committed);
+        }
+    }
+    // Lower pass must be unique and last (P-5 manager preflight).
+    {
+        std::vector<std::unique_ptr<Pass>> passes;
+        passes.push_back(std::make_unique<CommitActionPass>(action));
+        passes.push_back(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        passes.push_back(std::make_unique<P7PublishPlanPass>(base_plan));
+        passes.push_back(std::make_unique<P7CppLoweringPass>());
+        passes.push_back(std::make_unique<P7ActionRevisionPass>());
+        PassManagerResult run = run_pipeline(std::move(passes));
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(contains_diag(run.diagnostics, "pipeline.lower_not_last"));
+    }
+    {
+        std::vector<std::unique_ptr<Pass>> passes;
+        passes.push_back(std::make_unique<CommitActionPass>(action));
+        passes.push_back(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        passes.push_back(std::make_unique<P7PublishPlanPass>(base_plan));
+        passes.push_back(std::make_unique<P7CppLoweringPass>());
+        passes.push_back(std::make_unique<P7CppLoweringPass>());
+        PassManagerResult run = run_pipeline(std::move(passes));
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(contains_diag(run.diagnostics, "pipeline.lower_multiple"));
+    }
+    // Flags view gates.
+    {
+        ActionLoweringFlags flags = base_flags;
+        flags.function_ea = fn + 1;
+        std::vector<std::unique_ptr<Pass>> passes;
+        passes.push_back(std::make_unique<CommitActionPass>(action));
+        passes.push_back(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        passes.push_back(std::make_unique<P7PublishPlanPass>(base_plan));
+        passes.push_back(std::make_unique<P7PublishFlagsPass>(flags));
+        passes.push_back(std::make_unique<P7CppLoweringPass>());
+        PassManagerResult run = run_pipeline(std::move(passes));
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(contains_diag(run.diagnostics,
+                            "lower.flags_function_mismatch"));
+    }
+    {
+        ActionLoweringFlags flags = base_flags;
+        flags.tracked = age::engine::codegen::kFlagCf;
+        std::vector<std::unique_ptr<Pass>> passes;
+        passes.push_back(std::make_unique<CommitActionPass>(action));
+        passes.push_back(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        passes.push_back(std::make_unique<P7PublishPlanPass>(base_plan));
+        passes.push_back(std::make_unique<P7PublishFlagsPass>(flags));
+        passes.push_back(std::make_unique<P7CppLoweringPass>());
+        PassManagerResult run = run_pipeline(std::move(passes));
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(contains_diag(run.diagnostics, "lower.flags_policy_mismatch"));
+    }
+    {
+        ActionLoweringFlags flags = base_flags;
+        flags.live_after_by_ea.erase(fn + 3);
+        std::vector<std::unique_ptr<Pass>> passes;
+        passes.push_back(std::make_unique<CommitActionPass>(action));
+        passes.push_back(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        passes.push_back(std::make_unique<P7PublishPlanPass>(base_plan));
+        passes.push_back(std::make_unique<P7PublishFlagsPass>(flags));
+        passes.push_back(std::make_unique<P7CppLoweringPass>());
+        PassManagerResult run = run_pipeline(std::move(passes));
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(contains_diag(run.diagnostics, "lower.flags_node_missing"));
+    }
+    {
+        auto policy = std::make_shared<PolicySnapshot>(PolicySnapshot{});
+        policy->tracked_flags = age::engine::codegen::kFlagCf;
+        std::vector<std::unique_ptr<Pass>> passes;
+        passes.push_back(std::make_unique<CommitActionPass>(action));
+        passes.push_back(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        passes.push_back(std::make_unique<P7PublishPlanPass>(base_plan));
+        passes.push_back(std::make_unique<P7CppLoweringPass>());
+        PassManagerResult run = run_pipeline(std::move(passes), policy);
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(contains_diag(run.diagnostics, "lower.flags_policy_mismatch"));
+    }
+    {
+        std::vector<std::unique_ptr<Pass>> passes;
+        passes.push_back(std::make_unique<CommitActionPass>(action));
+        passes.push_back(std::make_unique<P7DeclareOnlyPass>(
+            AnalysisId::ActionLoweringFlags));
+        passes.push_back(std::make_unique<P7PublishPlanPass>(base_plan));
+        passes.push_back(std::make_unique<P7CppLoweringPass>());
+        PassManagerResult run = run_pipeline(std::move(passes));
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(contains_diag(run.diagnostics, "lower.flags_missing"));
+    }
+    // H1: plan support_failure is returned before flags/lowering (even when
+    // the flags analysis was never published and the decisions are missing).
+    {
+        ActionLoweringPlan plan = base_plan;
+        PassDiagnostic stored;
+        stored.code = "gen.form_unsupported";
+        stored.form = "function_structure";
+        stored.reason = "body push is not part of an adjacent direct-call "
+                        "argument cluster";
+        stored.function_ea = fn;
+        stored.insn_ea = fn + 3;
+        stored.mnemonic = std::string("push");
+        stored.pass = kPassP6HelperSelection;
+        plan.support_failure = stored;
+        plan.decisions.clear();
+        std::vector<std::unique_ptr<Pass>> passes;
+        passes.push_back(std::make_unique<CommitActionPass>(action));
+        passes.push_back(std::make_unique<P7DeclareOnlyPass>(
+            AnalysisId::ActionLoweringFlags));
+        passes.push_back(std::make_unique<P7PublishPlanPass>(plan));
+        passes.push_back(std::make_unique<P7CppLoweringPass>());
+        PassManagerResult run = run_pipeline(std::move(passes));
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(run.diagnostics.size() == 1);
+        if (run.diagnostics.size() == 1) {
+            CHECK(same_pass_diag(run.diagnostics.front(), stored));
+        }
+    }
+    // Terminal/helper catalog version gates.
+    {
+        ActionLoweringPlan plan = base_plan;
+        plan.terminal_set_version =
+            age::engine::codegen::kM1aTerminalSetVersion;
+        std::vector<std::unique_ptr<Pass>> passes;
+        passes.push_back(std::make_unique<CommitActionPass>(action));
+        passes.push_back(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        passes.push_back(std::make_unique<P7PublishPlanPass>(plan));
+        passes.push_back(std::make_unique<P7CppLoweringPass>());
+        PassManagerResult run = run_pipeline(std::move(passes));
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(contains_diag(run.diagnostics, "lower.terminal_set_version"));
+    }
+    {
+        ActionLoweringPlan plan = base_plan;
+        plan.helper_catalog_version = 2;
+        std::vector<std::unique_ptr<Pass>> passes;
+        passes.push_back(std::make_unique<CommitActionPass>(action));
+        passes.push_back(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        passes.push_back(std::make_unique<P7PublishPlanPass>(plan));
+        passes.push_back(std::make_unique<P7CppLoweringPass>());
+        PassManagerResult run = run_pipeline(std::move(passes));
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(contains_diag(run.diagnostics, "lower.helper_catalog_version"));
+    }
+    // Decision coverage (missing/duplicate/extra/order) and drop legality.
+    {
+        struct Mutation {
+            const char* label;
+            const char* code;
+            void (*apply)(ActionLoweringPlan&);
+        };
+        const std::vector<Mutation> mutations = {
+            {"missing", "lower.plan_decision_missing",
+             [](ActionLoweringPlan& plan) { plan.decisions.pop_back(); }},
+            {"duplicate", "lower.plan_decision_duplicate",
+             [](ActionLoweringPlan& plan) {
+                 plan.decisions[1] = plan.decisions[0];
+             }},
+            {"extra", "lower.plan_decision_extra",
+             [](ActionLoweringPlan& plan) {
+                 plan.decisions.push_back(p7_direct_decision(NodeId{999}));
+             }},
+            {"order", "lower.plan_decision_order",
+             [](ActionLoweringPlan& plan) {
+                 std::swap(plan.decisions[0], plan.decisions[1]);
+             }},
+            {"drop", "lower.plan_drop_illegal",
+             [](ActionLoweringPlan& plan) {
+                 plan.decisions[0].kind = LoweringKind::ExplicitDrop;
+             }},
+            {"helper", "lower.plan_helper_invalid",
+             [](ActionLoweringPlan& plan) {
+                 plan.decisions[0].helper = HelperId::MemRd32;
+             }},
+            {"helper_missing", "lower.plan_helper_missing",
+             [](ActionLoweringPlan& plan) {
+                 plan.decisions[0].kind = LoweringKind::Helper;
+             }},
+        };
+        for (const Mutation& mutation : mutations) {
+            ActionLoweringPlan plan = base_plan;
+            mutation.apply(plan);
+            std::vector<std::unique_ptr<Pass>> passes;
+            passes.push_back(std::make_unique<CommitActionPass>(action));
+            passes.push_back(std::make_unique<
+                             age::engine::codegen::A1ActionAnalysesPass>());
+            passes.push_back(std::make_unique<P7PublishPlanPass>(plan));
+            passes.push_back(std::make_unique<P7CppLoweringPass>());
+            PassManagerResult run = run_pipeline(std::move(passes));
+            CHECK(!run.ok);
+            CHECK(run.output == nullptr);
+            if (!contains_diag(run.diagnostics, mutation.code)) {
+                std::fprintf(stderr, "p7 gate %s: expected %s\n",
+                             mutation.label, mutation.code);
+                for (const PassDiagnostic& diagnostic : run.diagnostics) {
+                    std::fprintf(stderr, "  diag %s: %s\n",
+                                 diagnostic.code.c_str(),
+                                 diagnostic.reason.c_str());
+                }
+                ++g_failures;
+            }
+            ++g_checks;
+        }
+    }
+    // Plan node legality: a Direct decision on an old-emitter Nop is rejected
+    // by the terminal-set gate before lowering.
+    {
+        ActionProgram nop_action = single_block_program(
+            fn, {make_nop(fn), make_return(fn + 6)});
+        nop_action.revision = 1;
+        ActionProgramValidation nop_validation;
+        CHECK(action::validate_action_program(nop_action, &nop_validation));
+        ActionLoweringPlan nop_plan = p7_plan_direct(nop_action);
+        std::vector<std::unique_ptr<Pass>> passes;
+        passes.push_back(std::make_unique<CommitActionPass>(nop_action));
+        passes.push_back(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        passes.push_back(std::make_unique<P7PublishPlanPass>(nop_plan));
+        passes.push_back(std::make_unique<P7CppLoweringPass>());
+        PassManagerResult run = run_pipeline(std::move(passes));
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(contains_diag(run.diagnostics, "lower.plan_node_illegal"));
+    }
+    // P7 expected plan stamp uses the current Action revision: an Action
+    // revision change after the plan was published makes the plan miss.
+    {
+        std::vector<std::unique_ptr<Pass>> passes;
+        passes.push_back(std::make_unique<CommitActionPass>(action));
+        passes.push_back(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        passes.push_back(std::make_unique<P7PublishPlanPass>(base_plan));
+        passes.push_back(std::make_unique<P7ActionRevisionPass>());
+        passes.push_back(std::make_unique<P7CppLoweringPass>());
+        PassManagerResult run = run_pipeline(std::move(passes));
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(contains_diag(run.diagnostics, "lower.plan_missing"));
+    }
+}
+
+void test_p7_real_pipeline_failures() {
+    // (1) Unclaimed body push support failure preempts the return ret-imm
+    // mismatch (old support gate runs before the emitter).
+    {
+        const guest_ea fn = 0x7ff06000u;
+        const Bytes code = {0x55, 0x8B, 0xEC, 0x50,
+                            0x5D, 0xC2, 0x04, 0x00};
+        FunctionAnalysis machine;
+        if (!analyze_bytes(code, fn, &machine)) {
+            return;
+        }
+        const GuestAbi abi = p7_make_abi({});
+        HostSignature host;
+        if (!p7_lower_host(abi, &host)) {
+            return;
+        }
+        const FunctionLoweringBinding binding = p7_binding_from_analysis(
+            abi, host, machine, p7_symbol(fn));
+        PipelineInputs inputs = base_inputs(
+            machine,
+            plans_for(fn, std::make_shared<const PlanBundle>(PlanBundle{})),
+            m1b_terminal());
+        inputs.binding =
+            std::make_shared<const FunctionLoweringBinding>(binding);
+        PassManager manager(std::move(inputs));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P4CallResolutionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P3PlanBindingPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P6HelperSelectionPass>());
+        manager.add_pass(std::make_unique<P7CppLoweringPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        const PassExecution* p6 = execution(run, kPassP6HelperSelection);
+        CHECK(p6 != nullptr);
+        if (p6 != nullptr) {
+            CHECK(p6->committed);
+        }
+        const PassExecution* p7 = execution(run, kPassP7CppLowering);
+        CHECK(p7 != nullptr);
+        if (p7 != nullptr) {
+            CHECK(!p7->committed);
+        }
+        CHECK(!manager.ledger()
+                   .entries(BarrierId::B5_ActionToOutput)
+                   .empty());
+        CHECK(run.diagnostics.size() == 1);
+        if (run.diagnostics.size() == 1) {
+            const PassDiagnostic& diagnostic = run.diagnostics.front();
+            CHECK(diagnostic.code == "gen.form_unsupported");
+            CHECK(diagnostic.form == "function_structure");
+            CHECK(p7_contains(diagnostic.reason, "body push"));
+            CHECK(diagnostic.insn_ea == std::optional<guest_ea>(fn + 3));
+            CHECK(diagnostic.mnemonic ==
+                  std::optional<std::string>("push"));
+            CHECK(diagnostic.pass ==
+                  std::optional<std::string>(kPassP6HelperSelection));
+        }
+    }
+    // (2) A return ret-imm mismatch reaches P7 (no support failure) and maps
+    // to the old diagnostic fields; generate_function fills the mnemonic from
+    // analysis.insns by insn_ea (P7 never reads Machine content).
+    {
+        const guest_ea fn = 0x7ff07000u;
+        const Bytes code = {0x55, 0x8B, 0xEC, 0x5D, 0xC2, 0x04, 0x00};
+        FunctionAnalysis machine;
+        if (!analyze_bytes(code, fn, &machine)) {
+            return;
+        }
+        const GuestAbi abi = p7_make_abi({});
+        HostSignature host;
+        if (!p7_lower_host(abi, &host)) {
+            return;
+        }
+        const FunctionLoweringBinding binding = p7_binding_from_analysis(
+            abi, host, machine, p7_symbol(fn));
+        const age::engine::codegen::CfgEmitterConfig config =
+            p7_cfg_config(binding, {});
+        const age::engine::codegen::CfgFlagsPlan old_flags =
+            age::engine::codegen::analyze_cfg_flags(machine.cfg);
+        age::engine::codegen::CfgEmitter old_emitter(
+            abi, host, machine.cfg, old_flags, config);
+        age::engine::codegen::LeafCodegenResult old_result;
+        age::engine::codegen::CfgEmitError old_error;
+        CHECK(!old_emitter.emit(&old_result, &old_error));
+        CHECK(old_error.kind ==
+              age::engine::codegen::CfgEmitErrorKind::kRetImmMismatch);
+
+        PipelineInputs inputs = base_inputs(
+            machine,
+            plans_for(fn, std::make_shared<const PlanBundle>(PlanBundle{})),
+            m1b_terminal());
+        inputs.binding =
+            std::make_shared<const FunctionLoweringBinding>(binding);
+        PassManager manager(std::move(inputs));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P4CallResolutionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P3PlanBindingPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P6HelperSelectionPass>());
+        manager.add_pass(std::make_unique<P7CppLoweringPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(run.diagnostics.size() == 1);
+        if (run.diagnostics.size() == 1) {
+            PassDiagnostic filled = run.diagnostics.front();
+            if (!filled.mnemonic.has_value() && filled.insn_ea.has_value()) {
+                for (const auto& validated : machine.insns) {
+                    if (validated.insn.ea == *filled.insn_ea &&
+                        !validated.insn.mnemonic.empty()) {
+                        filled.mnemonic = validated.insn.mnemonic;
+                        break;
+                    }
+                }
+            }
+            LoweringError expected_error;
+            expected_error.kind = LoweringErrorKind::kRetImmMismatch;
+            expected_error.insn_ea = old_error.insn_ea;
+            expected_error.mnemonic = old_error.mnemonic;
+            const PassDiagnostic expected =
+                lowering_error_to_pass_diagnostic(
+                    expected_error, fn, kPassP7CppLowering);
+            CHECK(same_pass_diag(filled, expected));
+            CHECK(filled.code == "gen.layout_mismatch");
+            CHECK(filled.form == "function_ret_imm");
+            CHECK(filled.insn_ea ==
+                  std::optional<guest_ea>(old_error.insn_ea));
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1831,6 +3980,16 @@ int main() {
     test_action_lowering_plan_stamp_and_dependencies();
     test_helper_capability_missing();
     test_support_failure_missing_node_fails_closed();
+    test_p7_manifest();
+    test_p7_synthetic_emitter_comparison();
+    test_p7_direct_lowerer_basic();
+    test_p7_direct_sparse_branch_jump();
+    test_p7_direct_abicall();
+    test_p7_direct_lowerer_failures();
+    test_p7_binding_builder();
+    test_p7_error_mapping_complete();
+    test_p7_pass_gates();
+    test_p7_real_pipeline_failures();
     if (g_failures != 0) {
         std::fprintf(stderr, "m1b_lowering_probe: %d/%d checks failed\n",
                      g_failures, g_checks);
