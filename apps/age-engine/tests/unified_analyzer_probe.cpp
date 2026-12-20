@@ -2595,6 +2595,133 @@ void test_leave_epilogue_standard_frame() {
     }
 }
 
+// Function-entry MSVC hotpatch nop (`mov edi,edi`, 2 bytes, no prefixes)
+// before the standard EBP prologue: the prefix carries no EDI effects and only
+// the exact entry form is recognized (no other self-move, register, width,
+// prefix, repeated prefix instruction, EH/frameless frame, or body self-move).
+void test_hotpatch_entry_standard_frame() {
+    // Positive: mov edi,edi; push ebp; mov ebp,esp; mov eax,[ebp+8]; leave; ret.
+    {
+        constexpr guest_ea kEa = 0x700AD000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08,
+                             0xC9, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const ValidatedInsn* prefix = find_insn(analysis, kEa);
+        CHECK(prefix != nullptr);
+        if (prefix != nullptr) {
+            CHECK(prefix->insn.op == Op::Mov);
+            CHECK(prefix->insn.length == 2);
+            CHECK(prefix->role == age::engine::codegen::InsnRole::Direct);
+            CHECK(prefix->structure == StructuralKind::None);
+            CHECK(prefix->regs.empty());
+            CHECK(prefix->is_hotpatch_nop);
+            CHECK(!prefix->is_lea_esp_noop);
+            CHECK(!prefix->is_push);
+            CHECK(!prefix->mem.has_value());
+            CHECK(prefix->flags.read == 0);
+            CHECK(prefix->flags.written == 0);
+            CHECK(prefix->flags.undefined == 0);
+            CHECK(prefix->insn.flow == age::engine::codegen::FlowClass::None);
+        }
+        const ValidatedInsn* push = find_insn(analysis, kEa + 2u);
+        CHECK(push != nullptr);
+        if (push != nullptr) {
+            CHECK(push->role == age::engine::codegen::InsnRole::Structural);
+            CHECK(push->structure == StructuralKind::PushEbp);
+        }
+        const ValidatedInsn* frame = find_insn(analysis, kEa + 3u);
+        CHECK(frame != nullptr);
+        if (frame != nullptr) {
+            CHECK(frame->role == age::engine::codegen::InsnRole::Structural);
+            CHECK(frame->structure == StructuralKind::SetFrameBase);
+        }
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(!facts.entry_live_in.contains(Reg::EDI));
+        CHECK(facts.exit_writes == RegSet::of(Reg::EAX));
+        CHECK(!facts.exit_writes.contains(Reg::EDI));
+        CHECK(facts.prologue_setup_writes.mask() == 0);
+        CHECK(facts.stack_base_model ==
+              age::engine::codegen::StackBaseModel::EbpFrame);
+        CHECK(!facts.frame_unknown);
+        CHECK(facts.normal_returns.size() == 1);
+        if (facts.normal_returns.size() == 1) {
+            CHECK(facts.normal_returns[0].ea == kEa + 9u);
+        }
+    }
+    // Positive: the equivalent 2-byte `89 FF` decoded form is accepted too.
+    {
+        constexpr guest_ea kEa = 0x700AD100u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x89, 0xFF, 0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08,
+                             0xC9, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const ValidatedInsn* prefix = find_insn(analysis, kEa);
+        CHECK(prefix != nullptr);
+        if (prefix != nullptr) {
+            CHECK(prefix->is_hotpatch_nop);
+            CHECK(prefix->regs.empty());
+            CHECK(prefix->structure == StructuralKind::None);
+        }
+        CHECK(analysis.facts.entry_live_in.mask() == 0);
+        CHECK(!analysis.facts.exit_writes.contains(Reg::EDI));
+    }
+    // Negative: another self-move at the entry is not a hotpatch prefix.
+    expect_analyze_failure({0x89, 0xC0, 0x55, 0x8B, 0xEC, 0x5D, 0xC3},
+                           0x700AD200u, "gen.form_unsupported", 0x700AD202u,
+                           "frame_prologue", "entry mov eax,eax");
+    // Negative: the prefix must be followed by the standard EBP prologue.
+    expect_analyze_failure({0x8B, 0xFF, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3},
+                           0x700AD300u, "gen.form_unsupported", 0x700AD300u,
+                           "frame_prologue", "hotpatch without EBP prologue");
+    // Negative: operand-size / rep / repeated legacy prefixes fail at the
+    // classifier with gen_instruction.
+    expect_analyze_failure({0x66, 0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x5D, 0xC3},
+                           0x700AD400u, "gen.form_unsupported", 0x700AD400u,
+                           "gen_instruction", "16-bit hotpatch prefix");
+    expect_analyze_failure({0xF3, 0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x5D, 0xC3},
+                           0x700AD500u, "gen.form_unsupported", 0x700AD500u,
+                           "gen_instruction", "rep hotpatch prefix");
+    expect_analyze_failure({0x66, 0x66, 0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x5D,
+                            0xC3},
+                           0x700AD600u, "gen.form_unsupported", 0x700AD600u,
+                           "gen_instruction", "duplicate legacy prefix");
+    // Negative: a second `mov edi,edi` instruction after the entry is not a
+    // prefix; the entry prefix fails closed at its own EA.
+    expect_analyze_failure({0x8B, 0xFF, 0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x5D,
+                            0xC3},
+                           0x700AD700u, "gen.form_unsupported", 0x700AD700u,
+                           "frame_prologue", "repeated hotpatch prefix");
+    // Negative: EH frame behind the hotpatch prefix is not accepted.
+    expect_analyze_failure({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68,
+                            0x02, 0x19, 0x51, 0x00, 0x64, 0xA1, 0x00, 0x00,
+                            0x00, 0x00, 0x50, 0x83, 0xEC, 0x20, 0x8D, 0x45,
+                            0xF4, 0x64, 0xA3, 0x00, 0x00, 0x00, 0x00, 0x8B,
+                            0xE5, 0x5D, 0xC3},
+                           0x700AD800u, "gen.form_unsupported", 0x700AD800u,
+                           "frame_prologue", "hotpatch EH frame");
+    // Body self-move is NOT generalized: EDI is a real read/write there.
+    {
+        constexpr guest_ea kEa = 0x700AD900u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x8B, 0xFF, 0x5D, 0xC3}, kEa,
+                            &analysis, &diagnostic));
+        const ValidatedInsn* body = find_insn(analysis, kEa + 3u);
+        CHECK(body != nullptr);
+        if (body != nullptr) {
+            CHECK(!body->is_hotpatch_nop);
+            CHECK(body->regs.size() == 2);
+            CHECK(body->role == age::engine::codegen::InsnRole::Direct);
+        }
+        CHECK(analysis.facts.entry_live_in.contains(Reg::EDI));
+        CHECK(analysis.facts.exit_writes.contains(Reg::EDI));
+    }
+}
+
 // Prologue setup-only write is a must-defined return source but never an
 // exit_write; a plain-EBP frame stays accepted by the unified analyzer.
 void test_eh_setup_return_source_and_plain_ebp() {
@@ -3151,6 +3278,7 @@ int main() {
     test_failure_atomicity_and_single_classification();
     test_eh_frame_structure_and_unified_facts();
     test_leave_epilogue_standard_frame();
+    test_hotpatch_entry_standard_frame();
     test_eh_setup_return_source_and_plain_ebp();
     test_eh_temp_push_live_in();
     test_eh_gs_local_seed();

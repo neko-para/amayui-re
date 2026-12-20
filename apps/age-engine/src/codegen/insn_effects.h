@@ -101,6 +101,10 @@ struct InsnEffects {
     bool is_indirect_tail_jmp = false;
     // `lea esp,[esp+0]` is a no-effect stack hint (observed at function entry).
     bool is_lea_esp_noop = false;
+    // Function-entry MSVC hotpatch nop (`mov edi,edi`, 2 bytes, no prefixes)
+    // classified at the function entry EA only; its EDI read/write effects are
+    // cleared and the structure pass requires the standard EBP prologue.
+    bool is_hotpatch_nop = false;
     Gpr32 lea_dst = Gpr32::Eax;
     bool is_fs0 = false;
     bool fs0_read = false;

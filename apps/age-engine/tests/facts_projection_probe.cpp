@@ -738,6 +738,51 @@ void test_leave_epilogue_projection() {
                               facts.return_outputs));
 }
 
+// Function-entry MSVC hotpatch nop projects through the existing canonical
+// facts: no EDI entry live-in/exit write and no ABI pollution.
+void test_hotpatch_entry_projection() {
+    constexpr guest_ea kEa = 0x70007900u;
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    CHECK(age::engine::codegen::analyze_function(
+        code_of({0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xC9, 0xC3}),
+        kEa, &analysis, &diagnostic));
+    CHECK(diagnostic.code.empty());
+    const FunctionFacts& facts = analysis.facts;
+    CHECK(facts.entry_live_in.mask() == 0);
+    CHECK(!facts.entry_live_in.contains(Reg::EDI));
+    CHECK(facts.exit_writes == RegSet::of(Reg::EAX));
+    CHECK(!facts.exit_writes.contains(Reg::EDI));
+    CHECK(facts.prologue_setup_writes.mask() == 0);
+    CHECK(facts.stack_base_model == StackBaseModel::EbpFrame);
+    CHECK(!facts.frame_unknown);
+    CHECK(facts.normal_returns.size() == 1);
+    if (facts.normal_returns.size() == 1) {
+        CHECK(facts.normal_returns[0].ea == kEa + 9u);
+        CHECK(facts.normal_returns[0].ret_imm_bytes == 0);
+    }
+    CHECK(facts.stack_arg_reads.size() == 1);
+    if (facts.stack_arg_reads.size() == 1) {
+        CHECK(facts.stack_arg_reads[0].ebp_disp == 8u);
+        CHECK(facts.stack_arg_reads[0].width_bits == 32);
+    }
+    CHECK(facts.saved_restored.empty());
+    CHECK(facts.call_sites.empty());
+
+    const AbiFacts projected = abi_facts_from_analysis(analysis);
+    CHECK(projected.scope == AbiFactsScope::UnifiedFunction);
+    CHECK(projected.entry_live_in.mask() == 0);
+    CHECK(!projected.entry_live_in.contains(Reg::EDI));
+    CHECK(projected.exit_writes == RegSet::of(Reg::EAX));
+    CHECK(projected.stack_base_model == StackBaseModel::EbpFrame);
+    CHECK(!projected.frame_unknown);
+    CHECK(projected.stack_arg_reads == facts.stack_arg_reads);
+    CHECK(projected.saved_restored.empty());
+    CHECK(projected.call_sites.empty());
+    CHECK(same_return_outputs(projected.return_outputs,
+                              facts.return_outputs));
+}
+
 void test_failure_atomicity_and_window_contract() {
     FunctionAnalysis sentinel;
     sentinel.function_ea = 0xDEADBEEFu;
@@ -941,6 +986,7 @@ int main() {
     test_shared_call_sites_projection();
     test_synthetic_eh_projection_and_inference();
     test_leave_epilogue_projection();
+    test_hotpatch_entry_projection();
     test_failure_atomicity_and_window_contract();
     test_frame_access_bridge();
 

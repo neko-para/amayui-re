@@ -440,6 +440,32 @@ bool union_immediate_matches(const Operand& op, u8 width_bits) {
     return op.imm_width_bits == width_bits;
 }
 
+// Function-entry MSVC hotpatch nop: the 2-byte `mov edi,edi` (`8B FF` or
+// `89 FF`) with no legacy prefixes. Only the decoded form is checked here; the
+// function-entry EA restriction is applied in classify_union_callback and the
+// standard EBP prologue requirement in recognize_function_structure.
+bool union_is_hotpatch_entry_nop_form(const DecodedInsn& insn) {
+    if (insn.op != Op::Mov || insn.length != 2 ||
+        insn.encoding != InstructionEncoding::Legacy ||
+        insn.operand_count != 2) {
+        return false;
+    }
+    if (insn.legacy_prefix_count != 0 || insn.rep != 0 || insn.lock ||
+        insn.seg_override != SegOverride::None ||
+        insn.operand_size_override || insn.address_size_override ||
+        insn.has_other_prefix) {
+        return false;
+    }
+    u8 dst = 0;
+    u8 src = 0;
+    if (!union_is_gpr32(insn.operands[0], &dst) ||
+        !union_is_gpr32(insn.operands[1], &src)) {
+        return false;
+    }
+    return dst == static_cast<u8>(Gpr32::Edi) &&
+           src == static_cast<u8>(Gpr32::Edi);
+}
+
 bool union_direct_branch_form(const DecodedInsn& insn) {
     if (insn.operand_count != 1 || insn.branch != BranchKind::Direct ||
         !insn.branch_target.has_value() ||
@@ -1557,6 +1583,13 @@ ClassifyResult classify_union_callback(const DecodedInsn& insn,
                                  std::move(reason), fn_ea, std::move(module));
         return result;
     }
+    if (fn_ea.has_value() && insn.ea == *fn_ea &&
+        union_is_hotpatch_entry_nop_form(insn)) {
+        effects.regs.clear();
+        effects.role = InsnRole::Direct;
+        effects.structure = StructuralKind::None;
+        effects.is_hotpatch_nop = true;
+    }
     InsnFacts facts;
     facts.role = effects.role;
     facts.structure = effects.structure;
@@ -1585,6 +1618,9 @@ struct FunctionStructure {
     // never treated as a prologue prefix/seed. Standard EBP and EH set true.
     bool has_prologue = true;
     std::size_t prologue_last_index = 1;
+    // Index of the entry `push ebp` (0 normally, 1 after the function-entry
+    // MSVC hotpatch nop prefix).
+    std::size_t entry_push_index = 0;
     std::vector<UnifiedPushRole> push_roles;
     std::vector<UnifiedPrologueSaved> saved;
     bool has_eh_frame_prologue = false;
@@ -1666,9 +1702,28 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                            "a classified instruction has no effects payload");
         }
     }
+    const bool hotpatch_entry =
+        !cfg->insns.empty() && cfg->insns[0].effects->is_hotpatch_nop;
+    const std::size_t entry_push_index = hotpatch_entry ? 1u : 0u;
     bool entry_push_ebp = false;
     bool entry_mov_ebp = false;
-    if (cfg->insns.size() >= 2) {
+    if (hotpatch_entry) {
+        // Function-entry MSVC hotpatch nop: only the standard EBP prologue is
+        // accepted behind it; anything else fails closed at the prefix.
+        // WORKAROUND: EH/frameless frames are not supported with the hotpatch
+        // entry prefix (only the standard EBP prologue is recognized).
+        if (cfg->insns.size() < 3 ||
+            !(cfg->insns[1].effects->is_push &&
+              cfg->insns[1].effects->push_reg &&
+              cfg->insns[1].effects->push_reg_index == Gpr32::Ebp) ||
+            !cfg->insns[2].effects->is_mov_ebp_esp) {
+            return fail_at(cfg->insns[0].insn, "frame_prologue",
+                           "entry hotpatch nop must be followed by the "
+                           "standard EBP prologue (push ebp; mov ebp,esp)");
+        }
+        entry_push_ebp = true;
+        entry_mov_ebp = true;
+    } else if (cfg->insns.size() >= 2) {
         const InsnEffects& first_eff = *cfg->insns[0].effects;
         const InsnEffects& second_eff = *cfg->insns[1].effects;
         entry_push_ebp =
@@ -1684,11 +1739,12 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
     // fails closed with frame_prologue.
     bool eh_candidate = false;
     u8 eh_fs0_reg = 0;
-    if (cfg->insns.size() >= 6 && entry_push_ebp && entry_mov_ebp) {
-        const InsnEffects& e2 = *cfg->insns[2].effects;
-        const InsnEffects& e3 = *cfg->insns[3].effects;
-        const InsnEffects& e4 = *cfg->insns[4].effects;
-        const InsnEffects& e5 = *cfg->insns[5].effects;
+    if (cfg->insns.size() >= entry_push_index + 6 && entry_push_ebp &&
+        entry_mov_ebp) {
+        const InsnEffects& e2 = *cfg->insns[entry_push_index + 2].effects;
+        const InsnEffects& e3 = *cfg->insns[entry_push_index + 3].effects;
+        const InsnEffects& e4 = *cfg->insns[entry_push_index + 4].effects;
+        const InsnEffects& e5 = *cfg->insns[entry_push_index + 5].effects;
         eh_candidate =
             e2.is_push && e2.push_imm && e2.push_imm_value == 0xFFFFFFFFu &&
             e3.is_push && e3.push_imm && e4.is_fs0 && e4.fs0_read &&
@@ -1699,7 +1755,12 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
             eh_fs0_reg = static_cast<u8>(e4.fs0_reg);
         }
     }
+    if (hotpatch_entry && eh_candidate) {
+        return fail_at(cfg->insns[0].insn, "frame_prologue",
+                       "entry hotpatch nop is not accepted on a C++ EH frame");
+    }
     FunctionStructure structure;
+    structure.entry_push_index = entry_push_index;
     structure.push_roles.assign(cfg->insns.size(), UnifiedPushRole::None);
     std::size_t last = 1;
     if (eh_candidate) {
@@ -1866,13 +1927,14 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
             }
         }
     } else if (entry_push_ebp && entry_mov_ebp) {
-        structure.push_roles[0] = UnifiedPushRole::Registration;
+        structure.push_roles[entry_push_index] = UnifiedPushRole::Registration;
         // R2 S2a review M1: the prologue is only the sequential setup prefix
         // at instruction indices 0..last. Compute it in instruction order (not
         // by trusting the entry block's index list), then fail closed on any
         // control flow into that region.
-        last = 1;
-        for (std::size_t index = 2; index < cfg->insns.size(); ++index) {
+        last = entry_push_index + 1;
+        for (std::size_t index = entry_push_index + 2;
+             index < cfg->insns.size(); ++index) {
             const InsnEffects& eff = *cfg->insns[index].effects;
             if (eff.is_sub_esp_imm) {
                 structure.push_roles[index] = UnifiedPushRole::None;
@@ -2077,7 +2139,7 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
         InsnEffects& eff = *cfg->insns[i].effects;
         if (eff.is_push) {
             eff.role = InsnRole::Structural;
-            if (i == 0) {
+            if (i == structure.entry_push_index) {
                 eff.structure = StructuralKind::PushEbp;
             } else if (structure.push_roles[i] == UnifiedPushRole::Save) {
                 eff.structure = StructuralKind::PushCalleeSaved;
@@ -2774,7 +2836,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             fact.after_restore_uses.clear();
             insn_recorded[index] = 1;
 
-            if (index == 0) {
+            if (index == structure.entry_push_index) {
                 if (eff.is_push && eff.push_reg &&
                     eff.push_reg_index == Gpr32::Ebp) {
                     initial.local_defined[0] =

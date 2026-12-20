@@ -1175,6 +1175,58 @@ void test_leave_frame_structure() {
     CHECK(check_pass_adapter("leave_frame_structure", analysis, result));
 }
 
+void test_hotpatch_entry_nop() {
+    // Function-entry MSVC hotpatch nop: the analyzer accepts it and P1 must
+    // map the entry source instruction to Nop via the existing P1.Value.Nop
+    // rule, not the generic Assign fallback. This fails if only the analyzer
+    // is changed.
+    const Bytes code = {0x8B, 0xFF, 0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08,
+                        0xC9, 0xC3};
+    const guest_ea base = 0x7000C100u;
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(code, base, &analysis)) {
+        return;
+    }
+    const P1ExtractionResult result = extract_actions_m1a(analysis);
+    CHECK(check_common("hotpatch_entry_nop", analysis, result));
+    if (!result.ok) {
+        return;
+    }
+    const ActionProgram& p = result.program;
+    const ActionNode* prefix = node_at(p, base);
+    CHECK(prefix != nullptr);
+    if (prefix != nullptr) {
+        CHECK(prefix->kind == ActionKind::Nop);
+        CHECK(prefix->kind != ActionKind::Assign);
+        CHECK(prefix->kind != ActionKind::Opaque);
+        CHECK(prefix->effects.regs.empty());
+        CHECK(prefix->effects.mems.empty());
+        CHECK(!prefix->effects.stack.has_value());
+        CHECK(prefix->effects.flags_read == 0);
+        CHECK(prefix->effects.flags_written == 0);
+        CHECK(prefix->effects.flags_undefined == 0);
+        CHECK(!prefix->effects.is_call);
+        CHECK(!prefix->effects.unknown);
+    }
+    // The existing Nop rule is reused; rule_order still has 26 entries.
+    CHECK(p1_machine_to_action_manifest().rule_order.size() == 26);
+    CHECK(result.rule_hits.size() == analysis.insns.size());
+    if (result.rule_hits.size() == analysis.insns.size()) {
+        CHECK(result.rule_hits[0].rule == "P1.Value.Nop");
+    }
+    // push ebp / mov ebp,esp / leave stay FrameStructure.
+    CHECK(kind_at(p, base + 2u, ActionKind::FrameStructure));
+    CHECK(kind_at(p, base + 3u, ActionKind::FrameStructure));
+    CHECK(kind_at(p, base + 8u, ActionKind::FrameStructure));
+    ActionProgramValidation validation;
+    CHECK(validate_action_program(p, &validation));
+    NodeId first;
+    NodeId second;
+    CHECK(age::engine::codegen::action::action_sources_unique(p, nullptr,
+                                                              &first, &second));
+    CHECK(check_pass_adapter("hotpatch_entry_nop", analysis, result));
+}
+
 void test_ret_imm() {
     const Bytes code = {0x55, 0x8B, 0xEC, 0x5D, 0xC2, 0x08, 0x00};
     const guest_ea base = 0x70008000u;
@@ -1913,6 +1965,7 @@ int main() {
     test_callee_saved_body_push_cleanup();
     test_eh_lea_fs0();
     test_leave_frame_structure();
+    test_hotpatch_entry_nop();
     test_ret_imm();
     test_determinism_and_no_ea_special_case();
     test_m3_extra_forms();

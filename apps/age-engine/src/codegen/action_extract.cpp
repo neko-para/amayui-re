@@ -616,8 +616,9 @@ NodeBuildOutcome build_node(const ExtractionContext& ctx,
                mem_kind == ValidatedMemKind::General;
     };
 
-    // 0. No-op stack hints.
-    if (!matched && eff.is_lea_esp_noop) {
+    // 0. No-op hints: the stack-alignment form and the function-entry
+    // MSVC hotpatch nop share the existing Nop rule/payload.
+    if (!matched && (eff.is_lea_esp_noop || eff.is_hotpatch_nop)) {
         node.payload = NopPayload{};
         kind = ActionKind::Nop;
         rule = kRuleNop;
@@ -1301,7 +1302,8 @@ bool same_insn_effects(const InsnEffects& a, const InsnEffects& b) {
            a.is_xor_ebp == b.is_xor_ebp &&
            a.xor_ebp_reg == b.xor_ebp_reg &&
            a.is_mov_reg_esp == b.is_mov_reg_esp &&
-           a.is_16bit_test == b.is_16bit_test;
+           a.is_16bit_test == b.is_16bit_test &&
+           a.is_hotpatch_nop == b.is_hotpatch_nop;
 }
 
 }  // namespace

@@ -389,6 +389,84 @@ int main() {
         }
     }
 
+    // --- Positive: hotpatch entry prefix target and caller generation --------
+    {
+        const guest_ea caller_hotpatch_ea = 0x70004800u;
+        const guest_ea target_hotpatch_ea = 0x70004900u;
+        const Bytes hotpatch_callee = {0x8B, 0xFF, 0x55, 0x8B, 0xEC,
+                                       0x8B, 0x45, 0x08, 0xC9, 0xC3};
+        // push ebp; mov ebp,esp; push [ebp+8]; call target; add esp,4;
+        // pop ebp; ret
+        Bytes hotpatch_caller = {0x55, 0x8B, 0xEC, 0xFF, 0x75, 0x08, 0xE8,
+                                 0x00, 0x00, 0x00, 0x00, 0x83, 0xC4, 0x04,
+                                 0x5D, 0xC3};
+        const u32 hotpatch_rel = static_cast<u32>(
+            target_hotpatch_ea - (caller_hotpatch_ea + 0x0Bu));
+        hotpatch_caller[7] = static_cast<u8>(hotpatch_rel & 0xFFu);
+        hotpatch_caller[8] = static_cast<u8>((hotpatch_rel >> 8) & 0xFFu);
+        hotpatch_caller[9] = static_cast<u8>((hotpatch_rel >> 16) & 0xFFu);
+        hotpatch_caller[10] = static_cast<u8>((hotpatch_rel >> 24) & 0xFFu);
+        const GuestAbi target_hotpatch_abi =
+            make_abi(1, kEax, CleanupOwner::Caller, 0);
+        const GuestAbi caller_hotpatch_abi =
+            make_abi(1, RegSet{}, CleanupOwner::Caller, 0);
+        FunctionTable hotpatch_table;
+        CHECK(insert_entry(hotpatch_table, target_hotpatch_ea,
+                           hotpatch_callee.size(), target_hotpatch_abi));
+        CHECK(insert_entry(hotpatch_table, caller_hotpatch_ea,
+                           hotpatch_caller.size(), caller_hotpatch_abi));
+        const FunctionEntry* hotpatch_target =
+            hotpatch_table.find_by_ea(target_hotpatch_ea);
+        const FunctionEntry* hotpatch_caller_entry =
+            hotpatch_table.find_by_ea(caller_hotpatch_ea);
+        CHECK(hotpatch_target != nullptr);
+        CHECK(hotpatch_caller_entry != nullptr);
+        if (hotpatch_target != nullptr && hotpatch_caller_entry != nullptr) {
+            LeafCodegenResult target_result;
+            Diagnostic target_diagnostic;
+            CHECK(age::engine::codegen::unified_test::
+                      generate_unified_function(*hotpatch_target,
+                                                bytes_span(hotpatch_callee),
+                                                hotpatch_table, &target_result,
+                                                &target_diagnostic));
+            CHECK(target_result.definition.find("r_eax = a0;") !=
+                  std::string::npos);
+            CHECK(target_result.definition.find("return r_eax;") !=
+                  std::string::npos);
+            // r_edi appears only in the fixed register boilerplate
+            // declaration (`u32 r_edi = 0u;`), never as a use/assignment.
+            CHECK(count_occurrences(target_result.definition, "r_edi") == 1);
+            CHECK(target_result.definition.find("r_edi = r_edi;") ==
+                  std::string::npos);
+            CHECK(target_result.definition.find("r_ebp") == std::string::npos);
+            CHECK(target_result.definition.find("r_esp") == std::string::npos);
+            CHECK(target_result.definition.find("push") == std::string::npos);
+            CHECK(target_result.definition.find("pop") == std::string::npos);
+
+            LeafCodegenResult caller_result;
+            Diagnostic caller_diagnostic;
+            CHECK(age::engine::codegen::unified_test::
+                      generate_unified_function(*hotpatch_caller_entry,
+                                                bytes_span(hotpatch_caller),
+                                                hotpatch_table, &caller_result,
+                                                &caller_diagnostic));
+            CHECK(caller_result.declaration ==
+                  "u32 lift_fn_1_70004800(std::uint8_t* base, u32 a0);");
+            CHECK(caller_result.definition.find(
+                      "r_eax = age::engine::generated::lift_fn_1_70004900("
+                      "base, a0);") != std::string::npos);
+            CHECK(caller_result.definition.find("return r_eax;") !=
+                  std::string::npos);
+            CHECK(count_occurrences(caller_result.definition, "r_edi") == 1);
+            CHECK(caller_result.definition.find("r_edi = r_edi;") ==
+                  std::string::npos);
+            CHECK(caller_result.definition.find("r_ebp") == std::string::npos);
+            CHECK(caller_result.definition.find("r_esp") == std::string::npos);
+            CHECK(caller_result.definition.find("push") == std::string::npos);
+            CHECK(caller_result.definition.find("pop") == std::string::npos);
+        }
+    }
+
     // Target-exclusion / special-target routing is a 06 concern, not part of
     // the generic resolver contract; it is recorded in capability-ledger.md.
 

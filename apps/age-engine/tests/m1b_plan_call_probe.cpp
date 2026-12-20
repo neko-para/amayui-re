@@ -856,6 +856,111 @@ void test_p3_frame_structure_drop() {
         CHECK(age::engine::codegen::action::action_sources_unique(
             *leave_run.action, &duplicate_ea, &first, &second));
     }
+
+    // Hotpatch entry prefix: P3 still drops the FrameStructure nodes but keeps
+    // the prefix Nop; only P6 drops the Nop (ExplicitDrop via A1 no-effect).
+    {
+        const guest_ea hotpatch_fn = 0x70008090u;
+        const Bytes hotpatch_simple = {0x8B, 0xFF, 0x55, 0x8B, 0xEC,
+                                       0x89, 0xC8, 0xC9, 0xC3};
+        FunctionAnalysis hotpatch_analysis;
+        if (!analyze_bytes(hotpatch_simple, hotpatch_fn, &hotpatch_analysis)) {
+            return;
+        }
+        PlanBundle hotpatch_bundle;
+        PipelineInputs hotpatch_inputs = base_inputs(
+            hotpatch_analysis,
+            plans_for(hotpatch_fn,
+                      std::make_shared<const PlanBundle>(hotpatch_bundle)));
+        PassManager hotpatch_manager(std::move(hotpatch_inputs));
+        hotpatch_manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        hotpatch_manager.add_pass(std::make_unique<P3PlanBindingPass>());
+        const PassManagerResult hotpatch_run = hotpatch_manager.run();
+        CHECK(hotpatch_run.ok);
+        CHECK(hotpatch_run.revision == 2);
+        CHECK(hotpatch_run.action != nullptr);
+        if (hotpatch_run.action == nullptr) {
+            return;
+        }
+        for (const ActionNode& node : hotpatch_run.action->nodes) {
+            CHECK(node.kind != ActionKind::FrameStructure);
+        }
+        const ActionNode* prefix = node_at(*hotpatch_run.action, hotpatch_fn);
+        CHECK(prefix != nullptr);
+        if (prefix != nullptr) {
+            CHECK(prefix->kind == ActionKind::Nop);
+            CHECK(prefix->id.value == 1);
+        }
+        CHECK(node_at(*hotpatch_run.action, hotpatch_fn + 2u) == nullptr);
+        CHECK(node_at(*hotpatch_run.action, hotpatch_fn + 3u) == nullptr);
+        CHECK(node_at(*hotpatch_run.action, hotpatch_fn + 7u) == nullptr);
+        const ActionNode* assign =
+            node_at(*hotpatch_run.action, hotpatch_fn + 5u);
+        CHECK(assign != nullptr);
+        if (assign != nullptr) {
+            CHECK(assign->id.value == 4);
+        }
+        const ActionNode* ret =
+            node_at(*hotpatch_run.action, hotpatch_fn + 8u);
+        CHECK(ret != nullptr);
+        if (ret != nullptr) {
+            CHECK(ret->id.value == 6);
+        }
+        ActionProgramValidation hotpatch_validation;
+        CHECK(
+            validate_action_program(*hotpatch_run.action, &hotpatch_validation));
+        guest_ea hotpatch_duplicate_ea = 0;
+        NodeId hotpatch_first;
+        NodeId hotpatch_second;
+        CHECK(age::engine::codegen::action::action_sources_unique(
+            *hotpatch_run.action, &hotpatch_duplicate_ea, &hotpatch_first,
+            &hotpatch_second));
+
+        PlanBundle p6_bundle;
+        PipelineInputs p6_inputs = base_inputs(
+            hotpatch_analysis,
+            plans_for(
+                hotpatch_fn,
+                std::make_shared<const PlanBundle>(p6_bundle)));
+        p6_inputs.terminal_set =
+            std::make_shared<const age::engine::codegen::P7TerminalSet>(
+                age::engine::codegen::make_m1b_terminal_set());
+        PassManager p6_manager(std::move(p6_inputs));
+        p6_manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        p6_manager.add_pass(std::make_unique<P3PlanBindingPass>());
+        p6_manager.add_pass(std::make_unique<
+                            age::engine::codegen::A1ActionAnalysesPass>());
+        p6_manager.add_pass(std::make_unique<
+                            age::engine::codegen::P6HelperSelectionPass>());
+        const PassManagerResult p6_run = p6_manager.run();
+        CHECK(p6_run.ok);
+        CHECK(p6_run.action != nullptr);
+        const AnalysisIdentity plan_identity{
+            AnalysisId::ActionLoweringPlan,
+            UnitId{UnitKind::Function, 0, hotpatch_fn}};
+        CacheStamp plan_stamp;
+        CHECK(p6_manager.analyses().find_entry_stamp(plan_identity,
+                                                     &plan_stamp));
+        const std::shared_ptr<const age::engine::codegen::ActionLoweringPlan>
+            plan = p6_manager.analyses()
+                       .get<age::engine::codegen::ActionLoweringPlan>(
+                           plan_identity, plan_stamp);
+        CHECK(plan != nullptr);
+        if (plan != nullptr) {
+            CHECK(!plan->support_failure.has_value());
+            bool saw_nop_drop = false;
+            for (const auto& decision : plan->decisions) {
+                if (decision.node.value == 1) {
+                    saw_nop_drop = true;
+                    CHECK(decision.kind ==
+                          age::engine::codegen::LoweringKind::ExplicitDrop);
+                }
+            }
+            CHECK(saw_nop_drop);
+        }
+    }
 }
 
 void test_p3_plan_validation_and_extra_plan_ignored() {
