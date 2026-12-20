@@ -213,6 +213,12 @@ struct CallSiteFact {
     abi::RegSet caller_saved_writes;
 
     std::vector<CallArgFact> args;
+    // True only for a Direct call whose adjacent push cluster was collected
+    // across a single immediately preceding `mov ecx, r32` setup (the setup is
+    // kept as an ordinary instruction). The resolver uses this to require a
+    // thiscall (index-0 Reg ECX) target shape and to reject import/platform
+    // resolutions that have no target ABI to check.
+    bool args_across_ecx_setup = false;
     bool has_cleanup = false;
     guest_ea cleanup_ea = 0;
     u32 cleanup_bytes = 0;

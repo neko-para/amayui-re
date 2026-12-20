@@ -458,6 +458,15 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                 // WORKAROUND: 02/10 import binding/shim ABI catalog is not
                 // implemented yet; derive the T1 stack argument order and
                 // caller cleanup from the observed call site.
+                if (site.args_across_ecx_setup) {
+                    return fail_with(make_error(
+                        CallResolutionError::Kind::ArgsShape, call_ea,
+                        site.target_disp,
+                        "call-site arguments collected across an ECX setup "
+                        "cannot be resolved through an import-slot call (no "
+                        "target ABI shape is available to validate them)",
+                        std::string("call")));
+                }
                 if (site.has_cleanup &&
                     site.cleanup_bytes != site.args.size() * 4u) {
                     CallResolutionError value = make_error(
@@ -489,6 +498,15 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
                 // WORKAROUND: 02/10 import binding/shim ABI catalog is not
                 // implemented yet; derive the T1 stack argument order and
                 // caller cleanup from the observed call site.
+                if (site.args_across_ecx_setup) {
+                    return fail_with(make_error(
+                        CallResolutionError::Kind::ArgsShape, call_ea,
+                        site.target_reg_abs_source,
+                        "call-site arguments collected across an ECX setup "
+                        "cannot be resolved through an import-register call "
+                        "(no target ABI shape is available to validate them)",
+                        std::string("call")));
+                }
                 if (site.has_cleanup &&
                     site.cleanup_bytes != site.args.size() * 4u) {
                     CallResolutionError value = make_error(
@@ -537,6 +555,15 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
             // cleanup from the observed direct call site. The host target is
             // base-first and returns U32/EAX; ECX/EDX are clobbered by the
             // existing call fact.
+            if (site.args_across_ecx_setup) {
+                return fail_with(make_error(
+                    CallResolutionError::Kind::ArgsShape, call_ea,
+                    site.target_ea,
+                    "call-site arguments collected across an ECX setup "
+                    "cannot be resolved through an import thunk (no target "
+                    "ABI shape is available to validate them)",
+                    std::string("call")));
+            }
             if (site.has_cleanup &&
                 site.cleanup_bytes != site.args.size() * 4u) {
                 CallResolutionError value = make_error(
@@ -596,6 +623,20 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
             return fail_with(make_error(
                 CallResolutionError::Kind::TargetAbiMissing, call_ea, target_ea,
                 std::move(target_reason), std::string("call")));
+        }
+        if (site.args_across_ecx_setup) {
+            const bool thiscall_shape =
+                !target->abi.params.empty() &&
+                target->abi.params[0].loc.kind == Location::Kind::Reg &&
+                target->abi.params[0].loc.reg ==
+                    age::engine::abi::Reg::ECX;
+            if (!thiscall_shape) {
+                return fail_with(make_error(
+                    CallResolutionError::Kind::ArgsShape, call_ea, target_ea,
+                    "call-site arguments collected across an ECX setup require "
+                    "a thiscall target with index-0 Reg ECX",
+                    std::string("call")));
+            }
         }
         // Generic target-writes support contract: GuestAbi.writes is the set
         // of guest locations written on the target's normal return paths

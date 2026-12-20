@@ -119,6 +119,7 @@ bool same_call_site(const CallSiteFact& a, const CallSiteFact& b) {
         a.target_disp != b.target_disp ||
         a.caller_saved_writes != b.caller_saved_writes ||
         !same_call_args(a.args, b.args) ||
+        a.args_across_ecx_setup != b.args_across_ecx_setup ||
         a.has_cleanup != b.has_cleanup || a.cleanup_ea != b.cleanup_ea ||
         a.cleanup_bytes != b.cleanup_bytes ||
         a.fallthrough_ea != b.fallthrough_ea ||
@@ -267,6 +268,7 @@ CallSiteFact make_full_call_site() {
     stack_arg.width_bits = 32;
     stack_arg.stack_off = 8;
     call.args.push_back(stack_arg);
+    call.args_across_ecx_setup = true;
     call.has_cleanup = true;
     call.cleanup_ea = 0x7000B002u;
     call.cleanup_bytes = 8;

@@ -597,6 +597,315 @@ void test_caller_target_this_stack() {
     }
 }
 
+bool prepare_ecx_setup_caller(const Bytes& code, FunctionTable* table,
+                              const FunctionEntry** caller,
+                              FunctionAnalysis* analysis,
+                              Diagnostic* diagnostic) {
+    GuestAbi caller_abi;
+    if (!insert_analyzed_root(code, kCallerEa, table, &caller_abi,
+                              diagnostic)) {
+        return false;
+    }
+    *caller = table->find_by_ea(kCallerEa);
+    if (*caller == nullptr) {
+        return false;
+    }
+    return analyze_bytes(code, kCallerEa, analysis, diagnostic);
+}
+
+void test_call_args_across_ecx_setup() {
+    // Target: ECX this + one Stack arg, Callee cleanup (ret 4). Caller:
+    // push edx; mov ecx,edx; call. The push is collected across the setup.
+    {
+        const GuestAbi target_abi = make_this_stack_abi(
+            1, RegSet::of(Reg::EAX), CleanupOwner::Callee, 4, true);
+        FunctionTable table;
+        CHECK(insert_entry(&table, kTargetAEa, 4, target_abi));
+        Asm a(kCallerEa);
+        a.emit({0x55});
+        a.emit({0x8B, 0xEC});
+        a.emit({0xBA});
+        a.le32(0x12345678u);         // mov edx,0x12345678
+        a.emit({0x52});              // push edx (stack_off 0)
+        a.emit({0x89, 0xD1});        // mov ecx,edx
+        a.call(kTargetAEa);
+        a.mov_eax_imm(1u);
+        a.emit({0x5D});
+        a.emit({0xC3});
+        const Bytes code = a.code;
+        Diagnostic diagnostic;
+        FunctionAnalysis analysis;
+        const FunctionEntry* caller = nullptr;
+        CHECK(prepare_ecx_setup_caller(code, &table, &caller, &analysis,
+                                       &diagnostic));
+        if (caller == nullptr) {
+            return;
+        }
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const auto& site = analysis.facts.call_sites[0];
+            CHECK(site.kind == age::engine::codegen::CallTargetKind::Direct);
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.args.size() == 1);
+            if (site.args.size() == 1) {
+                CHECK(site.args[0].kind ==
+                      age::engine::codegen::CallArgFact::Kind::Gpr);
+                CHECK(site.args[0].gpr == Gpr32::Edx);
+                CHECK(site.args[0].stack_off == 0u);
+                CHECK(site.args[0].source_ea == kCallerEa + 8u);
+            }
+            CHECK(!site.has_cleanup);
+        }
+        CallResolutionInputs resolution_inputs{*caller, analysis, table};
+        std::vector<CallEmitPlan> plans;
+        CallResolutionError resolution_error;
+        CHECK(age::engine::codegen::resolve_call_plans(
+            resolution_inputs, &plans, &resolution_error));
+        CHECK(plans.size() == 1);
+        if (plans.size() == 1) {
+            CHECK(plans[0].host_symbol ==
+                  "age::engine::generated::lift_fn_1_70002000");
+            CHECK(plans[0].args.size() == 2);
+            if (plans[0].args.size() == 2) {
+                CHECK(plans[0].args[0].kind == CallArgSource::Kind::Reg);
+                CHECK(plans[0].args[0].gpr == Gpr32::Ecx);
+                CHECK(plans[0].args[0].push_ea == 0);
+                CHECK(plans[0].args[1].kind == CallArgSource::Kind::Gpr);
+                CHECK(plans[0].args[1].gpr == Gpr32::Edx);
+                CHECK(plans[0].args[1].push_ea == kCallerEa + 8u);
+            }
+        }
+        GenerateInputs inputs;
+        inputs.calls = std::span<const CallEmitPlan>(plans.data(),
+                                                     plans.size());
+        LeafCodegenResult result = sentinel_result();
+        Diagnostic gen_diagnostic;
+        CHECK(age::engine::codegen::generate_function(
+            *caller, analysis, inputs, &result, &gen_diagnostic));
+        if (!is_sentinel(result)) {
+            CHECK(result.definition.find(
+                      "lift_fn_1_70002000(base, r_ecx, r_edx)") !=
+                  std::string::npos);
+            CHECK(result.definition.find("r_ecx = r_edx;") !=
+                  std::string::npos);
+        }
+    }
+    // Target: ECX this + two Stack args, Caller cleanup (ret 0). Caller:
+    // push 0x11; push 0x22; mov ecx,edx; call; add esp,8.
+    {
+        const GuestAbi target_abi = make_this_stack_abi(
+            2, RegSet::of(Reg::EAX), CleanupOwner::Caller, 0, true);
+        FunctionTable table;
+        CHECK(insert_entry(&table, kTargetAEa, 4, target_abi));
+        Asm a(kCallerEa);
+        a.emit({0x55});
+        a.emit({0x8B, 0xEC});
+        a.emit({0xBA});
+        a.le32(0x12345678u);         // mov edx,0x12345678
+        a.push_imm32(0x11u);         // stack_off 4
+        a.push_imm32(0x22u);         // stack_off 0
+        a.emit({0x89, 0xD1});        // mov ecx,edx
+        a.call(kTargetAEa);
+        a.emit({0x83, 0xC4, 0x08});  // add esp,8
+        a.mov_eax_imm(1u);
+        a.emit({0x5D});
+        a.emit({0xC3});
+        const Bytes code = a.code;
+        Diagnostic diagnostic;
+        FunctionAnalysis analysis;
+        const FunctionEntry* caller = nullptr;
+        CHECK(prepare_ecx_setup_caller(code, &table, &caller, &analysis,
+                                       &diagnostic));
+        if (caller == nullptr) {
+            return;
+        }
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const auto& site = analysis.facts.call_sites[0];
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.args.size() == 2);
+            if (site.args.size() == 2) {
+                CHECK(site.args[0].kind ==
+                      age::engine::codegen::CallArgFact::Kind::Imm32);
+                CHECK(site.args[0].imm == 0x22u);
+                CHECK(site.args[0].stack_off == 0u);
+                CHECK(site.args[0].source_ea == kCallerEa + 13u);
+                CHECK(site.args[1].kind ==
+                      age::engine::codegen::CallArgFact::Kind::Imm32);
+                CHECK(site.args[1].imm == 0x11u);
+                CHECK(site.args[1].stack_off == 4u);
+                CHECK(site.args[1].source_ea == kCallerEa + 8u);
+            }
+            CHECK(site.has_cleanup);
+            CHECK(site.cleanup_ea == kCallerEa + 25u);
+            CHECK(site.cleanup_bytes == 8u);
+        }
+        CallResolutionInputs resolution_inputs{*caller, analysis, table};
+        std::vector<CallEmitPlan> plans;
+        CallResolutionError resolution_error;
+        CHECK(age::engine::codegen::resolve_call_plans(
+            resolution_inputs, &plans, &resolution_error));
+        CHECK(plans.size() == 1);
+        if (plans.size() == 1) {
+            CHECK(plans[0].args.size() == 3);
+            if (plans[0].args.size() == 3) {
+                CHECK(plans[0].args[0].kind == CallArgSource::Kind::Reg);
+                CHECK(plans[0].args[1].kind == CallArgSource::Kind::Imm32);
+                CHECK(plans[0].args[1].imm == 0x22u);
+                CHECK(plans[0].args[2].kind == CallArgSource::Kind::Imm32);
+                CHECK(plans[0].args[2].imm == 0x11u);
+            }
+        }
+        GenerateInputs inputs;
+        inputs.calls = std::span<const CallEmitPlan>(plans.data(),
+                                                     plans.size());
+        LeafCodegenResult result = sentinel_result();
+        Diagnostic gen_diagnostic;
+        CHECK(age::engine::codegen::generate_function(
+            *caller, analysis, inputs, &result, &gen_diagnostic));
+        if (!is_sentinel(result)) {
+            CHECK(result.definition.find(
+                      "lift_fn_1_70002000(base, r_ecx, 0x00000022u, "
+                      "0x00000011u)") != std::string::npos);
+        }
+    }
+    // Negative: target L=0 (pure this) but the caller pushes an extra arg.
+    // The cross-setup collection is real, so the resolver rejects ArgsShape
+    // instead of silently accepting zero args.
+    {
+        const GuestAbi target_abi = make_this_stack_abi(
+            0, RegSet::of(Reg::EAX), CleanupOwner::Caller, 0, true);
+        FunctionTable table;
+        CHECK(insert_entry(&table, kTargetAEa, 4, target_abi));
+        Asm a(kCallerEa);
+        a.emit({0x55});
+        a.emit({0x8B, 0xEC});
+        a.emit({0xBA});
+        a.le32(0x12345678u);         // mov edx,0x12345678
+        a.emit({0x52});              // push edx
+        a.emit({0x89, 0xD1});        // mov ecx,edx
+        a.call(kTargetAEa);
+        a.mov_eax_imm(1u);
+        a.emit({0x5D});
+        a.emit({0xC3});
+        const Bytes code = a.code;
+        Diagnostic diagnostic;
+        FunctionAnalysis analysis;
+        const FunctionEntry* caller = nullptr;
+        CHECK(prepare_ecx_setup_caller(code, &table, &caller, &analysis,
+                                       &diagnostic));
+        if (caller == nullptr) {
+            return;
+        }
+        CHECK(analysis.facts.call_sites.size() == 1);
+        CallResolutionInputs resolution_inputs{*caller, analysis, table};
+        std::vector<CallEmitPlan> plans;
+        CallResolutionError resolution_error;
+        CHECK(!age::engine::codegen::resolve_call_plans(
+            resolution_inputs, &plans, &resolution_error));
+        CHECK(resolution_error.kind == CallResolutionError::Kind::ArgsShape);
+        CHECK(resolution_error.call_ea == kCallerEa + 11u);
+        CHECK(resolution_error.target_ea == kTargetAEa);
+    }
+    // Negative: target uses Callee cleanup (ret 4) but the caller immediately
+    // adds esp,4 after the call -> CleanupMismatch.
+    {
+        const GuestAbi target_abi = make_this_stack_abi(
+            1, RegSet::of(Reg::EAX), CleanupOwner::Callee, 4, true);
+        FunctionTable table;
+        CHECK(insert_entry(&table, kTargetAEa, 4, target_abi));
+        Asm a(kCallerEa);
+        a.emit({0x55});
+        a.emit({0x8B, 0xEC});
+        a.emit({0xBA});
+        a.le32(0x12345678u);         // mov edx,0x12345678
+        a.emit({0x52});              // push edx
+        a.emit({0x89, 0xD1});        // mov ecx,edx
+        a.call(kTargetAEa);
+        a.emit({0x83, 0xC4, 0x04});  // add esp,4 (wrong for Callee ret 4)
+        a.mov_eax_imm(1u);
+        a.emit({0x5D});
+        a.emit({0xC3});
+        const Bytes code = a.code;
+        Diagnostic diagnostic;
+        FunctionAnalysis analysis;
+        const FunctionEntry* caller = nullptr;
+        CHECK(prepare_ecx_setup_caller(code, &table, &caller, &analysis,
+                                       &diagnostic));
+        if (caller == nullptr) {
+            return;
+        }
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const auto& site = analysis.facts.call_sites[0];
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.has_cleanup);
+            CHECK(site.cleanup_bytes == 4u);
+        }
+        CallResolutionInputs resolution_inputs{*caller, analysis, table};
+        std::vector<CallEmitPlan> plans;
+        CallResolutionError resolution_error;
+        CHECK(!age::engine::codegen::resolve_call_plans(
+            resolution_inputs, &plans, &resolution_error));
+        CHECK(resolution_error.kind ==
+              CallResolutionError::Kind::CleanupMismatch);
+        CHECK(resolution_error.call_ea == kCallerEa + 11u);
+        CHECK(resolution_error.target_ea == kTargetAEa);
+    }
+    // Negative: a pure-Stack Direct target (no Reg ECX) with pushes exactly
+    // matching target L must still be rejected by the thiscall shape guard,
+    // not merely by the exact-L check.
+    {
+        const GuestAbi target_abi =
+            make_stack_abi(1, RegSet::of(Reg::EAX), CleanupOwner::Caller, 0);
+        FunctionTable table;
+        CHECK(insert_entry(&table, kTargetAEa, 4, target_abi));
+        Asm a(kCallerEa);
+        a.emit({0x55});
+        a.emit({0x8B, 0xEC});
+        a.emit({0xBE});
+        a.le32(0x12345678u);         // mov esi,0x12345678
+        a.push_imm32(0x22u);         // push arg (stack_off 0, matches L=4)
+        a.emit({0x89, 0xF1});        // mov ecx,esi
+        a.call(kTargetAEa);
+        a.mov_eax_imm(1u);
+        a.emit({0x5D});
+        a.emit({0xC3});
+        const Bytes code = a.code;
+        Diagnostic diagnostic;
+        FunctionAnalysis analysis;
+        const FunctionEntry* caller = nullptr;
+        CHECK(prepare_ecx_setup_caller(code, &table, &caller, &analysis,
+                                       &diagnostic));
+        if (caller == nullptr) {
+            return;
+        }
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const auto& site = analysis.facts.call_sites[0];
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.args.size() == 1);
+            if (site.args.size() == 1) {
+                CHECK(site.args[0].kind ==
+                      age::engine::codegen::CallArgFact::Kind::Imm32);
+                CHECK(site.args[0].imm == 0x22u);
+                CHECK(site.args[0].stack_off == 0u);
+                CHECK(site.args[0].source_ea == kCallerEa + 8u);
+            }
+        }
+        CallResolutionInputs resolution_inputs{*caller, analysis, table};
+        std::vector<CallEmitPlan> plans;
+        CallResolutionError resolution_error;
+        CHECK(!age::engine::codegen::resolve_call_plans(
+            resolution_inputs, &plans, &resolution_error));
+        CHECK(resolution_error.kind == CallResolutionError::Kind::ArgsShape);
+        CHECK(resolution_error.call_ea == kCallerEa + 15u);
+        CHECK(resolution_error.target_ea == kTargetAEa);
+        CHECK(resolution_error.reason.find("thiscall target") !=
+              std::string::npos);
+    }
+}
+
 void test_pure_reg_ecx_target() {
     // Explicit single-ECX Reg parameter (no stack, is_this=false) is accepted
     // as a target shape; plan is just [Reg ECX].
@@ -1379,6 +1688,7 @@ void test_synthetic() {
     test_frameless_leaf_and_abi();
     test_ebp_this_stack_root();
     test_caller_target_this_stack();
+    test_call_args_across_ecx_setup();
     test_pure_reg_ecx_target();
     test_call_arg_validation();
     test_target_shape_and_writes_negatives();

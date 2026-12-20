@@ -1045,6 +1045,393 @@ void test_call_sites_all_kinds() {
     CHECK(call_target_fact);
 }
 
+// --- push cluster across a single mov ecx,r32 setup before a Direct call ---
+void test_call_args_across_ecx_setup() {
+    // Prologue saves EDI; a body `push edi` before `mov ecx,esi; call` is a
+    // call argument (stack_off 0) and EDI's save/restore facts stay prologue.
+    {
+        constexpr guest_ea kEa = 0x700C0000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x57, 0xB8, 0x01, 0x00, 0x00,
+                             0x00, 0x57, 0x89, 0xF1, 0xE8, 0x00, 0x00, 0x00,
+                             0x00, 0x5F, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.args.size() == 1);
+            if (site.args.size() == 1) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Gpr);
+                CHECK(site.args[0].gpr == Gpr32::Edi);
+                CHECK(site.args[0].stack_off == 0u);
+                CHECK(site.args[0].source_ea == kEa + 9u);
+            }
+            CHECK(!site.has_cleanup);
+        }
+        const ValidatedInsn* body_push = find_insn(analysis, kEa + 9u);
+        CHECK(body_push != nullptr &&
+              body_push->structure == StructuralKind::PushCallArg);
+        const ValidatedInsn* setup = find_insn(analysis, kEa + 10u);
+        CHECK(setup != nullptr);
+        if (setup != nullptr) {
+            CHECK(setup->insn.op == Op::Mov);
+            CHECK(setup->role == age::engine::codegen::InsnRole::Direct);
+            CHECK(setup->structure == StructuralKind::None);
+        }
+        CHECK(facts.saved_restored.size() == 1);
+        if (facts.saved_restored.size() == 1) {
+            const SavedRestored& saved = facts.saved_restored[0];
+            CHECK(saved.reg == Reg::EDI);
+            CHECK(saved.save_ea == kEa + 3u);
+            CHECK(saved.restore_eas.size() == 1);
+            if (saved.restore_eas.size() == 1) {
+                CHECK(saved.restore_eas[0] == kEa + 17u);
+            }
+        }
+    }
+    // Two pushes keep guest stack order: the last push is stack_off 0.
+    {
+        constexpr guest_ea kEa = 0x700C1000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x68, 0x11, 0x00, 0x00, 0x00,
+                             0x68, 0x22, 0x00, 0x00, 0x00, 0x89, 0xF1, 0xE8,
+                             0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.args.size() == 2);
+            if (site.args.size() == 2) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Imm32);
+                CHECK(site.args[0].imm == 0x22u);
+                CHECK(site.args[0].stack_off == 0u);
+                CHECK(site.args[0].source_ea == kEa + 8u);
+                CHECK(site.args[1].kind == CallArgFact::Kind::Imm32);
+                CHECK(site.args[1].imm == 0x11u);
+                CHECK(site.args[1].stack_off == 4u);
+                CHECK(site.args[1].source_ea == kEa + 3u);
+            }
+        }
+        const ValidatedInsn* first_push = find_insn(analysis, kEa + 3u);
+        const ValidatedInsn* second_push = find_insn(analysis, kEa + 8u);
+        const ValidatedInsn* setup = find_insn(analysis, kEa + 13u);
+        CHECK(first_push != nullptr &&
+              first_push->structure == StructuralKind::PushCallArg);
+        CHECK(second_push != nullptr &&
+              second_push->structure == StructuralKind::PushCallArg);
+        CHECK(setup != nullptr &&
+              setup->role == age::engine::codegen::InsnRole::Direct);
+    }
+    // No prologue EDI save and no pop edi: the push must be claimed as a call
+    // argument instead of being reclassified as a body save (which would fail
+    // the missing-restore check).
+    {
+        constexpr guest_ea kEa = 0x700C2000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                             0x57, 0x89, 0xF1, 0xE8, 0x00, 0x00, 0x00, 0x00,
+                             0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.args.size() == 1);
+            if (site.args.size() == 1) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Gpr);
+                CHECK(site.args[0].gpr == Gpr32::Edi);
+                CHECK(site.args[0].stack_off == 0u);
+                CHECK(site.args[0].source_ea == kEa + 8u);
+            }
+        }
+        bool edi_saved = false;
+        for (const SavedRestored& saved : facts.saved_restored) {
+            if (saved.reg == Reg::EDI) {
+                edi_saved = true;
+            }
+        }
+        CHECK(!edi_saved);
+        const ValidatedInsn* body_push = find_insn(analysis, kEa + 8u);
+        CHECK(body_push != nullptr &&
+              body_push->structure == StructuralKind::PushCallArg);
+    }
+    // Negative: a different-register mov between the push and the ECX setup
+    // interrupts collection.
+    {
+        constexpr guest_ea kEa = 0x700C3000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x68, 0x11, 0x00, 0x00, 0x00,
+                             0x89, 0xF2, 0x89, 0xF1, 0xE8, 0x00, 0x00, 0x00,
+                             0x00, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.args.empty());
+            CHECK(!site.args_across_ecx_setup);
+        }
+    }
+    // Negative: two consecutive mov ecx setups do not collect.
+    {
+        constexpr guest_ea kEa = 0x700C4000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x68, 0x11, 0x00, 0x00, 0x00,
+                             0x89, 0xF1, 0x89, 0xF1, 0xE8, 0x00, 0x00, 0x00,
+                             0x00, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.args.empty());
+            CHECK(!site.args_across_ecx_setup);
+        }
+    }
+    // Negative: a setup with no adjacent push does not set the cross-setup
+    // fact.
+    {
+        constexpr guest_ea kEa = 0x700C5000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x89, 0xF1, 0xE8, 0x00, 0x00,
+                             0x00, 0x00, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.args.empty());
+            CHECK(!site.args_across_ecx_setup);
+        }
+    }
+    // Negative: pushing ECX itself across the setup is ambiguous (the pushed
+    // value differs from the post-setup ECX), so the whole cross-setup
+    // collection is abandoned and no push is marked as a call argument.
+    {
+        constexpr guest_ea kEa = 0x700C6000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x51, 0x89, 0xF1, 0xE8, 0x00,
+                             0x00, 0x00, 0x00, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.args.empty());
+            CHECK(!site.args_across_ecx_setup);
+        }
+        const ValidatedInsn* push_ecx = find_insn(analysis, kEa + 3u);
+        CHECK(push_ecx != nullptr &&
+              push_ecx->structure == StructuralKind::PushCallArg);
+    }
+    // Negative: an unsaved callee-saved push with a matching later pop may be
+    // a real body save, so cross-setup collection is abandoned and the push is
+    // left to the original Save path.
+    {
+        constexpr guest_ea kEa = 0x700C7000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                             0x57, 0x89, 0xF1, 0xE8, 0x00, 0x00, 0x00, 0x00,
+                             0x5F, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.args.empty());
+            CHECK(!site.args_across_ecx_setup);
+        }
+        const ValidatedInsn* push_edi = find_insn(analysis, kEa + 8u);
+        CHECK(push_edi != nullptr &&
+              push_edi->structure == StructuralKind::PushCalleeSaved);
+        CHECK(facts.saved_restored.size() == 1);
+        if (facts.saved_restored.size() == 1) {
+            const SavedRestored& saved = facts.saved_restored[0];
+            CHECK(saved.reg == Reg::EDI);
+            CHECK(saved.save_ea == kEa + 8u);
+            CHECK(saved.restore_eas.size() == 1);
+            if (saved.restore_eas.size() == 1) {
+                CHECK(saved.restore_eas[0] == kEa + 16u);
+            }
+        }
+    }
+    // Negative: Register calls keep the old collection rule (only Direct is
+    // relaxed), so the setup interrupts the pushes and args stays empty.
+    {
+        constexpr guest_ea kEa = 0x700C8000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                             0x50, 0x89, 0xF1, 0xFF, 0xD1, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.kind == CallTargetKind::Register);
+            CHECK(site.args.empty());
+            CHECK(!site.args_across_ecx_setup);
+        }
+    }
+    // Negative: a different destination register (mov edx,esi) is not a
+    // setup; the push is not collected across it.
+    {
+        constexpr guest_ea kEa = 0x700C9000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x50, 0x89, 0xF2, 0xE8, 0x00,
+                             0x00, 0x00, 0x00, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.args.empty());
+            CHECK(!site.args_across_ecx_setup);
+        }
+        const ValidatedInsn* push = find_insn(analysis, kEa + 3u);
+        const ValidatedInsn* setup = find_insn(analysis, kEa + 4u);
+        CHECK(push != nullptr &&
+              push->structure == StructuralKind::PushCallArg);
+        CHECK(setup != nullptr &&
+              setup->role == age::engine::codegen::InsnRole::Direct);
+    }
+    // Negative: partial-width mov cl,al is accepted as an 8-bit move but is
+    // not a 32-bit ECX setup, so the push is not collected.
+    {
+        constexpr guest_ea kEa = 0x700CA000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x50, 0x88, 0xC1, 0xE8, 0x00,
+                             0x00, 0x00, 0x00, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.args.empty());
+            CHECK(!site.args_across_ecx_setup);
+        }
+    }
+    // Negative: a 16-bit mov cx,si is outside the unified classifier; the
+    // setup-like instruction fails at its own EA with the classifier form.
+    expect_analyze_failure({0x55, 0x8B, 0xEC, 0x50, 0x66, 0x89, 0xF1, 0xE8,
+                            0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3},
+                           0x700CB000u, "gen.form_unsupported",
+                           0x700CB004u, "gen_instruction",
+                           "16-bit mov ecx,si setup",
+                           "legacy prefixes other than the fs segment "
+                           "override");
+    // Negative: a memory-source mov ecx,[ebp-4] is not a register setup; the
+    // push is not collected across it.
+    {
+        constexpr guest_ea kEa = 0x700CC000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x50, 0x8B, 0x4D, 0xFC, 0xE8,
+                             0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.args.empty());
+            CHECK(!site.args_across_ecx_setup);
+        }
+    }
+    // Negative: an immediate-source mov ecx,imm32 is not a register setup;
+    // the push is not collected across it.
+    {
+        constexpr guest_ea kEa = 0x700CD000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x50, 0xB9, 0x78, 0x56, 0x34,
+                             0x12, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.args.empty());
+            CHECK(!site.args_across_ecx_setup);
+        }
+    }
+    // Negative: a LEA into ECX is not a mov ecx,r32 setup; the push is not
+    // collected across it.
+    {
+        constexpr guest_ea kEa = 0x700CE000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x50, 0x8D, 0x0E, 0xE8, 0x00,
+                             0x00, 0x00, 0x00, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.args.empty());
+            CHECK(!site.args_across_ecx_setup);
+        }
+    }
+    // Negative: mov ecx,esp is accepted as a value form but ESP is not an
+    // allowed setup source, so the push is not collected.
+    {
+        constexpr guest_ea kEa = 0x700CF000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x50, 0x8B, 0xCC, 0xE8, 0x00,
+                             0x00, 0x00, 0x00, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.args.empty());
+            CHECK(!site.args_across_ecx_setup);
+        }
+    }
+    // Negative: mov ecx,ebp is rejected by the unified classifier at the
+    // setup-like instruction.
+    expect_analyze_failure({0x55, 0x8B, 0xEC, 0x50, 0x8B, 0xCD, 0xE8, 0x00,
+                            0x00, 0x00, 0x00, 0x5D, 0xC3},
+                           0x700D0000u, "gen.form_unsupported",
+                           0x700D0004u, "gen_instruction",
+                           "mov ecx,ebp setup",
+                           "mov r32,ebp is not accepted");
+    // Negative: a setup and the call in different CFG blocks (jmp +0 between
+    // them) is not cross-setup adjacent; args stays empty.
+    {
+        constexpr guest_ea kEa = 0x700D1000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x50, 0x89, 0xF1, 0xEB, 0x00,
+                             0xE8, 0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.ea == kEa + 8u);
+            CHECK(site.args.empty());
+            CHECK(!site.args_across_ecx_setup);
+        }
+    }
+    // Negative: a mov ecx,r32 placed in the EH prologue region is rejected by
+    // the prologue grammar (not consumed as a call setup).
+    expect_analyze_failure({0x55, 0x8B, 0xEC, 0x6A, 0xFF, 0x68, 0x02, 0x19,
+                            0x51, 0x00, 0x64, 0xA1, 0x00, 0x00, 0x00, 0x00,
+                            0x50, 0x89, 0xF1, 0xC3},
+                           0x700D2000u, "gen.form_unsupported",
+                           0x700D2011u, "eh_frame_prologue",
+                           "mov ecx,esi in EH prologue",
+                           "instruction is not a standard C++ EH "
+                           "frame-setup operation");
+}
+
 // --- prologue local seed (S1b M2) -----------------------------------------
 void test_prologue_local_seed() {
     // Positive: push ebx save defines [ebp-4]; the later read has no missing
@@ -3991,6 +4378,7 @@ int main() {
     test_tail_jump_return();
     test_frame_accesses_and_lea();
     test_call_sites_all_kinds();
+    test_call_args_across_ecx_setup();
     test_prologue_local_seed();
     test_join_must_defined();
     test_body_fs0_negative();

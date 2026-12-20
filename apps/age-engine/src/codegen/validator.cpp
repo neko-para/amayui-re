@@ -1784,6 +1784,67 @@ bool unified_single_read_reg(const InsnEffects& eff, u8* reg) {
     return found;
 }
 
+// Exact `mov ecx, r32` setup shape allowed immediately before a Direct call
+// when call-argument pushes precede the setup. The source must be a 32-bit
+// value GPR (ESP/EBP excluded); partial-width, memory, immediate and LEA forms
+// do not match.
+bool unified_is_ecx_r32_setup(const DecodedInsn& insn,
+                              const InsnEffects& eff) {
+    if (insn.op != Op::Mov || insn.operand_count != 2 || eff.is_lea ||
+        eff.is_fs0 || eff.mem.has_value()) {
+        return false;
+    }
+    u8 dst = 0;
+    if (!union_is_gpr32(insn.operands[0], &dst) ||
+        dst != static_cast<u8>(Gpr32::Ecx)) {
+        return false;
+    }
+    u8 src = 0;
+    if (!union_is_value_gpr32(insn.operands[1], &src)) {
+        return false;
+    }
+    if (eff.regs.size() != 2) {
+        return false;
+    }
+    bool read_source = false;
+    bool write_ecx = false;
+    for (const ValidatedRegEffect& effect : eff.regs) {
+        if (effect.width_bits != 32 || effect.byte_offset != 0) {
+            return false;
+        }
+        if (effect.read && !effect.write &&
+            static_cast<u8>(effect.gpr) == src) {
+            read_source = true;
+        } else if (effect.write && !effect.read &&
+                   static_cast<u8>(effect.gpr) == dst) {
+            write_ecx = true;
+        } else {
+            return false;
+        }
+    }
+    return read_source && write_ecx;
+}
+
+bool unified_saved_contains(const FunctionStructure& structure, Gpr32 reg) {
+    for (const UnifiedPrologueSaved& saved : structure.saved) {
+        if (saved.reg == reg) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool unified_has_later_pop(const Cfg* cfg, std::size_t after_index,
+                           Gpr32 reg) {
+    for (std::size_t i = after_index + 1; i < cfg->insns.size(); ++i) {
+        const InsnEffects& eff = *cfg->insns[i].effects;
+        if (eff.is_pop && eff.pop_reg_index == reg) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                                   FunctionStructure* out,
                                   Diagnostic* diagnostic) {
@@ -2415,6 +2476,22 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                 }
             }
             std::size_t back = pos;
+            std::vector<std::size_t> collected_push_indices;
+            bool skipped_ecx_setup = false;
+            if (site.kind == CallTargetKind::Direct && back > 0) {
+                const std::size_t setup_index = indices[back - 1];
+                if (!(structure.has_prologue &&
+                      setup_index <= structure.prologue_last_index)) {
+                    const InsnEffects& setup_eff =
+                        *cfg->insns[setup_index].effects;
+                    const DecodedInsn& setup_insn =
+                        cfg->insns[setup_index].insn;
+                    if (unified_is_ecx_r32_setup(setup_insn, setup_eff)) {
+                        skipped_ecx_setup = true;
+                        --back;
+                    }
+                }
+            }
             while (back > 0) {
                 const std::size_t push_index = indices[back - 1];
                 if (structure.has_prologue &&
@@ -2445,7 +2522,45 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                 }
                 site.args.push_back(arg);
                 call_arg_push[push_index] = 1;
+                collected_push_indices.push_back(push_index);
                 --back;
+            }
+            if (skipped_ecx_setup && !site.args.empty()) {
+                bool abandon = false;
+                for (const std::size_t push_index : collected_push_indices) {
+                    const InsnEffects& push_eff =
+                        *cfg->insns[push_index].effects;
+                    if (push_eff.push_reg &&
+                        push_eff.push_reg_index == Gpr32::Ecx) {
+                        abandon = true;
+                        break;
+                    }
+                    if (push_eff.push_reg &&
+                        union_is_callee_saved(
+                            static_cast<u8>(push_eff.push_reg_index)) &&
+                        !unified_saved_contains(
+                            structure, push_eff.push_reg_index) &&
+                        unified_has_later_pop(cfg, push_index,
+                                              push_eff.push_reg_index)) {
+                        // WORKAROUND: call-cluster scanning runs before the
+                        // body-save reclassification below, so structure.saved
+                        // only holds prologue/EH saves here. A not-yet-saved
+                        // callee-saved push with a matching later pop may be a
+                        // real body save; abandon the cross-setup collection
+                        // and leave it to the original Save logic.
+                        abandon = true;
+                        break;
+                    }
+                }
+                if (abandon) {
+                    for (const std::size_t push_index :
+                         collected_push_indices) {
+                        call_arg_push[push_index] = 0;
+                    }
+                    site.args.clear();
+                } else {
+                    site.args_across_ecx_setup = true;
+                }
             }
             if (pos + 1 < indices.size()) {
                 const std::size_t next_index = indices[pos + 1];
