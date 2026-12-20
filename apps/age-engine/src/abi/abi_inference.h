@@ -239,6 +239,8 @@ struct AbiInferenceError {
 // frame_local_aliases, return_outputs or eh_region (none of those is ABI
 // evidence in this slice), never merges call_sites[].caller_saved_writes into
 // exit_writes, and never branches on facts.scope, an EA, or a function name.
+// (infer_generic_abi_from_facts separately consults facts.return_outputs for
+// the call-result EAX workaround; the evidence mapping itself still omits it.)
 AbiEvidence abi_evidence_from_facts(const codegen::AbiFacts& facts);
 
 // Generic product build-time adapter: facts -> abi_evidence_from_facts ->
@@ -252,7 +254,10 @@ AbiEvidence abi_evidence_from_facts(const codegen::AbiFacts& facts);
 // When allow_tail_jump is true, a direct tail-jump return is treated as an
 // I32/EAX return by the project convention (EAX is added to the inferred
 // exit-write set); this is the product-binding bridge for tail thunks whose
-// target ABI is not yet modeled.
+// target ABI is not yet modeled. Independently, when exit_writes lacks EAX
+// but every normal return has a fully defined CallResult EAX return_output,
+// EAX is temporarily treated as an exit write for the shared policy and the
+// inferred writes are then restored to the canonical facts.exit_writes.
 [[nodiscard]] bool infer_generic_abi_from_facts(
     const codegen::AbiFacts& facts, guest_ea function_ea, EcxRole ecx_role,
     GuestAbi* out, Diagnostic* diagnostic, bool allow_tail_jump = false);

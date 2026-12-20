@@ -454,6 +454,37 @@ constexpr const char* kSavedInExitWritesReason =
 constexpr const char* kSavedDuplicateReason =
     "AbiFacts.saved_restored contains a duplicate register";
 
+// WORKAROUND: facts.exit_writes is the explicit non-call write set, so a
+// function whose every normal return exposes EAX only as an opaque call
+// result has EAX in return_defs/return_outputs but not in exit_writes. Accept
+// exactly that fact combination: every normal return must have an EAX
+// return_outputs entry and every such entry must be fully defined and
+// CallResult. A missing normal-return path, an explicit EAX write, a mixed
+// source, or absent return outputs does not qualify.
+bool normal_returns_eax_from_call_result(const codegen::AbiFacts& facts) {
+    if (facts.normal_returns.empty() || facts.return_outputs.empty()) {
+        return false;
+    }
+    for (const codegen::NormalReturn& normal_return : facts.normal_returns) {
+        bool found = false;
+        for (const codegen::ReturnOutputFact& output : facts.return_outputs) {
+            if (output.ret_ea != normal_return.ea ||
+                output.reg != Reg::EAX) {
+                continue;
+            }
+            found = true;
+            if (!output.fully_defined ||
+                output.source != codegen::ReturnSourceKind::CallResult) {
+                return false;
+            }
+        }
+        if (!found) {
+            return false;
+        }
+    }
+    return true;
+}
+
 }  // namespace
 
 // 02-product-binding generic facts adapter: structural mapping only. The
@@ -534,11 +565,20 @@ bool infer_generic_abi_from_facts(const codegen::AbiFacts& facts,
                         return normal_return.tail_jump;
                     });
     AbiEvidence evidence = abi_evidence_from_facts(facts);
+    bool call_result_eax_workaround = false;
     if (allow_tail_jump && has_tail_jump) {
         // WORKAROUND: a direct tail-jump function has no explicit EAX write in
         // its own body. The project's default I32/EAX convention is used for
         // the tail-return value until the target ABI is modeled.
         evidence.exit_writes.add(Reg::EAX);
+    } else if (!evidence.exit_writes.contains(Reg::EAX) &&
+               normal_returns_eax_from_call_result(facts)) {
+        // WORKAROUND: canonical exit_writes excludes call results, but every
+        // normal return's EAX is a fully defined call result. Temporarily add
+        // EAX so the shared I32/EAX policy accepts the interface; the inferred
+        // ABI writes are restored to the canonical exit_writes below.
+        evidence.exit_writes.add(Reg::EAX);
+        call_result_eax_workaround = true;
     }
     AbiInferenceError error;
     GuestAbi result;
@@ -549,6 +589,12 @@ bool infer_generic_abi_from_facts(const codegen::AbiFacts& facts,
             &result, &error)) {
         return fail(diagnostic,
                     make_diagnostic(error.form, error.reason, function_ea));
+    }
+    if (call_result_eax_workaround) {
+        // WORKAROUND: keep AbiFacts.writes equal to the canonical
+        // facts.exit_writes (no call-result EAX), so generation-side
+        // exit_writes == ABI writes stays satisfied.
+        result.writes = facts.exit_writes;
     }
     *out = std::move(result);
     return true;

@@ -1672,8 +1672,8 @@ int main() {
             }
         }
         // Target writes may include ECX/EDX; the caller treats them as
-        // clobbered after the call. Only callee-saved writes or a missing EAX
-        // are rejected.
+        // clobbered after the call. Only out-of-contract writes (e.g.
+        // callee-saved) are rejected; the EAX return is carried by ret.regs.
         {
             const GuestAbi writes_ecx =
                 make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);

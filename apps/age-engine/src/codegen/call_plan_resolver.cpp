@@ -289,9 +289,9 @@ bool stack_argument_layout(const GuestAbi& abi, u32* bytes_out,
 // Stack / index-0 non-this Reg ECX with no Stack), 4-byte aligned strictly
 // increasing stack_off, a supported cleanup owner, a unique ret_imm (more than
 // one normal return site is allowed when all sites share that cleanup), and a
-// ret_imm consistent with the layout. Target writes must contain EAX
-// and may only add ECX/EDX; the caller treats ECX/EDX as clobbered after the
-// call.
+// ret_imm consistent with the layout. Target writes may only be EAX/ECX/EDX
+// (the caller treats ECX/EDX as clobbered after the call); the retained EAX
+// return output is checked through the target's ret.regs below.
 bool validate_target_abi(const FunctionEntry& entry, u32* arg_bytes_out,
                          std::string* reason) {
     const GuestAbi& abi = entry.abi;
@@ -600,21 +600,27 @@ bool resolve_call_plans(const CallResolutionInputs& inputs,
         // Generic target-writes support contract: GuestAbi.writes is the set
         // of guest locations written on the target's normal return paths
         // (including hidden outputs), NOT the caller's conservative clobber
-        // set. The host call returns only U32/EAX, so EAX must be present and
-        // ECX/EDX may be declared (the caller treats them as clobbered after
-        // the call; their values are not propagated). Any callee-saved write
-        // or a missing EAX fails closed.
+        // set. The host call returns only U32/EAX; ECX/EDX may be declared
+        // (the caller treats them as clobbered after the call; their values
+        // are not propagated). Any callee-saved write or any write outside
+        // {EAX,ECX,EDX} fails closed.
+        //
+        // WORKAROUND: canonical exit_writes excludes call results, so a
+        // function whose EAX return is itself a call result has ret=I32/EAX
+        // but writes without EAX. The retained U32/EAX return is carried by
+        // ret.regs (already validated to be exactly {EAX}), so EAX is not also
+        // required in writes.
         const RegSet allowed_target_writes =
             RegSet::of(age::engine::abi::Reg::EAX)
                 .with(age::engine::abi::Reg::ECX)
                 .with(age::engine::abi::Reg::EDX);
-        if (!target->abi.writes.contains(age::engine::abi::Reg::EAX) ||
+        if (!target->abi.ret.regs.contains(age::engine::abi::Reg::EAX) ||
             (target->abi.writes.mask() & ~allowed_target_writes.mask()) != 0) {
             CallResolutionError value = make_error(
                 CallResolutionError::Kind::TargetAbiWrites, call_ea, target_ea,
-                "target GuestAbi.writes must contain EAX and may only add "
-                "ECX/EDX (the host call returns U32/EAX; ECX/EDX are "
-                "clobbered, not propagated); got mask " +
+                "target GuestAbi.ret must return EAX and GuestAbi.writes may "
+                "only be EAX/ECX/EDX (the host call returns U32/EAX; ECX/EDX "
+                "are clobbered, not propagated); got writes mask " +
                     detail::format_u32_literal(target->abi.writes.mask()),
                 std::string("call"));
             value.write_mask = target->abi.writes.mask();

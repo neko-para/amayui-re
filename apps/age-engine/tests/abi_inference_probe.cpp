@@ -406,6 +406,109 @@ void test_unified_minimal_and_writes() {
     }
 }
 
+void test_call_result_eax_workaround() {
+    {
+        // Canonical call-only function: EAX at the normal return is a fully
+        // defined call result, so exit_writes stays empty while the generic
+        // I32/EAX inference succeeds and ABI writes match canonical facts.
+        const codegen::AbiFacts facts = analyze_ok(
+            "call-only EAX return",
+            {0x55, 0x8B, 0xEC, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3});
+        use_shared_facts_projection(facts);
+        CHECK(facts.exit_writes.mask() == 0);
+        CHECK(facts.normal_returns.size() == 1);
+        bool saw_eax_call_result = false;
+        for (const codegen::ReturnOutputFact& output : facts.return_outputs) {
+            if (output.reg != abi::Reg::EAX) {
+                continue;
+            }
+            saw_eax_call_result = true;
+            CHECK(output.source == codegen::ReturnSourceKind::CallResult);
+            CHECK(output.fully_defined);
+        }
+        CHECK(saw_eax_call_result);
+        const abi::GuestAbi abi = infer_ok("call-only EAX return", facts);
+        CHECK(abi.ret.kind == abi::RetKind::I32);
+        CHECK(abi.ret.regs == abi::RegSet::of(abi::Reg::EAX));
+        CHECK(abi.writes == facts.exit_writes);
+        CHECK(!abi.writes.contains(abi::Reg::EAX));
+    }
+    {
+        // A call followed by an explicit EAX overwrite is an ordinary explicit
+        // exit write; the workaround must not apply and writes keep EAX.
+        const codegen::AbiFacts facts = analyze_ok(
+            "call then explicit EAX write",
+            {0x55, 0x8B, 0xEC, 0xE8, 0x00, 0x00, 0x00, 0x00, 0xB8, 0x07,
+             0x00, 0x00, 0x00, 0x5D, 0xC3});
+        use_shared_facts_projection(facts);
+        CHECK(facts.exit_writes.contains(abi::Reg::EAX));
+        const abi::GuestAbi abi = infer_ok("call then explicit EAX write", facts);
+        CHECK(abi.ret.kind == abi::RetKind::I32);
+        CHECK(abi.ret.regs == abi::RegSet::of(abi::Reg::EAX));
+        CHECK(abi.writes == facts.exit_writes);
+        CHECK(abi.writes.contains(abi::Reg::EAX));
+    }
+    {
+        // A normal return path without any EAX output disables the workaround.
+        codegen::AbiFacts facts = base_facts();
+        facts.exit_writes = abi::RegSet{};
+        codegen::NormalReturn second = facts.normal_returns[0];
+        second.ea = kBase + 0x20u;
+        facts.normal_returns.push_back(second);
+        facts.return_outputs.push_back(codegen::ReturnOutputFact{
+            facts.normal_returns[0].ea, abi::Reg::EAX,
+            codegen::ReturnSourceKind::CallResult, kBase + 0x04u, true});
+        expect_infer_failure("partial return path lacks EAX", facts,
+                             abi::EcxRole::NotAParameter, kBase,
+                             "facts_exit_writes");
+    }
+    {
+        // Every normal return has EAX, but one source is explicit rather than
+        // a call result: the workaround must not apply.
+        codegen::AbiFacts facts = base_facts();
+        facts.exit_writes = abi::RegSet{};
+        facts.return_outputs.push_back(codegen::ReturnOutputFact{
+            facts.normal_returns[0].ea, abi::Reg::EAX,
+            codegen::ReturnSourceKind::Explicit, kBase + 0x04u, true});
+        expect_infer_failure("explicit EAX return output", facts,
+                             abi::EcxRole::NotAParameter, kBase,
+                             "facts_exit_writes");
+    }
+    {
+        // No return_outputs facts at all: exit_writes still lacks EAX and the
+        // old failure is preserved.
+        codegen::AbiFacts facts = base_facts();
+        facts.exit_writes = abi::RegSet{};
+        facts.return_outputs.clear();
+        expect_infer_failure("no return_outputs", facts,
+                             abi::EcxRole::NotAParameter, kBase,
+                             "facts_exit_writes");
+    }
+    {
+        // Tail-jump allow behavior is unchanged and wins over the call-result
+        // workaround: EAX is still added to the inferred writes.
+        codegen::AbiFacts facts = base_facts();
+        facts.exit_writes = abi::RegSet{};
+        facts.normal_returns[0].tail_jump = true;
+        facts.return_outputs.push_back(codegen::ReturnOutputFact{
+            facts.normal_returns[0].ea, abi::Reg::EAX,
+            codegen::ReturnSourceKind::CallResult, kBase + 0x04u, true});
+        expect_infer_failure("tail jump return", facts,
+                             abi::EcxRole::NotAParameter, kBase,
+                             "facts_tail_jump");
+        abi::GuestAbi out = sentinel_abi();
+        Diagnostic diagnostic = sentinel_diagnostic();
+        CHECK(abi::infer_generic_abi_from_facts(
+            facts, kBase, abi::EcxRole::NotAParameter, &out, &diagnostic,
+            /*allow_tail_jump=*/true));
+        CHECK(out.ret.kind == abi::RetKind::I32);
+        CHECK(out.ret.regs == abi::RegSet::of(abi::Reg::EAX));
+        CHECK(out.writes.contains(abi::Reg::EAX));
+        CHECK(!(out.writes == facts.exit_writes));
+        CHECK(same_diagnostic(diagnostic, sentinel_diagnostic()));
+    }
+}
+
 void test_unified_stack_params_and_cleanup() {
     {
         const codegen::AbiFacts facts = analyze_ok(
@@ -1432,6 +1535,7 @@ void test_function_table_insert() {
 
 int main() {
     test_unified_minimal_and_writes();
+    test_call_result_eax_workaround();
     test_unified_stack_params_and_cleanup();
     test_ecx_roles();
     test_facts_auto_role();

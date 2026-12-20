@@ -1018,8 +1018,9 @@ void test_target_shape_and_writes_negatives() {
                               "this in non-ECX Reg");
     }
     // Target writes {EAX,ECX} are legal for the this+stack shape: the caller
-    // treats ECX as clobbered after the call. Only callee-saved writes (or a
-    // missing EAX) fail the target-writes contract.
+    // treats ECX as clobbered after the call. Only out-of-contract writes
+    // (e.g. callee-saved) fail the target-writes contract; the EAX return is
+    // carried by ret.regs.
 }
 
 void test_caller_shape_negatives() {

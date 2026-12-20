@@ -9,8 +9,10 @@
 // no guest bytes, does not re-decode/re-analyze, and constructs no emitter/AST.
 // Target ABI identity/lowering/shape/layout/
 // params/cleanup, exact {EAX} return regs and target writes are always
-// validated. Target writes must contain EAX and may only add ECX/EDX; the
-// caller treats ECX/EDX as clobbered after the call. F2a target shapes are
+// validated. Target writes may only be EAX/ECX/EDX; the caller treats
+// ECX/EDX as clobbered after the call. The I32/EAX return is carried by
+// ret.regs, so canonical call-only targets may have writes without EAX. F2a
+// target shapes are
 // pure Stack, index-0 this Reg ECX + Stack, and index-0 non-this Reg ECX with
 // no Stack; plan args follow target GuestAbi.params order, with Stack args
 // from adjacent pushes and a Reg arg as CallArgSource::Kind::Reg (push_ea 0).

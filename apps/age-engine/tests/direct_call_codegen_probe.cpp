@@ -1,8 +1,8 @@
 // Module 03 R4a-3 probe: direct-call generator shape and negatives through
 // the test-only unified helper (analyze_function -> resolve_call_plans ->
 // generate_function). Covers the generic emitter-support/caller-ABI
-// fail-closed checks, the exact-{EAX} target writes/return contract and six
-// value-GPR call arguments. Synthetic byte fixtures only; expected values come
+// fail-closed checks, the {EAX,ECX,EDX} target writes / {EAX} return contract
+// and six value-GPR call arguments. Synthetic byte fixtures only; expected values come
 // from the x86 encodings and the generic generator contract. No AGE asset, old
 // emulator, AOT or .lst is used as an oracle.
 #include <array>
@@ -1124,13 +1124,26 @@ int main() {
                                   "target writes callee-saved EBX");
     }
     {
-        // Target writes omit the return register EAX: inconsistent with the
-        // supported I32/EAX return contract.
-        GuestAbi no_eax = make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);
-        no_eax.writes = RegSet::of(Reg::ECX);
-        expect_target_abi_failure(no_eax, 0x70002000u, "gen.abi_missing",
-                                  "function_call_target_writes", 0x7000100Bu,
-                                  "target writes omit EAX");
+        // Canonical call-only target: ret is I32/EAX but writes omit EAX
+        // (the return value is a call result, not an explicit exit write).
+        // The host call still returns U32/EAX through ret.regs, so the plan
+        // resolves and generates.
+        const GuestAbi no_eax = make_abi(2, RegSet::of(Reg::ECX),
+                                         CleanupOwner::Caller, 0);
+        FunctionTable table;
+        CHECK(insert_entry(table, 0x70002000u, 5u, no_eax));
+        CHECK(insert_entry(table, 0x70001000u, kCaller.size(), caller_abi));
+        const FunctionEntry* entry = table.find_by_ea(0x70001000u);
+        CHECK(entry != nullptr);
+        if (entry != nullptr) {
+            LeafCodegenResult result;
+            Diagnostic diagnostic;
+            CHECK(age::engine::codegen::unified_test::
+                      generate_unified_function(*entry, bytes_span(kCaller),
+                                                table, &result, &diagnostic));
+            CHECK(result.definition.find("lift_fn_1_70002000") !=
+                  std::string::npos);
+        }
     }
     {
         // Target this parameter: the current target call-argument model is
@@ -1754,7 +1767,8 @@ int main() {
         }
         // The generic resolver accepts a per-entry target ABI whose writes are
         // {EAX,ECX}; the caller treats ECX as clobbered after the call. Only
-        // callee-saved writes or a missing EAX fail.
+        // out-of-contract writes (e.g. callee-saved) fail; the EAX return is
+        // carried by ret.regs.
         {
             const GuestAbi target_writes_ecx =
                 make_abi(2, kEaxEcx, CleanupOwner::Caller, 0);

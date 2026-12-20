@@ -10,8 +10,9 @@
 // callee are non-root callable entries with the expected ABIs (the unified
 // analyzer accepts both frame shapes), roots/extras/confirmed call targets
 // are bound, the in-function label is MidEntry (not an entry), S3/unproven
-// records are not consumed, the adapter negative case proves call clobber is
-// not ABI evidence, and failed bindings deliver no half table.
+// records are not consumed, the adapter call-result EAX case keeps canonical
+// exit_writes (and without return evidence fails facts_exit_writes), and
+// failed bindings deliver no half table.
 //
 // Asset branch (argv[1], asset-gated CTest): uses the real 01 product load
 // path `loader::load_module`, lets the binding run S2 itself, supplies
@@ -570,11 +571,12 @@ void check_winmain_abi(const abi::GuestAbi& abi, const char* tag) {
 }
 
 // ---------------------------------------------------------------------------
-// Adapter negative + positive: call_sites is not ABI evidence, and the generic
-// adapter has no scope branch.
+// Adapter: call_sites is not ABI evidence, the generic adapter has no scope
+// branch, and a fully defined call-result EAX return is accepted without
+// changing canonical exit_writes.
 
-void test_adapter_negative() {
-    g_case = "adapter negative";
+void test_adapter_call_result_eax() {
+    g_case = "adapter call-result EAX";
     codegen::AbiFacts facts;
     facts.scope = codegen::AbiFactsScope::UnifiedFunction;
     facts.stack_base_model = codegen::StackBaseModel::EbpFrame;
@@ -610,29 +612,65 @@ void test_adapter_negative() {
     CHECK(!evidence.exit_writes.contains(abi::Reg::EAX));
 
     const guest_ea fn_ea = 0x70001000u;
-    abi::GuestAbi out;
+    abi::GuestAbi out = abi::GuestAbi{};
     out.id = 777;
     out.params_count = 7;
     out.this_unused = true;
     out.writes = abi::RegSet::of(abi::Reg::EBX);
     Diagnostic diagnostic;
+    diagnostic.schema_version = 99;
+    diagnostic.phase = "sentinel.phase";
+    diagnostic.code = "sentinel.diagnostic";
+    diagnostic.reason = "sentinel reason";
     const bool ok = abi::infer_generic_abi_from_facts(
         facts, fn_ea, abi::EcxRole::NotAParameter, &out, &diagnostic);
-    CHECK(!ok);
-    CHECK(out.id == 777);
-    CHECK(out.params_count == 7);
+    CHECK(ok);
+    CHECK(out.writes == abi::RegSet::of(abi::Reg::EDX));
+    CHECK(!out.writes.contains(abi::Reg::EAX));
+    CHECK(out.params_count == 0);
     CHECK(out.this_unused);
-    CHECK(out.writes.mask() == abi::RegSet::of(abi::Reg::EBX).mask());
-    CHECK(diagnostic.phase == "analyze");
-    CHECK(diagnostic.code == "gen.abi_missing");
-    CHECK(diagnostic.severity == "error");
-    CHECK(diagnostic.fn_ea.has_value() && *diagnostic.fn_ea == fn_ea);
-    CHECK(diagnostic.form.value_or("") == "facts_exit_writes");
+    CHECK(out.ret.kind == abi::RetKind::I32);
+    CHECK(out.ret.regs == abi::RegSet::of(abi::Reg::EAX));
+    CHECK(out.cleanup.owner == abi::CleanupOwner::Caller);
+    CHECK(out.cleanup.ret_imm_bytes == 0);
+    CHECK(out.cleanup.normal_ret_count == 1);
+    CHECK(diagnostic.phase == "sentinel.phase");
+    CHECK(diagnostic.code == "sentinel.diagnostic");
+    CHECK(diagnostic.reason == "sentinel reason");
     std::printf("[adapter] call_sites=%zu evidence.exit_writes=0x%X "
-                "negative_ok=%d form=%s\n",
+                "call_result_ok=%d writes=0x%X\n",
                 facts.call_sites.size(),
                 static_cast<unsigned>(evidence.exit_writes.mask()), ok ? 1 : 0,
-                diagnostic.form.value_or("").c_str());
+                static_cast<unsigned>(out.writes.mask()));
+
+    // Negative: the same facts without any return_outputs evidence keep the
+    // canonical facts_exit_writes failure and leave *out untouched.
+    {
+        codegen::AbiFacts no_outputs = facts;
+        no_outputs.return_outputs.clear();
+        abi::GuestAbi rejected = abi::GuestAbi{};
+        rejected.id = 777;
+        rejected.params_count = 7;
+        rejected.this_unused = true;
+        rejected.writes = abi::RegSet::of(abi::Reg::EBX);
+        Diagnostic negative_diag;
+        const bool negative_ok = abi::infer_generic_abi_from_facts(
+            no_outputs, fn_ea, abi::EcxRole::NotAParameter, &rejected,
+            &negative_diag);
+        CHECK(!negative_ok);
+        CHECK(rejected.id == 777);
+        CHECK(rejected.params_count == 7);
+        CHECK(rejected.this_unused);
+        CHECK(rejected.writes.mask() == abi::RegSet::of(abi::Reg::EBX).mask());
+        CHECK(negative_diag.phase == "analyze");
+        CHECK(negative_diag.code == "gen.abi_missing");
+        CHECK(negative_diag.severity == "error");
+        CHECK(negative_diag.fn_ea.has_value() && *negative_diag.fn_ea == fn_ea);
+        CHECK(negative_diag.form.value_or("") == "facts_exit_writes");
+        std::printf("[adapter] no_return_outputs_ok=%d form=%s\n",
+                    negative_ok ? 1 : 0,
+                    negative_diag.form.value_or("").c_str());
+    }
 
     // Positive control: exit_writes includes EAX; the generic adapter succeeds.
     // The facts scope is deliberately Unanalyzed: the adapter must not dispatch
@@ -931,7 +969,7 @@ void test_failure_no_half_table() {
 }
 
 void test_synthetic() {
-    test_adapter_negative();
+    test_adapter_call_result_eax();
     test_synthetic_binding();
     test_failure_no_half_table();
 }
