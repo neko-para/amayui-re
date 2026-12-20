@@ -1825,6 +1825,89 @@ bool unified_is_ecx_r32_setup(const DecodedInsn& insn,
     return read_source && write_ecx;
 }
 
+// Total number of pure argument value-computation instructions the call
+// cluster scan may step across before it stops and leaves earlier pushes
+// uncollected.
+constexpr u32 kMaxCallArgValueComputations = 8;
+
+// `insn` is a pure argument value-computation for `target_reg` when it is an
+// ordinary Direct node that writes exactly one full 32-bit GPR (`target_reg`)
+// and reads only values that are already available (no ESP/frame/fs:[0], no
+// memory write/RMW, no indexed/segment/call-target memory). The per-op
+// whitelist matches the current P1 value-node capabilities: LEA address
+// formation, MOV imm32/GPR32/validated 32-bit memory read, and 32-bit register
+// ADD/SUB/AND/OR/XOR/SBB/INC/SAR/SHR. Flags may be read/written because the
+// computation is never removed and keeps its own liveness/validation node.
+bool unified_is_call_arg_value_computation(const DecodedInsn& insn,
+                                           const InsnEffects& eff,
+                                           u8 target_reg) {
+    if (eff.role != InsnRole::Direct ||
+        eff.structure != StructuralKind::None) {
+        return false;
+    }
+    switch (insn.op) {
+        case Op::Lea:
+        case Op::Mov:
+        case Op::Add:
+        case Op::Sub:
+        case Op::And:
+        case Op::Or:
+        case Op::Xor:
+        case Op::Sbb:
+        case Op::Inc:
+        case Op::Sar:
+        case Op::Shr:
+            break;
+        default:
+            return false;
+    }
+    if (eff.is_push || eff.is_pop || eff.is_call || eff.is_fs0 ||
+        eff.is_mov_ebp_esp || eff.is_mov_esp_ebp || eff.is_sub_esp_imm ||
+        eff.is_add_esp_imm || eff.is_mov_mem_ebp_esp || eff.is_xor_ebp ||
+        eff.is_mov_reg_esp || eff.is_indirect_tail_jmp ||
+        eff.is_lea_esp_noop || eff.is_hotpatch_nop || eff.is_16bit_test) {
+        return false;
+    }
+    if (eff.is_lea != (insn.op == Op::Lea)) {
+        return false;
+    }
+    if (eff.mem.has_value()) {
+        const ValidatedMemAccess& mem = *eff.mem;
+        if (mem.width_bits != 32 || mem.segment != SegOverride::None ||
+            mem.has_index || mem.kind == ValidatedMemKind::FrameIndexed ||
+            mem.is_call_target) {
+            return false;
+        }
+        if (mem.has_base && mem.base == Gpr32::Esp) {
+            return false;
+        }
+        if (insn.op == Op::Lea) {
+            if (!mem.is_lea_address || mem.read || mem.write) {
+                return false;
+            }
+        } else if (!mem.read || mem.write) {
+            return false;
+        }
+    } else if (insn.op == Op::Lea) {
+        return false;
+    }
+    bool wrote = false;
+    for (const ValidatedRegEffect& effect : eff.regs) {
+        if (effect.gpr == Gpr32::Esp || effect.gpr == Gpr32::Ebp) {
+            return false;
+        }
+        if (!effect.write) {
+            continue;
+        }
+        if (effect.width_bits != 32 || effect.byte_offset != 0 ||
+            static_cast<u8>(effect.gpr) != target_reg || wrote) {
+            return false;
+        }
+        wrote = true;
+    }
+    return wrote;
+}
+
 bool unified_saved_contains(const FunctionStructure& structure, Gpr32 reg) {
     for (const UnifiedPrologueSaved& saved : structure.saved) {
         if (saved.reg == reg) {
@@ -2478,6 +2561,11 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
             std::size_t back = pos;
             std::vector<std::size_t> collected_push_indices;
             bool skipped_ecx_setup = false;
+            u8 clobbered_gprs_mask = 0;
+            u32 value_computation_count = 0;
+            bool has_pending_push_reg = false;
+            u8 pending_push_reg = 0;
+            bool clobber_abandon = false;
             if (site.kind == CallTargetKind::Direct && back > 0) {
                 const std::size_t setup_index = indices[back - 1];
                 if (!(structure.has_prologue &&
@@ -2493,40 +2581,74 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                 }
             }
             while (back > 0) {
-                const std::size_t push_index = indices[back - 1];
+                const std::size_t prev_index = indices[back - 1];
                 if (structure.has_prologue &&
-                    push_index <= structure.prologue_last_index) {
+                    prev_index <= structure.prologue_last_index) {
                     break;
                 }
-                const InsnEffects& push_eff =
-                    *cfg->insns[push_index].effects;
-                if (!push_eff.is_push) {
-                    break;
+                const InsnEffects& prev_eff =
+                    *cfg->insns[prev_index].effects;
+                if (prev_eff.is_push) {
+                    if (prev_eff.push_reg) {
+                        const u8 reg =
+                            static_cast<u8>(prev_eff.push_reg_index);
+                        if ((clobbered_gprs_mask &
+                             static_cast<u8>(1u << reg)) != 0) {
+                            // The register was rewritten by a skipped value
+                            // computation between this push and the call; P7
+                            // reads the register at the call point, so the
+                            // pushed value would no longer match the call-time
+                            // value.
+                            clobber_abandon = true;
+                            break;
+                        }
+                    }
+                    CallArgFact arg;
+                    arg.source_ea = cfg->insns[prev_index].insn.ea;
+                    arg.width_bits = 32;
+                    arg.stack_off = static_cast<u32>(site.args.size() * 4u);
+                    if (prev_eff.push_imm) {
+                        arg.kind = CallArgFact::Kind::Imm32;
+                        arg.imm = prev_eff.push_imm_value;
+                    } else if (prev_eff.push_reg) {
+                        arg.kind = CallArgFact::Kind::Gpr;
+                        arg.gpr = prev_eff.push_reg_index;
+                    } else if (prev_eff.mem.has_value() &&
+                               prev_eff.mem->kind ==
+                                   ValidatedMemKind::StackArg) {
+                        arg.kind = CallArgFact::Kind::StackArg;
+                        arg.stack_disp = prev_eff.mem->disp;
+                    } else {
+                        break;
+                    }
+                    site.args.push_back(arg);
+                    call_arg_push[prev_index] = 1;
+                    collected_push_indices.push_back(prev_index);
+                    has_pending_push_reg = prev_eff.push_reg;
+                    if (prev_eff.push_reg) {
+                        pending_push_reg =
+                            static_cast<u8>(prev_eff.push_reg_index);
+                    }
+                    --back;
+                    continue;
                 }
-                CallArgFact arg;
-                arg.source_ea = cfg->insns[push_index].insn.ea;
-                arg.width_bits = 32;
-                arg.stack_off = static_cast<u32>(site.args.size() * 4u);
-                if (push_eff.push_imm) {
-                    arg.kind = CallArgFact::Kind::Imm32;
-                    arg.imm = push_eff.push_imm_value;
-                } else if (push_eff.push_reg) {
-                    arg.kind = CallArgFact::Kind::Gpr;
-                    arg.gpr = push_eff.push_reg_index;
-                } else if (push_eff.mem.has_value() &&
-                           push_eff.mem->kind == ValidatedMemKind::StackArg) {
-                    arg.kind = CallArgFact::Kind::StackArg;
-                    arg.stack_disp = push_eff.mem->disp;
-                } else {
-                    break;
+                if (site.kind == CallTargetKind::Direct &&
+                    has_pending_push_reg &&
+                    value_computation_count <
+                        kMaxCallArgValueComputations &&
+                    unified_is_call_arg_value_computation(
+                        cfg->insns[prev_index].insn, prev_eff,
+                        pending_push_reg)) {
+                    clobbered_gprs_mask |=
+                        static_cast<u8>(1u << pending_push_reg);
+                    ++value_computation_count;
+                    --back;
+                    continue;
                 }
-                site.args.push_back(arg);
-                call_arg_push[push_index] = 1;
-                collected_push_indices.push_back(push_index);
-                --back;
+                break;
             }
-            if (skipped_ecx_setup && !site.args.empty()) {
-                bool abandon = false;
+            bool abandon = clobber_abandon;
+            if (!abandon && skipped_ecx_setup && !site.args.empty()) {
                 for (const std::size_t push_index : collected_push_indices) {
                     const InsnEffects& push_eff =
                         *cfg->insns[push_index].effects;
@@ -2535,6 +2657,13 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                         abandon = true;
                         break;
                     }
+                }
+            }
+            if (!abandon && !site.args.empty() &&
+                (skipped_ecx_setup || value_computation_count > 0)) {
+                for (const std::size_t push_index : collected_push_indices) {
+                    const InsnEffects& push_eff =
+                        *cfg->insns[push_index].effects;
                     if (push_eff.push_reg &&
                         union_is_callee_saved(
                             static_cast<u8>(push_eff.push_reg_index)) &&
@@ -2552,14 +2681,18 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                         break;
                     }
                 }
-                if (abandon) {
-                    for (const std::size_t push_index :
-                         collected_push_indices) {
-                        call_arg_push[push_index] = 0;
-                    }
-                    site.args.clear();
-                } else {
+            }
+            if (abandon) {
+                for (const std::size_t push_index : collected_push_indices) {
+                    call_arg_push[push_index] = 0;
+                }
+                site.args.clear();
+            } else if (!site.args.empty()) {
+                if (skipped_ecx_setup) {
                     site.args_across_ecx_setup = true;
+                }
+                if (value_computation_count > 0) {
+                    site.args_across_value_computation = true;
                 }
             }
             if (pos + 1 < indices.size()) {

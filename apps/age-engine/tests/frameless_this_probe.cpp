@@ -32,6 +32,7 @@
 #include "codegen/result.h"
 #include "codegen/validator.h"
 #include "loader/pe_image.h"
+#include "threads/frame_plan.h"
 #include "unified_generator_fixture.h"
 
 namespace {
@@ -72,6 +73,10 @@ using age::engine::codegen::FunctionExtentInputs;
 using age::engine::codegen::GenerateInputs;
 using age::engine::codegen::LeafCodegenResult;
 using age::engine::codegen::StackBaseModel;
+using age::engine::threads::FramePlan;
+using age::engine::threads::FrameSlot;
+using age::engine::threads::FrameSlotKind;
+using age::engine::threads::FrameSlotPurpose;
 
 namespace loader = age::engine::loader;
 
@@ -906,6 +911,258 @@ void test_call_args_across_ecx_setup() {
     }
 }
 
+void test_call_args_across_value_computation() {
+    auto make_lea_caller = [](guest_ea ea) {
+        Asm a(ea);
+        a.emit({0x55});
+        a.emit({0x8B, 0xEC});
+        a.mov_eax_imm(1u);
+        a.emit({0xBF});
+        a.le32(2u);
+        a.emit({0x50});              // push eax
+        a.emit({0x57});              // push edi
+        a.push_imm32(0x100u);        // push 100h
+        a.emit({0x8D, 0x4D, 0xFC});  // lea ecx,[ebp-4]
+        a.emit({0x51});              // push ecx
+        a.call(kTargetAEa);
+        a.emit({0x83, 0xC4, 0x10});  // add esp,16
+        a.mov_eax_imm(1u);
+        a.emit({0x5D});
+        a.emit({0xC3});
+        return a.code;
+    };
+    // Positive: cdecl target with four stack params (L=16). The value-compute
+    // collection must not trigger the this-setup thiscall/import guard; the
+    // target has no Reg ECX. The LEA-bearing complete generation still fails
+    // at P6 (Lea/function_emit), which is outside this slice.
+    {
+        const GuestAbi target_abi =
+            make_stack_abi(4, RegSet::of(Reg::EAX), CleanupOwner::Caller, 0);
+        CHECK(target_abi.params.size() == 4);
+        if (target_abi.params.size() == 4) {
+            CHECK(target_abi.params[0].loc.kind == Location::Kind::Stack);
+        }
+        FunctionTable table;
+        CHECK(insert_entry(&table, kTargetAEa, 4, target_abi));
+        const Bytes code = make_lea_caller(kCallerEa);
+        Diagnostic diagnostic;
+        FunctionAnalysis analysis;
+        const FunctionEntry* caller = nullptr;
+        CHECK(prepare_ecx_setup_caller(code, &table, &caller, &analysis,
+                                       &diagnostic));
+        if (caller == nullptr) {
+            return;
+        }
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const auto& site = analysis.facts.call_sites[0];
+            CHECK(site.ea == kCallerEa + 24u);
+            CHECK(site.args_across_value_computation);
+            CHECK(!site.args_across_ecx_setup);
+            CHECK(site.args.size() == 4);
+            if (site.args.size() == 4) {
+                CHECK(site.args[0].kind ==
+                      age::engine::codegen::CallArgFact::Kind::Gpr);
+                CHECK(site.args[0].gpr == Gpr32::Ecx);
+                CHECK(site.args[0].stack_off == 0u);
+                CHECK(site.args[0].source_ea == kCallerEa + 23u);
+                CHECK(site.args[1].kind ==
+                      age::engine::codegen::CallArgFact::Kind::Imm32);
+                CHECK(site.args[1].imm == 0x100u);
+                CHECK(site.args[1].stack_off == 4u);
+                CHECK(site.args[1].source_ea == kCallerEa + 15u);
+                CHECK(site.args[2].kind ==
+                      age::engine::codegen::CallArgFact::Kind::Gpr);
+                CHECK(site.args[2].gpr == Gpr32::Edi);
+                CHECK(site.args[2].stack_off == 8u);
+                CHECK(site.args[2].source_ea == kCallerEa + 14u);
+                CHECK(site.args[3].kind ==
+                      age::engine::codegen::CallArgFact::Kind::Gpr);
+                CHECK(site.args[3].gpr == Gpr32::Eax);
+                CHECK(site.args[3].stack_off == 12u);
+                CHECK(site.args[3].source_ea == kCallerEa + 13u);
+            }
+            CHECK(site.has_cleanup);
+            CHECK(site.cleanup_ea == kCallerEa + 29u);
+            CHECK(site.cleanup_bytes == 16u);
+        }
+        CallResolutionInputs resolution_inputs{*caller, analysis, table};
+        std::vector<CallEmitPlan> plans;
+        CallResolutionError resolution_error;
+        CHECK(age::engine::codegen::resolve_call_plans(
+            resolution_inputs, &plans, &resolution_error));
+        CHECK(plans.size() == 1);
+        if (plans.size() == 1) {
+            CHECK(plans[0].host_symbol ==
+                  "age::engine::generated::lift_fn_1_70002000");
+            CHECK(plans[0].args.size() == 4);
+            if (plans[0].args.size() == 4) {
+                CHECK(plans[0].args[0].kind == CallArgSource::Kind::Gpr);
+                CHECK(plans[0].args[0].gpr == Gpr32::Ecx);
+                CHECK(plans[0].args[0].push_ea == kCallerEa + 23u);
+                CHECK(plans[0].args[1].kind == CallArgSource::Kind::Imm32);
+                CHECK(plans[0].args[1].imm == 0x100u);
+                CHECK(plans[0].args[1].push_ea == kCallerEa + 15u);
+                CHECK(plans[0].args[2].kind == CallArgSource::Kind::Gpr);
+                CHECK(plans[0].args[2].gpr == Gpr32::Edi);
+                CHECK(plans[0].args[2].push_ea == kCallerEa + 14u);
+                CHECK(plans[0].args[3].kind == CallArgSource::Kind::Gpr);
+                CHECK(plans[0].args[3].gpr == Gpr32::Eax);
+                CHECK(plans[0].args[3].push_ea == kCallerEa + 13u);
+            }
+        }
+        GenerateInputs inputs;
+        inputs.calls = std::span<const CallEmitPlan>(plans.data(),
+                                                     plans.size());
+        // The caller LEA forms the address of the local at [ebp-4]; a covering
+        // FramePlan satisfies the frame gate so the run reaches the P6 LEA
+        // emitter-support rejection (the LEA emission gap is outside this
+        // slice).
+        FramePlan frame_plan;
+        frame_plan.function_ea = kCallerEa;
+        frame_plan.extent.lo = -16;
+        frame_plan.extent.hi = 0;
+        frame_plan.handle_offset = 16;
+        frame_plan.host_frame_bytes = 16;
+        FrameSlot lea_slot;
+        lea_slot.ebp_disp = -4;
+        lea_slot.size_bytes = 4;
+        lea_slot.kind = FrameSlotKind::Materialized;
+        lea_slot.purpose = FrameSlotPurpose::AddressTakenLocal;
+        frame_plan.materialized.push_back(lea_slot);
+        inputs.frame_plan = &frame_plan;
+        LeafCodegenResult result = sentinel_result();
+        Diagnostic gen_diagnostic;
+        CHECK(!age::engine::codegen::generate_function(
+            *caller, analysis, inputs, &result, &gen_diagnostic));
+        CHECK(gen_diagnostic.code == "gen.form_unsupported");
+        CHECK(gen_diagnostic.form.has_value() &&
+              *gen_diagnostic.form == "function_emit");
+        CHECK(gen_diagnostic.reason.find("LEA") != std::string::npos);
+        CHECK(gen_diagnostic.insn_ea ==
+              std::optional<guest_ea>(kCallerEa + 20u));
+        CHECK(is_sentinel(result));
+    }
+    // Negative: target L=12 and L=20 with the observed four pushes are
+    // ArgsShape, not silently accepted/truncated by the cdecl path.
+    for (const std::size_t stack_params : {std::size_t{3}, std::size_t{5}}) {
+        const GuestAbi target_abi = make_stack_abi(
+            stack_params, RegSet::of(Reg::EAX), CleanupOwner::Caller, 0);
+        FunctionTable table;
+        CHECK(insert_entry(&table, kTargetAEa, 4, target_abi));
+        const Bytes code = make_lea_caller(kCallerEa);
+        Diagnostic diagnostic;
+        FunctionAnalysis analysis;
+        const FunctionEntry* caller = nullptr;
+        CHECK(prepare_ecx_setup_caller(code, &table, &caller, &analysis,
+                                       &diagnostic));
+        if (caller == nullptr) {
+            return;
+        }
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const auto& site = analysis.facts.call_sites[0];
+            CHECK(site.args_across_value_computation);
+            CHECK(!site.args_across_ecx_setup);
+            CHECK(site.args.size() == 4);
+        }
+        CallResolutionInputs resolution_inputs{*caller, analysis, table};
+        std::vector<CallEmitPlan> plans;
+        CallResolutionError resolution_error;
+        CHECK(!age::engine::codegen::resolve_call_plans(
+            resolution_inputs, &plans, &resolution_error));
+        CHECK(resolution_error.kind == CallResolutionError::Kind::ArgsShape);
+        CHECK(resolution_error.call_ea == kCallerEa + 24u);
+        CHECK(resolution_error.target_ea == kTargetAEa);
+    }
+    // Positive: non-LEA value computation (mov ecx,imm) keeps the full
+    // generate_function path green with four cdecl stack arguments; the
+    // compute node stays in the generated body.
+    {
+        const GuestAbi target_abi =
+            make_stack_abi(4, RegSet::of(Reg::EAX), CleanupOwner::Caller, 0);
+        FunctionTable table;
+        CHECK(insert_entry(&table, kTargetAEa, 4, target_abi));
+        Asm a(kCallerEa);
+        a.emit({0x55});
+        a.emit({0x8B, 0xEC});
+        a.mov_eax_imm(1u);
+        a.emit({0xBF});
+        a.le32(2u);
+        a.emit({0x50});              // push eax
+        a.emit({0x57});              // push edi
+        a.push_imm32(0x100u);        // push 100h
+        a.mov_ecx_imm(0x22u);        // value computation for ECX
+        a.emit({0x51});              // push ecx
+        a.call(kTargetAEa);
+        a.emit({0x83, 0xC4, 0x10});  // add esp,16
+        a.mov_eax_imm(1u);
+        a.emit({0x5D});
+        a.emit({0xC3});
+        const Bytes code = a.code;
+        Diagnostic diagnostic;
+        FunctionAnalysis analysis;
+        const FunctionEntry* caller = nullptr;
+        CHECK(prepare_ecx_setup_caller(code, &table, &caller, &analysis,
+                                       &diagnostic));
+        if (caller == nullptr) {
+            return;
+        }
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const auto& site = analysis.facts.call_sites[0];
+            CHECK(site.ea == kCallerEa + 26u);
+            CHECK(site.args_across_value_computation);
+            CHECK(!site.args_across_ecx_setup);
+            CHECK(site.args.size() == 4);
+            if (site.args.size() == 4) {
+                CHECK(site.args[0].kind ==
+                      age::engine::codegen::CallArgFact::Kind::Gpr);
+                CHECK(site.args[0].gpr == Gpr32::Ecx);
+                CHECK(site.args[0].source_ea == kCallerEa + 25u);
+                CHECK(site.args[1].imm == 0x100u);
+                CHECK(site.args[2].gpr == Gpr32::Edi);
+                CHECK(site.args[3].gpr == Gpr32::Eax);
+            }
+            CHECK(site.has_cleanup);
+            CHECK(site.cleanup_bytes == 16u);
+        }
+        CallResolutionInputs resolution_inputs{*caller, analysis, table};
+        std::vector<CallEmitPlan> plans;
+        CallResolutionError resolution_error;
+        CHECK(age::engine::codegen::resolve_call_plans(
+            resolution_inputs, &plans, &resolution_error));
+        CHECK(plans.size() == 1);
+        if (plans.size() == 1) {
+            CHECK(plans[0].args.size() == 4);
+            if (plans[0].args.size() == 4) {
+                CHECK(plans[0].args[0].kind == CallArgSource::Kind::Gpr);
+                CHECK(plans[0].args[0].gpr == Gpr32::Ecx);
+                CHECK(plans[0].args[1].kind == CallArgSource::Kind::Imm32);
+                CHECK(plans[0].args[1].imm == 0x100u);
+                CHECK(plans[0].args[2].gpr == Gpr32::Edi);
+                CHECK(plans[0].args[3].gpr == Gpr32::Eax);
+            }
+        }
+        GenerateInputs inputs;
+        inputs.calls = std::span<const CallEmitPlan>(plans.data(),
+                                                     plans.size());
+        LeafCodegenResult result = sentinel_result();
+        Diagnostic gen_diagnostic;
+        CHECK(age::engine::codegen::generate_function(
+            *caller, analysis, inputs, &result, &gen_diagnostic));
+        if (!is_sentinel(result)) {
+            CHECK(result.definition.find(
+                      "lift_fn_1_70002000(base, r_ecx, 0x00000100u, r_edi, "
+                      "r_eax)") != std::string::npos);
+            CHECK(result.definition.find("r_ecx = 0x00000022u;") !=
+                  std::string::npos);
+            CHECK(result.definition.find("r_edi = 0x00000002u;") !=
+                  std::string::npos);
+        }
+    }
+}
+
 void test_pure_reg_ecx_target() {
     // Explicit single-ECX Reg parameter (no stack, is_this=false) is accepted
     // as a target shape; plan is just [Reg ECX].
@@ -1689,6 +1946,7 @@ void test_synthetic() {
     test_ebp_this_stack_root();
     test_caller_target_this_stack();
     test_call_args_across_ecx_setup();
+    test_call_args_across_value_computation();
     test_pure_reg_ecx_target();
     test_call_arg_validation();
     test_target_shape_and_writes_negatives();

@@ -267,6 +267,13 @@ const Bytes kCallEax = {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
 const Bytes kEcxSetupCall = {0x55, 0x8B, 0xEC, 0xBA, 0x34, 0x12, 0x00, 0x00,
                              0x52, 0x89, 0xD1, 0xE8, 0x00, 0x00, 0x00, 0x00,
                              0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3};
+// kValueComputeCall: prologue + push 0x11 + mov ecx,0x22 + push ecx + direct
+// call at +0x0B + add esp,8 + mov eax,1 + return. The push ecx is a call arg
+// collected across the immediately preceding mov ecx,imm value computation.
+const Bytes kValueComputeCall = {
+    0x55, 0x8B, 0xEC, 0x6A, 0x11, 0xB9, 0x22, 0x00, 0x00, 0x00, 0x51,
+    0xE8, 0x00, 0x00, 0x00, 0x00, 0x83, 0xC4, 0x08, 0xBA, 0x78, 0x56,
+    0x34, 0x12, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3};
 
 // Covers support failures of at least three kinds in insn order: unclaimed
 // body push (+3), 16-bit test (+4), LEA (+7).
@@ -1516,6 +1523,132 @@ void test_p4_p5_args_across_ecx_setup() {
     }
 }
 
+void test_p4_p5_args_across_value_computation() {
+    const guest_ea fn = 0x7001A000u;
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(kValueComputeCall, fn, &analysis)) {
+        return;
+    }
+    CHECK(analysis.facts.call_sites.size() == 1);
+    if (analysis.facts.call_sites.size() != 1) {
+        return;
+    }
+    const CallSiteFact& site = analysis.facts.call_sites[0];
+    CHECK(site.ea == fn + 11u);
+    CHECK(site.args_across_value_computation);
+    CHECK(!site.args_across_ecx_setup);
+    CHECK(site.args.size() == 2);
+    if (site.args.size() == 2) {
+        CHECK(site.args[0].kind == CallArgFact::Kind::Gpr);
+        CHECK(site.args[0].gpr == Gpr32::Ecx);
+        CHECK(site.args[0].stack_off == 0u);
+        CHECK(site.args[0].source_ea == fn + 10u);
+        CHECK(site.args[1].kind == CallArgFact::Kind::Imm32);
+        CHECK(site.args[1].imm == 0x11u);
+        CHECK(site.args[1].stack_off == 4u);
+        CHECK(site.args[1].source_ea == fn + 3u);
+    }
+    CHECK(site.has_cleanup);
+    CHECK(site.cleanup_ea == fn + 16u);
+    CHECK(site.cleanup_bytes == 8u);
+
+    PlanBundle bundle;
+    bundle.call_plans_revision = 1;
+    CallEmitPlan plan;
+    plan.call_ea = fn + 11u;
+    plan.host_symbol = "age::engine::generated::lift_fn_1_70003000";
+    CallArgSource reg_arg;
+    reg_arg.kind = CallArgSource::Kind::Reg;
+    reg_arg.gpr = Gpr32::Ecx;
+    reg_arg.push_ea = 0;
+    CallArgSource gpr_arg;
+    gpr_arg.kind = CallArgSource::Kind::Gpr;
+    gpr_arg.gpr = Gpr32::Ecx;
+    gpr_arg.push_ea = fn + 10u;
+    CallArgSource imm_arg;
+    imm_arg.kind = CallArgSource::Kind::Imm32;
+    imm_arg.imm = 0x11u;
+    imm_arg.push_ea = fn + 3u;
+    plan.args = {reg_arg, gpr_arg, imm_arg};
+    bundle.call_plans = {plan};
+    const auto shared_bundle = std::make_shared<const PlanBundle>(bundle);
+
+    // P4: the call becomes an AbiCall with [Reg ECX, Gpr ECX, Imm32 0x11];
+    // the two CallArgPush nodes (and cleanup) are removed, while the retained
+    // mov ecx,0x22 value computation stays an Assign node.
+    {
+        PipelineInputs inputs =
+            base_inputs(analysis, plans_for(fn, shared_bundle));
+        PassManager manager(std::move(inputs));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<P4CallResolutionPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(run.action != nullptr);
+        if (run.action == nullptr) {
+            return;
+        }
+        const ActionNode* call = node_at(*run.action, fn + 11u);
+        CHECK(call != nullptr && call->kind == ActionKind::AbiCall);
+        if (call != nullptr && call->kind == ActionKind::AbiCall) {
+            const auto& payload = std::get<AbiCallPayload>(call->payload);
+            CHECK(payload.args.size() == 3);
+            if (payload.args.size() == 3) {
+                CHECK(payload.args[0].kind == AbiCallArgKind::Reg);
+                CHECK(payload.args[0].gpr == Gpr32::Ecx);
+                CHECK(payload.args[0].push_ea == 0u);
+                CHECK(payload.args[1].kind == AbiCallArgKind::Gpr);
+                CHECK(payload.args[1].gpr == Gpr32::Ecx);
+                CHECK(payload.args[1].push_ea == fn + 10u);
+                CHECK(payload.args[2].kind == AbiCallArgKind::Imm32);
+                CHECK(payload.args[2].imm == 0x11u);
+                CHECK(payload.args[2].push_ea == fn + 3u);
+            }
+            CHECK(payload.has_cleanup);
+            CHECK(payload.cleanup_bytes == 8u);
+            CHECK(payload.cleanup_ea == fn + 16u);
+        }
+        CHECK(node_at(*run.action, fn + 3u) == nullptr);
+        CHECK(node_at(*run.action, fn + 10u) == nullptr);
+        CHECK(node_at(*run.action, fn + 16u) == nullptr);
+        const ActionNode* compute = node_at(*run.action, fn + 5u);
+        CHECK(compute != nullptr && compute->kind == ActionKind::Assign);
+    }
+
+    // P5: with ECX defined by the retained mov ecx,0x22 computation, the
+    // Reg ECX call argument passes the caller-register definedness check.
+    {
+        const RegSet eax_ecx_edx = RegSet::of(Reg::EAX)
+                                       .with(Reg::ECX)
+                                       .with(Reg::EDX);
+        FunctionTable table;
+        CHECK(insert_entry(table, fn, kValueComputeCall.size(),
+                           make_abi(eax_ecx_edx, RegSet::of(Reg::EAX))));
+        const FunctionEntry* entry = table.find_by_ea(fn);
+        CHECK(entry != nullptr);
+        if (entry == nullptr) {
+            return;
+        }
+        FunctionValidationInputs fvi;
+        fvi.entry = entry;
+        fvi.validation = merged_validation(*entry);
+        PipelineInputs inputs =
+            base_inputs(analysis, plans_for(fn, shared_bundle));
+        inputs.validation =
+            std::make_shared<const FunctionValidationInputs>(fvi);
+        PassManager manager(std::move(inputs));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
+        manager.add_pass(std::make_unique<P5EffectValidationPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(run.action != nullptr);
+    }
+}
+
 void test_support_failure_enumeration() {
     const guest_ea fn = 0x70014000u;
     FunctionAnalysis analysis;
@@ -1902,6 +2035,7 @@ int main() {
     test_p4_then_p3_then_a1();
     test_p5_effect_validation();
     test_p4_p5_args_across_ecx_setup();
+    test_p4_p5_args_across_value_computation();
     test_support_failure_enumeration();
     test_p4_shared_reference_protection();
     test_m1b_terminal_set();

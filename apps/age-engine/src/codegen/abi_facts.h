@@ -219,6 +219,13 @@ struct CallSiteFact {
     // thiscall (index-0 Reg ECX) target shape and to reject import/platform
     // resolutions that have no target ABI to check.
     bool args_across_ecx_setup = false;
+    // True only for a Direct call whose adjacent push cluster was collected
+    // across one or more immediately preceding pure argument value-computation
+    // instructions (the computations are kept as ordinary nodes). Unlike
+    // args_across_ecx_setup this makes no thiscall/ABI assumption: the clobber
+    // check only guarantees each pushed register still holds its call-time
+    // value.
+    bool args_across_value_computation = false;
     bool has_cleanup = false;
     guest_ea cleanup_ea = 0;
     u32 cleanup_bytes = 0;

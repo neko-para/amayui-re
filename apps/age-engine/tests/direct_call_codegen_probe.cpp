@@ -1917,6 +1917,80 @@ int main() {
             }
         }
 
+        // Direct import thunk with a value-computed push: the new
+        // args_across_value_computation fact makes no thiscall ABI assumption
+        // and does not trigger the this-setup import rejection; the observed
+        // two pushes still resolve with matching cleanup.
+        {
+            const guest_ea vc_caller_ea = 0x70001000u;
+            Bytes vc_body = {0x55, 0x8B, 0xEC, 0x6A, 0x11, 0xB8, 0x22, 0x00,
+                             0x00, 0x00, 0x50, 0xE8, 0x00, 0x00, 0x00, 0x00,
+                             0x83, 0xC4, 0x08, 0x5D, 0xC3};
+            const guest_ea next = vc_caller_ea + 16u;
+            const u32 rel = static_cast<u32>(0x401000u - next);
+            vc_body[12] = static_cast<u8>(rel & 0xFFu);
+            vc_body[13] = static_cast<u8>((rel >> 8) & 0xFFu);
+            vc_body[14] = static_cast<u8>((rel >> 16) & 0xFFu);
+            vc_body[15] = static_cast<u8>((rel >> 24) & 0xFFu);
+            FunctionTable vc_table;
+            CHECK(insert_entry(vc_table, vc_caller_ea, vc_body.size(),
+                               caller_abi));
+            const FunctionEntry* vc_entry =
+                vc_table.find_by_ea(vc_caller_ea);
+            CHECK(vc_entry != nullptr);
+            if (vc_entry != nullptr) {
+                FunctionAnalysis vc_analysis;
+                Diagnostic vc_analysis_diag;
+                CHECK(analyze_function(bytes_span(vc_body), vc_caller_ea,
+                                       &vc_analysis, &vc_analysis_diag));
+                CHECK(vc_analysis.facts.call_sites.size() == 1);
+                if (vc_analysis.facts.call_sites.size() == 1) {
+                    const CallSiteFact& site =
+                        vc_analysis.facts.call_sites[0];
+                    CHECK(site.kind == CallTargetKind::Direct);
+                    CHECK(site.target_ea == 0x401000u);
+                    CHECK(site.args_across_value_computation);
+                    CHECK(!site.args_across_ecx_setup);
+                    CHECK(site.args.size() == 2);
+                    if (site.args.size() == 2) {
+                        CHECK(site.args[0].kind == CallArgFact::Kind::Gpr);
+                        CHECK(site.args[0].gpr == Gpr32::Eax);
+                        CHECK(site.args[0].stack_off == 0u);
+                        CHECK(site.args[0].source_ea == vc_caller_ea + 10u);
+                        CHECK(site.args[1].kind == CallArgFact::Kind::Imm32);
+                        CHECK(site.args[1].imm == 0x11u);
+                        CHECK(site.args[1].stack_off == 4u);
+                        CHECK(site.args[1].source_ea == vc_caller_ea + 3u);
+                    }
+                    CHECK(site.has_cleanup);
+                    CHECK(site.cleanup_bytes == 8u);
+                }
+                CallResolutionInputs vc_input{*vc_entry, vc_analysis, vc_table,
+                                              &thunks};
+                std::vector<CallEmitPlan> vc_plans;
+                CallResolutionError vc_error;
+                CHECK(resolve_call_plans(vc_input, &vc_plans, &vc_error));
+                CHECK(vc_plans.size() == 1);
+                if (vc_plans.size() == 1) {
+                    CHECK(vc_plans[0].host_symbol ==
+                          "age::engine::generated::lift_import_00405000");
+                    CHECK(vc_plans[0].args.size() == 2);
+                    if (vc_plans[0].args.size() == 2) {
+                        CHECK(vc_plans[0].args[0].kind ==
+                              CallArgSource::Kind::Gpr);
+                        CHECK(vc_plans[0].args[0].gpr == Gpr32::Eax);
+                        CHECK(vc_plans[0].args[0].push_ea ==
+                              vc_caller_ea + 10u);
+                        CHECK(vc_plans[0].args[1].kind ==
+                              CallArgSource::Kind::Imm32);
+                        CHECK(vc_plans[0].args[1].imm == 0x11u);
+                        CHECK(vc_plans[0].args[1].push_ea ==
+                              vc_caller_ea + 3u);
+                    }
+                }
+            }
+        }
+
         // T1b: call dword ptr [IAT slot] resolves through the same import
         // slot table and is converted by P4 into an AbiCall.
         CHECK(thunks.slots.size() == 1);
