@@ -219,10 +219,11 @@ struct CallSiteFact {
 
     std::vector<CallArgFact> args;
     // True only for a Direct call whose adjacent push cluster was collected
-    // across a single immediately preceding `mov ecx, r32` setup (the setup is
-    // kept as an ordinary instruction). The resolver uses this to require a
-    // thiscall (index-0 Reg ECX) target shape and to reject import/platform
-    // resolutions that have no target ABI to check.
+    // across a single immediately preceding 32-bit ECX setup (`mov ecx, r32`,
+    // `mov ecx, [mem32]` or `lea ecx, [mem]`; the setup is kept as an ordinary
+    // instruction). The resolver uses this to require a thiscall (index-0 Reg
+    // ECX) target shape and to reject import/platform resolutions that have no
+    // target ABI to check.
     bool args_across_ecx_setup = false;
     // True only for a Direct call whose adjacent push cluster was collected
     // across one or more immediately preceding pure argument value-computation

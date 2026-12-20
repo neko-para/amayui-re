@@ -1917,6 +1917,62 @@ int main() {
             }
         }
 
+        // Direct import thunk with a push before a mov ecx,[abs32] memory
+        // setup: like the register setup above, the resolver has no target ABI
+        // to verify a thiscall shape and must reject fail-closed.
+        {
+            const guest_ea setup_caller_ea = 0x70001000u;
+            Bytes setup_body = {0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00,
+                                0x00, 0x50, 0x8B, 0x0D, 0x00, 0x00, 0x40,
+                                0x00, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x5D,
+                                0xC3};
+            const guest_ea next = setup_caller_ea + 20u;
+            const u32 rel = static_cast<u32>(0x401000u - next);
+            setup_body[16] = static_cast<u8>(rel & 0xFFu);
+            setup_body[17] = static_cast<u8>((rel >> 8) & 0xFFu);
+            setup_body[18] = static_cast<u8>((rel >> 16) & 0xFFu);
+            setup_body[19] = static_cast<u8>((rel >> 24) & 0xFFu);
+            FunctionTable setup_table;
+            CHECK(insert_entry(setup_table, setup_caller_ea, setup_body.size(),
+                               caller_abi));
+            const FunctionEntry* setup_entry =
+                setup_table.find_by_ea(setup_caller_ea);
+            CHECK(setup_entry != nullptr);
+            if (setup_entry != nullptr) {
+                FunctionAnalysis setup_analysis;
+                Diagnostic setup_analysis_diag;
+                CHECK(analyze_function(bytes_span(setup_body),
+                                       setup_caller_ea, &setup_analysis,
+                                       &setup_analysis_diag));
+                CHECK(setup_analysis.facts.call_sites.size() == 1);
+                if (setup_analysis.facts.call_sites.size() == 1) {
+                    const CallSiteFact& site =
+                        setup_analysis.facts.call_sites[0];
+                    CHECK(site.kind == CallTargetKind::Direct);
+                    CHECK(site.target_ea == 0x401000u);
+                    CHECK(site.ea == setup_caller_ea + 15u);
+                    CHECK(site.args_across_ecx_setup);
+                    CHECK(site.args.size() == 1);
+                    if (site.args.size() == 1) {
+                        CHECK(site.args[0].kind == CallArgFact::Kind::Gpr);
+                        CHECK(site.args[0].gpr == Gpr32::Eax);
+                        CHECK(site.args[0].stack_off == 0u);
+                        CHECK(site.args[0].source_ea == setup_caller_ea + 8u);
+                    }
+                }
+                CallResolutionInputs setup_input{
+                    *setup_entry, setup_analysis, setup_table, &thunks};
+                std::vector<CallEmitPlan> setup_plans;
+                CallResolutionError setup_error;
+                CHECK(!resolve_call_plans(setup_input, &setup_plans,
+                                          &setup_error));
+                CHECK(setup_error.kind ==
+                      CallResolutionError::Kind::ArgsShape);
+                CHECK(setup_error.call_ea == setup_caller_ea + 15u);
+                CHECK(setup_error.target_ea == 0x401000u);
+            }
+        }
+
         // Direct import thunk with a value-computed push: the new
         // args_across_value_computation fact makes no thiscall ABI assumption
         // and does not trigger the this-setup import rejection; the observed

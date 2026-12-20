@@ -1205,6 +1205,201 @@ void test_call_args_across_ecx_setup() {
         CHECK(setup != nullptr &&
               setup->role == age::engine::codegen::InsnRole::Direct);
     }
+    // Positive: `push imm32; push ebx; mov ecx,[abs32]; call` in a standard
+    // EBP frame whose prologue saves EBX. The absolute memory load is a valid
+    // 32-bit ECX setup, so both pushes are collected and the setup stays an
+    // ordinary Direct node.
+    {
+        constexpr guest_ea kEa = 0x700C1800u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x53, 0x68, 0x34, 0x12, 0x00,
+                             0x00, 0x53, 0x8B, 0x0D, 0x00, 0x00, 0x40, 0x00,
+                             0xE8, 0x00, 0x00, 0x00, 0x00, 0x83, 0xC4, 0x08,
+                             0xB8, 0x01, 0x00, 0x00, 0x00, 0x5B, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.ea == kEa + 16u);
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.args.size() == 2);
+            if (site.args.size() == 2) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Gpr);
+                CHECK(site.args[0].gpr == Gpr32::Ebx);
+                CHECK(site.args[0].stack_off == 0u);
+                CHECK(site.args[0].source_ea == kEa + 9u);
+                CHECK(site.args[1].kind == CallArgFact::Kind::Imm32);
+                CHECK(site.args[1].imm == 0x1234u);
+                CHECK(site.args[1].stack_off == 4u);
+                CHECK(site.args[1].source_ea == kEa + 4u);
+            }
+            CHECK(site.has_cleanup);
+            CHECK(site.cleanup_ea == kEa + 21u);
+            CHECK(site.cleanup_bytes == 8u);
+        }
+        const ValidatedInsn* imm_push = find_insn(analysis, kEa + 4u);
+        const ValidatedInsn* ebx_push = find_insn(analysis, kEa + 9u);
+        CHECK(imm_push != nullptr &&
+              imm_push->structure == StructuralKind::PushCallArg);
+        CHECK(ebx_push != nullptr &&
+              ebx_push->structure == StructuralKind::PushCallArg);
+        const ValidatedInsn* setup = find_insn(analysis, kEa + 10u);
+        CHECK(setup != nullptr);
+        if (setup != nullptr) {
+            CHECK(setup->insn.op == Op::Mov);
+            CHECK(setup->role == age::engine::codegen::InsnRole::Direct);
+            CHECK(setup->structure == StructuralKind::None);
+            CHECK(setup->mem.has_value());
+            if (setup->mem.has_value()) {
+                CHECK(setup->mem->kind == ValidatedMemKind::Absolute);
+                CHECK(setup->mem->width_bits == 32);
+                CHECK(setup->mem->read && !setup->mem->write);
+                CHECK(!setup->mem->is_lea_address);
+                CHECK(!setup->mem->has_base && !setup->mem->has_index);
+            }
+            CHECK(setup->regs.size() == 1);
+            if (setup->regs.size() == 1) {
+                CHECK(setup->regs[0].gpr == Gpr32::Ecx);
+                CHECK(setup->regs[0].width_bits == 32);
+                CHECK(setup->regs[0].byte_offset == 0);
+                CHECK(!setup->regs[0].read && setup->regs[0].write);
+            }
+            CHECK(setup->flags.read == 0 && setup->flags.written == 0 &&
+                  setup->flags.undefined == 0);
+        }
+        CHECK(facts.saved_restored.size() == 1);
+        if (facts.saved_restored.size() == 1) {
+            const SavedRestored& saved = facts.saved_restored[0];
+            CHECK(saved.reg == Reg::EBX);
+            CHECK(saved.save_ea == kEa + 3u);
+            CHECK(saved.restore_eas.size() == 1);
+            if (saved.restore_eas.size() == 1) {
+                CHECK(saved.restore_eas[0] == kEa + 29u);
+            }
+        }
+    }
+    // Positive: same shape with `lea ecx,[ebp-4]` as the setup.
+    {
+        constexpr guest_ea kEa = 0x700C1C00u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x53, 0x68, 0x34, 0x12, 0x00,
+                             0x00, 0x53, 0x8D, 0x4D, 0xFC, 0xE8, 0x00, 0x00,
+                             0x00, 0x00, 0x83, 0xC4, 0x08, 0xB8, 0x01, 0x00,
+                             0x00, 0x00, 0x5B, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.ea == kEa + 13u);
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.args.size() == 2);
+            if (site.args.size() == 2) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Gpr);
+                CHECK(site.args[0].gpr == Gpr32::Ebx);
+                CHECK(site.args[0].stack_off == 0u);
+                CHECK(site.args[0].source_ea == kEa + 9u);
+                CHECK(site.args[1].kind == CallArgFact::Kind::Imm32);
+                CHECK(site.args[1].imm == 0x1234u);
+                CHECK(site.args[1].stack_off == 4u);
+                CHECK(site.args[1].source_ea == kEa + 4u);
+            }
+        }
+        const ValidatedInsn* setup = find_insn(analysis, kEa + 10u);
+        CHECK(setup != nullptr);
+        if (setup != nullptr) {
+            CHECK(setup->insn.op == Op::Lea);
+            CHECK(setup->role == age::engine::codegen::InsnRole::Direct);
+            CHECK(setup->structure == StructuralKind::None);
+            CHECK(setup->is_lea);
+            CHECK(setup->lea_dst == Gpr32::Ecx);
+            CHECK(setup->mem.has_value());
+            if (setup->mem.has_value()) {
+                CHECK(setup->mem->kind == ValidatedMemKind::StackLocal);
+                CHECK(setup->mem->width_bits == 32);
+                CHECK(setup->mem->is_lea_address);
+                CHECK(!setup->mem->read && !setup->mem->write);
+                CHECK(setup->mem->has_base &&
+                      setup->mem->base == Gpr32::Ebp);
+                CHECK(setup->mem->disp == -4);
+            }
+            CHECK(setup->regs.size() == 1);
+            if (setup->regs.size() == 1) {
+                CHECK(setup->regs[0].gpr == Gpr32::Ecx);
+                CHECK(setup->regs[0].width_bits == 32);
+                CHECK(setup->regs[0].byte_offset == 0);
+                CHECK(!setup->regs[0].read && setup->regs[0].write);
+            }
+            CHECK(setup->flags.read == 0 && setup->flags.written == 0 &&
+                  setup->flags.undefined == 0);
+        }
+    }
+    // Positive: `lea ecx,[eax+0x10]` keeps the base-register read as well as
+    // the ECX write.
+    {
+        constexpr guest_ea kEa = 0x700C1E00u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x53, 0x68, 0x34, 0x12, 0x00,
+                             0x00, 0x53, 0x8D, 0x48, 0x10, 0xE8, 0x00, 0x00,
+                             0x00, 0x00, 0x83, 0xC4, 0x08, 0x5B, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.ea == kEa + 13u);
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.args.size() == 2);
+            if (site.args.size() == 2) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Gpr);
+                CHECK(site.args[0].gpr == Gpr32::Ebx);
+                CHECK(site.args[0].stack_off == 0u);
+                CHECK(site.args[1].kind == CallArgFact::Kind::Imm32);
+                CHECK(site.args[1].imm == 0x1234u);
+                CHECK(site.args[1].stack_off == 4u);
+            }
+        }
+        const ValidatedInsn* setup = find_insn(analysis, kEa + 10u);
+        CHECK(setup != nullptr);
+        if (setup != nullptr) {
+            CHECK(setup->insn.op == Op::Lea);
+            CHECK(setup->is_lea && setup->lea_dst == Gpr32::Ecx);
+            CHECK(setup->mem.has_value());
+            if (setup->mem.has_value()) {
+                CHECK(setup->mem->kind == ValidatedMemKind::General);
+                CHECK(setup->mem->has_base &&
+                      setup->mem->base == Gpr32::Eax);
+                CHECK(setup->mem->disp == 0x10);
+                CHECK(setup->mem->is_lea_address);
+                CHECK(!setup->mem->read && !setup->mem->write);
+            }
+            CHECK(setup->regs.size() == 2);
+            if (setup->regs.size() == 2) {
+                bool read_eax = false;
+                bool write_ecx = false;
+                for (const auto& effect : setup->regs) {
+                    CHECK(effect.width_bits == 32);
+                    CHECK(effect.byte_offset == 0);
+                    if (effect.read && !effect.write &&
+                        effect.gpr == Gpr32::Eax) {
+                        read_eax = true;
+                    }
+                    if (effect.write && !effect.read &&
+                        effect.gpr == Gpr32::Ecx) {
+                        write_ecx = true;
+                    }
+                }
+                CHECK(read_eax && write_ecx);
+            }
+            CHECK(setup->flags.read == 0 && setup->flags.written == 0 &&
+                  setup->flags.undefined == 0);
+        }
+    }
     // No prologue EDI save and no pop edi: the push must be claimed as a call
     // argument instead of being reclassified as a body save (which would fail
     // the missing-restore check).
@@ -1406,8 +1601,8 @@ void test_call_args_across_ecx_setup() {
                            "16-bit mov ecx,si setup",
                            "legacy prefixes other than the fs segment "
                            "override");
-    // Negative: a memory-source mov ecx,[ebp-4] is not a register setup; the
-    // push is not collected across it.
+    // Positive: a memory-source mov ecx,[ebp-4] is a valid 32-bit ECX setup;
+    // the push is collected across it and the setup stays an ordinary node.
     {
         constexpr guest_ea kEa = 0x700CC000u;
         FunctionAnalysis analysis;
@@ -1418,8 +1613,96 @@ void test_call_args_across_ecx_setup() {
         CHECK(analysis.facts.call_sites.size() == 1);
         if (analysis.facts.call_sites.size() == 1) {
             const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.ea == kEa + 7u);
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.args.size() == 1);
+            if (site.args.size() == 1) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Gpr);
+                CHECK(site.args[0].gpr == Gpr32::Eax);
+                CHECK(site.args[0].stack_off == 0u);
+                CHECK(site.args[0].source_ea == kEa + 3u);
+            }
+        }
+        const ValidatedInsn* push = find_insn(analysis, kEa + 3u);
+        CHECK(push != nullptr &&
+              push->structure == StructuralKind::PushCallArg);
+        const ValidatedInsn* setup = find_insn(analysis, kEa + 4u);
+        CHECK(setup != nullptr);
+        if (setup != nullptr) {
+            CHECK(setup->insn.op == Op::Mov);
+            CHECK(setup->role == age::engine::codegen::InsnRole::Direct);
+            CHECK(setup->structure == StructuralKind::None);
+            CHECK(setup->mem.has_value());
+            if (setup->mem.has_value()) {
+                CHECK(setup->mem->kind == ValidatedMemKind::StackLocal);
+                CHECK(setup->mem->width_bits == 32);
+                CHECK(setup->mem->read && !setup->mem->write);
+                CHECK(!setup->mem->is_lea_address);
+                CHECK(setup->mem->has_base &&
+                      setup->mem->base == Gpr32::Ebp);
+                CHECK(setup->mem->disp == -4);
+            }
+            CHECK(setup->regs.size() == 1);
+            if (setup->regs.size() == 1) {
+                CHECK(setup->regs[0].gpr == Gpr32::Ecx);
+                CHECK(setup->regs[0].width_bits == 32);
+                CHECK(setup->regs[0].byte_offset == 0);
+                CHECK(!setup->regs[0].read && setup->regs[0].write);
+            }
+            CHECK(setup->flags.read == 0 && setup->flags.written == 0 &&
+                  setup->flags.undefined == 0);
+        }
+    }
+    // Negative: a memory store that only reads ECX (mov [ebp-4],ecx) is not an
+    // ECX setup; the push is not collected across it.
+    {
+        constexpr guest_ea kEa = 0x700CC100u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x50, 0x89, 0x4D, 0xFC, 0xE8,
+                             0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.ea == kEa + 7u);
             CHECK(site.args.empty());
             CHECK(!site.args_across_ecx_setup);
+        }
+        const ValidatedInsn* store = find_insn(analysis, kEa + 4u);
+        CHECK(store != nullptr);
+        if (store != nullptr) {
+            CHECK(store->insn.op == Op::Mov);
+            CHECK(store->mem.has_value());
+            if (store->mem.has_value()) {
+                CHECK(!store->mem->read && store->mem->write);
+            }
+        }
+    }
+    // Negative: a memory RMW (add [ebp-4],ecx) is not an ECX setup; the push
+    // is not collected across it.
+    {
+        constexpr guest_ea kEa = 0x700CC200u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x50, 0x01, 0x4D, 0xFC, 0xE8,
+                             0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.ea == kEa + 7u);
+            CHECK(site.args.empty());
+            CHECK(!site.args_across_ecx_setup);
+        }
+        const ValidatedInsn* rmw = find_insn(analysis, kEa + 4u);
+        CHECK(rmw != nullptr);
+        if (rmw != nullptr) {
+            CHECK(rmw->mem.has_value());
+            if (rmw->mem.has_value()) {
+                CHECK(rmw->mem->read && rmw->mem->write);
+            }
         }
     }
     // Negative: an immediate-source mov ecx,imm32 is not a register setup;
@@ -1438,8 +1721,8 @@ void test_call_args_across_ecx_setup() {
             CHECK(!site.args_across_ecx_setup);
         }
     }
-    // Negative: a LEA into ECX is not a mov ecx,r32 setup; the push is not
-    // collected across it.
+    // Positive: a LEA into ECX is a valid 32-bit ECX setup; the push is
+    // collected across it and the LEA stays an ordinary AddressOf node.
     {
         constexpr guest_ea kEa = 0x700CE000u;
         FunctionAnalysis analysis;
@@ -1450,6 +1733,75 @@ void test_call_args_across_ecx_setup() {
         CHECK(analysis.facts.call_sites.size() == 1);
         if (analysis.facts.call_sites.size() == 1) {
             const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.ea == kEa + 6u);
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.args.size() == 1);
+            if (site.args.size() == 1) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Gpr);
+                CHECK(site.args[0].gpr == Gpr32::Eax);
+                CHECK(site.args[0].stack_off == 0u);
+                CHECK(site.args[0].source_ea == kEa + 3u);
+            }
+        }
+        const ValidatedInsn* push = find_insn(analysis, kEa + 3u);
+        CHECK(push != nullptr &&
+              push->structure == StructuralKind::PushCallArg);
+        const ValidatedInsn* setup = find_insn(analysis, kEa + 4u);
+        CHECK(setup != nullptr);
+        if (setup != nullptr) {
+            CHECK(setup->insn.op == Op::Lea);
+            CHECK(setup->role == age::engine::codegen::InsnRole::Direct);
+            CHECK(setup->structure == StructuralKind::None);
+            CHECK(setup->is_lea && setup->lea_dst == Gpr32::Ecx);
+            CHECK(setup->mem.has_value());
+            if (setup->mem.has_value()) {
+                CHECK(setup->mem->kind == ValidatedMemKind::General);
+                CHECK(setup->mem->width_bits == 32);
+                CHECK(setup->mem->is_lea_address);
+                CHECK(!setup->mem->read && !setup->mem->write);
+                CHECK(setup->mem->has_base &&
+                      setup->mem->base == Gpr32::Esi);
+                CHECK(setup->mem->disp == 0);
+            }
+            CHECK(setup->regs.size() == 2);
+            if (setup->regs.size() == 2) {
+                bool read_esi = false;
+                bool write_ecx = false;
+                for (const auto& effect : setup->regs) {
+                    if (effect.width_bits != 32 ||
+                        effect.byte_offset != 0) {
+                        continue;
+                    }
+                    if (effect.read && !effect.write &&
+                        effect.gpr == Gpr32::Esi) {
+                        read_esi = true;
+                    }
+                    if (effect.write && !effect.read &&
+                        effect.gpr == Gpr32::Ecx) {
+                        write_ecx = true;
+                    }
+                }
+                CHECK(read_esi && write_ecx);
+            }
+            CHECK(setup->flags.read == 0 && setup->flags.written == 0 &&
+                  setup->flags.undefined == 0);
+        }
+    }
+    // Negative: a memory setup that is not immediately before the call (a nop
+    // separates them) is not consumed; the push is not collected.
+    {
+        constexpr guest_ea kEa = 0x700CE100u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x50, 0x8B, 0x0D, 0x00, 0x00,
+                             0x10, 0x40, 0x90, 0xE8, 0x00, 0x00, 0x00, 0x00,
+                             0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.call_sites.size() == 1);
+        if (analysis.facts.call_sites.size() == 1) {
+            const CallSiteFact& site = analysis.facts.call_sites[0];
+            CHECK(site.ea == kEa + 11u);
             CHECK(site.args.empty());
             CHECK(!site.args_across_ecx_setup);
         }

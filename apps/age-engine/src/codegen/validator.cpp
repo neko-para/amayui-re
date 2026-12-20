@@ -1883,14 +1883,24 @@ bool unified_single_read_reg(const InsnEffects& eff, u8* reg) {
     return found;
 }
 
-// Exact `mov ecx, r32` setup shape allowed immediately before a Direct call
-// when call-argument pushes precede the setup. The source must be a 32-bit
-// value GPR (ESP/EBP excluded); partial-width, memory, immediate and LEA forms
-// do not match.
-bool unified_is_ecx_r32_setup(const DecodedInsn& insn,
-                              const InsnEffects& eff) {
-    if (insn.op != Op::Mov || insn.operand_count != 2 || eff.is_lea ||
-        eff.is_fs0 || eff.mem.has_value()) {
+// Exact 32-bit ECX setup shapes allowed immediately before a Direct call when
+// call-argument pushes precede the setup:
+//   - `mov ecx, r32`      (source is a 32-bit value GPR, ESP/EBP excluded);
+//   - `mov ecx, [mem32]`  (validated 32-bit memory read, not RMW; absolute,
+//                          stack-local/argument, general and base/index
+//                          addresses are accepted);
+//   - `lea ecx, [mem]`    (validated address formation, no memory access).
+// Segment overrides / fs:[0] are excluded. The instruction must write only
+// ECX as a full 32-bit GPR (offset 0), read only 32-bit value GPRs (base/index
+// reads allowed), and not touch flags. Partial-width, immediate-source and
+// other-register writes do not match. The setup instruction itself stays an
+// ordinary Direct node.
+bool unified_is_ecx_setup(const DecodedInsn& insn, const InsnEffects& eff) {
+    if ((insn.op != Op::Mov && insn.op != Op::Lea) ||
+        insn.operand_count != 2 || eff.role != InsnRole::Direct ||
+        eff.structure != StructuralKind::None || eff.is_fs0 ||
+        eff.flags.read != 0 || eff.flags.written != 0 ||
+        eff.flags.undefined != 0) {
         return false;
     }
     u8 dst = 0;
@@ -1898,30 +1908,68 @@ bool unified_is_ecx_r32_setup(const DecodedInsn& insn,
         dst != static_cast<u8>(Gpr32::Ecx)) {
         return false;
     }
-    u8 src = 0;
-    if (!union_is_value_gpr32(insn.operands[1], &src)) {
-        return false;
+    if (insn.op == Op::Lea) {
+        if (!eff.is_lea || !eff.mem.has_value() ||
+            insn.operands[1].kind != OperandKind::Mem ||
+            eff.lea_dst != Gpr32::Ecx) {
+            return false;
+        }
+        const ValidatedMemAccess& mem = *eff.mem;
+        if (!mem.is_lea_address || mem.read || mem.write ||
+            mem.width_bits != 32 || mem.segment != SegOverride::None ||
+            mem.is_call_target) {
+            return false;
+        }
+    } else if (eff.mem.has_value()) {
+        if (eff.is_lea || insn.operands[1].kind != OperandKind::Mem) {
+            return false;
+        }
+        const ValidatedMemAccess& mem = *eff.mem;
+        if (mem.width_bits != 32 || !mem.read || mem.write ||
+            mem.is_lea_address || mem.segment != SegOverride::None ||
+            mem.is_call_target) {
+            return false;
+        }
+    } else {
+        if (eff.is_lea) {
+            return false;
+        }
+        u8 src = 0;
+        if (!union_is_value_gpr32(insn.operands[1], &src) ||
+            eff.regs.size() != 2) {
+            return false;
+        }
+        bool read_source = false;
+        for (const ValidatedRegEffect& effect : eff.regs) {
+            if (effect.width_bits == 32 && effect.byte_offset == 0 &&
+                effect.read && !effect.write &&
+                static_cast<u8>(effect.gpr) == src) {
+                read_source = true;
+            }
+        }
+        if (!read_source) {
+            return false;
+        }
     }
-    if (eff.regs.size() != 2) {
-        return false;
-    }
-    bool read_source = false;
-    bool write_ecx = false;
+    bool wrote_ecx = false;
     for (const ValidatedRegEffect& effect : eff.regs) {
         if (effect.width_bits != 32 || effect.byte_offset != 0) {
             return false;
         }
-        if (effect.read && !effect.write &&
-            static_cast<u8>(effect.gpr) == src) {
-            read_source = true;
-        } else if (effect.write && !effect.read &&
-                   static_cast<u8>(effect.gpr) == dst) {
-            write_ecx = true;
-        } else {
+        if (effect.write) {
+            if (effect.read || static_cast<u8>(effect.gpr) != dst ||
+                wrote_ecx) {
+                return false;
+            }
+            wrote_ecx = true;
+            continue;
+        }
+        if (!effect.read || effect.gpr == Gpr32::Esp ||
+            effect.gpr == Gpr32::Ebp) {
             return false;
         }
     }
-    return read_source && write_ecx;
+    return wrote_ecx;
 }
 
 // Total number of pure argument value-computation instructions the call
@@ -2835,7 +2883,7 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                         *cfg->insns[setup_index].effects;
                     const DecodedInsn& setup_insn =
                         cfg->insns[setup_index].insn;
-                    if (unified_is_ecx_r32_setup(setup_insn, setup_eff)) {
+                    if (unified_is_ecx_setup(setup_insn, setup_eff)) {
                         skipped_ecx_setup = true;
                         --back;
                     }
