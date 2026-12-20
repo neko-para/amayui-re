@@ -694,6 +694,50 @@ void test_synthetic_eh_projection_and_inference() {
     CHECK(abi.cleanup.owner == CleanupOwner::Caller);
 }
 
+// Standard EBP leave epilogue projects through the existing canonical facts:
+// no entry live-in, no added exit/return definitions, no frame access or LEA.
+void test_leave_epilogue_projection() {
+    constexpr guest_ea kEa = 0x70007800u;
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    CHECK(age::engine::codegen::analyze_function(
+        code_of({0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xC9, 0xC3}), kEa,
+        &analysis, &diagnostic));
+    CHECK(diagnostic.code.empty());
+    const FunctionFacts& facts = analysis.facts;
+    CHECK(facts.entry_live_in.mask() == 0);
+    CHECK(facts.exit_writes == RegSet::of(Reg::EAX));
+    CHECK(facts.return_defs == RegSet::of(Reg::EAX));
+    CHECK(facts.stack_base_model == StackBaseModel::EbpFrame);
+    CHECK(!facts.frame_unknown);
+    CHECK(facts.normal_returns.size() == 1);
+    if (facts.normal_returns.size() == 1) {
+        CHECK(facts.normal_returns[0].ea == kEa + 7u);
+        CHECK(facts.normal_returns[0].ret_imm_bytes == 0);
+    }
+    CHECK(facts.frame_accesses.size() == 1);
+    if (facts.frame_accesses.size() == 1) {
+        CHECK(facts.frame_accesses[0].source_ea == kEa + 3u);
+        CHECK(facts.frame_accesses[0].kind == FrameAccessKind::Read);
+        CHECK(facts.frame_accesses[0].disp == 8);
+    }
+    CHECK(facts.lea_facts.empty());
+    CHECK(facts.saved_restored.empty());
+    CHECK(facts.call_sites.empty());
+
+    const AbiFacts projected = abi_facts_from_analysis(analysis);
+    CHECK(projected.scope == AbiFactsScope::UnifiedFunction);
+    CHECK(projected.entry_live_in.mask() == 0);
+    CHECK(projected.exit_writes == facts.exit_writes);
+    CHECK(projected.stack_base_model == StackBaseModel::EbpFrame);
+    CHECK(!projected.frame_unknown);
+    CHECK(projected.stack_arg_reads == facts.stack_arg_reads);
+    CHECK(projected.saved_restored.empty());
+    CHECK(projected.call_sites.empty());
+    CHECK(same_return_outputs(projected.return_outputs,
+                              facts.return_outputs));
+}
+
 void test_failure_atomicity_and_window_contract() {
     FunctionAnalysis sentinel;
     sentinel.function_ea = 0xDEADBEEFu;
@@ -733,11 +777,12 @@ void test_failure_atomicity_and_window_contract() {
           before.facts.frame_accesses.size());
     CHECK(sentinel.cfg.insns.size() == before_insns);
 
-    // Instruction failure (leave is outside the union table) leaves *out
-    // untouched. (R2 S2a: indirect call eax is accepted by the union table.)
+    // Instruction failure (neg eax is outside the union table) leaves *out
+    // untouched. (R2 S2a: indirect call eax is accepted by the union table;
+    // leave is now a standard-EBP epilogue form in the union table.)
     Diagnostic diagnostic2;
     CHECK(!age::engine::codegen::analyze_function(
-        code_of({0x55, 0x8B, 0xEC, 0xC9, 0x5D, 0xC3}), 0x70007000u,
+        code_of({0x55, 0x8B, 0xEC, 0xF7, 0xD8, 0xC3}), 0x70007000u,
         &sentinel, &diagnostic2));
     CHECK(!diagnostic2.code.empty());
     CHECK(sentinel.function_ea == before.function_ea);
@@ -895,6 +940,7 @@ int main() {
     test_shared_analyzer_canonical_facts();
     test_shared_call_sites_projection();
     test_synthetic_eh_projection_and_inference();
+    test_leave_epilogue_projection();
     test_failure_atomicity_and_window_contract();
     test_frame_access_bridge();
 

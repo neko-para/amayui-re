@@ -82,11 +82,12 @@ enum class FrameStructureKind : u8 {
     RestoreStack,
     SubEspImm,
     PopEbp,
+    Leave,
 };
 
 enum class IntOpKind : u8 { Add, Sub, SubBorrow, And, Or, Xor, Inc, Sar, Shr };
 enum class CompareKind : u8 { Cmp, Test };
-enum class StackOp : u8 { Push, Pop, SubEsp, AddEsp, SetFrameBase, RestoreStack };
+enum class StackOp : u8 { Push, Pop, SubEsp, AddEsp, SetFrameBase, RestoreStack, Leave };
 
 struct RegEffect {
     Gpr32 gpr = Gpr32::Eax;

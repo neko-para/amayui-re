@@ -1527,9 +1527,15 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
             return fail_parse(kDiagCodeOpUnclassified,
                               "decoded instruction is not in the normalized op "
                               "table");
-        case Op::Leave:
-            return fail_parse(kDiagCodeFormUnsupported,
-                              "leave is outside the unified table");
+        case Op::Leave: {
+            if (insn.operand_count != 0) {
+                return fail_parse(kDiagCodeFormUnsupported,
+                                  "leave requires no explicit operands");
+            }
+            result.role = InsnRole::Structural;
+            result.structure = StructuralKind::Leave;
+            break;
+        }
         default:
             return fail_parse(kDiagCodeFormUnsupported,
                               "instruction form is outside the unified table");
@@ -3054,6 +3060,40 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                 !(eff.is_pop && eff.pop_reg_index == Gpr32::Ebp)) {
                 return fail_at(validated, frame_epilogue_form,
                                "only pop ebp may follow mov esp,ebp");
+            }
+            // `leave` is the single equivalent epilogue instruction of a
+            // standard EBP frame (mov esp,ebp; pop ebp in one opcode). It is
+            // not a register effect: setting restore_seen/frame_popped is the
+            // only dataflow transition, and the existing frame_popped guard
+            // above then allows only ret to follow. EH, frameless, unrestored
+            // saves and repeated epilogues fail closed here.
+            if (eff.structure == StructuralKind::Leave) {
+                if (structure.frame_kind != UnifiedFrameKind::StandardEbp) {
+                    return fail_at(
+                        validated, frame_epilogue_form,
+                        is_eh_frame
+                            ? "leave is not part of the EH mov esp,ebp; "
+                              "pop ebp; ret epilogue"
+                            : "leave is only accepted in the standard EBP "
+                              "frame epilogue");
+                }
+                if (!state.frame_ready || state.frame_popped ||
+                    state.restore_seen) {
+                    return fail_at(validated, frame_epilogue_form,
+                                   "leave appears outside the standard EBP "
+                                   "epilogue");
+                }
+                if (!state.save_stack.empty()) {
+                    return fail_at(validated, frame_epilogue_form,
+                                   "leave appears before all callee-saved "
+                                   "registers are restored");
+                }
+                state.restore_seen = true;
+                state.frame_popped = true;
+                state.flags_defined |= eff.flags.written & kUnionTrackedFlags;
+                state.flags_defined &=
+                    ~(eff.flags.undefined & kUnionTrackedFlags);
+                continue;
             }
 
             if (is_ret) {

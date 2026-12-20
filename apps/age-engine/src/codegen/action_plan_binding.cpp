@@ -102,7 +102,8 @@ PassResult P3PlanBindingPass::run(const PassView& view) {
         if (node.kind != action::ActionKind::FrameStructure) {
             continue;
         }
-        // The five old-emitter-no-op frame structures are accepted by the old
+        // The old-emitter-no-op frame structures (push ebp, mov ebp,esp,
+        // mov esp,ebp, sub esp,imm, pop ebp and leave) are accepted by the old
         // support gate and emit no statement; the host frame plan binds them.
         // Non-FrameStructure plan-bound nodes are never dropped.
         // WORKAROUND: FrameStructure lowering is not implemented yet; drop the

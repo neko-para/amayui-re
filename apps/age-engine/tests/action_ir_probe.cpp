@@ -62,6 +62,8 @@ using age::engine::codegen::action::AssignPayload;
 using age::engine::codegen::action::CallSitePayload;
 using age::engine::codegen::action::CallTargetForm;
 using age::engine::codegen::action::ComparePayload;
+using age::engine::codegen::action::FrameStructureKind;
+using age::engine::codegen::action::FrameStructurePayload;
 using age::engine::codegen::action::IntOpKind;
 using age::engine::codegen::action::IntOpPayload;
 using age::engine::codegen::action::LoadPayload;
@@ -69,6 +71,7 @@ using age::engine::codegen::action::MemoryKind;
 using age::engine::codegen::action::NodeId;
 using age::engine::codegen::action::OpaquePayload;
 using age::engine::codegen::action::OpaqueReason;
+using age::engine::codegen::action::StackOp;
 using age::engine::codegen::action::StorePayload;
 using age::engine::codegen::action::validate_action_program;
 using age::engine::codegen::extract_actions_m1a;
@@ -1110,6 +1113,68 @@ void test_eh_lea_fs0() {
     CHECK(check_pass_adapter("eh_lea_fs0", analysis, result));
 }
 
+void test_leave_frame_structure() {
+    // Standard EBP leave epilogue: the analyzer accepts it and P1 must map the
+    // single source instruction to FrameStructure/Leave, not the fallback
+    // Opaque. This is the guard that fails if only the analyzer is changed.
+    const Bytes code = {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xC9, 0xC3};
+    const guest_ea base = 0x7000C000u;
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(code, base, &analysis)) {
+        return;
+    }
+    const P1ExtractionResult result = extract_actions_m1a(analysis);
+    CHECK(check_common("leave_frame_structure", analysis, result));
+    if (!result.ok) {
+        return;
+    }
+    const ActionProgram& p = result.program;
+    const ActionNode* leave = node_at(p, base + 6u);
+    CHECK(leave != nullptr);
+    if (leave != nullptr) {
+        CHECK(leave->kind == ActionKind::FrameStructure);
+        CHECK(leave->kind != ActionKind::Opaque);
+        if (leave->kind == ActionKind::FrameStructure) {
+            const auto& payload = std::get<FrameStructurePayload>(leave->payload);
+            CHECK(payload.kind == FrameStructureKind::Leave);
+        }
+        CHECK(leave->effects.stack.has_value());
+        if (leave->effects.stack.has_value()) {
+            CHECK(leave->effects.stack->op == StackOp::Leave);
+            CHECK(leave->effects.stack->width_bits == 32);
+        }
+        CHECK(!leave->effects.unknown);
+    }
+    // P1 still has the existing 26-rule order (the existing FrameStructure
+    // rule is reused; no dedicated leave rule is added).
+    CHECK(p1_machine_to_action_manifest().rule_order.size() == 26);
+    CHECK(result.rule_hits.size() == analysis.insns.size());
+    if (result.rule_hits.size() == analysis.insns.size()) {
+        CHECK(result.rule_hits[3].rule == "P1.Structural.FrameStructure");
+    }
+    ActionProgramValidation validation;
+    CHECK(validate_action_program(p, &validation));
+    NodeId first;
+    NodeId second;
+    CHECK(age::engine::codegen::action::action_sources_unique(p, nullptr,
+                                                              &first, &second));
+    // FrameStructureKind::Leave requires StackOp::Leave.
+    ActionProgram mismatched = p;
+    bool mutated = false;
+    for (ActionNode& node : mismatched.nodes) {
+        if (node.sources.size() == 1 && node.sources[0].ea == base + 6u &&
+            node.effects.stack.has_value()) {
+            node.effects.stack->op = StackOp::RestoreStack;
+            mutated = true;
+        }
+    }
+    CHECK(mutated);
+    ActionProgramValidation bad;
+    CHECK(!validate_action_program(mismatched, &bad));
+    CHECK(bad.code == "action.frame_shape");
+    CHECK(check_pass_adapter("leave_frame_structure", analysis, result));
+}
+
 void test_ret_imm() {
     const Bytes code = {0x55, 0x8B, 0xEC, 0x5D, 0xC2, 0x08, 0x00};
     const guest_ea base = 0x70008000u;
@@ -1847,6 +1912,7 @@ int main() {
     test_indirect_calls();
     test_callee_saved_body_push_cleanup();
     test_eh_lea_fs0();
+    test_leave_frame_structure();
     test_ret_imm();
     test_determinism_and_no_ea_special_case();
     test_m3_extra_forms();

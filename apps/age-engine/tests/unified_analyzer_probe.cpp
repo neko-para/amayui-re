@@ -471,6 +471,18 @@ void test_union_validation_matrix() {
         CHECK(mov_esp_ebp->is_mov_esp_ebp);
         CHECK(mov_esp_ebp->structure == StructuralKind::RestoreStack);
     }
+    const auto leave = accept({0xC9}, "leave");
+    if (leave.has_value()) {
+        CHECK(leave->role == age::engine::codegen::InsnRole::Structural);
+        CHECK(leave->structure == StructuralKind::Leave);
+        CHECK(leave->regs.empty());
+        CHECK(!leave->is_push);
+        CHECK(!leave->is_pop);
+        CHECK(!leave->mem.has_value());
+        CHECK(leave->flags.read == 0);
+        CHECK(leave->flags.written == 0);
+        CHECK(leave->flags.undefined == 0);
+    }
 
     // Rejections (both-not forms and ESP/segment/prefix limits).
     expect_validate_failure({0x0F, 0xB6, 0xC0}, 0x70010000u,
@@ -486,8 +498,6 @@ void test_union_validation_matrix() {
                             "neg");
     expect_validate_failure({0xD9, 0x00}, 0x70010000u, "gen.form_unsupported",
                             "fld");
-    expect_validate_failure({0xC9}, 0x70010000u, "gen.form_unsupported",
-                            "leave");
     expect_validate_failure({0xF3, 0xA4}, 0x70010000u,
                             "gen.form_unsupported", "rep prefix");
     expect_validate_failure({0xF0, 0x01, 0x01}, 0x70010000u,
@@ -1786,12 +1796,12 @@ void test_failure_atomicity_and_single_classification() {
     sentinel.facts.frame_accesses.push_back(FrameAccessFact{});
     const FunctionAnalysis before = sentinel;
 
-    // Instruction-level classification failure (leave) at the exact EA.
+    // Instruction-level classification failure (neg) at the exact EA.
     {
         Diagnostic diagnostic;
         CHECK(!age::engine::codegen::analyze_function(
-            code_of({0x55, 0x8B, 0xEC, 0xC9, 0x5D, 0xC3}), kEa, &sentinel,
-            &diagnostic));
+            code_of({0x55, 0x8B, 0xEC, 0xF7, 0xD8, 0x5D, 0xC3}), kEa,
+            &sentinel, &diagnostic));
         CHECK(diagnostic.code == "gen.form_unsupported");
         CHECK(diagnostic.form.has_value() &&
               diagnostic.form.value() == "gen_instruction");
@@ -2026,7 +2036,7 @@ struct MainEhFixture {
 // save pushes plus one temp push, node lea/fs:[0] registration, an ESP capture
 // in the body, all three EBP+index 8-bit/LEA forms, a call with args/cleanup,
 // and the node-restore epilogue pair.
-MainEhFixture make_main_eh_fixture() {
+MainEhFixture make_main_eh_fixture(bool use_leave_epilogue = false) {
     MainEhFixture f;
     f.entry = 0x700A0000u;
     EhAsm a(f.entry);
@@ -2094,8 +2104,12 @@ MainEhFixture make_main_eh_fixture() {
     a.emit({0x5E});                    // pop esi
     a.emit({0x5B});                    // pop ebx
     f.mov_esp_ebp_ea = a.ea();
-    a.emit({0x8B, 0xE5});              // mov esp,ebp
-    a.emit({0x5D});                    // pop ebp
+    if (use_leave_epilogue) {
+        a.emit({0xC9});                // leave (not an EH epilogue)
+    } else {
+        a.emit({0x8B, 0xE5});          // mov esp,ebp
+        a.emit({0x5D});                // pop ebp
+    }
     f.ret_ea = a.ea();
     a.emit({0xC2, 0x10, 0x00});        // ret 0x10
     f.end = a.ea();
@@ -2465,6 +2479,120 @@ void test_eh_frame_structure_and_unified_facts() {
     // Flags aggregates include the prologue (GS xor writes, sub/call undef).
     CHECK((facts.flags_written & kFlagZf) != 0);
     CHECK((facts.flags_undefined & kFlagZf) != 0);
+}
+
+// Standard EBP `leave` epilogue: accepted as the single epilogue instruction
+// (not an EBP/ESP register effect); every other frame form, epilogue order,
+// unrestored save and non-ret continuation stays fail-closed.
+void test_leave_epilogue_standard_frame() {
+    // Basic positive: push ebp; mov ebp,esp; mov eax,[ebp+8]; leave; ret.
+    {
+        constexpr guest_ea kEa = 0x700AC000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xC9, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const ValidatedInsn* leave = find_insn(analysis, kEa + 6u);
+        CHECK(leave != nullptr);
+        if (leave != nullptr) {
+            CHECK(leave->insn.op == Op::Leave);
+            CHECK(leave->role == age::engine::codegen::InsnRole::Structural);
+            CHECK(leave->structure == StructuralKind::Leave);
+            CHECK(leave->regs.empty());
+            CHECK(!leave->is_push);
+            CHECK(!leave->is_pop);
+            CHECK(!leave->mem.has_value());
+            CHECK(leave->flags.read == 0);
+            CHECK(leave->flags.written == 0);
+            CHECK(leave->flags.undefined == 0);
+            CHECK(leave->insn.flow ==
+                  age::engine::codegen::FlowClass::None);
+        }
+        CHECK(analysis.facts.normal_returns.size() == 1);
+        if (analysis.facts.normal_returns.size() == 1) {
+            CHECK(analysis.facts.normal_returns[0].ea == kEa + 7u);
+        }
+        CHECK(analysis.facts.stack_base_model ==
+              age::engine::codegen::StackBaseModel::EbpFrame);
+        CHECK(!analysis.facts.frame_unknown);
+        CHECK(analysis.facts.entry_live_in.mask() == 0);
+        CHECK(analysis.facts.exit_writes == RegSet::of(Reg::EAX));
+        CHECK(analysis.facts.return_defs == RegSet::of(Reg::EAX));
+    }
+    // Positive with callee-saved restore and local allocation before leave:
+    // push ebp; mov ebp,esp; push ebx; sub esp,8; mov eax,[ebp+8]; pop ebx;
+    // leave; ret.
+    {
+        constexpr guest_ea kEa = 0x700AC100u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x53, 0x83, 0xEC, 0x08, 0x8B,
+                             0x45, 0x08, 0x5B, 0xC9, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        CHECK(analysis.facts.saved_restored.size() == 1);
+        if (analysis.facts.saved_restored.size() == 1) {
+            const SavedRestored& saved = analysis.facts.saved_restored[0];
+            CHECK(saved.reg == Reg::EBX);
+            CHECK(saved.save_ea == kEa + 3u);
+            CHECK(saved.restore_eas.size() == 1);
+            if (saved.restore_eas.size() == 1) {
+                CHECK(saved.restore_eas[0] == kEa + 10u);
+            }
+        }
+        CHECK(analysis.facts.normal_returns.size() == 1);
+        if (analysis.facts.normal_returns.size() == 1) {
+            CHECK(analysis.facts.normal_returns[0].ea == kEa + 12u);
+        }
+        CHECK(analysis.facts.entry_live_in.mask() == 0);
+    }
+    // Positive ret imm: leave; ret 8 keeps the existing cleanup contract.
+    {
+        constexpr guest_ea kEa = 0x700AC200u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0xC9, 0xC2, 0x08, 0x00}, kEa,
+                            &analysis, &diagnostic));
+        CHECK(analysis.facts.normal_returns.size() == 1);
+        if (analysis.facts.normal_returns.size() == 1) {
+            CHECK(analysis.facts.normal_returns[0].ea == kEa + 4u);
+            CHECK(analysis.facts.normal_returns[0].ret_imm_bytes == 8);
+        }
+    }
+    // Negative: frameless/leaf leave fails closed at the leave EA.
+    expect_analyze_failure({0xB8, 0x01, 0x00, 0x00, 0x00, 0xC9, 0xC3},
+                           0x700AC300u, "gen.form_unsupported", 0x700AC305u,
+                           "frame_epilogue", "frameless leave");
+    expect_analyze_failure({0xC9, 0xC3}, 0x700AC400u,
+                           "gen.form_unsupported", 0x700AC400u,
+                           "frame_epilogue", "leaf leave");
+    // Negative: leave with an unrestored callee-saved save.
+    expect_analyze_failure({0x55, 0x8B, 0xEC, 0x53, 0xC9, 0xC3},
+                           0x700AC500u, "gen.form_unsupported", 0x700AC504u,
+                           "frame_epilogue", "leave with unrestored save");
+    // Negative: leave after mov esp,ebp or pop ebp (duplicate epilogue).
+    expect_analyze_failure({0x55, 0x8B, 0xEC, 0x8B, 0xE5, 0xC9, 0xC3},
+                           0x700AC600u, "gen.form_unsupported", 0x700AC605u,
+                           "frame_epilogue", "leave after mov esp,ebp");
+    expect_analyze_failure({0x55, 0x8B, 0xEC, 0x5D, 0xC9, 0xC3},
+                           0x700AC700u, "gen.form_unsupported", 0x700AC704u,
+                           "frame_epilogue", "leave after pop ebp");
+    // Negative: only ret may follow leave.
+    expect_analyze_failure({0x55, 0x8B, 0xEC, 0xC9, 0xB8, 0x01, 0x00, 0x00,
+                            0x00, 0xC3},
+                           0x700AC800u, "gen.form_unsupported", 0x700AC804u,
+                           "frame_epilogue", "leave followed by non-ret");
+    // Negative: leave without ret is not silently accepted (this shape fails
+    // earlier at the CFG terminator because leave is not a control transfer).
+    expect_analyze_failure({0x55, 0x8B, 0xEC, 0xC9}, 0x700AC900u,
+                           "gen.form_unsupported", 0x700AC903u,
+                           "gen_terminator", "leave without ret");
+    // Negative: an EH frame does not accept leave as its epilogue.
+    {
+        const MainEhFixture f = make_main_eh_fixture(true);
+        expect_analyze_failure(f.code, f.entry, "gen.form_unsupported",
+                               f.mov_esp_ebp_ea, "eh_frame_epilogue",
+                               "leave in EH frame");
+    }
 }
 
 // Prologue setup-only write is a must-defined return source but never an
@@ -2981,8 +3109,8 @@ void test_frontend_window_helper() {
         // Decode: truncated instruction inside the function hull.
         expect_analysis_failure({0x55, 0x8B, 0xEC, 0xB8, 0x2A, 0x00},
                                 "gen.decode_error", kEa + 3u);
-        // Classify: `leave` is outside the shared union table.
-        expect_analysis_failure({0x55, 0x8B, 0xEC, 0xC9, 0x5D, 0xC3},
+        // Classify: `neg eax` is outside the shared union table.
+        expect_analysis_failure({0x55, 0x8B, 0xEC, 0xF7, 0xD8, 0x5D, 0xC3},
                                 "gen.form_unsupported", kEa + 3u);
         // CFG: indirect-memory jmp is outside the table (direct and
         // indirect-register tail jmps are accepted).
@@ -3022,6 +3150,7 @@ int main() {
     test_value_pop_after_restore_use();
     test_failure_atomicity_and_single_classification();
     test_eh_frame_structure_and_unified_facts();
+    test_leave_epilogue_standard_frame();
     test_eh_setup_return_source_and_plain_ebp();
     test_eh_temp_push_live_in();
     test_eh_gs_local_seed();

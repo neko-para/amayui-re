@@ -473,12 +473,45 @@ void test_codegen_writes_from_facts() {
           RegSet::of(Reg::EDX).with(Reg::EDI));
 }
 
+// --- leave epilogue adds no EBP/ESP reads or entry live-in ---------------
+void test_leave_epilogue_no_frame_live_in() {
+    constexpr guest_ea kEa = 0x70012200u;
+    // push ebp; mov ebp,esp; mov eax,[ebp+8]; leave; ret
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xC9, 0xC3},
+                        kEa, &analysis, &diagnostic));
+    CHECK(analysis.facts.entry_live_in.mask() == 0);
+    const InsnDefinednessFact* leave_fact = find_fact(analysis, kEa + 6u);
+    CHECK(leave_fact != nullptr);
+    if (leave_fact != nullptr) {
+        CHECK(leave_fact->gpr_reads.empty());
+    }
+    for (const InsnDefinednessFact& fact :
+         analysis.facts.insn_definedness) {
+        for (const auto& read : fact.gpr_reads) {
+            CHECK(read.reg != Reg::EBP);
+            CHECK(read.reg != Reg::ESP);
+        }
+    }
+    const GuestAbi abi = make_abi(1, RegSet::of(Reg::EAX), CleanupOwner::Caller,
+                                  0);
+    GenerationValidationInputs inputs;
+    inputs.abi = &abi;
+    inputs.whole.entry_live_in = RegSet{};
+    inputs.whole.require_exit_writes_contain_eax = true;
+    inputs.require_return_defs_contain_eax = true;
+    GenerationValidationFailure failure;
+    CHECK(validate_generation_inputs(analysis, inputs, &failure));
+}
+
 }  // namespace
 
 int main() {
     test_flags_missing();
     test_local_missing();
     test_gpr_missing_and_allowed_entry_live_in();
+    test_leave_epilogue_no_frame_live_in();
     test_after_restore();
     test_return_defs();
     test_whole_function();

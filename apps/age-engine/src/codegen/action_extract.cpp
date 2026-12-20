@@ -341,6 +341,11 @@ void project_effects(const ValidatedInsn& validated,
         stack.op = StackOp::RestoreStack;
         stack.width_bits = 32;
         out->stack = stack;
+    } else if (eff.structure == StructuralKind::Leave) {
+        StackEffect stack;
+        stack.op = StackOp::Leave;
+        stack.width_bits = 32;
+        out->stack = stack;
     }
 
     if (eff.is_call) {
@@ -625,7 +630,8 @@ NodeBuildOutcome build_node(const ExtractionContext& ctx,
          eff.structure == StructuralKind::SetFrameBase ||
          eff.structure == StructuralKind::RestoreStack ||
          eff.structure == StructuralKind::SubEspImm ||
-         eff.structure == StructuralKind::PopEbp)) {
+         eff.structure == StructuralKind::PopEbp ||
+         eff.structure == StructuralKind::Leave)) {
         FrameStructurePayload payload;
         switch (eff.structure) {
             case StructuralKind::PushEbp:
@@ -642,6 +648,9 @@ NodeBuildOutcome build_node(const ExtractionContext& ctx,
                 break;
             case StructuralKind::PopEbp:
                 payload.kind = FrameStructureKind::PopEbp;
+                break;
+            case StructuralKind::Leave:
+                payload.kind = FrameStructureKind::Leave;
                 break;
             default:
                 break;

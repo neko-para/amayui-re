@@ -531,6 +531,7 @@ bool validate_action_program(const ActionProgram& program,
                     case FrameStructureKind::SubEspImm: expected = StackOp::SubEsp; break;
                     case FrameStructureKind::SetFrameBase: expected = StackOp::SetFrameBase; break;
                     case FrameStructureKind::RestoreStack: expected = StackOp::RestoreStack; break;
+                    case FrameStructureKind::Leave: expected = StackOp::Leave; break;
                 }
                 if (node.effects.stack->op != expected ||
                     node.effects.stack->width_bits != 32) {

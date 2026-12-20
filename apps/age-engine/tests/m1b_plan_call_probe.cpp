@@ -236,6 +236,8 @@ const Bytes kCaller = {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0x8B,
                        0x00, 0x00, 0x83, 0xC4, 0x08, 0x5D, 0xC3};
 // kSimple: prologue + mov eax,ecx + return.
 const Bytes kSimple = {0x55, 0x8B, 0xEC, 0x89, 0xC8, 0x5D, 0xC3};
+// kLeaveSimple: prologue + mov eax,ecx + leave epilogue.
+const Bytes kLeaveSimple = {0x55, 0x8B, 0xEC, 0x89, 0xC8, 0xC9, 0xC3};
 // kCallNoArgs: prologue + direct call (no pushes/cleanup) + return.
 const Bytes kCallNoArgs = {0x55, 0x8B, 0xEC, 0xE8,
                            0x02, 0x00, 0x00, 0x00, 0x5D, 0xC3};
@@ -805,6 +807,55 @@ void test_p3_frame_structure_drop() {
     }
     ActionProgramValidation validation;
     CHECK(validate_action_program(*run.action, &validation));
+
+    // Leave epilogue: P1 maps the single leave instruction to
+    // FrameStructure/Leave and P3 absorbs it with the other frame structures
+    // (NodeIds stay sparse and the program stays valid).
+    {
+        const guest_ea leave_fn = 0x70008080u;
+        FunctionAnalysis leave_analysis;
+        if (!analyze_bytes(kLeaveSimple, leave_fn, &leave_analysis)) {
+            return;
+        }
+        PlanBundle leave_bundle;
+        PipelineInputs leave_inputs = base_inputs(
+            leave_analysis, plans_for(leave_fn,
+                                      std::make_shared<const PlanBundle>(
+                                          leave_bundle)));
+        PassManager leave_manager(std::move(leave_inputs));
+        leave_manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        leave_manager.add_pass(std::make_unique<P3PlanBindingPass>());
+        const PassManagerResult leave_run = leave_manager.run();
+        CHECK(leave_run.ok);
+        CHECK(leave_run.revision == 2);
+        CHECK(leave_run.action != nullptr);
+        if (leave_run.action == nullptr) {
+            return;
+        }
+        for (const ActionNode& node : leave_run.action->nodes) {
+            CHECK(node.kind != ActionKind::FrameStructure);
+        }
+        CHECK(node_at(*leave_run.action, leave_fn + 5u) == nullptr);
+        const ActionNode* assign =
+            node_at(*leave_run.action, leave_fn + 3u);
+        CHECK(assign != nullptr);
+        if (assign != nullptr) {
+            CHECK(assign->id.value == 3);
+        }
+        const ActionNode* ret = node_at(*leave_run.action, leave_fn + 6u);
+        CHECK(ret != nullptr);
+        if (ret != nullptr) {
+            CHECK(ret->id.value == 5);
+        }
+        ActionProgramValidation leave_validation;
+        CHECK(validate_action_program(*leave_run.action, &leave_validation));
+        guest_ea duplicate_ea = 0;
+        NodeId first;
+        NodeId second;
+        CHECK(age::engine::codegen::action::action_sources_unique(
+            *leave_run.action, &duplicate_ea, &first, &second));
+    }
 }
 
 void test_p3_plan_validation_and_extra_plan_ignored() {

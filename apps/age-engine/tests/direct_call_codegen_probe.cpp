@@ -319,6 +319,76 @@ int main() {
               std::string::npos);
     }
 
+    // --- Positive: leave epilogue target and caller generation --------------
+    {
+        const guest_ea caller_leave_ea = 0x70004600u;
+        const guest_ea target_leave_ea = 0x70004700u;
+        const Bytes leave_callee = {0x55, 0x8B, 0xEC, 0x8B, 0x45, 0x08, 0xC9,
+                                    0xC3};
+        // push ebp; mov ebp,esp; push [ebp+8]; call target; add esp,4;
+        // pop ebp; ret
+        Bytes leave_caller = {0x55, 0x8B, 0xEC, 0xFF, 0x75, 0x08, 0xE8,
+                              0x00, 0x00, 0x00, 0x00, 0x83, 0xC4, 0x04,
+                              0x5D, 0xC3};
+        const u32 leave_rel =
+            static_cast<u32>(target_leave_ea - (caller_leave_ea + 0x0Bu));
+        leave_caller[7] = static_cast<u8>(leave_rel & 0xFFu);
+        leave_caller[8] = static_cast<u8>((leave_rel >> 8) & 0xFFu);
+        leave_caller[9] = static_cast<u8>((leave_rel >> 16) & 0xFFu);
+        leave_caller[10] = static_cast<u8>((leave_rel >> 24) & 0xFFu);
+        const GuestAbi target_leave_abi =
+            make_abi(1, kEax, CleanupOwner::Caller, 0);
+        const GuestAbi caller_leave_abi =
+            make_abi(1, RegSet{}, CleanupOwner::Caller, 0);
+        FunctionTable leave_table;
+        CHECK(insert_entry(leave_table, target_leave_ea, leave_callee.size(),
+                           target_leave_abi));
+        CHECK(insert_entry(leave_table, caller_leave_ea, leave_caller.size(),
+                           caller_leave_abi));
+        const FunctionEntry* leave_target =
+            leave_table.find_by_ea(target_leave_ea);
+        const FunctionEntry* leave_caller_entry =
+            leave_table.find_by_ea(caller_leave_ea);
+        CHECK(leave_target != nullptr);
+        CHECK(leave_caller_entry != nullptr);
+        if (leave_target != nullptr && leave_caller_entry != nullptr) {
+            LeafCodegenResult target_result;
+            Diagnostic target_diagnostic;
+            CHECK(age::engine::codegen::unified_test::
+                      generate_unified_function(*leave_target,
+                                                bytes_span(leave_callee),
+                                                leave_table, &target_result,
+                                                &target_diagnostic));
+            CHECK(target_result.definition.find("r_eax = a0;") !=
+                  std::string::npos);
+            CHECK(target_result.definition.find("return r_eax;") !=
+                  std::string::npos);
+            CHECK(target_result.definition.find("r_ebp") == std::string::npos);
+            CHECK(target_result.definition.find("r_esp") == std::string::npos);
+            CHECK(target_result.definition.find("push") == std::string::npos);
+            CHECK(target_result.definition.find("pop") == std::string::npos);
+
+            LeafCodegenResult caller_result;
+            Diagnostic caller_diagnostic;
+            CHECK(age::engine::codegen::unified_test::
+                      generate_unified_function(*leave_caller_entry,
+                                                bytes_span(leave_caller),
+                                                leave_table, &caller_result,
+                                                &caller_diagnostic));
+            CHECK(caller_result.declaration ==
+                  "u32 lift_fn_1_70004600(std::uint8_t* base, u32 a0);");
+            CHECK(caller_result.definition.find(
+                      "r_eax = age::engine::generated::lift_fn_1_70004700("
+                      "base, a0);") != std::string::npos);
+            CHECK(caller_result.definition.find("return r_eax;") !=
+                  std::string::npos);
+            CHECK(caller_result.definition.find("r_ebp") == std::string::npos);
+            CHECK(caller_result.definition.find("r_esp") == std::string::npos);
+            CHECK(caller_result.definition.find("push") == std::string::npos);
+            CHECK(caller_result.definition.find("pop") == std::string::npos);
+        }
+    }
+
     // Target-exclusion / special-target routing is a 06 concern, not part of
     // the generic resolver contract; it is recorded in capability-ledger.md.
 
