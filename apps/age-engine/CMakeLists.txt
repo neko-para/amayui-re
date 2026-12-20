@@ -151,6 +151,8 @@ add_library(age_engine_gen STATIC
     src/codegen/call_plan_resolver.cpp
     src/codegen/function_identity.cpp
     src/codegen/function_codegen.cpp
+    # M1b-1c: shared entry checks (old generate_function + test-only candidate).
+    src/codegen/generation_entry.cpp
     src/codegen/function_validation.cpp
     src/codegen/cfg.cpp
     src/codegen/validator.cpp
@@ -207,6 +209,9 @@ add_library(age_engine_pass STATIC
     src/codegen/action_lowering.cpp
     src/codegen/action_lowering_binding.cpp
     src/codegen/action_cpp_lowering.cpp
+    # M1b-1c: test-only lower_via_action candidate body (future
+    # generate_function body; product still uses the old CfgEmitter).
+    src/codegen/action_generate_candidate.cpp
     src/codegen/analysis_store.cpp
     src/codegen/module_data_ir.cpp
     src/codegen/barrier_ledger.cpp
@@ -1038,6 +1043,18 @@ set_target_properties(age_engine_03_m1b_lowering_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# M1b-1c equivalent-output hard gate (temporary; retired/converted in M1b-2):
+# old generate_function/CfgEmitter oracle vs lower_via_action (full
+# P1->P4->P3->P5->A1->P6->P7), multi-fault ordering and direct fixture audit.
+# Synthetic fixtures only; no AGE asset, no product link.
+add_executable(age_engine_03_m1b_equivalence_probe
+    tests/m1b_equivalence_probe.cpp
+)
+target_link_libraries(age_engine_03_m1b_equivalence_probe PRIVATE age_engine_pass)
+set_target_properties(age_engine_03_m1b_equivalence_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 05 R0 probe: run_on_guest_stack + win64 HostStackSwitch. Runs the
 # tracked hand-written fixture (lift_fn_65535_70001000) as a typed host thunk
 # on the 05 arena stack. Links age_engine_core + the tracked fixture source
@@ -1272,6 +1289,9 @@ add_test(NAME age-engine-03-m1b-static COMMAND $<TARGET_FILE:age_engine_03_m1b_s
 # Module 03 M1b-1b P6 HelperSelection candidate probe (unconditional pure tier;
 # synthetic fixtures only, no AGE asset, no product/age_engine_build link).
 add_test(NAME age-engine-03-m1b-lowering COMMAND $<TARGET_FILE:age_engine_03_m1b_lowering_probe>)
+# Module 03 M1b-1c equivalent-output hard gate (temporary; M1b-2 retires or
+# converts it with the old oracle; unconditional pure tier, synthetic only).
+add_test(NAME age-engine-03-m1b-equivalence COMMAND $<TARGET_FILE:age_engine_03_m1b_equivalence_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
 # hand-built manifests (unconditional pure tier).

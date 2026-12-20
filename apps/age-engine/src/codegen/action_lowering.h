@@ -159,6 +159,11 @@ struct LoweringError {
 // It never reads Machine/plans/GuestAbi/FunctionEntry, never computes flags and
 // never re-selects helpers (decision.helper maps 1:1 to out::HelperId). On
 // success *out is replaced; on failure *out is untouched and *error is filled.
+// L-4 precondition for direct/P7-only harness callers: a plan carrying
+// support_failure is rejected, Helper decisions must name a legal helper and
+// Direct decisions must not carry one (the P7 pass gate checks the full
+// support/terminal/plan/flags set first). Contradictory plans must never lower
+// successfully; use P7CppLoweringPass when the full gate is required.
 class ActionLowerer {
 public:
     bool lower(const action::ActionProgram& action,

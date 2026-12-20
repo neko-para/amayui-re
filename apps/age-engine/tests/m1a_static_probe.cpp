@@ -929,7 +929,8 @@ void test_cmake_boundaries() {
           "age-engine-03-pass-ledger", "age-engine-03-fallback-policy",
           "age-engine-03-m1a-static", "age-engine-03-m1a-flags-lowering",
           "age-engine-03-m1a-sparse", "age-engine-03-m1b-plan-call",
-          "age-engine-03-m1b-static", "age-engine-03-m1b-lowering"}) {
+          "age-engine-03-m1b-static", "age-engine-03-m1b-lowering",
+          "age-engine-03-m1b-equivalence"}) {
         const std::size_t position =
             cmake.find(std::string("add_test(NAME ") + test_name);
         expect(position != std::string::npos, "CMakeLists.txt",

@@ -1,4 +1,5 @@
-// Module 03 M1b-1b P6 HelperSelection candidate pass probe (pure).
+// Module 03 M1b-1b P6 HelperSelection + M1b-1b P7 CppLowering/ActionLowerer
+// candidate probe (pure).
 //
 // Pure synthetic fixtures (analyze_function / hand-built ActionProgram ->
 // real PassManager candidate passes). No AGE asset, no product generate_function
@@ -16,7 +17,11 @@
 //   - ActionLoweringPlan AnalysisId=5 type mapping, stamp
 //     {Action,Machine,HelperCatalog,Policy} and TerminalSet version gate;
 //   - helper capability missing -> Unsupported/KnownGap, not silent success;
-//   - support failure whose source EA has no B5 node fails closed.
+//   - support failure whose source EA has no B5 node fails closed;
+//   - P7 gate/versions/flags/plan/binding checks and the M12 binding builder;
+//   - P7 ActionLowerer synthetic vs old CfgEmitter structured comparison and
+//     the old map_emit_error reachable/unreachable kind table (L-2). The M1b-1c
+//     full equivalent-output/multi-fault gate lives in m1b_equivalence_probe.
 #include <algorithm>
 #include <cstdint>
 #include <cstdio>

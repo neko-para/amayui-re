@@ -319,6 +319,8 @@ bool Lowerer::fail(LoweringErrorKind kind, std::optional<guest_ea> insn_ea,
         error_->abi_ret_imm = 0;
         error_->detail = std::move(detail);
         error_->diagnostic.reset();
+        // L-5: a reused LoweringError must not leak a previous mnemonic.
+        error_->mnemonic.reset();
     }
     return false;
 }
@@ -333,6 +335,7 @@ bool Lowerer::fail_unsupported(const LoweringDecision& decision,
         error_->abi_ret_imm = 0;
         error_->detail.clear();
         error_->diagnostic.reset();
+        error_->mnemonic.reset();
         if (decision.failure.has_value()) {
             error_->diagnostic = *decision.failure;
         }
@@ -740,6 +743,14 @@ bool Lowerer::run(out::Function* out) {
         return fail(LoweringErrorKind::kInvalidAction, std::nullopt,
                     "ActionProgram source EAs are not globally unique");
     }
+    // L-4: a P7-only/direct harness must not succeed with a contradictory plan.
+    // The P7 pass gate already returns support_failure before calling the
+    // lowerer; this defensive check keeps a direct ActionLowerer caller from
+    // lowering a plan that still carries a support failure.
+    if (plan_.support_failure.has_value()) {
+        return fail(LoweringErrorKind::kInvalidPlan, std::nullopt,
+                    "plan carries a support failure and must not be lowered");
+    }
     if (!(plan_.terminal_set_version == terminal_.version)) {
         return fail(LoweringErrorKind::kInvalidPlan, std::nullopt,
                     "plan terminal_set_version differs from the terminal set");
@@ -778,6 +789,19 @@ bool Lowerer::run(out::Function* out) {
         }
         prev = decision.node;
         have_prev = true;
+        // L-4: the P7 pass gate validates Direct/Helper helper legality before
+        // calling the lowerer; a direct lowerer caller must not bypass it.
+        if (decision.kind == LoweringKind::Direct &&
+            decision.helper.has_value()) {
+            return fail(LoweringErrorKind::kInvalidPlan, std::nullopt,
+                        "Direct decision must not carry a helper");
+        }
+        if (decision.kind == LoweringKind::Helper &&
+            (!decision.helper.has_value() ||
+             !terminal_.is_legal_helper(*decision.helper))) {
+            return fail(LoweringErrorKind::kInvalidPlan, std::nullopt,
+                        "Helper decision names a missing or illegal helper");
+        }
     }
     if (decisions_.size() != action_.nodes.size()) {
         return fail(LoweringErrorKind::kInvalidPlan, std::nullopt,
