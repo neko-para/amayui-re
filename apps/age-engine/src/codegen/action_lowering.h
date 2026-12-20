@@ -2,18 +2,26 @@
 //
 // M1b-1a (second half) defines FunctionLoweringBinding and its supporting
 // value types so the binding (including abi_ret_imm_bytes, H2) exists as data.
-// P7/ActionLowerer consumes them in M1b-1b; no lowering logic is implemented
-// here. The header deliberately avoids validator/FunctionAnalysis/plan/out
-// writer headers so the future P7 can include it without reading Machine/plans.
+// M1b-1b adds the P6-published ActionLoweringPlan (AnalysisId=5) and its
+// LoweringDecision/Helper selection values. P6 HelperSelection fills the plan;
+// P7/ActionLowerer consumes it later (not implemented in this step). The header
+// deliberately avoids validator/FunctionAnalysis/plan/out-writer headers so the
+// future P7 can include it without reading Machine/plans.
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
 
 #include "abi/abi_lowering.h"
 #include "age/contracts/types.h"
-#include "codegen/out_model.h"
+#include "codegen/helper_catalog.h"
+
+namespace age::engine::codegen::out {
+struct CommentLine;  // out_model.h; forward-declared so the ActionLoweringPlan
+                     // type mapping does not pull out_* into the M1a closure
+}  // namespace age::engine::codegen::out
 
 namespace age::engine::codegen {
 
@@ -48,6 +56,33 @@ struct FunctionLoweringBinding {
     // H2: copied from entry.abi.cleanup.ret_imm_bytes by the generation driver.
     // P7 compares ReturnPayload.ret_imm_bytes against this without reading GuestAbi.
     u16 abi_ret_imm_bytes = 0;
+};
+
+// P6 HelperSelection decision for one B5 remaining Action node (M13: P6
+// selects the helper, P7 consumes decision.helper and never re-selects by
+// MemoryKind/width). Unsupported carries the precise product diagnostic when
+// one exists (support-gate failures and defensive unsupported forms).
+enum class LoweringKind : u8 { Direct, Helper, Unsupported, ExplicitDrop };
+
+struct LoweringDecision {
+    action::NodeId node;
+    LoweringKind kind = LoweringKind::Direct;
+    std::optional<HelperId> helper;
+    std::optional<PassDiagnostic> failure;
+};
+
+// P6-published AnalysisId=5 value. The CacheStamp is
+// {Action, Machine, HelperCatalog, Policy}; TerminalSet is an explicit
+// version-gate input (its version/helper-catalog version are carried in the
+// plan and checked by the consumer) and is deliberately not a CacheStamp
+// dependency. decisions are ordered by NodeId ascending and cover every
+// remaining Action node of the P6 input snapshot.
+struct ActionLoweringPlan {
+    Revision action_revision = 0;
+    TerminalSetVersion terminal_set_version{};
+    CatalogVersion helper_catalog_version = 0;
+    std::vector<LoweringDecision> decisions;
+    std::optional<PassDiagnostic> support_failure;
 };
 
 }  // namespace age::engine::codegen

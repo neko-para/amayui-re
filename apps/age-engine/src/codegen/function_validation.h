@@ -71,6 +71,10 @@ bool frame_access_requires_plan(const FrameAccessFact& access);
 // without re-deriving the support predicate.
 enum class EmitterSupportFailureKind : u8 {
     StructuralForm,
+    // Indirect call target form (register/memory). Same old support predicate
+    // and diagnostic text as StructuralForm; only the classification differs
+    // so P6 can map it to M6/route (L-7).
+    IndirectCall,
     Lea,
     Fs0,
     Test16,

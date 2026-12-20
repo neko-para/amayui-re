@@ -23,6 +23,7 @@
 #include "codegen/action_analysis.h"
 #include "codegen/action_extract.h"
 #include "codegen/action_ir.h"
+#include "codegen/action_lowering.h"
 #include "codegen/action_lowering_flags.h"
 #include "codegen/analysis_store.h"
 #include "codegen/barrier_ledger.h"
@@ -44,6 +45,7 @@ using age::engine::codegen::ActionAvailabilityFacts;
 using age::engine::codegen::ActionEffectFacts;
 using age::engine::codegen::ActionFlagsLiveness;
 using age::engine::codegen::ActionLoweringFlags;
+using age::engine::codegen::ActionLoweringPlan;
 using age::engine::codegen::AnalysisId;
 using age::engine::codegen::AnalysisIdentity;
 using age::engine::codegen::CacheStamp;
@@ -298,13 +300,17 @@ void compare_fixture(const char* label, const Bytes& code, guest_ea fn,
 
 void test_fixture_equivalence() {
     using K = ActionKind;
-    // AnalysisId space contract: 4 is the legacy view, 5 stays reserved for
-    // M1b's ActionLoweringPlan (never reused for 4).
+    // AnalysisId space contract: 4 is the legacy view, 5 is the M1b
+    // ActionLoweringPlan (P6 publishes it; never reused for 4). M1b-1b enables
+    // the ID=5 type mapping; the M1a ActionLoweringFlags mapping stays intact.
     CHECK(static_cast<int>(AnalysisId::ActionLoweringFlags) == 4);
     CHECK(static_cast<int>(AnalysisId::ActionLoweringPlan) == 5);
     CHECK(age::engine::codegen::analysis_value_type_matches(
         AnalysisId::ActionLoweringFlags,
         typeid(std::shared_ptr<const ActionLoweringFlags>)));
+    CHECK(age::engine::codegen::analysis_value_type_matches(
+        AnalysisId::ActionLoweringPlan,
+        typeid(std::shared_ptr<const ActionLoweringPlan>)));
     CHECK(!age::engine::codegen::analysis_value_type_matches(
         AnalysisId::ActionLoweringPlan,
         typeid(std::shared_ptr<const ActionLoweringFlags>)));

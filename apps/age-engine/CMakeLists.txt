@@ -200,6 +200,8 @@ add_library(age_engine_pass STATIC
     src/codegen/action_call_resolution.cpp
     src/codegen/action_plan_binding.cpp
     src/codegen/action_effect_validation.cpp
+    # M1b-1b: P6 HelperSelection (support gate/helper matrix/ActionLoweringPlan).
+    src/codegen/action_helper_selection.cpp
     src/codegen/analysis_store.cpp
     src/codegen/module_data_ir.cpp
     src/codegen/barrier_ledger.cpp
@@ -1020,6 +1022,17 @@ set_target_properties(age_engine_03_m1b_static_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# M1b-1b pure candidate probe: P6 HelperSelection (helper matrix, support
+# gate/H1, Nop drop, terminal v2, ActionLoweringPlan ID=5/stamp, B5 real
+# terminal integration). Synthetic fixtures only; no AGE asset, no product link.
+add_executable(age_engine_03_m1b_lowering_probe
+    tests/m1b_lowering_probe.cpp
+)
+target_link_libraries(age_engine_03_m1b_lowering_probe PRIVATE age_engine_pass)
+set_target_properties(age_engine_03_m1b_lowering_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 05 R0 probe: run_on_guest_stack + win64 HostStackSwitch. Runs the
 # tracked hand-written fixture (lift_fn_65535_70001000) as a typed host thunk
 # on the 05 arena stack. Links age_engine_core + the tracked fixture source
@@ -1251,6 +1264,9 @@ add_test(NAME age-engine-03-m1a-sparse COMMAND $<TARGET_FILE:age_engine_03_m1a_s
 # synthetic fixtures only, no AGE asset, no product/age_engine_build link).
 add_test(NAME age-engine-03-m1b-plan-call COMMAND $<TARGET_FILE:age_engine_03_m1b_plan_call_probe>)
 add_test(NAME age-engine-03-m1b-static COMMAND $<TARGET_FILE:age_engine_03_m1b_static_probe>)
+# Module 03 M1b-1b P6 HelperSelection candidate probe (unconditional pure tier;
+# synthetic fixtures only, no AGE asset, no product/age_engine_build link).
+add_test(NAME age-engine-03-m1b-lowering COMMAND $<TARGET_FILE:age_engine_03_m1b_lowering_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
 # hand-built manifests (unconditional pure tier).

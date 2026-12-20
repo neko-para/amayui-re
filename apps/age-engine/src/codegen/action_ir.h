@@ -3,8 +3,9 @@
 // A function-level snapshot produced by P1.MachineToAction from the single
 // FunctionAnalysis. It is a value/observation IR: no C++ text, no out:: syntax,
 // no GuestAbi/FunctionTable/call plan, no raw instruction bytes, no ABI
-// lowering decision. M1a-1 only defines the M1a frozen subset of node kinds
-// plus the reserved (not constructible/validatable) AbiCall slot.
+// lowering decision. M1a defines the frozen M1a subset of node kinds and keeps
+// the AbiCall slot reserved; M1b defines the AbiCall payload/validator and P4
+// produces AbiCall nodes (validate_action_program dispatches by version).
 #pragma once
 
 #include <compare>

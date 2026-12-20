@@ -22,6 +22,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -33,7 +34,9 @@
 #include "codegen/action_call_resolution.h"
 #include "codegen/action_effect_validation.h"
 #include "codegen/action_extract.h"
+#include "codegen/action_helper_selection.h"
 #include "codegen/action_ir.h"
+#include "codegen/action_lowering.h"
 #include "codegen/action_lowering_inputs.h"
 #include "codegen/action_plan_binding.h"
 #include "codegen/barrier_ledger.h"
@@ -111,6 +114,7 @@ using age::engine::codegen::kPassP4CallResolution;
 using age::engine::codegen::kPassP5EffectValidation;
 using age::engine::codegen::make_m1a_helper_catalog;
 using age::engine::codegen::make_plan_view;
+using age::engine::codegen::p6_helper_selection_manifest;
 using age::engine::codegen::action::AbiCallArg;
 using age::engine::codegen::action::AbiCallArgKind;
 using age::engine::codegen::action::AbiCallPayload;
@@ -1558,6 +1562,88 @@ void test_m1b_terminal_set() {
     CHECK(!m1a.accepts(abi, catalog));
 }
 
+void test_p6_manifest_and_boundary() {
+    // M1b-1b P6 boundary: the manifest names B5 Full / terminal set v2 / only
+    // Nop drop / ActionEffectFacts -> ActionLoweringPlan, and AnalysisId=5 is
+    // now a typed publishable analysis (P6 publishes it; P7 consumes later).
+    const PassManifest manifest = p6_helper_selection_manifest();
+    CHECK(manifest.id == "P6.HelperSelection");
+    CHECK(manifest.kind == age::engine::codegen::PassKind::Validate);
+    CHECK(manifest.barrier == BarrierId::B5_ActionToOutput);
+    CHECK(manifest.coverage.input_domains ==
+          std::vector<InputDomainId>{InputDomainId::B5_LowerableActions});
+    CHECK(manifest.coverage.allowed_drop_reasons ==
+          std::vector<DropReason>{DropReason::Nop});
+    CHECK(manifest.coverage.allowed_gap_reasons ==
+          std::vector<age::engine::codegen::GapReason>{
+              age::engine::codegen::GapReason::ActionLoweringNotImplemented});
+    CHECK(manifest.coverage.terminal_set_version.has_value());
+    if (manifest.coverage.terminal_set_version.has_value()) {
+        CHECK(*manifest.coverage.terminal_set_version ==
+              age::engine::codegen::kM1bTerminalSetVersion);
+    }
+    CHECK(manifest.reads_analysis ==
+          std::vector<AnalysisId>{AnalysisId::ActionEffectFacts});
+    CHECK(manifest.produces_analysis ==
+          std::vector<AnalysisId>{AnalysisId::ActionLoweringPlan});
+    CHECK(age::engine::codegen::analysis_value_type_matches(
+        AnalysisId::ActionLoweringPlan,
+        typeid(std::shared_ptr<const age::engine::codegen::ActionLoweringPlan>)));
+    // P6 cannot run before its A1 producer (pipeline reads_analysis gate).
+    {
+        const guest_ea fn = 0x70018000u;
+        FunctionAnalysis analysis;
+        if (!analyze_bytes(kSimple, fn, &analysis)) {
+            return;
+        }
+        PipelineInputs inputs = base_inputs(analysis, nullptr);
+        inputs.terminal_set =
+            std::make_shared<const age::engine::codegen::P7TerminalSet>(
+                age::engine::codegen::make_m1b_terminal_set());
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P6HelperSelectionPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(contains_diag(run.diagnostics,
+                            "pipeline.reads_analysis_unavailable"));
+    }
+    // P1 -> P3 -> A1 -> P6 on a simple synthetic function runs through the real
+    // manager, commits B5 coverage and publishes the ActionLoweringPlan.
+    {
+        const guest_ea fn = 0x70019000u;
+        FunctionAnalysis analysis;
+        if (!analyze_bytes(kSimple, fn, &analysis)) {
+            return;
+        }
+        PipelineInputs inputs = base_inputs(analysis, nullptr);
+        inputs.terminal_set =
+            std::make_shared<const age::engine::codegen::P7TerminalSet>(
+                age::engine::codegen::make_m1b_terminal_set());
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<P3PlanBindingPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::A1ActionAnalysesPass>());
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P6HelperSelectionPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(run.output == nullptr);
+        CHECK(manager.ledger()
+                  .summary(BarrierId::B5_ActionToOutput)
+                  .unaccounted == 0);
+        CHECK(manager.ledger()
+                  .summary(BarrierId::B5_ActionToOutput)
+                  .preserved > 0);
+        // A1's four analyses plus P6's ActionLoweringPlan.
+        CHECK(manager.analyses().size() == 5);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1575,6 +1661,7 @@ int main() {
     test_support_failure_enumeration();
     test_p4_shared_reference_protection();
     test_m1b_terminal_set();
+    test_p6_manifest_and_boundary();
     if (g_failures != 0) {
         std::fprintf(stderr, "m1b_plan_call_probe: %d/%d checks failed\n",
                      g_failures, g_checks);

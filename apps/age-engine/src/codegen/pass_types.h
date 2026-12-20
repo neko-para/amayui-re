@@ -31,6 +31,7 @@ inline constexpr const char* kPassP4CallResolution = "P4.CallResolution";
 inline constexpr const char* kPassP3PlanBinding = "P3.PlanBinding";
 inline constexpr const char* kPassP5EffectValidation = "P5.EffectValidation";
 inline constexpr const char* kPassA1ActionAnalyses = "A1.ActionAnalyses";
+inline constexpr const char* kPassP6HelperSelection = "P6.HelperSelection";
 
 enum class Owner : u8 {
     Unknown = 0,
@@ -51,8 +52,8 @@ enum class AnalysisId : u16 {
     ActionAvailability = 2,
     ActionEffectFacts = 3,
     // M1a corrective slice: explicit F1 flags-lowering view (A1 publishes,
-    // M1b P7 consumes). 5 is reserved for M1b's ActionLoweringPlan (not
-    // constructible/publishable in M1a); never reuse 4.
+    // M1b P7 consumes later). M1b-1b enables 5 = ActionLoweringPlan (P6
+    // publishes, P7 consumes later); never reuse 4.
     ActionLoweringFlags = 4,
     ActionLoweringPlan = 5,
 };

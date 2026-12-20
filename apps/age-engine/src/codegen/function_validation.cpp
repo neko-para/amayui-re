@@ -225,7 +225,15 @@ std::vector<EmitterSupportFailure> collect_emitter_support_failures(
         const InsnEffects& eff = validated;
         if (eff.role == InsnRole::Structural &&
             eff.structure == StructuralKind::None) {
-            reject(validated, EmitterSupportFailureKind::StructuralForm,
+            // Direct calls carry StructuralKind::CallDirect; any is_call form
+            // reaching this branch is a register/memory indirect call. The
+            // diagnostic form/reason stay identical to the old first failure;
+            // only the additive classification splits IndirectCall for P6's
+            // owner/target-slice mapping (L-5/L-7).
+            reject(validated,
+                   eff.is_call
+                       ? EmitterSupportFailureKind::IndirectCall
+                       : EmitterSupportFailureKind::StructuralForm,
                    "function_structure",
                    "structural instruction form is not emitted by the "
                    "current emitter");

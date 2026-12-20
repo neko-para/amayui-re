@@ -767,7 +767,7 @@ void test_product_no_touch_and_fallback_shape() {
         // M1b pass/action data headers are test-only too.
         "action_lowering_inputs.h", "action_lowering.h",
         "action_call_resolution.h", "action_plan_binding.h",
-        "action_effect_validation.h",
+        "action_effect_validation.h", "action_helper_selection.h",
     };
     for (const std::string& file : product_files) {
         std::string text;
@@ -878,9 +878,9 @@ void test_cmake_boundaries() {
          {"action_ir.cpp", "action_extract.cpp", "action_analysis.cpp",
           "action_lowering_flags.cpp", "action_lowering_inputs.cpp",
           "action_call_resolution.cpp", "action_plan_binding.cpp",
-          "action_effect_validation.cpp", "analysis_store.cpp",
-          "module_data_ir.cpp", "barrier_ledger.cpp", "helper_catalog.cpp",
-          "pass_pipeline.cpp", "m1a_observer.cpp"}) {
+          "action_effect_validation.cpp", "action_helper_selection.cpp",
+          "analysis_store.cpp", "module_data_ir.cpp", "barrier_ledger.cpp",
+          "helper_catalog.cpp", "pass_pipeline.cpp", "m1a_observer.cpp"}) {
         expect(pass_block.find(source) != std::string::npos, "CMakeLists.txt",
                std::string("age_engine_pass source ") + source);
     }
@@ -890,9 +890,9 @@ void test_cmake_boundaries() {
          {"action_ir.cpp", "action_extract.cpp", "action_analysis.cpp",
           "action_lowering_flags.cpp", "action_lowering_inputs.cpp",
           "action_call_resolution.cpp", "action_plan_binding.cpp",
-          "action_effect_validation.cpp", "analysis_store.cpp",
-          "module_data_ir.cpp", "barrier_ledger.cpp", "helper_catalog.cpp",
-          "pass_pipeline.cpp", "m1a_observer.cpp"}) {
+          "action_effect_validation.cpp", "action_helper_selection.cpp",
+          "analysis_store.cpp", "module_data_ir.cpp", "barrier_ledger.cpp",
+          "helper_catalog.cpp", "pass_pipeline.cpp", "m1a_observer.cpp"}) {
         expect(gen_block.find(source) == std::string::npos, "CMakeLists.txt",
                std::string("age_engine_gen must not include ") + source);
     }
@@ -929,7 +929,7 @@ void test_cmake_boundaries() {
           "age-engine-03-pass-ledger", "age-engine-03-fallback-policy",
           "age-engine-03-m1a-static", "age-engine-03-m1a-flags-lowering",
           "age-engine-03-m1a-sparse", "age-engine-03-m1b-plan-call",
-          "age-engine-03-m1b-static"}) {
+          "age-engine-03-m1b-static", "age-engine-03-m1b-lowering"}) {
         const std::size_t position =
             cmake.find(std::string("add_test(NAME ") + test_name);
         expect(position != std::string::npos, "CMakeLists.txt",

@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -21,6 +22,7 @@
 #include "age/contracts/types.h"
 #include "codegen/action_extract.h"
 #include "codegen/action_ir.h"
+#include "codegen/action_lowering.h"
 #include "codegen/barrier_ledger.h"
 #include "codegen/helper_catalog.h"
 #include "codegen/ir.h"
@@ -1375,6 +1377,12 @@ void test_terminal_set_abicall_reserved() {
     CHECK(m1b.reserved_actions.empty());
     CHECK(m1b.accepts(node, catalog));
     CHECK(m1b.legal_actions.size() == terminal.legal_actions.size() + 1);
+    // M1b-1b enables the AnalysisId=5 ActionLoweringPlan type mapping (P6
+    // publishes it); the value type lives in action_lowering.h.
+    CHECK(age::engine::codegen::analysis_value_type_matches(
+        age::engine::codegen::AnalysisId::ActionLoweringPlan,
+        typeid(std::shared_ptr<
+               const age::engine::codegen::ActionLoweringPlan>)));
 }
 
 void test_m1b_abicall_validation() {

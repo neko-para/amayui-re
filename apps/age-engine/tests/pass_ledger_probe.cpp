@@ -79,7 +79,10 @@ using age::engine::codegen::Pass;
 using age::engine::codegen::PipelineInputs;
 using age::engine::codegen::TerminalSetVersion;
 using age::engine::codegen::kM1aTerminalSetVersion;
+using age::engine::codegen::kM1bTerminalSetVersion;
 using age::engine::codegen::make_m1a_terminal_set;
+using age::engine::codegen::make_m1b_terminal_set;
+using age::engine::codegen::SourceRef;
 using age::engine::codegen::validate_terminal_use;
 
 using Bytes = std::vector<u8>;
@@ -1377,6 +1380,46 @@ void test_terminal_use_helper() {
         dropped.outputs.clear();
         check("terminal_other_disposition", manifest, {dropped},
               &terminal_set, &program, false, "pm.terminal_illegal");
+    }
+    // M1b terminal set v2: AbiCall is legal (manifest/both legal kinds and a
+    // Preserved AbiCall node by source EA); the same manifest/version with the
+    // M1a v1 set stays a version mismatch, and a v1 manifest version with the
+    // v2 set also fails closed.
+    {
+        ActionProgram abicall_program = program;
+        guest_ea abicall_ea = 0;
+        for (ActionNode& node : abicall_program.nodes) {
+            if (node.kind == ActionKind::Return) {
+                node.kind = ActionKind::AbiCall;
+                abicall_ea = node.sources.front().ea;
+                break;
+            }
+        }
+        CHECK(abicall_ea != 0);
+        if (abicall_ea == 0) {
+            return;
+        }
+        const P7TerminalSet m1b_set = make_m1b_terminal_set();
+        PassManifest m1b_manifest = manager_b2_manifest(
+            "T.TerminalM1b", false, false, {ActionKind::AbiCall},
+            kM1bTerminalSetVersion);
+        CoverageItem m1b_item;
+        m1b_item.barrier = BarrierId::B2_MachineToAction;
+        m1b_item.item = b2_item(fn, abicall_ea);
+        m1b_item.item.kind = ItemKind::ActionNode;
+        m1b_item.kind = ItemKind::ActionNode;
+        m1b_item.sources = {SourceRef{abicall_ea, 1}};
+        m1b_item.disposition = CoverageDisposition::Preserved;
+        m1b_item.disposer = "T.TerminalM1b";
+        m1b_item.terminal_legal = true;
+        check("m1b_preserved_abicall", m1b_manifest, {m1b_item}, &m1b_set,
+              &abicall_program, true, nullptr);
+        check("m1b_manifest_m1a_set", m1b_manifest, {m1b_item}, &terminal_set,
+              &abicall_program, false, "pm.terminal_set_mismatch");
+        PassManifest old_version = m1b_manifest;
+        old_version.coverage.terminal_set_version = kM1aTerminalSetVersion;
+        check("m1b_set_old_manifest_version", old_version, {m1b_item},
+              &m1b_set, &abicall_program, false, "pm.terminal_set_mismatch");
     }
 }
 

@@ -14,6 +14,8 @@
 #include <string>
 #include <utility>
 
+#include "codegen/action_lowering.h"
+
 namespace age::engine::codegen {
 
 bool analysis_value_type_matches(AnalysisId id, const std::type_info& type) {
@@ -26,6 +28,8 @@ bool analysis_value_type_matches(AnalysisId id, const std::type_info& type) {
             return type == typeid(std::shared_ptr<const ActionEffectFacts>);
         case AnalysisId::ActionLoweringFlags:
             return type == typeid(std::shared_ptr<const ActionLoweringFlags>);
+        case AnalysisId::ActionLoweringPlan:
+            return type == typeid(std::shared_ptr<const ActionLoweringPlan>);
         default:
             return false;
     }

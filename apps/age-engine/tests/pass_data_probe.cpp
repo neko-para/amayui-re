@@ -11,6 +11,7 @@
 #include <memory>
 #include <span>
 #include <string>
+#include <typeinfo>
 #include <utility>
 #include <vector>
 
@@ -48,6 +49,7 @@ using age::engine::codegen::ActionAvailabilityFacts;
 using age::engine::codegen::ActionEffectFacts;
 using age::engine::codegen::ActionFlagsLiveness;
 using age::engine::codegen::ActionLoweringFlags;
+using age::engine::codegen::ActionLoweringPlan;
 using age::engine::codegen::AnalysisCommitPlan;
 using age::engine::codegen::AnalysisId;
 using age::engine::codegen::AnalysisIdentity;
@@ -1927,6 +1929,75 @@ void test_m1b_inputs_and_output_slot() {
     binding.abi_ret_imm_bytes = 8;
     CHECK(binding.abi_ret_imm_bytes == 8);
     CHECK(binding.local_registers.size() == 3);
+
+    // M1b-1b ActionLoweringPlan (AnalysisId=5) is a typed store value: the
+    // P6 stamp is {Action, Machine, HelperCatalog, Policy} and the value
+    // carries the explicit terminal-set/helper-catalog versions.
+    {
+        CHECK(age::engine::codegen::analysis_value_type_matches(
+            AnalysisId::ActionLoweringPlan,
+            typeid(std::shared_ptr<const ActionLoweringPlan>)));
+        AnalysisStore store;
+        CacheStamp stamp;
+        stamp.policy = PolicyId::M1aDefault;
+        stamp.deps = {
+            InputDependency{InputKind::Action,
+                            UnitId{UnitKind::Function, 0, fn}, 7, PlanIdentity{}},
+            InputDependency{InputKind::Machine,
+                            UnitId{UnitKind::Function, 0, fn}, 2, PlanIdentity{}},
+            InputDependency{InputKind::HelperCatalog,
+                            UnitId{UnitKind::HelperCatalog, 0, 0}, 1,
+                            PlanIdentity{}},
+            InputDependency{InputKind::Policy,
+                            UnitId{UnitKind::Policy, 0,
+                                   static_cast<u64>(PolicyId::M1aDefault)},
+                            0, PlanIdentity{}},
+        };
+        std::string error;
+        CHECK(age::engine::codegen::canonicalize(&stamp, &error));
+        ActionLoweringPlan plan;
+        plan.action_revision = 7;
+        plan.terminal_set_version =
+            age::engine::codegen::kM1bTerminalSetVersion;
+        plan.helper_catalog_version = 1;
+        age::engine::codegen::LoweringDecision decision;
+        decision.node = age::engine::codegen::action::NodeId{3};
+        decision.kind = age::engine::codegen::LoweringKind::Helper;
+        decision.helper = age::engine::codegen::HelperId::MemRd32;
+        plan.decisions.push_back(decision);
+        PassDiagnostic failure;
+        failure.code = "gen.form_unsupported";
+        failure.form = "function_structure";
+        failure.reason = "sentinel support failure";
+        plan.support_failure = failure;
+        const AnalysisIdentity plan_identity{
+            AnalysisId::ActionLoweringPlan,
+            UnitId{UnitKind::Function, 0, fn}};
+        CHECK(store.publish<ActionLoweringPlan>(
+            plan_identity, stamp,
+            std::make_shared<const ActionLoweringPlan>(plan)));
+        const auto loaded =
+            store.get<ActionLoweringPlan>(plan_identity, stamp);
+        CHECK(loaded != nullptr);
+        if (loaded != nullptr) {
+            CHECK(loaded->action_revision == 7);
+            CHECK(loaded->terminal_set_version ==
+                  age::engine::codegen::kM1bTerminalSetVersion);
+            CHECK(loaded->helper_catalog_version == 1);
+            CHECK(loaded->decisions.size() == 1);
+            CHECK(loaded->support_failure.has_value());
+            if (loaded->support_failure.has_value()) {
+                CHECK(loaded->support_failure->code == "gen.form_unsupported");
+            }
+        }
+        CacheStamp miss = stamp;
+        for (InputDependency& dep : miss.deps) {
+            if (dep.kind == InputKind::HelperCatalog) {
+                dep.revision += 1;
+            }
+        }
+        CHECK(store.get<ActionLoweringPlan>(plan_identity, miss) == nullptr);
+    }
 
     // Declared PassView accessors expose validation/binding/terminal/plan.
     {

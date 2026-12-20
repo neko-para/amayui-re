@@ -199,9 +199,11 @@ void test_shared_validator() {
            "old per-instruction emit call is unchanged in this half");
     for (const char* pass_token :
          {"P4CallResolutionPass", "P3PlanBindingPass",
-          "P5EffectValidationPass", "action_lowering_inputs.h",
-          "action_call_resolution.h", "action_plan_binding.h",
-          "action_effect_validation.h"}) {
+          "P5EffectValidationPass", "P6HelperSelectionPass",
+          "action_lowering_inputs.h", "action_call_resolution.h",
+          "action_plan_binding.h", "action_effect_validation.h",
+          "action_helper_selection.h", "ActionLoweringPlan",
+          "p6_helper_selection_manifest"}) {
         expect(!contains(codegen, pass_token), "function_codegen.cpp",
                std::string("product does not reference M1b pass: ") +
                    pass_token);
@@ -220,6 +222,10 @@ void test_candidate_pass_sources() {
     const std::vector<std::string> p5_files = {
         "src/codegen/action_effect_validation.h",
         "src/codegen/action_effect_validation.cpp",
+    };
+    const std::vector<std::string> p6_files = {
+        "src/codegen/action_helper_selection.h",
+        "src/codegen/action_helper_selection.cpp",
     };
     const std::vector<std::string> forbidden_headers = {
         "function_codegen.h",    "cfg_emitter.h",
@@ -324,12 +330,131 @@ void test_candidate_pass_sources() {
                    "P5 uses the single codegen_writes_from_facts once");
         }
     }
+    // M1b-1b P6 HelperSelection boundary: only the shared support predicate
+    // (P-8 Machine read), Action/analysis/helper catalog/terminal/policy; no
+    // FunctionEntry/FunctionTable/plan/resolver/emitter/out/thread_local, no
+    // conservative liveness/Availability/flags-view read, no P7/ActionLowerer
+    // implementation and no output.
+    for (const std::string& file : p6_files) {
+        std::string code;
+        expect_file_readable(file, &code);
+        for (const std::string& header : forbidden_headers) {
+            expect(!contains(code, header), file,
+                   "P6 must not include/reference " + header);
+        }
+        for (const std::string& token :
+             {"resolve_call_plans(", "analyze_function(", "decode_instruction(",
+              "build_cfg(", "validate_instruction(", "generate_function(",
+              "CfgEmitter", "out_writer", "out_builder", "out::", ".raw",
+              "thread_local", "FunctionTable", "FunctionEntry", "CfgFlagsPlan",
+              "PassInput", "next_output"}) {
+            expect(!contains(code, token), file,
+                   "P6 forbidden token " + token);
+        }
+        for (const char* token :
+             {"analysis.insns", "analysis.cfg", "machine->insns",
+              "machine->cfg", "machine->facts", "machine->blocks",
+              "ValidatedInsn", "InsnEffects", "Op::", "DecodedInsn",
+              "ActionLoweringFlags", "ActionFlagsLiveness",
+              "ActionAvailability", "P7CppLowering", "ActionLowerer"}) {
+            expect(!contains(code, token), file,
+                   std::string("P6 must not read/expose forbidden surface: ") +
+                       token);
+        }
+        for (const char* accessor :
+             {"view.plans()", "view.module()", "view.validation_inputs()",
+              "view.lowering_binding()"}) {
+            expect(!contains(code, accessor), file,
+                   std::string("P6 only reads its declared accessors: ") +
+                       accessor);
+        }
+    }
+    // P6 reuses the single support predicate exactly once and never calls the
+    // old bool/first-failure wrapper instead of collecting all failures.
+    {
+        std::string p6_source;
+        expect_file_readable("src/codegen/action_helper_selection.cpp",
+                             &p6_source);
+        expect(count_occurrences(p6_source,
+                                 "collect_emitter_support_failures(") == 1,
+               "action_helper_selection.cpp",
+               "P6 calls the single support predicate once");
+        expect(!contains(p6_source, "bool validate_emitter_support("),
+               "action_helper_selection.cpp",
+               "P6 does not define a second support predicate");
+        expect(!contains(p6_source, "validate_emitter_support("),
+               "action_helper_selection.cpp",
+               "P6 does not use the old first-failure wrapper as a second gate");
+        expect(!contains(p6_source, "make_m1a_terminal_set("),
+               "action_helper_selection.cpp",
+               "P6 uses the M1b terminal set v2 only");
+        expect(contains(p6_source, "make_m1b_terminal_set("),
+               "action_helper_selection.cpp",
+               "P6 manifest names the M1b terminal set v2");
+        for (const char* token :
+             {"PassKind::Lower", "DropReason::AbiStructuralAbsorbedIntoFramePlan"}) {
+            expect(!contains(p6_source, token), "action_helper_selection.cpp",
+                   std::string("P6 boundary token: ") + token);
+        }
+    }
+    // The lowering value header exposes the P6/P7 interface (ActionLoweringPlan
+    // ID=5 + decisions/support_failure/terminal+helper versions) without
+    // pulling Machine/plan/validator/out-writer/emitter headers into P7.
+    {
+        std::string lowering_header;
+        expect_file_readable("src/codegen/action_lowering.h", &lowering_header);
+        for (const char* token :
+             {"ActionLoweringPlan", "LoweringDecision", "LoweringKind",
+              "support_failure", "terminal_set_version",
+              "helper_catalog_version", "action_revision"}) {
+            expect(contains(lowering_header, token), "action_lowering.h",
+                   std::string("lowering header declares ") + token);
+        }
+        for (const char* forbidden :
+             {"FunctionEntry", "FunctionTable", "cfg_emitter.h",
+              "function_codegen.h", "call_plan_resolver.h", "out_model.h",
+              "out_builder.h", "out_writer.h", "decode.h", "cfg.h",
+              "action_analysis.h", "action_extract.h", "validator.h"}) {
+            expect(!contains(lowering_header, forbidden),
+                   "action_lowering.h",
+                   std::string("lowering header must not include/reference ") +
+                       forbidden);
+        }
+    }
+    // P7/ActionLowerer is not implemented in this step: no candidate source
+    // defines it and the product still uses the old CfgEmitter path.
+    {
+        namespace fs = std::filesystem;
+        std::error_code ec;
+        for (const fs::directory_entry& entry :
+             fs::directory_iterator(source_path("src/codegen"), ec)) {
+            if (ec || !entry.is_regular_file() ||
+                entry.path().extension() != ".cpp") {
+                continue;
+            }
+            std::ifstream file(entry.path(), std::ios::binary);
+            if (!file) {
+                continue;
+            }
+            std::ostringstream stream;
+            stream << file.rdbuf();
+            const std::string code =
+                strip_comments_and_strings(stream.str());
+            for (const char* p7_token :
+                 {"P7CppLoweringPass", "ActionLowerer"}) {
+                expect(!contains(code, p7_token), entry.path().filename().string(),
+                       std::string("no P7/ActionLowerer implementation: ") +
+                           p7_token);
+            }
+        }
+    }
     // No candidate pass defines a second manager/analyzer/generator/emitter/
     // writer or a second support/validation implementation.
     for (const std::string& file :
          {"src/codegen/action_call_resolution.cpp",
           "src/codegen/action_plan_binding.cpp",
           "src/codegen/action_effect_validation.cpp",
+          "src/codegen/action_helper_selection.cpp",
           "src/codegen/action_lowering_inputs.cpp"}) {
         std::string code;
         expect_file_readable(file, &code);
@@ -412,6 +537,7 @@ void test_cmake_boundaries() {
     const std::vector<std::string> pass_sources = {
         "action_lowering_inputs.cpp", "action_call_resolution.cpp",
         "action_plan_binding.cpp", "action_effect_validation.cpp",
+        "action_helper_selection.cpp",
     };
     for (const std::string& source : pass_sources) {
         expect(pass_block.find(source) != std::string::npos,
@@ -425,7 +551,8 @@ void test_cmake_boundaries() {
     expect(product_block.find("age_engine_pass") == std::string::npos,
            "CMakeLists.txt", "age-engine must not link age_engine_pass");
     for (const char* test_name :
-         {"age-engine-03-m1b-plan-call", "age-engine-03-m1b-static"}) {
+         {"age-engine-03-m1b-plan-call", "age-engine-03-m1b-static",
+          "age-engine-03-m1b-lowering"}) {
         const std::size_t position =
             cmake.find(std::string("add_test(NAME ") + test_name);
         expect(position != std::string::npos, "CMakeLists.txt",
@@ -437,6 +564,21 @@ void test_cmake_boundaries() {
                "CMakeLists.txt",
                std::string("pure test before asset gate: ") + test_name);
     }
+    // New P6 probe target links only the pass library and is not referenced by
+    // the product/build libraries.
+    const std::string lowering_block =
+        block_after(cmake, "add_executable(age_engine_03_m1b_lowering_probe");
+    expect(!lowering_block.empty(), "CMakeLists.txt",
+           "age_engine_03_m1b_lowering_probe target exists");
+    expect(lowering_block.find("age_engine_pass") != std::string::npos,
+           "CMakeLists.txt",
+           "m1b-lowering probe links the pass library");
+    expect(lowering_block.find("age_engine_build") == std::string::npos,
+           "CMakeLists.txt",
+           "m1b-lowering probe must not link age_engine_build");
+    expect(product_block.find("action_helper_selection") == std::string::npos,
+           "CMakeLists.txt",
+           "product target must not reference the P6 source");
 }
 
 }  // namespace
