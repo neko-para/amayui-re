@@ -3259,6 +3259,150 @@ void test_frontend_window_helper() {
 
 }  // namespace
 
+// Static callee-saved save/restore check is path-aware: a save with no
+// restore may be omitted from the facts only when its block cannot reach any
+// normal return. Saves that can reach a normal return still fail closed.
+void test_body_save_reachability() {
+    auto expect_fn_failure = [&](std::initializer_list<u8> bytes, guest_ea ea,
+                                 const char* form, const char* reason_part,
+                                 const char* label) {
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        if (analyze_bytes(bytes, ea, &analysis, &diagnostic)) {
+            std::fprintf(stderr,
+                         "FAIL %s: analysis was accepted; expected %s\n",
+                         label, form);
+            ++g_failures;
+            return;
+        }
+        if (diagnostic.code != "gen.form_unsupported" ||
+            diagnostic.insn_ea.has_value() || diagnostic.fn_ea != ea ||
+            !diagnostic.form.has_value() || *diagnostic.form != form ||
+            diagnostic.reason.find(reason_part) == std::string::npos) {
+            std::fprintf(stderr,
+                         "FAIL %s: code=%s insn_ea=%s form=%s reason=%s\n",
+                         label, diagnostic.code.c_str(),
+                         diagnostic.insn_ea.has_value() ? "set" : "<none>",
+                         diagnostic.form.has_value()
+                             ? diagnostic.form->c_str()
+                             : "<none>",
+                         diagnostic.reason.c_str());
+            ++g_failures;
+            return;
+        }
+    };
+
+    // A.1 Body save only on the path to a terminal (noreturn) call: no
+    // restore site exists, but the save cannot reach the normal return.
+    {
+        constexpr guest_ea kEa = 0x700AE000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                             0x85, 0xC0, 0x74, 0x02, 0x5D, 0xC3, 0x57, 0x90,
+                             0xE8, 0x00, 0x00, 0x00, 0x00},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.saved_restored.empty());
+        CHECK(!facts.exit_writes.contains(Reg::EDI));
+        CHECK(facts.exit_writes == RegSet::of(Reg::EAX));
+        CHECK(facts.entry_live_in.mask() == 0);
+        CHECK(facts.normal_returns.size() == 1);
+        if (facts.normal_returns.size() == 1) {
+            CHECK(facts.normal_returns[0].ea == kEa + 13u);
+        }
+    }
+    // A.2 Prologue EBX save with restore plus an unreachable-from-return body
+    // ESI save: only the restored EBX is kept.
+    {
+        constexpr guest_ea kEa = 0x700AE100u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0x53, 0xB8, 0x01, 0x00, 0x00,
+                             0x00, 0x85, 0xC0, 0x74, 0x03, 0x5B, 0x5D, 0xC3,
+                             0x56, 0x90, 0xE8, 0x00, 0x00, 0x00, 0x00},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.saved_restored.size() == 1);
+        if (facts.saved_restored.size() == 1) {
+            const SavedRestored& saved = facts.saved_restored[0];
+            CHECK(saved.reg == Reg::EBX);
+            CHECK(saved.save_ea == kEa + 3u);
+            CHECK(saved.restore_eas.size() == 1);
+            if (saved.restore_eas.size() == 1) {
+                CHECK(saved.restore_eas[0] == kEa + 13u);
+            }
+        }
+        for (const SavedRestored& saved : facts.saved_restored) {
+            CHECK(!saved.restore_eas.empty());
+            CHECK(saved.reg != Reg::ESI);
+        }
+        CHECK(facts.exit_writes == RegSet::of(Reg::EAX));
+    }
+    // A.3 Body/prologue save on the normal-return path with no restore keeps
+    // failing in the per-return epilogue dataflow checks.
+    expect_analyze_failure({0x55, 0x8B, 0xEC, 0x57, 0x90, 0x5D, 0xC3},
+                           0x700AE200u, "gen.form_unsupported", 0x700AE205u,
+                           "frame_epilogue", "pop ebp with unrestored save");
+    expect_analyze_failure({0x55, 0x8B, 0xEC, 0x57, 0x90, 0xC9, 0xC3},
+                           0x700AE300u, "gen.form_unsupported", 0x700AE305u,
+                           "frame_epilogue", "leave with unrestored body save");
+    // A.4 Prologue save with no restore still fails at pop ebp.
+    expect_analyze_failure({0x55, 0x8B, 0xEC, 0x53, 0x5D, 0xC3},
+                           0x700AE400u, "gen.form_unsupported", 0x700AE404u,
+                           "frame_epilogue", "prologue save never restored");
+    // A.5 Body save reaching a tail-jump normal return with no restore must
+    // still be rejected by the static check (cannot be relaxed by role).
+    expect_fn_failure({0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x57,
+                       0x90, 0xE9, 0xF6, 0x00, 0x00, 0x00},
+                      0x700AE500u, "frame_epilogue", "saved at 0x700ae508",
+                      "body save reaches tail-jump return");
+    // A.6 Prologue save reaching a tail-jump normal return with no restore.
+    expect_fn_failure({0x55, 0x8B, 0xEC, 0x53, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                       0xE9, 0xF6, 0x00, 0x00, 0x00},
+                      0x700AE600u, "frame_epilogue", "saved at 0x700ae603",
+                      "prologue save reaches tail-jump return");
+    // A.7 Join where both paths have the same save/restore state succeeds.
+    {
+        constexpr guest_ea kEa = 0x700AE700u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                             0x85, 0xC0, 0x74, 0x04, 0x57, 0x5F, 0xEB, 0x01,
+                             0x90, 0x5D, 0xC3},
+                            kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.saved_restored.size() == 1);
+        if (facts.saved_restored.size() == 1) {
+            const SavedRestored& saved = facts.saved_restored[0];
+            CHECK(saved.reg == Reg::EDI);
+            CHECK(saved.save_ea == kEa + 12u);
+            CHECK(saved.restore_eas.size() == 1);
+            if (saved.restore_eas.size() == 1) {
+                CHECK(saved.restore_eas[0] == kEa + 13u);
+            }
+        }
+        CHECK(facts.exit_writes == RegSet::of(Reg::EAX));
+    }
+    // A.8 Join where one path saved and the other did not still fails
+    // cfg_join on the save_stack mismatch. The no-save fallthrough path is
+    // scheduled first (and completes through the epilogue); the save path then
+    // joins with a different save_stack.
+    expect_fn_failure({0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x85,
+                       0xC0, 0x74, 0x03, 0x90, 0xEB, 0x04, 0x57, 0xEB, 0x00,
+                       0x90, 0x5D, 0xC3},
+                      0x700AE800u, "cfg_join", "0x700ae813",
+                      "join save_stack mismatch");
+    // The same join with the save on the first-scheduled path fails closed in
+    // the per-return epilogue check before the merge is reached.
+    expect_analyze_failure({0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                            0x85, 0xC0, 0x74, 0x03, 0x57, 0xEB, 0x01, 0x90,
+                            0x5D, 0xC3},
+                           0x700AE900u, "gen.form_unsupported", 0x700AE910u,
+                           "frame_epilogue",
+                           "join save_stack mismatch at epilogue");
+}
+
 int main() {
     test_union_validation_matrix();
     test_standard_frame_union_forms();
@@ -3286,6 +3430,7 @@ int main() {
     test_eh_structure_fail_closed();
     test_eh_multi_range_windows();
     test_frontend_window_helper();
+    test_body_save_reachability();
 
     if (g_failures != 0) {
         std::fprintf(stderr,

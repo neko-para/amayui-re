@@ -980,6 +980,75 @@ void test_frame_access_bridge() {
 
 }  // namespace
 
+// A noreturn-path body save is omitted from the interface facts; the normal
+// path keeps its own explicit writes (including a callee-saved GPR), and the
+// projected facts still infer the generic I32/EAX ABI.
+void test_noreturn_body_save_projection() {
+    // B.1 Body save only on the terminal-call path.
+    {
+        constexpr guest_ea kEa = 0x700A2000u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(age::engine::codegen::analyze_function(
+            code_of({0x55, 0x8B, 0xEC, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x85,
+                     0xC0, 0x74, 0x02, 0x5D, 0xC3, 0x57, 0x90, 0xE8, 0x00,
+                     0x00, 0x00, 0x00}),
+            kEa, &analysis, &diagnostic));
+        CHECK(diagnostic.code.empty());
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.saved_restored.empty());
+        CHECK(facts.exit_writes == RegSet::of(Reg::EAX));
+
+        const AbiFacts projected = abi_facts_from_analysis(analysis);
+        CHECK(projected.saved_restored.empty());
+        CHECK(projected.exit_writes == RegSet::of(Reg::EAX));
+
+        GuestAbi abi;
+        Diagnostic inference_diagnostic;
+        CHECK(age::engine::abi::infer_generic_abi_from_facts(
+            projected, kEa, age::engine::abi::EcxRole::NotAParameter, &abi,
+            &inference_diagnostic));
+        CHECK(abi.writes == RegSet::of(Reg::EAX));
+        CHECK(abi.params.empty());
+        CHECK(abi.ret.kind == RetKind::I32);
+        CHECK(abi.ret.regs == RegSet::of(Reg::EAX));
+        CHECK(abi.cleanup.owner == CleanupOwner::Caller);
+    }
+    // B.2 Normal path explicitly writes EDI while the noreturn path saves
+    // EDI: the save is omitted from saved_restored, but EDI stays a real
+    // callee clobber in exit_writes and the inferred ABI writes.
+    {
+        constexpr guest_ea kEa = 0x700A2100u;
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(age::engine::codegen::analyze_function(
+            code_of({0x55, 0x8B, 0xEC, 0xBF, 0x01, 0x00, 0x00, 0x00, 0xB8,
+                     0x01, 0x00, 0x00, 0x00, 0x85, 0xC0, 0x74, 0x02, 0x5D,
+                     0xC3, 0x57, 0x90, 0xE8, 0x00, 0x00, 0x00, 0x00}),
+            kEa, &analysis, &diagnostic));
+        CHECK(diagnostic.code.empty());
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.saved_restored.empty());
+        CHECK(facts.exit_writes.contains(Reg::EDI));
+        CHECK(facts.exit_writes.contains(Reg::EAX));
+        CHECK(facts.return_defs.contains(Reg::EDI));
+        CHECK(facts.return_defs.contains(Reg::EAX));
+
+        const AbiFacts projected = abi_facts_from_analysis(analysis);
+        CHECK(projected.saved_restored.empty());
+        CHECK(projected.exit_writes.contains(Reg::EDI));
+        CHECK(projected.exit_writes.contains(Reg::EAX));
+
+        GuestAbi abi;
+        Diagnostic inference_diagnostic;
+        CHECK(age::engine::abi::infer_generic_abi_from_facts(
+            projected, kEa, age::engine::abi::EcxRole::NotAParameter, &abi,
+            &inference_diagnostic));
+        CHECK(abi.writes.contains(Reg::EDI));
+        CHECK(abi.writes.contains(Reg::EAX));
+    }
+}
+
 int main() {
     test_projection_field_by_field();
     test_shared_analyzer_canonical_facts();
@@ -989,6 +1058,7 @@ int main() {
     test_hotpatch_entry_projection();
     test_failure_atomicity_and_window_contract();
     test_frame_access_bridge();
+    test_noreturn_body_save_projection();
 
     if (g_failures != 0) {
         std::fprintf(stderr,

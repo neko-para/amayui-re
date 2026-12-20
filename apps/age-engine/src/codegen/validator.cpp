@@ -3550,6 +3550,58 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                              "one normal return");
     }
 
+    // A save can only leave a dangling callee-saved register on a normal
+    // return if its block can reach one. Mark normal-return blocks (ret/ret
+    // imm/tail-jump) and propagate backwards to a fixed point over the CFG,
+    // then map each save EA to its block. Saves that cannot reach a normal
+    // return and have no matching restore may be omitted from the interface
+    // facts; anything reachable must still be restored.
+    std::vector<bool> block_reaches_normal_return(result.cfg.blocks.size(),
+                                                  false);
+    for (std::size_t block_index = 0; block_index < result.cfg.blocks.size();
+         ++block_index) {
+        const CfgBlock& block = result.cfg.blocks[block_index];
+        if (block.insn_indices.empty()) {
+            continue;
+        }
+        const guest_ea last_ea =
+            result.cfg.insns[block.insn_indices.back()].insn.ea;
+        for (const NormalReturn& normal_return : normal_returns) {
+            if (normal_return.ea == last_ea) {
+                block_reaches_normal_return[block_index] = true;
+                break;
+            }
+        }
+    }
+    bool reachability_changed = true;
+    while (reachability_changed) {
+        reachability_changed = false;
+        for (std::size_t block_index = 0;
+             block_index < result.cfg.blocks.size(); ++block_index) {
+            if (block_reaches_normal_return[block_index]) {
+                continue;
+            }
+            for (std::size_t successor :
+                 result.cfg.blocks[block_index].successors) {
+                if (successor < block_reaches_normal_return.size() &&
+                    block_reaches_normal_return[successor]) {
+                    block_reaches_normal_return[block_index] = true;
+                    reachability_changed = true;
+                    break;
+                }
+            }
+        }
+    }
+    std::map<guest_ea, bool> save_ea_reaches_normal_return;
+    for (std::size_t block_index = 0; block_index < result.cfg.blocks.size();
+         ++block_index) {
+        const CfgBlock& block = result.cfg.blocks[block_index];
+        for (std::size_t insn_index : block.insn_indices) {
+            save_ea_reaches_normal_return[result.cfg.insns[insn_index].insn.ea] =
+                block_reaches_normal_return[block_index];
+        }
+    }
+
     FunctionFacts facts;
     facts.stack_base_model =
         structure.frame_kind == UnifiedFrameKind::FramelessNoStack
@@ -3576,14 +3628,20 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         std::sort(sites.begin(), sites.end());
         sites.erase(std::unique(sites.begin(), sites.end()), sites.end());
         if (sites.empty()) {
-            return fail_function(kDiagCodeFormUnsupported,
-                frame_epilogue_form,
+            const auto reachable =
+                save_ea_reaches_normal_return.find(saved.save_ea);
+            const bool reaches_normal_return =
+                reachable == save_ea_reaches_normal_return.end() ||
+                reachable->second;
+            if (!reaches_normal_return) {
+                continue;
+            }
+            return fail_function(kDiagCodeFormUnsupported, frame_epilogue_form,
                 "callee-saved register " +
                     std::string(detail::gpr32_name(
                         static_cast<u8>(saved.reg))) +
-                    " is saved in the prologue but never restored on a normal "
-                    "return path (save at " +
-                    union_format_ea(saved.save_ea) + ")");
+                    " is saved at " + union_format_ea(saved.save_ea) +
+                    " but never restored on a path to a normal return");
         }
         restored.restore_eas = sites;
         facts.saved_restored.push_back(std::move(restored));
