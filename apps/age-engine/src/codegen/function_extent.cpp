@@ -360,11 +360,22 @@ bool recover_function_extent(const loader::PeImage& image, const ModuleId module
                 break;
             case FlowClass::Return:
                 break;
-            case FlowClass::Call:
+            case FlowClass::Call: {
                 // Near call (direct or indirect): only the fallthrough is a
                 // normal successor; the call target is not extent's business.
+                // WORKAROUND: release CRT noreturn calls are followed by int3
+                // padding. Stop at the call instead of following padding into
+                // an UnsupportedControlFlow gap.
+                const guest_ea fallthrough_ea =
+                    target + static_cast<guest_ea>(insn.length);
+                const Region next = executable_region(image, fallthrough_ea);
+                if (next.valid && next.available > 0 &&
+                    image.bytes[next.offset] == 0xCCu) {
+                    break;
+                }
                 push_fallthrough();
                 break;
+            }
             case FlowClass::Conditional:
                 if (insn.branch == BranchKind::Direct &&
                     insn.branch_target.has_value()) {

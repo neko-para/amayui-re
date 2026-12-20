@@ -745,6 +745,26 @@ void test_tail_jump_return() {
         CHECK(indirect_analysis.facts.normal_returns[0].tail_jump);
     }
     CHECK(indirect_analysis.facts.exit_writes.contains(Reg::EAX));
+
+    // A call at the end of the body (noreturn/tail call followed by int3
+    // padding in the extent) is a terminal block; it is not a normal return.
+    constexpr guest_ea kTerminalCallEa = 0x7002B200u;
+    FunctionAnalysis terminal_call_analysis;
+    Diagnostic terminal_call_diagnostic;
+    const bool terminal_call_ok = analyze_bytes(
+        {0x55, 0x8B, 0xEC, 0x85, 0xC0, 0x74, 0x02, 0x5D, 0xC3, 0xE8, 0x00, 0x00,
+         0x00, 0x00},
+        kTerminalCallEa, &terminal_call_analysis, &terminal_call_diagnostic);
+    if (!terminal_call_ok) {
+        std::fprintf(stderr,
+                     "terminal-call analyze failed code=%s form=%s reason=%s\n",
+                     terminal_call_diagnostic.code.c_str(),
+                     terminal_call_diagnostic.form.value_or("").c_str(),
+                     terminal_call_diagnostic.reason.c_str());
+    }
+    CHECK(terminal_call_ok);
+    CHECK(terminal_call_analysis.facts.normal_returns.size() == 1);
+    CHECK(terminal_call_analysis.facts.call_sites.size() == 1);
 }
 
 // --- frame_accesses fixed/FrameOther/LEA + bridge ---------------------------

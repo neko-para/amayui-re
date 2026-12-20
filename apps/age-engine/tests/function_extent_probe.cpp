@@ -3,7 +3,7 @@
 // Synthetic PE32 fixtures exercise the deterministic worklist:
 //   - basic ret / branch arms / loop back-edge / call fallthrough / tail vs
 //     non-tail direct jmp / no-boundary follow / indirect-register tail jmp /
-//     indirect-memory jmp / indirect call;
+//     indirect-memory jmp / indirect call / call followed by int3 padding;
 //   - DecodeFailed, entry decode failure (hard failure, *out untouched),
 //     entry-side hard failures (null out, entry in window, invalid window);
 //   - unreachable holes, non-normal windows (fallthrough/branch/tail/wide),
@@ -753,6 +753,30 @@ void case_indirect_jmp() {
     if (g_failures != before) {
         std::fprintf(stderr, "  (indirect jmp case failed)\n");
     }
+}
+
+void case_call_int3_padding() {
+    g_case = "synthetic #7b call followed by int3 padding";
+    const int before = g_failures;
+    PeBuilder pe;
+    pe.put_text(kTextRva, {0xE8, 0x00, 0x00, 0x00, 0x00, 0xCC});
+    const auto image = pe.parse();
+    const guest_ea entry = ea(kTextRva);
+    const auto run = run_extent(image, entry);
+    CHECK(run.returned);
+    if (!run.returned) {
+        dump_extent(g_case, run.extent);
+        return;
+    }
+    CHECK(run.error.empty());
+    print_extent(g_case, run.extent);
+    check_extent_invariants(run.extent, image, entry, kModule);
+    CHECK(run.extent.complete);
+    CHECK(run.extent.gaps.empty());
+    CHECK(run.extent.tail_targets.empty());
+    CHECK(single_range(run.extent, entry, entry + 5));
+    CHECK(run.extent.reachable_instructions == 1);
+    if (g_failures != before) dump_extent(g_case, run.extent);
 }
 
 void case_target_not_executable() {
@@ -1961,6 +1985,7 @@ void test_synthetic() {
     case_call_fallthrough();
     case_tail_and_non_tail_jmp();
     case_indirect_jmp();
+    case_call_int3_padding();
     case_target_not_executable();
     case_decode_failed_successor();
     case_entry_decode_failure_and_null_out();

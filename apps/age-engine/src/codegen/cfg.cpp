@@ -352,6 +352,17 @@ bool build_cfg(std::span<const u8> code, guest_ea function_ea,
             // Return has no successors.
             continue;
         }
+        if (last.op == Op::Call) {
+            const guest_ea next_ea =
+                last.ea + static_cast<guest_ea>(last.length);
+            if (bi + 1 >= result.blocks.size() ||
+                result.blocks[bi + 1].begin != next_ea) {
+                // WORKAROUND: the function extent ends the body at a call
+                // followed by int3 padding (noreturn/tail call). Treat the
+                // call as terminal instead of a missing fallthrough.
+                continue;
+            }
+        }
         if (last.op == Op::Jmp) {
             const guest_ea target_ea = last.branch_target.value_or(0);
             const std::optional<std::size_t> target =
