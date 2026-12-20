@@ -31,8 +31,30 @@ const char* action_kind_name(ActionKind kind) noexcept {
         case ActionKind::CallCleanup: return "CallCleanup";
         case ActionKind::Nop: return "Nop";
         case ActionKind::AbiCall: return "AbiCall";
+        case ActionKind::ZeroReg: return "ZeroReg";
     }
     return "Unknown";
+}
+
+bool is_zeroing_intop_payload(const IntOpPayload& payload) noexcept {
+    return (payload.op == IntOpKind::Xor || payload.op == IntOpKind::Sub) &&
+           payload.has_source &&
+           payload.width_bits == 32 && payload.dst != Gpr32::Esp &&
+           payload.dst != Gpr32::Ebp &&
+           payload.source.kind == ValueKind::GuestGpr &&
+           payload.source.width_bits == 32 &&
+           payload.source.byte_offset == 0 &&
+           payload.source.gpr == payload.dst &&
+           payload.source.gpr != Gpr32::Esp &&
+           payload.source.gpr != Gpr32::Ebp;
+}
+
+bool is_zeroing_intop(const ActionNode& node) noexcept {
+    if (node.kind != ActionKind::IntOp) {
+        return false;
+    }
+    const auto* payload = std::get_if<IntOpPayload>(&node.payload);
+    return payload != nullptr && is_zeroing_intop_payload(*payload);
 }
 
 const char* opaque_reason_name(OpaqueReason reason) noexcept {
@@ -135,6 +157,8 @@ bool payload_matches_kind(ActionKind kind, const ActionNode& node) {
             return std::holds_alternative<NopPayload>(node.payload);
         case ActionKind::AbiCall:
             return std::holds_alternative<AbiCallPayload>(node.payload);
+        case ActionKind::ZeroReg:
+            return std::holds_alternative<ZeroRegPayload>(node.payload);
     }
     return false;
 }
@@ -269,6 +293,13 @@ bool validate_action_program(const ActionProgram& program,
             return fail(error, "action.abicall_unimplemented",
                         "AbiCall is a reserved M1b slot and is not implemented "
                         "in M1a",
+                        node.id);
+        }
+        if (node.kind == ActionKind::ZeroReg &&
+            program.version == ActionIrVersion::M1a) {
+            return fail(error, "action.zeroreg_unimplemented",
+                        "ZeroReg is an M1b/v2 Composite and is not valid in "
+                        "M1a",
                         node.id);
         }
         if (!payload_matches_kind(node.kind, node)) {
@@ -569,6 +600,81 @@ bool validate_action_program(const ActionProgram& program,
                     e.unknown) {
                     return fail(error, "action.nop_shape",
                                 "Nop must have no effects", node.id);
+                }
+                break;
+            }
+            case ActionKind::ZeroReg: {
+                // The M1a branch was rejected above; reaching here means M1b.
+                const auto& p = std::get<ZeroRegPayload>(node.payload);
+                if (p.width_bits != 32 || p.dst == Gpr32::Esp ||
+                    p.dst == Gpr32::Ebp) {
+                    return fail(error, "action.zeroreg_shape",
+                                "ZeroReg must be a 32-bit non-frame register",
+                                node.id);
+                }
+                if (!node.inputs.empty()) {
+                    return fail(error, "action.zeroreg_inputs",
+                                "ZeroReg has no tracked inputs", node.id);
+                }
+                if (node.outputs.size() != 1 ||
+                    node.outputs.front().kind != ValueKind::GuestGpr ||
+                    node.outputs.front().gpr != p.dst ||
+                    node.outputs.front().width_bits != 32 ||
+                    node.outputs.front().byte_offset != 0) {
+                    return fail(error, "action.zeroreg_outputs",
+                                "ZeroReg output must be exactly the 32-bit "
+                                "destination GPR",
+                                node.id);
+                }
+                if (!node.requirements.empty()) {
+                    return fail(error, "action.zeroreg_requirements",
+                                "ZeroReg has no requirements", node.id);
+                }
+                const EffectSet& e = node.effects;
+                if (e.mems.size() != 0 || e.flags_read != 0 ||
+                    e.flags_written != 0 || e.flags_undefined != 0 ||
+                    e.stack.has_value() || e.is_call || e.may_throw ||
+                    e.unknown) {
+                    return fail(error, "action.zeroreg_effects",
+                                "ZeroReg may only write the destination "
+                                "register",
+                                node.id);
+                }
+                if (e.regs.size() != 1 || e.regs.front().gpr != p.dst ||
+                    e.regs.front().width_bits != 32 ||
+                    e.regs.front().byte_offset != 0 ||
+                    !e.regs.front().write || e.regs.front().read ||
+                    e.regs.front().clobber) {
+                    return fail(error, "action.zeroreg_effects",
+                                "ZeroReg effects must be one 32-bit write of "
+                                "the destination",
+                                node.id);
+                }
+                if (node.origin_nodes.empty()) {
+                    return fail(error, "action.zeroreg_origin",
+                                "Composite ZeroReg requires origin_nodes",
+                                node.id);
+                }
+                for (const NodeId origin : node.origin_nodes) {
+                    if (origin.value == 0) {
+                        return fail(error, "action.zeroreg_origin",
+                                    "origin_nodes contains NodeId 0",
+                                    node.id);
+                    }
+                }
+                if (!node.effect_proof.has_value() ||
+                    node.effect_proof->kind !=
+                        EffectProofKind::SafetyProof ||
+                    node.effect_proof->detail.empty()) {
+                    return fail(error, "action.zeroreg_proof",
+                                "Composite ZeroReg requires a SafetyProof "
+                                "effect_proof",
+                                node.id);
+                }
+                if (node.sources.size() != 1) {
+                    return fail(error, "action.zeroreg_source",
+                                "M4 ZeroReg has exactly one source EA",
+                                node.id);
                 }
                 break;
             }

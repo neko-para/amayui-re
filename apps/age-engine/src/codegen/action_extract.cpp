@@ -541,6 +541,9 @@ void fill_inputs_outputs(ActionNode* node, const InsnEffects& eff,
         case ActionKind::CallCleanup:
         case ActionKind::Nop:
         case ActionKind::AbiCall:
+        // M4: P1 never emits ZeroReg (test-only P2 output); no inputs/outputs
+        // are filled here.
+        case ActionKind::ZeroReg:
             break;
     }
 }

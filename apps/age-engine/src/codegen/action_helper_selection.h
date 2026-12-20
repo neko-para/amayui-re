@@ -20,10 +20,19 @@ namespace age::engine::codegen {
 
 class P6HelperSelectionPass final : public Pass {
 public:
+    // M4 test-only: configurable terminal set version. The default stays the
+    // product M1b terminal version (v2); nothing in the product constructs v3.
+    explicit P6HelperSelectionPass(
+        TerminalSetVersion terminal_version = kM1bTerminalSetVersion)
+        : terminal_version_(terminal_version) {}
     PassManifest manifest() const override;
     PassResult run(const PassView& view) override;
+
+private:
+    TerminalSetVersion terminal_version_{kM1bTerminalSetVersion};
 };
 
-PassManifest p6_helper_selection_manifest();
+PassManifest p6_helper_selection_manifest(
+    TerminalSetVersion terminal_version = kM1bTerminalSetVersion);
 
 }  // namespace age::engine::codegen

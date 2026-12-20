@@ -279,6 +279,9 @@ private:
                      const out::VarId& dst_var,
                      const LoweringDecision& decision, FlagsMask needed,
                      guest_ea ea);
+    bool emit_zero_reg(const out::VarId& dst_var, FlagsMask needed);
+    bool emit_zero(const ActionNode& node, const LoweringDecision& decision,
+                   FlagsMask needed, guest_ea ea);
     bool emit_sbb(const action::IntOpPayload& payload,
                   const out::VarId& dst_var,
                   const LoweringDecision& decision, FlagsMask needed,
@@ -961,6 +964,8 @@ bool Lowerer::emit_node(const ActionNode& node,
             return emit_callee_restore(node, decision, ea);
         case ActionKind::AbiCall:
             return emit_abicall(node, decision, ea);
+        case ActionKind::ZeroReg:
+            return emit_zero(node, decision, needed, ea);
         case ActionKind::FrameStructure:
         case ActionKind::CallArgPush:
         case ActionKind::CallCleanup:
@@ -1148,52 +1153,73 @@ bool Lowerer::emit_intop(const ActionNode& node,
     return fail(LoweringErrorKind::kUnknownOp, ea);
 }
 
+// M4 shared zeroing emitter: both the existing IntOp XOR/SUB same-GPR path
+// and the ZeroReg Composite lower through this single helper. No second
+// zeroing lowering/opcode table exists.
+bool Lowerer::emit_zero_reg(const out::VarId& dst_var, FlagsMask needed) {
+    if (!append(out::assign(
+            dst_var, out::int_lit(out::IntFormat::DecU32, 0u)))) {
+        return false;
+    }
+    if ((needed & kFlagCf) != 0) {
+        if (!append(out::assign(out::flag_var(out::FlagSlot::Cf),
+                                out::bool_lit(false)))) {
+            return false;
+        }
+    }
+    if ((needed & kFlagZf) != 0) {
+        if (!append(out::assign(out::flag_var(out::FlagSlot::Zf),
+                                out::bool_lit(true)))) {
+            return false;
+        }
+    }
+    if ((needed & kFlagSf) != 0) {
+        if (!append(out::assign(out::flag_var(out::FlagSlot::Sf),
+                                out::bool_lit(false)))) {
+            return false;
+        }
+    }
+    if ((needed & kFlagOf) != 0) {
+        if (!append(out::assign(out::flag_var(out::FlagSlot::Of),
+                                out::bool_lit(false)))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool Lowerer::emit_zero(const ActionNode& node,
+                        const LoweringDecision& decision, FlagsMask needed,
+                        guest_ea ea) {
+    const auto& payload = std::get<action::ZeroRegPayload>(node.payload);
+    if (payload.width_bits != 32 || payload.dst == Gpr32::Esp ||
+        payload.dst == Gpr32::Ebp) {
+        return fail(LoweringErrorKind::kInvalidAction, ea,
+                    "ZeroReg payload is not a 32-bit non-frame register");
+    }
+    if (!require_direct(decision, ea)) {
+        return false;
+    }
+    if (needed != 0u) {
+        return fail(LoweringErrorKind::kZeroFlagsLive, ea,
+                    "ZeroReg lowering requires dead legacy flags (flags are "
+                    "live at the ZeroReg source EA)");
+    }
+    const out::VarId dst_var =
+        out::guest_reg_var(static_cast<u8>(payload.dst));
+    return emit_zero_reg(dst_var, 0u);
+}
+
 bool Lowerer::emit_binary(const action::IntOpPayload& payload,
                           const out::VarId& dst_var,
                           const LoweringDecision& decision, FlagsMask needed,
                           guest_ea ea) {
-    const bool zeroing =
-        (payload.op == IntOpKind::Xor || payload.op == IntOpKind::Sub) &&
-        payload.source.kind == action::ValueKind::GuestGpr &&
-        payload.source.width_bits == 32 &&
-        payload.source.byte_offset == 0 &&
-        payload.source.gpr == payload.dst &&
-        payload.dst != Gpr32::Esp && payload.dst != Gpr32::Ebp &&
-        payload.source.gpr != Gpr32::Esp &&
-        payload.source.gpr != Gpr32::Ebp;
+    const bool zeroing = action::is_zeroing_intop_payload(payload);
     if (zeroing) {
         if (!require_direct(decision, ea)) {
             return false;
         }
-        if (!append(out::assign(
-                dst_var, out::int_lit(out::IntFormat::DecU32, 0u)))) {
-            return false;
-        }
-        if ((needed & kFlagCf) != 0) {
-            if (!append(out::assign(out::flag_var(out::FlagSlot::Cf),
-                                    out::bool_lit(false)))) {
-                return false;
-            }
-        }
-        if ((needed & kFlagZf) != 0) {
-            if (!append(out::assign(out::flag_var(out::FlagSlot::Zf),
-                                    out::bool_lit(true)))) {
-                return false;
-            }
-        }
-        if ((needed & kFlagSf) != 0) {
-            if (!append(out::assign(out::flag_var(out::FlagSlot::Sf),
-                                    out::bool_lit(false)))) {
-                return false;
-            }
-        }
-        if ((needed & kFlagOf) != 0) {
-            if (!append(out::assign(out::flag_var(out::FlagSlot::Of),
-                                    out::bool_lit(false)))) {
-                return false;
-            }
-        }
-        return true;
+        return emit_zero_reg(dst_var, needed);
     }
     if (payload.source.kind != action::ValueKind::Memory) {
         if (!require_direct(decision, ea)) {

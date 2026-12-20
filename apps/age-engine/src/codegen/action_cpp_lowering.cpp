@@ -84,6 +84,22 @@ PassResult fail_lowering(PassResult result, const LoweringError& error,
                                : error.detail,
                            action.function_ea, error.insn_ea);
     }
+    if (error.kind == LoweringErrorKind::kZeroFlagsLive) {
+        // M4 L-4 contract: the Zero flags-live failure is reported with
+        // form="function_emit" (same form as the shared lowering mapping),
+        // not the generic p7_cpp_lowering pass-commit form.
+        PassDiagnostic diagnostic;
+        diagnostic.code = "lower.zero_flags_live";
+        diagnostic.form = "function_emit";
+        diagnostic.reason = error.detail.empty()
+                                ? "ZeroReg lowering requires dead legacy flags "
+                                  "at the source EA"
+                                : error.detail;
+        diagnostic.function_ea = action.function_ea;
+        diagnostic.insn_ea = error.insn_ea;
+        diagnostic.pass = std::string(kPassP7CppLowering);
+        return fail_diagnostic(std::move(result), std::move(diagnostic));
+    }
     PassDiagnostic diagnostic = lowering_error_to_pass_diagnostic(
         error, action.function_ea, kPassP7CppLowering);
     if (error.mnemonic.has_value() && !error.mnemonic->empty()) {
@@ -152,6 +168,7 @@ PassDiagnostic lowering_error_to_pass_diagnostic(const LoweringError& error,
         case LoweringErrorKind::kReturnKindUnsupported:
         case LoweringErrorKind::kUnknownOp:
         case LoweringErrorKind::kInternalWriterFailure:
+        case LoweringErrorKind::kZeroFlagsLive:
         case LoweringErrorKind::kNone:
             return reject(kDiagCodeFormUnsupported, "function_emit",
                           "instruction form is outside the generation "

@@ -85,7 +85,12 @@ struct BarrierSidecarInput {
 // Serializes `input` to the stable `age-engine-barrier-coverage/1` JSON text.
 // Returns false and fills *error on a structural invariant/duplicate/owner
 // violation (the harness maps this to exit 3 without replacing the old JSON).
+// `b3_test_profile` is the M4 test-only profile (default null = product
+// canonical B3). When set, only B3's pass_group/input_domain/status metadata
+// are taken from the profile spec; every other barrier and byte of the product
+// sidecar stays canonical.
 bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
-                               std::string* output, std::string* error);
+                               std::string* output, std::string* error,
+                               const B3TestProfile* b3_test_profile = nullptr);
 
 }  // namespace age::engine::codegen

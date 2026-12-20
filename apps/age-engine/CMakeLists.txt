@@ -184,6 +184,8 @@ add_library(age_engine_gen STATIC
     src/codegen/barrier_ledger.cpp
     src/codegen/helper_catalog.cpp
     src/codegen/pass_pipeline.cpp
+    # M4 test-only P2 IdiomRewrites pass + neutral B3 test profile header.
+    src/codegen/action_idiom.cpp
 )
 target_include_directories(age_engine_gen PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_gen
@@ -215,6 +217,8 @@ add_library(age_engine_pass STATIC
     src/codegen/m1a_observer.cpp
     src/codegen/generation_observer.cpp
     src/codegen/barrier_sidecar.cpp
+    # M4 test-only B3 profile implementation (neutral interface is in gen).
+    src/codegen/b3_test_profile_impl.cpp
 )
 target_include_directories(age_engine_pass PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 target_link_libraries(age_engine_pass
@@ -1082,6 +1086,32 @@ set_target_properties(age_engine_03_m2_availability_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# Module 03 M4 test-only P2 IdiomRewrites / Composite ZeroReg / B3 test
+# profile/finalizer / initial Action seam / existing helper positive path probe
+# (unconditional pure tier; synthetic fixtures only, no AGE asset, no product
+# P2/B3 enablement). Links the test-only pass library for the B3 profile impl.
+add_executable(age_engine_03_m4_idiom_probe
+    tests/m4_idiom_probe.cpp
+)
+target_link_libraries(age_engine_03_m4_idiom_probe PRIVATE
+    age_engine_pass age_engine_gen
+)
+set_target_properties(age_engine_03_m4_idiom_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Module 03 M4 test-only static source/CMake guards (unconditional pure tier).
+add_executable(age_engine_03_m4_static_probe
+    tests/m4_static_probe.cpp
+)
+target_link_libraries(age_engine_03_m4_static_probe PRIVATE age_engine_pass)
+target_compile_definitions(age_engine_03_m4_static_probe PRIVATE
+    AGE_ENGINE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+)
+set_target_properties(age_engine_03_m4_static_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 05 R0 probe: run_on_guest_stack + win64 HostStackSwitch. Runs the
 # tracked hand-written fixture (lift_fn_65535_70001000) as a typed host thunk
 # on the 05 arena stack. Links age_engine_core + the tracked fixture source
@@ -1326,6 +1356,10 @@ add_test(NAME age-engine-03-m1b-regression COMMAND $<TARGET_FILE:age_engine_03_m
 # synthetic only): CallerAbi dependency/stamp, A1 availability fields, L-5
 # fail-closed P5 rule, H-2 index guard, exposure boundaries and order.
 add_test(NAME age-engine-03-m2-availability COMMAND $<TARGET_FILE:age_engine_03_m2_availability_probe>)
+# Module 03 M4 test-only P2/Composite/B3-profile/initial-Action probe and static
+# guards (unconditional pure tier; synthetic only; product P2/B3 not enabled).
+add_test(NAME age-engine-03-m4-idiom COMMAND $<TARGET_FILE:age_engine_03_m4_idiom_probe>)
+add_test(NAME age-engine-03-m4-static COMMAND $<TARGET_FILE:age_engine_03_m4_static_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
 # hand-built manifests (unconditional pure tier).

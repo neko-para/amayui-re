@@ -60,6 +60,11 @@ enum class ActionKind : u8 {
     // Reserved slot for M1b P4. M1a never produces/validates it and the
     // terminal set keeps it outside legal_actions.
     AbiCall,
+    // M4 test-only additive Composite kind (M1b/v2 only; P1 never emits it).
+    // It represents a 32-bit register zeroing with no flags/memory/call
+    // effects. P2 produces it; P6 v3 selects Direct; P7 lowers it through the
+    // single shared zeroing emit helper.
+    ZeroReg,
 };
 
 enum class OpaqueReason : u16 {
@@ -246,6 +251,13 @@ struct IntOpPayload {
     friend bool operator==(const IntOpPayload&, const IntOpPayload&) = default;
 };
 
+// M4 additive Composite payload: 32-bit GPR zeroing (width 32 only).
+struct ZeroRegPayload {
+    Gpr32 dst = Gpr32::Eax;
+    u8 width_bits = 32;
+    friend bool operator==(const ZeroRegPayload&, const ZeroRegPayload&) = default;
+};
+
 struct ComparePayload {
     CompareKind kind = CompareKind::Cmp;
     u8 width_bits = 32;
@@ -378,11 +390,17 @@ struct ActionNode {
     std::vector<ValueRef> outputs;
     EffectSet effects;
     std::vector<Requirement> requirements;  // empty in M1a
+    // M4 additive Composite provenance (shape only; validator checks presence,
+    // the audit evidence is B3 coverage/rule hits/tests, not these fields).
+    // origin_nodes lists the consumed/retired input NodeIds; effect_proof is
+    // the owner proof for changed/removed effects.
+    std::vector<NodeId> origin_nodes;
+    std::optional<EffectProof> effect_proof;
     std::variant<AssignPayload, LoadPayload, StorePayload, IntOpPayload,
-                 ComparePayload, AddressOfPayload, BranchPayload, JumpPayload,
-                 ReturnPayload, CallSitePayload, AbiCallPayload, OpaquePayload,
-                 FrameStructurePayload, CalleeSavedPayload, CallArgPushPayload,
-                 CallCleanupPayload, NopPayload>
+                 ZeroRegPayload, ComparePayload, AddressOfPayload, BranchPayload,
+                 JumpPayload, ReturnPayload, CallSitePayload, AbiCallPayload,
+                 OpaquePayload, FrameStructurePayload, CalleeSavedPayload,
+                 CallArgPushPayload, CallCleanupPayload, NopPayload>
         payload;
     friend bool operator==(const ActionNode&, const ActionNode&) = default;
 };
@@ -433,5 +451,12 @@ bool action_sources_unique(const ActionProgram& program,
 
 const char* action_kind_name(ActionKind kind) noexcept;
 const char* opaque_reason_name(OpaqueReason reason) noexcept;
+
+// M4 test-only shared Action-level zeroing predicate: XOR/SUB same non-frame
+// 32-bit GPR. It is the single Action predicate used by P2 ZeroIdiom and by
+// P7's existing IntOp zeroing branch (the F1 machine-level
+// detail::is_zeroing_idiom matches the same set).
+bool is_zeroing_intop_payload(const IntOpPayload& payload) noexcept;
+bool is_zeroing_intop(const ActionNode& node) noexcept;
 
 }  // namespace age::engine::codegen::action

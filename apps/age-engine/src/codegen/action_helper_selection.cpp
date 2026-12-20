@@ -286,6 +286,7 @@ bool choose_helper(const action::ActionNode& node, const HelperCatalog& catalog,
         case action::ActionKind::CalleeSavedSave:
         case action::ActionKind::CalleeSavedRestore:
         case action::ActionKind::AbiCall:
+        case action::ActionKind::ZeroReg:
             *kind = LoweringKind::Direct;
             helper->reset();
             return true;
@@ -449,8 +450,28 @@ bool choose_helper(const action::ActionNode& node, const HelperCatalog& catalog,
 
 }  // namespace
 
-PassManifest p6_helper_selection_manifest() {
-    const P7TerminalSet m1b_terminal = make_m1b_terminal_set();
+namespace {
+
+// M4 test-only terminal set selection by configured version. The product
+// default (v2) keeps the exact existing set.
+P7TerminalSet terminal_set_for_version(TerminalSetVersion version) {
+    if (version == kM4TerminalSetVersion) {
+        return make_m4_terminal_set();
+    }
+    if (version == kM1bTerminalSetVersion) {
+        return make_m1b_terminal_set();
+    }
+    P7TerminalSet unknown;
+    unknown.version = version;
+    unknown.legal_actions.clear();
+    unknown.reserved_actions.clear();
+    return unknown;
+}
+
+}  // namespace
+
+PassManifest p6_helper_selection_manifest(TerminalSetVersion terminal_version) {
+    const P7TerminalSet m1b_terminal = terminal_set_for_version(terminal_version);
     PassManifest manifest;
     manifest.id = kPassP6HelperSelection;
     manifest.scope = Scope::Function;
@@ -471,7 +492,7 @@ PassManifest p6_helper_selection_manifest() {
     manifest.coverage.drop_policy = DropPolicy::ExplicitDecisionOnly;
     manifest.coverage.preserve_policy = PreservePolicy::TerminalOnly;
     manifest.coverage.terminal_legal = m1b_terminal.legal_actions;
-    manifest.coverage.terminal_set_version = kM1bTerminalSetVersion;
+    manifest.coverage.terminal_set_version = terminal_version;
     manifest.reads_ir = {IrKind::Machine, IrKind::Action};
     manifest.writes_ir.clear();
     manifest.reads_analysis = {AnalysisId::ActionEffectFacts};
@@ -491,7 +512,7 @@ PassManifest p6_helper_selection_manifest() {
 }
 
 PassManifest P6HelperSelectionPass::manifest() const {
-    return p6_helper_selection_manifest();
+    return p6_helper_selection_manifest(terminal_version_);
 }
 
 PassResult P6HelperSelectionPass::run(const PassView& view) {
@@ -549,9 +570,10 @@ PassResult P6HelperSelectionPass::run(const PassView& view) {
             }
         }
     }
-    if (!(terminal->version == kM1bTerminalSetVersion)) {
+    if (!(terminal->version == terminal_version_)) {
         return fail_with(std::move(result), "p6.terminal_set_version",
-                         "P6 requires the M1b terminal set version 2",
+                         "P6 requires the configured terminal set version " +
+                             std::to_string(terminal_version_.value),
                          function_ea);
     }
     if (helpers->version != terminal->helper_catalog_version) {

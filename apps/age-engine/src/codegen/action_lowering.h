@@ -132,6 +132,10 @@ enum class LoweringErrorKind : u8 {
     kInvalidAction,        // invalid ActionProgram / duplicate or multi source
     kInvalidPlan,          // missing/duplicate/extra decision or version
     kMissingFlagsView,     // flags view identity/revision or live_after missing
+    // M4 test-only: ZeroReg is a Composite whose flags were proven dead when
+    // P2 produced it; if legacy flags are live at the ZeroReg source EA the
+    // lowering must fail closed instead of dropping an observable flag write.
+    kZeroFlagsLive,
 };
 
 // Structured P7 failure. *error is overwritten on failure and left untouched

@@ -32,12 +32,16 @@ inline constexpr const char* kPassF1MachineFrontend = "F1.MachineFrontend";
 // M3a-1 P8 syntax stage (writer); not a PassManager pass.
 inline constexpr const char* kStageP8OutWriter = "P8.OutWriter";
 inline constexpr const char* kPassP1MachineToAction = "P1.MachineToAction";
+// M4 test-only P2 IdiomRewrites pass. The product pipeline never registers it.
+inline constexpr const char* kPassP2IdiomRewrites = "P2.IdiomRewrites";
 inline constexpr const char* kPassP4CallResolution = "P4.CallResolution";
 inline constexpr const char* kPassP3PlanBinding = "P3.PlanBinding";
 inline constexpr const char* kPassP5EffectValidation = "P5.EffectValidation";
 inline constexpr const char* kPassA1ActionAnalyses = "A1.ActionAnalyses";
 inline constexpr const char* kPassP6HelperSelection = "P6.HelperSelection";
 inline constexpr const char* kPassP7CppLowering = "P7.CppLowering";
+// M4 ZeroIdiom rule id (recorded in P2 PassReport.rule_hits).
+inline constexpr const char* kRuleZeroIdiom = "ZeroIdiom";
 
 enum class Owner : u8 {
     Unknown = 0,
@@ -290,6 +294,9 @@ enum class InputDomainId : u16 {
     B1_CfgIrMembers = 10,
     B6_OutNodes = 11,
     B7_DataObjects = 12,
+    // M4 test-only additive domain: P2 pass-input Action nodes. Only the
+    // test-side B3 profile maps/enumerates it; canonical B3 stays N/A.
+    B3_PrimitiveActions = 13,
 };
 
 enum class ItemKind : u8 {

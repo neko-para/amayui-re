@@ -499,7 +499,14 @@ PassManager::PassManager(PipelineInputs inputs) {
     state_.validation = std::move(inputs.validation);
     state_.binding = std::move(inputs.binding);
     state_.revision = inputs.initial_revision;
+    // M4 H-1: test-only initial Action seam. Null keeps the old product path.
+    state_.action = std::move(inputs.initial_action);
+    // M4 H-4: test-only B3 profile; the product leaves it null.
+    b3_test_profile_ = inputs.b3_test_profile;
     ledger_ = inputs.ledger != nullptr ? inputs.ledger : &owned_ledger_;
+    if (inputs.ledger == nullptr) {
+        owned_ledger_.set_b3_test_profile(b3_test_profile_);
+    }
 }
 
 bool PassManager::add_pass(std::unique_ptr<Pass> pass) {
@@ -525,6 +532,53 @@ bool PassManager::validate_pipeline(
         }
         diags.push_back(std::move(diagnostic));
     };
+    // M4 H-1 test-only initial Action preflight. state_.action is non-null
+    // only through PipelineInputs.initial_action (the product starts from an
+    // empty state and P1 writes it during run). Validate structure/sources and
+    // require a non-zero revision consistent with initial_revision plus the
+    // same Machine function identity (L-7).
+    if (state_.action != nullptr) {
+        action::ActionProgramValidation action_validation;
+        if (!action::validate_action_program(*state_.action,
+                                             &action_validation)) {
+            add_diag("pm.initial_action_invalid",
+                     action_validation.code + ": " +
+                         action_validation.reason,
+                     "");
+        }
+        if (!action::action_sources_unique(*state_.action)) {
+            add_diag("pm.initial_action_invalid",
+                     "initial Action source EAs are not globally unique", "");
+        }
+        if (state_.action->revision == 0 || state_.revision == 0 ||
+            state_.action->revision != state_.revision) {
+            add_diag("pm.initial_action_revision",
+                     "initial_action revision must be non-zero and equal "
+                     "initial_revision",
+                     "");
+        }
+        if (state_.machine == nullptr) {
+            add_diag("pm.initial_action_machine_missing",
+                     "initial_action requires the same Machine snapshot", "");
+        } else if (state_.action->function_ea !=
+                   state_.machine->function_ea) {
+            add_diag("pm.initial_action_machine_mismatch",
+                     "initial_action function_ea differs from Machine", "");
+        }
+    }
+    // M4 H-4/L-9: test-only B3 profile/ledger consistency. Both must hold the
+    // same profile pointer (or both null for the product default).
+    if (b3_test_profile_ != nullptr &&
+        b3_test_profile_->b3_spec() == nullptr) {
+        add_diag("pipeline.b3_profile_invalid",
+                 "B3 test profile has no B3 spec", "");
+    }
+    if (ledger_->b3_test_profile() != b3_test_profile_) {
+        add_diag("pipeline.b3_profile_mismatch",
+                 "PassManager and BarrierLedger must hold the same B3 test "
+                 "profile",
+                 "");
+    }
     std::set<PassId> seen_ids;
     std::set<IrKind> available_ir;
     if (state_.machine != nullptr) {
@@ -734,12 +788,26 @@ PassManagerResult PassManager::run() {
             }
             const InputDomainId domain_id =
                 manifest.coverage.input_domains.front();
-            const BarrierId expected_barrier =
-                barrier_for_input_domain(domain_id);
+            BarrierId expected_barrier = barrier_for_input_domain(domain_id);
+            if (b3_test_profile_ != nullptr) {
+                const BarrierId mapped =
+                    b3_test_profile_->barrier_for_b3_domain(domain_id);
+                if (mapped != BarrierId::None) {
+                    expected_barrier = mapped;
+                }
+            }
             const BarrierSpec* spec =
                 expected_barrier != BarrierId::None
                     ? find_barrier_spec(expected_barrier)
                     : nullptr;
+            if (expected_barrier == BarrierId::B3_PrimitiveToComposite &&
+                b3_test_profile_ != nullptr) {
+                const BarrierSpec* test_spec =
+                    b3_test_profile_->b3_spec();
+                if (test_spec != nullptr) {
+                    spec = test_spec;
+                }
+            }
             // M3a-1 L-5: the manager only enumerates the Action barriers
             // (B2/B4/B5, from BarrierSpec.uses_action_outputs). Non-Action
             // barriers (B0/B1/B6/B7) are owner-batch observations, not
@@ -795,6 +863,19 @@ PassManagerResult PassManager::run() {
                 }
                 built_domain.items =
                     enumerate_b5_lowerable_domain(*pass_input_action);
+            } else if (domain_id == InputDomainId::B3_PrimitiveActions) {
+                if (b3_test_profile_ == nullptr) {
+                    return fail_execution(make_diag(
+                        "pm.domain_unsupported",
+                        "B3 domain is only enumerated by a test B3 profile"));
+                }
+                if (pass_input_action == nullptr) {
+                    return fail_execution(make_diag(
+                        "pm.domain_action_missing",
+                        "B3 domain requires a pass-input Action snapshot"));
+                }
+                built_domain.items =
+                    enumerate_b3_primitive_actions_domain(*pass_input_action);
             } else {
                 return fail_execution(make_diag(
                     "pm.domain_unsupported",
@@ -876,6 +957,124 @@ PassManagerResult PassManager::run() {
             return fail_execution(make_diag(
                 "pm.output_without_changed",
                 "next_action/data_deltas require changed=true"));
+        }
+
+        // M4 H-4: test-only B3 owner finalizer. It runs after the P2 run
+        // returned success and before coverage/terminal validation and the
+        // ledger preflight/commit. It sees only the pass-input Action, the
+        // pending (uncommitted) next_action and the current Machine (test-side
+        // verification); it may only fill B3 Preserved forward_to. Any other
+        // report change fails the pass; no preflight/commit happens.
+        if (b3_test_profile_ != nullptr &&
+            manifest.barrier == BarrierId::B3_PrimitiveToComposite) {
+            PassReport pending;
+            pending.manifest = manifest;
+            pending.ok = true;
+            pending.coverage_items = result.coverage_items;
+            pending.drop_decisions = result.drop_decisions;
+            pending.known_gaps = result.known_gaps;
+            pending.rule_hits = result.rule_hits;
+            pending.produced = result.produced;
+            pending.diagnostics = result.diagnostics;
+            pending.analysis_reads = audit.analysis_reads;
+            std::vector<PassDiagnostic> finalizer_diagnostics;
+            bool finalize_ok = pass_input_action != nullptr;
+            if (!finalize_ok) {
+                PassDiagnostic diagnostic;
+                diagnostic.code = "pm.b3_finalizer_input";
+                diagnostic.form = "pass_commit";
+                diagnostic.reason =
+                    "B3 finalizer requires a pass-input Action snapshot";
+                diagnostic.pass = manifest.id;
+                finalizer_diagnostics.push_back(std::move(diagnostic));
+            } else {
+                const action::ActionProgram* pending_next =
+                    result.next_action.has_value()
+                        ? &result.next_action.value()
+                        : nullptr;
+                finalize_ok = b3_test_profile_->finalize_b3(
+                    pending, *pass_input_action, pending_next,
+                    state_.machine.get(), &finalizer_diagnostics);
+            }
+            if (!finalize_ok) {
+                if (finalizer_diagnostics.empty()) {
+                    PassDiagnostic diagnostic;
+                    diagnostic.code = "pm.b3_finalizer_failed";
+                    diagnostic.form = "pass_commit";
+                    diagnostic.reason =
+                        "B3 finalizer rejected the pending report";
+                    diagnostic.pass = manifest.id;
+                    finalizer_diagnostics.push_back(std::move(diagnostic));
+                }
+                return fail_execution(std::move(finalizer_diagnostics));
+            }
+            const auto same_diag = [](const PassDiagnostic& a,
+                                      const PassDiagnostic& b) {
+                return a.code == b.code && a.form == b.form &&
+                       a.reason == b.reason &&
+                       a.function_ea == b.function_ea &&
+                       a.insn_ea == b.insn_ea &&
+                       a.mnemonic == b.mnemonic && a.pass == b.pass;
+            };
+            bool mutation_ok =
+                pending.coverage_items.size() ==
+                    result.coverage_items.size() &&
+                pending.drop_decisions == result.drop_decisions &&
+                pending.known_gaps == result.known_gaps &&
+                pending.rule_hits == result.rule_hits &&
+                pending.produced == result.produced &&
+                pending.diagnostics.size() ==
+                    result.diagnostics.size();
+            if (mutation_ok) {
+                for (std::size_t i = 0;
+                     i < pending.diagnostics.size(); ++i) {
+                    if (!same_diag(pending.diagnostics[i],
+                                   result.diagnostics[i])) {
+                        mutation_ok = false;
+                        break;
+                    }
+                }
+            }
+            if (mutation_ok) {
+                for (std::size_t i = 0; i < pending.coverage_items.size();
+                     ++i) {
+                    const CoverageItem& before = result.coverage_items[i];
+                    const CoverageItem& after = pending.coverage_items[i];
+                    CoverageItem before_cmp = before;
+                    CoverageItem after_cmp = after;
+                    before_cmp.forward_to.reset();
+                    after_cmp.forward_to.reset();
+                    if (!(before_cmp == after_cmp)) {
+                        mutation_ok = false;
+                        break;
+                    }
+                    if (before.forward_to.has_value()) {
+                        if (!(after.forward_to == before.forward_to)) {
+                            mutation_ok = false;
+                            break;
+                        }
+                    } else if (after.forward_to.has_value()) {
+                        if (after.barrier !=
+                                BarrierId::B3_PrimitiveToComposite ||
+                            after.disposition !=
+                                CoverageDisposition::Preserved) {
+                            mutation_ok = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if (!mutation_ok) {
+                return fail_execution(make_diag(
+                    "pm.b3_finalizer_mutation",
+                    "B3 finalizer changed more than B3 Preserved forward_to"));
+            }
+            result.coverage_items = std::move(pending.coverage_items);
+            result.diagnostics.insert(result.diagnostics.end(),
+                                      finalizer_diagnostics.begin(),
+                                      finalizer_diagnostics.end());
+            execution.report.coverage_items = result.coverage_items;
+            execution.report.diagnostics = result.diagnostics;
         }
 
         const bool action_changes = result.next_action.has_value();

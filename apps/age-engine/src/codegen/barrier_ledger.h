@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "codegen/action_ir.h"
+#include "codegen/b3_test_profile.h"
 #include "codegen/out_trace.h"
 #include "codegen/pass_types.h"
 
@@ -428,6 +429,9 @@ std::vector<ItemId> enumerate_b4_plan_bound_domain(
     const FunctionAnalysis& analysis, const action::ActionProgram& program);
 std::vector<ItemId> enumerate_b5_lowerable_domain(
     const action::ActionProgram& program);
+// M4 test-only B3 domain: every node of the pass-input Action (B3_PrimitiveActions).
+std::vector<ItemId> enumerate_b3_primitive_actions_domain(
+    const action::ActionProgram& program);
 
 class BarrierLedger {
 public:
@@ -487,11 +491,21 @@ public:
     std::vector<CoverageLedgerEntry> all_entries() const;
     std::vector<InputDomain> domains() const;
 
+    // M4 test-only: optional B3 test profile. When null (product default) the
+    // ledger uses the canonical BarrierSpec table unchanged. Only the B3
+    // spec/domain/mode/unaccounted/not-applicable determinations use it.
+    void set_b3_test_profile(const B3TestProfile* profile) {
+        b3_test_profile_ = profile;
+    }
+    const B3TestProfile* b3_test_profile() const { return b3_test_profile_; }
+
 private:
+    const BarrierSpec* effective_spec(BarrierId barrier) const;
     std::map<BarrierId, std::vector<CoverageLedgerEntry>> entries_;
     std::map<std::pair<BarrierId, InputDomainId>, InputDomain> domains_;
     std::map<BarrierId, std::string> not_applicable_;
     std::vector<CoverageLedgerEntry> empty_entries_;
+    const B3TestProfile* b3_test_profile_ = nullptr;
 };
 
 }  // namespace age::engine::codegen

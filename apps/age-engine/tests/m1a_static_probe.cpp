@@ -1287,7 +1287,8 @@ void test_cmake_boundaries() {
           "age-engine-03-m1a-sparse", "age-engine-03-m1b-plan-call",
           "age-engine-03-m1b-static", "age-engine-03-m1b-lowering",
           "age-engine-03-m1b-regression",
-          "age-engine-03-m2-availability"}) {
+          "age-engine-03-m2-availability",
+          "age-engine-03-m4-idiom", "age-engine-03-m4-static"}) {
         const std::size_t position =
             cmake.find(std::string("add_test(NAME ") + test_name);
         expect(position != std::string::npos, "CMakeLists.txt",

@@ -14,6 +14,7 @@
 
 #include "codegen/action_ir.h"
 #include "codegen/analysis_store.h"
+#include "codegen/b3_test_profile.h"
 #include "codegen/barrier_ledger.h"
 #include "codegen/helper_catalog.h"
 #include "codegen/module_data_ir.h"
@@ -304,6 +305,15 @@ struct PipelineInputs {
     std::shared_ptr<const FunctionLoweringBinding> binding;
     BarrierLedger* ledger = nullptr;        // borrowed; observer shares per run
     Revision initial_revision = 0;
+    // M4 H-1 test-only: stage 2 starts from stage 1's committed Action. The
+    // product function_codegen.cpp leaves this null (single-manager product
+    // pipeline, P1 first). When set, the initial Action must already be
+    // validated/sources-unique, carry a non-zero revision equal to
+    // initial_revision, and pair with the same Machine.
+    std::shared_ptr<const action::ActionProgram> initial_action;
+    // M4 H-4 test-only: inert B3 profile/finalizer. Product leaves this null
+    // and keeps the canonical B3 N/A behavior.
+    const B3TestProfile* b3_test_profile = nullptr;
 };
 
 struct PipelineState {
@@ -372,6 +382,7 @@ private:
     AnalysisStore store_;
     BarrierLedger owned_ledger_;
     BarrierLedger* ledger_ = nullptr;
+    const B3TestProfile* b3_test_profile_ = nullptr;
 };
 
 }  // namespace age::engine::codegen

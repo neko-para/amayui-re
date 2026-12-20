@@ -65,6 +65,9 @@ struct P7TerminalSet {
 
 inline constexpr TerminalSetVersion kM1aTerminalSetVersion{1};
 inline constexpr TerminalSetVersion kM1bTerminalSetVersion{2};
+// M4 test-only terminal set version: v2 legal actions + ZeroReg. The product
+// keeps v2; this set is only constructed by test pipelines / P6(v3) probes.
+inline constexpr TerminalSetVersion kM4TerminalSetVersion{3};
 
 // Initial frozen terminal set: legal_actions = Assign, Load, Store, IntOp,
 // Compare, Branch, Jump, Return, CalleeSavedSave, CalleeSavedRestore;
@@ -74,5 +77,9 @@ P7TerminalSet make_m1a_terminal_set();
 // M1b frozen terminal set v2 (data only; P6/P7 are M1b-1b): legal_actions =
 // M1a legal actions + AbiCall; reserved_actions empty; same helper set/catalog.
 P7TerminalSet make_m1b_terminal_set();
+
+// M4 test-only terminal set v3: v2 legal actions + ZeroReg; reserved_actions
+// empty; same helper set/catalog (no new helpers).
+P7TerminalSet make_m4_terminal_set();
 
 }  // namespace age::engine::codegen

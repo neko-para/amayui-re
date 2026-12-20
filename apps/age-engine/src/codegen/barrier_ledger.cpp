@@ -412,9 +412,10 @@ bool barrier_mode_allowed(const BarrierSpec& spec, BarrierDomainMode mode) {
                      mode) != spec.allowed_modes.end();
 }
 
-bool barrier_spec_has_mode(BarrierId barrier, InputDomainId domain,
-                           BarrierDomainMode mode) {
-    const BarrierSpec* spec = find_barrier_spec(barrier);
+namespace {
+
+bool spec_has_mode(const BarrierSpec* spec, InputDomainId domain,
+                   BarrierDomainMode mode) {
     if (spec == nullptr || domain == InputDomainId::None) {
         return false;
     }
@@ -443,6 +444,24 @@ bool barrier_spec_has_mode(BarrierId barrier, InputDomainId domain,
         return mode_allowed;
     }
     return barrier_mode_allowed(*spec, mode);
+}
+
+}  // namespace
+
+bool barrier_spec_has_mode(BarrierId barrier, InputDomainId domain,
+                           BarrierDomainMode mode) {
+    return spec_has_mode(find_barrier_spec(barrier), domain, mode);
+}
+
+const BarrierSpec* BarrierLedger::effective_spec(BarrierId barrier) const {
+    if (barrier == BarrierId::B3_PrimitiveToComposite &&
+        b3_test_profile_ != nullptr) {
+        const BarrierSpec* spec = b3_test_profile_->b3_spec();
+        if (spec != nullptr) {
+            return spec;
+        }
+    }
+    return find_barrier_spec(barrier);
 }
 
 BarrierId barrier_for_input_domain(InputDomainId domain) {
@@ -1038,11 +1057,21 @@ std::vector<ItemId> enumerate_b5_lowerable_domain(
     return items;
 }
 
+std::vector<ItemId> enumerate_b3_primitive_actions_domain(
+    const action::ActionProgram& program) {
+    std::vector<ItemId> items;
+    for (const action::ActionNode& node : program.nodes) {
+        items.push_back(action_item(BarrierId::B3_PrimitiveToComposite, program,
+                                    node));
+    }
+    return items;
+}
+
 bool BarrierLedger::declare_domain(
     const InputDomain& domain,
     std::vector<PassDiagnostic>* diagnostics) {
     if (domain.barrier == BarrierId::None ||
-        !barrier_spec_has_mode(domain.barrier, domain.id, domain.mode)) {
+        !spec_has_mode(effective_spec(domain.barrier), domain.id, domain.mode)) {
         return fail(diagnostics, "ledger.domain_invalid",
                     "domain barrier/id/mode is not an instantiated domain");
     }
@@ -1131,7 +1160,8 @@ bool BarrierLedger::preflight_append(
                     "pass report has no declared input domain", manifest.id);
     }
     if (domain->barrier != manifest.barrier ||
-        !barrier_spec_has_mode(domain->barrier, domain->id, domain->mode)) {
+        !spec_has_mode(effective_spec(domain->barrier), domain->id,
+                       domain->mode)) {
         return fail(diagnostics, "ledger.domain_invalid",
                     "input domain barrier/id/mode is invalid for M1a",
                     manifest.id);
@@ -1252,8 +1282,7 @@ bool BarrierLedger::preflight_append(
     for (const CoverageItem& item : report.coverage_items) {
         switch (item.disposition) {
             case CoverageDisposition::Transformed: {
-                const BarrierSpec* spec =
-                    find_barrier_spec(manifest.barrier);
+                const BarrierSpec* spec = effective_spec(manifest.barrier);
                 const bool action_outputs =
                     spec != nullptr && spec->uses_action_outputs;
                 if (action_outputs) {
@@ -1540,7 +1569,7 @@ bool BarrierLedger::append_manager_unaccounted(
     BarrierId barrier, const std::vector<ItemId>& items,
     UnaccountedReason reason, Owner owner,
     std::vector<PassDiagnostic>* diagnostics) {
-    const BarrierSpec* spec = find_barrier_spec(barrier);
+    const BarrierSpec* spec = effective_spec(barrier);
     if (spec == nullptr || !spec->supports_manager_unaccounted) {
         return fail(diagnostics, "ledger.unaccounted_barrier",
                     "Unaccounted is only instantiated for a domain barrier");
@@ -2479,7 +2508,7 @@ bool BarrierLedger::mark_barrier_not_applicable(
         return fail(diagnostics, "ledger.not_applicable_barrier",
                     "BarrierId::None cannot be marked NotApplicable");
     }
-    const BarrierSpec* spec = find_barrier_spec(barrier);
+    const BarrierSpec* spec = effective_spec(barrier);
     if (spec == nullptr || !spec->supports_not_applicable) {
         return fail(diagnostics, "ledger.not_applicable_barrier",
                     "barrier has an implemented pass/domain and cannot be "

@@ -116,6 +116,8 @@ std::string domain_id_name(InputDomainId id) {
             return "B5.LowerableActions";
         case InputDomainId::B6_OutNodes: return "B6.OutNodes";
         case InputDomainId::B7_DataObjects: return "B7.DataObjects";
+        case InputDomainId::B3_PrimitiveActions:
+            return "B3.PrimitiveActions";
     }
     return "None";
 }
@@ -407,8 +409,9 @@ std::string first_execution_code(const PassExecution& execution) {
     return "failed";
 }
 
-BarrierId barrier_for_pass_id(const PassId& pass) {
-    for (const BarrierSpec& spec : barrier_specs()) {
+BarrierId barrier_for_pass_id(const PassId& pass,
+                              const std::vector<BarrierSpec>& specs) {
+    for (const BarrierSpec& spec : specs) {
         if (std::find(spec.pass_group.begin(), spec.pass_group.end(), pass) !=
             spec.pass_group.end()) {
             return spec.id;
@@ -417,7 +420,8 @@ BarrierId barrier_for_pass_id(const PassId& pass) {
     return BarrierId::None;
 }
 
-std::optional<BarrierId> execution_barrier(const PassExecution& execution) {
+std::optional<BarrierId> execution_barrier(
+    const PassExecution& execution, const std::vector<BarrierSpec>& specs) {
     if (execution.declared_domain.has_value() &&
         execution.declared_domain->barrier != BarrierId::None) {
         return execution.declared_domain->barrier;
@@ -430,16 +434,23 @@ std::optional<BarrierId> execution_barrier(const PassExecution& execution) {
     // M-4: P7 (and P6) keep barrier=None in their manifests; the execution is
     // attributed to B5 from the single BarrierSpec.pass_group table. This is
     // observation-only attribution and never changes the product pass manifest.
-    const BarrierId mapped = barrier_for_pass_id(execution.pass);
+    const BarrierId mapped = barrier_for_pass_id(execution.pass, specs);
     if (mapped != BarrierId::None) {
         return mapped;
     }
     return std::nullopt;
 }
 
-std::vector<InputDomainId> obligation_domains(BarrierId barrier) {
+std::vector<InputDomainId> obligation_domains(
+    BarrierId barrier, const std::vector<BarrierSpec>& specs) {
     std::vector<InputDomainId> ids;
-    const BarrierSpec* spec = find_barrier_spec(barrier);
+    const BarrierSpec* spec = nullptr;
+    for (const BarrierSpec& candidate : specs) {
+        if (candidate.id == barrier) {
+            spec = &candidate;
+            break;
+        }
+    }
     if (spec == nullptr) {
         return ids;
     }
@@ -496,7 +507,8 @@ BarrierLedgerSnapshot snapshot_ledger(const BarrierLedger& ledger) {
 }
 
 bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
-                               std::string* output, std::string* error) {
+                               std::string* output, std::string* error,
+                               const B3TestProfile* b3_test_profile) {
     if (output == nullptr) {
         if (error != nullptr) {
             *error = "sidecar output is null";
@@ -504,6 +516,27 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
         return false;
     }
     std::string local_error;
+    // M4 test-only B3 profile: the product default (null) uses the canonical
+    // table copy byte-for-byte. With a profile only the B3 spec is replaced.
+    std::vector<BarrierSpec> specs;
+    specs.reserve(barrier_specs().size());
+    for (const BarrierSpec& canonical : barrier_specs()) {
+        specs.push_back(canonical);
+    }
+    if (b3_test_profile != nullptr) {
+        const BarrierSpec* b3_spec = b3_test_profile->b3_spec();
+        if (b3_spec == nullptr) {
+            if (error != nullptr) {
+                *error = "B3 test profile has no B3 spec";
+            }
+            return false;
+        }
+        for (BarrierSpec& spec : specs) {
+            if (spec.id == BarrierId::B3_PrimitiveToComposite) {
+                spec = *b3_spec;
+            }
+        }
+    }
     Aggregated agg;
     for (const auto& [barrier, reason] : input.root_ledger.not_applicable) {
         agg.not_applicable[barrier] = reason;
@@ -571,7 +604,7 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
             }
         }
         for (const PassExecution& execution : generation.executions) {
-            const auto barrier = execution_barrier(execution);
+            const auto barrier = execution_barrier(execution, specs);
             if (barrier.has_value() &&
                 *barrier == BarrierId::B2_MachineToAction) {
                 continue;  // M2: pass2 B2 failure is not authoritative
@@ -644,7 +677,7 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
     // L-3: a barrier with items but no declared InputDomain is a structural
     // observation error; never fabricate input_items/declared_items from the
     // number of items.
-    for (const BarrierSpec& spec : barrier_specs()) {
+    for (const BarrierSpec& spec : specs) {
         bool has_domain = false;
         for (const InputDomain& domain : agg.domains) {
             if (domain.barrier == spec.id) {
@@ -726,7 +759,7 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
     auto failed_pass_for = [&](BarrierId barrier)
         -> std::optional<FailedPassInfo> {
         for (const PassExecution& execution : agg.executions) {
-            const auto barrier_id = execution_barrier(execution);
+            const auto barrier_id = execution_barrier(execution, specs);
             if (!barrier_id.has_value() || *barrier_id != barrier) {
                 continue;
             }
@@ -747,7 +780,7 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
         -> std::optional<UpstreamGap> {
         BarrierId previous = BarrierId::None;
         std::optional<UpstreamGap> latest;
-        for (const BarrierSpec& spec : barrier_specs()) {
+        for (const BarrierSpec& spec : specs) {
             if (spec.id == barrier) {
                 break;
             }
@@ -808,7 +841,7 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
     };
     auto has_execution_for = [&](BarrierId barrier) {
         for (const PassExecution& execution : agg.executions) {
-            const auto mapped = execution_barrier(execution);
+            const auto mapped = execution_barrier(execution, specs);
             if (mapped.has_value() && *mapped == barrier) {
                 return true;
             }
@@ -846,7 +879,7 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
                         : BarrierDomainMode::NotEnumerated;
     };
     std::map<BarrierId, BarrierState> states;
-    for (const BarrierSpec& spec : barrier_specs()) {
+    for (const BarrierSpec& spec : specs) {
         BarrierState state;
         state.summary.barrier = spec.id;
         const auto committed = committed_for(spec.id);
@@ -1041,7 +1074,7 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
     s += "[\n";
     {
         std::size_t barrier_index = 0;
-        for (const BarrierSpec& spec : barrier_specs()) {
+        for (const BarrierSpec& spec : specs) {
             const BarrierState& state = states.at(spec.id);
             const auto committed = committed_for(spec.id);
             const auto uncommitted = uncommitted_for(spec.id);
@@ -1131,7 +1164,7 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
             s += "[";
             bool first_obligation = true;
             for (const InputDomainId obligation_id :
-                 obligation_domains(spec.id)) {
+                 obligation_domains(spec.id, specs)) {
                 if (!first_obligation) {
                     s += ",";
                 }
@@ -1301,7 +1334,7 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
             }
             ind(2);
             s += "}";
-            if (++barrier_index < barrier_specs().size()) {
+            if (++barrier_index < specs.size()) {
                 s += ",";
             }
             s += "\n";
@@ -1656,7 +1689,7 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
         }
     }
     for (const PassExecution& execution : agg.executions) {
-        const auto barrier = execution_barrier(execution);
+        const auto barrier = execution_barrier(execution, specs);
         if (!barrier.has_value()) {
             continue;
         }
@@ -1768,7 +1801,7 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
             // B1/B4/B5 failure. Fall back to the immediate predecessor.
             BarrierId previous = BarrierId::None;
             std::optional<UpstreamGap> latest;
-            for (const BarrierSpec& earlier : barrier_specs()) {
+            for (const BarrierSpec& earlier : specs) {
                 if (earlier.id == spec.id) {
                     break;
                 }
@@ -1824,7 +1857,7 @@ bool serialize_barrier_sidecar(const BarrierSidecarInput& input,
              ", \"legacy_headline\": " + jstr(root.legacy_headline) +
              ", \"barriers\": [";
         std::size_t barrier_index = 0;
-        for (const BarrierSpec& spec : barrier_specs()) {
+        for (const BarrierSpec& spec : specs) {
             if (barrier_index++ != 0) {
                 s += ", ";
             }
