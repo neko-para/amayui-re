@@ -131,8 +131,28 @@ bool requirement_satisfied(const RequirementRef& requirement,
                    (requirement.unit.id == 0 ||
                     requirement.unit.id ==
                         static_cast<u64>(state.policy->id));
+        case InputKind::TerminalSet:
+            return state.terminal_set != nullptr;
+        case InputKind::ValidationInputs:
+            return state.validation != nullptr;
+        case InputKind::LoweringBinding:
+            return state.binding != nullptr;
     }
     return false;
+}
+
+UnaccountedReason unaccounted_reason_for(InputDomainId id) {
+    switch (id) {
+        case InputDomainId::B4_CallActions:
+        case InputDomainId::B4_PlanBoundActions:
+            return UnaccountedReason::PlanMissing;
+        case InputDomainId::B5_LowerableActions:
+            return UnaccountedReason::NoRuleForMachineForm;
+        case InputDomainId::B2_FunctionMachineInstructions:
+            return UnaccountedReason::NoRuleForMachineForm;
+        default:
+            return UnaccountedReason::NoRuleForMachineForm;
+    }
 }
 
 }  // namespace
@@ -275,7 +295,10 @@ PassView::PassView(const PassManifest& manifest, ReadAudit* audit,
                    const action::ActionProgram* action,
                    const ModuleProgram* module, const PlanView* plans,
                    const HelperCatalog* helpers, const PolicySnapshot* policy,
-                   AnalysisStore* store, UnitId unit)
+                   const FunctionValidationInputs* validation,
+                   const FunctionLoweringBinding* binding,
+                   const P7TerminalSet* terminal_set, AnalysisStore* store,
+                   UnitId unit)
     : manifest_(&manifest),
       audit_(audit),
       versions_(&versions),
@@ -285,6 +308,9 @@ PassView::PassView(const PassManifest& manifest, ReadAudit* audit,
       plans_(plans),
       helpers_(helpers),
       policy_(policy),
+      validation_(validation),
+      binding_(binding),
+      terminal_set_(terminal_set),
       provider_(store, &versions, &manifest, unit, audit) {}
 
 bool PassView::record_undeclared(const char* what) const {
@@ -352,6 +378,33 @@ const PolicySnapshot* PassView::policy() const {
     return policy_;
 }
 
+const FunctionValidationInputs* PassView::validation_inputs() const {
+    if (manifest_ == nullptr ||
+        !requires_kind(manifest_->requirements, InputKind::ValidationInputs)) {
+        record_undeclared("ValidationInputs");
+        return nullptr;
+    }
+    return validation_;
+}
+
+const FunctionLoweringBinding* PassView::lowering_binding() const {
+    if (manifest_ == nullptr ||
+        !requires_kind(manifest_->requirements, InputKind::LoweringBinding)) {
+        record_undeclared("LoweringBinding");
+        return nullptr;
+    }
+    return binding_;
+}
+
+const P7TerminalSet* PassView::terminal_set() const {
+    if (manifest_ == nullptr ||
+        !requires_kind(manifest_->requirements, InputKind::TerminalSet)) {
+        record_undeclared("TerminalSet");
+        return nullptr;
+    }
+    return terminal_set_;
+}
+
 PassManager::PassManager(PipelineInputs inputs) {
     state_.machine = std::move(inputs.machine);
     state_.machine_revision = inputs.machine_revision;
@@ -364,6 +417,8 @@ PassManager::PassManager(PipelineInputs inputs) {
                        ? std::move(inputs.plans)
                        : std::make_shared<const PlanView>(PlanView{});
     state_.terminal_set = std::move(inputs.terminal_set);
+    state_.validation = std::move(inputs.validation);
+    state_.binding = std::move(inputs.binding);
     state_.revision = inputs.initial_revision;
     ledger_ = inputs.ledger != nullptr ? inputs.ledger : &owned_ledger_;
 }
@@ -408,6 +463,24 @@ bool PassManager::validate_pipeline(
         for (const ModuleDataObject& object : state_.module->data) {
             available_data.insert(object.kind);
         }
+    }
+    // P-5: at most one PassKind::Lower pass and it must be the final pass.
+    std::size_t lower_count = 0;
+    std::size_t lower_index = 0;
+    for (std::size_t i = 0; i < manifests_.size(); ++i) {
+        if (manifests_[i].kind == PassKind::Lower) {
+            ++lower_count;
+            lower_index = i;
+        }
+    }
+    if (lower_count > 1) {
+        add_diag("pipeline.lower_multiple",
+                 "pipeline may contain at most one Lower pass",
+                 manifests_[lower_index].id);
+    } else if (lower_count == 1 && lower_index + 1 != manifests_.size()) {
+        add_diag("pipeline.lower_not_last",
+                 "the Lower pass must be the final pipeline pass",
+                 manifests_[lower_index].id);
     }
     for (const PassManifest& manifest : manifests_) {
         if (manifest.id.empty()) {
@@ -522,13 +595,18 @@ PassManagerResult PassManager::run() {
 
     for (std::size_t index = 0; index < passes_.size(); ++index) {
         const PassManifest& manifest = manifests_[index];
+        // H4: domain enumeration uses the pass-input Action snapshot; outputs,
+        // produced and terminal kinds use the post-commit Action below.
+        const action::ActionProgram* pass_input_action = state_.action.get();
         const InputVersions versions = build_input_versions(state_);
         ReadAudit audit;
         const UnitId scope_unit = analysis_unit(state_, manifest.scope);
         PassView view(manifest, &audit, versions, state_.machine.get(),
                       state_.action.get(), state_.module.get(),
                       state_.plans.get(), state_.helpers.get(),
-                      state_.policy.get(), &store_, scope_unit);
+                      state_.policy.get(), state_.validation.get(),
+                      state_.binding.get(), state_.terminal_set.get(),
+                      &store_, scope_unit);
         PassResult result = passes_[index]->run(view);
 
         PassExecution execution;
@@ -599,6 +677,25 @@ PassManagerResult PassManager::run() {
         }
         if (!audit.ok()) {
             return fail_execution(audit.violations);
+        }
+        const bool is_lower = manifest.kind == PassKind::Lower;
+        if (!is_lower && result.next_output != nullptr) {
+            return fail_execution(make_diag(
+                "pm.output_not_lower",
+                "next_output is only allowed for a PassKind::Lower pass"));
+        }
+        if (is_lower) {
+            if (result.changed || result.next_action.has_value() ||
+                !result.data_deltas.empty()) {
+                return fail_execution(make_diag(
+                    "pm.lower_with_action",
+                    "a Lower pass must not change/emit Action or data"));
+            }
+            if (result.next_output == nullptr) {
+                return fail_execution(make_diag(
+                    "pm.output_missing",
+                    "a successful Lower pass must set next_output"));
+            }
         }
         if (result.changed && !result.next_action.has_value() &&
             result.data_deltas.empty()) {
@@ -849,6 +946,32 @@ PassManagerResult PassManager::run() {
             }
             const InputDomainId domain_id =
                 manifest.coverage.input_domains.front();
+            BarrierId expected_barrier = BarrierId::None;
+            switch (domain_id) {
+                case InputDomainId::B2_FunctionMachineInstructions:
+                    expected_barrier = BarrierId::B2_MachineToAction;
+                    break;
+                case InputDomainId::B4_CallActions:
+                case InputDomainId::B4_PlanBoundActions:
+                    expected_barrier = BarrierId::B4_CallSiteAndPlan;
+                    break;
+                case InputDomainId::B5_LowerableActions:
+                    expected_barrier = BarrierId::B5_ActionToOutput;
+                    break;
+                default:
+                    break;
+            }
+            if (expected_barrier == BarrierId::None) {
+                return fail_execution(make_diag(
+                    "pm.domain_unsupported",
+                    "manager does not enumerate this input domain"));
+            }
+            if (manifest.barrier != expected_barrier) {
+                return fail_execution(make_diag(
+                    "pm.domain_barrier_mismatch",
+                    "declared input domain does not belong to the pass "
+                    "barrier"));
+            }
             if (domain_id ==
                 InputDomainId::B2_FunctionMachineInstructions) {
                 if (state_.machine == nullptr) {
@@ -856,23 +979,54 @@ PassManagerResult PassManager::run() {
                         "pm.domain_machine_missing",
                         "B2 domain requires a Machine snapshot"));
                 }
-                built_domain.barrier = BarrierId::B2_MachineToAction;
+                built_domain.barrier = expected_barrier;
                 built_domain.id = domain_id;
                 built_domain.mode = BarrierDomainMode::Full;
                 built_domain.items =
                     enumerate_b2_machine_domain(*state_.machine);
-                std::sort(built_domain.items.begin(), built_domain.items.end());
-                built_domain.items.erase(
-                    std::unique(built_domain.items.begin(),
-                                built_domain.items.end()),
-                    built_domain.items.end());
-                domain_ptr = &built_domain;
-            } else {
-                return fail_execution(make_diag(
-                    "pm.domain_unsupported",
-                    "M1a manager only enumerates the B2 machine-instruction "
-                    "input domain"));
+            } else if (domain_id == InputDomainId::B4_CallActions) {
+                // H4: B4 domains are enumerated from the pass-input Action.
+                if (state_.machine == nullptr || pass_input_action == nullptr) {
+                    return fail_execution(make_diag(
+                        "pm.domain_action_missing",
+                        "B4 domain requires Machine and pass-input Action "
+                        "snapshots"));
+                }
+                built_domain.barrier = expected_barrier;
+                built_domain.id = domain_id;
+                built_domain.mode = BarrierDomainMode::Full;
+                built_domain.items =
+                    enumerate_b4_call_action_domain(*pass_input_action);
+            } else if (domain_id == InputDomainId::B4_PlanBoundActions) {
+                if (state_.machine == nullptr || pass_input_action == nullptr) {
+                    return fail_execution(make_diag(
+                        "pm.domain_action_missing",
+                        "B4 plan-bound domain requires Machine and pass-input "
+                        "Action snapshots"));
+                }
+                built_domain.barrier = expected_barrier;
+                built_domain.id = domain_id;
+                built_domain.mode = BarrierDomainMode::Full;
+                built_domain.items = enumerate_b4_plan_bound_domain(
+                    *state_.machine, *pass_input_action);
+            } else {  // B5_LowerableActions
+                if (pass_input_action == nullptr) {
+                    return fail_execution(make_diag(
+                        "pm.domain_action_missing",
+                        "B5 domain requires a pass-input Action snapshot"));
+                }
+                built_domain.barrier = expected_barrier;
+                built_domain.id = domain_id;
+                built_domain.mode = BarrierDomainMode::Full;
+                built_domain.items =
+                    enumerate_b5_lowerable_domain(*pass_input_action);
             }
+            std::sort(built_domain.items.begin(), built_domain.items.end());
+            built_domain.items.erase(
+                std::unique(built_domain.items.begin(),
+                            built_domain.items.end()),
+                built_domain.items.end());
+            domain_ptr = &built_domain;
         }
 
         // Manager-computed Unaccounted: declared-domain items without any pass
@@ -897,8 +1051,7 @@ PassManagerResult PassManager::run() {
                 unaccounted.kind = domain_item.kind;
                 unaccounted.disposition = CoverageDisposition::Unaccounted;
                 unaccounted.disposer.clear();
-                unaccounted.reason =
-                    UnaccountedReason::NoRuleForMachineForm;
+                unaccounted.reason = unaccounted_reason_for(built_domain.id);
                 execution.report.coverage_items.push_back(
                     std::move(unaccounted));
             }
@@ -927,6 +1080,9 @@ PassManagerResult PassManager::run() {
         }
         state_.revision = next_revision;
         ledger_->append_preflighted(execution.report, domain_ptr);
+        if (is_lower) {
+            manager_result.output = std::move(result.next_output);
+        }
         execution.committed = true;
         execution.report.ok = true;
         manager_result.executions.push_back(std::move(execution));

@@ -475,6 +475,22 @@ void test_b2_observation() {
     CHECK(ledger.entries(BarrierId::B3_PrimitiveToComposite).empty());
     CHECK(ledger.entries(BarrierId::B5_ActionToOutput).empty());
     CHECK(ledger.known_gaps().empty());
+    // M1b additive machine-visible status from the observer pipeline driver:
+    // B3/B6/B7 are NotApplicable/NotEnumerated with a reason, never a zero-
+    // valued Full/covered summary; B5 remains NotReached (no B5 pass yet).
+    for (const BarrierId barrier :
+         {BarrierId::B3_PrimitiveToComposite, BarrierId::B6_OutputToText,
+          BarrierId::B7_ModuleData}) {
+        const BarrierSummary summary = ledger.summary(barrier);
+        CHECK(summary.status == BarrierStatus::NotApplicable);
+        CHECK(summary.domain_mode == BarrierDomainMode::NotEnumerated);
+        CHECK(summary.input_items == 0 && summary.covered == 0 &&
+              summary.accounted == 0);
+        CHECK(summary.not_applicable_reason.has_value());
+        CHECK(ledger.entries(barrier).empty());
+    }
+    CHECK(ledger.summary(BarrierId::B5_ActionToOutput).status ==
+          BarrierStatus::NotReached);
     LedgerQuery query;
     query.pass = "P1.MachineToAction";
     CHECK(ledger.query(query).size() == entries.size());
@@ -1364,6 +1380,210 @@ void test_terminal_use_helper() {
     }
 }
 
+class M1bDomainPass final : public Pass {
+public:
+    M1bDomainPass(BarrierId barrier, InputDomainId domain, ItemKind kind)
+        : barrier_(barrier), domain_(domain), kind_(kind) {}
+    PassManifest manifest() const override {
+        PassManifest manifest;
+        manifest.id = "T.M1bDomain";
+        manifest.owner = Owner::Module03;
+        manifest.kind = age::engine::codegen::PassKind::Transform;
+        manifest.barrier = barrier_;
+        manifest.coverage.barrier = barrier_;
+        manifest.coverage.input_domains = {domain_};
+        CoverageObligation obligation;
+        obligation.domain = domain_;
+        obligation.kinds = {kind_};
+        manifest.coverage.obligations = {obligation};
+        manifest.coverage.drop_policy =
+            age::engine::codegen::DropPolicy::NoDrop;
+        manifest.reads_ir = {age::engine::codegen::IrKind::Machine,
+                             age::engine::codegen::IrKind::Action};
+        manifest.writes_ir = {age::engine::codegen::IrKind::Action};
+        return manifest;
+    }
+    PassResult run(const PassView& view) override {
+        (void)view;
+        PassResult result;
+        result.ok = true;
+        result.changed = false;
+        return result;
+    }
+
+private:
+    BarrierId barrier_ = BarrierId::None;
+    InputDomainId domain_ = InputDomainId::None;
+    ItemKind kind_ = ItemKind::ActionNode;
+};
+
+void test_m1b_b4_b5_domains_and_not_applicable() {
+    // B3/B6/B7 machine-visible NotApplicable/NotEnumerated status (no domain,
+    // no entries, explicit reason; unmarked barriers stay NotReached).
+    {
+        BarrierLedger ledger;
+        std::vector<PassDiagnostic> diagnostics;
+        CHECK(ledger.mark_barrier_not_applicable(
+            BarrierId::B3_PrimitiveToComposite, "no P2/Composite", &diagnostics));
+        CHECK(ledger.mark_barrier_not_applicable(
+            BarrierId::B6_OutputToText, "no node-level text lowering",
+            &diagnostics));
+        CHECK(ledger.mark_barrier_not_applicable(
+            BarrierId::B7_ModuleData, "product ModuleProgram is empty",
+            &diagnostics));
+        for (const BarrierId barrier :
+             {BarrierId::B3_PrimitiveToComposite, BarrierId::B6_OutputToText,
+              BarrierId::B7_ModuleData}) {
+            const BarrierSummary summary = ledger.summary(barrier);
+            CHECK(summary.status == BarrierStatus::NotApplicable);
+            CHECK(summary.domain_mode == BarrierDomainMode::NotEnumerated);
+            CHECK(summary.input_items == 0 && summary.covered == 0 &&
+                  summary.accounted == 0);
+            CHECK(summary.not_applicable_reason.has_value());
+            CHECK(ledger.not_applicable_reason(barrier).has_value());
+            CHECK(ledger.entries(barrier).empty());
+        }
+        CHECK(ledger.summary(BarrierId::B5_ActionToOutput).status ==
+              BarrierStatus::NotReached);
+        CHECK(!ledger.mark_barrier_not_applicable(
+            BarrierId::B3_PrimitiveToComposite, "duplicate", &diagnostics));
+        CHECK(!ledger.mark_barrier_not_applicable(BarrierId::B2_MachineToAction,
+                                                  "", &diagnostics));
+        // A marked barrier cannot accept a domain or Unaccounted items.
+        InputDomain b3;
+        b3.barrier = BarrierId::B3_PrimitiveToComposite;
+        b3.mode = BarrierDomainMode::Full;
+        CHECK(!ledger.declare_domain(b3, &diagnostics));
+    }
+    // Manager/owner Unaccounted append is now instantiated for B4/B5 with the
+    // domain-appropriate reasons.
+    {
+        BarrierLedger ledger;
+        std::vector<PassDiagnostic> diagnostics;
+        ItemId item4;
+        item4.barrier = BarrierId::B4_CallSiteAndPlan;
+        item4.kind = ItemKind::ActionNode;
+        item4.function_ea = 0x70031000u;
+        item4.source_ea = 0x70031001u;
+        InputDomain domain4;
+        domain4.barrier = BarrierId::B4_CallSiteAndPlan;
+        domain4.id = InputDomainId::B4_CallActions;
+        domain4.mode = BarrierDomainMode::Full;
+        domain4.items = {item4};
+        CHECK(ledger.declare_domain(domain4, &diagnostics));
+        CHECK(ledger.append_manager_unaccounted(
+            BarrierId::B4_CallSiteAndPlan, {item4},
+            UnaccountedReason::PlanMissing, &diagnostics));
+        const BarrierSummary summary4 =
+            ledger.summary(BarrierId::B4_CallSiteAndPlan);
+        CHECK(summary4.status == BarrierStatus::Computed);
+        CHECK(summary4.domain_mode == BarrierDomainMode::Full);
+        CHECK(summary4.input_items == 1);
+        CHECK(summary4.unaccounted == 1);
+        CHECK(summary4.covered == 0 && summary4.accounted == 0);
+
+        ItemId item5;
+        item5.barrier = BarrierId::B5_ActionToOutput;
+        item5.kind = ItemKind::ActionNode;
+        item5.function_ea = 0x70031000u;
+        item5.source_ea = 0x70031002u;
+        InputDomain domain5;
+        domain5.barrier = BarrierId::B5_ActionToOutput;
+        domain5.id = InputDomainId::B5_LowerableActions;
+        domain5.mode = BarrierDomainMode::Full;
+        domain5.items = {item5};
+        CHECK(ledger.declare_domain(domain5, &diagnostics));
+        CHECK(ledger.append_manager_unaccounted(
+            BarrierId::B5_ActionToOutput, {item5},
+            UnaccountedReason::NoRuleForMachineForm, &diagnostics));
+        const BarrierSummary summary5 =
+            ledger.summary(BarrierId::B5_ActionToOutput);
+        CHECK(summary5.unaccounted == 1);
+        CHECK(ledger.entries(BarrierId::B5_ActionToOutput).front().reason ==
+              UnaccountedReason::NoRuleForMachineForm);
+    }
+    // Manager B4_CallActions domain: enumerated from the pass-input Action and
+    // missing dispositions fail closed with PlanMissing (not the B2 reason).
+    {
+        const Bytes code = {0x55, 0x8B, 0xEC, 0xE8,
+                            0x02, 0x00, 0x00, 0x00, 0x5D, 0xC3};
+        const guest_ea fn = 0x70032000u;
+        FunctionAnalysis analysis;
+        if (!analyze_bytes(code, fn, &analysis)) {
+            return;
+        }
+        PipelineInputs inputs;
+        inputs.machine = share(analysis);
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<M1bDomainPass>(
+            BarrierId::B4_CallSiteAndPlan, InputDomainId::B4_CallActions,
+            ItemKind::ActionNode));
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(has_diag_code(run.diagnostics, "pm.coverage_missing"));
+        CHECK(run.executions.size() == 2);
+        if (run.executions.size() == 2) {
+            int unaccounted = 0;
+            for (const CoverageItem& item :
+                 run.executions[1].report.coverage_items) {
+                if (item.disposition == CoverageDisposition::Unaccounted) {
+                    ++unaccounted;
+                    CHECK(item.reason == UnaccountedReason::PlanMissing);
+                }
+            }
+            CHECK(unaccounted == 1);
+        }
+        CHECK(manager.ledger()
+                  .entries(BarrierId::B4_CallSiteAndPlan)
+                  .empty());
+    }
+    // Manager B5_LowerableActions domain: every pass-input Action node is an
+    // item; a missing disposition fails closed with NoRuleForMachineForm.
+    {
+        const Bytes code = {0x55, 0x8B, 0xEC, 0x89, 0xC8, 0x5D, 0xC3};
+        const guest_ea fn = 0x70033000u;
+        FunctionAnalysis analysis;
+        if (!analyze_bytes(code, fn, &analysis)) {
+            return;
+        }
+        const auto extracted =
+            age::engine::codegen::extract_actions_m1a(analysis);
+        CHECK(extracted.ok);
+        if (!extracted.ok) {
+            return;
+        }
+        PipelineInputs inputs;
+        inputs.machine = share(analysis);
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<
+                         age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<M1bDomainPass>(
+            BarrierId::B5_ActionToOutput, InputDomainId::B5_LowerableActions,
+            ItemKind::ActionNode));
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(has_diag_code(run.diagnostics, "pm.coverage_missing"));
+        if (run.executions.size() == 2) {
+            int unaccounted = 0;
+            for (const CoverageItem& item :
+                 run.executions[1].report.coverage_items) {
+                if (item.disposition == CoverageDisposition::Unaccounted) {
+                    ++unaccounted;
+                    CHECK(item.reason ==
+                          UnaccountedReason::NoRuleForMachineForm);
+                }
+            }
+            CHECK(static_cast<std::size_t>(unaccounted) ==
+                  extracted.program.nodes.size());
+        }
+        CHECK(manager.ledger()
+                  .entries(BarrierId::B5_ActionToOutput)
+                  .empty());
+    }
+}
+
 void test_manager_terminal_and_ledger_negatives() {
     const Bytes code = {0x55, 0x8B, 0xEC, 0x89, 0xC8, 0x5D, 0xC3};
     const guest_ea fn = 0x70051000u;
@@ -1642,6 +1862,7 @@ int main() {
     test_append_validation();
     test_manager_missing_and_dangling();
     test_terminal_use_helper();
+    test_m1b_b4_b5_domains_and_not_applicable();
     test_manager_terminal_and_ledger_negatives();
     if (g_failures != 0) {
         std::fprintf(stderr, "pass_ledger_probe: %d/%d checks failed\n",

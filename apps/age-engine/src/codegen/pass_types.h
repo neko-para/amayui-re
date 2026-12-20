@@ -11,6 +11,7 @@
 #include <compare>
 #include <cstdint>
 #include <initializer_list>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -26,6 +27,9 @@ using RuleId = std::string;  // stable rule key
 
 inline constexpr const char* kPassF1MachineFrontend = "F1.MachineFrontend";
 inline constexpr const char* kPassP1MachineToAction = "P1.MachineToAction";
+inline constexpr const char* kPassP4CallResolution = "P4.CallResolution";
+inline constexpr const char* kPassP3PlanBinding = "P3.PlanBinding";
+inline constexpr const char* kPassP5EffectValidation = "P5.EffectValidation";
 inline constexpr const char* kPassA1ActionAnalyses = "A1.ActionAnalyses";
 
 enum class Owner : u8 {
@@ -79,6 +83,12 @@ enum class InputKind : u8 {
     Plan,
     HelperCatalog,
     Policy,
+    // M1b additive requirement/accessor kinds. TerminalSet is an explicit
+    // version-gate input, never a CacheStamp dependency; ValidationInputs and
+    // LoweringBinding are pass requirements too, never stamp dependencies.
+    TerminalSet,
+    ValidationInputs,
+    LoweringBinding,
 };
 
 enum class PlanKind : u8 { None, FramePlan, EhEmitPlan, CallPlan, Route };
@@ -109,10 +119,14 @@ struct PolicySnapshot {
     friend bool operator==(const PolicySnapshot&, const PolicySnapshot&) = default;
 };
 
-// Read-only view of external plans; empty in M1a (identity/revision only).
+struct PlanBundle;  // defined in action_lowering_inputs.h
+
+// Read-only view of external plans. M1a uses identity/revision only (empty);
+// M1b adds the immutable PlanBundle the driver built for this synchronous run.
 struct PlanView {
     Revision revision = 0;
     std::vector<PlanIdentity> identities;  // canonical order
+    std::shared_ptr<const PlanBundle> bundle;
     bool empty() const { return identities.empty(); }
 };
 
@@ -170,6 +184,7 @@ struct PassDiagnostic {
     std::string reason;
     std::optional<guest_ea> function_ea;
     std::optional<guest_ea> insn_ea;
+    std::optional<std::string> mnemonic;
     std::optional<PassId> pass;
 };
 
@@ -198,6 +213,10 @@ enum class InputDomainId : u16 {
     None = 0,
     B1_FrontendAnalyzeFailedRoots = 1,
     B2_FunctionMachineInstructions = 2,
+    // M1b additive domains (P4/P3/P6 candidates; P6/P7 passes arrive in 1b).
+    B4_CallActions = 3,
+    B4_PlanBoundActions = 4,
+    B5_LowerableActions = 5,
 };
 
 enum class ItemKind : u8 { FunctionRoot, MachineInstruction, ActionNode, DataObject, Other };

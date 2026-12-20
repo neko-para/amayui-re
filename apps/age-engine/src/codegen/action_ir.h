@@ -33,6 +33,11 @@ struct BlockId {
     friend auto operator<=>(const BlockId&, const BlockId&) = default;
 };
 
+// M1b additive: M1a is the P1 output version; P4 sets M1b once it produces an
+// AbiCall. validate_action_program dispatches on the version: the M1a branch
+// keeps rejecting AbiCall, the M1b branch validates the AbiCall payload.
+enum class ActionIrVersion : u8 { M1a = 1, M1b = 2 };
+
 enum class ActionKind : u8 {
     Assign = 0,
     Load,
@@ -294,6 +299,35 @@ struct CallSitePayload {
     friend bool operator==(const CallSitePayload&, const CallSitePayload&) = default;
 };
 
+// M1b P4 product: a direct call resolved from the immutable CallEmitPlan.
+// It carries the call source EA, resolved direct target/host symbol, plan-order
+// arguments, cleanup metadata and observed caller-saved clobber set. It does
+// not claim `this`/AEI/target ABI identity and is not read from FunctionTable.
+enum class AbiCallArgKind : u8 { Gpr, Imm32, Reg };
+
+struct AbiCallArg {
+    AbiCallArgKind kind = AbiCallArgKind::Gpr;
+    Gpr32 gpr = Gpr32::Eax;  // Gpr / Reg
+    u8 width_bits = 32;
+    u32 imm = 0;
+    guest_ea push_ea = 0;  // Gpr/Imm32 source push; Reg is 0
+    friend bool operator==(const AbiCallArg&, const AbiCallArg&) = default;
+};
+
+struct AbiCallPayload {
+    guest_ea call_ea = 0;
+    guest_ea target_ea = 0;   // direct resolved target; no target ABI read
+    std::string host_symbol;  // resolver output; P4 does not revalidate
+    std::vector<AbiCallArg> args;  // plan order
+    bool has_cleanup = false;
+    u32 cleanup_bytes = 0;
+    guest_ea cleanup_ea = 0;
+    abi::RegSet caller_saved_writes;  // observed clobber, not target writes
+    Gpr32 result_gpr = Gpr32::Eax;    // current host call returns U32/EAX
+    u8 result_width_bits = 32;
+    friend bool operator==(const AbiCallPayload&, const AbiCallPayload&) = default;
+};
+
 struct OpaquePayload {
     OpaqueReason reason = OpaqueReason::None;
     Op op = Op::Unclassified;
@@ -345,7 +379,7 @@ struct ActionNode {
     std::vector<Requirement> requirements;  // empty in M1a
     std::variant<AssignPayload, LoadPayload, StorePayload, IntOpPayload,
                  ComparePayload, AddressOfPayload, BranchPayload, JumpPayload,
-                 ReturnPayload, CallSitePayload, OpaquePayload,
+                 ReturnPayload, CallSitePayload, AbiCallPayload, OpaquePayload,
                  FrameStructurePayload, CalleeSavedPayload, CallArgPushPayload,
                  CallCleanupPayload, NopPayload>
         payload;
@@ -360,6 +394,7 @@ struct ActionBlock {
 };
 
 struct ActionProgram {
+    ActionIrVersion version = ActionIrVersion::M1a;  // P1 emits M1a; P4 sets M1b on AbiCall
     Revision revision = 0;  // P1 fills 0; PassManager commit assigns the revision
     guest_ea function_ea = 0;
     BlockId entry{};

@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 
+#include "codegen/function_validation.h"
 #include "codegen/pass_pipeline.h"
 #include "codegen/validator.h"
 
@@ -61,6 +62,15 @@ bool barrier_mode_valid(BarrierId barrier, InputDomainId id,
     }
     if (barrier == BarrierId::B2_MachineToAction &&
         id == InputDomainId::B2_FunctionMachineInstructions) {
+        return mode == BarrierDomainMode::Full;
+    }
+    if (barrier == BarrierId::B4_CallSiteAndPlan &&
+        (id == InputDomainId::B4_CallActions ||
+         id == InputDomainId::B4_PlanBoundActions)) {
+        return mode == BarrierDomainMode::Full;
+    }
+    if (barrier == BarrierId::B5_ActionToOutput &&
+        id == InputDomainId::B5_LowerableActions) {
         return mode == BarrierDomainMode::Full;
     }
     return false;
@@ -313,13 +323,120 @@ std::vector<ItemId> enumerate_b2_machine_domain(
     return items;
 }
 
+namespace {
+
+ItemId action_item(BarrierId barrier, const action::ActionProgram& program,
+                   const action::ActionNode& node) {
+    ItemKey key;
+    key.barrier = barrier;
+    key.kind = ItemKind::ActionNode;
+    key.function_ea = program.function_ea;
+    key.source_ea = node.sources.empty() ? 0 : node.sources.front().ea;
+    key.ordinal = 0;
+    return key;
+}
+
+bool is_call_action_kind(action::ActionKind kind) {
+    return kind == action::ActionKind::CallSite ||
+           kind == action::ActionKind::CallArgPush ||
+           kind == action::ActionKind::CallCleanup;
+}
+
+bool plan_bound_opaque_reason(action::OpaqueReason reason) {
+    switch (reason) {
+        case action::OpaqueReason::EhStructuralForm:
+        case action::OpaqueReason::SegmentAccessForm:
+        case action::OpaqueReason::FrameRegisterValue:
+        case action::OpaqueReason::StackPopToValue:
+        case action::OpaqueReason::UnsupportedStructuralForm:
+            return true;
+        default:
+            return false;
+    }
+}
+
+}  // namespace
+
+std::vector<ItemId> enumerate_b4_call_action_domain(
+    const action::ActionProgram& program) {
+    std::vector<ItemId> items;
+    for (const action::ActionNode& node : program.nodes) {
+        if (!is_call_action_kind(node.kind)) {
+            continue;
+        }
+        items.push_back(action_item(BarrierId::B4_CallSiteAndPlan, program,
+                                    node));
+    }
+    return items;
+}
+
+bool b4_plan_bound_action(const action::ActionNode& node,
+                          const FunctionAnalysis& analysis) {
+    if (is_call_action_kind(node.kind)) {
+        return false;
+    }
+    if (node.kind == action::ActionKind::FrameStructure ||
+        node.kind == action::ActionKind::AddressOf) {
+        return true;
+    }
+    if (node.kind == action::ActionKind::Opaque) {
+        const auto& payload =
+            std::get<action::OpaquePayload>(node.payload);
+        if (plan_bound_opaque_reason(payload.reason)) {
+            return true;
+        }
+    }
+    for (const SourceRef& source : node.sources) {
+        for (const FrameAccessFact& access : analysis.facts.frame_accesses) {
+            if (access.source_ea == source.ea &&
+                frame_access_requires_plan(access)) {
+                return true;
+            }
+        }
+        for (const LeaFact& lea : analysis.facts.lea_facts) {
+            if (lea.site_ea == source.ea) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+std::vector<ItemId> enumerate_b4_plan_bound_domain(
+    const FunctionAnalysis& analysis, const action::ActionProgram& program) {
+    std::vector<ItemId> items;
+    for (const action::ActionNode& node : program.nodes) {
+        if (!b4_plan_bound_action(node, analysis)) {
+            continue;
+        }
+        items.push_back(action_item(BarrierId::B4_CallSiteAndPlan, program,
+                                    node));
+    }
+    return items;
+}
+
+std::vector<ItemId> enumerate_b5_lowerable_domain(
+    const action::ActionProgram& program) {
+    std::vector<ItemId> items;
+    for (const action::ActionNode& node : program.nodes) {
+        items.push_back(
+            action_item(BarrierId::B5_ActionToOutput, program, node));
+    }
+    return items;
+}
+
 bool BarrierLedger::declare_domain(
     const InputDomain& domain,
     std::vector<PassDiagnostic>* diagnostics) {
     if (domain.barrier == BarrierId::None ||
         !barrier_mode_valid(domain.barrier, domain.id, domain.mode)) {
         return fail(diagnostics, "ledger.domain_invalid",
-                    "domain barrier/id/mode is not instantiated in M1a");
+                    "domain barrier/id/mode is not an instantiated domain");
+    }
+    if (not_applicable_.find(domain.barrier) != not_applicable_.end()) {
+        return fail(diagnostics, "ledger.barrier_not_applicable",
+                    "barrier was marked NotApplicable and cannot own a "
+                    "domain");
     }
     std::vector<ItemId> items = domain.items;
     std::sort(items.begin(), items.end());
@@ -388,6 +505,12 @@ bool BarrierLedger::preflight_append(
     if (manifest.coverage.barrier != manifest.barrier) {
         return fail(diagnostics, "ledger.coverage_barrier",
                     "manifest coverage.barrier differs from barrier",
+                    manifest.id);
+    }
+    if (not_applicable_.find(manifest.barrier) != not_applicable_.end()) {
+        return fail(diagnostics, "ledger.barrier_not_applicable",
+                    "barrier was marked NotApplicable and cannot accept "
+                    "coverage",
                     manifest.id);
     }
     if (domain == nullptr) {
@@ -772,9 +895,16 @@ bool BarrierLedger::append_manager_unaccounted(
     BarrierId barrier, const std::vector<ItemId>& items,
     UnaccountedReason reason, std::vector<PassDiagnostic>* diagnostics) {
     if (barrier != BarrierId::B1_FunctionToMachine &&
-        barrier != BarrierId::B2_MachineToAction) {
+        barrier != BarrierId::B2_MachineToAction &&
+        barrier != BarrierId::B4_CallSiteAndPlan &&
+        barrier != BarrierId::B5_ActionToOutput) {
         return fail(diagnostics, "ledger.unaccounted_barrier",
-                    "Unaccounted is only instantiated for M1a B1/B2");
+                    "Unaccounted is only instantiated for a domain barrier");
+    }
+    if (not_applicable_.find(barrier) != not_applicable_.end()) {
+        return fail(diagnostics, "ledger.barrier_not_applicable",
+                    "barrier was marked NotApplicable and cannot have "
+                    "Unaccounted items");
     }
     if (reason == UnaccountedReason::None) {
         return fail(diagnostics, "ledger.unaccounted_reason",
@@ -1061,6 +1191,45 @@ const std::vector<CoverageLedgerEntry>& BarrierLedger::entries(
     return it->second;
 }
 
+bool BarrierLedger::mark_barrier_not_applicable(
+    BarrierId barrier, const std::string& reason,
+    std::vector<PassDiagnostic>* diagnostics) {
+    if (barrier == BarrierId::None) {
+        return fail(diagnostics, "ledger.not_applicable_barrier",
+                    "BarrierId::None cannot be marked NotApplicable");
+    }
+    if (reason.empty()) {
+        return fail(diagnostics, "ledger.not_applicable_reason",
+                    "NotApplicable requires a non-empty reason");
+    }
+    if (not_applicable_.find(barrier) != not_applicable_.end()) {
+        return fail(diagnostics, "ledger.not_applicable_duplicate",
+                    "barrier is already marked NotApplicable");
+    }
+    for (const auto& [key, domain] : domains_) {
+        if (key.first == barrier) {
+            return fail(diagnostics, "ledger.not_applicable_in_use",
+                        "barrier already has an instantiated domain");
+        }
+    }
+    const auto entries = entries_.find(barrier);
+    if (entries != entries_.end() && !entries->second.empty()) {
+        return fail(diagnostics, "ledger.not_applicable_in_use",
+                    "barrier already has committed entries");
+    }
+    not_applicable_.emplace(barrier, reason);
+    return true;
+}
+
+std::optional<std::string> BarrierLedger::not_applicable_reason(
+    BarrierId barrier) const {
+    const auto it = not_applicable_.find(barrier);
+    if (it == not_applicable_.end()) {
+        return std::nullopt;
+    }
+    return it->second;
+}
+
 BarrierSummary BarrierLedger::summary(BarrierId barrier) const {
     BarrierSummary summary;
     summary.barrier = barrier;
@@ -1105,8 +1274,18 @@ BarrierSummary BarrierLedger::summary(BarrierId barrier) const {
             }
         }
     }
-    summary.status = have_domain ? BarrierStatus::Computed
-                                 : BarrierStatus::NotReached;
+    const auto not_applicable = not_applicable_.find(barrier);
+    if (have_domain) {
+        summary.status = BarrierStatus::Computed;
+    } else if (not_applicable != not_applicable_.end()) {
+        // Machine-visible NotApplicable/NotEnumerated with a reason; never a
+        // zero-valued Computed/Full summary. No domain/entry is created.
+        summary.status = BarrierStatus::NotApplicable;
+        summary.domain_mode = BarrierDomainMode::NotEnumerated;
+        summary.not_applicable_reason = not_applicable->second;
+    } else {
+        summary.status = BarrierStatus::NotReached;
+    }
     summary.covered = summary.transformed + summary.preserved +
                       summary.explicit_drops;
     summary.accounted = summary.covered + summary.known_gaps;

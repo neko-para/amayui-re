@@ -134,7 +134,28 @@ bool payload_matches_kind(ActionKind kind, const ActionNode& node) {
         case ActionKind::Nop:
             return std::holds_alternative<NopPayload>(node.payload);
         case ActionKind::AbiCall:
-            return false;  // reserved; no M1a payload
+            return std::holds_alternative<AbiCallPayload>(node.payload);
+    }
+    return false;
+}
+
+bool valid_abi_call_arg(const AbiCallArg& arg, std::size_t index,
+                        bool* reg_seen) {
+    if (arg.width_bits != 32) {
+        return false;
+    }
+    switch (arg.kind) {
+        case AbiCallArgKind::Gpr:
+            return arg.gpr != Gpr32::Esp && arg.push_ea != 0;
+        case AbiCallArgKind::Imm32:
+            return arg.push_ea != 0;
+        case AbiCallArgKind::Reg:
+            if (arg.push_ea != 0 || index != 0 || *reg_seen ||
+                arg.gpr != Gpr32::Ecx) {
+                return false;
+            }
+            *reg_seen = true;
+            return true;
     }
     return false;
 }
@@ -185,6 +206,11 @@ bool action_sources_unique(const ActionProgram& program, guest_ea* duplicate_ea,
 
 bool validate_action_program(const ActionProgram& program,
                              ActionProgramValidation* error) {
+    if (program.version != ActionIrVersion::M1a &&
+        program.version != ActionIrVersion::M1b) {
+        return fail(error, "action.version",
+                    "ActionProgram version is not M1a or M1b");
+    }
     if (program.function_ea == 0) {
         return fail(error, "action.function_ea", "function_ea must be non-zero");
     }
@@ -238,7 +264,8 @@ bool validate_action_program(const ActionProgram& program,
     // Node fields: payload/kind, sources, value refs, requirements, basic
     // per-kind self-consistency.
     for (const ActionNode& node : program.nodes) {
-        if (node.kind == ActionKind::AbiCall) {
+        if (node.kind == ActionKind::AbiCall &&
+            program.version == ActionIrVersion::M1a) {
             return fail(error, "action.abicall_unimplemented",
                         "AbiCall is a reserved M1b slot and is not implemented "
                         "in M1a",
@@ -281,9 +308,10 @@ bool validate_action_program(const ActionProgram& program,
                         "requirements are empty in M1a", node.id);
         }
         if (node.effects.unknown && node.kind != ActionKind::Opaque &&
-            node.kind != ActionKind::CallSite) {
+            node.kind != ActionKind::CallSite &&
+            node.kind != ActionKind::AbiCall) {
             return fail(error, "action.unknown_effect",
-                        "only Opaque/CallSite carry unknown effects in M1a",
+                        "only Opaque/CallSite/AbiCall carry unknown effects",
                         node.id);
         }
 
@@ -544,8 +572,53 @@ bool validate_action_program(const ActionProgram& program,
                 }
                 break;
             }
-            case ActionKind::AbiCall:
-                break;  // rejected above
+            case ActionKind::AbiCall: {
+                // The M1a branch was rejected above; reaching here means M1b.
+                const auto& p = std::get<AbiCallPayload>(node.payload);
+                if (node.sources.size() != 1 || p.call_ea == 0 ||
+                    p.call_ea != node.sources.front().ea) {
+                    return fail(error, "action.abicall_source",
+                                "AbiCall must keep exactly the call source EA",
+                                node.id);
+                }
+                if (p.target_ea == 0) {
+                    return fail(error, "action.abicall_target",
+                                "AbiCall direct target EA must be non-zero",
+                                node.id);
+                }
+                bool reg_seen = false;
+                for (std::size_t i = 0; i < p.args.size(); ++i) {
+                    if (!valid_abi_call_arg(p.args[i], i, &reg_seen)) {
+                        return fail(error, "action.abicall_arg",
+                                    "AbiCall argument shape is invalid",
+                                    node.id);
+                    }
+                }
+                if (p.has_cleanup) {
+                    if (p.cleanup_ea == 0) {
+                        return fail(error, "action.abicall_cleanup",
+                                    "AbiCall cleanup requires cleanup_ea",
+                                    node.id);
+                    }
+                } else if (p.cleanup_ea != 0 || p.cleanup_bytes != 0) {
+                    return fail(error, "action.abicall_cleanup",
+                                "AbiCall without cleanup must not carry "
+                                "cleanup metadata",
+                                node.id);
+                }
+                if (p.result_gpr != Gpr32::Eax ||
+                    p.result_width_bits != 32) {
+                    return fail(error, "action.abicall_result",
+                                "AbiCall result must be the 32-bit EAX return",
+                                node.id);
+                }
+                if (!node.effects.is_call) {
+                    return fail(error, "action.abicall_effect",
+                                "AbiCall effects must keep the call effect",
+                                node.id);
+                }
+                break;
+            }
         }
     }
 

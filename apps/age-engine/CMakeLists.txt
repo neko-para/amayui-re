@@ -181,11 +181,14 @@ target_link_libraries(age_engine_build
            age_engine_core
 )
 
-# Module 03 M1a pass/action seam (internal, test/coverage-only). M1a-1 adds the
-# Action IR and P1 extraction sources; the M1a-2 slice appends the store/pass
-# manager/analysis/ledger/helper-catalog/observer units. Product targets
-# (age-engine) and age_engine_build must not link this library, and
-# age_engine_gen's source list is unchanged.
+# Module 03 M1a pass/action seam (internal, test/coverage-only). M1a-1 added
+# the Action IR and P1 extraction sources; M1a-2 appended the store/pass
+# manager/analysis/ledger/helper-catalog/observer units. M1b-1a (second half)
+# appends the P4/P3/P5 candidate passes and the PlanBundle/view builder; it
+# does not move sources into age_engine_gen (M1b-2). Product targets (age-engine)
+# and age_engine_build must not link this library, and age_engine_gen's source
+# list does not contain any M1a/M1b pass source (the M1b-1a shared validator
+# function_validation.cpp is a product/gen source, not a pass source).
 add_library(age_engine_pass STATIC
     src/codegen/action_ir.cpp
     src/codegen/action_extract.cpp
@@ -193,6 +196,10 @@ add_library(age_engine_pass STATIC
     # M1a corrective slice: the only test-only bridge TU allowed to include
     # cfg_emitter.h (calls the single analyze_cfg_flags); pass library only.
     src/codegen/action_lowering_flags.cpp
+    src/codegen/action_lowering_inputs.cpp
+    src/codegen/action_call_resolution.cpp
+    src/codegen/action_plan_binding.cpp
+    src/codegen/action_effect_validation.cpp
     src/codegen/analysis_store.cpp
     src/codegen/module_data_ir.cpp
     src/codegen/barrier_ledger.cpp
@@ -988,6 +995,31 @@ set_target_properties(age_engine_03_m1a_sparse_probe PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# M1b-1a (second half) pure candidate probe: P4 CallResolution / P3
+# PlanBinding / P5 EffectValidation, ActionIrVersion/AbiCall, PlanBundle,
+# B4/B5 domains, pass-input snapshot and B3/B6/B7 machine-visible status.
+# Synthetic fixtures only; no AGE asset, no product link.
+add_executable(age_engine_03_m1b_plan_call_probe
+    tests/m1b_plan_call_probe.cpp
+)
+target_link_libraries(age_engine_03_m1b_plan_call_probe PRIVATE age_engine_pass)
+set_target_properties(age_engine_03_m1b_plan_call_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# M1b-1a (second half) static source/link-boundary guard (new shared validator
+# interface, P4/P3/P5 whitelist/unique manager, product not linked to pass).
+add_executable(age_engine_03_m1b_static_probe
+    tests/m1b_static_probe.cpp
+)
+target_link_libraries(age_engine_03_m1b_static_probe PRIVATE age_engine_pass)
+target_compile_definitions(age_engine_03_m1b_static_probe PRIVATE
+    AGE_ENGINE_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+)
+set_target_properties(age_engine_03_m1b_static_probe PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
 # Module 05 R0 probe: run_on_guest_stack + win64 HostStackSwitch. Runs the
 # tracked hand-written fixture (lift_fn_65535_70001000) as a typed host thunk
 # on the 05 arena stack. Links age_engine_core + the tracked fixture source
@@ -1215,6 +1247,10 @@ add_test(NAME age-engine-03-m1a-static COMMAND $<TARGET_FILE:age_engine_03_m1a_s
 # and NodeId sparsity (unconditional pure tier; synthetic fixtures only).
 add_test(NAME age-engine-03-m1a-flags-lowering COMMAND $<TARGET_FILE:age_engine_03_m1a_flags_lowering_probe>)
 add_test(NAME age-engine-03-m1a-sparse COMMAND $<TARGET_FILE:age_engine_03_m1a_sparse_probe>)
+# Module 03 M1b-1a (second half) candidate probes (unconditional pure tier;
+# synthetic fixtures only, no AGE asset, no product/age_engine_build link).
+add_test(NAME age-engine-03-m1b-plan-call COMMAND $<TARGET_FILE:age_engine_03_m1b_plan_call_probe>)
+add_test(NAME age-engine-03-m1b-static COMMAND $<TARGET_FILE:age_engine_03_m1b_static_probe>)
 add_test(NAME age-engine-v3-cfg-sar COMMAND $<TARGET_FILE:age_engine_v3_cfg_sar_probe>)
 # Module 06 C++ EH + SEH4 06-M1c-1 pure metadata-derived plan data: synthetic
 # hand-built manifests (unconditional pure tier).

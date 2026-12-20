@@ -19,6 +19,8 @@
 #pragma once
 
 #include <span>
+#include <string>
+#include <vector>
 
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/types.h"
@@ -36,6 +38,7 @@ namespace age::engine::codegen {
 
 struct FunctionAnalysis;
 struct GenerationValidationFailure;
+struct FrameAccessFact;
 
 // Call-plan completeness over analysis.facts.call_sites. Duplicate/extra/
 // missing plans and argument provenance are checked in the historical order;
@@ -59,9 +62,46 @@ bool validate_eh_emit_plan(guest_ea function_ea,
                            const eh::EhEmitPlan* plan,
                            Diagnostic* diagnostic);
 
+// Shared frame-access requiredness predicate (also used to enumerate the M1b
+// B4_PlanBoundActions domain; P3 does not reimplement it).
+bool frame_access_requires_plan(const FrameAccessFact& access);
+
+// Per-instruction support-failure classification for the additive M1b enum
+// interface. P6 uses it to map an unsupported node to its owner/target slice
+// without re-deriving the support predicate.
+enum class EmitterSupportFailureKind : u8 {
+    StructuralForm,
+    Lea,
+    Fs0,
+    Test16,
+    FrameRegisterReference,
+    UnclaimedBodyPush,
+    MemoryReadModifyWrite,
+    NonLocalMemoryWrite,
+    AbsoluteOrFrameMemoryRead,
+};
+
+struct EmitterSupportFailure {
+    EmitterSupportFailureKind kind = EmitterSupportFailureKind::StructuralForm;
+    guest_ea insn_ea = 0;
+    std::optional<std::string> mnemonic;
+    // code/form/reason/fn_ea/insn_ea/mnemonic identical to the old first
+    // failure produced by validate_emitter_support.
+    Diagnostic diagnostic;
+};
+
+// M1b additive: enumerate every rejected instruction of analysis.insns, in
+// instruction order, using the single shared support predicate. The first
+// entry equals validate_emitter_support's failure diagnostic; an empty vector
+// means supported. Does not change the old bool/first-failure API below.
+std::vector<EmitterSupportFailure> collect_emitter_support_failures(
+    guest_ea function_ea, const FunctionAnalysis& analysis);
+
 // Generic emitter-support predicate over canonical analysis facts. The current
 // emitter's supported shape is the only accepted shape here; unsupported forms
-// fail closed with the historical form/reason text.
+// fail closed with the historical form/reason text. Still returns the first
+// failure only (old product behavior unchanged); it is the same predicate as
+// collect_emitter_support_failures().
 bool validate_emitter_support(guest_ea function_ea,
                               const FunctionAnalysis& analysis,
                               Diagnostic* diagnostic);

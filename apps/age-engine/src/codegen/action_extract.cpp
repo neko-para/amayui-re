@@ -1409,6 +1409,7 @@ P1ExtractionResult extract_actions_m1a(const FunctionAnalysis& analysis) {
     ctx.call_by_ea = &call_by_ea;
 
     action::ActionProgram program;
+    program.version = action::ActionIrVersion::M1a;
     program.revision = 0;
     program.function_ea = function_ea;
     program.entry = BlockId{static_cast<u32>(analysis.cfg.entry_block)};

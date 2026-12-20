@@ -46,6 +46,27 @@ ObserveFunctionResult observe_function_action(
     result.executions = std::move(run.executions);
     result.diagnostics = std::move(run.diagnostics);
     result.analyses = manager.analyses();
+    // M1b additive machine-visible status: this pipeline has no P2/Composite,
+    // no per-node output-to-text lowering pass and an empty ModuleProgram, so
+    // B3/B6/B7 are NotApplicable/NotEnumerated with an explicit reason. Marking
+    // is idempotent for a ledger shared across roots and never overrides a
+    // barrier that already owns a domain/entry (mark then fails, status stays
+    // whatever the owner recorded).
+    if (ledger != nullptr) {
+        const auto mark = [ledger](BarrierId barrier, const char* reason) {
+            if (ledger->not_applicable_reason(barrier).has_value()) {
+                return;
+            }
+            std::vector<PassDiagnostic> ignored;
+            ledger->mark_barrier_not_applicable(barrier, reason, &ignored);
+        };
+        mark(BarrierId::B3_PrimitiveToComposite,
+             "no P2/Composite pass in the M1a/M1b pipeline");
+        mark(BarrierId::B6_OutputToText,
+             "no per-node output-to-text lowering in this pipeline");
+        mark(BarrierId::B7_ModuleData,
+             "product ModuleProgram is empty");
+    }
     return result;
 }
 

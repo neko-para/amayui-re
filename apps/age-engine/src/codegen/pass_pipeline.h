@@ -22,6 +22,13 @@
 
 namespace age::engine::codegen {
 
+struct FunctionValidationInputs;  // action_lowering_inputs.h
+struct FunctionLoweringBinding;   // action_lowering.h
+
+namespace out {
+struct Function;  // out_model.h (M1b P-5 output slot, pointer only)
+}
+
 enum class RuleOutcome : u8 { Matched, Rejected, Dropped, NoMatch };
 
 struct RuleHit {
@@ -204,6 +211,10 @@ public:
     const PlanView* plans() const;
     const HelperCatalog* helpers() const;
     const PolicySnapshot* policy() const;
+    // M1b additive accessors (each guards its manifest requirement).
+    const FunctionValidationInputs* validation_inputs() const;
+    const FunctionLoweringBinding* lowering_binding() const;
+    const P7TerminalSet* terminal_set() const;
     const AnalysisProvider& analyses() const { return provider_; }
 
 private:
@@ -212,7 +223,11 @@ private:
              const InputVersions& versions, const FunctionAnalysis* machine,
              const action::ActionProgram* action, const ModuleProgram* module,
              const PlanView* plans, const HelperCatalog* helpers,
-             const PolicySnapshot* policy, AnalysisStore* store, UnitId unit);
+             const PolicySnapshot* policy,
+             const FunctionValidationInputs* validation,
+             const FunctionLoweringBinding* binding,
+             const P7TerminalSet* terminal_set, AnalysisStore* store,
+             UnitId unit);
     bool record_undeclared(const char* what) const;
 
     const PassManifest* manifest_ = nullptr;
@@ -224,6 +239,9 @@ private:
     const PlanView* plans_ = nullptr;
     const HelperCatalog* helpers_ = nullptr;
     const PolicySnapshot* policy_ = nullptr;
+    const FunctionValidationInputs* validation_ = nullptr;
+    const FunctionLoweringBinding* binding_ = nullptr;
+    const P7TerminalSet* terminal_set_ = nullptr;
     AnalysisProvider provider_;
 };
 
@@ -232,6 +250,9 @@ struct PassResult {
     bool ok = false;
     bool changed = false;
     std::optional<action::ActionProgram> next_action;
+    // P-5: only a PassKind::Lower pass (unique, last) may set next_output;
+    // changed must stay false and no next_action/data_deltas may be set.
+    std::shared_ptr<out::Function> next_output;
     std::vector<DataDelta> data_deltas;
     std::vector<AnalysisSubmission> published_analyses;
     std::vector<CoverageItem> coverage_items;
@@ -273,6 +294,9 @@ struct PipelineInputs {
     std::shared_ptr<const PolicySnapshot> policy;
     std::shared_ptr<const PlanView> plans;  // may be null/empty
     std::shared_ptr<const P7TerminalSet> terminal_set;  // may be null
+    // M1b additive inputs (P5 validation, P7 binding); may be null when unused.
+    std::shared_ptr<const FunctionValidationInputs> validation;
+    std::shared_ptr<const FunctionLoweringBinding> binding;
     BarrierLedger* ledger = nullptr;        // borrowed; observer shares per run
     Revision initial_revision = 0;
 };
@@ -286,6 +310,8 @@ struct PipelineState {
     std::shared_ptr<const PolicySnapshot> policy;
     std::shared_ptr<const PlanView> plans;
     std::shared_ptr<const P7TerminalSet> terminal_set;
+    std::shared_ptr<const FunctionValidationInputs> validation;
+    std::shared_ptr<const FunctionLoweringBinding> binding;
     Revision revision = 0;
 };
 
@@ -303,6 +329,9 @@ struct PassManagerResult {
     std::vector<PassDiagnostic> diagnostics;
     std::shared_ptr<const action::ActionProgram> action;
     std::shared_ptr<const ModuleProgram> module;
+    // P-5: set only by a successful terminal PassKind::Lower pass; never set on
+    // any failure.
+    std::shared_ptr<const out::Function> output;
 };
 
 // Fixed-order, single-threaded pass manager. Preflights every commit

@@ -53,6 +53,10 @@ using age::engine::codegen::BarrierId;
 using age::engine::codegen::Gpr32;
 using age::engine::codegen::Cond;
 using age::engine::codegen::CallSiteFact;
+using age::engine::codegen::action::AbiCallArg;
+using age::engine::codegen::action::AbiCallArgKind;
+using age::engine::codegen::action::AbiCallPayload;
+using age::engine::codegen::action::ActionIrVersion;
 using age::engine::codegen::action::ActionKind;
 using age::engine::codegen::action::ActionNode;
 using age::engine::codegen::action::ActionProgram;
@@ -172,6 +176,9 @@ bool check_common(const char* label, const FunctionAnalysis& analysis,
     const ActionProgram& program = result.program;
     if (program.function_ea != analysis.function_ea) {
         return fail("program function_ea does not match analysis");
+    }
+    if (program.version != ActionIrVersion::M1a) {
+        return fail("P1 must emit ActionIrVersion::M1a");
     }
     if (program.revision != 0) {
         return fail("P1 must fill revision=0");
@@ -1357,6 +1364,90 @@ void test_terminal_set_abicall_reserved() {
     }
     CHECK(!terminal.accepts(with_helper, unimplemented));
     CHECK(terminal.version == age::engine::codegen::kM1aTerminalSetVersion);
+
+    // M1b frozen terminal set v2 moves AbiCall from reserved into legal (data
+    // only; M1b helper selection/P7 are not implemented in this slice).
+    const age::engine::codegen::P7TerminalSet m1b =
+        age::engine::codegen::make_m1b_terminal_set();
+    CHECK(m1b.version == age::engine::codegen::kM1bTerminalSetVersion);
+    CHECK(m1b.is_legal_action(ActionKind::AbiCall));
+    CHECK(!m1b.is_reserved_action(ActionKind::AbiCall));
+    CHECK(m1b.reserved_actions.empty());
+    CHECK(m1b.accepts(node, catalog));
+    CHECK(m1b.legal_actions.size() == terminal.legal_actions.size() + 1);
+}
+
+void test_m1b_abicall_validation() {
+    const Bytes code = {0x55, 0x8B, 0xEC, 0x89, 0xC8, 0x5D, 0xC3};
+    const guest_ea base = 0x7000A800u;
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(code, base, &analysis)) {
+        return;
+    }
+    const P1ExtractionResult good = extract_actions_m1a(analysis);
+    CHECK(good.ok);
+    if (!good.ok) {
+        return;
+    }
+    ActionProgram program = good.program;
+    program.version = ActionIrVersion::M1b;
+    ActionNode* target = nullptr;
+    for (ActionNode& node : program.nodes) {
+        if (node.kind == ActionKind::Assign) {
+            target = &node;
+            break;
+        }
+    }
+    CHECK(target != nullptr);
+    if (target == nullptr) {
+        return;
+    }
+    target->kind = ActionKind::AbiCall;
+    target->inputs.clear();
+    target->outputs.clear();
+    target->effects = age::engine::codegen::action::EffectSet{};
+    target->effects.is_call = true;
+    target->effects.unknown = true;
+    AbiCallPayload payload;
+    payload.call_ea = target->sources.front().ea;
+    payload.target_ea = 0x7000A900u;
+    payload.host_symbol = "age::engine::generated::lift_fn_1_7000A900";
+    AbiCallArg arg;
+    arg.kind = AbiCallArgKind::Gpr;
+    arg.gpr = Gpr32::Ecx;
+    arg.push_ea = base + 1;
+    payload.args.push_back(arg);
+    target->payload = payload;
+    ActionProgramValidation validation;
+    CHECK(validate_action_program(program, &validation));
+
+    ActionProgram m1a = program;
+    m1a.version = ActionIrVersion::M1a;
+    CHECK(!validate_action_program(m1a, &validation));
+    CHECK(validation.code == "action.abicall_unimplemented");
+
+    ActionProgram bad_target = program;
+    for (ActionNode& node : bad_target.nodes) {
+        if (node.kind == ActionKind::AbiCall) {
+            std::get<AbiCallPayload>(node.payload).target_ea = 0;
+        }
+    }
+    CHECK(!validate_action_program(bad_target, &validation));
+    CHECK(validation.code == "action.abicall_target");
+
+    ActionProgram bad_arg = program;
+    for (ActionNode& node : bad_arg.nodes) {
+        if (node.kind == ActionKind::AbiCall) {
+            std::get<AbiCallPayload>(node.payload).args[0].gpr = Gpr32::Esp;
+        }
+    }
+    CHECK(!validate_action_program(bad_arg, &validation));
+    CHECK(validation.code == "action.abicall_arg");
+
+    ActionProgram bad_version = program;
+    bad_version.version = static_cast<ActionIrVersion>(3);
+    CHECK(!validate_action_program(bad_version, &validation));
+    CHECK(validation.code == "action.version");
 }
 
 void test_failure_atomicity_and_validation() {
@@ -1634,6 +1725,7 @@ int main() {
     test_determinism_and_no_ea_special_case();
     test_m3_extra_forms();
     test_terminal_set_abicall_reserved();
+    test_m1b_abicall_validation();
     test_failure_atomicity_and_validation();
     test_p1_alignment_negatives();
     test_sparse_node_lookup_and_source_uniqueness();

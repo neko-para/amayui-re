@@ -573,6 +573,23 @@ void test_new_production_files() {
                    "only the bridge TU may call analyze_cfg_flags");
         }
         for (const std::string& identifier : forbidden_identifiers) {
+            if (file == "src/codegen/pass_pipeline.h" &&
+                identifier == "out::") {
+                // M1b P-5 additive output slot: only the out::Function pointer
+                // type (forward-declared, no out model/syntax include) is
+                // allowed in the pass-pipeline value types.
+                std::string scrubbed = code;
+                const std::string allowed = "out::Function";
+                for (std::size_t p = scrubbed.find(allowed);
+                     p != std::string::npos;
+                     p = scrubbed.find(allowed, p + allowed.size())) {
+                    scrubbed.replace(p, allowed.size(), "OUTPUT_FN_TYPE");
+                }
+                expect(!contains(scrubbed, identifier), file,
+                       "forbidden identifier " + identifier +
+                           " (only out::Function is allowed)");
+                continue;
+            }
             expect(!contains(code, identifier), file,
                    "forbidden identifier " + identifier);
         }
@@ -737,12 +754,20 @@ void test_product_no_touch_and_fallback_shape() {
         "src/codegen/cfg_emitter.h",        "src/codegen/out_writer.cpp",
         "src/codegen/out_builder.cpp",      "src/codegen/generation_validation.cpp",
         "src/codegen/validator.cpp",        "src/codegen/call_plan_resolver.cpp",
+        // M1b-1a shared validator (product/gen source) must stay free of
+        // M1a/M1b pass headers as well (L-3).
+        "src/codegen/function_validation.h", "src/codegen/function_validation.cpp",
+        "src/codegen/diagnostic_util.h",
     };
     const std::vector<std::string> m1a_headers = {
         "action_ir.h",      "action_extract.h",   "action_analysis.h",
         "analysis_store.h", "pass_pipeline.h",    "barrier_ledger.h",
         "helper_catalog.h", "module_data_ir.h",   "m1a_observer.h",
         "pass_types.h",
+        // M1b pass/action data headers are test-only too.
+        "action_lowering_inputs.h", "action_lowering.h",
+        "action_call_resolution.h", "action_plan_binding.h",
+        "action_effect_validation.h",
     };
     for (const std::string& file : product_files) {
         std::string text;
@@ -851,7 +876,9 @@ void test_cmake_boundaries() {
            "age_engine_pass target exists");
     for (const char* source :
          {"action_ir.cpp", "action_extract.cpp", "action_analysis.cpp",
-          "action_lowering_flags.cpp", "analysis_store.cpp",
+          "action_lowering_flags.cpp", "action_lowering_inputs.cpp",
+          "action_call_resolution.cpp", "action_plan_binding.cpp",
+          "action_effect_validation.cpp", "analysis_store.cpp",
           "module_data_ir.cpp", "barrier_ledger.cpp", "helper_catalog.cpp",
           "pass_pipeline.cpp", "m1a_observer.cpp"}) {
         expect(pass_block.find(source) != std::string::npos, "CMakeLists.txt",
@@ -861,7 +888,9 @@ void test_cmake_boundaries() {
         block_after(cmake, "add_library(age_engine_gen STATIC");
     for (const char* source :
          {"action_ir.cpp", "action_extract.cpp", "action_analysis.cpp",
-          "action_lowering_flags.cpp", "analysis_store.cpp",
+          "action_lowering_flags.cpp", "action_lowering_inputs.cpp",
+          "action_call_resolution.cpp", "action_plan_binding.cpp",
+          "action_effect_validation.cpp", "analysis_store.cpp",
           "module_data_ir.cpp", "barrier_ledger.cpp", "helper_catalog.cpp",
           "pass_pipeline.cpp", "m1a_observer.cpp"}) {
         expect(gen_block.find(source) == std::string::npos, "CMakeLists.txt",
@@ -899,7 +928,8 @@ void test_cmake_boundaries() {
          {"age-engine-03-action-ir", "age-engine-03-pass-data",
           "age-engine-03-pass-ledger", "age-engine-03-fallback-policy",
           "age-engine-03-m1a-static", "age-engine-03-m1a-flags-lowering",
-          "age-engine-03-m1a-sparse"}) {
+          "age-engine-03-m1a-sparse", "age-engine-03-m1b-plan-call",
+          "age-engine-03-m1b-static"}) {
         const std::size_t position =
             cmake.find(std::string("add_test(NAME ") + test_name);
         expect(position != std::string::npos, "CMakeLists.txt",

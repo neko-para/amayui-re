@@ -64,10 +64,15 @@ struct P7TerminalSet {
 };
 
 inline constexpr TerminalSetVersion kM1aTerminalSetVersion{1};
+inline constexpr TerminalSetVersion kM1bTerminalSetVersion{2};
 
 // Initial frozen terminal set: legal_actions = Assign, Load, Store, IntOp,
 // Compare, Branch, Jump, Return, CalleeSavedSave, CalleeSavedRestore;
 // reserved_actions = AbiCall; legal_helpers = MemRd32/MemRd8/MemWr32.
 P7TerminalSet make_m1a_terminal_set();
+
+// M1b frozen terminal set v2 (data only; P6/P7 are M1b-1b): legal_actions =
+// M1a legal actions + AbiCall; reserved_actions empty; same helper set/catalog.
+P7TerminalSet make_m1b_terminal_set();
 
 }  // namespace age::engine::codegen

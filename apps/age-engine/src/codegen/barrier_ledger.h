@@ -178,6 +178,8 @@ struct BarrierSummary {
     BarrierId barrier = BarrierId::None;
     BarrierStatus status = BarrierStatus::NotReached;
     BarrierDomainMode domain_mode = BarrierDomainMode::NotEnumerated;
+    // Set only when the barrier was explicitly marked NotApplicable.
+    std::optional<std::string> not_applicable_reason;
     std::size_t input_items = 0;
     std::size_t transformed = 0;
     std::size_t preserved = 0;
@@ -261,6 +263,22 @@ RootDiagnosticBatch make_frontend_inventory_batch(
 std::vector<ItemId> enumerate_b2_machine_domain(
     const FunctionAnalysis& analysis);
 
+// M1b additive domains (manager-owned enumeration from the pass-input Action):
+//   - B4_CallActions: CallSite/CallArgPush/CallCleanup nodes;
+//   - B4_PlanBoundActions: FrameStructure/AddressOf, plan-bound Opaque reasons,
+//     and nodes whose source EA is a requires-plan frame_access or lea_fact
+//     (never CallSite/CallArgPush/CallCleanup);
+//   - B5_LowerableActions: every node of the pass-input Action.
+// Item keys use barrier + ActionNode + function_ea + node source EA.
+std::vector<ItemId> enumerate_b4_call_action_domain(
+    const action::ActionProgram& program);
+bool b4_plan_bound_action(const action::ActionNode& node,
+                          const FunctionAnalysis& analysis);
+std::vector<ItemId> enumerate_b4_plan_bound_domain(
+    const FunctionAnalysis& analysis, const action::ActionProgram& program);
+std::vector<ItemId> enumerate_b5_lowerable_domain(
+    const action::ActionProgram& program);
+
 class BarrierLedger {
 public:
     // Owner/manager API: declare/merge an input domain. Items must be unique
@@ -284,6 +302,16 @@ public:
                                     UnaccountedReason reason,
                                     std::vector<PassDiagnostic>* diagnostics);
 
+    // M1b additive machine-visible barrier status: mark a barrier with no
+    // domain/entry as NotApplicable (summary: NotApplicable/NotEnumerated,
+    // zero counts, reason). Only barriers never instantiated may be marked;
+    // empty reason or duplicate/conflicting marks fail.
+    bool mark_barrier_not_applicable(
+        BarrierId barrier, const std::string& reason,
+        std::vector<PassDiagnostic>* diagnostics);
+    std::optional<std::string> not_applicable_reason(
+        BarrierId barrier) const;
+
     // M1a-2 root owner API: atomic B1 root-diagnostic domain + KnownGap commit.
     bool commit_root_diagnostic_batch(const RootDiagnosticBatch& batch,
                                       std::vector<PassDiagnostic>* diagnostics);
@@ -296,6 +324,7 @@ public:
 private:
     std::map<BarrierId, std::vector<CoverageLedgerEntry>> entries_;
     std::map<std::pair<BarrierId, InputDomainId>, InputDomain> domains_;
+    std::map<BarrierId, std::string> not_applicable_;
     std::vector<CoverageLedgerEntry> empty_entries_;
 };
 

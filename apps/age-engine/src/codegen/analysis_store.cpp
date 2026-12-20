@@ -35,6 +35,11 @@ bool dependency_shape_valid(const InputDependency& dep) {
             return dep.unit.kind == UnitKind::HelperCatalog;
         case InputKind::Policy:
             return dep.unit.kind == UnitKind::Policy;
+        case InputKind::TerminalSet:
+        case InputKind::ValidationInputs:
+        case InputKind::LoweringBinding:
+            // M1b requirement/accessor kinds are never CacheStamp dependencies.
+            return false;
     }
     return false;
 }

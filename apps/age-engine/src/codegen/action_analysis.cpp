@@ -255,7 +255,8 @@ ActionEffectFacts compute_action_effect_facts(
         const bool control = node.kind == action::ActionKind::Branch ||
                              node.kind == action::ActionKind::Jump ||
                              node.kind == action::ActionKind::Return ||
-                             node.kind == action::ActionKind::CallSite;
+                             node.kind == action::ActionKind::CallSite ||
+                             node.kind == action::ActionKind::AbiCall;
         facts.has_control_effect = control;
         facts.unknown = node.effects.unknown;
         facts.may_throw = node.effects.may_throw;

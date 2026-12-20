@@ -19,11 +19,14 @@
 #include "age/contracts/types.h"
 #include "codegen/action_analysis.h"
 #include "codegen/action_extract.h"
+#include "codegen/action_lowering.h"
+#include "codegen/action_lowering_inputs.h"
 #include "codegen/analysis_store.h"
 #include "codegen/barrier_ledger.h"
 #include "codegen/helper_catalog.h"
 #include "codegen/m1a_observer.h"
 #include "codegen/module_data_ir.h"
+#include "codegen/out_model.h"
 #include "codegen/pass_pipeline.h"
 #include "codegen/pass_types.h"
 #include "codegen/validator.h"
@@ -40,6 +43,7 @@ using age::engine::codegen::kFlagOf;
 using age::engine::codegen::kFlagSf;
 using age::engine::codegen::kFlagZf;
 using age::engine::codegen::CacheStamp;
+using age::engine::codegen::CallEmitPlan;
 using age::engine::codegen::ActionAvailabilityFacts;
 using age::engine::codegen::ActionEffectFacts;
 using age::engine::codegen::ActionFlagsLiveness;
@@ -60,6 +64,8 @@ using age::engine::codegen::DataUpdateKind;
 using age::engine::codegen::DependencyKey;
 using age::engine::codegen::FlagsMask;
 using age::engine::codegen::FunctionAnalysis;
+using age::engine::codegen::FunctionLoweringBinding;
+using age::engine::codegen::FunctionValidationInputs;
 using age::engine::codegen::HelperCatalog;
 using age::engine::codegen::InputDependency;
 using age::engine::codegen::InputKind;
@@ -79,7 +85,9 @@ using age::engine::codegen::PassResult;
 using age::engine::codegen::PassView;
 using age::engine::codegen::PlanIdentity;
 using age::engine::codegen::PlanKind;
+using age::engine::codegen::PlanBundle;
 using age::engine::codegen::PlanView;
+using age::engine::codegen::RequirementRef;
 using age::engine::codegen::PolicyId;
 using age::engine::codegen::PolicySnapshot;
 using age::engine::codegen::PipelineInputs;
@@ -1869,6 +1877,242 @@ void test_plan_catalog_policy_invalidation() {
     }
 }
 
+void test_m1b_inputs_and_output_slot() {
+    // PlanBundle -> PlanView identities + shared immutable bundle.
+    const guest_ea fn = 0x70020000u;
+    auto bundle = std::make_shared<PlanBundle>();
+    bundle->call_plans_revision = 3;
+    bundle->frame_plan_revision = 4;
+    bundle->eh_plan_revision = 5;
+    CallEmitPlan plan;
+    plan.call_ea = fn + 1;
+    bundle->call_plans.push_back(plan);
+    age::engine::threads::FramePlan frame;
+    frame.function_ea = fn;
+    bundle->frame_plan = frame;
+    age::engine::eh::EhEmitPlan eh;
+    eh.function_entry_ea = fn;
+    bundle->eh_emit_plan = eh;
+    const PlanView view = age::engine::codegen::make_plan_view(fn, bundle);
+    CHECK(view.bundle == bundle);
+    CHECK(view.revision == bundle->revision);
+    CHECK(view.identities.size() == 3);
+    bool saw_call = false;
+    bool saw_frame = false;
+    bool saw_eh = false;
+    for (const PlanIdentity& identity : view.identities) {
+        if (identity.kind == PlanKind::CallPlan) {
+            saw_call = identity.id == fn && identity.revision == 3;
+        } else if (identity.kind == PlanKind::FramePlan) {
+            saw_frame = identity.id == fn && identity.revision == 4;
+        } else if (identity.kind == PlanKind::EhEmitPlan) {
+            saw_eh = identity.id == fn && identity.revision == 5;
+        }
+    }
+    CHECK(saw_call && saw_frame && saw_eh);
+    for (std::size_t i = 1; i < view.identities.size(); ++i) {
+        CHECK(view.identities[i - 1] <= view.identities[i]);
+    }
+    const PlanView empty_view =
+        age::engine::codegen::make_plan_view(fn, nullptr);
+    CHECK(empty_view.bundle == nullptr);
+    CHECK(empty_view.identities.empty());
+
+    // FunctionLoweringBinding data (H2 abi_ret_imm_bytes), no P7 consumer yet.
+    FunctionLoweringBinding binding;
+    binding.symbol = "age::engine::generated::lift_fn_1_70020000";
+    binding.function_name = "lift_fn_1_70020000";
+    binding.local_registers = {0, 1, 2};
+    binding.saved_slot_registers = {3};
+    binding.abi_ret_imm_bytes = 8;
+    CHECK(binding.abi_ret_imm_bytes == 8);
+    CHECK(binding.local_registers.size() == 3);
+
+    // Declared PassView accessors expose validation/binding/terminal/plan.
+    {
+        PipelineInputs inputs;
+        inputs.validation =
+            std::make_shared<const FunctionValidationInputs>(
+                FunctionValidationInputs{});
+        inputs.binding =
+            std::make_shared<const FunctionLoweringBinding>(binding);
+        inputs.terminal_set =
+            std::make_shared<const age::engine::codegen::P7TerminalSet>(
+                age::engine::codegen::make_m1b_terminal_set());
+        inputs.plans =
+            std::make_shared<const PlanView>(PlanView{});
+        PassManifest manifest = manifest_of("T.M1bAccessors");
+        manifest.kind = age::engine::codegen::PassKind::Analysis;
+        manifest.barrier = BarrierId::None;
+        manifest.coverage.barrier = BarrierId::None;
+        RequirementRef validation_requirement;
+        validation_requirement.kind = InputKind::ValidationInputs;
+        RequirementRef binding_requirement;
+        binding_requirement.kind = InputKind::LoweringBinding;
+        RequirementRef terminal_requirement;
+        terminal_requirement.kind = InputKind::TerminalSet;
+        RequirementRef plan_requirement;
+        plan_requirement.kind = InputKind::Plan;
+        manifest.requirements = {validation_requirement, binding_requirement,
+                                 terminal_requirement, plan_requirement};
+        PassManager manager(std::move(inputs));
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [](const PassView& v) {
+                PassResult result;
+                result.ok = v.validation_inputs() != nullptr &&
+                            v.lowering_binding() != nullptr &&
+                            v.terminal_set() != nullptr &&
+                            v.plans() != nullptr;
+                return result;
+            }));
+        const PassManagerResult run = manager.run();
+        CHECK(run.ok);
+    }
+    // Undeclared read of an additive accessor is an audit violation.
+    {
+        PassManifest manifest = manifest_of("T.M1bUndeclared");
+        manifest.kind = age::engine::codegen::PassKind::Analysis;
+        manifest.barrier = BarrierId::None;
+        manifest.coverage.barrier = BarrierId::None;
+        PassManager manager(PipelineInputs{});
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [](const PassView& v) {
+                (void)v.validation_inputs();
+                PassResult result;
+                result.ok = true;
+                return result;
+            }));
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(has_diag(run.diagnostics, "read.undeclared_ir"));
+    }
+
+    // P-5 output slot: a successful terminal Lower pass sets output and keeps
+    // revision; failure never sets output.
+    auto lower_manifest = [](const char* id) {
+        PassManifest manifest = manifest_of(id);
+        manifest.kind = age::engine::codegen::PassKind::Lower;
+        manifest.barrier = BarrierId::None;
+        manifest.coverage.barrier = BarrierId::None;
+        return manifest;
+    };
+    {
+        PassManager manager(PipelineInputs{});
+        manager.add_pass(std::make_unique<LambdaPass>(
+            lower_manifest("T.LowerOk"), [](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.changed = false;
+                result.next_output =
+                    std::make_shared<age::engine::codegen::out::Function>();
+                return result;
+            }));
+        const PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(run.output != nullptr);
+        CHECK(run.action == nullptr);
+        CHECK(run.revision == 0);
+    }
+    {
+        PassManager manager(PipelineInputs{});
+        manager.add_pass(std::make_unique<LambdaPass>(
+            lower_manifest("T.LowerFail"), [](const PassView&) {
+                PassResult result;
+                result.ok = false;
+                result.next_output =
+                    std::make_shared<age::engine::codegen::out::Function>();
+                return result;
+            }));
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(run.output == nullptr);
+    }
+    {
+        PassManager manager(PipelineInputs{});
+        manager.add_pass(std::make_unique<LambdaPass>(
+            lower_manifest("T.LowerMissing"), [](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                return result;
+            }));
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(has_diag(run.diagnostics, "pm.output_missing"));
+    }
+    {
+        PassManager manager(PipelineInputs{});
+        manager.add_pass(std::make_unique<LambdaPass>(
+            lower_manifest("T.LowerAction"), [](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.changed = true;
+                result.next_action =
+                    age::engine::codegen::action::ActionProgram{};
+                return result;
+            }));
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(has_diag(run.diagnostics, "pm.lower_with_action"));
+    }
+    {
+        PassManifest manifest = manifest_of("T.OutputNotLower");
+        manifest.barrier = BarrierId::None;
+        manifest.coverage.barrier = BarrierId::None;
+        PassManager manager(PipelineInputs{});
+        manager.add_pass(std::make_unique<LambdaPass>(
+            manifest, [](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.next_output =
+                    std::make_shared<age::engine::codegen::out::Function>();
+                return result;
+            }));
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(has_diag(run.diagnostics, "pm.output_not_lower"));
+    }
+    // Lower must be unique and last (pipeline validation).
+    {
+        PassManager manager(PipelineInputs{});
+        manager.add_pass(std::make_unique<LambdaPass>(
+            lower_manifest("T.LowerFirst"), [](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                result.next_output =
+                    std::make_shared<age::engine::codegen::out::Function>();
+                return result;
+            }));
+        PassManifest after = manifest_of("T.AfterLower");
+        after.barrier = BarrierId::None;
+        after.coverage.barrier = BarrierId::None;
+        manager.add_pass(std::make_unique<LambdaPass>(
+            after, [](const PassView&) {
+                PassResult result;
+                result.ok = true;
+                return result;
+            }));
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(has_diag(run.diagnostics, "pipeline.lower_not_last"));
+    }
+    {
+        PassManager manager(PipelineInputs{});
+        for (const char* id : {"T.LowerA", "T.LowerB"}) {
+            manager.add_pass(std::make_unique<LambdaPass>(
+                lower_manifest(id), [](const PassView&) {
+                    PassResult result;
+                    result.ok = true;
+                    result.next_output = std::make_shared<
+                        age::engine::codegen::out::Function>();
+                    return result;
+                }));
+        }
+        const PassManagerResult run = manager.run();
+        CHECK(!run.ok);
+        CHECK(has_diag(run.diagnostics, "pipeline.lower_multiple"));
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1880,6 +2124,7 @@ int main() {
     test_provider_stamps();
     test_module_data_seam();
     test_plan_catalog_policy_invalidation();
+    test_m1b_inputs_and_output_slot();
     if (g_failures != 0) {
         std::fprintf(stderr, "pass_data_probe: %d/%d checks failed\n",
                      g_failures, g_checks);

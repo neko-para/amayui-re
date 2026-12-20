@@ -47,27 +47,6 @@ bool same_arg(const CallArgSource& plan_arg, const CallArgFact& site_arg) {
     return false;
 }
 
-bool frame_access_requires_plan(const FrameAccessFact& access) {
-    if (access.fail_closed || access.dynamic_address || access.has_index ||
-        access.has_envelope) {
-        return true;
-    }
-    if (access.resolution != FrameAccessResolution::Fixed) {
-        return true;
-    }
-    switch (access.kind) {
-        case FrameAccessKind::AddressFormed:
-        case FrameAccessKind::EspCapture:
-        case FrameAccessKind::EspRelative:
-            return true;
-        case FrameAccessKind::Read:
-        case FrameAccessKind::Write:
-        case FrameAccessKind::ReadModifyWrite:
-            return false;
-    }
-    return true;
-}
-
 bool frame_plan_required(const FunctionAnalysis& analysis,
                          guest_ea* first_site) {
     const FunctionFacts& facts = analysis.facts;
@@ -184,6 +163,27 @@ bool analysis_has_insn(const FunctionAnalysis& analysis, guest_ea ea) {
 
 }  // namespace
 
+bool frame_access_requires_plan(const FrameAccessFact& access) {
+    if (access.fail_closed || access.dynamic_address || access.has_index ||
+        access.has_envelope) {
+        return true;
+    }
+    if (access.resolution != FrameAccessResolution::Fixed) {
+        return true;
+    }
+    switch (access.kind) {
+        case FrameAccessKind::AddressFormed:
+        case FrameAccessKind::EspCapture:
+        case FrameAccessKind::EspRelative:
+            return true;
+        case FrameAccessKind::Read:
+        case FrameAccessKind::Write:
+        case FrameAccessKind::ReadModifyWrite:
+            return false;
+    }
+    return true;
+}
+
 // Generic emitter-support predicate over canonical analysis facts. These are
 // the forms the current CfgEmitter cannot lower correctly even when a
 // FramePlan/EhEmitPlan is supplied: silently dropped body pushes, 16-bit test
@@ -192,61 +192,82 @@ bool analysis_has_insn(const FunctionAnalysis& analysis, guest_ea ea) {
 // supported 32-bit general store) and absolute or indexed frame reads. Fail
 // closed instead of letting the emitter skip a form or reference an undeclared
 // host local.
-bool validate_emitter_support(guest_ea function_ea,
-                              const FunctionAnalysis& analysis,
-                              Diagnostic* diagnostic) {
+//
+// collect_emitter_support_failures performs exactly the same per-instruction
+// checks/order/reason text as the old validate_emitter_support loop, one
+// failure per rejected instruction (the single predicate stays here).
+std::vector<EmitterSupportFailure> collect_emitter_support_failures(
+    guest_ea function_ea, const FunctionAnalysis& analysis) {
+    std::vector<EmitterSupportFailure> failures;
     std::vector<guest_ea> consumed_push_eas;
     for (const CallSiteFact& site : analysis.facts.call_sites) {
         for (const CallArgFact& arg : site.args) {
             consumed_push_eas.push_back(arg.source_ea);
         }
     }
-    auto reject = [&](const ValidatedInsn& validated, const char* form,
+    auto reject = [&](const ValidatedInsn& validated,
+                      EmitterSupportFailureKind kind, const char* form,
                       std::string reason) {
         std::optional<std::string> mnemonic;
         if (!validated.insn.mnemonic.empty()) {
             mnemonic = validated.insn.mnemonic;
         }
-        return fail(diagnostic,
-                    make_diag(kFormUnsupported, form, std::move(reason),
-                              function_ea, validated.insn.ea,
-                              std::move(mnemonic)));
+        EmitterSupportFailure failure;
+        failure.kind = kind;
+        failure.insn_ea = validated.insn.ea;
+        failure.mnemonic = mnemonic;
+        failure.diagnostic =
+            make_diag(kFormUnsupported, form, std::move(reason), function_ea,
+                      validated.insn.ea, mnemonic);
+        failures.push_back(std::move(failure));
     };
     for (const ValidatedInsn& validated : analysis.insns) {
         const InsnEffects& eff = validated;
         if (eff.role == InsnRole::Structural &&
             eff.structure == StructuralKind::None) {
-            return reject(validated, "function_structure",
-                          "structural instruction form is not emitted by the "
-                          "current emitter");
+            reject(validated, EmitterSupportFailureKind::StructuralForm,
+                   "function_structure",
+                   "structural instruction form is not emitted by the "
+                   "current emitter");
+            continue;
         }
         if (eff.is_lea) {
-            return reject(validated, "function_emit",
-                          "LEA is not emitted by the current emitter");
+            reject(validated, EmitterSupportFailureKind::Lea, "function_emit",
+                   "LEA is not emitted by the current emitter");
+            continue;
         }
         if (eff.is_fs0) {
-            return reject(validated, "function_emit",
-                          "fs:[0] is not emitted by the current emitter");
+            reject(validated, EmitterSupportFailureKind::Fs0, "function_emit",
+                   "fs:[0] is not emitted by the current emitter");
+            continue;
         }
         if (eff.is_16bit_test) {
-            return reject(validated, "function_emit",
-                          "16-bit test is outside the current emitter's "
-                          "32-bit flag model");
+            reject(validated, EmitterSupportFailureKind::Test16,
+                   "function_emit",
+                   "16-bit test is outside the current emitter's "
+                   "32-bit flag model");
+            continue;
         }
         if (eff.is_xor_ebp) {
-            return reject(validated, "function_emit",
-                          "xor r32,ebp references guest EBP, which has no "
-                          "declared host local");
+            reject(validated, EmitterSupportFailureKind::FrameRegisterReference,
+                   "function_emit",
+                   "xor r32,ebp references guest EBP, which has no "
+                   "declared host local");
+            continue;
         }
         if (eff.is_mov_reg_esp) {
-            return reject(validated, "function_emit",
-                          "mov r32,esp references guest ESP, which has no "
-                          "declared host local");
+            reject(validated, EmitterSupportFailureKind::FrameRegisterReference,
+                   "function_emit",
+                   "mov r32,esp references guest ESP, which has no "
+                   "declared host local");
+            continue;
         }
         if (eff.is_mov_mem_ebp_esp) {
-            return reject(validated, "function_emit",
-                          "mov [mem],esp references guest ESP, which has no "
-                          "declared host local");
+            reject(validated, EmitterSupportFailureKind::FrameRegisterReference,
+                   "function_emit",
+                   "mov [mem],esp references guest ESP, which has no "
+                   "declared host local");
+            continue;
         }
         if (eff.is_push && eff.structure == StructuralKind::PushCallArg) {
             bool consumed = false;
@@ -257,17 +278,22 @@ bool validate_emitter_support(guest_ea function_ea,
                 }
             }
             if (!consumed) {
-                return reject(validated, "function_structure",
-                              "body push is not part of an adjacent direct-call "
-                              "argument cluster and would be silently dropped");
+                reject(validated, EmitterSupportFailureKind::UnclaimedBodyPush,
+                       "function_structure",
+                       "body push is not part of an adjacent direct-call "
+                       "argument cluster and would be silently dropped");
+                continue;
             }
         }
         if (eff.mem.has_value()) {
             const ValidatedMemAccess& mem = *eff.mem;
             if (mem.read && mem.write) {
-                return reject(validated, "function_emit",
-                              "read-modify-write memory is not emitted by the "
-                              "current emitter");
+                reject(validated,
+                       EmitterSupportFailureKind::MemoryReadModifyWrite,
+                       "function_emit",
+                       "read-modify-write memory is not emitted by the "
+                       "current emitter");
+                continue;
             }
             if (mem.write &&
                 mem.kind != ValidatedMemKind::StackLocal) {
@@ -285,22 +311,39 @@ bool validate_emitter_support(guest_ea function_ea,
                     v2_memory_write_source_operand(
                         validated.insn.operands[1]);
                 if (!supported_general_write) {
-                    return reject(validated, "function_emit",
-                                  "non-local memory write is not emitted by "
-                                  "the current emitter");
+                    reject(validated,
+                           EmitterSupportFailureKind::NonLocalMemoryWrite,
+                           "function_emit",
+                           "non-local memory write is not emitted by "
+                           "the current emitter");
+                    continue;
                 }
             }
             if (!mem.write &&
                 (mem.kind == ValidatedMemKind::Absolute ||
                  mem.kind == ValidatedMemKind::FrameIndexed ||
                  mem.kind == ValidatedMemKind::FrameOther)) {
-                return reject(validated, "function_emit",
-                              "absolute/frame-indexed/frame-other memory read "
-                              "is not emitted by the current emitter");
+                reject(validated,
+                       EmitterSupportFailureKind::AbsoluteOrFrameMemoryRead,
+                       "function_emit",
+                       "absolute/frame-indexed/frame-other memory read "
+                       "is not emitted by the current emitter");
+                continue;
             }
         }
     }
-    return true;
+    return failures;
+}
+
+bool validate_emitter_support(guest_ea function_ea,
+                              const FunctionAnalysis& analysis,
+                              Diagnostic* diagnostic) {
+    const std::vector<EmitterSupportFailure> failures =
+        collect_emitter_support_failures(function_ea, analysis);
+    if (failures.empty()) {
+        return true;
+    }
+    return fail(diagnostic, failures.front().diagnostic);
 }
 
 // Call-plan completeness over analysis.facts.call_sites (the only canonical
