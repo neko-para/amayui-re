@@ -1190,6 +1190,44 @@ void test_mul_setcc_stosd_projection() {
     }
 }
 
+// Restricted frameless facts project unchanged: saved_restored, call_sites,
+// entry_live_in, stack_base_model/frame_unknown are carried verbatim (no new
+// projection fields are needed).
+void test_frameless_save_projection() {
+    constexpr guest_ea kEa = 0x70006000u;
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    CHECK(age::engine::codegen::analyze_function(
+        code_of({0x56, 0x57,                    // push esi; push edi
+                 0x8B, 0xF9,                    // mov edi,ecx
+                 0x8D, 0x77, 0x10,             // lea esi,[edi+10h]
+                 0x56, 0x6A, 0x04,             // push esi; push 4
+                 0xE8, 0x00, 0x00, 0x00, 0x00, // call next (opaque direct)
+                 0x83, 0xC4, 0x08,             // add esp,8
+                 0x5F, 0x5E,                   // pop edi; pop esi
+                 0xC3}),                       // ret
+        kEa, &analysis, &diagnostic));
+    const FunctionFacts& facts = analysis.facts;
+    CHECK(facts.stack_base_model == StackBaseModel::NoStackAccess);
+    CHECK(!facts.frame_unknown);
+    CHECK(facts.entry_live_in == RegSet::of(Reg::ECX));
+    CHECK(facts.saved_restored.size() == 2);
+    CHECK(facts.call_sites.size() == 1);
+    const AbiFacts projected = abi_facts_from_analysis(analysis);
+    CHECK(projected.stack_base_model == facts.stack_base_model);
+    CHECK(projected.frame_unknown == facts.frame_unknown);
+    CHECK(projected.entry_live_in == facts.entry_live_in);
+    CHECK(projected.saved_restored == facts.saved_restored);
+    CHECK(same_call_sites(projected.call_sites, facts.call_sites));
+    CHECK(projected.call_sites.size() == 1);
+    if (projected.call_sites.size() == 1) {
+        CHECK(projected.call_sites[0].args.size() == 2);
+        CHECK(projected.call_sites[0].has_cleanup);
+        CHECK(projected.call_sites[0].cleanup_bytes == 8u);
+    }
+    CHECK(!projected.eh_region.has_eh_frame_prologue);
+}
+
 int main() {
     test_projection_field_by_field();
     test_shared_analyzer_canonical_facts();
@@ -1202,6 +1240,7 @@ int main() {
     test_frame_access_bridge();
     test_noreturn_body_save_projection();
     test_mul_setcc_stosd_projection();
+    test_frameless_save_projection();
 
     if (g_failures != 0) {
         std::fprintf(stderr,

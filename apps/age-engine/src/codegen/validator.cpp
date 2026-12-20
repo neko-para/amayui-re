@@ -1716,12 +1716,21 @@ ClassifyResult classify_union_callback(const DecodedInsn& insn,
 }
 
 // ---------------------------------------------------------------------------
-// R2 S2a structure pass (standard EBP, EH and F2a frameless no-stack leaf) and
-// one dataflow.
+// R2 S2a structure pass (standard EBP, EH, F2a frameless no-stack leaf and the
+// restricted frameless frame) and one dataflow.
 // ---------------------------------------------------------------------------
 
 enum class UnifiedPushRole : u8 { None, Registration, Save, Temp, Body };
-enum class UnifiedFrameKind : u8 { StandardEbp, EhFrame, FramelessNoStack };
+enum class UnifiedFrameKind : u8 {
+    StandardEbp,
+    EhFrame,
+    FramelessNoStack,
+    // Restricted frameless frame: no EBP frame, but callee-saved entry/body
+    // saves, call setup/cleanup, general LEA and general 8/32-bit memory reads
+    // are accepted. Still no EBP/ESP value or memory use, sub esp, fs:[0],
+    // leave or prologue/epilogue frame operations.
+    Frameless,
+};
 
 struct UnifiedPrologueSaved {
     Gpr32 reg = Gpr32::Ebx;
@@ -1730,8 +1739,9 @@ struct UnifiedPrologueSaved {
 
 struct FunctionStructure {
     UnifiedFrameKind frame_kind = UnifiedFrameKind::StandardEbp;
-    // F2a sentinel: false for the frameless no-stack leaf, so instruction 0 is
-    // never treated as a prologue prefix/seed. Standard EBP and EH set true.
+    // F2a sentinel: false for the frameless no-stack leaf and the restricted
+    // frameless frame, so instruction 0 is never treated as a prologue
+    // prefix/seed. Standard EBP and EH set true.
     bool has_prologue = true;
     std::size_t prologue_last_index = 1;
     // Index of the entry `push ebp` (0 normally, 1 after the function-entry
@@ -1926,6 +1936,228 @@ bool unified_has_later_pop(const Cfg* cfg, std::size_t after_index,
         }
     }
     return false;
+}
+
+// Strict F2a frameless no-stack leaf closed table. This is the original leaf
+// grammar: no push/pop/call/sub/add esp/EBP-ESP value use/fs:[0]/LEA, no
+// EBP/ESP base or index, and only a 32-bit no-index general memory read or
+// write (not RMW). Returns true only when every instruction passes.
+bool unified_scan_no_stack_leaf(const Cfg& cfg) {
+    for (std::size_t index = 0; index < cfg.insns.size(); ++index) {
+        const InsnEffects& eff = *cfg.insns[index].effects;
+        if (eff.is_push || eff.is_pop || eff.is_call || eff.is_lea ||
+            eff.is_fs0 || eff.is_sub_esp_imm || eff.is_add_esp_imm) {
+            return false;
+        }
+        if (eff.is_mov_ebp_esp || eff.is_mov_esp_ebp || eff.is_mov_reg_esp ||
+            eff.is_mov_mem_ebp_esp || eff.is_xor_ebp) {
+            return false;
+        }
+        for (const ValidatedRegEffect& reg : eff.regs) {
+            if ((reg.gpr == Gpr32::Ebp || reg.gpr == Gpr32::Esp) &&
+                (reg.read || reg.write)) {
+                return false;
+            }
+        }
+        if (eff.mem.has_value()) {
+            const ValidatedMemAccess& mem = *eff.mem;
+            if ((mem.has_base &&
+                 (mem.base == Gpr32::Ebp || mem.base == Gpr32::Esp)) ||
+                (mem.has_index &&
+                 (mem.index == Gpr32::Ebp || mem.index == Gpr32::Esp))) {
+                return false;
+            }
+            const bool frame_or_absolute =
+                mem.kind == ValidatedMemKind::StackLocal ||
+                mem.kind == ValidatedMemKind::StackArg ||
+                mem.kind == ValidatedMemKind::FrameIndexed ||
+                mem.kind == ValidatedMemKind::FrameOther ||
+                mem.kind == ValidatedMemKind::Absolute;
+            if (frame_or_absolute ||
+                mem.kind != ValidatedMemKind::General || !mem.has_base ||
+                mem.has_index || mem.width_bits != 32 ||
+                (mem.read && mem.write)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Restricted frameless grammar (no EBP frame). It first records the contiguous
+// entry callee-saved save prefix as Save pushes so the later call-cluster
+// save/arg ambiguity check sees those registers as already saved (for example
+// `push esi; push edi; ...; lea esi,[edi+disp]; push esi` keeps the second
+// `push esi` as a call argument). Every instruction must fit the allow list;
+// call-adjacent add esp cleanup and unclaimed body pushes are verified later
+// in the structure pass after call clusters/body-save reclassification.
+bool unified_scan_frameless(Cfg* cfg, FunctionStructure* structure,
+                            std::size_t* fail_index,
+                            std::string* fail_reason) {
+    auto fail = [&](std::size_t index, std::string reason) {
+        if (fail_index != nullptr) {
+            *fail_index = index;
+        }
+        if (fail_reason != nullptr) {
+            *fail_reason = std::move(reason);
+        }
+        return false;
+    };
+    // Entry save pre-recognition: only the contiguous leading callee-saved
+    // register pushes at the function start are entry saves. Arbitrary later
+    // callee-saved pushes are never pre-registered as entry saves.
+    std::array<bool, 8> entry_saved{};
+    for (std::size_t index = 0; index < cfg->insns.size(); ++index) {
+        const InsnEffects& eff = *cfg->insns[index].effects;
+        if (!(eff.is_push && eff.push_reg && !eff.push_ebp &&
+              union_is_callee_saved(static_cast<u8>(eff.push_reg_index)))) {
+            break;
+        }
+        const u8 reg = static_cast<u8>(eff.push_reg_index);
+        if (entry_saved[reg]) {
+            return fail(index, "callee-saved register is saved twice");
+        }
+        entry_saved[reg] = true;
+        structure->push_roles[index] = UnifiedPushRole::Save;
+        structure->saved.push_back(
+            UnifiedPrologueSaved{eff.push_reg_index,
+                                 cfg->insns[index].insn.ea});
+    }
+    for (std::size_t index = 0; index < cfg->insns.size(); ++index) {
+        const InsnEffects& eff = *cfg->insns[index].effects;
+        auto reject = [&](std::string reason) {
+            return fail(index, std::move(reason));
+        };
+        if (eff.is_push) {
+            if (eff.push_ebp) {
+                return reject(
+                    "push ebp is not part of a frameless function");
+            }
+            if (eff.mem.has_value()) {
+                const ValidatedMemAccess& mem = *eff.mem;
+                if ((mem.has_base &&
+                     (mem.base == Gpr32::Ebp || mem.base == Gpr32::Esp)) ||
+                    (mem.has_index &&
+                     (mem.index == Gpr32::Ebp ||
+                      mem.index == Gpr32::Esp)) ||
+                    mem.kind != ValidatedMemKind::General) {
+                    return reject(
+                        "EBP/ESP/frame memory push is not part of a "
+                        "frameless function");
+                }
+            }
+        } else if (eff.is_pop) {
+            if (!union_is_callee_saved(
+                    static_cast<u8>(eff.pop_reg_index))) {
+                return reject(
+                    "pop of a non-callee-saved register is not part of a "
+                    "frameless function");
+            }
+        } else if (eff.is_call) {
+            if (eff.call_kind == CallTargetKind::Register &&
+                (eff.call_target_reg == Gpr32::Ebp ||
+                 eff.call_target_reg == Gpr32::Esp)) {
+                return reject(
+                    "call target register is EBP/ESP in a frameless "
+                    "function");
+            }
+            if (eff.call_target_mem.has_value()) {
+                const ValidatedMemAccess& mem = *eff.call_target_mem;
+                const bool stack_or_frame =
+                    mem.kind == ValidatedMemKind::StackLocal ||
+                    mem.kind == ValidatedMemKind::StackArg ||
+                    mem.kind == ValidatedMemKind::FrameIndexed ||
+                    mem.kind == ValidatedMemKind::FrameOther;
+                if (stack_or_frame ||
+                    (mem.has_base &&
+                     (mem.base == Gpr32::Ebp ||
+                      mem.base == Gpr32::Esp)) ||
+                    (mem.has_index &&
+                     (mem.index == Gpr32::Ebp ||
+                      mem.index == Gpr32::Esp))) {
+                    return reject(
+                        "call target cannot use EBP/ESP/Stack/Frame "
+                        "addressing in a frameless function");
+                }
+            }
+        } else if (eff.is_lea) {
+            if (!eff.mem.has_value()) {
+                return reject("LEA has no memory operand in a frameless "
+                              "function");
+            }
+            const ValidatedMemAccess& mem = *eff.mem;
+            if (mem.kind != ValidatedMemKind::General ||
+                (mem.has_base &&
+                 (mem.base == Gpr32::Ebp || mem.base == Gpr32::Esp)) ||
+                (mem.has_index &&
+                 (mem.index == Gpr32::Ebp ||
+                  mem.index == Gpr32::Esp))) {
+                return reject(
+                    "LEA cannot use Absolute/EBP/ESP addressing in a "
+                    "frameless function");
+            }
+        } else if (eff.is_lea_esp_noop) {
+            return reject(
+                "ESP is not part of a frameless function");
+        } else if (eff.structure == StructuralKind::Leave) {
+            return reject("leave is not part of a frameless function");
+        } else if (eff.is_fs0) {
+            return reject("fs:[0] is not part of a frameless function");
+        } else if (eff.is_sub_esp_imm) {
+            return reject("sub esp is not part of a frameless function");
+        } else if (eff.is_mov_ebp_esp || eff.is_mov_esp_ebp ||
+                   eff.is_mov_reg_esp || eff.is_mov_mem_ebp_esp ||
+                   eff.is_xor_ebp) {
+            return reject(
+                "an EBP/ESP frame or value form is not part of a frameless "
+                "function");
+        }
+        // add esp,imm is deferred: only a cleanup claimed by the immediately
+        // preceding call is accepted (checked after call clusters).
+        for (const ValidatedRegEffect& reg : eff.regs) {
+            if ((reg.gpr == Gpr32::Ebp || reg.gpr == Gpr32::Esp) &&
+                (reg.read || reg.write)) {
+                return reject(
+                    "a read/write of EBP or ESP is not part of a frameless "
+                    "function");
+            }
+        }
+        if (eff.mem.has_value() && !eff.is_lea && !eff.is_call) {
+            const ValidatedMemAccess& mem = *eff.mem;
+            if ((mem.has_base &&
+                 (mem.base == Gpr32::Ebp || mem.base == Gpr32::Esp)) ||
+                (mem.has_index &&
+                 (mem.index == Gpr32::Ebp ||
+                  mem.index == Gpr32::Esp))) {
+                return reject(
+                    "EBP/ESP-based memory is not part of a frameless "
+                    "function");
+            }
+            const bool frame_or_absolute =
+                mem.kind == ValidatedMemKind::StackLocal ||
+                mem.kind == ValidatedMemKind::StackArg ||
+                mem.kind == ValidatedMemKind::FrameIndexed ||
+                mem.kind == ValidatedMemKind::FrameOther ||
+                mem.kind == ValidatedMemKind::Absolute;
+            if (frame_or_absolute ||
+                mem.kind != ValidatedMemKind::General || !mem.has_base) {
+                return reject(
+                    "memory is not a general non-frame access in a "
+                    "frameless function");
+            }
+            if (mem.read && mem.write) {
+                return reject(
+                    "read-modify-write memory is not part of a frameless "
+                    "function");
+            }
+            if (mem.write && (mem.width_bits != 32 || mem.has_index)) {
+                return reject(
+                    "frameless memory writes are limited to 32-bit no-index "
+                    "stores");
+            }
+        }
+    }
+    return true;
 }
 
 bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
@@ -2229,89 +2461,29 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
             break;
         }
     } else {
-        // F2a frameless no-stack leaf. The closed table is explicit: no
-        // push/pop/call/sub/add esp/EBP-ESP value use/fs:[0]/LEA, no
-        // EBP/ESP base or index, and only a 32-bit no-index general memory
-        // read or write (not RMW). Anything else fails the function-level
-        // frame_prologue form (ESP-relative memory already failed earlier at
-        // classification with gen.esp_unsupported). Instruction 0 is ordinary
-        // body code: has_prologue=false, no prologue seed, no prologue CFG
-        // entry rule.
-        structure.frame_kind = UnifiedFrameKind::FramelessNoStack;
-        structure.has_prologue = false;
-        last = 0;
-        for (std::size_t index = 0; index < cfg->insns.size(); ++index) {
-            const InsnEffects& eff = *cfg->insns[index].effects;
-            auto reject = [&](std::string reason) {
-                return fail_at(cfg->insns[index].insn, "frame_prologue",
-                               std::move(reason));
-            };
-            if (eff.is_push) {
-                return reject(
-                    "push is not part of a proven no-stack frameless leaf");
-            }
-            if (eff.is_pop) {
-                return reject(
-                    "pop is not part of a proven no-stack frameless leaf");
-            }
-            if (eff.is_call) {
-                return reject(
-                    "call is not part of a proven no-stack frameless leaf");
-            }
-            if (eff.is_lea) {
-                return reject(
-                    "LEA is not part of a proven no-stack frameless leaf");
-            }
-            if (eff.is_fs0) {
-                return reject(
-                    "fs:[0] is not part of a proven no-stack frameless leaf");
-            }
-            if (eff.is_sub_esp_imm || eff.is_add_esp_imm) {
-                return reject(
-                    "ESP arithmetic is not part of a proven no-stack "
-                    "frameless leaf");
-            }
-            if (eff.is_mov_ebp_esp || eff.is_mov_esp_ebp ||
-                eff.is_mov_reg_esp || eff.is_mov_mem_ebp_esp ||
-                eff.is_xor_ebp) {
-                return reject(
-                    "an EBP/ESP frame or value form is not part of a proven "
-                    "no-stack frameless leaf");
-            }
-            for (const ValidatedRegEffect& reg : eff.regs) {
-                if ((reg.gpr == Gpr32::Ebp || reg.gpr == Gpr32::Esp) &&
-                    (reg.read || reg.write)) {
-                    return reject(
-                        "a read/write of EBP or ESP is not part of a proven "
-                        "no-stack frameless leaf");
-                }
-            }
-            if (eff.mem.has_value()) {
-                const ValidatedMemAccess& mem = *eff.mem;
-                if ((mem.has_base &&
-                     (mem.base == Gpr32::Ebp || mem.base == Gpr32::Esp)) ||
-                    (mem.has_index &&
-                     (mem.index == Gpr32::Ebp ||
-                      mem.index == Gpr32::Esp))) {
-                    return reject(
-                        "an EBP/ESP-based memory operand is not part of a "
-                        "proven no-stack frameless leaf");
-                }
-                const bool frame_or_absolute =
-                    mem.kind == ValidatedMemKind::StackLocal ||
-                    mem.kind == ValidatedMemKind::StackArg ||
-                    mem.kind == ValidatedMemKind::FrameIndexed ||
-                    mem.kind == ValidatedMemKind::FrameOther ||
-                    mem.kind == ValidatedMemKind::Absolute;
-                if (frame_or_absolute ||
-                    mem.kind != ValidatedMemKind::General || !mem.has_base ||
-                    mem.has_index || mem.width_bits != 32 ||
-                    (mem.read && mem.write)) {
-                    return reject(
-                        "memory is not a plain 32-bit no-index general "
-                        "load/store (outside the proven no-stack frameless "
-                        "leaf)");
-                }
+        // Detect order: strict F2a frameless no-stack leaf first, then the
+        // restricted frameless frame. Both are frameless (has_prologue=false,
+        // prologue_last_index=0, instruction 0 is ordinary body code). If
+        // neither grammar fits, fail closed with the existing frame_prologue
+        // form (no new diagnostic code/form; ESP-relative memory already
+        // failed earlier at classification with gen.esp_unsupported).
+        if (unified_scan_no_stack_leaf(*cfg)) {
+            structure.frame_kind = UnifiedFrameKind::FramelessNoStack;
+            structure.has_prologue = false;
+            last = 0;
+        } else {
+            std::size_t frameless_fail_index = 0;
+            std::string frameless_fail_reason;
+            if (unified_scan_frameless(cfg, &structure,
+                                       &frameless_fail_index,
+                                       &frameless_fail_reason)) {
+                structure.frame_kind = UnifiedFrameKind::Frameless;
+                structure.has_prologue = false;
+                last = 0;
+            } else {
+                return fail_at(
+                    cfg->insns[frameless_fail_index].insn, "frame_prologue",
+                    std::move(frameless_fail_reason));
             }
         }
     }
@@ -2414,7 +2586,7 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
         InsnEffects& eff = *cfg->insns[i].effects;
         if (eff.is_push) {
             eff.role = InsnRole::Structural;
-            if (i == structure.entry_push_index) {
+            if (structure.has_prologue && i == structure.entry_push_index) {
                 eff.structure = StructuralKind::PushEbp;
             } else if (structure.push_roles[i] == UnifiedPushRole::Save) {
                 eff.structure = StructuralKind::PushCalleeSaved;
@@ -2589,6 +2761,16 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                 const InsnEffects& prev_eff =
                     *cfg->insns[prev_index].effects;
                 if (prev_eff.is_push) {
+                    // A push already assigned a non-body prologue/save role is
+                    // not a call argument: stop the cluster instead of giving
+                    // one push both identities (entry Save + call arg).
+                    const UnifiedPushRole prev_role =
+                        structure.push_roles[prev_index];
+                    if (prev_role == UnifiedPushRole::Save ||
+                        prev_role == UnifiedPushRole::Registration ||
+                        prev_role == UnifiedPushRole::Temp) {
+                        break;
+                    }
                     if (prev_eff.push_reg) {
                         const u8 reg =
                             static_cast<u8>(prev_eff.push_reg_index);
@@ -2753,6 +2935,32 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
             UnifiedPrologueSaved{eff.push_reg_index,
                                  cfg->insns[i].insn.ea});
         eff.structure = StructuralKind::PushCalleeSaved;
+    }
+
+    // Restricted frameless fail-closed checks that need the call clusters and
+    // body-save reclassification: every body push must be a claimed call
+    // argument (or have been reclassified as a callee-saved save), and every
+    // add esp,imm must be the cleanup claimed by the immediately preceding
+    // call. A body push that is neither (for example `push eax; ret`) fails
+    // with the function-level frame_prologue form.
+    if (structure.frame_kind == UnifiedFrameKind::Frameless) {
+        for (std::size_t i = 0; i < cfg->insns.size(); ++i) {
+            const InsnEffects& eff = *cfg->insns[i].effects;
+            if (eff.is_push &&
+                structure.push_roles[i] == UnifiedPushRole::Body &&
+                call_arg_push[i] == 0) {
+                return fail_at(
+                    cfg->insns[i].insn, "frame_prologue",
+                    "push is neither a call argument nor a callee-saved save "
+                    "in a frameless function");
+            }
+            if (eff.is_add_esp_imm && cleanup_claimed[i] == 0) {
+                return fail_at(
+                    cfg->insns[i].insn, "frame_prologue",
+                    "add esp is not the call-adjacent cleanup in a frameless "
+                    "function");
+            }
+        }
     }
 
     for (std::size_t i = 0; i < cfg->insns.size(); ++i) {
@@ -3540,9 +3748,11 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             if (is_ret) {
                 const bool frameless =
                     structure.frame_kind ==
-                    UnifiedFrameKind::FramelessNoStack;
-                // A frameless no-stack leaf has no frame/ret tail to pop, but
-                // still requires frame_ready and no unrestored saves.
+                        UnifiedFrameKind::FramelessNoStack ||
+                    structure.frame_kind == UnifiedFrameKind::Frameless;
+                // A frameless function (no-stack leaf or restricted frameless
+                // frame) has no frame/ret tail to pop, but still requires
+                // frame_ready and no unrestored saves.
                 if (!state.frame_ready ||
                     (!frameless &&
                      (!state.frame_popped ||
@@ -3571,6 +3781,11 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                 continue;
             }
             if (eff.is_mov_esp_ebp) {
+                if (structure.frame_kind == UnifiedFrameKind::Frameless) {
+                    return fail_at(
+                        validated, frame_epilogue_form,
+                        "mov esp,ebp is not part of a frameless function");
+                }
                 if (!state.frame_ready || state.frame_popped ||
                     state.restore_seen) {
                     return fail_at(validated, frame_epilogue_form,
@@ -3592,6 +3807,11 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                 continue;
             }
             if (eff.is_pop && eff.pop_reg_index == Gpr32::Ebp) {
+                if (structure.frame_kind == UnifiedFrameKind::Frameless) {
+                    return fail_at(
+                        validated, frame_epilogue_form,
+                        "pop ebp is not part of a frameless function");
+                }
                 if (!state.frame_ready || state.frame_popped ||
                     (is_eh_frame && !state.restore_seen)) {
                     return fail_at(validated, frame_epilogue_form,
@@ -3623,6 +3843,12 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                     return fail_at(validated, frame_epilogue_form,
                                    "pop target is not a value GPR");
                 }
+                if (structure.frame_kind == UnifiedFrameKind::Frameless &&
+                    !union_is_callee_saved(target)) {
+                    return fail_at(
+                        validated, frame_epilogue_form,
+                        "frameless pop must restore a callee-saved register");
+                }
                 bool handled = false;
                 if (!state.save_stack.empty()) {
                     const SaveEntry top = state.save_stack.back();
@@ -3653,6 +3879,15 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                     }
                 }
                 if (!handled) {
+                    if (structure.frame_kind ==
+                        UnifiedFrameKind::Frameless) {
+                        // A frameless pop must match the save stack top; it
+                        // never falls back to an ordinary value pop.
+                        return fail_at(
+                            validated, frame_epilogue_form,
+                            "frameless pop does not match the saved register "
+                            "order");
+                    }
                     // An ordinary value pop after a restore is a post-restore
                     // write use (review L): record it for generation
                     // validation before applying the explicit write.
@@ -3983,7 +4218,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
 
     FunctionFacts facts;
     facts.stack_base_model =
-        structure.frame_kind == UnifiedFrameKind::FramelessNoStack
+        (structure.frame_kind == UnifiedFrameKind::FramelessNoStack ||
+         structure.frame_kind == UnifiedFrameKind::Frameless)
             ? StackBaseModel::NoStackAccess
             : StackBaseModel::EbpFrame;
     facts.frame_unknown = false;

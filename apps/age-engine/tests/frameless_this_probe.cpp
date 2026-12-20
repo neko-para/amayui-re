@@ -1163,6 +1163,67 @@ void test_call_args_across_value_computation() {
     }
 }
 
+// Restricted frameless caller: entry save pushes, call setup across an LEA
+// value computation, call-adjacent add esp cleanup and restore pops. The call
+// plan resolves against a synthetic 2-stack-parameter Caller-cleanup target
+// (writes {EAX,ECX,EDX}). Full generation is intentionally not asserted here
+// (LEA/memory-lhs can still fail closed in P6/P7).
+void test_frameless_caller_call_plan() {
+    const GuestAbi target_abi = make_stack_abi(
+        2, RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX),
+        CleanupOwner::Caller, 0);
+    FunctionTable table;
+    CHECK(insert_entry(&table, kTargetAEa, 4, target_abi));
+
+    Asm a(kCallerEa);
+    a.emit({0x56});              // push esi (entry save)
+    a.emit({0x57});              // push edi (entry save)
+    a.emit({0x8B, 0xF9});        // mov edi,ecx
+    a.emit({0x8D, 0x77, 0x10});  // lea esi,[edi+10h]
+    a.emit({0x56});              // push esi (call arg)
+    a.emit({0x6A, 0x04});        // push 4
+    a.call(kTargetAEa);          // direct call to the synthetic target
+    a.emit({0x83, 0xC4, 0x08});  // add esp,8
+    a.emit({0x5F});              // pop edi
+    a.emit({0x5E});              // pop esi
+    a.emit({0xC3});              // ret
+    const Bytes code = a.code;
+
+    GuestAbi caller_abi;
+    Diagnostic diagnostic;
+    CHECK(insert_analyzed_root(code, kCallerEa, &table, &caller_abi,
+                               &diagnostic));
+    const FunctionEntry* caller = table.find_by_ea(kCallerEa);
+    CHECK(caller != nullptr);
+    if (caller == nullptr) {
+        return;
+    }
+    FunctionAnalysis analysis;
+    CHECK(analyze_bytes(code, kCallerEa, &analysis, &diagnostic));
+    const auto& facts = analysis.facts;
+    CHECK(facts.stack_base_model == StackBaseModel::NoStackAccess);
+    CHECK(!facts.frame_unknown);
+    CHECK(facts.entry_live_in == RegSet::of(Reg::ECX));
+    CHECK(facts.saved_restored.size() == 2);
+    CHECK(facts.call_sites.size() == 1);
+    CallResolutionInputs resolution_inputs{*caller, analysis, table};
+    std::vector<CallEmitPlan> plans;
+    CallResolutionError resolution_error;
+    CHECK(age::engine::codegen::resolve_call_plans(
+        resolution_inputs, &plans, &resolution_error));
+    CHECK(plans.size() == 1);
+    if (plans.size() == 1) {
+        CHECK(plans[0].call_ea == kCallerEa + 10u);
+        CHECK(plans[0].args.size() == 2);
+        if (plans[0].args.size() == 2) {
+            CHECK(plans[0].args[0].kind == CallArgSource::Kind::Imm32);
+            CHECK(plans[0].args[0].imm == 4u);
+            CHECK(plans[0].args[1].kind == CallArgSource::Kind::Gpr);
+            CHECK(plans[0].args[1].gpr == Gpr32::Esi);
+        }
+    }
+}
+
 void test_pure_reg_ecx_target() {
     // Explicit single-ECX Reg parameter (no stack, is_this=false) is accepted
     // as a target shape; plan is just [Reg ECX].
@@ -1947,6 +2008,7 @@ void test_synthetic() {
     test_caller_target_this_stack();
     test_call_args_across_ecx_setup();
     test_call_args_across_value_computation();
+    test_frameless_caller_call_plan();
     test_pure_reg_ecx_target();
     test_call_arg_validation();
     test_target_shape_and_writes_negatives();

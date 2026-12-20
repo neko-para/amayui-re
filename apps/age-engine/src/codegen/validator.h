@@ -377,8 +377,9 @@ bool normalize_frontend_windows(std::span<const u8> code, guest_ea function_ea,
 
 // Build the unified CFG and machine facts for `code` starting at function_ea.
 // One union classification per instruction (CfgInsn.effects), one dataflow,
-// one structure pass (standard EBP / EH / F2a frameless no-stack leaf); no ABI
-// is inferred here. On false *out is untouched and *diagnostic filled.
+// one structure pass (standard EBP / EH / F2a frameless no-stack leaf /
+// restricted frameless frame); no ABI is inferred here. On false *out is
+// untouched and *diagnostic filled.
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                       const FunctionAnalysisOptions& options,
                       FunctionAnalysis* out, Diagnostic* diagnostic);

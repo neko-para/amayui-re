@@ -1008,6 +1008,54 @@ void case_n3_plain_ebp_frame() {
     CHECK(out.saved_restored.empty());
 }
 
+void case_frameless_no_eh_region() {
+    // Restricted frameless shape (entry saves, call, cleanup, restore): the
+    // projection is NoStackAccess and carries no EH prologue/region (no
+    // EhEmitPlan is needed), while the existing EH positives above stay
+    // unchanged.
+    const std::vector<u8> code = {
+        0x56, 0x57,                    // push esi; push edi
+        0x8B, 0xF9,                    // mov edi,ecx
+        0x8D, 0x77, 0x10,              // lea esi,[edi+10h]
+        0x56, 0x6A, 0x04,              // push esi; push 4
+        0xE8, 0x00, 0x00, 0x00, 0x00,  // call next (opaque direct)
+        0x83, 0xC4, 0x08,              // add esp,8
+        0x5F, 0x5E,                    // pop edi; pop esi
+        0xC3};                         // ret
+    const guest_ea entry = kEntry;
+    const guest_ea end = static_cast<guest_ea>(entry + code.size());
+    std::vector<CodeRange> normals = {
+        CodeRange{entry, end, 0, RangeRole::NormalBody}};
+    std::vector<EhFactsExclusion> no_exclusions;
+    AbiFacts out = sentinel_facts();
+    Diagnostic diagnostic;
+    diagnostic.schema_version = 1;
+    diagnostic.phase = "pre";
+    diagnostic.code = "pre";
+    const bool ok =
+        analyze_raw(code, entry, normals, no_exclusions, &out, &diagnostic);
+    CHECK(ok);
+    if (!ok) {
+        return;
+    }
+    CHECK(diagnostic.phase == "pre");
+    CHECK(diagnostic.code == "pre");
+    CHECK(out.scope == AbiFactsScope::UnifiedFunction);
+    CHECK(out.stack_base_model == StackBaseModel::NoStackAccess);
+    CHECK(!out.frame_unknown);
+    CHECK(out.entry_live_in == RegSet::of(Reg::ECX));
+    CHECK(out.saved_restored.size() == 2);
+    CHECK(out.call_sites.size() == 1);
+    CHECK(out.stack_arg_reads.empty());
+    CHECK(out.frame_local_aliases.empty());
+    CHECK(!out.eh_region.has_eh_frame_prologue);
+    CHECK(out.eh_region.prologue.push_minus_one_ea == 0);
+    CHECK(out.eh_region.prologue.node_lea_ea == 0);
+    CHECK(out.eh_region.prologue.fs0_write_ea == 0);
+    CHECK(out.eh_region.normal_code_windows == normals);
+    CHECK(out.eh_region.excluded_ranges.empty());
+}
+
 void case_n4_call_only_eax() {
     FixtureOptions options;
     options.call_only_eax = true;
@@ -1379,6 +1427,7 @@ void test_synthetic() {
     case_window_contracts();
     case_n2_handler_inside_window();
     case_n3_plain_ebp_frame();
+    case_frameless_no_eh_region();
     case_n4_call_only_eax();
     case_n5a_save_not_restored();
     case_n5b_branch_into_gap();

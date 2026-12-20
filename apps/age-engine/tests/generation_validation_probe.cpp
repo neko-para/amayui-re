@@ -14,10 +14,13 @@
 #include <string>
 #include <vector>
 
+#include "abi/abi_inference.h"
 #include "abi/abi_model.h"
 #include "abi/function_table.h"
 #include "age/contracts/diagnostic.h"
 #include "age/contracts/module.h"
+#include "codegen/analysis_projection.h"
+#include "codegen/abi_facts.h"
 #include "codegen/generation_validation.h"
 #include "codegen/ir.h"
 #include "codegen/result.h"
@@ -678,6 +681,48 @@ void test_eh_push_cookie_generation_validation() {
     CHECK(validate_generation_inputs(analysis, inputs, &failure));
 }
 
+// Restricted frameless shape: ABI and entry live-in match, the call sets EAX
+// (return_defs), callee-saved EDI/ESI are restored, and no post-call clobbered
+// read is reported as gpr_clobbered.
+void test_frameless_shape_validation_positive() {
+    constexpr guest_ea kEa = 0x7001B000u;
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    CHECK(analyze_bytes(
+        {0x56, 0x57,                    // push esi; push edi (entry saves)
+         0x8B, 0xF9,                    // mov edi,ecx
+         0x8D, 0x77, 0x10,             // lea esi,[edi+10h]
+         0x56, 0x6A, 0x04,             // push esi; push 4
+         0xE8, 0x00, 0x00, 0x00, 0x00, // call next (opaque direct)
+         0x83, 0xC4, 0x08,             // add esp,8
+         0x5F, 0x5E,                   // pop edi; pop esi
+         0xC3},                        // ret
+        kEa, &analysis, &diagnostic));
+    const age::engine::codegen::AbiFacts projected =
+        age::engine::codegen::abi_facts_from_analysis(analysis);
+    CHECK(projected.stack_base_model ==
+          age::engine::codegen::StackBaseModel::NoStackAccess);
+    CHECK(!projected.frame_unknown);
+    CHECK(projected.entry_live_in == RegSet::of(Reg::ECX));
+    CHECK(projected.saved_restored.size() == 2);
+    CHECK(projected.call_sites.size() == 1);
+    age::engine::abi::GuestAbi abi;
+    Diagnostic abi_diagnostic;
+    CHECK(age::engine::abi::infer_generic_abi_from_facts(
+        projected, kEa, age::engine::abi::EcxRolePolicy::AutoFromFacts,
+        age::engine::abi::EcxRole::NotAParameter, &abi, &abi_diagnostic));
+    CHECK(abi.writes == projected.exit_writes);
+    GenerationValidationInputs inputs;
+    inputs.abi = &abi;
+    inputs.whole.entry_live_in = RegSet::of(Reg::ECX);
+    inputs.whole.require_exit_writes_equal_abi = true;
+    inputs.require_return_defs_contain_eax = true;
+    inputs.allowed_entry_live_in = RegSet::of(Reg::ECX);
+    GenerationValidationFailure failure;
+    CHECK(validate_generation_inputs(analysis, inputs, &failure));
+    CHECK(failure.kind == GenerationValidationFailureKind::None);
+}
+
 }  // namespace
 
 int main() {
@@ -694,6 +739,7 @@ int main() {
     test_codegen_writes_from_facts();
     test_mul_setcc_flags();
     test_eh_push_cookie_generation_validation();
+    test_frameless_shape_validation_positive();
 
     if (g_failures != 0) {
         std::fprintf(stderr,

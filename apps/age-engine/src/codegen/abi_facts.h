@@ -29,20 +29,25 @@ namespace age::engine::codegen {
 enum class AbiFactsScope : u8 {
     Unanalyzed = 0,
     // Projection provenance only: the canonical FunctionFacts produced by the
-    // unified analyze_function path (standard EBP, EH and frameless no-stack
-    // leaves alike) and
-    // projected by abi_facts_from_analysis. Consumers use generic 02 inference
-    // and do not dispatch on scope.
+    // unified analyze_function path (standard EBP, EH, frameless no-stack
+    // leaves and restricted frameless frames alike) and projected by
+    // abi_facts_from_analysis. Consumers use generic 02 inference and do not
+    // dispatch on scope.
     UnifiedFunction,
 };
 
 // Frame model facts emitted by the unified analyzer/projection. EBP/ESP/FPO/
 // fuzzy-sp/EH-prologue models beyond these are not invented here.
 enum class StackBaseModel : u8 {
-    // Proven no-stack frameless leaf (F2a): the unified structure pass proved
-    // there is no EBP/ESP value use, no local/stack memory, no push/pop/sub/add
-    // esp, no LEA/fs:[0]/absolute/indexed/frame memory form, and no call. This
-    // is a known no-frame model (frame_unknown=false), not an unknown frame.
+    // Proven no-frame model (F2a frameless no-stack leaf or the restricted
+    // frameless frame): the unified structure pass proved there is no EBP/ESP
+    // frame, no EBP/ESP value use, no local/frame stack memory, no fs:[0], no
+    // sub esp, no leave/mov esp,ebp, and no EBP-relative LEA. A no-stack leaf
+    // has no push/pop/sub/add esp/call/LEA; the restricted frameless frame may
+    // additionally save/restore callee-saved registers, make calls with
+    // call-adjacent add esp cleanup, form general LEAs and perform general
+    // 8/32-bit memory reads (and conservative 32-bit no-index stores). This is
+    // a known no-frame model (frame_unknown=false), not an unknown frame.
     NoStackAccess = 0,
     // A structural frame form was seen but no frame model was analyzed
     // (frame_unknown=true); not a claim of "no stack access".

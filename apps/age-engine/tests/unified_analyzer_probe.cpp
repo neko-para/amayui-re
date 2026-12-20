@@ -21,9 +21,11 @@
 #include <string>
 #include <vector>
 
+#include "abi/abi_inference.h"
 #include "abi/abi_model.h"
 #include "age/contracts/diagnostic.h"
 #include "codegen/abi_facts.h"
+#include "codegen/analysis_projection.h"
 #include "codegen/decode.h"
 #include "codegen/frame_access_bridge.h"
 #include "codegen/generation_validation.h"
@@ -2871,10 +2873,12 @@ void test_failure_atomicity_and_single_classification() {
     }
 }
 
-// F2a frameless no-stack negatives: the closed structure table rejects
-// push/pop/call/sub/add esp/EBP-value/LEA/EBP memory with the function-level
+// F2a frameless no-stack negative guard: push/pop/sub/add esp/EBP-value/EBP
+// memory are rejected by the leaf/Frameless grammars with the function-level
 // frame_prologue form; ESP-relative memory fails earlier at classification
 // with gen.esp_unsupported/gen_instruction. Failure must leave *out untouched.
+// The old leaf `call` and `LEA` rejections moved to test_frameless_save_call
+// (they are accepted by the restricted Frameless grammar).
 void test_frameless_no_stack_guard() {
     constexpr guest_ea kEa = 0x70092000u;
     FunctionAnalysis sentinel;
@@ -2920,18 +2924,12 @@ void test_frameless_no_stack_guard() {
     // add esp,4; ret
     expect_fail({0x83, 0xC4, 0x04, 0xC3}, "gen.form_unsupported",
                 "frame_prologue", kEa, "frameless add esp");
-    // call rel32 (target = next instruction); ret
-    expect_fail({0xE8, 0x00, 0x00, 0x00, 0x00, 0xC3}, "gen.form_unsupported",
-                "frame_prologue", kEa, "frameless call");
     // xor eax,ebp; ret (the accepted EBP value use form)
     expect_fail({0x33, 0xC5, 0xC3}, "gen.form_unsupported", "frame_prologue",
                 kEa, "frameless EBP value");
     // mov eax,[ebp+8]; ret (EBP-relative memory)
     expect_fail({0x8B, 0x45, 0x08, 0xC3}, "gen.form_unsupported",
                 "frame_prologue", kEa, "frameless EBP memory");
-    // lea eax,[ecx+4]; ret
-    expect_fail({0x8D, 0x41, 0x04, 0xC3}, "gen.form_unsupported",
-                "frame_prologue", kEa, "frameless LEA");
     // mov eax,[esp+4]; ret -> classifier rejects ESP-relative memory first.
     expect_fail({0x8B, 0x44, 0x24, 0x04, 0xC3}, "gen.esp_unsupported",
                 "gen_instruction", kEa, "frameless ESP memory");
@@ -4921,6 +4919,375 @@ void test_body_save_reachability() {
                            "join save_stack mismatch at epilogue");
 }
 
+// Restricted frameless frame: entry callee-saved saves, call setup/cleanup,
+// call-arg push across an LEA value computation, general LEAs and general
+// 8-bit reads. Leaf-only negatives still fail closed; old leaf `call` and `LEA`
+// negatives are positive Frameless cases here.
+void test_frameless_save_call() {
+    constexpr guest_ea kEa = 0x70094000u;
+    constexpr guest_ea kTarget = 0x70095000u;
+    auto expect_fail = [&](std::initializer_list<u8> bytes,
+                           const char* expected_form,
+                           std::optional<guest_ea> expected_insn,
+                           const char* label,
+                           const char* expected_code = "gen.form_unsupported") {
+        FunctionAnalysis sentinel;
+        sentinel.function_ea = 0xDEADBEEFu;
+        const FunctionAnalysis before = sentinel;
+        Diagnostic diagnostic;
+        const bool ok = analyze_bytes(bytes, kEa, &sentinel, &diagnostic);
+        CHECK(!ok);
+        CHECK(diagnostic.code == expected_code);
+        CHECK(diagnostic.form.has_value() &&
+              diagnostic.form.value() == expected_form);
+        CHECK(diagnostic.fn_ea == kEa);
+        CHECK(diagnostic.insn_ea == expected_insn);
+        CHECK(sentinel.function_ea == before.function_ea);
+        CHECK(sentinel.insns.empty());
+        CHECK(sentinel.facts.entry_live_in == before.facts.entry_live_in);
+        if (ok || diagnostic.code != expected_code ||
+            !diagnostic.form.has_value() ||
+            diagnostic.form.value() != expected_form) {
+            std::fprintf(stderr,
+                         "FAIL %s: code=%s form=%s reason=%s\n", label,
+                         diagnostic.code.c_str(),
+                         diagnostic.form.has_value()
+                             ? diagnostic.form->c_str()
+                             : "<none>",
+                         diagnostic.reason.c_str());
+        }
+    };
+
+    // Positive: exact frameless save/call shape.
+    {
+        EhAsm a(kEa);
+        const guest_ea push_esi_save_ea = a.ea();
+        a.emit({0x56});              // push esi (entry save)
+        const guest_ea push_edi_save_ea = a.ea();
+        a.emit({0x57});              // push edi (entry save)
+        const guest_ea mov_edi_ecx_ea = a.ea();
+        a.emit({0x8B, 0xF9});        // mov edi,ecx
+        const guest_ea lea_esi_ea = a.ea();
+        a.emit({0x8D, 0x77, 0x10});  // lea esi,[edi+10h]
+        const guest_ea push_esi_arg_ea = a.ea();
+        a.emit({0x56});              // push esi (call arg, not a second save)
+        const guest_ea push_imm_ea = a.ea();
+        a.emit({0x6A, 0x04});        // push 4
+        const guest_ea call_ea = a.ea();
+        a.call_rel32(kTarget);       // call synthetic target
+        const guest_ea cleanup_ea = a.ea();
+        a.emit({0x83, 0xC4, 0x08});  // add esp,8
+        const guest_ea pop_edi_ea = a.ea();
+        a.emit({0x5F});              // pop edi
+        const guest_ea pop_esi_ea = a.ea();
+        a.emit({0x5E});              // pop esi
+        const guest_ea ret_ea = a.ea();
+        a.emit({0xC3});              // ret
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(a.code, kEa, &analysis, &diagnostic));
+        if (!analysis.insns.empty()) {
+            const FunctionFacts& facts = analysis.facts;
+            CHECK(facts.stack_base_model ==
+                  age::engine::codegen::StackBaseModel::NoStackAccess);
+            CHECK(!facts.frame_unknown);
+            CHECK(facts.entry_live_in == RegSet::of(Reg::ECX));
+            CHECK(facts.stack_arg_reads.empty());
+            CHECK(facts.local_slots.empty());
+            CHECK(facts.frame_accesses.empty());
+            CHECK(facts.lea_facts.size() == 1);
+            if (facts.lea_facts.size() == 1) {
+                CHECK(facts.lea_facts[0].site_ea == lea_esi_ea);
+                CHECK(!facts.lea_facts[0].ebp_relative);
+                CHECK(facts.lea_facts[0].base == Reg::EDI);
+                CHECK(facts.lea_facts[0].dst == Reg::ESI);
+            }
+            CHECK(facts.saved_restored.size() == 2);
+            bool saw_esi = false;
+            bool saw_edi = false;
+            for (const SavedRestored& item : facts.saved_restored) {
+                if (item.reg == Reg::ESI) {
+                    saw_esi = true;
+                    CHECK(item.save_ea == push_esi_save_ea);
+                    CHECK(item.restore_eas.size() == 1);
+                    if (item.restore_eas.size() == 1) {
+                        CHECK(item.restore_eas[0] == pop_esi_ea);
+                    }
+                } else if (item.reg == Reg::EDI) {
+                    saw_edi = true;
+                    CHECK(item.save_ea == push_edi_save_ea);
+                    CHECK(item.restore_eas.size() == 1);
+                    if (item.restore_eas.size() == 1) {
+                        CHECK(item.restore_eas[0] == pop_edi_ea);
+                    }
+                }
+            }
+            CHECK(saw_esi);
+            CHECK(saw_edi);
+            CHECK(facts.call_sites.size() == 1);
+            if (facts.call_sites.size() == 1) {
+                const CallSiteFact& site = facts.call_sites[0];
+                CHECK(site.ea == call_ea);
+                CHECK(site.kind == CallTargetKind::Direct);
+                CHECK(site.target_ea == kTarget);
+                CHECK(site.args.size() == 2);
+                if (site.args.size() == 2) {
+                    CHECK(site.args[0].kind == CallArgFact::Kind::Imm32);
+                    CHECK(site.args[0].imm == 4u);
+                    CHECK(site.args[0].stack_off == 0);
+                    CHECK(site.args[1].kind == CallArgFact::Kind::Gpr);
+                    CHECK(site.args[1].gpr == Gpr32::Esi);
+                    CHECK(site.args[1].source_ea == push_esi_arg_ea);
+                    CHECK(site.args[1].stack_off == 4);
+                }
+                CHECK(site.has_cleanup);
+                CHECK(site.cleanup_ea == cleanup_ea);
+                CHECK(site.cleanup_bytes == 8u);
+                CHECK(site.args_across_value_computation);
+            }
+            // The call-argument push esi must stay a call argument (not be
+            // abandoned by the save/arg ambiguity or treated as a body save).
+            const ValidatedInsn* arg_push = find_insn(analysis, push_esi_arg_ea);
+            CHECK(arg_push != nullptr);
+            if (arg_push != nullptr) {
+                CHECK(arg_push->structure == StructuralKind::PushCallArg);
+            }
+            const ValidatedInsn* save_push =
+                find_insn(analysis, push_esi_save_ea);
+            CHECK(save_push != nullptr);
+            if (save_push != nullptr) {
+                CHECK(save_push->structure ==
+                      StructuralKind::PushCalleeSaved);
+            }
+            // Call-result EAX is a must-defined return (return_defs), while
+            // canonical exit_writes records explicit non-call writes only.
+            CHECK(facts.return_defs.contains(Reg::EAX));
+            CHECK(facts.exit_writes.mask() == 0);
+            CHECK(facts.normal_returns.size() == 1);
+            if (facts.normal_returns.size() == 1) {
+                CHECK(facts.normal_returns[0].ea == ret_ea);
+            }
+            CHECK(!facts.eh_region.has_eh_frame_prologue);
+            // ABI inference is unchanged and accepts the frameless facts.
+            const age::engine::codegen::AbiFacts projected =
+                age::engine::codegen::abi_facts_from_analysis(analysis);
+            age::engine::abi::GuestAbi abi;
+            Diagnostic abi_diagnostic;
+            CHECK(age::engine::abi::infer_generic_abi_from_facts(
+                projected, kEa, age::engine::abi::EcxRolePolicy::AutoFromFacts,
+                age::engine::abi::EcxRole::NotAParameter, &abi,
+                &abi_diagnostic));
+            CHECK(abi.params_count == 1);
+            CHECK(abi.params.size() == 1);
+            if (abi.params.size() == 1) {
+                CHECK(abi.params[0].loc.kind ==
+                      age::engine::abi::Location::Kind::Reg);
+                CHECK(abi.params[0].loc.reg == Reg::ECX);
+                CHECK(abi.params[0].is_this);
+            }
+            CHECK(abi.cleanup.owner ==
+                  age::engine::abi::CleanupOwner::Caller);
+            CHECK(abi.writes == facts.exit_writes);
+            CHECK(abi.writes.mask() == 0);
+        }
+    }
+
+    // Regression R1: an entry save push immediately before the call must not
+    // be collected as a call argument. The same push cannot be both a
+    // PushCalleeSaved/saved_restored save and a call arg.
+    {
+        EhAsm a(kEa);
+        const guest_ea push_esi_ea = a.ea();
+        a.emit({0x56});              // push esi (entry save)
+        const guest_ea push_edi_ea = a.ea();
+        a.emit({0x57});              // push edi (entry save)
+        const guest_ea call_ea = a.ea();
+        a.call_rel32(kTarget);       // call (no argument pushes before it)
+        a.emit({0x83, 0xC4, 0x08});  // add esp,8
+        const guest_ea pop_edi_ea = a.ea();
+        a.emit({0x5F});              // pop edi
+        const guest_ea pop_esi_ea = a.ea();
+        a.emit({0x5E});              // pop esi
+        a.emit({0xC3});              // ret
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(a.code, kEa, &analysis, &diagnostic));
+        if (!analysis.insns.empty()) {
+            const FunctionFacts& facts = analysis.facts;
+            CHECK(facts.stack_base_model ==
+                  age::engine::codegen::StackBaseModel::NoStackAccess);
+            CHECK(facts.entry_live_in.mask() == 0);
+            CHECK(facts.saved_restored.size() == 2);
+            bool saw_esi = false;
+            bool saw_edi = false;
+            for (const SavedRestored& item : facts.saved_restored) {
+                if (item.reg == Reg::ESI) {
+                    saw_esi = true;
+                    CHECK(item.save_ea == push_esi_ea);
+                    CHECK(item.restore_eas.size() == 1);
+                    if (item.restore_eas.size() == 1) {
+                        CHECK(item.restore_eas[0] == pop_esi_ea);
+                    }
+                } else if (item.reg == Reg::EDI) {
+                    saw_edi = true;
+                    CHECK(item.save_ea == push_edi_ea);
+                    CHECK(item.restore_eas.size() == 1);
+                    if (item.restore_eas.size() == 1) {
+                        CHECK(item.restore_eas[0] == pop_edi_ea);
+                    }
+                }
+            }
+            CHECK(saw_esi);
+            CHECK(saw_edi);
+            CHECK(facts.call_sites.size() == 1);
+            if (facts.call_sites.size() == 1) {
+                CHECK(facts.call_sites[0].ea == call_ea);
+                CHECK(facts.call_sites[0].args.empty());
+                CHECK(facts.call_sites[0].has_cleanup);
+                CHECK(facts.call_sites[0].cleanup_bytes == 8u);
+            }
+            const ValidatedInsn* save_esi =
+                find_insn(analysis, push_esi_ea);
+            const ValidatedInsn* save_edi =
+                find_insn(analysis, push_edi_ea);
+            CHECK(save_esi != nullptr);
+            CHECK(save_edi != nullptr);
+            if (save_esi != nullptr) {
+                CHECK(save_esi->structure ==
+                      StructuralKind::PushCalleeSaved);
+            }
+            if (save_edi != nullptr) {
+                CHECK(save_edi->structure ==
+                      StructuralKind::PushCalleeSaved);
+            }
+        }
+    }
+
+    // Positive: explicit EAX write after the call shows exit_writes contains
+    // EAX in a frameless function.
+    {
+        EhAsm a(kEa);
+        a.emit({0x56});              // push esi
+        a.emit({0x57});              // push edi
+        a.emit({0x8B, 0xF9});        // mov edi,ecx
+        a.emit({0x8D, 0x77, 0x10});  // lea esi,[edi+10h]
+        a.emit({0x56});              // push esi
+        a.emit({0x6A, 0x04});        // push 4
+        a.call_rel32(kTarget);       // call
+        a.emit({0x83, 0xC4, 0x08});  // add esp,8
+        a.emit({0x5F});              // pop edi
+        a.emit({0x5E});              // pop esi
+        a.emit({0xB8, 0x01, 0x00, 0x00, 0x00});  // mov eax,1
+        a.emit({0xC3});              // ret
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(a.code, kEa, &analysis, &diagnostic));
+        if (!analysis.insns.empty()) {
+            const FunctionFacts& facts = analysis.facts;
+            CHECK(facts.stack_base_model ==
+                  age::engine::codegen::StackBaseModel::NoStackAccess);
+            CHECK(facts.exit_writes == RegSet::of(Reg::EAX));
+            CHECK(facts.return_defs.contains(Reg::EAX));
+            CHECK(!facts.return_defs.contains(Reg::ESI));
+            CHECK(!facts.return_defs.contains(Reg::EDI));
+            CHECK(facts.entry_live_in == RegSet::of(Reg::ECX));
+        }
+    }
+
+    // Positive: 8-bit general read (mov cl,[eax]).
+    {
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x8B, 0xC1,        // mov eax,ecx
+                             0x8A, 0x08,        // mov cl,[eax]
+                             0xC3},             // ret
+                            kEa, &analysis, &diagnostic));
+        if (!analysis.insns.empty()) {
+            const FunctionFacts& facts = analysis.facts;
+            CHECK(facts.stack_base_model ==
+                  age::engine::codegen::StackBaseModel::NoStackAccess);
+            CHECK(facts.memory_reads.size() == 1);
+            if (facts.memory_reads.size() == 1) {
+                CHECK(facts.memory_reads[0].width_bits == 8);
+                CHECK(facts.memory_reads[0].base == Reg::EAX);
+                CHECK(!facts.memory_reads[0].has_index);
+                CHECK(facts.memory_reads[0].ea == kEa + 2u);
+            }
+            CHECK(facts.memory_writes.empty());
+            CHECK(facts.entry_live_in == RegSet::of(Reg::ECX));
+        }
+    }
+
+    // Positive: indexed 8-bit general read
+    // (cmp byte ptr [eax+edi+10h],5Ch after defining EAX/EDI).
+    {
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes({0x8B, 0xC1,              // mov eax,ecx
+                             0x8B, 0xF8,              // mov edi,eax
+                             0x80, 0x7C, 0x38, 0x10, 0x5C,
+                             0xC3},                   // ret
+                            kEa, &analysis, &diagnostic));
+        if (!analysis.insns.empty()) {
+            const FunctionFacts& facts = analysis.facts;
+            CHECK(facts.stack_base_model ==
+                  age::engine::codegen::StackBaseModel::NoStackAccess);
+            CHECK(facts.memory_reads.size() == 1);
+            if (facts.memory_reads.size() == 1) {
+                CHECK(facts.memory_reads[0].width_bits == 8);
+                CHECK(facts.memory_reads[0].base == Reg::EAX);
+                CHECK(facts.memory_reads[0].has_index);
+                CHECK(facts.memory_reads[0].index == Reg::EDI);
+                CHECK(facts.memory_reads[0].disp == 0x10u);
+                CHECK(facts.memory_reads[0].ea == kEa + 4u);
+            }
+            CHECK(facts.memory_writes.empty());
+            CHECK(facts.entry_live_in == RegSet::of(Reg::ECX));
+        }
+    }
+
+    // Negative: EBP-relative local/arg/LEA, unmatched/wrong-order/non-callee
+    // pops, unrestored/duplicate saves, ordinary value pushes/pops, esp
+    // arithmetic, frame epilogue ops and fs:[0] all fail closed.
+    expect_fail({0x8B, 0x45, 0xFC, 0xC3}, "frame_prologue", kEa,
+                "frameless EBP-relative local");
+    expect_fail({0x8B, 0x45, 0x08, 0xC3}, "frame_prologue", kEa,
+                "frameless EBP-relative arg");
+    expect_fail({0x8D, 0x45, 0xFC, 0xC3}, "frame_prologue", kEa,
+                "frameless EBP-relative LEA");
+    expect_fail({0x5E, 0xC3}, "frame_epilogue", kEa,
+                "frameless unmatched pop esi");
+    expect_fail({0x56, 0x57, 0x5E, 0x5F, 0xC3}, "frame_epilogue",
+                kEa + 2u, "frameless wrong-order pop");
+    expect_fail({0x58, 0xC3}, "frame_prologue", kEa,
+                "frameless non-callee-saved pop");
+    expect_fail({0x56, 0xC3}, "frame_epilogue", kEa + 1u,
+                "frameless unrestored save");
+    expect_fail({0x56, 0x56, 0xC3}, "frame_prologue", kEa + 1u,
+                "frameless duplicate entry save");
+    expect_fail({0x50, 0xC3}, "frame_prologue", kEa,
+                "frameless unclaimed body push eax");
+    expect_fail({0x83, 0xC4, 0x04, 0xC3}, "frame_prologue", kEa,
+                "frameless add esp without call cleanup");
+    expect_fail({0x83, 0xEC, 0x04, 0xC3}, "frame_prologue", kEa,
+                "frameless sub esp");
+    expect_fail({0x5D, 0xC3}, "frame_prologue", kEa,
+                "frameless pop ebp");
+    // `leave; ret` is still inside the strict no-stack leaf grammar (the leaf
+    // does not use EBP/ESP); the shared dataflow rejects leave outside the
+    // standard EBP frame.
+    expect_fail({0xC9, 0xC3}, "frame_epilogue", kEa,
+                "frameless leave");
+    expect_fail({0x8B, 0xE5, 0xC3}, "frame_prologue", kEa,
+                "frameless mov esp,ebp");
+    expect_fail({0x64, 0xA1, 0x00, 0x00, 0x00, 0x00, 0xC3}, "frame_prologue",
+                kEa, "frameless fs:[0]");
+    // hotpatch entry + frameless body is rejected (hotpatch only allows the
+    // standard EBP prologue).
+    expect_fail({0x8B, 0xFF, 0x56, 0x57, 0x5E, 0x5F, 0xC3}, "frame_prologue",
+                kEa, "hotpatch + frameless");
+}
+
 int main() {
     test_union_validation_matrix();
     test_standard_frame_union_forms();
@@ -4937,6 +5304,7 @@ int main() {
     test_analysis_options_windows();
     test_prologue_control_flow_fail_closed();
     test_frameless_no_stack_guard();
+    test_frameless_save_call();
     test_indexed_address_effects();
     test_value_pop_after_restore_use();
     test_failure_atomicity_and_single_classification();
