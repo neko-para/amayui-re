@@ -198,10 +198,8 @@ struct LocalSlotFact {
 // returning I32 in EAX (`CallDirect` defines/writes EAX and clears the tracked
 // CFG flags). That is a fixed convention assumption of the direct-call closed
 // table, not a fact inferred for the target, so consumers must not read the EAX
-// definition as ABI/return evidence. The call-plan resolver and
-// generate_function verify the target FunctionEntry ABI (return I32/{EAX},
-// width 32, writes containing EAX and only EAX/ECX/EDX, cleanup) before
-// emitting.
+// definition as ABI/return evidence. A typed-call emitter (not retained here)
+// must verify the target FunctionEntry ABI separately before emitting.
 //
 // Call-clobber facts: alongside the unchanged `defined` state (EAX/ECX/EDX
 // stay marked defined after a call), the analyzer records a per-byte

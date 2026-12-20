@@ -5,6 +5,8 @@
 > **标签**：`[事实]` = 已由核实报告给出；`[设计]` = 本模块的可执行设计决策；`[接口]` = 需要其它模块提供/确认；`[待核]` = 需要实现或平台实验验证。
 > **定位**：把 guest x86-32 指令流变成**低层 C++ 源**，交给宿主编译器。生成物不是源码级反编译，也不是 LLVM IR 主产物；每个 guest 函数是 host ABI 函数，局部/参数/EFLAGS 是函数内值，访存/原子/x87/SSE/MMX/系统指令走受限的 runtime helper。生成期没有覆盖到的形态一律**响亮 abort**；运行期不退回解释器、不 no-op、不回退到旧派发表。
 > **复核修订**：2026-12-17 复核后的处理/裁决/待确认见 §9（A5/A7/A12/A17/A19/A26/A30/A31、H4/H5/H8/L4、review-a/b 的 03 条目）。
+>
+> **2026-12-21 三审修订**：当前目标是真 C++ 语义输出、双架构（win x64 + macOS arm64）；方向为大规模自动翻译 + 少量局部手动，识别而非模拟，C++ 无法直接表达的语义用编译器 intrinsic/项目 soft；无 guest 寄存器/EFLAGS/FENV，调用是 typed C++，vtable/函数指针走动态 typed 分派；ABI 探测、C++ 不可直接表达语义的识别、host stack in arena/LEA 为额外分析；不追求通用反汇编器，不设 90/95 固定门槛；不再以 `emulator-lift` 的 x86 AOT 为 codegen 基线。本文的完整 Pass A/B、SSA/flags/CFG、指令簇、T1–T5/身份感知 facts 等设计不自动属于当前目标；现行范围见 [2026-12-21-lift-technical-plan-revision.md](../2026-12-21-lift-technical-plan-revision.md) 与 [2026-12-21-lift-plan-audit.md](../2026-12-21-lift-plan-audit.md)。实施前须按修订重审本文。
 
 ## 0. 摘要（先看）
 

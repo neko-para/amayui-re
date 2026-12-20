@@ -4,7 +4,9 @@
 
 | 想知道什么 | 看哪份 |
 |---|---|
-| 当前技术方案汇总（x64 宿主上按 C++ 语义执行；生成目标 = 低层 C++） | `2026-12-17-lift-technical-plan.md` |
+| 当前技术方案修订（2026-12-21 三审；真 C++ 语义输出、双架构、方向性大规模自动 + 少量局部手动、识别而非模拟、intrinsic/soft、无 guest 寄存器/EFLAGS/FENV、typed calls/手动 vtable、ABI/arena-stack） | `2026-12-21-lift-technical-plan-revision.md` |
+| 当前 age-engine 代码范围审计（2026-12-21 三审） | `2026-12-21-lift-plan-audit.md` |
+| 2026-12-17 技术方案原始汇总（存档；与 12-21 修订冲突处以修订为准） | `2026-12-17-lift-technical-plan.md` |
 | 方案审计（review / 目标二进制形态核实 / 原型验证 / 用户裁决） | `2026-12-17-lift-plan-audit.md` |
 | 审计后核实、成本评估与用户决策归档（2026-12-17） | `2026-12-17-lift-verification/README.md` |
 | 模块技术方案（设计文档，2026-12-17） | `2026-12-17-lift-module-design/README.md` |

@@ -253,11 +253,9 @@ struct CallSiteFact {
 // ---------------------------------------------------------------------------
 // Canonical frame/LEA/segment access facts (03 R2 S1a; design M2).
 //
-// These are the single canonical declarations for 03 facts. The 05
-// threads::FrameAccessFact type in threads/frame_plan.h is a distinct fixed
-// 05 input type (no index/scale/dynamic fields); frame_access_bridge converts
-// Fixed/ProvenEnvelope facts to that type and reports unresolved facts
-// explicitly.
+// These are the single canonical declarations for 03 facts. The 05 thread/
+// frame runtime and its bridge were removed with the legacy pipeline; these
+// facts remain analysis/ABI evidence only.
 // ---------------------------------------------------------------------------
 
 enum class FrameAccessKind : u8 {

@@ -25,14 +25,13 @@
 //        the legacy `insert` entry is NOT a deferred entry and is rejected by
 //        the generic attach path.
 //  - `declare_root` does not exist and there is no second root path.
-//    `root_not_declared` is produced ONLY by the manifest consumer
-//    (`apply_entry_ownership_manifest` in entry_ownership_table.h) using its
-//    declared_roots input; `FunctionTable::register_module_function` itself
-//    has no root inventory and only reports RootDuplicate for an EA that is
-//    already present (root, non-root, or legacy insert). `range_conflict`
-//    remains reserved for later slices and is not produced here.
-//    `register_host_function` / `register_alias` / invoker/runtime tables are
-//    not part of this slice.
+//    The former ownership manifest consumer (removed with the legacy
+//    pipeline) was the only producer of `root_not_declared`.
+//    `FunctionTable::register_module_function` itself has no root inventory
+//    and only reports RootDuplicate for an EA that is already present (root,
+//    non-root, or legacy insert). `range_conflict` remains reserved for later
+//    slices and is not produced here. `register_host_function` /
+//    `register_alias` / invoker/runtime tables are not part of this slice.
 //  - Design-name note: design 02 §3.4.3/§9.1 names the runtime registration
 //    `register_module_function(ModuleId, u32 rva, AbiId, HostFnPtr,
 //    InvokerFn, const char*, FnFlags)`. This slice keeps the name for the
@@ -175,7 +174,7 @@
 //    `validate_entry_extents` and `validate_function_extents` apply the same
 //    validation as the corresponding mutation, change no table state, and
 //    consume no FnId/AbiId. They exist so a consumer can preflight a batch
-//    (see entry_ownership_table.h) before committing anything.
+//    before committing anything.
 //  - Known boundary (not expanded here): the table keys entries globally by
 //    EA/guest_fn32, while ownership entries are keyed by (module, ea) and
 //    compare ranges only within one module. Module image windows are
@@ -331,10 +330,10 @@ struct ModuleImageRange {
 };
 
 // Structured root/attach/completeness issue codes. Text is diagnostic only;
-// callers branch on the enum, never on the text. `RootNotDeclared` is produced
-// only by the manifest consumer (entry_ownership_table.h) from its
-// declared_roots input; the table API itself only produces RootDuplicate /
-// RootInvalid for registration. `RangeConflict` remains reserved.
+// callers branch on the enum, never on the text. `RootNotDeclared` had the
+// removed ownership manifest consumer as its producer; the table API itself
+// only produces RootDuplicate / RootInvalid for registration. `RangeConflict`
+// remains reserved.
 enum class RootIssueCode : u8 {
     None,
     RootInvalid,     // "root_invalid": descriptor/EA/module/rva/attach state invalid

@@ -1,9 +1,6 @@
 // Module 03: shared neutral result types and diagnostic codes for the
-// analysis/generation path.
-//
-// Extracted from the former legacy probe headers in R4a-1 so the main path
-// (cfg, validator, function_codegen, CfgEmitter) includes only this neutral
-// header. Those legacy headers were removed in R4b-1a.
+// retained decoder/analyzer path (cfg, validator, function_extent). The
+// legacy codegen/emitter headers were removed by the ABI-only cleanup.
 #pragma once
 
 #include <optional>
