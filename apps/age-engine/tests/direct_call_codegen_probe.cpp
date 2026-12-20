@@ -124,6 +124,27 @@ GuestAbi make_this_abi(RegSet writes, CleanupOwner owner, u16 ret_imm) {
     return abi;
 }
 
+GuestAbi make_this_stack_abi(RegSet writes, CleanupOwner owner, u16 ret_imm,
+                             std::size_t stack_params) {
+    GuestAbi abi = make_this_abi(writes, owner, ret_imm);
+    for (std::size_t i = 0; i < stack_params; ++i) {
+        GuestParam p;
+        p.index = static_cast<u16>(abi.params.size());
+        p.cls = AbiClass::I32;
+        p.size = 4;
+        p.is_this = false;
+        p.loc.kind = Location::Kind::Stack;
+        p.loc.reg = Reg::NONE;
+        p.loc.reg_hi = Reg::NONE;
+        p.loc.reg_width = 32;
+        p.loc.stack_off = static_cast<u16>(i * 4);
+        p.loc.size = 4;
+        abi.params.push_back(p);
+    }
+    abi.params_count = static_cast<u16>(abi.params.size());
+    return abi;
+}
+
 bool insert_entry(FunctionTable& table, guest_ea ea, std::size_t length,
                   const GuestAbi& abi) {
     ModuleFnDesc root{};
@@ -1811,6 +1832,107 @@ int main() {
                                          &generic_error));
                 CHECK(generic_plans.size() == 1);
                 CHECK(generic_error.kind == CallResolutionError::Kind::None);
+            }
+        }
+    }
+
+    // --- Known-WinMain constant vtable call: analyzer rewrite + resolver ----
+    {
+        using namespace age::engine::codegen;
+        const guest_ea fn = 0x70001000u;
+        const guest_ea ctor_ea = 0x00401AA0u;
+        const guest_ea target_ea = 0x00401C60u;
+        Bytes code = {0x55, 0x8B, 0xEC, 0x56, 0xE8, 0x00, 0x00, 0x00, 0x00,
+                      0x8B, 0xF0, 0x8B, 0x16, 0x6A, 0x01, 0x8B, 0xCE, 0x8B,
+                      0x02, 0xFF, 0xD0, 0x5E, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                      0x8B, 0xE5, 0x5D, 0xC3};
+        const u32 rel = static_cast<u32>(ctor_ea - (fn + 9u));
+        code[5] = static_cast<u8>(rel & 0xFFu);
+        code[6] = static_cast<u8>((rel >> 8) & 0xFFu);
+        code[7] = static_cast<u8>((rel >> 16) & 0xFFu);
+        code[8] = static_cast<u8>((rel >> 24) & 0xFFu);
+        FunctionAnalysis analysis;
+        Diagnostic analysis_diag;
+        CHECK(analyze_function(bytes_span(code), fn, &analysis,
+                               &analysis_diag));
+        CHECK(analysis.facts.call_sites.size() == 2);
+        if (analysis.facts.call_sites.size() == 2) {
+            const CallSiteFact& site = analysis.facts.call_sites[1];
+            CHECK(site.ea == fn + 19u);
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.target_ea == target_ea);
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.args.size() == 1);
+            if (site.args.size() == 1) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Imm32);
+                CHECK(site.args[0].imm == 1u);
+                CHECK(site.args[0].source_ea == fn + 13u);
+            }
+        }
+        const RegSet writes =
+            RegSet::of(age::engine::abi::Reg::EAX)
+                .with(age::engine::abi::Reg::ECX)
+                .with(age::engine::abi::Reg::EDX);
+        FunctionTable table;
+        CHECK(insert_entry(table, fn, code.size(),
+                           make_abi(0, writes, CleanupOwner::Caller, 0)));
+        CHECK(insert_entry(table, ctor_ea, 5,
+                           make_abi(0, RegSet::of(age::engine::abi::Reg::EAX),
+                                    CleanupOwner::Caller, 0)));
+        const GuestAbi target_abi = make_this_stack_abi(
+            RegSet::of(age::engine::abi::Reg::EAX), CleanupOwner::Callee, 4,
+            1);
+        CHECK(insert_entry(table, target_ea, 5, target_abi));
+        const FunctionEntry* caller = table.find_by_ea(fn);
+        CHECK(caller != nullptr);
+        if (caller != nullptr) {
+            CallResolutionInputs inputs{*caller, analysis, table};
+            std::vector<CallEmitPlan> plans;
+            CallResolutionError error;
+            CHECK(resolve_call_plans(inputs, &plans, &error));
+            CHECK(error.kind == CallResolutionError::Kind::None);
+            CHECK(plans.size() == 2);
+            if (plans.size() == 2) {
+                const CallEmitPlan& plan = plans[1];
+                CHECK(plan.call_ea == fn + 19u);
+                CHECK(plan.host_symbol.find("00401c60") !=
+                      std::string::npos);
+                CHECK(plan.args.size() == 2);
+                if (plan.args.size() == 2) {
+                    CHECK(plan.args[0].kind == CallArgSource::Kind::Reg);
+                    CHECK(plan.args[0].gpr == Gpr32::Ecx);
+                    CHECK(plan.args[0].push_ea == 0u);
+                    CHECK(plan.args[1].kind == CallArgSource::Kind::Imm32);
+                    CHECK(plan.args[1].imm == 1u);
+                    CHECK(plan.args[1].push_ea == fn + 13u);
+                }
+            }
+        }
+        // Negative: a target ABI without index-0 Reg ECX (this) must fail
+        // closed because the call was collected across the ECX setup.
+        {
+            FunctionTable bad_table;
+            CHECK(insert_entry(bad_table, fn, code.size(),
+                               make_abi(0, writes, CleanupOwner::Caller, 0)));
+            CHECK(insert_entry(
+                bad_table, ctor_ea, 5,
+                make_abi(0, RegSet::of(age::engine::abi::Reg::EAX),
+                         CleanupOwner::Caller, 0)));
+            CHECK(insert_entry(
+                bad_table, target_ea, 5,
+                make_abi(1, RegSet::of(age::engine::abi::Reg::EAX),
+                         CleanupOwner::Callee, 4)));
+            const FunctionEntry* bad_caller = bad_table.find_by_ea(fn);
+            CHECK(bad_caller != nullptr);
+            if (bad_caller != nullptr) {
+                CallResolutionInputs bad_inputs{*bad_caller, analysis,
+                                                bad_table};
+                std::vector<CallEmitPlan> bad_plans;
+                CallResolutionError bad_error;
+                CHECK(!resolve_call_plans(bad_inputs, &bad_plans,
+                                          &bad_error));
+                CHECK(bad_error.kind == CallResolutionError::Kind::ArgsShape);
+                CHECK(bad_error.call_ea == fn + 19u);
             }
         }
     }

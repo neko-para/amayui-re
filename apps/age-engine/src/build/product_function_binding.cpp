@@ -357,16 +357,59 @@ ProductFunctionBindingResult build_product_function_table(
         const bool by_call = confirmed_by_call.find(ea) != confirmed_by_call.end();
         if (is_root) {
             ownership_extents.push_back(it->second);
-        } else if (is_extra && is_s2) {
+        } else if (is_extra) {
+            // Caller-confirmed extra entries are ownership entries even when
+            // they are not S2 direct-call/jmp targets (for example vtable-only
+            // targets).
             ownership_extents.push_back(it->second);
         } else if (!is_extra && by_call && it->second.complete) {
             ownership_extents.push_back(it->second);
         }
     }
 
+    // WORKAROUND: ownership entry creation is S2-candidate driven. A
+    // caller-confirmed extra that is not an S2 direct-call/jmp target (such as
+    // the current WinMain vtable targets referenced only from data) is added
+    // here as an S2-shaped candidate with no evidence edges, so ownership can
+    // materialize its entry from the recovered extent. No evidence/source is
+    // fabricated; extras without a recovered extent are not added.
+    analysis::DirectCallRootDiscovery augmented_s2;
+    const analysis::DirectCallRootDiscovery* ownership_s2 = s2;
+    {
+        bool missing_extra = false;
+        for (const guest_ea ea : extra_eas) {
+            if (s2_candidates.find(ea) == s2_candidates.end() &&
+                extents.find(ea) != extents.end()) {
+                missing_extra = true;
+                break;
+            }
+        }
+        if (missing_extra) {
+            augmented_s2 = *s2;
+            for (const guest_ea ea : extra_eas) {
+                if (s2_candidates.find(ea) != s2_candidates.end() ||
+                    extents.find(ea) == extents.end() ||
+                    ea < module.map.base) {
+                    continue;
+                }
+                analysis::FunctionRootCandidate candidate;
+                candidate.ea = ea;
+                candidate.rva = static_cast<u32>(ea - module.map.base);
+                augmented_s2.candidates.push_back(std::move(candidate));
+            }
+            std::sort(augmented_s2.candidates.begin(),
+                      augmented_s2.candidates.end(),
+                      [](const analysis::FunctionRootCandidate& a,
+                         const analysis::FunctionRootCandidate& b) {
+                          return a.ea < b.ea;
+                      });
+            ownership_s2 = &augmented_s2;
+        }
+    }
+
     // 5. Ownership manifest (s6 is always nullptr; s3 only as unproven source).
     abi::EntryOwnershipBuildResult ownership = abi::build_entry_ownership(
-        module.roots, module.map.module, s2, inputs.s3, nullptr,
+        module.roots, module.map.module, ownership_s2, inputs.s3, nullptr,
         ownership_extents);
     if (!ownership.ok) {
         result.ownership_issues = std::move(ownership.issues);

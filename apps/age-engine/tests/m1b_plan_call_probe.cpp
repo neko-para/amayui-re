@@ -1893,6 +1893,141 @@ void test_p4_p5_args_across_ecx_setup() {
     }
 }
 
+void test_p4_p5_known_vtable_call() {
+    const guest_ea fn = 0x7001E000u;
+    const guest_ea ctor_ea = 0x00401AA0u;
+    const guest_ea target_ea = 0x00401C60u;
+    Bytes code = {0x55, 0x8B, 0xEC, 0x56, 0xE8, 0x00, 0x00, 0x00, 0x00,
+                  0x8B, 0xF0, 0x8B, 0x16, 0x6A, 0x01, 0x8B, 0xCE, 0x8B,
+                  0x02, 0xFF, 0xD0, 0x5E, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                  0x8B, 0xE5, 0x5D, 0xC3};
+    const u32 rel = static_cast<u32>(ctor_ea - (fn + 9u));
+    code[5] = static_cast<u8>(rel & 0xFFu);
+    code[6] = static_cast<u8>((rel >> 8) & 0xFFu);
+    code[7] = static_cast<u8>((rel >> 16) & 0xFFu);
+    code[8] = static_cast<u8>((rel >> 24) & 0xFFu);
+
+    FunctionAnalysis analysis;
+    if (!analyze_bytes(code, fn, &analysis)) {
+        return;
+    }
+    CHECK(analysis.facts.call_sites.size() == 2);
+    if (analysis.facts.call_sites.size() != 2) {
+        return;
+    }
+    CHECK(analysis.facts.call_sites[0].ea == fn + 4u);
+    CHECK(analysis.facts.call_sites[0].target_ea == ctor_ea);
+    const CallSiteFact& site = analysis.facts.call_sites[1];
+    CHECK(site.ea == fn + 19u);
+    CHECK(site.kind == CallTargetKind::Direct);
+    CHECK(site.target_ea == target_ea);
+    CHECK(site.args_across_ecx_setup);
+    CHECK(site.args.size() == 1);
+    if (site.args.size() == 1) {
+        CHECK(site.args[0].kind == CallArgFact::Kind::Imm32);
+        CHECK(site.args[0].imm == 1u);
+        CHECK(site.args[0].source_ea == fn + 13u);
+    }
+
+    FunctionTable table;
+    const RegSet caller_writes =
+        RegSet::of(Reg::EAX).with(Reg::ECX).with(Reg::EDX);
+    CHECK(insert_entry(table, fn, code.size(),
+                       make_abi(caller_writes, RegSet::of(Reg::EAX))));
+    CHECK(insert_entry(table, ctor_ea, 5,
+                       make_abi(RegSet::of(Reg::EAX), RegSet::of(Reg::EAX))));
+    CHECK(insert_entry(table, target_ea, 5,
+                       make_call_target_abi(true, 1, CleanupOwner::Callee, 4)));
+    const FunctionEntry* caller = table.find_by_ea(fn);
+    CHECK(caller != nullptr);
+    if (caller == nullptr) {
+        return;
+    }
+    CallResolutionInputs resolution{*caller, analysis, table};
+    std::vector<CallEmitPlan> plans;
+    CallResolutionError resolution_error;
+    CHECK(resolve_call_plans(resolution, &plans, &resolution_error));
+    CHECK(plans.size() == 2);
+    if (plans.size() != 2) {
+        return;
+    }
+    CHECK(plans[1].call_ea == fn + 19u);
+    CHECK(plans[1].host_symbol.find("00401c60") != std::string::npos);
+    CHECK(plans[1].args.size() == 2);
+    if (plans[1].args.size() == 2) {
+        CHECK(plans[1].args[0].kind == CallArgSource::Kind::Reg);
+        CHECK(plans[1].args[0].gpr == Gpr32::Ecx);
+        CHECK(plans[1].args[0].push_ea == 0u);
+        CHECK(plans[1].args[1].kind == CallArgSource::Kind::Imm32);
+        CHECK(plans[1].args[1].imm == 1u);
+        CHECK(plans[1].args[1].push_ea == fn + 13u);
+    }
+
+    PlanBundle bundle;
+    bundle.call_plans_revision = 1;
+    bundle.call_plans = plans;
+    const auto shared_bundle = std::make_shared<const PlanBundle>(bundle);
+
+    // P4 claims the push argument, keeps the vtable/slot and ECX setup nodes,
+    // and turns the vtable call into an AbiCall with [Reg ECX, Imm32 1].
+    {
+        PipelineInputs inputs =
+            base_inputs(analysis, plans_for(fn, shared_bundle));
+        PassManager manager(std::move(inputs));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(std::make_unique<P4CallResolutionPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(run.action != nullptr);
+        if (run.action == nullptr) {
+            return;
+        }
+        const ActionNode* call = node_at(*run.action, fn + 19u);
+        CHECK(call != nullptr && call->kind == ActionKind::AbiCall);
+        if (call != nullptr) {
+            const auto& payload = std::get<AbiCallPayload>(call->payload);
+            CHECK(payload.call_ea == fn + 19u);
+            CHECK(payload.target_ea == target_ea);
+            CHECK(payload.args.size() == 2);
+            if (payload.args.size() == 2) {
+                CHECK(payload.args[0].kind == AbiCallArgKind::Reg);
+                CHECK(payload.args[0].gpr == Gpr32::Ecx);
+                CHECK(payload.args[0].push_ea == 0u);
+                CHECK(payload.args[1].kind == AbiCallArgKind::Imm32);
+                CHECK(payload.args[1].imm == 1u);
+                CHECK(payload.args[1].push_ea == fn + 13u);
+            }
+        }
+        CHECK(node_at(*run.action, fn + 13u) == nullptr);
+        const ActionNode* vtable_load = node_at(*run.action, fn + 11u);
+        const ActionNode* this_setup = node_at(*run.action, fn + 15u);
+        CHECK(vtable_load != nullptr && vtable_load->kind == ActionKind::Load);
+        CHECK(this_setup != nullptr && this_setup->kind == ActionKind::Assign);
+    }
+
+    // P5: ECX is defined by the retained this setup, so the Reg ECX argument
+    // passes the caller-register definedness check.
+    {
+        FunctionValidationInputs fvi;
+        fvi.entry = caller;
+        fvi.validation = merged_validation(*caller);
+        PipelineInputs inputs =
+            base_inputs(analysis, plans_for(fn, shared_bundle));
+        inputs.validation =
+            std::make_shared<const FunctionValidationInputs>(fvi);
+        PassManager manager(std::move(inputs));
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::P1MachineToActionPass>());
+        manager.add_pass(
+            std::make_unique<age::engine::codegen::A1ActionAnalysesPass>());
+        manager.add_pass(std::make_unique<P5EffectValidationPass>());
+        const PassManagerResult run = manager.run();
+        CHECK(run.ok);
+        CHECK(run.action != nullptr);
+    }
+}
+
 void test_p4_p5_args_across_ecx_memory_setup() {
     const RegSet eax_ecx = RegSet::of(Reg::EAX).with(Reg::ECX);
     struct SetupFixture {
@@ -2580,6 +2715,7 @@ int main() {
     test_p5_effect_validation();
     test_early_push_p4_p5();
     test_p4_p5_args_across_ecx_setup();
+    test_p4_p5_known_vtable_call();
     test_p4_p5_args_across_ecx_memory_setup();
     test_p4_p5_args_across_value_computation();
     test_support_failure_enumeration();

@@ -1580,6 +1580,96 @@ void test_real_asset(const std::string& asset) {
     CHECK(have_direct);
     CHECK(have_register);
     CHECK(have_memory);
+    // Narrow current-WinMain vtable recognition: the 19 confirmed vtable
+    // Register calls become Direct with the confirmed target and keep their
+    // setup nodes; out-of-scope indirect calls stay Register/Memory.
+    {
+        auto find_call = [&](guest_ea ea) -> const CallSiteFact* {
+            for (const CallSiteFact& call : facts.call_sites) {
+                if (call.ea == ea) {
+                    return &call;
+                }
+            }
+            return nullptr;
+        };
+        struct VtableSite {
+            guest_ea ea;
+            guest_ea target;
+            std::size_t args;
+        };
+        const VtableSite sites[] = {
+            {0x004BAB63u, 0x00401C60u, 1}, {0x004BAED7u, 0x00401C60u, 1},
+            {0x004BAFEBu, 0x00401C60u, 1}, {0x004BB3FDu, 0x00401C60u, 1},
+            {0x004BB5D4u, 0x00401C60u, 1}, {0x004BAB75u, 0x00414A90u, 1},
+            {0x004BAEE9u, 0x00414A90u, 1}, {0x004BB001u, 0x00414A90u, 1},
+            {0x004BB0A6u, 0x00414A90u, 1}, {0x004BB530u, 0x00414A90u, 1},
+            {0x004BB5E6u, 0x00414A90u, 1}, {0x004BAF20u, 0x004904D0u, 1},
+            {0x004BB0E5u, 0x004904D0u, 1}, {0x004BB430u, 0x004904D0u, 1},
+            {0x004BACF6u, 0x00492AB0u, 2}, {0x004BB13Fu, 0x00492AB0u, 2},
+            {0x004BAC02u, 0x00492B00u, 2}, {0x004BAC74u, 0x00492B00u, 2},
+            {0x004BB4A9u, 0x00492BE0u, 2}};
+        for (const VtableSite& site : sites) {
+            const CallSiteFact* call = find_call(site.ea);
+            CHECK(call != nullptr);
+            if (call == nullptr) {
+                continue;
+            }
+            CHECK(call->kind == CallTargetKind::Direct);
+            CHECK(call->target_ea == site.target);
+            CHECK(call->args_across_ecx_setup);
+            CHECK(call->args.size() == site.args);
+            CHECK(!call->has_cleanup);
+        }
+        const CallSiteFact* arg_call = find_call(0x004BAB63u);
+        CHECK(arg_call != nullptr);
+        if (arg_call != nullptr) {
+            CHECK(arg_call->args.size() == 1);
+            if (arg_call->args.size() == 1) {
+                CHECK(arg_call->args[0].kind ==
+                      codegen::CallArgFact::Kind::Imm32);
+                CHECK(arg_call->args[0].imm == 1u);
+                CHECK(arg_call->args[0].source_ea == 0x004BAB5Du);
+            }
+        }
+        // The vtable load, ECX this setup, and slot load stay ordinary nodes;
+        // the push is claimed as the call argument.
+        bool saw_vtable_load = false;
+        bool saw_this_setup = false;
+        bool saw_slot_load = false;
+        bool saw_push_arg = false;
+        for (const codegen::ValidatedInsn& insn : analysis.insns) {
+            if (insn.insn.ea == 0x004BAB5Bu) {
+                saw_vtable_load =
+                    insn.role == codegen::InsnRole::Direct &&
+                    insn.structure == codegen::StructuralKind::None;
+            } else if (insn.insn.ea == 0x004BAB5Fu) {
+                saw_this_setup = insn.role == codegen::InsnRole::Direct &&
+                                 insn.structure == codegen::StructuralKind::None;
+            } else if (insn.insn.ea == 0x004BAB61u) {
+                saw_slot_load = insn.role == codegen::InsnRole::Direct &&
+                                insn.structure == codegen::StructuralKind::None;
+            } else if (insn.insn.ea == 0x004BAB5Du) {
+                saw_push_arg =
+                    insn.structure == codegen::StructuralKind::PushCallArg;
+            }
+        }
+        CHECK(saw_vtable_load);
+        CHECK(saw_this_setup);
+        CHECK(saw_slot_load);
+        CHECK(saw_push_arg);
+        const CallSiteFact* global_fn_0 = find_call(0x004BB0F7u);
+        const CallSiteFact* global_fn_1 = find_call(0x004BB5C2u);
+        const CallSiteFact* dynamic_api = find_call(0x004BB467u);
+        const CallSiteFact* import_slot = find_call(0x004BB456u);
+        CHECK(global_fn_0 != nullptr &&
+              global_fn_0->kind == CallTargetKind::Memory);
+        CHECK(global_fn_1 != nullptr &&
+              global_fn_1->kind == CallTargetKind::Memory);
+        CHECK(dynamic_api != nullptr &&
+              dynamic_api->kind == CallTargetKind::Register);
+        CHECK(import_slot != nullptr &&
+              import_slot->kind == CallTargetKind::Memory);
+    }
     CHECK(!facts.cfg_blocks.empty());
     CHECK(!facts.branches.empty());
 

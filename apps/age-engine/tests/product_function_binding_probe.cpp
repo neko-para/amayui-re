@@ -48,7 +48,12 @@
 #include "analysis/function_discovery.h"
 #include "build/product_function_binding.h"
 #include "codegen/abi_facts.h"
+#include "codegen/analysis_projection.h"
+#include "codegen/call_plan.h"
+#include "codegen/call_plan_resolver.h"
 #include "codegen/function_extent.h"
+#include "codegen/import_thunks.h"
+#include "codegen/validator.h"
 #include "loader/image_map.h"
 #include "loader/pe_image.h"
 #include "loader/product_load.h"
@@ -570,6 +575,66 @@ void check_winmain_abi(const abi::GuestAbi& abi, const char* tag) {
                 static_cast<unsigned>(abi.writes.mask()));
 }
 
+void check_known_target_abi(const abi::GuestAbi& abi, u16 stack_params,
+                            u16 ret_imm, const char* tag) {
+    CHECK(abi.params_count == 1u + stack_params);
+    CHECK(abi.params.size() == 1u + stack_params);
+    if (!abi.params.empty()) {
+        const abi::GuestParam& this_param = abi.params[0];
+        CHECK(this_param.loc.kind == abi::Location::Kind::Reg);
+        CHECK(this_param.loc.reg == abi::Reg::ECX);
+        CHECK(this_param.is_this);
+        CHECK(abi.this_loc.kind == abi::Location::Kind::Reg);
+        CHECK(abi.this_loc.reg == abi::Reg::ECX);
+        CHECK(!abi.this_unused);
+    }
+    for (std::size_t i = 1; i < abi.params.size(); ++i) {
+        const abi::GuestParam& param = abi.params[i];
+        CHECK(param.loc.kind == abi::Location::Kind::Stack);
+        CHECK(param.cls == abi::AbiClass::I32);
+        CHECK(param.size == 4);
+        CHECK(!param.is_this);
+        CHECK(param.loc.stack_off == static_cast<u16>((i - 1) * 4));
+    }
+    CHECK(abi.arg_area_mode == abi::ArgAreaMode::Direct);
+    CHECK(abi.ret.kind == abi::RetKind::I32);
+    CHECK(abi.ret.regs == abi::RegSet::of(abi::Reg::EAX));
+    CHECK(abi.cleanup.owner == abi::CleanupOwner::Callee);
+    CHECK(abi.cleanup.ret_imm_bytes == ret_imm);
+    CHECK(abi.cleanup.unique_ret);
+    CHECK(abi.writes.contains(abi::Reg::EAX));
+    std::printf("[%s] target ret=%u this=ECX stack_params=%u cleanup=ret_imm:%u\n",
+                tag, static_cast<unsigned>(ret_imm),
+                static_cast<unsigned>(stack_params),
+                static_cast<unsigned>(abi.cleanup.ret_imm_bytes));
+}
+
+bool read_image_bytes(const loader::PeImage& image, guest_ea begin,
+                      guest_ea end, std::vector<u8>* out) {
+    out->clear();
+    out->reserve(static_cast<std::size_t>(end - begin));
+    for (guest_ea ea = begin; ea < end; ++ea) {
+        if (ea < image.image_base) {
+            return false;
+        }
+        const u32 rva = ea - image.image_base;
+        const loader::PeSection* section = image.section_of_rva(rva);
+        if (section == nullptr) {
+            return false;
+        }
+        const u64 delta = static_cast<u64>(rva) - section->va;
+        if (delta >= section->raw_size || delta >= section->vsize) {
+            return false;
+        }
+        const u64 offset = static_cast<u64>(section->raw_offset) + delta;
+        if (offset >= image.bytes.size()) {
+            return false;
+        }
+        out->push_back(image.bytes[static_cast<std::size_t>(offset)]);
+    }
+    return true;
+}
+
 // ---------------------------------------------------------------------------
 // Adapter: call_sites is not ABI evidence, the generic adapter has no scope
 // branch, and a fully defined call-result EAX return is accepted without
@@ -997,7 +1062,13 @@ void test_real_asset(const std::string& asset) {
     constexpr guest_ea kWinMainEa = 0x004BA890u;
     constexpr guest_ea kTmainEa = 0x004EDA71u;
 
-    std::vector<guest_ea> extras = {kTmainEa};
+    // Probe-confirmed extra entries: the caller boundary plus the current
+    // WinMain vtable targets this slice resolves (Arg/Command destructors and
+    // the Reg subobject methods). The mapping constants live in the analyzer
+    // workaround; this list only makes the confirmed targets analyzable.
+    std::vector<guest_ea> extras = {
+        kTmainEa,   0x00401C60u, 0x00414A90u, 0x004904D0u,
+        0x00492AB0u, 0x00492B00u, 0x00492BE0u};
     build::ProductBindingInputs inputs;
     inputs.s2 = nullptr;  // the binding runs S2 itself
     inputs.s3 = nullptr;
@@ -1103,6 +1174,376 @@ void test_real_asset(const std::string& asset) {
                 static_cast<unsigned>(kWinMainEa), winmain->ranges.size(),
                 static_cast<unsigned>(winmain->abi.params_count),
                 static_cast<unsigned>(winmain->abi_id));
+
+    // Confirmed current-WinMain vtable targets. They enter the real product
+    // FunctionTable through the existing extra_function_entries input (the
+    // product binding now materializes caller-confirmed extras even when they
+    // are not S2 direct-call/jmp candidates). Verify the real table entries
+    // and independently re-derive the ABI from the real bytes; the local
+    // table is kept only as an extra scoped assertion source.
+    abi::FunctionTable known_targets_table;
+    bool known_targets_ok = true;
+    {
+        struct KnownTarget {
+            guest_ea ea;
+            u16 stack_params;
+            u16 ret_imm;
+        };
+        const KnownTarget targets[] = {
+            {0x00401C60u, 1, 4}, {0x00414A90u, 1, 4},
+            {0x004904D0u, 1, 4}, {0x00492AB0u, 2, 8},
+            {0x00492B00u, 2, 8}, {0x00492BE0u, 2, 8}};
+        std::vector<guest_ea> others;
+        for (const ModuleFnDesc& root : loaded.roots) {
+            others.push_back(root.ea);
+        }
+        others.push_back(kWinMainEa);
+        others.push_back(kTmainEa);
+        for (const KnownTarget& target : targets) {
+            others.push_back(target.ea);
+        }
+        for (const KnownTarget& target : targets) {
+            std::vector<guest_ea> other_entries;
+            for (guest_ea ea : others) {
+                if (ea != target.ea) {
+                    other_entries.push_back(ea);
+                }
+            }
+            codegen::FunctionExtentInputs extent_inputs;
+            extent_inputs.other_function_entries = std::span<const guest_ea>(
+                other_entries.data(), other_entries.size());
+            codegen::FunctionExtent extent;
+            std::string extent_error;
+            const bool extent_ok = codegen::recover_function_extent(
+                *loaded.image, module, target.ea, extent_inputs, &extent,
+                &extent_error);
+            std::printf("[product-binding-real] target 0x%08X extent ok=%d "
+                        "complete=%d ranges=%zu error='%s'\n",
+                        static_cast<unsigned>(target.ea),
+                        extent_ok ? 1 : 0, extent.complete ? 1 : 0,
+                        extent.normal_ranges.size(), extent_error.c_str());
+            CHECK(extent_ok);
+            if (!extent_ok || extent.normal_ranges.empty()) {
+                known_targets_ok = false;
+                continue;
+            }
+            CHECK(extent.complete);
+            const guest_ea hull_begin = extent.normal_ranges.front().begin;
+            const guest_ea hull_end = extent.normal_ranges.back().end;
+            std::vector<u8> hull;
+            const bool hull_ok =
+                read_image_bytes(*loaded.image, hull_begin, hull_end, &hull);
+            CHECK(hull_ok);
+            if (!hull_ok) {
+                known_targets_ok = false;
+                continue;
+            }
+            codegen::FunctionAnalysisOptions options;
+            options.normal_ranges = std::span<const abi::CodeRange>(
+                extent.normal_ranges.data(), extent.normal_ranges.size());
+            codegen::FunctionAnalysis analysis;
+            Diagnostic diagnostic;
+            const bool analyzed = codegen::analyze_function(
+                std::span<const u8>(hull.data(), hull.size()), target.ea,
+                options, &analysis, &diagnostic);
+            std::printf("[product-binding-real] target 0x%08X analyze ok=%d "
+                        "code=%s form=%s reason=%s\n",
+                        static_cast<unsigned>(target.ea), analyzed ? 1 : 0,
+                        diagnostic.code.c_str(),
+                        diagnostic.form.value_or("").c_str(),
+                        diagnostic.reason.c_str());
+            CHECK(analyzed);
+            if (!analyzed) {
+                known_targets_ok = false;
+                continue;
+            }
+            const codegen::AbiFacts facts =
+                codegen::abi_facts_from_analysis(analysis);
+            abi::GuestAbi guest_abi;
+            Diagnostic abi_diagnostic;
+            const bool inferred = abi::infer_generic_abi_from_facts(
+                facts, target.ea, abi::EcxRolePolicy::AutoFromFacts,
+                abi::EcxRole::NotAParameter, &guest_abi, &abi_diagnostic,
+                /*allow_tail_jump=*/true);
+            std::printf("[product-binding-real] target 0x%08X abi ok=%d "
+                        "code=%s form=%s reason=%s\n",
+                        static_cast<unsigned>(target.ea), inferred ? 1 : 0,
+                        abi_diagnostic.code.c_str(),
+                        abi_diagnostic.form.value_or("").c_str(),
+                        abi_diagnostic.reason.c_str());
+            CHECK(inferred);
+            if (!inferred) {
+                known_targets_ok = false;
+                continue;
+            }
+            check_known_target_abi(guest_abi, target.stack_params,
+                                   target.ret_imm, "product-binding-real");
+            // The real product binding must carry these confirmed extras as
+            // callable entries with the same thiscall ABI.
+            const abi::FunctionEntry* product_entry =
+                table.find_by_ea(target.ea);
+            CHECK(product_entry != nullptr);
+            if (product_entry != nullptr) {
+                CHECK(product_entry->callable);
+                CHECK(product_entry->kind == abi::FnKind::GuestFunction);
+                CHECK(product_entry->abi_id != abi::kUnknownAbi);
+                check_known_target_abi(product_entry->abi,
+                                       target.stack_params, target.ret_imm,
+                                       "product-binding-real");
+            }
+            ModuleFnDesc desc{};
+            desc.ea = target.ea;
+            desc.module_id = module;
+            desc.root_kind = RootKind::OtherAddressTaken;
+            desc.owner = owner;
+            desc.rva = 0;
+            CHECK(known_targets_table.insert(
+                desc, guest_abi,
+                std::span<const abi::CodeRange>(extent.normal_ranges.data(),
+                                                extent.normal_ranges.size())));
+        }
+    }
+
+    // WinMain call plan. The baseline product binding (call_depth=1) is
+    // printed as a diagnostic. The scoped 19-site check and a separate
+    // call_depth=2 verification binding resolve against the REAL product
+    // FunctionTable (never just a test-local table); the verification
+    // binding is independent of the baseline result.
+    {
+        const guest_ea hull_begin = independent.normal_ranges.front().begin;
+        const guest_ea hull_end = independent.normal_ranges.back().end;
+        std::vector<u8> hull;
+        const bool hull_ok =
+            read_image_bytes(*loaded.image, hull_begin, hull_end, &hull);
+        CHECK(hull_ok);
+        if (hull_ok) {
+            codegen::FunctionAnalysisOptions analysis_options;
+            analysis_options.normal_ranges = std::span<const abi::CodeRange>(
+                independent.normal_ranges.data(),
+                independent.normal_ranges.size());
+            codegen::FunctionAnalysis call_analysis;
+            Diagnostic call_diagnostic;
+            const bool analyzed = codegen::analyze_function(
+                std::span<const u8>(hull.data(), hull.size()), hull_begin,
+                analysis_options, &call_analysis, &call_diagnostic);
+            CHECK(analyzed);
+            if (analyzed) {
+                codegen::ImportThunkTable imports;
+                std::string import_error;
+                CHECK(codegen::build_import_thunk_table(*loaded.image,
+                                                        &imports,
+                                                        &import_error));
+                {
+                    codegen::CallResolutionInputs resolution{
+                        *winmain, call_analysis, table, &imports};
+                    std::vector<codegen::CallEmitPlan> plans;
+                    codegen::CallResolutionError resolution_error;
+                    const bool resolved = codegen::resolve_call_plans(
+                        resolution, &plans, &resolution_error);
+                    if (resolved) {
+                        std::printf("[product-binding-real] full winmain call "
+                                    "plan resolved all calls\n");
+                    } else {
+                        std::printf("[product-binding-real] full winmain call "
+                                    "plan first failure ea=0x%08X kind=%d "
+                                    "reason=%s\n",
+                                    static_cast<unsigned>(
+                                        resolution_error.call_ea),
+                                    static_cast<int>(resolution_error.kind),
+                                    resolution_error.reason.c_str());
+                    }
+                }
+                const struct {
+                    guest_ea ea;
+                    guest_ea target;
+                    std::size_t args;
+                } sites[] = {
+                    {0x004BAB63u, 0x00401C60u, 2},
+                    {0x004BAED7u, 0x00401C60u, 2},
+                    {0x004BAFEBu, 0x00401C60u, 2},
+                    {0x004BB3FDu, 0x00401C60u, 2},
+                    {0x004BB5D4u, 0x00401C60u, 2},
+                    {0x004BAB75u, 0x00414A90u, 2},
+                    {0x004BAEE9u, 0x00414A90u, 2},
+                    {0x004BB001u, 0x00414A90u, 2},
+                    {0x004BB0A6u, 0x00414A90u, 2},
+                    {0x004BB530u, 0x00414A90u, 2},
+                    {0x004BB5E6u, 0x00414A90u, 2},
+                    {0x004BAF20u, 0x004904D0u, 2},
+                    {0x004BB0E5u, 0x004904D0u, 2},
+                    {0x004BB430u, 0x004904D0u, 2},
+                    {0x004BACF6u, 0x00492AB0u, 3},
+                    {0x004BB13Fu, 0x00492AB0u, 3},
+                    {0x004BAC02u, 0x00492B00u, 3},
+                    {0x004BAC74u, 0x00492B00u, 3},
+                    {0x004BB4A9u, 0x00492BE0u, 3}};
+                codegen::FunctionAnalysis scoped = call_analysis;
+                std::vector<codegen::CallSiteFact> filtered;
+                for (const codegen::CallSiteFact& site :
+                     call_analysis.facts.call_sites) {
+                    for (const auto& want : sites) {
+                        if (site.ea == want.ea) {
+                            filtered.push_back(site);
+                            break;
+                        }
+                    }
+                }
+                CHECK(filtered.size() == 19);
+                scoped.facts.call_sites = filtered;
+
+                auto check_scoped_plans = [&](const abi::FunctionTable& functions,
+                                              const abi::FunctionEntry& entry,
+                                              const char* tag) {
+                    codegen::CallResolutionInputs scoped_inputs{
+                        entry, scoped, functions, &imports};
+                    std::vector<codegen::CallEmitPlan> scoped_plans;
+                    codegen::CallResolutionError scoped_error;
+                    const bool scoped_resolved =
+                        codegen::resolve_call_plans(scoped_inputs,
+                                                    &scoped_plans,
+                                                    &scoped_error);
+                    std::printf("[product-binding-real] %s scoped winmain "
+                                "vtable call plan resolved=%d plans=%zu "
+                                "error=%s\n",
+                                tag, scoped_resolved ? 1 : 0,
+                                scoped_plans.size(),
+                                scoped_error.reason.c_str());
+                    CHECK(scoped_resolved);
+                    if (!scoped_resolved) {
+                        return;
+                    }
+                    CHECK(scoped_plans.size() == 19);
+                    for (const auto& want : sites) {
+                        const codegen::CallEmitPlan* plan = nullptr;
+                        for (const codegen::CallEmitPlan& candidate :
+                             scoped_plans) {
+                            if (candidate.call_ea == want.ea) {
+                                plan = &candidate;
+                                break;
+                            }
+                        }
+                        CHECK(plan != nullptr);
+                        if (plan == nullptr) {
+                            continue;
+                        }
+                        CHECK(plan->args.size() == want.args);
+                        if (!plan->args.empty()) {
+                            CHECK(plan->args[0].kind ==
+                                  codegen::CallArgSource::Kind::Reg);
+                            CHECK(plan->args[0].gpr ==
+                                  codegen::Gpr32::Ecx);
+                        }
+                        char suffix[16];
+                        std::snprintf(suffix, sizeof(suffix), "%08x",
+                                      static_cast<unsigned>(want.target));
+                        CHECK(plan->host_symbol.find(suffix) !=
+                              std::string::npos);
+                    }
+                    for (const codegen::CallEmitPlan& plan : scoped_plans) {
+                        if (plan.call_ea != 0x004BAB63u) {
+                            continue;
+                        }
+                        CHECK(plan.args.size() == 2);
+                        if (plan.args.size() == 2) {
+                            CHECK(plan.args[0].kind ==
+                                  codegen::CallArgSource::Kind::Reg);
+                            CHECK(plan.args[0].gpr == codegen::Gpr32::Ecx);
+                            CHECK(plan.args[1].kind ==
+                                  codegen::CallArgSource::Kind::Imm32);
+                            CHECK(plan.args[1].imm == 1u);
+                        }
+                    }
+                };
+
+                // Scoped 19-site resolution against the baseline real product
+                // table (call_depth=1); the test-local table is kept only as
+                // an extra cross-check.
+                if (known_targets_ok && filtered.size() == 19) {
+                    check_scoped_plans(table, *winmain, "baseline");
+                    check_scoped_plans(known_targets_table, *winmain,
+                                       "local-extra");
+                }
+
+                // Verification binding with call_depth=2. The baseline
+                // inputs.call_depth above stays 1; this second binding is
+                // used only to observe how far the full WinMain call plan
+                // advances once WinMain's own direct callees are included.
+                {
+                    build::ProductBindingInputs deeper_inputs = inputs;
+                    deeper_inputs.call_depth = 2;
+                    const build::ProductFunctionBindingResult deeper_result =
+                        build::build_product_function_table(loaded,
+                                                            deeper_inputs);
+                    std::printf("[product-binding-real] depth2 ok=%d "
+                                "manifest=%zu attached=%zu attempted=%zu "
+                                "unresolved=%zu\n",
+                                deeper_result.ok ? 1 : 0,
+                                deeper_result.manifest.entries.size(),
+                                deeper_result.abi.attached,
+                                deeper_result.abi.attempted,
+                                deeper_result.abi.unresolved.size());
+                    CHECK(deeper_result.ok);
+                    CHECK(deeper_result.table != nullptr);
+                    if (!deeper_result.ok ||
+                        deeper_result.table == nullptr) {
+                        return;
+                    }
+                    const abi::FunctionTable& deeper_table =
+                        *deeper_result.table;
+                    CHECK(deeper_table.find_by_ea(0x00491030u) == nullptr);
+                    for (const guest_ea ea :
+                         {0x00401C60u, 0x00414A90u, 0x004904D0u,
+                          0x00492AB0u, 0x00492B00u, 0x00492BE0u}) {
+                        const abi::FunctionEntry* entry =
+                            deeper_table.find_by_ea(ea);
+                        CHECK(entry != nullptr);
+                        if (entry != nullptr) {
+                            CHECK(entry->callable);
+                        }
+                    }
+                    const abi::FunctionEntry* deeper_winmain =
+                        deeper_table.find_by_ea(kWinMainEa);
+                    CHECK(deeper_winmain != nullptr);
+                    if (deeper_winmain != nullptr) {
+                        codegen::CallResolutionInputs deeper_resolution{
+                            *deeper_winmain, call_analysis, deeper_table,
+                            &imports};
+                        std::vector<codegen::CallEmitPlan> deeper_plans;
+                        codegen::CallResolutionError deeper_error;
+                        const bool deeper_resolved =
+                            codegen::resolve_call_plans(
+                                deeper_resolution, &deeper_plans,
+                                &deeper_error);
+                        if (deeper_resolved) {
+                            std::printf("[product-binding-real] depth2 full "
+                                        "winmain call plan resolved all "
+                                        "calls\n");
+                        } else {
+                            std::printf("[product-binding-real] depth2 full "
+                                        "winmain call plan first failure "
+                                        "ea=0x%08X kind=%d reason=%s\n",
+                                        static_cast<unsigned>(
+                                            deeper_error.call_ea),
+                                        static_cast<int>(deeper_error.kind),
+                                        deeper_error.reason.c_str());
+                            // The full plan must at least advance past the
+                            // first confirmed vtable site (0x4BAB63).
+                            CHECK(deeper_error.call_ea > 0x004BAB63u);
+                        }
+                        if (filtered.size() == 19) {
+                            check_scoped_plans(deeper_table, *deeper_winmain,
+                                               "depth2");
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // An unconfirmed vtable target that is only address-taken (Reg vtable
+    // slot 0, 0x491030) must not enter the table; only caller-confirmed extras
+    // are materialized.
+    CHECK(table.find_by_ea(0x00491030u) == nullptr);
 
     // Unproven records are never consumed (an unproven EA that is not also a
     // manifest entry must not be in the table).

@@ -647,8 +647,14 @@ bool classify_union_memory(const Operand& op, u8 width_bits, bool read,
             access.kind = ValidatedMemKind::FrameIndexed;
         } else if (access.disp < 0) {
             access.kind = ValidatedMemKind::StackLocal;
-        } else if (access.disp >= 8 && width_bits == 32 &&
+        } else if (access.disp >= 8 &&
+                   (width_bits == 32 || (width_bits == 8 && read && !write)) &&
                    ((access.disp - 8) % 4) == 0) {
+            // WORKAROUND: a fixed sub-slot read such as `test byte [ebp+8],1`
+            // in a deleting destructor still names the 4-byte stack argument
+            // at [ebp+8]. The slot identity is the same 4-byte stack slot;
+            // StackArgRead records the 4-byte slot width (see
+            // record_stack_arg_mem). Existing 32-bit behavior is unchanged.
             access.kind = ValidatedMemKind::StackArg;
         } else {
             access.kind = ValidatedMemKind::FrameOther;
@@ -2105,6 +2111,589 @@ bool unified_is_call_arg_value_computation(const DecodedInsn& insn,
     return wrote;
 }
 
+// ---------------------------------------------------------------------------
+// WORKAROUND: narrow current-WinMain constant vtable-call recognition.
+//
+// The analyzer has no object/vtable/points-to model. For the current AGE
+// WinMain only, these class/vtable/slot -> target relations were confirmed by
+// hand:
+//   - Arg object (returned by the direct constructor call 0x401AA0 and moved
+//     from EAX): vtable 0x51D870 slot 0 -> 0x401C60 (scalar deleting
+//     destructor, thiscall, one 4-byte stack slot, callee ret 4);
+//   - Command object loaded from global [0x55E1BC]: vtable 0x51F52C slot 0 ->
+//     0x414A90 (same deleting-destructor shape);
+//   - Reg subobject at Command + 0xAA514: vtable 0x5297DC slot 1/3/4/5 ->
+//     0x4904D0 / 0x492AB0 / 0x492B00 / 0x492BE0 (thiscall methods, callee
+//     ret 4 / 8 / 8 / 8).
+// This recognizer matches only these exact object-source shapes, the two
+// confirmed vtable-register load shapes (`mov v,[obj]` and
+// `mov v,[cmd+0xAA514]`), and the confirmed slot displacements. Any other
+// indirect call, unknown vtable/slot, or unrecognized object source stays
+// Register/Memory and fails closed downstream.
+// ---------------------------------------------------------------------------
+
+constexpr guest_ea kKnownArgCtorEa = 0x00401AA0u;
+constexpr guest_ea kKnownCommandGlobalEa = 0x0055E1BCu;
+constexpr u32 kKnownRegSubobjectDisp = 0x000AA514u;
+
+enum class KnownVtableClass : u8 { Arg, Command, Reg };
+
+enum class KnownObjectKind : u8 { Arg, Command, Reg };
+
+struct KnownObjectProof {
+    bool ok = false;
+    bool concrete = false;
+};
+
+bool unified_insn_writes_gpr(const InsnEffects& eff, u8 gpr) {
+    for (const ValidatedRegEffect& effect : eff.regs) {
+        if (effect.write && static_cast<u8>(effect.gpr) == gpr) {
+            return true;
+        }
+    }
+    if (eff.is_pop && static_cast<u8>(eff.pop_reg_index) == gpr) {
+        return true;
+    }
+    if (eff.is_call && !union_is_callee_saved(gpr)) {
+        return true;
+    }
+    return false;
+}
+
+bool unified_is_gpr_zeroing(const DecodedInsn& insn) {
+    if (insn.operand_count != 2) {
+        return false;
+    }
+    u8 dst = 0;
+    if (!union_is_gpr32(insn.operands[0], &dst)) {
+        return false;
+    }
+    if (insn.op == Op::Xor) {
+        u8 src = 0;
+        return union_is_gpr32(insn.operands[1], &src) && dst == src;
+    }
+    if (insn.op == Op::Mov && insn.operands[1].kind == OperandKind::Imm &&
+        !insn.operands[1].imm_relative &&
+        union_immediate_matches(insn.operands[1], 32)) {
+        return static_cast<u32>(insn.operands[1].imm) == 0u;
+    }
+    return false;
+}
+
+bool unified_is_command_global_load(const DecodedInsn& insn,
+                                    const InsnEffects& eff, u8 reg) {
+    if (insn.op != Op::Mov || insn.operand_count != 2 || eff.role != InsnRole::Direct ||
+        eff.structure != StructuralKind::None || eff.is_lea || eff.is_fs0 ||
+        eff.is_push || eff.is_pop || eff.is_call || insn.operands[1].kind != OperandKind::Mem ||
+        !eff.mem.has_value()) {
+        return false;
+    }
+    u8 dst = 0;
+    if (!union_is_gpr32(insn.operands[0], &dst) || dst != reg) {
+        return false;
+    }
+    const ValidatedMemAccess& mem = *eff.mem;
+    if (mem.kind != ValidatedMemKind::Absolute || mem.width_bits != 32 ||
+        !mem.read || mem.write || mem.has_base || mem.has_index ||
+        mem.segment != SegOverride::None || mem.is_lea_address ||
+        mem.is_call_target ||
+        mem.disp != static_cast<std::int32_t>(kKnownCommandGlobalEa)) {
+        return false;
+    }
+    bool wrote = false;
+    for (const ValidatedRegEffect& effect : eff.regs) {
+        if (!effect.write) {
+            return false;
+        }
+        if (effect.width_bits != 32 || effect.byte_offset != 0 ||
+            static_cast<u8>(effect.gpr) != reg || wrote) {
+            return false;
+        }
+        wrote = true;
+    }
+    return wrote;
+}
+
+bool unified_is_reg_add_constant(const DecodedInsn& insn,
+                                 const InsnEffects& eff, u8 reg, u32 imm) {
+    if (insn.op != Op::Add || insn.operand_count != 2 ||
+        eff.role != InsnRole::Direct ||
+        eff.structure != StructuralKind::None || eff.is_lea || eff.is_fs0 ||
+        eff.is_push || eff.is_pop || eff.is_call || eff.mem.has_value()) {
+        return false;
+    }
+    u8 dst = 0;
+    if (!union_is_gpr32(insn.operands[0], &dst) || dst != reg) {
+        return false;
+    }
+    const Operand& src = insn.operands[1];
+    if (src.kind != OperandKind::Imm || src.imm_relative ||
+        !union_immediate_matches(src, 32) ||
+        static_cast<u32>(src.imm) != imm) {
+        return false;
+    }
+    bool wrote = false;
+    bool read = false;
+    for (const ValidatedRegEffect& effect : eff.regs) {
+        if (effect.width_bits != 32 || effect.byte_offset != 0 ||
+            static_cast<u8>(effect.gpr) != reg) {
+            return false;
+        }
+        if (effect.write) {
+            if (wrote || effect.read) {
+                return false;
+            }
+            wrote = true;
+        } else if (effect.read) {
+            if (read) {
+                return false;
+            }
+            read = true;
+        } else {
+            return false;
+        }
+    }
+    return wrote && read;
+}
+
+bool unified_is_arg_ctor_return(const Cfg& cfg, const CfgBlock& block,
+                                std::size_t local_pos, u8 reg) {
+    if (local_pos == 0) {
+        return false;
+    }
+    const CfgInsn& mov = cfg.insns[block.insn_indices[local_pos]];
+    const InsnEffects& mov_eff = *mov.effects;
+    if (mov.insn.op != Op::Mov || mov.insn.operand_count != 2 ||
+        mov_eff.role != InsnRole::Direct ||
+        mov_eff.structure != StructuralKind::None || mov_eff.mem.has_value() ||
+        mov_eff.is_lea || mov_eff.is_fs0 || mov_eff.is_push || mov_eff.is_pop ||
+        mov_eff.is_call) {
+        return false;
+    }
+    u8 dst = 0;
+    u8 src = 0;
+    if (!union_is_gpr32(mov.insn.operands[0], &dst) || dst != reg ||
+        !union_is_gpr32(mov.insn.operands[1], &src) ||
+        src != static_cast<u8>(Gpr32::Eax)) {
+        return false;
+    }
+    bool wrote = false;
+    bool read_eax = false;
+    for (const ValidatedRegEffect& effect : mov_eff.regs) {
+        if (effect.width_bits != 32 || effect.byte_offset != 0) {
+            return false;
+        }
+        if (effect.write) {
+            if (effect.read || static_cast<u8>(effect.gpr) != reg || wrote) {
+                return false;
+            }
+            wrote = true;
+        } else if (effect.read) {
+            if (static_cast<u8>(effect.gpr) != src || read_eax) {
+                return false;
+            }
+            read_eax = true;
+        } else {
+            return false;
+        }
+    }
+    if (!wrote || !read_eax) {
+        return false;
+    }
+    const CfgInsn& prev = cfg.insns[block.insn_indices[local_pos - 1]];
+    const InsnEffects& prev_eff = *prev.effects;
+    return prev_eff.is_call && prev_eff.call_kind == CallTargetKind::Direct &&
+           prev_eff.call_target_ea == kKnownArgCtorEa;
+}
+
+KnownObjectProof unified_prove_known_object(
+    const Cfg& cfg, const FunctionStructure& structure,
+    const std::vector<std::vector<std::size_t>>& predecessors,
+    std::size_t block_index, std::size_t limit_pos, u8 reg,
+    KnownObjectKind want, std::vector<u8>& visiting) {
+    KnownObjectProof fail;
+    if (block_index >= cfg.blocks.size() ||
+        visiting[block_index] != 0) {
+        return fail;
+    }
+    const CfgBlock& block = cfg.blocks[block_index];
+    const std::size_t limit = std::min(limit_pos, block.insn_indices.size());
+    for (std::size_t p = limit; p > 0; --p) {
+        const std::size_t local = p - 1;
+        const std::size_t insn_index = block.insn_indices[local];
+        if (structure.has_prologue &&
+            insn_index <= structure.prologue_last_index) {
+            break;
+        }
+        const CfgInsn& ci = cfg.insns[insn_index];
+        const InsnEffects& eff = *ci.effects;
+        if (!unified_insn_writes_gpr(eff, reg)) {
+            continue;
+        }
+        // The nearest write on this path determines the provenance. A zeroing
+        // write is accepted as "null" (the WinMain null-checked object
+        // register can be null on one path) but is not a concrete object.
+        if (unified_is_gpr_zeroing(ci.insn)) {
+            KnownObjectProof proof;
+            proof.ok = true;
+            return proof;
+        }
+        // A direct constructor return moved out of EAX is the only Arg object
+        // source; check it before the generic register-copy rule.
+        if (want == KnownObjectKind::Arg &&
+            unified_is_arg_ctor_return(cfg, block, local, reg)) {
+            KnownObjectProof proof;
+            proof.ok = true;
+            proof.concrete = true;
+            return proof;
+        }
+        // mov reg, src_reg copies src_reg's provenance.
+        if (ci.insn.op == Op::Mov && !eff.mem.has_value() && !eff.is_lea &&
+            !eff.is_fs0 && !eff.is_push && !eff.is_pop && !eff.is_call) {
+            u8 src = 0;
+            u8 dst = 0;
+            if (union_is_gpr32(ci.insn.operands[0], &dst) && dst == reg &&
+                union_is_gpr32(ci.insn.operands[1], &src) &&
+                src != static_cast<u8>(Gpr32::Esp) &&
+                src != static_cast<u8>(Gpr32::Ebp)) {
+                bool plain = true;
+                for (const ValidatedRegEffect& effect : eff.regs) {
+                    if (effect.width_bits != 32 || effect.byte_offset != 0) {
+                        plain = false;
+                        break;
+                    }
+                    if (effect.write) {
+                        if (effect.read || static_cast<u8>(effect.gpr) != reg) {
+                            plain = false;
+                            break;
+                        }
+                    } else if (!effect.read ||
+                               static_cast<u8>(effect.gpr) != src) {
+                        plain = false;
+                        break;
+                    }
+                }
+                if (plain) {
+                    return unified_prove_known_object(
+                        cfg, structure, predecessors, block_index, local, src,
+                        want, visiting);
+                }
+            }
+        }
+        if (want == KnownObjectKind::Command &&
+            unified_is_command_global_load(ci.insn, eff, reg)) {
+            KnownObjectProof proof;
+            proof.ok = true;
+            proof.concrete = true;
+            return proof;
+        }
+        if (want == KnownObjectKind::Reg &&
+            unified_is_reg_add_constant(ci.insn, eff, reg,
+                                        kKnownRegSubobjectDisp)) {
+            const KnownObjectProof inner = unified_prove_known_object(
+                cfg, structure, predecessors, block_index, local, reg,
+                KnownObjectKind::Command, visiting);
+            if (inner.ok && inner.concrete) {
+                KnownObjectProof proof;
+                proof.ok = true;
+                proof.concrete = true;
+                return proof;
+            }
+        }
+        return fail;
+    }
+    // No write in this block: every predecessor path must carry the same
+    // (possibly null) provenance.
+    const std::vector<std::size_t>& preds = predecessors[block_index];
+    if (preds.empty()) {
+        return fail;
+    }
+    visiting[block_index] = 1;
+    KnownObjectProof result;
+    result.ok = true;
+    for (std::size_t pred : preds) {
+        if (pred >= cfg.blocks.size()) {
+            visiting[block_index] = 0;
+            return fail;
+        }
+        const CfgBlock& pred_block = cfg.blocks[pred];
+        const KnownObjectProof sub = unified_prove_known_object(
+            cfg, structure, predecessors, pred,
+            pred_block.insn_indices.size(), reg, want, visiting);
+        if (!sub.ok) {
+            visiting[block_index] = 0;
+            return fail;
+        }
+        result.concrete = result.concrete || sub.concrete;
+    }
+    visiting[block_index] = 0;
+    return result;
+}
+
+bool unified_is_vtable_slot_load(const DecodedInsn& insn,
+                                 const InsnEffects& eff, u8 target_reg,
+                                 u8* vtable_reg, std::int32_t* slot_disp) {
+    if (insn.op != Op::Mov || insn.operand_count != 2 ||
+        eff.role != InsnRole::Direct ||
+        eff.structure != StructuralKind::None || eff.is_lea || eff.is_fs0 ||
+        eff.is_push || eff.is_pop || eff.is_call || eff.flags.read != 0 ||
+        eff.flags.written != 0 || eff.flags.undefined != 0 ||
+        insn.operands[1].kind != OperandKind::Mem || !eff.mem.has_value()) {
+        return false;
+    }
+    u8 dst = 0;
+    if (!union_is_gpr32(insn.operands[0], &dst) || dst != target_reg) {
+        return false;
+    }
+    const ValidatedMemAccess& mem = *eff.mem;
+    if (mem.kind != ValidatedMemKind::General || mem.width_bits != 32 ||
+        !mem.read || mem.write || !mem.has_base || mem.has_index ||
+        mem.segment != SegOverride::None || mem.is_lea_address ||
+        mem.is_call_target || mem.disp < 0) {
+        return false;
+    }
+    const u8 base = static_cast<u8>(mem.base);
+    if (base >= 8 || base == static_cast<u8>(Gpr32::Esp) ||
+        base == static_cast<u8>(Gpr32::Ebp)) {
+        return false;
+    }
+    // The slot load may overwrite its own vtable register
+    // (`mov edx,[edx+0x10]`), which is the current Reg slot-4 shape.
+    bool wrote = false;
+    bool read_base = false;
+    for (const ValidatedRegEffect& effect : eff.regs) {
+        if (effect.width_bits != 32 || effect.byte_offset != 0) {
+            return false;
+        }
+        if (effect.write) {
+            if (effect.read || static_cast<u8>(effect.gpr) != target_reg ||
+                wrote) {
+                return false;
+            }
+            wrote = true;
+        } else if (effect.read) {
+            if (static_cast<u8>(effect.gpr) != base || read_base) {
+                return false;
+            }
+            read_base = true;
+        } else {
+            return false;
+        }
+    }
+    if (!wrote || !read_base) {
+        return false;
+    }
+    if (vtable_reg != nullptr) {
+        *vtable_reg = base;
+    }
+    if (slot_disp != nullptr) {
+        *slot_disp = mem.disp;
+    }
+    return true;
+}
+
+bool unified_is_vtable_pointer_load(const DecodedInsn& insn,
+                                    const InsnEffects& eff, u8 vtable_reg,
+                                    u8* object_reg, std::int32_t* load_disp) {
+    if (insn.op != Op::Mov || insn.operand_count != 2 ||
+        eff.role != InsnRole::Direct ||
+        eff.structure != StructuralKind::None || eff.is_lea || eff.is_fs0 ||
+        eff.is_push || eff.is_pop || eff.is_call || insn.operands[1].kind != OperandKind::Mem ||
+        !eff.mem.has_value()) {
+        return false;
+    }
+    u8 dst = 0;
+    if (!union_is_gpr32(insn.operands[0], &dst) || dst != vtable_reg) {
+        return false;
+    }
+    const ValidatedMemAccess& mem = *eff.mem;
+    if (mem.kind != ValidatedMemKind::General || mem.width_bits != 32 ||
+        !mem.read || mem.write || !mem.has_base || mem.has_index ||
+        mem.segment != SegOverride::None || mem.is_lea_address ||
+        mem.is_call_target) {
+        return false;
+    }
+    const u8 base = static_cast<u8>(mem.base);
+    if (base >= 8 || base == static_cast<u8>(Gpr32::Esp) ||
+        base == static_cast<u8>(Gpr32::Ebp)) {
+        return false;
+    }
+    if (mem.disp != 0 && mem.disp != static_cast<std::int32_t>(kKnownRegSubobjectDisp)) {
+        return false;
+    }
+    bool wrote = false;
+    bool read_base = false;
+    for (const ValidatedRegEffect& effect : eff.regs) {
+        if (effect.width_bits != 32 || effect.byte_offset != 0) {
+            return false;
+        }
+        if (effect.write) {
+            if (effect.read || static_cast<u8>(effect.gpr) != vtable_reg ||
+                wrote) {
+                return false;
+            }
+            wrote = true;
+        } else if (effect.read) {
+            if (static_cast<u8>(effect.gpr) != base || read_base) {
+                return false;
+            }
+            read_base = true;
+        } else {
+            return false;
+        }
+    }
+    if (!wrote || !read_base) {
+        return false;
+    }
+    if (object_reg != nullptr) {
+        *object_reg = base;
+    }
+    if (load_disp != nullptr) {
+        *load_disp = mem.disp;
+    }
+    return true;
+}
+
+bool unified_lookup_known_vtable_target(KnownVtableClass cls,
+                                        std::int32_t slot_disp,
+                                        guest_ea* target_ea) {
+    guest_ea target = 0;
+    if (cls == KnownVtableClass::Arg) {
+        if (slot_disp != 0) {
+            return false;
+        }
+        target = 0x00401C60u;
+    } else if (cls == KnownVtableClass::Command) {
+        if (slot_disp != 0) {
+            return false;
+        }
+        target = 0x00414A90u;
+    } else {
+        switch (slot_disp) {
+            case 0x04: target = 0x004904D0u; break;
+            case 0x0C: target = 0x00492AB0u; break;
+            case 0x10: target = 0x00492B00u; break;
+            case 0x14: target = 0x00492BE0u; break;
+            default: return false;
+        }
+    }
+    if (target_ea != nullptr) {
+        *target_ea = target;
+    }
+    return true;
+}
+
+// Match one Register call site against the confirmed current-WinMain vtable
+// shapes. `call_pos` is the call's local position in `block`.
+bool unified_match_known_vtable_call(
+    const Cfg& cfg, const FunctionStructure& structure,
+    const std::vector<std::vector<std::size_t>>& predecessors,
+    std::size_t block_index, std::size_t call_pos, u8 target_reg,
+    guest_ea* target_ea) {
+    if (call_pos == 0 || block_index >= cfg.blocks.size()) {
+        return false;
+    }
+    const CfgBlock& block = cfg.blocks[block_index];
+    if (call_pos > block.insn_indices.size()) {
+        return false;
+    }
+    const std::size_t setup_local = call_pos - 1;
+    const std::size_t setup_index = block.insn_indices[setup_local];
+    if (structure.has_prologue &&
+        setup_index <= structure.prologue_last_index) {
+        return false;
+    }
+    const CfgInsn& setup = cfg.insns[setup_index];
+    u8 vtable_reg = 0;
+    std::int32_t slot_disp = 0;
+    if (!unified_is_vtable_slot_load(setup.insn, *setup.effects, target_reg,
+                                     &vtable_reg, &slot_disp)) {
+        return false;
+    }
+    // The vtable register's nearest write before the slot load must be one of
+    // the two confirmed vtable-pointer loads and must be in this block.
+    std::vector<u8> visiting(cfg.blocks.size(), 0);
+    std::size_t vtable_load_local = setup_local;
+    bool found_vtable_load = false;
+    u8 object_reg = 0;
+    std::int32_t load_disp = 0;
+    KnownObjectProof object_proof;
+    KnownVtableClass vtable_class = KnownVtableClass::Arg;
+    for (std::size_t p = setup_local; p > 0; --p) {
+        const std::size_t local = p - 1;
+        const std::size_t insn_index = block.insn_indices[local];
+        if (structure.has_prologue &&
+            insn_index <= structure.prologue_last_index) {
+            break;
+        }
+        const CfgInsn& ci = cfg.insns[insn_index];
+        const InsnEffects& eff = *ci.effects;
+        if (!unified_insn_writes_gpr(eff, vtable_reg)) {
+            continue;
+        }
+        if (!unified_is_vtable_pointer_load(ci.insn, eff, vtable_reg,
+                                            &object_reg, &load_disp)) {
+            return false;
+        }
+        // The object register must carry its confirmed provenance before the
+        // vtable-pointer load itself.
+        if (load_disp == static_cast<std::int32_t>(kKnownRegSubobjectDisp)) {
+            object_proof = unified_prove_known_object(
+                cfg, structure, predecessors, block_index, local, object_reg,
+                KnownObjectKind::Command, visiting);
+            if (!object_proof.ok || !object_proof.concrete) {
+                return false;
+            }
+            vtable_class = KnownVtableClass::Reg;
+        } else if (object_reg == static_cast<u8>(Gpr32::Ecx)) {
+            const KnownObjectProof command_proof = unified_prove_known_object(
+                cfg, structure, predecessors, block_index, local, object_reg,
+                KnownObjectKind::Command, visiting);
+            const KnownObjectProof reg_proof = unified_prove_known_object(
+                cfg, structure, predecessors, block_index, local, object_reg,
+                KnownObjectKind::Reg, visiting);
+            const bool is_command = command_proof.ok && command_proof.concrete;
+            const bool is_reg = reg_proof.ok && reg_proof.concrete;
+            if (is_command == is_reg) {
+                return false;
+            }
+            vtable_class = is_command ? KnownVtableClass::Command
+                                      : KnownVtableClass::Reg;
+        } else {
+            object_proof = unified_prove_known_object(
+                cfg, structure, predecessors, block_index, local, object_reg,
+                KnownObjectKind::Arg, visiting);
+            if (!object_proof.ok || !object_proof.concrete) {
+                return false;
+            }
+            vtable_class = KnownVtableClass::Arg;
+        }
+        // ECX must still be the this object at the call point (the slot load
+        // happens after all this setups; verify before the target setup).
+        const KnownObjectKind this_want =
+            vtable_class == KnownVtableClass::Arg
+                ? KnownObjectKind::Arg
+                : (vtable_class == KnownVtableClass::Command
+                       ? KnownObjectKind::Command
+                       : KnownObjectKind::Reg);
+        const KnownObjectProof this_proof = unified_prove_known_object(
+            cfg, structure, predecessors, block_index, setup_local,
+            static_cast<u8>(Gpr32::Ecx), this_want, visiting);
+        if (!this_proof.ok || !this_proof.concrete) {
+            return false;
+        }
+        vtable_load_local = local;
+        found_vtable_load = true;
+        break;
+    }
+    (void)vtable_load_local;
+    if (!found_vtable_load) {
+        return false;
+    }
+    return unified_lookup_known_vtable_target(vtable_class, slot_disp,
+                                             target_ea);
+}
+
 bool unified_saved_contains(const FunctionStructure& structure, Gpr32 reg) {
     for (const UnifiedPrologueSaved& saved : structure.saved) {
         if (saved.reg == reg) {
@@ -2840,7 +3429,20 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
     // add esp,imm is the single cleanup.
     std::vector<u8> cleanup_claimed(cfg->insns.size(), 0);
     std::vector<u8> call_arg_push(cfg->insns.size(), 0);
-    for (const CfgBlock& block : cfg->blocks) {
+    // WORKAROUND: predecessor lists are only used by the narrow known-vtable
+    // provenance proof below; no other analysis consumes them.
+    std::vector<std::vector<std::size_t>> block_predecessors(
+        cfg->blocks.size());
+    for (std::size_t b = 0; b < cfg->blocks.size(); ++b) {
+        for (std::size_t succ : cfg->blocks[b].successors) {
+            if (succ < block_predecessors.size()) {
+                block_predecessors[succ].push_back(b);
+            }
+        }
+    }
+    for (std::size_t block_index = 0; block_index < cfg->blocks.size();
+         ++block_index) {
+        const CfgBlock& block = cfg->blocks[block_index];
         const std::vector<std::size_t>& indices = block.insn_indices;
         for (std::size_t pos = 0; pos < indices.size(); ++pos) {
             const std::size_t call_index = indices[pos];
@@ -2927,7 +3529,74 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
             bool has_pending_push_reg = false;
             u8 pending_push_reg = 0;
             bool clobber_abandon = false;
-            if (site.kind == CallTargetKind::Direct && back > 0) {
+            // WORKAROUND: try to resolve this Register call as one of the
+            // confirmed current-WinMain vtable calls. Only exact shapes are
+            // rewritten to the existing Direct form; everything else stays
+            // Register/Memory and fails closed downstream.
+            const CallTargetKind original_kind = site.kind;
+            const abi::Reg original_target_reg = site.target_reg;
+            const guest_ea original_target_ea = site.target_ea;
+            const guest_ea original_abs_source = site.target_reg_abs_source;
+            bool vtable_resolved = false;
+            bool vtable_skipped_ecx_setup = false;
+            if (site.kind == CallTargetKind::Register && pos > 0) {
+                guest_ea vtable_target_ea = 0;
+                if (unified_match_known_vtable_call(
+                        *cfg, structure, block_predecessors, block_index, pos,
+                        static_cast<u8>(call_eff.call_target_reg),
+                        &vtable_target_ea)) {
+                    vtable_resolved = true;
+                    site.kind = CallTargetKind::Direct;
+                    site.target_ea = vtable_target_ea;
+                    site.target_reg = abi::Reg::NONE;
+                    site.target_reg_abs_source = 0;
+                }
+            }
+            if (vtable_resolved) {
+                // Consume the vtable slot target setup (kept as an ordinary
+                // node) and, when present, the immediately preceding ECX this
+                // setup (`mov ecx,objreg`).
+                --back;
+                if (back > 0) {
+                    const std::size_t maybe_index = indices[back - 1];
+                    if (!(structure.has_prologue &&
+                          maybe_index <= structure.prologue_last_index)) {
+                        const InsnEffects& maybe_eff =
+                            *cfg->insns[maybe_index].effects;
+                        const DecodedInsn& maybe_insn =
+                            cfg->insns[maybe_index].insn;
+                        if (unified_is_ecx_setup(maybe_insn, maybe_eff)) {
+                            vtable_skipped_ecx_setup = true;
+                            --back;
+                        } else if (back > 1 &&
+                                   unified_is_reg_add_constant(
+                                       maybe_insn, maybe_eff,
+                                       static_cast<u8>(Gpr32::Ecx),
+                                       kKnownRegSubobjectDisp)) {
+                            // Current Reg shape: `mov ecx,[0x55E1BC];
+                            // add ecx,0xAA514` immediately before the slot
+                            // load (the vtable pointer was already loaded
+                            // earlier into another register).
+                            const std::size_t prev_index = indices[back - 2];
+                            if (!(structure.has_prologue &&
+                                  prev_index <=
+                                      structure.prologue_last_index)) {
+                                const InsnEffects& prev_eff =
+                                    *cfg->insns[prev_index].effects;
+                                const DecodedInsn& prev_insn =
+                                    cfg->insns[prev_index].insn;
+                                if (unified_is_command_global_load(
+                                        prev_insn, prev_eff,
+                                        static_cast<u8>(Gpr32::Ecx))) {
+                                    vtable_skipped_ecx_setup = true;
+                                    back -= 2;
+                                }
+                            }
+                        }
+                    }
+                }
+                skipped_ecx_setup = vtable_skipped_ecx_setup;
+            } else if (site.kind == CallTargetKind::Direct && back > 0) {
                 const std::size_t setup_index = indices[back - 1];
                 if (!(structure.has_prologue &&
                       setup_index <= structure.prologue_last_index)) {
@@ -3020,7 +3689,8 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                     --back;
                     continue;
                 }
-                if (site.kind == CallTargetKind::Direct &&
+                if (!vtable_resolved &&
+                    site.kind == CallTargetKind::Direct &&
                     has_pending_push_reg &&
                     value_computation_count <
                         kMaxCallArgValueComputations &&
@@ -3091,6 +3761,16 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                     call_arg_push[push_index] = 0;
                 }
                 site.args.clear();
+                if (vtable_resolved) {
+                    // The matched vtable call could not collect its arguments;
+                    // leave the original Register fact untouched so the
+                    // resolver fails closed instead of using a partial rewrite.
+                    site.kind = original_kind;
+                    site.target_ea = original_target_ea;
+                    site.target_reg = original_target_reg;
+                    site.target_reg_abs_source = original_abs_source;
+                    vtable_resolved = false;
+                }
             } else if (!site.args.empty()) {
                 if (skipped_ecx_setup) {
                     site.args_across_ecx_setup = true;
@@ -3098,6 +3778,11 @@ bool recognize_function_structure(Cfg* cfg, guest_ea function_ea,
                 if (value_computation_count > 0) {
                     site.args_across_value_computation = true;
                 }
+            }
+            if (vtable_resolved) {
+                // The confirmed targets are thiscall (index-0 Reg ECX); keep
+                // the resolver's thiscall shape requirement active.
+                site.args_across_ecx_setup = true;
             }
             if (pos + 1 < indices.size()) {
                 const std::size_t next_index = indices[pos + 1];
@@ -4188,12 +4873,17 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             }
             auto record_stack_arg_mem = [&](const ValidatedMemAccess& mem) {
                 if (mem.read && stack_arg_reads != nullptr) {
+                    // WORKAROUND: fixed 8-bit (sub-slot) stack-argument reads
+                    // are recorded as the 4-byte stack slot they name, so ABI
+                    // inference's plain 32-bit stack-argument contract (and
+                    // the existing 32-bit behavior) stays unchanged.
+                    const u8 stack_slot_width_bits = 32;
                     bool duplicate = false;
                     for (const StackArgRead& existing : *stack_arg_reads) {
                         if (existing.ebp_relative &&
                             existing.ebp_disp ==
                                 static_cast<u32>(mem.disp) &&
-                            existing.width_bits == mem.width_bits) {
+                            existing.width_bits == stack_slot_width_bits) {
                             duplicate = true;
                             break;
                         }
@@ -4201,7 +4891,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                     if (!duplicate) {
                         StackArgRead read;
                         read.address = 0;
-                        read.width_bits = mem.width_bits;
+                        read.width_bits = stack_slot_width_bits;
                         read.written_before_read =
                             (map_get(state.arg_written, mem.disp) & 0x0F) ==
                             0x0F;

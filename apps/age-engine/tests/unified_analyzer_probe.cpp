@@ -2596,6 +2596,316 @@ void test_register_call_target_setup() {
     }
 }
 
+// --- narrow known-WinMain constant vtable call shapes ----------------------
+void test_known_vtable_call_shapes() {
+    auto put_u32 = [](std::vector<u8>& bytes, std::size_t at, u32 value) {
+        bytes[at + 0] = static_cast<u8>(value & 0xFFu);
+        bytes[at + 1] = static_cast<u8>((value >> 8) & 0xFFu);
+        bytes[at + 2] = static_cast<u8>((value >> 16) & 0xFFu);
+        bytes[at + 3] = static_cast<u8>((value >> 24) & 0xFFu);
+    };
+    // Positive Arg: ctor 0x401AA0 return -> ESI -> vtable [esi] slot 0 ->
+    // 0x401C60; push 1 is collected across mov ecx,esi and the slot load.
+    {
+        constexpr guest_ea kEa = 0x70130000u;
+        std::vector<u8> code = {
+            0x55, 0x8B, 0xEC, 0x56, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x8B,
+            0xF0, 0x8B, 0x16, 0x6A, 0x01, 0x8B, 0xCE, 0x8B, 0x02, 0xFF,
+            0xD0, 0x5E, 0x8B, 0xE5, 0x5D, 0xC3};
+        put_u32(code, 5, 0x00401AA0u - (kEa + 9u));
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(code, kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 2);
+        if (facts.call_sites.size() == 2) {
+            const CallSiteFact& ctor = facts.call_sites[0];
+            CHECK(ctor.ea == kEa + 4u);
+            CHECK(ctor.kind == CallTargetKind::Direct);
+            CHECK(ctor.target_ea == 0x00401AA0u);
+            const CallSiteFact& site = facts.call_sites[1];
+            CHECK(site.ea == kEa + 19u);
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.target_ea == 0x00401C60u);
+            CHECK(site.target_reg == Reg::NONE);
+            CHECK(site.args_across_ecx_setup);
+            CHECK(!site.args_across_value_computation);
+            CHECK(site.args.size() == 1);
+            if (site.args.size() == 1) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Imm32);
+                CHECK(site.args[0].imm == 1u);
+                CHECK(site.args[0].source_ea == kEa + 13u);
+                CHECK(site.args[0].stack_off == 0u);
+            }
+        }
+        const ValidatedInsn* push = find_insn(analysis, kEa + 13u);
+        CHECK(push != nullptr &&
+              push->structure == StructuralKind::PushCallArg);
+        const ValidatedInsn* vtable_load = find_insn(analysis, kEa + 11u);
+        CHECK(vtable_load != nullptr &&
+              vtable_load->role == age::engine::codegen::InsnRole::Direct &&
+              vtable_load->structure == StructuralKind::None);
+        const ValidatedInsn* this_setup = find_insn(analysis, kEa + 15u);
+        CHECK(this_setup != nullptr &&
+              this_setup->role == age::engine::codegen::InsnRole::Direct &&
+              this_setup->structure == StructuralKind::None);
+        const ValidatedInsn* slot_load = find_insn(analysis, kEa + 17u);
+        CHECK(slot_load != nullptr &&
+              slot_load->role == age::engine::codegen::InsnRole::Direct &&
+              slot_load->structure == StructuralKind::None);
+    }
+    // Positive Command: object from [0x55E1BC], slot 0 -> 0x414A90.
+    {
+        constexpr guest_ea kEa = 0x70131000u;
+        std::vector<u8> code = {0x55, 0x8B, 0xEC, 0x8B, 0x0D, 0xBC, 0xE1,
+                                0x55, 0x00, 0x8B, 0x11, 0x6A, 0x01, 0x8B,
+                                0x02, 0xFF, 0xD0, 0x5D, 0xC3};
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(code, kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.ea == kEa + 15u);
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.target_ea == 0x00414A90u);
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.args.size() == 1);
+            if (site.args.size() == 1) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Imm32);
+                CHECK(site.args[0].imm == 1u);
+                CHECK(site.args[0].source_ea == kEa + 11u);
+            }
+        }
+    }
+    // Positive Reg: Command+0xAA514 vtable slot 1/3/4/5 targets.
+    {
+        const struct {
+            u8 disp;
+            guest_ea target;
+        } slots[] = {{0x04, 0x004904D0u},
+                     {0x0C, 0x00492AB0u},
+                     {0x10, 0x00492B00u},
+                     {0x14, 0x00492BE0u}};
+        for (std::size_t i = 0; i < 4; ++i) {
+            constexpr guest_ea kEa = 0x70132000u;
+            std::vector<u8> code = {0x55, 0x8B, 0xEC, 0x8B, 0x0D, 0xBC,
+                                    0xE1, 0x55, 0x00, 0x81, 0xC1, 0x14,
+                                    0xA5, 0x0A, 0x00, 0x8B, 0x11, 0x68,
+                                    0x11, 0x22, 0x33, 0x44, 0x8B, 0x42,
+                                    0x00, 0xFF, 0xD0, 0x5D, 0xC3};
+            code[24] = slots[i].disp;
+            FunctionAnalysis analysis;
+            Diagnostic diagnostic;
+            CHECK(analyze_bytes(code, kEa, &analysis, &diagnostic));
+            const FunctionFacts& facts = analysis.facts;
+            CHECK(facts.call_sites.size() == 1);
+            if (facts.call_sites.size() == 1) {
+                const CallSiteFact& site = facts.call_sites[0];
+                CHECK(site.ea == kEa + 25u);
+                CHECK(site.kind == CallTargetKind::Direct);
+                CHECK(site.target_ea == slots[i].target);
+                CHECK(site.args_across_ecx_setup);
+                CHECK(site.args.size() == 1);
+                if (site.args.size() == 1) {
+                    CHECK(site.args[0].kind == CallArgFact::Kind::Imm32);
+                    CHECK(site.args[0].imm == 0x44332211u);
+                    CHECK(site.args[0].source_ea == kEa + 17u);
+                }
+            }
+        }
+    }
+    // Positive Reg variant: the vtable pointer is loaded earlier from
+    // [Command+0xAA514] into EDI and the ECX this pair sits between the push
+    // and the slot load (current WinMain 0x4BACF6 shape).
+    {
+        constexpr guest_ea kEa = 0x70132500u;
+        std::vector<u8> code = {
+            0x55, 0x8B, 0xEC, 0x8B, 0x0D, 0xBC, 0xE1, 0x55, 0x00, 0x8B,
+            0xB9, 0x14, 0xA5, 0x0A, 0x00, 0x68, 0x11, 0x22, 0x33, 0x44,
+            0x8B, 0x0D, 0xBC, 0xE1, 0x55, 0x00, 0x81, 0xC1, 0x14, 0xA5,
+            0x0A, 0x00, 0x8B, 0x87, 0x0C, 0x00, 0x00, 0x00, 0xFF, 0xD0,
+            0x5D, 0xC3};
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(code, kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.ea == kEa + 38u);
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.target_ea == 0x00492AB0u);
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.args.size() == 1);
+            if (site.args.size() == 1) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Imm32);
+                CHECK(site.args[0].imm == 0x44332211u);
+                CHECK(site.args[0].source_ea == kEa + 15u);
+            }
+        }
+    }
+    // Positive Reg slot-4 variant: the slot load overwrites its own vtable
+    // register (`mov edx,[edx+0x10]`, current WinMain 0x4BAC02 shape).
+    {
+        constexpr guest_ea kEa = 0x70132800u;
+        std::vector<u8> code = {0x55, 0x8B, 0xEC, 0x8B, 0x0D, 0xBC, 0xE1,
+                                0x55, 0x00, 0x81, 0xC1, 0x14, 0xA5, 0x0A,
+                                0x00, 0x8B, 0x11, 0x6A, 0x01, 0x8B, 0x52,
+                                0x10, 0xFF, 0xD2, 0x5D, 0xC3};
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(code, kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.ea == kEa + 22u);
+            CHECK(site.kind == CallTargetKind::Direct);
+            CHECK(site.target_ea == 0x00492B00u);
+            CHECK(site.args_across_ecx_setup);
+            CHECK(site.args.size() == 1);
+            if (site.args.size() == 1) {
+                CHECK(site.args[0].kind == CallArgFact::Kind::Imm32);
+                CHECK(site.args[0].imm == 1u);
+                CHECK(site.args[0].source_ea == kEa + 17u);
+            }
+        }
+    }
+    // Negative: Arg-like shape whose object is not the ctor return.
+    {
+        constexpr guest_ea kEa = 0x70133000u;
+        std::vector<u8> code = {0x55, 0x8B, 0xEC, 0x56, 0xB8, 0x78, 0x56,
+                                0x34, 0x12, 0x8B, 0xF0, 0x8B, 0x16, 0x6A,
+                                0x01, 0x8B, 0xCE, 0x8B, 0x02, 0xFF, 0xD0,
+                                0x5E, 0x8B, 0xE5, 0x5D, 0xC3};
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(code, kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.ea == kEa + 19u);
+            CHECK(site.kind == CallTargetKind::Register);
+            CHECK(site.target_reg == Reg::EAX);
+            CHECK(site.args.empty());
+            CHECK(!site.args_across_ecx_setup);
+        }
+        const ValidatedInsn* push = find_insn(analysis, kEa + 13u);
+        CHECK(push != nullptr);
+    }
+    // Negative: correct Arg ctor object but the vtable pointer is loaded from
+    // an absolute EA instead of [object].
+    {
+        constexpr guest_ea kEa = 0x70134000u;
+        std::vector<u8> code = {0x55, 0x8B, 0xEC, 0x56, 0xE8, 0x00, 0x00,
+                                0x00, 0x00, 0x8B, 0xF0, 0x8B, 0x15, 0x70,
+                                0xD8, 0x51, 0x00, 0x6A, 0x01, 0x8B, 0xCE,
+                                0x8B, 0x02, 0xFF, 0xD0, 0x5E, 0x8B, 0xE5,
+                                0x5D, 0xC3};
+        put_u32(code, 5, 0x00401AA0u - (kEa + 9u));
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(code, kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 2);
+        if (facts.call_sites.size() == 2) {
+            const CallSiteFact& site = facts.call_sites[1];
+            CHECK(site.ea == kEa + 23u);
+            CHECK(site.kind == CallTargetKind::Register);
+            CHECK(site.args.empty());
+        }
+    }
+    // Negative: Reg shape with an unconfirmed slot (slot 2 / +8).
+    {
+        constexpr guest_ea kEa = 0x70135000u;
+        std::vector<u8> code = {0x55, 0x8B, 0xEC, 0x8B, 0x0D, 0xBC, 0xE1,
+                                0x55, 0x00, 0x81, 0xC1, 0x14, 0xA5, 0x0A,
+                                0x00, 0x8B, 0x11, 0x68, 0x11, 0x22, 0x33,
+                                0x44, 0x8B, 0x42, 0x08, 0xFF, 0xD0, 0x5D,
+                                0xC3};
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(code, kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.ea == kEa + 25u);
+            CHECK(site.kind == CallTargetKind::Register);
+            CHECK(site.args.empty());
+        }
+    }
+    // Negative: Command shape using a different global as the object source.
+    {
+        constexpr guest_ea kEa = 0x70136000u;
+        std::vector<u8> code = {0x55, 0x8B, 0xEC, 0x8B, 0x0D, 0xC0, 0xE1,
+                                0x55, 0x00, 0x8B, 0x11, 0x6A, 0x01, 0x8B,
+                                0x02, 0xFF, 0xD0, 0x5D, 0xC3};
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(code, kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.ea == kEa + 15u);
+            CHECK(site.kind == CallTargetKind::Register);
+            CHECK(site.args.empty());
+        }
+    }
+    // Negative: Reg-looking arithmetic on a non-Command object.
+    {
+        constexpr guest_ea kEa = 0x70137000u;
+        std::vector<u8> code = {0x55, 0x8B, 0xEC, 0xB9, 0x78, 0x56, 0x34,
+                                0x12, 0x81, 0xC1, 0x14, 0xA5, 0x0A, 0x00,
+                                0x8B, 0x11, 0x68, 0x11, 0x22, 0x33, 0x44,
+                                0x8B, 0x42, 0x04, 0xFF, 0xD0, 0x5D, 0xC3};
+        FunctionAnalysis analysis;
+        Diagnostic diagnostic;
+        CHECK(analyze_bytes(code, kEa, &analysis, &diagnostic));
+        const FunctionFacts& facts = analysis.facts;
+        CHECK(facts.call_sites.size() == 1);
+        if (facts.call_sites.size() == 1) {
+            const CallSiteFact& site = facts.call_sites[0];
+            CHECK(site.ea == kEa + 24u);
+            CHECK(site.kind == CallTargetKind::Register);
+            CHECK(site.args.empty());
+        }
+    }
+}
+
+// --- 8-bit fixed stack-argument read records the 4-byte slot --------------
+void test_fixed_byte_stack_arg_read() {
+    constexpr guest_ea kEa = 0x70138000u;
+    FunctionAnalysis analysis;
+    Diagnostic diagnostic;
+    CHECK(analyze_bytes({0x55, 0x8B, 0xEC, 0xF6, 0x45, 0x08, 0x01, 0x8B,
+                         0xC1, 0x5D, 0xC2, 0x04, 0x00},
+                        kEa, &analysis, &diagnostic));
+    const FunctionFacts& facts = analysis.facts;
+    CHECK(facts.stack_arg_reads.size() == 1);
+    if (facts.stack_arg_reads.size() == 1) {
+        const auto& read = facts.stack_arg_reads[0];
+        CHECK(read.ebp_relative);
+        CHECK(read.ebp_disp == 8u);
+        CHECK(read.width_bits == 32);
+        CHECK(!read.written_before_read);
+    }
+    bool saw_byte_frame_read = false;
+    for (const FrameAccessFact& access : facts.frame_accesses) {
+        if (access.source_ea == kEa + 3u) {
+            saw_byte_frame_read = true;
+            CHECK(access.kind == FrameAccessKind::Read);
+            CHECK(access.disp == 8);
+            CHECK(access.width_bits == 8);
+        }
+    }
+    CHECK(saw_byte_frame_read);
+}
+
 // --- prologue local seed (S1b M2) -----------------------------------------
 void test_prologue_local_seed() {
     // Positive: push ebx save defines [ebp-4]; the later read has no missing
@@ -5910,6 +6220,8 @@ int main() {
     test_call_args_across_ecx_setup();
     test_call_args_across_value_computation();
     test_register_call_target_setup();
+    test_known_vtable_call_shapes();
+    test_fixed_byte_stack_arg_read();
     test_prologue_local_seed();
     test_join_must_defined();
     test_body_fs0_negative();

@@ -730,6 +730,49 @@ void test_ecx_roles() {
     }
 }
 
+void test_fixed_byte_stack_arg_destructor() {
+    // `test byte [ebp+8],1` names the 4-byte stack argument slot; the
+    // deleting-destructor ABI (this=ECX, L=4, callee ret 4) attaches.
+    const codegen::AbiFacts facts = analyze_ok(
+        "byte stack arg destructor",
+        {0x55, 0x8B, 0xEC, 0xF6, 0x45, 0x08, 0x01, 0x8B, 0xC1, 0x5D, 0xC2,
+         0x04, 0x00});
+    use_shared_facts_projection(facts);
+    CHECK(facts.entry_live_in == abi::RegSet::of(abi::Reg::ECX));
+    CHECK(facts.stack_arg_reads.size() == 1);
+    if (facts.stack_arg_reads.size() == 1) {
+        const codegen::StackArgRead& read = facts.stack_arg_reads[0];
+        CHECK(read.ebp_relative);
+        CHECK(read.ebp_disp == 8u);
+        CHECK(read.width_bits == 32);
+        CHECK(!read.written_before_read);
+    }
+    CHECK(facts.exit_writes == abi::RegSet::of(abi::Reg::EAX));
+    const abi::GuestAbi abi =
+        infer_ok("byte stack arg destructor", facts,
+                 abi::EcxRole::ThisParameter);
+    expect_i32_eax_return(abi);
+    CHECK(abi.this_loc.kind == abi::Location::Kind::Reg);
+    CHECK(abi.this_loc.reg == abi::Reg::ECX);
+    CHECK(abi.this_loc.reg_width == 32);
+    CHECK(!abi.this_unused);
+    CHECK(abi.params_count == 2);
+    CHECK(abi.params.size() == 2);
+    if (abi.params.size() == 2) {
+        const abi::GuestParam& this_param = abi.params[0];
+        CHECK(this_param.index == 0);
+        CHECK(this_param.is_this);
+        CHECK(this_param.loc.kind == abi::Location::Kind::Reg);
+        CHECK(this_param.loc.reg == abi::Reg::ECX);
+        expect_stack_param(abi.params[1], 1, 0);
+    }
+    CHECK(abi.cleanup.owner == abi::CleanupOwner::Callee);
+    CHECK(abi.cleanup.ret_imm_bytes == 4);
+    CHECK(abi.cleanup.unique_ret);
+    CHECK(abi.cleanup.normal_ret_count == 1);
+    CHECK(abi.writes == facts.exit_writes);
+}
+
 void test_multiple_returns_and_saved_restored() {
     const codegen::AbiFacts facts = analyze_ok(
         "three stack args, two returns, ESI/EDI saved",
@@ -1650,6 +1693,7 @@ int main() {
     test_call_result_eax_workaround();
     test_unified_stack_params_and_cleanup();
     test_ecx_roles();
+    test_fixed_byte_stack_arg_destructor();
     test_facts_auto_role();
     test_multiple_returns_and_saved_restored();
     test_shared_policy_negative_cases();
