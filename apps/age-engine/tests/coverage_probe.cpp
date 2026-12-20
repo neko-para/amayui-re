@@ -22,13 +22,15 @@
 // no `insert`, no extents attached, no ownership/manifest, no product binding.
 // `FnId`/`AbiId` never enter the report.
 //
-// Exit codes (design r2 §5.4):
+// Exit codes (design r2 §5.4; M3a-3 sidecar design-03-m3-coverage §4.5/M11):
 //   - complete measurement, including per-root failure buckets and per-root
-//     `measurement_failed`, exits 0 (if --json was given, it was written);
+//     `measurement_failed`, exits 0 (if --json was given, it was written and
+//     the fixed sibling `closure-barrier-coverage.json` was written);
 //   - invalid usage/input (PE/closure load or parse, null/duplicate/unknown
 //     roots, table image/registration failure) exits 2 and writes no JSON;
-//   - global failure (report invariant, serialization, JSON write) exits 3 and
-//     does not write/replace the final JSON.
+//   - global failure (report invariant, old JSON serialization/write, sidecar
+//     structure/write) exits 3 and does not write/replace the final JSON when
+//     the sidecar fails; a sidecar failure never replaces the old JSON.
 //
 // `--selftest` is pure synthetic (no AGE asset reads); failures exit 3.
 
@@ -74,6 +76,7 @@
 #include "age/contracts/types.h"
 #include "codegen/analysis_projection.h"
 #include "codegen/barrier_ledger.h"
+#include "codegen/barrier_sidecar.h"
 #include "codegen/generation_observer.h"
 #include "codegen/m1a_observer.h"
 #include "codegen/call_plan.h"
@@ -153,6 +156,20 @@ static_assert(kMeasurementKinds.size() == 5);
 
 // ---------------------------------------------------------------------------
 // Small string/file helpers.
+
+std::size_t count_substring(const std::string& text,
+                            const std::string& needle) {
+    if (needle.empty()) {
+        return 0;
+    }
+    std::size_t count = 0;
+    std::size_t position = 0;
+    while ((position = text.find(needle, position)) != std::string::npos) {
+        ++count;
+        position += needle.size();
+    }
+    return count;
+}
 
 std::string trim(const std::string& text) {
     std::size_t begin = 0;
@@ -637,6 +654,24 @@ struct MeasurementStats {
     double pass2_ms = 0.0;
 };
 
+// M3a-3: in-memory observations returned by the two-pass measurement so the
+// real/synthetic run can feed the M3a-1 sidecar model. Everything here is
+// test-only observation; the old report/JSON/exit semantics do not read it.
+struct M3aGenerationRecord {
+    guest_ea root_ea = 0;
+    guest_ea function_ea = 0;
+    codegen::GenerationObservation observation;
+};
+
+struct MeasurementObservations {
+    // B0/B1 root owner batches and pass1 B2 entries + B3/B7 NotApplicable marks.
+    codegen::BarrierLedger root_ledger;
+    // Pass1 P1->A1 executions (including failed P1 declared domains).
+    std::vector<codegen::PassExecution> b2_executions;
+    // Pass2 observed generation runs (B4/B5/B6 authority).
+    std::vector<M3aGenerationRecord> generations;
+};
+
 // Selftest-only fault injection. The real CLI path always passes nullptr.
 // The hooks inject data/faults into the same main-path steps; they never add
 // an alternate analysis/generation path.
@@ -657,6 +692,11 @@ struct SelftestHooks {
     bool corrupt_report_invariants = false;
     bool fail_serialization = false;
     AtomicWriteFault write_fault = AtomicWriteFault::None;
+    // M3a-3 selftest-only: inject a real sidecar structural violation or a
+    // sidecar write failure. The probe must exit 3 without replacing the old
+    // JSON (and without replacing an existing sidecar).
+    bool corrupt_sidecar_structure = false;
+    AtomicWriteFault sidecar_write_fault = AtomicWriteFault::None;
 };
 
 struct RootSlot {
@@ -970,6 +1010,7 @@ RunStatus run_measurement(const loader::PeImage& image,
                           const ClosureData& closure,
                           const SelftestHooks* hooks,
                           MeasurementReport* report, MeasurementStats* stats,
+                          MeasurementObservations* observations,
                           std::string* error) {
     if (report == nullptr) {
         if (error != nullptr) {
@@ -981,23 +1022,27 @@ RunStatus run_measurement(const loader::PeImage& image,
     if (stats != nullptr) {
         *stats = MeasurementStats{};
     }
+    if (observations != nullptr) {
+        *observations = MeasurementObservations{};
+    }
     const std::size_t root_count = closure.roots.size();
 
-    // M1a test-only observation state (in-memory only; never part of the
-    // report/JSON/exit semantics). B2 entries aggregate across roots; B1 root
-    // observations are collected from real analyze_function results. M3a-1
-    // also records B0 root candidates and (pass 2) the observed generation
-    // snapshot (B4/B5/B6 authority) in memory; M3a-1 does NOT write the real
-    // root sidecar (that is M3a-3).
+    // Test-only observation state (never read by the old report/JSON/exit
+    // logic). B2 entries aggregate across roots; B1 root observations are
+    // collected from real analyze_function results. M3a-1 records B0 root
+    // candidates and (pass 2) the observed generation snapshot (B4/B5/B6
+    // authority); M3a-3 now hands these observations to the sidecar writer
+    // through MeasurementObservations (the old JSON is still serialized
+    // separately from MeasurementReport, unchanged).
     codegen::BarrierLedger m1a_ledger;
     std::vector<codegen::RootFrontendObservation> m1a_root_observations;
-    // M3a-1 pass1 P1/A1 observation: executions (including failed P1 declared
+    // Pass1 P1/A1 observation: executions (including failed P1 declared
     // domain/uncommitted) are the B2 authority retained for M3a-3's
-    // BarrierSidecarInput.b2_executions; M3a-1 does not serialize/write them.
+    // BarrierSidecarInput.b2_executions.
     std::vector<codegen::PassExecution> m3a_b2_executions;
-    // M3a-1 pass2 observed core snapshots (B4/B5/B6 authority), retained for
-    // M3a-3 sidecar aggregation; M3a-1 keeps them in memory only.
-    std::vector<codegen::GenerationObservation> m3a_generation_observations;
+    // M3a-3 pass2 observed core snapshots (B4/B5/B6 authority), retained with
+    // their root/function EA for the real/synthetic sidecar aggregation.
+    std::vector<M3aGenerationRecord> m3a_generation_observations;
 
     FunctionTable table;
     RootIssue issue;
@@ -1380,7 +1425,8 @@ RunStatus run_measurement(const loader::PeImage& image,
         const bool generated = codegen::observe_generate_function(
             caller, *slot.retained_analysis, inputs, &observed);
         m3a_generation_observations.push_back(
-            std::move(observed.observation));
+            M3aGenerationRecord{slot.ea, slot.ea,
+                                std::move(observed.observation)});
         if (!generated) {
             outcome.generation_status = "failed";
             outcome.headline = "generate_failed";
@@ -1437,6 +1483,14 @@ RunStatus run_measurement(const loader::PeImage& image,
             *error = "measurement report structural invariant failure";
         }
         return RunStatus::GlobalFailure;
+    }
+    if (observations != nullptr) {
+        // M3a-3: hand the M3a-1 observations to the sidecar assembly. This is
+        // read-only w.r.t. the report/old JSON; it keeps the same ledgers and
+        // execution snapshots the product-equivalent two-pass run produced.
+        observations->root_ledger = std::move(m1a_ledger);
+        observations->b2_executions = std::move(m3a_b2_executions);
+        observations->generations = std::move(m3a_generation_observations);
     }
     return RunStatus::Ok;
 }
@@ -2230,6 +2284,69 @@ struct RunOptions {
     const SelftestHooks* hooks = nullptr;
 };
 
+// M3a-3: map the two-pass probes' M3a-1 observations onto the sidecar input.
+// Roots follow the closure/root_results order; B2 comes only from pass1, and
+// B4/B5/B6 come only from the pass2 observed generation runs. No second
+// analyzer/ledger/writer is involved (the serializer filters B2 from pass2).
+codegen::BarrierSidecarInput build_barrier_sidecar_input(
+    const MeasurementReport& report,
+    const MeasurementObservations& observations) {
+    codegen::BarrierSidecarInput input;
+    input.inputs.asset_sha256 = report.asset_sha256;
+    input.inputs.asset_size_bytes = static_cast<u64>(report.asset_size_bytes);
+    input.inputs.module_id = static_cast<u64>(kFixtureModuleId);
+    input.inputs.module_id_role = "test-fixture";
+    input.inputs.extent_other_entries = "all-closure-roots-except-self";
+    input.inputs.non_normal_windows = "none";
+    input.inputs.ecx_role = "facts-auto";
+    input.inputs.frame_plan = "none";
+    input.inputs.eh_emit_plan = "none";
+    input.inputs.function_table =
+        "local-abi-index/non-product/no-extents/no-manifest";
+    input.inputs.closure_total_lines = report.closure.total_lines;
+    input.inputs.closure_comment_lines = report.closure.comment_lines;
+    input.inputs.closure_blank_lines = report.closure.blank_lines;
+    input.inputs.closure_data_lines = report.closure.data_lines;
+    input.inputs.closure_unique_roots = report.closure.unique_roots;
+    input.inputs.closure_sha256 = report.closure.sha256;
+    for (std::size_t i = 0; i < 4; ++i) {
+        input.inputs.closure_tag_counts[i] = report.closure.tag_counts[i];
+    }
+    // B0/B1 root batches and B3/B7 NotApplicable marks live in the pass1
+    // ledger. The same snapshot supplies the pass1 B2 authority; the
+    // serializer selects only B0/B1 from root_ledger and only B2 from
+    // b2_ledger, so no item is submitted twice.
+    input.root_ledger = codegen::snapshot_ledger(observations.root_ledger);
+    input.b2_ledger = codegen::snapshot_ledger(observations.root_ledger);
+    input.b2_executions = observations.b2_executions;
+    input.roots.reserve(report.roots.size());
+    for (const RootOutcome& outcome : report.roots) {
+        codegen::SidecarRootObservation root;
+        root.ea = outcome.ea;
+        root.tag = (outcome.tag_index >= 0 && outcome.tag_index < 4)
+                       ? std::string(kTags[static_cast<std::size_t>(
+                             outcome.tag_index)])
+                       : std::string();
+        root.legacy_headline = outcome.headline;
+        input.roots.push_back(std::move(root));
+    }
+    input.generations.reserve(observations.generations.size());
+    for (const M3aGenerationRecord& record : observations.generations) {
+        codegen::SidecarGenerationObservation generation;
+        generation.root_ea = record.root_ea;
+        generation.function_ea = record.function_ea;
+        generation.ledger = codegen::snapshot_ledger(record.observation.ledger);
+        generation.executions = record.observation.executions;
+        generation.has_writer = record.observation.writer_attempted;
+        generation.writer_success = record.observation.writer_ok;
+        generation.writer_trace = record.observation.writer_trace;
+        generation.writer_pass = codegen::kStageP8OutWriter;
+        generation.writer_error_code = record.observation.writer_error_code;
+        input.generations.push_back(std::move(generation));
+    }
+    return input;
+}
+
 void print_summary(const MeasurementReport& report) {
     const std::size_t R = report.closure.unique_roots;
     const std::size_t E = report.stage_success[0];
@@ -2324,9 +2441,11 @@ int run_real_probe(const std::string& asset_path,
 
     MeasurementReport report;
     MeasurementStats stats;
+    MeasurementObservations observations;
     std::string measurement_error;
     const RunStatus status = run_measurement(
-        image, closure, options.hooks, &report, &stats, &measurement_error);
+        image, closure, options.hooks, &report, &stats, &observations,
+        &measurement_error);
     if (status == RunStatus::InputInvalid) {
         if (options.emit_stderr) {
             std::fprintf(stderr, "coverage probe: invalid input: %s\n",
@@ -2354,7 +2473,48 @@ int run_real_probe(const std::string& asset_path,
         }
         return 3;
     }
+
+    // M3a-3: the barrier sidecar is the main report. It is always built from
+    // the same measurement observations; structure errors are harness exit 3
+    // and happen before the old JSON is touched.
+    codegen::BarrierSidecarInput sidecar_input =
+        build_barrier_sidecar_input(report, observations);
+    if (options.hooks != nullptr && options.hooks->corrupt_sidecar_structure) {
+        // Selftest-only structural injection: remove the declared domains so
+        // the serializer detects committed items without a declared domain.
+        sidecar_input.root_ledger.domains.clear();
+    }
+    std::string sidecar_text;
+    std::string sidecar_error;
+    if (!codegen::serialize_barrier_sidecar(sidecar_input, &sidecar_text,
+                                            &sidecar_error)) {
+        if (options.emit_stderr) {
+            std::fprintf(stderr,
+                         "coverage probe: sidecar serialization failed: %s\n",
+                         sidecar_error.c_str());
+        }
+        return 3;
+    }
     if (has_json) {
+        // M3a-3 atomic order (design-03-m3-coverage §4.5/M11): finish the
+        // sidecar write/replace first, then atomically replace the old JSON.
+        // Any sidecar structure/write failure therefore exits 3 before the
+        // old JSON (or an existing sidecar) is replaced.
+        const fs::path sidecar_path(
+            codegen::barrier_sidecar_path_for_legacy_json(json_path));
+        const AtomicWriteFault sidecar_fault =
+            options.hooks != nullptr ? options.hooks->sidecar_write_fault
+                                     : AtomicWriteFault::None;
+        std::string sidecar_write_error;
+        if (!write_text_atomic(sidecar_path, sidecar_text, sidecar_fault,
+                               &sidecar_write_error)) {
+            if (options.emit_stderr) {
+                std::fprintf(stderr,
+                             "coverage probe: sidecar write failed: %s\n",
+                             sidecar_write_error.c_str());
+            }
+            return 3;
+        }
         const AtomicWriteFault fault = options.hooks != nullptr
                                            ? options.hooks->write_fault
                                            : AtomicWriteFault::None;
@@ -2887,6 +3047,8 @@ void test_cli_and_inputs() {
     const fs::path closure_path = temp.path / "closure.txt";
     CHECK(write_text_file(closure_path, closure_text, &write_error));
     const fs::path json_path = temp.path / "coverage.json";
+    const fs::path sidecar_path =
+        temp.path / codegen::kBarrierCoverageSidecarFileName;
     const std::string sentinel = "OLD-JSON-SENTINEL";
     RunOptions quiet;
     quiet.emit_stdout = false;
@@ -2898,6 +3060,7 @@ void test_cli_and_inputs() {
                          path_utf8(json_path), quiet) == 2);
     CHECK(!fs::exists(json_path));
     CHECK(!fs::exists(fs::path(json_path.string() + ".tmp")));
+    CHECK(!fs::exists(sidecar_path));
 
     // Missing asset -> exit 2, existing JSON unchanged.
     CHECK(write_text_file(json_path, sentinel, &write_error));
@@ -2947,11 +3110,15 @@ void test_cli_and_inputs() {
         CHECK(existing == sentinel);
     }
 
-    // Valid run without --json exits 0 and writes nothing.
+    // Valid run without --json exits 0 and writes nothing (the sidecar path is
+    // derived from the old --json path, so no file is written without it).
+    CHECK(!fs::exists(sidecar_path));
     CHECK(run_real_probe(path_utf8(asset_path), path_utf8(closure_path),
                          false, "", quiet) == 0);
+    CHECK(!fs::exists(sidecar_path));
 
-    // Valid run replaces old JSON atomically and is byte-deterministic.
+    // Valid run replaces old JSON atomically and is byte-deterministic; the
+    // sidecar is written as the fixed sibling and is deterministic too.
     CHECK(write_text_file(json_path, sentinel, &write_error));
     CHECK(run_real_probe(path_utf8(asset_path), path_utf8(closure_path), true,
                          path_utf8(json_path), quiet) == 0);
@@ -2970,11 +3137,183 @@ void test_cli_and_inputs() {
     CHECK(first_json.find("\"report_anchor\"") == std::string::npos);
     CHECK(first_json.find(temp.path.string()) == std::string::npos);
     CHECK(!fs::exists(fs::path(json_path.string() + ".tmp")));
+    // Old JSON stays on the old schema/8 buckets (no 9th fallback bucket) and
+    // never embeds the sidecar schema.
+    for (const char* bucket : kHeadlines) {
+        CHECK(first_json.find(std::string("\"name\": \"") + bucket + "\"") !=
+              std::string::npos);
+    }
+    // Construct the 9th-bucket name at runtime so this test source does not
+    // contain it as a literal (M3a-1 static compatibility guard).
+    CHECK(first_json.find(std::string("generated_with_") + "known_gap") ==
+          std::string::npos);
+    CHECK(first_json.find("age-engine-barrier-coverage/1") ==
+          std::string::npos);
+    // The sidecar exists at the fixed sibling path with the new schema and
+    // references the old JSON projection; it is deterministic and root-ordered.
+    CHECK(fs::exists(sidecar_path));
+    std::string first_sidecar;
+    CHECK(read_binary_file(sidecar_path, &first_sidecar, &write_error));
+    CHECK(first_sidecar.rfind(
+              "{\n  \"schema\": \"age-engine-barrier-coverage/1\",\n",
+              0) == 0);
+    CHECK(first_sidecar.find(
+              "\"closure_coverage_json\": \"closure-coverage.json\"") !=
+          std::string::npos);
+    CHECK(first_sidecar.find(
+              "\"closure_coverage_schema\": "
+              "\"age-engine-closure-coverage/1\"") != std::string::npos);
+    CHECK(first_sidecar.find("\"id\": \"B0\"") != std::string::npos);
+    CHECK(first_sidecar.find("\"id\": \"B7\"") != std::string::npos);
+    CHECK(first_sidecar.find("\"status\": \"not_applicable\"") !=
+          std::string::npos);
+    CHECK(first_sidecar.find("\"domain_mode\": \"root_diagnostic_only\"") !=
+          std::string::npos);
+    CHECK(first_sidecar.find(temp.path.string()) == std::string::npos);
+    CHECK(!fs::exists(fs::path(sidecar_path.string() + ".tmp")));
+    ClosureData parsed_closure;
+    CHECK(parse_closure_text(closure_text, &parsed_closure, &error));
+    CHECK(count_substring(first_sidecar, "\"legacy_headline\": ") ==
+          parsed_closure.unique_roots);
     CHECK(run_real_probe(path_utf8(asset_path), path_utf8(closure_path), true,
                          path_utf8(json_path), quiet) == 0);
     std::string second_json;
     CHECK(read_binary_file(json_path, &second_json, &write_error));
     CHECK(first_json == second_json);
+    std::string second_sidecar;
+    CHECK(read_binary_file(sidecar_path, &second_sidecar, &write_error));
+    CHECK(first_sidecar == second_sidecar);
+}
+
+void test_sidecar_writes_and_failure_atomicity() {
+    g_case = "sidecar writes and failure atomicity";
+    const PeBuilder builder = make_fixture_builder();
+    const loader::PeImage image = builder.parse();
+    const std::string closure_text = make_closure_text(first_failure_roots());
+    ClosureData closure;
+    std::string error;
+    CHECK(parse_closure_text(closure_text, &closure, &error));
+
+    // One direct two-pass measurement supplies both the old JSON and the
+    // M3a-1 observations used by the sidecar. This proves the real/synthetic
+    // run writes the old serialization and the sidecar from the same
+    // observations without changing the old artifact.
+    MeasurementReport report;
+    MeasurementStats stats;
+    MeasurementObservations observations;
+    CHECK(run_measurement(image, closure, nullptr, &report, &stats,
+                          &observations, &error) == RunStatus::Ok);
+    std::string expected_json;
+    std::string expected_sidecar;
+    CHECK(serialize_report(report, false, &expected_json, &error));
+    const codegen::BarrierSidecarInput sidecar_input =
+        build_barrier_sidecar_input(report, observations);
+    CHECK(codegen::serialize_barrier_sidecar(sidecar_input, &expected_sidecar,
+                                             &error));
+
+    // The real two-pass sidecar must contain the M3a-1 observation sources:
+    // B0/B1 root gaps, pass1 B2 items, and pass2 B5/B6 observation items.
+    // Only barrier/kind relations are checked; no counts or real EA are
+    // pinned.
+    CHECK(expected_sidecar.rfind(
+              "{\n  \"schema\": \"age-engine-barrier-coverage/1\",\n",
+              0) == 0);
+    CHECK(expected_sidecar.find("\"kind\": \"FunctionCandidate\"") !=
+          std::string::npos);
+    CHECK(expected_sidecar.find("\"kind\": \"FunctionRoot\"") !=
+          std::string::npos);
+    CHECK(expected_sidecar.find("\"barrier\": \"B2\"") != std::string::npos);
+    CHECK(expected_sidecar.find("\"barrier\": \"B5\"") != std::string::npos);
+    CHECK(expected_sidecar.find("\"barrier\": \"B6\"") != std::string::npos);
+    CHECK(expected_sidecar.find("\"id\": \"B4\"") != std::string::npos);
+    CHECK(expected_sidecar.find("\"status\": \"not_applicable\"") !=
+          std::string::npos);
+
+    TempDir temp;
+    CHECK(temp.create(&error));
+    if (!temp.created) {
+        return;
+    }
+    std::string write_error;
+    const fs::path asset_path = temp.path / "synthetic.exe";
+    CHECK(write_binary_file(asset_path, builder.bytes(), &write_error));
+    const fs::path closure_path = temp.path / "closure.txt";
+    CHECK(write_text_file(closure_path, closure_text, &write_error));
+    const fs::path json_path = temp.path / "coverage.json";
+    const fs::path sidecar_path =
+        temp.path / codegen::kBarrierCoverageSidecarFileName;
+    const std::string json_sentinel = "OLD-JSON-SENTINEL";
+    const std::string sidecar_sentinel = "OLD-SIDECAR-SENTINEL";
+    RunOptions quiet;
+    quiet.emit_stdout = false;
+    quiet.emit_stderr = false;
+    auto read_text = [&write_error](const fs::path& path) {
+        std::string text;
+        CHECK(read_binary_file(path, &text, &write_error));
+        return text;
+    };
+    auto check_no_temp = [&](const fs::path& path) {
+        CHECK(!fs::exists(fs::path(path.string() + ".tmp")));
+    };
+
+    // Sidecar success: exit 0, old JSON is byte-identical to the old
+    // serializer, sidecar is the deterministic observed sidecar.
+    CHECK(write_text_file(json_path, json_sentinel, &write_error));
+    CHECK(write_text_file(sidecar_path, sidecar_sentinel, &write_error));
+    CHECK(run_real_probe(path_utf8(asset_path), path_utf8(closure_path), true,
+                         path_utf8(json_path), quiet) == 0);
+    CHECK(read_text(json_path) == expected_json);
+    CHECK(read_text(sidecar_path) == expected_sidecar);
+    check_no_temp(json_path);
+    check_no_temp(sidecar_path);
+
+    // Sidecar structural failure (committed items with the declared domains
+    // removed): exit 3, old JSON and an existing sidecar are not replaced.
+    {
+        SelftestHooks hooks;
+        hooks.corrupt_sidecar_structure = true;
+        RunOptions options = quiet;
+        options.hooks = &hooks;
+        CHECK(write_text_file(json_path, json_sentinel, &write_error));
+        CHECK(write_text_file(sidecar_path, sidecar_sentinel, &write_error));
+        CHECK(run_real_probe(path_utf8(asset_path), path_utf8(closure_path),
+                             true, path_utf8(json_path), options) == 3);
+        CHECK(read_text(json_path) == json_sentinel);
+        CHECK(read_text(sidecar_path) == sidecar_sentinel);
+        check_no_temp(json_path);
+        check_no_temp(sidecar_path);
+    }
+
+    // Sidecar write failures at each atomic-write stage: exit 3, old JSON and
+    // an existing sidecar are not replaced, no temporary file remains.
+    const std::vector<AtomicWriteFault> sidecar_faults = {
+        AtomicWriteFault::ParentCreate, AtomicWriteFault::TempOpen,
+        AtomicWriteFault::TempWrite, AtomicWriteFault::Replace};
+    for (const AtomicWriteFault fault : sidecar_faults) {
+        SelftestHooks hooks;
+        hooks.sidecar_write_fault = fault;
+        RunOptions options = quiet;
+        options.hooks = &hooks;
+        CHECK(write_text_file(json_path, json_sentinel, &write_error));
+        CHECK(write_text_file(sidecar_path, sidecar_sentinel, &write_error));
+        CHECK(run_real_probe(path_utf8(asset_path), path_utf8(closure_path),
+                             true, path_utf8(json_path), options) == 3);
+        CHECK(read_text(json_path) == json_sentinel);
+        CHECK(read_text(sidecar_path) == sidecar_sentinel);
+        check_no_temp(json_path);
+        check_no_temp(sidecar_path);
+    }
+
+    // A custom old-JSON basename still uses the fixed sibling sidecar name in
+    // the same directory; the old JSON content is unchanged by the sidecar.
+    const fs::path custom_json = temp.path / "custom-name.json";
+    CHECK(run_real_probe(path_utf8(asset_path), path_utf8(closure_path), true,
+                         path_utf8(custom_json), quiet) == 0);
+    CHECK(fs::exists(custom_json));
+    CHECK(read_text(custom_json) == expected_json);
+    CHECK(read_text(sidecar_path) == expected_sidecar);
+    check_no_temp(custom_json);
+    check_no_temp(sidecar_path);
 }
 
 void test_first_failure_fixture() {
@@ -2993,7 +3332,8 @@ void test_first_failure_fixture() {
     MeasurementReport report;
     MeasurementStats stats;
     const RunStatus status =
-        run_measurement(image, closure, nullptr, &report, &stats, &error);
+        run_measurement(image, closure, nullptr, &report, &stats, nullptr,
+                        &error);
     CHECK(status == RunStatus::Ok);
     CHECK(report.roots.size() == 10);
     CHECK(report.one_outcome_per_root);
@@ -3164,7 +3504,8 @@ void test_harness_failures() {
     MeasurementReport report;
     MeasurementStats stats;
     const RunStatus status =
-        run_measurement(image, closure, &hooks, &report, &stats, &error);
+        run_measurement(image, closure, &hooks, &report, &stats, nullptr,
+                        &error);
     CHECK(status == RunStatus::Ok);
     CHECK(report.stage_success[0] == 6);
     CHECK(report.stage_success[1] == 5);
@@ -3479,6 +3820,7 @@ int run_selftest() {
     test_closure_parser();
     test_hull_rules();
     test_cli_and_inputs();
+    test_sidecar_writes_and_failure_atomicity();
     test_first_failure_fixture();
     test_harness_failures();
     test_generation_failure_atomicity();
