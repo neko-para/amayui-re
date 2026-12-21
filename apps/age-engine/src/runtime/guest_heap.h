@@ -1,8 +1,9 @@
 #pragma once
 
 #include <cstdint>
+#include <map>
 #include <mutex>
-#include <vector>
+#include <unordered_map>
 
 namespace age::runtime {
 
@@ -16,6 +17,14 @@ namespace age::runtime {
 // Addresses are guest 32-bit EAs inside the region supplied to the
 // constructor.  This is a first-fit free-list bookkeeping skeleton, not the
 // final allocator.
+//
+// Bookkeeping is split into two host-side ordered/unordered tables:
+//   * free_ranges_   ordered free extents (offset -> length), kept coalesced,
+//                    so first-fit scans only free gaps and release merges with
+//                    its left/right neighbours in O(log N);
+//   * live_blocks_   live extents (offset -> size), so release and block_size
+//                    are O(1) expected lookups instead of O(N) scans.
+// Allocation counters are maintained incrementally; stats() is O(1).
 class GuestHeap {
 public:
     struct Stats {
@@ -24,6 +33,7 @@ public:
         std::uint64_t allocated_blocks = 0;
         std::uint64_t free_bytes = 0;
         std::uint64_t high_water_bytes = 0;
+        std::uint64_t free_ranges = 0;
     };
 
     GuestHeap() = default;
@@ -49,16 +59,17 @@ public:
     Stats stats() const;
 
 private:
-    struct Block {
-        std::uint32_t offset = 0;
-        std::uint32_t size = 0;
-    };
-
     mutable std::mutex mutex_;
     std::uint32_t base_ = 0;
     std::uint32_t size_ = 0;
-    std::vector<Block> live_;  // sorted by offset
-    std::uint32_t high_water_ = 0;
+    // Free extents, sorted by heap-relative offset: offset -> length.  All
+    // entries are non-empty, non-overlapping, and adjacent extents are always
+    // coalesced.  Together with live_blocks_ they partition [0, size_).
+    std::map<std::uint32_t, std::uint32_t> free_ranges_;
+    // Live blocks keyed by heap-relative offset: offset -> size.
+    std::unordered_map<std::uint32_t, std::uint32_t> live_blocks_;
+    std::uint64_t live_bytes_ = 0;
+    std::uint64_t high_water_ = 0;
 };
 
 }  // namespace age::runtime

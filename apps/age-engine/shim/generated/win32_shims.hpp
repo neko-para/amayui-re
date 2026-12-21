@@ -11,6 +11,10 @@
 // Both layers are flat uint32_t; the original WinAPI prototype is kept in
 // the comment above each wrapper. Machine wrappers bind the calling guest
 // thread through age::runtime::current_thread(); an unbound thread aborts.
+// fixed_stdcall slots use one uint32_t per x86 stack slot (formal names
+// from the registry prototype). cdecl_varargs slots keep their fixed
+// uint32_t prefix and take a C++ variadic Args... template, forwarded to
+// the semantic ... interface.
 // Non-ok or manual_trap slots are loud traps: they print a diagnostic and
 // abort, never return 0.
 #pragma once
@@ -75,7 +79,92 @@ namespace age::runtime::win32::d3d9 {
 // WinAPI: IDirect3D9 *(__stdcall *Direct3DCreate9)(UINT SDKVersion)
 std::uint32_t Direct3DCreate9(ThreadCtx& thread, std::uint32_t arg0);
 
+// slot=0x0051D490 import=Direct3DCreate9Ex decl=Direct3DCreate9Ex
+// WinAPI: HRESULT (__stdcall *Direct3DCreate9Ex)(UINT SDKVersion, IDirect3D9Ex **ppD3D)
+std::uint32_t Direct3DCreate9Ex(ThreadCtx& thread, std::uint32_t SDKVersion, std::uint32_t ppD3D);
+
 }  // namespace age::runtime::win32::d3d9
+
+// d3dx9_43.dll -> age::runtime::win32::d3dx9_43
+namespace age::runtime::win32::d3dx9_43 {
+
+// slot=0x0051D498 import=D3DXCreateEffectFromResourceA decl=D3DXCreateEffectFromResourceA
+// WinAPI: HRESULT (__stdcall *D3DXCreateEffectFromResourceA)(LPDIRECT3DDEVICE9 pDevice, HMODULE hSrcModule, LPCSTR pSrcResource, const D3DXMACRO *pDefines, LPD3DXINCLUDE pInclude, DWORD Flags, LPD3DXEFFECTPOOL pPool, LPD3DXEFFECT *ppEffect, LPD3DXBUFFER *ppCompilationErrors)
+std::uint32_t D3DXCreateEffectFromResourceA(ThreadCtx& thread, std::uint32_t pDevice, std::uint32_t hSrcModule, std::uint32_t pSrcResource, std::uint32_t pDefines, std::uint32_t pInclude, std::uint32_t Flags, std::uint32_t pPool, std::uint32_t ppEffect, std::uint32_t ppCompilationErrors);
+
+// slot=0x0051D49C import=D3DXCreateTextureFromFileInMemory decl=D3DXCreateTextureFromFileInMemory
+// WinAPI: HRESULT (__stdcall *D3DXCreateTextureFromFileInMemory)(LPDIRECT3DDEVICE9 pDevice, LPCVOID pSrcData, UINT SrcDataSize, LPDIRECT3DTEXTURE9 *ppTexture)
+std::uint32_t D3DXCreateTextureFromFileInMemory(ThreadCtx& thread, std::uint32_t pDevice, std::uint32_t pSrcData, std::uint32_t SrcDataSize, std::uint32_t ppTexture);
+
+// slot=0x0051D4A0 import=D3DXMatrixTranslation decl=D3DXMatrixTranslation
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixTranslation)(D3DXMATRIX *pOut, FLOAT x, FLOAT y, FLOAT z)
+std::uint32_t D3DXMatrixTranslation(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t x, std::uint32_t y, std::uint32_t z);
+
+// slot=0x0051D4A4 import=D3DXMatrixRotationYawPitchRoll decl=D3DXMatrixRotationYawPitchRoll
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixRotationYawPitchRoll)(D3DXMATRIX *pOut, FLOAT fYaw, FLOAT fPitch, FLOAT fRoll)
+std::uint32_t D3DXMatrixRotationYawPitchRoll(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t fYaw, std::uint32_t fPitch, std::uint32_t fRoll);
+
+// slot=0x0051D4A8 import=D3DXMatrixScaling decl=D3DXMatrixScaling
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixScaling)(D3DXMATRIX *pOut, FLOAT sx, FLOAT sy, FLOAT sz)
+std::uint32_t D3DXMatrixScaling(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t sx, std::uint32_t sy, std::uint32_t sz);
+
+// slot=0x0051D4AC import=D3DXFrameFind decl=D3DXFrameFind
+// WinAPI: D3DXFRAME *(__stdcall *D3DXFrameFind)(D3DXFRAME *pFrameRoot, LPCSTR pName)
+std::uint32_t D3DXFrameFind(ThreadCtx& thread, std::uint32_t pFrameRoot, std::uint32_t pName);
+
+// slot=0x0051D4B0 import=D3DXLoadMeshHierarchyFromXInMemory decl=D3DXLoadMeshHierarchyFromXInMemory
+// WinAPI: HRESULT (__stdcall *D3DXLoadMeshHierarchyFromXInMemory)(const void *pData, DWORD SizeOfData, DWORD MeshOptions, IDirect3DDevice9 *pD3DDevice, ID3DXAllocateHierarchy *pAllocateHierarchy, ID3DXLoadUserData *pLoadUserData, D3DXFRAME **ppFrameHierarchy, ID3DXAnimationController **ppAnimController)
+std::uint32_t D3DXLoadMeshHierarchyFromXInMemory(ThreadCtx& thread, std::uint32_t pData, std::uint32_t SizeOfData, std::uint32_t MeshOptions, std::uint32_t pD3DDevice, std::uint32_t pAllocateHierarchy, std::uint32_t pLoadUserData, std::uint32_t ppFrameHierarchy, std::uint32_t ppAnimController);
+
+// slot=0x0051D4B4 import=D3DXComputeNormals decl=D3DXComputeNormals
+// WinAPI: HRESULT (__stdcall *D3DXComputeNormals)(ID3DXMesh *pMesh, const DWORD *pAdjacency)
+std::uint32_t D3DXComputeNormals(ThreadCtx& thread, std::uint32_t pMesh, std::uint32_t pAdjacency);
+
+// slot=0x0051D4B8 import=D3DXLoadSurfaceFromSurface decl=D3DXLoadSurfaceFromSurface
+// WinAPI: HRESULT (__stdcall *D3DXLoadSurfaceFromSurface)(IDirect3DSurface9 *pDestSurface, const PALETTEENTRY *pDestPalette, const RECT *pDestRect, IDirect3DSurface9 *pSrcSurface, const PALETTEENTRY *pSrcPalette, const RECT *pSrcRect, DWORD Filter, D3DCOLOR ColorKey)
+std::uint32_t D3DXLoadSurfaceFromSurface(ThreadCtx& thread, std::uint32_t pDestSurface, std::uint32_t pDestPalette, std::uint32_t pDestRect, std::uint32_t pSrcSurface, std::uint32_t pSrcPalette, std::uint32_t pSrcRect, std::uint32_t Filter, std::uint32_t ColorKey);
+
+// slot=0x0051D4BC import=D3DXCreateTexture decl=D3DXCreateTexture
+// WinAPI: HRESULT (__stdcall *D3DXCreateTexture)(LPDIRECT3DDEVICE9 pDevice, UINT Width, UINT Height, UINT MipLevels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, LPDIRECT3DTEXTURE9 *ppTexture)
+std::uint32_t D3DXCreateTexture(ThreadCtx& thread, std::uint32_t pDevice, std::uint32_t Width, std::uint32_t Height, std::uint32_t MipLevels, std::uint32_t Usage, std::uint32_t Format, std::uint32_t Pool, std::uint32_t ppTexture);
+
+// slot=0x0051D4C0 import=D3DXMatrixLookAtLH decl=D3DXMatrixLookAtLH
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixLookAtLH)(D3DXMATRIX *pOut, const D3DXVECTOR3 *pEye, const D3DXVECTOR3 *pAt, const D3DXVECTOR3 *pUp)
+std::uint32_t D3DXMatrixLookAtLH(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t pEye, std::uint32_t pAt, std::uint32_t pUp);
+
+// slot=0x0051D4C4 import=D3DXVec3Normalize decl=D3DXVec3Normalize
+// WinAPI: D3DXVECTOR3 *(__stdcall *D3DXVec3Normalize)(D3DXVECTOR3 *pOut, const D3DXVECTOR3 *pV)
+std::uint32_t D3DXVec3Normalize(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t pV);
+
+// slot=0x0051D4C8 import=D3DXMatrixPerspectiveFovLH decl=D3DXMatrixPerspectiveFovLH
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixPerspectiveFovLH)(D3DXMATRIX *pOut, FLOAT fovY, FLOAT Aspect, FLOAT zn, FLOAT zf)
+std::uint32_t D3DXMatrixPerspectiveFovLH(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t fovY, std::uint32_t Aspect, std::uint32_t zn, std::uint32_t zf);
+
+// slot=0x0051D4CC import=D3DXMatrixRotationAxis decl=D3DXMatrixRotationAxis
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixRotationAxis)(D3DXMATRIX *pOut, const D3DXVECTOR3 *pV, FLOAT Angle)
+std::uint32_t D3DXMatrixRotationAxis(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t pV, std::uint32_t Angle);
+
+// slot=0x0051D4D0 import=D3DXMatrixDecompose decl=D3DXMatrixDecompose
+// WinAPI: HRESULT (__stdcall *D3DXMatrixDecompose)(D3DXVECTOR3 *pOutScale, D3DXQUATERNION *pOutRotation, D3DXVECTOR3 *pOutTranslation, const D3DXMATRIX *pM)
+std::uint32_t D3DXMatrixDecompose(ThreadCtx& thread, std::uint32_t pOutScale, std::uint32_t pOutRotation, std::uint32_t pOutTranslation, std::uint32_t pM);
+
+// slot=0x0051D4D4 import=D3DXCreateSprite decl=D3DXCreateSprite
+// WinAPI: HRESULT (__stdcall *D3DXCreateSprite)(LPDIRECT3DDEVICE9 pDevice, LPD3DXSPRITE *ppSprite)
+std::uint32_t D3DXCreateSprite(ThreadCtx& thread, std::uint32_t pDevice, std::uint32_t ppSprite);
+
+// slot=0x0051D4D8 import=D3DXMatrixOrthoLH decl=D3DXMatrixOrthoLH
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixOrthoLH)(D3DXMATRIX *pOut, FLOAT w, FLOAT h, FLOAT zn, FLOAT zf)
+std::uint32_t D3DXMatrixOrthoLH(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t w, std::uint32_t h, std::uint32_t zn, std::uint32_t zf);
+
+// slot=0x0051D4DC import=D3DXVec4Transform decl=D3DXVec4Transform
+// WinAPI: D3DXVECTOR4 *(__stdcall *D3DXVec4Transform)(D3DXVECTOR4 *pOut, const D3DXVECTOR4 *pV, const D3DXMATRIX *pM)
+std::uint32_t D3DXVec4Transform(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t pV, std::uint32_t pM);
+
+// slot=0x0051D4E0 import=D3DXMatrixMultiply decl=D3DXMatrixMultiply
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixMultiply)(D3DXMATRIX *pOut, const D3DXMATRIX *pM1, const D3DXMATRIX *pM2)
+std::uint32_t D3DXMatrixMultiply(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t pM1, std::uint32_t pM2);
+
+}  // namespace age::runtime::win32::d3dx9_43
 
 // dxva2.dll -> age::runtime::win32::dxva2
 namespace age::runtime::win32::dxva2 {
@@ -540,6 +629,10 @@ std::uint32_t CreateProcessA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_
 // slot=0x0051D1CC import=lstrlenA decl=lstrlenA
 // WinAPI: int (__stdcall *lstrlenA)(LPCSTR lpString)
 std::uint32_t lstrlenA(ThreadCtx& thread, std::uint32_t arg0);
+
+// slot=0x0051D1D0 import=SetFilePointerEx decl=SetFilePointerEx
+// WinAPI: BOOL (__stdcall *SetFilePointerEx)(HANDLE hFile, DWORD dist_lo, DWORD dist_hi, PLARGE_INTEGER lpNewFilePointer, DWORD dwMoveMethod)
+std::uint32_t SetFilePointerEx(ThreadCtx& thread, std::uint32_t hFile, std::uint32_t dist_lo, std::uint32_t dist_hi, std::uint32_t lpNewFilePointer, std::uint32_t dwMoveMethod);
 
 // slot=0x0051D1D4 import=CreateEventA decl=CreateEventA
 // WinAPI: HANDLE (__stdcall *CreateEventA)(LPSECURITY_ATTRIBUTES lpEventAttributes, BOOL bManualReset, BOOL bInitialState, LPCSTR lpName)
@@ -1007,6 +1100,10 @@ std::uint32_t RegisterWindowMessageA(ThreadCtx& thread, std::uint32_t arg0);
 // slot=0x0051D374 import=MsgWaitForMultipleObjects decl=MsgWaitForMultipleObjects
 // WinAPI: DWORD (__stdcall *MsgWaitForMultipleObjects)(DWORD nCount, const HANDLE *pHandles, BOOL fWaitAll, DWORD dwMilliseconds, DWORD dwWakeMask)
 std::uint32_t MsgWaitForMultipleObjects(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
+
+// slot=0x0051D378 import=wsprintfA decl=wsprintfA
+// WinAPI: int (__cdecl *wsprintfA)(_DWORD lpOut, const char *lpFmt, ...)
+std::uint32_t wsprintfA(ThreadCtx& thread, std::uint32_t lpOut, std::uint32_t lpFmt, ...);
 
 // slot=0x0051D37C import=SetRectEmpty decl=SetRectEmpty
 // WinAPI: BOOL (__stdcall *SetRectEmpty)(LPRECT lprc)
@@ -1956,11 +2053,10 @@ inline std::uint32_t shim_lstrlenA(std::uint32_t arg0) {
     return ::age::runtime::win32::kernel32::lstrlenA(::age::runtime::current_thread(), arg0);
 }
 
-// slot=0x0051D1D0 dll=KERNEL32.dll import=SetFilePointerEx contract=wide_or_aggregate disposition=manual_trap
-// WinAPI: BOOL (__stdcall *SetFilePointerEx)(HANDLE hFile, LARGE_INTEGER liDistanceToMove, PLARGE_INTEGER lpNewFilePointer, DWORD dwMoveMethod)
-// TRAP reason: wide_or_aggregate: LARGE_INTEGER by value is not a flat uint32_t slot; hand-written shim required before dispatch.
-[[noreturn]] inline std::uint32_t shim_SetFilePointerEx(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D1D0u, "KERNEL32.dll", "SetFilePointerEx", "SetFilePointerEx", "wide_or_aggregate", "manual_trap", "wide_or_aggregate: LARGE_INTEGER by value is not a flat uint32_t slot; hand-written shim required before dispatch.");
+// slot=0x0051D1D0 dll=KERNEL32.dll import=SetFilePointerEx contract=wide_or_aggregate disposition=fixed_stdcall
+// WinAPI: BOOL (__stdcall *SetFilePointerEx)(HANDLE hFile, DWORD dist_lo, DWORD dist_hi, PLARGE_INTEGER lpNewFilePointer, DWORD dwMoveMethod)
+inline std::uint32_t shim_SetFilePointerEx(std::uint32_t hFile, std::uint32_t dist_lo, std::uint32_t dist_hi, std::uint32_t lpNewFilePointer, std::uint32_t dwMoveMethod) {
+    return ::age::runtime::win32::kernel32::SetFilePointerEx(::age::runtime::current_thread(), hFile, dist_lo, dist_hi, lpNewFilePointer, dwMoveMethod);
 }
 
 // slot=0x0051D1D4 dll=KERNEL32.dll import=CreateEventA contract=ok disposition=semantic
@@ -2557,11 +2653,11 @@ inline std::uint32_t shim_MsgWaitForMultipleObjects(std::uint32_t arg0, std::uin
     return ::age::runtime::win32::user32::MsgWaitForMultipleObjects(::age::runtime::current_thread(), arg0, arg1, arg2, arg3, arg4);
 }
 
-// slot=0x0051D378 dll=USER32.dll import=wsprintfA contract=varargs disposition=manual_trap
-// WinAPI: int (*wsprintfA)(_DWORD, const char *, ...)
-// TRAP reason: varargs: host-varargs entry is not generated by the flat fixed-arity skeleton; hand-written shim required.
-[[noreturn]] inline std::uint32_t shim_wsprintfA(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D378u, "USER32.dll", "wsprintfA", "wsprintfA", "varargs", "manual_trap", "varargs: host-varargs entry is not generated by the flat fixed-arity skeleton; hand-written shim required.");
+// slot=0x0051D378 dll=USER32.dll import=wsprintfA contract=varargs disposition=cdecl_varargs
+// WinAPI: int (__cdecl *wsprintfA)(_DWORD lpOut, const char *lpFmt, ...)
+template <typename... Args>
+inline std::uint32_t shim_wsprintfA(std::uint32_t lpOut, std::uint32_t lpFmt, Args... args) {
+    return ::age::runtime::win32::user32::wsprintfA(::age::runtime::current_thread(), lpOut, lpFmt, args...);
 }
 
 // slot=0x0051D37C dll=USER32.dll import=SetRectEmpty contract=ok disposition=semantic
@@ -2960,144 +3056,124 @@ inline std::uint32_t shim_Direct3DCreate9(std::uint32_t arg0) {
     return ::age::runtime::win32::d3d9::Direct3DCreate9(::age::runtime::current_thread(), arg0);
 }
 
-// slot=0x0051D490 dll=d3d9.dll import=Direct3DCreate9Ex contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: D3D9Ex entry point not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_Direct3DCreate9Ex(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D490u, "d3d9.dll", "Direct3DCreate9Ex", "Direct3DCreate9Ex", "no_prototype", "manual_trap", "no_prototype: D3D9Ex entry point not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D490 dll=d3d9.dll import=Direct3DCreate9Ex contract=no_prototype disposition=fixed_stdcall
+// WinAPI: HRESULT (__stdcall *Direct3DCreate9Ex)(UINT SDKVersion, IDirect3D9Ex **ppD3D)
+inline std::uint32_t shim_Direct3DCreate9Ex(std::uint32_t SDKVersion, std::uint32_t ppD3D) {
+    return ::age::runtime::win32::d3d9::Direct3DCreate9Ex(::age::runtime::current_thread(), SDKVersion, ppD3D);
 }
 
-// slot=0x0051D498 dll=d3dx9_43.dll import=D3DXCreateEffectFromResourceA contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXCreateEffectFromResourceA(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D498u, "d3dx9_43.dll", "D3DXCreateEffectFromResourceA", "D3DXCreateEffectFromResourceA", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D498 dll=d3dx9_43.dll import=D3DXCreateEffectFromResourceA contract=no_prototype disposition=fixed_stdcall
+// WinAPI: HRESULT (__stdcall *D3DXCreateEffectFromResourceA)(LPDIRECT3DDEVICE9 pDevice, HMODULE hSrcModule, LPCSTR pSrcResource, const D3DXMACRO *pDefines, LPD3DXINCLUDE pInclude, DWORD Flags, LPD3DXEFFECTPOOL pPool, LPD3DXEFFECT *ppEffect, LPD3DXBUFFER *ppCompilationErrors)
+inline std::uint32_t shim_D3DXCreateEffectFromResourceA(std::uint32_t pDevice, std::uint32_t hSrcModule, std::uint32_t pSrcResource, std::uint32_t pDefines, std::uint32_t pInclude, std::uint32_t Flags, std::uint32_t pPool, std::uint32_t ppEffect, std::uint32_t ppCompilationErrors) {
+    return ::age::runtime::win32::d3dx9_43::D3DXCreateEffectFromResourceA(::age::runtime::current_thread(), pDevice, hSrcModule, pSrcResource, pDefines, pInclude, Flags, pPool, ppEffect, ppCompilationErrors);
 }
 
-// slot=0x0051D49C dll=d3dx9_43.dll import=D3DXCreateTextureFromFileInMemory contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXCreateTextureFromFileInMemory(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D49Cu, "d3dx9_43.dll", "D3DXCreateTextureFromFileInMemory", "D3DXCreateTextureFromFileInMemory", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D49C dll=d3dx9_43.dll import=D3DXCreateTextureFromFileInMemory contract=no_prototype disposition=fixed_stdcall
+// WinAPI: HRESULT (__stdcall *D3DXCreateTextureFromFileInMemory)(LPDIRECT3DDEVICE9 pDevice, LPCVOID pSrcData, UINT SrcDataSize, LPDIRECT3DTEXTURE9 *ppTexture)
+inline std::uint32_t shim_D3DXCreateTextureFromFileInMemory(std::uint32_t pDevice, std::uint32_t pSrcData, std::uint32_t SrcDataSize, std::uint32_t ppTexture) {
+    return ::age::runtime::win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(::age::runtime::current_thread(), pDevice, pSrcData, SrcDataSize, ppTexture);
 }
 
-// slot=0x0051D4A0 dll=d3dx9_43.dll import=D3DXMatrixTranslation contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXMatrixTranslation(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4A0u, "d3dx9_43.dll", "D3DXMatrixTranslation", "D3DXMatrixTranslation", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4A0 dll=d3dx9_43.dll import=D3DXMatrixTranslation contract=no_prototype disposition=fixed_stdcall
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixTranslation)(D3DXMATRIX *pOut, FLOAT x, FLOAT y, FLOAT z)
+inline std::uint32_t shim_D3DXMatrixTranslation(std::uint32_t pOut, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
+    return ::age::runtime::win32::d3dx9_43::D3DXMatrixTranslation(::age::runtime::current_thread(), pOut, x, y, z);
 }
 
-// slot=0x0051D4A4 dll=d3dx9_43.dll import=D3DXMatrixRotationYawPitchRoll contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXMatrixRotationYawPitchRoll(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4A4u, "d3dx9_43.dll", "D3DXMatrixRotationYawPitchRoll", "D3DXMatrixRotationYawPitchRoll", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4A4 dll=d3dx9_43.dll import=D3DXMatrixRotationYawPitchRoll contract=no_prototype disposition=fixed_stdcall
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixRotationYawPitchRoll)(D3DXMATRIX *pOut, FLOAT fYaw, FLOAT fPitch, FLOAT fRoll)
+inline std::uint32_t shim_D3DXMatrixRotationYawPitchRoll(std::uint32_t pOut, std::uint32_t fYaw, std::uint32_t fPitch, std::uint32_t fRoll) {
+    return ::age::runtime::win32::d3dx9_43::D3DXMatrixRotationYawPitchRoll(::age::runtime::current_thread(), pOut, fYaw, fPitch, fRoll);
 }
 
-// slot=0x0051D4A8 dll=d3dx9_43.dll import=D3DXMatrixScaling contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXMatrixScaling(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4A8u, "d3dx9_43.dll", "D3DXMatrixScaling", "D3DXMatrixScaling", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4A8 dll=d3dx9_43.dll import=D3DXMatrixScaling contract=no_prototype disposition=fixed_stdcall
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixScaling)(D3DXMATRIX *pOut, FLOAT sx, FLOAT sy, FLOAT sz)
+inline std::uint32_t shim_D3DXMatrixScaling(std::uint32_t pOut, std::uint32_t sx, std::uint32_t sy, std::uint32_t sz) {
+    return ::age::runtime::win32::d3dx9_43::D3DXMatrixScaling(::age::runtime::current_thread(), pOut, sx, sy, sz);
 }
 
-// slot=0x0051D4AC dll=d3dx9_43.dll import=D3DXFrameFind contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXFrameFind(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4ACu, "d3dx9_43.dll", "D3DXFrameFind", "D3DXFrameFind", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4AC dll=d3dx9_43.dll import=D3DXFrameFind contract=no_prototype disposition=fixed_stdcall
+// WinAPI: D3DXFRAME *(__stdcall *D3DXFrameFind)(D3DXFRAME *pFrameRoot, LPCSTR pName)
+inline std::uint32_t shim_D3DXFrameFind(std::uint32_t pFrameRoot, std::uint32_t pName) {
+    return ::age::runtime::win32::d3dx9_43::D3DXFrameFind(::age::runtime::current_thread(), pFrameRoot, pName);
 }
 
-// slot=0x0051D4B0 dll=d3dx9_43.dll import=D3DXLoadMeshHierarchyFromXInMemory contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXLoadMeshHierarchyFromXInMemory(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4B0u, "d3dx9_43.dll", "D3DXLoadMeshHierarchyFromXInMemory", "D3DXLoadMeshHierarchyFromXInMemory", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4B0 dll=d3dx9_43.dll import=D3DXLoadMeshHierarchyFromXInMemory contract=no_prototype disposition=fixed_stdcall
+// WinAPI: HRESULT (__stdcall *D3DXLoadMeshHierarchyFromXInMemory)(const void *pData, DWORD SizeOfData, DWORD MeshOptions, IDirect3DDevice9 *pD3DDevice, ID3DXAllocateHierarchy *pAllocateHierarchy, ID3DXLoadUserData *pLoadUserData, D3DXFRAME **ppFrameHierarchy, ID3DXAnimationController **ppAnimController)
+inline std::uint32_t shim_D3DXLoadMeshHierarchyFromXInMemory(std::uint32_t pData, std::uint32_t SizeOfData, std::uint32_t MeshOptions, std::uint32_t pD3DDevice, std::uint32_t pAllocateHierarchy, std::uint32_t pLoadUserData, std::uint32_t ppFrameHierarchy, std::uint32_t ppAnimController) {
+    return ::age::runtime::win32::d3dx9_43::D3DXLoadMeshHierarchyFromXInMemory(::age::runtime::current_thread(), pData, SizeOfData, MeshOptions, pD3DDevice, pAllocateHierarchy, pLoadUserData, ppFrameHierarchy, ppAnimController);
 }
 
-// slot=0x0051D4B4 dll=d3dx9_43.dll import=D3DXComputeNormals contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXComputeNormals(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4B4u, "d3dx9_43.dll", "D3DXComputeNormals", "D3DXComputeNormals", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4B4 dll=d3dx9_43.dll import=D3DXComputeNormals contract=no_prototype disposition=fixed_stdcall
+// WinAPI: HRESULT (__stdcall *D3DXComputeNormals)(ID3DXMesh *pMesh, const DWORD *pAdjacency)
+inline std::uint32_t shim_D3DXComputeNormals(std::uint32_t pMesh, std::uint32_t pAdjacency) {
+    return ::age::runtime::win32::d3dx9_43::D3DXComputeNormals(::age::runtime::current_thread(), pMesh, pAdjacency);
 }
 
-// slot=0x0051D4B8 dll=d3dx9_43.dll import=D3DXLoadSurfaceFromSurface contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXLoadSurfaceFromSurface(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4B8u, "d3dx9_43.dll", "D3DXLoadSurfaceFromSurface", "D3DXLoadSurfaceFromSurface", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4B8 dll=d3dx9_43.dll import=D3DXLoadSurfaceFromSurface contract=no_prototype disposition=fixed_stdcall
+// WinAPI: HRESULT (__stdcall *D3DXLoadSurfaceFromSurface)(IDirect3DSurface9 *pDestSurface, const PALETTEENTRY *pDestPalette, const RECT *pDestRect, IDirect3DSurface9 *pSrcSurface, const PALETTEENTRY *pSrcPalette, const RECT *pSrcRect, DWORD Filter, D3DCOLOR ColorKey)
+inline std::uint32_t shim_D3DXLoadSurfaceFromSurface(std::uint32_t pDestSurface, std::uint32_t pDestPalette, std::uint32_t pDestRect, std::uint32_t pSrcSurface, std::uint32_t pSrcPalette, std::uint32_t pSrcRect, std::uint32_t Filter, std::uint32_t ColorKey) {
+    return ::age::runtime::win32::d3dx9_43::D3DXLoadSurfaceFromSurface(::age::runtime::current_thread(), pDestSurface, pDestPalette, pDestRect, pSrcSurface, pSrcPalette, pSrcRect, Filter, ColorKey);
 }
 
-// slot=0x0051D4BC dll=d3dx9_43.dll import=D3DXCreateTexture contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXCreateTexture(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4BCu, "d3dx9_43.dll", "D3DXCreateTexture", "D3DXCreateTexture", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4BC dll=d3dx9_43.dll import=D3DXCreateTexture contract=no_prototype disposition=fixed_stdcall
+// WinAPI: HRESULT (__stdcall *D3DXCreateTexture)(LPDIRECT3DDEVICE9 pDevice, UINT Width, UINT Height, UINT MipLevels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, LPDIRECT3DTEXTURE9 *ppTexture)
+inline std::uint32_t shim_D3DXCreateTexture(std::uint32_t pDevice, std::uint32_t Width, std::uint32_t Height, std::uint32_t MipLevels, std::uint32_t Usage, std::uint32_t Format, std::uint32_t Pool, std::uint32_t ppTexture) {
+    return ::age::runtime::win32::d3dx9_43::D3DXCreateTexture(::age::runtime::current_thread(), pDevice, Width, Height, MipLevels, Usage, Format, Pool, ppTexture);
 }
 
-// slot=0x0051D4C0 dll=d3dx9_43.dll import=D3DXMatrixLookAtLH contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXMatrixLookAtLH(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4C0u, "d3dx9_43.dll", "D3DXMatrixLookAtLH", "D3DXMatrixLookAtLH", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4C0 dll=d3dx9_43.dll import=D3DXMatrixLookAtLH contract=no_prototype disposition=fixed_stdcall
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixLookAtLH)(D3DXMATRIX *pOut, const D3DXVECTOR3 *pEye, const D3DXVECTOR3 *pAt, const D3DXVECTOR3 *pUp)
+inline std::uint32_t shim_D3DXMatrixLookAtLH(std::uint32_t pOut, std::uint32_t pEye, std::uint32_t pAt, std::uint32_t pUp) {
+    return ::age::runtime::win32::d3dx9_43::D3DXMatrixLookAtLH(::age::runtime::current_thread(), pOut, pEye, pAt, pUp);
 }
 
-// slot=0x0051D4C4 dll=d3dx9_43.dll import=D3DXVec3Normalize contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXVec3Normalize(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4C4u, "d3dx9_43.dll", "D3DXVec3Normalize", "D3DXVec3Normalize", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4C4 dll=d3dx9_43.dll import=D3DXVec3Normalize contract=no_prototype disposition=fixed_stdcall
+// WinAPI: D3DXVECTOR3 *(__stdcall *D3DXVec3Normalize)(D3DXVECTOR3 *pOut, const D3DXVECTOR3 *pV)
+inline std::uint32_t shim_D3DXVec3Normalize(std::uint32_t pOut, std::uint32_t pV) {
+    return ::age::runtime::win32::d3dx9_43::D3DXVec3Normalize(::age::runtime::current_thread(), pOut, pV);
 }
 
-// slot=0x0051D4C8 dll=d3dx9_43.dll import=D3DXMatrixPerspectiveFovLH contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXMatrixPerspectiveFovLH(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4C8u, "d3dx9_43.dll", "D3DXMatrixPerspectiveFovLH", "D3DXMatrixPerspectiveFovLH", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4C8 dll=d3dx9_43.dll import=D3DXMatrixPerspectiveFovLH contract=no_prototype disposition=fixed_stdcall
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixPerspectiveFovLH)(D3DXMATRIX *pOut, FLOAT fovY, FLOAT Aspect, FLOAT zn, FLOAT zf)
+inline std::uint32_t shim_D3DXMatrixPerspectiveFovLH(std::uint32_t pOut, std::uint32_t fovY, std::uint32_t Aspect, std::uint32_t zn, std::uint32_t zf) {
+    return ::age::runtime::win32::d3dx9_43::D3DXMatrixPerspectiveFovLH(::age::runtime::current_thread(), pOut, fovY, Aspect, zn, zf);
 }
 
-// slot=0x0051D4CC dll=d3dx9_43.dll import=D3DXMatrixRotationAxis contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXMatrixRotationAxis(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4CCu, "d3dx9_43.dll", "D3DXMatrixRotationAxis", "D3DXMatrixRotationAxis", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4CC dll=d3dx9_43.dll import=D3DXMatrixRotationAxis contract=no_prototype disposition=fixed_stdcall
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixRotationAxis)(D3DXMATRIX *pOut, const D3DXVECTOR3 *pV, FLOAT Angle)
+inline std::uint32_t shim_D3DXMatrixRotationAxis(std::uint32_t pOut, std::uint32_t pV, std::uint32_t Angle) {
+    return ::age::runtime::win32::d3dx9_43::D3DXMatrixRotationAxis(::age::runtime::current_thread(), pOut, pV, Angle);
 }
 
-// slot=0x0051D4D0 dll=d3dx9_43.dll import=D3DXMatrixDecompose contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXMatrixDecompose(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4D0u, "d3dx9_43.dll", "D3DXMatrixDecompose", "D3DXMatrixDecompose", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4D0 dll=d3dx9_43.dll import=D3DXMatrixDecompose contract=no_prototype disposition=fixed_stdcall
+// WinAPI: HRESULT (__stdcall *D3DXMatrixDecompose)(D3DXVECTOR3 *pOutScale, D3DXQUATERNION *pOutRotation, D3DXVECTOR3 *pOutTranslation, const D3DXMATRIX *pM)
+inline std::uint32_t shim_D3DXMatrixDecompose(std::uint32_t pOutScale, std::uint32_t pOutRotation, std::uint32_t pOutTranslation, std::uint32_t pM) {
+    return ::age::runtime::win32::d3dx9_43::D3DXMatrixDecompose(::age::runtime::current_thread(), pOutScale, pOutRotation, pOutTranslation, pM);
 }
 
-// slot=0x0051D4D4 dll=d3dx9_43.dll import=D3DXCreateSprite contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXCreateSprite(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4D4u, "d3dx9_43.dll", "D3DXCreateSprite", "D3DXCreateSprite", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4D4 dll=d3dx9_43.dll import=D3DXCreateSprite contract=no_prototype disposition=fixed_stdcall
+// WinAPI: HRESULT (__stdcall *D3DXCreateSprite)(LPDIRECT3DDEVICE9 pDevice, LPD3DXSPRITE *ppSprite)
+inline std::uint32_t shim_D3DXCreateSprite(std::uint32_t pDevice, std::uint32_t ppSprite) {
+    return ::age::runtime::win32::d3dx9_43::D3DXCreateSprite(::age::runtime::current_thread(), pDevice, ppSprite);
 }
 
-// slot=0x0051D4D8 dll=d3dx9_43.dll import=D3DXMatrixOrthoLH contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXMatrixOrthoLH(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4D8u, "d3dx9_43.dll", "D3DXMatrixOrthoLH", "D3DXMatrixOrthoLH", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4D8 dll=d3dx9_43.dll import=D3DXMatrixOrthoLH contract=no_prototype disposition=fixed_stdcall
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixOrthoLH)(D3DXMATRIX *pOut, FLOAT w, FLOAT h, FLOAT zn, FLOAT zf)
+inline std::uint32_t shim_D3DXMatrixOrthoLH(std::uint32_t pOut, std::uint32_t w, std::uint32_t h, std::uint32_t zn, std::uint32_t zf) {
+    return ::age::runtime::win32::d3dx9_43::D3DXMatrixOrthoLH(::age::runtime::current_thread(), pOut, w, h, zn, zf);
 }
 
-// slot=0x0051D4DC dll=d3dx9_43.dll import=D3DXVec4Transform contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXVec4Transform(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4DCu, "d3dx9_43.dll", "D3DXVec4Transform", "D3DXVec4Transform", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4DC dll=d3dx9_43.dll import=D3DXVec4Transform contract=no_prototype disposition=fixed_stdcall
+// WinAPI: D3DXVECTOR4 *(__stdcall *D3DXVec4Transform)(D3DXVECTOR4 *pOut, const D3DXVECTOR4 *pV, const D3DXMATRIX *pM)
+inline std::uint32_t shim_D3DXVec4Transform(std::uint32_t pOut, std::uint32_t pV, std::uint32_t pM) {
+    return ::age::runtime::win32::d3dx9_43::D3DXVec4Transform(::age::runtime::current_thread(), pOut, pV, pM);
 }
 
-// slot=0x0051D4E0 dll=d3dx9_43.dll import=D3DXMatrixMultiply contract=no_prototype disposition=manual_trap
-// WinAPI: (no prototype in import-contracts.tsv)
-// TRAP reason: no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.
-[[noreturn]] inline std::uint32_t shim_D3DXMatrixMultiply(...) {
-    ::age::generated::rt::detail::trap_win32_shim(0x0051D4E0u, "d3dx9_43.dll", "D3DXMatrixMultiply", "D3DXMatrixMultiply", "no_prototype", "manual_trap", "no_prototype: d3dx9_43 export not implemented; keep a loud trap until a hand-written shim exists.");
+// slot=0x0051D4E0 dll=d3dx9_43.dll import=D3DXMatrixMultiply contract=no_prototype disposition=fixed_stdcall
+// WinAPI: D3DXMATRIX *(__stdcall *D3DXMatrixMultiply)(D3DXMATRIX *pOut, const D3DXMATRIX *pM1, const D3DXMATRIX *pM2)
+inline std::uint32_t shim_D3DXMatrixMultiply(std::uint32_t pOut, std::uint32_t pM1, std::uint32_t pM2) {
+    return ::age::runtime::win32::d3dx9_43::D3DXMatrixMultiply(::age::runtime::current_thread(), pOut, pM1, pM2);
 }
 
 // slot=0x0051D4E8 dll=dxva2.dll import=DXVA2CreateDirect3DDeviceManager9 contract=ok disposition=semantic

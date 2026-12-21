@@ -21,8 +21,17 @@ Design:
         parameters and return; calls current_thread() and forwards);
       - semantic declaration
         `age::runtime::win32::<dll>::<ApiName>(ThreadCtx&, ...)`.
-  * Non-ok slots, and any slot explicitly marked `manual_trap`, get a loud trap
-    placeholder that prints a diagnostic and aborts.  It never returns 0.
+  * A non-ok slot becomes a real two-layer skeleton when the override
+    disposition supplies the missing shape:
+      - `fixed_stdcall`: formal `__stdcall` prototype from FORMAL_PROTOTYPES;
+        the flat layers use one uint32_t per x86 stack slot, named after the
+        formal prototype parameters;
+      - `cdecl_varargs`: formal `__cdecl` prototype ending in `...`; the fixed
+        prefix is flat uint32_t and the machine boundary is a C++ variadic
+        template `Args...` forwarding to the semantic `...` interface.
+  * A slot explicitly marked `manual_trap` (or a non-ok slot without an
+    override) gets a loud trap placeholder that prints a diagnostic and aborts.
+    It never returns 0.
   * Both layers use flat uint32_t words; the original WinAPI prototype is kept
     as a comment above each wrapper (the generator does not invent C types).
   * Names come from the import key (ordinals -> ordinal_NNNN).  Sanitized
@@ -80,7 +89,7 @@ STATUSES = frozenset(
         "too_many_args",
     }
 )
-ALLOWED_DISPOSITIONS = frozenset({"manual_trap"})
+ALLOWED_DISPOSITIONS = frozenset({"manual_trap", "fixed_stdcall", "cdecl_varargs"})
 
 CPP_KEYWORDS = frozenset(
     """
@@ -101,6 +110,115 @@ PROTOTYPE_RE = re.compile(
     r"(?P<attrs>(?:\s+[A-Za-z_][A-Za-z0-9_]*)*)\s*\*\s*"
     r"(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*\)\s*\((?P<params>.*)\)\s*$"
 )
+
+# Formal prototypes for the non-ok import-contract slots that are emitted as
+# real two-layer skeletons.  import-contracts.tsv only classifies these rows
+# (no_prototype / varargs / wide_or_aggregate); the authoritative shapes below
+# were checked against the emulator-lift implementations:
+#   * 19 d3dx9_43.dll exports: the `shims.add("d3dx9_43", ..., Conv::Stdcall,
+#     <N>, ...)` registrations in src/win32-shim/d3dx9.cpp (16), and
+#     d3dx9_mesh.cpp / d3dx9_effect.cpp (3).  N is the exact arity.
+#   * Direct3DCreate9Ex: 2-parameter __stdcall, (SDKVersion, ppD3D).
+#   * SetFilePointerEx: the 4-parameter prototype has LARGE_INTEGER by value
+#     (8 bytes = 2 x86 stack slots), so the flat ABI has 5 uint32_t slots:
+#     hFile, dist_lo, dist_hi, lpNewFilePointer, dwMoveMethod.
+#   * wsprintfA: cdecl, 2 fixed parameters (lpOut, lpFmt) then `...`.
+FORMAL_PROTOTYPES: dict[tuple[str, str], str] = {
+    ("KERNEL32.dll", "SetFilePointerEx"): (
+        "BOOL (__stdcall *SetFilePointerEx)(HANDLE hFile, DWORD dist_lo, DWORD dist_hi, "
+        "PLARGE_INTEGER lpNewFilePointer, DWORD dwMoveMethod)"
+    ),
+    ("USER32.dll", "wsprintfA"): (
+        "int (__cdecl *wsprintfA)(_DWORD lpOut, const char *lpFmt, ...)"
+    ),
+    ("d3d9.dll", "Direct3DCreate9Ex"): (
+        "HRESULT (__stdcall *Direct3DCreate9Ex)(UINT SDKVersion, IDirect3D9Ex **ppD3D)"
+    ),
+    ("d3dx9_43.dll", "D3DXCreateEffectFromResourceA"): (
+        "HRESULT (__stdcall *D3DXCreateEffectFromResourceA)(LPDIRECT3DDEVICE9 pDevice, "
+        "HMODULE hSrcModule, LPCSTR pSrcResource, const D3DXMACRO *pDefines, "
+        "LPD3DXINCLUDE pInclude, DWORD Flags, LPD3DXEFFECTPOOL pPool, "
+        "LPD3DXEFFECT *ppEffect, LPD3DXBUFFER *ppCompilationErrors)"
+    ),
+    ("d3dx9_43.dll", "D3DXCreateTextureFromFileInMemory"): (
+        "HRESULT (__stdcall *D3DXCreateTextureFromFileInMemory)(LPDIRECT3DDEVICE9 pDevice, "
+        "LPCVOID pSrcData, UINT SrcDataSize, LPDIRECT3DTEXTURE9 *ppTexture)"
+    ),
+    ("d3dx9_43.dll", "D3DXMatrixTranslation"): (
+        "D3DXMATRIX *(__stdcall *D3DXMatrixTranslation)(D3DXMATRIX *pOut, FLOAT x, "
+        "FLOAT y, FLOAT z)"
+    ),
+    ("d3dx9_43.dll", "D3DXMatrixRotationYawPitchRoll"): (
+        "D3DXMATRIX *(__stdcall *D3DXMatrixRotationYawPitchRoll)(D3DXMATRIX *pOut, "
+        "FLOAT fYaw, FLOAT fPitch, FLOAT fRoll)"
+    ),
+    ("d3dx9_43.dll", "D3DXMatrixScaling"): (
+        "D3DXMATRIX *(__stdcall *D3DXMatrixScaling)(D3DXMATRIX *pOut, FLOAT sx, "
+        "FLOAT sy, FLOAT sz)"
+    ),
+    ("d3dx9_43.dll", "D3DXFrameFind"): (
+        "D3DXFRAME *(__stdcall *D3DXFrameFind)(D3DXFRAME *pFrameRoot, LPCSTR pName)"
+    ),
+    ("d3dx9_43.dll", "D3DXLoadMeshHierarchyFromXInMemory"): (
+        "HRESULT (__stdcall *D3DXLoadMeshHierarchyFromXInMemory)(const void *pData, "
+        "DWORD SizeOfData, DWORD MeshOptions, IDirect3DDevice9 *pD3DDevice, "
+        "ID3DXAllocateHierarchy *pAllocateHierarchy, ID3DXLoadUserData *pLoadUserData, "
+        "D3DXFRAME **ppFrameHierarchy, ID3DXAnimationController **ppAnimController)"
+    ),
+    ("d3dx9_43.dll", "D3DXComputeNormals"): (
+        "HRESULT (__stdcall *D3DXComputeNormals)(ID3DXMesh *pMesh, const DWORD *pAdjacency)"
+    ),
+    ("d3dx9_43.dll", "D3DXLoadSurfaceFromSurface"): (
+        "HRESULT (__stdcall *D3DXLoadSurfaceFromSurface)(IDirect3DSurface9 *pDestSurface, "
+        "const PALETTEENTRY *pDestPalette, const RECT *pDestRect, "
+        "IDirect3DSurface9 *pSrcSurface, const PALETTEENTRY *pSrcPalette, "
+        "const RECT *pSrcRect, DWORD Filter, D3DCOLOR ColorKey)"
+    ),
+    ("d3dx9_43.dll", "D3DXCreateTexture"): (
+        "HRESULT (__stdcall *D3DXCreateTexture)(LPDIRECT3DDEVICE9 pDevice, UINT Width, "
+        "UINT Height, UINT MipLevels, DWORD Usage, D3DFORMAT Format, D3DPOOL Pool, "
+        "LPDIRECT3DTEXTURE9 *ppTexture)"
+    ),
+    ("d3dx9_43.dll", "D3DXMatrixLookAtLH"): (
+        "D3DXMATRIX *(__stdcall *D3DXMatrixLookAtLH)(D3DXMATRIX *pOut, "
+        "const D3DXVECTOR3 *pEye, const D3DXVECTOR3 *pAt, const D3DXVECTOR3 *pUp)"
+    ),
+    ("d3dx9_43.dll", "D3DXVec3Normalize"): (
+        "D3DXVECTOR3 *(__stdcall *D3DXVec3Normalize)(D3DXVECTOR3 *pOut, "
+        "const D3DXVECTOR3 *pV)"
+    ),
+    ("d3dx9_43.dll", "D3DXMatrixPerspectiveFovLH"): (
+        "D3DXMATRIX *(__stdcall *D3DXMatrixPerspectiveFovLH)(D3DXMATRIX *pOut, "
+        "FLOAT fovY, FLOAT Aspect, FLOAT zn, FLOAT zf)"
+    ),
+    ("d3dx9_43.dll", "D3DXMatrixRotationAxis"): (
+        "D3DXMATRIX *(__stdcall *D3DXMatrixRotationAxis)(D3DXMATRIX *pOut, "
+        "const D3DXVECTOR3 *pV, FLOAT Angle)"
+    ),
+    ("d3dx9_43.dll", "D3DXMatrixDecompose"): (
+        "HRESULT (__stdcall *D3DXMatrixDecompose)(D3DXVECTOR3 *pOutScale, "
+        "D3DXQUATERNION *pOutRotation, D3DXVECTOR3 *pOutTranslation, "
+        "const D3DXMATRIX *pM)"
+    ),
+    ("d3dx9_43.dll", "D3DXCreateSprite"): (
+        "HRESULT (__stdcall *D3DXCreateSprite)(LPDIRECT3DDEVICE9 pDevice, "
+        "LPD3DXSPRITE *ppSprite)"
+    ),
+    ("d3dx9_43.dll", "D3DXMatrixOrthoLH"): (
+        "D3DXMATRIX *(__stdcall *D3DXMatrixOrthoLH)(D3DXMATRIX *pOut, FLOAT w, "
+        "FLOAT h, FLOAT zn, FLOAT zf)"
+    ),
+    ("d3dx9_43.dll", "D3DXVec4Transform"): (
+        "D3DXVECTOR4 *(__stdcall *D3DXVec4Transform)(D3DXVECTOR4 *pOut, "
+        "const D3DXVECTOR4 *pV, const D3DXMATRIX *pM)"
+    ),
+    ("d3dx9_43.dll", "D3DXMatrixMultiply"): (
+        "D3DXMATRIX *(__stdcall *D3DXMatrixMultiply)(D3DXMATRIX *pOut, "
+        "const D3DXMATRIX *pM1, const D3DXMATRIX *pM2)"
+    ),
+}
+
+_PARAM_NAME_RE = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*$")
 
 
 class ContractError(ValueError):
@@ -154,6 +272,8 @@ class ShimEntry:
     prototype: str
     is_trap: bool
     params: tuple[str, ...]
+    arg_names: tuple[str, ...]
+    variadic: bool
     return_type: str
     decl_name: str
 
@@ -395,6 +515,39 @@ def assign_cpp_names(rows: list[ContractRow]) -> dict[int, str]:
     return result
 
 
+def parameter_names(params: tuple[str, ...]) -> tuple[str, ...]:
+    """Derive C++ identifier names for flat uint32_t parameters.
+
+    Uses the trailing identifier of each formal WinAPI parameter declaration
+    (e.g. ``const D3DXMATRIX *pM`` -> ``pM``); unnamed or keyword-only
+    declarations fall back to ``argN``.  ``thread`` is reserved for the leading
+    ThreadCtx reference and names are unique within one signature.
+    """
+    names: list[str] = []
+    used: set[str] = {"thread"}
+    for index, param in enumerate(params):
+        text = param.strip()
+        name = ""
+        match = _PARAM_NAME_RE.search(text)
+        if match is not None:
+            raw = match.group(1)
+            prefix = text[: match.start()].rstrip()
+            if raw not in CPP_KEYWORDS and prefix and (
+                prefix.endswith("*")
+                or prefix.endswith("&")
+                or prefix[-1].isalnum()
+                or prefix[-1] == "_"
+            ):
+                name = sanitize_identifier(raw, "")
+        if not name or name in used:
+            name = "arg%d" % index
+        while name in used:
+            name += "_%d" % index
+        used.add(name)
+        names.append(name)
+    return tuple(names)
+
+
 def _dll_namespaces(rows: list[ContractRow]) -> dict[str, str]:
     namespaces: dict[str, str] = {}
     owners: dict[str, str] = {}
@@ -413,6 +566,73 @@ def _dll_namespaces(rows: list[ContractRow]) -> dict[str, str]:
 # ---------------------------------------------------------------------------
 # Plan + render
 # ---------------------------------------------------------------------------
+
+
+def _formal_prototype(row: ContractRow, disposition: str) -> PrototypeInfo:
+    """Resolve and validate the formal prototype for a non-ok override."""
+    text = FORMAL_PROTOTYPES.get((row.dll, row.import_key))
+    if text is None:
+        raise ContractError(
+            "slot 0x%08X (%s!%s): disposition=%s requires a formal prototype in "
+            "FORMAL_PROTOTYPES" % (row.slot_ea, row.dll, row.import_key, disposition)
+        )
+    try:
+        proto = parse_prototype(text)
+    except ContractError as error:
+        raise ContractError("slot 0x%08X: formal prototype: %s" % (row.slot_ea, error)) from None
+    import_key = row.import_key
+    expected_name = row.listing_name if import_key.startswith("#") else import_key
+    if expected_name not in ("", "-") and proto.decl_name != expected_name:
+        raise ContractError(
+            "slot 0x%08X: formal prototype declares %r, expected %r"
+            % (row.slot_ea, proto.decl_name, expected_name)
+        )
+    if disposition == "fixed_stdcall":
+        if proto.convention != "__stdcall":
+            raise ContractError(
+                "slot 0x%08X: fixed_stdcall prototype must be __stdcall" % row.slot_ea
+            )
+        if any("..." in param for param in proto.params):
+            raise ContractError(
+                "slot 0x%08X: fixed_stdcall prototype must not be variadic" % row.slot_ea
+            )
+        if row.varargs not in (None, 0):
+            raise ContractError(
+                "slot 0x%08X: fixed_stdcall override on a varargs contract" % row.slot_ea
+            )
+        if row.stack_slots is not None and row.stack_slots != len(proto.params):
+            raise ContractError(
+                "slot 0x%08X: fixed_stdcall prototype has %d stack slots, contract stack_slots=%d"
+                % (row.slot_ea, len(proto.params), row.stack_slots)
+            )
+    elif disposition == "cdecl_varargs":
+        if proto.convention != "__cdecl":
+            raise ContractError(
+                "slot 0x%08X: cdecl_varargs prototype must be __cdecl" % row.slot_ea
+            )
+        if not proto.params or proto.params[-1].strip() != "...":
+            raise ContractError(
+                "slot 0x%08X: cdecl_varargs prototype must end with ..." % row.slot_ea
+            )
+        if any("..." in param for param in proto.params[:-1]):
+            raise ContractError(
+                "slot 0x%08X: cdecl_varargs ellipsis must be the last parameter" % row.slot_ea
+            )
+        fixed_count = len(proto.params) - 1
+        if row.varargs not in (None, 1):
+            raise ContractError(
+                "slot 0x%08X: cdecl_varargs override on a non-varargs contract" % row.slot_ea
+            )
+        if row.proto_nargs is not None and row.proto_nargs != fixed_count:
+            raise ContractError(
+                "slot 0x%08X: cdecl_varargs prototype has %d fixed params, contract proto_nargs=%d"
+                % (row.slot_ea, fixed_count, row.proto_nargs)
+            )
+    else:
+        raise ContractError(
+            "slot 0x%08X: disposition %r does not provide a prototype" % (row.slot_ea, disposition)
+        )
+    return proto
 
 
 def build_plan(
@@ -434,19 +654,35 @@ def build_plan(
     entries: list[ShimEntry] = []
     for row in sorted(contracts, key=lambda item: item.slot_ea):
         override = overrides.get(row.slot_ea)
+        is_trap = False
+        variadic = False
+        prototype_text = row.prototype
+        params: tuple[str, ...] = ()
+        arg_names: tuple[str, ...] = ()
+        proto = row.proto
+        disposition = "semantic"
+        reason = ""
         if override is not None:
-            is_trap = True
             disposition = override.disposition
             reason = override.reason
+            if disposition == "manual_trap":
+                is_trap = True
+            else:
+                proto = _formal_prototype(row, disposition)
+                prototype_text = FORMAL_PROTOTYPES[(row.dll, row.import_key)]
+                if disposition == "cdecl_varargs":
+                    variadic = True
+                    params = proto.params[:-1]
+                else:
+                    params = proto.params
+                arg_names = parameter_names(params)
         elif row.status == "ok":
-            is_trap = False
-            disposition = "semantic"
-            reason = ""
+            params = proto.params if proto is not None else ()
+            arg_names = tuple("arg%d" % index for index in range(len(params)))
         else:
             is_trap = True
             disposition = "auto_trap"
             reason = "contract status=%s; no manual override" % row.status
-        proto = row.proto
         entries.append(
             ShimEntry(
                 slot_ea=row.slot_ea,
@@ -458,9 +694,11 @@ def build_plan(
                 disposition=disposition,
                 reason=reason,
                 cpp_name=names[row.slot_ea],
-                prototype=row.prototype,
+                prototype=prototype_text,
                 is_trap=is_trap,
-                params=proto.params if proto is not None else (),
+                params=params,
+                arg_names=arg_names,
+                variadic=variadic,
                 return_type=proto.return_type if proto is not None else "",
                 decl_name=proto.decl_name if proto is not None else "",
             )
@@ -504,6 +742,10 @@ def render_header(entries: list[ShimEntry]) -> str:
         "// Both layers are flat uint32_t; the original WinAPI prototype is kept in",
         "// the comment above each wrapper. Machine wrappers bind the calling guest",
         "// thread through age::runtime::current_thread(); an unbound thread aborts.",
+        "// fixed_stdcall slots use one uint32_t per x86 stack slot (formal names",
+        "// from the registry prototype). cdecl_varargs slots keep their fixed",
+        "// uint32_t prefix and take a C++ variadic Args... template, forwarded to",
+        "// the semantic ... interface.",
         "// Non-ok or manual_trap slots are loud traps: they print a diagnostic and",
         "// abort, never return 0.",
         "#pragma once",
@@ -553,9 +795,9 @@ def render_header(entries: list[ShimEntry]) -> str:
             )
             lines.append("// WinAPI: %s" % entry.prototype)
             params = ["ThreadCtx& thread"]
-            params.extend(
-                "std::uint32_t arg%d" % index for index in range(len(entry.params))
-            )
+            params.extend("std::uint32_t %s" % name for name in entry.arg_names)
+            if entry.variadic:
+                params.append("...")
             lines.append("std::uint32_t %s(%s);" % (entry.cpp_name, ", ".join(params)))
             lines.append("")
         lines.append("}  // namespace age::runtime::win32::%s" % namespace)
@@ -601,13 +843,31 @@ def render_header(entries: list[ShimEntry]) -> str:
                 "    ::age::generated::rt::detail::trap_win32_shim(%s);" % call_args
             )
             lines.append("}")
+        elif entry.variadic:
+            fixed = ", ".join(
+                "std::uint32_t %s" % name for name in entry.arg_names
+            )
+            signature = fixed + ", Args... args" if fixed else "Args... args"
+            call_args = [name for name in entry.arg_names]
+            call_args.append("args...")
+            lines.append("template <typename... Args>")
+            lines.append("inline std::uint32_t shim_%s(%s) {" % (entry.cpp_name, signature))
+            lines.append(
+                "    return ::age::runtime::win32::%s::%s(%s);"
+                % (
+                    entry.dll_ns,
+                    entry.cpp_name,
+                    ", ".join(["::age::runtime::current_thread()"] + call_args),
+                )
+            )
+            lines.append("}")
         else:
             params = ", ".join(
-                "std::uint32_t arg%d" % index for index in range(len(entry.params))
+                "std::uint32_t %s" % name for name in entry.arg_names
             )
             lines.append("inline std::uint32_t shim_%s(%s) {" % (entry.cpp_name, params))
             call_args = ["::age::runtime::current_thread()"]
-            call_args.extend("arg%d" % index for index in range(len(entry.params)))
+            call_args.extend(entry.arg_names)
             lines.append(
                 "    return ::age::runtime::win32::%s::%s(%s);"
                 % (entry.dll_ns, entry.cpp_name, ", ".join(call_args))
@@ -714,6 +974,8 @@ def compute_stats(entries: list[ShimEntry], override_count: int) -> dict[str, ob
         "traps": sum(1 for entry in entries if entry.is_trap),
         "manual_trap": sum(1 for entry in entries if entry.disposition == "manual_trap"),
         "auto_trap": sum(1 for entry in entries if entry.disposition == "auto_trap"),
+        "fixed_stdcall": sum(1 for entry in entries if entry.disposition == "fixed_stdcall"),
+        "cdecl_varargs": sum(1 for entry in entries if entry.disposition == "cdecl_varargs"),
         "overrides": override_count,
         "dlls": len({entry.dll for entry in entries}),
         "non_ok_statuses": statuses or "-",
@@ -738,8 +1000,9 @@ def generate(contracts_text: str, overrides_text: str) -> tuple[dict[str, str], 
 def stats_line(stats: dict[str, object]) -> str:
     return (
         "slots={slots} ok={ok} non_ok={non_ok} semantic={semantic} traps={traps} "
-        "manual_trap={manual_trap} auto_trap={auto_trap} overrides={overrides} "
-        "dlls={dlls} non_ok_statuses={non_ok_statuses}"
+        "manual_trap={manual_trap} auto_trap={auto_trap} "
+        "fixed_stdcall={fixed_stdcall} cdecl_varargs={cdecl_varargs} "
+        "overrides={overrides} dlls={dlls} non_ok_statuses={non_ok_statuses}"
     ).format(**stats)
 
 
@@ -1055,6 +1318,219 @@ def selftest() -> int:
     trap_ok_outputs, trap_ok_stats = generate(contracts_text, trap_ok_text)
     expect(trap_ok_stats["traps"] == 4 and trap_ok_stats["semantic"] == 5, "override on ok slot")
     expect('trap_win32_shim(0x00001004u' in trap_ok_outputs["win32_shims.hpp"], "ok slot trap code")
+
+    # Formal-prototype registry entries all parse and name their import.
+    for (dll_name, import_name), prototype_text in FORMAL_PROTOTYPES.items():
+        info = parse_prototype(prototype_text)
+        expect(info.decl_name == import_name, "formal prototype name %s!%s" % (dll_name, import_name))
+        expect(info.convention in ("__stdcall", "__cdecl"), "formal prototype convention")
+    expect(len(FORMAL_PROTOTYPES) == 22, "formal prototype registry has all 22 non-ok slots")
+
+    # fixed_stdcall / cdecl_varargs generate real two-layer semantic skeletons
+    # (no trap) with named flat uint32_t parameters.
+    semantic_rows = [
+        contract_row(
+            0x2000,
+            "KERNEL32.dll",
+            "SetFilePointerEx",
+            "SetFilePointerEx",
+            "__stdcall",
+            4,
+            0,
+            "-",
+            "wide_or_aggregate",
+            "BOOL (__stdcall *SetFilePointerEx)(HANDLE hFile, LARGE_INTEGER liDistanceToMove, PLARGE_INTEGER lpNewFilePointer, DWORD dwMoveMethod)",
+        ),
+        contract_row(
+            0x2004,
+            "USER32.dll",
+            "wsprintfA",
+            "wsprintfA",
+            "-",
+            2,
+            1,
+            "-",
+            "varargs",
+            "int (*wsprintfA)(_DWORD, const char *, ...)",
+        ),
+        contract_row(
+            0x2008,
+            "d3d9.dll",
+            "Direct3DCreate9Ex",
+            "Direct3DCreate9Ex",
+            "-",
+            "-",
+            0,
+            "-",
+            "no_prototype",
+            "",
+        ),
+        contract_row(
+            0x200C,
+            "d3dx9_43.dll",
+            "D3DXMatrixTranslation",
+            "D3DXMatrixTranslation",
+            "-",
+            "-",
+            0,
+            "-",
+            "no_prototype",
+            "",
+        ),
+        contract_row(
+            0x2010,
+            "d3dx9_43.dll",
+            "D3DXCreateEffectFromResourceA",
+            "D3DXCreateEffectFromResourceA",
+            "-",
+            "-",
+            0,
+            "-",
+            "no_prototype",
+            "",
+        ),
+    ]
+    semantic_contracts = "\n".join(
+        ["# synthetic semantic skeletons", "\t".join(CONTRACT_COLUMNS)] + semantic_rows
+    ) + "\n"
+    semantic_overrides = "\n".join(
+        [
+            "# synthetic fixed_stdcall / cdecl_varargs overrides",
+            "\t".join(OVERRIDE_COLUMNS),
+            "0x00002000\tKERNEL32.dll\tSetFilePointerEx\twide_or_aggregate\tfixed_stdcall\tfive x86 stack slots",
+            "0x00002004\tUSER32.dll\twsprintfA\tvarargs\tcdecl_varargs\ttwo fixed args then Args...",
+            "0x00002008\td3d9.dll\tDirect3DCreate9Ex\tno_prototype\tfixed_stdcall\tstdcall 2 params",
+            "0x0000200C\td3dx9_43.dll\tD3DXMatrixTranslation\tno_prototype\tfixed_stdcall\tstdcall 4 params",
+            "0x00002010\td3dx9_43.dll\tD3DXCreateEffectFromResourceA\tno_prototype\tfixed_stdcall\tstdcall 9 params",
+        ]
+    ) + "\n"
+    semantic_outputs, semantic_stats = generate(semantic_contracts, semantic_overrides)
+    expect(
+        semantic_stats["slots"] == 5
+        and semantic_stats["semantic"] == 5
+        and semantic_stats["traps"] == 0,
+        "fixed_stdcall/cdecl_varargs produce no traps",
+    )
+    expect(
+        semantic_stats["fixed_stdcall"] == 4 and semantic_stats["cdecl_varargs"] == 1,
+        "disposition counters",
+    )
+    semantic_header = semantic_outputs["win32_shims.hpp"]
+    expect(
+        "std::uint32_t SetFilePointerEx(ThreadCtx& thread, std::uint32_t hFile, "
+        "std::uint32_t dist_lo, std::uint32_t dist_hi, std::uint32_t lpNewFilePointer, "
+        "std::uint32_t dwMoveMethod);" in semantic_header,
+        "SetFilePointerEx semantic five-slot signature",
+    )
+    expect(
+        "inline std::uint32_t shim_SetFilePointerEx(std::uint32_t hFile, std::uint32_t dist_lo, "
+        "std::uint32_t dist_hi, std::uint32_t lpNewFilePointer, std::uint32_t dwMoveMethod) {"
+        in semantic_header,
+        "SetFilePointerEx machine five-slot signature",
+    )
+    expect(
+        "return ::age::runtime::win32::kernel32::SetFilePointerEx("
+        "::age::runtime::current_thread(), hFile, dist_lo, dist_hi, lpNewFilePointer, "
+        "dwMoveMethod);" in semantic_header,
+        "SetFilePointerEx forwarding",
+    )
+    expect(
+        "inline std::uint32_t shim_Direct3DCreate9Ex(std::uint32_t SDKVersion, "
+        "std::uint32_t ppD3D) {" in semantic_header,
+        "Direct3DCreate9Ex named two-slot wrapper",
+    )
+    expect(
+        "std::uint32_t D3DXMatrixTranslation(ThreadCtx& thread, std::uint32_t pOut, "
+        "std::uint32_t x, std::uint32_t y, std::uint32_t z);" in semantic_header,
+        "d3dx9 fixed_stdcall four-slot signature",
+    )
+    expect(
+        "std::uint32_t D3DXCreateEffectFromResourceA(ThreadCtx& thread, "
+        "std::uint32_t pDevice, std::uint32_t hSrcModule, std::uint32_t pSrcResource, "
+        "std::uint32_t pDefines, std::uint32_t pInclude, std::uint32_t Flags, "
+        "std::uint32_t pPool, std::uint32_t ppEffect, std::uint32_t ppCompilationErrors);"
+        in semantic_header,
+        "d3dx9 CreateEffect nine-slot signature",
+    )
+    expect(
+        "std::uint32_t wsprintfA(ThreadCtx& thread, std::uint32_t lpOut, "
+        "std::uint32_t lpFmt, ...);" in semantic_header,
+        "wsprintfA semantic variadic interface",
+    )
+    expect(
+        "template <typename... Args>\n"
+        "inline std::uint32_t shim_wsprintfA(std::uint32_t lpOut, std::uint32_t lpFmt, "
+        "Args... args) {\n"
+        "    return ::age::runtime::win32::user32::wsprintfA("
+        "::age::runtime::current_thread(), lpOut, lpFmt, args...);\n"
+        "}" in semantic_header,
+        "wsprintfA variadic machine template",
+    )
+    expect(
+        "trap_win32_shim(0x" not in semantic_header,
+        "no generated trap calls for semantic dispositions",
+    )
+    semantic_catalog_entries = [
+        line
+        for line in semantic_outputs["win32_shim_catalog.inc"].splitlines()
+        if line.startswith("AGE_WIN32_SHIM(")
+    ]
+    expect(
+        len(semantic_catalog_entries) == 5
+        and all("AGE_WIN32_SHIM_SEMANTIC" in line for line in semantic_catalog_entries),
+        "catalog marks fixed_stdcall/cdecl_varargs as semantic",
+    )
+    semantic_manifest_rows = semantic_outputs["manifest.tsv"].splitlines()[4:]
+    expect(
+        len(semantic_manifest_rows) == 5
+        and all(row.split("\t")[9] != "-" for row in semantic_manifest_rows),
+        "manifest gives fixed_stdcall/cdecl_varargs semantic symbols",
+    )
+    expect(
+        any(row.startswith("0x00002004\tUSER32.dll\tuser32\twsprintfA\t")
+            and row.split("\t")[6] == "cdecl_varargs"
+            for row in semantic_manifest_rows),
+        "manifest reports cdecl_varargs disposition",
+    )
+
+    # Semantic dispositions reject missing or inconsistent formal prototypes.
+    missing_formal = "\n".join(
+        [
+            "\t".join(OVERRIDE_COLUMNS),
+            "0x00001010\td3dx9_43.dll\tD3DXThing\tno_prototype\tfixed_stdcall\tno registry entry",
+        ]
+    ) + "\n"
+    expect_raises(
+        lambda: generate(contracts_text, missing_formal),
+        "fixed_stdcall without registry prototype",
+    )
+    wrong_convention = "\n".join(
+        [
+            "\t".join(OVERRIDE_COLUMNS),
+            "0x00002004\tUSER32.dll\twsprintfA\tvarargs\tfixed_stdcall\tregistry is cdecl",
+        ]
+    ) + "\n"
+    expect_raises(
+        lambda: generate(semantic_contracts, wrong_convention),
+        "fixed_stdcall rejects a __cdecl registry prototype",
+    )
+    wrong_cdecl = "\n".join(
+        [
+            "\t".join(OVERRIDE_COLUMNS),
+            "0x00002000\tKERNEL32.dll\tSetFilePointerEx\twide_or_aggregate\tcdecl_varargs\tregistry is stdcall",
+        ]
+    ) + "\n"
+    expect_raises(
+        lambda: generate(semantic_contracts, wrong_cdecl),
+        "cdecl_varargs rejects a __stdcall registry prototype",
+    )
+    non_varargs_contract = semantic_contracts.replace(
+        "\t2\t1\t-\tvarargs\t", "\t2\t0\t-\tvarargs\t"
+    )
+    expect_raises(
+        lambda: generate(non_varargs_contract, semantic_overrides),
+        "cdecl_varargs requires a varargs contract row",
+    )
 
     # check_outputs byte comparison.
     with tempfile.TemporaryDirectory() as temp_name:
