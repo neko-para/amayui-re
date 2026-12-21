@@ -1,0 +1,68 @@
+#include "os_state.h"
+
+#include <cstddef>
+#include <cstdint>
+
+namespace age::runtime {
+
+ThreadCtx::ThreadCtx(ProcessState& owner) : process(&owner) {
+    tls_values.assign(owner.tls_slot_count(), 0);
+    fls_values.assign(owner.fls_slot_count(), 0);
+}
+
+ThreadCtx::~ThreadCtx() {
+    // Destroying a context while it is still bound would leave g_active_thread
+    // dangling.  Fail hard instead of silently restoring a stale pointer.
+    if (g_active_thread == this) {
+        std::abort();
+    }
+}
+
+std::uint32_t ProcessState::SlotTable::alloc() {
+    std::lock_guard<std::mutex> lock(mutex_);
+    for (std::size_t index = 0; index < used_.size(); ++index) {
+        if (used_[index] == 0) {
+            used_[index] = 1;
+            return static_cast<std::uint32_t>(index);
+        }
+    }
+    used_.push_back(1);
+    return static_cast<std::uint32_t>(used_.size() - 1);
+}
+
+bool ProcessState::SlotTable::free(std::uint32_t index) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (index >= used_.size() || used_[index] == 0) {
+        return false;
+    }
+    used_[index] = 0;
+    return true;
+}
+
+std::uint32_t ProcessState::SlotTable::count() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return static_cast<std::uint32_t>(used_.size());
+}
+
+ProcessState::ProcessState(std::uint32_t heap_base, std::uint32_t heap_size)
+    : heap_(heap_base, heap_size) {}
+
+ProcessState::~ProcessState() = default;
+
+std::unique_ptr<ThreadCtx> ProcessState::create_thread() {
+    return std::make_unique<ThreadCtx>(*this);
+}
+
+std::uint32_t ProcessState::tls_alloc() { return tls_slots_.alloc(); }
+
+bool ProcessState::tls_free(std::uint32_t index) { return tls_slots_.free(index); }
+
+std::uint32_t ProcessState::tls_slot_count() const { return tls_slots_.count(); }
+
+std::uint32_t ProcessState::fls_alloc() { return fls_slots_.alloc(); }
+
+bool ProcessState::fls_free(std::uint32_t index) { return fls_slots_.free(index); }
+
+std::uint32_t ProcessState::fls_slot_count() const { return fls_slots_.count(); }
+
+}  // namespace age::runtime
