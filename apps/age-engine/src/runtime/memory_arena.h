@@ -1,12 +1,13 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <unordered_map>
+#include <vector>
 
 namespace age::runtime {
 
@@ -30,6 +31,16 @@ enum class MemoryProtection : std::uint8_t {
 // method takes only that lock for the duration of metadata/backing access, and
 // no method calls guest code or any host callback.  No raw backing pointer is
 // ever returned to the caller.
+//
+// Committed-page lookup uses a two-level sparse page directory over the 4 KB
+// guest page frame number: 10 + 10 directory bits (1024 first-level entries,
+// each pointing on demand to a 1024-slot second-level table).  A slot holds
+// the page's host backing pointer plus its effective protection and region
+// boundary flags, so rd*/wr* index a committed leaf directly instead of
+// consulting a region map and per-region hash table on every byte.  Backing
+// allocation/zeroing for Commit and ReserveCommit is prepared before taking
+// the mutex and only published (directory slots installed) while holding it.
+// Accounting counters are maintained incrementally, making stats() O(1).
 //
 // Addresses are 32-bit guest EAs.  0 is used as the "no address" failure
 // return; ranges are computed in 64 bits so a range reaching the end of the
@@ -74,7 +85,7 @@ public:
     };
 
     MemoryArena() = default;
-    ~MemoryArena() = default;
+    ~MemoryArena();
 
     MemoryArena(const MemoryArena&) = delete;
     MemoryArena& operator=(const MemoryArena&) = delete;
@@ -153,15 +164,31 @@ public:
     Stats stats() const;
 
 private:
+    // One leaf of the two-level sparse page directory.  data == nullptr means
+    // the page is uncommitted (or not mapped).  prot_flags carries the low
+    // protection bits plus the region-boundary markers described in the .cpp.
+    struct PageSlot {
+        std::uint8_t* data = nullptr;
+        std::uint8_t prot_flags = 0;
+    };
+
+    static constexpr std::uint32_t kPageShift = 12;
+    static constexpr std::uint32_t kL2IndexBits = 10;
+    static constexpr std::uint32_t kL2SlotCount = 1u << kL2IndexBits;
+    static constexpr std::uint32_t kL2IndexMask = kL2SlotCount - 1u;
+    static constexpr std::uint32_t kL1SlotCount = 1u << (32u - kPageShift - kL2IndexBits);
+
+    struct PageTable {
+        PageSlot slots[kL2SlotCount] = {};
+    };
+
     struct Region {
         std::uint32_t base = 0;
         std::uint32_t size = 0;
         MemoryProtection protection = MemoryProtection::ReadWrite;
         bool image = false;
-        // Committed backing keyed by absolute page base.  Uncommitted pages
-        // (reserve-only or decommitted) have no entry.  Each block is
-        // kPageSize bytes, zero-initialized.
-        std::unordered_map<std::uint32_t, std::unique_ptr<std::uint8_t[]>> pages;
+        // Number of committed pages belonging to this region.
+        std::uint32_t committed = 0;
     };
 
     using RegionMap = std::map<std::uint32_t, Region>;
@@ -174,11 +201,33 @@ private:
     // First page-aligned free gap of at least size bytes, or 0 when none fits.
     std::uint64_t find_free_gap_locked(std::uint64_t size) const;
 
+    // Page-directory helpers.  A "page" argument is always a page-aligned
+    // guest address; index helpers use the raw page-frame number.
+    PageSlot* slot_locked(std::uint32_t page_base) noexcept;
+    const PageSlot* slot_locked(std::uint32_t page_base) const noexcept;
+    PageSlot* ensure_slot_locked(std::uint32_t page_base);
+    // Installs a prepared backing page (ownership transferred to the slot).
+    void publish_page_locked(std::uint32_t page_base, std::uint8_t* data, std::uint8_t prot_flags);
+    // Detaches every committed page in [first_page, end_page) and releases
+    // empty second-level tables.  The caller frees the returned objects after
+    // dropping the lock.  detached_count receives the number of pages removed.
+    void detach_pages_locked(std::uint32_t first_page, std::uint32_t end_page,
+                             std::vector<std::unique_ptr<std::uint8_t[]>>& released_pages,
+                             std::vector<std::unique_ptr<PageTable>>& released_tables,
+                             std::uint32_t& detached_count);
+    static bool table_empty(const PageTable& table) noexcept;
+
     bool read_bytes(std::uint32_t address, std::uint8_t* out, std::size_t size) const;
     bool write_bytes(std::uint32_t address, const std::uint8_t* in, std::size_t size);
 
     mutable std::mutex mutex_;
     RegionMap regions_;
+    std::array<std::unique_ptr<PageTable>, kL1SlotCount> page_tables_{};
+    // Incremental accounting for stats().
+    std::uint64_t image_regions_ = 0;
+    std::uint64_t image_bytes_ = 0;
+    std::uint64_t reserved_bytes_ = 0;
+    std::uint64_t committed_pages_ = 0;
 };
 
 }  // namespace age::runtime
