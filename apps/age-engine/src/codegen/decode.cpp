@@ -41,6 +41,82 @@ Reg map_register(ZydisRegister reg) {
     }
 }
 
+// 32-bit GPR index for a 32/16/8-bit register alias (EAX..EDI), or -1 when
+// the register is not a general-purpose register. GPR8 ids 4..7 are
+// AH/CH/DH/BH and alias EAX/ECX/EDX/EBX.
+int map_gpr32_index(ZydisRegister reg) {
+    if (reg == ZYDIS_REGISTER_NONE) {
+        return -1;
+    }
+    const ZydisRegisterClass cls = ZydisRegisterGetClass(reg);
+    const ZyanI8 id = ZydisRegisterGetId(reg);
+    if (id < 0) {
+        return -1;
+    }
+    switch (cls) {
+        case ZYDIS_REGCLASS_GPR32:
+            return id < 8 ? static_cast<int>(id) : -1;
+        case ZYDIS_REGCLASS_GPR16:
+            return id < 8 ? static_cast<int>(id) : -1;
+        case ZYDIS_REGCLASS_GPR8:
+            if (id < 4) return static_cast<int>(id);
+            if (id < 8) return static_cast<int>(id) - 4;
+            return -1;
+        default:
+            return -1;
+    }
+}
+
+bool action_reads(ZydisOperandActions actions) {
+    return (actions & ZYDIS_OPERAND_ACTION_MASK_READ) != 0;
+}
+
+bool action_writes(ZydisOperandActions actions) {
+    return (actions & ZYDIS_OPERAND_ACTION_MASK_WRITE) != 0;
+}
+
+bool is_fp_or_vector_category(ZydisInstructionCategory category) {
+    switch (category) {
+        case ZYDIS_CATEGORY_X87_ALU:
+        case ZYDIS_CATEGORY_FCMOV:
+        case ZYDIS_CATEGORY_MMX:
+        case ZYDIS_CATEGORY_SSE:
+        case ZYDIS_CATEGORY_AVX:
+        case ZYDIS_CATEGORY_AVX2:
+        case ZYDIS_CATEGORY_AVX2GATHER:
+        case ZYDIS_CATEGORY_AVX512:
+        case ZYDIS_CATEGORY_AVX512_4FMAPS:
+        case ZYDIS_CATEGORY_AVX512_4VNNIW:
+        case ZYDIS_CATEGORY_AVX512_BITALG:
+        case ZYDIS_CATEGORY_AVX512_VBMI:
+        case ZYDIS_CATEGORY_AVX512_VP2INTERSECT:
+        case ZYDIS_CATEGORY_AVX_IFMA:
+        case ZYDIS_CATEGORY_FMA4:
+        case ZYDIS_CATEGORY_VFMA:
+        case ZYDIS_CATEGORY_VAES:
+        case ZYDIS_CATEGORY_VPCLMULQDQ:
+        case ZYDIS_CATEGORY_AES:
+        case ZYDIS_CATEGORY_PCLMULQDQ:
+        case ZYDIS_CATEGORY_GFNI:
+        case ZYDIS_CATEGORY_SHA:
+        case ZYDIS_CATEGORY_SHA512:
+        case ZYDIS_CATEGORY_FP16:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool is_fp_or_vector_register(ZydisRegister reg) {
+    if (reg == ZYDIS_REGISTER_NONE) {
+        return false;
+    }
+    const ZydisRegisterClass cls = ZydisRegisterGetClass(reg);
+    return cls == ZYDIS_REGCLASS_X87 || cls == ZYDIS_REGCLASS_MMX ||
+           cls == ZYDIS_REGCLASS_XMM || cls == ZYDIS_REGCLASS_YMM ||
+           cls == ZYDIS_REGCLASS_ZMM;
+}
+
 SegOverride map_segment(ZydisRegister reg) {
     if (reg == ZYDIS_REGISTER_NONE) {
         return SegOverride::None;
@@ -443,13 +519,62 @@ DecodeResult decode_instruction(std::span<const u8> bytes, guest_ea ea) {
         out.address_size_override = true;
     }
 
+    // Operand actions -> register access masks over all operands (visible and
+    // hidden). Memory base/index registers count as reads of the address
+    // computation regardless of whether the memory access is a load or store.
     const u8 visible = instruction.operand_count_visible;
+    out.fp_or_vector = is_fp_or_vector_category(instruction.meta.category);
+    for (ZyanU8 i = 0; i < instruction.operand_count && i < ZYDIS_MAX_OPERAND_COUNT;
+         ++i) {
+        const ZydisDecodedOperand& source = zoperands[i];
+        const bool visible_operand = i < visible;
+        const bool reads = action_reads(source.actions);
+        const bool writes = action_writes(source.actions);
+        if (source.type == ZYDIS_OPERAND_TYPE_REGISTER) {
+            if (is_fp_or_vector_register(source.reg.value)) {
+                out.fp_or_vector = true;
+            }
+            const int index = map_gpr32_index(source.reg.value);
+            if (index >= 0) {
+                if (reads) {
+                    out.gpr_read_mask |= static_cast<u8>(1u << index);
+                    if (visible_operand) {
+                        out.visible_gpr_read_mask |= static_cast<u8>(1u << index);
+                    }
+                }
+                if (writes) {
+                    out.gpr_write_mask |= static_cast<u8>(1u << index);
+                    if (visible_operand) {
+                        out.visible_gpr_write_mask |= static_cast<u8>(1u << index);
+                    }
+                }
+            }
+        } else if (source.type == ZYDIS_OPERAND_TYPE_MEMORY) {
+            const int base_index = map_gpr32_index(source.mem.base);
+            const int index_index = map_gpr32_index(source.mem.index);
+            if (base_index >= 0) {
+                out.gpr_read_mask |= static_cast<u8>(1u << base_index);
+                if (visible_operand) {
+                    out.visible_gpr_read_mask |= static_cast<u8>(1u << base_index);
+                }
+            }
+            if (index_index >= 0) {
+                out.gpr_read_mask |= static_cast<u8>(1u << index_index);
+                if (visible_operand) {
+                    out.visible_gpr_read_mask |= static_cast<u8>(1u << index_index);
+                }
+            }
+        }
+    }
+
     out.operand_count = visible;
     for (u8 i = 0; i < visible; ++i) {
         const ZydisDecodedOperand& source = zoperands[i];
         Operand& target = out.operands[i];
         target.visibility = map_visibility(source.visibility);
         target.width_bits = static_cast<u8>(source.size);
+        target.read = action_reads(source.actions);
+        target.write = action_writes(source.actions);
         switch (source.type) {
             case ZYDIS_OPERAND_TYPE_REGISTER:
                 target.kind = OperandKind::Reg;

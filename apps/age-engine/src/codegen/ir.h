@@ -165,6 +165,14 @@ struct Operand {
 
     // kind == Pointer (far branches; never accepted by S0a)
     PointerOperand pointer;
+
+    // Effective access from the decoder's operand actions (READ/WRITE,
+    // including conditional READ/WRITE). Independent of the normalized Op,
+    // so an instruction the semantic table does not classify still carries
+    // operand-level read/write facts. For a memory operand this is the memory
+    // access; the base/index register reads are in the instruction masks.
+    bool read = false;
+    bool write = false;
 };
 
 enum class Op : u8 {
@@ -309,6 +317,23 @@ struct DecodedInsn {
     // Appended after the original fields; default None keeps existing decode
     // behavior/expectations unchanged for non-control-flow instructions.
     FlowClass flow = FlowClass::None;
+
+    // Register access facts derived from Zydis operand actions over all
+    // operands (visible + hidden). Bits use the Gpr32 index (EAX..EDI).
+    // Memory-addressing base/index registers count as reads. These masks are
+    // independent of the normalized Op table so unclassified data
+    // instructions still contribute read/write evidence.
+    u8 gpr_read_mask = 0;
+    u8 gpr_write_mask = 0;
+    // Same masks restricted to visible operands (explicit register writes,
+    // used for call-site preparation evidence; hidden operations such as the
+    // EDX write of MUL are not explicit writes).
+    u8 visible_gpr_read_mask = 0;
+    u8 visible_gpr_write_mask = 0;
+    // True when the instruction touches x87/MMX/SSE/AVX-style state (register
+    // class or decoder category). Used to refuse floating-point/vector stack
+    // argument shapes rather than guessing a 4-byte integer parameter.
+    bool fp_or_vector = false;
 };
 
 struct FlagsFacts {

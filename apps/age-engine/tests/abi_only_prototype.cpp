@@ -232,6 +232,17 @@ const char* stack_base_model_name(StackBaseModel model) {
     return "?";
 }
 
+const char* slot_definition_source_name(SlotDefinitionSource source) {
+    switch (source) {
+        case SlotDefinitionSource::CallerEntry: return "CallerEntry";
+        case SlotDefinitionSource::ExplicitWrite: return "ExplicitWrite";
+        case SlotDefinitionSource::CallMayWrite: return "CallMayWrite";
+        case SlotDefinitionSource::MemoryMayWrite: return "MemoryMayWrite";
+        case SlotDefinitionSource::Unknown: return "Unknown";
+    }
+    return "?";
+}
+
 const char* call_target_kind_name(CallTargetKind kind) {
     switch (kind) {
         case CallTargetKind::Direct: return "Direct";
@@ -1037,6 +1048,34 @@ std::string facts_json(const AbiFacts& facts) {
         out += "}";
     }
     out += "]";
+    out += ", \"stack_slot_unknown\": ";
+    out += facts.stack_slot_analysis_unknown ? "true" : "false";
+    out += ", \"stack_slot_uses\": [";
+    for (std::size_t i = 0; i < facts.stack_slot_uses.size(); ++i) {
+        const StackSlotUseFact& use = facts.stack_slot_uses[i];
+        if (i != 0) {
+            out += ", ";
+        }
+        out += "{";
+        out += "\"read_ea\": " + jstr(hex_ea(use.read_ea));
+        out += ", \"ebp_disp\": " + std::to_string(use.ebp_disp);
+        out += ", \"width_bits\": " + std::to_string(use.width_bits);
+        out += ", \"unknown\": ";
+        out += use.unknown ? "true" : "false";
+        out += ", \"reaching\": [";
+        for (std::size_t j = 0; j < use.reaching.size(); ++j) {
+            const SlotDefinitionFact& def = use.reaching[j];
+            if (j != 0) {
+                out += ", ";
+            }
+            out += "{\"source\": " +
+                   jstr(slot_definition_source_name(def.source)) +
+                   ", \"ea\": " + jstr(hex_ea(def.ea)) + "}";
+        }
+        out += "]";
+        out += "}";
+    }
+    out += "]";
     out += ", \"saved_restored\": [";
     for (std::size_t i = 0; i < facts.saved_restored.size(); ++i) {
         const SavedRestored& saved = facts.saved_restored[i];
@@ -1322,6 +1361,10 @@ void print_function_summary(
               << stack_base_model_name(record.facts.stack_base_model)
               << " frame_unknown=" << (record.facts.frame_unknown ? "yes" : "no")
               << " stack_reads=" << record.facts.stack_arg_reads.size()
+              << " stack_slot_unknown="
+              << (record.facts.stack_slot_analysis_unknown ? "yes" : "no")
+              << " stack_slot_uses="
+              << record.facts.stack_slot_uses.size()
               << " normal_returns=" << record.facts.normal_returns.size()
               << " saved=" << record.facts.saved_restored.size()
               << " mem_r=" << record.facts.memory_reads.size()

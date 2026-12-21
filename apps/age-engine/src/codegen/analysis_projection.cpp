@@ -30,6 +30,8 @@ AbiFacts abi_facts_from_analysis(const FunctionAnalysis& analysis) {
     out.call_sites = facts.call_sites;
     out.frame_local_aliases = facts.frame_local_aliases;
     out.return_outputs = facts.return_outputs;
+    out.stack_slot_uses = facts.stack_slot_uses;
+    out.stack_slot_analysis_unknown = facts.stack_slot_analysis_unknown;
     out.eh_region = facts.eh_region;
     // The window identity is owned by FunctionAnalysis; the eh_region mirror
     // in facts must not override it.

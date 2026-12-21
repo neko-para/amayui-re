@@ -21,12 +21,13 @@ struct FunctionAnalysis;
 //   saved_restored/cfg_blocks/branches/flags_read/flags_written copied from
 //   analysis.facts;
 //   call_sites/frame_local_aliases/return_outputs copied from analysis.facts;
+//   stack_slot_uses/stack_slot_analysis_unknown copied from analysis.facts;
 //   eh_region copied from analysis.facts except its normal_code_windows/
 //   excluded_ranges are taken from analysis.normal_ranges/excluded_ranges.
 // It never decodes, never reruns dataflow, never fails, and does not modify
 // its input. Facts that are not part of the 02 contract (return_defs,
-// frame_accesses, lea_facts, segment_accesses, prologue_setup_writes) are not
-// projected.
+// frame_accesses, lea_facts, segment_accesses, prologue_setup_writes,
+// insn_liveness, entry_flags_live_in) are not projected.
 AbiFacts abi_facts_from_analysis(const FunctionAnalysis& analysis);
 
 // Read-only entry/analysis binding check used by generation callers without

@@ -501,6 +501,7 @@ AbiEvidence abi_evidence_from_facts(const codegen::AbiFacts& facts) {
     evidence.stack_arg_reads = facts.stack_arg_reads;
     evidence.arg_address_taken = facts.arg_address_taken;
     evidence.saved_restored = facts.saved_restored;
+    evidence.stack_slot_analysis_unknown = facts.stack_slot_analysis_unknown;
     evidence.memory_reads = facts.memory_reads;
     evidence.memory_writes = facts.memory_writes;
     evidence.flags_read = facts.flags_read;
@@ -664,22 +665,19 @@ bool infer_guest_abi(const AbiEvidence& evidence,
     }
     result.this_unused = !evidence.entry_live_in.contains(Reg::ECX);
 
-    // Stack parameters are the distinct read-before-write stack slots in
+    // Stack parameters are the distinct stack slots that are read, in
     // ascending address order (the policy has already accepted the layout).
-    // Design 02 §2.4.3: Location::stack_off is the read's real EBP
-    // displacement relative to the first stack-argument slot, which the stack
-    // base model frames. This slice models only the standard EBP frame, where
-    // arg0 is [ebp+8]; holes between read slots stay holes (they are not
-    // compacted to i*4), and stack_arg_bytes comes from the highest read end,
-    // not from the parameter count.
+    // A written-before-read slot is still a read: writes are parameter
+    // assignment, not a reason to drop the parameter. Design 02 §2.4.3:
+    // Location::stack_off is the read's real EBP displacement relative to the
+    // first stack-argument slot, which the stack base model frames. This slice
+    // models only the standard EBP frame, where arg0 is [ebp+8]; holes between
+    // read slots stay holes (they are not compacted to i*4). ret imm is
+    // authoritative for cleanup and is not used to fill those holes.
     constexpr u32 kStandardEbpArg0Offset = 8;
     std::vector<u32> stack_disps;
     stack_disps.reserve(evidence.stack_arg_reads.size());
-    u32 max_read_end = 0;
     for (const codegen::StackArgRead& read : evidence.stack_arg_reads) {
-        if (read.written_before_read) {
-            continue;
-        }
         if (evidence.stack_base_model != codegen::StackBaseModel::EbpFrame) {
             return fail_error(
                 error, "facts_stack_base_model",
@@ -696,15 +694,6 @@ bool infer_guest_abi(const AbiEvidence& evidence,
                 "[ebp+8]; 02 does not guess stack arguments");
         }
         stack_disps.push_back(read.ebp_disp);
-        // Design 02 §2.4.3: a read range's end is its EBP displacement plus
-        // its width, rounded up to a 4-byte stack slot.
-        const u32 width_bytes =
-            (static_cast<u32>(read.width_bits) + 7u) / 8u;
-        u32 read_end = read.ebp_disp + width_bytes;
-        read_end = (read_end + 3u) & ~3u;
-        if (read_end > max_read_end) {
-            max_read_end = read_end;
-        }
     }
     std::sort(stack_disps.begin(), stack_disps.end());
     stack_disps.erase(std::unique(stack_disps.begin(), stack_disps.end()),
@@ -764,22 +753,10 @@ bool infer_guest_abi(const AbiEvidence& evidence,
                           "AbiEvidence.normal_returns has conflicting ret imm "
                           "values; cleanup metadata needs one unique ret imm");
     }
-    // Design 02 §2.4.3: stack_arg_bytes = max_read_end - arg0_offset. It is
-    // the byte span from the first stack-argument slot to the highest read
-    // end (4-byte aligned); holes and unread slots inside the span still
-    // count. It is not the number of parameter slots times 4.
-    const u32 stack_arg_bytes =
-        stack_disps.empty() ? 0u : max_read_end - kStandardEbpArg0Offset;
-    if (ret_imm != 0 && static_cast<u32>(ret_imm) != stack_arg_bytes) {
-        return fail_error(
-            error, "facts_ret_imm_bytes",
-            "Callee cleanup ret_imm " + std::to_string(ret_imm) +
-                " does not equal the stack-argument bytes " +
-                std::to_string(stack_arg_bytes) +
-                " (max read end minus the [ebp+8] arg0 offset; the ABI "
-                "cleanup is derived from the inferred stack-argument area, "
-                "not guessed)");
-    }
+    // ret imm is authoritative for cleanup. It is not required to equal the
+    // read span: holes implied by ret imm stay holes and are never filled with
+    // synthetic parameters. Multiple conflicting ret imm values already failed
+    // above with facts_ret_imm_bytes.
     result.cleanup.owner =
         ret_imm == 0 ? CleanupOwner::Caller : CleanupOwner::Callee;
     result.cleanup.ret_imm_bytes = ret_imm;
@@ -818,7 +795,7 @@ AbiInferencePolicy make_shared_cfg_abi_policy(EcxRole ecx_role,
             "parameters"),
         ck_stack_plain(
             "AbiEvidence.stack_arg_reads contains a read that is not a plain "
-            "32-bit read-before-write EBP-relative stack argument"),
+            "32-bit EBP-relative stack argument", true),
     };
     if (!allow_tail_jump) {
         policy.checks.push_back(ck_normal_no_tail(

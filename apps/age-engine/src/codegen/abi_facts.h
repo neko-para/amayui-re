@@ -9,11 +9,15 @@
 // include:
 //   tail_targets, byval_copy_shape, flags_cross_call, address_taken,
 //   function_pointer_uses. The appended call_sites, frame_local_aliases,
-//   return_outputs and eh_region facts are filled by the unified projection;
-//   consumers must treat absent facts as unanalyzed/unknown, never as
-//   evidence of absence. In particular, exit_writes is not a substitute for
-//   the full per-return return-output/definition-source facts of a complete
-//   S1 AbiFacts.
+//   return_outputs, eh_region and stack_slot_uses facts are filled by the
+//   unified projection; consumers must treat absent facts as
+//   unanalyzed/unknown, never as evidence of absence. In particular,
+//   stack_slot_uses being empty may mean "no StackArg read" or "not analyzed";
+//   only stack_slot_analysis_unknown == false makes it absence evidence.
+//   stack_slot_analysis_unknown is a diagnostic/shape marker, not a shared ABI
+//   policy gate.
+//   exit_writes is not a substitute for the full per-return return-output/
+//   definition-source facts of a complete S1 AbiFacts.
 #pragma once
 
 #include <vector>
@@ -74,6 +78,10 @@ struct NormalReturn {
 struct StackArgRead {
     guest_ea address = 0;
     u8 width_bits = 0;
+    // Diagnostic/shape fact: some may-reaching definition before the read is
+    // a write (an explicit argument-slot assignment, call may-write, ...).
+    // Writes are parameter assignment and this fact is not an ABI policy gate;
+    // the read still becomes a stack parameter.
     bool written_before_read = false;
     bool byval_copy = false;
     bool object_field = false;
@@ -83,6 +91,46 @@ struct StackArgRead {
     u32 ebp_disp = 0;
 
     friend bool operator==(const StackArgRead&, const StackArgRead&) = default;
+};
+
+// May-reaching definition source for one byte of an EBP argument-area 4-byte
+// slot ([ebp+8+4k]). CallerEntry is the synthetic entry definition (ea 0);
+// ExplicitWrite is an exact fixed-EBP store (ea = write instruction);
+// CallMayWrite / MemoryMayWrite are conservative may-definitions from an
+// opaque call or a non-fixed-EBP store (ea = instruction); Unknown is the
+// unenumerable/dynamic top (ea 0).
+enum class SlotDefinitionSource : u8 {
+    CallerEntry = 0,
+    ExplicitWrite,
+    CallMayWrite,
+    MemoryMayWrite,
+    Unknown,
+};
+
+struct SlotDefinitionFact {
+    SlotDefinitionSource source = SlotDefinitionSource::CallerEntry;
+    guest_ea ea = 0;
+
+    friend bool operator==(const SlotDefinitionFact&,
+                           const SlotDefinitionFact&) = default;
+};
+
+// One StackArg stack-slot read fact from the EBP argument-area may-reaching-
+// definitions analysis. `ebp_disp` is always the 4-byte slot base
+// ([ebp+8+4k]); `width_bits` is the actual read width (8/32). `reaching` is the
+// union of the reaching-definition sets of all four bytes of that slot at the
+// read point, deduplicated and sorted by (ea, source). `unknown` is true when
+// `reaching` contains Unknown or the read could not be enumerated. The read of
+// a call's own target memory is evaluated before that call's CallMayWrite.
+struct StackSlotUseFact {
+    guest_ea read_ea = 0;
+    std::int32_t ebp_disp = 0;
+    u8 width_bits = 32;
+    std::vector<SlotDefinitionFact> reaching;
+    bool unknown = false;
+
+    friend bool operator==(const StackSlotUseFact&,
+                           const StackSlotUseFact&) = default;
 };
 
 // A general guest memory write fact (`mov [base+disp], r32`). `base` is a
@@ -434,6 +482,16 @@ struct AbiFacts {
     std::vector<FrameLocalAlias> frame_local_aliases;
     std::vector<ReturnOutputFact> return_outputs;
     EhRegionFacts eh_region;
+    // Per StackArg read may-reaching definitions in the EBP argument area.
+    // Sorted by read_ea; `reaching` is the whole 4-byte slot union at the read
+    // point, deduplicated and sorted by (ea, source).
+    std::vector<StackSlotUseFact> stack_slot_uses;
+    // Diagnostic/shape marker, not a shared ABI policy gate. True unless the
+    // unified analysis proved that no stack-slot access could be
+    // unknown/unenumerable; default true so an unanalyzed AbiFacts never
+    // claims the evidence is complete. Consumers use it to mark skeletons and
+    // manifests, not to reject an ABI.
+    bool stack_slot_analysis_unknown = true;
 };
 
 }  // namespace age::engine::codegen

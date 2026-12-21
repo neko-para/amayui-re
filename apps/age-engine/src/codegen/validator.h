@@ -190,16 +190,19 @@ struct LocalSlotFact {
 
 // Shared machine facts produced by analyze_function. ABI inference consumes
 // only the interface subset (entry_live_in, stack_arg_reads, saved_restored,
-// normal_returns, exit_writes, arg_address_taken); locals/memory/flags/CFG are
-// body facts and do not select an ABI.
+// normal_returns, exit_writes, arg_address_taken); stack_slot_analysis_unknown
+// is a diagnostic/shape marker, not a shared ABI policy gate, and
+// locals/memory/flags/CFG are body facts and do not select an ABI.
 //
-// S2a direct-call assumption (NOT ABI evidence): for each direct call site in
-// `call_sites` (CallTargetKind::Direct), analyze_function treats the call as
-// returning I32 in EAX (`CallDirect` defines/writes EAX and clears the tracked
-// CFG flags). That is a fixed convention assumption of the direct-call closed
-// table, not a fact inferred for the target, so consumers must not read the EAX
-// definition as ABI/return evidence. A typed-call emitter (not retained here)
-// must verify the target FunctionEntry ABI separately before emitting.
+// S2a opaque-call model assumption (NOT ABI evidence): for every opaque call
+// kind (Direct, Register and Memory), analyze_function models the call as
+// returning I32 in EAX (defines/treats as written EAX) and clobbering the
+// tracked CFG flags. That is a fixed convention assumption of the closed call
+// table ("all opaque call kinds"), not a fact inferred for the target, so
+// consumers must not read the EAX definition as ABI/return evidence. The same
+// model defines ECX/EDX as caller-saved in the dataflow. A typed-call emitter
+// (not retained here) must verify the target FunctionEntry ABI separately
+// before emitting.
 //
 // Call-clobber facts: alongside the unchanged `defined` state (EAX/ECX/EDX
 // stay marked defined after a call), the analyzer records a per-byte
@@ -273,6 +276,19 @@ struct InsnDefinednessFact {
     std::vector<GprUseAfterRestoreFact> after_restore_uses;
 };
 
+// Per-instruction backward-liveness fact, one per CFG instruction in
+// instruction order. `gpr_live_out` is indexed by Gpr32 (EAX..EDI; ESP/EBP are
+// always zero) and holds the byte mask live after the instruction; the mask
+// includes values used anywhere after the instruction on any CFG path to a
+// normal/tail return. `flags_live_out` is the tracked CF/ZF/SF/OF mask live
+// after the instruction. Analysis-only: never projected into AbiFacts and
+// never merged into entry_live_in.
+struct InsnLivenessFact {
+    guest_ea ea = 0;
+    std::array<u8, 8> gpr_live_out{};
+    FlagsMask flags_live_out = 0;
+};
+
 struct FunctionFacts {
     StackBaseModel stack_base_model = StackBaseModel::Unknown;
     bool frame_unknown = true;
@@ -321,6 +337,19 @@ struct FunctionFacts {
     // instruction order. Analysis records these and no longer rejects missing
     // flags/locals or post-restore uses; generation validation consumes them.
     std::vector<InsnDefinednessFact> insn_definedness;
+    // Backward GPR/flags liveness, one per CFG instruction in instruction
+    // order. `entry_live_in` is the only value-GPR liveness projected into the
+    // ABI; flags liveness and per-instruction live-out stay analysis-only.
+    std::vector<InsnLivenessFact> insn_liveness;
+    FlagsMask entry_flags_live_in = 0;
+    // EBP argument-area may-reaching-definitions facts. `stack_arg_reads` is
+    // rebuilt from the lowest-EA StackArg read per 4-byte slot; `unknown`
+    // defaults to true (fail-closed) and is set false only after an analysis
+    // that saw no unknown-producing stack-slot access.
+    std::vector<StackSlotUseFact> stack_slot_uses;
+    // Diagnostic/shape marker (projected into AbiFacts/AbiEvidence and marked
+    // in manifests/skeletons), not a shared ABI policy gate.
+    bool stack_slot_analysis_unknown = true;
 };
 
 struct FunctionAnalysis {

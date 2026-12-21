@@ -63,6 +63,7 @@ target_compile_definitions(age_engine_core PRIVATE
 # or host lowering is retained.
 add_library(age_engine_analysis STATIC
     src/abi/abi_inference.cpp
+    src/abi/body_abi.cpp
     src/abi/function_table.cpp
     src/analysis/function_discovery.cpp
     src/analysis/thunk_classification.cpp
@@ -104,6 +105,73 @@ set_target_properties(age_engine_abi_prototype PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
+# ABI-only liveness/RD guard: synthetic bytes only, no asset dependency.
+add_executable(age_engine_abi_liveness_guard
+    tests/abi_liveness_guard.cpp
+)
+target_link_libraries(age_engine_abi_liveness_guard PRIVATE
+    age_engine_analysis
+    age_engine_core
+)
+set_target_properties(age_engine_abi_liveness_guard PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Function skeleton generator driver (not a CTest; not part of the age-engine
+# CLI). Input is a TSV function list; outputs skeleton.cpp/manifest.tsv/
+# unsupported.txt into a caller-specified directory.
+add_executable(age_engine_function_skeleton_gen
+    tests/function_skeleton_gen.cpp
+)
+target_link_libraries(age_engine_function_skeleton_gen PRIVATE
+    age_engine_analysis
+    age_engine_core
+)
+set_target_properties(age_engine_function_skeleton_gen PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Simplified body-ABI skeleton generator: body extraction + optional manual
+# group override, same output file set in a caller-specified directory.
+add_executable(age_engine_body_skeleton_gen
+    tests/body_skeleton_gen.cpp
+)
+target_link_libraries(age_engine_body_skeleton_gen PRIVATE
+    age_engine_analysis
+    age_engine_core
+)
+set_target_properties(age_engine_body_skeleton_gen PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Synthetic body-ABI guard (no corpus asset).
+add_executable(age_engine_body_abi_guard
+    tests/body_abi_guard.cpp
+)
+target_link_libraries(age_engine_body_abi_guard PRIVATE
+    age_engine_analysis
+    age_engine_core
+)
+set_target_properties(age_engine_body_abi_guard PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Frozen 5,550-group denominator guard (assets: generated group table and
+# RANGE/INSN sidecar under .tmp/age-abi-all). The target is built and its
+# CTest registered only when those files are present.
+set(AGE_ENGINE_GROUP_TABLE
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../.tmp/age-abi-all/groups.tsv")
+set(AGE_ENGINE_GROUP_RANGES
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../.tmp/age-abi-all/group-ranges.tsv")
+if(EXISTS "${AGE_ENGINE_GROUP_TABLE}" AND EXISTS "${AGE_ENGINE_GROUP_RANGES}")
+    add_executable(age_engine_group_corpus_guard
+        tests/group_corpus_guard.cpp
+    )
+    set_target_properties(age_engine_group_corpus_guard PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+endif()
+
 # Compile-time contract probe (header-only shared contracts).
 add_executable(age_engine_contracts_probe
     tests/contracts_compile.cpp
@@ -120,6 +188,15 @@ set_target_properties(age_engine_contracts_probe PROPERTIES
 enable_testing()
 add_test(NAME age-engine-cli-version COMMAND $<TARGET_FILE:age-engine> --version)
 add_test(NAME age-engine-contracts COMMAND $<TARGET_FILE:age_engine_contracts_probe>)
+add_test(NAME age-engine-abi-liveness
+         COMMAND $<TARGET_FILE:age_engine_abi_liveness_guard>)
+add_test(NAME age-engine-body-abi
+         COMMAND $<TARGET_FILE:age_engine_body_abi_guard>)
+if(EXISTS "${AGE_ENGINE_GROUP_TABLE}" AND EXISTS "${AGE_ENGINE_GROUP_RANGES}")
+    add_test(NAME age-engine-group-corpus
+             COMMAND $<TARGET_FILE:age_engine_group_corpus_guard>
+                     "${AGE_ENGINE_GROUP_TABLE}" "${AGE_ENGINE_GROUP_RANGES}")
+endif()
 
 # ABI-only prototype over the real AGE asset (asset-gated; needs the read-only
 # corpus PE). The seed is WinMain@16 (0x004BA890), depth-1 direct callees.

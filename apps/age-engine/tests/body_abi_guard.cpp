@@ -1,0 +1,739 @@
+// Synthetic body-ABI guard (no corpus asset).
+//
+// Case-specific assertions for the simplified body ABI extraction:
+//   - unknown data instructions do not block stack/register extraction;
+//   - ECX/EDX read-before-write and CALL clobber / zeroing idioms;
+//   - `push ecx` stack-allocation dummy vs real argument;
+//   - unused ECX/EDX completed by a direct caller write (same block + simple
+//     linear upstream), conflict and no-caller behavior;
+//   - stack offsets/holes, LEA address-taking, widths;
+//   - ret / ret imm cleanup and conflicts;
+//   - manual group override precedence and parsing;
+//   - skeleton parameter naming has no `this` label.
+
+#include <cstdint>
+#include <cstdio>
+#include <initializer_list>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "abi/abi_model.h"
+#include "abi/body_abi.h"
+#include "age/contracts/types.h"
+
+namespace {
+
+using namespace age::engine;
+using namespace age::engine::abi;
+
+constexpr guest_ea kFunctionEa = 0x00401000u;
+
+int g_failures = 0;
+
+void check(bool condition, const std::string& label, const char* detail = "") {
+    if (condition) return;
+    ++g_failures;
+    std::printf("FAIL %s%s%s\n", label.c_str(), detail[0] ? ": " : "", detail);
+}
+
+std::vector<u8> bytes_of(std::initializer_list<unsigned> values) {
+    std::vector<u8> out;
+    for (const unsigned value : values) {
+        out.push_back(static_cast<u8>(value));
+    }
+    return out;
+}
+
+BodyFunctionScan scan_bytes(const std::vector<u8>& bytes, guest_ea ea = kFunctionEa) {
+    BodyFunctionScan scan;
+    CodeRange range;
+    range.begin = ea;
+    range.end = ea + static_cast<guest_ea>(bytes.size());
+    range.module = 1;
+    BodyInput input;
+    input.entry_ea = ea;
+    input.hull = std::span<const u8>(bytes.data(), bytes.size());
+    input.ranges = std::span<const CodeRange>(&range, 1);
+    std::string error;
+    const bool ok = scan_body_function(input, &scan, &error);
+    check(ok, "scan_body_function succeeds", error.c_str());
+    return scan;
+}
+
+BodyFunctionScan scan_custom(guest_ea entry, guest_ea hull_base,
+                             const std::vector<u8>& bytes,
+                             const std::vector<CodeRange>& ranges) {
+    BodyFunctionScan scan;
+    BodyInput input;
+    input.entry_ea = entry;
+    input.hull_base_ea = hull_base;
+    input.hull = std::span<const u8>(bytes.data(), bytes.size());
+    input.ranges = std::span<const CodeRange>(ranges.data(), ranges.size());
+    std::string error;
+    const bool ok = scan_body_function(input, &scan, &error);
+    check(ok, "scan_body_function multi-range succeeds", error.c_str());
+    return scan;
+}
+
+BodyAbiResolution resolve_auto(const BodyAbiFacts& body) {
+    BodyRegCompletion completion;
+    return resolve_body_abi(body, completion, nullptr, true, true);
+}
+
+// 1) Unknown data instructions (MOVZX / IMUL / FLD) still contribute stack /
+// register facts. FLD/FP is flagged instead of being guessed as an integer
+// parameter; 8-bit width is marked unconfirmed but still generates.
+void guard_unknown_data_instructions() {
+    const BodyFunctionScan stack_scan = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x0F, 0xB6, 0x45, 0x08, 0x0F, 0xAF, 0x45, 0x0C,
+         0x5D, 0xC3}));
+    check(stack_scan.abi.stack_args.size() == 2,
+          "unknown-data: two stack args from movzx+imul");
+    if (stack_scan.abi.stack_args.size() == 2) {
+        check(stack_scan.abi.stack_args[0].stack_off == 0 &&
+                  stack_scan.abi.stack_args[0].width_bits == 8 &&
+                  stack_scan.abi.stack_args[0].read,
+              "unknown-data: [ebp+8] slot 0 width 8 read");
+        check(stack_scan.abi.stack_args[1].stack_off == 4 &&
+                  stack_scan.abi.stack_args[1].width_bits == 32 &&
+                  stack_scan.abi.stack_args[1].read,
+              "unknown-data: [ebp+0Ch] slot 4 width 32 read");
+    }
+    check(stack_scan.abi.width_unconfirmed,
+          "unknown-data: 8-bit stack width is unconfirmed");
+    check(stack_scan.abi.fp_stack_arg == false,
+          "unknown-data: movzx/imul are not FP");
+    {
+        const BodyAbiResolution resolution = resolve_auto(stack_scan.abi);
+        check(resolution.generated && resolution.width_unconfirmed,
+              "unknown-data: 8-bit width still generates (unconfirmed)");
+    }
+
+    const BodyFunctionScan reg_scan = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x0F, 0xB7, 0xC1, 0x0F, 0xAF, 0xC2, 0x5D, 0xC3}));
+    check(reg_scan.abi.ecx_param && reg_scan.abi.edx_param,
+          "unknown-data: movzx cx / imul edx set ECX+EDX params");
+
+    const BodyFunctionScan fld_scan = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0xD9, 0x45, 0x08, 0x5D, 0xC3}));
+    check(fld_scan.abi.stack_args.size() == 1 &&
+              fld_scan.abi.stack_args[0].stack_off == 0,
+          "unknown-data: fld [ebp+8] still yields stack arg 0");
+    check(fld_scan.abi.fp_stack_arg, "unknown-data: fld is flagged FP");
+    {
+        const BodyAbiResolution fp_res = resolve_auto(fld_scan.abi);
+        check(fp_res.generated && fp_res.type_unconfirmed,
+              "unknown-data: FP dword stack arg generates with type unconfirmed");
+        const std::string skeleton = render_body_skeleton_definition(
+            kFunctionEa, "sub_401000", fp_res, fld_scan.abi);
+        check(skeleton.find("std::uint32_t arg0") != std::string::npos &&
+                  skeleton.find("type_unconfirmed=true") != std::string::npos,
+              "unknown-data: FP dword placeholder stays 4-byte uint32");
+    }
+
+    const BodyFunctionScan fld64_scan = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0xDD, 0x45, 0x08, 0x5D, 0xC3}));
+    check(fld64_scan.abi.stack_args.size() == 1 &&
+              fld64_scan.abi.stack_args[0].width_bits == 64,
+          "unknown-data: fld qword yields a 64-bit stack arg");
+    {
+        const BodyAbiResolution wide_res = resolve_auto(fld64_scan.abi);
+        check(wide_res.generated && wide_res.type_unconfirmed &&
+                  wide_res.width_unconfirmed,
+              "unknown-data: 8-byte FP arg generates with width/type unconfirmed");
+        const std::string skeleton = render_body_skeleton_definition(
+            kFunctionEa, "sub_401000", wide_res, fld64_scan.abi);
+        check(skeleton.find("std::uint64_t arg0") != std::string::npos,
+              "unknown-data: 8-byte stack placeholder is uint64_t");
+    }
+}
+
+// 2) ECX/EDX entry parameters are read-before-write; CALL clobbers and
+// zeroing idioms are writes, not entry reads.
+void guard_ecx_edx_read_before_write() {
+    const BodyFunctionScan positive = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8B, 0xC1, 0x03, 0xC2, 0x5D, 0xC3}));
+    check(positive.abi.ecx_param && positive.abi.edx_param,
+          "read-before-write: mov eax,ecx + add eax,edx -> ECX+EDX");
+
+    const BodyFunctionScan written = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0xB9, 0x00, 0x00, 0x00, 0x00, 0x03, 0xC1,
+         0xBA, 0x00, 0x00, 0x00, 0x00, 0x03, 0xD0, 0x5D, 0xC3}));
+    check(!written.abi.ecx_param && !written.abi.edx_param,
+          "read-before-write: writes before reads are not params");
+
+    const BodyFunctionScan clobber = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x03, 0xC1,
+         0x03, 0xC2, 0x5D, 0xC3}));
+    check(!clobber.abi.ecx_param && !clobber.abi.edx_param,
+          "read-before-write: CALL clobber prevents post-call params");
+
+    const BodyFunctionScan zeroing = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x31, 0xC9, 0x31, 0xD2, 0x03, 0xC1, 0x03, 0xC2,
+         0x5D, 0xC3}));
+    check(!zeroing.abi.ecx_param && !zeroing.abi.edx_param,
+          "read-before-write: xor ecx,ecx / xor edx,edx are write-only");
+}
+
+// 2b) Entry live-in must follow decode CFG branches, not linear text order.
+// Fall-through writes ECX/EDX/EBX; the jump target reads the incoming value.
+void guard_branch_entry_live_in() {
+    const BodyFunctionScan ecx_branch = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x83, 0x7D, 0x08, 0x00, 0x75, 0x05, 0x8D, 0x4D,
+         0xFC, 0xEB, 0x00, 0x8B, 0x11, 0x5D, 0xC3}));
+    check(ecx_branch.abi.ecx_param && !ecx_branch.abi.edx_param,
+          "branch live-in: fall-through ECX write does not hide jump-target ECX read");
+
+    const BodyFunctionScan edx_branch = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x83, 0x7D, 0x08, 0x00, 0x75, 0x05, 0xBA, 0x00,
+         0x00, 0x00, 0x00, 0x8B, 0xC2, 0x5D, 0xC3}));
+    check(edx_branch.abi.edx_param,
+          "branch live-in: jump-target EDX read is an entry param");
+
+    const BodyFunctionScan other_branch = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x83, 0x7D, 0x08, 0x00, 0x75, 0x05, 0xBB, 0x00,
+         0x00, 0x00, 0x00, 0x8B, 0xC3, 0x5D, 0xC3}));
+    check(other_branch.abi.other_reg_param &&
+              (other_branch.abi.other_reg_mask & static_cast<u8>(1u << 3)) != 0,
+          "branch live-in: jump-target EBX read is an other_reg param");
+}
+
+// 2c) No-op preserve idioms and 8/16-bit zeroing/constant-result idioms must
+// not be mistaken for entry reads, and must not kill a later real read.
+void guard_noop_idioms() {
+    const BodyFunctionScan lea_noop = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8D, 0x5B, 0x00, 0x5D, 0xC3}));
+    check(!lea_noop.abi.other_reg_param,
+          "noop idiom: lea ebx,[ebx+0] is not an entry read");
+
+    const BodyFunctionScan mov_noop = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x8B, 0xFF, 0x5D,
+         0xC3}));
+    check(!mov_noop.abi.other_reg_param,
+          "noop idiom: mid-function mov edi,edi is not an entry read");
+
+    const BodyFunctionScan xor_bl = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x30, 0xDB, 0x5D, 0xC3}));
+    check(!xor_bl.abi.other_reg_param,
+          "noop idiom: xor bl,bl is 8-bit zeroing");
+
+    const BodyFunctionScan xor_bx = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x66, 0x31, 0xDB, 0x5D, 0xC3}));
+    check(!xor_bx.abi.other_reg_param,
+          "noop idiom: xor bx,bx is 16-bit zeroing");
+
+    const BodyFunctionScan or_bl = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x80, 0xCB, 0xFF, 0x5D, 0xC3}));
+    check(!or_bl.abi.other_reg_param,
+          "noop idiom: or bl,0FFh is an 8-bit constant result");
+
+    const BodyFunctionScan and_bl = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x80, 0xE3, 0x00, 0x5D, 0xC3}));
+    check(!and_bl.abi.other_reg_param,
+          "noop idiom: and bl,0 is an 8-bit constant result");
+
+    const BodyFunctionScan sbb_ebx = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x19, 0xDB, 0x5D, 0xC3}));
+    check(!sbb_ebx.abi.other_reg_param,
+          "noop idiom: sbb ebx,ebx reads only CF, not the entry EBX value");
+
+    const BodyFunctionScan mov_ecx = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8B, 0xC9, 0x5D, 0xC3}));
+    check(!mov_ecx.abi.ecx_param,
+          "noop idiom: mov ecx,ecx is not an ECX entry read");
+
+    const BodyFunctionScan lea_then_read = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8D, 0x5B, 0x00, 0x8B, 0xC3, 0x5D, 0xC3}));
+    check(lea_then_read.abi.other_reg_param,
+          "noop idiom: later EBX read remains an entry param");
+}
+
+// 3) `push ecx` in a standard no-sub frame is a stack-allocation dummy unless
+// it is immediately followed by a CALL (real argument).
+void guard_push_ecx_dummy() {
+    const BodyFunctionScan dummy = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x51, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3}));
+    check(!dummy.abi.ecx_param && dummy.abi.ecx_push_dummy_excluded,
+          "push ecx: dummy allocation excluded");
+
+    const BodyFunctionScan real = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x51, 0xE8, 0x00, 0x00, 0x00, 0x00, 0x5D, 0xC3}));
+    check(real.abi.ecx_param && !real.abi.ecx_push_dummy_excluded,
+          "push ecx: push immediately before CALL is a real read");
+
+    const BodyFunctionScan with_sub = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x83, 0xEC, 0x04, 0x51, 0x5D, 0xC3}));
+    check(with_sub.abi.ecx_param && !with_sub.abi.ecx_push_dummy_excluded,
+          "push ecx: a frame with sub esp is not the dummy shape");
+}
+
+// 4) Unused ECX/EDX is completed only from explicit direct-caller writes.
+void guard_caller_completion() {
+    const BodyFunctionScan caller = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8B, 0xCE, 0x8B, 0xD7, 0xE8, 0x00, 0x00, 0x00,
+         0x00, 0x5D, 0xC3}));
+    check(caller.direct_calls.size() == 1,
+          "caller completion: one direct call site");
+    if (caller.direct_calls.size() == 1) {
+        const BodyCallSiteFact& call = caller.direct_calls[0];
+        check(call.ecx_write_same_block && call.edx_write_same_block,
+              "caller completion: same-block ECX+EDX writes found");
+        check(call.target_ea == 0x0040100Cu,
+              "caller completion: direct call target EA");
+    }
+    const BodyFunctionScan target = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3}));
+    check(!target.abi.ecx_param && !target.abi.edx_param,
+          "caller completion: target body does not read ECX/EDX");
+    {
+        const BodyRegCompletion c = complete_unused_registers(
+            target.abi,
+            std::span<const BodyCallSiteFact>(caller.direct_calls.data(),
+                                              caller.direct_calls.size()));
+        check(c.ecx_source == BodyRegSource::CallerSameBlock &&
+                  c.edx_source == BodyRegSource::None &&
+                  c.edx_writing_callers == 1,
+              "caller completion: same-block writes fill ECX only; EDX caller write ignored");
+        const BodyAbiResolution r =
+            resolve_body_abi(target.abi, c, nullptr, true, true);
+        check(r.generated && r.ecx && !r.edx &&
+                  r.ecx_source == BodyRegSource::CallerSameBlock &&
+                  r.edx_source == BodyRegSource::None,
+              "caller completion: resolved skeleton uses caller-written ECX, not EDX");
+    }
+    {
+        // Mixed caller evidence is a conflict, not an added parameter.
+        std::vector<BodyCallSiteFact> incoming = caller.direct_calls;
+        BodyCallSiteFact no_write = incoming.front();
+        no_write.ecx_write_same_block = false;
+        no_write.edx_write_same_block = false;
+        incoming.push_back(no_write);
+        const BodyRegCompletion c = complete_unused_registers(
+            target.abi,
+            std::span<const BodyCallSiteFact>(incoming.data(), incoming.size()));
+        check(c.ecx_conflict && !c.edx_conflict &&
+                  c.ecx_source == BodyRegSource::None &&
+                  c.edx_source == BodyRegSource::None,
+              "caller completion: mixed ECX writes conflict; EDX still body-only");
+        const BodyAbiResolution r =
+            resolve_body_abi(target.abi, c, nullptr, true, true);
+        check(r.generated && !r.ecx && !r.edx &&
+                  r.unknown_reasons.find("caller_conflict_ecx") !=
+                      std::string::npos &&
+                  r.unknown_reasons.find("caller_conflict_edx") ==
+                      std::string::npos,
+              "caller completion: ECX conflict generates with ECX unknown marker");
+        const std::string skeleton = render_body_skeleton_definition(
+            kFunctionEa, "sub_401000", r, target.abi);
+        check(skeleton.find("caller_conflict_ecx") != std::string::npos &&
+                  skeleton.find("unknown=") != std::string::npos,
+              "caller completion: conflict marker reaches skeleton comment");
+    }
+    {
+        const BodyRegCompletion c = complete_unused_registers(
+            target.abi, std::span<const BodyCallSiteFact>());
+        check(!c.ecx_conflict && c.ecx_source == BodyRegSource::None &&
+                  c.edx_source == BodyRegSource::None,
+              "caller completion: no caller -> no evidence, no conflict");
+    }
+    {
+        const BodyFunctionScan reading = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x8B, 0xC1, 0x5D, 0xC3}));
+        const BodyRegCompletion c = complete_unused_registers(
+            reading.abi,
+            std::span<const BodyCallSiteFact>(caller.direct_calls.data(),
+                                              caller.direct_calls.size()));
+        check(c.ecx_source == BodyRegSource::Body,
+              "caller completion: body read wins over caller write");
+    }
+    {
+        const BodyFunctionScan reading_edx = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x8B, 0xC2, 0x5D, 0xC3}));
+        const BodyRegCompletion c = complete_unused_registers(
+            reading_edx.abi,
+            std::span<const BodyCallSiteFact>(caller.direct_calls.data(),
+                                              caller.direct_calls.size()));
+        check(c.edx_source == BodyRegSource::Body,
+              "caller completion: body EDX read is still an EDX parameter");
+    }
+    {
+        // Simple linear upstream: the write is before a conditional branch
+        // and the CALL is in the fallthrough block. Same-block scan stops at
+        // the branch; the upstream fallback still finds the write.
+        const BodyFunctionScan upstream = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x8B, 0xCE, 0x74, 0x00, 0xE8, 0x00, 0x00,
+             0x00, 0x00, 0x5D, 0xC3}));
+        check(upstream.direct_calls.size() == 1,
+              "caller completion: upstream caller has one call");
+        if (upstream.direct_calls.size() == 1) {
+            const BodyCallSiteFact& call = upstream.direct_calls[0];
+            check(!call.ecx_write_same_block && call.ecx_write_upstream,
+                  "caller completion: upstream write is not same-block");
+            std::vector<BodyCallSiteFact> incoming = {call};
+            const BodyRegCompletion c = complete_unused_registers(
+                target.abi,
+                std::span<const BodyCallSiteFact>(incoming.data(), incoming.size()));
+            check(c.ecx_source == BodyRegSource::CallerUpstream,
+                  "caller completion: upstream write fills ECX");
+        }
+    }
+}
+
+// 5) Stack offsets keep holes; LEA address-taking is a parameter; rendered
+// names are argN (stack_off/4) and never use `this`.
+void guard_stack_offsets_and_names() {
+    const BodyFunctionScan holes = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x89, 0x45, 0x10, 0x5D, 0xC3}));
+    check(holes.abi.stack_args.size() == 2,
+          "stack holes: two accessed slots");
+    if (holes.abi.stack_args.size() == 2) {
+        check(holes.abi.stack_args[0].stack_off == 0 &&
+                  holes.abi.stack_args[0].read &&
+                  !holes.abi.stack_args[0].write,
+              "stack holes: [ebp+8] read");
+        check(holes.abi.stack_args[1].stack_off == 8 &&
+                  holes.abi.stack_args[1].write &&
+                  !holes.abi.stack_args[1].read,
+              "stack holes: [ebp+10h] write at offset 8");
+    }
+    check(holes.abi.stack_span_bytes == 12,
+          "stack holes: span covers the hole (12 bytes)");
+    {
+        const BodyAbiResolution r = resolve_auto(holes.abi);
+        const std::string skeleton =
+            render_body_skeleton_definition(kFunctionEa, "sub_401000", r,
+                                            holes.abi);
+        check(skeleton.find("arg0") != std::string::npos &&
+                  skeleton.find("arg2") != std::string::npos &&
+                  skeleton.find("arg1") == std::string::npos,
+              "stack holes: names arg0/arg2 preserve the hole");
+        check(skeleton.find("ecx_arg") == std::string::npos &&
+                  skeleton.find("edx_arg") == std::string::npos,
+              "stack holes: no register params invented");
+        check(skeleton.find("this") == std::string::npos,
+              "skeleton: no `this` label");
+        check(skeleton.find("return_unconfirmed=true") != std::string::npos &&
+                  skeleton.find("cleanup=Caller") != std::string::npos &&
+                  skeleton.find("ret_imm=0") != std::string::npos &&
+                  skeleton.find("manual_group=none") != std::string::npos,
+              "skeleton: comment carries cleanup/ret/manual/return_unconfirmed");
+    }
+
+    const BodyFunctionScan lea = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8D, 0x45, 0x08, 0x5D, 0xC3}));
+    check(lea.abi.stack_args.size() == 1 &&
+              lea.abi.stack_args[0].stack_off == 0 &&
+              lea.abi.stack_args[0].address_taken,
+          "stack args: lea [ebp+8] is an address-taken parameter");
+}
+
+// 6) ret / ret imm cleanup and conflicts.
+void guard_ret_cleanup() {
+    const BodyFunctionScan ret4 = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC2, 0x04,
+         0x00}));
+    check(ret4.abi.has_ret && !ret4.abi.no_ret &&
+              ret4.abi.ret_imm_bytes == 4 && ret4.abi.ret_imm_unique &&
+              ret4.abi.cleanup_callee,
+          "ret imm: ret 4 -> Callee/4");
+    {
+        const BodyAbiResolution r = resolve_auto(ret4.abi);
+        check(r.generated && r.cleanup == CleanupOwner::Callee &&
+                  r.ret_imm_bytes == 4,
+              "ret imm: resolution keeps Callee/4");
+    }
+
+    const BodyFunctionScan ret0 = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3}));
+    check(ret0.abi.has_ret && ret0.abi.ret_imm_bytes == 0 &&
+              !ret0.abi.cleanup_callee,
+          "ret imm: plain ret -> Caller/0");
+
+    const BodyFunctionScan conflict = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x74, 0x04, 0x5D, 0xC2, 0x04, 0x00, 0x5D, 0xC3}));
+    check(conflict.abi.ret_imm_conflict && !conflict.abi.ret_imm_unique,
+          "ret imm: ret 4 + ret 0 conflict");
+    check(!resolve_auto(conflict.abi).generated &&
+              resolve_auto(conflict.abi).unsupported_reason ==
+                  "ret_imm_conflict",
+          "ret imm: conflict resolves unsupported");
+
+    const BodyFunctionScan no_ret = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00}));
+    check(no_ret.abi.no_ret && !no_ret.abi.has_ret &&
+              no_ret.abi.ret_imm_bytes == 0 && !no_ret.abi.cleanup_callee,
+          "ret imm: no ret -> no_ret/Caller");
+}
+
+// 7) Manual group override: parsed signature + member list, precedence over
+// body, and an unsupported non-member shape still fails closed.
+void guard_manual_override() {
+    const std::string text =
+        "# age-abi-simple manual override\n"
+        "GROUP\thandler\t1\t0\t-\tCaller\t0\ttrue\thandler group\r\n"
+        "GROUP\tusercall\t0\t0\t-\tCaller\t0\ttrue\tusercall group\n"
+        "REGS\tusercall\teax,ebx,esi,edi\n"
+        "UNKNOWN\tusercall\tregs_unconfirmed\n"
+        "MEMBER\thandler\t0x00401000\n"
+        "MEMBER\thandler\t0x00401010\n"
+        "MEMBER\tusercall\t0x00401030\n"
+        "DENY\tfacts56_other_reg\t0x00401020\n";
+    ManualAbiOverride overrides;
+    std::string error;
+    check(parse_manual_overrides(text, &overrides, &error),
+          "manual override: TSV parses", error.c_str());
+    check(overrides.groups.size() == 2 && overrides.members.size() == 3 &&
+              overrides.denied.size() == 1,
+          "manual override: two groups, three members, one DENY");
+    check(overrides.denied.count(0x00401020u) != 0 &&
+              overrides.denied.at(0x00401020u) == "facts56_other_reg",
+          "manual override: DENY reason retained");
+    std::string group;
+    const ManualAbiSignature* sig =
+        find_manual_signature(overrides, 0x00401000u, &group);
+    check(sig != nullptr && group == "handler",
+          "manual override: member maps to handler group");
+    if (sig != nullptr) {
+        check(sig->ecx && !sig->edx && sig->stack_offsets.empty() &&
+                  sig->cleanup == CleanupOwner::Caller &&
+                  sig->ret_imm_bytes == 0 && sig->return_unconfirmed,
+              "manual override: handler signature fields");
+    }
+    check(find_manual_signature(overrides, 0x00401020u) == nullptr,
+          "manual override: non-member has no override");
+    {
+        std::string usercall_group;
+        const ManualAbiSignature* usercall =
+            find_manual_signature(overrides, 0x00401030u, &usercall_group);
+        check(usercall != nullptr && usercall_group == "usercall" &&
+                  usercall->eax && usercall->ebx && usercall->esi &&
+                  usercall->edi && !usercall->ecx && !usercall->edx &&
+                  usercall->unknown_reasons.find("regs_unconfirmed") !=
+                      std::string::npos,
+              "manual override: REGS and UNKNOWN parsed for usercall group");
+        if (usercall != nullptr) {
+            const BodyFunctionScan usercall_body = scan_bytes(bytes_of(
+                {0x8B, 0xC1, 0xC3}));
+            BodyRegCompletion completion;
+            const BodyAbiResolution resolved = resolve_body_abi(
+                usercall_body.abi, completion, usercall, true, true);
+            const std::string skeleton = render_body_skeleton_definition(
+                kFunctionEa, "sub_401000", resolved, usercall_body.abi);
+            check(skeleton.find("eax_arg") != std::string::npos &&
+                      skeleton.find("ebx_arg") != std::string::npos &&
+                      skeleton.find("esi_arg") != std::string::npos &&
+                      skeleton.find("edi_arg") != std::string::npos &&
+                      skeleton.find("ecx_arg") == std::string::npos &&
+                      skeleton.find("unknown=regs_unconfirmed") !=
+                          std::string::npos,
+                  "manual override: usercall render carries extra registers and unknown");
+        }
+    }
+
+    // Frameless body with ESP access and EDX read: without override it is
+    // unsupported; with the member override the manual signature wins.
+    const BodyFunctionScan frameless = scan_bytes(bytes_of(
+        {0x8B, 0x44, 0x24, 0x04, 0x8B, 0xC2, 0xC3}));
+    check(!frameless.abi.frame_recognized &&
+              frameless.abi.frame == BodyFrameKind::Frameless,
+          "manual override: synthetic body is frameless");
+    check(frameless.abi.has_esp_memory_access,
+          "manual override: body has ESP memory access");
+    check(frameless.abi.edx_param,
+          "manual override: body reads EDX");
+    {
+        const BodyAbiResolution unsupported = resolve_auto(frameless.abi);
+        check(!unsupported.generated &&
+                  unsupported.unsupported_reason == "frameless_esp",
+              "manual override: without override frameless ESP fails closed");
+    }
+    {
+        BodyRegCompletion completion;
+        const BodyAbiResolution resolved = resolve_body_abi(
+            frameless.abi, completion, sig, true, true);
+        check(resolved.generated && resolved.manual &&
+                  resolved.manual_group == "handler" && resolved.ecx &&
+                  !resolved.edx && resolved.stack_offsets.empty() &&
+                  resolved.cleanup == CleanupOwner::Caller &&
+                  resolved.ret_imm_bytes == 0 &&
+                  resolved.return_unconfirmed,
+              "manual override: manual signature overrides body");
+        const std::string skeleton = render_body_skeleton_definition(
+            kFunctionEa, "sub_401000", resolved, frameless.abi);
+        check(skeleton.find("manual_group=handler") != std::string::npos &&
+                  skeleton.find("ecx_arg") != std::string::npos &&
+                  skeleton.find("edx_arg") == std::string::npos &&
+                  skeleton.find("this") == std::string::npos,
+              "manual override: rendered skeleton uses the group signature");
+    }
+}
+
+// 7b) All-functions lifecycle: no-stack frameless auto generation, direct
+// tail inheritance with this adjustment/stack forwarding, and the ESP
+// `sub [esp+arg_0],imm; jmp target` tail pattern.
+void guard_frameless_tail_and_esp() {
+    const BodyFunctionScan frameless = scan_bytes(bytes_of(
+        {0x8B, 0xC1, 0xC3}));
+    check(frameless.abi.frame == BodyFrameKind::Frameless &&
+              !frameless.abi.has_esp_memory_access &&
+              frameless.abi.ecx_param,
+          "frameless: no-stack thiscall has ECX and no ESP memory");
+    {
+        const BodyAbiResolution r = resolve_auto(frameless.abi);
+        check(r.generated && r.ecx && r.cleanup == CleanupOwner::Caller &&
+                  r.ret_imm_bytes == 0 && r.stack_offsets.empty(),
+              "frameless: no-stack frameless auto-generates");
+    }
+
+    const BodyFunctionScan tail = scan_bytes(bytes_of(
+        {0x83, 0xC1, 0x04, 0xE9, 0x00, 0x00, 0x00, 0x00}));
+    check(tail.abi.frame == BodyFrameKind::Frameless &&
+              tail.abi.direct_jump_targets.size() == 1 &&
+              tail.abi.direct_jump_targets[0] == 0x00401008u,
+          "tail: direct tail target decoded");
+    const std::vector<guest_ea> tail_entries = {0x00401008u};
+    const BodyTailTarget tail_choice = choose_tail_target(
+        tail.abi, std::span<const guest_ea>(tail_entries.data(),
+                                            tail_entries.size()),
+        0x00401000u);
+    check(tail_choice.inherit && tail_choice.target_ea == 0x00401008u,
+          "tail: this-adjust direct tail inherits its target");
+
+    BodyAbiResolution target;
+    target.generated = true;
+    target.ecx = true;
+    target.ecx_source = BodyRegSource::Body;
+    target.stack_offsets = {0, 4};
+    BodyStackArg arg0;
+    arg0.stack_off = 0;
+    arg0.width_bits = 32;
+    BodyStackArg arg1;
+    arg1.stack_off = 4;
+    arg1.width_bits = 32;
+    target.stack_params = {arg0, arg1};
+    target.cleanup = CleanupOwner::Caller;
+    target.return_unconfirmed = true;
+    const BodyAbiResolution inherited =
+        inherit_tail_abi(target, 0x00401008u);
+    check(inherited.generated && inherited.inherited &&
+              inherited.inherited_from == 0x00401008u &&
+              inherited.ecx && inherited.stack_offsets.size() == 2 &&
+              inherited.stack_params.size() == 2 &&
+              inherited.ecx_source == BodyRegSource::Inherited,
+          "tail: inherited ABI keeps registers and forwarded stack params");
+    {
+        const std::string skeleton = render_body_skeleton_definition(
+            0x00401000u, "sub_401000", inherited, tail.abi);
+        check(skeleton.find("ecx_arg") != std::string::npos &&
+                  skeleton.find("arg0") != std::string::npos &&
+                  skeleton.find("arg1") != std::string::npos &&
+                  skeleton.find("inherited_from=0x00401008") !=
+                      std::string::npos &&
+                  skeleton.find("this") == std::string::npos,
+              "tail: inherited skeleton carries target params and marker");
+    }
+
+    const BodyFunctionScan esp = scan_bytes(bytes_of(
+        {0x83, 0x6C, 0x24, 0x04, 0x01, 0xE9, 0x00, 0x00, 0x00, 0x00}));
+    check(esp.abi.frame == BodyFrameKind::Frameless &&
+              esp.abi.has_esp_memory_access && esp.abi.esp_tail_pattern &&
+              esp.abi.esp_tail_target == 0x0040100Au,
+          "esp tail: sub [esp+arg_0],imm; jmp target pattern detected");
+    const std::vector<guest_ea> esp_entries = {0x0040100Au};
+    const BodyTailTarget esp_choice = choose_tail_target(
+        esp.abi, std::span<const guest_ea>(esp_entries.data(),
+                                           esp_entries.size()),
+        0x00401000u);
+    check(esp_choice.inherit && esp_choice.target_ea == 0x0040100Au,
+          "esp tail: direct target inherits ABI");
+}
+
+// 7c) A collapsed owner's entry range may be preceded by a lower chunk range;
+// the entry must still be decoded first and every owner range must contribute.
+void guard_multi_range_owner() {
+    std::vector<u8> bytes(0x0B, 0x90);
+    // lower chunk: xor ebx,ebx (2 bytes)
+    bytes[0] = 0x31;
+    bytes[1] = 0xDB;
+    // entry range at 0x401008: mov eax,ecx; ret (3 bytes)
+    bytes[8] = 0x8B;
+    bytes[9] = 0xC1;
+    bytes[10] = 0xC3;
+    CodeRange entry_range;
+    entry_range.begin = 0x00401008u;
+    entry_range.end = 0x0040100Bu;
+    entry_range.module = 1;
+    entry_range.role = RangeRole::NormalBody;
+    CodeRange chunk_range;
+    chunk_range.begin = 0x00401000u;
+    chunk_range.end = 0x00401002u;
+    chunk_range.module = 1;
+    chunk_range.role = RangeRole::NormalBody;
+    const std::vector<CodeRange> ranges = {entry_range, chunk_range};
+    const BodyFunctionScan scan = scan_custom(
+        0x00401008u, 0x00401000u, bytes, ranges);
+    check(scan.abi.frame == BodyFrameKind::Frameless &&
+              scan.abi.decoded_insns == 3 &&
+              scan.abi.ecx_param && !scan.abi.other_reg_param,
+          "owner ranges: entry range first + lower chunk both decoded");
+    const BodyAbiResolution r = resolve_auto(scan.abi);
+    check(r.generated && r.ecx, "owner ranges: collapsed+chunk owner generates");
+}
+
+// 8) Other register parameters and incomplete extents fail closed.
+void guard_other_unsupported_shapes() {
+    const BodyFunctionScan other = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8B, 0xC3, 0x5D, 0xC3}));
+    check(other.abi.other_reg_param &&
+              (other.abi.other_reg_mask & static_cast<u8>(1u << 3)) != 0,
+          "other regs: EBX read-before-write is flagged");
+    check(!resolve_auto(other.abi).generated &&
+              resolve_auto(other.abi).unsupported_reason == "other_reg_params",
+          "other regs: resolves unsupported");
+
+    const BodyFunctionScan body = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3}));
+    {
+        BodyRegCompletion completion;
+        const BodyAbiResolution incomplete = resolve_body_abi(
+            body.abi, completion, nullptr, true, false);
+        check(incomplete.generated &&
+                  incomplete.unknown_reasons.find("extent_incomplete") !=
+                      std::string::npos,
+              "extent: incomplete std body generates with extent_incomplete marker");
+    }
+    {
+        BodyAbiFacts broken = body.abi;
+        broken.unsupported_control_flow_count = 1;
+        BodyRegCompletion completion;
+        const BodyAbiResolution cf = resolve_body_abi(
+            broken, completion, nullptr, true, false);
+        check(!cf.generated &&
+                  cf.unsupported_reason == "unsupported_control_flow",
+              "extent: unsupported control flow reason");
+    }
+}
+
+}  // namespace
+
+int main() {
+    guard_unknown_data_instructions();
+    guard_ecx_edx_read_before_write();
+    guard_branch_entry_live_in();
+    guard_noop_idioms();
+    guard_push_ecx_dummy();
+    guard_caller_completion();
+    guard_stack_offsets_and_names();
+    guard_ret_cleanup();
+    guard_manual_override();
+    guard_frameless_tail_and_esp();
+    guard_multi_range_owner();
+    guard_other_unsupported_shapes();
+    if (g_failures != 0) {
+        std::printf("%d guard check(s) failed\n", g_failures);
+        return 1;
+    }
+    std::printf("age-engine-body-abi guard: all checks passed\n");
+    return 0;
+}

@@ -1,0 +1,269 @@
+// Simplified body-based ABI extraction for skeleton generation.
+//
+// This is deliberately NOT the full unified semantic analysis: it consumes
+// the normal ranges recovered by recover_function_extent, decodes each
+// instruction with the Zydis-backed decoder, and records only:
+//   - standard/EH EBP frame shape (prologue recognition),
+//   - positive EBP-relative stack-argument operands (read/write/LEA),
+//   - entry ECX/EDX read-before-write (instruction-level operand access),
+//   - ret / ret imm and cleanup owner (ret_imm > 0 => Callee, else Caller),
+//   - unsupported shape markers (frameless, incomplete extent, unsupported
+//     control flow, 64-bit/FP stack arguments, other register parameters).
+//
+// Unknown data instructions are not rejected: their operands still carry
+// read/write and memory facts. Return types are never inferred; callers must
+// treat every generated skeleton as return_unconfirmed.
+#pragma once
+
+#include <cstdint>
+#include <map>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "abi/abi_model.h"
+#include "age/contracts/types.h"
+
+namespace age::engine::abi {
+
+enum class BodyFrameKind : u8 {
+    Unknown = 0,
+    Frameless,
+    StandardEbp,
+    EhEbp,
+    EhPartial,
+};
+
+const char* body_frame_name(BodyFrameKind frame) noexcept;
+
+struct BodyStackArg {
+    u32 stack_off = 0;     // relative to first stack argument ([ebp+8])
+    u32 ebp_disp = 8;      // [ebp + ebp_disp]
+    u32 width_bits = 0;    // widest observed operand width (0 = none)
+    bool read = false;
+    bool write = false;
+    bool address_taken = false;
+    bool width_unconfirmed = false;
+};
+
+// Body-only ABI facts. Unsupported shape markers are facts about the body,
+// not policy decisions; resolve_body_abi turns them into generation status.
+struct BodyAbiFacts {
+    BodyFrameKind frame = BodyFrameKind::Unknown;
+    bool frame_recognized = false;
+
+    bool decode_failed = false;
+    bool liveness_unknown = false;  // CFG liveness did not converge
+    u32 decode_failures = 0;
+    u32 decoded_insns = 0;
+    u32 unsupported_control_flow_count = 0;
+
+    bool ecx_param = false;
+    bool edx_param = false;
+    bool ecx_push_dummy_excluded = false;
+    bool edx_push_dummy_excluded = false;
+    bool other_reg_param = false;
+    u8 other_reg_mask = 0;  // Gpr32 bits for EBX/ESI/EDI
+
+    std::vector<BodyStackArg> stack_args;  // sorted by stack_off
+    u32 stack_span_bytes = 0;
+    bool width_unconfirmed = false;
+    bool fp_stack_arg = false;
+    bool wide_stack_arg = false;      // > 32-bit stack access
+    bool indexed_stack_arg = false;   // indexed positive EBP operand
+    bool unaligned_stack_arg = false; // positive EBP operand not 4-byte aligned
+
+    // Frameless/ESP/tail shape facts (used by the all-functions lifecycle).
+    bool has_esp_memory_access = false;
+    bool has_indirect_jump = false;
+    bool esp_tail_pattern = false;  // sub [esp+arg_0], imm; jmp direct target
+    guest_ea esp_tail_target = 0;
+    std::vector<guest_ea> direct_jump_targets;  // direct jmp targets, sorted/dedup
+
+    bool has_ret = false;
+    bool no_ret = false;
+    bool ret_imm_unique = true;
+    bool ret_imm_conflict = false;
+    u16 ret_imm_bytes = 0;
+    u32 ret_count = 0;
+    bool cleanup_known = true;
+    bool cleanup_callee = false;
+};
+
+// One direct call site and the explicit ECX/EDX write evidence seen before it.
+// "explicit" means a visible-operand write (including LEA/POP/MOV/XOR), not
+// hidden side effects such as the EDX:EAX write of MUL and not a CALL clobber.
+struct BodyCallSiteFact {
+    guest_ea caller_ea = 0;
+    guest_ea site_ea = 0;
+    guest_ea target_ea = 0;
+    bool ecx_write_same_block = false;
+    bool ecx_write_upstream = false;
+    bool edx_write_same_block = false;
+    bool edx_write_upstream = false;
+};
+
+struct BodyFunctionScan {
+    BodyAbiFacts abi;
+    std::vector<BodyCallSiteFact> direct_calls;
+};
+
+// Bytes for the function: `hull` starts at entry_ea and covers every normal
+// range (gaps may be zero/arbitrary because only range bytes are decoded).
+struct BodyInput {
+    guest_ea entry_ea = 0;
+    // First byte of `hull`; 0 means entry_ea. Ranges may extend below the
+    // entry (e.g. a collapsed owner's chunks), but the first range must begin
+    // at entry_ea so the entry instruction is decoded first.
+    guest_ea hull_base_ea = 0;
+    std::span<const u8> hull;
+    std::span<const CodeRange> ranges;
+};
+
+// Decode the normal ranges and extract body ABI facts + direct call sites.
+// Returns false only for invalid input (empty ranges / range outside hull);
+// decode failures are reported in BodyAbiFacts::decode_failed.
+bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
+                        std::string* error);
+
+bool extract_body_abi(const BodyInput& input, BodyAbiFacts* out,
+                      std::string* error);
+
+// Result of the simple caller-write completion for an unused entry register.
+enum class BodyRegSource : u8 {
+    None = 0,
+    Body,
+    CallerSameBlock,
+    CallerUpstream,
+    Manual,
+    Inherited,
+};
+
+const char* body_reg_source_name(BodyRegSource source) noexcept;
+
+struct BodyRegCompletion {
+    BodyRegSource ecx_source = BodyRegSource::None;
+    BodyRegSource edx_source = BodyRegSource::None;
+    bool ecx_conflict = false;
+    bool edx_conflict = false;
+    u32 total_callers = 0;
+    u32 ecx_writing_callers = 0;
+    u32 edx_writing_callers = 0;
+};
+
+// ECX body param wins. Otherwise, when there is at least one direct caller:
+// all callers writing => caller source; none writing => no evidence; a mix
+// => conflict (no parameter added). No direct caller => no evidence.
+// EDX is NEVER completed from callers: only the body read-before-write makes
+// it a parameter (fastcall EDX is rare; caller scratch EDX must not become a
+// parameter). Caller EDX write counts are still recorded for diagnostics.
+BodyRegCompletion complete_unused_registers(
+    const BodyAbiFacts& body, std::span<const BodyCallSiteFact> incoming);
+
+// Minimal manual override: one group signature + an explicit member EA list.
+// TSV format (LF; '#' comments and blank lines allowed):
+//   GROUP <TAB> name <TAB> ecx <TAB> edx <TAB> stack_offsets <TAB>
+//         cleanup <TAB> ret_imm <TAB> return_unconfirmed <TAB> [note]
+//   REGS <TAB> group <TAB> eax,ebx,esi,edi   (optional extra register params)
+//   UNKNOWN <TAB> group <TAB> reasons        (optional unknown markers)
+//   MEMBER <TAB> group <TAB> ea
+//   DENY <TAB> reason <TAB> ea        (manual exclusion; body result ignored)
+// `stack_offsets` is "-" / "none" / empty or a comma-separated list of byte
+// offsets relative to [ebp+8] (multiples of 4). `cleanup` is Caller/Callee/
+// Unknown. `REGS` lists extra usercall register parameters (EAX/EBX/ESI/EDI).
+struct ManualAbiSignature {
+    std::string group;
+    bool ecx = false;
+    bool edx = false;
+    bool eax = false;
+    bool ebx = false;
+    bool esi = false;
+    bool edi = false;
+    std::vector<u32> stack_offsets;
+    CleanupOwner cleanup = CleanupOwner::Caller;
+    u16 ret_imm_bytes = 0;
+    bool return_unconfirmed = true;
+    std::string unknown_reasons;
+    std::string note;
+};
+
+struct ManualAbiOverride {
+    std::map<std::string, ManualAbiSignature> groups;
+    std::map<guest_ea, std::string> members;  // member EA -> group name
+    std::map<guest_ea, std::string> denied;   // excluded EA -> reason code
+};
+
+bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
+                            std::string* error);
+bool load_manual_overrides_file(const std::string& path,
+                                ManualAbiOverride* out, std::string* error);
+// Returns the signature for `ea`, or nullptr when not overridden.
+const ManualAbiSignature* find_manual_signature(
+    const ManualAbiOverride& overrides, guest_ea ea, std::string* group = nullptr);
+
+// Resolved generation decision. Manual override wins over every body shape
+// (including frameless/unsupported), because it is an explicit human contract.
+struct BodyAbiResolution {
+    bool generated = false;
+    bool manual = false;
+    std::string manual_group;
+    bool ecx = false;
+    BodyRegSource ecx_source = BodyRegSource::None;
+    bool edx = false;
+    BodyRegSource edx_source = BodyRegSource::None;
+    bool eax = false;
+    bool ebx = false;
+    bool esi = false;
+    bool edi = false;
+    std::vector<u32> stack_offsets;
+    // Stack parameters with their observed width (kept alongside the offset
+    // list so FP/wide opaque placeholders and tail inheritance keep widths).
+    std::vector<BodyStackArg> stack_params;
+    CleanupOwner cleanup = CleanupOwner::Caller;
+    u16 ret_imm_bytes = 0;
+    bool ret_imm_unique = true;
+    bool no_ret = false;
+    bool return_unconfirmed = true;
+    bool width_unconfirmed = false;
+    bool type_unconfirmed = false;
+    bool inherited = false;
+    guest_ea inherited_from = 0;
+    // Comma-separated explicit unknown markers (e.g. caller_conflict_ecx)
+    // carried into the skeleton comment when the function still generates.
+    std::string unknown_reasons;
+    std::string unsupported_reason;
+    std::string unsupported_detail;
+};
+
+BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
+                                   const BodyRegCompletion& completion,
+                                   const ManualAbiSignature* manual,
+                                   bool extent_ok, bool extent_complete);
+
+// Direct tail-inheritance target selection. `function_entries` must be sorted.
+// The ESP `sub [esp+arg_0],imm; jmp target` pattern wins; otherwise a
+// frameless no-ESP/no-indirect-jmp body with exactly one direct jump target in
+// the known entries inherits that target. Returns inherit=false when no
+// unambiguous in-corpus target exists.
+struct BodyTailTarget {
+    bool inherit = false;
+    guest_ea target_ea = 0;
+};
+BodyTailTarget choose_tail_target(const BodyAbiFacts& body,
+                                  std::span<const guest_ea> function_entries,
+                                  guest_ea self_ea);
+// Copy the target ABI shape into a tail caller. The caller is marked
+// inherited/auto, and keeps the target's parameters/cleanup/ret imm/unknowns.
+BodyAbiResolution inherit_tail_abi(const BodyAbiResolution& target,
+                                   guest_ea target_ea);
+
+// Deterministic skeleton rendering shared by the generator and the synthetic
+// guard. Names are ecx_arg / edx_arg / eax_arg / ebx_arg / esi_arg / edi_arg /
+// argN (stack_off/4); the word "this" is never used as a parameter label.
+std::string render_body_skeleton_definition(guest_ea ea,
+                                            const std::string& symbol,
+                                            const BodyAbiResolution& resolution,
+                                            const BodyAbiFacts& body);
+
+}  // namespace age::engine::abi

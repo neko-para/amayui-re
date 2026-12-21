@@ -9,6 +9,7 @@
 #include <limits>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <tuple>
 #include <utility>
@@ -653,8 +654,9 @@ bool classify_union_memory(const Operand& op, u8 width_bits, bool read,
             // WORKAROUND: a fixed sub-slot read such as `test byte [ebp+8],1`
             // in a deleting destructor still names the 4-byte stack argument
             // at [ebp+8]. The slot identity is the same 4-byte stack slot;
-            // StackArgRead records the 4-byte slot width (see
-            // record_stack_arg_mem). Existing 32-bit behavior is unchanged.
+            // StackArgRead records the 4-byte slot width (the per-read
+            // StackSlotUseFact keeps the actual read width). Existing 32-bit
+            // behavior is unchanged.
             access.kind = ValidatedMemKind::StackArg;
         } else {
             access.kind = ValidatedMemKind::FrameOther;
@@ -3447,6 +3449,100 @@ bool validate_instruction(const DecodedInsn& insn, ValidatedInsn* out,
     return true;
 }
 
+namespace {
+
+// Sorted, deduplicated may-reaching-definition set for one tracked stack byte.
+// Order is (ea, source) so report/projection diffs are deterministic.
+using SlotDefinitionSet = std::vector<SlotDefinitionFact>;
+
+bool slot_definition_less(const SlotDefinitionFact& a,
+                          const SlotDefinitionFact& b) {
+    if (a.ea != b.ea) {
+        return a.ea < b.ea;
+    }
+    return static_cast<u8>(a.source) < static_cast<u8>(b.source);
+}
+
+void slot_definition_insert(SlotDefinitionSet& set,
+                            const SlotDefinitionFact& fact) {
+    const auto it = std::lower_bound(set.begin(), set.end(), fact,
+                                     slot_definition_less);
+    if (it == set.end() || !(*it == fact)) {
+        set.insert(it, fact);
+    }
+}
+
+void slot_definition_merge(SlotDefinitionSet& dst,
+                           const SlotDefinitionSet& src) {
+    if (src.empty()) {
+        return;
+    }
+    SlotDefinitionSet merged;
+    merged.reserve(dst.size() + src.size());
+    std::size_t i = 0;
+    std::size_t j = 0;
+    while (i < dst.size() || j < src.size()) {
+        if (j == src.size() ||
+            (i < dst.size() && slot_definition_less(dst[i], src[j]))) {
+            merged.push_back(dst[i++]);
+        } else if (i == dst.size() || slot_definition_less(src[j], dst[i])) {
+            merged.push_back(src[j++]);
+        } else {
+            merged.push_back(dst[i]);
+            ++i;
+            ++j;
+        }
+    }
+    dst = std::move(merged);
+}
+
+// One byte of a tracked 4-byte argument slot per position 0..3.
+struct RDState {
+    std::vector<SlotDefinitionSet> bytes;
+
+    friend bool operator==(const RDState&, const RDState&) = default;
+};
+
+void rd_state_merge(RDState& dst, const RDState& src) {
+    if (dst.bytes.size() != src.bytes.size()) {
+        return;
+    }
+    for (std::size_t i = 0; i < dst.bytes.size(); ++i) {
+        slot_definition_merge(dst.bytes[i], src.bytes[i]);
+    }
+}
+
+// Byte-mask liveness bit set: six value GPRs (indices 0..3/6/7; ESP/EBP
+// indices 4/5 are always 0) plus the independent tracked-flags mask.
+struct LivenessBits {
+    std::array<u8, 8> gpr{};
+    FlagsMask flags = 0;
+
+    friend bool operator==(const LivenessBits&, const LivenessBits&) = default;
+};
+
+LivenessBits liveness_union(const LivenessBits& a,
+                            const LivenessBits& b) {
+    LivenessBits out;
+    for (std::size_t i = 0; i < 8; ++i) {
+        out.gpr[i] = static_cast<u8>(a.gpr[i] | b.gpr[i]);
+    }
+    out.flags = a.flags | b.flags;
+    return out;
+}
+
+LivenessBits liveness_and_not(const LivenessBits& a,
+                              const LivenessBits& b) {
+    LivenessBits out;
+    for (std::size_t i = 0; i < 8; ++i) {
+        out.gpr[i] = static_cast<u8>(a.gpr[i] & ~b.gpr[i]);
+    }
+    out.flags = a.flags & ~b.flags;
+    return out;
+}
+
+}  // namespace
+
 bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                       const FunctionAnalysisOptions& options,
                       FunctionAnalysis* out, Diagnostic* diagnostic) {
@@ -3543,7 +3639,6 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         std::array<u8, 8> restored{};
         std::vector<SaveEntry> save_stack;
         std::map<std::int32_t, u8> local_defined;
-        std::map<std::int32_t, u8> arg_written;
         FlagsMask flags_defined = 0;
         bool frame_pushed = false;
         bool frame_ready = false;
@@ -3560,7 +3655,6 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
             a.explicit_written != b.explicit_written ||
             a.restored != b.restored || a.save_stack != b.save_stack ||
             a.local_defined != b.local_defined ||
-            a.arg_written != b.arg_written ||
             a.flags_defined != b.flags_defined ||
             a.frame_pushed != b.frame_pushed ||
             a.frame_ready != b.frame_ready ||
@@ -3628,24 +3722,6 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                     map_get(b.local_defined, key));
             }
         }
-        {
-            std::vector<std::int32_t> keys;
-            for (const auto& [key, mask] : a.arg_written) {
-                (void)mask;
-                keys.push_back(key);
-            }
-            for (const auto& [key, mask] : b.arg_written) {
-                (void)mask;
-                keys.push_back(key);
-            }
-            std::sort(keys.begin(), keys.end());
-            keys.erase(std::unique(keys.begin(), keys.end()), keys.end());
-            for (std::int32_t key : keys) {
-                result_state.arg_written[key] = static_cast<u8>(
-                    map_get(a.arg_written, key) |
-                    map_get(b.arg_written, key));
-            }
-        }
         *merged = std::move(result_state);
         return true;
     };
@@ -3653,9 +3729,10 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     // Linear prologue seed (design §3.3): standard/EH push slots and explicit
     // local stores become local definedness seeds; save/temp pushes enter the
     // save stack; prologue flags are applied; save-push reads are not value
-    // uses (temp/bother reads are ordinary reads).
+    // uses (temp/bother reads are ordinary reads). This seed feeds the forward
+    // must-definedness pass only; entry_live_in comes from the backward GPR
+    // liveness pass below.
     State initial;
-    std::array<bool, 8> prologue_live_in{};
     std::vector<InsnDefinednessFact> insn_definedness(result.insns.size());
     std::vector<u8> insn_recorded(result.insns.size(), 0);
     abi::RegSet prologue_setup_writes;
@@ -3753,10 +3830,6 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                             static_cast<u8>(
                                 initial.local_defined[mem.disp] | local_mask);
                     }
-                } else if (mem.kind == ValidatedMemKind::StackArg &&
-                           mem.write) {
-                    initial.arg_written[mem.disp] =
-                        static_cast<u8>(initial.arg_written[mem.disp] | 0x0F);
                 }
             }
             for (const ValidatedRegEffect& effect : eff.regs) {
@@ -3774,9 +3847,6 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                     effect.read && eff.push_reg &&
                     gpr == static_cast<u8>(eff.push_reg_index);
                 if (effect.read && !save_push_read && gpr != 4 && gpr != 5) {
-                    if ((initial.defined[gpr] & mask) != mask) {
-                        prologue_live_in[gpr] = true;
-                    }
                     const std::optional<abi::Reg> reg =
                         union_value_reg(gpr);
                     if (reg.has_value()) {
@@ -3818,8 +3888,6 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
 
     auto process_block =
         [&](const CfgBlock& block, State state,
-            std::array<bool, 8>* live_in,
-            std::vector<StackArgRead>* stack_arg_reads,
             std::array<std::vector<guest_ea>, 8>* restore_eas,
             Diagnostic* error,
             std::vector<InsnDefinednessFact>* recorded_facts,
@@ -3896,18 +3964,9 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                     record_after_restore(index, false, byte_offset,
                                          width_bits);
                 }
-                // A byte that is missing only because an earlier call
-                // clobbered it is not entry live-in evidence (F2a; F2b uses
-                // the recorded clobbered mask for ordinary-read rejection).
-                if (live_in != nullptr) {
-                    const u8 missing = static_cast<u8>(
-                        mask & ~state.defined[index]);
-                    const u8 missing_not_clobbered = static_cast<u8>(
-                        missing & ~state.clobbered[index]);
-                    if (missing_not_clobbered != 0) {
-                        (*live_in)[index] = true;
-                    }
-                }
+                // Missing-read / clobber facts stay in insn_definedness; they
+                // no longer produce entry_live_in (single source: backward
+                // liveness below).
             };
             auto apply_reg_effects = [&]() -> bool {
                 for (const ValidatedRegEffect& effect : eff.regs) {
@@ -4226,49 +4285,9 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                     ~(eff.flags.undefined & kUnionTrackedFlags);
                 continue;
             }
-            auto record_stack_arg_mem = [&](const ValidatedMemAccess& mem) {
-                if (mem.read && stack_arg_reads != nullptr) {
-                    // WORKAROUND: fixed 8-bit (sub-slot) stack-argument reads
-                    // are recorded as the 4-byte stack slot they name, so ABI
-                    // inference's plain 32-bit stack-argument contract (and
-                    // the existing 32-bit behavior) stays unchanged.
-                    const u8 stack_slot_width_bits = 32;
-                    bool duplicate = false;
-                    for (const StackArgRead& existing : *stack_arg_reads) {
-                        if (existing.ebp_relative &&
-                            existing.ebp_disp ==
-                                static_cast<u32>(mem.disp) &&
-                            existing.width_bits == stack_slot_width_bits) {
-                            duplicate = true;
-                            break;
-                        }
-                    }
-                    if (!duplicate) {
-                        StackArgRead read;
-                        read.address = 0;
-                        read.width_bits = stack_slot_width_bits;
-                        read.written_before_read =
-                            (map_get(state.arg_written, mem.disp) & 0x0F) ==
-                            0x0F;
-                        read.byval_copy = false;
-                        read.object_field = false;
-                        read.ebp_relative = true;
-                        read.ebp_disp = static_cast<u32>(mem.disp);
-                        stack_arg_reads->push_back(read);
-                    }
-                }
-                if (mem.write) {
-                    state.arg_written[mem.disp] = static_cast<u8>(
-                        state.arg_written[mem.disp] | 0x0F);
-                }
-            };
             if (eff.is_lea || eff.is_push) {
                 if (!apply_reg_effects()) {
                     return std::nullopt;
-                }
-                if (eff.is_push && eff.mem.has_value() &&
-                    eff.mem->kind == ValidatedMemKind::StackArg) {
-                    record_stack_arg_mem(*eff.mem);
                 }
                 if (eff.is_push && eff.push_reg &&
                     structure.push_roles[idx] == UnifiedPushRole::Save) {
@@ -4315,8 +4334,6 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
                         state.local_defined[mem.disp] = static_cast<u8>(
                             state.local_defined[mem.disp] | mask);
                     }
-                } else if (mem.kind == ValidatedMemKind::StackArg) {
-                    record_stack_arg_mem(mem);
                 }
             }
             state.flags_defined |= eff.flags.written & kUnionTrackedFlags;
@@ -4347,7 +4364,7 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         Diagnostic error;
         const std::optional<State> out_state = process_block(
             result.cfg.blocks[block_index], *in_states[block_index], nullptr,
-            nullptr, nullptr, &error, nullptr, nullptr);
+            &error, nullptr, nullptr);
         if (!out_state.has_value()) {
             return fail_with(std::move(error));
         }
@@ -4379,8 +4396,6 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         }
     }
 
-    std::array<bool, 8> live_in = prologue_live_in;
-    std::vector<StackArgRead> stack_arg_reads;
     std::array<std::vector<guest_ea>, 8> restore_eas;
     std::map<guest_ea, State> ret_states;
     for (std::size_t block_index = 0; block_index < result.cfg.blocks.size();
@@ -4393,9 +4408,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         }
         Diagnostic error;
         const std::optional<State> out_state = process_block(
-            result.cfg.blocks[block_index], *in_states[block_index], &live_in,
-            &stack_arg_reads, &restore_eas, &error, &insn_definedness,
-            &insn_recorded);
+            result.cfg.blocks[block_index], *in_states[block_index],
+            &restore_eas, &error, &insn_definedness, &insn_recorded);
         if (!out_state.has_value()) {
             return fail_with(std::move(error));
         }
@@ -4429,6 +4443,537 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         return fail_function(kDiagCodeFormUnsupported, "normal_returns",
                              "the unified function table requires at least "
                              "one normal return");
+    }
+
+    // -----------------------------------------------------------------------
+    // Backward GPR/flags liveness over the whole CFG (prologue included).
+    // This is the single source of entry_live_in (value GPRs only); flags
+    // liveness and per-instruction live-out remain analysis facts.
+    // -----------------------------------------------------------------------
+    std::vector<InsnLivenessFact> insn_liveness(result.insns.size());
+    abi::RegSet entry_live_in_set;
+    FlagsMask entry_flags_live_in = 0;
+    {
+        std::vector<LivenessBits> insn_use(result.insns.size());
+        std::vector<LivenessBits> insn_def(result.insns.size());
+        for (std::size_t idx = 0; idx < result.insns.size(); ++idx) {
+            const ValidatedInsn& validated = result.insns[idx];
+            const InsnEffects& eff = validated;
+            LivenessBits use;
+            LivenessBits def;
+            for (const ValidatedRegEffect& effect : eff.regs) {
+                const u8 gpr = static_cast<u8>(effect.gpr);
+                if (gpr >= 8) {
+                    return fail_function(
+                        kDiagCodeFormUnsupported, "gpr_liveness",
+                        "register effect names an invalid GPR");
+                }
+                if (gpr == static_cast<u8>(Gpr32::Esp) ||
+                    gpr == static_cast<u8>(Gpr32::Ebp)) {
+                    continue;
+                }
+                const u8 mask =
+                    union_reg_mask(effect.width_bits, effect.byte_offset);
+                if (effect.read) {
+                    const bool save_push_read =
+                        eff.is_push && eff.push_reg &&
+                        structure.push_roles[idx] == UnifiedPushRole::Save &&
+                        gpr == static_cast<u8>(eff.push_reg_index);
+                    if (!save_push_read) {
+                        use.gpr[gpr] =
+                            static_cast<u8>(use.gpr[gpr] | mask);
+                    }
+                }
+                if (effect.write) {
+                    def.gpr[gpr] = static_cast<u8>(def.gpr[gpr] | mask);
+                }
+            }
+            // `pop` has no classifier reg effect; the forward dataflow writes
+            // the full target GPR. Model that as a full def here too.
+            if (eff.is_pop) {
+                const u8 gpr = static_cast<u8>(eff.pop_reg_index);
+                if (gpr != static_cast<u8>(Gpr32::Esp) &&
+                    gpr != static_cast<u8>(Gpr32::Ebp)) {
+                    def.gpr[gpr] = 0x0F;
+                }
+            }
+            // Opaque call model (all kinds): explicit target/address reads are
+            // already in use; the call defines EAX/ECX/EDX and all tracked
+            // flags. This is a model assumption, not target ABI evidence.
+            if (eff.is_call) {
+                for (u8 gpr : {static_cast<u8>(Gpr32::Eax),
+                               static_cast<u8>(Gpr32::Ecx),
+                               static_cast<u8>(Gpr32::Edx)}) {
+                    def.gpr[gpr] = 0x0F;
+                }
+                def.flags |= kUnionTrackedFlags;
+            }
+            use.flags = static_cast<FlagsMask>(eff.flags.read &
+                                               kUnionTrackedFlags);
+            def.flags = static_cast<FlagsMask>(
+                def.flags | ((eff.flags.written | eff.flags.undefined) &
+                             kUnionTrackedFlags));
+            insn_use[idx] = use;
+            insn_def[idx] = def;
+        }
+
+        std::vector<LivenessBits> block_use(result.cfg.blocks.size());
+        std::vector<LivenessBits> block_def(result.cfg.blocks.size());
+        for (std::size_t block_index = 0;
+             block_index < result.cfg.blocks.size(); ++block_index) {
+            LivenessBits use;
+            LivenessBits def;
+            for (std::size_t idx :
+                 result.cfg.blocks[block_index].insn_indices) {
+                use = liveness_union(
+                    use, liveness_and_not(insn_use[idx], def));
+                def = liveness_union(def, insn_def[idx]);
+            }
+            block_use[block_index] = use;
+            block_def[block_index] = def;
+        }
+
+        std::vector<LivenessBits> live_in(result.cfg.blocks.size());
+        std::vector<LivenessBits> live_out(result.cfg.blocks.size());
+        std::size_t liveness_iterations = 0;
+        bool changed = true;
+        while (changed) {
+            if (++liveness_iterations > 100000) {
+                return fail_function(
+                    kDiagCodeFormUnsupported, "cfg_dataflow",
+                    "GPR liveness dataflow did not converge");
+            }
+            changed = false;
+            for (std::size_t block_index = result.cfg.blocks.size();
+                 block_index-- > 0;) {
+                LivenessBits out;
+                for (std::size_t successor :
+                     result.cfg.blocks[block_index].successors) {
+                    if (successor >= live_in.size()) {
+                        return fail_function(
+                            kDiagCodeFormUnsupported, "cfg_successor",
+                            "CFG successor is out of range");
+                    }
+                    out = liveness_union(out, live_in[successor]);
+                }
+                const LivenessBits in = liveness_union(
+                    block_use[block_index],
+                    liveness_and_not(out, block_def[block_index]));
+                if (!(in == live_in[block_index])) {
+                    live_in[block_index] = in;
+                    changed = true;
+                }
+                live_out[block_index] = out;
+            }
+        }
+
+        // Per-instruction live-out, replaying each block backward from its
+        // converged block live-out.
+        for (std::size_t block_index = 0;
+             block_index < result.cfg.blocks.size(); ++block_index) {
+            LivenessBits live = live_out[block_index];
+            const std::vector<std::size_t>& indices =
+                result.cfg.blocks[block_index].insn_indices;
+            for (auto it = indices.rbegin(); it != indices.rend(); ++it) {
+                const std::size_t idx = *it;
+                InsnLivenessFact& fact = insn_liveness[idx];
+                fact.ea = result.insns[idx].insn.ea;
+                fact.gpr_live_out = live.gpr;
+                fact.flags_live_out = live.flags;
+                live = liveness_union(
+                    insn_use[idx], liveness_and_not(live, insn_def[idx]));
+            }
+        }
+
+        if (result.cfg.entry_block >= live_in.size()) {
+            return fail_function(kDiagCodeFormUnsupported, "cfg_entry",
+                                 "CFG entry block is out of range");
+        }
+        const LivenessBits& entry_live =
+            live_in[result.cfg.entry_block];
+        for (std::size_t i = 0; i < 8; ++i) {
+            const std::optional<abi::Reg> reg =
+                union_value_reg(static_cast<u8>(i));
+            if (!reg.has_value()) {
+                continue;
+            }
+            if ((entry_live.gpr[i] & 0x0F) != 0) {
+                entry_live_in_set.add(*reg);
+            }
+        }
+        entry_flags_live_in = entry_live.flags;
+    }
+
+    // -----------------------------------------------------------------------
+    // EBP argument-area 4-byte-slot may-reaching-definitions. Runs for every
+    // successfully analyzed function (no EbpFrame gate); byte granular inside
+    // the tracked slots. T is pre-scanned so a call/alias appearing before a
+    // later read is still modeled.
+    // -----------------------------------------------------------------------
+    std::vector<StackSlotUseFact> stack_slot_uses;
+    std::vector<StackArgRead> stack_arg_reads;
+    bool stack_slot_unknown = false;
+    {
+        std::set<std::int32_t> tracked_slot_set;
+        auto track_arg_byte = [&](std::int64_t address) {
+            if (address < 8) {
+                return;
+            }
+            const std::int64_t slot = 8 + ((address - 8) / 4) * 4;
+            if (slot >
+                static_cast<std::int64_t>(
+                    std::numeric_limits<std::int32_t>::max())) {
+                return;
+            }
+            tracked_slot_set.insert(static_cast<std::int32_t>(slot));
+        };
+        auto track_fixed_ebp_access = [&](const ValidatedMemAccess& mem) {
+            if (!mem.has_base || mem.base != Gpr32::Ebp || mem.has_index) {
+                return;
+            }
+            const std::int32_t width_bytes =
+                (static_cast<std::int32_t>(mem.width_bits) + 7) / 8;
+            for (std::int32_t b = 0; b < width_bytes; ++b) {
+                track_arg_byte(static_cast<std::int64_t>(mem.disp) + b);
+            }
+        };
+        for (const ValidatedInsn& validated : result.insns) {
+            const InsnEffects& eff = validated;
+            if (eff.mem.has_value()) {
+                track_fixed_ebp_access(*eff.mem);
+            }
+            if (eff.is_call && eff.call_target_mem.has_value()) {
+                track_fixed_ebp_access(*eff.call_target_mem);
+            }
+        }
+        const std::vector<std::int32_t> tracked_slots(
+            tracked_slot_set.begin(), tracked_slot_set.end());
+        const std::size_t rd_byte_count = tracked_slots.size() * 4;
+        auto find_slot = [&](std::int32_t slot)
+            -> std::optional<std::size_t> {
+            const auto it = std::lower_bound(tracked_slots.begin(),
+                                             tracked_slots.end(), slot);
+            if (it == tracked_slots.end() || *it != slot) {
+                return std::nullopt;
+            }
+            return static_cast<std::size_t>(it - tracked_slots.begin());
+        };
+        auto access_intersects_arg_area = [](const ValidatedMemAccess& mem) {
+            const std::int64_t width_bytes =
+                (static_cast<std::int64_t>(mem.width_bits) + 7) / 8;
+            const std::int64_t end =
+                static_cast<std::int64_t>(mem.disp) + width_bytes;
+            return end > 8;  // intersects [ebp+8, +inf)
+        };
+
+        // Static (state-independent) fail-closed triggers.
+        for (const ValidatedInsn& validated : result.insns) {
+            const InsnEffects& eff = validated;
+            auto note_read = [&](const ValidatedMemAccess& mem, bool read) {
+                if (!read) {
+                    return;
+                }
+                if (mem.kind == ValidatedMemKind::FrameIndexed) {
+                    // Dynamic read may be an unrepresented parameter read.
+                    stack_slot_unknown = true;
+                    return;
+                }
+                const bool fixed_ebp =
+                    mem.has_base && mem.base == Gpr32::Ebp && !mem.has_index;
+                if (fixed_ebp && mem.kind != ValidatedMemKind::StackArg &&
+                    access_intersects_arg_area(mem)) {
+                    // A fixed EBP argument-area read outside the StackArg
+                    // classifier (FrameOther/non-aligned/partial) cannot be
+                    // represented as a StackArgRead.
+                    stack_slot_unknown = true;
+                }
+            };
+            if (eff.mem.has_value()) {
+                note_read(*eff.mem, eff.mem->read);
+            }
+            if (eff.is_call && eff.call_target_mem.has_value()) {
+                // The call target memory operand is always an address read,
+                // even though the classifier clears mem.read.
+                note_read(*eff.call_target_mem, true);
+            }
+            if (eff.is_lea && eff.mem.has_value()) {
+                const ValidatedMemAccess& mem = *eff.mem;
+                if (mem.has_base && mem.base == Gpr32::Ebp) {
+                    if (mem.has_index) {
+                        // Indexed EBP address formation: effective address
+                        // unknown, could point into the argument area.
+                        stack_slot_unknown = true;
+                    } else if (access_intersects_arg_area(mem)) {
+                        // Address of an argument slot is taken (byval/object/
+                        // external pointer shape); not modeled in this slice.
+                        stack_slot_unknown = true;
+                    }
+                }
+            }
+        }
+
+        auto transfer_rd = [&](std::size_t idx, RDState& state,
+                               std::vector<StackSlotUseFact>* out_reads,
+                               bool* out_read_unknown) {
+            const ValidatedInsn& validated = result.insns[idx];
+            const InsnEffects& eff = validated;
+            const guest_ea insn_ea = validated.insn.ea;
+
+            auto handle_stack_arg_read = [&](const ValidatedMemAccess& mem) {
+                if (mem.kind != ValidatedMemKind::StackArg) {
+                    return;
+                }
+                if (out_reads == nullptr) {
+                    return;
+                }
+                SlotDefinitionSet reaching;
+                const std::optional<std::size_t> slot_index =
+                    find_slot(mem.disp);
+                if (!slot_index.has_value()) {
+                    if (out_read_unknown != nullptr) {
+                        *out_read_unknown = true;
+                    }
+                } else {
+                    for (std::size_t b = 0; b < 4; ++b) {
+                        slot_definition_merge(
+                            reaching,
+                            state.bytes[*slot_index * 4 + b]);
+                    }
+                }
+                bool has_unknown = false;
+                for (const SlotDefinitionFact& def : reaching) {
+                    if (def.source == SlotDefinitionSource::Unknown) {
+                        has_unknown = true;
+                        break;
+                    }
+                }
+                StackSlotUseFact fact;
+                fact.read_ea = insn_ea;
+                fact.ebp_disp = mem.disp;
+                fact.width_bits = mem.width_bits;
+                fact.reaching = std::move(reaching);
+                fact.unknown = has_unknown || fact.reaching.empty();
+                if (fact.unknown && out_read_unknown != nullptr) {
+                    *out_read_unknown = true;
+                }
+                out_reads->push_back(std::move(fact));
+            };
+
+            // Reads are evaluated before the instruction's writes. For a call
+            // this means its own target-memory read precedes CallMayWrite.
+            if (eff.mem.has_value() && eff.mem->read) {
+                handle_stack_arg_read(*eff.mem);
+            }
+            if (eff.is_call && eff.call_target_mem.has_value()) {
+                handle_stack_arg_read(*eff.call_target_mem);
+            }
+
+            if (eff.mem.has_value()) {
+                const ValidatedMemAccess& mem = *eff.mem;
+                if (mem.write) {
+                    const bool fixed_ebp = mem.has_base &&
+                                           mem.base == Gpr32::Ebp &&
+                                           !mem.has_index;
+                    if (fixed_ebp) {
+                        // Exact fixed-EBP store: kill the written bytes and
+                        // record ExplicitWrite.
+                        const std::int32_t width_bytes =
+                            (static_cast<std::int32_t>(mem.width_bits) + 7) /
+                            8;
+                        for (std::int32_t b = 0; b < width_bytes; ++b) {
+                            const std::int64_t address =
+                                static_cast<std::int64_t>(mem.disp) + b;
+                            if (address < 8) {
+                                continue;
+                            }
+                            const std::int64_t slot =
+                                8 + ((address - 8) / 4) * 4;
+                            if (slot >
+                                static_cast<std::int64_t>(
+                                    std::numeric_limits<std::int32_t>::max())) {
+                                continue;
+                            }
+                            const std::optional<std::size_t> slot_index =
+                                find_slot(static_cast<std::int32_t>(slot));
+                            if (!slot_index.has_value()) {
+                                continue;
+                            }
+                            const std::size_t byte =
+                                *slot_index * 4 +
+                                static_cast<std::size_t>(address - slot);
+                            state.bytes[byte].clear();
+                            state.bytes[byte].push_back(SlotDefinitionFact{
+                                SlotDefinitionSource::ExplicitWrite, insn_ea});
+                        }
+                    } else if (!eff.is_fs0) {
+                        // Non-fixed EBP store (General/Absolute/FrameIndexed)
+                        // may alias any tracked parameter byte. A pure
+                        // FrameIndexed store also adds a flow-sensitive
+                        // Unknown definition (D2'); a FrameIndexed read is
+                        // already a function-level unknown above.
+                        const bool pure_frame_indexed_write =
+                            mem.kind == ValidatedMemKind::FrameIndexed &&
+                            !mem.read;
+                        for (SlotDefinitionSet& byte_defs : state.bytes) {
+                            slot_definition_insert(
+                                byte_defs,
+                                SlotDefinitionFact{
+                                    SlotDefinitionSource::MemoryMayWrite,
+                                    insn_ea});
+                            if (pure_frame_indexed_write) {
+                                slot_definition_insert(
+                                    byte_defs,
+                                    SlotDefinitionFact{
+                                        SlotDefinitionSource::Unknown, 0});
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (eff.is_call) {
+                // Opaque call (all kinds): may write every tracked parameter
+                // byte after its own target read above; never kills.
+                for (SlotDefinitionSet& byte_defs : state.bytes) {
+                    slot_definition_insert(
+                        byte_defs,
+                        SlotDefinitionFact{
+                            SlotDefinitionSource::CallMayWrite, insn_ea});
+                }
+            }
+        };
+
+        // Entry state: every tracked byte may hold the caller-provided value.
+        RDState entry_seed;
+        entry_seed.bytes.resize(rd_byte_count);
+        for (SlotDefinitionSet& byte_defs : entry_seed.bytes) {
+            byte_defs.push_back(
+                SlotDefinitionFact{SlotDefinitionSource::CallerEntry, 0});
+        }
+
+        const std::size_t block_count = result.cfg.blocks.size();
+        if (result.cfg.entry_block >= block_count) {
+            return fail_function(kDiagCodeFormUnsupported, "cfg_entry",
+                                 "CFG entry block is out of range");
+        }
+        std::vector<RDState> rd_in(block_count);
+        for (RDState& state : rd_in) {
+            state.bytes.resize(rd_byte_count);
+        }
+        rd_in[result.cfg.entry_block] = entry_seed;
+
+        std::vector<std::size_t> rd_worklist{result.cfg.entry_block};
+        std::vector<bool> rd_queued(block_count, false);
+        rd_queued[result.cfg.entry_block] = true;
+        std::size_t rd_iterations = 0;
+        while (!rd_worklist.empty()) {
+            if (++rd_iterations > 100000) {
+                return fail_function(
+                    kDiagCodeFormUnsupported, "cfg_dataflow",
+                    "stack-slot reaching-definitions dataflow did not "
+                    "converge");
+            }
+            const std::size_t block_index = rd_worklist.back();
+            rd_worklist.pop_back();
+            rd_queued[block_index] = false;
+            RDState out = rd_in[block_index];
+            for (std::size_t idx :
+                 result.cfg.blocks[block_index].insn_indices) {
+                transfer_rd(idx, out, nullptr, nullptr);
+            }
+            for (std::size_t successor :
+                 result.cfg.blocks[block_index].successors) {
+                if (successor >= block_count) {
+                    return fail_function(
+                        kDiagCodeFormUnsupported, "cfg_successor",
+                        "CFG successor is out of range");
+                }
+                RDState before = rd_in[successor];
+                rd_state_merge(rd_in[successor], out);
+                if (!(before == rd_in[successor])) {
+                    if (!rd_queued[successor]) {
+                        rd_queued[successor] = true;
+                        rd_worklist.push_back(successor);
+                    }
+                }
+            }
+        }
+
+        // Final replay over the converged block in-states to collect the
+        // per-read StackSlotUseFact evidence.
+        for (std::size_t block_index = 0; block_index < block_count;
+             ++block_index) {
+            RDState state = rd_in[block_index];
+            for (std::size_t idx :
+                 result.cfg.blocks[block_index].insn_indices) {
+                transfer_rd(idx, state, &stack_slot_uses,
+                            &stack_slot_unknown);
+            }
+        }
+
+        std::sort(stack_slot_uses.begin(), stack_slot_uses.end(),
+                  [](const StackSlotUseFact& a, const StackSlotUseFact& b) {
+                      if (a.read_ea != b.read_ea) {
+                          return a.read_ea < b.read_ea;
+                      }
+                      if (a.ebp_disp != b.ebp_disp) {
+                          return a.ebp_disp < b.ebp_disp;
+                      }
+                      return a.width_bits < b.width_bits;
+                  });
+        for (StackSlotUseFact& use : stack_slot_uses) {
+            std::sort(use.reaching.begin(), use.reaching.end(),
+                      slot_definition_less);
+            use.reaching.erase(
+                std::unique(use.reaching.begin(), use.reaching.end(),
+                            [](const SlotDefinitionFact& a,
+                               const SlotDefinitionFact& b) {
+                                return a.ea == b.ea && a.source == b.source;
+                            }),
+                use.reaching.end());
+        }
+
+        // Canonical StackArgRead summary: one per 4-byte slot from its lowest-
+        // EA StackArg read (including call_target_mem reads), using the whole
+        // 4-byte slot reaching union of that read. "First" is a canonical
+        // lowest-EA selection, not "the first one executed on every path".
+        std::map<std::int32_t, const StackSlotUseFact*> first_by_slot;
+        for (const StackSlotUseFact& use : stack_slot_uses) {
+            if (first_by_slot.find(use.ebp_disp) == first_by_slot.end()) {
+                first_by_slot[use.ebp_disp] = &use;
+            }
+        }
+        std::vector<std::pair<guest_ea, StackArgRead>> ordered_reads;
+        ordered_reads.reserve(first_by_slot.size());
+        for (const auto& [slot, use] : first_by_slot) {
+            (void)slot;
+            StackArgRead read;
+            read.address = 0;
+            read.width_bits = 32;
+            bool written = use->reaching.empty();
+            if (!written) {
+                for (const SlotDefinitionFact& def : use->reaching) {
+                    if (def.source != SlotDefinitionSource::CallerEntry) {
+                        written = true;
+                        break;
+                    }
+                }
+            }
+            read.written_before_read = written;
+            read.byval_copy = false;
+            read.object_field = false;
+            read.ebp_relative = true;
+            read.ebp_disp = static_cast<u32>(use->ebp_disp);
+            ordered_reads.emplace_back(use->read_ea, read);
+        }
+        std::sort(ordered_reads.begin(), ordered_reads.end(),
+                  [](const std::pair<guest_ea, StackArgRead>& a,
+                     const std::pair<guest_ea, StackArgRead>& b) {
+                      return a.first < b.first;
+                  });
+        for (const auto& entry : ordered_reads) {
+            stack_arg_reads.push_back(entry.second);
+        }
     }
 
     // A save can only leave a dangling callee-saved register on a normal
@@ -4559,6 +5104,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         }
     }
     facts.stack_arg_reads = stack_arg_reads;
+    facts.stack_slot_uses = std::move(stack_slot_uses);
+    facts.stack_slot_analysis_unknown = stack_slot_unknown;
     facts.prologue_setup_writes = prologue_setup_writes;
 
     for (std::size_t insn_index = 0; insn_index < result.insns.size();
@@ -4753,16 +5300,8 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
     facts.call_sites = structure.call_sites;
     facts.normal_returns = normal_returns;
 
-    for (std::size_t i = 0; i < 8; ++i) {
-        const std::optional<abi::Reg> reg =
-            union_value_reg(static_cast<u8>(i));
-        if (!reg.has_value()) {
-            continue;
-        }
-        if (live_in[i]) {
-            facts.entry_live_in.add(*reg);
-        }
-    }
+    facts.entry_live_in = entry_live_in_set;
+    facts.entry_flags_live_in = entry_flags_live_in;
     bool have_return = false;
     std::array<u8, 8> ret_explicit_union{};
     std::array<bool, 8> ret_defined_intersection{};
@@ -4824,6 +5363,13 @@ bool analyze_function(std::span<const u8> code, guest_ea function_ea,
         }
     }
     facts.insn_definedness = std::move(insn_definedness);
+    facts.insn_liveness = std::move(insn_liveness);
+    // A concrete address-taken argument fact (not populated by the current
+    // standard-EBP/frameless table, kept as a fail-closed guard) also makes
+    // the stack-slot evidence incomplete.
+    if (!facts.arg_address_taken.empty()) {
+        facts.stack_slot_analysis_unknown = true;
+    }
     facts.eh_region.has_eh_frame_prologue = is_eh_frame;
     facts.eh_region.prologue = structure.eh_prologue;
     facts.eh_region.normal_code_windows = result.normal_ranges;
