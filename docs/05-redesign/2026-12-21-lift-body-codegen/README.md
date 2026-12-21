@@ -4,6 +4,7 @@
 > **日期**：2026-12-21（Asia/Shanghai）。**迁移前 HEAD**：`75e5b935`（`main`）。
 > **迁移口径**：报告正文未润色、未改写；正文里的 `.tmp/...` 路径、哈希、行号与读数是迁移前现场。迁移时只把文件移到这里，并把两个脚本移到 `apps/age-engine/scripts/` 并更新其默认路径（`build_import_contracts.py`、`regenerate.sh`）；报告本身未改。本目录文件可由 `SHA256SUMS` 校验。
 > **数据/产物落点**：冻结 ABI 输入在 `apps/age-engine/abi/`；import 契约与再生成脚本在 `apps/age-engine/scripts/`；22 件生成快照在 `apps/age-engine/generated/`。
+> **行尾**：`census/indirect-census/rule.tsv`、`census/indirect-census/sites.tsv`、`census/target-resolution-census/sites.tsv` 原文件是 CRLF；入库时按 `.gitattributes` 规范为 LF，`SHA256SUMS` 以 LF 版本计算（HEAD blob 与工作区一致）。
 
 ## 1. 文件清单
 

@@ -1,4 +1,4 @@
-752633b05b72371c8b2f7decc3145a8567491cf8498ba3d4b96c72d964658323  ./README.md
+8fc4fa4f63f86009ac206e762c88ab9c5b57ceec386486d008e738a5b26ff56f  ./README.md
 efb6a62a65c264b56286f2d8f099a554f5e4229bbab34afa82b681f947b724ed  ./abi-data-followups.md
 cb1eea09bc5495d9a4cf61f924acdaf2898c17241744d8d4f95e193e71b23587  ./abi-skeleton/build_groups.py
 3756e2adcea839df58ca7be0fbc495a624899e84572f565d39447c57b73abcf7  ./abi-skeleton/build_overrides.py
@@ -7,11 +7,11 @@ cb1eea09bc5495d9a4cf61f924acdaf2898c17241744d8d4f95e193e71b23587  ./abi-skeleton
 e40ff19454f29044462a1256f3081754c0998ffa7f2e0e621148556db9e8a2d5  ./abi-skeleton/manifest.tsv
 bd5ebf75695b47886d41f4905db29f82ccda8b9a0e18605418a938051d97ac57  ./census/indirect-census/analyze.py
 f0f8258176c53930e6a780dee1a9b08189c172f79580924be8c6f0b322013940  ./census/indirect-census/apply_rule.py
-0b3772ecfb659defbcc45dd8545031c70e40c84d333484d97a06e5bd9c5619b9  ./census/indirect-census/rule.tsv
-6180bdceb224e952ab791bb6bdf769fd25fa933fd46c4d89549f7dbdb548beb9  ./census/indirect-census/sites.tsv
+78b1c6c6bb1f3c348aa299785d399e8dff9dcf684fdbdb7c6800eeb329fa1b59  ./census/indirect-census/rule.tsv
+f6b7abdcb0aafee2044298a1448b8c304c7d3a20a764445fa86d31f86d2f9c8d  ./census/indirect-census/sites.tsv
 2a94bb5b74a2799b7eca375ddc55308d5d7b944718445e8a5e1bd42b486438a2  ./census/target-resolution-census/common.py
 7e6bdc41a313e539ed12599f0d035974000e4948b4f05984bd915e5dc866f629  ./census/target-resolution-census/resolve.py
-690143cbc322b1b510ddcf6c12da5d42e608853ce911f5e5c6a59cf0720729c7  ./census/target-resolution-census/sites.tsv
+b2897d8be1b3836ab9e31dfa66323fba0131dea0c05551ef056681850a6c927b  ./census/target-resolution-census/sites.tsv
 cbfd46fb52ba97e33ef987c1a064a9e7322c177a5ae5144fcfe813419ce546ad  ./census/target-resolution-census/summarize.py
 7c171e375efa696e30a63a2b2c454c443ebdc758fbc10ac24f567c6bc66f9fd6  ./census/target-resolution-census/summary.txt
 dc029b6f1493dbb7b7c9955e518950ef1a56497f23b4e45cb441e8af188ef541  ./decisions.md
