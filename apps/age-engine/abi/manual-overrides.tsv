@@ -674,7 +674,6 @@ MEMBER	manual_025	0x004D4890
 GROUP	manual_026	1	0	0,4	Callee	12	true	manual signature group
 UNKNOWN	manual_026	control_flow_unknown,frame_unconfirmed
 MEMBER	manual_026	0x0043E9F0
-MEMBER	manual_026	0x004C7220
 GROUP	manual_027	1	0	0,4	Unknown	0	true	manual signature group
 UNKNOWN	manual_027	control_flow_unknown
 MEMBER	manual_027	0x00418B90
@@ -736,8 +735,7 @@ MEMBER	manual_041	0x004E0760
 GROUP	manual_042	1	1	0,4,8	Caller	0	true	manual signature group
 REGS	manual_042	ebx
 MEMBER	manual_042	0x004E3BE0
-GROUP	manual_043	1	1	0	Caller	0	true	manual signature group
-REGS	manual_043	ebx,esi,edi
+GROUP	manual_043	1	0	-	Caller	0	true	manual signature group
 MEMBER	manual_043	0x004E73EB
 GROUP	manual_044	1	1	-	Caller	0	true	manual signature group
 REGS	manual_044	edi
@@ -759,12 +757,9 @@ MEMBER	manual_047	0x00506E20
 GROUP	manual_048	0	0	-	Caller	0	true	manual signature group
 UNKNOWN	manual_048	control_flow_unknown,esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_048	0x004E6F30
-MEMBER	manual_048	0x004E7400
 MEMBER	manual_048	0x004E7D90
-MEMBER	manual_048	0x004E7F70
 MEMBER	manual_048	0x004E8070
 MEMBER	manual_048	0x004E80CD
-MEMBER	manual_048	0x004E82C0
 MEMBER	manual_048	0x004E9C70
 MEMBER	manual_048	0x004E9DA0
 MEMBER	manual_048	0x004E9E90
@@ -793,7 +788,6 @@ MEMBER	manual_048	0x004F2795
 MEMBER	manual_048	0x004F2808
 MEMBER	manual_048	0x004F2929
 MEMBER	manual_048	0x004F3635
-MEMBER	manual_048	0x004F4620
 MEMBER	manual_048	0x004F9B0E
 MEMBER	manual_048	0x004F9CBE
 MEMBER	manual_048	0x004FAEF5
@@ -875,8 +869,6 @@ MEMBER	manual_051	0x0050F337
 MEMBER	manual_051	0x0050F4AF
 GROUP	manual_052	0	0	0	Unknown	0	true	manual signature group
 UNKNOWN	manual_052	control_flow_unknown,esp_stack_unconfirmed,regs_unconfirmed,ret_imm_conflict
-MEMBER	manual_052	0x004E6DC3
-MEMBER	manual_052	0x004E6E10
 MEMBER	manual_052	0x004EFF5E
 MEMBER	manual_052	0x004F0B48
 MEMBER	manual_052	0x0050B56B
@@ -902,12 +894,10 @@ MEMBER	manual_056	0x0050E908
 MEMBER	manual_056	0x005127DB
 GROUP	manual_057	0	0	0,4,8	Caller	0	true	manual signature group
 UNKNOWN	manual_057	control_flow_unknown,decode_failed,esp_stack_unconfirmed,regs_unconfirmed
-MEMBER	manual_057	0x004E74B0
 MEMBER	manual_057	0x004E8F62
 MEMBER	manual_057	0x004E90C2
 MEMBER	manual_057	0x0050DB4A
-GROUP	manual_058	0	0	0,4,8	Unknown	0	true	manual signature group
-UNKNOWN	manual_058	decode_failed,regs_unconfirmed
+GROUP	manual_058	0	0	0,4,8	Caller	0	true	manual signature group
 MEMBER	manual_058	0x004E78E0
 GROUP	manual_059	0	0	0,4,8,12	Callee	16	true	manual signature group
 UNKNOWN	manual_059	esp_stack_unconfirmed,regs_unconfirmed
@@ -1026,3 +1016,33 @@ GROUP	manual_086	1	1	0	Caller	0	true	manual signature group
 REGS	manual_086	ebx,esi,edi
 UNKNOWN	manual_086	regs_unconfirmed
 MEMBER	manual_086	0x004F0F4F
+GROUP	manual_087	1	0	0	Callee	4	true	verified_lst_thiscall_1stack_ret4
+MEMBER	manual_087	0x004034C0
+MEMBER	manual_087	0x004034D0
+MEMBER	manual_087	0x0041BF50
+MEMBER	manual_087	0x0041C300
+MEMBER	manual_087	0x0042AEA0
+GROUP	manual_088	0	0	0,4,8	Caller	0	true	verified_lst_bytes_cdecl_3stack
+MEMBER	manual_088	0x004E7400
+MEMBER	manual_088	0x004E74B0
+GROUP	manual_089	0	0	-	Caller	0	true	verified_bytes_x87_no_stack_arg
+MEMBER	manual_089	0x004E7F70
+MEMBER	manual_089	0x004E82C0
+GROUP	manual_090	0	0	0	Caller	0	true	verified_lst_bytes_cdecl_1stack
+MEMBER	manual_090	0x004E6DB8
+MEMBER	manual_090	0x004E6DC3
+MEMBER	manual_090	0x004E6E10
+MEMBER	manual_090	0x004E6F18
+MEMBER	manual_090	0x004F4620
+MEMBER	manual_090	0x00508B27
+GROUP	manual_091	1	0	0,4	Callee	8	true	verified_lst_thiscall_2stack_ret8
+MEMBER	manual_091	0x0042B4B0
+GROUP	manual_092	1	0	0,4,8	Callee	12	true	verified_lst_thiscall_3stack_ret12
+MEMBER	manual_092	0x004C7220
+GROUP	manual_093	0	0	0,4,8	Callee	12	true	verified_bytes_d3dx_stdcall_3args
+MEMBER	manual_093	0x004BC2C6
+MEMBER	manual_093	0x004BC30E
+GROUP	manual_094	0	0	0	Callee	4	true	verified_lst_stdcall_1stack_ret4
+MEMBER	manual_094	0x004B77E0
+GROUP	manual_095	1	0	-	Caller	0	true	verified_lst_thiscall_no_stack
+MEMBER	manual_095	0x00481BC0

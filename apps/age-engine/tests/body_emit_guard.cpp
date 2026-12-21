@@ -5683,6 +5683,517 @@ void guard_s2c_driver_support() {
     }
 }
 
+// 32e) P1b: IAT `FF 25 <disp32>` tail-jump lowering and fail-closed gates.
+void guard_iat_jump_lowering() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const auto has = [](const EmitResult& result, const std::string& text) {
+        return result.definition.find(text) != std::string::npos;
+    };
+    const auto append32 = [](std::vector<u8>& code, u32 value) {
+        for (int shift = 0; shift < 32; shift += 8) {
+            code.push_back(
+                static_cast<u8>((value >> shift) & 0xFFu));
+        }
+    };
+    const auto jmp_iat = [&](std::vector<u8>& code, u32 slot) {
+        code.push_back(0xFF);
+        code.push_back(0x25);
+        append32(code, slot);
+    };
+    const auto jmp_iat_bytes = [&](u32 slot) {
+        std::vector<u8> code;
+        jmp_iat(code, slot);
+        return code;
+    };
+    const auto fail_detail = [](const EmitResult& result, guest_ea ea,
+                                const char* token) {
+        const ManualSpot* spot =
+            find_spot(result, ea, Reason::IndirectJump);
+        return spot != nullptr &&
+               spot->detail.find(token) != std::string::npos;
+    };
+
+    // 1) Zero-slot pure thunk, including an unused entry register parameter.
+    {
+        constexpr u32 slot = 0x00500010u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnZero",
+                                          ImportContractState::Usable, 0));
+        EmitTargetIndex target = t.target();
+        const BodyAbiResolution abi = make_abi();
+        const EmitResult r = emit_bytes(jmp_iat_bytes(slot), frameless, abi,
+                                        nullptr, false, true, {}, {}, &target);
+        require_no_manual(r, "iat jmp zero-slot thunk");
+        check(has(r, "return rt::call_indirect<std::uint32_t()>("
+                     "rt::rd32(0x00500010u));"),
+              "iat jmp zero-slot thunk: zero-arg call shape");
+        check(r.decoded_insns == 1 && r.lowered_insns == 1,
+              "iat jmp zero-slot thunk: decoded/lowered counts");
+        remember("iat jmp zero-slot thunk", r.definition);
+    }
+    {
+        constexpr u32 slot = 0x00500014u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnEcxUnused",
+                                          ImportContractState::Usable, 0));
+        EmitTargetIndex target = t.target();
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        const EmitResult r = emit_bytes(jmp_iat_bytes(slot), frameless, abi,
+                                        nullptr, false, true, {}, {}, &target);
+        require_no_manual(r, "iat jmp unused ecx param");
+        check(has(r, "return rt::call_indirect<std::uint32_t()>("
+                     "rt::rd32(0x00500014u));"),
+              "iat jmp unused ecx param: register param ignored");
+        check(!has(r, "/*ecx*/"),
+              "iat jmp unused ecx param: ecx not in call type");
+        check(definition_signature_line(r.definition).find(
+                  "std::uint32_t ecx") != std::string::npos,
+              "iat jmp unused ecx param: signature keeps ecx");
+        remember("iat jmp unused ecx param", r.definition);
+    }
+
+    // 2) add esp,4; jmp [IAT] tail-jmp (sub_5C3510 shape): the stack-pointer
+    // adjustment discards the return address, so direct call_indirect
+    // lowering must fail closed.
+    {
+        constexpr u32 slot = 0x00500018u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnSwitch",
+                                          ImportContractState::Usable, 0));
+        EmitTargetIndex target = t.target();
+        BodyAbiResolution abi = make_abi();
+        abi.manual = true;
+        std::vector<u8> code = {0x83, 0xC4, 0x04};
+        jmp_iat(code, slot);
+        const EmitResult r = emit_bytes(code, frameless, abi, nullptr, false,
+                                        true, {}, {}, &target);
+        check(!has(r, "rt::call_indirect<"),
+              "iat jmp add-esp tail: no live call");
+        check(has_spot_at(r, kEntry + 3, Reason::IndirectJump),
+              "iat jmp add-esp tail: manual indirect_jump");
+        check(fail_detail(r, kEntry + 3, "stack pointer adjusted"),
+              "iat jmp add-esp tail: detail names stack adjustment");
+        remember("iat jmp add-esp tail", r.definition);
+    }
+    // Verified standard EBP epilogue restore before the IAT tail-jump is safe.
+    {
+        constexpr u32 slot = 0x00500060u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnEpilogue",
+                                          ImportContractState::Usable, 0));
+        EmitTargetIndex target = t.target();
+        const BodyAbiFacts std_facts =
+            make_facts(BodyFrameKind::StandardEbp);
+        const BodyAbiResolution abi = make_abi();
+        std::vector<u8> code = {0x55, 0x89, 0xE5, 0xC9};
+        jmp_iat(code, slot);
+        const EmitResult r = emit_bytes(code, std_facts, abi, nullptr, false,
+                                        true, {}, {}, &target);
+        require_no_manual(r, "iat jmp standard epilogue");
+        check(has(r, "return rt::call_indirect<std::uint32_t()>("
+                     "rt::rd32(0x00500060u));"),
+              "iat jmp standard epilogue: call shape");
+        remember("iat jmp standard epilogue", r.definition);
+    }
+
+    // 3) Pending stack argument tail-jmp (compute_push_usage must keep p0/p1).
+    {
+        constexpr u32 slot = 0x0050001Cu;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnOne",
+                                          ImportContractState::Usable, 1));
+        EmitTargetIndex target = t.target();
+        const BodyAbiResolution abi = make_abi();
+        std::vector<u8> code = {0x6A, 0x01};
+        jmp_iat(code, slot);
+        const EmitResult r = emit_bytes(code, frameless, abi, nullptr, false,
+                                        true, {}, {}, &target);
+        require_no_manual(r, "iat jmp pending arg");
+        check(has(r, "std::uint32_t p0 = 0x00000001u;"),
+              "iat jmp pending arg: push snapshot materialized");
+        check(has(r, "return "
+                     "rt::call_indirect<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(rt::rd32(0x0050001cu), p0);"),
+              "iat jmp pending arg: forwards p0 as arg0");
+        remember("iat jmp pending arg", r.definition);
+    }
+    {
+        constexpr u32 slot = 0x00500020u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnTwo",
+                                          ImportContractState::Usable, 2));
+        EmitTargetIndex target = t.target();
+        const BodyAbiResolution abi = make_abi();
+        std::vector<u8> code = {0x6A, 0x01, 0x6A, 0x02};
+        jmp_iat(code, slot);
+        const EmitResult r = emit_bytes(code, frameless, abi, nullptr, false,
+                                        true, {}, {}, &target);
+        require_no_manual(r, "iat jmp two pending args");
+        check(has(r, "return "
+                     "rt::call_indirect<std::uint32_t(std::uint32_t "
+                     "/*arg0*/, std::uint32_t /*arg1*/)>("
+                     "rt::rd32(0x00500020u), p1, p0);"),
+              "iat jmp two pending args: top push is arg0");
+        remember("iat jmp two pending args", r.definition);
+    }
+
+    // 4) Entry thunk forwarding declared contiguous stack params.
+    {
+        constexpr u32 slot = 0x00500024u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnEntryTwo",
+                                          ImportContractState::Usable, 2));
+        EmitTargetIndex target = t.target();
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        abi.stack_offsets = {0, 4};
+        const EmitResult r = emit_bytes(jmp_iat_bytes(slot), frameless, abi,
+                                        nullptr, false, true, {}, {}, &target);
+        require_no_manual(r, "iat jmp entry stack offsets");
+        check(has(r, "return "
+                     "rt::call_indirect<std::uint32_t(std::uint32_t "
+                     "/*arg0*/, std::uint32_t /*arg1*/)>("
+                     "rt::rd32(0x00500024u), arg0, arg1);"),
+              "iat jmp entry stack offsets: forwards arg0,arg1");
+        check(!has(r, "/*ecx*/"),
+              "iat jmp entry stack offsets: unused ecx ignored");
+        remember("iat jmp entry stack offsets", r.definition);
+    }
+    {
+        constexpr u32 slot = 0x00500028u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnEntryParams",
+                                          ImportContractState::Usable, 2));
+        EmitTargetIndex target = t.target();
+        BodyAbiResolution abi = make_abi();
+        abi.stack_offsets = {0, 4};
+        for (u32 off = 0; off < 8; off += 4) {
+            BodyStackArg arg;
+            arg.stack_off = off;
+            arg.width_bits = 32;
+            abi.stack_params.push_back(arg);
+        }
+        const EmitResult r = emit_bytes(jmp_iat_bytes(slot), frameless, abi,
+                                        nullptr, false, true, {}, {}, &target);
+        require_no_manual(r, "iat jmp entry stack params");
+        check(has(r, "rt::rd32(0x00500028u), arg0, arg1);"),
+              "iat jmp entry stack params: forwards arg0,arg1");
+        remember("iat jmp entry stack params", r.definition);
+    }
+
+    // 5) Fail-closed negatives: every refusal stays Reason::IndirectJump.
+    // 5a) Pending count mismatch.
+    {
+        constexpr u32 slot = 0x00500030u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnOneSlot",
+                                          ImportContractState::Usable, 1));
+        EmitTargetIndex target = t.target();
+        const BodyAbiResolution abi = make_abi();
+        std::vector<u8> code = {0x6A, 0x01, 0x6A, 0x02};
+        jmp_iat(code, slot);
+        const EmitResult r = emit_bytes(code, frameless, abi, nullptr, false,
+                                        true, {}, {}, &target);
+        check(!has(r, "rt::call_indirect<"),
+              "iat jmp pending mismatch: no live call");
+        check(has_spot_at(r, kEntry + 4, Reason::IndirectJump),
+              "iat jmp pending mismatch: manual indirect_jump");
+        check(fail_detail(r, kEntry + 4, "pending stack args 2 != "
+                                       "contract stack slots 1"),
+              "iat jmp pending mismatch: detail names mismatch");
+        remember("iat jmp pending mismatch", r.definition);
+    }
+    // 5b) Entry stack offsets are not contiguous 0,4.
+    {
+        constexpr u32 slot = 0x00500034u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnSparse",
+                                          ImportContractState::Usable, 2));
+        EmitTargetIndex target = t.target();
+        BodyAbiResolution abi = make_abi();
+        abi.stack_offsets = {0, 8};
+        const EmitResult r = emit_bytes(jmp_iat_bytes(slot), frameless, abi,
+                                        nullptr, false, true, {}, {}, &target);
+        check(!has(r, "rt::call_indirect<"),
+              "iat jmp entry sparse stack: no live call");
+        check(has_spot_at(r, kEntry, Reason::IndirectJump),
+              "iat jmp entry sparse stack: manual indirect_jump");
+        check(fail_detail(r, kEntry, "not contiguous"),
+              "iat jmp entry sparse stack: detail names layout");
+        remember("iat jmp entry sparse stack", r.definition);
+    }
+    // 5c) 16-bit push width.
+    {
+        constexpr u32 slot = 0x00500038u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnWide",
+                                          ImportContractState::Usable, 1));
+        EmitTargetIndex target = t.target();
+        const BodyAbiResolution abi = make_abi();
+        std::vector<u8> code = {0x66, 0x6A, 0x01};
+        jmp_iat(code, slot);
+        const EmitResult r = emit_bytes(code, frameless, abi, nullptr, false,
+                                        true, {}, {}, &target);
+        check(!has(r, "rt::call_indirect<"),
+              "iat jmp 16-bit push: no live call");
+        check(has_spot_at(r, kEntry + 3, Reason::IndirectJump),
+              "iat jmp 16-bit push: manual indirect_jump");
+        check(fail_detail(r, kEntry + 3, "width 16 != 32"),
+              "iat jmp 16-bit push: detail names width");
+        remember("iat jmp 16-bit push", r.definition);
+    }
+    // 5d) Non-Usable / missing / >16-slot contract.
+    {
+        constexpr u32 slot = 0x0050003Cu;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnVar",
+                                          ImportContractState::VarArgs, 0));
+        EmitTargetIndex target = t.target();
+        const BodyAbiResolution abi = make_abi();
+        const EmitResult r = emit_bytes(jmp_iat_bytes(slot), frameless, abi,
+                                        nullptr, false, true, {}, {}, &target);
+        check(!has(r, "rt::call_indirect<"),
+              "iat jmp non-usable contract: no live call");
+        check(has_spot_at(r, kEntry, Reason::IndirectJump),
+              "iat jmp non-usable contract: manual indirect_jump");
+        check(fail_detail(r, kEntry, "contract=varargs"),
+              "iat jmp non-usable contract: detail names contract state");
+        remember("iat jmp non-usable contract", r.definition);
+    }
+    {
+        constexpr u32 slot = 0x00500040u;
+        GuardTargets t;
+        EmitTargetIndex target = t.target();
+        const BodyAbiResolution abi = make_abi();
+        const EmitResult r = emit_bytes(jmp_iat_bytes(slot), frameless, abi,
+                                        nullptr, false, true, {}, {}, &target);
+        check(has_spot_at(r, kEntry, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry, "import contract not provided") &&
+                  !has(r, "rt::call_indirect<"),
+              "iat jmp missing contract: fail closed");
+        remember("iat jmp missing contract", r.definition);
+    }
+    {
+        constexpr u32 slot = 0x00500044u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnMany",
+                                          ImportContractState::Usable, 17));
+        EmitTargetIndex target = t.target();
+        const BodyAbiResolution abi = make_abi();
+        const EmitResult r = emit_bytes(jmp_iat_bytes(slot), frameless, abi,
+                                        nullptr, false, true, {}, {}, &target);
+        check(has_spot_at(r, kEntry, Reason::IndirectJump) &&
+                  fail_detail(r, kEntry, "stack slots > 16") &&
+                  !has(r, "rt::call_indirect<"),
+              "iat jmp >16 contract slots: fail closed");
+        remember("iat jmp >16 contract slots", r.definition);
+    }
+    // 5e) contracts='-' compatibility: target_index == nullptr.
+    {
+        const BodyAbiResolution abi = make_abi();
+        const EmitResult r = emit_bytes(jmp_iat_bytes(0x00500048u), frameless,
+                                        abi);
+        check(has_spot_at(r, kEntry, Reason::IndirectJump),
+              "iat jmp target_index null: manual indirect_jump");
+        check(fail_detail(r, kEntry, "import contracts not provided"),
+              "iat jmp target_index null: detail names missing contracts");
+        check(!has(r, "rt::call_indirect<"),
+              "iat jmp target_index null: no live call");
+        remember("iat jmp target_index null", r.definition);
+    }
+    // 5f) Non-IAT control transfers.
+    {
+        const BodyAbiResolution abi = make_abi();
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x0050004Cu, "KERNEL32.dll", "FnN",
+                                          ImportContractState::Usable, 0));
+        EmitTargetIndex target = t.target();
+        const EmitResult reg = emit_bytes(bytes_of({0xFF, 0xE0}), frameless,
+                                          abi, nullptr, false, true, {}, {},
+                                          &target);
+        check(has_spot_at(reg, kEntry, Reason::IndirectJump) &&
+                  !has(reg, "rt::call_indirect<"),
+              "iat jmp non-IAT reg: fail closed");
+        const EmitResult mem = emit_bytes(bytes_of({0xFF, 0x60, 0x04}), frameless,
+                                          abi, nullptr, false, true, {}, {},
+                                          &target);
+        check(has_spot_at(mem, kEntry, Reason::IndirectJump) &&
+                  !has(mem, "rt::call_indirect<"),
+              "iat jmp non-IAT base+disp: fail closed");
+        const EmitResult indexed = emit_bytes(
+            bytes_of({0xFF, 0x24, 0x85, 0x4C, 0x00, 0x50, 0x00}), frameless,
+            abi, nullptr, false, true, {}, {}, &target);
+        check(has_spot_at(indexed, kEntry, Reason::IndirectJump) &&
+                  !has(indexed, "rt::call_indirect<"),
+              "iat jmp non-IAT index: fail closed");
+        remember("iat jmp non-IAT reg", reg.definition);
+        remember("iat jmp non-IAT base", mem.definition);
+        remember("iat jmp non-IAT index", indexed.definition);
+    }
+    // 5g) Absolute write overlapping the IAT slot.
+    {
+        constexpr u32 slot = 0x00500260u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnIatW",
+                                          ImportContractState::Usable, 0));
+        EmitTargetIndex target = t.target();
+        const BodyAbiResolution abi = make_abi();
+        std::vector<u8> code = {0xC7, 0x05};
+        append32(code, slot);
+        append32(code, 0);
+        jmp_iat(code, slot);
+        const EmitResult r = emit_bytes(code, frameless, abi, nullptr, false,
+                                        true, {}, {}, &target);
+        check(!has(r, "rt::call_indirect<"),
+              "iat jmp slot written: no live call");
+        check(has_spot_at(r, kEntry + 10, Reason::IndirectJump),
+              "iat jmp slot written: manual indirect_jump");
+        check(fail_detail(r, kEntry + 10,
+                          "absolute slot written in function"),
+              "iat jmp slot written: detail names slot write");
+        remember("iat jmp slot written", r.definition);
+    }
+    // 5h) Prefix overrides on the FF 25 form.
+    {
+        constexpr u32 slot = 0x00500050u;
+        GuardTargets t;
+        t.imports.push_back(make_contract(slot, "KERNEL32.dll", "FnPref",
+                                          ImportContractState::Usable, 0));
+        EmitTargetIndex target = t.target();
+        const BodyAbiResolution abi = make_abi();
+        std::vector<u8> code = {0x3E};
+        jmp_iat(code, slot);
+        const EmitResult r = emit_bytes(code, frameless, abi, nullptr, false,
+                                        true, {}, {}, &target);
+        check(!has(r, "rt::call_indirect<"),
+              "iat jmp prefixed: no live call");
+        check(has_spot_at(r, kEntry, Reason::IndirectJump),
+              "iat jmp prefixed: manual indirect_jump");
+        check(fail_detail(r, kEntry, "indirect jump not lowered"),
+              "iat jmp prefixed: original fail-closed detail");
+        remember("iat jmp prefixed", r.definition);
+    }
+}
+
+// 32b) P1c (S1): EhEbp consecutive-epilogue dummy `pop ecx`.
+// A `pop ecx` immediately after the SEH restore `mov fs:[0], ecx` and inside
+// an already-recognized Ret-terminated epilogue tail is structural. Every
+// other shape stays an explicit PopWithoutPush manual spot.
+void guard_eh_epilogue_pop_ecx() {
+    const BodyAbiFacts eh = make_facts(BodyFrameKind::EhEbp);
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    const auto append_fs0_write_ecx = [](std::vector<u8>& code) {
+        code.push_back(0x64);
+        code.push_back(0x89);
+        code.push_back(0x0D);
+        for (int k = 0; k < 4; ++k) code.push_back(0x00);
+    };
+    std::vector<u8> prologue = bytes_of({
+        0x55,                    // push ebp
+        0x89, 0xE5,              // mov ebp, esp
+        0x6A, 0xFF,              // push -1
+        0x68, 0x78, 0x56, 0x34, 0x12,  // push handler
+        0x64, 0x8B, 0x05, 0x00, 0x00, 0x00, 0x00,  // mov eax, fs:[0]
+        0x50,                    // push eax
+        0x53,                    // push ebx
+        0x56,                    // push esi
+        0x57,                    // push edi
+        0x83, 0xEC, 0x10,        // sub esp, 0x10
+        0x8D, 0x4D, 0xF4,        // lea ecx, [ebp-0x0C]
+    });
+    append_fs0_write_ecx(prologue);  // mov fs:[0], ecx (SEH slot)
+    const std::vector<u8> restore = bytes_of({
+        0x8B, 0x4D, 0xF4,        // mov ecx, [ebp-0x0C]
+    });
+    const std::vector<u8> tail = bytes_of({
+        0x59,                    // pop ecx (dummy)
+        0x5F,                    // pop edi
+        0x5E,                    // pop esi
+        0x5B,                    // pop ebx
+        0x8B, 0xE5,              // mov esp, ebp
+        0x5D,                    // pop ebp
+        0xC3,                    // ret
+    });
+    const auto join = [](std::initializer_list<std::vector<u8>> parts) {
+        std::vector<u8> out;
+        for (const std::vector<u8>& part : parts) {
+            out.insert(out.end(), part.begin(), part.end());
+        }
+        return out;
+    };
+    constexpr guest_ea kPopEcxEa = kEntry + 44;
+
+    // Positive: EhEbp prologue + fs:[0] restore + dummy pop ecx + Ret tail.
+    {
+        std::vector<u8> code = join({prologue, restore});
+        append_fs0_write_ecx(code);
+        code.insert(code.end(), tail.begin(), tail.end());
+        const EmitResult r = emit_bytes(code, eh, abi);
+        require_no_manual(r, "eh dummy pop ecx");
+        check(!has_spot_at(r, kPopEcxEa, Reason::PopWithoutPush),
+              "eh dummy pop ecx: structural skip, no PopWithoutPush");
+        check(r.definition.find("ecx = 0x00000000u") == std::string::npos,
+              "eh dummy pop ecx: no zero placeholder assignment");
+        remember("eh dummy pop ecx", r.definition);
+    }
+
+    // Negative 1: same bytes classified as a standard EBP frame.
+    {
+        std::vector<u8> code = join({prologue, restore});
+        append_fs0_write_ecx(code);
+        code.insert(code.end(), tail.begin(), tail.end());
+        const EmitResult r = emit_bytes(code, standard, abi);
+        check(has_spot_at(r, kPopEcxEa, Reason::PopWithoutPush),
+              "eh dummy pop ecx: standard frame stays PopWithoutPush");
+    }
+
+    // Negative 2: pop ecx is read by mov eax, ecx before ret.
+    {
+        std::vector<u8> code = join({prologue, restore});
+        append_fs0_write_ecx(code);
+        const std::vector<u8> read_tail = bytes_of({
+            0x59,                    // pop ecx
+            0x89, 0xC8,              // mov eax, ecx
+            0xC3,                    // ret
+        });
+        code.insert(code.end(), read_tail.begin(), read_tail.end());
+        const EmitResult r = emit_bytes(code, eh, abi);
+        check(has_spot_at(r, kPopEcxEa, Reason::PopWithoutPush),
+              "eh dummy pop ecx: ECX read before ret stays PopWithoutPush");
+    }
+
+    // Negative 3: instruction before pop ecx is not mov fs:[0], ecx.
+    {
+        std::vector<u8> code = join({prologue, restore});
+        code.insert(code.end(), {0x64, 0x89, 0x15, 0x00, 0x00, 0x00, 0x00});
+        code.insert(code.end(), tail.begin(), tail.end());
+        const EmitResult r = emit_bytes(code, eh, abi);
+        check(has_spot_at(r, kPopEcxEa, Reason::PopWithoutPush),
+              "eh dummy pop ecx: fs:[0] restore of edx stays PopWithoutPush");
+    }
+
+    // Negative 4: the epilogue tail ends in a tail jmp, not ret.
+    {
+        std::vector<u8> code = join({prologue, restore});
+        append_fs0_write_ecx(code);
+        std::vector<u8> jmp_tail = bytes_of({
+            0x59,                    // pop ecx
+            0x5F,                    // pop edi
+            0x5E,                    // pop esi
+            0x5B,                    // pop ebx
+            0x8B, 0xE5,              // mov esp, ebp
+            0x5D,                    // pop ebp
+            0xFF, 0xE0,              // jmp eax (tail jmp)
+        });
+        code.insert(code.end(), jmp_tail.begin(), jmp_tail.end());
+        const EmitResult r = emit_bytes(code, eh, abi);
+        check(has_spot_at(r, kPopEcxEa, Reason::PopWithoutPush),
+              "eh dummy pop ecx: tail jmp stays PopWithoutPush");
+    }
+}
+
 // 33) Determinism.
 void guard_determinism() {
     const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
@@ -5753,6 +6264,8 @@ int main() {
     guard_s2c_r2_target_edges();
     guard_s2c_r2_driver_support();
     guard_s2c_driver_support();
+    guard_iat_jump_lowering();
+    guard_eh_epilogue_pop_ecx();
     guard_determinism();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {

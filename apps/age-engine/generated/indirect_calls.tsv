@@ -217,7 +217,7 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x004071D0	sub_4071D0	0x00407204	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004071D0	sub_4071D0	0x004072AA	call(r32)	reg	1	1	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004072F0	sub_4072F0	0x0040736E	call(r32)	reg	1	1	0	0	0	0	3	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push esi @0x00407306; save-like pending push edi @0x00407307
-0x00407540	sub_407540	0x0040759B	call(m_abs32)	abs	0	0	0	0	0	0	5	manual_unsupported	indirect_target_args_mismatch	src=target; target=import ole32.dll!CoCreateInstance; abi=import_contract; extra_ignored=edi | target_abs=0x0051D50C; target stack slots=5 pending=7
+0x00407540	sub_407540	0x0040759B	call(m_abs32)	abs	0	0	0	0	0	0	5	auto_inferred	-	src=target; target=import ole32.dll!CoCreateInstance; abi=import_contract; extra_ignored=edi | target_abs=0x0051D50C
 0x00407540	sub_407540	0x00407625	call(r32)	reg	1	1	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00407540	sub_407540	0x00407646	call(r32)	reg	1	1	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00407540	sub_407540	0x00407677	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
@@ -386,7 +386,7 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x00415640	sub_415640	0x00415953	call(m_abs32)	abs	0	0	0	0	0	0	0	auto_inferred	-	src=target; target=import WINMM.dll!timeGetTime; abi=import_contract; extra_ignored=ecx,eax | target_abs=0x0051D450
 0x00415640	sub_415640	0x00415A6C	call(m_abs32)	abs	0	0	0	0	0	0	1	auto_inferred	-	src=target; target=import KERNEL32.dll!LoadLibraryA; abi=import_contract; extra_ignored=ecx,eax | target_abs=0x0051D194
 0x00415640	sub_415640	0x00415A82	call(m_abs32)	abs	0	0	0	0	0	0	2	auto_inferred	-	src=target; target=import KERNEL32.dll!GetProcAddress; abi=import_contract | target_abs=0x0051D2C8
-0x00418340	sub_418340	0x004183CA	call(r32)	reg	1	0	0	0	0	0	1	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | pending lost after join
+0x00418340	sub_418340	0x004183CA	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00418470	sub_418470	0x0041849D	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00418470	sub_418470	0x004184D0	call(r32)	reg	1	0	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00418940	sub_418940	0x00418951	call(r32)	reg	0	0	0	0	0	0	1	manual_ambiguous	indirect_target_ambiguous	src=infer; target=unresolved; abi=infer | target register eax inherited (no same-block write); call at block head/join; ecx inherited from entry (never written)
@@ -687,7 +687,7 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x0043B070	sub_43B070	0x0043B0C6	call(r32)	reg	1	1	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0043B260	sub_43B260	0x0043B307	call(r32)	reg	1	1	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0043B460	sub_43B460	0x0043B47B	call(r32)	reg	1	1	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
-0x0043B4C0	sub_43B4C0	0x0043B4DD	call(r32)	reg	1	1	0	0	0	0	4	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push ebx @0x0043B4C8; save-like pending push esi @0x0043B4CC
+0x0043B4C0	sub_43B4C0	0x0043B4DD	call(r32)	reg	1	1	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0043B520	sub_43B520	0x0043B560	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0043B5A0	sub_43B5A0	0x0043B5C4	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0043BF20	sub_43BF20	0x0043C089	call(m_abs32)	abs	0	0	0	0	0	0	2	auto_inferred	-	src=target; target=import KERNEL32.dll!LocalAlloc; abi=import_contract; extra_ignored=ecx,edx,eax | target_abs=0x0051D138
@@ -702,8 +702,8 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x0043C380	sub_43C380	0x0043C450	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0043C380	sub_43C380	0x0043C463	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0043C470	sub_43C470	0x0043C48A	call(r32)	reg	1	0	0	0	0	0	5	auto_inferred	-	src=infer; target=unresolved; abi=infer
-0x0043C8D0	sub_43C8D0	0x0043C93F	call(r32)	reg	1	0	0	0	0	0	2	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push edi @0x0043C8EA
-0x0043C8D0	sub_43C8D0	0x0043C967	call(r32)	reg	0	0	0	0	0	0	1	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | pending lost after join
+0x0043C8D0	sub_43C8D0	0x0043C93F	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
+0x0043C8D0	sub_43C8D0	0x0043C967	call(r32)	reg	0	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0043C8D0	sub_43C8D0	0x0043C9FF	call(r32)	reg	1	1	0	0	0	0	4	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0043C8D0	sub_43C8D0	0x0043CA70	call(r32)	reg	1	1	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0043C8D0	sub_43C8D0	0x0043CAAB	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
@@ -722,7 +722,7 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x0043E260	sub_43E260	0x0043E473	call(r32)	reg	1	1	0	0	0	0	6	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0043E260	sub_43E260	0x0043E4B4	call(r32)	reg	1	1	0	0	0	0	6	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0043E550	sub_43E550	0x0043E5B7	call(r32)	reg	1	0	0	0	0	0	5	auto_inferred	-	src=infer; target=unresolved; abi=infer
-0x0043E620	sub_43E620	0x0043E63C	call(r32)	reg	1	0	0	0	0	0	3	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push esi @0x0043E627
+0x0043E620	sub_43E620	0x0043E63C	call(r32)	reg	1	0	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00440A20	sub_440A20	0x00440A9F	call(r32)	reg	1	1	0	0	0	0	4	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00440A20	sub_440A20	0x00440AF5	call(r32)	reg	1	1	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00440DD0	sub_440DD0	0x00440E61	call(r32)	reg	1	0	0	0	0	0	1	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | pending lost after join
@@ -1097,9 +1097,9 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x004785E0	sub_4785E0	0x004BEFD5	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004785E0	sub_4785E0	0x004BEFEC	call(r32)	reg	1	0	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004785E0	sub_4785E0	0x004BEFFE	call(r32)	reg	0	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
-0x004792C0	sub_4792C0	0x004792E1	call(r32)	reg	1	0	0	0	0	0	1	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | pending lost after join
-0x004792C0	sub_4792C0	0x00479313	call(r32)	reg	0	1	0	0	0	0	1	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | pending lost after join
-0x004792C0	sub_4792C0	0x00479337	call(r32)	reg	0	1	0	0	0	0	1	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | pending lost after join
+0x004792C0	sub_4792C0	0x004792E1	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
+0x004792C0	sub_4792C0	0x00479313	call(r32)	reg	0	1	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
+0x004792C0	sub_4792C0	0x00479337	call(r32)	reg	0	1	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00479600	sub_479600	0x00479686	call(r32)	reg	1	1	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00479600	sub_479600	0x004796B0	call(r32)	reg	1	1	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00479600	sub_479600	0x004796EF	call(r32)	reg	0	0	0	0	0	0	5	auto_inferred	-	src=target; target=import KERNEL32.dll!ReadFile; abi=import_contract; extra_ignored=ecx | target_slot=0x0051D130
@@ -1121,7 +1121,7 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x00479600	sub_479600	0x00479943	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00479600	sub_479600	0x00479956	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004799A0	sub_4799A0	0x004799C2	call(r32)	reg	1	0	0	0	0	0	2	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | pending lost after join
-0x00479A50	sub_479A50	0x00479A62	call(r32)	reg	1	0	0	0	0	0	2	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push esi @0x00479A50
+0x00479A50	sub_479A50	0x00479A62	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00479E40	sub_479E40	0x00479EBD	call(m_abs32)	abs	0	0	0	0	0	0	2	auto_inferred	-	src=target; target=import KERNEL32.dll!GlobalAlloc; abi=import_contract; extra_ignored=eax | target_abs=0x0051D114
 0x00479E40	sub_479E40	0x00479ED1	call(m_abs32)	abs	0	0	0	0	0	0	5	auto_inferred	-	src=target; target=import KERNEL32.dll!ReadFile; abi=import_contract; extra_ignored=edx,eax,esi | target_abs=0x0051D130
 0x00479E40	sub_479E40	0x00479EFA	call(m_abs32)	abs	0	0	0	0	0	0	1	auto_inferred	-	src=target; target=import KERNEL32.dll!GlobalFree; abi=import_contract | target_abs=0x0051D10C
@@ -1825,8 +1825,8 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x00489F80	sub_489F80	0x00489FD1	call(r32)	reg	1	0	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0048AA60	sub_48AA60	0x0048AAA4	call(r32)	reg	1	1	0	0	0	0	2	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push edi @0x0048AA8B
 0x0048AA60	sub_48AA60	0x0048AAFF	call(r32)	reg	1	1	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
-0x0048ABD0	sub_48ABD0	0x0048ABF9	call(r32)	reg	1	0	0	0	0	0	4	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push esi @0x0048ABD0
-0x0048ABD0	sub_48ABD0	0x0048AC0B	call(r32)	reg	1	1	0	0	0	0	2	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push edi @0x0048AC01
+0x0048ABD0	sub_48ABD0	0x0048ABF9	call(r32)	reg	1	0	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
+0x0048ABD0	sub_48ABD0	0x0048AC0B	call(r32)	reg	1	1	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0048AC40	sub_48AC40	0x0048AC5A	call(r32)	reg	0	0	0	0	0	0	3	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | ecx inherited from entry (never written); save-like pending push ebx @0x0048AC50; save-like pending push esi @0x0048AC51; save-like pending push edi @0x0048AC59
 0x0048AC40	sub_48AC40	0x0048AD22	call(r32)	reg	1	0	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0048ADD0	sub_48ADD0	0x0048AE48	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
@@ -2009,7 +2009,7 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x00497EE0	sub_497EE0	0x00497F47	call(r32)	reg	1	0	0	0	0	0	9	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push esi @0x00497F20; save-like pending push edi @0x00497F23
 0x00497F50	sub_497F50	0x00497F78	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00497F90	sub_497F90	0x00497FD1	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
-0x00497FE0	sub_497FE0	0x00498034	call(m_abs32)	abs	0	0	0	0	0	0	5	manual_unsupported	indirect_target_args_mismatch	src=target; target=import ole32.dll!CoCreateInstance; abi=import_contract | target_abs=0x0051D50C; target stack slots=5 pending=8
+0x00497FE0	sub_497FE0	0x00498034	call(m_abs32)	abs	0	0	0	0	0	0	5	auto_inferred	-	src=target; target=import ole32.dll!CoCreateInstance; abi=import_contract | target_abs=0x0051D50C
 0x00497FE0	sub_497FE0	0x004980BD	call(r32)	reg	1	1	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00497FE0	sub_497FE0	0x004980DE	call(r32)	reg	1	1	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00497FE0	sub_497FE0	0x0049810F	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
@@ -2030,7 +2030,7 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x00497FE0	sub_497FE0	0x004982F4	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00498310	sub_498310	0x00498323	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00498310	sub_498310	0x0049833F	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
-0x004983E0	sub_4983E0	0x00498468	call(r32)	reg	1	1	0	0	0	0	4	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push edi @0x004983F8
+0x004983E0	sub_4983E0	0x00498468	call(r32)	reg	1	1	0	0	0	0	6	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push ebx @0x004983F3; save-like pending push esi @0x004983F7; save-like pending push edi @0x004983F8
 0x004983E0	sub_4983E0	0x00498489	call(r32)	reg	1	1	0	0	0	0	5	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004983E0	sub_4983E0	0x004985FE	call(r32)	reg	1	0	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x00498720	sub_498720	0x0049881F	call(r32)	reg	1	0	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
@@ -2117,7 +2117,7 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x0049E390	sub_49E390	0x0049E6CC	call(r32)	reg	0	0	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0049E390	sub_49E390	0x0049E6DC	call(r32)	reg	1	1	0	0	0	0	4	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0049E390	sub_49E390	0x0049E6EC	call(r32)	reg	1	0	0	0	0	0	4	auto_inferred	-	src=infer; target=unresolved; abi=infer
-0x0049E700	sub_49E700	0x0049E76F	call(r32)	reg	1	0	0	0	0	0	6	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push ebx @0x0049E710; save-like pending push esi @0x0049E714; save-like pending push edi @0x0049E715
+0x0049E700	sub_49E700	0x0049E76F	call(r32)	reg	1	0	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0049E700	sub_49E700	0x0049E786	call(r32)	reg	0	0	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0049E700	sub_49E700	0x0049E7B8	call(r32)	reg	0	1	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0049E700	sub_49E700	0x0049E7C7	call(r32)	reg	1	0	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
@@ -2172,10 +2172,10 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x0049FCD0	sub_49FCD0	0x004A0034	call(r32)	reg	1	0	0	0	0	0	5	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0049FCD0	sub_49FCD0	0x004A00A4	call(r32)	reg	1	0	0	0	0	0	5	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x0049FCD0	sub_49FCD0	0x004A00F0	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
-0x004A0430	sub_4A0430	0x004A0466	call(r32)	reg	0	1	0	0	0	0	3	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push ebx @0x004A0443; save-like pending push esi @0x004A0447; save-like pending push edi @0x004A0458
+0x004A0430	sub_4A0430	0x004A0466	call(r32)	reg	0	1	0	0	0	0	0	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A0430	sub_4A0430	0x004A0471	call(r32)	reg	1	0	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A0430	sub_4A0430	0x004A04AF	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
-0x004A0430	sub_4A0430	0x004A04D1	call(r32)	reg	0	0	0	0	0	0	3	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push ebx @0x004A0443; save-like pending push esi @0x004A0447; save-like pending push edi @0x004A0458
+0x004A0430	sub_4A0430	0x004A04D1	call(r32)	reg	0	0	0	0	0	0	0	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A0430	sub_4A0430	0x004A04DF	call(r32)	reg	1	1	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A0430	sub_4A0430	0x004A051C	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A0430	sub_4A0430	0x004A0548	call(r32)	reg	1	1	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
@@ -2200,9 +2200,9 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x004A19F0	sub_4A19F0	0x004A1A12	call(m_abs32)	abs	0	0	0	0	0	0	5	auto_inferred	-	src=target; target=import KERNEL32.dll!ReadFile; abi=import_contract; extra_ignored=ecx,ebx,esi,edi | target_abs=0x0051D130
 0x004A19F0	sub_4A19F0	0x004A1A1D	call(m_abs32)	abs	0	0	0	0	0	0	1	auto_inferred	-	src=target; target=import KERNEL32.dll!GlobalFree; abi=import_contract | target_abs=0x0051D10C
 0x004A19F0	sub_4A19F0	0x004A1A48	call(m_abs32)	abs	0	0	0	0	0	0	1	auto_inferred	-	src=target; target=import KERNEL32.dll!GlobalFree; abi=import_contract; extra_ignored=ecx,edx,eax,ebx | target_abs=0x0051D10C
-0x004A1F00	sub_4A1F00	0x004A1F3E	call(r32)	reg	1	1	0	0	0	0	6	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push edi @0x004A1F0E
+0x004A1F00	sub_4A1F00	0x004A1F3E	call(r32)	reg	1	1	0	0	0	0	5	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A1F00	sub_4A1F00	0x004A203C	call(r32)	reg	0	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
-0x004A2050	sub_4A2050	0x004A2084	call(r32)	reg	1	1	0	0	0	0	6	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push edi @0x004A205E
+0x004A2050	sub_4A2050	0x004A2084	call(r32)	reg	1	1	0	0	0	0	5	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A2050	sub_4A2050	0x004A219F	call(r32)	reg	0	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A2050	sub_4A2050	0x004A2269	call(r32)	reg	0	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A2280	sub_4A2280	0x004A22BD	call(r32)	reg	1	1	0	0	0	0	7	auto_inferred	-	src=infer; target=unresolved; abi=infer
@@ -2218,7 +2218,7 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x004A2BA0	sub_4A2BA0	0x004A2BBA	call(r32)	reg	1	0	0	0	0	0	3	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push esi @0x004A2BA0; save-like pending push edi @0x004A2BA9
 0x004A2C10	sub_4A2C10	0x004A2C66	call(r32)	reg	0	1	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A2C10	sub_4A2C10	0x004A2CF0	call(r32)	reg	1	1	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
-0x004A2D50	sub_4A2D50	0x004A30DB	call(r32)	reg	1	1	0	0	0	0	2	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | pending lost after join
+0x004A2D50	sub_4A2D50	0x004A30DB	call(r32)	reg	1	1	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A2D50	sub_4A2D50	0x004A30EB	call(r32)	reg	1	0	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A2D50	sub_4A2D50	0x004A3108	call(r32)	reg	1	0	0	0	0	0	4	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A2D50	sub_4A2D50	0x004A3119	call(r32)	reg	0	1	0	0	0	0	4	auto_inferred	-	src=infer; target=unresolved; abi=infer
@@ -2236,7 +2236,7 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x004A2D50	sub_4A2D50	0x004A33D0	call(r32)	reg	1	1	0	0	0	0	5	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A2D50	sub_4A2D50	0x004A355B	call(r32)	reg	1	0	0	0	0	0	5	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A2D50	sub_4A2D50	0x004A356E	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
-0x004A3590	sub_4A3590	0x004A35CB	call(r32)	reg	1	0	0	0	0	0	9	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push edi @0x004A35AB
+0x004A3590	sub_4A3590	0x004A35CB	call(r32)	reg	1	0	0	0	0	0	8	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A3590	sub_4A3590	0x004A360C	call(r32)	reg	0	0	0	0	0	0	5	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | pending lost after join
 0x004A3590	sub_4A3590	0x004A361C	call(r32)	reg	1	1	0	0	0	0	2	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004A3590	sub_4A3590	0x004A3631	call(r32)	reg	1	1	0	0	0	0	5	auto_inferred	-	src=infer; target=unresolved; abi=infer
@@ -2467,7 +2467,7 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x004B4910	sub_4B4910	0x004B4B44	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004B4910	sub_4B4910	0x004B4B53	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004B4910	sub_4B4910	0x004B4B6E	call(r32)	reg	0	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
-0x004B4B90	sub_4B4B90	0x004B4C5F	call(r32)	reg	0	1	0	0	0	0	9	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | pending lost after join
+0x004B4B90	sub_4B4B90	0x004B4C5F	call(r32)	reg	0	1	0	0	0	0	9	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004B4B90	sub_4B4B90	0x004B4C9D	call(r32)	reg	0	1	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004B4B90	sub_4B4B90	0x004B4CB9	call(r32)	reg	1	1	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004B4B90	sub_4B4B90	0x004B4D15	call(r32)	reg	1	0	0	0	0	0	7	auto_inferred	-	src=infer; target=unresolved; abi=infer
@@ -2475,7 +2475,7 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x004B4B90	sub_4B4B90	0x004B4DAA	call(r32)	reg	0	1	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004B4B90	sub_4B4B90	0x004B4DC6	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004B4B90	sub_4B4B90	0x004B4DF0	call(r32)	reg	0	1	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
-0x004B4B90	sub_4B4B90	0x004B4E0D	call(r32)	reg	1	0	0	0	0	0	7	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | save-like pending push ebx @0x004B4BD3; save-like pending push edi @0x004B4BD4
+0x004B4B90	sub_4B4B90	0x004B4E0D	call(r32)	reg	1	0	0	0	0	0	5	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004B4B90	sub_4B4B90	0x004B4E47	call(r32)	reg	1	0	0	0	0	0	1	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004B5550	sub_4B5550	0x004B55B3	call(r32)	reg	1	0	0	0	0	0	3	manual_ambiguous	indirect_signature_ambiguous	src=infer; target=unresolved; abi=infer | pending lost after join
 0x004B5550	sub_4B5550	0x004B55C4	call(r32)	reg	1	0	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
@@ -2499,8 +2499,8 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x004B5C50	sub_4B5C50	0x004B5CA5	call(m_abs32)	abs	0	0	0	0	0	0	2	auto_inferred	-	src=target; target=import KERNEL32.dll!GetProcAddress; abi=import_contract | target_abs=0x0051D2C8
 0x004B5C50	sub_4B5C50	0x004B5CB8	call(m_abs32)	abs	0	0	0	0	0	0	0	auto_inferred	-	src=target; target=import KERNEL32.dll!GetLastError; abi=import_contract; extra_ignored=edi | target_abs=0x0051D160
 0x004B5C50	sub_4B5C50	0x004B5CC5	call(m_abs32)	abs	0	0	0	0	0	0	3	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
-0x004B5CF0	sub_4B5CF0	0x004B5D3D	call(m_abs32)	abs	0	0	0	0	0	0	3	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
-0x004B5CF0	sub_4B5CF0	0x004B5D6C	call(r32)	reg	0	0	0	0	0	0	4	manual_ambiguous	indirect_target_ambiguous	src=infer; target=unresolved; abi=infer | target register eax inherited (no same-block write); save-like pending push edi @0x004B5D2F
+0x004B5CF0	sub_4B5CF0	0x004B5D3D	call(m_abs32)	abs	0	0	0	0	0	0	2	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
+0x004B5CF0	sub_4B5CF0	0x004B5D6C	call(r32)	reg	0	0	0	0	0	0	3	manual_ambiguous	indirect_target_ambiguous	src=infer; target=unresolved; abi=infer | target register eax inherited (no same-block write)
 0x004B5CF0	sub_4B5CF0	0x004B5D84	call(m_abs32)	abs	1	0	0	0	0	0	3	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
 0x004B5CF0	sub_4B5CF0	0x004B5DDD	call(r32)	reg	1	0	0	0	0	0	3	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004B5CF0	sub_4B5CF0	0x004B5DF5	call(m_abs32)	abs	1	0	0	0	0	0	3	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
@@ -2514,9 +2514,9 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x004B5CF0	sub_4B5CF0	0x004B5FB3	call(r32)	reg	1	0	0	0	0	0	4	auto_inferred	-	src=infer; target=unresolved; abi=infer
 0x004B5CF0	sub_4B5CF0	0x004B5FE4	call(m_abs32)	abs	0	0	0	0	0	0	6	auto_inferred	-	src=target; target=import KERNEL32.dll!CreateThread; abi=import_contract | target_abs=0x0051D164
 0x004B6020	sub_4B6020	0x004B609C	call(m_abs32)	abs	0	0	0	0	0	0	1	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
-0x004B60C0	sub_4B60C0	0x004B60EB	call(m_abs32)	abs	0	0	0	0	0	0	3	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
-0x004B6130	sub_4B6130	0x004B6151	call(m_abs32)	abs	0	0	0	0	0	0	3	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
-0x004B6190	sub_4B6190	0x004B61BB	call(m_abs32)	abs	0	0	0	0	0	0	3	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
+0x004B60C0	sub_4B60C0	0x004B60EB	call(m_abs32)	abs	0	0	0	0	0	0	2	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
+0x004B6130	sub_4B6130	0x004B6151	call(m_abs32)	abs	0	0	0	0	0	0	2	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
+0x004B6190	sub_4B6190	0x004B61BB	call(m_abs32)	abs	0	0	0	0	0	0	2	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
 0x004B6210	sub_4B6210	0x004B623B	call(m_abs32)	abs	0	0	0	0	0	0	2	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
 0x004B6390	sub_4B6390	0x004B63A8	call(m_abs32)	abs	0	0	0	0	0	0	2	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
 0x004B6390	sub_4B6390	0x004B63E0	call(m_abs32)	abs	0	0	0	0	0	0	1	manual_unsupported	indirect_target_args_mismatch	src=target; target=import KERNEL32.dll!EnterCriticalSection; abi=import_contract; extra_ignored=eax,ebx | target_abs=0x0051D144; target stack slots=1 pending=2
@@ -2551,8 +2551,8 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x004B6570	sub_4B6570	0x004B6846	call(m_abs32)	abs	1	0	0	0	0	0	3	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
 0x004B6570	sub_4B6570	0x004B685F	call(m_abs32)	abs	0	0	0	0	0	0	1	auto_inferred	-	src=target; target=import KERNEL32.dll!InterlockedDecrement; abi=import_contract; extra_ignored=ecx,eax,ebx | target_abs=0x0051D17C
 0x004B6570	sub_4B6570	0x004B6869	call(m_abs32)	abs	0	0	0	0	0	0	1	manual_unsupported	indirect_target_args_mismatch	src=target; target=import KERNEL32.dll!LeaveCriticalSection; abi=import_contract | target_abs=0x0051D148; target stack slots=1 pending=0; pending lost after join
-0x004B68E0	sub_4B68E0	0x004B68F8	call(m_abs32)	abs	0	0	0	0	0	0	3	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
-0x004B6940	sub_4B6940	0x004B6958	call(m_abs32)	abs	0	0	0	0	0	0	3	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
+0x004B68E0	sub_4B68E0	0x004B68F8	call(m_abs32)	abs	0	0	0	0	0	0	2	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
+0x004B6940	sub_4B6940	0x004B6958	call(m_abs32)	abs	0	0	0	0	0	0	2	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
 0x004B69B0	sub_4B69B0	0x004B6A01	call(m_abs32)	abs	0	0	0	0	0	0	1	auto_inferred	-	src=target; target=import KERNEL32.dll!DeleteCriticalSection; abi=import_contract | target_abs=0x0051D140
 0x004B6B60	sub_4B6B60	0x004B6B6D	call(m_abs32)	abs	0	0	0	0	0	0	1	auto_inferred	-	src=target; target=import KERNEL32.dll!InterlockedDecrement; abi=import_contract; extra_ignored=eax,ebx,esi | target_abs=0x0051D17C
 0x004B6B60	sub_4B6B60	0x004B6B83	call(m_abs32)	abs	0	0	0	0	0	0	1	auto_inferred	-	src=target; target=import KERNEL32.dll!EnterCriticalSection; abi=import_contract; extra_ignored=ecx,ebx | target_abs=0x0051D144
@@ -2610,10 +2610,10 @@ func_ea	symbol	call_ea	form	target_kind	ecx	edx	eax	ebx	esi	edi	stack_args	statu
 0x004B8680	sub_4B8680	0x004B8692	call(m_abs32)	abs	0	0	0	0	0	0	1	auto_inferred	-	src=target; target=import USER32.dll!SetCursor; abi=import_contract | target_abs=0x0051D3C4
 0x004B86B0	sub_4B86B0	0x004B86CB	call(m_abs32)	abs	0	0	0	0	0	0	1	auto_inferred	-	src=target; target=import USER32.dll!SetCursor; abi=import_contract | target_abs=0x0051D3C4
 0x004B86E0	sub_4B86E0	0x004B86EF	call(m_abs32)	abs	0	0	0	0	0	0	2	auto_inferred	-	src=target; target=import USER32.dll!LoadCursorA; abi=import_contract; extra_ignored=eax,esi | target_abs=0x0051D3C0
-0x004B86E0	sub_4B86E0	0x004B8709	call(m_abs32)	abs	0	0	0	0	0	0	3	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
+0x004B86E0	sub_4B86E0	0x004B8709	call(m_abs32)	abs	0	0	0	0	0	0	2	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
 0x004B86E0	sub_4B86E0	0x004B8721	call(m_abs32)	abs	0	0	0	0	0	0	1	auto_inferred	-	src=target; target=import USER32.dll!SetCursor; abi=import_contract | target_abs=0x0051D3C4
 0x004B88C0	sub_4B88C0	0x004B8944	call(m_abs32)	abs	0	0	0	0	0	0	2	auto_inferred	-	src=target; target=import USER32.dll!LoadCursorA; abi=import_contract; extra_ignored=eax,esi,edi | target_abs=0x0051D3C0
-0x004B8C70	sub_4B8C70	0x004B8C9D	call(m_abs32)	abs	0	0	0	0	0	0	3	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
+0x004B8C70	sub_4B8C70	0x004B8C9D	call(m_abs32)	abs	0	0	0	0	0	0	2	manual_unsupported	indirect_target_abi_unavailable	src=target; target=import USER32.dll!wsprintfA; abi=unavailable | target_abs=0x0051D378; contract=varargs
 0x004B8C70	sub_4B8C70	0x004B8CB7	call(m_abs32)	abs	0	0	0	0	0	0	1	auto_inferred	-	src=target; target=import USER32.dll!SetCursor; abi=import_contract | target_abs=0x0051D3C4
 0x004B8E20	sub_4B8E20	0x004B8E6F	call(m_abs32)	abs	0	0	0	0	0	0	2	manual_unsupported	indirect_target_args_mismatch	src=target; target=import KERNEL32.dll!GlobalAlloc; abi=import_contract; extra_ignored=edx | target_abs=0x0051D114; target stack slots=2 pending=3
 0x004B8E20	sub_4B8E20	0x004B8ED2	call(m_abs32)	abs	0	0	0	0	0	0	1	auto_inferred	-	src=target; target=import KERNEL32.dll!GlobalFree; abi=import_contract | target_abs=0x0051D10C

@@ -470,9 +470,7 @@ L_004A752F: {
     ebx = 0x00000000u; // placeholder for MANUAL @0x004A753C
     ecx = rt::rd32(rt::frame_base() + 0xfffffff0u);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004A7542 call: call_arg_missing
-    // MANUAL @0x004A7542 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A7542
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004A754D: {
@@ -584,11 +582,9 @@ L_004A761C: {
     // MANUAL @0x004A7629 push: call_args_unconsumed
     // MANUAL @0x004A762A call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004A762A
+    std::uint32_t p60 = esi;
     ecx = edi;
-    // MANUAL @0x004A7632 push: push_surplus
-    // MANUAL @0x004A7632 push: call_args_unconsumed
-    // MANUAL @0x004A7635 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A7635
+    eax = guest_fn_004034C0(ecx, p60);
     goto L_004A752D;
 }
 L_004A763F: {
@@ -613,16 +609,16 @@ L_004A765A: {
 L_004A7664: {
     edx = rt::rd32(ecx);
     eax = rt::rd32(edx);
-    std::uint32_t p60 = 0x00000001u;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p60);
+    std::uint32_t p61 = 0x00000001u;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p61);
     goto L_004A766C;
 }
 L_004A766C: {
     edx = rt::rd32(esi);
     eax = rt::rd32(edx);
-    std::uint32_t p61 = 0x00000001u;
+    std::uint32_t p62 = 0x00000001u;
     ecx = esi;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, ecx, edx, p61);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, ecx, edx, p62);
     esi = (esi ^ esi);
     std::uint32_t t29 = (arg3 - esi);
     if (t29 == 0x00000000u) {
@@ -631,8 +627,8 @@ L_004A766C: {
     goto L_004A767D;
 }
 L_004A767D: {
-    std::uint32_t p62 = 0x00000460u;
-    eax = guest_fn_004E7D0D(p62);
+    std::uint32_t p63 = 0x00000460u;
+    eax = guest_fn_004E7D0D(p63);
     rt::wr32(rt::frame_base() + 0xffffff30u, eax);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0x00000005u);
     std::uint32_t t30 = (eax - esi);
@@ -643,15 +639,15 @@ L_004A767D: {
 }
 L_004A769B: {
     ecx = rt::rd32(edi + 0x00000744u);
-    std::uint32_t p63 = 0xffffffffu;
-    std::uint32_t p64 = ecx;
+    std::uint32_t p64 = 0xffffffffu;
+    std::uint32_t p65 = ecx;
     ecx = eax;
-    eax = guest_fn_0043A5C0(ecx, p64, p63);
+    eax = guest_fn_0043A5C0(ecx, p65, p64);
     goto L_004A76DF;
 }
 L_004A76AD: {
-    std::uint32_t p65 = 0x00000450u;
-    eax = guest_fn_004E7D0D(p65);
+    std::uint32_t p66 = 0x00000450u;
+    eax = guest_fn_004E7D0D(p66);
     rt::wr32(rt::frame_base() + 0xffffff30u, eax);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0x00000006u);
     std::uint32_t t31 = (eax - esi);
@@ -662,10 +658,10 @@ L_004A76AD: {
 }
 L_004A76CB: {
     edx = rt::rd32(edi + 0x00000744u);
-    std::uint32_t p66 = 0xffffffffu;
-    std::uint32_t p67 = edx;
+    std::uint32_t p67 = 0xffffffffu;
+    std::uint32_t p68 = edx;
     ecx = eax;
-    eax = guest_fn_0048AB20(ecx, p67, p66);
+    eax = guest_fn_0048AB20(ecx, p68, p67);
     goto L_004A76DF;
 }
 L_004A76DD: {
@@ -675,15 +671,15 @@ L_004A76DD: {
 L_004A76DF: {
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0xffffffffu);
     edx = rt::rd32(rt::frame_base() + 0xffffff38u);
-    std::uint32_t p68 = 0x00000001u;
+    std::uint32_t p69 = 0x00000001u;
     ecx = eax;
     rt::wr32(edi + 0x0000b650u, eax);
     eax = rt::rd32(ecx);
     eax = rt::rd32(eax + 0x0000000cu);
-    std::uint32_t p69 = edx;
-    edx = rt::rd32(rt::frame_base() + 0xffffff48u);
     std::uint32_t p70 = edx;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(eax, ecx, edx, p70, p69, p68);
+    edx = rt::rd32(rt::frame_base() + 0xffffff48u);
+    std::uint32_t p71 = edx;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(eax, ecx, edx, p71, p70, p69);
     std::uint32_t t32 = (eax - esi);
     if (t32 == 0x00000000u) {
         goto L_004A7734;
@@ -691,10 +687,10 @@ L_004A76DF: {
     goto L_004A7709;
 }
 L_004A7709: {
-    std::uint32_t p71 = eax;
+    std::uint32_t p72 = eax;
     ecx = edi;
     esi = edi + 0x00000008u;
-    eax = guest_fn_0049F770(p71);
+    eax = guest_fn_0049F770(p72);
     goto L_004A771A;
     // MANUAL @0x004A7714 push: push_cross_block
     // MANUAL @0x004A7715 push: push_cross_block
@@ -721,11 +717,11 @@ L_004A7734: {
     ecx = rt::rd32(eax);
     // MANUAL @0x004A7749 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004A7749
-    std::uint32_t p72 = edx;
-    std::uint32_t p73 = esi;
-    std::uint32_t p74 = eax;
+    std::uint32_t p73 = edx;
+    std::uint32_t p74 = esi;
+    std::uint32_t p75 = eax;
     eax = rt::rd32(ecx + 0x00000048u);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(eax, ecx, edx, p74, p73, p72);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(eax, ecx, edx, p75, p74, p73);
     std::uint32_t t33 = (eax - esi);
     if (t33 == 0x00000000u) {
         goto L_004A776E;
@@ -733,10 +729,10 @@ L_004A7734: {
     goto L_004A775B;
 }
 L_004A775B: {
-    std::uint32_t p75 = eax;
+    std::uint32_t p76 = eax;
     ecx = edi;
     esi = edi + 0x00000008u;
-    eax = guest_fn_0049F770(p75);
+    eax = guest_fn_0049F770(p76);
     goto L_004A771A;
     // MANUAL @0x004A7766 push: push_cross_block
     // MANUAL @0x004A7767 push: push_cross_block
@@ -747,10 +743,10 @@ L_004A776E: {
     ecx = rt::rd32(rt::frame_base() + 0xffffff34u);
     edx = rt::rd32(eax);
     edx = rt::rd32(edx + 0x00000094u);
-    std::uint32_t p76 = ecx;
-    std::uint32_t p77 = esi;
-    std::uint32_t p78 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(edx, ecx, p78, p77, p76);
+    std::uint32_t p77 = ecx;
+    std::uint32_t p78 = esi;
+    std::uint32_t p79 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(edx, ecx, p79, p78, p77);
     std::uint32_t t34 = (eax - esi);
     if (t34 == 0x00000000u) {
         goto L_004A77D2;
@@ -758,15 +754,15 @@ L_004A776E: {
     goto L_004A7791;
 }
 L_004A7791: {
-    std::uint32_t p79 = eax;
+    std::uint32_t p80 = eax;
     ecx = edi;
     ebx = edi + 0x00000008u;
-    eax = guest_fn_0049F770(p79);
-    std::uint32_t p80 = eax;
-    std::uint32_t p81 = 0x0052c3a0u;
-    std::uint32_t p82 = 0x00000400u;
-    std::uint32_t p83 = ebx;
-    eax = guest_fn_004E8A19(p83, p82, p81, p80);
+    eax = guest_fn_0049F770(p80);
+    std::uint32_t p81 = eax;
+    std::uint32_t p82 = 0x0052c3a0u;
+    std::uint32_t p83 = 0x00000400u;
+    std::uint32_t p84 = ebx;
+    eax = guest_fn_004E8A19(p84, p83, p82, p81);
     // MANUAL @0x004A77B0 push: push_surplus
     // MANUAL @0x004A77B0 push: call_args_unconsumed
     // MANUAL @0x004A77B1 call: call_args_mismatch
@@ -781,8 +777,8 @@ L_004A7791: {
 L_004A77C5: {
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000008u);
-    std::uint32_t p84 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p84);
+    std::uint32_t p85 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p85);
     goto L_004A752D;
 }
 L_004A77D2: {
@@ -796,8 +792,8 @@ L_004A77D2: {
 L_004A77DC: {
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000008u);
-    std::uint32_t p85 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p85);
+    std::uint32_t p86 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p86);
     rt::wr32(rt::frame_base() + 0xffffff34u, esi);
     goto L_004A77EA;
 }
@@ -843,85 +839,81 @@ L_004A77EA: {
     eax = 0x00000000u; // placeholder for MANUAL @0x004A787A
     // MANUAL @0x004A787F lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004A787F
+    std::uint32_t p87 = edx;
     // MANUAL @0x004A7886 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004A7886
+    std::uint32_t p88 = eax;
     ecx = eax;
-    // MANUAL @0x004A7885 push: push_surplus
-    // MANUAL @0x004A7889 push: push_surplus
-    // MANUAL @0x004A788C push: push_surplus
-    // MANUAL @0x004A7885 push: call_args_unconsumed
-    // MANUAL @0x004A7889 push: call_args_unconsumed
-    // MANUAL @0x004A788C push: call_args_unconsumed
-    // MANUAL @0x004A788D call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A788D
+    std::uint32_t p89 = ecx;
+    eax = guest_fn_004BC2C6(p89, p88, p87);
     eax = rt::rd32(edi + 0x0000a5d4u);
     edx = rt::rd32(eax);
     edx = rt::rd32(edx + 0x00000014u);
     // MANUAL @0x004A789D lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004A789D
-    std::uint32_t p86 = ecx;
-    std::uint32_t p87 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(edx, ecx, p87, p86);
+    std::uint32_t p90 = ecx;
+    std::uint32_t p91 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(edx, ecx, p91, p90);
     eax = rt::rd32(edi + 0x0000a5d4u);
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000020u);
-    std::uint32_t p88 = 0x00000010u;
-    std::uint32_t p89 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(edx, ecx, p89, p88);
+    std::uint32_t p92 = 0x00000010u;
+    std::uint32_t p93 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(edx, ecx, p93, p92);
     eax = rt::rd32(esi);
     ecx = rt::rd32(eax + 0x00000114u);
-    std::uint32_t p90 = 0x00000002u;
-    std::uint32_t p91 = 0x00000006u;
-    std::uint32_t p92 = 0x00000000u;
-    std::uint32_t p93 = esi;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(ecx, edx, p93, p92, p91, p90);
-    edx = rt::rd32(esi);
-    eax = rt::rd32(edx + 0x00000114u);
     std::uint32_t p94 = 0x00000002u;
-    std::uint32_t p95 = 0x00000005u;
+    std::uint32_t p95 = 0x00000006u;
     std::uint32_t p96 = 0x00000000u;
     std::uint32_t p97 = esi;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(eax, ecx, edx, p97, p96, p95, p94);
-    ecx = rt::rd32(esi);
-    edx = rt::rd32(ecx + 0x00000114u);
-    std::uint32_t p98 = 0x00000000u;
-    std::uint32_t p99 = 0x00000007u;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(ecx, edx, p97, p96, p95, p94);
+    edx = rt::rd32(esi);
+    eax = rt::rd32(edx + 0x00000114u);
+    std::uint32_t p98 = 0x00000002u;
+    std::uint32_t p99 = 0x00000005u;
     std::uint32_t p100 = 0x00000000u;
     std::uint32_t p101 = esi;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(edx, ecx, p101, p100, p99, p98);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(eax, ecx, edx, p101, p100, p99, p98);
+    ecx = rt::rd32(esi);
+    edx = rt::rd32(ecx + 0x00000114u);
+    std::uint32_t p102 = 0x00000000u;
+    std::uint32_t p103 = 0x00000007u;
+    std::uint32_t p104 = 0x00000000u;
+    std::uint32_t p105 = esi;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(edx, ecx, p105, p104, p103, p102);
     eax = rt::rd32(esi);
-    std::uint32_t p102 = 0x00000002u;
-    std::uint32_t p103 = 0x00000013u;
+    std::uint32_t p106 = 0x00000002u;
+    std::uint32_t p107 = 0x00000013u;
     ecx = rt::rd32(eax + 0x000000e4u);
-    std::uint32_t p104 = esi;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(ecx, edx, p104, p103, p102);
+    std::uint32_t p108 = esi;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(ecx, edx, p108, p107, p106);
     edx = rt::rd32(esi);
     eax = rt::rd32(edx + 0x000000e4u);
-    std::uint32_t p105 = 0x00000001u;
-    std::uint32_t p106 = 0x00000014u;
-    std::uint32_t p107 = esi;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(eax, ecx, edx, p107, p106, p105);
+    std::uint32_t p109 = 0x00000001u;
+    std::uint32_t p110 = 0x00000014u;
+    std::uint32_t p111 = esi;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(eax, ecx, edx, p111, p110, p109);
     rt::x87_push_zero();
     edx = rt::rd32(ebx);
     rt::x87_store_m32(rt::frame_base() + 0xffffffe4u);
     edx = rt::rd32(edx + 0x00000014u);
     rt::x87_store_m32(rt::frame_base() + 0xffffffe8u);
-    std::uint32_t p108 = 0xffffffffu;
+    std::uint32_t p112 = 0xffffffffu;
     rt::x87_store_m32(rt::frame_base() + 0xffffffecu);
     // MANUAL @0x004A7917 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004A7917
     rt::x87_store_m32(rt::frame_base() + 0xffffffd8u);
-    std::uint32_t p109 = eax;
+    std::uint32_t p113 = eax;
     rt::x87_store_m32(rt::frame_base() + 0xffffffdcu);
     eax = rt::rd32(edi + 0x0000a5d4u);
     rt::x87_store_m32_pop(rt::frame_base() + 0xffffffe0u);
     // MANUAL @0x004A792A lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004A792A
-    std::uint32_t p110 = ecx;
-    std::uint32_t p111 = 0x00000000u;
-    std::uint32_t p112 = eax;
+    std::uint32_t p114 = ecx;
+    std::uint32_t p115 = 0x00000000u;
+    std::uint32_t p116 = eax;
     ecx = ebx;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(edx, ecx, p112, p111, p110, p109, p108);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(edx, ecx, p116, p115, p114, p113, p112);
     std::uint32_t t37 = (eax & eax);
     if (t37 == 0x00000000u) {
         goto L_004A794F;
@@ -929,10 +921,10 @@ L_004A77EA: {
     goto L_004A7939;
 }
 L_004A7939: {
-    std::uint32_t p113 = eax;
+    std::uint32_t p117 = eax;
     ecx = edi;
     esi = edi + 0x00000008u;
-    eax = guest_fn_0049F770(p113);
+    eax = guest_fn_0049F770(p117);
     goto L_004A771A;
     // MANUAL @0x004A7944 push: push_cross_block
     // MANUAL @0x004A7945 push: push_cross_block
@@ -941,88 +933,74 @@ L_004A794F: {
     eax = rt::rd32(edi + 0x0000a5d4u);
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x0000002cu);
-    std::uint32_t p114 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p114);
+    std::uint32_t p118 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p118);
     ecx = rt::rd32(edi + 0x00000744u);
     eax = guest_fn_00497F90(ecx);
     eax = rt::rd32(ebx);
     edx = rt::rd32(eax);
-    std::uint32_t p115 = 0x00000001u;
+    std::uint32_t p119 = 0x00000001u;
     ecx = ebx;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p115);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p119);
     eax = rt::rd32(edi + 0x0000b578u);
-    std::uint32_t p116 = eax;
+    std::uint32_t p120 = eax;
     ecx = edi;
-    eax = guest_fn_004A50C0(ecx, p116);
+    eax = guest_fn_004A50C0(ecx, p120);
     eax = 0x00000001u;
     goto L_004A752F;
 }
 L_00519210: {
     eax = rt::rd32(rt::frame_base() + 0xffffff44u);
-    // MANUAL @0x00519216 push: push_surplus
-    // MANUAL @0x00519216 push: call_args_unconsumed
-    // MANUAL @0x00519217 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x00519217
+    std::uint32_t p121 = eax;
+    eax = guest_fn_004E6F18(p121);
     // MANUAL @0x0051921C pop: pop_without_push
     ecx = 0x00000000u; // placeholder for MANUAL @0x0051921C
     return eax;
 }
 L_0051921E: {
     eax = rt::rd32(rt::frame_base() + 0xffffff44u);
-    // MANUAL @0x00519224 push: push_surplus
-    // MANUAL @0x00519224 push: call_args_unconsumed
-    // MANUAL @0x00519225 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x00519225
+    std::uint32_t p122 = eax;
+    eax = guest_fn_004E6F18(p122);
     // MANUAL @0x0051922A pop: pop_without_push
     ecx = 0x00000000u; // placeholder for MANUAL @0x0051922A
     return eax;
 }
 L_0051922C: {
     eax = rt::rd32(rt::frame_base() + 0xffffff44u);
-    // MANUAL @0x00519232 push: push_surplus
-    // MANUAL @0x00519232 push: call_args_unconsumed
-    // MANUAL @0x00519233 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x00519233
+    std::uint32_t p123 = eax;
+    eax = guest_fn_004E6F18(p123);
     // MANUAL @0x00519238 pop: pop_without_push
     ecx = 0x00000000u; // placeholder for MANUAL @0x00519238
     return eax;
 }
 L_0051923A: {
     eax = rt::rd32(rt::frame_base() + 0xffffff44u);
-    // MANUAL @0x00519240 push: push_surplus
-    // MANUAL @0x00519240 push: call_args_unconsumed
-    // MANUAL @0x00519241 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x00519241
+    std::uint32_t p124 = eax;
+    eax = guest_fn_004E6F18(p124);
     // MANUAL @0x00519246 pop: pop_without_push
     ecx = 0x00000000u; // placeholder for MANUAL @0x00519246
     return eax;
 }
 L_00519248: {
     eax = rt::rd32(rt::frame_base() + 0xffffff44u);
-    // MANUAL @0x0051924E push: push_surplus
-    // MANUAL @0x0051924E push: call_args_unconsumed
-    // MANUAL @0x0051924F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x0051924F
+    std::uint32_t p125 = eax;
+    eax = guest_fn_004E6F18(p125);
     // MANUAL @0x00519254 pop: pop_without_push
     ecx = 0x00000000u; // placeholder for MANUAL @0x00519254
     return eax;
 }
 L_00519256: {
     eax = rt::rd32(rt::frame_base() + 0xffffff30u);
-    // MANUAL @0x0051925C push: push_surplus
-    // MANUAL @0x0051925C push: call_args_unconsumed
-    // MANUAL @0x0051925D call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x0051925D
+    std::uint32_t p126 = eax;
+    eax = guest_fn_004E6F18(p126);
     // MANUAL @0x00519262 pop: pop_without_push
     ecx = 0x00000000u; // placeholder for MANUAL @0x00519262
     return eax;
 }
 L_00519264: {
     eax = rt::rd32(rt::frame_base() + 0xffffff30u);
-    // MANUAL @0x0051926A push: push_surplus
-    // MANUAL @0x0051926A push: call_args_unconsumed
-    // MANUAL @0x0051926B call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x0051926B
+    std::uint32_t p127 = eax;
+    eax = guest_fn_004E6F18(p127);
     // MANUAL @0x00519270 pop: pop_without_push
     ecx = 0x00000000u; // placeholder for MANUAL @0x00519270
     return eax;
@@ -1033,14 +1011,10 @@ L_00519272: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xffffff28u);
     ecx = (ecx ^ eax);
-    // MANUAL @0x00519281 call: call_arg_missing
-    // MANUAL @0x00519281 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x00519281
+    eax = guest_fn_004E73EB(ecx);
     ecx = rt::rd32(edx + 0xfffffffcu);
     ecx = (ecx ^ eax);
-    // MANUAL @0x0051928B call: call_arg_missing
-    // MANUAL @0x0051928B call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x0051928B
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054a494u;
     // MANUAL @0x00519295 jmp: call_arg_missing
     // MANUAL @0x00519295 jmp: call_arg_missing
@@ -1087,9 +1061,7 @@ L_004A7DBE: {
     ebx = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004A7DC7 call: call_arg_missing
-    // MANUAL @0x004A7DC7 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A7DC7
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004A7DD0: {
@@ -1222,11 +1194,9 @@ L_004A7EC8: {
     // MANUAL @0x004A7EE0 push: call_args_unconsumed
     // MANUAL @0x004A7EE1 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004A7EE1
+    std::uint32_t p7 = edi;
     ecx = esi;
-    // MANUAL @0x004A7EE9 push: push_surplus
-    // MANUAL @0x004A7EE9 push: call_args_unconsumed
-    // MANUAL @0x004A7EEC call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A7EEC
+    eax = guest_fn_004034C0(ecx, p7);
     eax = rt::rd32(rt::frame_base() + 0xffffffc8u);
     std::uint32_t t9 = (eax - ebx);
     if (t9 == 0x00000000u) {
@@ -1237,8 +1207,8 @@ L_004A7EC8: {
 L_004A7EFC: {
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000008u);
-    std::uint32_t p7 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p7);
+    std::uint32_t p8 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p8);
     rt::wr32(rt::frame_base() + 0xffffffc8u, ebx);
     goto L_004A8097;
 }
@@ -1247,27 +1217,27 @@ L_004A7F0C: {
     ecx = rt::rd32(eax);
     // MANUAL @0x004A7F11 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004A7F11
-    std::uint32_t p8 = edx;
-    std::uint32_t p9 = eax;
+    std::uint32_t p9 = edx;
+    std::uint32_t p10 = eax;
     eax = rt::rd32(ecx + 0x00000030u);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(eax, ecx, edx, p9, p8);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(eax, ecx, edx, p10, p9);
     ecx = rt::rd32(esi + 0x00000744u);
     eax = rt::rd32(ecx + 0x00000410u);
     edx = rt::rd32(eax);
     edx = rt::rd32(edx + 0x00000090u);
-    std::uint32_t p10 = ebx;
+    std::uint32_t p11 = ebx;
     // MANUAL @0x004A7F30 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004A7F30
-    std::uint32_t p11 = ecx;
+    std::uint32_t p12 = ecx;
     ecx = rt::rd32(rt::frame_base() + 0xffffffccu);
-    std::uint32_t p12 = 0x00000002u;
-    std::uint32_t p13 = ecx;
-    ecx = rt::rd32(rt::frame_base() + 0xffffffe8u);
+    std::uint32_t p13 = 0x00000002u;
     std::uint32_t p14 = ecx;
-    ecx = rt::rd32(rt::frame_base() + 0xffffffe4u);
+    ecx = rt::rd32(rt::frame_base() + 0xffffffe8u);
     std::uint32_t p15 = ecx;
-    std::uint32_t p16 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/, std::uint32_t /*arg5*/, std::uint32_t /*arg6*/)>(edx, ecx, p16, p15, p14, p13, p12, p11, p10);
+    ecx = rt::rd32(rt::frame_base() + 0xffffffe4u);
+    std::uint32_t p16 = ecx;
+    std::uint32_t p17 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/, std::uint32_t /*arg5*/, std::uint32_t /*arg6*/)>(edx, ecx, p17, p16, p15, p14, p13, p12, p11);
     std::uint32_t t10 = (eax - ebx);
     if (t10 == 0x00000000u) {
         goto L_004A7F5F;
@@ -1275,10 +1245,10 @@ L_004A7F0C: {
     goto L_004A7F49;
 }
 L_004A7F49: {
-    std::uint32_t p17 = eax;
+    std::uint32_t p18 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    eax = guest_fn_0049F770(p17);
+    eax = guest_fn_0049F770(p18);
     goto L_004A805D;
     // MANUAL @0x004A7F54 push: push_cross_block
     // MANUAL @0x004A7F55 push: push_cross_block
@@ -1288,12 +1258,12 @@ L_004A7F5F: {
     eax = rt::rd32(esi + 0x00000744u);
     eax = rt::rd32(eax + 0x00000410u);
     ecx = rt::rd32(eax);
-    std::uint32_t p18 = edx;
-    edx = rt::rd32(rt::frame_base() + 0xffffffc8u);
     std::uint32_t p19 = edx;
-    std::uint32_t p20 = eax;
+    edx = rt::rd32(rt::frame_base() + 0xffffffc8u);
+    std::uint32_t p20 = edx;
+    std::uint32_t p21 = eax;
     eax = rt::rd32(ecx + 0x00000080u);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(eax, ecx, edx, p20, p19, p18);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(eax, ecx, edx, p21, p20, p19);
     std::uint32_t t11 = (eax - ebx);
     if (t11 == 0x00000000u) {
         goto L_004A7FA8;
@@ -1301,10 +1271,10 @@ L_004A7F5F: {
     goto L_004A7F82;
 }
 L_004A7F82: {
-    std::uint32_t p21 = eax;
+    std::uint32_t p22 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    eax = guest_fn_0049F770(p21);
+    eax = guest_fn_0049F770(p22);
     // MANUAL @0x004A7F8D push: push_surplus
     // MANUAL @0x004A7F8D push: call_args_unconsumed
     // MANUAL @0x004A7F8E push: call_args_unconsumed
@@ -1318,16 +1288,16 @@ L_004A7F82: {
 L_004A7FA8: {
     eax = rt::rd32(rt::frame_base() + 0xffffffc4u);
     ecx = rt::rd32(eax);
-    std::uint32_t p22 = ebx;
+    std::uint32_t p23 = ebx;
     // MANUAL @0x004A7FAE lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004A7FAE
-    std::uint32_t p23 = edx;
+    std::uint32_t p24 = edx;
     // MANUAL @0x004A7FB2 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004A7FB2
-    std::uint32_t p24 = edx;
-    std::uint32_t p25 = eax;
+    std::uint32_t p25 = edx;
+    std::uint32_t p26 = eax;
     eax = rt::rd32(ecx + 0x00000034u);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(eax, ecx, edx, p25, p24, p23, p22);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(eax, ecx, edx, p26, p25, p24, p23);
     std::uint32_t t12 = (eax - ebx);
     if (t12 == 0x00000000u) {
         goto L_004A7FD6;
@@ -1335,10 +1305,10 @@ L_004A7FA8: {
     goto L_004A7FC0;
 }
 L_004A7FC0: {
-    std::uint32_t p26 = eax;
+    std::uint32_t p27 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    eax = guest_fn_0049F770(p26);
+    eax = guest_fn_0049F770(p27);
     goto L_004A805D;
     // MANUAL @0x004A7FCB push: push_cross_block
     // MANUAL @0x004A7FCC push: push_cross_block
@@ -1364,11 +1334,10 @@ L_004A7FEF: {
 }
 L_004A7FF8: {
     ecx = rt::rd32(rt::frame_base() + 0xffffffbcu);
-    // MANUAL @0x004A7FFB push: call_args_unconsumed
-    // MANUAL @0x004A7FFC push: call_args_unconsumed
-    // MANUAL @0x004A7FFD push: call_args_unconsumed
-    // MANUAL @0x004A7FFE call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A7FFE
+    std::uint32_t p28 = eax;
+    std::uint32_t p29 = ecx;
+    std::uint32_t p30 = edi;
+    eax = guest_fn_004E74B0(p30, p29, p28);
     eax = rt::rd32(esi + 0x0000b588u);
     rt::wr32(rt::frame_base() + 0xffffffbcu, (rt::rd32(rt::frame_base() + 0xffffffbcu) + eax));
     edi = (edi + rt::rd32(rt::frame_base() + 0xffffffacu));
@@ -1382,9 +1351,9 @@ L_004A7FF8: {
 L_004A8017: {
     eax = rt::rd32(rt::frame_base() + 0xffffffc4u);
     edx = rt::rd32(eax);
-    std::uint32_t p27 = eax;
+    std::uint32_t p31 = eax;
     eax = rt::rd32(edx + 0x00000038u);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p27);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p31);
     ecx = rt::rd32(rt::frame_base() + 0xffffffc8u);
     std::uint32_t t17 = (ecx - ebx);
     if (t17 == 0x00000000u) {
@@ -1397,13 +1366,13 @@ L_004A802D: {
     eax = rt::rd32(edx + 0x00000410u);
     edx = rt::rd32(eax);
     edx = rt::rd32(edx + 0x00000078u);
-    std::uint32_t p28 = ebx;
-    std::uint32_t p29 = ecx;
+    std::uint32_t p32 = ebx;
+    std::uint32_t p33 = ecx;
     ecx = rt::rd32(rt::frame_base() + 0xffffffc4u);
-    std::uint32_t p30 = ebx;
-    std::uint32_t p31 = ecx;
-    std::uint32_t p32 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(edx, ecx, p32, p31, p30, p29, p28);
+    std::uint32_t p34 = ebx;
+    std::uint32_t p35 = ecx;
+    std::uint32_t p36 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(edx, ecx, p36, p35, p34, p33, p32);
     std::uint32_t t18 = (eax - ebx);
     if (t18 == 0x00000000u) {
         goto L_004A80C2;
@@ -1411,10 +1380,10 @@ L_004A802D: {
     goto L_004A804C;
 }
 L_004A804C: {
-    std::uint32_t p33 = eax;
+    std::uint32_t p37 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    eax = guest_fn_0049F770(p33);
+    eax = guest_fn_0049F770(p37);
     goto L_004A805D;
     // MANUAL @0x004A8057 push: push_cross_block
     // MANUAL @0x004A8058 push: push_cross_block
@@ -1429,11 +1398,9 @@ L_004A805D: {
     goto L_004A806B;
 }
 L_004A806B: {
+    std::uint32_t p38 = edi;
     ecx = esi;
-    // MANUAL @0x004A806B push: push_surplus
-    // MANUAL @0x004A806B push: call_args_unconsumed
-    // MANUAL @0x004A806E call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A806E
+    eax = guest_fn_004034C0(ecx, p38);
     eax = rt::rd32(rt::frame_base() + 0xffffffc8u);
     std::uint32_t t19 = (eax - ebx);
     if (t19 == 0x00000000u) {
@@ -1444,8 +1411,8 @@ L_004A806B: {
 L_004A807A: {
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000008u);
-    std::uint32_t p34 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p34);
+    std::uint32_t p39 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p39);
     rt::wr32(rt::frame_base() + 0xffffffc8u, ebx);
     goto L_004A8085;
 }
@@ -1460,8 +1427,8 @@ L_004A8085: {
 L_004A808C: {
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000008u);
-    std::uint32_t p35 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p35);
+    std::uint32_t p40 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p40);
     rt::wr32(rt::frame_base() + 0xffffffc4u, ebx);
     goto L_004A8097;
 }
@@ -1476,8 +1443,8 @@ L_004A8097: {
 L_004A80A1: {
     eax = rt::rd32(ecx);
     edx = rt::rd32(eax);
-    std::uint32_t p36 = 0x00000001u;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(edx, p36);
+    std::uint32_t p41 = 0x00000001u;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(edx, p41);
     rt::wr32(esi + 0x0000b584u, ebx);
     goto L_004A80AF;
 }
@@ -1491,9 +1458,7 @@ L_004A80AF: {
     ebx = 0x00000000u; // placeholder for MANUAL @0x004A80B3
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004A80B9 call: call_arg_missing
-    // MANUAL @0x004A80B9 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A80B9
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004A80C2: {
@@ -1511,8 +1476,8 @@ L_004A80C5: {
 L_004A80CC: {
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000008u);
-    std::uint32_t p37 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p37);
+    std::uint32_t p42 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p42);
     ecx = rt::rd32(rt::frame_base() + 0xffffffc8u);
     rt::wr32(rt::frame_base() + 0xffffffc4u, ebx);
     goto L_004A80DA;
@@ -1526,9 +1491,9 @@ L_004A80DA: {
 }
 L_004A80DE: {
     eax = rt::rd32(ecx);
-    std::uint32_t p38 = ecx;
+    std::uint32_t p43 = ecx;
     ecx = rt::rd32(eax + 0x00000008u);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(ecx, p38);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(ecx, p43);
     goto L_004A80E6;
 }
 L_004A80E6: {
@@ -1558,9 +1523,7 @@ L_004A80FE: {
     eax = 0x00000001u;
     // MANUAL @0x004A810A pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004A810A
-    // MANUAL @0x004A810B call: call_arg_missing
-    // MANUAL @0x004A810B call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A810B
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -1694,7 +1657,7 @@ L_004A81CA: {
 }
 
 // 0x004A81E0 sub_4A81E0 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3 cleanup=Callee ret_imm=16 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3 cleanup=Callee ret_imm=16 return_unconfirmed=true
 std::uint32_t guest_fn_004A81E0(std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3)
 {
     std::uint32_t eax = 0;
@@ -1713,13 +1676,10 @@ L_004A81E0: {
 }
 L_004A81ED: {
     eax = arg3;
-    // MANUAL @0x004A81F0 push: push_surplus
-    // MANUAL @0x004A81F0 push: call_args_unconsumed
-    // MANUAL @0x004A81F1 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A81F1
-    // MANUAL @0x004A81F9 push: call_args_unconsumed
-    // MANUAL @0x004A81FE call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A81FE
+    std::uint32_t p0 = eax;
+    eax = guest_fn_004E6F18(p0);
+    std::uint32_t p1 = 0x0051efb8u;
+    eax = guest_fn_004E6DC3(p1);
     goto L_004A8203;
 }
 L_004A8203: {
@@ -2091,7 +2051,7 @@ L_004A83F0: {
 }
 
 // 0x004A8410 sub_4A8410 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3 cleanup=Callee ret_imm=16 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3 cleanup=Callee ret_imm=16 return_unconfirmed=true
 std::uint32_t guest_fn_004A8410(std::uint32_t ecx, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3)
 {
     std::uint32_t eax = 0;
@@ -2111,13 +2071,10 @@ L_004A8410: {
 }
 L_004A8422: {
     eax = arg3;
-    // MANUAL @0x004A8425 push: push_surplus
-    // MANUAL @0x004A8425 push: call_args_unconsumed
-    // MANUAL @0x004A8426 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A8426
-    // MANUAL @0x004A842E push: call_args_unconsumed
-    // MANUAL @0x004A8433 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A8433
+    std::uint32_t p0 = eax;
+    eax = guest_fn_004E6F18(p0);
+    std::uint32_t p1 = 0x0051efb8u;
+    eax = guest_fn_004E6DC3(p1);
     goto L_004A8438;
 }
 L_004A8438: {
@@ -2341,9 +2298,9 @@ L_004A8586: {
 }
 L_004A858A: {
     esi = eax;
-    std::uint32_t p0 = esi;
+    std::uint32_t p2 = esi;
     ecx = edi;
-    eax = guest_fn_004A6E00(ecx, p0);
+    eax = guest_fn_004A6E00(ecx, p2);
     goto L_004A8594;
 }
 L_004A8594: {
@@ -2682,13 +2639,10 @@ L_004A87D1: {
     // MANUAL @0x004A87D9 push: call_args_unconsumed
     // MANUAL @0x004A87DA call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004A87DA
+    std::uint32_t p0 = edi;
     ecx = esi;
-    // MANUAL @0x004A87E2 push: push_surplus
-    // MANUAL @0x004A87E2 push: call_args_unconsumed
-    // MANUAL @0x004A87E5 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A87E5
-    // MANUAL @0x004A87EA pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004A87EA
+    eax = guest_fn_004034C0(ecx, p0);
+    edi = 0;
     eax = (eax ^ eax);
     return eax;
 }
@@ -2739,8 +2693,7 @@ L_004A884D: {
     arg2 = edx;
     rt::x87_load_m32int_bits(arg2);
     rt::x87_multiply_st(0x00000000u, 0x00000001u);
-    // MANUAL @0x004A8859 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A8859
+    eax = guest_fn_004E82C0();
     eax = (eax + rt::rd32(edi));
     rt::wr32(edi, eax);
     rt::wr32(esi, ebx);
@@ -2763,8 +2716,7 @@ L_004A886E: {
     arg2 = ecx;
     rt::x87_load_m32int_bits(arg2);
     rt::x87_multiply_st_pop(0x00000001u, 0x00000000u);
-    // MANUAL @0x004A887A call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A887A
+    eax = guest_fn_004E82C0();
     rt::wr32(edi + 0x00000008u, (rt::rd32(edi + 0x00000008u) + eax));
     rt::wr32(esi + 0x00000008u, ebx);
     goto L_004A8889;
@@ -2799,8 +2751,7 @@ L_004A88AE: {
     arg2 = ecx;
     rt::x87_load_m32int_bits(arg2);
     rt::x87_multiply_st(0x00000000u, 0x00000001u);
-    // MANUAL @0x004A88B8 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A88B8
+    eax = guest_fn_004E82C0();
     edx = rt::rd32(rt::frame_base() + 0xffffffecu);
     eax = (eax + ebx);
     rt::wr32(edi + 0x00000004u, eax);
@@ -2824,8 +2775,7 @@ L_004A88D2: {
     arg2 = ecx;
     rt::x87_load_m32int_bits(arg2);
     rt::x87_multiply_st_pop(0x00000001u, 0x00000000u);
-    // MANUAL @0x004A88DE call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A88DE
+    eax = guest_fn_004E82C0();
     rt::wr32(edi + 0x0000000cu, (rt::rd32(edi + 0x0000000cu) + eax));
     rt::wr32(esi + 0x0000000cu, ebx);
     goto L_004A88ED;
@@ -2869,8 +2819,7 @@ L_004A8939: {
     arg2 = edx;
     rt::x87_load_m32int_bits(arg2);
     rt::x87_multiply_st(0x00000000u, 0x00000001u);
-    // MANUAL @0x004A8945 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A8945
+    eax = guest_fn_004E82C0();
     eax = (eax + rt::rd32(esi));
     rt::wr32(esi, eax);
     rt::wr32(edi, ebx);
@@ -2892,8 +2841,7 @@ L_004A895A: {
     arg2 = eax;
     rt::x87_load_m32int_bits(arg2);
     rt::x87_multiply_st_pop(0x00000001u, 0x00000000u);
-    // MANUAL @0x004A8964 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A8964
+    eax = guest_fn_004E82C0();
     rt::wr32(esi + 0x00000008u, (rt::rd32(esi + 0x00000008u) - eax));
     rt::wr32(edi + 0x00000008u, ebx);
     goto L_004A8973;
@@ -2928,8 +2876,7 @@ L_004A8998: {
     arg2 = ecx;
     rt::x87_load_m32int_bits(arg2);
     rt::x87_multiply_st(0x00000000u, 0x00000001u);
-    // MANUAL @0x004A89A2 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A89A2
+    eax = guest_fn_004E82C0();
     eax = (eax + ebx);
     rt::wr32(esi + 0x00000004u, eax);
     eax = rt::rd32(rt::frame_base() + 0xffffffecu);
@@ -2952,8 +2899,7 @@ L_004A89BC: {
     arg2 = eax;
     rt::x87_load_m32int_bits(arg2);
     rt::x87_multiply_st_pop(0x00000001u, 0x00000000u);
-    // MANUAL @0x004A89C6 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A89C6
+    eax = guest_fn_004E82C0();
     rt::wr32(esi + 0x0000000cu, (rt::rd32(esi + 0x0000000cu) - eax));
     rt::wr32(edi + 0x0000000cu, ebx);
     goto L_004A89D5;
@@ -3015,12 +2961,12 @@ L_004A8A0E: {
 L_004A8A12: {
     ecx = arg1;
     edx = arg0;
-    std::uint32_t p0 = esi;
-    std::uint32_t p1 = edi;
-    std::uint32_t p2 = ecx;
+    std::uint32_t p1 = esi;
+    std::uint32_t p2 = edi;
+    std::uint32_t p3 = ecx;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
-    std::uint32_t p3 = edx;
-    eax = guest_fn_004A7990(ecx, p3, p2, p1, p0);
+    std::uint32_t p4 = edx;
+    eax = guest_fn_004A7990(ecx, p4, p3, p2, p1);
     ebx = 0;
     edi = 0;
     return eax;
@@ -3078,10 +3024,10 @@ L_004A8A54: {
 }
 L_004A8A58: {
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
-    std::uint32_t p4 = edx;
-    std::uint32_t p5 = ebx;
-    std::uint32_t p6 = 0x00000020u;
-    eax = guest_fn_004A7170(ecx, p6, p5, p4);
+    std::uint32_t p5 = edx;
+    std::uint32_t p6 = ebx;
+    std::uint32_t p7 = 0x00000020u;
+    eax = guest_fn_004A7170(ecx, p7, p6, p5);
     edx = arg2;
     eax = (eax ^ eax);
     rt::wr32(rt::frame_base() + 0xfffffff0u, ebx);
@@ -3093,11 +3039,11 @@ L_004A8A58: {
 }
 L_004A8A7A: {
     ebx = rt::rd32(rt::frame_base() + 0xfffffffcu);
-    std::uint32_t p7 = eax;
-    std::uint32_t p8 = ecx;
-    std::uint32_t p9 = 0x00000020u;
+    std::uint32_t p8 = eax;
+    std::uint32_t p9 = ecx;
+    std::uint32_t p10 = 0x00000020u;
     ecx = ebx;
-    eax = guest_fn_004A7170(ecx, p9, p8, p7);
+    eax = guest_fn_004A7170(ecx, p10, p9, p8);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff8u);
     eax = (eax ^ eax);
     rt::wr32(rt::frame_base() + 0xffffffe8u, eax);
@@ -3111,12 +3057,12 @@ L_004A8A9C: {
     eax = arg0;
     // MANUAL @0x004A8A9F lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004A8A9F
-    std::uint32_t p10 = edx;
-    std::uint32_t p11 = edi;
-    std::uint32_t p12 = 0x00000020u;
-    std::uint32_t p13 = eax;
+    std::uint32_t p11 = edx;
+    std::uint32_t p12 = edi;
+    std::uint32_t p13 = 0x00000020u;
+    std::uint32_t p14 = eax;
     ecx = ebx;
-    eax = guest_fn_004A7990(ecx, p13, p12, p11, p10);
+    eax = guest_fn_004A7990(ecx, p14, p13, p12, p11);
     edi = eax;
     std::uint32_t t50 = (edi & edi);
     if (t50 == 0x00000000u) {
@@ -3139,9 +3085,9 @@ L_004A8AB4: {
     goto L_004A8AC8;
 }
 L_004A8AC8: {
-    std::uint32_t p14 = 0x00000020u;
+    std::uint32_t p15 = 0x00000020u;
     ecx = ebx;
-    eax = guest_fn_0049E980(ecx, p14);
+    eax = guest_fn_0049E980(ecx, p15);
     // MANUAL @0x004A8AD1 pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004A8AD1
     eax = edi;
@@ -3182,7 +3128,7 @@ L_004A8B08: {
     // MANUAL @0x004A8B01 push: call_args_unconsumed
     // MANUAL @0x004A8B02 push: call_args_unconsumed
     // MANUAL @0x004A8B08 push: call_args_unconsumed
-    // MANUAL @0x004A8B0D call: callee_abi_unsupported
+    // MANUAL @0x004A8B0D call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004A8B0D
     goto L_004A8B12;
 }
@@ -3587,10 +3533,8 @@ L_004A8D9B: {
 }
 L_004A8DA1: {
     ecx = rt::rd32(rt::frame_base() + 0xfffffff8u);
-    // MANUAL @0x004A8DA4 push: push_surplus
-    // MANUAL @0x004A8DA4 push: call_args_unconsumed
-    // MANUAL @0x004A8DA5 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A8DA5
+    std::uint32_t p8 = ecx;
+    eax = guest_fn_004E6F18(p8);
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     eax = rt::rd32(ecx + 0x00000008u);
     // MANUAL @0x004A8DB3 pop: pop_without_push
@@ -3642,7 +3586,7 @@ L_004A8DE5: {
     // MANUAL @0x004A8DDE push: call_args_unconsumed
     // MANUAL @0x004A8DDF push: call_args_unconsumed
     // MANUAL @0x004A8DE5 push: call_args_unconsumed
-    // MANUAL @0x004A8DEA call: callee_abi_unsupported
+    // MANUAL @0x004A8DEA call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004A8DEA
     goto L_004A8DEF;
 }
@@ -4044,10 +3988,8 @@ L_004A8FEF: {
 }
 L_004A8FF2: {
     ecx = rt::rd32(rt::frame_base() + 0xfffffff8u);
-    // MANUAL @0x004A8FF5 push: push_surplus
-    // MANUAL @0x004A8FF5 push: call_args_unconsumed
-    // MANUAL @0x004A8FF6 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A8FF6
+    std::uint32_t p8 = ecx;
+    eax = guest_fn_004E6F18(p8);
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     eax = rt::rd32(ecx + 0x00000008u);
     // MANUAL @0x004A9004 pop: pop_without_push
@@ -4099,7 +4041,7 @@ L_004A9035: {
     // MANUAL @0x004A902E push: call_args_unconsumed
     // MANUAL @0x004A902F push: call_args_unconsumed
     // MANUAL @0x004A9035 push: call_args_unconsumed
-    // MANUAL @0x004A903A call: callee_abi_unsupported
+    // MANUAL @0x004A903A call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004A903A
     goto L_004A903F;
 }
@@ -4501,10 +4443,8 @@ L_004A923F: {
 }
 L_004A9242: {
     ecx = rt::rd32(rt::frame_base() + 0xfffffff8u);
-    // MANUAL @0x004A9245 push: push_surplus
-    // MANUAL @0x004A9245 push: call_args_unconsumed
-    // MANUAL @0x004A9246 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A9246
+    std::uint32_t p8 = ecx;
+    eax = guest_fn_004E6F18(p8);
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     eax = rt::rd32(ecx + 0x00000008u);
     // MANUAL @0x004A9254 pop: pop_without_push
@@ -4556,7 +4496,7 @@ L_004A9288: {
     // MANUAL @0x004A9281 push: call_args_unconsumed
     // MANUAL @0x004A9282 push: call_args_unconsumed
     // MANUAL @0x004A9288 push: call_args_unconsumed
-    // MANUAL @0x004A928D call: callee_abi_unsupported
+    // MANUAL @0x004A928D call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004A928D
     goto L_004A9292;
 }
@@ -4961,10 +4901,8 @@ L_004A951B: {
 }
 L_004A9521: {
     ecx = rt::rd32(rt::frame_base() + 0xfffffff8u);
-    // MANUAL @0x004A9524 push: push_surplus
-    // MANUAL @0x004A9524 push: call_args_unconsumed
-    // MANUAL @0x004A9525 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A9525
+    std::uint32_t p8 = ecx;
+    eax = guest_fn_004E6F18(p8);
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     eax = rt::rd32(ecx + 0x00000008u);
     // MANUAL @0x004A9533 pop: pop_without_push
@@ -5048,7 +4986,7 @@ L_004A957E: {
 }
 
 // 0x004A9590 sub_4A9590 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
 std::uint32_t guest_fn_004A9590(std::uint32_t ecx, std::uint32_t arg0)
 {
     std::uint32_t eax = 0;
@@ -5072,10 +5010,8 @@ L_004A95A3: {
     ecx = ebx;
     eax = guest_fn_004A9590(ecx, p0);
     esi = rt::rd32(esi);
-    // MANUAL @0x004A95B0 push: push_surplus
-    // MANUAL @0x004A95B0 push: call_args_unconsumed
-    // MANUAL @0x004A95B1 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A95B1
+    std::uint32_t p1 = edi;
+    eax = guest_fn_004E6F18(p1);
     std::uint32_t t1 = (((rt::rd8(esi + 0x00000071u) & 0x000000ffu) - (0x00000000u & 0x000000ffu)) & 0x000000ffu);
     edi = esi;
     if (t1 == 0x00000000u) {
@@ -5334,6 +5270,7 @@ std::uint32_t guest_fn_004A9730(std::uint32_t ecx, std::uint32_t arg0, std::uint
     std::uint32_t ebx = 0;
     std::uint32_t esi = 0;
     std::uint32_t edi = 0;
+    std::uint32_t p0 = 0;
 L_004A9730: {
     edx = arg1;
     ebx = ecx;
@@ -5442,6 +5379,7 @@ L_004A97AF: {
 }
 L_004A97BA: {
     eax = rt::rd32(edi + 0x0000000cu);
+    p0 = edx;
     std::uint32_t t12 = eax;
     std::uint32_t t13 = rt::rd32(edx + 0x0000000cu);
     std::uint32_t t14 = (t12 - t13);
@@ -5471,19 +5409,13 @@ L_004A97C3: {
     return eax;
 }
 L_004A97E7: {
-    // MANUAL @0x004A97BD push: push_surplus
-    // MANUAL @0x004A97BD push: call_args_unconsumed
-    // MANUAL @0x004A97E7 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A97E7
+    eax = guest_fn_004E6F18(p0);
     eax = arg0;
     rt::wr32(eax, edi);
-    // MANUAL @0x004A97F4 pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004A97F4
-    // MANUAL @0x004A97F5 pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004A97F5
+    edi = 0;
+    esi = 0;
     rt::wr8(eax + 0x00000004u, ((0x00000000u & 0x000000ffu) & 0x000000ffu));
-    // MANUAL @0x004A97FA pop: pop_without_push
-    ebx = 0x00000000u; // placeholder for MANUAL @0x004A97FA
+    ebx = 0;
     return eax;
 }
 }
@@ -5971,6 +5903,7 @@ std::uint32_t guest_fn_004A9AD0(std::uint32_t ecx, std::uint32_t arg0, std::uint
     std::uint32_t ebx = 0;
     std::uint32_t esi = 0;
     std::uint32_t edi = 0;
+    std::uint32_t p0 = 0;
 L_004A9AD0: {
     edx = arg1;
     ebx = ecx;
@@ -6079,6 +6012,7 @@ L_004A9B55: {
 }
 L_004A9B60: {
     eax = rt::rd32(edi + 0x0000000cu);
+    p0 = edx;
     std::uint32_t t12 = eax;
     std::uint32_t t13 = rt::rd32(edx + 0x0000000cu);
     std::uint32_t t14 = (t12 - t13);
@@ -6108,19 +6042,13 @@ L_004A9B69: {
     return eax;
 }
 L_004A9B8D: {
-    // MANUAL @0x004A9B63 push: push_surplus
-    // MANUAL @0x004A9B63 push: call_args_unconsumed
-    // MANUAL @0x004A9B8D call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A9B8D
+    eax = guest_fn_004E6F18(p0);
     eax = arg0;
     rt::wr32(eax, edi);
-    // MANUAL @0x004A9B9A pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004A9B9A
-    // MANUAL @0x004A9B9B pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004A9B9B
+    edi = 0;
+    esi = 0;
     rt::wr8(eax + 0x00000004u, ((0x00000000u & 0x000000ffu) & 0x000000ffu));
-    // MANUAL @0x004A9BA0 pop: pop_without_push
-    ebx = 0x00000000u; // placeholder for MANUAL @0x004A9BA0
+    ebx = 0;
     return eax;
 }
 }
@@ -6158,7 +6086,7 @@ L_004A9BD2: {
 }
 
 // 0x004A9BE0 sub_4A9BE0 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
 std::uint32_t guest_fn_004A9BE0(std::uint32_t ecx)
 {
     std::uint32_t eax = 0;
@@ -6176,9 +6104,6 @@ L_004A9BE0: {
         goto L_004A9C11;
     }
     goto L_004A9BF3;
-    // MANUAL @0x004A9BE0 push: push_cross_block
-    // MANUAL @0x004A9BE1 push: push_cross_block
-    // MANUAL @0x004A9BE2 push: push_cross_block
 }
 L_004A9BF3: {
     ecx = rt::rd32(esi + 0x00000008u);
@@ -6186,10 +6111,8 @@ L_004A9BF3: {
     ecx = edi;
     eax = guest_fn_004A9590(ecx, p0);
     esi = rt::rd32(esi);
-    // MANUAL @0x004A9C00 push: push_surplus
-    // MANUAL @0x004A9C00 push: call_args_unconsumed
-    // MANUAL @0x004A9C01 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A9C01
+    std::uint32_t p1 = ebx;
+    eax = guest_fn_004E6F18(p1);
     std::uint32_t t1 = (((rt::rd8(esi + 0x00000071u) & 0x000000ffu) - (0x00000000u & 0x000000ffu)) & 0x000000ffu);
     ebx = esi;
     if (t1 == 0x00000000u) {
@@ -6205,12 +6128,9 @@ L_004A9C11: {
     eax = rt::rd32(edi + 0x00000004u);
     rt::wr32(eax + 0x00000008u, eax);
     rt::wr32(edi + 0x00000008u, 0x00000000u);
-    // MANUAL @0x004A9C29 pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004A9C29
-    // MANUAL @0x004A9C2A pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004A9C2A
-    // MANUAL @0x004A9C2B pop: pop_without_push
-    ebx = 0x00000000u; // placeholder for MANUAL @0x004A9C2B
+    edi = 0;
+    esi = 0;
+    ebx = 0;
     return eax;
 }
 }
@@ -6402,7 +6322,7 @@ L_004A9CEE: {
 }
 
 // 0x004A9D10 sub_4A9D10 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
 std::uint32_t guest_fn_004A9D10(std::uint32_t ecx)
 {
     std::uint32_t eax = 0;
@@ -6420,9 +6340,6 @@ L_004A9D10: {
         goto L_004A9D47;
     }
     goto L_004A9D26;
-    // MANUAL @0x004A9D10 push: push_cross_block
-    // MANUAL @0x004A9D11 push: push_cross_block
-    // MANUAL @0x004A9D12 push: push_cross_block
 }
 L_004A9D26: {
     ecx = rt::rd32(esi + 0x00000008u);
@@ -6430,10 +6347,8 @@ L_004A9D26: {
     ecx = edi;
     eax = guest_fn_0040BC20(ecx, p0);
     esi = rt::rd32(esi);
-    // MANUAL @0x004A9D33 push: push_surplus
-    // MANUAL @0x004A9D33 push: call_args_unconsumed
-    // MANUAL @0x004A9D34 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A9D34
+    std::uint32_t p1 = ebx;
+    eax = guest_fn_004E6F18(p1);
     std::uint32_t t1 = (((rt::rd8(esi + 0x0000024du) & 0x000000ffu) - (0x00000000u & 0x000000ffu)) & 0x000000ffu);
     ebx = esi;
     if (t1 == 0x00000000u) {
@@ -6449,12 +6364,9 @@ L_004A9D47: {
     eax = rt::rd32(edi + 0x00000004u);
     rt::wr32(eax + 0x00000008u, eax);
     rt::wr32(edi + 0x00000008u, 0x00000000u);
-    // MANUAL @0x004A9D5F pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004A9D5F
-    // MANUAL @0x004A9D60 pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004A9D60
-    // MANUAL @0x004A9D61 pop: pop_without_push
-    ebx = 0x00000000u; // placeholder for MANUAL @0x004A9D61
+    edi = 0;
+    esi = 0;
+    ebx = 0;
     return eax;
 }
 }
@@ -6588,8 +6500,6 @@ L_004A9E2A: {
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0xffffffffu);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004A9E3B pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004A9E3B
     return eax;
 }
 }
@@ -6630,8 +6540,6 @@ L_004A9E9A: {
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0xffffffffu);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004A9EAB pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004A9EAB
     return eax;
 }
 }
@@ -6676,9 +6584,7 @@ L_004A9F15: {
     ebx = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004A9F1D call: call_arg_missing
-    // MANUAL @0x004A9F1D call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A9F1D
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004A9F28: {
@@ -6728,23 +6634,16 @@ L_004A9F59: {
     // MANUAL @0x004A9F73 push: call_args_unconsumed
     // MANUAL @0x004A9F74 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004A9F74
+    std::uint32_t p3 = esi;
     ecx = ebx;
-    // MANUAL @0x004A9F7C push: push_surplus
-    // MANUAL @0x004A9F7C push: call_args_unconsumed
-    // MANUAL @0x004A9F7F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A9F7F
-    // MANUAL @0x004A9F84 pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004A9F84
-    // MANUAL @0x004A9F85 pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004A9F85
+    eax = guest_fn_004034C0(ecx, p3);
+    edi = 0;
+    esi = 0;
     eax = (eax ^ eax);
-    // MANUAL @0x004A9F88 pop: pop_without_push
-    ebx = 0x00000000u; // placeholder for MANUAL @0x004A9F88
+    ebx = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004A9F8E call: call_arg_missing
-    // MANUAL @0x004A9F8E call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A9F8E
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004A9F99: {
@@ -6763,9 +6662,7 @@ L_004A9F99: {
     ecx = (ecx ^ rt::frame_base());
     eax = 0x00000001u;
     ebx = 0;
-    // MANUAL @0x004A9FC7 call: call_arg_missing
-    // MANUAL @0x004A9FC7 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A9FC7
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -6868,9 +6765,7 @@ L_004AA0B5: {
     ebx = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004AA0BD call: call_arg_missing
-    // MANUAL @0x004AA0BD call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AA0BD
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004AA0C8: {
@@ -6920,23 +6815,16 @@ L_004AA0F9: {
     // MANUAL @0x004AA113 push: call_args_unconsumed
     // MANUAL @0x004AA114 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AA114
+    std::uint32_t p3 = esi;
     ecx = ebx;
-    // MANUAL @0x004AA11C push: push_surplus
-    // MANUAL @0x004AA11C push: call_args_unconsumed
-    // MANUAL @0x004AA11F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AA11F
-    // MANUAL @0x004AA124 pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004AA124
-    // MANUAL @0x004AA125 pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004AA125
+    eax = guest_fn_004034C0(ecx, p3);
+    edi = 0;
+    esi = 0;
     eax = (eax ^ eax);
-    // MANUAL @0x004AA128 pop: pop_without_push
-    ebx = 0x00000000u; // placeholder for MANUAL @0x004AA128
+    ebx = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004AA12E call: call_arg_missing
-    // MANUAL @0x004AA12E call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AA12E
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004AA139: {
@@ -6955,9 +6843,7 @@ L_004AA139: {
     ecx = (ecx ^ rt::frame_base());
     eax = 0x00000001u;
     ebx = 0;
-    // MANUAL @0x004AA167 call: call_arg_missing
-    // MANUAL @0x004AA167 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AA167
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -7736,10 +7622,8 @@ std::uint32_t guest_fn_004AA6D0(std::uint32_t ecx)
     std::uint32_t edi = 0;
 L_004A6E60: {
     eax = rt::rd32(ecx + 0x00000004u);
-    // MANUAL @0x004A6E63 push: push_surplus
-    // MANUAL @0x004A6E63 push: call_args_unconsumed
-    // MANUAL @0x004A6E64 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004A6E64
+    std::uint32_t p0 = eax;
+    eax = guest_fn_004E6F18(p0);
     // MANUAL @0x004A6E69 pop: pop_without_push
     ecx = 0x00000000u; // placeholder for MANUAL @0x004A6E69
     return eax;
@@ -7750,23 +7634,19 @@ L_004AA6D0: {
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0x00000000u);
     eax = rt::rd32(esi + 0x00000004u);
     ecx = rt::rd32(eax);
-    std::uint32_t p0 = eax;
-    std::uint32_t p1 = ecx;
+    std::uint32_t p1 = eax;
+    std::uint32_t p2 = ecx;
     // MANUAL @0x004AA709 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AA709
-    std::uint32_t p2 = eax;
+    std::uint32_t p3 = eax;
     ecx = esi;
-    eax = guest_fn_004AA1D0(ecx, p2, p1, p0);
+    eax = guest_fn_004AA1D0(ecx, p3, p2, p1);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0xffffffffu);
     ecx = rt::rd32(esi + 0x00000004u);
-    // MANUAL @0x004AA71E push: push_surplus
-    // MANUAL @0x004AA71E push: call_args_unconsumed
-    // MANUAL @0x004AA71F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AA71F
+    std::uint32_t p4 = ecx;
+    eax = guest_fn_004E6F18(p4);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004AA731 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004AA731
     return eax;
 }
 L_00519330: {
@@ -7779,9 +7659,7 @@ L_00519338: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xfffffff0u);
     ecx = (ecx ^ eax);
-    // MANUAL @0x00519344 call: call_arg_missing
-    // MANUAL @0x00519344 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x00519344
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054a5e4u;
     // MANUAL @0x0051934E jmp: call_arg_missing
     // MANUAL @0x0051934E jmp: call_arg_missing
@@ -7816,14 +7694,10 @@ L_004AA740: {
     eax = guest_fn_004AA290(ecx, p2, p1, p0);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0xffffffffu);
     ecx = rt::rd32(esi + 0x00000004u);
-    // MANUAL @0x004AA78E push: push_surplus
-    // MANUAL @0x004AA78E push: call_args_unconsumed
-    // MANUAL @0x004AA78F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AA78F
+    std::uint32_t p3 = ecx;
+    eax = guest_fn_004E6F18(p3);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004AA7A1 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004AA7A1
     return eax;
 }
 }
@@ -7852,14 +7726,10 @@ L_004AA7B0: {
     eax = guest_fn_004AA330(ecx, p2, p1, p0);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0xffffffffu);
     ecx = rt::rd32(esi + 0x00000004u);
-    // MANUAL @0x004AA7FE push: push_surplus
-    // MANUAL @0x004AA7FE push: call_args_unconsumed
-    // MANUAL @0x004AA7FF call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AA7FF
+    std::uint32_t p3 = ecx;
+    eax = guest_fn_004E6F18(p3);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004AA811 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004AA811
     return eax;
 }
 }
@@ -7888,14 +7758,10 @@ L_004AA820: {
     eax = guest_fn_004AA3D0(ecx, p2, p1, p0);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0xffffffffu);
     ecx = rt::rd32(esi + 0x00000004u);
-    // MANUAL @0x004AA86E push: push_surplus
-    // MANUAL @0x004AA86E push: call_args_unconsumed
-    // MANUAL @0x004AA86F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AA86F
+    std::uint32_t p3 = ecx;
+    eax = guest_fn_004E6F18(p3);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004AA881 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004AA881
     return eax;
 }
 }
@@ -7924,14 +7790,10 @@ L_004AA890: {
     eax = guest_fn_004AA1D0(ecx, p2, p1, p0);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0xffffffffu);
     ecx = rt::rd32(esi + 0x00000004u);
-    // MANUAL @0x004AA8DE push: push_surplus
-    // MANUAL @0x004AA8DE push: call_args_unconsumed
-    // MANUAL @0x004AA8DF call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AA8DF
+    std::uint32_t p3 = ecx;
+    eax = guest_fn_004E6F18(p3);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004AA8F1 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004AA8F1
     return eax;
 }
 L_00519360: {
@@ -7949,9 +7811,7 @@ L_00519370: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xfffffff0u);
     ecx = (ecx ^ eax);
-    // MANUAL @0x0051937C call: call_arg_missing
-    // MANUAL @0x0051937C call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x0051937C
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054a618u;
     // MANUAL @0x00519386 jmp: call_arg_missing
     // MANUAL @0x00519386 jmp: call_arg_missing
@@ -7986,14 +7846,10 @@ L_004AA900: {
     eax = guest_fn_004AA290(ecx, p2, p1, p0);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0xffffffffu);
     ecx = rt::rd32(esi + 0x00000004u);
-    // MANUAL @0x004AA94E push: push_surplus
-    // MANUAL @0x004AA94E push: call_args_unconsumed
-    // MANUAL @0x004AA94F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AA94F
+    std::uint32_t p3 = ecx;
+    eax = guest_fn_004E6F18(p3);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004AA961 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004AA961
     return eax;
 }
 L_00519390: {
@@ -8011,9 +7867,7 @@ L_005193A0: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xfffffff0u);
     ecx = (ecx ^ eax);
-    // MANUAL @0x005193AC call: call_arg_missing
-    // MANUAL @0x005193AC call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x005193AC
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054a64cu;
     // MANUAL @0x005193B6 jmp: call_arg_missing
     // MANUAL @0x005193B6 jmp: call_arg_missing
@@ -8048,14 +7902,10 @@ L_004AA970: {
     eax = guest_fn_004AA330(ecx, p2, p1, p0);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0xffffffffu);
     ecx = rt::rd32(esi + 0x00000004u);
-    // MANUAL @0x004AA9BE push: push_surplus
-    // MANUAL @0x004AA9BE push: call_args_unconsumed
-    // MANUAL @0x004AA9BF call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AA9BF
+    std::uint32_t p3 = ecx;
+    eax = guest_fn_004E6F18(p3);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004AA9D1 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004AA9D1
     return eax;
 }
 L_005193C0: {
@@ -8073,9 +7923,7 @@ L_005193D0: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xfffffff0u);
     ecx = (ecx ^ eax);
-    // MANUAL @0x005193DC call: call_arg_missing
-    // MANUAL @0x005193DC call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x005193DC
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054a680u;
     // MANUAL @0x005193E6 jmp: call_arg_missing
     // MANUAL @0x005193E6 jmp: call_arg_missing
@@ -8110,14 +7958,10 @@ L_004AA9E0: {
     eax = guest_fn_004AA3D0(ecx, p2, p1, p0);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0xffffffffu);
     ecx = rt::rd32(esi + 0x00000004u);
-    // MANUAL @0x004AAA2E push: push_surplus
-    // MANUAL @0x004AAA2E push: call_args_unconsumed
-    // MANUAL @0x004AAA2F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AAA2F
+    std::uint32_t p3 = ecx;
+    eax = guest_fn_004E6F18(p3);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004AAA41 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004AAA41
     return eax;
 }
 L_005193F0: {
@@ -8135,9 +7979,7 @@ L_00519400: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xfffffff0u);
     ecx = (ecx ^ eax);
-    // MANUAL @0x0051940C call: call_arg_missing
-    // MANUAL @0x0051940C call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x0051940C
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054a6b4u;
     // MANUAL @0x00519416 jmp: call_arg_missing
     // MANUAL @0x00519416 jmp: call_arg_missing
@@ -8230,9 +8072,7 @@ L_004AAAD8: {
     ecx = (ecx ^ rt::frame_base());
     // MANUAL @0x004AAADE pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004AAADE
-    // MANUAL @0x004AAADF call: call_arg_missing
-    // MANUAL @0x004AAADF call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AAADF
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -8319,9 +8159,7 @@ L_004AAB69: {
     ecx = (ecx ^ rt::frame_base());
     // MANUAL @0x004AAB6F pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004AAB6F
-    // MANUAL @0x004AAB70 call: call_arg_missing
-    // MANUAL @0x004AAB70 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AAB70
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -8480,9 +8318,7 @@ L_004AAC88: {
     ecx = (ecx ^ rt::frame_base());
     // MANUAL @0x004AAC8E pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004AAC8E
-    // MANUAL @0x004AAC8F call: call_arg_missing
-    // MANUAL @0x004AAC8F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AAC8F
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -8569,9 +8405,7 @@ L_004AAD28: {
     ecx = (ecx ^ rt::frame_base());
     // MANUAL @0x004AAD2E pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004AAD2E
-    // MANUAL @0x004AAD2F call: call_arg_missing
-    // MANUAL @0x004AAD2F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AAD2F
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -8679,9 +8513,7 @@ L_004AAD9E: {
     ebx = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004AADEF call: call_arg_missing
-    // MANUAL @0x004AADEF call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AADEF
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004AADFA: {
@@ -8690,9 +8522,7 @@ L_004AADFA: {
     esi = 0;
     ecx = (ecx ^ rt::frame_base());
     ebx = 0;
-    // MANUAL @0x004AAE04 call: call_arg_missing
-    // MANUAL @0x004AAE04 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AAE04
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -8766,16 +8596,12 @@ L_004AAE4E: {
     goto L_004AAE55;
 }
 L_004AAE55: {
+    std::uint32_t p0 = 0x00000060u;
     // MANUAL @0x004AAE58 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AAE58
-    // MANUAL @0x004AAE56 push: push_surplus
-    // MANUAL @0x004AAE5E push: push_surplus
-    // MANUAL @0x004AAE60 push: push_surplus
-    // MANUAL @0x004AAE56 push: call_args_unconsumed
-    // MANUAL @0x004AAE5E push: call_args_unconsumed
-    // MANUAL @0x004AAE60 push: call_args_unconsumed
-    // MANUAL @0x004AAE61 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AAE61
+    std::uint32_t p1 = 0x00000000u;
+    std::uint32_t p2 = ecx;
+    eax = guest_fn_004E7400(p2, p1, p0);
     edx = rt::rd32(esi);
     rt::wr32(rt::frame_base() + 0xffffff98u, edx);
     ecx = 0x00000018u;
@@ -8789,17 +8615,17 @@ L_004AAE55: {
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AAE7F
     esi = 0x00000000u; // placeholder for MANUAL @0x004AAE7F
     edi = 0x00000000u; // placeholder for MANUAL @0x004AAE7F
-    std::uint32_t p0 = eax;
+    std::uint32_t p3 = eax;
     ecx = ebx;
-    eax = guest_fn_004AA490(ecx, p0);
+    eax = guest_fn_004AA490(ecx, p3);
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
-    std::uint32_t p1 = eax;
-    std::uint32_t p2 = ecx;
+    std::uint32_t p4 = eax;
+    std::uint32_t p5 = ecx;
     // MANUAL @0x004AAE8E lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AAE8E
-    std::uint32_t p3 = edx;
+    std::uint32_t p6 = edx;
     ecx = ebx;
-    eax = guest_fn_004A9810(ecx, p3, p2, p1);
+    eax = guest_fn_004A9810(ecx, p6, p5, p4);
     eax = arg0;
     edi = 0;
     esi = 0;
@@ -8916,9 +8742,7 @@ L_004AAF1E: {
     ebx = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004AAF6F call: call_arg_missing
-    // MANUAL @0x004AAF6F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AAF6F
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004AAF7A: {
@@ -8927,9 +8751,7 @@ L_004AAF7A: {
     esi = 0;
     ecx = (ecx ^ rt::frame_base());
     ebx = 0;
-    // MANUAL @0x004AAF84 call: call_arg_missing
-    // MANUAL @0x004AAF84 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AAF84
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -9147,8 +8969,6 @@ L_004AB160: {
     eax = esi;
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004AB2A7 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004AB2A7
     return eax;
 }
 L_004AB2AF: {
@@ -9346,9 +9166,7 @@ L_005194E6: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xffffffc8u);
     ecx = (ecx ^ eax);
-    // MANUAL @0x005194F2 call: call_arg_missing
-    // MANUAL @0x005194F2 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x005194F2
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054a6d8u;
     // MANUAL @0x005194FC jmp: call_arg_missing
     // MANUAL @0x005194FC jmp: call_arg_missing
@@ -9561,24 +9379,22 @@ L_004AB4F0: {
     ecx = esi + 0x00000428u;
     eax = guest_fn_0040DC30(ecx, p11);
     eax = rt::rd32(eax + 0x00000008u);
-    // MANUAL @0x004AB502 push: push_surplus
-    // MANUAL @0x004AB502 push: call_args_unconsumed
-    // MANUAL @0x004AB503 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AB503
+    std::uint32_t p12 = eax;
+    eax = guest_fn_004E6F18(p12);
     // MANUAL @0x004AB50B lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AB50B
-    std::uint32_t p12 = eax;
+    std::uint32_t p13 = eax;
     ecx = esi + 0x00000428u;
-    eax = guest_fn_0040DC30(ecx, p12);
+    eax = guest_fn_0040DC30(ecx, p13);
     rt::wr32(eax + 0x00000008u, 0x00000000u);
     goto L_004AB521;
 }
 L_004AB521: {
     // MANUAL @0x004AB521 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AB521
-    std::uint32_t p13 = ecx;
+    std::uint32_t p14 = ecx;
     ecx = esi + 0x00000428u;
-    eax = guest_fn_0040DC30(ecx, p13);
+    eax = guest_fn_0040DC30(ecx, p14);
     std::uint32_t t11 = (rt::rd32(eax + 0x0000000cu) - 0x00000000u);
     if (t11 == 0x00000000u) {
         goto L_004AB567;
@@ -9588,28 +9404,26 @@ L_004AB521: {
 L_004AB536: {
     // MANUAL @0x004AB536 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AB536
-    std::uint32_t p14 = edx;
-    ecx = esi + 0x00000428u;
-    eax = guest_fn_0040DC30(ecx, p14);
-    eax = rt::rd32(eax + 0x0000000cu);
-    // MANUAL @0x004AB548 push: push_surplus
-    // MANUAL @0x004AB548 push: call_args_unconsumed
-    // MANUAL @0x004AB549 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AB549
-    // MANUAL @0x004AB551 lea: arg_address_taken
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AB551
-    std::uint32_t p15 = eax;
+    std::uint32_t p15 = edx;
     ecx = esi + 0x00000428u;
     eax = guest_fn_0040DC30(ecx, p15);
+    eax = rt::rd32(eax + 0x0000000cu);
+    std::uint32_t p16 = eax;
+    eax = guest_fn_004E6F18(p16);
+    // MANUAL @0x004AB551 lea: arg_address_taken
+    eax = 0x00000000u; // placeholder for MANUAL @0x004AB551
+    std::uint32_t p17 = eax;
+    ecx = esi + 0x00000428u;
+    eax = guest_fn_0040DC30(ecx, p17);
     rt::wr32(eax + 0x0000000cu, 0x00000000u);
     goto L_004AB567;
 }
 L_004AB567: {
     // MANUAL @0x004AB567 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AB567
-    std::uint32_t p16 = ecx;
+    std::uint32_t p18 = ecx;
     ecx = esi + 0x00000428u;
-    eax = guest_fn_0040DC30(ecx, p16);
+    eax = guest_fn_0040DC30(ecx, p18);
     std::uint32_t t12 = (rt::rd32(eax + 0x00000010u) - 0x00000000u);
     if (t12 == 0x00000000u) {
         goto L_004AB5AD;
@@ -9619,19 +9433,17 @@ L_004AB567: {
 L_004AB57C: {
     // MANUAL @0x004AB57C lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AB57C
-    std::uint32_t p17 = edx;
+    std::uint32_t p19 = edx;
     ecx = esi + 0x00000428u;
-    eax = guest_fn_0040DC30(ecx, p17);
+    eax = guest_fn_0040DC30(ecx, p19);
     eax = rt::rd32(eax + 0x00000010u);
-    // MANUAL @0x004AB58E push: push_surplus
-    // MANUAL @0x004AB58E push: call_args_unconsumed
-    // MANUAL @0x004AB58F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AB58F
+    std::uint32_t p20 = eax;
+    eax = guest_fn_004E6F18(p20);
     // MANUAL @0x004AB597 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AB597
-    std::uint32_t p18 = eax;
+    std::uint32_t p21 = eax;
     ecx = esi + 0x00000428u;
-    eax = guest_fn_0040DC30(ecx, p18);
+    eax = guest_fn_0040DC30(ecx, p21);
     rt::wr32(eax + 0x00000010u, 0x00000000u);
     goto L_004AB5AD;
 }
@@ -9725,10 +9537,8 @@ L_004AB610: {
 L_004AB616: {
     ecx = edi;
     eax = guest_fn_00479A50(ecx);
-    // MANUAL @0x004AB61D push: push_surplus
-    // MANUAL @0x004AB61D push: call_args_unconsumed
-    // MANUAL @0x004AB61E call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AB61E
+    std::uint32_t p22 = edi;
+    eax = guest_fn_004E6F18(p22);
     rt::wr32(ebx, 0x00000000u);
     goto L_004AB62C;
 }
@@ -9757,10 +9567,8 @@ L_004AB641: {
 L_004AB647: {
     ecx = edi;
     eax = guest_fn_004785E0(ecx);
-    // MANUAL @0x004AB64E push: push_surplus
-    // MANUAL @0x004AB64E push: call_args_unconsumed
-    // MANUAL @0x004AB64F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AB64F
+    std::uint32_t p23 = edi;
+    eax = guest_fn_004E6F18(p23);
     rt::wr32(ebx, 0x00000000u);
     goto L_004AB65D;
 }
@@ -9784,8 +9592,8 @@ L_004AB665: {
 L_004AB66F: {
     edx = rt::rd32(ecx);
     eax = rt::rd32(edx);
-    std::uint32_t p19 = 0x00000001u;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p19);
+    std::uint32_t p24 = 0x00000001u;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p24);
     rt::wr32(esi + 0x0000c610u, 0x00000000u);
     goto L_004AB681;
 }
@@ -9796,19 +9604,17 @@ L_004AB681: {
     rt::wr8(rt::frame_base() + 0xfffffffcu, ((0x00000007u & 0x000000ffu) & 0x000000ffu));
     eax = rt::rd32(edi + 0x00000004u);
     ecx = rt::rd32(eax);
-    std::uint32_t p20 = eax;
-    std::uint32_t p21 = ecx;
+    std::uint32_t p25 = eax;
+    std::uint32_t p26 = ecx;
     // MANUAL @0x004AB699 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AB699
-    std::uint32_t p22 = ecx;
+    std::uint32_t p27 = ecx;
     ecx = edi;
-    eax = guest_fn_004AA3D0(ecx, p22, p21, p20);
+    eax = guest_fn_004AA3D0(ecx, p27, p26, p25);
     rt::wr8(rt::frame_base() + 0xfffffffcu, ((0x00000004u & 0x000000ffu) & 0x000000ffu));
     edi = rt::rd32(edi + 0x00000004u);
-    // MANUAL @0x004AB6AB push: push_surplus
-    // MANUAL @0x004AB6AB push: call_args_unconsumed
-    // MANUAL @0x004AB6AC call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AB6AC
+    std::uint32_t p28 = edi;
+    eax = guest_fn_004E6F18(p28);
     ebx = (ebx & 0xffffff00u) | ((0x00000003u & 0x000000ffu) & 0x000000ffu);
     rt::wr8(rt::frame_base() + 0xfffffffcu, (((ebx & 0x000000ffu) & 0x000000ffu) & 0x000000ffu));
     edi = esi + 0x00000438u;
@@ -9816,19 +9622,17 @@ L_004AB681: {
     rt::wr8(rt::frame_base() + 0xfffffffcu, ((0x00000009u & 0x000000ffu) & 0x000000ffu));
     eax = rt::rd32(edi + 0x00000004u);
     ecx = rt::rd32(eax);
-    std::uint32_t p23 = eax;
-    std::uint32_t p24 = ecx;
+    std::uint32_t p29 = eax;
+    std::uint32_t p30 = ecx;
     // MANUAL @0x004AB6CD lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AB6CD
-    std::uint32_t p25 = edx;
+    std::uint32_t p31 = edx;
     ecx = edi;
-    eax = guest_fn_004AA3D0(ecx, p25, p24, p23);
+    eax = guest_fn_004AA3D0(ecx, p31, p30, p29);
     rt::wr8(rt::frame_base() + 0xfffffffcu, (((ebx & 0x000000ffu) & 0x000000ffu) & 0x000000ffu));
     edi = rt::rd32(edi + 0x00000004u);
-    // MANUAL @0x004AB6DE push: push_surplus
-    // MANUAL @0x004AB6DE push: call_args_unconsumed
-    // MANUAL @0x004AB6DF call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AB6DF
+    std::uint32_t p32 = edi;
+    eax = guest_fn_004E6F18(p32);
     ebx = (ebx & 0xffffff00u) | ((0x00000002u & 0x000000ffu) & 0x000000ffu);
     rt::wr8(rt::frame_base() + 0xfffffffcu, (((ebx & 0x000000ffu) & 0x000000ffu) & 0x000000ffu));
     edi = esi + 0x00000428u;
@@ -9836,64 +9640,56 @@ L_004AB681: {
     rt::wr8(rt::frame_base() + 0xfffffffcu, ((0x0000000bu & 0x000000ffu) & 0x000000ffu));
     eax = rt::rd32(edi + 0x00000004u);
     ecx = rt::rd32(eax);
-    std::uint32_t p26 = eax;
-    std::uint32_t p27 = ecx;
+    std::uint32_t p33 = eax;
+    std::uint32_t p34 = ecx;
     // MANUAL @0x004AB700 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AB700
-    std::uint32_t p28 = eax;
+    std::uint32_t p35 = eax;
     ecx = edi;
-    eax = guest_fn_004AA330(ecx, p28, p27, p26);
+    eax = guest_fn_004AA330(ecx, p35, p34, p33);
     rt::wr8(rt::frame_base() + 0xfffffffcu, (((ebx & 0x000000ffu) & 0x000000ffu) & 0x000000ffu));
     edi = rt::rd32(edi + 0x00000004u);
-    // MANUAL @0x004AB711 push: push_surplus
-    // MANUAL @0x004AB711 push: call_args_unconsumed
-    // MANUAL @0x004AB712 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AB712
+    std::uint32_t p36 = edi;
+    eax = guest_fn_004E6F18(p36);
     rt::wr8(rt::frame_base() + 0xfffffffcu, ((0x00000001u & 0x000000ffu) & 0x000000ffu));
     edi = esi + 0x00000418u;
     rt::wr32(rt::frame_base() + 0xffffffe8u, edi);
     rt::wr8(rt::frame_base() + 0xfffffffcu, ((0x0000000du & 0x000000ffu) & 0x000000ffu));
     eax = rt::rd32(edi + 0x00000004u);
     ecx = rt::rd32(eax);
-    std::uint32_t p29 = eax;
-    std::uint32_t p30 = ecx;
+    std::uint32_t p37 = eax;
+    std::uint32_t p38 = ecx;
     // MANUAL @0x004AB732 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AB732
-    std::uint32_t p31 = ecx;
+    std::uint32_t p39 = ecx;
     ecx = edi;
-    eax = guest_fn_004AA290(ecx, p31, p30, p29);
+    eax = guest_fn_004AA290(ecx, p39, p38, p37);
     rt::wr8(rt::frame_base() + 0xfffffffcu, ((0x00000001u & 0x000000ffu) & 0x000000ffu));
     edi = rt::rd32(edi + 0x00000004u);
-    // MANUAL @0x004AB744 push: push_surplus
-    // MANUAL @0x004AB744 push: call_args_unconsumed
-    // MANUAL @0x004AB745 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AB745
+    std::uint32_t p40 = edi;
+    eax = guest_fn_004E6F18(p40);
     rt::wr8(rt::frame_base() + 0xfffffffcu, ((0x00000000u & 0x000000ffu) & 0x000000ffu));
     edi = esi + 0x00000408u;
     rt::wr32(rt::frame_base() + 0xffffffe8u, edi);
     rt::wr8(rt::frame_base() + 0xfffffffcu, ((0x0000000fu & 0x000000ffu) & 0x000000ffu));
     eax = rt::rd32(edi + 0x00000004u);
     ecx = rt::rd32(eax);
-    std::uint32_t p32 = eax;
-    std::uint32_t p33 = ecx;
+    std::uint32_t p41 = eax;
+    std::uint32_t p42 = ecx;
     // MANUAL @0x004AB765 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AB765
-    std::uint32_t p34 = edx;
+    std::uint32_t p43 = edx;
     ecx = edi;
-    eax = guest_fn_004AA1D0(ecx, p34, p33, p32);
+    eax = guest_fn_004AA1D0(ecx, p43, p42, p41);
     rt::wr8(rt::frame_base() + 0xfffffffcu, ((0x00000000u & 0x000000ffu) & 0x000000ffu));
     edi = rt::rd32(edi + 0x00000004u);
-    // MANUAL @0x004AB777 push: push_surplus
-    // MANUAL @0x004AB777 push: call_args_unconsumed
-    // MANUAL @0x004AB778 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AB778
+    std::uint32_t p44 = edi;
+    eax = guest_fn_004E6F18(p44);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0xffffffffu);
     ecx = esi;
     eax = guest_fn_004034B0(ecx);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004AB798 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004AB798
     return eax;
 }
 L_00519510: {
@@ -9976,9 +9772,7 @@ L_005195AE: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xffffffe4u);
     ecx = (ecx ^ eax);
-    // MANUAL @0x005195BA call: call_arg_missing
-    // MANUAL @0x005195BA call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x005195BA
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054a7a4u;
     // MANUAL @0x005195C4 jmp: call_arg_missing
     // MANUAL @0x005195C4 jmp: call_arg_missing
@@ -10068,24 +9862,22 @@ L_004AB81B: {
     ecx = edi;
     eax = guest_fn_0040DC30(ecx, p5);
     eax = rt::rd32(eax + 0x00000008u);
-    // MANUAL @0x004AB829 push: push_surplus
-    // MANUAL @0x004AB829 push: call_args_unconsumed
-    // MANUAL @0x004AB82A call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AB82A
+    std::uint32_t p6 = eax;
+    eax = guest_fn_004E6F18(p6);
     // MANUAL @0x004AB832 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AB832
-    std::uint32_t p6 = eax;
+    std::uint32_t p7 = eax;
     ecx = edi;
-    eax = guest_fn_0040DC30(ecx, p6);
+    eax = guest_fn_0040DC30(ecx, p7);
     rt::wr32(eax + 0x00000008u, ebx);
     goto L_004AB840;
 }
 L_004AB840: {
     // MANUAL @0x004AB840 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AB840
-    std::uint32_t p7 = ecx;
+    std::uint32_t p8 = ecx;
     ecx = edi;
-    eax = guest_fn_0040DC30(ecx, p7);
+    eax = guest_fn_0040DC30(ecx, p8);
     std::uint32_t t3 = (rt::rd32(eax + 0x0000000cu) - ebx);
     if (t3 == 0x00000000u) {
         goto L_004AB875;
@@ -10095,28 +9887,26 @@ L_004AB840: {
 L_004AB850: {
     // MANUAL @0x004AB850 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AB850
-    std::uint32_t p8 = edx;
-    ecx = edi;
-    eax = guest_fn_0040DC30(ecx, p8);
-    eax = rt::rd32(eax + 0x0000000cu);
-    // MANUAL @0x004AB85E push: push_surplus
-    // MANUAL @0x004AB85E push: call_args_unconsumed
-    // MANUAL @0x004AB85F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AB85F
-    // MANUAL @0x004AB867 lea: arg_address_taken
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AB867
-    std::uint32_t p9 = eax;
+    std::uint32_t p9 = edx;
     ecx = edi;
     eax = guest_fn_0040DC30(ecx, p9);
+    eax = rt::rd32(eax + 0x0000000cu);
+    std::uint32_t p10 = eax;
+    eax = guest_fn_004E6F18(p10);
+    // MANUAL @0x004AB867 lea: arg_address_taken
+    eax = 0x00000000u; // placeholder for MANUAL @0x004AB867
+    std::uint32_t p11 = eax;
+    ecx = edi;
+    eax = guest_fn_0040DC30(ecx, p11);
     rt::wr32(eax + 0x0000000cu, ebx);
     goto L_004AB875;
 }
 L_004AB875: {
     // MANUAL @0x004AB875 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AB875
-    std::uint32_t p10 = ecx;
+    std::uint32_t p12 = ecx;
     ecx = edi;
-    eax = guest_fn_0040DC30(ecx, p10);
+    eax = guest_fn_0040DC30(ecx, p12);
     std::uint32_t t4 = (rt::rd32(eax + 0x00000010u) - ebx);
     if (t4 == 0x00000000u) {
         goto L_004AB8AA;
@@ -10126,19 +9916,17 @@ L_004AB875: {
 L_004AB885: {
     // MANUAL @0x004AB885 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AB885
-    std::uint32_t p11 = edx;
+    std::uint32_t p13 = edx;
     ecx = edi;
-    eax = guest_fn_0040DC30(ecx, p11);
+    eax = guest_fn_0040DC30(ecx, p13);
     eax = rt::rd32(eax + 0x00000010u);
-    // MANUAL @0x004AB893 push: push_surplus
-    // MANUAL @0x004AB893 push: call_args_unconsumed
-    // MANUAL @0x004AB894 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AB894
+    std::uint32_t p14 = eax;
+    eax = guest_fn_004E6F18(p14);
     // MANUAL @0x004AB89C lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AB89C
-    std::uint32_t p12 = eax;
+    std::uint32_t p15 = eax;
     ecx = edi;
-    eax = guest_fn_0040DC30(ecx, p12);
+    eax = guest_fn_0040DC30(ecx, p15);
     rt::wr32(eax + 0x00000010u, ebx);
     goto L_004AB8AA;
 }
@@ -10352,24 +10140,22 @@ L_004ABA11: {
     ecx = edi + 0x00000428u;
     eax = guest_fn_0040DC30(ecx, p11);
     eax = rt::rd32(eax + 0x00000008u);
-    // MANUAL @0x004ABA23 push: push_surplus
-    // MANUAL @0x004ABA23 push: call_args_unconsumed
-    // MANUAL @0x004ABA24 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004ABA24
+    std::uint32_t p12 = eax;
+    eax = guest_fn_004E6F18(p12);
     // MANUAL @0x004ABA2C lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004ABA2C
-    std::uint32_t p12 = ecx;
+    std::uint32_t p13 = ecx;
     ecx = edi + 0x00000428u;
-    eax = guest_fn_0040DC30(ecx, p12);
+    eax = guest_fn_0040DC30(ecx, p13);
     rt::wr32(eax + 0x00000008u, ebx);
     goto L_004ABA3E;
 }
 L_004ABA3E: {
     // MANUAL @0x004ABA3E lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004ABA3E
-    std::uint32_t p13 = edx;
+    std::uint32_t p14 = edx;
     ecx = edi + 0x00000428u;
-    eax = guest_fn_0040DC30(ecx, p13);
+    eax = guest_fn_0040DC30(ecx, p14);
     std::uint32_t t4 = (rt::rd32(eax + 0x0000000cu) - ebx);
     if (t4 == 0x00000000u) {
         goto L_004ABA7F;
@@ -10379,28 +10165,26 @@ L_004ABA3E: {
 L_004ABA52: {
     // MANUAL @0x004ABA52 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004ABA52
-    std::uint32_t p14 = eax;
-    ecx = edi + 0x00000428u;
-    eax = guest_fn_0040DC30(ecx, p14);
-    eax = rt::rd32(eax + 0x0000000cu);
-    // MANUAL @0x004ABA64 push: push_surplus
-    // MANUAL @0x004ABA64 push: call_args_unconsumed
-    // MANUAL @0x004ABA65 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004ABA65
-    // MANUAL @0x004ABA6D lea: arg_address_taken
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004ABA6D
-    std::uint32_t p15 = ecx;
+    std::uint32_t p15 = eax;
     ecx = edi + 0x00000428u;
     eax = guest_fn_0040DC30(ecx, p15);
+    eax = rt::rd32(eax + 0x0000000cu);
+    std::uint32_t p16 = eax;
+    eax = guest_fn_004E6F18(p16);
+    // MANUAL @0x004ABA6D lea: arg_address_taken
+    ecx = 0x00000000u; // placeholder for MANUAL @0x004ABA6D
+    std::uint32_t p17 = ecx;
+    ecx = edi + 0x00000428u;
+    eax = guest_fn_0040DC30(ecx, p17);
     rt::wr32(eax + 0x0000000cu, ebx);
     goto L_004ABA7F;
 }
 L_004ABA7F: {
     // MANUAL @0x004ABA7F lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004ABA7F
-    std::uint32_t p16 = edx;
+    std::uint32_t p18 = edx;
     ecx = edi + 0x00000428u;
-    eax = guest_fn_0040DC30(ecx, p16);
+    eax = guest_fn_0040DC30(ecx, p18);
     std::uint32_t t5 = (rt::rd32(eax + 0x00000010u) - ebx);
     if (t5 == 0x00000000u) {
         goto L_004ABAC0;
@@ -10410,30 +10194,28 @@ L_004ABA7F: {
 L_004ABA93: {
     // MANUAL @0x004ABA93 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004ABA93
-    std::uint32_t p17 = eax;
+    std::uint32_t p19 = eax;
     ecx = edi + 0x00000428u;
-    eax = guest_fn_0040DC30(ecx, p17);
+    eax = guest_fn_0040DC30(ecx, p19);
     eax = rt::rd32(eax + 0x00000010u);
-    // MANUAL @0x004ABAA5 push: push_surplus
-    // MANUAL @0x004ABAA5 push: call_args_unconsumed
-    // MANUAL @0x004ABAA6 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004ABAA6
+    std::uint32_t p20 = eax;
+    eax = guest_fn_004E6F18(p20);
     // MANUAL @0x004ABAAE lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004ABAAE
-    std::uint32_t p18 = ecx;
+    std::uint32_t p21 = ecx;
     ecx = edi + 0x00000428u;
-    eax = guest_fn_0040DC30(ecx, p18);
+    eax = guest_fn_0040DC30(ecx, p21);
     rt::wr32(eax + 0x00000010u, ebx);
     goto L_004ABAC0;
 }
 L_004ABAC0: {
     edx = rt::rd32(rt::frame_base() + 0xfffffff8u);
-    std::uint32_t p19 = edx;
+    std::uint32_t p22 = edx;
     // MANUAL @0x004ABAC4 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004ABAC4
-    std::uint32_t p20 = eax;
+    std::uint32_t p23 = eax;
     ecx = edi + 0x00000428u;
-    eax = guest_fn_004A9020(ecx, p20, p19);
+    eax = guest_fn_004A9020(ecx, p23, p22);
     rt::wr32(edi + 0x0000b5acu, 0x00000001u);
     ebx = 0;
     goto L_004ABADE;
@@ -10441,12 +10223,12 @@ L_004ABAC0: {
 L_004ABADE: {
     // MANUAL @0x004ABADE lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004ABADE
-    std::uint32_t p21 = ecx;
+    std::uint32_t p24 = ecx;
     // MANUAL @0x004ABAE2 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004ABAE2
-    std::uint32_t p22 = edx;
+    std::uint32_t p25 = edx;
     ecx = edi + 0x00000438u;
-    eax = guest_fn_004A9D70(ecx, p22, p21);
+    eax = guest_fn_004A9D70(ecx, p25, p24);
     eax = rt::rd32(rt::frame_base() + 0xfffffff8u);
     std::uint32_t t6 = (eax - rt::rd32(edi + 0x0000043cu));
     if (t6 == 0x00000000u) {
@@ -10455,24 +10237,24 @@ L_004ABADE: {
     goto L_004ABAFC;
 }
 L_004ABAFC: {
-    std::uint32_t p23 = eax;
+    std::uint32_t p26 = eax;
     // MANUAL @0x004ABAFD lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004ABAFD
-    std::uint32_t p24 = eax;
+    std::uint32_t p27 = eax;
     ecx = edi + 0x00000438u;
-    eax = guest_fn_004A9270(ecx, p24, p23);
+    eax = guest_fn_004A9270(ecx, p27, p26);
     rt::wr32(edi + 0x0000b5acu, 0x00000001u);
     goto L_004ABB16;
 }
 L_004ABB16: {
     // MANUAL @0x004ABB16 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004ABB16
-    std::uint32_t p25 = ecx;
+    std::uint32_t p28 = ecx;
     // MANUAL @0x004ABB1A lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004ABB1A
-    std::uint32_t p26 = edx;
+    std::uint32_t p29 = edx;
     ecx = edi + 0x00000448u;
-    eax = guest_fn_004A9D70(ecx, p26, p25);
+    eax = guest_fn_004A9D70(ecx, p29, p28);
     eax = rt::rd32(rt::frame_base() + 0xfffffff8u);
     std::uint32_t t7 = (eax - rt::rd32(edi + 0x0000044cu));
     if (t7 == 0x00000000u) {
@@ -10481,12 +10263,12 @@ L_004ABB16: {
     goto L_004ABB34;
 }
 L_004ABB34: {
-    std::uint32_t p27 = eax;
+    std::uint32_t p30 = eax;
     // MANUAL @0x004ABB35 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004ABB35
-    std::uint32_t p28 = eax;
+    std::uint32_t p31 = eax;
     ecx = edi + 0x00000448u;
-    eax = guest_fn_004A9270(ecx, p28, p27);
+    eax = guest_fn_004A9270(ecx, p31, p30);
     rt::wr32(edi + 0x0000b5acu, 0x00000001u);
     goto L_004ABB4E;
 }
@@ -10757,24 +10539,22 @@ L_004ABCC0: {
     ecx = edi;
     eax = guest_fn_0040DC30(ecx, p8);
     eax = rt::rd32(eax + 0x00000008u);
-    // MANUAL @0x004ABCCE push: push_surplus
-    // MANUAL @0x004ABCCE push: call_args_unconsumed
-    // MANUAL @0x004ABCCF call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004ABCCF
+    std::uint32_t p9 = eax;
+    eax = guest_fn_004E6F18(p9);
     // MANUAL @0x004ABCD7 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004ABCD7
-    std::uint32_t p9 = eax;
+    std::uint32_t p10 = eax;
     ecx = edi;
-    eax = guest_fn_0040DC30(ecx, p9);
+    eax = guest_fn_0040DC30(ecx, p10);
     rt::wr32(eax + 0x00000008u, 0x00000000u);
     goto L_004ABCE9;
 }
 L_004ABCE9: {
     // MANUAL @0x004ABCE9 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004ABCE9
-    std::uint32_t p10 = ecx;
+    std::uint32_t p11 = ecx;
     ecx = edi;
-    eax = guest_fn_0040DC30(ecx, p10);
+    eax = guest_fn_0040DC30(ecx, p11);
     std::uint32_t t26 = (rt::rd32(eax + 0x0000000cu) - 0x00000000u);
     if (t26 == 0x00000000u) {
         goto L_004ABD23;
@@ -10784,28 +10564,26 @@ L_004ABCE9: {
 L_004ABCFA: {
     // MANUAL @0x004ABCFA lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004ABCFA
-    std::uint32_t p11 = edx;
-    ecx = edi;
-    eax = guest_fn_0040DC30(ecx, p11);
-    eax = rt::rd32(eax + 0x0000000cu);
-    // MANUAL @0x004ABD08 push: push_surplus
-    // MANUAL @0x004ABD08 push: call_args_unconsumed
-    // MANUAL @0x004ABD09 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004ABD09
-    // MANUAL @0x004ABD11 lea: arg_address_taken
-    eax = 0x00000000u; // placeholder for MANUAL @0x004ABD11
-    std::uint32_t p12 = eax;
+    std::uint32_t p12 = edx;
     ecx = edi;
     eax = guest_fn_0040DC30(ecx, p12);
+    eax = rt::rd32(eax + 0x0000000cu);
+    std::uint32_t p13 = eax;
+    eax = guest_fn_004E6F18(p13);
+    // MANUAL @0x004ABD11 lea: arg_address_taken
+    eax = 0x00000000u; // placeholder for MANUAL @0x004ABD11
+    std::uint32_t p14 = eax;
+    ecx = edi;
+    eax = guest_fn_0040DC30(ecx, p14);
     rt::wr32(eax + 0x0000000cu, 0x00000000u);
     goto L_004ABD23;
 }
 L_004ABD23: {
     // MANUAL @0x004ABD23 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004ABD23
-    std::uint32_t p13 = ecx;
+    std::uint32_t p15 = ecx;
     ecx = edi;
-    eax = guest_fn_0040DC30(ecx, p13);
+    eax = guest_fn_0040DC30(ecx, p15);
     std::uint32_t t27 = (rt::rd32(eax + 0x00000010u) - 0x00000000u);
     if (t27 == 0x00000000u) {
         goto L_004ABD5D;
@@ -10815,19 +10593,17 @@ L_004ABD23: {
 L_004ABD34: {
     // MANUAL @0x004ABD34 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004ABD34
-    std::uint32_t p14 = edx;
+    std::uint32_t p16 = edx;
     ecx = edi;
-    eax = guest_fn_0040DC30(ecx, p14);
+    eax = guest_fn_0040DC30(ecx, p16);
     eax = rt::rd32(eax + 0x00000010u);
-    // MANUAL @0x004ABD42 push: push_surplus
-    // MANUAL @0x004ABD42 push: call_args_unconsumed
-    // MANUAL @0x004ABD43 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004ABD43
+    std::uint32_t p17 = eax;
+    eax = guest_fn_004E6F18(p17);
     // MANUAL @0x004ABD4B lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004ABD4B
-    std::uint32_t p15 = eax;
+    std::uint32_t p18 = eax;
     ecx = edi;
-    eax = guest_fn_0040DC30(ecx, p15);
+    eax = guest_fn_0040DC30(ecx, p18);
     rt::wr32(eax + 0x00000010u, 0x00000000u);
     goto L_004ABD5D;
 }
@@ -10907,13 +10683,13 @@ L_004ABDA2: {
 }
 L_004ABDAA: {
     ecx = rt::rd32(rt::frame_base() + 0xfffffff8u);
-    std::uint32_t p16 = ebx;
-    std::uint32_t p17 = ecx;
+    std::uint32_t p19 = ebx;
+    std::uint32_t p20 = ecx;
     // MANUAL @0x004ABDAF lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004ABDAF
-    std::uint32_t p18 = edx;
+    std::uint32_t p21 = edx;
     ecx = edi;
-    eax = guest_fn_004AA330(ecx, p18, p17, p16);
+    eax = guest_fn_004AA330(ecx, p21, p20, p19);
     eax = rt::rd32(rt::frame_base() + 0xfffffffcu);
     rt::wr32(eax + 0x0000b5acu, 0x00000001u);
     goto L_004ABDC7;
@@ -11016,12 +10792,12 @@ L_004ABE3A: {
     goto L_004ABE3E;
 }
 L_004ABE3E: {
-    std::uint32_t p19 = esi;
-    std::uint32_t p20 = edx;
+    std::uint32_t p22 = esi;
+    std::uint32_t p23 = edx;
     // MANUAL @0x004ABE40 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004ABE40
-    std::uint32_t p21 = edx;
-    eax = guest_fn_004AA3D0(ecx, p21, p20, p19);
+    std::uint32_t p24 = edx;
+    eax = guest_fn_004AA3D0(ecx, p24, p23, p22);
     rt::wr32(edi + 0x0000b5acu, 0x00000001u);
     goto L_004ABE53;
 }
@@ -11116,12 +10892,12 @@ L_004ABEBF: {
     goto L_004ABEC3;
 }
 L_004ABEC3: {
-    std::uint32_t p22 = esi;
-    std::uint32_t p23 = edx;
+    std::uint32_t p25 = esi;
+    std::uint32_t p26 = edx;
     // MANUAL @0x004ABEC5 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004ABEC5
-    std::uint32_t p24 = eax;
-    eax = guest_fn_004AA3D0(ecx, p24, p23, p22);
+    std::uint32_t p27 = eax;
+    eax = guest_fn_004AA3D0(ecx, p27, p26, p25);
     rt::wr32(edi + 0x0000b5acu, 0x00000001u);
     goto L_004ABED8;
 }
@@ -11224,9 +11000,7 @@ L_004ABF68: {
     ebx = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004ABFB1 call: call_arg_missing
-    // MANUAL @0x004ABFB1 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004ABFB1
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004ABFBC: {
@@ -11273,9 +11047,7 @@ L_004ABFBC: {
     ebx = 0x00000000u; // placeholder for MANUAL @0x004AC01A
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004AC020 call: call_arg_missing
-    // MANUAL @0x004AC020 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC020
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004AC02B: {
@@ -11330,9 +11102,7 @@ L_004AC035: {
     ebx = 0x00000000u; // placeholder for MANUAL @0x004AC094
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004AC09A call: call_arg_missing
-    // MANUAL @0x004AC09A call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC09A
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004AC0A5: {
@@ -11342,9 +11112,7 @@ L_004AC0A5: {
     esi = 0;
     ecx = (ecx ^ rt::frame_base());
     ebx = 0;
-    // MANUAL @0x004AC0B7 call: call_arg_missing
-    // MANUAL @0x004AC0B7 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC0B7
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -11454,35 +11222,33 @@ L_004AC18A: {
     // MANUAL @0x004AC197 push: call_args_unconsumed
     // MANUAL @0x004AC198 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AC198
+    std::uint32_t p13 = esi;
     ecx = ebx;
-    // MANUAL @0x004AC1A0 push: push_surplus
-    // MANUAL @0x004AC1A0 push: call_args_unconsumed
-    // MANUAL @0x004AC1A3 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC1A3
+    eax = guest_fn_004034C0(ecx, p13);
     // MANUAL @0x004AC1A8 pop: pop_without_push
     edi = 0x00000000u; // placeholder for MANUAL @0x004AC1A8
-    esi = 0;
+    // MANUAL @0x004AC1A9 pop: pop_without_push
+    esi = 0x00000000u; // placeholder for MANUAL @0x004AC1A9
     eax = (eax ^ eax);
-    ebx = 0;
+    // MANUAL @0x004AC1AC pop: pop_without_push
+    ebx = 0x00000000u; // placeholder for MANUAL @0x004AC1AC
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004AC1B2 call: call_arg_missing
-    // MANUAL @0x004AC1B2 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC1B2
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004AC1BD: {
     eax = rt::rd32(rt::frame_base() + 0xffffffc4u);
     ecx = rt::rd32(eax);
-    std::uint32_t p13 = 0x00000000u;
+    std::uint32_t p14 = 0x00000000u;
     // MANUAL @0x004AC1C4 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AC1C4
-    std::uint32_t p14 = edx;
-    std::uint32_t p15 = 0x00000000u;
+    std::uint32_t p15 = edx;
     std::uint32_t p16 = 0x00000000u;
-    std::uint32_t p17 = eax;
+    std::uint32_t p17 = 0x00000000u;
+    std::uint32_t p18 = eax;
     eax = rt::rd32(ecx + 0x0000002cu);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(eax, ecx, edx, p17, p16, p15, p14, p13);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(eax, ecx, edx, p18, p17, p16, p15, p14);
     std::uint32_t t3 = (eax & eax);
     if (t3 == 0x00000000u) {
         goto L_004AC221;
@@ -11490,20 +11256,18 @@ L_004AC1BD: {
     goto L_004AC1D6;
 }
 L_004AC1D6: {
-    std::uint32_t p18 = eax;
+    std::uint32_t p19 = eax;
     ecx = ebx;
     esi = ebx + 0x00000008u;
-    eax = guest_fn_0049F770(p18);
-    std::uint32_t p19 = eax;
-    std::uint32_t p20 = 0x0052c930u;
-    std::uint32_t p21 = 0x00000400u;
-    std::uint32_t p22 = esi;
-    eax = guest_fn_004E8A19(p22, p21, p20, p19);
+    eax = guest_fn_0049F770(p19);
+    std::uint32_t p20 = eax;
+    std::uint32_t p21 = 0x0052c930u;
+    std::uint32_t p22 = 0x00000400u;
+    std::uint32_t p23 = esi;
+    eax = guest_fn_004E8A19(p23, p22, p21, p20);
+    std::uint32_t p24 = esi;
     ecx = ebx;
-    // MANUAL @0x004AC1F5 push: push_surplus
-    // MANUAL @0x004AC1F5 push: call_args_unconsumed
-    // MANUAL @0x004AC1F8 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC1F8
+    eax = guest_fn_004034C0(ecx, p24);
     eax = rt::rd32(rt::frame_base() + 0xffffffc4u);
     std::uint32_t t4 = (eax & eax);
     if (t4 == 0x00000000u) {
@@ -11514,38 +11278,33 @@ L_004AC1D6: {
 L_004AC204: {
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000008u);
-    std::uint32_t p23 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p23);
+    std::uint32_t p25 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p25);
     goto L_004AC20C;
 }
 L_004AC20C: {
-    // MANUAL @0x004AC20C pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004AC20C
-    // MANUAL @0x004AC20D pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004AC20D
+    edi = 0;
+    esi = 0;
     eax = (eax ^ eax);
-    // MANUAL @0x004AC210 pop: pop_without_push
-    ebx = 0x00000000u; // placeholder for MANUAL @0x004AC210
+    ebx = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004AC216 call: call_arg_missing
-    // MANUAL @0x004AC216 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC216
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004AC221: {
     esi = rt::rd32(rt::frame_base() + 0xffffffb4u);
     eax = rt::rd32(esi + 0x00000014u);
     ecx = rt::rd32(eax);
-    std::uint32_t p24 = 0x00000000u;
+    std::uint32_t p26 = 0x00000000u;
     // MANUAL @0x004AC22B lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AC22B
-    std::uint32_t p25 = edx;
-    std::uint32_t p26 = 0x00000000u;
-    std::uint32_t p27 = 0x00000000u;
-    std::uint32_t p28 = eax;
+    std::uint32_t p27 = edx;
+    std::uint32_t p28 = 0x00000000u;
+    std::uint32_t p29 = 0x00000000u;
+    std::uint32_t p30 = eax;
     eax = rt::rd32(ecx + 0x0000002cu);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(eax, ecx, edx, p28, p27, p26, p25, p24);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(eax, ecx, edx, p30, p29, p28, p27, p26);
     ecx = (ecx ^ ecx);
     std::uint32_t t5 = rt::rd32(rt::frame_base() + 0xffffffd4u);
     std::uint32_t t6 = ecx;
@@ -11610,13 +11369,13 @@ L_004AC2CF: {
     eax = rt::rd32(rt::frame_base() + 0xffffffc4u);
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000030u);
-    std::uint32_t p29 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p29);
+    std::uint32_t p31 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p31);
     eax = rt::rd32(esi + 0x00000014u);
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000030u);
-    std::uint32_t p30 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p30);
+    std::uint32_t p32 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p32);
     eax = rt::rd32(rt::frame_base() + 0xffffffd4u);
     ecx = (ecx ^ ecx);
     edx = 0x00000004u;
@@ -11627,20 +11386,17 @@ L_004AC2CF: {
     ecx = (ecx & 0xffffff00u) | (((t11 != 0x00000000u) ? 0x00000001u : 0x00000000u) & 0x000000ffu);
     ecx = (0x00000000u - ecx);
     ecx = (ecx | eax);
-    // MANUAL @0x004AC2F8 push: push_surplus
-    // MANUAL @0x004AC2F8 push: call_args_unconsumed
-    // MANUAL @0x004AC2F9 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC2F9
+    std::uint32_t p33 = ecx;
+    eax = guest_fn_004E6DB8(p33);
     ecx = rt::rd32(rt::frame_base() + 0xffffffd4u);
     edx = (ecx * 0x00000004u);
     ecx = rt::rd32(rt::frame_base() + 0xffffffb4u);
+    std::uint32_t p34 = edx;
     rt::wr32(rt::frame_base() + 0xffffffc8u, eax);
     edx = rt::rd32(ecx + 0x00000018u);
-    // MANUAL @0x004AC30B push: call_args_unconsumed
-    // MANUAL @0x004AC312 push: call_args_unconsumed
-    // MANUAL @0x004AC313 push: call_args_unconsumed
-    // MANUAL @0x004AC314 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC314
+    std::uint32_t p35 = edx;
+    std::uint32_t p36 = eax;
+    eax = guest_fn_004E74B0(p36, p35, p34);
     eax = rt::rd32(rt::frame_base() + 0xffffffd4u);
     ecx = (ecx ^ ecx);
     edx = 0x00000004u;
@@ -11651,20 +11407,17 @@ L_004AC2CF: {
     ecx = (ecx & 0xffffff00u) | (((t12 != 0x00000000u) ? 0x00000001u : 0x00000000u) & 0x000000ffu);
     ecx = (0x00000000u - ecx);
     ecx = (ecx | eax);
-    // MANUAL @0x004AC32C push: push_surplus
-    // MANUAL @0x004AC32C push: call_args_unconsumed
-    // MANUAL @0x004AC32D call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC32D
+    std::uint32_t p37 = ecx;
+    eax = guest_fn_004E6DB8(p37);
     ecx = rt::rd32(rt::frame_base() + 0xffffffd4u);
     edx = (ecx * 0x00000004u);
     ecx = rt::rd32(rt::frame_base() + 0xffffffb4u);
+    std::uint32_t p38 = edx;
     rt::wr32(rt::frame_base() + 0xffffffccu, eax);
     edx = rt::rd32(ecx + 0x0000001cu);
-    // MANUAL @0x004AC33F push: call_args_unconsumed
-    // MANUAL @0x004AC346 push: call_args_unconsumed
-    // MANUAL @0x004AC347 push: call_args_unconsumed
-    // MANUAL @0x004AC348 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC348
+    std::uint32_t p39 = edx;
+    std::uint32_t p40 = eax;
+    eax = guest_fn_004E74B0(p40, p39, p38);
     eax = rt::rd32(rt::frame_base() + 0xffffffd4u);
     ecx = (ecx ^ ecx);
     edx = 0x00000004u;
@@ -11675,29 +11428,26 @@ L_004AC2CF: {
     ecx = (ecx & 0xffffff00u) | (((t13 != 0x00000000u) ? 0x00000001u : 0x00000000u) & 0x000000ffu);
     ecx = (0x00000000u - ecx);
     ecx = (ecx | eax);
-    // MANUAL @0x004AC360 push: push_surplus
-    // MANUAL @0x004AC360 push: call_args_unconsumed
-    // MANUAL @0x004AC361 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC361
+    std::uint32_t p41 = ecx;
+    eax = guest_fn_004E6DB8(p41);
     ecx = rt::rd32(rt::frame_base() + 0xffffffd4u);
     edx = (ecx * 0x00000004u);
     ecx = rt::rd32(rt::frame_base() + 0xffffffb4u);
+    std::uint32_t p42 = edx;
     rt::wr32(rt::frame_base() + 0xffffffd0u, eax);
     edx = rt::rd32(ecx + 0x00000020u);
-    // MANUAL @0x004AC373 push: call_args_unconsumed
-    // MANUAL @0x004AC37A push: call_args_unconsumed
-    // MANUAL @0x004AC37B push: call_args_unconsumed
-    // MANUAL @0x004AC37C call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC37C
+    std::uint32_t p43 = edx;
+    std::uint32_t p44 = eax;
+    eax = guest_fn_004E74B0(p44, p43, p42);
     eax = arg1;
-    std::uint32_t p31 = eax;
+    std::uint32_t p45 = eax;
     ecx = ebx;
-    eax = guest_fn_004AAB80(ecx, p31);
+    eax = guest_fn_004AAB80(ecx, p45);
     // MANUAL @0x004AC38F lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AC38F
-    std::uint32_t p32 = ecx;
+    std::uint32_t p46 = ecx;
     ecx = ebx + 0x00000428u;
-    eax = guest_fn_0040DC30(ecx, p32);
+    eax = guest_fn_0040DC30(ecx, p46);
     ecx = 0x0000000fu;
     // MANUAL @0x004AC3A3 lea: arg_address_taken
     esi = 0x00000000u; // placeholder for MANUAL @0x004AC3A3
@@ -11711,12 +11461,12 @@ L_004AC2CF: {
 L_004AC3AA: {
     // MANUAL @0x004AC3AA lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AC3AA
-    std::uint32_t p33 = edx;
+    std::uint32_t p47 = edx;
     // MANUAL @0x004AC3AE lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AC3AE
-    std::uint32_t p34 = eax;
+    std::uint32_t p48 = eax;
     ecx = ebx + 0x00000448u;
-    eax = guest_fn_004A9D70(ecx, p34, p33);
+    eax = guest_fn_004A9D70(ecx, p48, p47);
     edi = rt::rd32(rt::frame_base() + 0xffffffbcu);
     std::uint32_t t14 = (edi - rt::rd32(ebx + 0x0000044cu));
     if (t14 == 0x00000000u) {
@@ -11726,14 +11476,14 @@ L_004AC3AA: {
 }
 L_004AC3C8: {
     ecx = arg1;
-    std::uint32_t p35 = ecx;
+    std::uint32_t p49 = ecx;
     ecx = ebx;
-    eax = guest_fn_004AACA0(ecx, p35);
+    eax = guest_fn_004AACA0(ecx, p49);
     // MANUAL @0x004AC3D3 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AC3D3
-    std::uint32_t p36 = edx;
+    std::uint32_t p50 = edx;
     ecx = ebx + 0x00000448u;
-    eax = guest_fn_004AAEC0(ecx, p36);
+    eax = guest_fn_004AAEC0(ecx, p50);
     esi = edi + 0x00000010u;
     ecx = 0x0000008fu;
     edi = eax;
@@ -11769,29 +11519,22 @@ L_004AC407: {
 }
 L_004AC40F: {
     edx = arg0;
-    std::uint32_t p37 = edx;
-    std::uint32_t p38 = 0x0052c8f0u;
+    std::uint32_t p51 = edx;
+    std::uint32_t p52 = 0x0052c8f0u;
     esi = ebx + 0x00000008u;
-    std::uint32_t p39 = 0x00000400u;
-    std::uint32_t p40 = esi;
-    eax = guest_fn_004E8A19(p40, p39, p38, p37);
+    std::uint32_t p53 = 0x00000400u;
+    std::uint32_t p54 = esi;
+    eax = guest_fn_004E8A19(p54, p53, p52, p51);
+    std::uint32_t p55 = esi;
     ecx = ebx;
-    // MANUAL @0x004AC429 push: push_surplus
-    // MANUAL @0x004AC429 push: call_args_unconsumed
-    // MANUAL @0x004AC42C call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC42C
-    // MANUAL @0x004AC431 pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004AC431
-    // MANUAL @0x004AC432 pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004AC432
+    eax = guest_fn_004034C0(ecx, p55);
+    edi = 0;
+    esi = 0;
     eax = (eax ^ eax);
-    // MANUAL @0x004AC435 pop: pop_without_push
-    ebx = 0x00000000u; // placeholder for MANUAL @0x004AC435
+    ebx = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004AC43B call: call_arg_missing
-    // MANUAL @0x004AC43B call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC43B
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004AC446: {
@@ -11802,9 +11545,7 @@ L_004AC446: {
     rt::wr32(ebx + 0x0000b5acu, eax);
     ecx = (ecx ^ rt::frame_base());
     ebx = 0;
-    // MANUAL @0x004AC459 call: call_arg_missing
-    // MANUAL @0x004AC459 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC459
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -11964,26 +11705,31 @@ L_004AC660: {
     eax = arg0;
     rt::x87_load_m32_bits(arg1);
     rt::x87_store_m32_pop(rt::frame_base() + 0xffffffecu);
-    std::uint32_t p0 = eax;
     edi = ecx;
-    eax = guest_fn_004AAA50(ecx, p0);
+    // MANUAL @0x004AC676 push: push_surplus
+    // MANUAL @0x004AC67A push: push_surplus
+    // MANUAL @0x004AC676 push: call_args_unconsumed
+    // MANUAL @0x004AC67A push: call_args_unconsumed
+    // MANUAL @0x004AC67B push: call_args_unconsumed
+    // MANUAL @0x004AC67E call: call_args_mismatch
+    eax = 0x00000000u; // placeholder for MANUAL @0x004AC67E
     // MANUAL @0x004AC683 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AC683
-    std::uint32_t p1 = ecx;
+    std::uint32_t p0 = ecx;
     ecx = edi + 0x00000408u;
-    eax = guest_fn_004AAD40(ecx, p1);
+    eax = guest_fn_004AAD40(ecx, p0);
     rt::x87_load_m32(rt::frame_base() + 0xffffffecu);
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff0u);
     // MANUAL @0x004AC698 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AC698
     rt::x87_load_m32_bits(arg2);
-    std::uint32_t p2 = edx;
+    std::uint32_t p1 = edx;
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff4u);
     ecx = edi + 0x00000408u;
     rt::x87_load_m32_bits(arg3);
     rt::wr32(eax + 0x00000068u, 0x00000001u);
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff8u);
-    eax = guest_fn_004AAD40(ecx, p2);
+    eax = guest_fn_004AAD40(ecx, p1);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff0u);
     edx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::wr32(eax + 0x000001ecu, ecx);
@@ -11992,9 +11738,9 @@ L_004AC660: {
     // MANUAL @0x004AC6CF lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AC6CF
     rt::wr32(eax + 0x000001f4u, ecx);
-    std::uint32_t p3 = edx;
+    std::uint32_t p2 = edx;
     ecx = edi + 0x00000408u;
-    eax = guest_fn_004AAD40(ecx, p3);
+    eax = guest_fn_004AAD40(ecx, p2);
     rt::x87_load_m32_bits(arg4);
     rt::x87_store_m32(eax + 0x00000204u);
     rt::x87_load_m32(rt::frame_base() + 0xffffffecu);
@@ -12021,18 +11767,19 @@ L_004AC660: {
     // MANUAL @0x004AC723 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AC723
     eax = (eax + 0x000000ecu);
-    // MANUAL @0x004AC72D push: push_surplus
+    // MANUAL @0x004AC72E call: call_arg_missing
+    // MANUAL @0x004AC72E call: call_arg_missing
     // MANUAL @0x004AC72D push: call_args_unconsumed
     // MANUAL @0x004AC72E call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AC72E
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     rt::wr32(edi + 0x0000b5acu, 0x00000001u);
-    edi = 0;
+    // MANUAL @0x004AC740 pop: pop_without_push
+    edi = 0x00000000u; // placeholder for MANUAL @0x004AC740
     ecx = (ecx ^ rt::frame_base());
-    esi = 0;
-    // MANUAL @0x004AC744 call: call_arg_missing
-    // MANUAL @0x004AC744 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AC744
+    // MANUAL @0x004AC743 pop: pop_without_push
+    esi = 0x00000000u; // placeholder for MANUAL @0x004AC743
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -12575,6 +12322,8 @@ L_004ACB50: {
         goto L_004ACBAE;
     }
     goto L_004ACB97;
+    // MANUAL @0x004ACB63 push: push_cross_block
+    // MANUAL @0x004ACB67 push: push_cross_block
 }
 L_004ACB97: {
     std::uint32_t t1 = rt::rd32(eax + 0x0000000cu);
@@ -12654,6 +12403,7 @@ L_004ACBE7: {
     rt::x87_store_m32_pop(rt::frame_base() + 0xffffffdcu);
     ebx = rt::rd32(rt::frame_base() + 0xffffffdcu);
     goto L_004ACC00;
+    // MANUAL @0x004ACBEA push: push_cross_block
 }
 L_004ACC00: {
     ecx = rt::rd32(esi + 0x0000000cu);
@@ -12702,7 +12452,8 @@ L_004ACC00: {
     // MANUAL @0x004ACC72 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004ACC72
     eax = (eax + 0x000000ecu);
-    // MANUAL @0x004ACC7C push: push_surplus
+    // MANUAL @0x004ACC7D call: call_arg_missing
+    // MANUAL @0x004ACC7D call: call_arg_missing
     // MANUAL @0x004ACC7C push: call_args_unconsumed
     // MANUAL @0x004ACC7D call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004ACC7D
@@ -12782,17 +12533,18 @@ L_004ACCE5: {
     goto L_004ACCEE;
 }
 L_004ACCEE: {
-    ebx = 0;
+    // MANUAL @0x004ACCEE pop: pop_without_push
+    ebx = 0x00000000u; // placeholder for MANUAL @0x004ACCEE
     goto L_004ACCEF;
 }
 L_004ACCEF: {
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
-    edi = 0;
+    // MANUAL @0x004ACCF2 pop: pop_without_push
+    edi = 0x00000000u; // placeholder for MANUAL @0x004ACCF2
     ecx = (ecx ^ rt::frame_base());
-    esi = 0;
-    // MANUAL @0x004ACCF6 call: call_arg_missing
-    // MANUAL @0x004ACCF6 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004ACCF6
+    // MANUAL @0x004ACCF5 pop: pop_without_push
+    esi = 0x00000000u; // placeholder for MANUAL @0x004ACCF5
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -13523,14 +13275,19 @@ L_004AD250: {
     eax = arg0;
     rt::x87_load_m32_bits(arg3);
     rt::x87_store_m32_pop(rt::frame_base() + 0xffffffecu);
-    std::uint32_t p0 = eax;
     edi = ecx;
-    eax = guest_fn_004AAA50(ecx, p0);
+    // MANUAL @0x004AD266 push: push_surplus
+    // MANUAL @0x004AD26A push: push_surplus
+    // MANUAL @0x004AD266 push: call_args_unconsumed
+    // MANUAL @0x004AD26A push: call_args_unconsumed
+    // MANUAL @0x004AD26B push: call_args_unconsumed
+    // MANUAL @0x004AD26E call: call_args_mismatch
+    eax = 0x00000000u; // placeholder for MANUAL @0x004AD26E
     // MANUAL @0x004AD273 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AD273
-    std::uint32_t p1 = ecx;
+    std::uint32_t p0 = ecx;
     ecx = edi + 0x00000408u;
-    eax = guest_fn_004AAD40(ecx, p1);
+    eax = guest_fn_004AAD40(ecx, p0);
     std::uint32_t t0 = (((rt::rd8(eax) & 0x000000ffu) & (0x00000001u & 0x000000ffu)) & 0x000000ffu);
     if (t0 == 0x00000000u) {
         goto L_004AD3A1;
@@ -13540,35 +13297,35 @@ L_004AD250: {
 L_004AD28B: {
     // MANUAL @0x004AD28B lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AD28B
-    std::uint32_t p2 = edx;
+    std::uint32_t p1 = edx;
     ecx = edi + 0x00000408u;
-    eax = guest_fn_004AAD40(ecx, p2);
+    eax = guest_fn_004AAD40(ecx, p1);
     rt::wr32(eax, (rt::rd32(eax) | 0x00000002u));
     // MANUAL @0x004AD29D lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AD29D
-    std::uint32_t p3 = eax;
+    std::uint32_t p2 = eax;
     ecx = edi + 0x00000408u;
-    eax = guest_fn_004AAD40(ecx, p3);
+    eax = guest_fn_004AAD40(ecx, p2);
     // MANUAL @0x004AD2AC lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AD2AC
-    std::uint32_t p4 = ecx;
+    std::uint32_t p3 = ecx;
     ecx = edi + 0x00000408u;
     rt::wr32(eax + 0x00000034u, 0x00000000u);
-    eax = guest_fn_004AAD40(ecx, p4);
+    eax = guest_fn_004AAD40(ecx, p3);
     edx = arg1;
     rt::wr32(eax + 0x00000040u, edx);
     // MANUAL @0x004AD2C8 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AD2C8
-    std::uint32_t p5 = eax;
+    std::uint32_t p4 = eax;
     ecx = edi + 0x00000408u;
-    eax = guest_fn_004AAD40(ecx, p5);
+    eax = guest_fn_004AAD40(ecx, p4);
     ecx = arg2;
     // MANUAL @0x004AD2DA lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AD2DA
     rt::wr32(eax + 0x00000054u, ecx);
-    std::uint32_t p6 = edx;
+    std::uint32_t p5 = edx;
     ecx = edi + 0x00000408u;
-    eax = guest_fn_004AAD40(ecx, p6);
+    eax = guest_fn_004AAD40(ecx, p5);
     rt::x87_load_m32(rt::frame_base() + 0xffffffecu);
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff0u);
     rt::wr32(eax + 0x00000068u, 0x00000001u);
@@ -13576,11 +13333,11 @@ L_004AD28B: {
     // MANUAL @0x004AD2FC lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AD2FC
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff4u);
-    std::uint32_t p7 = eax;
+    std::uint32_t p6 = eax;
     rt::x87_load_m32_bits(arg5);
     ecx = edi + 0x00000408u;
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff8u);
-    eax = guest_fn_004AAD40(ecx, p7);
+    eax = guest_fn_004AAD40(ecx, p6);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff0u);
     edx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::wr32(eax + 0x000001f8u, ecx);
@@ -13589,9 +13346,9 @@ L_004AD28B: {
     // MANUAL @0x004AD329 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AD329
     rt::wr32(eax + 0x00000200u, ecx);
-    std::uint32_t p8 = edx;
+    std::uint32_t p7 = edx;
     ecx = edi + 0x00000408u;
-    eax = guest_fn_004AAD40(ecx, p8);
+    eax = guest_fn_004AAD40(ecx, p7);
     rt::x87_load_m32_bits(arg6);
     rt::x87_store_m32(eax + 0x00000208u);
     rt::x87_load_m32(rt::frame_base() + 0xffffffecu);
@@ -13618,7 +13375,8 @@ L_004AD28B: {
     // MANUAL @0x004AD37D call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AD37D
     eax = (eax + 0x0000012cu);
-    // MANUAL @0x004AD387 push: push_surplus
+    // MANUAL @0x004AD388 call: call_arg_missing
+    // MANUAL @0x004AD388 call: call_arg_missing
     // MANUAL @0x004AD387 push: call_args_unconsumed
     // MANUAL @0x004AD388 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AD388
@@ -13628,12 +13386,12 @@ L_004AD28B: {
 }
 L_004AD3A1: {
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
-    edi = 0;
+    // MANUAL @0x004AD3A4 pop: pop_without_push
+    edi = 0x00000000u; // placeholder for MANUAL @0x004AD3A4
     ecx = (ecx ^ rt::frame_base());
-    esi = 0;
-    // MANUAL @0x004AD3A8 call: call_arg_missing
-    // MANUAL @0x004AD3A8 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AD3A8
+    // MANUAL @0x004AD3A7 pop: pop_without_push
+    esi = 0x00000000u; // placeholder for MANUAL @0x004AD3A7
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -13941,9 +13699,7 @@ L_004AD67D: {
     esi = 0;
     ecx = (ecx ^ rt::frame_base());
     ebx = 0;
-    // MANUAL @0x004AD685 call: call_arg_missing
-    // MANUAL @0x004AD685 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AD685
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -15160,24 +14916,22 @@ L_004AE041: {
     ecx = esi;
     eax = guest_fn_0040DC30(ecx, p5);
     eax = rt::rd32(eax + 0x00000008u);
-    // MANUAL @0x004AE04F push: push_surplus
-    // MANUAL @0x004AE04F push: call_args_unconsumed
-    // MANUAL @0x004AE050 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AE050
+    std::uint32_t p6 = eax;
+    eax = guest_fn_004E6F18(p6);
     // MANUAL @0x004AE058 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AE058
-    std::uint32_t p6 = eax;
+    std::uint32_t p7 = eax;
     ecx = esi;
-    eax = guest_fn_0040DC30(ecx, p6);
+    eax = guest_fn_0040DC30(ecx, p7);
     rt::wr32(eax + 0x00000008u, edi);
     goto L_004AE066;
 }
 L_004AE066: {
     // MANUAL @0x004AE066 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AE066
-    std::uint32_t p7 = ecx;
+    std::uint32_t p8 = ecx;
     ecx = esi;
-    eax = guest_fn_0040DC30(ecx, p7);
+    eax = guest_fn_0040DC30(ecx, p8);
     std::uint32_t t2 = (rt::rd32(eax + 0x0000000cu) - edi);
     if (t2 == 0x00000000u) {
         goto L_004AE09B;
@@ -15187,28 +14941,26 @@ L_004AE066: {
 L_004AE076: {
     // MANUAL @0x004AE076 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AE076
-    std::uint32_t p8 = edx;
-    ecx = esi;
-    eax = guest_fn_0040DC30(ecx, p8);
-    eax = rt::rd32(eax + 0x0000000cu);
-    // MANUAL @0x004AE084 push: push_surplus
-    // MANUAL @0x004AE084 push: call_args_unconsumed
-    // MANUAL @0x004AE085 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AE085
-    // MANUAL @0x004AE08D lea: arg_address_taken
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AE08D
-    std::uint32_t p9 = eax;
+    std::uint32_t p9 = edx;
     ecx = esi;
     eax = guest_fn_0040DC30(ecx, p9);
+    eax = rt::rd32(eax + 0x0000000cu);
+    std::uint32_t p10 = eax;
+    eax = guest_fn_004E6F18(p10);
+    // MANUAL @0x004AE08D lea: arg_address_taken
+    eax = 0x00000000u; // placeholder for MANUAL @0x004AE08D
+    std::uint32_t p11 = eax;
+    ecx = esi;
+    eax = guest_fn_0040DC30(ecx, p11);
     rt::wr32(eax + 0x0000000cu, edi);
     goto L_004AE09B;
 }
 L_004AE09B: {
     // MANUAL @0x004AE09B lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AE09B
-    std::uint32_t p10 = ecx;
+    std::uint32_t p12 = ecx;
     ecx = esi;
-    eax = guest_fn_0040DC30(ecx, p10);
+    eax = guest_fn_0040DC30(ecx, p12);
     std::uint32_t t3 = (rt::rd32(eax + 0x00000010u) - edi);
     if (t3 == 0x00000000u) {
         goto L_004AE0D0;
@@ -15218,52 +14970,50 @@ L_004AE09B: {
 L_004AE0AB: {
     // MANUAL @0x004AE0AB lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AE0AB
-    std::uint32_t p11 = edx;
+    std::uint32_t p13 = edx;
     ecx = esi;
-    eax = guest_fn_0040DC30(ecx, p11);
+    eax = guest_fn_0040DC30(ecx, p13);
     eax = rt::rd32(eax + 0x00000010u);
-    // MANUAL @0x004AE0B9 push: push_surplus
-    // MANUAL @0x004AE0B9 push: call_args_unconsumed
-    // MANUAL @0x004AE0BA call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AE0BA
+    std::uint32_t p14 = eax;
+    eax = guest_fn_004E6F18(p14);
     // MANUAL @0x004AE0C2 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AE0C2
-    std::uint32_t p12 = eax;
+    std::uint32_t p15 = eax;
     ecx = esi;
-    eax = guest_fn_0040DC30(ecx, p12);
+    eax = guest_fn_0040DC30(ecx, p15);
     rt::wr32(eax + 0x00000010u, edi);
     goto L_004AE0D0;
 }
 L_004AE0D0: {
     // MANUAL @0x004AE0D0 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AE0D0
-    std::uint32_t p13 = ecx;
+    std::uint32_t p16 = ecx;
     ecx = esi;
-    eax = guest_fn_0040DC30(ecx, p13);
+    eax = guest_fn_0040DC30(ecx, p16);
     edi = arg10;
     edx = arg9;
     ecx = arg7;
     eax = (eax + 0x00000004u);
-    std::uint32_t p14 = eax;
-    eax = arg8;
-    std::uint32_t p15 = edi;
-    std::uint32_t p16 = edx;
-    edx = arg6;
     std::uint32_t p17 = eax;
-    eax = arg5;
-    std::uint32_t p18 = ecx;
-    ecx = arg4;
+    eax = arg8;
+    std::uint32_t p18 = edi;
     std::uint32_t p19 = edx;
-    edx = arg3;
+    edx = arg6;
     std::uint32_t p20 = eax;
-    eax = arg2;
+    eax = arg5;
     std::uint32_t p21 = ecx;
-    ecx = arg1;
+    ecx = arg4;
     std::uint32_t p22 = edx;
+    edx = arg3;
     std::uint32_t p23 = eax;
+    eax = arg2;
     std::uint32_t p24 = ecx;
+    ecx = arg1;
+    std::uint32_t p25 = edx;
+    std::uint32_t p26 = eax;
+    std::uint32_t p27 = ecx;
     ecx = ebx;
-    eax = guest_fn_004A2280(ecx, p24, p23, p22, p21, p20, p19, p18, p17, p16, p15, p14);
+    eax = guest_fn_004A2280(ecx, p27, p26, p25, p24, p23, p22, p21, p20, p19, p18, p17);
     std::uint32_t t4 = (eax & eax);
     if (t4 == 0x00000000u) {
         goto L_004AE270;
@@ -15273,21 +15023,21 @@ L_004AE0D0: {
 L_004AE116: {
     // MANUAL @0x004AE116 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AE116
-    std::uint32_t p25 = edx;
+    std::uint32_t p28 = edx;
     ecx = esi;
-    eax = guest_fn_0040DC30(ecx, p25);
+    eax = guest_fn_0040DC30(ecx, p28);
     rt::wr32(eax, (rt::rd32(eax) | 0x00000001u));
     // MANUAL @0x004AE124 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AE124
-    std::uint32_t p26 = eax;
+    std::uint32_t p29 = eax;
     ecx = esi;
-    eax = guest_fn_0040DC30(ecx, p26);
+    eax = guest_fn_0040DC30(ecx, p29);
     // MANUAL @0x004AE12F lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AE12F
-    std::uint32_t p27 = ecx;
+    std::uint32_t p30 = ecx;
     ecx = esi;
     rt::wr32(eax + 0x00000014u, edi);
-    eax = guest_fn_0040DC30(ecx, p27);
+    eax = guest_fn_0040DC30(ecx, p30);
     edx = arg11;
     rt::wr32(eax + 0x00000018u, edx);
     ecx = (ecx ^ ecx);
@@ -15300,16 +15050,14 @@ L_004AE116: {
     ecx = (ecx & 0xffffff00u) | (((t5 != 0x00000000u) ? 0x00000001u : 0x00000000u) & 0x000000ffu);
     ecx = (0x00000000u - ecx);
     ecx = (ecx | eax);
-    // MANUAL @0x004AE155 push: push_surplus
-    // MANUAL @0x004AE155 push: call_args_unconsumed
-    // MANUAL @0x004AE156 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AE156
+    std::uint32_t p31 = ecx;
+    eax = guest_fn_004E6DB8(p31);
     ebx = eax;
     // MANUAL @0x004AE160 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AE160
-    std::uint32_t p28 = eax;
+    std::uint32_t p32 = eax;
     ecx = esi;
-    eax = guest_fn_0040DC30(ecx, p28);
+    eax = guest_fn_0040DC30(ecx, p32);
     ecx = arg1;
     rt::wr32(eax + 0x00000008u, ebx);
     ebx = (edi * 0x00000004u);
@@ -15327,7 +15075,7 @@ L_004AE116: {
     // MANUAL @0x004AE189 call: call_arg_missing
     // MANUAL @0x004AE189 call: call_arg_missing
     // MANUAL @0x004AE188 push: call_args_unconsumed
-    // MANUAL @0x004AE189 call: callee_abi_unsupported
+    // MANUAL @0x004AE189 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AE189
     ecx = (ecx ^ ecx);
     eax = edi;
@@ -15339,16 +15087,14 @@ L_004AE116: {
     ecx = (ecx & 0xffffff00u) | (((t6 != 0x00000000u) ? 0x00000001u : 0x00000000u) & 0x000000ffu);
     ecx = (0x00000000u - ecx);
     ecx = (ecx | eax);
-    // MANUAL @0x004AE1A0 push: push_surplus
-    // MANUAL @0x004AE1A0 push: call_args_unconsumed
-    // MANUAL @0x004AE1A1 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AE1A1
+    std::uint32_t p33 = ecx;
+    eax = guest_fn_004E6DB8(p33);
     arg1 = eax;
     // MANUAL @0x004AE1AC lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AE1AC
-    std::uint32_t p29 = eax;
+    std::uint32_t p34 = eax;
     ecx = esi;
-    eax = guest_fn_0040DC30(ecx, p29);
+    eax = guest_fn_0040DC30(ecx, p34);
     ecx = arg1;
     edx = arg2;
     rt::wr32(eax + 0x0000000cu, ecx);
@@ -15366,7 +15112,7 @@ L_004AE116: {
     // MANUAL @0x004AE1D1 call: call_arg_missing
     // MANUAL @0x004AE1D1 call: call_arg_missing
     // MANUAL @0x004AE1D0 push: call_args_unconsumed
-    // MANUAL @0x004AE1D1 call: callee_abi_unsupported
+    // MANUAL @0x004AE1D1 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AE1D1
     ecx = (ecx ^ ecx);
     eax = edi;
@@ -15378,16 +15124,14 @@ L_004AE116: {
     ecx = (ecx & 0xffffff00u) | (((t7 != 0x00000000u) ? 0x00000001u : 0x00000000u) & 0x000000ffu);
     ecx = (0x00000000u - ecx);
     ecx = (ecx | eax);
-    // MANUAL @0x004AE1E8 push: push_surplus
-    // MANUAL @0x004AE1E8 push: call_args_unconsumed
-    // MANUAL @0x004AE1E9 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AE1E9
+    std::uint32_t p35 = ecx;
+    eax = guest_fn_004E6DB8(p35);
     edi = eax;
     // MANUAL @0x004AE1F3 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AE1F3
-    std::uint32_t p30 = eax;
+    std::uint32_t p36 = eax;
     ecx = esi;
-    eax = guest_fn_0040DC30(ecx, p30);
+    eax = guest_fn_0040DC30(ecx, p36);
     ecx = arg5;
     // MANUAL @0x004AE203 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AE203
@@ -15404,7 +15148,7 @@ L_004AE116: {
     // MANUAL @0x004AE215 call: call_arg_missing
     // MANUAL @0x004AE215 call: call_arg_missing
     // MANUAL @0x004AE214 push: call_args_unconsumed
-    // MANUAL @0x004AE215 call: callee_abi_unsupported
+    // MANUAL @0x004AE215 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AE215
     edi = rt::rd32(rt::frame_base() + 0xfffffffcu);
     std::uint32_t t8 = (rt::rd32(edi + 0x0000b654u) - 0x00000000u);
@@ -15416,20 +15160,20 @@ L_004AE116: {
 L_004AE229: {
     // MANUAL @0x004AE229 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AE229
-    std::uint32_t p31 = ecx;
+    std::uint32_t p37 = ecx;
     ecx = esi;
-    eax = guest_fn_0040DC30(ecx, p31);
-    std::uint32_t p32 = eax;
+    eax = guest_fn_0040DC30(ecx, p37);
+    std::uint32_t p38 = eax;
     ecx = edi;
-    eax = guest_fn_004A1F00(ecx, p32);
+    eax = guest_fn_004A1F00(ecx, p38);
     goto L_004AE23C;
 }
 L_004AE23C: {
     // MANUAL @0x004AE23C lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AE23C
-    std::uint32_t p33 = edx;
+    std::uint32_t p39 = edx;
     ecx = esi;
-    eax = guest_fn_0040DC30(ecx, p33);
+    eax = guest_fn_0040DC30(ecx, p39);
     std::uint32_t t9 = (rt::rd32(eax + 0x00000034u) - 0xffffffffu);
     if (t9 == 0x00000000u) {
         goto L_004AE266;
@@ -16012,26 +15756,31 @@ L_004AE7F0: {
     eax = arg0;
     rt::x87_load_m32_bits(arg1);
     rt::x87_store_m32_pop(rt::frame_base() + 0xffffffecu);
-    std::uint32_t p0 = eax;
     edi = ecx;
-    eax = guest_fn_004AAC00(ecx, p0);
+    // MANUAL @0x004AE806 push: push_surplus
+    // MANUAL @0x004AE80A push: push_surplus
+    // MANUAL @0x004AE806 push: call_args_unconsumed
+    // MANUAL @0x004AE80A push: call_args_unconsumed
+    // MANUAL @0x004AE80B push: call_args_unconsumed
+    // MANUAL @0x004AE80E call: call_args_mismatch
+    eax = 0x00000000u; // placeholder for MANUAL @0x004AE80E
     // MANUAL @0x004AE813 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AE813
-    std::uint32_t p1 = ecx;
+    std::uint32_t p0 = ecx;
     ecx = edi + 0x00000438u;
-    eax = guest_fn_004AAEC0(ecx, p1);
+    eax = guest_fn_004AAEC0(ecx, p0);
     rt::x87_load_m32(rt::frame_base() + 0xffffffecu);
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff0u);
     // MANUAL @0x004AE828 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AE828
     rt::x87_load_m32_bits(arg2);
-    std::uint32_t p2 = edx;
+    std::uint32_t p1 = edx;
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff4u);
     ecx = edi + 0x00000438u;
     rt::x87_load_m32_bits(arg3);
     rt::wr32(eax + 0x0000004cu, 0x00000001u);
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff8u);
-    eax = guest_fn_004AAEC0(ecx, p2);
+    eax = guest_fn_004AAEC0(ecx, p1);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff0u);
     edx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::wr32(eax + 0x000001d0u, ecx);
@@ -16040,9 +15789,9 @@ L_004AE7F0: {
     // MANUAL @0x004AE85F lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AE85F
     rt::wr32(eax + 0x000001d8u, ecx);
-    std::uint32_t p3 = edx;
+    std::uint32_t p2 = edx;
     ecx = edi + 0x00000438u;
-    eax = guest_fn_004AAEC0(ecx, p3);
+    eax = guest_fn_004AAEC0(ecx, p2);
     rt::x87_load_m32_bits(arg4);
     rt::x87_store_m32(eax + 0x000001e8u);
     rt::x87_load_m32(rt::frame_base() + 0xffffffecu);
@@ -16069,18 +15818,19 @@ L_004AE7F0: {
     // MANUAL @0x004AE8B3 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AE8B3
     eax = (eax + 0x000000d0u);
-    // MANUAL @0x004AE8BD push: push_surplus
+    // MANUAL @0x004AE8BE call: call_arg_missing
+    // MANUAL @0x004AE8BE call: call_arg_missing
     // MANUAL @0x004AE8BD push: call_args_unconsumed
     // MANUAL @0x004AE8BE call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AE8BE
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     rt::wr32(edi + 0x0000b5acu, 0x00000001u);
-    edi = 0;
+    // MANUAL @0x004AE8D0 pop: pop_without_push
+    edi = 0x00000000u; // placeholder for MANUAL @0x004AE8D0
     ecx = (ecx ^ rt::frame_base());
-    esi = 0;
-    // MANUAL @0x004AE8D4 call: call_arg_missing
-    // MANUAL @0x004AE8D4 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AE8D4
+    // MANUAL @0x004AE8D3 pop: pop_without_push
+    esi = 0x00000000u; // placeholder for MANUAL @0x004AE8D3
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -16229,14 +15979,19 @@ L_004AEA30: {
     eax = arg0;
     rt::x87_load_m32_bits(arg3);
     rt::x87_store_m32_pop(rt::frame_base() + 0xffffffecu);
-    std::uint32_t p0 = eax;
     edi = ecx;
-    eax = guest_fn_004AAC00(ecx, p0);
+    // MANUAL @0x004AEA46 push: push_surplus
+    // MANUAL @0x004AEA4A push: push_surplus
+    // MANUAL @0x004AEA46 push: call_args_unconsumed
+    // MANUAL @0x004AEA4A push: call_args_unconsumed
+    // MANUAL @0x004AEA4B push: call_args_unconsumed
+    // MANUAL @0x004AEA4E call: call_args_mismatch
+    eax = 0x00000000u; // placeholder for MANUAL @0x004AEA4E
     // MANUAL @0x004AEA53 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AEA53
-    std::uint32_t p1 = ecx;
+    std::uint32_t p0 = ecx;
     ecx = edi + 0x00000438u;
-    eax = guest_fn_004AAEC0(ecx, p1);
+    eax = guest_fn_004AAEC0(ecx, p0);
     std::uint32_t t0 = (((rt::rd8(eax) & 0x000000ffu) & (0x00000001u & 0x000000ffu)) & 0x000000ffu);
     if (t0 == 0x00000000u) {
         goto L_004AEB81;
@@ -16246,35 +16001,35 @@ L_004AEA30: {
 L_004AEA6B: {
     // MANUAL @0x004AEA6B lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AEA6B
-    std::uint32_t p2 = edx;
+    std::uint32_t p1 = edx;
     ecx = edi + 0x00000438u;
-    eax = guest_fn_004AAEC0(ecx, p2);
+    eax = guest_fn_004AAEC0(ecx, p1);
     rt::wr32(eax, (rt::rd32(eax) | 0x00000002u));
     // MANUAL @0x004AEA7D lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AEA7D
-    std::uint32_t p3 = eax;
+    std::uint32_t p2 = eax;
     ecx = edi + 0x00000438u;
-    eax = guest_fn_004AAEC0(ecx, p3);
+    eax = guest_fn_004AAEC0(ecx, p2);
     // MANUAL @0x004AEA8C lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AEA8C
-    std::uint32_t p4 = ecx;
+    std::uint32_t p3 = ecx;
     ecx = edi + 0x00000438u;
     rt::wr32(eax + 0x00000018u, 0x00000000u);
-    eax = guest_fn_004AAEC0(ecx, p4);
+    eax = guest_fn_004AAEC0(ecx, p3);
     edx = arg1;
     rt::wr32(eax + 0x00000024u, edx);
     // MANUAL @0x004AEAA8 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AEAA8
-    std::uint32_t p5 = eax;
+    std::uint32_t p4 = eax;
     ecx = edi + 0x00000438u;
-    eax = guest_fn_004AAEC0(ecx, p5);
+    eax = guest_fn_004AAEC0(ecx, p4);
     ecx = arg2;
     // MANUAL @0x004AEABA lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AEABA
     rt::wr32(eax + 0x00000038u, ecx);
-    std::uint32_t p6 = edx;
+    std::uint32_t p5 = edx;
     ecx = edi + 0x00000438u;
-    eax = guest_fn_004AAEC0(ecx, p6);
+    eax = guest_fn_004AAEC0(ecx, p5);
     rt::x87_load_m32(rt::frame_base() + 0xffffffecu);
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff0u);
     rt::wr32(eax + 0x0000004cu, 0x00000001u);
@@ -16282,11 +16037,11 @@ L_004AEA6B: {
     // MANUAL @0x004AEADC lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AEADC
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff4u);
-    std::uint32_t p7 = eax;
+    std::uint32_t p6 = eax;
     rt::x87_load_m32_bits(arg5);
     ecx = edi + 0x00000438u;
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff8u);
-    eax = guest_fn_004AAEC0(ecx, p7);
+    eax = guest_fn_004AAEC0(ecx, p6);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff0u);
     edx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::wr32(eax + 0x000001dcu, ecx);
@@ -16295,9 +16050,9 @@ L_004AEA6B: {
     // MANUAL @0x004AEB09 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AEB09
     rt::wr32(eax + 0x000001e4u, ecx);
-    std::uint32_t p8 = edx;
+    std::uint32_t p7 = edx;
     ecx = edi + 0x00000438u;
-    eax = guest_fn_004AAEC0(ecx, p8);
+    eax = guest_fn_004AAEC0(ecx, p7);
     rt::x87_load_m32_bits(arg6);
     rt::x87_store_m32(eax + 0x000001ecu);
     rt::x87_load_m32(rt::frame_base() + 0xffffffecu);
@@ -16324,7 +16079,8 @@ L_004AEA6B: {
     // MANUAL @0x004AEB5D call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AEB5D
     eax = (eax + 0x00000110u);
-    // MANUAL @0x004AEB67 push: push_surplus
+    // MANUAL @0x004AEB68 call: call_arg_missing
+    // MANUAL @0x004AEB68 call: call_arg_missing
     // MANUAL @0x004AEB67 push: call_args_unconsumed
     // MANUAL @0x004AEB68 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AEB68
@@ -16334,12 +16090,12 @@ L_004AEA6B: {
 }
 L_004AEB81: {
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
-    edi = 0;
+    // MANUAL @0x004AEB84 pop: pop_without_push
+    edi = 0x00000000u; // placeholder for MANUAL @0x004AEB84
     ecx = (ecx ^ rt::frame_base());
-    esi = 0;
-    // MANUAL @0x004AEB88 call: call_arg_missing
-    // MANUAL @0x004AEB88 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AEB88
+    // MANUAL @0x004AEB87 pop: pop_without_push
+    esi = 0x00000000u; // placeholder for MANUAL @0x004AEB87
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -16610,9 +16366,10 @@ L_004AEDD0: {
     rt::x87_store_m32_pop(rt::frame_base() + 0xffffffacu);
     rt::x87_load_m32(rt::frame_base() + 0xffffffacu);
     // MANUAL @0x004AEE18 fstp: esp_relative
-    // MANUAL @0x004AEDEB push: push_surplus
-    // MANUAL @0x004AEE1B push: push_surplus
-    // MANUAL @0x004AEE1C push: push_surplus
+    // MANUAL @0x004AEDE3 push: push_surplus
+    // MANUAL @0x004AEDE7 push: push_surplus
+    // MANUAL @0x004AEDE3 push: call_args_unconsumed
+    // MANUAL @0x004AEDE7 push: call_args_unconsumed
     // MANUAL @0x004AEDEB push: call_args_unconsumed
     // MANUAL @0x004AEE1B push: call_args_unconsumed
     // MANUAL @0x004AEE1C push: call_args_unconsumed
@@ -16648,18 +16405,19 @@ L_004AEDD0: {
     // MANUAL @0x004AEE66 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AEE66
     eax = (eax + 0x000001fcu);
-    // MANUAL @0x004AEE70 push: push_surplus
+    // MANUAL @0x004AEE71 call: call_arg_missing
+    // MANUAL @0x004AEE71 call: call_arg_missing
     // MANUAL @0x004AEE70 push: call_args_unconsumed
     // MANUAL @0x004AEE71 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AEE71
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
-    edi = 0;
+    // MANUAL @0x004AEE79 pop: pop_without_push
+    edi = 0x00000000u; // placeholder for MANUAL @0x004AEE79
     rt::wr32(esi + 0x0000b5acu, 0x00000001u);
     ecx = (ecx ^ rt::frame_base());
-    esi = 0;
-    // MANUAL @0x004AEE87 call: call_arg_missing
-    // MANUAL @0x004AEE87 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AEE87
+    // MANUAL @0x004AEE86 pop: pop_without_push
+    esi = 0x00000000u; // placeholder for MANUAL @0x004AEE86
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -16681,15 +16439,10 @@ L_004AEEA0: {
     esi = ebx + 0x00000408u;
     // MANUAL @0x004AEEBD lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AEEBD
+    std::uint32_t p0 = eax;
     ecx = esi;
     rt::wr32(rt::frame_base() + 0xfffffc34u, esi);
-    // MANUAL @0x004AEEB3 push: push_surplus
-    // MANUAL @0x004AEEB6 push: push_surplus
-    // MANUAL @0x004AEEB3 push: call_args_unconsumed
-    // MANUAL @0x004AEEB6 push: call_args_unconsumed
-    // MANUAL @0x004AEEC0 push: call_args_unconsumed
-    // MANUAL @0x004AEEC9 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AEEC9
+    eax = guest_fn_004AAD40(ecx, p0);
     std::uint32_t t0 = (((rt::rd8(eax) & 0x000000ffu) & (0x00000001u & 0x000000ffu)) & 0x000000ffu);
     if (t0 == 0x00000000u) {
         goto L_004AF1A8;
@@ -16699,12 +16452,9 @@ L_004AEEA0: {
 L_004AEED7: {
     // MANUAL @0x004AEED8 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AEED8
+    std::uint32_t p1 = ecx;
     ecx = esi;
-    // MANUAL @0x004AEED7 push: push_surplus
-    // MANUAL @0x004AEED7 push: call_args_unconsumed
-    // MANUAL @0x004AEEDB push: call_args_unconsumed
-    // MANUAL @0x004AEEDE call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AEEDE
+    eax = guest_fn_004AAD40(ecx, p1);
     rt::x87_push_zero();
     esi = eax;
     ecx = 0x000000b9u;
@@ -16739,21 +16489,21 @@ L_004AEED7: {
     // MANUAL @0x004AEF71 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AEF71
     rt::x87_store_m32(esi + 0x00000014u);
-    std::uint32_t p0 = ecx;
+    std::uint32_t p2 = ecx;
     rt::x87_store_m32_pop(esi);
     rt::wr32(rt::frame_base() + 0xfffffc24u, eax);
     eax = rt::rd32(rt::frame_base() + 0xfffffc54u);
     rt::wr32(rt::frame_base() + 0xfffffc2cu, edx);
     // MANUAL @0x004AEF8F lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AEF8F
-    std::uint32_t p1 = edx;
+    std::uint32_t p3 = edx;
     rt::wr32(rt::frame_base() + 0xfffffc30u, eax);
-    std::uint32_t p2 = esi;
+    std::uint32_t p4 = esi;
     // MANUAL @0x004AEF9D lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AEF9D
-    std::uint32_t p3 = eax;
+    std::uint32_t p5 = eax;
     ecx = ebx;
-    eax = guest_fn_0049AA30(ecx, p3, p2, p1, p0);
+    eax = guest_fn_0049AA30(ecx, p5, p4, p3, p2);
     std::uint32_t t1 = (((rt::rd8(rt::frame_base() + 0xfffffc40u) & 0x000000ffu) & (0x00000004u & 0x000000ffu)) & 0x000000ffu);
     ecx = rt::rd32(rt::frame_base() + 0xfffffca8u);
     rt::wr32(ebx + 0x0000b5c4u, ecx);
@@ -16765,16 +16515,16 @@ L_004AEED7: {
 L_004AEFC0: {
     // MANUAL @0x004AEFC0 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AEFC0
-    std::uint32_t p4 = edx;
+    std::uint32_t p6 = edx;
     // MANUAL @0x004AEFC7 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AEFC7
-    std::uint32_t p5 = eax;
-    std::uint32_t p6 = esi;
+    std::uint32_t p7 = eax;
+    std::uint32_t p8 = esi;
     // MANUAL @0x004AEFCF lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AEFCF
-    std::uint32_t p7 = ecx;
+    std::uint32_t p9 = ecx;
     ecx = ebx;
-    eax = guest_fn_0049BCC0(ecx, p7, p6, p5, p4);
+    eax = guest_fn_0049BCC0(ecx, p9, p8, p7, p6);
     rt::wr32(ebx + 0x0000b5c4u, 0x00000001u);
     goto L_004AEFE7;
 }
@@ -16858,10 +16608,10 @@ L_004AF044: {
     goto L_004AF063;
 }
 L_004AF063: {
-    std::uint32_t p8 = eax;
+    std::uint32_t p10 = eax;
     ecx = ebx;
     esi = ebx + 0x00000008u;
-    eax = guest_fn_0049F770(p8);
+    eax = guest_fn_0049F770(p10);
     // MANUAL @0x004AF06E push: push_surplus
     // MANUAL @0x004AF06E push: call_args_unconsumed
     // MANUAL @0x004AF06F push: call_args_unconsumed
@@ -16870,11 +16620,9 @@ L_004AF063: {
     // MANUAL @0x004AF07A push: call_args_unconsumed
     // MANUAL @0x004AF07B call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AF07B
+    std::uint32_t p11 = esi;
     ecx = ebx;
-    // MANUAL @0x004AF083 push: push_surplus
-    // MANUAL @0x004AF083 push: call_args_unconsumed
-    // MANUAL @0x004AF086 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF086
+    eax = guest_fn_004034C0(ecx, p11);
     goto L_004AF149;
 }
 L_004AF090: {
@@ -16892,37 +16640,25 @@ L_004AF090: {
     eax = 0x00000000u; // placeholder for MANUAL @0x004AF0AD
     // MANUAL @0x004AF0B2 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AF0B2
-    // MANUAL @0x004AF0B8 push: push_surplus
-    // MANUAL @0x004AF0B9 push: push_surplus
-    // MANUAL @0x004AF0BA push: push_surplus
-    // MANUAL @0x004AF0B8 push: call_args_unconsumed
-    // MANUAL @0x004AF0B9 push: call_args_unconsumed
-    // MANUAL @0x004AF0BA push: call_args_unconsumed
-    // MANUAL @0x004AF0BB call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF0BB
+    std::uint32_t p12 = ecx;
+    std::uint32_t p13 = esi;
+    std::uint32_t p14 = esi;
+    eax = guest_fn_004BC2C6(p14, p13, p12);
     rt::x87_load_m32(ebx + 0x00000740u);
+    std::uint32_t p15 = ecx;
     // MANUAL @0x004AF0C7 fstp: esp_relative
     edx = ebx + 0x00000734u;
+    std::uint32_t p16 = edx;
     // MANUAL @0x004AF0D1 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AF0D1
-    // MANUAL @0x004AF0C6 push: push_surplus
-    // MANUAL @0x004AF0D0 push: push_surplus
-    // MANUAL @0x004AF0D7 push: push_surplus
-    // MANUAL @0x004AF0C6 push: call_args_unconsumed
-    // MANUAL @0x004AF0D0 push: call_args_unconsumed
-    // MANUAL @0x004AF0D7 push: call_args_unconsumed
-    // MANUAL @0x004AF0D8 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF0D8
+    std::uint32_t p17 = eax;
+    eax = guest_fn_004BC30E(p17, p16, p15);
     // MANUAL @0x004AF0DD lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AF0DD
-    // MANUAL @0x004AF0E3 push: push_surplus
-    // MANUAL @0x004AF0E4 push: push_surplus
-    // MANUAL @0x004AF0E5 push: push_surplus
-    // MANUAL @0x004AF0E3 push: call_args_unconsumed
-    // MANUAL @0x004AF0E4 push: call_args_unconsumed
-    // MANUAL @0x004AF0E5 push: call_args_unconsumed
-    // MANUAL @0x004AF0E6 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF0E6
+    std::uint32_t p18 = ecx;
+    std::uint32_t p19 = esi;
+    std::uint32_t p20 = esi;
+    eax = guest_fn_004BC2C6(p20, p19, p18);
     rt::x87_load_m32(rt::frame_base() + 0xfffffff8u);
     edi = rt::rd32(ebx + 0x00000744u);
     ecx = edi;
@@ -16963,8 +16699,7 @@ L_004AF13B: {
     // MANUAL @0x004AF141 push: push_cross_block
 }
 L_004AF142: {
-    // MANUAL @0x004AF142 push: push_surplus
-    // MANUAL @0x004AF143 push: push_surplus
+    // MANUAL @0x004AF144 call: call_arg_missing
     // MANUAL @0x004AF142 push: call_args_unconsumed
     // MANUAL @0x004AF143 push: call_args_unconsumed
     // MANUAL @0x004AF144 call: call_args_mismatch
@@ -16978,25 +16713,25 @@ L_004AF149: {
 L_004AF153: {
     edx = rt::rd32(rt::frame_base() + 0xfffffc3cu);
     eax = rt::rd32(rt::frame_base() + 0xfffffc70u);
-    std::uint32_t p9 = edx;
-    std::uint32_t p10 = eax;
+    std::uint32_t p21 = edx;
+    std::uint32_t p22 = eax;
     eax = rt::rd32(rt::frame_base() + 0xfffffc44u);
     // MANUAL @0x004AF167 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AF167
-    std::uint32_t p11 = ecx;
-    std::uint32_t p12 = 0x00000000u;
+    std::uint32_t p23 = ecx;
+    std::uint32_t p24 = 0x00000000u;
     // MANUAL @0x004AF170 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AF170
-    std::uint32_t p13 = edx;
-    std::uint32_t p14 = eax;
+    std::uint32_t p25 = edx;
+    std::uint32_t p26 = eax;
     ecx = ebx;
-    eax = guest_fn_004A2D50(ecx, p14, p13, p12, p11, p10, p9);
+    eax = guest_fn_004A2D50(ecx, p26, p25, p24, p23, p22, p21);
     // MANUAL @0x004AF17F lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AF17F
-    std::uint32_t p15 = ecx;
+    std::uint32_t p27 = ecx;
     ecx = rt::rd32(rt::frame_base() + 0xfffffc34u);
     rt::wr32(ebx + 0x0000b5c4u, 0x00000000u);
-    eax = guest_fn_004AAD40(ecx, p15);
+    eax = guest_fn_004AAD40(ecx, p27);
     ecx = 0x000000b9u;
     // MANUAL @0x004AF19D lea: arg_address_taken
     esi = 0x00000000u; // placeholder for MANUAL @0x004AF19D
@@ -17005,20 +16740,15 @@ L_004AF153: {
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AF1A5
     esi = 0x00000000u; // placeholder for MANUAL @0x004AF1A5
     edi = 0x00000000u; // placeholder for MANUAL @0x004AF1A5
-    // MANUAL @0x004AF1A7 pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004AF1A7
+    edi = 0;
     goto L_004AF1A8;
 }
 L_004AF1A8: {
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
-    // MANUAL @0x004AF1AB pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004AF1AB
+    esi = 0;
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004AF1AE pop: pop_without_push
-    ebx = 0x00000000u; // placeholder for MANUAL @0x004AF1AE
-    // MANUAL @0x004AF1AF call: call_arg_missing
-    // MANUAL @0x004AF1AF call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF1AF
+    ebx = 0;
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -17040,15 +16770,10 @@ L_004AF1C0: {
     esi = ebx + 0x00000428u;
     // MANUAL @0x004AF1DA lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AF1DA
+    std::uint32_t p0 = eax;
     ecx = esi;
     rt::wr32(rt::frame_base() + 0xffffff9cu, esi);
-    // MANUAL @0x004AF1D0 push: push_surplus
-    // MANUAL @0x004AF1D3 push: push_surplus
-    // MANUAL @0x004AF1D0 push: call_args_unconsumed
-    // MANUAL @0x004AF1D3 push: call_args_unconsumed
-    // MANUAL @0x004AF1DD push: call_args_unconsumed
-    // MANUAL @0x004AF1E3 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF1E3
+    eax = guest_fn_0040DC30(ecx, p0);
     std::uint32_t t0 = (((rt::rd8(eax) & 0x000000ffu) & (0x00000001u & 0x000000ffu)) & 0x000000ffu);
     if (t0 == 0x00000000u) {
         goto L_004AF540;
@@ -17058,12 +16783,9 @@ L_004AF1C0: {
 L_004AF1F1: {
     // MANUAL @0x004AF1F2 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AF1F2
+    std::uint32_t p1 = ecx;
     ecx = esi;
-    // MANUAL @0x004AF1F1 push: push_surplus
-    // MANUAL @0x004AF1F1 push: call_args_unconsumed
-    // MANUAL @0x004AF1F5 push: call_args_unconsumed
-    // MANUAL @0x004AF1F8 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF1F8
+    eax = guest_fn_0040DC30(ecx, p1);
     ecx = 0x0000000fu;
     esi = eax;
     // MANUAL @0x004AF204 lea: arg_address_taken
@@ -17179,10 +16901,8 @@ L_004AF296: {
     rt::wr32(rt::frame_base() + 0xffffffbcu, 0x00000000u);
     ecx = (0x00000000u - ecx);
     ecx = (ecx | eax);
-    // MANUAL @0x004AF2B2 push: push_surplus
-    // MANUAL @0x004AF2B2 push: call_args_unconsumed
-    // MANUAL @0x004AF2B3 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF2B3
+    std::uint32_t p2 = ecx;
+    eax = guest_fn_004E6DB8(p2);
     rt::wr32(rt::frame_base() + 0xffffffb8u, eax);
     ecx = (ecx ^ ecx);
     eax = esi;
@@ -17194,10 +16914,8 @@ L_004AF296: {
     ecx = (ecx & 0xffffff00u) | (((t12 != 0x00000000u) ? 0x00000001u : 0x00000000u) & 0x000000ffu);
     ecx = (0x00000000u - ecx);
     ecx = (ecx | eax);
-    // MANUAL @0x004AF2CD push: push_surplus
-    // MANUAL @0x004AF2CD push: call_args_unconsumed
-    // MANUAL @0x004AF2CE call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF2CE
+    std::uint32_t p3 = ecx;
+    eax = guest_fn_004E6DB8(p3);
     std::uint32_t t13 = (rt::rd32(ebx + 0x0000b654u) - 0x00000000u);
     edi = eax;
     rt::wr32(rt::frame_base() + 0xffffffa8u, edi);
@@ -17224,16 +16942,16 @@ L_004AF2F6: {
 L_004AF2FF: {
     eax = rt::rd32(rt::frame_base() + 0xffffffc4u);
     ecx = rt::rd32(eax);
-    std::uint32_t p0 = 0x00000000u;
+    std::uint32_t p4 = 0x00000000u;
     // MANUAL @0x004AF306 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AF306
-    std::uint32_t p1 = edx;
-    std::uint32_t p2 = 0x00000000u;
-    std::uint32_t p3 = 0x00000000u;
-    std::uint32_t p4 = eax;
+    std::uint32_t p5 = edx;
+    std::uint32_t p6 = 0x00000000u;
+    std::uint32_t p7 = 0x00000000u;
+    std::uint32_t p8 = eax;
     eax = rt::rd32(ecx + 0x0000002cu);
     rt::wr32(rt::frame_base() + 0xffffffbcu, 0x00000001u);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(eax, ecx, edx, p4, p3, p2, p1, p0);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(eax, ecx, edx, p8, p7, p6, p5, p4);
     std::uint32_t t16 = (eax & eax);
     if (!((t16 == 0x00000000u))) {
         goto L_004AF47C;
@@ -17357,8 +17075,8 @@ L_004AF41F: {
     eax = rt::rd32(rt::frame_base() + 0xffffffc4u);
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000030u);
-    std::uint32_t p5 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p5);
+    std::uint32_t p9 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p9);
     goto L_004AF42A;
 }
 L_004AF42A: {
@@ -17383,16 +17101,16 @@ L_004AF438: {
 }
 L_004AF444: {
     edx = rt::rd32(rt::frame_base() + 0xffffffe4u);
-    std::uint32_t p6 = edx;
+    std::uint32_t p10 = edx;
     edx = rt::rd32(rt::frame_base() + 0xffffffc4u);
     // MANUAL @0x004AF44B lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AF44B
-    std::uint32_t p7 = ecx;
-    std::uint32_t p8 = eax;
-    std::uint32_t p9 = esi;
-    std::uint32_t p10 = edx;
+    std::uint32_t p11 = ecx;
+    std::uint32_t p12 = eax;
+    std::uint32_t p13 = esi;
+    std::uint32_t p14 = edx;
     ecx = ebx;
-    eax = guest_fn_0049E390(ecx, p10, p9, p8, p7, p6);
+    eax = guest_fn_0049E390(ecx, p14, p13, p12, p11, p10);
     std::uint32_t t22 = (rt::rd32(rt::frame_base() + 0xffffffbcu) - 0x00000000u);
     if (t22 == 0x00000000u) {
         goto L_004AF50A;
@@ -17402,15 +17120,15 @@ L_004AF444: {
 L_004AF463: {
     eax = rt::rd32(rt::frame_base() + 0xffffffc4u);
     ecx = rt::rd32(eax);
-    std::uint32_t p11 = 0x00000000u;
+    std::uint32_t p15 = 0x00000000u;
     // MANUAL @0x004AF46A lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AF46A
-    std::uint32_t p12 = edx;
-    std::uint32_t p13 = 0x00000000u;
-    std::uint32_t p14 = 0x00000000u;
-    std::uint32_t p15 = eax;
+    std::uint32_t p16 = edx;
+    std::uint32_t p17 = 0x00000000u;
+    std::uint32_t p18 = 0x00000000u;
+    std::uint32_t p19 = eax;
     eax = rt::rd32(ecx + 0x0000002cu);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(eax, ecx, edx, p15, p14, p13, p12, p11);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(eax, ecx, edx, p19, p18, p17, p16, p15);
     std::uint32_t t23 = (eax & eax);
     if (t23 == 0x00000000u) {
         goto L_004AF4D7;
@@ -17418,20 +17136,18 @@ L_004AF463: {
     goto L_004AF47C;
 }
 L_004AF47C: {
-    std::uint32_t p16 = eax;
+    std::uint32_t p20 = eax;
     ecx = ebx;
     esi = ebx + 0x00000008u;
-    eax = guest_fn_0049F770(p16);
-    std::uint32_t p17 = eax;
-    std::uint32_t p18 = 0x0052ca10u;
-    std::uint32_t p19 = 0x00000400u;
-    std::uint32_t p20 = esi;
-    eax = guest_fn_004E8A19(p20, p19, p18, p17);
+    eax = guest_fn_0049F770(p20);
+    std::uint32_t p21 = eax;
+    std::uint32_t p22 = 0x0052ca10u;
+    std::uint32_t p23 = 0x00000400u;
+    std::uint32_t p24 = esi;
+    eax = guest_fn_004E8A19(p24, p23, p22, p21);
+    std::uint32_t p25 = esi;
     ecx = ebx;
-    // MANUAL @0x004AF49B push: push_surplus
-    // MANUAL @0x004AF49B push: call_args_unconsumed
-    // MANUAL @0x004AF49E call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF49E
+    eax = guest_fn_004034C0(ecx, p25);
     eax = rt::rd32(rt::frame_base() + 0xffffffb8u);
     std::uint32_t t24 = (eax & eax);
     if (t24 == 0x00000000u) {
@@ -17440,10 +17156,8 @@ L_004AF47C: {
     goto L_004AF4AA;
 }
 L_004AF4AA: {
-    // MANUAL @0x004AF4AA push: push_surplus
-    // MANUAL @0x004AF4AA push: call_args_unconsumed
-    // MANUAL @0x004AF4AB call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF4AB
+    std::uint32_t p26 = eax;
+    eax = guest_fn_004E6F18(p26);
     goto L_004AF4B3;
 }
 L_004AF4B3: {
@@ -17454,21 +17168,14 @@ L_004AF4B3: {
     goto L_004AF4BB;
 }
 L_004AF4BB: {
-    // MANUAL @0x004AF4BB push: push_surplus
-    // MANUAL @0x004AF4BB push: call_args_unconsumed
-    // MANUAL @0x004AF4BC call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF4BC
-    // MANUAL @0x004AF4C4 pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004AF4C4
-    // MANUAL @0x004AF4C5 pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004AF4C5
-    // MANUAL @0x004AF4C6 pop: pop_without_push
-    ebx = 0x00000000u; // placeholder for MANUAL @0x004AF4C6
+    std::uint32_t p27 = edi;
+    eax = guest_fn_004E6F18(p27);
+    edi = 0;
+    esi = 0;
+    ebx = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004AF4CC call: call_arg_missing
-    // MANUAL @0x004AF4CC call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF4CC
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004AF4D7: {
@@ -17505,8 +17212,8 @@ L_004AF4FF: {
     eax = rt::rd32(rt::frame_base() + 0xffffffc4u);
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000030u);
-    std::uint32_t p21 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p21);
+    std::uint32_t p28 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p28);
     goto L_004AF50A;
 }
 L_004AF50A: {
@@ -17518,10 +17225,8 @@ L_004AF50A: {
     goto L_004AF511;
 }
 L_004AF511: {
-    // MANUAL @0x004AF511 push: push_surplus
-    // MANUAL @0x004AF511 push: call_args_unconsumed
-    // MANUAL @0x004AF512 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF512
+    std::uint32_t p29 = eax;
+    eax = guest_fn_004E6F18(p29);
     goto L_004AF51A;
 }
 L_004AF51A: {
@@ -17532,18 +17237,16 @@ L_004AF51A: {
     goto L_004AF51E;
 }
 L_004AF51E: {
-    // MANUAL @0x004AF51E push: push_surplus
-    // MANUAL @0x004AF51E push: call_args_unconsumed
-    // MANUAL @0x004AF51F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF51F
+    std::uint32_t p30 = edi;
+    eax = guest_fn_004E6F18(p30);
     goto L_004AF527;
 }
 L_004AF527: {
     ecx = rt::rd32(rt::frame_base() + 0xffffff9cu);
     // MANUAL @0x004AF52A lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AF52A
-    std::uint32_t p22 = eax;
-    eax = guest_fn_0040DC30(ecx, p22);
+    std::uint32_t p31 = eax;
+    eax = guest_fn_0040DC30(ecx, p31);
     ecx = 0x0000000fu;
     // MANUAL @0x004AF538 lea: arg_address_taken
     esi = 0x00000000u; // placeholder for MANUAL @0x004AF538
@@ -17566,9 +17269,7 @@ L_004AF540: {
     ecx = (ecx ^ rt::frame_base());
     // MANUAL @0x004AF546 pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004AF546
-    // MANUAL @0x004AF547 call: call_arg_missing
-    // MANUAL @0x004AF547 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF547
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -17693,9 +17394,7 @@ L_004AF68B: {
     esi = 0;
     ecx = (ecx ^ rt::frame_base());
     ebx = 0;
-    // MANUAL @0x004AF692 call: call_arg_missing
-    // MANUAL @0x004AF692 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF692
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -17733,11 +17432,9 @@ L_004AF6B1: {
     arg8 = eax;
     arg6 = 0xffffffffu;
     eax = guest_fn_004E8A19(p3, p2, p1, p0);
+    std::uint32_t p4 = esi;
     ecx = edi;
-    // MANUAL @0x004AF6D9 push: push_surplus
-    // MANUAL @0x004AF6D9 push: call_args_unconsumed
-    // MANUAL @0x004AF6DC call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF6DC
+    eax = guest_fn_004034C0(ecx, p4);
     goto L_004AF6F7;
 }
 L_004AF6E3: {
@@ -17783,98 +17480,98 @@ L_004AF714: {
 L_004AF728: {
     edx = rt::rd32(eax + 0x00000414u);
     eax = rt::rd32(eax + 0x00000410u);
-    std::uint32_t p4 = ecx;
-    std::uint32_t p5 = edx;
-    std::uint32_t p6 = eax;
-    std::uint32_t p7 = ebx;
+    std::uint32_t p5 = ecx;
+    std::uint32_t p6 = edx;
+    std::uint32_t p7 = eax;
+    std::uint32_t p8 = ebx;
     ecx = edi;
-    eax = guest_fn_004A2C10(ecx, p7, p6, p5, p4);
+    eax = guest_fn_004A2C10(ecx, p8, p7, p6, p5);
     goto L_004AF73F;
 }
 L_004AF73F: {
     ecx = arg0;
-    std::uint32_t p8 = ecx;
+    std::uint32_t p9 = ecx;
     ecx = edi;
-    eax = guest_fn_004AAAF0(ecx, p8);
+    eax = guest_fn_004AAAF0(ecx, p9);
     // MANUAL @0x004AF74A lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AF74A
-    std::uint32_t p9 = edx;
+    std::uint32_t p10 = edx;
     ecx = edi + 0x00000418u;
-    eax = guest_fn_004AAE10(ecx, p9);
+    eax = guest_fn_004AAE10(ecx, p10);
     rt::wr32(eax, 0x00000002u);
     // MANUAL @0x004AF75F lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AF75F
-    std::uint32_t p10 = eax;
+    std::uint32_t p11 = eax;
     ecx = edi + 0x00000418u;
-    eax = guest_fn_004AAE10(ecx, p10);
+    eax = guest_fn_004AAE10(ecx, p11);
     // MANUAL @0x004AF76E lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AF76E
-    std::uint32_t p11 = ecx;
+    std::uint32_t p12 = ecx;
     ecx = edi + 0x00000418u;
     rt::wr32(eax + 0x00000004u, 0x00000000u);
-    eax = guest_fn_004AAE10(ecx, p11);
+    eax = guest_fn_004AAE10(ecx, p12);
     edx = arg8;
     rt::wr32(eax + 0x00000008u, edx);
     // MANUAL @0x004AF78A lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AF78A
-    std::uint32_t p12 = eax;
+    std::uint32_t p13 = eax;
     ecx = edi + 0x00000418u;
-    eax = guest_fn_004AAE10(ecx, p12);
+    eax = guest_fn_004AAE10(ecx, p13);
     ecx = arg9;
     // MANUAL @0x004AF79C lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AF79C
     rt::wr32(eax + 0x0000000cu, ecx);
-    std::uint32_t p13 = edx;
+    std::uint32_t p14 = edx;
     ecx = edi + 0x00000418u;
-    eax = guest_fn_004AAE10(ecx, p13);
+    eax = guest_fn_004AAE10(ecx, p14);
     rt::wr32(eax + 0x00000010u, ebx);
     // MANUAL @0x004AF7B1 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004AF7B1
-    std::uint32_t p14 = eax;
+    std::uint32_t p15 = eax;
     ecx = edi + 0x00000418u;
-    eax = guest_fn_004AAE10(ecx, p14);
+    eax = guest_fn_004AAE10(ecx, p15);
     ecx = arg2;
     // MANUAL @0x004AF7C3 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AF7C3
     rt::wr32(eax + 0x00000014u, ecx);
-    std::uint32_t p15 = edx;
+    std::uint32_t p16 = edx;
     ecx = edi + 0x00000418u;
-    eax = guest_fn_004AAE10(ecx, p15);
+    eax = guest_fn_004AAE10(ecx, p16);
     ecx = arg3;
     // MANUAL @0x004AF7D8 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AF7D8
     rt::wr32(eax + 0x0000001cu, ecx);
-    std::uint32_t p16 = edx;
+    std::uint32_t p17 = edx;
     ecx = edi + 0x00000418u;
-    eax = guest_fn_004AAE10(ecx, p16);
+    eax = guest_fn_004AAE10(ecx, p17);
     ecx = arg4;
     // MANUAL @0x004AF7ED lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AF7ED
     rt::wr32(eax + 0x00000018u, ecx);
-    std::uint32_t p17 = edx;
+    std::uint32_t p18 = edx;
     ecx = edi + 0x00000418u;
-    eax = guest_fn_004AAE10(ecx, p17);
+    eax = guest_fn_004AAE10(ecx, p18);
     ecx = arg5;
     // MANUAL @0x004AF802 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AF802
     rt::wr32(eax + 0x00000020u, ecx);
-    std::uint32_t p18 = edx;
+    std::uint32_t p19 = edx;
     ecx = edi + 0x00000418u;
-    eax = guest_fn_004AAE10(ecx, p18);
+    eax = guest_fn_004AAE10(ecx, p19);
     ecx = arg6;
     // MANUAL @0x004AF817 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AF817
     rt::wr32(eax + 0x00000034u, ecx);
-    std::uint32_t p19 = edx;
+    std::uint32_t p20 = edx;
     ecx = edi + 0x00000418u;
-    eax = guest_fn_004AAE10(ecx, p19);
+    eax = guest_fn_004AAE10(ecx, p20);
     ecx = arg7;
     // MANUAL @0x004AF82C lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AF82C
     rt::wr32(eax + 0x00000038u, ecx);
-    std::uint32_t p20 = edx;
+    std::uint32_t p21 = edx;
     ecx = edi + 0x00000418u;
-    eax = guest_fn_004AAE10(ecx, p20);
+    eax = guest_fn_004AAE10(ecx, p21);
     ecx = arg0;
     ebx = 0;
     rt::wr32(eax + 0x0000003cu, ecx);
@@ -17884,16 +17581,14 @@ L_004AF73F: {
     return eax;
 }
 L_004AF855: {
-    std::uint32_t p21 = 0x0052ca60u;
+    std::uint32_t p22 = 0x0052ca60u;
     esi = edi + 0x00000008u;
-    std::uint32_t p22 = 0x00000400u;
-    std::uint32_t p23 = esi;
-    eax = guest_fn_004E8A19(p23, p22, p21, p0);
+    std::uint32_t p23 = 0x00000400u;
+    std::uint32_t p24 = esi;
+    eax = guest_fn_004E8A19(p24, p23, p22, p0);
+    std::uint32_t p25 = esi;
     ecx = edi;
-    // MANUAL @0x004AF86B push: push_surplus
-    // MANUAL @0x004AF86B push: call_args_unconsumed
-    // MANUAL @0x004AF86E call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AF86E
+    eax = guest_fn_004034C0(ecx, p25);
     // MANUAL @0x004AF873 pop: pop_without_push
     edi = 0x00000000u; // placeholder for MANUAL @0x004AF873
     return eax;
@@ -18436,26 +18131,31 @@ L_004AFE90: {
     eax = arg0;
     rt::x87_load_m32_bits(arg1);
     rt::x87_store_m32_pop(rt::frame_base() + 0xffffffecu);
-    std::uint32_t p0 = eax;
     edi = ecx;
-    eax = guest_fn_004AACA0(ecx, p0);
+    // MANUAL @0x004AFEA6 push: push_surplus
+    // MANUAL @0x004AFEAA push: push_surplus
+    // MANUAL @0x004AFEA6 push: call_args_unconsumed
+    // MANUAL @0x004AFEAA push: call_args_unconsumed
+    // MANUAL @0x004AFEAB push: call_args_unconsumed
+    // MANUAL @0x004AFEAE call: call_args_mismatch
+    eax = 0x00000000u; // placeholder for MANUAL @0x004AFEAE
     // MANUAL @0x004AFEB3 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004AFEB3
-    std::uint32_t p1 = ecx;
+    std::uint32_t p0 = ecx;
     ecx = edi + 0x00000448u;
-    eax = guest_fn_004AAEC0(ecx, p1);
+    eax = guest_fn_004AAEC0(ecx, p0);
     rt::x87_load_m32(rt::frame_base() + 0xffffffecu);
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff0u);
     // MANUAL @0x004AFEC8 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AFEC8
     rt::x87_load_m32_bits(arg2);
-    std::uint32_t p2 = edx;
+    std::uint32_t p1 = edx;
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff4u);
     ecx = edi + 0x00000448u;
     rt::x87_load_m32_bits(arg3);
     rt::wr32(eax + 0x0000004cu, 0x00000001u);
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff8u);
-    eax = guest_fn_004AAEC0(ecx, p2);
+    eax = guest_fn_004AAEC0(ecx, p1);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff0u);
     edx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::wr32(eax + 0x000001d0u, ecx);
@@ -18464,9 +18164,9 @@ L_004AFE90: {
     // MANUAL @0x004AFEFF lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004AFEFF
     rt::wr32(eax + 0x000001d8u, ecx);
-    std::uint32_t p3 = edx;
+    std::uint32_t p2 = edx;
     ecx = edi + 0x00000448u;
-    eax = guest_fn_004AAEC0(ecx, p3);
+    eax = guest_fn_004AAEC0(ecx, p2);
     rt::x87_load_m32_bits(arg4);
     rt::x87_store_m32(eax + 0x000001e8u);
     rt::x87_load_m32(rt::frame_base() + 0xffffffecu);
@@ -18493,18 +18193,19 @@ L_004AFE90: {
     // MANUAL @0x004AFF53 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AFF53
     eax = (eax + 0x000000d0u);
-    // MANUAL @0x004AFF5D push: push_surplus
+    // MANUAL @0x004AFF5E call: call_arg_missing
+    // MANUAL @0x004AFF5E call: call_arg_missing
     // MANUAL @0x004AFF5D push: call_args_unconsumed
     // MANUAL @0x004AFF5E call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004AFF5E
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     rt::wr32(edi + 0x0000b5acu, 0x00000001u);
-    edi = 0;
+    // MANUAL @0x004AFF70 pop: pop_without_push
+    edi = 0x00000000u; // placeholder for MANUAL @0x004AFF70
     ecx = (ecx ^ rt::frame_base());
-    esi = 0;
-    // MANUAL @0x004AFF74 call: call_arg_missing
-    // MANUAL @0x004AFF74 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004AFF74
+    // MANUAL @0x004AFF73 pop: pop_without_push
+    esi = 0x00000000u; // placeholder for MANUAL @0x004AFF73
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -18684,14 +18385,19 @@ L_004B0110: {
     eax = arg0;
     rt::x87_load_m32_bits(arg3);
     rt::x87_store_m32_pop(rt::frame_base() + 0xffffffecu);
-    std::uint32_t p0 = eax;
     edi = ecx;
-    eax = guest_fn_004AACA0(ecx, p0);
+    // MANUAL @0x004B0126 push: push_surplus
+    // MANUAL @0x004B012A push: push_surplus
+    // MANUAL @0x004B0126 push: call_args_unconsumed
+    // MANUAL @0x004B012A push: call_args_unconsumed
+    // MANUAL @0x004B012B push: call_args_unconsumed
+    // MANUAL @0x004B012E call: call_args_mismatch
+    eax = 0x00000000u; // placeholder for MANUAL @0x004B012E
     // MANUAL @0x004B0133 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004B0133
-    std::uint32_t p1 = ecx;
+    std::uint32_t p0 = ecx;
     ecx = edi + 0x00000448u;
-    eax = guest_fn_004AAEC0(ecx, p1);
+    eax = guest_fn_004AAEC0(ecx, p0);
     std::uint32_t t0 = (((rt::rd8(eax) & 0x000000ffu) & (0x00000001u & 0x000000ffu)) & 0x000000ffu);
     if (t0 == 0x00000000u) {
         goto L_004B0261;
@@ -18701,35 +18407,35 @@ L_004B0110: {
 L_004B014B: {
     // MANUAL @0x004B014B lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B014B
-    std::uint32_t p2 = edx;
+    std::uint32_t p1 = edx;
     ecx = edi + 0x00000448u;
-    eax = guest_fn_004AAEC0(ecx, p2);
+    eax = guest_fn_004AAEC0(ecx, p1);
     rt::wr32(eax, (rt::rd32(eax) | 0x00000002u));
     // MANUAL @0x004B015D lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004B015D
-    std::uint32_t p3 = eax;
+    std::uint32_t p2 = eax;
     ecx = edi + 0x00000448u;
-    eax = guest_fn_004AAEC0(ecx, p3);
+    eax = guest_fn_004AAEC0(ecx, p2);
     // MANUAL @0x004B016C lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004B016C
-    std::uint32_t p4 = ecx;
+    std::uint32_t p3 = ecx;
     ecx = edi + 0x00000448u;
     rt::wr32(eax + 0x00000018u, 0x00000000u);
-    eax = guest_fn_004AAEC0(ecx, p4);
+    eax = guest_fn_004AAEC0(ecx, p3);
     edx = arg1;
     rt::wr32(eax + 0x00000024u, edx);
     // MANUAL @0x004B0188 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004B0188
-    std::uint32_t p5 = eax;
+    std::uint32_t p4 = eax;
     ecx = edi + 0x00000448u;
-    eax = guest_fn_004AAEC0(ecx, p5);
+    eax = guest_fn_004AAEC0(ecx, p4);
     ecx = arg2;
     // MANUAL @0x004B019A lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B019A
     rt::wr32(eax + 0x00000038u, ecx);
-    std::uint32_t p6 = edx;
+    std::uint32_t p5 = edx;
     ecx = edi + 0x00000448u;
-    eax = guest_fn_004AAEC0(ecx, p6);
+    eax = guest_fn_004AAEC0(ecx, p5);
     rt::x87_load_m32(rt::frame_base() + 0xffffffecu);
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff0u);
     rt::wr32(eax + 0x0000004cu, 0x00000001u);
@@ -18737,11 +18443,11 @@ L_004B014B: {
     // MANUAL @0x004B01BC lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004B01BC
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff4u);
-    std::uint32_t p7 = eax;
+    std::uint32_t p6 = eax;
     rt::x87_load_m32_bits(arg5);
     ecx = edi + 0x00000448u;
     rt::x87_store_m32_pop(rt::frame_base() + 0xfffffff8u);
-    eax = guest_fn_004AAEC0(ecx, p7);
+    eax = guest_fn_004AAEC0(ecx, p6);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff0u);
     edx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::wr32(eax + 0x000001dcu, ecx);
@@ -18750,9 +18456,9 @@ L_004B014B: {
     // MANUAL @0x004B01E9 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B01E9
     rt::wr32(eax + 0x000001e4u, ecx);
-    std::uint32_t p8 = edx;
+    std::uint32_t p7 = edx;
     ecx = edi + 0x00000448u;
-    eax = guest_fn_004AAEC0(ecx, p8);
+    eax = guest_fn_004AAEC0(ecx, p7);
     rt::x87_load_m32_bits(arg6);
     rt::x87_store_m32(eax + 0x000001ecu);
     rt::x87_load_m32(rt::frame_base() + 0xffffffecu);
@@ -18779,7 +18485,8 @@ L_004B014B: {
     // MANUAL @0x004B023D call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004B023D
     eax = (eax + 0x00000110u);
-    // MANUAL @0x004B0247 push: push_surplus
+    // MANUAL @0x004B0248 call: call_arg_missing
+    // MANUAL @0x004B0248 call: call_arg_missing
     // MANUAL @0x004B0247 push: call_args_unconsumed
     // MANUAL @0x004B0248 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004B0248
@@ -18789,12 +18496,12 @@ L_004B014B: {
 }
 L_004B0261: {
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
-    edi = 0;
+    // MANUAL @0x004B0264 pop: pop_without_push
+    edi = 0x00000000u; // placeholder for MANUAL @0x004B0264
     ecx = (ecx ^ rt::frame_base());
-    esi = 0;
-    // MANUAL @0x004B0268 call: call_arg_missing
-    // MANUAL @0x004B0268 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B0268
+    // MANUAL @0x004B0267 pop: pop_without_push
+    esi = 0x00000000u; // placeholder for MANUAL @0x004B0267
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -18894,7 +18601,7 @@ std::uint32_t guest_fn_004B0360(std::uint32_t ecx)
 }
 
 // 0x004B06A0 sub_4B06A0 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
 std::uint32_t guest_fn_004B06A0(std::uint32_t ecx, std::uint32_t arg0)
 {
     std::uint32_t eax = 0;
@@ -18912,10 +18619,8 @@ L_004B06A0: {
     goto L_004B06B1;
 }
 L_004B06B1: {
-    // MANUAL @0x004B06B1 push: push_surplus
-    // MANUAL @0x004B06B1 push: call_args_unconsumed
-    // MANUAL @0x004B06B2 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B06B2
+    std::uint32_t p0 = esi;
+    eax = guest_fn_004E6F18(p0);
     goto L_004B06BA;
 }
 L_004B06BA: {
@@ -19606,9 +19311,7 @@ L_004B444B: {
     ecx = (ecx ^ rt::frame_base());
     // MANUAL @0x004B4450 pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B4450
-    // MANUAL @0x004B4451 call: call_arg_missing
-    // MANUAL @0x004B4451 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B4451
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -20385,9 +20088,7 @@ L_004B48FC: {
     ecx = (ecx ^ rt::frame_base());
     // MANUAL @0x004B4901 pop: pop_without_push
     esi = 0x00000000u; // placeholder for MANUAL @0x004B4901
-    // MANUAL @0x004B4902 call: call_arg_missing
-    // MANUAL @0x004B4902 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B4902
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -20464,7 +20165,7 @@ L_004B4975: {
     // MANUAL @0x004B4920 push: call_args_unconsumed
     // MANUAL @0x004B4921 push: call_args_unconsumed
     // MANUAL @0x004B4924 push: call_args_unconsumed
-    // MANUAL @0x004B497B call: callee_abi_unsupported
+    // MANUAL @0x004B497B call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004B497B
     edx = rt::rd32(edi + 0x00000450u);
     rt::wr32(rt::frame_base() + 0xffffffd8u, eax);
@@ -20484,8 +20185,7 @@ L_004B499C: {
     rt::x87_store_m32_pop(rt::frame_base() + 0xffffffe8u);
     rt::x87_load_m32int(rt::frame_base() + 0xffffffe4u);
     rt::x87_multiply_m32(rt::frame_base() + 0xffffffe8u);
-    // MANUAL @0x004B49A5 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B49A5
+    eax = guest_fn_004E82C0();
     edi = rt::rd32(edi + 0x00000478u);
     rt::wr32(rt::frame_base() + 0xffffffe4u, eax);
     std::uint32_t t6 = (rt::rd32(esi + 0x0000b654u) - ebx);
@@ -20582,11 +20282,9 @@ L_004B4A4D: {
     // MANUAL @0x004B4A52 push: call_args_unconsumed
     // MANUAL @0x004B4A53 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004B4A53
+    std::uint32_t p7 = edi;
     ecx = esi;
-    // MANUAL @0x004B4A5B push: push_surplus
-    // MANUAL @0x004B4A5B push: call_args_unconsumed
-    // MANUAL @0x004B4A5E call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B4A5E
+    eax = guest_fn_004034C0(ecx, p7);
     eax = rt::rd32(rt::frame_base() + 0xffffffe8u);
     std::uint32_t t13 = (eax - ebx);
     if (t13 == 0x00000000u) {
@@ -20597,8 +20295,8 @@ L_004B4A4D: {
 L_004B4A6A: {
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000008u);
-    std::uint32_t p7 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p7);
+    std::uint32_t p8 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p8);
     rt::wr32(rt::frame_base() + 0xffffffe8u, ebx);
     goto L_004B4A75;
 }
@@ -20613,8 +20311,8 @@ L_004B4A75: {
 L_004B4A7F: {
     eax = rt::rd32(ecx);
     edx = rt::rd32(eax);
-    std::uint32_t p8 = 0x00000001u;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(edx, p8);
+    std::uint32_t p9 = 0x00000001u;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(edx, p9);
     rt::wr32(esi + 0x0000b584u, ebx);
     goto L_004B4A8D;
 }
@@ -20628,42 +20326,40 @@ L_004B4A8D: {
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B4A91
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B4A97 call: call_arg_missing
-    // MANUAL @0x004B4A97 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B4A97
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004B4AA0: {
     // MANUAL @0x004B4AA0 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004B4AA0
-    std::uint32_t p9 = eax;
+    std::uint32_t p10 = eax;
     // MANUAL @0x004B4AA4 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004B4AA4
-    std::uint32_t p10 = ecx;
+    std::uint32_t p11 = ecx;
     ecx = rt::rd32(esi + 0x00000744u);
     rt::wr32(rt::frame_base() + 0xffffffdcu, ebx);
     rt::wr32(rt::frame_base() + 0xffffffe0u, ebx);
-    eax = guest_fn_00498350(ecx, p10, p9);
+    eax = guest_fn_00498350(ecx, p11, p10);
     eax = rt::rd32(rt::frame_base() + 0xffffffdcu);
     ecx = rt::rd32(rt::frame_base() + 0xffffffe0u);
     rt::wr32(rt::frame_base() + 0xffffffecu, eax);
     eax = (eax + rt::rd32(rt::frame_base() + 0xffffffd8u));
-    std::uint32_t p11 = ebx;
+    std::uint32_t p12 = ebx;
     rt::wr32(rt::frame_base() + 0xfffffff0u, ecx);
     ecx = (ecx + rt::rd32(rt::frame_base() + 0xffffffe4u));
     // MANUAL @0x004B4ACC lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B4ACC
-    std::uint32_t p12 = edx;
+    std::uint32_t p13 = edx;
     rt::wr32(rt::frame_base() + 0xfffffff4u, eax);
     eax = rt::rd32(rt::frame_base() + 0xffffffe8u);
     // MANUAL @0x004B4AD6 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B4AD6
     rt::wr32(rt::frame_base() + 0xfffffff8u, ecx);
     ecx = rt::rd32(eax);
-    std::uint32_t p13 = edx;
-    std::uint32_t p14 = eax;
+    std::uint32_t p14 = edx;
+    std::uint32_t p15 = eax;
     eax = rt::rd32(ecx + 0x00000034u);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(eax, ecx, edx, p14, p13, p12, p11);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(eax, ecx, edx, p15, p14, p13, p12);
     std::uint32_t t15 = (eax - ebx);
     if (t15 == 0x00000000u) {
         goto L_004B4AFF;
@@ -20671,10 +20367,10 @@ L_004B4AA0: {
     goto L_004B4AE9;
 }
 L_004B4AE9: {
-    std::uint32_t p15 = eax;
+    std::uint32_t p16 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    eax = guest_fn_0049F770(p15);
+    eax = guest_fn_0049F770(p16);
     goto L_004B4A4D;
     // MANUAL @0x004B4AF4 push: push_cross_block
     // MANUAL @0x004B4AF5 push: push_cross_block
@@ -20696,11 +20392,10 @@ L_004B4B15: {
     goto L_004B4B20;
 }
 L_004B4B20: {
-    // MANUAL @0x004B4B20 push: call_args_unconsumed
-    // MANUAL @0x004B4B21 push: call_args_unconsumed
-    // MANUAL @0x004B4B22 push: call_args_unconsumed
-    // MANUAL @0x004B4B23 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B4B23
+    std::uint32_t p17 = eax;
+    std::uint32_t p18 = ebx;
+    std::uint32_t p19 = edi;
+    eax = guest_fn_004E74B0(p19, p18, p17);
     eax = rt::rd32(esi + 0x0000b588u);
     edi = (edi + rt::rd32(rt::frame_base() + 0xffffffd0u));
     ebx = (ebx + eax);
@@ -20715,8 +20410,8 @@ L_004B4B3B: {
     eax = rt::rd32(rt::frame_base() + 0xffffffe8u);
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000038u);
-    std::uint32_t p16 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p16);
+    std::uint32_t p20 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p20);
     eax = rt::rd32(rt::frame_base() + 0xffffffe8u);
     std::uint32_t t18 = (eax & eax);
     if (t18 == 0x00000000u) {
@@ -20727,8 +20422,8 @@ L_004B4B3B: {
 L_004B4B4D: {
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000008u);
-    std::uint32_t p17 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p17);
+    std::uint32_t p21 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p21);
     rt::wr32(rt::frame_base() + 0xffffffe8u, 0x00000000u);
     goto L_004B4B5C;
 }
@@ -20747,8 +20442,8 @@ L_004B4B5E: {
 L_004B4B68: {
     eax = rt::rd32(ecx);
     edx = rt::rd32(eax);
-    std::uint32_t p18 = 0x00000001u;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(edx, p18);
+    std::uint32_t p22 = 0x00000001u;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(edx, p22);
     rt::wr32(esi + 0x0000b584u, ebx);
     goto L_004B4B76;
 }
@@ -20762,9 +20457,7 @@ L_004B4B76: {
     eax = 0x00000001u;
     // MANUAL @0x004B4B82 pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B4B82
-    // MANUAL @0x004B4B83 call: call_arg_missing
-    // MANUAL @0x004B4B83 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B4B83
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -20826,22 +20519,15 @@ L_004B4BE5: {
     ebx = rt::rd32(ecx + 0x0000044cu);
     rt::wr32(rt::frame_base() + 0xfffffff4u, eax);
     goto L_004B4C24;
-    // MANUAL @0x004B4BD3 push: push_cross_block
-    // MANUAL @0x004B4BD4 push: push_cross_block
 }
 L_004B4BF6: {
     // MANUAL @0x004B4BF6 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B4BF6
+    std::uint32_t p2 = edx;
     // MANUAL @0x004B4BFA lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004B4BFA
-    // MANUAL @0x004B4BD3 push: push_surplus
-    // MANUAL @0x004B4BD4 push: push_surplus
-    // MANUAL @0x004B4BD3 push: call_args_unconsumed
-    // MANUAL @0x004B4BD4 push: call_args_unconsumed
-    // MANUAL @0x004B4BF9 push: call_args_unconsumed
-    // MANUAL @0x004B4BFD push: call_args_unconsumed
-    // MANUAL @0x004B4BFE call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B4BFE
+    std::uint32_t p3 = eax;
+    eax = guest_fn_00498350(ecx, p3, p2);
     ecx = rt::rd32(esi + 0x00000744u);
     edx = rt::rd32(ecx + 0x00000498u);
     eax = rt::rd32(rt::frame_base() + 0xfffffff4u);
@@ -20856,28 +20542,27 @@ L_004B4C24: {
     edx = rt::rd32(edi);
     eax = (eax ^ eax);
     std::uint32_t t6 = (rt::rd32(ecx + 0x00000464u) - eax);
+    std::uint32_t p4 = 0x00000000u;
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0x00000000u);
     ecx = rt::rd32(ecx + 0x000004e8u);
     rt::wr32(rt::frame_base() + 0xfffffff0u, ecx);
     eax = (eax & 0xffffff00u) | (((!((t6 == 0x00000000u))) ? 0x00000001u : 0x00000000u) & 0x000000ffu);
     // MANUAL @0x004B4C43 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004B4C43
+    std::uint32_t p5 = ecx;
     ecx = rt::rd32(rt::frame_base() + 0xfffffff0u);
+    std::uint32_t p6 = 0x00000000u;
+    std::uint32_t p7 = 0x00000000u;
+    std::uint32_t p8 = ecx;
     ecx = rt::rd32(edx + 0x00000070u);
     eax = (eax + 0x00000015u);
+    std::uint32_t p9 = eax;
     rt::wr32(rt::frame_base() + 0xffffffecu, eax);
     eax = rt::rd32(rt::frame_base() + 0xfffffff4u);
-    // MANUAL @0x004B4C2E push: call_args_unconsumed
-    // MANUAL @0x004B4C46 push: call_args_unconsumed
-    // MANUAL @0x004B4C4A push: call_args_unconsumed
-    // MANUAL @0x004B4C4C push: call_args_unconsumed
-    // MANUAL @0x004B4C4E push: call_args_unconsumed
-    // MANUAL @0x004B4C55 push: call_args_unconsumed
-    // MANUAL @0x004B4C5C push: call_args_unconsumed
-    // MANUAL @0x004B4C5D push: call_args_unconsumed
-    // MANUAL @0x004B4C5E push: call_args_unconsumed
-    // MANUAL @0x004B4C5F call: indirect_signature_ambiguous
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B4C5F
+    std::uint32_t p10 = eax;
+    std::uint32_t p11 = ebx;
+    std::uint32_t p12 = edi;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/, std::uint32_t /*arg5*/, std::uint32_t /*arg6*/, std::uint32_t /*arg7*/, std::uint32_t /*arg8*/)>(ecx, edx, p12, p11, p10, p9, p8, p7, p6, p5, p4);
     std::uint32_t t7 = (eax & eax);
     if (t7 == 0x00000000u) {
         goto L_004B4CAA;
@@ -20885,20 +20570,18 @@ L_004B4C24: {
     goto L_004B4C65;
 }
 L_004B4C65: {
-    std::uint32_t p2 = eax;
+    std::uint32_t p13 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    eax = guest_fn_0049F770(p2);
-    std::uint32_t p3 = eax;
-    std::uint32_t p4 = 0x0052ccf8u;
-    std::uint32_t p5 = 0x00000400u;
-    std::uint32_t p6 = edi;
-    eax = guest_fn_004E8A19(p6, p5, p4, p3);
+    eax = guest_fn_0049F770(p13);
+    std::uint32_t p14 = eax;
+    std::uint32_t p15 = 0x0052ccf8u;
+    std::uint32_t p16 = 0x00000400u;
+    std::uint32_t p17 = edi;
+    eax = guest_fn_004E8A19(p17, p16, p15, p14);
+    std::uint32_t p18 = edi;
     ecx = esi;
-    // MANUAL @0x004B4C84 push: push_surplus
-    // MANUAL @0x004B4C84 push: call_args_unconsumed
-    // MANUAL @0x004B4C87 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B4C87
+    eax = guest_fn_004034C0(ecx, p18);
     eax = rt::rd32(rt::frame_base() + 0xfffffffcu);
     std::uint32_t t8 = (eax & eax);
     if (t8 == 0x00000000u) {
@@ -20908,13 +20591,11 @@ L_004B4C65: {
 }
 L_004B4C97: {
     edx = rt::rd32(eax);
-    std::uint32_t p7 = eax;
+    std::uint32_t p19 = eax;
     eax = rt::rd32(edx + 0x00000008u);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p7);
-    // MANUAL @0x004B4C9F pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B4C9F
-    // MANUAL @0x004B4CA0 pop: pop_without_push
-    ebx = 0x00000000u; // placeholder for MANUAL @0x004B4CA0
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p19);
+    edi = 0;
+    ebx = 0;
     eax = (eax ^ eax);
     return eax;
 }
@@ -20922,10 +20603,10 @@ L_004B4CAA: {
     edx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = rt::rd32(edi);
     eax = rt::rd32(ecx + 0x00000094u);
-    std::uint32_t p8 = edx;
-    std::uint32_t p9 = 0x00000000u;
-    std::uint32_t p10 = edi;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(eax, ecx, edx, p10, p9, p8);
+    std::uint32_t p20 = edx;
+    std::uint32_t p21 = 0x00000000u;
+    std::uint32_t p22 = edi;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(eax, ecx, edx, p22, p21, p20);
     ecx = esi;
     std::uint32_t t9 = (eax & eax);
     if (t9 == 0x00000000u) {
@@ -20934,14 +20615,14 @@ L_004B4CAA: {
     goto L_004B4CC1;
 }
 L_004B4CC1: {
-    std::uint32_t p11 = eax;
+    std::uint32_t p23 = eax;
     edi = esi + 0x00000008u;
-    eax = guest_fn_0049F770(p11);
-    std::uint32_t p12 = eax;
-    std::uint32_t p13 = 0x0052cca8u;
-    std::uint32_t p14 = 0x00000400u;
-    std::uint32_t p15 = edi;
-    eax = guest_fn_004E8A19(p15, p14, p13, p12);
+    eax = guest_fn_0049F770(p23);
+    std::uint32_t p24 = eax;
+    std::uint32_t p25 = 0x0052cca8u;
+    std::uint32_t p26 = 0x00000400u;
+    std::uint32_t p27 = edi;
+    eax = guest_fn_004E8A19(p27, p26, p25, p24);
     // MANUAL @0x004B4CDE push: push_surplus
     // MANUAL @0x004B4CDE push: call_args_unconsumed
     // MANUAL @0x004B4CDF call: call_args_mismatch
@@ -20951,23 +20632,23 @@ L_004B4CC1: {
 }
 L_004B4CED: {
     eax = guest_fn_004B4040(ecx);
-    std::uint32_t p16 = 0xffffffffu;
+    std::uint32_t p28 = 0xffffffffu;
     ecx = esi;
-    eax = guest_fn_004A50C0(ecx, p16);
+    eax = guest_fn_004A50C0(ecx, p28);
     edx = rt::rd32(rt::frame_base() + 0xffffffecu);
     eax = rt::rd32(edi);
-    std::uint32_t p17 = 0x00000000u;
+    std::uint32_t p29 = 0x00000000u;
     // MANUAL @0x004B4D02 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004B4D02
-    std::uint32_t p18 = ecx;
+    std::uint32_t p30 = ecx;
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
-    std::uint32_t p19 = 0x00000002u;
-    std::uint32_t p20 = edx;
+    std::uint32_t p31 = 0x00000002u;
+    std::uint32_t p32 = edx;
     edx = rt::rd32(eax + 0x00000090u);
-    std::uint32_t p21 = ecx;
-    std::uint32_t p22 = ebx;
-    std::uint32_t p23 = edi;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/, std::uint32_t /*arg5*/, std::uint32_t /*arg6*/)>(edx, ecx, p23, p22, p21, p20, p19, p18, p17);
+    std::uint32_t p33 = ecx;
+    std::uint32_t p34 = ebx;
+    std::uint32_t p35 = edi;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/, std::uint32_t /*arg5*/, std::uint32_t /*arg6*/)>(edx, ecx, p35, p34, p33, p32, p31, p30, p29);
     ebx = (ebx ^ ebx);
     std::uint32_t t10 = (eax - ebx);
     if (t10 == 0x00000000u) {
@@ -20976,15 +20657,15 @@ L_004B4CED: {
     goto L_004B4D1D;
 }
 L_004B4D1D: {
-    std::uint32_t p24 = eax;
+    std::uint32_t p36 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    eax = guest_fn_0049F770(p24);
-    std::uint32_t p25 = eax;
-    std::uint32_t p26 = 0x0052cc60u;
-    std::uint32_t p27 = 0x00000400u;
-    std::uint32_t p28 = edi;
-    eax = guest_fn_004E8A19(p28, p27, p26, p25);
+    eax = guest_fn_0049F770(p36);
+    std::uint32_t p37 = eax;
+    std::uint32_t p38 = 0x0052cc60u;
+    std::uint32_t p39 = 0x00000400u;
+    std::uint32_t p40 = edi;
+    eax = guest_fn_004E8A19(p40, p39, p38, p37);
     // MANUAL @0x004B4D3C push: push_surplus
     // MANUAL @0x004B4D3C push: call_args_unconsumed
     // MANUAL @0x004B4D3D call: call_args_mismatch
@@ -20999,8 +20680,8 @@ L_004B4D1D: {
 L_004B4D4A: {
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000008u);
-    std::uint32_t p29 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p29);
+    std::uint32_t p41 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p41);
     eax = rt::rd32(rt::frame_base() + 0xfffffff8u);
     rt::wr32(rt::frame_base() + 0xfffffffcu, ebx);
     goto L_004B4E3F;
@@ -21033,15 +20714,15 @@ L_004B4D5F: {
     goto L_004B4D77;
 }
 L_004B4D77: {
-    std::uint32_t p30 = eax;
+    std::uint32_t p42 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    eax = guest_fn_0049F770(p30);
-    std::uint32_t p31 = eax;
-    std::uint32_t p32 = 0x0052cc18u;
-    std::uint32_t p33 = 0x00000400u;
-    std::uint32_t p34 = edi;
-    eax = guest_fn_004E8A19(p34, p33, p32, p31);
+    eax = guest_fn_0049F770(p42);
+    std::uint32_t p43 = eax;
+    std::uint32_t p44 = 0x0052cc18u;
+    std::uint32_t p45 = 0x00000400u;
+    std::uint32_t p46 = edi;
+    eax = guest_fn_004E8A19(p46, p45, p44, p43);
     // MANUAL @0x004B4D96 push: push_surplus
     // MANUAL @0x004B4D96 push: call_args_unconsumed
     // MANUAL @0x004B4D97 call: call_args_mismatch
@@ -21055,9 +20736,9 @@ L_004B4D77: {
 }
 L_004B4DA4: {
     edx = rt::rd32(eax);
-    std::uint32_t p35 = eax;
+    std::uint32_t p47 = eax;
     eax = rt::rd32(edx + 0x00000008u);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p35);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p47);
     rt::wr32(rt::frame_base() + 0xfffffffcu, ebx);
     goto L_004B4DAF;
 }
@@ -21076,8 +20757,8 @@ L_004B4DB9: {
 L_004B4DC0: {
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000008u);
-    std::uint32_t p36 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p36);
+    std::uint32_t p48 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p48);
     goto L_004B4DC8;
 }
 L_004B4DC8: {
@@ -21099,9 +20780,9 @@ L_004B4DC8: {
 }
 L_004B4DEA: {
     edx = rt::rd32(eax);
-    std::uint32_t p37 = eax;
+    std::uint32_t p49 = eax;
     eax = rt::rd32(edx + 0x00000008u);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p37);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p49);
     goto L_004B4DF2;
 }
 L_004B4DF2: {
@@ -21117,15 +20798,12 @@ L_004B4DFD: {
     edx = rt::rd32(eax + 0x00000048u);
     // MANUAL @0x004B4E02 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004B4E02
-    // MANUAL @0x004B4BD3 push: call_args_unconsumed
-    // MANUAL @0x004B4BD4 push: call_args_unconsumed
-    // MANUAL @0x004B4E05 push: call_args_unconsumed
-    // MANUAL @0x004B4E06 push: call_args_unconsumed
-    // MANUAL @0x004B4E08 push: call_args_unconsumed
-    // MANUAL @0x004B4E0A push: call_args_unconsumed
-    // MANUAL @0x004B4E0C push: call_args_unconsumed
-    // MANUAL @0x004B4E0D call: indirect_signature_ambiguous
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B4E0D
+    std::uint32_t p50 = ecx;
+    std::uint32_t p51 = 0x00000000u;
+    std::uint32_t p52 = 0x00000000u;
+    std::uint32_t p53 = 0x00000000u;
+    std::uint32_t p54 = edi;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(edx, ecx, p54, p53, p52, p51, p50);
     std::uint32_t t16 = (eax & eax);
     if (t16 == 0x00000000u) {
         goto L_004B4DC8;
@@ -21133,20 +20811,18 @@ L_004B4DFD: {
     goto L_004B4E13;
 }
 L_004B4E13: {
-    std::uint32_t p38 = eax;
+    std::uint32_t p55 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    eax = guest_fn_0049F770(p38);
-    std::uint32_t p39 = eax;
-    std::uint32_t p40 = 0x0052cbd0u;
-    std::uint32_t p41 = 0x00000400u;
-    std::uint32_t p42 = edi;
-    eax = guest_fn_004E8A19(p42, p41, p40, p39);
+    eax = guest_fn_0049F770(p55);
+    std::uint32_t p56 = eax;
+    std::uint32_t p57 = 0x0052cbd0u;
+    std::uint32_t p58 = 0x00000400u;
+    std::uint32_t p59 = edi;
+    eax = guest_fn_004E8A19(p59, p58, p57, p56);
+    std::uint32_t p60 = edi;
     ecx = esi;
-    // MANUAL @0x004B4E32 push: push_surplus
-    // MANUAL @0x004B4E32 push: call_args_unconsumed
-    // MANUAL @0x004B4E35 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B4E35
+    eax = guest_fn_004034C0(ecx, p60);
     eax = rt::rd32(rt::frame_base() + 0xfffffff8u);
     goto L_004B4E3D;
 }
@@ -21161,8 +20837,8 @@ L_004B4E3F: {
 L_004B4E41: {
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000008u);
-    std::uint32_t p43 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p43);
+    std::uint32_t p61 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p61);
     goto L_004B4E49;
 }
 L_004B4E49: {
@@ -21176,7 +20852,7 @@ L_004B4E49: {
 }
 
 // 0x004B4E60 sub_4B4E60 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
 std::uint32_t guest_fn_004B4E60(std::uint32_t ecx)
 {
     std::uint32_t eax = 0;
@@ -21209,14 +20885,12 @@ L_004B4E60: {
     eax = esi;
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004B4F04 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004B4F04
     return eax;
 }
 }
 
 // 0x004B4F10 sub_4B4F10 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
 std::uint32_t guest_fn_004B4F10(std::uint32_t ecx)
 {
     std::uint32_t eax = 0;
@@ -21231,8 +20905,6 @@ L_004B4F10: {
     eax = guest_fn_004034B0(ecx);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004B4F52 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004B4F52
     return eax;
 }
 }
@@ -21427,11 +21099,9 @@ L_004B517E: {
     std::uint32_t p2 = 0x00000400u;
     std::uint32_t p3 = edi;
     eax = guest_fn_004E8A19(p3, p2, p1, p0);
+    std::uint32_t p4 = edi;
     ecx = esi;
-    // MANUAL @0x004B5195 push: push_surplus
-    // MANUAL @0x004B5195 push: call_args_unconsumed
-    // MANUAL @0x004B5198 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5198
+    eax = guest_fn_004034C0(ecx, p4);
     // MANUAL @0x004B519D pop: pop_without_push
     edi = 0x00000000u; // placeholder for MANUAL @0x004B519D
     eax = (eax ^ eax);
@@ -21586,7 +21256,7 @@ L_004B52A9: {
 }
 
 // 0x004B52C0 sub_4B52C0 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
 std::uint32_t guest_fn_004B52C0(std::uint32_t ecx, std::uint32_t arg0)
 {
     std::uint32_t eax = 0;
@@ -21604,10 +21274,8 @@ L_004B52C0: {
     goto L_004B52D1;
 }
 L_004B52D1: {
-    // MANUAL @0x004B52D1 push: push_surplus
-    // MANUAL @0x004B52D1 push: call_args_unconsumed
-    // MANUAL @0x004B52D2 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B52D2
+    std::uint32_t p0 = esi;
+    eax = guest_fn_004E6F18(p0);
     goto L_004B52DA;
 }
 L_004B52DA: {
@@ -22042,7 +21710,7 @@ L_004B5608: {
 }
 
 // 0x004B5620 sub_4B5620 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
 std::uint32_t guest_fn_004B5620(std::uint32_t ecx)
 {
     std::uint32_t eax = 0;
@@ -22065,10 +21733,8 @@ L_004B5620: {
 L_004B5631: {
     eax = rt::rd32(esi + 0x00000014u);
     ecx = rt::rd32(eax + (edi * 0x00000004u));
-    // MANUAL @0x004B5637 push: push_surplus
-    // MANUAL @0x004B5637 push: call_args_unconsumed
-    // MANUAL @0x004B5638 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5638
+    std::uint32_t p0 = ecx;
+    eax = guest_fn_004E6F18(p0);
     edi = (edi + 0x00000001u);
     std::uint32_t t3 = edi;
     std::uint32_t t4 = rt::rd32(esi + 0x00000018u);
@@ -22080,10 +21746,8 @@ L_004B5631: {
 }
 L_004B5646: {
     edx = rt::rd32(esi + 0x00000014u);
-    // MANUAL @0x004B5649 push: push_surplus
-    // MANUAL @0x004B5649 push: call_args_unconsumed
-    // MANUAL @0x004B564A call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B564A
+    std::uint32_t p1 = edx;
+    eax = guest_fn_00508B27(p1);
     edi = 0;
     esi = 0;
     return eax;
@@ -22231,17 +21895,13 @@ L_004B56FA: {
     std::uint32_t p7 = eax;
     eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(edx, ecx, p7, p6);
     eax = esi + 0x0000005cu;
+    std::uint32_t p8 = eax;
     ecx = esi + 0x0000009cu;
+    std::uint32_t p9 = ecx;
     // MANUAL @0x004B5763 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B5763
-    // MANUAL @0x004B575B push: push_surplus
-    // MANUAL @0x004B5762 push: push_surplus
-    // MANUAL @0x004B5766 push: push_surplus
-    // MANUAL @0x004B575B push: call_args_unconsumed
-    // MANUAL @0x004B5762 push: call_args_unconsumed
-    // MANUAL @0x004B5766 push: call_args_unconsumed
-    // MANUAL @0x004B5767 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5767
+    std::uint32_t p10 = edx;
+    eax = guest_fn_004BC2C6(p10, p9, p8);
     edi = (edi ^ edi);
     std::uint32_t t2 = rt::rd32(esi + 0x00000018u);
     std::uint32_t t3 = edi;
@@ -22293,10 +21953,10 @@ L_004B57B0: {
     ecx = rt::rd32(esi + 0x000000e0u);
     edx = rt::rd32(esi + 0x00000004u);
     eax = rt::rd32(esi + 0x00000014u);
-    std::uint32_t p8 = ecx;
+    std::uint32_t p11 = ecx;
     ecx = rt::rd32(eax + (edi * 0x00000004u));
-    std::uint32_t p9 = edx;
-    eax = guest_fn_004B5550(ecx, p9, p8);
+    std::uint32_t p12 = edx;
+    eax = guest_fn_004B5550(ecx, p12, p11);
     edi = (edi + 0x00000001u);
     std::uint32_t t11 = edi;
     std::uint32_t t12 = rt::rd32(esi + 0x00000018u);
@@ -22315,9 +21975,7 @@ L_004B57CD: {
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
     esi = 0;
-    // MANUAL @0x004B57D3 call: call_arg_missing
-    // MANUAL @0x004B57D3 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B57D3
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -22413,7 +22071,7 @@ std::uint32_t guest_fn_004B58C0(std::uint32_t ecx, std::uint32_t arg0, std::uint
 }
 
 // 0x004B5A00 sub_4B5A00 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
 std::uint32_t guest_fn_004B5A00(std::uint32_t ecx, std::uint32_t arg0)
 {
     std::uint32_t eax = 0;
@@ -22431,10 +22089,8 @@ L_004B5A00: {
     goto L_004B5A11;
 }
 L_004B5A11: {
-    // MANUAL @0x004B5A11 push: push_surplus
-    // MANUAL @0x004B5A11 push: call_args_unconsumed
-    // MANUAL @0x004B5A12 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5A12
+    std::uint32_t p0 = esi;
+    eax = guest_fn_004E6F18(p0);
     goto L_004B5A1A;
 }
 L_004B5A1A: {
@@ -22662,27 +22318,21 @@ L_004B5BB5: {
     goto L_004B5BF6;
 }
 L_004B5BF6: {
+    std::uint32_t p1 = 0x0000003cu;
     edx = edi + 0x000007f8u;
+    std::uint32_t p2 = ebx;
+    std::uint32_t p3 = edx;
     rt::wr32(edi + 0x00000558u, 0x00002710u);
     rt::wr32(edi + 0x00000414u, ebx);
     rt::wr32(edi + 0x00000418u, ebx);
     rt::wr32(edi + 0x00000518u, ebx);
     rt::wr32(edi + 0x0000041cu, ebx);
     rt::wr32(edi + 0x00000560u, ebx);
-    // MANUAL @0x004B5BF6 push: push_surplus
-    // MANUAL @0x004B5BFE push: push_surplus
-    // MANUAL @0x004B5BFF push: push_surplus
-    // MANUAL @0x004B5BF6 push: call_args_unconsumed
-    // MANUAL @0x004B5BFE push: call_args_unconsumed
-    // MANUAL @0x004B5BFF push: call_args_unconsumed
-    // MANUAL @0x004B5C28 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5C28
+    eax = guest_fn_004E7400(p3, p2, p1);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0xffffffffu);
     eax = edi;
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004B5C43 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004B5C43
     return eax;
 }
 L_00519620: {
@@ -22695,9 +22345,7 @@ L_00519628: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xffffffe4u);
     ecx = (ecx ^ eax);
-    // MANUAL @0x00519634 call: call_arg_missing
-    // MANUAL @0x00519634 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x00519634
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054a8d4u;
     // MANUAL @0x0051963E jmp: call_arg_missing
     // MANUAL @0x0051963E jmp: call_arg_missing
@@ -22748,22 +22396,18 @@ L_004B5C79: {
     // MANUAL @0x004B5C88 push: call_args_unconsumed
     // MANUAL @0x004B5C89 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B5C89
+    std::uint32_t p1 = edi;
     ecx = esi;
-    // MANUAL @0x004B5C92 push: push_surplus
-    // MANUAL @0x004B5C92 push: call_args_unconsumed
-    // MANUAL @0x004B5C95 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5C95
-    // MANUAL @0x004B5C9A pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B5C9A
+    eax = guest_fn_004034C0(ecx, p1);
+    edi = 0;
     eax = (eax ^ eax);
-    // MANUAL @0x004B5C9D pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004B5C9D
+    esi = 0;
     return eax;
 }
 L_004B5C9F: {
-    std::uint32_t p1 = 0x0052cea0u;
-    std::uint32_t p2 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(rt::rd32(0x0051d2c8u), p2, p1);
+    std::uint32_t p2 = 0x0052cea0u;
+    std::uint32_t p3 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(rt::rd32(0x0051d2c8u), p3, p2);
     rt::wr32(esi + 0x0000041cu, eax);
     std::uint32_t t2 = (eax & eax);
     if (!((t2 == 0x00000000u))) {
@@ -22779,16 +22423,12 @@ L_004B5CB5: {
     // MANUAL @0x004B5CC4 push: call_args_unconsumed
     // MANUAL @0x004B5CC5 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B5CC5
+    std::uint32_t p4 = edi;
     ecx = esi;
-    // MANUAL @0x004B5CCE push: push_surplus
-    // MANUAL @0x004B5CCE push: call_args_unconsumed
-    // MANUAL @0x004B5CD1 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5CD1
-    // MANUAL @0x004B5CD6 pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B5CD6
+    eax = guest_fn_004034C0(ecx, p4);
+    edi = 0;
     eax = (eax ^ eax);
-    // MANUAL @0x004B5CD9 pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004B5CD9
+    esi = 0;
     return eax;
 }
 L_004B5CDB: {
@@ -22828,9 +22468,7 @@ L_004B5D14: {
     ebx = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B5D1E call: call_arg_missing
-    // MANUAL @0x004B5D1E call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5D1E
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004B5D29: {
@@ -22843,33 +22481,24 @@ L_004B5D29: {
 }
 L_004B5D34: {
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B5D2F push: call_args_unconsumed
     // MANUAL @0x004B5D37 push: call_args_unconsumed
     // MANUAL @0x004B5D3C push: call_args_unconsumed
     // MANUAL @0x004B5D3D call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B5D3D
+    std::uint32_t p0 = edi;
     ecx = esi;
-    // MANUAL @0x004B5D46 push: push_surplus
-    // MANUAL @0x004B5D46 push: call_args_unconsumed
-    // MANUAL @0x004B5D49 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5D49
-    // MANUAL @0x004B5D4E pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B5D4E
-    // MANUAL @0x004B5D4F pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004B5D4F
+    eax = guest_fn_004034C0(ecx, p0);
+    edi = 0;
+    esi = 0;
     eax = (eax ^ eax);
-    // MANUAL @0x004B5D52 pop: pop_without_push
-    ebx = 0x00000000u; // placeholder for MANUAL @0x004B5D52
+    ebx = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B5D58 call: call_arg_missing
-    // MANUAL @0x004B5D58 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5D58
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004B5D63: {
     edi = esi + 0x00000408u;
-    // MANUAL @0x004B5D2F push: call_args_unconsumed
     // MANUAL @0x004B5D63 push: call_args_unconsumed
     // MANUAL @0x004B5D6A push: call_args_unconsumed
     // MANUAL @0x004B5D6B push: call_args_unconsumed
@@ -22882,21 +22511,18 @@ L_004B5D63: {
     goto L_004B5D72;
 }
 L_004B5D72: {
+    std::uint32_t p1 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B5D72 push: call_args_unconsumed
-    // MANUAL @0x004B5D78 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5D78
+    eax = guest_fn_004B77E0(p1);
     // MANUAL @0x004B5D7D push: call_args_unconsumed
     // MANUAL @0x004B5D7E push: call_args_unconsumed
     // MANUAL @0x004B5D83 push: call_args_unconsumed
     // MANUAL @0x004B5D84 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B5D84
+    std::uint32_t p2 = edi;
     ecx = esi;
-    // MANUAL @0x004B5D8D push: push_surplus
-    // MANUAL @0x004B5D8D push: call_args_unconsumed
-    // MANUAL @0x004B5D90 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5D90
+    eax = guest_fn_004034C0(ecx, p2);
     // MANUAL @0x004B5D95 pop: pop_without_push
     edi = 0x00000000u; // placeholder for MANUAL @0x004B5D95
     // MANUAL @0x004B5D96 pop: pop_without_push
@@ -22906,9 +22532,7 @@ L_004B5D72: {
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B5D99
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B5D9F call: call_arg_missing
-    // MANUAL @0x004B5D9F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5D9F
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004B5DAA: {
@@ -22946,11 +22570,11 @@ L_004B5DD0: {
     eax = rt::rd32(edi);
     edx = rt::rd32(eax);
     edx = rt::rd32(edx + 0x00000018u);
-    std::uint32_t p0 = ecx;
+    std::uint32_t p3 = ecx;
     ecx = rt::rd32(rt::frame_base() + 0xffffffb4u);
-    std::uint32_t p1 = ecx;
-    std::uint32_t p2 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(edx, ecx, p2, p1, p0);
+    std::uint32_t p4 = ecx;
+    std::uint32_t p5 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(edx, ecx, p5, p4, p3);
     std::uint32_t t5 = (eax - ebx);
     if (t5 == 0x00000000u) {
         goto L_004B5E1B;
@@ -22958,21 +22582,18 @@ L_004B5DD0: {
     goto L_004B5DE3;
 }
 L_004B5DE3: {
+    std::uint32_t p6 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B5DE3 push: call_args_unconsumed
-    // MANUAL @0x004B5DE9 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5DE9
+    eax = guest_fn_004B77E0(p6);
     // MANUAL @0x004B5DEE push: call_args_unconsumed
     // MANUAL @0x004B5DEF push: call_args_unconsumed
     // MANUAL @0x004B5DF4 push: call_args_unconsumed
     // MANUAL @0x004B5DF5 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B5DF5
+    std::uint32_t p7 = edi;
     ecx = esi;
-    // MANUAL @0x004B5DFE push: push_surplus
-    // MANUAL @0x004B5DFE push: call_args_unconsumed
-    // MANUAL @0x004B5E01 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5E01
+    eax = guest_fn_004034C0(ecx, p7);
     // MANUAL @0x004B5E06 pop: pop_without_push
     edi = 0x00000000u; // placeholder for MANUAL @0x004B5E06
     // MANUAL @0x004B5E07 pop: pop_without_push
@@ -22982,9 +22603,7 @@ L_004B5DE3: {
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B5E0A
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B5E10 call: call_arg_missing
-    // MANUAL @0x004B5E10 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5E10
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004B5E1B: {
@@ -22993,7 +22612,7 @@ L_004B5E1B: {
     rt::wr32(rt::frame_base() + 0xffffffd4u, eax);
     rt::wr32(rt::frame_base() + 0xffffffccu, ebx);
     rt::wr32(rt::frame_base() + 0xffffffd4u, ebx);
-    std::uint32_t p3 = 0x00000000u;
+    std::uint32_t p8 = 0x00000000u;
     rt::wr32(rt::frame_base() + 0xffffffc4u, eax);
     rt::wr32(rt::frame_base() + 0xffffffc8u, eax);
     rt::wr32(rt::frame_base() + 0xffffffd0u, eax);
@@ -23003,16 +22622,16 @@ L_004B5E1B: {
     rt::wr32(rt::frame_base() + 0xffffffe4u, eax);
     eax = rt::rd32(edi);
     ebx = esi + 0x0000040cu;
-    std::uint32_t p4 = ebx;
+    std::uint32_t p9 = ebx;
     // MANUAL @0x004B5E49 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B5E49
     rt::wr32(rt::frame_base() + 0xffffffc4u, 0x00000024u);
     rt::wr32(rt::frame_base() + 0xffffffc8u, 0x000000c1u);
     ecx = rt::rd32(eax);
-    std::uint32_t p5 = edx;
-    std::uint32_t p6 = eax;
+    std::uint32_t p10 = edx;
+    std::uint32_t p11 = eax;
     eax = rt::rd32(ecx + 0x0000000cu);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(eax, ecx, edx, p6, p5, p4, p3);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(eax, ecx, edx, p11, p10, p9, p8);
     std::uint32_t t6 = (eax & eax);
     if (t6 == 0x00000000u) {
         goto L_004B5E9F;
@@ -23020,21 +22639,18 @@ L_004B5E1B: {
     goto L_004B5E67;
 }
 L_004B5E67: {
+    std::uint32_t p12 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B5E67 push: call_args_unconsumed
-    // MANUAL @0x004B5E6D call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5E6D
+    eax = guest_fn_004B77E0(p12);
     // MANUAL @0x004B5E72 push: call_args_unconsumed
     // MANUAL @0x004B5E73 push: call_args_unconsumed
     // MANUAL @0x004B5E78 push: call_args_unconsumed
     // MANUAL @0x004B5E79 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B5E79
+    std::uint32_t p13 = edi;
     ecx = esi;
-    // MANUAL @0x004B5E82 push: push_surplus
-    // MANUAL @0x004B5E82 push: call_args_unconsumed
-    // MANUAL @0x004B5E85 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5E85
+    eax = guest_fn_004034C0(ecx, p13);
     // MANUAL @0x004B5E8A pop: pop_without_push
     edi = 0x00000000u; // placeholder for MANUAL @0x004B5E8A
     // MANUAL @0x004B5E8B pop: pop_without_push
@@ -23044,20 +22660,18 @@ L_004B5E67: {
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B5E8E
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B5E94 call: call_arg_missing
-    // MANUAL @0x004B5E94 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5E94
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004B5E9F: {
     eax = rt::rd32(ebx);
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000030u);
-    std::uint32_t p7 = 0x00000001u;
-    std::uint32_t p8 = 0x00000000u;
-    std::uint32_t p9 = 0x00000000u;
-    std::uint32_t p10 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(edx, ecx, p10, p9, p8, p7);
+    std::uint32_t p14 = 0x00000001u;
+    std::uint32_t p15 = 0x00000000u;
+    std::uint32_t p16 = 0x00000000u;
+    std::uint32_t p17 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(edx, ecx, p17, p16, p15, p14);
     eax = (eax ^ eax);
     rt::wr32(rt::frame_base() + 0xffffffc4u, eax);
     rt::wr32(rt::frame_base() + 0xffffffc8u, eax);
@@ -23073,12 +22687,12 @@ L_004B5E9F: {
     rt::wr32(rt::frame_base() + 0xfffffff0u, eax);
     rt::wr32(rt::frame_base() + 0xffffffccu, eax);
     eax = rt::rd32(edi);
-    std::uint32_t p11 = 0x00000000u;
+    std::uint32_t p18 = 0x00000000u;
     // MANUAL @0x004B5EDF lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B5EDF
     rt::wr32(rt::frame_base() + 0xffffffd4u, edx);
     edi = esi + 0x00000410u;
-    std::uint32_t p12 = edi;
+    std::uint32_t p19 = edi;
     // MANUAL @0x004B5EEC lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B5EEC
     rt::wr32(rt::frame_base() + 0xffffffc4u, 0x00000024u);
@@ -23087,10 +22701,10 @@ L_004B5E9F: {
     rt::wr32(rt::frame_base() + 0xffffffe8u, 0x00020001u);
     rt::wr32(rt::frame_base() + 0xfffffff4u, 0x00100004u);
     ecx = rt::rd32(eax);
-    std::uint32_t p13 = edx;
-    std::uint32_t p14 = eax;
+    std::uint32_t p20 = edx;
+    std::uint32_t p21 = eax;
     eax = rt::rd32(ecx + 0x0000000cu);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(eax, ecx, edx, p14, p13, p12, p11);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(eax, ecx, edx, p21, p20, p19, p18);
     std::uint32_t t7 = (eax & eax);
     if (t7 == 0x00000000u) {
         goto L_004B5F57;
@@ -23098,21 +22712,18 @@ L_004B5E9F: {
     goto L_004B5F1F;
 }
 L_004B5F1F: {
+    std::uint32_t p22 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B5F1F push: call_args_unconsumed
-    // MANUAL @0x004B5F25 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5F25
+    eax = guest_fn_004B77E0(p22);
     // MANUAL @0x004B5F2A push: call_args_unconsumed
     // MANUAL @0x004B5F2B push: call_args_unconsumed
     // MANUAL @0x004B5F30 push: call_args_unconsumed
     // MANUAL @0x004B5F31 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B5F31
+    std::uint32_t p23 = edi;
     ecx = esi;
-    // MANUAL @0x004B5F3A push: push_surplus
-    // MANUAL @0x004B5F3A push: call_args_unconsumed
-    // MANUAL @0x004B5F3D call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5F3D
+    eax = guest_fn_004034C0(ecx, p23);
     // MANUAL @0x004B5F42 pop: pop_without_push
     edi = 0x00000000u; // placeholder for MANUAL @0x004B5F42
     // MANUAL @0x004B5F43 pop: pop_without_push
@@ -23122,64 +22733,58 @@ L_004B5F1F: {
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B5F46
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B5F4C call: call_arg_missing
-    // MANUAL @0x004B5F4C call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5F4C
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004B5F57: {
     eax = rt::rd32(edi);
     ecx = rt::rd32(eax);
-    std::uint32_t p15 = 0x00000000u;
+    std::uint32_t p24 = 0x00000000u;
     // MANUAL @0x004B5F5D lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B5F5D
-    std::uint32_t p16 = edx;
+    std::uint32_t p25 = edx;
     // MANUAL @0x004B5F61 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B5F61
-    std::uint32_t p17 = edx;
+    std::uint32_t p26 = edx;
     // MANUAL @0x004B5F65 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B5F65
-    std::uint32_t p18 = edx;
+    std::uint32_t p27 = edx;
     // MANUAL @0x004B5F69 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B5F69
-    std::uint32_t p19 = edx;
+    std::uint32_t p28 = edx;
     edx = rt::rd32(rt::frame_base() + 0xffffffccu);
-    std::uint32_t p20 = edx;
-    std::uint32_t p21 = 0x00000000u;
-    std::uint32_t p22 = eax;
+    std::uint32_t p29 = edx;
+    std::uint32_t p30 = 0x00000000u;
+    std::uint32_t p31 = eax;
     eax = rt::rd32(ecx + 0x0000002cu);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/, std::uint32_t /*arg5*/, std::uint32_t /*arg6*/, std::uint32_t /*arg7*/)>(eax, ecx, edx, p22, p21, p20, p19, p18, p17, p16, p15);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/, std::uint32_t /*arg5*/, std::uint32_t /*arg6*/, std::uint32_t /*arg7*/)>(eax, ecx, edx, p31, p30, p29, p28, p27, p26, p25, p24);
     ecx = rt::rd32(rt::frame_base() + 0xffffffccu);
     edx = rt::rd32(rt::frame_base() + 0xffffffc0u);
-    // MANUAL @0x004B5F7F push: push_surplus
-    // MANUAL @0x004B5F80 push: push_surplus
-    // MANUAL @0x004B5F82 push: push_surplus
-    // MANUAL @0x004B5F7F push: call_args_unconsumed
-    // MANUAL @0x004B5F80 push: call_args_unconsumed
-    // MANUAL @0x004B5F82 push: call_args_unconsumed
-    // MANUAL @0x004B5F83 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B5F83
+    std::uint32_t p32 = ecx;
+    std::uint32_t p33 = 0x00000000u;
+    std::uint32_t p34 = edx;
+    eax = guest_fn_004E7400(p34, p33, p32);
     edx = rt::rd32(rt::frame_base() + 0xffffffb0u);
     eax = rt::rd32(edi);
     ecx = rt::rd32(eax);
-    std::uint32_t p23 = edx;
+    std::uint32_t p35 = edx;
     edx = rt::rd32(rt::frame_base() + 0xffffffbcu);
-    std::uint32_t p24 = edx;
+    std::uint32_t p36 = edx;
     edx = rt::rd32(rt::frame_base() + 0xffffffb8u);
-    std::uint32_t p25 = edx;
+    std::uint32_t p37 = edx;
     edx = rt::rd32(rt::frame_base() + 0xffffffc0u);
-    std::uint32_t p26 = edx;
-    std::uint32_t p27 = eax;
+    std::uint32_t p38 = edx;
+    std::uint32_t p39 = eax;
     eax = rt::rd32(ecx + 0x0000004cu);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(eax, ecx, edx, p27, p26, p25, p24, p23);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(eax, ecx, edx, p39, p38, p37, p36, p35);
     edi = rt::rd32(edi);
     ecx = rt::rd32(edi);
     edx = rt::rd32(ecx + 0x00000030u);
-    std::uint32_t p28 = 0x00000001u;
-    std::uint32_t p29 = 0x00000000u;
-    std::uint32_t p30 = 0x00000000u;
-    std::uint32_t p31 = edi;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(edx, ecx, p31, p30, p29, p28);
+    std::uint32_t p40 = 0x00000001u;
+    std::uint32_t p41 = 0x00000000u;
+    std::uint32_t p42 = 0x00000000u;
+    std::uint32_t p43 = edi;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(edx, ecx, p43, p42, p41, p40);
     edi = esi + 0x00000424u;
     ebx = 0x0000003du;
     goto L_004B5FC0;
@@ -23207,13 +22812,13 @@ L_004B5FC0: {
 L_004B5FD6: {
     // MANUAL @0x004B5FD6 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004B5FD6
-    std::uint32_t p32 = eax;
-    std::uint32_t p33 = 0x00000004u;
-    std::uint32_t p34 = esi;
-    std::uint32_t p35 = 0x004b5aa0u;
-    std::uint32_t p36 = ebx;
-    std::uint32_t p37 = ebx;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/, std::uint32_t /*arg5*/)>(rt::rd32(0x0051d164u), p37, p36, p35, p34, p33, p32);
+    std::uint32_t p44 = eax;
+    std::uint32_t p45 = 0x00000004u;
+    std::uint32_t p46 = esi;
+    std::uint32_t p47 = 0x004b5aa0u;
+    std::uint32_t p48 = ebx;
+    std::uint32_t p49 = ebx;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/, std::uint32_t /*arg5*/)>(rt::rd32(0x0051d164u), p49, p48, p47, p46, p45, p44);
     rt::wr32(esi + 0x00000518u, eax);
     // MANUAL @0x004B5FEA push: push_surplus
     // MANUAL @0x004B5FEA push: call_args_unconsumed
@@ -23235,9 +22840,7 @@ L_004B5FD6: {
     ecx = (ecx ^ rt::frame_base());
     // MANUAL @0x004B6010 pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B6010
-    // MANUAL @0x004B6011 call: call_arg_missing
-    // MANUAL @0x004B6011 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6011
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -23327,11 +22930,9 @@ L_004B6098: {
     // MANUAL @0x004B609B push: call_args_unconsumed
     // MANUAL @0x004B609C call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B609C
+    std::uint32_t p1 = ebx;
     ecx = esi;
-    // MANUAL @0x004B60A5 push: push_surplus
-    // MANUAL @0x004B60A5 push: call_args_unconsumed
-    // MANUAL @0x004B60A8 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B60A8
+    eax = guest_fn_004034D0(ecx, p1);
     // MANUAL @0x004B60AD pop: pop_without_push
     edi = 0x00000000u; // placeholder for MANUAL @0x004B60AD
     // MANUAL @0x004B60AE pop: pop_without_push
@@ -23374,18 +22975,14 @@ L_004B60D9: {
 }
 L_004B60E1: {
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B60E1 push: call_args_unconsumed
     // MANUAL @0x004B60E5 push: call_args_unconsumed
     // MANUAL @0x004B60EA push: call_args_unconsumed
     // MANUAL @0x004B60EB call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B60EB
+    std::uint32_t p0 = edi;
     ecx = esi;
-    // MANUAL @0x004B60F4 push: push_surplus
-    // MANUAL @0x004B60F4 push: call_args_unconsumed
-    // MANUAL @0x004B60F7 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B60F7
-    // MANUAL @0x004B60FC pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B60FC
+    eax = guest_fn_004034C0(ecx, p0);
+    edi = 0;
     goto L_004B60FD;
 }
 L_004B60FD: {
@@ -23442,18 +23039,14 @@ L_004B613F: {
 }
 L_004B6147: {
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B6147 push: call_args_unconsumed
     // MANUAL @0x004B614B push: call_args_unconsumed
     // MANUAL @0x004B6150 push: call_args_unconsumed
     // MANUAL @0x004B6151 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B6151
+    std::uint32_t p0 = edi;
     ecx = esi;
-    // MANUAL @0x004B615A push: push_surplus
-    // MANUAL @0x004B615A push: call_args_unconsumed
-    // MANUAL @0x004B615D call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B615D
-    // MANUAL @0x004B6162 pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B6162
+    eax = guest_fn_004034C0(ecx, p0);
+    edi = 0;
     goto L_004B6163;
 }
 L_004B6163: {
@@ -23514,18 +23107,14 @@ L_004B61A9: {
 }
 L_004B61B1: {
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B61B1 push: call_args_unconsumed
     // MANUAL @0x004B61B5 push: call_args_unconsumed
     // MANUAL @0x004B61BA push: call_args_unconsumed
     // MANUAL @0x004B61BB call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B61BB
+    std::uint32_t p0 = edi;
     ecx = esi;
-    // MANUAL @0x004B61C4 push: push_surplus
-    // MANUAL @0x004B61C4 push: call_args_unconsumed
-    // MANUAL @0x004B61C7 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B61C7
-    // MANUAL @0x004B61CC pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B61CC
+    eax = guest_fn_004034C0(ecx, p0);
+    edi = 0;
     goto L_004B61CD;
 }
 L_004B61CD: {
@@ -23549,9 +23138,9 @@ L_004B61DD: {
 }
 L_004B61E8: {
     eax = rt::rd32(ecx + 0x00002450u);
-    std::uint32_t p0 = eax;
+    std::uint32_t p1 = eax;
     rt::wr32(ecx + 0x00002464u, 0x00000001u);
-    eax = guest_fn_004B73E0(ecx, p0);
+    eax = guest_fn_004B73E0(ecx, p1);
     return eax;
 }
 }
@@ -23593,13 +23182,10 @@ L_004B6232: {
     // MANUAL @0x004B623A push: call_args_unconsumed
     // MANUAL @0x004B623B call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B623B
+    std::uint32_t p0 = edi;
     ecx = esi;
-    // MANUAL @0x004B6244 push: push_surplus
-    // MANUAL @0x004B6244 push: call_args_unconsumed
-    // MANUAL @0x004B6247 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6247
-    // MANUAL @0x004B624C pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B624C
+    eax = guest_fn_004034C0(ecx, p0);
+    edi = 0;
     eax = (eax ^ eax);
     return eax;
 }
@@ -23671,11 +23257,10 @@ L_004B62C6: {
 }
 L_004B62CA: {
     rt::x87_load_m64(0x00527d20u);
-    // MANUAL @0x004B62D0 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B62D0
-    std::uint32_t p0 = eax;
+    eax = guest_fn_004E82C0();
+    std::uint32_t p1 = eax;
     ecx = ebx;
-    eax = guest_fn_004B70B0(ecx, p0);
+    eax = guest_fn_004B70B0(ecx, p1);
     ebx = 0;
     edi = 0;
     return eax;
@@ -23698,22 +23283,20 @@ L_004B62E4: {
 }
 L_004B630D: {
     rt::x87_store_st_pop(0x00000001u);
-    // MANUAL @0x004B630F call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B630F
-    std::uint32_t p1 = eax;
+    eax = guest_fn_004E82C0();
+    std::uint32_t p2 = eax;
     ecx = ebx;
-    eax = guest_fn_004B70B0(ecx, p1);
+    eax = guest_fn_004B70B0(ecx, p2);
     ebx = 0;
     edi = 0;
     return eax;
 }
 L_004B6323: {
     rt::x87_store_st_pop(0x00000000u);
-    // MANUAL @0x004B6325 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6325
-    std::uint32_t p2 = eax;
+    eax = guest_fn_004E82C0();
+    std::uint32_t p3 = eax;
     ecx = ebx;
-    eax = guest_fn_004B70B0(ecx, p2);
+    eax = guest_fn_004B70B0(ecx, p3);
     ebx = 0;
     edi = 0;
     return eax;
@@ -23800,13 +23383,10 @@ L_004B639F: {
     // MANUAL @0x004B63A7 push: call_args_unconsumed
     // MANUAL @0x004B63A8 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B63A8
+    std::uint32_t p0 = edi;
     ecx = esi;
-    // MANUAL @0x004B63B1 push: push_surplus
-    // MANUAL @0x004B63B1 push: call_args_unconsumed
-    // MANUAL @0x004B63B4 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B63B4
-    // MANUAL @0x004B63B9 pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B63B9
+    eax = guest_fn_004034C0(ecx, p0);
+    edi = 0;
     eax = (eax ^ eax);
     return eax;
 }
@@ -23832,9 +23412,9 @@ L_004B63D4: {
     // MANUAL @0x004B63E0 call: indirect_target_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004B63E0
     eax = esi + (edi * 0x00000004u) + 0x000007f8u;
-    std::uint32_t p0 = eax;
+    std::uint32_t p1 = eax;
     arg0 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d180u), p0);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d180u), p1);
     ecx = rt::rd32(esi + (edi * 0x00000004u) + 0x00000654u);
     std::uint32_t t5 = (ecx & ecx);
     if (t5 == 0x00000000u) {
@@ -23845,17 +23425,17 @@ L_004B63D4: {
 L_004B6402: {
     edx = rt::rd32(ecx);
     eax = rt::rd32(edx);
-    std::uint32_t p1 = 0x00000001u;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p1);
+    std::uint32_t p2 = 0x00000001u;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p2);
     goto L_004B640A;
 }
 L_004B640A: {
     ecx = arg0;
-    std::uint32_t p2 = ecx;
+    std::uint32_t p3 = ecx;
     rt::wr32(esi + (edi * 0x00000004u) + 0x00000654u, 0x00000000u);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d17cu), p2);
-    std::uint32_t p3 = ebx;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d148u), p3);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d17cu), p3);
+    std::uint32_t p4 = ebx;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d148u), p4);
     // MANUAL @0x004B6426 pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B6426
     goto L_004B6427;
@@ -24037,7 +23617,7 @@ std::uint32_t guest_fn_004B6570(std::uint32_t ecx, std::uint32_t arg0, std::uint
     std::uint32_t ebx = 0;
     std::uint32_t esi = 0;
     std::uint32_t edi = 0;
-    std::uint32_t p29 = 0;
+    std::uint32_t p33 = 0;
 L_004B6570: {
     eax = arg2;
     edi = arg0;
@@ -24075,11 +23655,9 @@ L_004B65CF: {
     // MANUAL @0x004B65D2 push: call_args_unconsumed
     // MANUAL @0x004B65D3 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B65D3
+    std::uint32_t p1 = edi;
     ecx = esi;
-    // MANUAL @0x004B65DC push: push_surplus
-    // MANUAL @0x004B65DC push: call_args_unconsumed
-    // MANUAL @0x004B65DF call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B65DF
+    eax = guest_fn_004034C0(ecx, p1);
     goto L_004B6877;
 }
 L_004B65E9: {
@@ -24096,12 +23674,12 @@ L_004B65F2: {
 L_004B65F9: {
     eax = edi + (edi * 0x00000002u) + 0x000000d2u;
     ebx = esi + (eax * 0x00000008u);
-    std::uint32_t p1 = ebx;
+    std::uint32_t p2 = ebx;
     rt::wr32(rt::frame_base() + 0xffffffe4u, ebx);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d144u), p1);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d144u), p2);
     eax = esi + (edi * 0x00000004u) + 0x000007f8u;
-    std::uint32_t p2 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d180u), p2);
+    std::uint32_t p3 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d180u), p3);
     ecx = rt::rd32(esi + (edi * 0x00000004u) + 0x00000654u);
     std::uint32_t t5 = (ecx & ecx);
     if (t5 == 0x00000000u) {
@@ -24112,13 +23690,13 @@ L_004B65F9: {
 L_004B6626: {
     edx = rt::rd32(ecx);
     eax = rt::rd32(edx);
-    std::uint32_t p3 = 0x00000001u;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p3);
+    std::uint32_t p4 = 0x00000001u;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, edx, p4);
     goto L_004B662E;
 }
 L_004B662E: {
-    std::uint32_t p4 = 0x00002480u;
-    eax = guest_fn_004E7D0D(p4);
+    std::uint32_t p5 = 0x00002480u;
+    eax = guest_fn_004E7D0D(p5);
     rt::wr32(rt::frame_base() + 0xffffffdcu, eax);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0x00000000u);
     std::uint32_t t6 = (eax & eax);
@@ -24129,17 +23707,17 @@ L_004B662E: {
 }
 L_004B6649: {
     edx = esi + (edi * 0x00000004u) + 0x000007f8u;
-    std::uint32_t p5 = edx;
+    std::uint32_t p6 = edx;
     ecx = edi;
     ecx = (ecx + ecx);
-    std::uint32_t p6 = ebx;
+    std::uint32_t p7 = ebx;
     edx = esi + (ecx * 0x00000008u) + 0x00000424u;
     ecx = rt::rd32(esi + 0x00000408u);
-    std::uint32_t p7 = edx;
-    std::uint32_t p8 = edi;
-    std::uint32_t p9 = ecx;
+    std::uint32_t p8 = edx;
+    std::uint32_t p9 = edi;
+    std::uint32_t p10 = ecx;
     ecx = eax;
-    eax = guest_fn_004B6A60(ecx, p9, p8, p7, p6, p5);
+    eax = guest_fn_004B6A60(ecx, p10, p9, p8, p7, p6);
     goto L_004B6671;
 }
 L_004B666F: {
@@ -24150,31 +23728,31 @@ L_004B6671: {
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0xffffffffu);
     edx = rt::rd32(rt::frame_base() + 0xffffffe0u);
     ecx = rt::rd32(rt::frame_base() + 0xffffffd8u);
-    std::uint32_t p10 = edx;
+    std::uint32_t p11 = edx;
     rt::wr32(esi + (edi * 0x00000004u) + 0x00000654u, eax);
     rt::wr8(rt::frame_base() + 0xffffffecu, ((0x00000000u & 0x000000ffu) & 0x000000ffu));
-    eax = guest_fn_00455560(ecx, p10);
-    std::uint32_t p11 = 0x00000000u;
+    eax = guest_fn_00455560(ecx, p11);
+    std::uint32_t p12 = 0x00000000u;
     ebx = eax;
     // MANUAL @0x004B6693 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004B6693
-    std::uint32_t p12 = eax;
-    std::uint32_t p13 = 0x00000004u;
+    std::uint32_t p13 = eax;
+    std::uint32_t p14 = 0x00000004u;
     // MANUAL @0x004B6699 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004B6699
-    std::uint32_t p14 = ecx;
-    std::uint32_t p15 = ebx;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(rt::rd32(0x0051d130u), p15, p14, p13, p12, p11);
-    std::uint32_t p16 = 0x00000001u;
-    std::uint32_t p17 = 0x00000000u;
-    std::uint32_t p18 = 0xfffffffcu;
-    std::uint32_t p19 = ebx;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(rt::rd32(0x0051d118u), p19, p18, p17, p16);
+    std::uint32_t p15 = ecx;
+    std::uint32_t p16 = ebx;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(rt::rd32(0x0051d130u), p16, p15, p14, p13, p12);
+    std::uint32_t p17 = 0x00000001u;
+    std::uint32_t p18 = 0x00000000u;
+    std::uint32_t p19 = 0xfffffffcu;
+    std::uint32_t p20 = ebx;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(rt::rd32(0x0051d118u), p20, p19, p18, p17);
     edx = rt::rd32(rt::frame_base() + 0xffffffe0u);
     ebx = rt::rd32(rt::frame_base() + 0xffffffd8u);
-    std::uint32_t p20 = edx;
+    std::uint32_t p21 = edx;
     ecx = ebx;
-    eax = guest_fn_00455620(ecx, p20);
+    eax = guest_fn_00455620(ecx, p21);
     eax = rt::rd32(rt::frame_base() + 0xffffffe8u);
     std::uint32_t t7 = (eax - 0x46464952u);
     if (!((t7 == 0x00000000u))) {
@@ -24183,8 +23761,8 @@ L_004B6671: {
     goto L_004B66C9;
 }
 L_004B66C9: {
-    std::uint32_t p21 = 0x0000242cu;
-    eax = guest_fn_004E7D0D(p21);
+    std::uint32_t p22 = 0x0000242cu;
+    eax = guest_fn_004E7D0D(p22);
     rt::wr32(rt::frame_base() + 0xffffffdcu, eax);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0x00000001u);
     std::uint32_t t8 = (eax & eax);
@@ -24206,8 +23784,8 @@ L_004B66ED: {
     goto L_004B66F4;
 }
 L_004B66F4: {
-    std::uint32_t p22 = 0x00002710u;
-    eax = guest_fn_004E7D0D(p22);
+    std::uint32_t p23 = 0x00002710u;
+    eax = guest_fn_004E7D0D(p23);
     rt::wr32(rt::frame_base() + 0xffffffdcu, eax);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0x00000002u);
     std::uint32_t t10 = (eax & eax);
@@ -24229,8 +23807,8 @@ L_004B6718: {
     goto L_004B6723;
 }
 L_004B6723: {
-    std::uint32_t p23 = 0x00002728u;
-    eax = guest_fn_004E7D0D(p23);
+    std::uint32_t p24 = 0x00002728u;
+    eax = guest_fn_004E7D0D(p24);
     rt::wr32(rt::frame_base() + 0xffffffdcu, eax);
     rt::wr32(rt::frame_base() + 0xfffffffcu, 0x00000003u);
     std::uint32_t t12 = (eax & eax);
@@ -24257,9 +23835,9 @@ L_004B6749: {
     ecx = rt::rd32(eax + 0x0000247cu);
     eax = rt::rd32(ecx);
     eax = rt::rd32(eax + 0x00000004u);
-    std::uint32_t p24 = edx;
-    std::uint32_t p25 = ebx;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(eax, ecx, edx, p25, p24);
+    std::uint32_t p25 = edx;
+    std::uint32_t p26 = ebx;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(eax, ecx, edx, p26, p25);
     ebx = eax;
     std::uint32_t t13 = (ebx & ebx);
     if (!((t13 == 0x00000000u))) {
@@ -24273,11 +23851,9 @@ L_004B677C: {
     // MANUAL @0x004B6784 push: call_args_unconsumed
     // MANUAL @0x004B6785 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B6785
+    std::uint32_t p27 = ebx;
     ecx = esi;
-    // MANUAL @0x004B678E push: push_surplus
-    // MANUAL @0x004B678E push: call_args_unconsumed
-    // MANUAL @0x004B6791 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6791
+    eax = guest_fn_004034C0(ecx, p27);
     eax = esi + (edi * 0x00000004u) + 0x000007f8u;
     goto L_004B679E;
     // MANUAL @0x004B679D push: push_cross_block
@@ -24300,10 +23876,10 @@ L_004B67B6: {
     eax = rt::rd32(esi + 0x0000040cu);
     rt::wr32(esi + 0x00000414u, 0x00000001u);
     edx = rt::rd32(eax);
-    std::uint32_t p26 = ebx;
-    std::uint32_t p27 = eax;
+    std::uint32_t p28 = ebx;
+    std::uint32_t p29 = eax;
     eax = rt::rd32(edx + 0x00000038u);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(eax, edx, p27, p26);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(eax, edx, p29, p28);
     std::uint32_t t15 = (eax & eax);
     if (t15 == 0x00000000u) {
         goto L_004B67F9;
@@ -24311,10 +23887,9 @@ L_004B67B6: {
     goto L_004B67D3;
 }
 L_004B67D3: {
+    std::uint32_t p30 = eax;
     ecx = esi;
-    // MANUAL @0x004B67D3 push: call_args_unconsumed
-    // MANUAL @0x004B67D6 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B67D6
+    eax = guest_fn_004B77E0(p30);
     eax = esi + 0x00000008u;
     // MANUAL @0x004B67DB push: call_args_unconsumed
     // MANUAL @0x004B67DF push: call_args_unconsumed
@@ -24322,30 +23897,28 @@ L_004B67D3: {
     // MANUAL @0x004B67E5 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B67E5
     eax = esi + 0x00000008u;
+    std::uint32_t p31 = eax;
     ecx = esi;
-    // MANUAL @0x004B67F1 push: push_surplus
-    // MANUAL @0x004B67F1 push: call_args_unconsumed
-    // MANUAL @0x004B67F4 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B67F4
+    eax = guest_fn_004034C0(ecx, p31);
     goto L_004B67F9;
 }
 L_004B67F9: {
     ecx = rt::rd32(esi + (edi * 0x00000004u) + 0x00000654u);
-    std::uint32_t p28 = ebx;
-    eax = guest_fn_004B71C0(ecx, p28);
+    std::uint32_t p32 = ebx;
+    eax = guest_fn_004B71C0(ecx, p32);
     std::uint32_t t16 = (eax & eax);
     eax = esi + (edi * 0x00000004u) + 0x000007f8u;
-    p29 = eax;
+    p33 = eax;
     if (t16 == 0x00000000u) {
         goto L_004B679E;
     }
     goto L_004B6812;
 }
 L_004B6812: {
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d17cu), p29);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d17cu), p33);
     edx = rt::rd32(rt::frame_base() + 0xffffffe4u);
-    std::uint32_t p30 = edx;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d148u), p30);
+    std::uint32_t p34 = edx;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d148u), p34);
     eax = rt::rd32(esi + (edi * 0x00000004u) + 0x0000051cu);
     ecx = esi;
     // MANUAL @0x004B6829 push: call_args_unconsumed
@@ -24364,14 +23937,12 @@ L_004B6839: {
     // MANUAL @0x004B6845 push: call_args_unconsumed
     // MANUAL @0x004B6846 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B6846
+    std::uint32_t p35 = ebx;
     ecx = esi;
-    // MANUAL @0x004B684F push: push_surplus
-    // MANUAL @0x004B684F push: call_args_unconsumed
-    // MANUAL @0x004B6852 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6852
+    eax = guest_fn_004034C0(ecx, p35);
     eax = esi + (edi * 0x00000004u) + 0x000007f8u;
-    std::uint32_t p31 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d17cu), p31);
+    std::uint32_t p36 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d17cu), p36);
     edx = rt::rd32(rt::frame_base() + 0xffffffe4u);
     goto L_004B6869;
     // MANUAL @0x004B6868 push: push_cross_block
@@ -24379,9 +23950,9 @@ L_004B6839: {
 L_004B6869: {
     // MANUAL @0x004B6869 call: indirect_target_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004B6869
-    std::uint32_t p32 = edi;
+    std::uint32_t p37 = edi;
     ecx = esi;
-    eax = guest_fn_004B6390(ecx, p32);
+    eax = guest_fn_004B6390(ecx, p37);
     goto L_004B6877;
 }
 L_004B6877: {
@@ -24401,47 +23972,37 @@ L_004B6879: {
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B6886
     ecx = rt::rd32(rt::frame_base() + 0xfffffff0u);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B688C call: call_arg_missing
-    // MANUAL @0x004B688C call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B688C
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_00519650: {
     eax = rt::rd32(rt::frame_base() + 0xffffffdcu);
-    // MANUAL @0x00519653 push: push_surplus
-    // MANUAL @0x00519653 push: call_args_unconsumed
-    // MANUAL @0x00519654 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x00519654
+    std::uint32_t p38 = eax;
+    eax = guest_fn_004E6F18(p38);
     // MANUAL @0x00519659 pop: pop_without_push
     ecx = 0x00000000u; // placeholder for MANUAL @0x00519659
     return eax;
 }
 L_0051965B: {
     eax = rt::rd32(rt::frame_base() + 0xffffffdcu);
-    // MANUAL @0x0051965E push: push_surplus
-    // MANUAL @0x0051965E push: call_args_unconsumed
-    // MANUAL @0x0051965F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x0051965F
+    std::uint32_t p39 = eax;
+    eax = guest_fn_004E6F18(p39);
     // MANUAL @0x00519664 pop: pop_without_push
     ecx = 0x00000000u; // placeholder for MANUAL @0x00519664
     return eax;
 }
 L_00519666: {
     eax = rt::rd32(rt::frame_base() + 0xffffffdcu);
-    // MANUAL @0x00519669 push: push_surplus
-    // MANUAL @0x00519669 push: call_args_unconsumed
-    // MANUAL @0x0051966A call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x0051966A
+    std::uint32_t p40 = eax;
+    eax = guest_fn_004E6F18(p40);
     // MANUAL @0x0051966F pop: pop_without_push
     ecx = 0x00000000u; // placeholder for MANUAL @0x0051966F
     return eax;
 }
 L_00519671: {
     eax = rt::rd32(rt::frame_base() + 0xffffffdcu);
-    // MANUAL @0x00519674 push: push_surplus
-    // MANUAL @0x00519674 push: call_args_unconsumed
-    // MANUAL @0x00519675 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x00519675
+    std::uint32_t p41 = eax;
+    eax = guest_fn_004E6F18(p41);
     // MANUAL @0x0051967A pop: pop_without_push
     ecx = 0x00000000u; // placeholder for MANUAL @0x0051967A
     return eax;
@@ -24452,14 +24013,10 @@ L_0051967C: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xffffffd0u);
     ecx = (ecx ^ eax);
-    // MANUAL @0x00519688 call: call_arg_missing
-    // MANUAL @0x00519688 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x00519688
+    eax = guest_fn_004E73EB(ecx);
     ecx = rt::rd32(edx + 0xfffffffcu);
     ecx = (ecx ^ eax);
-    // MANUAL @0x00519692 call: call_arg_missing
-    // MANUAL @0x00519692 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x00519692
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054a918u;
     // MANUAL @0x0051969C jmp: call_arg_missing
     // MANUAL @0x0051969C jmp: call_arg_missing
@@ -24535,21 +24092,16 @@ L_004B68E0: {
 }
 L_004B68EE: {
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B68EE push: call_args_unconsumed
     // MANUAL @0x004B68F2 push: call_args_unconsumed
     // MANUAL @0x004B68F7 push: call_args_unconsumed
     // MANUAL @0x004B68F8 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B68F8
+    std::uint32_t p0 = edi;
     ecx = esi;
-    // MANUAL @0x004B6901 push: push_surplus
-    // MANUAL @0x004B6901 push: call_args_unconsumed
-    // MANUAL @0x004B6904 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6904
-    // MANUAL @0x004B6909 pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B6909
+    eax = guest_fn_004034C0(ecx, p0);
+    edi = 0;
     eax = (eax ^ eax);
-    // MANUAL @0x004B690C pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004B690C
+    esi = 0;
     return eax;
 }
 L_004B6911: {
@@ -24599,18 +24151,14 @@ L_004B6940: {
 }
 L_004B694E: {
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B694E push: call_args_unconsumed
     // MANUAL @0x004B6952 push: call_args_unconsumed
     // MANUAL @0x004B6957 push: call_args_unconsumed
     // MANUAL @0x004B6958 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B6958
+    std::uint32_t p0 = edi;
     ecx = esi;
-    // MANUAL @0x004B6961 push: push_surplus
-    // MANUAL @0x004B6961 push: call_args_unconsumed
-    // MANUAL @0x004B6964 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6964
-    // MANUAL @0x004B6969 pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B6969
+    eax = guest_fn_004034C0(ecx, p0);
+    edi = 0;
     eax = (eax ^ eax);
     return eax;
 }
@@ -24642,11 +24190,11 @@ L_004B6989: {
     goto L_004B698E;
 }
 L_004B698E: {
-    std::uint32_t p0 = eax;
+    std::uint32_t p1 = eax;
     rt::wr32(esi + (ecx * 0x00000004u) + 0x000005dcu, eax);
-    std::uint32_t p1 = ecx;
+    std::uint32_t p2 = ecx;
     ecx = esi;
-    eax = guest_fn_004B6350(ecx, p1, p0);
+    eax = guest_fn_004B6350(ecx, p2, p1);
     return eax;
 }
 }
@@ -24689,8 +24237,6 @@ L_004B6A0D: {
     eax = guest_fn_004B7790(ecx);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004B6A25 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004B6A25
     return eax;
 }
 L_005196B0: {
@@ -24703,9 +24249,7 @@ L_005196B8: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xffffffecu);
     ecx = (ecx ^ eax);
-    // MANUAL @0x005196C4 call: call_arg_missing
-    // MANUAL @0x005196C4 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x005196C4
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054a944u;
     // MANUAL @0x005196CE jmp: call_arg_missing
     // MANUAL @0x005196CE jmp: call_arg_missing
@@ -24717,7 +24261,7 @@ L_005196B8: {
 }
 
 // 0x004B6A30 sub_4B6A30 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
 std::uint32_t guest_fn_004B6A30(std::uint32_t ecx, std::uint32_t arg0)
 {
     std::uint32_t eax = 0;
@@ -24735,10 +24279,8 @@ L_004B6A30: {
     goto L_004B6A41;
 }
 L_004B6A41: {
-    // MANUAL @0x004B6A41 push: push_surplus
-    // MANUAL @0x004B6A41 push: call_args_unconsumed
-    // MANUAL @0x004B6A42 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6A42
+    std::uint32_t p0 = esi;
+    eax = guest_fn_004E6F18(p0);
     goto L_004B6A4A;
 }
 L_004B6A4A: {
@@ -24798,8 +24340,6 @@ L_004B6A60: {
     eax = esi;
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004B6B49 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004B6B49
     return eax;
 }
 L_005196E0: {
@@ -24812,9 +24352,7 @@ L_005196E8: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xfffffff4u);
     ecx = (ecx ^ eax);
-    // MANUAL @0x005196F4 call: call_arg_missing
-    // MANUAL @0x005196F4 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x005196F4
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054a970u;
     // MANUAL @0x005196FE jmp: call_arg_missing
     // MANUAL @0x005196FE jmp: call_arg_missing
@@ -24867,13 +24405,10 @@ L_004B6B89: {
     goto L_004B6BA5;
 }
 L_004B6BA5: {
+    std::uint32_t p3 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B6BA5 push: push_surplus
-    // MANUAL @0x004B6BA5 push: call_args_unconsumed
-    // MANUAL @0x004B6BA6 push: call_args_unconsumed
-    // MANUAL @0x004B6BAC call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6BAC
+    eax = guest_fn_004B77E0(p3);
     ecx = rt::rd32(esi + 0x00000448u);
     // MANUAL @0x004B6BB7 push: call_args_unconsumed
     // MANUAL @0x004B6BB8 push: call_args_unconsumed
@@ -24881,13 +24416,10 @@ L_004B6BA5: {
     // MANUAL @0x004B6BBE push: call_args_unconsumed
     // MANUAL @0x004B6BBF call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B6BBF
+    std::uint32_t p4 = edi;
     ecx = esi;
-    // MANUAL @0x004B6BC8 push: push_surplus
-    // MANUAL @0x004B6BC8 push: call_args_unconsumed
-    // MANUAL @0x004B6BCB call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6BCB
-    // MANUAL @0x004B6BD0 pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B6BD0
+    eax = guest_fn_004034C0(ecx, p4);
+    edi = 0;
     std::uint32_t t2 = (ebx & ebx);
     if (t2 == 0x00000000u) {
         goto L_004B6BEF;
@@ -24896,19 +24428,17 @@ L_004B6BA5: {
 }
 L_004B6BD5: {
     edx = rt::rd32(esi + 0x00002478u);
-    std::uint32_t p3 = edx;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d180u), p3);
+    std::uint32_t p5 = edx;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d180u), p5);
     eax = rt::rd32(esi + 0x00002474u);
-    std::uint32_t p4 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d148u), p4);
+    std::uint32_t p6 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d148u), p6);
     goto L_004B6BEF;
 }
 L_004B6BEF: {
-    // MANUAL @0x004B6BEF pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004B6BEF
+    esi = 0;
     eax = (eax ^ eax);
-    // MANUAL @0x004B6BF2 pop: pop_without_push
-    ebx = 0x00000000u; // placeholder for MANUAL @0x004B6BF2
+    ebx = 0;
     return eax;
 }
 L_004B6BF4: {
@@ -24921,11 +24451,11 @@ L_004B6BF4: {
 }
 L_004B6C02: {
     ecx = rt::rd32(esi + 0x00002478u);
-    std::uint32_t p5 = ecx;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d180u), p5);
+    std::uint32_t p7 = ecx;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d180u), p7);
     edx = rt::rd32(esi + 0x00002474u);
-    std::uint32_t p6 = edx;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d148u), p6);
+    std::uint32_t p8 = edx;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d148u), p8);
     goto L_004B6C1C;
 }
 L_004B6C1C: {
@@ -24964,9 +24494,7 @@ L_004B6C58: {
     esi = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B6C68 call: call_arg_missing
-    // MANUAL @0x004B6C68 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6C68
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004B6C73: {
@@ -25060,10 +24588,9 @@ L_004B6CFF: {
     std::uint32_t p0 = eax;
     eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p0);
     edi = eax;
+    std::uint32_t p1 = edi;
     ecx = esi;
-    // MANUAL @0x004B6D0F push: call_args_unconsumed
-    // MANUAL @0x004B6D12 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6D12
+    eax = guest_fn_004B77E0(p1);
     eax = rt::rd32(esi + 0x00000448u);
     // MANUAL @0x004B6D1F lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004B6D1F
@@ -25075,11 +24602,9 @@ L_004B6CFF: {
     eax = 0x00000000u; // placeholder for MANUAL @0x004B6D2B
     // MANUAL @0x004B6D34 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B6D34
+    std::uint32_t p2 = edx;
     ecx = esi;
-    // MANUAL @0x004B6D3A push: push_surplus
-    // MANUAL @0x004B6D3A push: call_args_unconsumed
-    // MANUAL @0x004B6D3D call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6D3D
+    eax = guest_fn_004034C0(ecx, p2);
     std::uint32_t t6 = (edi & edi);
     if (!((t6 == 0x00000000u))) {
         goto L_004B6DEF;
@@ -25089,25 +24614,25 @@ L_004B6CFF: {
 L_004B6D4A: {
     eax = rt::rd32(esi + 0x0000040cu);
     ecx = rt::rd32(eax);
-    std::uint32_t p1 = edi;
+    std::uint32_t p3 = edi;
     // MANUAL @0x004B6D53 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B6D53
-    std::uint32_t p2 = edx;
+    std::uint32_t p4 = edx;
     // MANUAL @0x004B6D5A lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B6D5A
-    std::uint32_t p3 = edx;
+    std::uint32_t p5 = edx;
     // MANUAL @0x004B6D61 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B6D61
-    std::uint32_t p4 = edx;
+    std::uint32_t p6 = edx;
     // MANUAL @0x004B6D68 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B6D68
-    std::uint32_t p5 = edx;
-    edx = rt::rd32(rt::frame_base() + 0xfffffbe0u);
-    std::uint32_t p6 = ebx;
     std::uint32_t p7 = edx;
-    std::uint32_t p8 = eax;
+    edx = rt::rd32(rt::frame_base() + 0xfffffbe0u);
+    std::uint32_t p8 = ebx;
+    std::uint32_t p9 = edx;
+    std::uint32_t p10 = eax;
     eax = rt::rd32(ecx + 0x0000002cu);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/, std::uint32_t /*arg5*/, std::uint32_t /*arg6*/, std::uint32_t /*arg7*/)>(eax, ecx, edx, p8, p7, p6, p5, p4, p3, p2, p1);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/, std::uint32_t /*arg5*/, std::uint32_t /*arg6*/, std::uint32_t /*arg7*/)>(eax, ecx, edx, p10, p9, p8, p7, p6, p5, p4, p3);
     std::uint32_t t7 = (eax & eax);
     if (!((t7 == 0x00000000u))) {
         goto L_004B6CF4;
@@ -25138,17 +24663,13 @@ L_004B6DAA: {
     edx = rt::rd32(rt::frame_base() + 0xfffffbf8u);
     eax = (eax ^ eax);
     std::uint32_t t14 = (rt::rd32(esi + 0x00002454u) - 0x00000008u);
+    std::uint32_t p11 = edx;
     eax = (eax & 0xffffff00u) | (((!((t14 == 0x00000000u))) ? 0x00000001u : 0x00000000u) & 0x000000ffu);
     eax = (eax - 0x00000001u);
     eax = (eax & 0x00000080u);
-    // MANUAL @0x004B6DB9 push: push_surplus
-    // MANUAL @0x004B6DC3 push: push_surplus
-    // MANUAL @0x004B6DC4 push: push_surplus
-    // MANUAL @0x004B6DB9 push: call_args_unconsumed
-    // MANUAL @0x004B6DC3 push: call_args_unconsumed
-    // MANUAL @0x004B6DC4 push: call_args_unconsumed
-    // MANUAL @0x004B6DC5 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6DC5
+    std::uint32_t p12 = eax;
+    std::uint32_t p13 = ecx;
+    eax = guest_fn_004E7400(p13, p12, p11);
     rt::wr32(esi + 0x00002458u, (rt::rd32(esi + 0x00002458u) + 0x00000001u));
     std::uint32_t t15 = rt::rd32(esi + 0x00002458u);
     std::uint32_t t16 = 0x00000004u;
@@ -25163,10 +24684,9 @@ L_004B6DE0: {
     goto L_004B6FF0;
 }
 L_004B6DEF: {
+    std::uint32_t p14 = edi;
     ecx = esi;
-    // MANUAL @0x004B6DEF push: call_args_unconsumed
-    // MANUAL @0x004B6DF2 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6DF2
+    eax = guest_fn_004B77E0(p14);
     ecx = rt::rd32(esi + 0x00000448u);
     // MANUAL @0x004B6DFF lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B6DFF
@@ -25178,18 +24698,15 @@ L_004B6DEF: {
     eax = 0x00000000u; // placeholder for MANUAL @0x004B6E0B
     // MANUAL @0x004B6E14 lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004B6E14
+    std::uint32_t p15 = eax;
     ecx = esi;
-    // MANUAL @0x004B6E1A push: push_surplus
-    // MANUAL @0x004B6E1A push: call_args_unconsumed
-    // MANUAL @0x004B6E1D call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6E1D
+    eax = guest_fn_004034C0(ecx, p15);
     goto L_004B6D85;
 }
 L_004B6E27: {
+    std::uint32_t p16 = eax;
     ecx = esi;
-    // MANUAL @0x004B6E27 push: call_args_unconsumed
-    // MANUAL @0x004B6E2A call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6E2A
+    eax = guest_fn_004B77E0(p16);
     ecx = rt::rd32(esi + 0x00000448u);
     // MANUAL @0x004B6E37 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B6E37
@@ -25201,11 +24718,9 @@ L_004B6E27: {
     eax = 0x00000000u; // placeholder for MANUAL @0x004B6E43
     // MANUAL @0x004B6E4C lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004B6E4C
+    std::uint32_t p17 = eax;
     ecx = esi;
-    // MANUAL @0x004B6E52 push: push_surplus
-    // MANUAL @0x004B6E52 push: call_args_unconsumed
-    // MANUAL @0x004B6E55 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6E55
+    eax = guest_fn_004034C0(ecx, p17);
     // MANUAL @0x004B6E5A pop: pop_without_push
     edi = 0x00000000u; // placeholder for MANUAL @0x004B6E5A
     // MANUAL @0x004B6E5B pop: pop_without_push
@@ -25215,9 +24730,7 @@ L_004B6E27: {
     esi = 0x00000000u; // placeholder for MANUAL @0x004B6E5E
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B6E64 call: call_arg_missing
-    // MANUAL @0x004B6E64 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6E64
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004B6E6F: {
@@ -25240,28 +24753,25 @@ L_004B6E79: {
     goto L_004B6E89;
 }
 L_004B6E89: {
-    // MANUAL @0x004B6E89 push: call_args_unconsumed
-    // MANUAL @0x004B6E8A push: call_args_unconsumed
-    // MANUAL @0x004B6E8B push: call_args_unconsumed
-    // MANUAL @0x004B6E8C call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6E8C
+    std::uint32_t p18 = ebx;
+    std::uint32_t p19 = eax;
+    std::uint32_t p20 = ecx;
+    eax = guest_fn_004E74B0(p20, p19, p18);
     eax = esi + 0x0000044cu;
     edi = (edi - ebx);
+    std::uint32_t p21 = edi;
     ecx = eax + (ebx * 0x00000001u);
-    // MANUAL @0x004B6E99 push: call_args_unconsumed
-    // MANUAL @0x004B6E9D push: call_args_unconsumed
-    // MANUAL @0x004B6E9E push: call_args_unconsumed
-    // MANUAL @0x004B6E9F call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6E9F
+    std::uint32_t p22 = ecx;
+    std::uint32_t p23 = eax;
+    eax = guest_fn_004E78E0(p23, p22, p21);
     rt::wr32(esi + 0x0000244cu, edi);
     goto L_004B6FF0;
 }
 L_004B6EB2: {
-    // MANUAL @0x004B6EB2 push: call_args_unconsumed
-    // MANUAL @0x004B6EB3 push: call_args_unconsumed
-    // MANUAL @0x004B6EB4 push: call_args_unconsumed
-    // MANUAL @0x004B6EB5 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6EB5
+    std::uint32_t p24 = edi;
+    std::uint32_t p25 = eax;
+    std::uint32_t p26 = ecx;
+    eax = guest_fn_004E74B0(p26, p25, p24);
     ebx = (ebx - edi);
     rt::wr32(rt::frame_base() + 0xfffffbf4u, (rt::rd32(rt::frame_base() + 0xfffffbf4u) + edi));
     rt::wr32(esi + 0x0000244cu, 0x00000000u);
@@ -25307,11 +24817,10 @@ L_004B6EEF: {
 }
 L_004B6F15: {
     ecx = rt::rd32(rt::frame_base() + 0xfffffbf4u);
-    // MANUAL @0x004B6F1B push: call_args_unconsumed
-    // MANUAL @0x004B6F1C push: call_args_unconsumed
-    // MANUAL @0x004B6F1D push: call_args_unconsumed
-    // MANUAL @0x004B6F1E call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6F1E
+    std::uint32_t p27 = edi;
+    std::uint32_t p28 = eax;
+    std::uint32_t p29 = ecx;
+    eax = guest_fn_004E74B0(p29, p28, p27);
     rt::wr32(rt::frame_base() + 0xfffffbf4u, (rt::rd32(rt::frame_base() + 0xfffffbf4u) + edi));
     ebx = (ebx - edi);
     std::uint32_t t27 = (rt::rd32(rt::frame_base() + 0xfffffbe4u) - 0x00000000u);
@@ -25350,20 +24859,18 @@ L_004B6F5D: {
 }
 L_004B6F75: {
     edx = rt::rd32(rt::frame_base() + 0xfffffbf4u);
-    // MANUAL @0x004B6F7B push: call_args_unconsumed
-    // MANUAL @0x004B6F7C push: call_args_unconsumed
-    // MANUAL @0x004B6F7D push: call_args_unconsumed
-    // MANUAL @0x004B6F7E call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6F7E
+    std::uint32_t p30 = ebx;
+    std::uint32_t p31 = eax;
+    std::uint32_t p32 = edx;
+    eax = guest_fn_004E74B0(p32, p31, p30);
     eax = rt::rd32(rt::frame_base() + 0xfffffbd4u);
     edi = (edi - ebx);
+    std::uint32_t p33 = edi;
     eax = (eax + ebx);
+    std::uint32_t p34 = eax;
     ecx = esi + 0x0000044cu;
-    // MANUAL @0x004B6F8B push: call_args_unconsumed
-    // MANUAL @0x004B6F8E push: call_args_unconsumed
-    // MANUAL @0x004B6F95 push: call_args_unconsumed
-    // MANUAL @0x004B6F96 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6F96
+    std::uint32_t p35 = ecx;
+    eax = guest_fn_004E74B0(p35, p34, p33);
     eax = rt::rd32(rt::frame_base() + 0xfffffbe4u);
     rt::wr32(esi + 0x0000244cu, edi);
     goto L_004B6FAA;
@@ -25382,17 +24889,13 @@ L_004B6FB5: {
     edx = rt::rd32(rt::frame_base() + 0xfffffbf4u);
     ecx = (ecx ^ ecx);
     std::uint32_t t31 = (rt::rd32(esi + 0x00002454u) - 0x00000008u);
+    std::uint32_t p36 = ebx;
     ecx = (ecx & 0xffffff00u) | (((!((t31 == 0x00000000u))) ? 0x00000001u : 0x00000000u) & 0x000000ffu);
     ecx = (ecx - 0x00000001u);
     ecx = (ecx & 0x00000080u);
-    // MANUAL @0x004B6FC4 push: push_surplus
-    // MANUAL @0x004B6FCF push: push_surplus
-    // MANUAL @0x004B6FD0 push: push_surplus
-    // MANUAL @0x004B6FC4 push: call_args_unconsumed
-    // MANUAL @0x004B6FCF push: call_args_unconsumed
-    // MANUAL @0x004B6FD0 push: call_args_unconsumed
-    // MANUAL @0x004B6FD1 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B6FD1
+    std::uint32_t p37 = ecx;
+    std::uint32_t p38 = edx;
+    eax = guest_fn_004E7400(p38, p37, p36);
     ecx = rt::rd32(esi + 0x0000247cu);
     rt::wr32(esi + 0x00002458u, 0x00000002u);
     eax = rt::rd32(ecx);
@@ -25409,16 +24912,16 @@ L_004B6FF6: {
     eax = rt::rd32(esi + 0x0000040cu);
     rt::wr32(esi + 0x00002468u, (rt::rd32(esi + 0x00002468u) + 0x00000001u));
     ecx = rt::rd32(eax);
-    std::uint32_t p9 = edx;
+    std::uint32_t p39 = edx;
     edx = rt::rd32(rt::frame_base() + 0xfffffbdcu);
-    std::uint32_t p10 = edx;
+    std::uint32_t p40 = edx;
     edx = rt::rd32(rt::frame_base() + 0xfffffbf0u);
-    std::uint32_t p11 = edx;
+    std::uint32_t p41 = edx;
     edx = rt::rd32(rt::frame_base() + 0xfffffbe8u);
-    std::uint32_t p12 = edx;
-    std::uint32_t p13 = eax;
+    std::uint32_t p42 = edx;
+    std::uint32_t p43 = eax;
     eax = rt::rd32(ecx + 0x0000004cu);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(eax, ecx, edx, p13, p12, p11, p10, p9);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/, std::uint32_t /*arg4*/)>(eax, ecx, edx, p43, p42, p41, p40, p39);
     std::uint32_t t32 = (eax & eax);
     if (t32 == 0x00000000u) {
         goto L_004B708F;
@@ -25426,10 +24929,9 @@ L_004B6FF6: {
     goto L_004B702A;
 }
 L_004B702A: {
+    std::uint32_t p44 = eax;
     ecx = esi;
-    // MANUAL @0x004B702A push: call_args_unconsumed
-    // MANUAL @0x004B702D call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B702D
+    eax = guest_fn_004B77E0(p44);
     ecx = rt::rd32(esi + 0x00000448u);
     edx = rt::rd32(rt::frame_base() + 0xfffffbe0u);
     eax = rt::rd32(rt::frame_base() + 0xfffffbecu);
@@ -25450,11 +24952,9 @@ L_004B702A: {
     eax = 0x00000000u; // placeholder for MANUAL @0x004B7063
     // MANUAL @0x004B706C lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004B706C
+    std::uint32_t p45 = ecx;
     ecx = esi;
-    // MANUAL @0x004B7072 push: push_surplus
-    // MANUAL @0x004B7072 push: call_args_unconsumed
-    // MANUAL @0x004B7075 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B7075
+    eax = guest_fn_004034C0(ecx, p45);
     // MANUAL @0x004B707A pop: pop_without_push
     edi = 0x00000000u; // placeholder for MANUAL @0x004B707A
     // MANUAL @0x004B707B pop: pop_without_push
@@ -25464,9 +24964,7 @@ L_004B702A: {
     esi = 0x00000000u; // placeholder for MANUAL @0x004B707E
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B7084 call: call_arg_missing
-    // MANUAL @0x004B7084 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B7084
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004B708F: {
@@ -25479,9 +24977,7 @@ L_004B708F: {
     eax = 0x00000001u;
     // MANUAL @0x004B709B pop: pop_without_push
     esi = 0x00000000u; // placeholder for MANUAL @0x004B709B
-    // MANUAL @0x004B709C call: call_arg_missing
-    // MANUAL @0x004B709C call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B709C
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -25511,13 +25007,10 @@ L_004B70B0: {
     goto L_004B70CC;
 }
 L_004B70CC: {
+    std::uint32_t p2 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B70CC push: push_surplus
-    // MANUAL @0x004B70CC push: call_args_unconsumed
-    // MANUAL @0x004B70CD push: call_args_unconsumed
-    // MANUAL @0x004B70D3 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B70D3
+    eax = guest_fn_004B77E0(p2);
     ecx = rt::rd32(esi + 0x00000448u);
     // MANUAL @0x004B70DE push: call_args_unconsumed
     // MANUAL @0x004B70DF push: call_args_unconsumed
@@ -25525,16 +25018,12 @@ L_004B70CC: {
     // MANUAL @0x004B70E5 push: call_args_unconsumed
     // MANUAL @0x004B70E6 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B70E6
+    std::uint32_t p3 = edi;
     ecx = esi;
-    // MANUAL @0x004B70EF push: push_surplus
-    // MANUAL @0x004B70EF push: call_args_unconsumed
-    // MANUAL @0x004B70F2 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B70F2
-    // MANUAL @0x004B70F7 pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B70F7
+    eax = guest_fn_004034C0(ecx, p3);
+    edi = 0;
     eax = (eax ^ eax);
-    // MANUAL @0x004B70FA pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004B70FA
+    esi = 0;
     return eax;
 }
 L_004B70FF: {
@@ -25569,13 +25058,10 @@ L_004B7110: {
     goto L_004B712C;
 }
 L_004B712C: {
+    std::uint32_t p2 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B712C push: push_surplus
-    // MANUAL @0x004B712C push: call_args_unconsumed
-    // MANUAL @0x004B712D push: call_args_unconsumed
-    // MANUAL @0x004B7133 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B7133
+    eax = guest_fn_004B77E0(p2);
     ecx = rt::rd32(esi + 0x00000448u);
     // MANUAL @0x004B713E push: call_args_unconsumed
     // MANUAL @0x004B713F push: call_args_unconsumed
@@ -25583,16 +25069,12 @@ L_004B712C: {
     // MANUAL @0x004B7145 push: call_args_unconsumed
     // MANUAL @0x004B7146 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B7146
+    std::uint32_t p3 = edi;
     ecx = esi;
-    // MANUAL @0x004B714F push: push_surplus
-    // MANUAL @0x004B714F push: call_args_unconsumed
-    // MANUAL @0x004B7152 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B7152
-    // MANUAL @0x004B7157 pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B7157
+    eax = guest_fn_004034C0(ecx, p3);
+    edi = 0;
     eax = (eax ^ eax);
-    // MANUAL @0x004B715A pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004B715A
+    esi = 0;
     return eax;
 }
 L_004B715F: {
@@ -25673,12 +25155,7 @@ L_004B71C0: {
     rt::wr32(rt::frame_base() + 0xfffffffcu, eax);
     edi = arg0;
     esi = ecx;
-    // MANUAL @0x004B71D0 push: push_surplus
-    // MANUAL @0x004B71D1 push: push_surplus
-    // MANUAL @0x004B71D0 push: call_args_unconsumed
-    // MANUAL @0x004B71D1 push: call_args_unconsumed
-    // MANUAL @0x004B71D7 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B71D7
+    eax = guest_fn_004B7170(ecx);
     eax = (eax ^ eax);
     rt::wr32(rt::frame_base() + 0xffffffd8u, eax);
     rt::wr32(rt::frame_base() + 0xffffffdcu, eax);
@@ -25718,11 +25195,10 @@ L_004B71C0: {
     goto L_004B7245;
 }
 L_004B7245: {
+    std::uint32_t p4 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B7245 push: call_args_unconsumed
-    // MANUAL @0x004B724B call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B724B
+    eax = guest_fn_004B77E0(p4);
     ecx = rt::rd32(esi + 0x00000448u);
     // MANUAL @0x004B7256 push: call_args_unconsumed
     // MANUAL @0x004B7257 push: call_args_unconsumed
@@ -25730,21 +25206,15 @@ L_004B7245: {
     // MANUAL @0x004B725D push: call_args_unconsumed
     // MANUAL @0x004B725E call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B725E
+    std::uint32_t p5 = edi;
     ecx = esi;
-    // MANUAL @0x004B7267 push: push_surplus
-    // MANUAL @0x004B7267 push: call_args_unconsumed
-    // MANUAL @0x004B726A call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B726A
-    // MANUAL @0x004B726F pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B726F
+    eax = guest_fn_004034C0(ecx, p5);
+    edi = 0;
     eax = (eax ^ eax);
-    // MANUAL @0x004B7272 pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004B7272
+    esi = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B7278 call: call_arg_missing
-    // MANUAL @0x004B7278 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B7278
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004B7283: {
@@ -25766,11 +25236,10 @@ L_004B7283: {
     goto L_004B729F;
 }
 L_004B729F: {
+    std::uint32_t p6 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B729F push: call_args_unconsumed
-    // MANUAL @0x004B72A5 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B72A5
+    eax = guest_fn_004B77E0(p6);
     ecx = rt::rd32(esi + 0x00000448u);
     // MANUAL @0x004B72B0 push: call_args_unconsumed
     // MANUAL @0x004B72B1 push: call_args_unconsumed
@@ -25778,11 +25247,9 @@ L_004B729F: {
     // MANUAL @0x004B72B7 push: call_args_unconsumed
     // MANUAL @0x004B72B8 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B72B8
+    std::uint32_t p7 = edi;
     ecx = esi;
-    // MANUAL @0x004B72C1 push: push_surplus
-    // MANUAL @0x004B72C1 push: call_args_unconsumed
-    // MANUAL @0x004B72C4 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B72C4
+    eax = guest_fn_004034C0(ecx, p7);
     // MANUAL @0x004B72C9 pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B72C9
     // MANUAL @0x004B72CA pop: pop_without_push
@@ -25792,9 +25259,7 @@ L_004B729F: {
     esi = 0x00000000u; // placeholder for MANUAL @0x004B72CD
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B72D3 call: call_arg_missing
-    // MANUAL @0x004B72D3 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B72D3
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004B72DE: {
@@ -25830,11 +25295,11 @@ L_004B72DE: {
     rt::wr32(esi + 0x00000440u, eax);
     eax = rt::rd32(ebx);
     edx = rt::rd32(eax);
-    std::uint32_t p4 = ecx;
-    std::uint32_t p5 = 0x00000004u;
-    std::uint32_t p6 = eax;
+    std::uint32_t p8 = ecx;
+    std::uint32_t p9 = 0x00000004u;
+    std::uint32_t p10 = eax;
     eax = rt::rd32(edx + 0x0000000cu);
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(eax, ecx, edx, p6, p5, p4);
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*edx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/)>(eax, ecx, edx, p10, p9, p8);
     std::uint32_t t2 = (eax - edi);
     if (t2 == 0x00000000u) {
         goto L_004B73AE;
@@ -25842,11 +25307,10 @@ L_004B72DE: {
     goto L_004B736F;
 }
 L_004B736F: {
+    std::uint32_t p11 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B736F push: call_args_unconsumed
-    // MANUAL @0x004B7375 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B7375
+    eax = guest_fn_004B77E0(p11);
     ecx = rt::rd32(esi + 0x00000448u);
     // MANUAL @0x004B7380 push: call_args_unconsumed
     // MANUAL @0x004B7381 push: call_args_unconsumed
@@ -25854,11 +25318,9 @@ L_004B736F: {
     // MANUAL @0x004B7387 push: call_args_unconsumed
     // MANUAL @0x004B7388 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B7388
+    std::uint32_t p12 = edi;
     ecx = esi;
-    // MANUAL @0x004B7391 push: push_surplus
-    // MANUAL @0x004B7391 push: call_args_unconsumed
-    // MANUAL @0x004B7394 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B7394
+    eax = guest_fn_004034C0(ecx, p12);
     // MANUAL @0x004B7399 pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B7399
     // MANUAL @0x004B739A pop: pop_without_push
@@ -25868,9 +25330,7 @@ L_004B736F: {
     esi = 0x00000000u; // placeholder for MANUAL @0x004B739D
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B73A3 call: call_arg_missing
-    // MANUAL @0x004B73A3 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B73A3
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004B73AE: {
@@ -25886,9 +25346,7 @@ L_004B73AE: {
     ecx = (ecx ^ rt::frame_base());
     // MANUAL @0x004B73CC pop: pop_without_push
     esi = 0x00000000u; // placeholder for MANUAL @0x004B73CC
-    // MANUAL @0x004B73CD call: call_arg_missing
-    // MANUAL @0x004B73CD call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B73CD
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -25956,11 +25414,10 @@ L_004B742D: {
     goto L_004B7447;
 }
 L_004B7447: {
+    std::uint32_t p3 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B7447 push: call_args_unconsumed
-    // MANUAL @0x004B744D call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B744D
+    eax = guest_fn_004B77E0(p3);
     ebx = rt::rd32(0x0051d378u);
     eax = rt::rd32(esi + 0x00000448u);
     // MANUAL @0x004B7458 push: call_args_unconsumed
@@ -25969,11 +25426,9 @@ L_004B7447: {
     // MANUAL @0x004B7465 push: call_args_unconsumed
     // MANUAL @0x004B7466 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B7466
+    std::uint32_t p4 = edi;
     ecx = esi;
-    // MANUAL @0x004B746B push: push_surplus
-    // MANUAL @0x004B746B push: call_args_unconsumed
-    // MANUAL @0x004B746E call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B746E
+    eax = guest_fn_004034C0(ecx, p4);
     goto L_004B747B;
 }
 L_004B7475: {
@@ -26008,9 +25463,9 @@ L_004B74AF: {
     goto L_004B74B4;
 }
 L_004B74B4: {
-    std::uint32_t p3 = edi;
+    std::uint32_t p5 = edi;
     ecx = esi;
-    eax = guest_fn_004B6C30(ecx, p3);
+    eax = guest_fn_004B6C30(ecx, p5);
     edi = (edi + 0x00000001u);
     std::uint32_t t6 = edi;
     std::uint32_t t7 = 0x00000004u;
@@ -26063,9 +25518,9 @@ L_004B74FA: {
     goto L_004B74FF;
 }
 L_004B74FF: {
-    std::uint32_t p4 = edx;
+    std::uint32_t p6 = edx;
     ecx = esi;
-    eax = guest_fn_004B6C30(ecx, p4);
+    eax = guest_fn_004B6C30(ecx, p6);
     edi = (edi + 0x00000001u);
     std::uint32_t t14 = edi;
     std::uint32_t t15 = ebx;
@@ -26079,9 +25534,9 @@ L_004B750C: {
     eax = rt::rd32(esi + 0x0000040cu);
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000034u);
-    std::uint32_t p5 = 0x00000000u;
-    std::uint32_t p6 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(edx, ecx, p6, p5);
+    std::uint32_t p7 = 0x00000000u;
+    std::uint32_t p8 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(edx, ecx, p8, p7);
     std::uint32_t t17 = (eax & eax);
     if (t17 == 0x00000000u) {
         goto L_004B7549;
@@ -26089,11 +25544,10 @@ L_004B750C: {
     goto L_004B7520;
 }
 L_004B7520: {
+    std::uint32_t p9 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B7520 push: call_args_unconsumed
-    // MANUAL @0x004B7526 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B7526
+    eax = guest_fn_004B77E0(p9);
     eax = rt::rd32(esi + 0x00000448u);
     // MANUAL @0x004B752B push: push_surplus
     // MANUAL @0x004B752B push: call_args_unconsumed
@@ -26102,11 +25556,9 @@ L_004B7520: {
     // MANUAL @0x004B7538 push: call_args_unconsumed
     // MANUAL @0x004B7539 call: call_args_mismatch
     eax = 0x00000000u; // placeholder for MANUAL @0x004B7539
+    std::uint32_t p10 = edi;
     ecx = esi;
-    // MANUAL @0x004B7541 push: push_surplus
-    // MANUAL @0x004B7541 push: call_args_unconsumed
-    // MANUAL @0x004B7544 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B7544
+    eax = guest_fn_004034C0(ecx, p10);
     goto L_004B7549;
 }
 L_004B7549: {
@@ -26116,14 +25568,14 @@ L_004B7549: {
 }
 L_004B7559: {
     eax = rt::rd32(esi + 0x0000040cu);
-    std::uint32_t p7 = 0x00000001u;
-    std::uint32_t p8 = 0x00000000u;
+    std::uint32_t p11 = 0x00000001u;
+    std::uint32_t p12 = 0x00000000u;
     rt::wr32(esi + 0x00002464u, 0x00000000u);
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000030u);
-    std::uint32_t p9 = 0x00000000u;
-    std::uint32_t p10 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(edx, ecx, p10, p9, p8, p7);
+    std::uint32_t p13 = 0x00000000u;
+    std::uint32_t p14 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(edx, ecx, p14, p13, p12, p11);
     std::uint32_t t18 = (eax & eax);
     if (t18 == 0x00000000u) {
         goto L_004B75DB;
@@ -26143,9 +25595,8 @@ L_004B7580: {
     goto L_004B7590;
 }
 L_004B7590: {
-    // MANUAL @0x004B7590 push: call_args_unconsumed
-    // MANUAL @0x004B7591 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B7591
+    std::uint32_t p15 = eax;
+    eax = guest_fn_004B77E0(p15);
     eax = rt::rd32(esi + 0x00000448u);
     // MANUAL @0x004B7596 push: call_args_unconsumed
     // MANUAL @0x004B759D push: call_args_unconsumed
@@ -26153,16 +25604,14 @@ L_004B7590: {
     // MANUAL @0x004B75A3 push: call_args_unconsumed
     // MANUAL @0x004B75A4 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B75A4
+    std::uint32_t p16 = edi;
     ecx = esi;
-    // MANUAL @0x004B75A9 push: push_surplus
-    // MANUAL @0x004B75A9 push: call_args_unconsumed
-    // MANUAL @0x004B75AC call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B75AC
+    eax = guest_fn_004034C0(ecx, p16);
     eax = rt::rd32(esi + 0x0000040cu);
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000050u);
-    std::uint32_t p11 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p11);
+    std::uint32_t p17 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/)>(edx, ecx, p17);
     std::uint32_t t20 = (eax & eax);
     if (!((t20 == 0x00000000u))) {
         goto L_004B7613;
@@ -26173,11 +25622,11 @@ L_004B75C3: {
     eax = rt::rd32(esi + 0x0000040cu);
     ecx = rt::rd32(eax);
     edx = rt::rd32(ecx + 0x00000030u);
-    std::uint32_t p12 = 0x00000001u;
-    std::uint32_t p13 = 0x00000000u;
-    std::uint32_t p14 = 0x00000000u;
-    std::uint32_t p15 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(edx, ecx, p15, p14, p13, p12);
+    std::uint32_t p18 = 0x00000001u;
+    std::uint32_t p19 = 0x00000000u;
+    std::uint32_t p20 = 0x00000000u;
+    std::uint32_t p21 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, std::uint32_t /*arg0*/, std::uint32_t /*arg1*/, std::uint32_t /*arg2*/, std::uint32_t /*arg3*/)>(edx, ecx, p21, p20, p19, p18);
     std::uint32_t t21 = (eax & eax);
     if (!((t21 == 0x00000000u))) {
         goto L_004B7580;
@@ -26194,11 +25643,11 @@ L_004B75DB: {
 }
 L_004B75EB: {
     eax = rt::rd32(esi + 0x00002478u);
-    std::uint32_t p16 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d180u), p16);
+    std::uint32_t p22 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d180u), p22);
     ecx = rt::rd32(esi + 0x00002474u);
-    std::uint32_t p17 = ecx;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d148u), p17);
+    std::uint32_t p23 = ecx;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d148u), p23);
     goto L_004B7605;
 }
 L_004B7605: {
@@ -26212,11 +25661,10 @@ L_004B7605: {
     return eax;
 }
 L_004B7613: {
+    std::uint32_t p24 = eax;
     ecx = esi;
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B7613 push: call_args_unconsumed
-    // MANUAL @0x004B7619 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B7619
+    eax = guest_fn_004B77E0(p24);
     eax = rt::rd32(esi + 0x00000448u);
     goto L_004B762B;
     // MANUAL @0x004B761E push: push_cross_block
@@ -26227,11 +25675,9 @@ L_004B762B: {
     // MANUAL @0x004B762B push: call_args_unconsumed
     // MANUAL @0x004B762C call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B762C
+    std::uint32_t p25 = edi;
     ecx = esi;
-    // MANUAL @0x004B7631 push: push_surplus
-    // MANUAL @0x004B7631 push: call_args_unconsumed
-    // MANUAL @0x004B7634 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B7634
+    eax = guest_fn_004034C0(ecx, p25);
     std::uint32_t t23 = (rt::rd32(rt::frame_base() + 0xfffffffcu) - 0x00000000u);
     if (t23 == 0x00000000u) {
         goto L_004B7659;
@@ -26240,11 +25686,11 @@ L_004B762B: {
 }
 L_004B763F: {
     ecx = rt::rd32(esi + 0x00002478u);
-    std::uint32_t p18 = ecx;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d180u), p18);
+    std::uint32_t p26 = ecx;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d180u), p26);
     edx = rt::rd32(esi + 0x00002474u);
-    std::uint32_t p19 = edx;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d148u), p19);
+    std::uint32_t p27 = edx;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d148u), p27);
     goto L_004B7659;
 }
 L_004B7659: {
@@ -26258,9 +25704,8 @@ L_004B7659: {
     return eax;
 }
 L_004B7664: {
-    // MANUAL @0x004B7664 push: call_args_unconsumed
-    // MANUAL @0x004B7665 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B7665
+    std::uint32_t p28 = eax;
+    eax = guest_fn_004B77E0(p28);
     eax = rt::rd32(esi + 0x00000448u);
     goto L_004B762B;
     // MANUAL @0x004B766A push: push_cross_block
@@ -26270,7 +25715,7 @@ L_004B7664: {
 }
 
 // 0x004B7680 sub_4B7680 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
 std::uint32_t guest_fn_004B7680(std::uint32_t ecx)
 {
     std::uint32_t eax = 0;
@@ -26305,14 +25750,12 @@ L_004B76D7: {
     eax = guest_fn_004B7790(ecx);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004B76EF pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004B76EF
     return eax;
 }
 }
 
 // 0x004B7700 sub_4B7700 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
 std::uint32_t guest_fn_004B7700(std::uint32_t ecx, std::uint32_t arg0)
 {
     std::uint32_t eax = 0;
@@ -26330,10 +25773,8 @@ L_004B7700: {
     goto L_004B7711;
 }
 L_004B7711: {
-    // MANUAL @0x004B7711 push: push_surplus
-    // MANUAL @0x004B7711 push: call_args_unconsumed
-    // MANUAL @0x004B7712 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B7712
+    std::uint32_t p0 = esi;
+    eax = guest_fn_004E6F18(p0);
     goto L_004B771A;
 }
 L_004B771A: {
@@ -26343,7 +25784,7 @@ L_004B771A: {
 }
 
 // 0x004B7730 sub_4B7730 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
 std::uint32_t guest_fn_004B7730(std::uint32_t ecx)
 {
     std::uint32_t eax = 0;
@@ -26361,14 +25802,12 @@ L_004B7730: {
     eax = esi;
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004B777E pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004B777E
     return eax;
 }
 }
 
 // 0x004B7790 sub_4B7790 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx cleanup=Caller ret_imm=0 return_unconfirmed=true
 std::uint32_t guest_fn_004B7790(std::uint32_t ecx)
 {
     std::uint32_t eax = 0;
@@ -26383,14 +25822,12 @@ L_004B7790: {
     eax = guest_fn_004034B0(ecx);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004B77D2 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004B77D2
     return eax;
 }
 }
 
 // 0x004B77E0 sub_4B77E0 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
+// status=emitted_local_manual abi=manual params=std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
 std::uint32_t guest_fn_004B77E0(std::uint32_t arg0)
 {
     std::uint32_t eax = 0;
@@ -26535,7 +25972,7 @@ L_004B78B5: {
 }
 
 // 0x004B7970 sub_4B7970 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
 std::uint32_t guest_fn_004B7970(std::uint32_t ecx, std::uint32_t arg0)
 {
     std::uint32_t eax = 0;
@@ -26553,10 +25990,8 @@ L_004B7970: {
     goto L_004B7981;
 }
 L_004B7981: {
-    // MANUAL @0x004B7981 push: push_surplus
-    // MANUAL @0x004B7981 push: call_args_unconsumed
-    // MANUAL @0x004B7982 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B7982
+    std::uint32_t p0 = esi;
+    eax = guest_fn_004E6F18(p0);
     goto L_004B798A;
 }
 L_004B798A: {
@@ -26653,8 +26088,6 @@ L_004B7D60: {
     eax = esi;
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004B7DE5 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004B7DE5
     return eax;
 }
 L_00519740: {
@@ -26672,9 +26105,7 @@ L_00519756: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xfffffff4u);
     ecx = (ecx ^ eax);
-    // MANUAL @0x00519762 call: call_arg_missing
-    // MANUAL @0x00519762 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x00519762
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054a9d0u;
     // MANUAL @0x0051976C jmp: call_arg_missing
     // MANUAL @0x0051976C jmp: call_arg_missing
@@ -26839,10 +26270,8 @@ L_004B8410: {
     goto L_004B844F;
 }
 L_004B844F: {
-    // MANUAL @0x004B844F push: push_surplus
-    // MANUAL @0x004B844F push: call_args_unconsumed
-    // MANUAL @0x004B8450 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8450
+    std::uint32_t p0 = eax;
+    eax = guest_fn_004E6F18(p0);
     goto L_004B8458;
 }
 L_004B8458: {
@@ -26854,8 +26283,6 @@ L_004B8458: {
     eax = guest_fn_0044A890(ecx);
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004B8482 pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004B8482
     return eax;
 }
 L_00519780: {
@@ -26873,9 +26300,7 @@ L_00519796: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xfffffff0u);
     ecx = (ecx ^ eax);
-    // MANUAL @0x005197A2 call: call_arg_missing
-    // MANUAL @0x005197A2 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x005197A2
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054aa04u;
     // MANUAL @0x005197AC jmp: call_arg_missing
     // MANUAL @0x005197AC jmp: call_arg_missing
@@ -26942,7 +26367,7 @@ L_004B84D1: {
 }
 
 // 0x004B8500 sub_4B8500 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
 std::uint32_t guest_fn_004B8500(std::uint32_t ecx, std::uint32_t arg0)
 {
     std::uint32_t eax = 0;
@@ -26960,10 +26385,8 @@ L_004B8500: {
     goto L_004B8511;
 }
 L_004B8511: {
-    // MANUAL @0x004B8511 push: push_surplus
-    // MANUAL @0x004B8511 push: call_args_unconsumed
-    // MANUAL @0x004B8512 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8512
+    std::uint32_t p0 = esi;
+    eax = guest_fn_004E6F18(p0);
     goto L_004B851A;
 }
 L_004B851A: {
@@ -26983,15 +26406,11 @@ std::uint32_t guest_fn_004B8530(std::uint32_t ecx)
     std::uint32_t edi = 0;
 L_004B8530: {
     ebx = ecx;
+    std::uint32_t p0 = 0x000004b0u;
     esi = ebx + 0x00002074u;
-    // MANUAL @0x004B8535 push: push_surplus
-    // MANUAL @0x004B8540 push: push_surplus
-    // MANUAL @0x004B8542 push: push_surplus
-    // MANUAL @0x004B8535 push: call_args_unconsumed
-    // MANUAL @0x004B8540 push: call_args_unconsumed
-    // MANUAL @0x004B8542 push: call_args_unconsumed
-    // MANUAL @0x004B8543 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8543
+    std::uint32_t p1 = 0x00000000u;
+    std::uint32_t p2 = esi;
+    eax = guest_fn_004E7400(p2, p1, p0);
     eax = esi;
     ecx = 0x00000064u;
     goto L_004B8552;
@@ -27042,11 +26461,10 @@ L_004B85A6: {
     eax = (eax - ecx);
     eax = static_cast<std::uint32_t>(static_cast<std::int32_t>(eax) >> 0x00000002u);
     edi = (eax * 0x00000004u);
-    // MANUAL @0x004B85B4 push: call_args_unconsumed
-    // MANUAL @0x004B85B5 push: call_args_unconsumed
-    // MANUAL @0x004B85B6 push: call_args_unconsumed
-    // MANUAL @0x004B85B7 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B85B7
+    std::uint32_t p3 = edi;
+    std::uint32_t p4 = ecx;
+    std::uint32_t p5 = esi;
+    eax = guest_fn_004E78E0(p5, p4, p3);
     edi = (edi + esi);
     rt::wr32(ebx + 0x000029d8u, edi);
     goto L_004B85C7;
@@ -27254,25 +26672,20 @@ L_004B86E0: {
 }
 L_004B86FF: {
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B86FF push: call_args_unconsumed
     // MANUAL @0x004B8703 push: call_args_unconsumed
     // MANUAL @0x004B8708 push: call_args_unconsumed
     // MANUAL @0x004B8709 call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B8709
+    std::uint32_t p2 = edi;
     ecx = esi;
-    // MANUAL @0x004B8712 push: push_surplus
-    // MANUAL @0x004B8712 push: call_args_unconsumed
-    // MANUAL @0x004B8715 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8715
-    // MANUAL @0x004B871A pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B871A
-    // MANUAL @0x004B871B pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004B871B
+    eax = guest_fn_004034C0(ecx, p2);
+    edi = 0;
+    esi = 0;
     return eax;
 }
 L_004B8720: {
-    std::uint32_t p2 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d3c4u), p2);
+    std::uint32_t p3 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d3c4u), p3);
     esi = 0;
     return eax;
 }
@@ -27373,12 +26786,11 @@ L_004B87D2: {
     ecx = (ecx * 0x00000108u);
     eax = (eax + 0x00000001u);
     eax = (eax * 0x00000108u);
+    std::uint32_t p0 = eax;
     ecx = (ecx + edx);
-    // MANUAL @0x004B87E4 push: call_args_unconsumed
-    // MANUAL @0x004B87E7 push: call_args_unconsumed
-    // MANUAL @0x004B87E8 push: call_args_unconsumed
-    // MANUAL @0x004B87E9 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B87E9
+    std::uint32_t p1 = ecx;
+    std::uint32_t p2 = edx;
+    eax = guest_fn_004E78E0(p2, p1, p0);
     eax = rt::rd32(ebx + 0x00000008u);
     rt::wr32(ebx + 0x0000000cu, (rt::rd32(ebx + 0x0000000cu) - eax));
     std::uint32_t t6 = (rt::rd32(ebx + 0x00000018u) - eax);
@@ -27408,19 +26820,16 @@ L_004B8804: {
     ecx = (ecx & 0xffffff00u) | (((t7 != 0x00000000u) ? 0x00000001u : 0x00000000u) & 0x000000ffu);
     ecx = (0x00000000u - ecx);
     ecx = (ecx | eax);
-    // MANUAL @0x004B8819 push: push_surplus
-    // MANUAL @0x004B8819 push: call_args_unconsumed
-    // MANUAL @0x004B881A call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B881A
+    std::uint32_t p3 = ecx;
+    eax = guest_fn_004E6DB8(p3);
     ecx = rt::rd32(ebx + 0x00000004u);
     esi = eax;
     eax = rt::rd32(ebx + 0x00000010u);
     eax = (eax * 0x00000108u);
-    // MANUAL @0x004B882D push: call_args_unconsumed
-    // MANUAL @0x004B882E push: call_args_unconsumed
-    // MANUAL @0x004B882F push: call_args_unconsumed
-    // MANUAL @0x004B8830 call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8830
+    std::uint32_t p4 = eax;
+    std::uint32_t p5 = ecx;
+    std::uint32_t p6 = esi;
+    eax = guest_fn_004E74B0(p6, p5, p4);
     eax = rt::rd32(ebx + 0x00000004u);
     std::uint32_t t8 = (eax - edi);
     if (t8 == 0x00000000u) {
@@ -27429,10 +26838,8 @@ L_004B8804: {
     goto L_004B883F;
 }
 L_004B883F: {
-    // MANUAL @0x004B883F push: push_surplus
-    // MANUAL @0x004B883F push: call_args_unconsumed
-    // MANUAL @0x004B8840 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8840
+    std::uint32_t p7 = eax;
+    eax = guest_fn_00508B27(p7);
     goto L_004B8848;
 }
 L_004B8848: {
@@ -27460,7 +26867,7 @@ L_004B8851: {
 }
 
 // 0x004B8880 sub_4B8880 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
 std::uint32_t guest_fn_004B8880(std::uint32_t ecx, std::uint32_t arg0)
 {
     std::uint32_t eax = 0;
@@ -27479,10 +26886,8 @@ L_004B8880: {
     goto L_004B8893;
 }
 L_004B8893: {
-    // MANUAL @0x004B8893 push: push_surplus
-    // MANUAL @0x004B8893 push: call_args_unconsumed
-    // MANUAL @0x004B8894 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8894
+    std::uint32_t p0 = eax;
+    eax = guest_fn_00508B27(p0);
     goto L_004B889C;
 }
 L_004B889C: {
@@ -27494,10 +26899,8 @@ L_004B889C: {
     goto L_004B88A9;
 }
 L_004B88A9: {
-    // MANUAL @0x004B88A9 push: push_surplus
-    // MANUAL @0x004B88A9 push: call_args_unconsumed
-    // MANUAL @0x004B88AA call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B88AA
+    std::uint32_t p1 = esi;
+    eax = guest_fn_004E6F18(p1);
     goto L_004B88B2;
 }
 L_004B88B2: {
@@ -27525,10 +26928,8 @@ L_004B8780: {
     // MANUAL @0x004B8780 push: push_cross_block
 }
 L_004B8790: {
-    // MANUAL @0x004B8790 push: push_surplus
-    // MANUAL @0x004B8790 push: call_args_unconsumed
-    // MANUAL @0x004B8791 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8791
+    std::uint32_t p0 = eax;
+    eax = guest_fn_00508B27(p0);
     goto L_004B8799;
 }
 L_004B8799: {
@@ -27542,11 +26943,9 @@ L_004B88C0: {
     edi = (edi ^ edi);
     rt::wr32(rt::frame_base() + 0xfffffffcu, edi);
     rt::wr32(esi, 0x0052d838u);
+    std::uint32_t p1 = 0x00010800u;
     rt::wr32(esi + 0x00000410u, 0x0052d830u);
-    // MANUAL @0x004B88FA push: push_surplus
-    // MANUAL @0x004B88FA push: call_args_unconsumed
-    // MANUAL @0x004B8909 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8909
+    eax = guest_fn_004E6DB8(p1);
     rt::wr32(esi + 0x00000414u, eax);
     eax = 0x00000100u;
     rt::wr32(esi + 0x00000420u, eax);
@@ -27555,9 +26954,9 @@ L_004B88C0: {
     rt::wr32(esi + 0x00000428u, edi);
     rt::wr32(esi + 0x0000041cu, edi);
     rt::wr8(rt::frame_base() + 0xfffffffcu, ((0x00000001u & 0x000000ffu) & 0x000000ffu));
-    std::uint32_t p0 = 0x00007f00u;
-    std::uint32_t p1 = edi;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(rt::rd32(0x0051d3c0u), p1, p0);
+    std::uint32_t p2 = 0x00007f00u;
+    std::uint32_t p3 = edi;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/, std::uint32_t /*arg1*/)>(rt::rd32(0x0051d3c0u), p3, p2);
     rt::wr32(esi + 0x00000408u, eax);
     rt::wr32(esi + 0x0000040cu, eax);
     rt::wr32(esi + 0x0000042cu, edi);
@@ -27565,8 +26964,6 @@ L_004B88C0: {
     eax = esi;
     ecx = rt::rd32(rt::frame_base() + 0xfffffff4u);
     rt::fs_write32(0x00000000u, ecx);
-    // MANUAL @0x004B896F pop: pop_without_push
-    ecx = 0x00000000u; // placeholder for MANUAL @0x004B896F
     return eax;
 }
 L_005197C0: {
@@ -27584,9 +26981,7 @@ L_005197D6: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xfffffff0u);
     ecx = (ecx ^ eax);
-    // MANUAL @0x005197E2 call: call_arg_missing
-    // MANUAL @0x005197E2 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x005197E2
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054aa38u;
     // MANUAL @0x005197EC jmp: call_arg_missing
     // MANUAL @0x005197EC jmp: call_arg_missing
@@ -27668,10 +27063,8 @@ L_004B8A1D: {
     goto L_004B8A35;
 }
 L_004B8A35: {
-    // MANUAL @0x004B8A35 push: push_surplus
-    // MANUAL @0x004B8A35 push: call_args_unconsumed
-    // MANUAL @0x004B8A36 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8A36
+    std::uint32_t p0 = eax;
+    eax = guest_fn_00508B27(p0);
     goto L_004B8A3E;
 }
 L_004B8A3E: {
@@ -27688,9 +27081,7 @@ L_004B8A3E: {
     ebx = 0;
     ecx = rt::rd32(rt::frame_base() + 0xfffffff0u);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B8A69 call: call_arg_missing
-    // MANUAL @0x004B8A69 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8A69
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_00519800: {
@@ -27709,14 +27100,10 @@ L_0051981C: {
     eax = edx + 0x0000000cu;
     ecx = rt::rd32(edx + 0xfffffee0u);
     ecx = (ecx ^ eax);
-    // MANUAL @0x0051982B call: call_arg_missing
-    // MANUAL @0x0051982B call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x0051982B
+    eax = guest_fn_004E73EB(ecx);
     ecx = rt::rd32(edx + 0xfffffffcu);
     ecx = (ecx ^ eax);
-    // MANUAL @0x00519835 call: call_arg_missing
-    // MANUAL @0x00519835 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x00519835
+    eax = guest_fn_004E73EB(ecx);
     eax = 0x0054aa6cu;
     // MANUAL @0x0051983F jmp: call_arg_missing
     // MANUAL @0x0051983F jmp: call_arg_missing
@@ -27764,26 +27151,21 @@ L_004B8C70: {
 }
 L_004B8C93: {
     edi = esi + 0x00000008u;
-    // MANUAL @0x004B8C93 push: call_args_unconsumed
     // MANUAL @0x004B8C97 push: call_args_unconsumed
     // MANUAL @0x004B8C9C push: call_args_unconsumed
     // MANUAL @0x004B8C9D call: indirect_target_abi_unavailable
     eax = 0x00000000u; // placeholder for MANUAL @0x004B8C9D
+    std::uint32_t p3 = edi;
     ecx = esi;
-    // MANUAL @0x004B8CA6 push: push_surplus
-    // MANUAL @0x004B8CA6 push: call_args_unconsumed
-    // MANUAL @0x004B8CA9 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8CA9
-    // MANUAL @0x004B8CAE pop: pop_without_push
-    edi = 0x00000000u; // placeholder for MANUAL @0x004B8CAE
+    eax = guest_fn_004034C0(ecx, p3);
+    edi = 0;
     eax = (eax ^ eax);
-    // MANUAL @0x004B8CB1 pop: pop_without_push
-    esi = 0x00000000u; // placeholder for MANUAL @0x004B8CB1
+    esi = 0;
     return eax;
 }
 L_004B8CB6: {
-    std::uint32_t p3 = eax;
-    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d3c4u), p3);
+    std::uint32_t p4 = eax;
+    eax = rt::call_indirect<std::uint32_t(std::uint32_t /*arg0*/)>(rt::rd32(0x0051d3c4u), p4);
     eax = 0x00000001u;
     esi = 0;
     return eax;
@@ -27791,7 +27173,7 @@ L_004B8CB6: {
 }
 
 // 0x004B8CD0 sub_4B8CD0 kind=proc
-// status=emitted_local_manual abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
+// status=emitted_auto abi=auto params=std::uint32_t ecx, std::uint32_t arg0 cleanup=Callee ret_imm=4 return_unconfirmed=true
 std::uint32_t guest_fn_004B8CD0(std::uint32_t ecx, std::uint32_t arg0)
 {
     std::uint32_t eax = 0;
@@ -27809,10 +27191,8 @@ L_004B8CD0: {
     goto L_004B8CE1;
 }
 L_004B8CE1: {
-    // MANUAL @0x004B8CE1 push: push_surplus
-    // MANUAL @0x004B8CE1 push: call_args_unconsumed
-    // MANUAL @0x004B8CE2 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8CE2
+    std::uint32_t p0 = esi;
+    eax = guest_fn_004E6F18(p0);
     goto L_004B8CEA;
 }
 L_004B8CEA: {
@@ -28154,9 +27534,7 @@ L_004B8EDA: {
     ecx = (ecx ^ rt::frame_base());
     // MANUAL @0x004B8EDF pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B8EDF
-    // MANUAL @0x004B8EE0 call: call_arg_missing
-    // MANUAL @0x004B8EE0 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8EE0
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -28299,9 +27677,7 @@ L_004B8FAA: {
     ecx = (ecx ^ rt::frame_base());
     // MANUAL @0x004B8FAF pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B8FAF
-    // MANUAL @0x004B8FB0 call: call_arg_missing
-    // MANUAL @0x004B8FB0 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8FB0
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -28320,14 +27696,10 @@ L_004B8FC0: {
     eax = rt::rd32(0x00559a68u);
     eax = (eax ^ rt::frame_base());
     rt::wr32(rt::frame_base() + 0xfffffffcu, eax);
-    // MANUAL @0x004B8FD3 push: push_surplus
-    // MANUAL @0x004B8FD8 push: push_surplus
-    // MANUAL @0x004B8FDA push: push_surplus
-    // MANUAL @0x004B8FD3 push: call_args_unconsumed
-    // MANUAL @0x004B8FD8 push: call_args_unconsumed
-    // MANUAL @0x004B8FDA push: call_args_unconsumed
-    // MANUAL @0x004B8FDF call: callee_abi_unsupported
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B8FDF
+    std::uint32_t p0 = 0x00000104u;
+    std::uint32_t p1 = 0x00000000u;
+    std::uint32_t p2 = 0x0055e1e0u;
+    eax = guest_fn_004E7400(p2, p1, p0);
     // MANUAL @0x004B8FE7 push: push_surplus
     // MANUAL @0x004B8FEC push: push_surplus
     // MANUAL @0x004B8FF1 push: push_surplus
@@ -28343,32 +27715,32 @@ L_004B8FC0: {
     goto L_004B8FFD;
 }
 L_004B8FFD: {
-    std::uint32_t p0 = 0x00000000u;
-    std::uint32_t p1 = 0x00000000u;
-    std::uint32_t p2 = 0x00000000u;
     std::uint32_t p3 = 0x00000000u;
-    std::uint32_t p4 = 0x00000100u;
+    std::uint32_t p4 = 0x00000000u;
+    std::uint32_t p5 = 0x00000000u;
+    std::uint32_t p6 = 0x00000000u;
+    std::uint32_t p7 = 0x00000100u;
     // MANUAL @0x004B900A lea: arg_address_taken
     eax = 0x00000000u; // placeholder for MANUAL @0x004B900A
-    std::uint32_t p5 = eax;
-    std::uint32_t p6 = 0x00000003u;
+    std::uint32_t p8 = eax;
+    std::uint32_t p9 = 0x00000003u;
     // MANUAL @0x004B9013 lea: arg_address_taken
     ecx = 0x00000000u; // placeholder for MANUAL @0x004B9013
-    std::uint32_t p7 = ecx;
-    std::uint32_t p8 = 0x0055e1e0u;
-    eax = guest_fn_004ED84B(ecx, p8, p7, p6, p5, p4, p3, p2, p1, p0);
+    std::uint32_t p10 = ecx;
+    std::uint32_t p11 = 0x0055e1e0u;
+    eax = guest_fn_004ED84B(ecx, p11, p10, p9, p8, p7, p6, p5, p4, p3);
     // MANUAL @0x004B9024 lea: arg_address_taken
     edx = 0x00000000u; // placeholder for MANUAL @0x004B9024
-    std::uint32_t p9 = edx;
-    std::uint32_t p10 = 0x00000104u;
-    std::uint32_t p11 = 0x0055e1e0u;
-    eax = guest_fn_004E7C41(p11, p10, p9);
-    // MANUAL @0x004B903A lea: arg_address_taken
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B903A
-    std::uint32_t p12 = eax;
+    std::uint32_t p12 = edx;
     std::uint32_t p13 = 0x00000104u;
     std::uint32_t p14 = 0x0055e1e0u;
-    eax = guest_fn_004E7CA0(p14, p13, p12);
+    eax = guest_fn_004E7C41(p14, p13, p12);
+    // MANUAL @0x004B903A lea: arg_address_taken
+    eax = 0x00000000u; // placeholder for MANUAL @0x004B903A
+    std::uint32_t p15 = eax;
+    std::uint32_t p16 = 0x00000104u;
+    std::uint32_t p17 = 0x0055e1e0u;
+    eax = guest_fn_004E7CA0(p17, p16, p15);
     eax = 0x0055e1e0u;
     edx = eax + 0x00000001u;
     goto L_004B9060;
@@ -28391,9 +27763,7 @@ L_004B906F: {
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
     eax = 0x0055e1e0u;
-    // MANUAL @0x004B9079 call: call_arg_missing
-    // MANUAL @0x004B9079 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B9079
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -28620,9 +27990,7 @@ L_004B95CC: {
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B95DB
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B95E1 call: call_arg_missing
-    // MANUAL @0x004B95E1 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B95E1
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004B97CD: {
@@ -28698,9 +28066,7 @@ L_004B9829: {
     ebx = 0x00000000u; // placeholder for MANUAL @0x004B9839
     ecx = rt::rd32(rt::frame_base() + 0xfffffffcu);
     ecx = (ecx ^ rt::frame_base());
-    // MANUAL @0x004B983F call: call_arg_missing
-    // MANUAL @0x004B983F call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004B983F
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 L_004B984A: {
@@ -29133,9 +28499,7 @@ L_004BA0C7: {
     eax = (eax ^ eax);
     // MANUAL @0x004BA0D0 pop: pop_without_push
     ebx = 0x00000000u; // placeholder for MANUAL @0x004BA0D0
-    // MANUAL @0x004BA0D1 call: call_arg_missing
-    // MANUAL @0x004BA0D1 call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004BA0D1
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }
@@ -29472,9 +28836,7 @@ L_004BA683: {
     ecx = (ecx ^ rt::frame_base());
     // MANUAL @0x004BA69D pop: pop_without_push
     esi = 0x00000000u; // placeholder for MANUAL @0x004BA69D
-    // MANUAL @0x004BA69E call: call_arg_missing
-    // MANUAL @0x004BA69E call: call_args_mismatch
-    eax = 0x00000000u; // placeholder for MANUAL @0x004BA69E
+    eax = guest_fn_004E73EB(ecx);
     return eax;
 }
 }

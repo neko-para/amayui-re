@@ -756,6 +756,18 @@ struct IndirectPlan {
     std::string target_detail;
 };
 
+// P1b: minimal safe lowering for an IAT import thunk tail-jump
+// (`FF 25 <disp32>`). Only an exact legacy 6-byte absolute memory form with a
+// known Usable import contract is eligible; every other case stays manual.
+struct IatJumpPlan {
+    bool recognized = false;
+    bool live = false;
+    bool consumes_pending = false;
+    guest_ea slot = 0;
+    u8 stack_args = 0;
+    std::string detail;
+};
+
 struct Block {
     std::size_t begin = 0;
     std::size_t end = 0;
@@ -1134,6 +1146,10 @@ private:
     std::string format_target_note(const IndirectPlan& plan,
                                    const std::string& old_detail) const;
     void analyze_indirect_calls();
+    bool iat_jump_shape(const DecodedInsn& insn, guest_ea* slot) const;
+    bool entry_iat_stack_args_ok(u32 slots, std::string* detail) const;
+    u8 push_width_at(std::size_t push_index) const;
+    void analyze_iat_jumps();
     void infer_indirect_call(std::size_t index, std::size_t block,
                              const std::vector<std::size_t>& pending,
                              bool pending_lost, IndirectPlan* plan);
@@ -1205,6 +1221,7 @@ private:
     std::vector<TargetState> target_states_;  // per-block in-state
     std::vector<Interval> target_written_abs_;  // whole-function abs writes
     bool target_worklist_failed_ = false;
+    std::vector<IatJumpPlan> iat_jump_plans_;
 
     std::vector<std::size_t> insn_push_temp_;
     std::size_t push_counter_ = 0;
@@ -1614,6 +1631,10 @@ void Lowerer::structural_analysis() {
         std::set<u8> saved_regs;
         std::size_t i = entry_index_;
         bool ok = true;
+        // EhEbp only: the recognized prologue candidate owns an SEH or GS
+        // cookie structural slot (SEH registration pushes / lea+fs:[0] pair /
+        // GS cookie triple). The dummy-pop skip below requires this slot.
+        bool eh_structural_slot = false;
         if (frame == abi::BodyFrameKind::StandardEbp) {
             const DecodedInsn& first = insns_[i];
             if (first.op == Op::Mov && first.operand_count == 2 &&
@@ -1695,6 +1716,8 @@ void Lowerer::structural_analysis() {
                     for (std::size_t k = 0; k < 4; ++k) {
                         candidate.push_back(i + k);
                     }
+                    // push -1; push handler; mov r,fs:[0]; push r
+                    eh_structural_slot = true;
                     i = next_contiguous(i + 3);
                 }
             }
@@ -1712,6 +1735,9 @@ void Lowerer::structural_analysis() {
                         write_reg == insns_[i].operands[0].reg.index) {
                         candidate.push_back(i);
                         candidate.push_back(next);
+                        // SEH node registration slot: lea r,[ebp-neg]; mov
+                        // fs:[0], r.
+                        eh_structural_slot = true;
                         break;
                     }
                     ok = false;
@@ -1773,6 +1799,8 @@ void Lowerer::structural_analysis() {
                         candidate.push_back(i);
                         candidate.push_back(i + 1);
                         candidate.push_back(i + 2);
+                        // GS cookie / saved-slot structural triple.
+                        eh_structural_slot = true;
                         i = next_contiguous(i + 2);
                         continue;
                     }
@@ -1809,11 +1837,11 @@ void Lowerer::structural_analysis() {
                     insns_[current].ea) {
                     break;
                 }
-                const DecodedInsn& insn = insns_[prev];
-                bool epilogue = false;
-                if (insn.op == Op::Pop && insn.operand_count == 1 &&
-                    insn.operands[0].kind == OperandKind::Reg &&
-                    insn.operands[0].reg.cls == RegClass::Gpr32) {
+            const DecodedInsn& insn = insns_[prev];
+            bool epilogue = false;
+            if (insn.op == Op::Pop && insn.operand_count == 1 &&
+                insn.operands[0].kind == OperandKind::Reg &&
+                insn.operands[0].reg.cls == RegClass::Gpr32) {
                     const u8 reg = insn.operands[0].reg.index;
                     if (reg == 5 || prologue_saved.count(reg) != 0) {
                         epilogue = true;
@@ -1831,6 +1859,30 @@ void Lowerer::structural_analysis() {
                     if (next_ok &&
                         (frame == abi::BodyFrameKind::StandardEbp ||
                          frame == abi::BodyFrameKind::EhEbp)) {
+                        epilogue = true;
+                    }
+                }
+                // P1c (S1): EhEbp consecutive-epilogue dummy `pop ecx` after
+                // the SEH restore `mov fs:[0], ecx`. Only a Ret-terminated
+                // tail made entirely of already-recognized epilogue
+                // instructions is eligible; tail jumps stay manual because
+                // the callee may read ECX as `this`/an argument. This only
+                // marks the pop structural (no save_pop assignment).
+                if (!epilogue && is_ret &&
+                    frame == abi::BodyFrameKind::EhEbp && ok &&
+                    eh_structural_slot && prev > 0 &&
+                    (current == r || states_[current].structural) &&
+                    block_of_insn(prev) == block_of_insn(current) &&
+                    block_of_insn(prev - 1) == block_of_insn(prev) &&
+                    insn.op == Op::Pop && insn.operand_count == 1 &&
+                    insn.operands[0].kind == OperandKind::Reg &&
+                    insn.operands[0].reg.cls == RegClass::Gpr32 &&
+                    insn.operands[0].reg.index == 1) {
+                    const DecodedInsn& restore = insns_[prev - 1];
+                    u8 write_reg = 0;
+                    if (restore.ea + restore.length == insn.ea &&
+                        is_fs0_write(restore, &write_reg) &&
+                        write_reg == 1) {
                         epilogue = true;
                     }
                 }
@@ -4621,6 +4673,35 @@ void Lowerer::compute_push_usage() {
                     block_for_start(*insn.branch_target) != kNpos) {
                     continue;  // internal goto; pending may propagate
                 }
+                if (insn.branch != BranchKind::Direct &&
+                    i < iat_jump_plans_.size() &&
+                    iat_jump_plans_[i].live) {
+                    IatJumpPlan& plan = iat_jump_plans_[i];
+                    if (plan.consumes_pending) {
+                        bool ok = pending.size() == plan.stack_args;
+                        if (ok) {
+                            for (const std::size_t p : pending) {
+                                if (push_width_at(p) != 32) {
+                                    ok = false;
+                                    break;
+                                }
+                            }
+                        }
+                        if (ok) {
+                            for (const std::size_t p : pending) {
+                                push_needed_[p] = true;
+                            }
+                        } else {
+                            plan.live = false;
+                            plan.consumes_pending = false;
+                            plan.detail =
+                                "pending stack args changed before emission";
+                        }
+                    } else if (!pending.empty()) {
+                        plan.live = false;
+                        plan.detail = "unexpected pending stack args";
+                    }
+                }
                 if (insn.branch == BranchKind::Direct && insn.branch_target) {
                     const CallGate gate = evaluate_call_gate(
                         i, *insn.branch_target, pending.size());
@@ -5932,6 +6013,284 @@ void Lowerer::analyze_indirect_calls() {
     }
 }
 
+bool Lowerer::iat_jump_shape(const DecodedInsn& insn, guest_ea* slot) const {
+    if (insn.op != Op::Jmp || insn.branch != BranchKind::IndirectMem) {
+        return false;
+    }
+    if (insn.operand_count != 1) return false;
+    const Operand& operand = insn.operands[0];
+    if (operand.kind != OperandKind::Mem || operand.width_bits != 32) {
+        return false;
+    }
+    const MemOperand& mem = operand.mem;
+    if (mem.has_base || mem.has_index) return false;
+    if (mem.address_width_bits != 32 || insn.address_width_bits != 32) {
+        return false;
+    }
+    if (insn.legacy_prefix_count != 0 || insn.rep != 0 || insn.lock ||
+        insn.seg_override != SegOverride::None ||
+        insn.operand_size_override || insn.address_size_override ||
+        insn.has_other_prefix ||
+        insn.encoding != InstructionEncoding::Legacy) {
+        return false;
+    }
+    if (insn.length != 6 || insn.raw[0] != 0xFF || insn.raw[1] != 0x25) {
+        return false;
+    }
+    *slot = static_cast<guest_ea>(static_cast<u32>(mem.disp));
+    return true;
+}
+
+bool Lowerer::entry_iat_stack_args_ok(u32 slots, std::string* detail) const {
+    const auto fail = [&](const std::string& text) {
+        if (detail != nullptr) *detail = text;
+        return false;
+    };
+    if (abi_ == nullptr || !abi_->generated) {
+        return fail("entry stack ABI unavailable");
+    }
+    if (slots == 0) return true;
+    if (slots > 16) return fail("entry stack slots > 16");
+    bool saw_list = false;
+    if (!abi_->stack_offsets.empty()) {
+        saw_list = true;
+        if (abi_->stack_offsets.size() != slots) {
+            return fail("entry stack_offsets count " +
+                        std::to_string(abi_->stack_offsets.size()) +
+                        " != " + std::to_string(slots));
+        }
+        for (std::size_t k = 0; k < slots; ++k) {
+            if (abi_->stack_offsets[k] != static_cast<u32>(k) * 4u) {
+                return fail("entry stack_offsets not contiguous 0,4,...");
+            }
+        }
+    }
+    if (!abi_->stack_params.empty()) {
+        saw_list = true;
+        if (abi_->stack_params.size() != slots) {
+            return fail("entry stack_params count " +
+                        std::to_string(abi_->stack_params.size()) + " != " +
+                        std::to_string(slots));
+        }
+        std::vector<std::pair<u32, u8>> params;
+        params.reserve(abi_->stack_params.size());
+        for (const abi::BodyStackArg& arg : abi_->stack_params) {
+            params.emplace_back(arg.stack_off, arg.width_bits);
+        }
+        std::sort(params.begin(), params.end());
+        for (std::size_t k = 0; k < params.size(); ++k) {
+            if (params[k].first != static_cast<u32>(k) * 4u) {
+                return fail("entry stack_params not contiguous 0,4,...");
+            }
+            if (params[k].second != 32) {
+                return fail("entry stack param width " +
+                            std::to_string(params[k].second) + " != 32");
+            }
+        }
+    }
+    if (!saw_list) return fail("entry stack ABI has no stack parameters");
+    return true;
+}
+
+u8 Lowerer::push_width_at(std::size_t push_index) const {
+    const DecodedInsn& pi = insns_[push_index];
+    if (pi.operand_count != 0) return pi.operands[0].width_bits;
+    return pi.stack_width_bits;
+}
+
+void Lowerer::analyze_iat_jumps() {
+    iat_jump_plans_.assign(insns_.size(), IatJumpPlan{});
+    if (pending_in_.size() != blocks_.size()) return;
+    // A tail jump after a stack-pointer adjustment is semantically unsafe for
+    // direct call_indirect lowering unless the adjustment is a verified
+    // standard epilogue restore (leave / mov esp,ebp / epilogue pop), which
+    // restores the entry stack before the jump. Any other add/sub esp,leave,
+    // mov esp,ebp, ... before the jmp fails closed.
+    const auto standard_epilogue_restore = [&](std::size_t k) {
+        if (k >= states_.size() || k >= insns_.size()) return false;
+        if (!states_[k].clears_pending || !states_[k].structural) return false;
+        if (!frame_recognized()) return false;
+        const abi::BodyFrameKind frame = in_.facts->frame;
+        if (frame != abi::BodyFrameKind::StandardEbp &&
+            frame != abi::BodyFrameKind::EhEbp) {
+            return false;
+        }
+        const DecodedInsn& previous = insns_[k];
+        return previous.op == Op::Leave || previous.op == Op::Pop ||
+               is_mov_esp_ebp(previous);
+    };
+    std::vector<bool> unverified_sp_before(insns_.size() + 1, false);
+    for (std::size_t k = 0; k < insns_.size(); ++k) {
+        unverified_sp_before[k + 1] =
+            unverified_sp_before[k] ||
+            (states_[k].clears_pending && !standard_epilogue_restore(k));
+    }
+    for (std::size_t b = 0; b < blocks_.size(); ++b) {
+        std::vector<std::size_t> pending = pending_in_[b];
+        bool lost = b < pending_lost_.size() && pending_lost_[b];
+        for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
+            const DecodedInsn& insn = insns_[i];
+            if (states_[i].structural) {
+                if (states_[i].clears_pending) {
+                    pending.clear();
+                    lost = false;
+                }
+                continue;
+            }
+            if (insn.op == Op::Push) {
+                pending.push_back(i);
+                continue;
+            }
+            if (insn.op == Op::Pop) {
+                if (states_[i].manual_pre) continue;
+                if (!pending.empty()) pending.pop_back();
+                continue;
+            }
+            if (insn.op == Op::Call) {
+                if (insn.branch != BranchKind::Direct) {
+                    const IndirectPlan plan =
+                        i < indirect_plans_.size() ? indirect_plans_[i]
+                                                   : IndirectPlan{};
+                    const IndirectOverride* ov =
+                        find_indirect_override(insn.ea);
+                    if (ov != nullptr) {
+                        for (u8 k = 0; k < ov->stack_args && !pending.empty();
+                             ++k) {
+                            pending.pop_back();
+                        }
+                    } else if (plan.live) {
+                        const std::size_t take = std::min<std::size_t>(
+                            plan.stack_args, pending.size());
+                        for (std::size_t k = 0; k < take; ++k) {
+                            pending.pop_back();
+                        }
+                    } else {
+                        pending.clear();
+                        lost = false;
+                    }
+                } else {
+                    pending.clear();
+                    lost = false;
+                }
+                continue;
+            }
+            if (insn.op == Op::Jmp) {
+                if (insn.branch == BranchKind::Direct && insn.branch_target &&
+                    block_for_start(*insn.branch_target) != kNpos) {
+                    continue;
+                }
+                guest_ea slot = 0;
+                if (!iat_jump_shape(insn, &slot)) continue;
+                IatJumpPlan plan;
+                plan.recognized = true;
+                plan.slot = slot;
+                const auto fail = [&](const std::string& text) {
+                    plan.live = false;
+                    plan.consumes_pending = false;
+                    plan.detail = text;
+                    iat_jump_plans_[i] = plan;
+                };
+                if (in_.target_index == nullptr) {
+                    fail("import contracts not provided");
+                    pending.clear();
+                    lost = false;
+                    continue;
+                }
+                const EmitImportContract* contract =
+                    find_import_contract(slot);
+                if (contract == nullptr) {
+                    fail("import contract not provided for slot " +
+                         hex_ea(slot));
+                    pending.clear();
+                    lost = false;
+                    continue;
+                }
+                u32 slots = 0;
+                std::string abi_detail;
+                if (!target_import_abi_usable(*contract, &slots,
+                                              &abi_detail)) {
+                    fail(abi_detail.empty()
+                             ? std::string("target ABI unavailable")
+                             : "target ABI unavailable: " + abi_detail);
+                    pending.clear();
+                    lost = false;
+                    continue;
+                }
+                if (target_abs_slot_written(slot)) {
+                    fail("absolute slot written in function");
+                    pending.clear();
+                    lost = false;
+                    continue;
+                }
+                if (unverified_sp_before[i]) {
+                    fail("stack pointer adjusted before iat jmp");
+                    pending.clear();
+                    lost = false;
+                    continue;
+                }
+                plan.stack_args = static_cast<u8>(slots);
+                if (lost) {
+                    fail("pending lost after join");
+                    pending.clear();
+                    lost = false;
+                    continue;
+                }
+                if (!pending.empty()) {
+                    if (pending.size() != slots) {
+                        fail("pending stack args " +
+                             std::to_string(pending.size()) +
+                             " != contract stack slots " +
+                             std::to_string(slots));
+                    } else {
+                        bool widths_ok = true;
+                        std::string width_detail;
+                        for (const std::size_t p : pending) {
+                            const u8 w = push_width_at(p);
+                            if (w != 32) {
+                                widths_ok = false;
+                                width_detail =
+                                    "pending push @" +
+                                    hex_ea(insns_[p].ea) + " width " +
+                                    std::to_string(w) + " != 32";
+                                break;
+                            }
+                        }
+                        if (!widths_ok) {
+                            fail(width_detail);
+                        } else {
+                            plan.consumes_pending = true;
+                            plan.live = true;
+                            iat_jump_plans_[i] = plan;
+                        }
+                    }
+                } else if (slots == 0) {
+                    plan.live = true;
+                    iat_jump_plans_[i] = plan;
+                } else if (i == entry_index_) {
+                    std::string stack_detail;
+                    if (!entry_iat_stack_args_ok(slots, &stack_detail)) {
+                        fail(stack_detail);
+                    } else {
+                        plan.live = true;
+                        iat_jump_plans_[i] = plan;
+                    }
+                } else {
+                    fail("no pending stack args for contract stack slots " +
+                         std::to_string(slots));
+                }
+                pending.clear();
+                lost = false;
+                continue;
+            }
+            if (insn.op == Op::Jcc) continue;
+            if (insn.op == Op::Ret) {
+                lost = false;
+                continue;
+            }
+        }
+    }
+}
+
 CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
                                      std::size_t pending_count) const {
     CallGate gate;
@@ -6490,9 +6849,98 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
     if (insn.op == Op::Jmp) {
         if (insn.branch != BranchKind::Direct || !insn.branch_target) {
             const Reason reason = Reason::IndirectJump;
+            std::string detail = "indirect jump not lowered";
+            const IatJumpPlan plan =
+                index < iat_jump_plans_.size() ? iat_jump_plans_[index]
+                                               : IatJumpPlan{};
+            if (insn.branch == BranchKind::IndirectMem && plan.recognized) {
+                detail = plan.detail.empty() ? "iat jmp lowering failed"
+                                             : plan.detail;
+                if (plan.live) {
+                    bool ready = true;
+                    std::string fail_detail;
+                    std::vector<std::string> args;
+                    if (plan.consumes_pending) {
+                        const std::size_t n = pending_.size();
+                        if (n != plan.stack_args) {
+                            ready = false;
+                            fail_detail =
+                                "pending stack args " +
+                                std::to_string(n) +
+                                " != contract stack slots " +
+                                std::to_string(plan.stack_args);
+                        } else {
+                            for (std::size_t k = 0; k < plan.stack_args; ++k) {
+                                const PendingEntry& entry =
+                                    pending_[n - 1 - k];
+                                if (entry.width_bits != 32) {
+                                    ready = false;
+                                    fail_detail =
+                                        "pending push @" +
+                                        hex_ea(entry.push_ea) + " width " +
+                                        std::to_string(entry.width_bits) +
+                                        " != 32";
+                                    break;
+                                }
+                                if (entry.value.empty()) {
+                                    ready = false;
+                                    fail_detail =
+                                        "pending snapshot not materialized";
+                                    break;
+                                }
+                                args.push_back(entry.value);
+                            }
+                        }
+                    } else if (plan.stack_args > 0) {
+                        if (index != entry_index_ || !pending_.empty()) {
+                            ready = false;
+                            fail_detail =
+                                "entry stack args no longer eligible";
+                        } else {
+                            std::string stack_detail;
+                            if (!entry_iat_stack_args_ok(plan.stack_args,
+                                                         &stack_detail)) {
+                                ready = false;
+                                fail_detail = stack_detail;
+                            } else {
+                                for (std::size_t k = 0; k < plan.stack_args;
+                                     ++k) {
+                                    args.push_back("arg" +
+                                                   std::to_string(k));
+                                }
+                            }
+                        }
+                    } else if (!pending_.empty()) {
+                        ready = false;
+                        fail_detail = "unexpected pending stack args";
+                    }
+                    if (ready) {
+                        std::string fn_type = "std::uint32_t(";
+                        for (std::size_t k = 0; k < plan.stack_args; ++k) {
+                            if (k != 0) fn_type += ", ";
+                            fn_type +=
+                                "std::uint32_t /*arg" +
+                                std::to_string(k) + "*/";
+                        }
+                        fn_type += ")";
+                        std::string call =
+                            "rt::call_indirect<" + fn_type +
+                            ">(rt::rd32(" +
+                            hex_u32(static_cast<u32>(plan.slot)) + ")";
+                        for (const std::string& arg : args) {
+                            call += ", " + arg;
+                        }
+                        call += ")";
+                        code += kIndent + "return " + call + ";\n";
+                        if (plan.consumes_pending) pending_.clear();
+                        return;
+                    }
+                    detail = fail_detail;
+                }
+            }
             emit_manual_marker(code, insn.ea, insn.mnemonic, reason);
             add_spot(insn.ea, insn.length, insn.mnemonic, reason,
-                     "indirect jump not lowered",
+                     detail,
                      instruction_class(insn), instruction_form(insn),
                      "placeholder");
             states_[index].primary_manual = true;
@@ -7399,6 +7847,7 @@ EmitResult Lowerer::run() {
     analyze_flags();
     compute_pending_flow();
     analyze_indirect_calls();
+    analyze_iat_jumps();
     compute_push_usage();
 
     std::string body;
