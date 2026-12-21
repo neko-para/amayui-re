@@ -528,6 +528,42 @@ bool parse_stack_offsets(std::string_view text, std::vector<u32>* out,
     return true;
 }
 
+bool parse_return_kind(std::string_view text, ReturnKind* out) {
+    std::string s(trim_view(text));
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) {
+        return static_cast<char>(std::tolower(c));
+    });
+    if (s == "unknown") {
+        *out = ReturnKind::Unknown;
+    } else if (s == "void") {
+        *out = ReturnKind::Void;
+    } else if (s == "u32") {
+        *out = ReturnKind::U32;
+    } else if (s == "u64") {
+        *out = ReturnKind::U64;
+    } else if (s == "double" || s == "x87") {
+        // 80-bit x87 values degrade to 64-bit double; x87 is only a spelling.
+        *out = ReturnKind::Double;
+    } else {
+        return false;
+    }
+    return true;
+}
+
+void apply_manual_return_kind(ManualAbiSignature* signature,
+                              ReturnKind kind) {
+    signature->return_kind = kind;
+    if (kind == ReturnKind::Unknown) {
+        // An explicit unknown record fails closed and cancels any earlier
+        // group-level confirmation for this signature.
+        signature->return_source = ReturnSource::Unconfirmed;
+        signature->return_unconfirmed = true;
+    } else {
+        signature->return_source = ReturnSource::Manual;
+        signature->return_unconfirmed = false;
+    }
+}
+
 }  // namespace
 
 const char* body_frame_name(BodyFrameKind frame) noexcept {
@@ -551,6 +587,26 @@ const char* body_reg_source_name(BodyRegSource source) noexcept {
         case BodyRegSource::Inherited: return "inherited";
     }
     return "none";
+}
+
+const char* return_kind_name(ReturnKind kind) noexcept {
+    switch (kind) {
+        case ReturnKind::Unknown: return "unknown";
+        case ReturnKind::Void: return "void";
+        case ReturnKind::U32: return "u32";
+        case ReturnKind::U64: return "u64";
+        case ReturnKind::Double: return "double";
+    }
+    return "unknown";
+}
+
+const char* return_source_name(ReturnSource source) noexcept {
+    switch (source) {
+        case ReturnSource::Unconfirmed: return "unconfirmed";
+        case ReturnSource::Manual: return "manual";
+        case ReturnSource::Inferred: return "inferred";
+    }
+    return "unconfirmed";
 }
 
 bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
@@ -1082,6 +1138,8 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
     std::vector<std::pair<guest_ea, std::string>> pending_denies;
     std::vector<std::pair<std::string, std::vector<std::string>>> pending_regs;
     std::vector<std::pair<std::string, std::string>> pending_unknowns;
+    std::vector<std::pair<std::string, ReturnKind>> pending_returns;
+    std::vector<std::pair<guest_ea, ReturnKind>> pending_ea_returns;
     std::size_t line_number = 0;
     std::size_t begin = 0;
     while (begin <= text.size()) {
@@ -1278,6 +1336,47 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
                     return false;
                 }
                 pending_unknowns.emplace_back(group, reasons);
+            } else if (fields[0] == "RET") {
+                if (fields.size() < 3) {
+                    if (error != nullptr) {
+                        *error = comment_prefix +
+                                 "RET needs at least 3 tab-separated fields";
+                    }
+                    return false;
+                }
+                const std::string group(trim_view(fields[1]));
+                ReturnKind kind = ReturnKind::Unknown;
+                if (group.empty() ||
+                    !parse_return_kind(fields[2], &kind)) {
+                    if (error != nullptr) {
+                        *error = comment_prefix +
+                                 "invalid RET group or return kind '" +
+                                 std::string(trim_view(fields[2])) + "'";
+                    }
+                    return false;
+                }
+                pending_returns.emplace_back(group, kind);
+            } else if (fields[0] == "RETEA") {
+                if (fields.size() < 3) {
+                    if (error != nullptr) {
+                        *error = comment_prefix +
+                                 "RETEA needs at least 3 tab-separated fields";
+                    }
+                    return false;
+                }
+                u32 ea_value = 0;
+                ReturnKind kind = ReturnKind::Unknown;
+                if (!parse_u32_text(fields[1], &ea_value) || ea_value == 0 ||
+                    !parse_return_kind(fields[2], &kind)) {
+                    if (error != nullptr) {
+                        *error = comment_prefix +
+                                 "invalid RETEA EA or return kind '" +
+                                 std::string(trim_view(fields[2])) + "'";
+                    }
+                    return false;
+                }
+                pending_ea_returns.emplace_back(
+                    static_cast<guest_ea>(ea_value), kind);
             } else {
                 if (error != nullptr) {
                     *error = comment_prefix + "unknown record type '" +
@@ -1348,6 +1447,50 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
         }
         found->second.unknown_reasons += reasons;
     }
+    std::set<std::string> seen_return_groups;
+    for (const auto& [group, kind] : pending_returns) {
+        const auto found = parsed.groups.find(group);
+        if (found == parsed.groups.end()) {
+            if (error != nullptr) {
+                *error = "RET references unknown group '" + group + "'";
+            }
+            return false;
+        }
+        if (!seen_return_groups.insert(group).second) {
+            if (error != nullptr) {
+                *error = "duplicate RET for group '" + group + "'";
+            }
+            return false;
+        }
+        apply_manual_return_kind(&found->second, kind);
+    }
+    std::set<guest_ea> seen_ea_returns;
+    for (const auto& [ea, kind] : pending_ea_returns) {
+        if (!seen_ea_returns.insert(ea).second) {
+            if (error != nullptr) {
+                *error = "duplicate RETEA for " + hex32(ea);
+            }
+            return false;
+        }
+        const auto member = parsed.members.find(ea);
+        if (member == parsed.members.end()) {
+            if (error != nullptr) {
+                *error = "RETEA references non-member EA " + hex32(ea);
+            }
+            return false;
+        }
+        const auto group = parsed.groups.find(member->second);
+        if (group == parsed.groups.end()) {
+            if (error != nullptr) {
+                *error = "RETEA EA " + hex32(ea) +
+                         " references missing group '" + member->second + "'";
+            }
+            return false;
+        }
+        ManualAbiSignature effective = group->second;
+        apply_manual_return_kind(&effective, kind);
+        parsed.ea_signatures.emplace(ea, std::move(effective));
+    }
     *out = std::move(parsed);
     return true;
 }
@@ -1374,12 +1517,16 @@ const ManualAbiSignature* find_manual_signature(
     if (member == overrides.members.end()) {
         return nullptr;
     }
+    if (group != nullptr) {
+        *group = member->second;
+    }
+    const auto ea_signature = overrides.ea_signatures.find(ea);
+    if (ea_signature != overrides.ea_signatures.end()) {
+        return &ea_signature->second;
+    }
     const auto signature = overrides.groups.find(member->second);
     if (signature == overrides.groups.end()) {
         return nullptr;
-    }
-    if (group != nullptr) {
-        *group = member->second;
     }
     return &signature->second;
 }
@@ -1429,6 +1576,8 @@ BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
         resolution.ret_imm_unique = true;
         resolution.no_ret = body.no_ret;
         resolution.return_unconfirmed = manual->return_unconfirmed;
+        resolution.return_kind = manual->return_kind;
+        resolution.return_source = manual->return_source;
         resolution.width_unconfirmed = body.width_unconfirmed;
         resolution.type_unconfirmed =
             body.fp_stack_arg || body.wide_stack_arg;
@@ -1572,8 +1721,32 @@ BodyAbiResolution inherit_tail_abi(const BodyAbiResolution& target,
         result.ecx ? BodyRegSource::Inherited : BodyRegSource::None;
     result.edx_source =
         result.edx ? BodyRegSource::Inherited : BodyRegSource::None;
-    result.return_unconfirmed = true;
+    // Keep the target's return_kind/return_source and return_unconfirmed:
+    // a tail caller that inherits a confirmed return must not become
+    // unconfirmed again merely because its body is a jump thunk.
     return result;
+}
+
+std::pair<ReturnKind, ReturnSource> infer_return_kind(
+    const ReturnFacts& facts, const CallerReturnUse& caller,
+    ReturnKind manual_kind) {
+    if (manual_kind != ReturnKind::Unknown) {
+        return {manual_kind, ReturnSource::Manual};
+    }
+    if (!facts.has_normal_ret || !facts.ret_sites_consistent) {
+        return {ReturnKind::Unknown, ReturnSource::Unconfirmed};
+    }
+    if (facts.x87_net_depth_all_rets_plus1 && caller.st0_consumed) {
+        return {ReturnKind::Double, ReturnSource::Inferred};
+    }
+    if (facts.eax_must_defined_all_rets && facts.edx_must_defined_all_rets &&
+        (facts.u64_shape_evidence || caller.edx_consumed)) {
+        return {ReturnKind::U64, ReturnSource::Inferred};
+    }
+    if (facts.eax_must_defined_all_rets) {
+        return {ReturnKind::U32, ReturnSource::Inferred};
+    }
+    return {ReturnKind::Unknown, ReturnSource::Unconfirmed};
 }
 
 std::string render_body_skeleton_definition(

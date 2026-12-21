@@ -11,8 +11,9 @@
 //     control flow, 64-bit/FP stack arguments, other register parameters).
 //
 // Unknown data instructions are not rejected: their operands still carry
-// read/write and memory facts. Return types are never inferred; callers must
-// treat every generated skeleton as return_unconfirmed.
+// read/write and memory facts. Return types are carried as explicit ABI facts
+// (manual overrides + a pure inference function); skeleton emitters decide
+// separately when to consume them.
 #pragma once
 
 #include <cstdint>
@@ -20,6 +21,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "abi/abi_model.h"
@@ -36,6 +38,50 @@ enum class BodyFrameKind : u8 {
 };
 
 const char* body_frame_name(BodyFrameKind frame) noexcept;
+
+// Return-kind ABI facts. 80-bit x87 values degrade to 64-bit double (there is
+// no x87 software emulation); x87 is only a manual TSV spelling normalized to
+// Double at parse time.
+enum class ReturnKind : u8 {
+    Unknown = 0,
+    Void,
+    U32,
+    U64,
+    Double,
+};
+
+enum class ReturnSource : u8 {
+    Unconfirmed = 0,
+    Manual,
+    Inferred,
+};
+
+const char* return_kind_name(ReturnKind kind) noexcept;
+const char* return_source_name(ReturnSource source) noexcept;
+
+// Body-side return facts. Every flag defaults to false (fail-closed).
+struct ReturnFacts {
+    bool eax_must_defined_all_rets = false;
+    bool edx_must_defined_all_rets = false;
+    bool u64_shape_evidence = false;
+    bool x87_net_depth_all_rets_plus1 = false;
+    bool has_normal_ret = false;
+    bool ret_sites_consistent = false;
+};
+
+// Evidence that the caller consumes a particular return register.
+struct CallerReturnUse {
+    bool eax_consumed = false;
+    bool edx_consumed = false;
+    bool st0_consumed = false;
+};
+
+// Pure return-kind inference. Manual non-Unknown wins unconditionally; auto
+// inference fails closed unless normal, consistent ret sites exist. Void is
+// never inferred automatically.
+std::pair<ReturnKind, ReturnSource> infer_return_kind(
+    const ReturnFacts& facts, const CallerReturnUse& caller,
+    ReturnKind manual_kind);
 
 struct BodyStackArg {
     u32 stack_off = 0;     // relative to first stack argument ([ebp+8])
@@ -169,6 +215,11 @@ BodyRegCompletion complete_unused_registers(
 //   UNKNOWN <TAB> group <TAB> reasons        (optional unknown markers)
 //   MEMBER <TAB> group <TAB> ea
 //   DENY <TAB> reason <TAB> ea        (manual exclusion; body result ignored)
+//   RET <TAB> group <TAB> kind [<TAB> note]    (group-level return kind)
+//   RETEA <TAB> ea <TAB> kind [<TAB> note]     (single-EA, wins over RET)
+// `kind` is void/u32/u64/double/x87/unknown; x87 normalizes to Double.
+// An invalid kind fails parsing. A RET/RETEA with kind != Unknown confirms the
+// return and sets return_source = Manual.
 // `stack_offsets` is "-" / "none" / empty or a comma-separated list of byte
 // offsets relative to [ebp+8] (multiples of 4). `cleanup` is Caller/Callee/
 // Unknown. `REGS` lists extra usercall register parameters (EAX/EBX/ESI/EDI).
@@ -184,6 +235,8 @@ struct ManualAbiSignature {
     CleanupOwner cleanup = CleanupOwner::Caller;
     u16 ret_imm_bytes = 0;
     bool return_unconfirmed = true;
+    ReturnKind return_kind = ReturnKind::Unknown;
+    ReturnSource return_source = ReturnSource::Unconfirmed;
     std::string unknown_reasons;
     std::string note;
 };
@@ -192,6 +245,9 @@ struct ManualAbiOverride {
     std::map<std::string, ManualAbiSignature> groups;
     std::map<guest_ea, std::string> members;  // member EA -> group name
     std::map<guest_ea, std::string> denied;   // excluded EA -> reason code
+    // Effective per-EA signatures for RETEA overrides; only populated for
+    // member EAs and returned by find_manual_signature ahead of the group.
+    std::map<guest_ea, ManualAbiSignature> ea_signatures;
 };
 
 bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
@@ -225,6 +281,8 @@ struct BodyAbiResolution {
     bool ret_imm_unique = true;
     bool no_ret = false;
     bool return_unconfirmed = true;
+    ReturnKind return_kind = ReturnKind::Unknown;
+    ReturnSource return_source = ReturnSource::Unconfirmed;
     bool width_unconfirmed = false;
     bool type_unconfirmed = false;
     bool inherited = false;
@@ -235,6 +293,8 @@ struct BodyAbiResolution {
     std::string unsupported_reason;
     std::string unsupported_detail;
 };
+
+using ResolvedBodyAbi = BodyAbiResolution;
 
 BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
                                    const BodyRegCompletion& completion,

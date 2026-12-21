@@ -30,8 +30,10 @@ using namespace age::engine::abi;
 constexpr guest_ea kFunctionEa = 0x00401000u;
 
 int g_failures = 0;
+int g_checks = 0;
 
 void check(bool condition, const std::string& label, const char* detail = "") {
+    ++g_checks;
     if (condition) return;
     ++g_failures;
     std::printf("FAIL %s%s%s\n", label.c_str(), detail[0] ? ": " : "", detail);
@@ -715,6 +717,327 @@ void guard_other_unsupported_shapes() {
     }
 }
 
+// 9) Return-kind ABI facts (stage 0 + stage 1): legacy TSV compatibility,
+// RET/RETEA parsing and precedence, fail-closed invalid kinds, propagation
+// through resolve/inherit, and the pure infer_return_kind truth table.
+void guard_return_kind_abi() {
+    // Old TSV records have no RET/RETEA: Unknown/Unconfirmed defaults must be
+    // kept while the legacy return_unconfirmed column still parses verbatim.
+    const std::string legacy =
+        "GROUP\tlegacy\t1\t0\t4\tCallee\t4\tfalse\tlegacy note\n"
+        "MEMBER\tlegacy\t0x00401100\n"
+        "GROUP\tlegacy_unknown\t0\t0\t-\tCaller\t0\ttrue\told unknown\n"
+        "REGS\tlegacy\teax\n"
+        "UNKNOWN\tlegacy\tregs_unconfirmed\n"
+        "MEMBER\tlegacy_unknown\t0x00401110\n";
+    ManualAbiOverride legacy_overrides;
+    std::string error;
+    check(parse_manual_overrides(legacy, &legacy_overrides, &error),
+          "return TSV: legacy records still parse", error.c_str());
+    {
+        std::string group;
+        const ManualAbiSignature* sig =
+            find_manual_signature(legacy_overrides, 0x00401100u, &group);
+        check(sig != nullptr && group == "legacy" && sig->ecx &&
+                  sig->stack_offsets.size() == 1 &&
+                  sig->stack_offsets[0] == 4 &&
+                  sig->cleanup == CleanupOwner::Callee &&
+                  sig->ret_imm_bytes == 4 && !sig->return_unconfirmed &&
+                  sig->return_kind == ReturnKind::Unknown &&
+                  sig->return_source == ReturnSource::Unconfirmed,
+              "return TSV: legacy GROUP without RET keeps Unknown/Unconfirmed");
+    }
+    {
+        const ManualAbiSignature* sig = find_manual_signature(
+            legacy_overrides, 0x00401110u, nullptr);
+        check(sig != nullptr && sig->return_unconfirmed &&
+                  sig->return_kind == ReturnKind::Unknown &&
+                  sig->return_source == ReturnSource::Unconfirmed,
+              "return TSV: legacy unconfirmed group stays Unknown/Unconfirmed");
+    }
+
+    const std::string text =
+        "GROUP\tg\t0\t0\t-\tCaller\t0\ttrue\tg\n"
+        "GROUP\th\t0\t0\t-\tCaller\t0\ttrue\th\n"
+        "GROUP\tk\t0\t0\t-\tCaller\t0\ttrue\tk\n"
+        "MEMBER\tg\t0x00401200\n"
+        "MEMBER\tg\t0x00401210\n"
+        "MEMBER\th\t0x00401220\n"
+        "MEMBER\tk\t0x00401230\n"
+        "MEMBER\tk\t0x00401240\n"
+        "RET\tg\tu32\tgroup note\n"
+        "RET\th\tx87\n"
+        "RET\tk\tu32\n"
+        "RETEA\t0x00401210\tdouble\tea note\n"
+        "RETEA\t0x00401230\tunknown\n";
+    ManualAbiOverride overrides;
+    error.clear();
+    check(parse_manual_overrides(text, &overrides, &error),
+          "return TSV: RET/RETEA records parse", error.c_str());
+    {
+        std::string group;
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, 0x00401200u, &group);
+        check(sig != nullptr && group == "g" &&
+                  sig->return_kind == ReturnKind::U32 &&
+                  sig->return_source == ReturnSource::Manual &&
+                  !sig->return_unconfirmed,
+              "return TSV: group RET applies to other members");
+    }
+    {
+        std::string group;
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, 0x00401210u, &group);
+        check(sig != nullptr && group == "g" &&
+                  sig->return_kind == ReturnKind::Double &&
+                  sig->return_source == ReturnSource::Manual &&
+                  !sig->return_unconfirmed,
+              "return TSV: RETEA wins over group RET for one EA");
+        const ManualAbiSignature* group_sig =
+            find_manual_signature(overrides, 0x00401200u, nullptr);
+        check(group_sig != nullptr &&
+                  group_sig->return_kind == ReturnKind::U32,
+              "return TSV: RETEA does not mutate the group signature");
+    }
+    {
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, 0x00401220u, nullptr);
+        check(sig != nullptr && sig->return_kind == ReturnKind::Double &&
+                  sig->return_source == ReturnSource::Manual &&
+                  !sig->return_unconfirmed,
+              "return TSV: x87 kind normalizes to Double/Manual");
+    }
+    {
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, 0x00401230u, nullptr);
+        check(sig != nullptr && sig->return_kind == ReturnKind::Unknown &&
+                  sig->return_source == ReturnSource::Unconfirmed &&
+                  sig->return_unconfirmed,
+              "return TSV: RETEA unknown cancels group RET fail-closed");
+        const ManualAbiSignature* other =
+            find_manual_signature(overrides, 0x00401240u, nullptr);
+        check(other != nullptr && other->return_kind == ReturnKind::U32 &&
+                  other->return_source == ReturnSource::Manual &&
+                  !other->return_unconfirmed,
+              "return TSV: group RET still applies to other EA members");
+    }
+
+    // Invalid kinds must be rejected, never silently coerced.
+    for (const char* bad_kind : {"float", "f64", "x86", "u128", "maybe"}) {
+        const std::string bad =
+            std::string("GROUP\tg\t0\t0\t-\tCaller\t0\ttrue\tg\n"
+                        "MEMBER\tg\t0x00401200\n"
+                        "RET\tg\t") +
+            bad_kind + "\n";
+        ManualAbiOverride bad_overrides;
+        std::string bad_error;
+        check(!parse_manual_overrides(bad, &bad_overrides, &bad_error) &&
+                  bad_error.find("return kind") != std::string::npos,
+              std::string("return TSV: invalid RET kind rejected: ") +
+                  bad_kind);
+        const std::string bad_ea =
+            std::string("GROUP\tg\t0\t0\t-\tCaller\t0\ttrue\tg\n"
+                        "MEMBER\tg\t0x00401200\n"
+                        "RETEA\t0x00401200\t") +
+            bad_kind + "\n";
+        ManualAbiOverride bad_ea_overrides;
+        std::string bad_ea_error;
+        check(!parse_manual_overrides(bad_ea, &bad_ea_overrides,
+                                      &bad_ea_error) &&
+                  bad_ea_error.find("return kind") != std::string::npos,
+              std::string("return TSV: invalid RETEA kind rejected: ") +
+                  bad_kind);
+    }
+    {
+        const std::string orphan =
+            "GROUP\tg\t0\t0\t-\tCaller\t0\ttrue\tg\n"
+            "MEMBER\tg\t0x00401200\n"
+            "RETEA\t0x00401210\tu32\n";
+        ManualAbiOverride orphan_overrides;
+        std::string orphan_error;
+        check(!parse_manual_overrides(orphan, &orphan_overrides,
+                                      &orphan_error),
+              "return TSV: RETEA on a non-member EA fails closed");
+    }
+
+    // resolve_body_abi propagates a manual return kind/source; auto resolution
+    // keeps the fail-closed defaults. inherit_tail_abi must not reset the
+    // target's confirmed return back to unconfirmed.
+    const BodyFunctionScan plain = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x5D, 0xC3}));
+    {
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, 0x00401200u, nullptr);
+        BodyRegCompletion completion;
+        const BodyAbiResolution resolved = resolve_body_abi(
+            plain.abi, completion, sig, true, true);
+        check(resolved.generated && resolved.manual &&
+                  resolved.return_kind == ReturnKind::U32 &&
+                  resolved.return_source == ReturnSource::Manual &&
+                  !resolved.return_unconfirmed,
+              "return resolve: manual RET kind/source/unconfirmed propagated");
+        const BodyAbiResolution inherited =
+            inherit_tail_abi(resolved, 0x00401008u);
+        check(inherited.generated && inherited.inherited &&
+                  !inherited.manual &&
+                  inherited.return_kind == ReturnKind::U32 &&
+                  inherited.return_source == ReturnSource::Manual &&
+                  !inherited.return_unconfirmed,
+              "return inherit: tail keeps confirmed return without reset");
+    }
+    {
+        BodyRegCompletion completion;
+        const BodyAbiResolution resolved = resolve_body_abi(
+            plain.abi, completion, nullptr, true, true);
+        check(resolved.generated && !resolved.manual &&
+                  resolved.return_kind == ReturnKind::Unknown &&
+                  resolved.return_source == ReturnSource::Unconfirmed &&
+                  resolved.return_unconfirmed,
+              "return resolve: auto body defaults Unknown/Unconfirmed");
+        const BodyAbiResolution inherited =
+            inherit_tail_abi(resolved, 0x00401008u);
+        check(inherited.return_kind == ReturnKind::Unknown &&
+                  inherited.return_source == ReturnSource::Unconfirmed &&
+                  inherited.return_unconfirmed,
+              "return inherit: unconfirmed target stays Unknown/Unconfirmed");
+    }
+    {
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, 0x00401220u, nullptr);
+        BodyRegCompletion completion;
+        const BodyAbiResolution resolved = resolve_body_abi(
+            plain.abi, completion, sig, true, true);
+        check(resolved.return_kind == ReturnKind::Double &&
+                  resolved.return_source == ReturnSource::Manual,
+              "return resolve: x87 RETEA propagates Double/Manual");
+    }
+
+    check(std::string(return_kind_name(ReturnKind::Unknown)) == "unknown" &&
+              std::string(return_kind_name(ReturnKind::Void)) == "void" &&
+              std::string(return_kind_name(ReturnKind::U32)) == "u32" &&
+              std::string(return_kind_name(ReturnKind::U64)) == "u64" &&
+              std::string(return_kind_name(ReturnKind::Double)) == "double" &&
+              std::string(return_source_name(ReturnSource::Unconfirmed)) ==
+                  "unconfirmed" &&
+              std::string(return_source_name(ReturnSource::Manual)) ==
+                  "manual" &&
+              std::string(return_source_name(ReturnSource::Inferred)) ==
+                  "inferred",
+          "return names: kind/source string helpers");
+
+    const auto expect_infer = [&](const char* label, const ReturnFacts& facts,
+                                  const CallerReturnUse& caller,
+                                  ReturnKind manual_kind,
+                                  ReturnKind want_kind,
+                                  ReturnSource want_source) {
+        const auto got = infer_return_kind(facts, caller, manual_kind);
+        check(got.first == want_kind && got.second == want_source, label);
+    };
+
+    // Branch 1: Manual non-Unknown wins even with no usable body facts or
+    // inconsistent ret sites; manual Unknown does not short-circuit.
+    ReturnFacts none;
+    CallerReturnUse no_use;
+    expect_infer("infer: manual Void wins unconditionally", none, no_use,
+                 ReturnKind::Void, ReturnKind::Void, ReturnSource::Manual);
+    ReturnFacts inconsistent;
+    inconsistent.has_normal_ret = true;
+    inconsistent.ret_sites_consistent = false;
+    expect_infer("infer: manual U64 beats inconsistent facts", inconsistent,
+                 no_use, ReturnKind::U64, ReturnKind::U64,
+                 ReturnSource::Manual);
+
+    // Branch 2: no normal ret, or inconsistent ret sites, fails closed even
+    // when other evidence flags are present.
+    ReturnFacts no_normal;
+    no_normal.eax_must_defined_all_rets = true;
+    no_normal.edx_must_defined_all_rets = true;
+    no_normal.u64_shape_evidence = true;
+    no_normal.has_normal_ret = false;
+    no_normal.ret_sites_consistent = true;
+    expect_infer("infer: no normal ret fails closed", no_normal, no_use,
+                 ReturnKind::Unknown, ReturnKind::Unknown,
+                 ReturnSource::Unconfirmed);
+    expect_infer("infer: inconsistent ret sites fail closed", inconsistent,
+                 no_use, ReturnKind::Unknown, ReturnKind::Unknown,
+                 ReturnSource::Unconfirmed);
+
+    // Branch 3: Double requires BOTH callee x87 net depth +1 on all rets and
+    // caller ST0 consumption. Single-sided callee x87 must fail closed.
+    ReturnFacts x87;
+    x87.has_normal_ret = true;
+    x87.ret_sites_consistent = true;
+    x87.x87_net_depth_all_rets_plus1 = true;
+    CallerReturnUse st0_use;
+    st0_use.st0_consumed = true;
+    expect_infer("infer: x87 callee + caller ST0 -> Double", x87, st0_use,
+                 ReturnKind::Unknown, ReturnKind::Double,
+                 ReturnSource::Inferred);
+    expect_infer("infer: x87 callee without caller ST0 fails closed", x87,
+                 no_use, ReturnKind::Unknown, ReturnKind::Unknown,
+                 ReturnSource::Unconfirmed);
+    ReturnFacts plain_rets;
+    plain_rets.has_normal_ret = true;
+    plain_rets.ret_sites_consistent = true;
+    const auto calls_back =
+        infer_return_kind(plain_rets, st0_use, ReturnKind::Unknown);
+    check(calls_back.first == ReturnKind::Unknown &&
+              calls_back.second == ReturnSource::Unconfirmed,
+          "infer: caller ST0 alone without callee x87 fails closed");
+
+    // Branch 4: U64 requires both EAX and EDX must-defined on all rets plus
+    // either u64 shape evidence or caller EDX consumption.
+    ReturnFacts wide;
+    wide.has_normal_ret = true;
+    wide.ret_sites_consistent = true;
+    wide.eax_must_defined_all_rets = true;
+    wide.edx_must_defined_all_rets = true;
+    wide.u64_shape_evidence = true;
+    expect_infer("infer: both defined + u64 shape -> U64", wide, no_use,
+                 ReturnKind::Unknown, ReturnKind::U64, ReturnSource::Inferred);
+    CallerReturnUse edx_use;
+    edx_use.edx_consumed = true;
+    ReturnFacts pair_only;
+    pair_only.has_normal_ret = true;
+    pair_only.ret_sites_consistent = true;
+    pair_only.eax_must_defined_all_rets = true;
+    pair_only.edx_must_defined_all_rets = true;
+    expect_infer("infer: both defined + caller EDX -> U64", pair_only, edx_use,
+                 ReturnKind::Unknown, ReturnKind::U64, ReturnSource::Inferred);
+    expect_infer("infer: both defined without u64 evidence -> U32", pair_only,
+                 no_use, ReturnKind::Unknown, ReturnKind::U32,
+                 ReturnSource::Inferred);
+    ReturnFacts edx_only;
+    edx_only.has_normal_ret = true;
+    edx_only.ret_sites_consistent = true;
+    edx_only.edx_must_defined_all_rets = true;
+    edx_only.u64_shape_evidence = true;
+    expect_infer("infer: EDX defined alone without EAX fails closed", edx_only,
+                 edx_use, ReturnKind::Unknown, ReturnKind::Unknown,
+                 ReturnSource::Unconfirmed);
+
+    // Branch 5: EAX must-defined alone -> U32.
+    ReturnFacts eax_only;
+    eax_only.has_normal_ret = true;
+    eax_only.ret_sites_consistent = true;
+    eax_only.eax_must_defined_all_rets = true;
+    expect_infer("infer: EAX defined alone -> U32", eax_only, no_use,
+                 ReturnKind::Unknown, ReturnKind::U32, ReturnSource::Inferred);
+
+    // Branch 6: no matching evidence fails closed; Void is never inferred.
+    expect_infer("infer: consistent rets without return evidence fail closed",
+                 plain_rets, no_use, ReturnKind::Unknown,
+                 ReturnKind::Unknown, ReturnSource::Unconfirmed);
+    expect_infer("infer: default facts/caller fail closed", ReturnFacts{},
+                 CallerReturnUse{}, ReturnKind::Unknown, ReturnKind::Unknown,
+                 ReturnSource::Unconfirmed);
+    for (const ReturnFacts& facts : {none, inconsistent, x87, wide, eax_only}) {
+        const auto got =
+            infer_return_kind(facts, st0_use, ReturnKind::Unknown);
+        check(got.first != ReturnKind::Void, "infer: Void is never inferred");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -730,10 +1053,12 @@ int main() {
     guard_frameless_tail_and_esp();
     guard_multi_range_owner();
     guard_other_unsupported_shapes();
+    guard_return_kind_abi();
     if (g_failures != 0) {
-        std::printf("%d guard check(s) failed\n", g_failures);
+        std::printf("%d of %d guard check(s) failed\n", g_failures, g_checks);
         return 1;
     }
-    std::printf("age-engine-body-abi guard: all checks passed\n");
+    std::printf("age-engine-body-abi guard: all checks passed (%d checks)\n",
+                g_checks);
     return 0;
 }
