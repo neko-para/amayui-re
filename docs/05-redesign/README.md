@@ -7,6 +7,7 @@
 | 当前技术方案修订（2026-12-21 三审；真 C++ 语义输出、双架构、方向性大规模自动 + 少量局部手动、识别而非模拟、intrinsic/soft、无 guest 寄存器/EFLAGS/FENV、typed calls/手动 vtable、ABI/arena-stack） | `2026-12-21-lift-technical-plan-revision.md` |
 | 当前 age-engine 代码范围审计（2026-12-21 三审） | `2026-12-21-lift-plan-audit.md` |
 | 2026-12-21 证据报告归档（ABI 原型 / 清理 / 调研 / 语料形态 / 方案评审 + addendum；快照） | `2026-12-21-lift-evidence/README.md` |
+| 2026-12-21 body-codegen 设计/裁决/普查/实现与复审归档（S1a–S2c-r2；快照） | `2026-12-21-lift-body-codegen/README.md` |
 | 2026-12-17 技术方案原始汇总（存档；与 12-21 修订冲突处以修订为准） | `2026-12-17-lift-technical-plan.md` |
 | 方案审计（review / 目标二进制形态核实 / 原型验证 / 用户裁决） | `2026-12-17-lift-plan-audit.md` |
 | 审计后核实、成本评估与用户决策归档（2026-12-17） | `2026-12-17-lift-verification/README.md` |
@@ -33,4 +34,4 @@
 - `02-engine`：引擎语义（spec / 知识层）。
 - `03-emulator`：现有模拟器实现域与其知识。
 - `04-agent`：agent 基建。
-- `05-redesign`：**拟替换现有 lift 实现方案的重新设计**；目前只有方案口径，没有实现。
+- `05-redesign`：**拟替换现有 lift 实现方案的重新设计**；方案口径与实现证据归档分开存放。当前实现在 `apps/age-engine`（body emitter/ABI 前端），状态见 `CTX.md` 与 `apps/age-engine/IMPLEMENTATION_STATUS.md`。

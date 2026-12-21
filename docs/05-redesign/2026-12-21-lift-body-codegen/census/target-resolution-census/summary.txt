@@ -1,0 +1,64 @@
+sites 4325 funcs 1379
+
+# class x form
+A 2 funcs 2 auto 2 manual 0 forms {'call(m_abs32)': 2}
+B 1789 funcs 673 auto 223 manual 1566 forms {'call(r32)': 420, 'call(m_abs32)': 1369}
+C 0 funcs 0 auto 0 manual 0 forms {}
+D 0 funcs 0 auto 0 manual 0 forms {}
+E 2427 funcs 886 auto 2177 manual 250 forms {'call(r32)': 2194, 'call(m_mem32)': 233}
+F 107 funcs 68 auto 31 manual 76 forms {'call(r32)': 81, 'call(m_abs32)': 5, 'call(m_ebp32)': 21}
+
+# class x status
+Counter({('auto_inferred', 'E'): 2177, ('manual_ambiguous', 'B'): 1566, ('manual_ambiguous', 'E'): 250, ('auto_inferred', 'B'): 223, ('manual_ambiguous', 'F'): 69, ('auto_inferred', 'F'): 31, ('manual_unsupported', 'F'): 7, ('auto_inferred', 'A'): 2})
+
+# r32 direct writers
+Counter({'mov_mem_base': 2170, 'inherited-block': 409, 'mov_mem_abs': 115, 'mov_mem_indexed': 1})
+base roots for mov_mem_base Counter({'entry-param': 1148, 'frame': 388, 'global-slot': 291, 'arith': 166, 'unknown': 125, 'indexed-table': 11, 'arith/const': 10, '': 9, 'const/entry-param': 4, 'arith/global-slot/global-slot': 2, 'arith/entry-param': 2, 'const/frame': 2, 'entry-param/entry-param/unknown': 2, 'entry-param/unknown': 2, 'deep/unknown': 2, 'frame/unknown': 2, 'arith/frame/frame': 1, 'arith/entry-param/entry-param/entry-param': 1, 'global-slot/unknown': 1, 'frame/global-slot': 1})
+base regs Counter({'ecx': 852, 'edx': 711, 'eax': 543, '': 409, '(abs)': 115, 'ebx': 31, 'edi': 19, 'esi': 15})
+disp zero/nonzero Counter({'nz': 1914, '0': 256})
+r32 root Counter({'object/vtable': 2185, 'iat': 420, 'unknown:call-clobber': 53, 'unknown:unreachable': 21, 'multi-includes-object': 9, 'unknown:?': 3, 'arithmetic': 2, 'global-slot-value-not-code': 1, 'inherited-entry': 1})
+
+# refs
+in_lst Counter({'True': 3555, 'False': 770}) missing by kind Counter({'collapsed': 769, 'proc': 1})
+
+# A
+0x004EE174 call(m_abs32) __cinit -> 0x4e7f38 __fpmath targetABI 0 0 1 src auto site 0 0 1 verdict confirmed cons 一致
+0x004F139A call(m_abs32) SEH_505240 -> 0x4efe59 ___DestructExceptionObject targetABI 0 0 2 src manual site 0 1 2 verdict overturned cons 不一致
+
+# B
+B sites 1789 funcs 673 imports 171 dlls Counter({'KERNEL32.dll': 1279, 'GDI32.dll': 218, 'USER32.dll': 164, 'WINMM.dll': 76, 'ole32.dll': 34, 'OLEAUT32.dll': 11, 'ADVAPI32.dll': 4, 'imagehlp.dll': 3})
+top imports [('LeaveCriticalSection', 181), ('EnterCriticalSection', 114), ('GetLastError', 100), ('CloseHandle', 69), ('wsprintfA', 67), ('SelectObject', 60), ('DeleteObject', 59), ('SetEvent', 56), ('GetProcAddress', 54), ('InterlockedDecrement', 50), ('ReadFile', 49), ('GlobalFree', 41)]
+with proto 1788 no proto 1
+b_stack Counter({'ok': 1536, 'mismatch': 185, 'unknown-varargs': 67, '': 1})
+b_reg Counter({'ok': 1315, 'extra': 473, '': 1})
+B existing reg extra 645 ok 1144
+B strict-scan reg extra 474 ok 1315
+B difference 189
+B auto verdict Counter({'overturned': 125, 'confirmed': 97, 'no-target-abi': 1})
+B manual stack ok & reliable broad 1195
+B manual stack ok & reliable broad + varargs 1246
+B all stack ok & reliable broad 1403
+
+# conflict slots
+conflict slots 77 sites 1251 classes Counter({'B': 1247, 'F': 4})
+conflict B stack ok reliable broad 954
+conflict pure approx 892
+
+# E
+E 2427 funcs 886 forms Counter({'call(r32)': 2194, 'call(m_mem32)': 233})
+E base roots [('entry-param', 1278), ('frame', 430), ('global-slot', 295), ('arith', 195), ('unknown', 174), ('indexed-table', 11), ('arith/const', 10), ('const/entry-param', 5), ('arith/const/global-slot', 5), ('arith/frame/frame', 3), ('const/frame', 3), ('arith/global-slot/global-slot', 2), ('arith/entry-param', 2), ('entry-param/entry-param/unknown', 2), ('entry-param/unknown', 2)]
+E root slots nonzero 83 root0 212
+E deep Counter({'F': 2418, '': 9})
+
+# F
+F 107 funcs 68 forms Counter({'call(r32)': 81, 'call(m_ebp32)': 21, 'call(m_abs32)': 5})
+F roots Counter({'unknown:call-clobber': 55, 'unknown:unreachable': 22, 'frame-slot-unknown': 16, 'global-slot-value-not-code': 6, 'unknown:?': 5, 'arithmetic': 2, 'inherited-entry': 1})
+
+# R-A+ auto
+auto 2433 verdict Counter({'no-target-abi': 2209, 'overturned': 126, 'confirmed': 98})
+auto by class/verdict Counter({('E', 'no-target-abi'): 2177, ('B', 'overturned'): 125, ('B', 'confirmed'): 97, ('F', 'no-target-abi'): 31, ('B', 'no-target-abi'): 1, ('A', 'confirmed'): 1, ('A', 'overturned'): 1})
+
+# slots
+sites with slot 1797 distinct 176 sections Counter({'.data': 1791, '<noname>': 6}) writable Counter({'1': 1797})
+slots with multiple targets 0
+manual total 1892

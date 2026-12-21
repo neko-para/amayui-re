@@ -4,9 +4,11 @@ AGE 原机器码的 **x86→真 C++ 语义** lift 实验线。当前方向是**�
 
 **对象/数据不重建类型**：guest memory 作为 opaque byte arena，对象指针/句柄以地址/宽度/偏移访问；不重建结构体、类、vtable 布局或高层 CFG/源结构。函数体允许**逐指令降低为 C++ 操作**（C++ 值/内存/分支/调用），不要求恢复到高层语义；但生成物仍不得出现 guest 寄存器/EFLAGS/FENV/x87/SSE 状态。需要保留的“类型”只在调用边界：函数 ABI 签名、调用点/函数指针/vtable 槽的 C++ 签名。
 
-当前源码树是**前端 + ABI-only 原型**，不是完整 C++ 生成器：解码/函数发现/CFG/分析/ABI 推断与 ABI 报告在树内，真正的 C++ 函数体 emitter、runtime、EH/SEH、shim、CRT、内存/线程运行期均不在树内。现有两个骨架 driver：
+当前源码树是**前端 + body C++ emitter**（另有 ABI-only 原型与两个骨架 driver），不是完整运行期：解码/函数发现/CFG/分析/ABI 推断与 ABI 报告、逐指令 body emitter（直接寄存器名、读取 flag 时提取前一条生产者、x87/FS helper、typed 直接调用、目标优先的间接调用）在树内；runtime、EH/SEH、shim、CRT、内存/线程运行期不在树内。现有 driver：
+- `age_engine_body_emit_gen`：body emitter 全量 driver（输入 PE + 组表 + 可选 manual override + group-range sidecar + 可选 indirect override + 可选 import 契约）；输出 22 件（16 个 part + `functions.hpp` + `support.hpp` + `manifest.tsv` + `manual.tsv` + `incompatible.tsv` + `indirect_calls.tsv`）；
 - `age_engine_function_skeleton_gen`：旧 strict ABI 路径的签名+空体占位，analysis/ABI 失败的函数进 manifest/unsupported；
-- `age_engine_body_skeleton_gen`：简化 body ABI 路径，支持函数组清单与 ABI manual override，生成签名+空体占位（不是函数体 emitter）。设计真源与当前边界：
+- `age_engine_body_skeleton_gen`：简化 body ABI 路径，支持函数组清单与 ABI manual override，生成签名+空体占位（不是函数体 emitter）。
+设计真源与当前边界：
 
 - [`docs/05-redesign/2026-12-21-lift-technical-plan-revision.md`](../../docs/05-redesign/2026-12-21-lift-technical-plan-revision.md) — 当前目标/架构/边界
 - [`docs/05-redesign/2026-12-21-lift-plan-audit.md`](../../docs/05-redesign/2026-12-21-lift-plan-audit.md) — 当前审计
@@ -26,14 +28,17 @@ AGE 原机器码的 **x86→真 C++ 语义** lift 实验线。当前方向是**�
 
 - `age_engine_contracts` — `include/age/contracts/` 手写共享契约。
 - `age_engine_core` — 版本号、只读 PE 读取、SHA-256、最小入口。
-- `age_engine_analysis` — 解码/IR、CFG/统一分析、函数发现、函数 extent、`AbiFacts`、ABI model/inference/FunctionTable；不包含 C++ 函数体 emitter。
+- `age_engine_analysis` — 解码/IR、CFG/统一分析、函数发现、函数 extent、`AbiFacts`、ABI model/inference/FunctionTable；C++ 函数体 emitter 是独立的 `age_engine_emit`。
 - `age-engine` — CLI 入口（当前只有 `--version`/`--help`）。
 - `age_engine_abi_prototype` — ABI-only 原型（见下）。
 - `age_engine_abi_liveness_guard` — ABI policy/liveness 合成守卫（纯合成字节，无资产；CTest `age-engine-abi-liveness`）。
 - `age_engine_function_skeleton_gen` — 旧 strict ABI 函数骨架 driver（输入 PE + 函数清单 TSV；输出 `skeleton.cpp`/`manifest.tsv`/`unsupported.txt`；不是 CTest，也不改变 `age-engine` CLI）。
 - `age_engine_body_skeleton_gen` — 简化 body ABI 骨架 driver（输入 PE + 函数组 TSV + 可选 manual override；输出同三件套；不是 CTest，也不改变 `age-engine` CLI）。
 - `age_engine_body_abi_guard` — body ABI 合成守卫（CTest `age-engine-body-abi`）。
-- `age_engine_group_corpus_guard` — 5,550 组冻结数据守卫（资产门控；需要 `.tmp/age-abi-all` 的 group/range sidecar）。
+- `age_engine_emit` — body C++ emitter 库（`src/codegen/emit/`，公开 API 在 `emit.h`）。
+- `age_engine_body_emit_gen` — body emitter 全量 driver（不是 CTest，不改变 `age-engine` CLI）。
+- `age_engine_body_emit_guard` — body emitter 合成守卫（纯合成字节，无资产；CTest `age-engine-body-emit`）。
+- `age_engine_group_corpus_guard` — 5,550 组冻结数据守卫（使用 `abi/` 的 group/range sidecar；CTest `age-engine-group-corpus`）。
 - `age_engine_contracts_probe` — 契约头编译检查。
 
 ## 构建 / 运行
@@ -69,29 +74,45 @@ out\bin\age_engine_body_skeleton_gen.exe ^
   <groups.tsv> <out-dir> [<manual-overrides.tsv>]
 ```
 
-输入 group/range sidecar 与 manual override 目前由语料分析产物提供（本机 `.tmp/`）；生成物不入库。`age_engine_function_skeleton_gen` 保留旧 strict 路径。
+组表、group-range sidecar 与 manual override 现在在 `apps/age-engine/abi/`（冻结输入）；生成物不入库。`age_engine_function_skeleton_gen` 保留旧 strict 路径。
+
+全量 body emitter（22 件写入 `apps/age-engine/generated/`；可覆盖 `import-contracts`、`indirect-overrides` 与 outdir）：
+
+```bash
+bash apps/age-engine/scripts/regenerate.sh
+# 等价命令行：out/bin/age_engine_body_emit_gen <PE> apps/age-engine/abi/groups.tsv \
+#   apps/age-engine/generated apps/age-engine/abi/manual-overrides.tsv \
+#   apps/age-engine/abi/group-ranges.tsv - apps/age-engine/abi/import-contracts.tsv
+```
+
+S2c 兼容对照（`contracts='-'`，必须写独立 outdir，不能覆盖入库快照）：`bash apps/age-engine/scripts/regenerate.sh - - /tmp/s2c-compat`。
 
 ## 源码布局
 
 - `src/abi/` — canonical ABI model、generic ABI inference、最小 `FunctionTable`、body ABI/骨架提取与 manual override。
 - `src/analysis/` — 函数目标发现。
-- `src/codegen/` — Zydis 解码、规范化 IR/指令事实、CFG、统一 analyzer、`AbiFacts` 投影、函数 extent；**没有** C++ 函数体生成/输出/writer。
+- `src/codegen/` — Zydis 解码、规范化 IR/指令事实、CFG、统一 analyzer、`AbiFacts` 投影、函数 extent；`emit/` 是 body C++ emitter（逐指令 lowering、flags 读取、x87/FS helper、typed calls、目标优先间接调用、manifest/manual 记录）。
 - `src/loader/` — 只读 PE parser 与 SHA-256。
 - `src/entry/` — 最小 CLI。
 - `include/age/contracts/` — 手写共享契约。
-- `tests/` — ABI-only 原型、ABI policy/liveness 与 body ABI 合成守卫、函数骨架 driver、冻结组守卫与契约编译检查。
+- `tests/` — ABI-only 原型、ABI policy/liveness 与 body ABI 合成守卫、函数骨架 driver、body emitter driver/合成守卫、冻结组守卫与契约编译检查。
 
 Action IR/P1–P7、guest 寄存器/flags 输出模型、静态 vtable/call-plan、EH/threads/memory/shim/CRT 等旧内容已从本 app 删除；不要再以“保留旧 pipeline”的方式补回来。接口/分析复用仍按当前方案逐项评估。
 
 ## 生成物规则
 
-- 生成物（构建产物、ABI 报告、函数骨架等本地产物）放 `out/` 或本机 `.tmp/`，不入库；当前函数骨架只有空体占位，没有函数体逻辑。
-- 入库的是源码、构建元数据、测试/验证定义与必要的只读契约；生成的 C++/表/pin 头等后续按当前方案另行设计。
+- **冻结输入**：`abi/`（groups / group-ranges / manual-overrides / import-contracts）入库；`scripts/build_import_contracts.py` 从 PE + `.lst` 生成/校验 import 契约。
+- **body emitter 快照**：`generated/` 的 22 件入库，由 `scripts/regenerate.sh` 生成；改 emitter 后重新生成并一起提交。生成内容是逐指令 C++，不含运行期；`support.hpp` 的 helper/shim 仍是空 stub。
+- 其他生成物（构建产物、ABI 报告、各阶段旧输出/临时报告、本机 `.tmp` 分析缓存）不入库；ABI 骨架与 body-codegen 的设计/复审/报告归档在 `docs/05-redesign/2026-12-21-lift-body-codegen/`。
 
 ## 怎么查
 
 - 当前测试：`ctest --test-dir apps/age-engine/out -N`
+- body emitter 合成守卫：`ctest --test-dir apps/age-engine/out -R '^age-engine-body-emit$' --output-on-failure`
 - 具名 ABI 原型/合成守卫测试（资产存在时）：`ctest --test-dir apps/age-engine/out -R '^(age-engine-abi-prototype|age-engine-abi-liveness|age-engine-body-abi)$' --output-on-failure`
-- 冻结组守卫（需 `.tmp/age-abi-all` 的 sidecar）：`ctest --test-dir apps/age-engine/out -R '^age-engine-group-corpus$' --output-on-failure`
+- 冻结组守卫（`abi/` 数据）：`ctest --test-dir apps/age-engine/out -R '^age-engine-group-corpus$' --output-on-failure`
+- import 契约校验：`python3 apps/age-engine/scripts/build_import_contracts.py --check`（需 `.lst` 解压视图）
+- 重生成：`bash apps/age-engine/scripts/regenerate.sh`
 - 变更历史：`git log --oneline -- apps/age-engine`
 - 当前实现阶段/未完成边界：[`IMPLEMENTATION_STATUS.md`](IMPLEMENTATION_STATUS.md)
+- 本轮设计/裁决/复审归档：[`docs/05-redesign/2026-12-21-lift-body-codegen/`](../../docs/05-redesign/2026-12-21-lift-body-codegen/README.md)
