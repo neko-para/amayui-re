@@ -1688,14 +1688,21 @@ void guard_support_header() {
                       "    (void)value;\n"
                       "}") != std::string::npos,
           "support: gs_write32 empty stub shape");
-    check(header.find("template <class Fn, class... Args>\n"
-                      "std::uint32_t call_indirect(std::uint32_t target, "
-                      "Args... args) {\n"
-                      "    (void)target;\n"
-                      "    ((void)args, ...);\n"
-                      "    return {};\n"
-                      "}") != std::string::npos,
-          "support: call_indirect empty variadic template stub shape");
+    check(header.find("#include <type_traits>") != std::string::npos,
+          "support: type_traits included for call_indirect");
+    check(header.find("#include <bit>") != std::string::npos,
+          "support: bit included for bit_cast");
+    check(header.find(
+              "template <class Fn, class... Args>\n"
+              "std::invoke_result_t<Fn, Args...> call_indirect("
+              "std::uint32_t target, Args... args) {\n"
+              "    (void)target;\n"
+              "    ((void)args, ...);\n"
+              "    if constexpr (std::is_void_v<std::invoke_result_t<Fn, "
+              "Args...>>) return;\n"
+              "    else return {};\n"
+              "}") != std::string::npos,
+          "support: generic call_indirect template shape");
     remember("support", header);
 }
 
@@ -6218,6 +6225,234 @@ void guard_determinism() {
     check(first.notes == second.notes, "determinism: notes identical");
 }
 
+// 49) Return-kind emission (stage 2): signatures, returns, direct/indirect
+// calls and tail-call compatibility.
+void guard_return_kind_emission() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const auto has = [](const EmitResult& result, const std::string& text) {
+        return result.definition.find(text) != std::string::npos;
+    };
+    const auto append32 = [](std::vector<u8>& code, u32 value) {
+        for (int shift = 0; shift < 32; shift += 8) {
+            code.push_back(static_cast<u8>((value >> shift) & 0xFFu));
+        }
+    };
+
+    {
+        const auto signature_for = [](ReturnKind kind) {
+            BodyAbiResolution abi = make_abi();
+            abi.return_kind = kind;
+            return render_signature(kEntry, &abi);
+        };
+        check(signature_for(ReturnKind::U64) ==
+                  "std::uint64_t guest_fn_00401000()",
+              "return kind: u64 signature");
+        check(signature_for(ReturnKind::Double) ==
+                  "double guest_fn_00401000()",
+              "return kind: double signature");
+        check(signature_for(ReturnKind::Void) ==
+                  "void guest_fn_00401000()",
+              "return kind: void signature");
+        check(signature_for(ReturnKind::U32) ==
+                  "std::uint32_t guest_fn_00401000()",
+              "return kind: u32 signature");
+        check(signature_for(ReturnKind::Unknown) ==
+                  "std::uint32_t guest_fn_00401000()",
+              "return kind: unknown signature falls back to u32");
+        BodyAbiResolution u64 = make_abi();
+        u64.return_kind = ReturnKind::U64;
+        check(render_prototype(kEntry, &u64) ==
+                  "std::uint64_t guest_fn_00401000();",
+              "return kind: u64 prototype");
+    }
+
+    {
+        BodyAbiResolution abi = make_abi();
+        abi.return_kind = ReturnKind::U64;
+        const EmitResult result = emit_bytes(
+            bytes_of({0xB8, 0x01, 0x00, 0x00, 0x00, 0xBA, 0x02, 0x00, 0x00,
+                      0x00, 0xC3}),
+            frameless, abi);
+        require_no_manual(result, "return kind u64 ret");
+        check(has(result, "std::uint64_t guest_fn_00401000()"),
+              "return kind u64: definition signature");
+        check(has(result,
+                  "return (static_cast<std::uint64_t>(edx) << 32) | "
+                  "static_cast<std::uint32_t>(eax);"),
+              "return kind u64: ret joins edx:eax");
+        check(!has(result, "\n    return eax;"),
+              "return kind u64: no bare eax return");
+        remember("return kind u64 ret", result.definition);
+    }
+
+    {
+        BodyAbiResolution abi = make_abi();
+        abi.return_kind = ReturnKind::Void;
+        const EmitResult result =
+            emit_bytes(bytes_of({0xC3}), frameless, abi);
+        require_no_manual(result, "return kind void ret");
+        check(has(result, "void guest_fn_00401000()"),
+              "return kind void: definition signature");
+        check(has(result, "\n    return;\n"),
+              "return kind void: ret emits return;");
+        check(!has(result, "return eax"),
+              "return kind void: no return eax");
+        remember("return kind void ret", result.definition);
+    }
+
+    {
+        BodyAbiResolution abi = make_abi();
+        abi.return_kind = ReturnKind::Double;
+        const EmitResult result =
+            emit_bytes(bytes_of({0xC3}), frameless, abi);
+        require_no_manual(result, "return kind double ret");
+        check(has(result, "double guest_fn_00401000()"),
+              "return kind double: definition signature");
+        check(has(result,
+                  "return std::bit_cast<double>("
+                  "rt::x87_store_m64_pop_bits());"),
+              "return kind double: ret returns the popped x87 bits");
+        remember("return kind double ret", result.definition);
+    }
+
+    const BodyAbiResolution caller_unknown = make_abi();
+    const auto emit_direct_to = [&](ReturnKind kind) {
+        BodyAbiResolution callee = make_abi();
+        callee.return_kind = kind;
+        GuardTargets targets;
+        targets.abis.push_back(EmitAbiEntry{0x00401100u, &callee, false});
+        EmitIndex index = targets.index();
+        const std::vector<u8> code = {0x90, 0x90, 0x90, 0x90, 0x90, 0xE8,
+                                      0xF6, 0x00, 0x00, 0x00, 0xC3};
+        return emit_bytes(code, frameless, caller_unknown, &index);
+    };
+    {
+        const EmitResult result = emit_direct_to(ReturnKind::U64);
+        require_no_manual(result, "return kind u64 direct call");
+        check(has(result, "const std::uint64_t t0 = guest_fn_00401100();"),
+              "return kind u64 direct: temp receives u64");
+        check(has(result, "eax = static_cast<std::uint32_t>(t0);"),
+              "return kind u64 direct: low half to eax");
+        check(has(result, "edx = static_cast<std::uint32_t>(t0 >> 32);"),
+              "return kind u64 direct: high half to edx");
+        check(!has(result, "eax = guest_fn_00401100"),
+              "return kind u64 direct: no plain u32 assignment");
+        remember("return kind u64 direct", result.definition);
+    }
+    {
+        const EmitResult result = emit_direct_to(ReturnKind::Void);
+        require_no_manual(result, "return kind void direct call");
+        check(has(result, "guest_fn_00401100();"),
+              "return kind void direct: call statement only");
+        check(!has(result, "= guest_fn_00401100"),
+              "return kind void direct: no assignment");
+        remember("return kind void direct", result.definition);
+    }
+    {
+        const EmitResult result = emit_direct_to(ReturnKind::Double);
+        require_no_manual(result, "return kind double direct call");
+        check(has(result, "const double t0 = guest_fn_00401100();"),
+              "return kind double direct: double receives the call");
+        check(has(result, "(void)t0;"),
+              "return kind double direct: unused result is discarded");
+        check(!has(result, "eax = guest_fn_00401100"),
+              "return kind double direct: no eax assignment");
+        remember("return kind double direct", result.definition);
+    }
+
+    const auto emit_indirect_to = [&](ReturnKind kind, u32 slot,
+                                      guest_ea target_ea) {
+        BodyAbiResolution callee = make_abi();
+        callee.return_kind = kind;
+        GuardTargets targets;
+        targets.abs_slots.push_back(EmitAbsSlot{slot, target_ea});
+        targets.abis.push_back(EmitAbiEntry{target_ea, &callee, false});
+        EmitTargetIndex target_index = targets.target();
+        EmitIndex index = targets.index();
+        std::vector<u8> code = {0xFF, 0x15, 0, 0, 0, 0, 0xC3};
+        code[2] = static_cast<u8>(slot & 0xFFu);
+        code[3] = static_cast<u8>((slot >> 8) & 0xFFu);
+        code[4] = static_cast<u8>((slot >> 16) & 0xFFu);
+        code[5] = static_cast<u8>((slot >> 24) & 0xFFu);
+        return emit_bytes(code, frameless, caller_unknown, &index, false, true,
+                          {}, {}, &target_index);
+    };
+    {
+        const EmitResult result =
+            emit_indirect_to(ReturnKind::Double, 0x00600020u, 0x00402020u);
+        require_no_manual(result, "return kind double indirect call");
+        check(has(result,
+                  "const double t0 = rt::call_indirect<double()>("
+                  "rt::rd32(0x00600020u));"),
+              "return kind double indirect: double Fn type");
+        check(has(result, "(void)t0;"),
+              "return kind double indirect: unused result is discarded");
+        check(!has(result, "eax = rt::call_indirect<double"),
+              "return kind double indirect: no eax assignment");
+        remember("return kind double indirect", result.definition);
+    }
+    {
+        const EmitResult result =
+            emit_indirect_to(ReturnKind::Void, 0x00600030u, 0x00402030u);
+        require_no_manual(result, "return kind void indirect call");
+        check(has(result,
+                  "rt::call_indirect<void()>(rt::rd32(0x00600030u));"),
+              "return kind void indirect: void Fn type");
+        check(!has(result, "eax = rt::call_indirect"),
+              "return kind void indirect: no assignment");
+        remember("return kind void indirect", result.definition);
+    }
+    {
+        const EmitResult result =
+            emit_indirect_to(ReturnKind::U64, 0x00600010u, 0x00402010u);
+        require_no_manual(result, "return kind u64 indirect call");
+        check(has(result,
+                  "const std::uint64_t t0 = "
+                  "rt::call_indirect<std::uint64_t()>("
+                  "rt::rd32(0x00600010u));"),
+              "return kind u64 indirect: u64 Fn type");
+        check(has(result, "eax = static_cast<std::uint32_t>(t0);"),
+              "return kind u64 indirect: low half to eax");
+        check(has(result, "edx = static_cast<std::uint32_t>(t0 >> 32);"),
+              "return kind u64 indirect: high half to edx");
+        remember("return kind u64 indirect", result.definition);
+    }
+
+    {
+        BodyAbiResolution caller = make_abi();
+        caller.return_kind = ReturnKind::U32;
+        BodyAbiResolution callee = make_abi();
+        callee.return_kind = ReturnKind::U64;
+        GuardTargets targets;
+        targets.abis.push_back(EmitAbiEntry{0x00401100u, &callee, false});
+        EmitIndex index = targets.index();
+        std::vector<u8> code;
+        code.push_back(0xE9);
+        append32(code, 0x00401100u - (kEntry + 5u));
+        const EmitResult result = emit_bytes(code, frameless, caller, &index);
+        check(has_spot_at(result, kEntry, Reason::CalleeAbiUnsupported),
+              "return kind tail mismatch: manual spot");
+        check(result.incompatible.size() == 1 && result.incompatible[0].tail &&
+                  result.incompatible[0].reason ==
+                      Reason::CalleeAbiUnsupported &&
+                  result.incompatible[0].detail.find("return kind mismatch") !=
+                      std::string::npos,
+              "return kind tail mismatch: incompatible row");
+        check(!has(result, "return guest_fn_00401100"),
+              "return kind tail mismatch: no typed tail return");
+        remember("return kind tail mismatch", result.definition);
+
+        BodyAbiResolution caller64 = make_abi();
+        caller64.return_kind = ReturnKind::U64;
+        const EmitResult live =
+            emit_bytes(code, frameless, caller64, &index);
+        require_no_manual(live, "return kind u64 tail match");
+        check(has(live, "return guest_fn_00401100();"),
+              "return kind u64 tail match: typed tail return");
+        remember("return kind u64 tail match", live.definition);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -6267,6 +6502,7 @@ int main() {
     guard_iat_jump_lowering();
     guard_eh_epilogue_pop_ecx();
     guard_determinism();
+    guard_return_kind_emission();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

@@ -100,6 +100,11 @@ std::string hex_ea(guest_ea value) {
     return buffer;
 }
 
+// Unknown and U32 share the std::uint32_t emission form.
+abi::ReturnKind effective_return_kind(abi::ReturnKind kind) {
+    return kind == abi::ReturnKind::Unknown ? abi::ReturnKind::U32 : kind;
+}
+
 std::string hex8(u32 value) {
     char buffer[16];
     std::snprintf(buffer, sizeof(buffer), "%08X",
@@ -736,6 +741,9 @@ struct IndirectPlan {
     bool esi = false;
     bool edi = false;
     u8 stack_args = 0;
+    // Effective return kind of the resolved/overridden target (Unknown for
+    // call-site inference without a known target ABI).
+    abi::ReturnKind return_kind = abi::ReturnKind::Unknown;
     IndirectStatus status = IndirectStatus::ManualUnsupported;
     Reason reason = Reason::IndirectSignatureAmbiguous;
     std::string detail;
@@ -1101,6 +1109,12 @@ private:
     std::vector<u32> callee_stack_offsets(
         const abi::BodyAbiResolution& abi) const;
     u32 callee_stack_slots(const abi::BodyAbiResolution& abi) const;
+    abi::ReturnKind caller_return_kind() const;
+    void emit_return_value(std::string& code, bool placeholder = false) const;
+    abi::ReturnKind group_abi_return_kind(guest_ea target_ea) const;
+    abi::ReturnKind resolved_target_return_kind(
+        const TargetResolutionInfo& info) const;
+    abi::ReturnKind call_return_kind(std::size_t index) const;
 
     // ---- calls / pending ----
     void compute_push_usage();
@@ -1273,6 +1287,88 @@ std::string Lowerer::header_comment(EmitStatus status) const {
     return text;
 }
 
+abi::ReturnKind Lowerer::caller_return_kind() const {
+    if (!have_abi_ || abi_ == nullptr) return abi::ReturnKind::Unknown;
+    return abi_->return_kind;
+}
+
+void Lowerer::emit_return_value(std::string& code, bool placeholder) const {
+    const abi::ReturnKind kind = effective_return_kind(caller_return_kind());
+    code += kIndent;
+    if (placeholder) {
+        if (kind == abi::ReturnKind::Void) {
+            code += "return;\n";
+        } else if (kind == abi::ReturnKind::Double) {
+            code += "return 0.0;\n";
+        } else {
+            code += "return 0x00000000u;\n";
+        }
+        return;
+    }
+    switch (kind) {
+        case abi::ReturnKind::U64:
+            code += "return (static_cast<std::uint64_t>(edx) << 32) | "
+                    "static_cast<std::uint32_t>(eax);\n";
+            break;
+        case abi::ReturnKind::Void:
+            code += "return;\n";
+            break;
+        case abi::ReturnKind::Double:
+            code += "return std::bit_cast<double>("
+                    "rt::x87_store_m64_pop_bits());\n";
+            break;
+        case abi::ReturnKind::U32:
+        case abi::ReturnKind::Unknown:
+        default:
+            code += "return eax;\n";
+            break;
+    }
+}
+
+abi::ReturnKind Lowerer::group_abi_return_kind(guest_ea target_ea) const {
+    if (in_.index == nullptr) return abi::ReturnKind::Unknown;
+    const auto& abis = in_.index->abis;
+    const auto it = std::lower_bound(
+        abis.begin(), abis.end(), target_ea,
+        [](const EmitAbiEntry& entry, guest_ea value) {
+            return entry.ea < value;
+        });
+    if (it == abis.end() || it->ea != target_ea || it->label_only ||
+        it->abi == nullptr) {
+        return abi::ReturnKind::Unknown;
+    }
+    return it->abi->return_kind;
+}
+
+abi::ReturnKind Lowerer::resolved_target_return_kind(
+    const TargetResolutionInfo& info) const {
+    if (info.resolution == TargetResolution::Import) {
+        return abi::ReturnKind::U32;
+    }
+    if (info.resolution == TargetResolution::GroupFunction) {
+        return group_abi_return_kind(info.resolved_ea);
+    }
+    return abi::ReturnKind::Unknown;
+}
+
+abi::ReturnKind Lowerer::call_return_kind(std::size_t index) const {
+    const DecodedInsn& insn = insns_[index];
+    if (insn.op != Op::Call) return abi::ReturnKind::Unknown;
+    if (insn.branch == BranchKind::Direct) {
+        if (!insn.branch_target) return abi::ReturnKind::Unknown;
+        const TargetInfo target = resolve_target(*insn.branch_target);
+        if (target.kind == TargetKind::Import) return abi::ReturnKind::U32;
+        if (target.kind == TargetKind::Typed && target.abi != nullptr) {
+            return target.abi->return_kind;
+        }
+        return abi::ReturnKind::Unknown;
+    }
+    if (index < indirect_plans_.size() && indirect_plans_[index].valid) {
+        return indirect_plans_[index].return_kind;
+    }
+    return abi::ReturnKind::Unknown;
+}
+
 EmitResult Lowerer::make_whole(Reason reason, std::string detail,
                                std::size_t decoded) {
     EmitResult result;
@@ -1292,7 +1388,12 @@ EmitResult Lowerer::make_whole(Reason reason, std::string detail,
     text += "    // " + comment_safe("MANUAL @" + hex_ea(in_.entry_ea) +
                                     " -: " + reason_name(reason)) +
             "\n";
-    text += "    return {};\n";
+    if (have_abi_ && abi_ != nullptr &&
+        abi_->return_kind == abi::ReturnKind::Void) {
+        text += "    return;\n";
+    } else {
+        text += "    return {};\n";
+    }
     text += "}\n\n";
     result.definition = std::move(text);
     return result;
@@ -5320,7 +5421,19 @@ bool Lowerer::target_register_available(std::size_t call_index, u8 reg,
     const auto writer = [&](std::size_t j) {
         const DecodedInsn& insn = insns_[j];
         if (states_[j].structural_noop) return false;
-        if (insn.op == Op::Call) return reg == 0;  // call writes eax only
+        if (insn.op == Op::Call) {
+            switch (effective_return_kind(call_return_kind(j))) {
+                case abi::ReturnKind::U64:
+                    return reg == 0 || reg == 2;
+                case abi::ReturnKind::Void:
+                case abi::ReturnKind::Double:
+                    return false;
+                case abi::ReturnKind::U32:
+                case abi::ReturnKind::Unknown:
+                default:
+                    return reg == 0;
+            }
+        }
         if ((insn.gpr_write_mask & bit) != 0) return true;
         if (states_[j].structural && states_[j].save_pop &&
             states_[j].save_pop_reg == reg) {
@@ -5546,6 +5659,7 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
     plan->has_target_slot = target_info.has_slot;
     plan->target_slot = target_info.slot_ea;
     plan->target_detail = target_info.detail;
+    plan->return_kind = resolved_target_return_kind(target_info);
     const auto push_width = [&](std::size_t p) -> u8 {
         const DecodedInsn& pi = insns_[p];
         if (pi.operand_count != 0) return pi.operands[0].width_bits;
@@ -6525,9 +6639,29 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                 if (!arg_text.empty()) arg_text += ", ";
                 arg_text += arg;
             }
-            code += kIndent + "eax = guest_fn_" +
-                    hex8(static_cast<u32>(gate.target.target_ea)) + "(" +
-                    arg_text + ");\n";
+            const std::string callee = "guest_fn_" +
+                    hex8(static_cast<u32>(gate.target.target_ea));
+            const abi::ReturnKind kind =
+                effective_return_kind(gate.target.abi->return_kind);
+            if (kind == abi::ReturnKind::U64) {
+                const std::string temp = new_temp();
+                code += kIndent + "const std::uint64_t " + temp + " = " +
+                        callee + "(" + arg_text + ");\n";
+                code += kIndent + "eax = static_cast<std::uint32_t>(" + temp +
+                        ");\n";
+                code += kIndent + "edx = static_cast<std::uint32_t>(" + temp +
+                        " >> 32);\n";
+            } else if (kind == abi::ReturnKind::Void) {
+                code += kIndent + callee + "(" + arg_text + ");\n";
+            } else if (kind == abi::ReturnKind::Double) {
+                const std::string temp = new_temp();
+                code += kIndent + "const double " + temp + " = " + callee +
+                        "(" + arg_text + ");\n";
+                code += kIndent + "(void)" + temp + ";\n";
+            } else {
+                code +=
+                    kIndent + "eax = " + callee + "(" + arg_text + ");\n";
+            }
             pending_.clear();
             return;
         }
@@ -6664,7 +6798,18 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
         param_decls.push_back("std::uint32_t /*arg" + std::to_string(k) + "*/");
         arg_exprs.push_back(value);
     }
-    std::string fn_type = "std::uint32_t(";
+    const abi::ReturnKind kind =
+        effective_return_kind(plan.return_kind);
+    const char* return_type = "std::uint32_t";
+    switch (kind) {
+        case abi::ReturnKind::U64: return_type = "std::uint64_t"; break;
+        case abi::ReturnKind::Double: return_type = "double"; break;
+        case abi::ReturnKind::Void: return_type = "void"; break;
+        case abi::ReturnKind::U32:
+        case abi::ReturnKind::Unknown:
+        default: return_type = "std::uint32_t"; break;
+    }
+    std::string fn_type = std::string(return_type) + "(";
     for (std::size_t i = 0; i < param_decls.size(); ++i) {
         if (i != 0) fn_type += ", ";
         fn_type += param_decls[i];
@@ -6675,7 +6820,22 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
         call += ", " + arg;
     }
     call += ")";
-    code += kIndent + "eax = " + call + ";\n";
+    if (kind == abi::ReturnKind::U64) {
+        const std::string temp = new_temp();
+        code += kIndent + "const std::uint64_t " + temp + " = " + call +
+                ";\n";
+        code += kIndent + "eax = static_cast<std::uint32_t>(" + temp + ");\n";
+        code += kIndent + "edx = static_cast<std::uint32_t>(" + temp +
+                " >> 32);\n";
+    } else if (kind == abi::ReturnKind::Void) {
+        code += kIndent + call + ";\n";
+    } else if (kind == abi::ReturnKind::Double) {
+        const std::string temp = new_temp();
+        code += kIndent + "const double " + temp + " = " + call + ";\n";
+        code += kIndent + "(void)" + temp + ";\n";
+    } else {
+        code += kIndent + "eax = " + call + ";\n";
+    }
     for (std::size_t k = 0; k < plan.stack_args; ++k) pending_.pop_back();
 }
 
@@ -6684,7 +6844,27 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
     const DecodedInsn& insn = insns_[index];
     const CallGate gate =
         evaluate_call_gate(index, target.target_ea, pending_.size());
+    const abi::ReturnKind caller_kind =
+        effective_return_kind(caller_return_kind());
     if (gate.kind == CallGate::Kind::LiveImport) {
+        if (caller_kind != abi::ReturnKind::U32) {
+            const std::string detail =
+                "tail call return kind mismatch: caller=" +
+                std::string(abi::return_kind_name(caller_kind)) +
+                " callee=u32";
+            IncompatibleCall record;
+            record.site_ea = insn.ea;
+            record.target_ea = target.target_ea;
+            record.tail = true;
+            record.mnemonic = insn.mnemonic;
+            record.form = instruction_form(insn);
+            record.reason = Reason::CalleeAbiUnsupported;
+            record.detail = detail;
+            result_.incompatible.push_back(record);
+            handle_manual_call(index, Reason::CalleeAbiUnsupported, detail,
+                               code, true);
+            return;
+        }
         bool ready = true;
         for (const PendingEntry& entry : pending_) {
             if (entry.value.empty()) ready = false;
@@ -6723,6 +6903,27 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
         return;
     }
     if (gate.kind == CallGate::Kind::LiveTyped && gate.target.abi != nullptr) {
+        const abi::ReturnKind callee_kind =
+            effective_return_kind(gate.target.abi->return_kind);
+        if (caller_kind != callee_kind) {
+            const std::string detail =
+                "tail call return kind mismatch: caller=" +
+                std::string(abi::return_kind_name(caller_kind)) +
+                " callee=" +
+                std::string(abi::return_kind_name(callee_kind));
+            IncompatibleCall record;
+            record.site_ea = insn.ea;
+            record.target_ea = target.target_ea;
+            record.tail = true;
+            record.mnemonic = insn.mnemonic;
+            record.form = instruction_form(insn);
+            record.reason = Reason::CalleeAbiUnsupported;
+            record.detail = detail;
+            result_.incompatible.push_back(record);
+            handle_manual_call(index, Reason::CalleeAbiUnsupported, detail,
+                               code, true);
+            return;
+        }
         const std::vector<std::string> args =
             live_typed_arguments(*gate.target.abi);
         bool ready = true;
@@ -6799,7 +7000,7 @@ void Lowerer::handle_manual_call(std::size_t index, Reason reason,
     add_spot(insn.ea, insn.length, insn.mnemonic, reason, full_detail,
              instruction_class(insn), instruction_form(insn), "call_skipped");
     if (tail) {
-        code += kIndent + "return 0x00000000u;\n";
+        emit_return_value(code, true);
     } else {
         code += kIndent + "eax = 0x00000000u; // " +
                 comment_safe("placeholder for MANUAL @" + hex_ea(insn.ea)) +
@@ -6843,7 +7044,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
             handle_manual_instruction(index, states_[index].pre_reason,
                                       states_[index].pre_detail, code);
         }
-        code += kIndent + "return eax;\n";
+        emit_return_value(code);
         return;
     }
     if (insn.op == Op::Jmp) {
@@ -6915,6 +7116,18 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                         fail_detail = "unexpected pending stack args";
                     }
                     if (ready) {
+                        const abi::ReturnKind caller_kind =
+                            effective_return_kind(caller_return_kind());
+                        if (caller_kind != abi::ReturnKind::U32) {
+                            ready = false;
+                            fail_detail =
+                                "tail call return kind mismatch: caller=" +
+                                std::string(
+                                    abi::return_kind_name(caller_kind)) +
+                                " callee=u32";
+                        }
+                    }
+                    if (ready) {
                         std::string fn_type = "std::uint32_t(";
                         for (std::size_t k = 0; k < plan.stack_args; ++k) {
                             if (k != 0) fn_type += ", ";
@@ -6944,7 +7157,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                      instruction_class(insn), instruction_form(insn),
                      "placeholder");
             states_[index].primary_manual = true;
-            code += kIndent + "return eax;\n";
+            emit_return_value(code);
             return;
         }
         const std::size_t target = block_for_start(*insn.branch_target);
@@ -6965,7 +7178,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
         block_for_start(*insn.branch_target) != kNpos;
     const auto emit_fallthrough = [&]() {
         if (fallthrough == kNpos) {
-            code += kIndent + "return eax;\n";
+            emit_return_value(code);
             note_fallthrough_ = true;
             return;
         }
@@ -7753,7 +7966,7 @@ void Lowerer::emit_body(std::string* body) {
                 block_text += kIndent + "goto " +
                               label_for(blocks_[fallthrough].start) + ";\n";
             } else {
-                block_text += kIndent + "return eax;\n";
+                emit_return_value(block_text);
                 note_fallthrough_ = true;
             }
         }
