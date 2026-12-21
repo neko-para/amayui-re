@@ -3,7 +3,7 @@
 > **性质**：2026-12-21 `apps/age-engine` body C++ emitter（S1a–S2c-r2）的设计、父级裁决、目标解析普查、实现与独立复审报告的**归档快照**。不是实现状态真源；当前状态、读数和怎么查以 `CTX.md`、`apps/age-engine/IMPLEMENTATION_STATUS.md` 与 git 为准。
 > **日期**：2026-12-21（Asia/Shanghai）。**迁移前 HEAD**：`75e5b935`（`main`）。
 > **迁移口径**：报告正文未润色、未改写；正文里的 `.tmp/...` 路径、哈希、行号与读数是迁移前现场。迁移时只把文件移到这里，并把两个脚本移到 `apps/age-engine/scripts/` 并更新其默认路径（`build_import_contracts.py`、`regenerate.sh`）；报告本身未改。本目录文件可由 `SHA256SUMS` 校验。
-> **数据/产物落点**：冻结 ABI 输入在 `apps/age-engine/abi/`；import 契约与再生成脚本在 `apps/age-engine/scripts/`；22 件生成快照在 `apps/age-engine/generated/`。
+> **数据/产物落点**：冻结 ABI 输入在 `apps/age-engine/abi/`；import 契约与再生成脚本在 `apps/age-engine/scripts/`；22 件生成物在默认本地输出路径 `apps/age-engine/generated/`（已加入 `.gitignore`、不再入库，按需用 `scripts/regenerate.sh` 生成）。
 > **行尾**：`census/indirect-census/rule.tsv`、`census/indirect-census/sites.tsv`、`census/target-resolution-census/sites.tsv` 原文件是 CRLF；入库时按 `.gitattributes` 规范为 LF，`SHA256SUMS` 以 LF 版本计算（HEAD blob 与工作区一致）。
 
 ## 1. 文件清单
@@ -47,7 +47,7 @@ ABI 骨架阶段（`cf00b3e8`）的裁决与报告（原 `.tmp/age-abi-all/decis
 
 - 各阶段旧输出目录（`s1a-out-*`、`s1b-*`、`s2a-*` 等）与变异备份（`mutation-backup-*`）：历史/临时产物，仍在 `.tmp`。
 - `context.md`、`handoff.md`、`OUTPUT.md`：初始合同/过程交接/旧的 `.tmp` 输出说明；当前交接见 `CTX.md`，重生成见 `apps/age-engine/scripts/regenerate.sh` 与 `apps/age-engine/README.md`。
-- PE/`.lst` 语料已由仓库 corpus 管理；ABI 冻结输入、import 契约与 22 件快照已移入 `apps/age-engine/`。
+- PE/`.lst` 语料已由仓库 corpus 管理；ABI 冻结输入与 import 契约已移入 `apps/age-engine/`；22 件生成物位于默认本地输出路径 `apps/age-engine/generated/`，已加入 `.gitignore`、不再入库，按需用 `apps/age-engine/scripts/regenerate.sh` 生成。
 
 ## 3. 阅读注意
 

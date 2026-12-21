@@ -6,7 +6,7 @@
 
 - **body C++ emitter（S1a–S2c-r2）已实现并收口**：`src/codegen/emit/` 逐指令把解码后的函数体降低为 C++；直接使用寄存器名（`eax/ecx/edx/ebx/esi/edi`），flags 不建变量、在读取点向后扫描取前一条生产者的值并排除 label/非直落边界，栈/序言按现有结构跳过、`[ebp+8+4k]`→`argN`、`[ebp-d]`→`rt::frame_base()+off`；x87 降为 `rt::x87_*` 空 helper，FS/GS 访存降为 `rt::fs_*`/`rt::gs_*`；直接调用走 typed `guest_fn_<EA>` / import `rt::shim_<slot>`（门控 fail-closed）；间接调用走 typed `rt::call_indirect<Fn>`。
 - **目标优先的间接调用（S2c-r2）**：有限格值传播解析动态目标；IAT/import 身份来自 PE import 表，签名来自 `.lst` 的 IAT 槽原型契约（`abi/import-contracts.tsv`）；解析为组内函数且 ABI 可靠时用 5,550 组 ABI；目标 ABI 优先、调用点只做参数一致性检查（目标不取的寄存器多余写忽略）；`Multi`/ABI 不可用/参数不一致落 manual；未解析目标保留原 R-A+ 调用点推断；**不做** points-to/对象/vtable/类型/SSA/跨函数/表索引/运行时目标校验。import 契约先只收 `__stdcall`、无变参、宽≤32、参数≤16；`wsprintfA`(varargs)/`SetFilePointerEx`(wide) 等走 manual/override。
-- **冻结输入/产物**：ABI 输入在 [`abi/`](abi/README.md)（`groups.tsv`/`group-ranges.tsv`/`manual-overrides.tsv`/`import-contracts.tsv`）；脚本在 [`scripts/`](scripts/)（`build_import_contracts.py`、`regenerate.sh`）；22 件生成快照在 [`generated/`](generated/)（由 `scripts/regenerate.sh` 生成）。
+- **冻结输入/产物**：ABI 输入在 [`abi/`](abi/README.md)（`groups.tsv`/`group-ranges.tsv`/`manual-overrides.tsv`/`import-contracts.tsv`）；脚本在 [`scripts/`](scripts/)（`build_import_contracts.py`、`regenerate.sh`）；22 件生成物在默认本地输出路径 [`generated/`](generated/)（由 `scripts/regenerate.sh` 按需生成；该目录已加入 `.gitignore`、不再入库）。
 - **当前快照读数**（2026-12-21，`generated/`）：5,550 组；manifest status `emitted_auto` 1,548 / `emitted_local_manual` 3,667 / `manual_function` 335；`manual.tsv` 46,844 行；`incompatible.tsv` 8,403 行（call 7,034 / tail_jmp 694 / indirect_call 675）；`indirect_calls.tsv` 4,325 行（auto_inferred 3,650 / manual_ambiguous 365 / manual_unsupported 310 / auto_override 0），同槽冲突 77→1，worklist 失败 0；目标类别 Import 1,784 / GroupFunction 2 / Code 0 / Multi 0 / Unresolved 2,285 / NotAttempted 254。
 - **主要剩余 manual**：`call_args_unconsumed` 12,947、`push_surplus` 5,109、`arg_address_taken` 5,007、`call_args_mismatch` 4,282、`pop_without_push` 3,949、`call_arg_missing` 3,923、`callee_abi_unsupported` 3,277、`push_cross_block` 1,470、`frame_slot_unknown` 1,178、`esp_relative` 1,161、`fp_or_vector` 1,092、`shift_variable` 462、`indirect_jump` 443、`op_unsupported` 291、`string_op` 244、`atomic_op` 209、`frame_register_read` 215 等；其中未实现的指令类主要是间接 `jmp`、SSE/MMX（`fp_or_vector` 残量）、variable shift、string/atomic；其余是 pending/地址/ABI followups。
 - **复审状态**：S1a/S1b（含修复/fix2）、S2a/S2a-2、S2b-x87、S2c-FS、S2c-间接调用、目标解析普查、S2c-r2 设计与实现均已做独立复审；S2c-r2 实现复审的 P1-1（绝对写区间重叠）已修复并复核**放行**（`s2c-r2-review.md` 的“复审后修复轮”）。当前没有在跑的复审/实现任务。
@@ -36,6 +36,6 @@ ctest --test-dir apps/age-engine/out -N
 git log --oneline -- apps/age-engine
 ```
 
-- 当前读数的原始证据：`generated/indirect_calls.tsv`、`generated/manifest.tsv`、`generated/manual.tsv`、`generated/incompatible.tsv` 与归档里的 `s2c-r2-report.md`、`indirect-target-resolution-census.md`。
+- 当前读数的原始证据：`generated/indirect_calls.tsv`、`generated/manifest.tsv`、`generated/manual.tsv`、`generated/incompatible.tsv`（`generated/` 为本地输出，不入库；按需用 `scripts/regenerate.sh` 重生成）与归档里的 `s2c-r2-report.md`、`indirect-target-resolution-census.md`。
 - 设计/裁决/复审完整快照：`docs/05-redesign/2026-12-21-lift-body-codegen/`（`decisions.md` 是父级裁决；`reports/` 是各阶段实现/复审）。
 - `.tmp/age-codegen/` 的旧阶段输出、变异备份与分析快照仍是本机 scratch，不是真源。

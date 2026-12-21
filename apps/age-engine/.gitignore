@@ -2,10 +2,13 @@
 /out/
 
 # Local build/scratch: generated guest artifacts, objects, binaries, reports
-# and local scratch live under /out or /.tmp; neither is ever committed.
-# Exception: the body-emitter snapshot is intentionally tracked under
-# /generated, and the frozen ABI/import-contract inputs under /abi.
+# and local scratch live under /out, /.tmp or /generated; none is ever committed.
+# The frozen ABI/import-contract inputs under /abi remain tracked.
 /.tmp/
+
+# Default local body-emitter output (22 files); regenerate with
+# scripts/regenerate.sh. Never tracked.
+/generated/
 
 # Per-machine CMake user presets.
 /CMakeUserPresets.json

@@ -14,4 +14,4 @@
 - `groups.tsv` / `group-ranges.tsv` / `manual-overrides.tsv` 由 ABI 骨架阶段的数据脚本生成（`docs/05-redesign/2026-12-21-lift-body-codegen/abi-skeleton/build_groups.py`、`build_overrides.py`；脚本依赖本机 `.tmp` 的其他原始分析输入，**不是**入库后的自包含重建路径）。
 - `import-contracts.tsv` 由 `apps/age-engine/scripts/build_import_contracts.py` 从仓库语料 PE + `.lst` 生成；脚本支持 `--selftest`、`--check`、`--stats`，默认输出到本目录。`--check` 要求 `.lst` 解压视图在位（`corpus/disasm/files/`）。
 
-更新这些输入后应重跑 `apps/age-engine/scripts/regenerate.sh`，并更新 `apps/age-engine/generated/` 快照、`CTX.md` 与 `IMPLEMENTATION_STATUS.md` 的读数。
+更新这些输入后应按需重跑 `apps/age-engine/scripts/regenerate.sh`：`apps/age-engine/generated/` 仍是默认本地输出路径，已加入 `.gitignore`、不再入库（22 件生成物需要时由脚本重新生成）。同时更新 `CTX.md` 与 `IMPLEMENTATION_STATUS.md` 的读数。

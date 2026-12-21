@@ -76,7 +76,7 @@ out\bin\age_engine_body_skeleton_gen.exe ^
 
 组表、group-range sidecar 与 manual override 现在在 `apps/age-engine/abi/`（冻结输入）；生成物不入库。`age_engine_function_skeleton_gen` 保留旧 strict 路径。
 
-全量 body emitter（22 件写入 `apps/age-engine/generated/`；可覆盖 `import-contracts`、`indirect-overrides` 与 outdir）：
+全量 body emitter（默认输出 22 件到本地 `apps/age-engine/generated/`；该目录已加入 `.gitignore`、不入库，按需用 `scripts/regenerate.sh` 生成；可覆盖 `import-contracts`、`indirect-overrides` 与 outdir）：
 
 ```bash
 bash apps/age-engine/scripts/regenerate.sh
@@ -85,7 +85,7 @@ bash apps/age-engine/scripts/regenerate.sh
 #   apps/age-engine/abi/group-ranges.tsv - apps/age-engine/abi/import-contracts.tsv
 ```
 
-S2c 兼容对照（`contracts='-'`，必须写独立 outdir，不能覆盖入库快照）：`bash apps/age-engine/scripts/regenerate.sh - - /tmp/s2c-compat`。
+S2c 兼容对照（`contracts='-'`，必须写独立 outdir，不能覆盖默认本地输出目录 `generated/`）：`bash apps/age-engine/scripts/regenerate.sh - - /tmp/s2c-compat`。
 
 ## 源码布局
 
@@ -102,7 +102,7 @@ Action IR/P1–P7、guest 寄存器/flags 输出模型、静态 vtable/call-plan
 ## 生成物规则
 
 - **冻结输入**：`abi/`（groups / group-ranges / manual-overrides / import-contracts）入库；`scripts/build_import_contracts.py` 从 PE + `.lst` 生成/校验 import 契约。
-- **body emitter 快照**：`generated/` 的 22 件入库，由 `scripts/regenerate.sh` 生成；改 emitter 后重新生成并一起提交。生成内容是逐指令 C++，不含运行期；`support.hpp` 的 helper/shim 仍是空 stub。
+- **body emitter 生成物（默认本地输出）**：`generated/` 是 `scripts/regenerate.sh` 的默认本地输出路径（22 件），已加入 `.gitignore`、不再入库；改 emitter 后按需用脚本重新生成，不要提交。生成内容是逐指令 C++，不含运行期；`support.hpp` 的 helper/shim 仍是空 stub。
 - 其他生成物（构建产物、ABI 报告、各阶段旧输出/临时报告、本机 `.tmp` 分析缓存）不入库；ABI 骨架与 body-codegen 的设计/复审/报告归档在 `docs/05-redesign/2026-12-21-lift-body-codegen/`。
 
 ## 怎么查
