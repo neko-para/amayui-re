@@ -1,0 +1,176 @@
+#pragma once
+
+#include <cstdint>
+#include <cstdlib>
+#include <memory>
+#include <mutex>
+#include <vector>
+
+#include "guest_heap.h"
+#include "handle_table.h"
+#include "memory_arena.h"
+
+namespace age::runtime {
+
+class ProcessState;
+struct MessageQueue;
+struct ThreadCtx;
+
+// Per-guest-thread state.
+//
+// One ThreadCtx exists per guest thread and is created/owned by the host.  A
+// ThreadCtx must not outlive its ProcessState.  Fields are host-side storage
+// for guest-visible per-thread state; nothing here is a process-wide singleton.
+struct ThreadCtx {
+    explicit ThreadCtx(ProcessState& owner);
+    ~ThreadCtx();
+
+    ThreadCtx(const ThreadCtx&) = delete;
+    ThreadCtx& operator=(const ThreadCtx&) = delete;
+    ThreadCtx(ThreadCtx&&) = delete;
+    ThreadCtx& operator=(ThreadCtx&&) = delete;
+
+    // Owning process.  Non-null for every constructed ThreadCtx.
+    ProcessState* process = nullptr;
+
+    // GetLastError/SetLastError state (guest-visible, per thread).
+    std::uint32_t last_error = 0;
+
+    // TLS/FLS values, indexed by the ProcessState slot indices.  Each value is
+    // a guest 32-bit value (TlsGetValue/FlsGetValue).  The tables are sized
+    // from the process slot counts when this ThreadCtx is created; allocate
+    // process-wide slots before spawning guest threads.
+    std::vector<std::uint32_t> tls_values;
+    std::vector<std::uint32_t> fls_values;
+
+    // Guest EA of the head EXCEPTION_REGISTRATION_RECORD; 0 ends the chain.
+    std::uint32_t seh_chain_head = 0;
+
+    // Guest message queue owned by the message/window module, or null.
+    MessageQueue* message_queue = nullptr;
+
+    // Host-assigned identity, for diagnostics only.
+    std::uint32_t thread_id = 0;
+};
+
+// Lookup pointer only: it never owns a ThreadCtx and is never a fallback for an
+// unbound thread.  It is the single thread_local in this module.
+inline thread_local ThreadCtx* g_active_thread = nullptr;
+
+inline bool has_active_thread() noexcept { return g_active_thread != nullptr; }
+
+// Returns null when the current host thread has no bound guest thread.  Use
+// this only for diagnostics/probes; normal code calls current_thread().
+inline ThreadCtx* try_current_thread() noexcept { return g_active_thread; }
+
+// Hard-fails (abort) when no ThreadActivation is active on this host thread.
+// There is deliberately no implicit "main thread" fallback.
+inline ThreadCtx& current_thread() noexcept {
+    ThreadCtx* context = g_active_thread;
+    if (context == nullptr) {
+        std::abort();
+    }
+    return *context;
+}
+
+inline ProcessState& current_process() noexcept {
+    ThreadCtx& context = current_thread();
+    if (context.process == nullptr) {
+        std::abort();
+    }
+    return *context.process;
+}
+
+// RAII binding of a ThreadCtx to the calling host thread.  Construction saves
+// the previous lookup pointer and binds the new context; destruction verifies
+// strict LIFO use and restores the previous pointer (nullptr for a top-level
+// activation).  Nested activations are allowed and restore in order.
+class ThreadActivation {
+public:
+    explicit ThreadActivation(ThreadCtx& context) noexcept
+        : previous_(g_active_thread), bound_(&context) {
+        if (context.process == nullptr) {
+            std::abort();
+        }
+        g_active_thread = &context;
+    }
+
+    ~ThreadActivation() {
+        if (g_active_thread != bound_) {
+            std::abort();
+        }
+        g_active_thread = previous_;
+    }
+
+    ThreadActivation(const ThreadActivation&) = delete;
+    ThreadActivation& operator=(const ThreadActivation&) = delete;
+    ThreadActivation(ThreadActivation&&) = delete;
+    ThreadActivation& operator=(ThreadActivation&&) = delete;
+
+    ThreadCtx* previous() const noexcept { return previous_; }
+
+private:
+    ThreadCtx* previous_ = nullptr;
+    ThreadCtx* bound_ = nullptr;
+};
+
+// Process state is created and owned explicitly by the host.  There is no
+// mutable global singleton and no process-wide lock: the heap, handle table,
+// memory arena and the two slot registries each guard their own state with an
+// independent mutex.
+class ProcessState {
+public:
+    explicit ProcessState(std::uint32_t heap_base = 0, std::uint32_t heap_size = 0);
+    ~ProcessState();
+
+    ProcessState(const ProcessState&) = delete;
+    ProcessState& operator=(const ProcessState&) = delete;
+    ProcessState(ProcessState&&) = delete;
+    ProcessState& operator=(ProcessState&&) = delete;
+
+    // Host-only factory; the returned ThreadCtx is owned by the caller.
+    [[nodiscard]] std::unique_ptr<ThreadCtx> create_thread();
+
+    GuestHeap& heap() noexcept { return heap_; }
+    const GuestHeap& heap() const noexcept { return heap_; }
+
+    // Per-process kernel/Win32 handle table.  Has its own lock; lookups
+    // return strong references and never a raw object pointer.
+    HandleTable& handles() noexcept { return handles_; }
+    const HandleTable& handles() const noexcept { return handles_; }
+
+    // Per-process 32-bit guest linear address space.  Has its own lock and is
+    // independent of GuestHeap's bookkeeping region.
+    MemoryArena& memory() noexcept { return memory_; }
+    const MemoryArena& memory() const noexcept { return memory_; }
+
+    // Per-process TLS/FLS slot registries.  Each registry has its own lock.
+    // These functions never call guest code.
+    std::uint32_t tls_alloc();
+    bool tls_free(std::uint32_t index);
+    std::uint32_t tls_slot_count() const;
+
+    std::uint32_t fls_alloc();
+    bool fls_free(std::uint32_t index);
+    std::uint32_t fls_slot_count() const;
+
+private:
+    class SlotTable {
+    public:
+        std::uint32_t alloc();
+        bool free(std::uint32_t index);
+        std::uint32_t count() const;
+
+    private:
+        mutable std::mutex mutex_;
+        std::vector<std::uint8_t> used_;
+    };
+
+    GuestHeap heap_;
+    HandleTable handles_;
+    MemoryArena memory_;
+    SlotTable tls_slots_;
+    SlotTable fls_slots_;
+};
+
+}  // namespace age::runtime
