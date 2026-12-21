@@ -4,6 +4,8 @@
 // Usage: age_engine_body_emit_gen <PE> <groups.tsv> <outdir>
 //                                  [manual-overrides.tsv|-] [group-ranges.tsv|-]
 //                                  [indirect-overrides.tsv|-]
+//                                  [import-contracts.tsv|-]
+//                                  [shim-manifest.tsv|-]
 //
 // Two passes over the frozen group table:
 //   1) import-thunk classification -> ranges (extent for proc, union with the
@@ -589,6 +591,11 @@ std::string cleanup_name(CleanupOwner owner) {
 struct Prepared {
     FunctionInput input;
     bool import_thunk = false;
+    // Entry is exactly `FF 25 <iat_slot>` (pure IAT thunk), regardless of the
+    // group kind. Proc entries are classified before decoding and set
+    // import_thunk; collapsed/label entries still decode their 6-byte body.
+    bool iat_thunk_entry = false;
+    guest_ea iat_thunk_slot = 0;
     std::string import_reason;
     guest_ea import_slot = 0;
     bool extent_attempted = false;
@@ -637,7 +644,8 @@ struct ManualRow {
 void print_usage() {
     std::cerr << "Usage: age_engine_body_emit_gen <PE> <groups.tsv> <outdir> "
                  "[manual-overrides.tsv|-] [group-ranges.tsv|-] "
-                 "[indirect-overrides.tsv|-] [import-contracts.tsv|-]\n"
+                 "[indirect-overrides.tsv|-] [import-contracts.tsv|-] "
+                 "[shim-manifest.tsv|-]\n"
               << "  Writes functions_00..15.cpp, functions.hpp, support.hpp, "
                  "manifest.tsv, manual.tsv, incompatible.tsv and "
                  "indirect_calls.tsv into outdir.\n"
@@ -647,13 +655,17 @@ void print_usage() {
               << "  Import contracts TSV: strict 10 tab-separated columns "
                  "(slot_ea dll import_key listing_name proto_conv proto_nargs "
                  "varargs stack_slots status prototype); '-' or omitted "
-                 "keeps the S2c call-site-inference behavior.\n";
+                 "keeps the S2c call-site-inference behavior.\n"
+              << "  Shim manifest TSV: optional Win32 shim identities "
+                 "(slot_ea ... cpp_name ... disposition ... prototype ...); "
+                 "omitted auto-detects apps/age-engine/shim/generated/"
+                 "manifest.tsv, '-' disables it.\n";
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 4 || argc > 8) {
+    if (argc < 4 || argc > 9) {
         print_usage();
         return 2;
     }
@@ -668,6 +680,12 @@ int main(int argc, char** argv) {
     if (indirect_override_path == "-") indirect_override_path.clear();
     std::string import_contract_path = argc >= 8 ? argv[7] : std::string();
     if (import_contract_path == "-") import_contract_path.clear();
+    bool auto_shim_manifest = argc < 9;
+    std::string shim_manifest_path = argc >= 9 ? argv[8] : std::string();
+    if (shim_manifest_path == "-") {
+        shim_manifest_path.clear();
+        auto_shim_manifest = false;
+    }
     if (out_dir_text.empty()) {
         std::cerr << "output directory is required\n";
         return 2;
@@ -746,6 +764,48 @@ int main(int argc, char** argv) {
                 &import_contracts, &missing_contracts, &error)) {
             std::cerr << "[body-emit-gen] " << error << "\n";
             return 2;
+        }
+        // Win32 shim manifest: attach the cpp_name identity and fixed stack
+        // shape to the parsed import contracts. The argument is optional;
+        // when omitted the checked-in manifest is auto-detected from the repo
+        // cwd or the executable location. '-' disables manifest consumption.
+        std::string shim_manifest_file = shim_manifest_path;
+        if (shim_manifest_file.empty() && auto_shim_manifest) {
+            std::vector<std::string> candidates = {
+                "apps/age-engine/shim/generated/manifest.tsv",
+                "shim/generated/manifest.tsv",
+            };
+            std::error_code ec;
+            const std::filesystem::path exe_dir =
+                std::filesystem::path(argv[0]).parent_path();
+            candidates.push_back(
+                (exe_dir / ".." / ".." / "shim" / "generated" / "manifest.tsv")
+                    .lexically_normal()
+                    .string());
+            candidates.push_back(
+                (exe_dir / ".." / "shim" / "generated" / "manifest.tsv")
+                    .lexically_normal()
+                    .string());
+            for (const std::string& candidate : candidates) {
+                if (std::filesystem::is_regular_file(candidate, ec)) {
+                    shim_manifest_file = candidate;
+                    break;
+                }
+            }
+        }
+        if (!shim_manifest_file.empty()) {
+            std::vector<body_emit_driver::EmitShimManifestEntry> manifest;
+            if (!body_emit_driver::load_import_shim_manifest_file(
+                    shim_manifest_file, &manifest, &error)) {
+                std::cerr << "[body-emit-gen] " << error << "\n";
+                return 2;
+            }
+            std::size_t applied = 0;
+            if (!body_emit_driver::apply_import_shim_manifest(
+                    manifest, &import_contracts, &applied, &error)) {
+                std::cerr << "[body-emit-gen] " << error << "\n";
+                return 2;
+            }
         }
         std::set<guest_ea> iat_slots;
         for (const ImportSlot& slot : image.imports) {
@@ -837,10 +897,14 @@ int main(int argc, char** argv) {
     for (const FunctionInput& input : inputs) {
         Prepared p;
         p.input = input;
-        if (input.kind == "proc") {
+        {
             const ThunkClassification thunk =
                 classify_import_thunk(image, input.ea);
             if (thunk.kind != ThunkKind::None) {
+                p.iat_thunk_entry = true;
+                p.iat_thunk_slot = thunk.import.iat_slot_ea;
+            }
+            if (input.kind == "proc" && thunk.kind != ThunkKind::None) {
                 p.import_thunk = true;
                 const ImportThunkFact& fact = thunk.import;
                 p.import_reason = "import thunk " + fact.dll_name + "!" +
@@ -1046,6 +1110,67 @@ int main(int argc, char** argv) {
         if (entry.pending) {
             entry.resolution = BodyAbiResolution{};
             entry.resolution.unsupported_reason = "tail_target_unresolved";
+        }
+    }
+
+    // Pure IAT thunk entries (entry bytes are exactly `FF 25 <slot>`) take
+    // their effective signature from the Win32 shim manifest: a fixed_stdcall
+    // disposition supplies the stack parameter shape and stdcall cleanup, so
+    // the thunk can be emitted as a direct rt::shim_<name>(arg0, ...) forward.
+    if (target_enabled) {
+        for (std::size_t i = 0; i < prepared.size(); ++i) {
+            const Prepared& p = prepared[i];
+            if (!p.iat_thunk_entry) continue;
+            const auto it = std::lower_bound(
+                import_contracts.begin(), import_contracts.end(),
+                p.iat_thunk_slot,
+                [](const EmitImportContract& contract, guest_ea slot) {
+                    return contract.slot_ea < slot;
+                });
+            if (it == import_contracts.end() ||
+                it->slot_ea != p.iat_thunk_slot) {
+                continue;
+            }
+            if (it->shim_name.empty() || it->is_cdecl_varargs ||
+                it->state != ImportContractState::Usable ||
+                it->stack_slots > 16) {
+                continue;
+            }
+            BodyAbiResolution& resolution = entries[i].resolution;
+            resolution.generated = true;
+            resolution.ecx = false;
+            resolution.edx = false;
+            resolution.eax = false;
+            resolution.ebx = false;
+            resolution.esi = false;
+            resolution.edi = false;
+            resolution.ecx_source = BodyRegSource::None;
+            resolution.edx_source = BodyRegSource::None;
+            resolution.stack_offsets.clear();
+            resolution.stack_params.clear();
+            for (u8 k = 0; k < it->stack_slots; ++k) {
+                const u32 offset = static_cast<u32>(k) * 4u;
+                resolution.stack_offsets.push_back(offset);
+                BodyStackArg arg;
+                arg.stack_off = offset;
+                arg.ebp_disp = 8u + offset;
+                arg.width_bits = 32;
+                arg.read = true;
+                resolution.stack_params.push_back(arg);
+            }
+            resolution.cleanup = CleanupOwner::Callee;
+            resolution.ret_imm_bytes =
+                static_cast<u16>(it->stack_slots) * 4u;
+            resolution.ret_imm_unique = true;
+            resolution.return_kind = ReturnKind::U32;
+            resolution.return_unconfirmed = false;
+            resolution.width_unconfirmed = false;
+            resolution.type_unconfirmed = false;
+            resolution.unknown_reasons.clear();
+            resolution.unsupported_reason.clear();
+            resolution.unsupported_detail.clear();
+            resolution.inherited = false;
+            resolution.inherited_from = 0;
         }
     }
 

@@ -107,6 +107,12 @@ struct ManualSpot {
 struct ImportUse {
     guest_ea slot_ea = 0;
     u8 arity = 0;
+    // Win32 shim manifest identity. When shim_name is non-empty the support
+    // header declares shim_<shim_name> instead of the legacy
+    // shim_<slot8hex> stub. arity is the number of fixed parameters (for a
+    // cdecl-varargs shim: the fixed parameter prefix count).
+    std::string shim_name;
+    bool is_cdecl_varargs = false;
 };
 
 // A direct call / tail jump that the typed-call gate refused: the call site
@@ -190,6 +196,12 @@ struct EmitImportContract {
     ImportContractState state = ImportContractState::NotProvided;
     u8 stack_slots = 0;  // valid when state == Usable, 0..16
     std::string detail;  // audit text (unavailable reason token)
+    // Win32 shim manifest identity (shim/generated/manifest.tsv). Empty keeps
+    // the S2c fallback: slot-named shim stub or rt::call_indirect.
+    std::string shim_name;
+    // cdecl-varargs shim (wsprintfA): stack_slots is the fixed parameter
+    // prefix count and a call forwards every pending 32-bit stack argument.
+    bool is_cdecl_varargs = false;
 };
 
 struct EmitAbsSlot {

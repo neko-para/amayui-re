@@ -5400,6 +5400,19 @@ bool Lowerer::target_group_abi_usable(guest_ea target_ea, u32* slots,
 
 bool Lowerer::target_import_abi_usable(const EmitImportContract& contract,
                                        u32* slots, std::string* detail) const {
+    if (contract.is_cdecl_varargs) {
+        if (contract.state != ImportContractState::VarArgs) {
+            *detail = std::string("contract=") +
+                      import_contract_state_name(contract.state);
+            return false;
+        }
+        if (contract.stack_slots > 16) {
+            *detail = "contract=cdecl_varargs; fixed stack slots > 16";
+            return false;
+        }
+        *slots = contract.stack_slots;
+        return true;
+    }
     if (contract.state != ImportContractState::Usable) {
         *detail = std::string("contract=") +
                   import_contract_state_name(contract.state);
@@ -5810,6 +5823,7 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
         bool required[6] = {false, false, false, false, false, false};
         std::string abi_detail;
         bool usable = false;
+        bool contract_varargs = false;
         if (target_info.resolution == TargetResolution::Import) {
             const EmitImportContract* contract =
                 find_import_contract(target_info.resolved_ea);
@@ -5818,6 +5832,7 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
             } else {
                 usable = target_import_abi_usable(*contract, &slots,
                                                   &abi_detail);
+                contract_varargs = contract->is_cdecl_varargs;
             }
             plan->abi_source = usable ? TargetAbiSource::ImportContract
                                       : TargetAbiSource::None;
@@ -5879,7 +5894,18 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
             mismatch = true;
             append("pending lost after join");
         }
-        if (pending.size() != slots) mismatch = true;
+        if (contract_varargs) {
+            // cdecl varargs: every pending stack push is a call argument; the
+            // contract stack_slots is only the fixed parameter prefix.
+            if (pending.size() < slots) mismatch = true;
+            if (pending.size() > 255) {
+                mismatch = true;
+                append("pending stack args " +
+                       std::to_string(pending.size()) + " > 255");
+            }
+        } else if (pending.size() != slots) {
+            mismatch = true;
+        }
         for (const std::size_t p : pending) {
             const u8 w = push_width(p);
             if (w != 32) {
@@ -5916,7 +5942,8 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
             plan->ebx = required[3];
             plan->esi = required[4];
             plan->edi = required[5];
-            plan->stack_args = static_cast<u8>(slots);
+            plan->stack_args = static_cast<u8>(
+                contract_varargs ? pending.size() : slots);
         };
         if (mismatch) {
             plan->live = false;
@@ -6319,6 +6346,12 @@ void Lowerer::analyze_iat_jumps() {
                     lost = false;
                     continue;
                 }
+                if (contract->is_cdecl_varargs) {
+                    fail("cdecl varargs tail jmp not supported");
+                    pending.clear();
+                    lost = false;
+                    continue;
+                }
                 u32 slots = 0;
                 std::string abi_detail;
                 if (!target_import_abi_usable(*contract, &slots,
@@ -6588,6 +6621,79 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
     const guest_ea target_ea = insn.branch_target ? *insn.branch_target : 0;
     const CallGate gate = evaluate_call_gate(index, target_ea, pending_.size());
     if (gate.kind == CallGate::Kind::LiveImport) {
+        const EmitImportContract* contract =
+            find_import_contract(gate.target.slot_ea);
+        if (contract != nullptr && !contract->shim_name.empty()) {
+            bool ready = true;
+            for (const PendingEntry& entry : pending_) {
+                if (entry.value.empty() || entry.width_bits != 32) {
+                    ready = false;
+                    break;
+                }
+            }
+            const bool varargs = contract->is_cdecl_varargs;
+            const bool written = target_abs_slot_written(contract->slot_ea);
+            bool arity_ok = false;
+            std::string detail;
+            if (written) {
+                detail = "absolute slot written in function";
+            } else if (!ready) {
+                detail = "pending snapshot not materialized or width != 32";
+            } else if (varargs) {
+                arity_ok = pending_.size() >= contract->stack_slots &&
+                           pending_.size() <= 255;
+                if (!arity_ok) {
+                    detail = "pending stack args " +
+                             std::to_string(pending_.size()) +
+                             " < contract fixed stack slots " +
+                             std::to_string(contract->stack_slots);
+                }
+            } else {
+                arity_ok = contract->state == ImportContractState::Usable &&
+                           pending_.size() == contract->stack_slots;
+                if (!arity_ok) {
+                    detail = "pending stack args " +
+                             std::to_string(pending_.size()) +
+                             " != contract stack slots " +
+                             std::to_string(contract->stack_slots);
+                    if (contract->state != ImportContractState::Usable) {
+                        detail += "; contract=" +
+                                  std::string(import_contract_state_name(
+                                      contract->state));
+                    }
+                }
+            }
+            if (!written && ready && arity_ok) {
+                std::string args;
+                for (std::size_t k = pending_.size(); k-- > 0;) {
+                    if (!args.empty()) args += ", ";
+                    args += pending_[k].value;
+                }
+                code += kIndent + "eax = rt::shim_" + contract->shim_name +
+                        "(" + args + ");\n";
+                ImportUse use;
+                use.slot_ea = contract->slot_ea;
+                use.arity = varargs ? contract->stack_slots
+                                    : static_cast<u8>(pending_.size());
+                use.shim_name = contract->shim_name;
+                use.is_cdecl_varargs = varargs;
+                result_.imports.push_back(use);
+                pending_.clear();
+                return;
+            }
+            const Reason reason = Reason::CalleeAbiUnsupported;
+            IncompatibleCall record;
+            record.site_ea = insn.ea;
+            record.target_ea = target_ea;
+            record.tail = false;
+            record.mnemonic = insn.mnemonic;
+            record.form = instruction_form(insn);
+            record.reason = reason;
+            record.detail = detail;
+            result_.incompatible.push_back(record);
+            handle_manual_call(index, reason, detail, code, false);
+            return;
+        }
         bool ready = true;
         for (const PendingEntry& entry : pending_) {
             if (entry.value.empty()) ready = false;
@@ -6779,6 +6885,45 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
         result_.incompatible.push_back(rec);
         handle_manual_call(index, reason, detail, code, false);
         return;
+    }
+    // Win32 shim manifest: a statically resolved import whose contract
+    // carries a shim_name is called directly as rt::shim_<name>(...). The
+    // legacy call_indirect path remains for contracts without a shim name
+    // (S2c compatibility) and for every other target class.
+    if (plan.target_resolution == TargetResolution::Import &&
+        plan.target_abi_usable &&
+        plan.abi_source == TargetAbiSource::ImportContract) {
+        const EmitImportContract* contract =
+            find_import_contract(plan.resolved_ea);
+        if (contract != nullptr && !contract->shim_name.empty() &&
+            !target_abs_slot_written(contract->slot_ea)) {
+            const bool varargs = contract->is_cdecl_varargs;
+            const bool arity_ok =
+                varargs
+                    ? (n >= contract->stack_slots && n <= 255)
+                    : (contract->state == ImportContractState::Usable &&
+                       n == plan.stack_args &&
+                       plan.stack_args == contract->stack_slots);
+            if (arity_ok) {
+                const std::size_t take = varargs ? n : plan.stack_args;
+                std::string args;
+                for (std::size_t k = 0; k < take; ++k) {
+                    if (!args.empty()) args += ", ";
+                    args += pending_[n - 1 - k].value;
+                }
+                code += kIndent + "eax = rt::shim_" + contract->shim_name +
+                        "(" + args + ");\n";
+                ImportUse use;
+                use.slot_ea = contract->slot_ea;
+                use.arity = varargs ? contract->stack_slots
+                                    : static_cast<u8>(take);
+                use.shim_name = contract->shim_name;
+                use.is_cdecl_varargs = varargs;
+                result_.imports.push_back(use);
+                for (std::size_t k = 0; k < take; ++k) pending_.pop_back();
+                return;
+            }
+        }
     }
     std::vector<std::string> param_decls;
     std::vector<std::string> arg_exprs;
@@ -7128,6 +7273,29 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                         }
                     }
                     if (ready) {
+                        const EmitImportContract* contract =
+                            find_import_contract(plan.slot);
+                        if (contract != nullptr &&
+                            !contract->shim_name.empty() &&
+                            !contract->is_cdecl_varargs &&
+                            contract->state == ImportContractState::Usable &&
+                            !target_abs_slot_written(contract->slot_ea)) {
+                            std::string arg_text;
+                            for (const std::string& arg : args) {
+                                if (!arg_text.empty()) arg_text += ", ";
+                                arg_text += arg;
+                            }
+                            code += kIndent + "return rt::shim_" +
+                                    contract->shim_name + "(" + arg_text +
+                                    ");\n";
+                            ImportUse use;
+                            use.slot_ea = contract->slot_ea;
+                            use.arity = plan.stack_args;
+                            use.shim_name = contract->shim_name;
+                            result_.imports.push_back(use);
+                            if (plan.consumes_pending) pending_.clear();
+                            return;
+                        }
                         std::string fn_type = "std::uint32_t(";
                         for (std::size_t k = 0; k < plan.stack_args; ++k) {
                             if (k != 0) fn_type += ", ";
@@ -8011,6 +8179,75 @@ EmitResult Lowerer::run() {
         std::unique(conflict_slots_.begin(), conflict_slots_.end()),
         conflict_slots_.end());
 
+    // A pure IAT thunk (`FF 25 <slot>`) with a manifest fixed_stdcall shim
+    // contract is emitted as a direct forwarder. The driver aligns the ABI
+    // entry to the contract stack slots (arg0..argN-1); the same shape is
+    // checked here. Every other import thunk keeps the whole-manual fallback.
+    if (in_.import_thunk && in_.index != nullptr &&
+        in_.target_index != nullptr && have_abi_ && abi_ != nullptr) {
+        const auto& thunks = in_.index->imports;
+        const auto thunk_it = std::lower_bound(
+            thunks.begin(), thunks.end(), in_.entry_ea,
+            [](const EmitImportThunk& entry, guest_ea value) {
+                return entry.entry_ea < value;
+            });
+        if (thunk_it != thunks.end() &&
+            thunk_it->entry_ea == in_.entry_ea) {
+            const EmitImportContract* contract =
+                find_import_contract(thunk_it->slot_ea);
+            if (contract != nullptr && !contract->shim_name.empty() &&
+                !contract->is_cdecl_varargs &&
+                contract->state == ImportContractState::Usable &&
+                contract->stack_slots <= 16 &&
+                !target_abs_slot_written(contract->slot_ea)) {
+                bool shape_ok = true;
+                if (abi_->stack_params.empty()) {
+                    shape_ok =
+                        abi_->stack_offsets.size() == contract->stack_slots;
+                    for (std::size_t k = 0;
+                         shape_ok && k < contract->stack_slots; ++k) {
+                        if (abi_->stack_offsets[k] != k * 4u) shape_ok = false;
+                    }
+                } else {
+                    shape_ok = abi_->stack_params.size() ==
+                               contract->stack_slots;
+                    for (std::size_t k = 0;
+                         shape_ok && k < contract->stack_slots; ++k) {
+                        const abi::BodyStackArg& arg = abi_->stack_params[k];
+                        if (arg.stack_off != k * 4u ||
+                            arg.width_bits != 32) {
+                            shape_ok = false;
+                        }
+                    }
+                }
+                if (shape_ok) {
+                    EmitResult result;
+                    result.status = EmitStatus::EmittedAuto;
+                    std::string text;
+                    if (opt_.comments) {
+                        text += comment_safe(header_comment(result.status));
+                    }
+                    text += signature_ + "\n{\n";
+                    text += kIndent;
+                    text += "return rt::shim_" + contract->shim_name + "(";
+                    for (u32 k = 0; k < contract->stack_slots; ++k) {
+                        if (k != 0) text += ", ";
+                        text += "arg" + std::to_string(k);
+                    }
+                    text += ");\n}\n\n";
+                    result.definition = std::move(text);
+                    ImportUse use;
+                    use.slot_ea = contract->slot_ea;
+                    use.arity = contract->stack_slots;
+                    use.shim_name = contract->shim_name;
+                    result.imports.push_back(use);
+                    result.decoded_insns = 0;
+                    result.lowered_insns = 0;
+                    return result;
+                }
+            }
+        }
+    }
     if (in_.import_thunk) {
         return make_whole(Reason::ImportThunkBody,
                           "import thunk body is not lowered", 0);

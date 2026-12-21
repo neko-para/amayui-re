@@ -6453,6 +6453,277 @@ void guard_return_kind_emission() {
     }
 }
 
+// 33) Win32 shim manifest: resolved static import calls are emitted directly
+// as rt::shim_<cpp_name>(...) (fixed_stdcall and cdecl_varargs), pure IAT
+// thunks forward directly, and an absolutely-written IAT slot fails closed.
+void guard_direct_winapi_shim_emission() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    const auto append32 = [](std::vector<u8>& code, u32 value) {
+        code.push_back(static_cast<u8>(value & 0xFF));
+        code.push_back(static_cast<u8>((value >> 8) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 16) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 24) & 0xFF));
+    };
+    const auto push_imm8 = [](std::vector<u8>& code, unsigned value) {
+        code.push_back(0x6A);
+        code.push_back(static_cast<u8>(value));
+    };
+    const auto call_abs = [&](std::vector<u8>& code, u32 slot) {
+        code.push_back(0xFF);
+        code.push_back(0x15);
+        append32(code, slot);
+    };
+    const auto jmp_abs = [&](std::vector<u8>& code, u32 slot) {
+        code.push_back(0xFF);
+        code.push_back(0x25);
+        append32(code, slot);
+    };
+    const auto mov_abs_imm32 = [&](std::vector<u8>& code, u32 slot,
+                                   u32 value) {
+        code.push_back(0xC7);
+        code.push_back(0x05);
+        append32(code, slot);
+        append32(code, value);
+    };
+    const auto record_at = [](const EmitResult& result, guest_ea ea)
+        -> const IndirectCallRecord* {
+        for (const IndirectCallRecord& rec : result.indirect) {
+            if (rec.call_ea == ea) return &rec;
+        }
+        return nullptr;
+    };
+    const auto has = [](const EmitResult& result, const char* text) {
+        return result.definition.find(text) != std::string::npos;
+    };
+    const auto no_call_indirect = [](const EmitResult& result) {
+        return result.definition.find("call_indirect") ==
+                   std::string::npos &&
+               result.definition.find("rt::rd32(") == std::string::npos;
+    };
+    const auto shim_contract = [](guest_ea slot, const char* dll,
+                                  const char* name,
+                                  ImportContractState state, u8 stack_slots,
+                                  const char* shim, bool varargs) {
+        EmitImportContract contract =
+            make_contract(slot, dll, name, state, stack_slots);
+        contract.stack_slots = stack_slots;
+        contract.shim_name = shim;
+        contract.is_cdecl_varargs = varargs;
+        return contract;
+    };
+
+    // 1) call [IAT] -> eax = rt::shim_CreateFileA(...), no call_indirect.
+    {
+        GuardTargets t;
+        t.imports.push_back(shim_contract(
+            0x00500010u, "KERNEL32.dll", "CreateFileA",
+            ImportContractState::Usable, 7, "CreateFileA", false));
+        auto target = t.target();
+        std::vector<u8> code;
+        for (unsigned i = 0; i < 7; ++i) push_imm8(code, i + 1);
+        call_abs(code, 0x00500010u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        require_no_manual(r, "direct shim CreateFileA");
+        check(has(r, "eax = rt::shim_CreateFileA(p6, p5, p4, p3, p2, p1, p0);"),
+              "direct shim: call [IAT] emits rt::shim_CreateFileA with "
+              "reversed args");
+        check(no_call_indirect(r),
+              "direct shim: no call_indirect/rd32 for CreateFileA");
+        check(r.imports.size() == 1 &&
+                  r.imports[0].shim_name == "CreateFileA" &&
+                  r.imports[0].arity == 7 &&
+                  !r.imports[0].is_cdecl_varargs,
+              "direct shim: CreateFileA ImportUse identity/arity");
+        remember("direct shim CreateFileA", r.definition);
+    }
+
+    // 2) wsprintfA cdecl_varargs: 3-arg and 4-arg calls forward every pending
+    //    push top-to-bottom and clear pending.
+    const auto check_wsprintf = [&](std::size_t argc, const char* expected,
+                                    const char* label) {
+        GuardTargets t;
+        t.imports.push_back(shim_contract(
+            0x00500020u, "USER32.dll", "wsprintfA",
+            ImportContractState::VarArgs, 2, "wsprintfA", true));
+        auto target = t.target();
+        std::vector<u8> code;
+        for (std::size_t i = 0; i < argc; ++i) push_imm8(code, i + 1);
+        call_abs(code, 0x00500020u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        require_no_manual(r, label);
+        check(has(r, expected), label);
+        check(no_call_indirect(r),
+              std::string(label) + ": no call_indirect/rd32");
+        check(r.imports.size() == 1 &&
+                  r.imports[0].shim_name == "wsprintfA" &&
+                  r.imports[0].arity == 2 &&
+                  r.imports[0].is_cdecl_varargs,
+              std::string(label) + ": ImportUse fixed prefix 2 + varargs");
+        remember(label, r.definition);
+    };
+    check_wsprintf(3, "eax = rt::shim_wsprintfA(p2, p1, p0);",
+                   "direct shim wsprintfA 3 args");
+    check_wsprintf(4, "eax = rt::shim_wsprintfA(p3, p2, p1, p0);",
+                   "direct shim wsprintfA 4 args");
+
+    // 3) SetFilePointerEx: fixed_stdcall 5-slot direct shim call.
+    {
+        GuardTargets t;
+        t.imports.push_back(shim_contract(
+            0x00500030u, "KERNEL32.dll", "SetFilePointerEx",
+            ImportContractState::Usable, 5, "SetFilePointerEx", false));
+        auto target = t.target();
+        std::vector<u8> code;
+        for (unsigned i = 0; i < 5; ++i) push_imm8(code, i + 1);
+        call_abs(code, 0x00500030u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        require_no_manual(r, "direct shim SetFilePointerEx");
+        check(has(r, "eax = rt::shim_SetFilePointerEx(p4, p3, p2, p1, p0);"),
+              "direct shim: SetFilePointerEx 5 slots");
+        check(no_call_indirect(r),
+              "direct shim: no call_indirect/rd32 for SetFilePointerEx");
+        check(r.imports.size() == 1 && r.imports[0].shim_name ==
+                                              "SetFilePointerEx" &&
+                  r.imports[0].arity == 5,
+              "direct shim: SetFilePointerEx ImportUse arity 5");
+        remember("direct shim SetFilePointerEx", r.definition);
+    }
+
+    // 4) An absolute write overlapping the IAT slot invalidates the import
+    //    identity: no direct shim emission, target resolution stays Unresolved.
+    {
+        GuardTargets t;
+        t.imports.push_back(shim_contract(
+            0x00500040u, "KERNEL32.dll", "CreateFileA",
+            ImportContractState::Usable, 1, "CreateFileA", false));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_abs_imm32(code, 0x00500040u, 0);
+        push_imm8(code, 1);
+        call_abs(code, 0x00500040u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        check(!has(r, "rt::shim_CreateFileA"),
+              "written IAT slot: no direct shim emission");
+        check(has(r, "rt::call_indirect"),
+              "written IAT slot: fails closed to runtime slot call_indirect");
+        const IndirectCallRecord* rec =
+            record_at(r, kEntry + 12);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Unresolved,
+              "written IAT slot: target resolution stays Unresolved");
+        remember("written IAT slot", r.definition);
+    }
+
+    // 5) Pure IAT thunk (`FF 25 <slot>`) with contract stack args forwards
+    //    directly as return rt::shim_<name>(arg0, arg1).
+    const auto make_stack_abi = [](u8 slots) {
+        BodyAbiResolution abi = make_abi();
+        abi.stack_offsets.clear();
+        abi.stack_params.clear();
+        for (u8 k = 0; k < slots; ++k) {
+            const u32 offset = static_cast<u32>(k) * 4u;
+            abi.stack_offsets.push_back(offset);
+            BodyStackArg arg;
+            arg.stack_off = offset;
+            arg.ebp_disp = 8u + offset;
+            arg.width_bits = 32;
+            abi.stack_params.push_back(arg);
+        }
+        return abi;
+    };
+    {
+        GuardTargets t;
+        t.imports.push_back(shim_contract(
+            0x00500050u, "KERNEL32.dll", "FnThunk",
+            ImportContractState::Usable, 2, "FnThunk", false));
+        auto target = t.target();
+        std::vector<u8> code;
+        jmp_abs(code, 0x00500050u);
+        const BodyAbiResolution thunk_abi = make_stack_abi(2);
+        const EmitResult r = emit_bytes(code, frameless, thunk_abi, nullptr,
+                                        false, true, {}, {}, &target);
+        require_no_manual(r, "pure IAT thunk named shim");
+        check(has(r, "return rt::shim_FnThunk(arg0, arg1);"),
+              "pure IAT thunk: direct shim return forwards arg0, arg1");
+        check(no_call_indirect(r),
+              "pure IAT thunk: no call_indirect/rd32 for named shim");
+        check(r.imports.size() == 1 &&
+                  r.imports[0].shim_name == "FnThunk" &&
+                  r.imports[0].arity == 2,
+              "pure IAT thunk: ImportUse identity/arity");
+        remember("pure IAT thunk named shim", r.definition);
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(shim_contract(
+            0x00500054u, "OLE32.dll", "CoAddRefServerProcess",
+            ImportContractState::Usable, 0, "CoAddRefServerProcess", false));
+        auto target = t.target();
+        std::vector<u8> code;
+        jmp_abs(code, 0x00500054u);
+        const BodyAbiResolution thunk_abi = make_stack_abi(0);
+        const EmitResult r = emit_bytes(code, frameless, thunk_abi, nullptr,
+                                        false, true, {}, {}, &target);
+        require_no_manual(r, "pure IAT thunk zero-slot named shim");
+        check(has(r, "return rt::shim_CoAddRefServerProcess();"),
+              "pure IAT thunk: zero-slot forward has no args");
+        remember("pure IAT thunk zero-slot named shim", r.definition);
+    }
+
+    // 6) Proc import-thunk classification path (input.import_thunk) also
+    //    forwards directly when the manifest aligns its stack signature.
+    {
+        GuardTargets t;
+        t.imports.push_back(shim_contract(
+            0x00500060u, "KERNEL32.dll", "FnProcThunk",
+            ImportContractState::Usable, 2, "FnProcThunk", false));
+        auto target = t.target();
+        GuardTargets ix;
+        ix.thunks.push_back(EmitImportThunk{kEntry, 0x00500060u});
+        auto index = ix.index();
+        std::vector<u8> code = bytes_of({0xFF, 0x25, 0x60, 0x00, 0x50, 0x00});
+        const BodyAbiResolution thunk_abi = make_stack_abi(2);
+        const EmitResult r = emit_bytes(code, frameless, thunk_abi, &index,
+                                        true, true, {}, {}, &target);
+        require_no_manual(r, "proc import thunk named shim");
+        check(has(r, "return rt::shim_FnProcThunk(arg0, arg1);"),
+              "proc import thunk: direct shim return forwards arg0, arg1");
+        check(r.imports.size() == 1 &&
+                  r.imports[0].shim_name == "FnProcThunk" &&
+                  r.imports[0].arity == 2,
+              "proc import thunk: ImportUse identity/arity");
+        remember("proc import thunk named shim", r.definition);
+    }
+
+    // 7) Support header: named fixed stub + cdecl_varargs template stub.
+    {
+        const std::vector<ImportUse> uses = {
+            {0x00500010u, 7, "CreateFileA", false},
+            {0x00500020u, 2, "wsprintfA", true},
+        };
+        const std::string header = render_support_header(
+            std::span<const ImportUse>(uses.data(), uses.size()));
+        check(header.find("inline std::uint32_t shim_CreateFileA("
+                          "std::uint32_t a0,") != std::string::npos,
+              "support: named fixed_stdcall shim stub");
+        check(header.find("template <class... Args>\n"
+                          "inline std::uint32_t shim_wsprintfA("
+                          "std::uint32_t a0, std::uint32_t a1, "
+                          "Args... args) {") != std::string::npos,
+              "support: wsprintfA varargs template stub");
+        remember("shim support header", header);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -6500,6 +6771,7 @@ int main() {
     guard_s2c_r2_driver_support();
     guard_s2c_driver_support();
     guard_iat_jump_lowering();
+    guard_direct_winapi_shim_emission();
     guard_eh_epilogue_pop_ecx();
     guard_determinism();
     guard_return_kind_emission();

@@ -106,12 +106,19 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     std::sort(unique.begin(), unique.end(),
               [](const ImportUse& a, const ImportUse& b) {
                   if (a.slot_ea != b.slot_ea) return a.slot_ea < b.slot_ea;
-                  return a.arity < b.arity;
+                  if (a.arity != b.arity) return a.arity < b.arity;
+                  if (a.shim_name != b.shim_name) {
+                      return a.shim_name < b.shim_name;
+                  }
+                  return a.is_cdecl_varargs < b.is_cdecl_varargs;
               });
     unique.erase(std::unique(unique.begin(), unique.end(),
                              [](const ImportUse& a, const ImportUse& b) {
                                  return a.slot_ea == b.slot_ea &&
-                                        a.arity == b.arity;
+                                        a.arity == b.arity &&
+                                        a.shim_name == b.shim_name &&
+                                        a.is_cdecl_varargs ==
+                                            b.is_cdecl_varargs;
                              }),
                  unique.end());
 
@@ -302,18 +309,40 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     }
 
     for (const ImportUse& use : unique) {
-        text += "inline std::uint32_t shim_" + hex8(static_cast<u32>(use.slot_ea)) +
-                "(";
-        for (u8 i = 0; i < use.arity; ++i) {
-            if (i != 0) text += ", ";
-            text += "std::uint32_t a" + std::to_string(i);
+        const std::string name =
+            use.shim_name.empty()
+                ? "shim_" + hex8(static_cast<u32>(use.slot_ea))
+                : "shim_" + use.shim_name;
+        if (use.is_cdecl_varargs) {
+            // cdecl variadic shim (wsprintfA): fixed uint32_t prefix plus a
+            // C++ variadic tail. Empty stub; any extra argument count compiles.
+            text += "template <class... Args>\n";
+            text += "inline std::uint32_t " + name + "(";
+            for (u8 i = 0; i < use.arity; ++i) {
+                if (i != 0) text += ", ";
+                text += "std::uint32_t a" + std::to_string(i);
+            }
+            if (use.arity != 0) text += ", ";
+            text += "Args... args) {\n";
+            for (u8 i = 0; i < use.arity; ++i) {
+                text += "    (void)a" + std::to_string(i) + ";\n";
+            }
+            text += "    ((void)args, ...);\n";
+            text += "    return {};\n";
+            text += "}\n";
+        } else {
+            text += "inline std::uint32_t " + name + "(";
+            for (u8 i = 0; i < use.arity; ++i) {
+                if (i != 0) text += ", ";
+                text += "std::uint32_t a" + std::to_string(i);
+            }
+            text += ") {\n";
+            for (u8 i = 0; i < use.arity; ++i) {
+                text += "    (void)a" + std::to_string(i) + ";\n";
+            }
+            text += "    return {};\n";
+            text += "}\n";
         }
-        text += ") {\n";
-        for (u8 i = 0; i < use.arity; ++i) {
-            text += "    (void)a" + std::to_string(i) + ";\n";
-        }
-        text += "    return {};\n";
-        text += "}\n";
     }
     text += "\n}  // namespace age::generated::rt\n";
     return text;

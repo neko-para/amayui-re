@@ -585,6 +585,258 @@ inline bool load_import_contracts_file(
                                        out, missing_count, error);
 }
 
+// Win32 shim manifest identity (apps/age-engine/shim/generated/manifest.tsv)
+// for one PE import slot. The checked-in manifest has a `disposition` column
+// (`semantic` / `fixed_stdcall` / `cdecl_varargs`) and a `prototype` column
+// but no explicit raw slot count; the count is the number of top-level
+// prototype parameters (for a cdecl-varargs shim: the fixed prefix, ignoring
+// the trailing `...`). A manifest that provides a `call_form` and/or
+// `raw_slots` column is accepted as well.
+struct EmitShimManifestEntry {
+    guest_ea slot_ea = 0;
+    std::string cpp_name;
+    std::string disposition;
+    u8 raw_slots = 0;
+};
+
+inline bool prototype_param_count(const std::string& prototype, u8* out) {
+    *out = 0;
+    if (prototype.empty()) return true;
+    const std::size_t close = prototype.rfind(')');
+    if (close == std::string::npos) return false;
+    // Find the '(' matching the final ')' (the parameter list).
+    int depth = 0;
+    std::size_t open = std::string::npos;
+    for (std::size_t i = close + 1; i-- > 0;) {
+        const char ch = prototype[i];
+        if (ch == ')') {
+            ++depth;
+        } else if (ch == '(') {
+            --depth;
+            if (depth == 0) {
+                open = i;
+                break;
+            }
+        }
+    }
+    if (open == std::string::npos) return false;
+    const std::string params =
+        trim_field(prototype.substr(open + 1, close - open - 1));
+    if (params.empty() || params == "void") {
+        *out = 0;
+        return true;
+    }
+    unsigned long count = 0;
+    int paren_depth = 0;
+    std::size_t begin = 0;
+    for (std::size_t i = 0; i <= params.size(); ++i) {
+        const char ch = i < params.size() ? params[i] : ',';
+        if (ch == '(' || ch == '[' || ch == '{') {
+            ++paren_depth;
+        } else if (ch == ')' || ch == ']' || ch == '}') {
+            if (paren_depth > 0) --paren_depth;
+        } else if (ch == ',' && paren_depth == 0) {
+            const std::string part =
+                trim_field(params.substr(begin, i - begin));
+            if (!part.empty() && part != "...") ++count;
+            begin = i + 1;
+        }
+    }
+    if (count > 255) return false;
+    *out = static_cast<u8>(count);
+    return true;
+}
+
+inline bool is_cpp_identifier(const std::string& text) {
+    if (text.empty()) return false;
+    const auto alpha = [](char ch) {
+        return (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+               ch == '_';
+    };
+    if (!alpha(text[0])) return false;
+    for (const char ch : text) {
+        if (!alpha(ch) && !(ch >= '0' && ch <= '9')) return false;
+    }
+    return true;
+}
+
+inline bool parse_import_shim_manifest_text(
+    const std::string& text, std::vector<EmitShimManifestEntry>* out,
+    std::string* error) {
+    out->clear();
+    std::vector<std::string> header;
+    bool have_header = false;
+    std::set<guest_ea> seen;
+    std::size_t line_no = 0;
+    std::size_t begin = 0;
+    while (begin < text.size()) {
+        const std::size_t nl = text.find('\n', begin);
+        const std::size_t end = nl == std::string::npos ? text.size() : nl;
+        std::string line = text.substr(begin, end - begin);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        ++line_no;
+        begin = nl == std::string::npos ? text.size() : nl + 1;
+        const std::string trimmed = trim_field(line);
+        if (trimmed.empty() || trimmed[0] == '#') continue;
+        std::vector<std::string> fields;
+        std::size_t pos = 0;
+        while (true) {
+            const std::size_t tab = line.find('\t', pos);
+            if (tab == std::string::npos) {
+                fields.push_back(trim_field(line.substr(pos)));
+                break;
+            }
+            fields.push_back(trim_field(line.substr(pos, tab - pos)));
+            pos = tab + 1;
+        }
+        if (!have_header) {
+            header = fields;
+            have_header = true;
+            continue;
+        }
+        if (fields.size() != header.size()) {
+            *error = "shim manifest line " + std::to_string(line_no) +
+                     ": expected " + std::to_string(header.size()) +
+                     " tab-separated fields, got " +
+                     std::to_string(fields.size());
+            return false;
+        }
+        std::map<std::string, std::size_t> columns;
+        for (std::size_t i = 0; i < header.size(); ++i) {
+            columns[header[i]] = i;
+        }
+        const auto need = [&](const char* name) -> const std::string* {
+            const auto it = columns.find(name);
+            if (it == columns.end()) return nullptr;
+            return &fields[it->second];
+        };
+        const std::string* slot_text = need("slot_ea");
+        const std::string* cpp_name = need("cpp_name");
+        const std::string* disposition = need("disposition");
+        if (disposition == nullptr) disposition = need("call_form");
+        const std::string* prototype = need("prototype");
+        const std::string* raw_slots_text = need("raw_slots");
+        if (slot_text == nullptr || cpp_name == nullptr ||
+            disposition == nullptr ||
+            (prototype == nullptr && raw_slots_text == nullptr)) {
+            *error = "shim manifest header must contain slot_ea, cpp_name, "
+                     "disposition (or call_form), and prototype (or "
+                     "raw_slots)";
+            return false;
+        }
+        EmitShimManifestEntry entry;
+        if (!parse_slot_ea_text(*slot_text, &entry.slot_ea)) {
+            *error = "shim manifest line " + std::to_string(line_no) +
+                     ": invalid slot_ea " + *slot_text;
+            return false;
+        }
+        if (!seen.insert(entry.slot_ea).second) {
+            *error = "shim manifest line " + std::to_string(line_no) +
+                     ": duplicate slot_ea " + hex_ea(entry.slot_ea);
+            return false;
+        }
+        if (!is_cpp_identifier(*cpp_name)) {
+            *error = "shim manifest line " + std::to_string(line_no) +
+                     ": invalid cpp_name '" + *cpp_name + "'";
+            return false;
+        }
+        entry.cpp_name = *cpp_name;
+        entry.disposition = *disposition;
+        if (entry.disposition != "semantic" &&
+            entry.disposition != "fixed_stdcall" &&
+            entry.disposition != "cdecl_varargs" &&
+            entry.disposition != "manual_trap") {
+            *error = "shim manifest line " + std::to_string(line_no) +
+                     ": unknown disposition '" + entry.disposition + "'";
+            return false;
+        }
+        if (raw_slots_text != nullptr) {
+            unsigned long raw_value = 0;
+            if (!parse_decimal_uint(*raw_slots_text, &raw_value) ||
+                raw_value > 255) {
+                *error = "shim manifest line " + std::to_string(line_no) +
+                         ": invalid raw_slots '" + *raw_slots_text + "'";
+                return false;
+            }
+            entry.raw_slots = static_cast<u8>(raw_value);
+        } else if (!prototype_param_count(*prototype, &entry.raw_slots)) {
+            *error = "shim manifest line " + std::to_string(line_no) +
+                     ": cannot parse prototype parameter list";
+            return false;
+        }
+        out->push_back(std::move(entry));
+    }
+    if (!have_header) {
+        *error = "shim manifest is missing its column header";
+        return false;
+    }
+    std::sort(out->begin(), out->end(),
+              [](const EmitShimManifestEntry& a,
+                 const EmitShimManifestEntry& b) {
+                  return a.slot_ea < b.slot_ea;
+              });
+    return true;
+}
+
+inline bool load_import_shim_manifest_file(
+    const std::string& path, std::vector<EmitShimManifestEntry>* out,
+    std::string* error) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        *error = "cannot open input file: " + path;
+        return false;
+    }
+    std::string text((std::istreambuf_iterator<char>(in)),
+                     std::istreambuf_iterator<char>());
+    if (!in.good() && !in.eof()) {
+        *error = "failed while reading input file: " + path;
+        return false;
+    }
+    return parse_import_shim_manifest_text(text, out, error);
+}
+
+// Inject manifest identities into the already-parsed import contracts.
+// semantic rows keep the import-contract state/arity; fixed_stdcall rows
+// become Usable with raw_slots stack slots; cdecl_varargs rows keep the
+// fixed-prefix count in stack_slots and mark the varargs call form.
+inline bool apply_import_shim_manifest(
+    const std::vector<EmitShimManifestEntry>& entries,
+    std::vector<EmitImportContract>* contracts, std::size_t* applied,
+    std::string* error) {
+    if (applied != nullptr) *applied = 0;
+    for (const EmitShimManifestEntry& entry : entries) {
+        const auto it = std::lower_bound(
+            contracts->begin(), contracts->end(), entry.slot_ea,
+            [](const EmitImportContract& contract, guest_ea slot) {
+                return contract.slot_ea < slot;
+            });
+        if (it == contracts->end() || it->slot_ea != entry.slot_ea) continue;
+        EmitImportContract& contract = *it;
+        if (entry.disposition == "semantic") {
+            contract.shim_name = entry.cpp_name;
+            continue;
+        }
+        if (entry.disposition == "manual_trap") continue;
+        if (entry.raw_slots > 16) {
+            *error = "shim manifest slot " + hex_ea(entry.slot_ea) +
+                     ": more than 16 fixed stack slots";
+            return false;
+        }
+        contract.shim_name = entry.cpp_name;
+        if (entry.disposition == "fixed_stdcall") {
+            contract.state = ImportContractState::Usable;
+            contract.stack_slots = entry.raw_slots;
+            contract.is_cdecl_varargs = false;
+        } else if (entry.disposition == "cdecl_varargs") {
+            contract.state = ImportContractState::VarArgs;
+            contract.stack_slots = entry.raw_slots;
+            contract.is_cdecl_varargs = true;
+        }
+        if (applied != nullptr) ++*applied;
+    }
+    return true;
+}
+
 using IndirectSignatureKey =
     std::tuple<bool, bool, bool, bool, bool, bool, u8>;
 
