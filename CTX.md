@@ -1,109 +1,99 @@
-# CTX — 交接快照（2026-12-21 · Windows x64 · main）
+# CTX — 交接快照（2026-12-21 · macOS arm64 · main）
 
-> 本文件只记录当前交接状态；真源仍是 git、`docs/` 与 `apps/age-engine` 源码。上一版（同日早先的 ABI-only 原型快照）已整体替换。
-> 代码/方案基线：`d12e6518`（`feat: classify import thunks in ABI prototype`）；本 CTX 更新单独提交，HEAD 以 `git log -1` 为准。
-> 当前优先级：**先把 ABI-only 流程做成可复用的 ABI 探测前端；随后再做真 C++ 语义函数体生成**。当前不是 WinMain 可执行/完整函数体生成状态。
+> 本文件只记录当前交接状态；真源仍是 git、`docs/` 与 `apps/age-engine` 源码。上一版（ABI-only 原型/ABI 骨架之前的快照）已整体替换。
+> 代码基线：`0189ce7e`（`feat: add body C++ emitter with target-priority indirect calls`）；文档归档 `6cfd48bd` / `bd1e2414`；本 CTX 更新单独提交，HEAD 以 `git log -1` 为准。
+> 当前状态：`apps/age-engine` 的 body C++ emitter 已实现到 S2c-r2，并按用户 2026-12-21 的指示收尾；**没有新任务在跑，未 push**。
 
 ## 1. 当前状态
 
 | 项 | 值 |
 |---|---|
-| 仓库 / 设备 | `E:\Projects\amayui-re`；Windows x64；当前活动车道 `main`（另有 `E:\Projects\amayui-re-dev` 工作树 `f507ed1d`，落后于 main、未用于本线） |
-| 构建树 | `apps/age-engine/out`（C++20；CMake/Ninja/clang-cl） |
-| 当前代码 | 清理后的 ABI-only 前端 + 原型；保留 decoder/IR、CFG/统一分析、函数发现/extent、`AbiFacts`、ABI model/inference、`FunctionTable`、只读 PE 读取、最小 CLI；并新增 import-thunk 分类（`src/analysis/thunk_classification.{h,cpp}`） |
-| 已删除 | Action IR/P1–P7、guest 寄存器/flags 输出模型、静态 vtable/call-plan/对象归属、旧 x86-state 测试、本 app 的 EH/threads/memory/shim/CRT/旧 loader 运行期等 |
-| 当前可运行 | `age_engine_abi_prototype`（ABI-only + import-thunk 分类，不生成函数体）；`age-engine --version/--help`；契约探针 |
-| 当前不能 | 生成真 C++ 函数体、执行 WinMain/PE entry、运行 guest、真 C++ 语义 emitter/runtime 均未实现 |
-| 测试现状 | 3 条 CTest：CLI、contracts、ABI 原型（资产门）；本轮具名构建与 3/3 测试已通过，未跑全量 |
-| 旧 x86 对照 | `apps/emulator-lift` 的 x86 AOT 保留不动；本线不改它，后续 shim/runtime 只按当前方案复制/适配 |
+| 仓库 / 设备 | `/Users/nekosu/Documents/Projects/amayui-re`；macOS arm64；`main`（本机只有这棵工作树）。Windows x64 用 `windows-x64` 预设；若使用 Windows 的 `dev` 工作树，先按 `AGENTS.md §14` 做 `--ff-only` 同步。 |
+| 构建树 | `apps/age-engine/out`（C++20；CMake/Ninja；Zydis 4.1.1）。不要新建 `out-*`。 |
+| 当前实现 | body C++ emitter（S1a–S2c-r2）；ABI 前端/ABI skeleton；body ABI driver/guard；`age_engine_body_emit_gen` / `age_engine_body_emit_guard`；冻结 5,550 组 ABI 与 import 契约。 |
+| 冻结输入 | `apps/age-engine/abi/`：`groups.tsv`、`group-ranges.tsv`、`manual-overrides.tsv`、`import-contracts.tsv`。 |
+| 生成快照 | `apps/age-engine/generated/`：22 件（16 个 part + `functions.hpp` + `support.hpp` + `manifest.tsv` + `manual.tsv` + `incompatible.tsv` + `indirect_calls.tsv`），由脚本生成并入库。 |
+| 脚本 | `apps/age-engine/scripts/build_import_contracts.py`（PE + `.lst` → import 契约）、`apps/age-engine/scripts/regenerate.sh`（重生成 22 件）。 |
+| 归档 | `docs/05-redesign/2026-12-21-lift-body-codegen/`：`decisions.md`（父级裁决 §1–§30）、`design.md`、S2c-r2 设计/复审、分阶段报告 `reports/`、目标解析普查 `census/`、ABI 骨架 `abi-skeleton/`。 |
+| 在跑 | 无。S2c-r2 实现复审的 P1-1（绝对写区间重叠）修复后已复核放行。 |
 
-按 `git ls-files apps/age-engine`（去掉 7 个顶层元数据/文档文件）当前为 44 个代码/头/测试文件、15,912 行；原 `apps/age-engine` 253 个 tracked 文件中删除 205 个（清理报告快照见 `docs/05-redesign/2026-12-21-lift-evidence/cleanup.md`）。
+`generated/` 是逐指令 C++ 快照；`support.hpp` 的 helper/shim/`call_indirect` 仍是空 stub，**没有运行期语义**。`-fsyntax-only` 可编译不代表可执行。
 
-## 2. 当前目标口径（2026-12-21 三审/当前）
+## 2. 当前读数（2026-12-21，`apps/age-engine/generated/`）
 
-- 产物是**真 C++ 语义**的 C++ 代码：**不生成** guest 寄存器/EFLAGS/FENV/x87/SSE 状态；C++ 不能直接表达的语义用**编译器 intrinsic 或项目 soft 实现**；识别而非模拟。
-- 双架构：**win x64 + macOS arm64**；不使用 host x87；generated code/helper 不依赖 host x87/FENV 状态。
-- 调用必须是 typed C++；vtable/函数指针使用动态 typed 分派（手动 vtable/typed function pointer）；不做静态目标/对象解析，不做 FFI/任意参数派发。
-- `age-engine` 是这条真 C++ 语义线；`emulator-lift` 的 x86 AOT 是旧实现，不是 codegen 基线。
-- 规模方向：大规模自动翻译 + 少量局部手动；手动只做函数内局部点，prologue/epilogue/CFG/ABI/frame 仍自动；**不设 90/95 固定门槛**；不是通用反汇编器。
-- 当前已确认：清理/ABI-only 原型已授权；`age-engine` 为当前载体；import-thunk 分类已实现（不推断 typed ABI）。
-- **用户 2026-12-21 补充口径**：先前列出的“仍待定/未定设计项”本质是**尚未设计**，不是多个方案可选；按工程判断推进即可。**EH/SEH 结构语义延后**，后续可先跳过异常相关函数（其余函数仍很多）；实现跳过前需定义“异常相关”的范围（注意：当前 53 个 seed 闭包中 5 个函数、含 seed `0x004BA890`，`eh_frame_prologue=true`）。
-- 尚未设计、当前不阻塞 ABI-only 前端的项：目标集合/统计分母、typed 间接调用/vtable 契约、EH/SEH 结构语义（延后）、shim/runtime per-API 复用、varargs/sret/`this`、双架构 intrinsic/soft 实现策略。
+- 5,550 组；`manifest.tsv` status：`emitted_auto` 1,548 / `emitted_local_manual` 3,667 / `manual_function` 335。
+- `manual.tsv` 46,844 行（本地 spots 46,509）；`incompatible.tsv` 8,403 行（call 7,034 / tail_jmp 694 / indirect_call 675）。
+- 间接调用 4,325 点：`auto_inferred` 3,650 / `manual_ambiguous` 365 / `manual_unsupported` 310 / `auto_override` 0；同槽冲突 77→1；目标解析 worklist 失败 0 函数 / 0 点；目标类别 Import 1,784 / GroupFunction 2 / Code 0 / Multi 0 / Unresolved 2,285 / NotAttempted 254。
+- 间接 manual reason：`indirect_signature_ambiguous` 271、`indirect_target_ambiguous` 94、`indirect_target_unsupported` 7、`indirect_target_abi_unavailable` 70、`indirect_target_args_mismatch` 233。
+- import 契约：PE import 310（307 name + 3 ordinal）；`.lst` FP 形注释 290 / `no_prototype` 20；状态 `ok` 288 / `varargs` 1 / `wide_or_aggregate` 1 / `no_prototype` 20；B 用 171 槽 / 1,789 点，`ok` 169 槽 / 1,720 点；`()` 27 槽；`__noreturn` 3 槽。`ExitProcess` 已按 `__stdcall` 接受（1 点 auto，签名无 ecx）；`wsprintfA`(67)/`SetFilePointerEx`(2) 走 manual。
+- 主要剩余 manual（按 `manual.tsv` reason）：`call_args_unconsumed` 12,947、`push_surplus` 5,109、`arg_address_taken` 5,007、`call_args_mismatch` 4,282、`pop_without_push` 3,949、`call_arg_missing` 3,923、`callee_abi_unsupported` 3,277、`push_cross_block` 1,470、`frame_slot_unknown` 1,178、`esp_relative` 1,161、`fp_or_vector` 1,092、`shift_variable` 462、`indirect_jump` 443、`op_unsupported` 291、`string_op` 244、`atomic_op` 209、`frame_register_read` 215 等。
 
-## 3. ABI-only 原型现状
+## 3. 当前合同 / 口径（摘要，详见归档 `decisions.md`）
 
-- seed：`WinMain@16`（`0x004BA890`）+ 深度 1 直接调用闭包，共 **53 个函数**。
-- 流程：`PE 读取 → 函数发现 → import-thunk 分类 → extent → 解码/统一分析 → AbiFacts → generic ABI inference → ABI 报告`。
-- 本次读数（d12e6518 实测）：
-  - 闭包 53 = **14 个 import thunk + 39 个 body 函数**；import thunk 为 13 个 `0x005C33xx`（poly 段）+ `0x004BC2A2`（.text 段，IMM32!ImmAssociateContext）。
-  - `extent_ok=39`、`extent_complete=39`、`analysis_ok=28`、`abi_ok=24`。
-  - `total_instructions=7313`（含 14 条 thunk jmp；`body_instructions=7299`）；call sites 349（direct 262、indirect unresolved 87）；direct targets：abi_failed 40、import_thunk 14、outside_closure 139。
-  - JSON failures 55 = analysis 11 + ABI 4 + call_site_target_abi_failed 40；extent incomplete 0。剩余 analysis 11：op_unclassified 5、frameless frame_prologue 2、legacy prefix 2、frame epilogue 1、instruction form 1；ABI 4：`facts_ret_imm_bytes` 1（`0x004350E0`）+ `facts_tail_jump` 3（`0x00454920`、`0x0048E620`、`0x0048E720`）。
-  - seed ABI 仍是 **body-only inferred**：推断为 3 个 I32 栈参数（保留 hole）、`I32/EAX` 返回、callee cleanup 16；**未做调用点确认**，未生成任何函数体。
-  - `generated_function_bodies: 0`、`x86_state_cxx_emitted: false`；保留树没有 emitter 源码。
-- import-thunk 分类（d12e6518）：
-  - 严格判定：入口在 executable/raw-backed 节；恰 6 字节 `FF 25 <disp32>`；decoded 为 `Op::Jmp`/`BranchKind::IndirectMem`、单 32 位绝对内存操作数、无 base/index/前缀；`disp32` 命中 `PeImage::imports[].slot_ea`。
-  - 不读 IAT 槽值、不跟踪 DLL/符号、不按名字推断 ABI、不解析 vtable/对象；不改变 analyzer 对 `jmp [mem]` 的拒绝。
-  - thunk 仍在 seed 闭包与 `functions[]` 中，并在 `import_thunks[]` 记录 import 身份；指向 thunk 的调用点绑定为 `import_thunk`（无 typed signature）；不再计入 extent/analysis/ABI 失败。
-  - 原型内有独立 raw-byte + PE imports 自检（`IMPORT_THUNK_CLASSIFICATION_MISMATCH`），不一致时退出码非 0，`age-engine-abi-prototype` CTest 会失败。
-- 显式失败/未解决仍保留：29 个 body 函数中 11 个 analysis 失败（明细见上）、4 个 ABI 失败、87 个 indirect call unresolved；这些不能用 x86 状态或旧 pipeline 兜底。
+- **变量模型**：直接用寄存器名（`eax`…`edi`），不做 SSA/`vN`/phi/liveness；`esp/ebp` 不物化；标准 prologue/epilogue 结构跳过；`[ebp+8+4k]`→`argN`、`[ebp-d]`→`rt::frame_base()+off`。
+- **flags**：不建 flag 变量；读取点向后扫描同一直落序列，跳过纯/保留 flags 的指令，从最近生产者取所需位；label/分支目标/`jmp`/`ret`/gap/未知生产者 → manual。
+- **指令**：基础整数/分支/call/ret/push/pop/栈帧已 lowering；新增 Op `Not/Imul/Adc/Movsx`；x87→`rt::x87_*` 空 helper；FS/GS 访存→`rt::fs_*`/`rt::gs_*` 空 helper；SSE/MMX、string、atomic、variable shift 等仍未做。
+- **直接调用**：typed `guest_fn_<EA>` / import `rt::shim_<slot>`；callee ABI 不可靠/栈参不符/sparse stack hole/ret_imm 冲突等 fail-closed 到 manual/incompatible。
+- **间接调用（S2c-r2）**：有限格值传播（`⊥/Unknown/Const/AbsSlot/Multi`，worklist 单调固定点，无 64/256 业务上限，超限 fail-closed 到 Unresolved）解析目标；IAT 身份来自 PE import 表，签名来自 `.lst` IAT 槽原型契约；组内函数用 5,550 ABI（须过 direct-call 可靠性门）；目标 ABI 优先，调用点只做栈参/寄存器一致性检查，目标不取的寄存器多余写忽略；寄存器形参按“最近写者”谓词（eax 的 call 写者、隐藏写/manual 写阻断继承）；`Multi`/ABI 不可用/参数不一致→manual；未解析目标（E/F）保留 R-A+ 备用推断；override 优先。**不做** points-to/对象/vtable/类型/SSA/跨函数/表索引/运行时目标校验。
+- **无运行时/FFI/trampoline/x86 状态**：`support.hpp` 全为空 stub；不生成 guest 寄存器/EFLAGS/FENV/x87/SSE 状态变量；不重建对象/类/vtable/高层 CFG。
+- **测试纪律**：只跑改动面具名测试；不把全量 CTest 当日常门禁；变异走临时改源+恢复核 sha（见归档各报告）。
 
-归档原型报告：`docs/05-redesign/2026-12-21-lift-evidence/abi-only-prototype.md` 是**清理后、import-thunk 分类前的快照**（53/28/24、25 analysis、14 extent）；当前读数以本节与 `apps/age-engine/IMPLEMENTATION_STATUS.md` 为准。清理报告：`docs/05-redesign/2026-12-21-lift-evidence/cleanup.md`。
+## 4. 已知局限 / 边界（详见 `IMPLEMENTATION_STATUS.md`）
 
-## 4. 技术调研结论（反汇编/数据流）
+- **无运行期**：runtime、EH/SEH、Win32 shim 真实行为、CRT、线程/TLS、arena、vtable/函数指针真实分派都未实现。
+- **E 仍占多数**：对象/vtable 2,427 点按既有调用点推断（auto 2,134 / manual 293），没有目标 ABI；不引入 points-to。
+- **7 个 B 点不可达**：SEH cleanup / collapsed chunk 的 `call(m_abs32)` 在 emitter 块图中不可达，按 Unresolved 走备用（4 auto / 3 manual_ambiguous）；**2 个 F 点**经 `mov ebx,[IAT]` + `lea ebx,[ebx+0]`（self-lea noop）解析为 Import。设计期 Import 预计 1,791（1,789 B + 2 F），实际 1,784（−7 B +2 F）。
+- **import 契约局限**：`.lst` 原型未按微软文档逐条核验；只收 `__stdcall`、无变参、宽≤32、参数≤16；未知按值聚合 typedef 按 4 字节；返回类型不建模；`wsprintfA`/`SetFilePointerEx` 等走 manual/override。
+- **ABI 数据 followups**：`abi-data-followups.md`（已归档）；`caller_conflict`、`ret_imm_conflict`、sparse stack hole 等门控口径见 `decisions.md` §17/§24/§30。
+- **剩余指令类**：间接 `jmp` 443、SSE/MMX（`fp_or_vector` 残量）、variable shift 462、string 244、atomic 209 等；`arg_address_taken`/`pop_without_push`/`push_cross_block`/`frame_slot_unknown`/`esp_relative` 等仍 manual。
 
-调研报告：`docs/05-redesign/2026-12-21-lift-evidence/disasm-research.md`（归档快照，2026-12-21 只读调研）。
+## 5. 构建 / 验证 / 重生成
 
-- ABI 探测是成熟数据流问题：最小集合为 CFG/函数边界、栈/帧 abstract interpretation、entry live-in、栈参数读、liveness、reaching definitions、normal return/`ret imm`、call-site/返回使用事实、caller+callee 约束式调用约定推断；**ABI-only 不需要全 SSA/dominators/源码类型推断/decompiler variable merging**。
-- 后续函数体生成需要函数内 value/flag graph、flag liveness/condition fusion、idiom recognition；仍不需要通用 decompiler；SSA/寄存器分配/优化交给宿主 C++ 编译器；guest memory 作为不透明 helper；不做 memory SSA/points-to/源变量类型恢复。
-- 复用现有 decoder 与 `AbiFacts → AbiEvidence/policy → AbiInference`；Ghidra/IDA/Binary Ninja/RetDec/angr 作为离线 oracle/算法来源，不嵌入；SoftFloat 等作为 x87 80-bit/舍入/异常的 value-level 参考，显式 mode/helper，不把全局 FENV 暴露为 guest 状态。
-- 主要风险：间接/vtable typed 契约、EH/SEH funclet/filter、varargs/sret/`this`、x87/FP 异常、guest x86 与 host ABI/layout 差异、编译器优化削弱 liveness、C++ UB。
-- 下一步自然增量：backward liveness/栈槽 reaching definitions、caller/callee 双侧佐证（unused/extra args、return use）、multi-signature variant；EH 隔离按用户口径延后/跳过；import/thunk 分类已完成（d12e6518）；间接调用没有 typed table/contract 时继续 unresolved；tail-jump/forwarder ABI 保持 fail-closed。
-
-## 5. 下一步（按顺序）
-
-1. 继续增强 ABI-only 前端：**backward liveness / 栈槽 reaching definitions**（为 call-site/return 佐证打底）→ **call-site/return 双侧佐证** → multi-signature variant；让原型失败集下降并保持 fail-closed。EH 隔离按用户口径延后/跳过（先定义“异常相关”范围，避免误跳过 seed）。
-2. 尚未设计的项（按工程判断后续设计，不作为阻塞）：typed 间接调用/vtable 契约、shim/runtime per-API 复用、varargs/sret/`this`、双架构 intrinsic/soft 实现策略；EH/SEH 结构语义延后。
-3. 再实现真 C++ 语义函数体 emitter：flags→C++ 条件、C++ 不能表达语义的 intrinsic/soft（x87/SSE/fenv/取整/进位）、typed 调用、手动 vtable/函数指针、host stack in arena/LEA；不重建旧 Action/out pipeline。
-4. 目标集合/统计分母与 P0 覆盖清点随后定；不设 90/95 固定门槛。注意：`docs/05-redesign/2026-12-21-lift-technical-plan-revision.md` 与审计文本仍写“P0 覆盖清点优先”，与本交接的当前顺序不一致，后续需要同步或由用户重新定序。
-
-## 6. 构建 / 验证
-
-```powershell
-cd E:\Projects\amayui-re
-cmake --build apps/age-engine/out --target age_engine_abi_prototype age-engine age_engine_contracts_probe --parallel 4
-ctest --test-dir apps/age-engine/out -R '^(age-engine-cli-version|age-engine-contracts|age-engine-abi-prototype)$' --output-on-failure
-apps/age-engine/out/bin/age_engine_abi_prototype.exe corpus/assets/age/AGE.EXE__dumped.sectfix.EXE 0x004BA890
+```bash
+cd /Users/nekosu/Documents/Projects/amayui-re
+# 只构建需要的 target
+cmake --build apps/age-engine/out --target age_engine_body_emit_gen age_engine_body_emit_guard --parallel 4
+# 具名测试
+ctest --test-dir apps/age-engine/out -R '^age-engine-body-emit$' --output-on-failure
+ctest --test-dir apps/age-engine/out -R '^age-engine-group-corpus$' --output-on-failure
+# import 契约校验（需 corpus/disasm/files 的 .lst 解压视图；缺了先 pnpm tools disasm build）
+python3 apps/age-engine/scripts/build_import_contracts.py --check
+python3 apps/age-engine/scripts/build_import_contracts.py --selftest
+# 重生成 22 件到 apps/age-engine/generated/
+bash apps/age-engine/scripts/regenerate.sh
+# S2c 兼容对照（contracts='-'；必须独立 outdir）
+bash apps/age-engine/scripts/regenerate.sh - - /tmp/s2c-compat
 ```
 
-- 只跑改动面具名测试；不把全量 CTest 当日常门禁。d12e6518 上具名 3 条测试 3/3 通过；未跑全量。
-- 原型自检：`classification_ok=yes expected_import_thunks=14 classified_import_thunks=14`；guard 不一致时退出非 0。
-- 当前树没有全量 suite；旧 `out/bin` 可能有 gitignored 历史二进制，不作为当前 target/结论。
-- 本轮已提交：`d855bdfc`（归档 6 份 `.tmp` 报告到 `docs/05-redesign/2026-12-21-lift-evidence/`）、`daddafa4`（归档 README 的源/HEAD/工作区 sha256 与行尾说明）、`d12e6518`（import-thunk 分类 + 文档）；本 CTX 更新单独提交。
+- 重生成会改 `apps/age-engine/generated/`；改 emitter 后重新生成并把快照一起提交。S2c 对照必须写独立目录；脚本拒绝 `contracts=-` 写 `apps/age-engine/generated` 或其别名。
+- `generated/` 的哈希基线见归档 `docs/05-redesign/2026-12-21-lift-body-codegen/generated-hashes.txt`；当前 22 件与之一致。
+- 更早的 ABI 骨架/原型构建命令见 `apps/age-engine/README.md`；body skeleton/emit driver 的完整参数见各源码用法。
 
-## 7. 关键链接
+## 6. 下一步（本轮未启动；按用户指示只收尾）
 
-- 当前方案：[docs/05-redesign/2026-12-21-lift-technical-plan-revision.md](docs/05-redesign/2026-12-21-lift-technical-plan-revision.md)
-- 当前审计：[docs/05-redesign/2026-12-21-lift-plan-audit.md](docs/05-redesign/2026-12-21-lift-plan-audit.md)
-- 代码/构建/测试：[apps/age-engine/README.md](apps/age-engine/README.md)
-- 当前实现边界：[apps/age-engine/IMPLEMENTATION_STATUS.md](apps/age-engine/IMPLEMENTATION_STATUS.md)
-- import-thunk 分类接口：[apps/age-engine/src/analysis/thunk_classification.h](apps/age-engine/src/analysis/thunk_classification.h) · 实现：[thunk_classification.cpp](apps/age-engine/src/analysis/thunk_classification.cpp)
-- 调研/评审/语料/原型报告已归档到 [docs/05-redesign/2026-12-21-lift-evidence/README.md](docs/05-redesign/2026-12-21-lift-evidence/README.md)（归档快照，不作为稳定 truth）；相关原始产物仍在 `.tmp/lift-*`。
-- 本轮子代理分析/复审（gitignored，不作稳定 truth）：`.tmp/age-engine-abi-next/analysis.md`、`decisions.md`、`impl-report.md`、`review.md`。
+本轮没有再安排后续开发任务。恢复后可选的剩余项（按需选，不要一次全开）：
 
-## 8. 交接口径
+1. 间接 `jmp`（443）——与间接 call 的 typed 目标/ABI 规则相关，需先定策略。
+2. SSE/MMX（`fp_or_vector` 残量）→ x87 残量（esp_relative/frame_slot_unknown/frame_indexed）→ string/atomic/移位等指令类。
+3. `arg_address_taken`、`pop_without_push`、`push_cross_block`、`frame_slot_unknown`、`esp_relative` 等栈帧/pending 类。
+4. `call_args_mismatch` / `callee_abi_unsupported` / `unknown_target` 的 ABI 数据 followups；`abi-data-followups.md`。
+5. 若要做真正运行期：`support.hpp` helper/shim/`call_indirect`、arena/内存/EH/线程/CRT——目前均为空 stub 或未实现。
 
-- 不要复活已删除的 Action IR/pass、guest-register/flags 输出、静态 vtable/call-plan、旧 x86-state 测试。
-- 不要把 ABI-only 原型说成真 C++ 函数体生成，不要说 WinMain 可执行；当前没有运行期/EH/shims/CRT/内存/线程。
-- 不要修改/复用 emulator-lift 的 x86 AOT codegen；其 shim/runtime 只按当前方案复制/适配。
-- import-thunk 只做结构分类与身份绑定：不读 IAT 槽值、不跟踪 DLL、不按名字推断 typed ABI、不修改 analyzer 拒绝、不把它静默丢出闭包；分类自检必须保持会让 CTest 红。
-- tail-jump/forwarder ABI 保持 fail-closed；EH/SEH 结构语义延后，不能把“有 EH prologue”直接当作可跳过条件（seed 本身也有）。
-- 后续代码生成前先定 typed 间接调用/vtable 契约；“尚未设计”项按工程判断推进，发现真正的硬反证/需要产品取舍时停下汇报；不用 FFI 或 x86 状态兜底。
+## 7. 文档 / 路径
 
-## 9. 当前待确认 / 文档漂移
+- 当前实现边界/读数：[`apps/age-engine/IMPLEMENTATION_STATUS.md`](apps/age-engine/IMPLEMENTATION_STATUS.md)
+- 构建/数据/脚本：[`apps/age-engine/README.md`](apps/age-engine/README.md)
+- 冻结输入：[`apps/age-engine/abi/README.md`](apps/age-engine/abi/README.md)
+- 本轮设计/裁决/复审归档：[`docs/05-redesign/2026-12-21-lift-body-codegen/`](docs/05-redesign/2026-12-21-lift-body-codegen/README.md)
+- 更早的 ABI 原型/清理/调研证据归档：[`docs/05-redesign/2026-12-21-lift-evidence/`](docs/05-redesign/2026-12-21-lift-evidence/README.md)
+- 当前方案/审计：[`docs/05-redesign/2026-12-21-lift-technical-plan-revision.md`](docs/05-redesign/2026-12-21-lift-technical-plan-revision.md)、[`docs/05-redesign/2026-12-21-lift-plan-audit.md`](docs/05-redesign/2026-12-21-lift-plan-audit.md)
+- 变更历史：`git log --oneline -- apps/age-engine docs/05-redesign/2026-12-21-lift-body-codegen CTX.md`
+- `.tmp/age-codegen/` 仍保留旧阶段输出、变异备份与分析缓存（本机 scratch，不是真源）；归档/入库副本见上。
 
-- `git worktree list` 有 `main`（`d12e6518`）与 `dev`（`f507ed1d`，落后 75 个提交，age-engine 仍是旧树）；本轮只在 `main` 工作。若后续代码要走 dev 车道，先按 `AGENTS.md §14` 做 `git -C E:\Projects\amayui-re-dev merge --ff-only main` 并处理 dev 的构建/资产。
-- 方案/审计文本仍写 P0-first；当前 CTX/本轮按 ABI-only 前端优先推进，需后续同步或重新定序。
-- 方案 §2.2 要求调用点 ABI 探测，§3 又写“不做 call-arg 语义归属”；若下一轮做 call-site/return 佐证，按“允许机械 ABI/布局事实、禁止对象/vtable 目标语义归属”理解并同步措辞。
-- `docs/05-redesign/README.md` 末尾仍写“目前只有方案口径，没有实现”（陈旧，未改）。
-- EH/SEH“跳过异常相关函数”尚未定义具体判定（当前 seed 闭包 5/53 有 `eh_frame_prologue=true`，含 seed）。
+## 8. 交接口径 / 文档漂移
+
+- 不要复活已删除的 Action IR/P1–P7、guest 寄存器/flags 输出模型、静态 vtable/call-plan、旧 x86-state 测试；不要修改/复用 `apps/emulator-lift` 的 x86 AOT codegen。
+- 需要“类型”的地方只在调用边界；不做对象/类/vtable 布局重建、points-to、完整 SSA、FFI、trampoline、运行时 EA 目标解析。
+- import 契约/ABI 输入是冻结数据；更新它们要重新生成、复核并更新 `generated/`、读数与 CTX。`apps/age-engine/abi/README.md` 说明了来源。
+- 本轮未 push；本机只有 `main` 一棵工作树；Windows 侧 `dev` 树若使用先按 `AGENTS.md §14` 同步。
+- **文档漂移**：`docs/05-redesign/2026-12-21-lift-technical-plan-revision.md` 仍把 body emitter 写成“后置”；当前实现状态以本 CTX、`IMPLEMENTATION_STATUS.md` 与归档为准。`docs/05-redesign/README.md` 已补本轮归档入口，不再写“没有实现”。
