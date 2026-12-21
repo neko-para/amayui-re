@@ -1795,6 +1795,13 @@ bool classify_union_instruction_impl(const DecodedInsn& insn, InsnEffects* out,
             break;
         }
         case Op::Unclassified:
+        // S2a decode additions: explicitly rejected with the same diagnostic
+        // as Unclassified. The shared unified classifier/ABI path must keep
+        // its existing classification for functions containing these ops.
+        case Op::Not:
+        case Op::Imul:
+        case Op::Adc:
+        case Op::Movsx:
             return fail_parse(kDiagCodeOpUnclassified,
                               "decoded instruction is not in the normalized op "
                               "table");

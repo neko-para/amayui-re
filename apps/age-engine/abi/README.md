@@ -1,0 +1,17 @@
+# age-engine 冻结 ABI 输入
+
+本目录是 body emitter 与 group corpus guard 的**冻结输入**（此前是 `.tmp/age-abi-all/` 的本机输入，2026-12-21 随代码一起入库）。它们是数据，不是生成器状态；改代码不会自动改这些文件。
+
+| 文件 | 内容 / 用法 |
+|---|---|
+| `groups.tsv` | 5,550 个函数组清单（`ea name kind static_insns parent owner`）；body emitter driver、`age_engine_group_corpus_guard`、`age_engine_body_skeleton_gen` 的组表输入。 |
+| `group-ranges.tsv` | 组对应的 `RANGE`/`INSN` 字节与指令 sidecar；同上。 |
+| `manual-overrides.tsv` | 人工 ABI 签名覆盖（handler 组与少量人工函数）；body ABI driver 的签名来源。 |
+| `import-contracts.tsv` | S2c-r2 间接调用的 import 签名契约（310 个 PE import slot，10 列，表头含 PE/`.lst` sha256）；body emitter driver 的第 8 个位置参数。 |
+
+生成/来源：
+
+- `groups.tsv` / `group-ranges.tsv` / `manual-overrides.tsv` 由 ABI 骨架阶段的数据脚本生成（`docs/05-redesign/2026-12-21-lift-body-codegen/abi-skeleton/build_groups.py`、`build_overrides.py`；脚本依赖本机 `.tmp` 的其他原始分析输入，**不是**入库后的自包含重建路径）。
+- `import-contracts.tsv` 由 `apps/age-engine/scripts/build_import_contracts.py` 从仓库语料 PE + `.lst` 生成；脚本支持 `--selftest`、`--check`、`--stats`，默认输出到本目录。`--check` 要求 `.lst` 解压视图在位（`corpus/disasm/files/`）。
+
+更新这些输入后应重跑 `apps/age-engine/scripts/regenerate.sh`，并更新 `apps/age-engine/generated/` 快照、`CTX.md` 与 `IMPLEMENTATION_STATUS.md` 的读数。

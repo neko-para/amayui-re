@@ -256,6 +256,13 @@ Op map_op(const ZydisDecodedInstruction& instruction) {
         // Only ROL is normalized (32-bit GPR + imm8); ROR/RCL/RCR stay
         // Unclassified and are rejected.
         case ZYDIS_MNEMONIC_ROL: return Op::Rol;
+        // S2a normalized ops. Only these mnemonics are normalized; unsupported
+        // forms (8/16-bit imul, 8/16-bit adc, movsx to 16-bit, ...) are left
+        // for the emitter to reject as manual instead of being guessed.
+        case ZYDIS_MNEMONIC_NOT: return Op::Not;
+        case ZYDIS_MNEMONIC_IMUL: return Op::Imul;
+        case ZYDIS_MNEMONIC_ADC: return Op::Adc;
+        case ZYDIS_MNEMONIC_MOVSX: return Op::Movsx;
         case ZYDIS_MNEMONIC_CDQ: return Op::Cdq;
         case ZYDIS_MNEMONIC_DIV: return Op::Div;
         case ZYDIS_MNEMONIC_IDIV: return Op::Idv;

@@ -1,0 +1,347 @@
+// Body C++ emitter — public API (direct-translation form).
+//
+// Input: one decoded function body (hull bytes + normal ranges + BodyAbiFacts
+// + BodyAbiResolution). Output: a compilable C++ function definition that
+// translates guest instructions directly onto C++ locals named after the guest
+// registers (eax/ecx/edx/ebx/esi/edi). There is no guest register file, no
+// flags variable (cf/zf/sf/of/pf/af are NOT stored; a consumer scans backward
+// through the same function's linear fallthrough order, skipping flag-pure
+// instructions and taking each needed bit from its nearest writer; labels,
+// branch targets and non-fallthrough boundaries block), no EFLAGS variable, no
+// value-renaming/phi reconstruction and no trampoline/FFI. Unsupported local
+// points become explicit MANUAL spots
+// (with a `// MANUAL @<spot_ea>` marker in the emitted function text);
+// structurally unsupported whole functions become a WHOLE_MANUAL placeholder.
+// Nothing is silently skipped.
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#include "abi/body_abi.h"
+#include "age/contracts/types.h"
+
+namespace age::engine::codegen::emit {
+
+enum class EmitStatus : u8 {
+    EmittedAuto = 0,
+    EmittedLocalManual,
+    ManualFunction,
+};
+
+const char* emit_status_name(EmitStatus status) noexcept;
+
+// Manual reasons (local spots; whole-function reasons are in
+// EmitResult::whole_reason).
+enum class Reason : u8 {
+    OpUnsupported = 0,
+    FormUnsupported,
+    FpOrVector,
+    StringOp,
+    AtomicOp,
+    SegmentOverride,
+    FlagPrevNoProduce,
+    FlagPrevNotAdjacent,
+    FlagLabelBetween,
+    IndirectCall,
+    IndirectJump,
+    UnknownTarget,
+    CalleeAbiUnsupported,
+    CallArgsMismatch,
+    ArgAddressTaken,
+    FrameIndexed,
+    FrameSlotUnknown,
+    EspRelative,
+    CallArgMissing,
+    CallArgsUnconsumed,
+    PushSurplus,
+    PushCrossBlock,
+    PopWithoutPush,
+    ShiftVariable,
+    DecodeFailed,
+    CfgFailed,
+    UnsupportedControlFlow,
+    ImportThunkBody,
+    AbiUnsupported,
+    FrameModified,
+    FrameRegisterRead,
+    // S2c indirect calls (appended; existing values unchanged).
+    // Signature ambiguity: join/block-head, entry-inherited ECX/EDX, save-like
+    // pending, same-slot signature conflict.
+    IndirectSignatureAmbiguous,
+    // Signature unsupported: push width != 32 or more than 16 stack args.
+    IndirectSignatureUnsupported,
+    // Target register inherited from entry (call r32 with no same-block write).
+    IndirectTargetAmbiguous,
+    // Target form/read plan cannot produce a value.
+    IndirectTargetUnsupported,
+    // S2c-r2 (appended): target resolved but its ABI is unreliable/unavailable.
+    IndirectTargetAbiUnavailable,
+    // S2c-r2 (appended): target ABI usable but the call-site arguments do not
+    // match (stack count/pending loss/push width/required registers).
+    IndirectTargetArgsMismatch,
+};
+
+// Stable lowercase name written to manifest/manual TSVs.
+const char* reason_name(Reason reason) noexcept;
+
+struct ManualSpot {
+    guest_ea ea = 0;
+    u8 length = 0;
+    std::string mnemonic;
+    Reason reason = Reason::OpUnsupported;
+    // Machine-readable detail (append-only text; never parsed for an EA).
+    std::string detail;
+    // Census columns: op code class and normalized operand form.
+    std::string op_class;
+    std::string form;
+    // placeholder | manual_branch_not_taken | call_skipped | manual_call_args.
+    std::string action = "placeholder";
+};
+
+struct ImportUse {
+    guest_ea slot_ea = 0;
+    u8 arity = 0;
+};
+
+// A direct call / tail jump that the typed-call gate refused: the call site
+// itself is a manual spot (action call_skipped) and this record is written to
+// incompatible.tsv.
+struct IncompatibleCall {
+    guest_ea site_ea = 0;
+    guest_ea target_ea = 0;
+    bool tail = false;
+    std::string mnemonic;
+    std::string form;
+    Reason reason = Reason::CalleeAbiUnsupported;
+    std::string detail;
+    // S2c: an indirect call site (kind=indirect_call in incompatible.tsv).
+    bool indirect = false;
+};
+
+// S2c indirect-call override (compile-time, per call site). A missing entry
+// leaves the site to the default inference. `stack_args` is the number of
+// 4-byte stack parameters (top of the pending push stack); any extra pending
+// pushes are retained.
+struct IndirectOverride {
+    guest_ea call_ea = 0;
+    bool ecx = false;
+    bool edx = false;
+    bool eax = false;
+    bool ebx = false;
+    bool esi = false;
+    bool edi = false;
+    u8 stack_args = 0;
+    std::string note;
+};
+
+enum class IndirectStatus : u8 {
+    AutoInferred = 0,
+    AutoOverride,
+    ManualAmbiguous,
+    ManualUnsupported,
+};
+
+const char* indirect_status_name(IndirectStatus status) noexcept;
+
+// S2c-r2: import signature contract state (frozen TSV -> EmitTargetIndex).
+enum class ImportContractState : u8 {
+    Usable = 0,
+    VarArgs,
+    NonStdcall,
+    NoPrototype,
+    ParseError,
+    WideOrAggregate,
+    TooManyArgs,
+    LabelMismatch,
+    NotProvided,
+};
+
+// S2c-r2: finite target-resolution outcome for an indirect call site.
+enum class TargetResolution : u8 {
+    NotAttempted = 0,
+    Unresolved,
+    MultipleCandidates,
+    Import,
+    GroupFunction,
+    CodeOutsideGroups,
+};
+
+// S2c-r2: where the emitted/candidate signature came from.
+enum class TargetAbiSource : u8 {
+    None = 0,
+    GroupAbi,
+    ImportContract,
+    CallSiteInfer,
+    Override,
+};
+
+struct EmitImportContract {
+    guest_ea slot_ea = 0;
+    std::string dll;
+    bool by_ordinal = false;
+    u16 ordinal = 0;
+    std::string name;  // name import; empty for by-ordinal imports
+    ImportContractState state = ImportContractState::NotProvided;
+    u8 stack_slots = 0;  // valid when state == Usable, 0..16
+    std::string detail;  // audit text (unavailable reason token)
+};
+
+struct EmitAbsSlot {
+    guest_ea ea = 0;
+    u32 value = 0;
+};
+
+struct EmitCodeRange {
+    guest_ea begin = 0;
+    guest_ea end = 0;
+};
+
+// S2c-r2 target-resolution inputs (all ASCII-EA sorted as documented).
+struct EmitTargetIndex {
+    // Sorted by slot_ea, strictly ascending and unique. Import identity comes
+    // only from the PE import table (never from the .lst label or PE value).
+    std::span<const EmitImportContract> imports;
+    // Absolute non-IAT slots with their PE initial value; sorted by ea. Does
+    // not contain IAT slots or executable-section dwords.
+    std::span<const EmitAbsSlot> abs_slots;
+    // Executable-section ranges; sorted by begin.
+    std::span<const EmitCodeRange> code_ranges;
+};
+
+// Per-indirect-call-site record written to indirect_calls.tsv. For manual
+// sites the ecx..edi/stack_args columns hold the candidate inference (or the
+// override definition); `reason` is the manual reason and `note` carries the
+// override note or the machine-readable ambiguity/unsupported detail.
+struct IndirectCallRecord {
+    guest_ea call_ea = 0;
+    // Static absolute target slot for call(m_abs32); 0 otherwise.
+    guest_ea target_ea = 0;
+    bool has_abs_target = false;
+    std::string mnemonic;
+    std::string form;
+    // reg | abs | mem | ebp (unknown for unsupported forms).
+    std::string target_kind;
+    bool ecx = false;
+    bool edx = false;
+    bool eax = false;
+    bool ebx = false;
+    bool esi = false;
+    bool edi = false;
+    u8 stack_args = 0;
+    IndirectStatus status = IndirectStatus::ManualUnsupported;
+    Reason reason = Reason::IndirectSignatureAmbiguous;
+    std::string note;
+    // S2c-r2 audit fields (not written to the 15-column TSV).
+    TargetResolution target_resolution = TargetResolution::NotAttempted;
+    TargetAbiSource abi_source = TargetAbiSource::None;
+    guest_ea resolved_ea = 0;
+};
+
+struct EmitAbiEntry {
+    guest_ea ea = 0;
+    const abi::BodyAbiResolution* abi = nullptr;
+    bool label_only = false;
+};
+
+struct EmitImportThunk {
+    guest_ea entry_ea = 0;
+    guest_ea slot_ea = 0;
+};
+
+// Sorted by EA. Two-pass index: known group ABI + import thunk identity.
+struct EmitIndex {
+    std::span<const EmitAbiEntry> abis;
+    std::span<const EmitImportThunk> imports;
+};
+
+struct EmitInput {
+    guest_ea entry_ea = 0;
+    // First byte of `hull`; 0 means entry_ea. May be below the entry when the
+    // group has lower chunks (collapsed owner / proc chunk).
+    guest_ea hull_base_ea = 0;
+    std::span<const u8> hull;
+    // Normal ranges (byte intervals). May include ranges below the entry and
+    // need not start at the entry. Values outside any range are never decoded.
+    std::span<const abi::CodeRange> ranges;
+    // Mandatory frame/read-clear facts. Null means "no facts" (frame unknown,
+    // no read-clear/stack evidence).
+    const abi::BodyAbiFacts* facts = nullptr;
+    // Signature/parameter/cleanup source. Only a generated resolution is used
+    // for the signature; a non-generated one yields a manual function.
+    const abi::BodyAbiResolution* abi = nullptr;
+    const EmitIndex* index = nullptr;
+    std::string_view symbol;
+    std::string_view kind;
+    std::string_view parent;
+    std::string_view owner;
+    bool import_thunk = false;
+    bool extent_complete = true;
+    // Manual DENY: the body ABI is ignored but the signature still comes from
+    // `abi` when it is generated.
+    bool abi_denied = false;
+    std::string_view deny_reason;
+    // S2c indirect calls: per-call-site manual definitions (lookup is by EA)
+    // and absolute target slots whose call sites disagree on the signature.
+    // `indirect_conflict_slots` must be sorted ascending (the emitter also
+    // sorts/defends in run()); sites at a conflicting slot become manual
+    // unless overridden.
+    std::span<const IndirectOverride> indirect_overrides;
+    std::span<const guest_ea> indirect_conflict_slots;
+    // S2c-r2: target-resolution inputs (import contracts, PE initial slots,
+    // executable ranges). Null keeps the S2c call-site-inference behavior.
+    const EmitTargetIndex* target_index = nullptr;
+};
+
+struct EmitOptions {
+    bool comments = true;
+    bool shim_calls = true;
+    // S2c-r2: diagnostic/test injection for the target worklist defensive
+    // bound. 0 = derive from lattice height * block count; non-zero is only
+    // used by guards (the driver never sets it).
+    std::size_t target_worklist_update_limit = 0;
+};
+
+struct EmitResult {
+    EmitStatus status = EmitStatus::ManualFunction;
+    std::string definition;
+    // Local manual spots (never includes the synthetic whole-function row).
+    std::vector<ManualSpot> spots;
+    std::optional<Reason> whole_reason;
+    std::string detail;
+    std::size_t decoded_insns = 0;
+    std::size_t lowered_insns = 0;
+    std::vector<ImportUse> imports;
+    std::vector<IncompatibleCall> incompatible;
+    // S2c: one row per emitted indirect call site (sorted by call EA).
+    std::vector<IndirectCallRecord> indirect;
+    // S2c: invalid override definitions (driver must fail closed).
+    std::vector<std::string> override_errors;
+    // Manifest notes (no_ret, fallthrough_return, ret_imm_conflict, ...).
+    std::vector<std::string> notes;
+    // S2c-r2: the finite target worklist hit its defensive bound; resolvable
+    // indirect target forms were left Unresolved (fallback).
+    bool target_worklist_failed = false;
+};
+
+EmitResult emit_function(const EmitInput& input,
+                         const EmitOptions& options = {});
+
+// Signature/prototype text shared by the definition and the prototypes.
+// `abi` may be null; only a generated resolution contributes parameters.
+// Parameter names are the register names (ecx/edx/eax/ebx/esi/edi) followed by
+// stack arguments argN.
+std::string render_parameters(const abi::BodyAbiResolution* abi);
+std::string render_signature(guest_ea ea, const abi::BodyAbiResolution* abi);
+std::string render_prototype(guest_ea ea, const abi::BodyAbiResolution* abi);
+
+// Minimal support header (all stubs inline; safe to include repeatedly).
+// Imports are sorted/deduplicated by (slot, arity).
+std::string render_support_header(std::span<const ImportUse> imports);
+
+}  // namespace age::engine::codegen::emit

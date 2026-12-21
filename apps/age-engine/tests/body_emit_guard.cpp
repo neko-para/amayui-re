@@ -1,0 +1,5767 @@
+// Synthetic body-emitter guard (direct-translation form; no corpus asset).
+//
+// Assertions cover: register-named lowering, §15 linear-fallthrough flag
+// extraction (skip flag-pure instructions; label/branch-target and
+// non-fallthrough boundaries block; no flag variables),
+// polarity/true-false edges/8-16 bit/sar/PF, typed direct calls/tail calls and
+// import shims, manual-call pending accounting, callee-saved save pairs,
+// manual classes/forms (movsx is gp), stack-arg byte offsets, determinism and
+// a forbidden-token scan over generated C++ (no flag state variables, no
+// value-renaming/phi reconstruction, no x87/SSE state words).
+
+#include <algorithm>
+#include <cctype>
+#include <cstdint>
+#include <cstdio>
+#include <initializer_list>
+#include <set>
+#include <span>
+#include <string>
+#include <vector>
+
+#include "abi/abi_model.h"
+#include "abi/body_abi.h"
+#include "age/contracts/diagnostic.h"
+#include "age/contracts/types.h"
+#include "codegen/decode.h"
+#include "codegen/emit/emit.h"
+#include "codegen/result.h"
+#include "codegen/validator.h"
+
+#include "body_emit_driver_support.h"
+
+namespace {
+
+using namespace age::engine;
+using namespace age::engine::abi;
+using namespace age::engine::codegen;
+using namespace age::engine::codegen::emit;
+
+constexpr guest_ea kEntry = 0x00401000u;
+
+std::string hex_ea(guest_ea ea) {
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "0x%08X", static_cast<unsigned>(ea));
+    return buffer;
+}
+
+int g_failures = 0;
+
+void check(bool condition, const std::string& label, const char* detail = "") {
+    if (condition) return;
+    ++g_failures;
+    std::printf("FAIL %s%s%s\n", label.c_str(), detail[0] ? ": " : "", detail);
+}
+
+std::vector<u8> bytes_of(std::initializer_list<unsigned> values) {
+    std::vector<u8> out;
+    for (const unsigned value : values) {
+        out.push_back(static_cast<u8>(value));
+    }
+    return out;
+}
+
+BodyAbiFacts make_facts(BodyFrameKind frame) {
+    BodyAbiFacts facts;
+    facts.frame = frame;
+    facts.frame_recognized =
+        frame == BodyFrameKind::StandardEbp || frame == BodyFrameKind::EhEbp;
+    return facts;
+}
+
+BodyAbiResolution make_abi() {
+    BodyAbiResolution abi;
+    abi.generated = true;
+    abi.return_unconfirmed = true;
+    abi.cleanup = CleanupOwner::Caller;
+    abi.ret_imm_unique = true;
+    return abi;
+}
+
+EmitResult emit_bytes(const std::vector<u8>& bytes, const BodyAbiFacts& facts,
+                      const BodyAbiResolution& abi,
+                      const EmitIndex* index = nullptr,
+                      bool import_thunk = false,
+                      bool extent_complete = true,
+                      std::span<const IndirectOverride> overrides = {},
+                      std::span<const guest_ea> conflict_slots = {},
+                      const EmitTargetIndex* target_index = nullptr,
+                      const EmitOptions& options = EmitOptions{}) {
+    CodeRange range;
+    range.module = 1;
+    range.role = RangeRole::NormalBody;
+    range.begin = kEntry;
+    range.end = kEntry + static_cast<guest_ea>(bytes.size());
+    EmitInput input;
+    input.entry_ea = kEntry;
+    input.hull_base_ea = kEntry;
+    input.hull = std::span<const u8>(bytes.data(), bytes.size());
+    input.ranges = std::span<const CodeRange>(&range, 1);
+    input.facts = &facts;
+    input.abi = &abi;
+    input.index = index;
+    input.symbol = "sub_401000";
+    input.kind = "proc";
+    input.extent_complete = extent_complete;
+    input.import_thunk = import_thunk;
+    input.indirect_overrides = overrides;
+    input.indirect_conflict_slots = conflict_slots;
+    input.target_index = target_index;
+    const EmitResult result = emit_function(input, options);
+    // P0.3: every manual.tsv spot has a // MANUAL @<spot_ea> marker in the
+    // generated function text (whole-function rows use the entry EA).
+    for (const ManualSpot& spot : result.spots) {
+        check(result.definition.find("// MANUAL @" + hex_ea(spot.ea)) !=
+                  std::string::npos,
+              "manual comment coverage @" + hex_ea(spot.ea));
+    }
+    if (result.whole_reason.has_value()) {
+        check(result.definition.find("// MANUAL @" + hex_ea(kEntry)) !=
+                  std::string::npos,
+              "manual comment coverage (whole) @" + hex_ea(kEntry));
+    }
+    return result;
+}
+
+bool has_spot(const EmitResult& result, Reason reason) {
+    for (const ManualSpot& spot : result.spots) {
+        if (spot.reason == reason) return true;
+    }
+    return false;
+}
+
+bool has_spot_at(const EmitResult& result, guest_ea ea, Reason reason) {
+    for (const ManualSpot& spot : result.spots) {
+        if (spot.ea == ea && spot.reason == reason) return true;
+    }
+    return false;
+}
+
+const ManualSpot* find_spot(const EmitResult& result, guest_ea ea,
+                            Reason reason) {
+    for (const ManualSpot& spot : result.spots) {
+        if (spot.ea == ea && spot.reason == reason) return &spot;
+    }
+    return nullptr;
+}
+
+// S2c-r2 synthetic target-resolution fixture.
+EmitImportContract make_contract(guest_ea slot, const char* dll,
+                                 const char* name, ImportContractState state,
+                                 u8 stack_slots, bool by_ordinal = false,
+                                 u16 ordinal = 0) {
+    EmitImportContract contract;
+    contract.slot_ea = slot;
+    contract.dll = dll;
+    contract.by_ordinal = by_ordinal;
+    contract.ordinal = ordinal;
+    contract.name = by_ordinal ? std::string() : std::string(name);
+    contract.state = state;
+    contract.stack_slots = state == ImportContractState::Usable ? stack_slots : 0;
+    contract.detail = "ok";
+    return contract;
+}
+
+struct GuardTargets {
+    std::vector<EmitImportContract> imports;
+    std::vector<EmitAbsSlot> abs_slots;
+    std::vector<EmitCodeRange> code_ranges;
+    std::vector<EmitAbiEntry> abis;
+    std::vector<EmitImportThunk> thunks;
+
+    EmitTargetIndex target() {
+        std::sort(imports.begin(), imports.end(),
+                  [](const EmitImportContract& a, const EmitImportContract& b) {
+                      return a.slot_ea < b.slot_ea;
+                  });
+        std::sort(abs_slots.begin(), abs_slots.end(),
+                  [](const EmitAbsSlot& a, const EmitAbsSlot& b) {
+                      return a.ea < b.ea;
+                  });
+        std::sort(code_ranges.begin(), code_ranges.end(),
+                  [](const EmitCodeRange& a, const EmitCodeRange& b) {
+                      return a.begin < b.begin ||
+                             (a.begin == b.begin && a.end < b.end);
+                  });
+        EmitTargetIndex index;
+        index.imports = std::span<const EmitImportContract>(
+            imports.data(), imports.size());
+        index.abs_slots =
+            std::span<const EmitAbsSlot>(abs_slots.data(), abs_slots.size());
+        index.code_ranges = std::span<const EmitCodeRange>(
+            code_ranges.data(), code_ranges.size());
+        return index;
+    }
+
+    EmitIndex index() {
+        std::sort(abis.begin(), abis.end(),
+                  [](const EmitAbiEntry& a, const EmitAbiEntry& b) {
+                      return a.ea < b.ea;
+                  });
+        std::sort(thunks.begin(), thunks.end(),
+                  [](const EmitImportThunk& a, const EmitImportThunk& b) {
+                      return a.entry_ea < b.entry_ea;
+                  });
+        EmitIndex out;
+        out.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        out.imports =
+            std::span<const EmitImportThunk>(thunks.data(), thunks.size());
+        return out;
+    }
+};
+
+std::string definition_signature_line(const std::string& definition) {
+    std::size_t begin = 0;
+    while (begin < definition.size()) {
+        std::size_t end = definition.find('\n', begin);
+        if (end == std::string::npos) end = definition.size();
+        const std::string line = definition.substr(begin, end - begin);
+        if (line.rfind("std::uint32_t guest_fn_", 0) == 0) return line;
+        begin = end + 1;
+    }
+    return std::string();
+}
+
+std::vector<std::string> g_generated_texts;
+std::vector<std::string> g_labels;
+
+void remember(const std::string& label, const std::string& text) {
+    g_labels.push_back(label);
+    g_generated_texts.push_back(text);
+}
+
+bool forbidden_token(const std::string& lower) {
+    static const std::set<std::string> kBanned = {
+        "cf", "zf", "sf", "of", "pf", "af", "eflags", "fenv", "fldcw",
+        "fnstcw", "mxcsr", "st0", "st1", "st2", "st3", "st4", "st5",
+        "st6", "st7", "trampoline", "asm", "__asm", "reinterpret_cast",
+        "dlsym", "dlopen", "loadlibrary", "getprocaddress", "ffi", "phi",
+    };
+    if (kBanned.count(lower) != 0) return true;
+    if (lower.rfind("f_", 0) == 0 && lower.size() == 4 &&
+        (lower == "f_cf" || lower == "f_zf" || lower == "f_sf" ||
+         lower == "f_of" || lower == "f_pf" || lower == "f_af" ||
+         lower == "f_df")) {
+        return true;
+    }
+    if (lower.size() == 4 && lower[0] == 'r' && lower[1] == '_' &&
+        lower[2] == 'e' && lower[3] >= 'a' && lower[3] <= 'z') {
+        return true;
+    }
+    if (lower.rfind("xmm", 0) == 0 || lower.rfind("ymm", 0) == 0 ||
+        lower.rfind("zmm", 0) == 0) {
+        return true;
+    }
+    if (lower.size() >= 2 && lower[0] == 'v') {
+        bool digits = true;
+        for (std::size_t i = 1; i < lower.size(); ++i) {
+            if (!(lower[i] >= '0' && lower[i] <= '9')) {
+                digits = false;
+                break;
+            }
+        }
+        if (digits) return true;
+    }
+    return false;
+}
+
+void scan_text(const std::string& label, const std::string& text) {
+    std::string token;
+    bool reported = false;
+    const auto flush = [&]() {
+        if (token.empty()) return;
+        std::string lower = token;
+        std::transform(lower.begin(), lower.end(), lower.begin(),
+                       [](unsigned char c) {
+                           return static_cast<char>(std::tolower(c));
+                       });
+        if (!reported && forbidden_token(lower)) {
+            check(false, "forbidden token in " + label + ": " + token);
+            reported = true;
+        }
+        token.clear();
+    };
+    for (const char ch : text) {
+        if (std::isalnum(static_cast<unsigned char>(ch)) != 0 || ch == '_') {
+            token.push_back(ch);
+        } else {
+            flush();
+        }
+    }
+    flush();
+}
+
+void require_no_manual(const EmitResult& result, const std::string& label) {
+    check(result.status == EmitStatus::EmittedAuto,
+          label + ": auto status (" + emit_status_name(result.status) + ")");
+    check(result.spots.empty(), label + ": no manual spots");
+}
+
+// 1) Standard stack frame + mov/leave/ret lowers directly onto `eax`.
+void guard_standard_frame() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    const EmitResult result = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC9, 0xC3}),
+        facts, abi);
+    require_no_manual(result, "standard frame");
+    check(result.definition.find("std::uint32_t eax = 0;") != std::string::npos,
+          "standard frame: non-parameter register starts at zero");
+    check(result.definition.find("eax = 0x00000001u;") != std::string::npos,
+          "standard frame: mov writes the register variable directly");
+    check(result.definition.find("return eax;") != std::string::npos,
+          "standard frame: ret returns eax");
+    check(result.definition.find("L_00401000: {") != std::string::npos,
+          "standard frame: entry block label present");
+    check(result.definition.find("MANUAL") == std::string::npos,
+          "standard frame: no manual marker");
+    check(result.decoded_insns == 5 && result.lowered_insns == 5,
+          "standard frame: decoded/lowered counts");
+    remember("standard frame", result.definition);
+}
+
+// 2) ABI parameter names are the register names; stack args are argN.
+void guard_parameter_names() {
+    BodyAbiResolution abi = make_abi();
+    abi.ecx = true;
+    abi.stack_offsets = {0};
+    BodyStackArg arg0;
+    arg0.stack_off = 0;
+    arg0.width_bits = 32;
+    abi.stack_params = {arg0};
+    const std::string params = render_parameters(&abi);
+    check(params == "std::uint32_t ecx, std::uint32_t arg0",
+          "parameter names: ecx and arg0");
+    check(render_prototype(kEntry, &abi) ==
+              "std::uint32_t guest_fn_00401000(" + params + ");",
+          "parameter names: prototype matches render_parameters");
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    const EmitResult result = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0xC9, 0xC3}), facts, abi);
+    require_no_manual(result, "param names");
+    check(result.definition.find("std::uint32_t ecx = 0;") ==
+              std::string::npos,
+          "param names: parameter register is not redeclared");
+    check(result.definition.find("std::uint32_t eax = 0;") !=
+              std::string::npos,
+          "param names: non-parameter register is declared");
+    check(result.definition.find("eax = arg0;") != std::string::npos,
+          "param names: [stack_base+8] reads arg0");
+    check(definition_signature_line(result.definition) ==
+              "std::uint32_t guest_fn_00401000(std::uint32_t ecx, "
+              "std::uint32_t arg0)",
+          "param names: definition signature matches prototype source");
+    remember("param names", result.definition);
+}
+
+// 3) Register direct translation: mov eax, ecx -> eax = ecx; no value names.
+void guard_register_direct() {
+    BodyAbiResolution abi = make_abi();
+    abi.ecx = true;
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    const EmitResult result = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0x89, 0xC8, 0xC9, 0xC3}), facts, abi);
+    require_no_manual(result, "register direct");
+    check(result.definition.find("eax = ecx;") != std::string::npos,
+          "register direct: eax = ecx");
+    check(result.definition.find(" = 0;") != std::string::npos ||
+              result.definition.find("= 0;") != std::string::npos,
+          "register direct: zero initialisation present");
+    check(result.definition.find("= guest_fn_") == std::string::npos,
+          "register direct: no call emitted");
+    remember("register direct", result.definition);
+}
+
+// 4) Adjacent-only flag extraction: jcc polarity, true/false edges and the
+// exact bit formulas. jz/jnz/ja/jb/jl/jg are checked.
+void guard_jcc_polarity() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    const auto run = [&](unsigned jcc) {
+        std::vector<u8> bytes = {0x55, 0x89, 0xE5, 0x83, 0xF8, 0x01,
+                                 static_cast<u8>(jcc), 0x05, 0xB8, 0x02,
+                                 0x00, 0x00, 0x00, 0xC9, 0xC3};
+        return emit_bytes(bytes, facts, abi);
+    };
+    const std::string sf = "((t2 & 0x80000000u) != 0x00000000u)";
+    const std::string of =
+        "((((t0 ^ t1) & (t0 ^ t2)) & 0x80000000u) != 0x00000000u)";
+    const struct {
+        const char* name;
+        unsigned opcode;
+        std::string condition;
+    } cases[] = {
+        {"jz", 0x74, "t0 == 0x00000000u"},
+        {"jnz", 0x75, "!((t0 == 0x00000000u))"},
+        {"ja", 0x77, "!(t0 < t1) && !(t2 == 0x00000000u)"},
+        {"jb", 0x72, "t0 < t1"},
+        {"jl", 0x7C, sf + " != " + of},
+        {"jg", 0x7F, "!(t2 == 0x00000000u) && (" + sf + " == " + of + ")"},
+    };
+    for (const auto& item : cases) {
+        const EmitResult result = run(item.opcode);
+        const std::string label = std::string("jcc ") + item.name;
+        require_no_manual(result, label);
+        const std::string expected =
+            "if (" + item.condition + ") {\n        goto L_0040100D;";
+        check(result.definition.find(expected) != std::string::npos,
+              label + ": exact condition + true edge",
+              (label + " expected: " + expected).c_str());
+        check(result.definition.find("goto L_0040100C;") == std::string::npos,
+              label + ": no stray true target");
+        check(result.definition.find("goto L_00401008;") != std::string::npos,
+              label + ": false edge jumps to fallthrough");
+        const bool z_only = item.opcode == 0x74 || item.opcode == 0x75;
+        const bool cf_plus_z = item.opcode == 0x77;
+        const bool cf_only = item.opcode == 0x72;
+        if (z_only) {
+            check(result.definition.find(
+                      "std::uint32_t t0 = (eax - 0x00000001u);") !=
+                      std::string::npos,
+                  label + ": only the comparison result temp is materialized");
+            check(result.definition.find("std::uint32_t t0 = eax;") ==
+                      std::string::npos,
+                  label + ": lhs operand is not materialized for ZF");
+            check(result.definition.find("std::uint32_t t1") ==
+                      std::string::npos,
+                  label + ": rhs operand is not materialized for ZF");
+        } else if (cf_only) {
+            check(result.definition.find("std::uint32_t t0 = eax;") !=
+                      std::string::npos &&
+                      result.definition.find("std::uint32_t t1 = "
+                                             "0x00000001u;") !=
+                          std::string::npos,
+                  label + ": CF needs lhs and rhs temps only");
+            check(result.definition.find("std::uint32_t t2") ==
+                      std::string::npos,
+                  label + ": CF does not materialize the result");
+        } else {
+            check(result.definition.find("std::uint32_t t0 = eax;") !=
+                      std::string::npos &&
+                      result.definition.find("std::uint32_t t1 = "
+                                             "0x00000001u;") !=
+                          std::string::npos &&
+                      result.definition.find("std::uint32_t t2 = (t0 - t1);") !=
+                          std::string::npos,
+                  label + ": OF/SF need lhs, rhs and result temps");
+        }
+        if (item.opcode == 0x7C || item.opcode == 0x7F) {
+            check(result.definition.find(of) != std::string::npos,
+                  label + ": OF formula references the compared operands");
+            check(result.definition.find(sf) != std::string::npos,
+                  label + ": SF formula uses the sign bit");
+        } else {
+            check(result.definition.find("0x80000000u") == std::string::npos,
+                  label + ": only the needed bits are computed");
+        }
+        if (cf_plus_z || cf_only) {
+            check(result.definition.find("t0 < t1") != std::string::npos,
+                  label + ": CF formula present");
+        }
+        check(result.definition.find("bool ") == std::string::npos,
+              label + ": no flag state variables");
+        remember(label, result.definition);
+    }
+}
+
+// 5) 8/16-bit comparisons use the width-specific mask and sign bit.
+void guard_width_flags() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    const EmitResult cmp8 = emit_bytes(
+        bytes_of({0x80, 0xF8, 0x01, 0x7C, 0x05, 0xB8, 0x02, 0x00, 0x00, 0x00,
+                  0xC3}),
+        facts, abi);
+    require_no_manual(cmp8, "cmp8");
+    check(cmp8.definition.find("& 0x000000ffu") != std::string::npos,
+          "cmp8: byte mask used");
+    check(cmp8.definition.find("& 0x00000080u") != std::string::npos,
+          "cmp8: sign bit is 0x80");
+    check(cmp8.definition.find(
+              "((((t0 ^ t1) & (t0 ^ t2)) & 0x00000080u) != 0x00000000u)") !=
+              std::string::npos,
+          "cmp8: OF formula uses the byte sign bit");
+    check(cmp8.definition.find("goto L_0040100A;") != std::string::npos,
+          "cmp8: true edge target");
+    check(cmp8.definition.find("goto L_00401005;") != std::string::npos,
+          "cmp8: false edge target");
+
+    const EmitResult cmp16 = emit_bytes(
+        bytes_of({0x66, 0x83, 0xF8, 0x01, 0x7C, 0x05, 0xB8, 0x02, 0x00, 0x00,
+                  0x00, 0xC3}),
+        facts, abi);
+    require_no_manual(cmp16, "cmp16");
+    check(cmp16.definition.find("& 0x0000ffffu") != std::string::npos,
+          "cmp16: word mask used");
+    check(cmp16.definition.find("& 0x00008000u") != std::string::npos,
+          "cmp16: sign bit is 0x8000");
+    check(cmp16.definition.find("goto L_0040100B;") != std::string::npos,
+          "cmp16: true edge target");
+    remember("cmp8", cmp8.definition);
+    remember("cmp16", cmp16.definition);
+}
+
+// 6) sar is signed; shr is unsigned.
+void guard_sar_signedness() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    const EmitResult sar =
+        emit_bytes(bytes_of({0xD1, 0xF8, 0xC3}), facts, abi);
+    require_no_manual(sar, "sar");
+    check(sar.definition.find("static_cast<std::int32_t>(eax) >> "
+                              "0x00000001u") != std::string::npos,
+          "sar: signed shift operates directly on the register");
+    check(sar.definition.find("static_cast<std::uint32_t>((eax) >> "
+                              "0x00000001u)") == std::string::npos,
+          "sar: not an unsigned shift");
+    check(sar.definition.find("std::uint32_t t") == std::string::npos,
+          "sar: no temporary when there is no flag consumer");
+    const EmitResult shr =
+        emit_bytes(bytes_of({0xD1, 0xE8, 0xC3}), facts, abi);
+    require_no_manual(shr, "shr");
+    check(shr.definition.find("static_cast<std::uint32_t>((eax) >> "
+                              "0x00000001u)") != std::string::npos,
+          "shr: unsigned shift");
+    check(shr.definition.find("static_cast<std::int32_t>(eax)") ==
+              std::string::npos,
+          "shr: not a signed shift");
+    check(shr.definition.find("std::uint32_t t") == std::string::npos,
+          "shr: no temporary when there is no flag consumer");
+    remember("sar", sar.definition);
+    remember("shr", shr.definition);
+}
+
+// 7) §15 flag scan: skip pure instructions, per-bit writers, label/boundary
+// blocking, and fallthrough across unlabeled blocks.
+void guard_flag_scan() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+
+    {
+        // cmp; mov; jz -> auto (mov is pure).
+        const EmitResult r = emit_bytes(
+            bytes_of({0x83, 0xF8, 0x01, 0xB9, 0x02, 0x00, 0x00, 0x00, 0x74,
+                      0x00, 0xC3}),
+            frameless, abi);
+        require_no_manual(r, "flag skip mov");
+        check(r.definition.find("std::uint32_t t0 = (eax - 0x00000001u);") !=
+                  std::string::npos,
+              "flag skip mov: cmp result temp");
+        check(r.definition.find("if (t0 == 0x00000000u) {") !=
+                  std::string::npos,
+              "flag skip mov: condition comes from cmp");
+        remember("flag skip mov", r.definition);
+    }
+    {
+        // cmp; inc; jb -> CF comes from cmp; inc only writes its own register.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x83, 0xF8, 0x01, 0xFF, 0xC0, 0x72, 0x00, 0xC3}),
+            frameless, abi);
+        require_no_manual(r, "flag inc cf earlier");
+        check(r.definition.find("std::uint32_t t0 = eax;") != std::string::npos &&
+                  r.definition.find("std::uint32_t t1 = 0x00000001u;") !=
+                      std::string::npos,
+              "flag inc cf earlier: cmp CF operands");
+        check(r.definition.find("if (t0 < t1) {") != std::string::npos,
+              "flag inc cf earlier: jb condition from cmp");
+        check(r.definition.find("eax = (eax + 0x00000001u);") !=
+                  std::string::npos,
+              "flag inc cf earlier: inc is a direct register update");
+        check(r.definition.find("std::uint32_t t2") == std::string::npos,
+              "flag inc cf earlier: no unnecessary result temp");
+        remember("flag inc cf earlier", r.definition);
+    }
+    {
+        // inc; jb with no earlier CF writer -> blocked at the function entry.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFF, 0xC0, 0x72, 0x00, 0xC3}), frameless, abi);
+        check(has_spot_at(r, 0x00401002u, Reason::FlagPrevNotAdjacent),
+              "flag inc no cf: reaches function start without a CF writer");
+        check(!has_spot_at(r, 0x00401002u, Reason::FlagPrevNoProduce),
+              "flag inc no cf: no writer is not a no_produce case");
+        remember("flag inc no cf", r.definition);
+    }
+    {
+        // cmp; call; jz -> the call writes flags, so it blocks.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x83, 0xF8, 0x01, 0xE8, 0xF8, 0x0F, 0x00, 0x00, 0x74,
+                      0x00, 0xC3}),
+            frameless, abi);
+        check(has_spot_at(r, 0x00401008u, Reason::FlagPrevNoProduce),
+              "flag call writer: call between cmp and jz blocks");
+        remember("flag call writer", r.definition);
+    }
+    {
+        // cmp; fld; jz -> known x87 data movement does not write flags.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x83, 0xF8, 0x01, 0xD9, 0x00, 0x74, 0x00, 0xC3}),
+            frameless, abi);
+        check(!has_spot_at(r, 0x00401003u, Reason::FpOrVector),
+              "flag skip fld: fld lowers to a helper");
+        check(r.definition.find("rt::x87_load_m32(eax);") != std::string::npos,
+              "flag skip fld: fld helper call");
+        check(!has_spot_at(r, 0x00401005u, Reason::FlagPrevNoProduce) &&
+                  !has_spot_at(r, 0x00401005u, Reason::FlagPrevNotAdjacent) &&
+                  !has_spot_at(r, 0x00401005u, Reason::FlagLabelBetween),
+              "flag skip fld: jz is not blocked by fld");
+        check(r.definition.find("if (t0 == 0x00000000u) {") !=
+                  std::string::npos,
+              "flag skip fld: jz condition comes from cmp");
+        remember("flag skip fld", r.definition);
+    }
+    {
+        // cmp; sub esp,8; jz -> structural stack adjust is an unlowered writer.
+        BodyAbiFacts std_facts = make_facts(BodyFrameKind::StandardEbp);
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xF8, 0x01, 0x83, 0xEC, 0x08,
+                      0x74, 0x00, 0xC9, 0xC3}),
+            std_facts, abi);
+        check(has_spot_at(r, 0x00401009u, Reason::FlagPrevNoProduce),
+              "flag structural writer: sub esp blocks jz");
+        remember("flag structural writer", r.definition);
+    }
+    {
+        // mul ecx; jz -> mul writes ZF but leaves it undefined.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xF7, 0xE1, 0x74, 0x00, 0xC3}), frameless, abi);
+        check(has_spot_at(r, 0x00401002u, Reason::FlagPrevNoProduce),
+              "flag undefined bit: mul ZF blocks jz");
+        remember("flag undefined bit", r.definition);
+    }
+    {
+        // jz as the function entry: no preceding fallthrough instruction.
+        const EmitResult r =
+            emit_bytes(bytes_of({0x74, 0x00, 0xC3}), frameless, abi);
+        check(has_spot_at(r, 0x00401000u, Reason::FlagPrevNotAdjacent),
+              "flag entry: jcc at the function entry is not_adjacent");
+        remember("flag entry", r.definition);
+    }
+    {
+        // A branch target between the producer and consumer blocks the scan.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xEB, 0x03, 0x83, 0xF8, 0x01, 0x90, 0x74, 0x00, 0xC3}),
+            frameless, abi);
+        check(has_spot_at(r, 0x00401006u, Reason::FlagLabelBetween),
+              "flag label between: branch target in the interval blocks");
+        remember("flag label between", r.definition);
+    }
+    {
+        // The consumer itself is a branch target.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xEB, 0x04, 0x83, 0xF8, 0x01, 0x90, 0x74, 0x00, 0xC3}),
+            frameless, abi);
+        check(has_spot_at(r, 0x00401006u, Reason::FlagLabelBetween),
+              "flag consumer target: jcc itself is a branch target");
+        remember("flag consumer target", r.definition);
+    }
+    {
+        // cmp; jz L; jnz M: the fallthrough jnz crosses an unlabeled block
+        // boundary and still sources ZF from cmp (function-scope temp).
+        const EmitResult r = emit_bytes(
+            bytes_of({0x83, 0xF8, 0x01, 0x74, 0x05, 0x75, 0x03, 0xC3, 0x90,
+                      0x90, 0xC3}),
+            frameless, abi);
+        require_no_manual(r, "flag fallthrough");
+        check(r.definition.find("std::uint32_t t0 = 0;") != std::string::npos,
+              "flag fallthrough: temp is declared at function scope");
+        check(r.definition.find("t0 = (eax - 0x00000001u);") !=
+                  std::string::npos,
+              "flag fallthrough: cmp assigns the function-scope temp");
+        const std::string zf = "if (t0 == 0x00000000u) {";
+        const std::string nzf = "if (!((t0 == 0x00000000u))) {";
+        check(r.definition.find(zf) != std::string::npos &&
+                  r.definition.find(nzf) != std::string::npos,
+              "flag fallthrough: both jz and jnz use cmp's ZF");
+        remember("flag fallthrough", r.definition);
+    }
+}
+
+// 8) Typed direct call and tail call.
+void guard_direct_call() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution caller_abi = make_abi();
+    BodyAbiResolution callee_abi = make_abi();
+    callee_abi.ecx = true;
+    callee_abi.stack_offsets = {0};
+    BodyStackArg arg0;
+    arg0.stack_off = 0;
+    arg0.width_bits = 32;
+    callee_abi.stack_params = {arg0};
+    std::vector<EmitAbiEntry> abis = {
+        EmitAbiEntry{0x00401100u, &callee_abi, false},
+    };
+    std::vector<EmitImportThunk> imports;
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+    index.imports =
+        std::span<const EmitImportThunk>(imports.data(), imports.size());
+    const EmitResult result = emit_bytes(
+        bytes_of({0x68, 0x02, 0x00, 0x00, 0x00, 0xE8, 0xF6, 0x00, 0x00, 0x00,
+                  0xC3}),
+        facts, caller_abi, &index);
+    require_no_manual(result, "direct call");
+    check(result.definition.find("std::uint32_t p0 = 0x00000002u;") !=
+              std::string::npos,
+          "direct call: push imm snapshots into p0");
+    check(result.definition.find("eax = guest_fn_00401100(ecx, p0);") !=
+              std::string::npos,
+          "direct call: typed call with register then stack arguments");
+    check(result.definition.find("\n    ecx = ") == std::string::npos,
+          "direct call: ecx is not rewritten by the call");
+    check(result.definition.find("\n    edx = ") == std::string::npos,
+          "direct call: edx is not rewritten by the call");
+    check(result.imports.empty(), "direct call: no import use");
+    check(result.definition.find("std::uint32_t p0 = 0;\n") ==
+              std::string::npos,
+          "direct call: same-block pN is not declared at function scope");
+    check(result.incompatible.empty(), "direct call: no incompatible row");
+
+    const EmitResult tail = emit_bytes(
+        bytes_of({0x68, 0x02, 0x00, 0x00, 0x00, 0xE9, 0xF6, 0x00, 0x00, 0x00}),
+        facts, caller_abi, &index);
+    require_no_manual(tail, "tail call");
+    check(tail.definition.find("return guest_fn_00401100(ecx, p0);") !=
+              std::string::npos,
+          "tail call: typed return call");
+    check(tail.definition.find("std::uint32_t p0 = 0;\n") ==
+              std::string::npos,
+          "tail call: same-block pN is not declared at function scope");
+    remember("direct call", result.definition);
+    remember("tail call", tail.definition);
+}
+
+// 9) Import shim: call-site arity, reverse argument order, (slot,arity) use.
+void guard_import_shim() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    std::vector<EmitAbiEntry> abis;
+    std::vector<EmitImportThunk> imports = {
+        EmitImportThunk{0x00402000u, 0x50000010u},
+    };
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+    index.imports =
+        std::span<const EmitImportThunk>(imports.data(), imports.size());
+    const EmitResult result = emit_bytes(
+        bytes_of({0x6A, 0x01, 0x6A, 0x02, 0xE8, 0xF7, 0x0F, 0x00, 0x00, 0xC3}),
+        facts, abi, &index);
+    require_no_manual(result, "import shim");
+    check(result.definition.find("std::uint32_t p0 = 0x00000001u;") !=
+              std::string::npos,
+          "import shim: first push snapshots p0");
+    check(result.definition.find("std::uint32_t p1 = 0x00000002u;") !=
+              std::string::npos,
+          "import shim: second push snapshots p1");
+    check(result.definition.find("eax = rt::shim_50000010(p1, p0);") !=
+              std::string::npos,
+          "import shim: reverse push order as call arguments");
+    check(result.imports.size() == 1 && result.imports[0].slot_ea ==
+                                            0x50000010u &&
+              result.imports[0].arity == 2,
+          "import shim: ImportUse records slot and arity");
+    check(result.definition.find("std::uint32_t p0 = 0;\n") ==
+              std::string::npos &&
+              result.definition.find("std::uint32_t p1 = 0;\n") ==
+                  std::string::npos,
+          "import shim: same-block pN snapshots are block-local");
+    remember("import shim", result.definition);
+}
+
+// 10) Manual/indirect calls account for the pending pushes they consume, and a
+// callee-saved save push is not swallowed by the manual call.
+void guard_manual_call_pending() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    const EmitResult result = emit_bytes(
+        bytes_of({0x56, 0x6A, 0x00, 0xFF, 0xD0, 0x5E, 0xC3}), facts, abi);
+    check(has_spot_at(result, 0x00401003u, Reason::IndirectTargetAmbiguous),
+          "manual call: inherited-target indirect call is manual");
+    check(has_spot_at(result, 0x00401001u, Reason::CallArgsUnconsumed),
+          "manual call: pushed argument gets call_args_unconsumed");
+    check(!has_spot_at(result, 0x00401000u, Reason::CallArgsUnconsumed),
+          "manual call: save push is not consumed as an argument");
+    const ManualSpot* call =
+        find_spot(result, 0x00401003u, Reason::IndirectTargetAmbiguous);
+    check(call != nullptr && call->action == "call_skipped",
+          "manual call: action call_skipped");
+    check(result.incompatible.size() == 1 &&
+              result.incompatible[0].indirect &&
+              result.incompatible[0].site_ea == 0x00401003u,
+          "manual call: incompatible row is kind indirect_call");
+    const ManualSpot* pushed =
+        find_spot(result, 0x00401001u, Reason::CallArgsUnconsumed);
+    check(pushed != nullptr && pushed->action == "manual_call_args",
+          "manual call: push spot action manual_call_args");
+    check(call != nullptr &&
+              call->detail.find("pending_push=0x00401001") !=
+                  std::string::npos,
+          "manual call: call detail lists the pending push EA");
+    check(result.definition.find("esi = 0;") != std::string::npos,
+          "manual call: matched save pop restores the non-parameter register");
+    check(result.definition.find("std::uint32_t p") == std::string::npos,
+          "manual call: unconsumed pending push is not materialized");
+    check(result.definition.find("// MANUAL @0x00401001") != std::string::npos,
+          "manual call: call_args_unconsumed marker present");
+    remember("manual call pending", result.definition);
+}
+
+// 11) `push ecx` is an ordinary push (no dummy special case).
+void guard_push_ecx_not_dummy() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    BodyAbiResolution abi = make_abi();
+    const EmitResult result = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0x51, 0xC9, 0xC3}), facts, abi);
+    check(has_spot_at(result, 0x00401003u, Reason::PushCrossBlock),
+          "push ecx: left pending then cleared -> explicit manual spot");
+    check(result.definition.find("std::uint32_t p0") == std::string::npos,
+          "push ecx: an unused pending push is not materialized");
+    check(result.definition.find("// MANUAL @0x00401003") !=
+              std::string::npos,
+          "push ecx: pending clear names the push EA");
+    remember("push ecx", result.definition);
+}
+
+// 12) Stack-style save pairing: stack order is respected.
+void guard_save_pairs() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    const EmitResult pair = emit_bytes(
+        bytes_of({0x53, 0x90, 0x5B, 0xC3}), facts, abi);
+    require_no_manual(pair, "save pair");
+    check(pair.definition.find("ebx = 0;") != std::string::npos,
+          "save pair: non-parameter pop restores zero");
+    check(pair.definition.find("MANUAL") == std::string::npos,
+          "save pair: no manual marker");
+
+    BodyAbiResolution param_abi = make_abi();
+    param_abi.ebx = true;
+    const EmitResult param_pair =
+        emit_bytes(bytes_of({0x53, 0x5B, 0xC3}), facts, param_abi);
+    require_no_manual(param_pair, "save pair param");
+    check(param_pair.definition.find("ebx = 0;") == std::string::npos,
+          "save pair param: parameter register is not zeroed");
+
+    // push ebx; pop ecx; pop ebx -> neither ebx push/pop may be skipped.
+    const EmitResult stacked =
+        emit_bytes(bytes_of({0x53, 0x59, 0x5B, 0xC3}), facts, abi);
+    check(has_spot_at(stacked, 0x00401002u, Reason::PopWithoutPush),
+          "save order: mismatched pop is not a save pair");
+    check(stacked.definition.find("std::uint32_t p0 = ebx;") !=
+              std::string::npos,
+          "save order: push ebx stays a real push");
+    check(stacked.definition.find("ecx = p0;") != std::string::npos,
+          "save order: pop ecx consumes the pushed value");
+    remember("save pair", pair.definition);
+    remember("save order", stacked.definition);
+}
+
+// 13) Sbb/Setcc/Rol/Mul/Div/Idv lowerings.
+void guard_new_ops() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    abi.ecx = true;
+    abi.edx = true;
+
+    const EmitResult sbb = emit_bytes(
+        bytes_of({0x29, 0xC8, 0x19, 0xD0, 0x72, 0x00, 0xC3}), facts, abi);
+    require_no_manual(sbb, "sbb");
+    check(sbb.definition.find("(t2 - t3 - ((t0 < t1) ? 0x00000001u : "
+                              "0x00000000u))") != std::string::npos,
+          "sbb: borrow uses the previous instruction's CF expression");
+    check(sbb.definition.find("if ((t2 < t3) || ((t0 < t1) && "
+                              "(t2 == t3))) {") != std::string::npos,
+          "sbb: CF consumer uses the incoming CF");
+
+    const EmitResult setcc =
+        emit_bytes(bytes_of({0x39, 0xC8, 0x0F, 0x94, 0xC0, 0xC3}), facts, abi);
+    require_no_manual(setcc, "setcc");
+    check(setcc.definition.find("? 0x00000001u : 0x00000000u") !=
+              std::string::npos,
+          "setcc: condition selects 1/0");
+    check(setcc.definition.find("eax = (eax & 0xffffff00u) |") !=
+              std::string::npos,
+          "setcc: byte write merges into the parent register");
+
+    const EmitResult rol =
+        emit_bytes(bytes_of({0xD1, 0xC0, 0xC3}), facts, abi);
+    require_no_manual(rol, "rol");
+    check(rol.definition.find("(eax << 0x00000001u) | (eax >> 0x0000001fu)") !=
+              std::string::npos,
+          "rol: rotate expression directly on the register");
+
+    const EmitResult mul =
+        emit_bytes(bytes_of({0xF7, 0xE1, 0xC3}), facts, abi);
+    require_no_manual(mul, "mul");
+    check(mul.definition.find("static_cast<std::uint64_t>(eax) * "
+                              "static_cast<std::uint64_t>(ecx)") !=
+              std::string::npos,
+          "mul: 64-bit product");
+    check(mul.definition.find("eax = static_cast<std::uint32_t>(t0 & "
+                              "0xffffffffu);") != std::string::npos &&
+              mul.definition.find("edx = t1;") != std::string::npos,
+          "mul: low to eax and high to edx");
+
+    const EmitResult div =
+        emit_bytes(bytes_of({0xF7, 0xF1, 0xC3}), facts, abi);
+    require_no_manual(div, "div");
+    check(div.definition.find("rt::udiv32(edx, eax, ecx)") !=
+              std::string::npos,
+          "div: shared udiv32 stub");
+    const EmitResult idv =
+        emit_bytes(bytes_of({0xF7, 0xF9, 0xC3}), facts, abi);
+    require_no_manual(idv, "idv");
+    check(idv.definition.find("rt::sdiv32(edx, eax, ecx)") !=
+              std::string::npos,
+          "idv: shared sdiv32 stub");
+    remember("sbb", sbb.definition);
+    remember("setcc", setcc.definition);
+    remember("rol", rol.definition);
+    remember("mul", mul.definition);
+    remember("div", div.definition);
+    remember("idv", idv.definition);
+}
+
+// 14) movsx is classified as gp (not string) and lowers as a sign-extending
+// move; an unsupported destination form stays an explicit gp manual spot.
+void guard_movsx_class() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.ecx = true;
+    const EmitResult lowered =
+        emit_bytes(bytes_of({0x0F, 0xBE, 0xC1, 0xC3}), facts, abi);
+    require_no_manual(lowered, "movsx class");
+    check(lowered.definition.find("static_cast<std::int8_t>") !=
+              std::string::npos,
+          "movsx class: r/m8 sign-extends to 32 bits");
+    const EmitResult result =
+        emit_bytes(bytes_of({0x66, 0x0F, 0xBE, 0xC1, 0xC3}), facts, abi);
+    bool gp_ok = false;
+    for (const ManualSpot& spot : result.spots) {
+        if (spot.reason == Reason::FormUnsupported && spot.op_class == "gp") {
+            gp_ok = true;
+        }
+        check(spot.op_class != "string", "movsx: not classified as string");
+    }
+    check(gp_ok, "movsx: unsupported form is form_unsupported with class gp");
+    remember("movsx", lowered.definition);
+    remember("movsx unsupported", result.definition);
+}
+
+// 13b) S2a decode ops: Not, Imul, Adc, Movsx lowering, flag production and
+// consumption, and explicit manual forms.
+void guard_s2a_ops() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    abi.ecx = true;
+    abi.edx = true;
+
+    {
+        // Not r32 / Not r8: direct complement, no flags.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xF7, 0xD0, 0xC3}), facts, abi);
+        require_no_manual(r, "s2a not");
+        check(r.definition.find("eax = (~eax);") != std::string::npos,
+              "s2a not: direct bitwise complement");
+        remember("s2a not", r.definition);
+        const EmitResult r8 = emit_bytes(
+            bytes_of({0xF6, 0xD0, 0xC3}), facts, abi);
+        require_no_manual(r8, "s2a not r8");
+        check(r8.definition.find("0xffffff00u") != std::string::npos,
+              "s2a not r8: byte write merges into the parent register");
+        remember("s2a not r8", r8.definition);
+    }
+    {
+        // Not is flag-pure: cmp; not; jz keeps the cmp condition.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x39, 0xC8, 0xF7, 0xD2, 0x74, 0x00, 0xC3}), facts,
+            abi);
+        require_no_manual(r, "s2a not flag pure");
+        check(r.definition.find("std::uint32_t t0 = (eax - ecx);") !=
+                  std::string::npos &&
+                  r.definition.find("edx = (~edx);") != std::string::npos &&
+                  r.definition.find("if (t0 == 0x00000000u) {") !=
+                      std::string::npos,
+              "s2a not flag pure: cmp supplies the jz condition");
+        remember("s2a not flag pure", r.definition);
+    }
+    {
+        // A locked NOT is an unsupported (atomic) form: explicit manual spot.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xF0, 0xF7, 0x10, 0xC3}), facts, abi);
+        check(has_spot_at(r, 0x00401000u, Reason::AtomicOp),
+              "s2a not unsupported form: lock not is a manual spot");
+        remember("s2a not unsupported form", r.definition);
+    }
+    {
+        // Movsx 8/16 -> 32 sign-extension shapes.
+        const EmitResult r8 = emit_bytes(
+            bytes_of({0x0F, 0xBE, 0xC1, 0xC3}), facts, abi);
+        require_no_manual(r8, "s2a movsx8");
+        check(r8.definition.find("static_cast<std::int8_t>") !=
+                  std::string::npos &&
+                  r8.definition.find("static_cast<std::int16_t>") ==
+                      std::string::npos,
+              "s2a movsx8: int8 source cast");
+        remember("s2a movsx8", r8.definition);
+        const EmitResult r16 = emit_bytes(
+            bytes_of({0x0F, 0xBF, 0xC1, 0xC3}), facts, abi);
+        require_no_manual(r16, "s2a movsx16");
+        check(r16.definition.find("static_cast<std::int16_t>") !=
+                  std::string::npos,
+              "s2a movsx16: int16 source cast");
+        remember("s2a movsx16", r16.definition);
+    }
+    {
+        // Movsx is flag-pure: cmp; movsx; jz keeps the cmp condition.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x39, 0xC8, 0x0F, 0xBE, 0xD1, 0x74, 0x00, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "s2a movsx flag pure");
+        check(r.definition.find("std::uint32_t t0 = (eax - ecx);") !=
+                  std::string::npos &&
+                  r.definition.find("static_cast<std::int8_t>") !=
+                      std::string::npos &&
+                  r.definition.find("if (t0 == 0x00000000u) {") !=
+                      std::string::npos,
+              "s2a movsx flag pure: cmp supplies the jz condition");
+        remember("s2a movsx flag pure", r.definition);
+    }
+    {
+        // A 16-bit destination movsx is an unsupported form -> manual.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x66, 0x0F, 0xBE, 0xC1, 0xC3}), facts, abi);
+        check(has_spot_at(r, 0x00401000u, Reason::FormUnsupported),
+              "s2a movsx unsupported form: r16 destination is manual");
+        remember("s2a movsx unsupported form", r.definition);
+    }
+    {
+        // Imul 2-operand and 3-operand (imm8/imm32) forms.
+        const EmitResult r2 = emit_bytes(
+            bytes_of({0x0F, 0xAF, 0xC1, 0xC3}), facts, abi);
+        require_no_manual(r2, "s2a imul2");
+        check(r2.definition.find("eax = (eax * ecx);") != std::string::npos,
+              "s2a imul2: destination is multiplied by the source");
+        remember("s2a imul2", r2.definition);
+        const EmitResult r3_8 = emit_bytes(
+            bytes_of({0x6B, 0xC1, 0x02, 0xC3}), facts, abi);
+        require_no_manual(r3_8, "s2a imul3 imm8");
+        check(r3_8.definition.find("eax = (ecx * 0x00000002u);") !=
+                  std::string::npos,
+              "s2a imul3 imm8: source times sign-extended imm8");
+        remember("s2a imul3 imm8", r3_8.definition);
+        const EmitResult r3_32 = emit_bytes(
+            bytes_of({0x69, 0xC1, 0x34, 0x12, 0x00, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r3_32, "s2a imul3 imm32");
+        check(r3_32.definition.find("eax = (ecx * 0x00001234u);") !=
+                  std::string::npos,
+              "s2a imul3 imm32: source times imm32");
+        remember("s2a imul3 imm32", r3_32.definition);
+        const EmitResult r3_neg1 = emit_bytes(
+            bytes_of({0x6B, 0xC1, 0xFF, 0xC3}), facts, abi);
+        require_no_manual(r3_neg1, "s2a imul3 imm8 negative");
+        check(r3_neg1.definition.find("eax = (ecx * 0xffffffffu);") !=
+                  std::string::npos,
+              "s2a imul3 imm8 negative: imm8 -1 is sign-extended");
+        remember("s2a imul3 imm8 negative", r3_neg1.definition);
+        const EmitResult r3_neg128 = emit_bytes(
+            bytes_of({0x6B, 0xC1, 0x80, 0xC3}), facts, abi);
+        require_no_manual(r3_neg128, "s2a imul3 imm8 negative 0x80");
+        check(r3_neg128.definition.find("eax = (ecx * 0xffffff80u);") !=
+                  std::string::npos,
+              "s2a imul3 imm8 negative: imm8 0x80 is sign-extended");
+        remember("s2a imul3 imm8 negative 0x80", r3_neg128.definition);
+    }
+    {
+        // Imul defines CF/OF; both jb (CF) and jo (OF) consume the
+        // 64-bit-product overflow comparison.
+        const std::string condition =
+            "if (static_cast<std::int64_t>(static_cast<std::int32_t>(t0)) * "
+            "static_cast<std::int64_t>(static_cast<std::int32_t>(t1)) != "
+            "static_cast<std::int64_t>(static_cast<std::int32_t>(t2))) {";
+        const EmitResult jb = emit_bytes(
+            bytes_of({0x0F, 0xAF, 0xC1, 0x72, 0x00, 0xC3}), facts, abi);
+        require_no_manual(jb, "s2a imul cf");
+        check(jb.definition.find(condition) != std::string::npos,
+              "s2a imul cf: jb uses the signed-product overflow condition");
+        remember("s2a imul cf", jb.definition);
+        const EmitResult jo = emit_bytes(
+            bytes_of({0x0F, 0xAF, 0xC1, 0x70, 0x00, 0xC3}), facts, abi);
+        require_no_manual(jo, "s2a imul of");
+        check(jo.definition.find(condition) != std::string::npos,
+              "s2a imul of: jo uses the same CF/OF condition");
+        remember("s2a imul of", jo.definition);
+    }
+    {
+        // Imul leaves ZF undefined -> a consuming jz is blocked.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xAF, 0xC1, 0x74, 0x00, 0xC3}), facts, abi);
+        check(has_spot_at(r, 0x00401003u, Reason::FlagPrevNoProduce),
+              "s2a imul zf undefined: jz is a no-produce manual spot");
+        const ManualSpot* spot =
+            find_spot(r, 0x00401003u, Reason::FlagPrevNoProduce);
+        check(spot != nullptr && spot->detail.find("ZF=") != std::string::npos,
+              "s2a imul zf undefined: detail names ZF");
+        remember("s2a imul zf undefined", r.definition);
+    }
+    {
+        // S2a-2: one-operand imul r/m32 => implicit signed EDX:EAX product.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xF7, 0xE9, 0xC3}), facts, abi);
+        require_no_manual(r, "s2a2 imul1");
+        check(r.definition.find(
+                  "std::int64_t t0 = static_cast<std::int64_t>("
+                  "static_cast<std::int32_t>(eax)) * "
+                  "static_cast<std::int64_t>(static_cast<std::int32_t>(ecx));") !=
+                  std::string::npos,
+              "s2a2 imul1: signed 64-bit product of EAX and the source");
+        check(r.definition.find(
+                  "eax = static_cast<std::uint32_t>("
+                  "static_cast<std::uint64_t>(t0) & 0xffffffffu);") !=
+                  std::string::npos &&
+                  r.definition.find(
+                      "edx = static_cast<std::uint32_t>("
+                      "static_cast<std::uint64_t>(t0) >> 0x00000020u);") !=
+                      std::string::npos,
+              "s2a2 imul1: low half to EAX, high half to EDX");
+        remember("s2a2 imul1", r.definition);
+    }
+    {
+        // Aliasing: EAX/EDX sources and memory sources are read before the
+        // EDX:EAX writes.
+        const EmitResult eax_src = emit_bytes(
+            bytes_of({0xF7, 0xE8, 0xC3}), facts, abi);
+        require_no_manual(eax_src, "s2a2 imul1 eax source");
+        check(eax_src.definition.find(
+                  "static_cast<std::int32_t>(eax)) * "
+                  "static_cast<std::int64_t>(static_cast<std::int32_t>(eax))") !=
+                  std::string::npos,
+              "s2a2 imul1 eax source: old EAX is the multiplicand");
+        remember("s2a2 imul1 eax source", eax_src.definition);
+        const EmitResult edx_src = emit_bytes(
+            bytes_of({0xF7, 0xEA, 0xC3}), facts, abi);
+        require_no_manual(edx_src, "s2a2 imul1 edx source");
+        check(edx_src.definition.find(
+                  "static_cast<std::int32_t>(eax)) * "
+                  "static_cast<std::int64_t>(static_cast<std::int32_t>(edx))") !=
+                  std::string::npos,
+              "s2a2 imul1 edx source: old EDX is read before the writes");
+        remember("s2a2 imul1 edx source", edx_src.definition);
+        const EmitResult mem_src = emit_bytes(
+            bytes_of({0xF7, 0x28, 0xC3}), facts, abi);
+        require_no_manual(mem_src, "s2a2 imul1 memory source");
+        const std::size_t product_at =
+            mem_src.definition.find("std::int64_t t0 = ");
+        const std::size_t write_at =
+            mem_src.definition.find("eax = static_cast<std::uint32_t>(");
+        check(mem_src.definition.find(
+                  "static_cast<std::int32_t>(rt::rd32(eax)))") !=
+                  std::string::npos,
+              "s2a2 imul1 memory source: dword source reads rt::rd32");
+        check(product_at != std::string::npos &&
+                  write_at != std::string::npos && product_at < write_at,
+              "s2a2 imul1 memory source: read happens before the writes");
+        remember("s2a2 imul1 memory source", mem_src.definition);
+    }
+    {
+        // Single-operand imul defines CF/OF; jb/jo consume the same
+        // signed-product overflow comparison.
+        const std::string condition =
+            "if (static_cast<std::int64_t>(static_cast<std::int32_t>(t0)) * "
+            "static_cast<std::int64_t>(static_cast<std::int32_t>(t1)) != "
+            "static_cast<std::int64_t>(static_cast<std::int32_t>(t2))) {";
+        const EmitResult jb = emit_bytes(
+            bytes_of({0xF7, 0xE9, 0x72, 0x00, 0xC3}), facts, abi);
+        require_no_manual(jb, "s2a2 imul1 cf");
+        check(jb.definition.find(condition) != std::string::npos,
+              "s2a2 imul1 cf: jb uses the signed-product overflow condition");
+        remember("s2a2 imul1 cf", jb.definition);
+        const EmitResult jo = emit_bytes(
+            bytes_of({0xF7, 0xE9, 0x70, 0x00, 0xC3}), facts, abi);
+        require_no_manual(jo, "s2a2 imul1 of");
+        check(jo.definition.find(condition) != std::string::npos,
+              "s2a2 imul1 of: jo uses the same CF/OF condition");
+        remember("s2a2 imul1 of", jo.definition);
+    }
+    {
+        // Single-operand imul leaves ZF undefined -> a consuming jz is
+        // blocked while the imul itself lowers.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xF7, 0xE9, 0x74, 0x00, 0xC3}), facts, abi);
+        check(!has_spot_at(r, 0x00401000u, Reason::FormUnsupported),
+              "s2a2 imul1 zf undefined: imul itself is lowered");
+        check(has_spot_at(r, 0x00401002u, Reason::FlagPrevNoProduce),
+              "s2a2 imul1 zf undefined: jz is a no-produce manual spot");
+        const ManualSpot* spot =
+            find_spot(r, 0x00401002u, Reason::FlagPrevNoProduce);
+        check(spot != nullptr && spot->detail.find("ZF=") != std::string::npos,
+              "s2a2 imul1 zf undefined: detail names ZF");
+        remember("s2a2 imul1 zf undefined", r.definition);
+    }
+    {
+        // 16-bit and 8-bit one-operand imul remain unsupported/manual.
+        const EmitResult r16 = emit_bytes(
+            bytes_of({0x66, 0xF7, 0xE9, 0xC3}), facts, abi);
+        check(has_spot_at(r16, 0x00401000u, Reason::FormUnsupported),
+              "s2a2 imul1 r16: unsupported form stays manual");
+        remember("s2a2 imul1 r16 unsupported", r16.definition);
+        const EmitResult r8 = emit_bytes(
+            bytes_of({0xF6, 0xE9, 0xC3}), facts, abi);
+        check(has_spot_at(r8, 0x00401000u, Reason::FormUnsupported),
+              "s2a2 imul1 r8: unsupported form stays manual");
+        remember("s2a2 imul1 r8 unsupported", r8.definition);
+    }
+    {
+        // Adc reads CF from the nearest CF writer (sub) and writes flags.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x29, 0xC8, 0x11, 0xD0, 0xC3}), facts, abi);
+        require_no_manual(r, "s2a adc reads cf");
+        check(r.definition.find("eax = (t0 - t1);") != std::string::npos &&
+                  r.definition.find(
+                      "eax = (eax + edx + ((t0 < t1) ? 0x00000001u : "
+                      "0x00000000u));") != std::string::npos,
+              "s2a adc reads cf: carry is the sub CF expression");
+        remember("s2a adc reads cf", r.definition);
+        const EmitResult imm = emit_bytes(
+            bytes_of({0x29, 0xC8, 0x83, 0xD0, 0x01, 0xC3}), facts, abi);
+        require_no_manual(imm, "s2a adc imm");
+        check(imm.definition.find(
+                  "eax = (eax + 0x00000001u + ((t0 < t1) ? 0x00000001u : "
+                  "0x00000000u));") != std::string::npos,
+              "s2a adc imm: immediate form reads the same CF expression");
+        remember("s2a adc imm", imm.definition);
+    }
+    {
+        // Adc writes CF: a following jb consumes the adc CF formula.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x29, 0xC8, 0x11, 0xD0, 0x72, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "s2a adc writes cf");
+        check(r.definition.find(
+                  "if ((t3 < t2) || ((t0 < t1) && (t3 == t2))) {") !=
+                  std::string::npos,
+              "s2a adc writes cf: jb uses the adc carry-out condition");
+        remember("s2a adc writes cf", r.definition);
+    }
+    {
+        // Adc with no preceding CF writer is blocked.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x11, 0xD0, 0xC3}), facts, abi);
+        check(has_spot_at(r, 0x00401000u, Reason::FlagPrevNotAdjacent),
+              "s2a adc no cf: entry has no CF writer");
+        remember("s2a adc no cf", r.definition);
+    }
+    {
+        // Adc SF/ZF/PF/OF consumers, not only CF.
+        const EmitResult sf = emit_bytes(
+            bytes_of({0x29, 0xC8, 0x11, 0xD0, 0x79, 0x00, 0xC3}), facts,
+            abi);
+        require_no_manual(sf, "s2a adc sf");
+        check(sf.definition.find(
+                  "if (!(((t2 & 0x80000000u) != 0x00000000u))) {") !=
+                  std::string::npos,
+              "s2a adc sf: jns consumes the adc result sign bit");
+        remember("s2a adc sf", sf.definition);
+        const EmitResult zf = emit_bytes(
+            bytes_of({0x29, 0xC8, 0x11, 0xD0, 0x74, 0x00, 0xC3}), facts,
+            abi);
+        require_no_manual(zf, "s2a adc zf");
+        check(zf.definition.find("if (t2 == 0x00000000u) {") !=
+                  std::string::npos,
+              "s2a adc zf: jz consumes the adc result zero flag");
+        remember("s2a adc zf", zf.definition);
+        const EmitResult pf = emit_bytes(
+            bytes_of({0x29, 0xC8, 0x11, 0xD0, 0x7A, 0x00, 0xC3}), facts,
+            abi);
+        require_no_manual(pf, "s2a adc pf");
+        check(pf.definition.find(
+                  "if (((((t2 ^ (t2 >> 0x00000004u)) ^ "
+                  "((t2 ^ (t2 >> 0x00000004u)) >> 0x00000002u)) ^ "
+                  "(((t2 ^ (t2 >> 0x00000004u)) ^ "
+                  "((t2 ^ (t2 >> 0x00000004u)) >> 0x00000002u)) >> "
+                  "0x00000001u)) & 0x00000001u) == 0x00000000u) {") !=
+                  std::string::npos,
+              "s2a adc pf: jp consumes the adc result parity flag");
+        remember("s2a adc pf", pf.definition);
+        const EmitResult of = emit_bytes(
+            bytes_of({0x29, 0xC8, 0x11, 0xD0, 0x70, 0x00, 0xC3}), facts,
+            abi);
+        require_no_manual(of, "s2a adc of");
+        check(of.definition.find(
+                  "if ((((t2 ^ t4) & (t3 ^ t4)) & 0x80000000u) != "
+                  "0x00000000u) {") != std::string::npos,
+              "s2a adc of: jo consumes the adc result overflow flag");
+        remember("s2a adc of", of.definition);
+    }
+    {
+        // 16-bit adc is an unsupported form -> manual.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x66, 0x11, 0xD0, 0xC3}), facts, abi);
+        check(has_spot_at(r, 0x00401000u, Reason::FormUnsupported),
+              "s2a adc unsupported form: 16-bit adc is manual");
+        remember("s2a adc unsupported form", r.definition);
+    }
+}
+
+// 13c) The shared classifier explicitly rejects the S2a decode ops with the
+// same diagnostic as Unclassified; emitter support must not leak into ABI
+// classification.
+void guard_s2a_validator_rejects() {
+    struct Case {
+        const char* name;
+        Op op;
+        std::vector<u8> bytes;
+    };
+    const std::vector<Case> cases = {
+        {"not", Op::Not, bytes_of({0xF7, 0xD0})},
+        {"imul", Op::Imul, bytes_of({0x0F, 0xAF, 0xC1})},
+        {"adc", Op::Adc, bytes_of({0x11, 0xD0})},
+        {"movsx", Op::Movsx, bytes_of({0x0F, 0xBE, 0xC1})},
+    };
+    for (const Case& item : cases) {
+        const std::string label =
+            std::string("validator reject ") + item.name;
+        const DecodeResult decoded = decode_instruction(
+            std::span<const u8>(item.bytes.data(), item.bytes.size()), kEntry);
+        check(decoded.ok(), label + ": synthetic bytes decode");
+        if (!decoded.ok()) continue;
+        check(decoded.insn->op == item.op,
+              label + ": decode maps to the S2a op");
+        ValidatedInsn validated;
+        Diagnostic diagnostic;
+        const bool accepted = validate_instruction(
+            *decoded.insn, &validated, &diagnostic, "synthetic");
+        check(!accepted, label + ": validator must reject the op");
+        check(diagnostic.code == kDiagCodeOpUnclassified,
+              label + ": diagnostic code is gen.op_unclassified",
+              diagnostic.code.c_str());
+        check(diagnostic.reason.find(
+                  "decoded instruction is not in the normalized op table") !=
+                  std::string::npos,
+              label + ": diagnostic text is unchanged",
+              diagnostic.reason.c_str());
+    }
+}
+
+// 15) Stack-argument byte offsets and cross-slot rejection.
+void guard_stack_byte_offsets() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    BodyAbiResolution abi = make_abi();
+    abi.stack_offsets = {0};
+    BodyStackArg arg0;
+    arg0.stack_off = 0;
+    arg0.width_bits = 32;
+    abi.stack_params = {arg0};
+    const EmitResult byte_read = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0x8A, 0x45, 0x09, 0xC9, 0xC3}), facts, abi);
+    require_no_manual(byte_read, "stack byte offset");
+    check(byte_read.definition.find("((arg0 >> 0x00000008u) & 0x000000ffu)") !=
+              std::string::npos,
+          "stack byte offset: reads byte 1 of arg0");
+    const EmitResult byte_write = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0x88, 0x4D, 0x09, 0xC9, 0xC3}), facts, abi);
+    require_no_manual(byte_write, "stack byte write");
+    check(byte_write.definition.find("arg0 = (arg0 & 0xffff00ffu) | ") !=
+              std::string::npos &&
+              byte_write.definition.find("<< 0x00000008u") !=
+                  std::string::npos,
+          "stack byte offset: merges the byte into arg0");
+    const EmitResult cross = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0x09, 0xC9, 0xC3}), facts, abi);
+    bool cross_ok = false;
+    for (const ManualSpot& spot : cross.spots) {
+        if (spot.reason == Reason::FormUnsupported &&
+            spot.detail.find("stack_arg_cross_slot") != std::string::npos) {
+            cross_ok = true;
+        }
+    }
+    check(cross_ok, "stack byte offset: 32-bit access at offset 1 is manual");
+    remember("stack byte read", byte_read.definition);
+    remember("stack byte write", byte_write.definition);
+}
+
+// 16) Partial writes merge into the parent; parent variables always exist.
+void guard_partial_write() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    const EmitResult merged =
+        emit_bytes(bytes_of({0xB0, 0x01, 0xC3}), facts, abi);
+    require_no_manual(merged, "partial merge");
+    check(merged.definition.find("eax = (eax & 0xffffff00u) |") !=
+              std::string::npos,
+          "partial merge: low-byte write preserves the parent bits");
+    remember("partial merge", merged.definition);
+}
+
+// 17) Frame checks remain structural whole-function decisions.
+void guard_frame_checks() {
+    BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution none = make_abi();
+    const EmitResult ebp_read =
+        emit_bytes(bytes_of({0x8B, 0x45, 0x08, 0xC3}), frameless, none);
+    check(has_spot(ebp_read, Reason::FrameSlotUnknown),
+          "frameless access: records frame_slot_unknown");
+    const EmitResult frame_read =
+        emit_bytes(bytes_of({0x8B, 0xC5, 0xC3}), frameless, none);
+    check(frame_read.status == EmitStatus::ManualFunction &&
+              frame_read.whole_reason.has_value() &&
+              *frame_read.whole_reason == Reason::FrameRegisterRead,
+          "frame register read: whole manual frame_register_read");
+    BodyAbiFacts std_facts = make_facts(BodyFrameKind::StandardEbp);
+    const EmitResult esp_read = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0x8B, 0xC4, 0xC9, 0xC3}), std_facts, none);
+    check(esp_read.status == EmitStatus::ManualFunction &&
+              esp_read.whole_reason.has_value() &&
+              *esp_read.whole_reason == Reason::FrameRegisterRead,
+          "esp value read: whole manual frame_register_read");
+    remember("frameless access", ebp_read.definition);
+    remember("frame read", frame_read.definition);
+    remember("esp read", esp_read.definition);
+}
+
+// 18) Indirect/unknown jumps and manual calls.
+void guard_jump_and_call_manual() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    const EmitResult indirect =
+        emit_bytes(bytes_of({0xFF, 0xE0}), facts, abi);
+    check(has_spot(indirect, Reason::IndirectJump),
+          "indirect jmp: records indirect_jump");
+    check(indirect.definition.find("return eax;") != std::string::npos,
+          "indirect jmp: placeholder termination");
+    const EmitResult outside =
+        emit_bytes(bytes_of({0xE9, 0x0B, 0x00, 0x00, 0x00}), facts, abi);
+    check(has_spot(outside, Reason::UnknownTarget),
+          "out-of-range jmp: records unknown_target");
+    check(outside.definition.find("return 0x00000000u;") !=
+              std::string::npos,
+          "out-of-range jmp: gated tail returns zero");
+    check(outside.incompatible.size() == 1 &&
+              outside.incompatible[0].reason == Reason::UnknownTarget &&
+              outside.incompatible[0].tail,
+          "out-of-range jmp: incompatible row recorded");
+    const EmitResult indirect_call =
+        emit_bytes(bytes_of({0xFF, 0xD0, 0xC3}), facts, abi);
+    check(has_spot(indirect_call, Reason::IndirectTargetAmbiguous),
+          "indirect call: inherited target is manual_ambiguous");
+    check(indirect_call.incompatible.size() == 1 &&
+              indirect_call.incompatible[0].indirect &&
+              indirect_call.incompatible[0].reason ==
+                  Reason::IndirectTargetAmbiguous,
+          "indirect call: incompatible row recorded as indirect");
+    remember("indirect jmp", indirect.definition);
+    remember("unknown target", outside.definition);
+    remember("indirect call", indirect_call.definition);
+}
+
+// 19) Notes.
+void guard_notes() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    facts.no_ret = true;
+    facts.ret_imm_conflict = true;
+    const BodyAbiResolution none = make_abi();
+    const EmitResult result = emit_bytes(
+        bytes_of({0xB8, 0x01, 0x00, 0x00, 0x00}), facts, none, nullptr, false,
+        false);
+    check(result.status == EmitStatus::EmittedAuto,
+          "notes: auto status (not manual)");
+    check(std::find(result.notes.begin(), result.notes.end(), "no_ret") !=
+              result.notes.end(),
+          "notes: no_ret");
+    check(std::find(result.notes.begin(), result.notes.end(),
+                    "ret_imm_conflict") != result.notes.end(),
+          "notes: ret_imm_conflict");
+    check(std::find(result.notes.begin(), result.notes.end(),
+                    "extent_incomplete") != result.notes.end(),
+          "notes: extent_incomplete");
+    check(std::find(result.notes.begin(), result.notes.end(),
+                    "fallthrough_return") != result.notes.end(),
+          "notes: fallthrough_return");
+    check(result.definition.find("return eax;") != std::string::npos,
+          "notes: function tail returns eax");
+    remember("notes", result.definition);
+}
+
+// 20) Census classes: esp-relative, segment override, movsx; x87/atomic.
+void guard_census_classes() {
+    BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution none = make_abi();
+    const EmitResult esp = emit_bytes(
+        bytes_of({0x8B, 0x44, 0x24, 0x04, 0xC3}), frameless, none);
+    bool esp_ok = false;
+    for (const ManualSpot& spot : esp.spots) {
+        if (spot.reason == Reason::EspRelative && spot.op_class == "gp" &&
+            spot.form == "mov(r32,m_esp32)") {
+            esp_ok = true;
+        }
+    }
+    check(esp_ok, "esp-relative: class gp/form mov(r32,m_esp32)");
+    const EmitResult segment = emit_bytes(
+        bytes_of({0x2E, 0x8B, 0x05, 0x00, 0x00, 0x00, 0x00, 0xC3}), frameless,
+        none);
+    bool seg_ok = false;
+    for (const ManualSpot& spot : segment.spots) {
+        if (spot.reason == Reason::SegmentOverride &&
+            spot.op_class == "gp" && spot.form == "mov(r32,m_seg32)") {
+            seg_ok = true;
+        }
+    }
+    check(seg_ok, "non-FS/GS segment override: class gp/form mov(r32,m_seg32)");
+
+    BodyAbiFacts std_facts = make_facts(BodyFrameKind::StandardEbp);
+    BodyAbiResolution abi = make_abi();
+    abi.ecx = true;
+    const EmitResult fld = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0xD9, 0x20, 0xC9, 0xC3}), std_facts, abi);
+    bool fld_ok = false;
+    for (const ManualSpot& spot : fld.spots) {
+        if (spot.reason == Reason::FpOrVector && spot.op_class == "x87" &&
+            spot.mnemonic == "fldenv" && spot.form == "fldenv(m_mem224)") {
+            fld_ok = true;
+        }
+    }
+    check(fld_ok, "unsupported x87 form: class x87 and form fldenv(m_mem224)");
+    const EmitResult atomic = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0xF0, 0x01, 0x08, 0xC9, 0xC3}),
+        std_facts, abi);
+    bool atomic_ok = false;
+    for (const ManualSpot& spot : atomic.spots) {
+        if (spot.reason == Reason::AtomicOp && spot.op_class == "atomic" &&
+            spot.form == "lock:add(m_mem32,r32)") {
+            atomic_ok = true;
+        }
+    }
+    check(atomic_ok, "lock add: class atomic and lock:add form");
+    remember("esp relative", esp.definition);
+    remember("segment override", segment.definition);
+    remember("fld", fld.definition);
+    remember("lock add", atomic.definition);
+}
+
+// 21) Forbidden mnemonics never leak into C++ comments.
+void guard_comment_mnemonic_sanitized() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+    const EmitResult result = emit_bytes(
+        bytes_of({0xD9, 0x2C, 0x24, 0xD9, 0x3C, 0x24, 0xC3}), facts, abi);
+    bool saw_fldcw = false;
+    bool saw_fnstcw = false;
+    for (const ManualSpot& spot : result.spots) {
+        if (spot.mnemonic == "fldcw" &&
+            spot.reason == Reason::EspRelative) {
+            saw_fldcw = true;
+        }
+        if (spot.mnemonic == "fnstcw" &&
+            spot.reason == Reason::EspRelative) {
+            saw_fnstcw = true;
+        }
+    }
+    check(saw_fldcw && saw_fnstcw,
+          "comment sanitize: TSV spots keep the real mnemonics");
+    std::string lower = result.definition;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) {
+                       return static_cast<char>(std::tolower(c));
+                   });
+    check(lower.find("fldcw") == std::string::npos,
+          "comment sanitize: no fldcw token in C++ text");
+    check(lower.find("fnstcw") == std::string::npos,
+          "comment sanitize: no fnstcw token in C++ text");
+    remember("comment sanitize", result.definition);
+}
+
+// 22) Support header: deterministic, sorted/deduplicated shims, all inline.
+void guard_support_header() {
+    const std::vector<ImportUse> imports = {
+        {0x50000010u, 1},
+        {0x50000008u, 2},
+        {0x50000010u, 1},
+        {0x50000008u, 1},
+    };
+    const std::string header = render_support_header(
+        std::span<const ImportUse>(imports.data(), imports.size()));
+    const std::string again = render_support_header(
+        std::span<const ImportUse>(imports.data(), imports.size()));
+    check(header == again, "support: deterministic");
+    check(header.find("#pragma once") != std::string::npos,
+          "support: repeated include guard");
+    check(header.find("shim_50000008(std::uint32_t a0,") !=
+              std::string::npos,
+          "support: arity 2 shim has two parameters");
+    check(header.find("shim_50000008(std::uint32_t a0) {") !=
+              std::string::npos,
+          "support: arity 1 shim");
+    check(header.find("shim_50000010(std::uint32_t a0) {") !=
+              std::string::npos,
+          "support: second slot shim");
+    std::size_t shim_count = 0;
+    std::size_t pos = 0;
+    while ((pos = header.find("inline std::uint32_t shim_", pos)) !=
+           std::string::npos) {
+        ++shim_count;
+        pos += 1;
+    }
+    check(shim_count == 3, "support: shims deduplicated by (slot, arity)");
+    const std::vector<std::string> helper_names = {
+        "rd8(", "rd16(", "rd32(", "wr8(", "wr16(", "wr32(",
+        "frame_base(", "udiv32(", "sdiv32(", "trap(",
+    };
+    for (const std::string& name : helper_names) {
+        const std::size_t at = header.find(name);
+        if (at == std::string::npos) {
+            check(false, "support: helper present " + name);
+            continue;
+        }
+        const std::size_t line_begin =
+            header.rfind('\n', at) == std::string::npos
+                ? 0
+                : header.rfind('\n', at) + 1;
+        check(header.compare(line_begin, 7, "inline ") == 0,
+              "support: inline helper " + name);
+    }
+    const std::vector<std::string> x87_helpers = {
+        "x87_load_st(", "x87_load_m32(", "x87_load_m32_bits(",
+        "x87_load_m64(", "x87_load_m80(", "x87_load_m16int(",
+        "x87_load_m32int(", "x87_load_m64int(", "x87_store_st(",
+        "x87_store_m32(", "x87_store_m32_pop(", "x87_store_m32_pop_bits(",
+        "x87_store_m64_pop_bits(", "x87_store_m80_pop(",
+        "x87_store_m16int_pop(", "x87_store_m32int_pop(",
+        "x87_store_m64int_pop(", "x87_exchange_st(", "x87_add_st(",
+        "x87_add_st_pop(",
+        "x87_add_m32(", "x87_add_int_m32int(", "x87_compare_st(",
+        "x87_compare_pop_st(", "x87_compare_pop2(",
+        "x87_compare_unordered_pop_st(", "x87_compare_unordered_pop2(",
+        "x87_load_control(", "x87_load_control_bits(",
+        "x87_store_control(", "x87_store_control_bits(",
+        "x87_status_word(", "x87_store_status(", "x87_store_status_bits(",
+        "x87_wait(", "x87_push_zero(", "x87_negate(",
+    };
+    for (const std::string& name : x87_helpers) {
+        const std::size_t at = header.find(name);
+        if (at == std::string::npos) {
+            check(false, "support: x87 helper present " + name);
+            continue;
+        }
+        const std::size_t line_begin =
+            header.rfind('\n', at) == std::string::npos
+                ? 0
+                : header.rfind('\n', at) + 1;
+        check(header.compare(line_begin, 7, "inline ") == 0,
+              "support: inline x87 helper " + name);
+    }
+    check(header.find("x87_add_st(std::uint8_t dst, std::uint8_t src)") !=
+              std::string::npos,
+          "support: x87 register arithmetic stub shape");
+    check(header.find("x87_store_m64_pop_bits()") != std::string::npos,
+          "support: x87 value-bits store stub shape");
+    const std::vector<std::string> fsgs_helpers = {
+        "fs_read8(", "fs_read16(", "fs_read32(", "fs_write8(",
+        "fs_write16(", "fs_write32(", "gs_read8(", "gs_read16(",
+        "gs_read32(", "gs_write8(", "gs_write16(", "gs_write32(",
+    };
+    for (const std::string& name : fsgs_helpers) {
+        const std::size_t at = header.find(name);
+        if (at == std::string::npos) {
+            check(false, "support: FS/GS helper present " + name);
+            continue;
+        }
+        const std::size_t line_begin =
+            header.rfind('\n', at) == std::string::npos
+                ? 0
+                : header.rfind('\n', at) + 1;
+        check(header.compare(line_begin, 7, "inline ") == 0,
+              "support: inline FS/GS helper " + name);
+    }
+    check(header.find("inline std::uint32_t fs_read8(std::uint32_t offset) {\n"
+                      "    (void)offset;\n"
+                      "    return {};\n"
+                      "}") != std::string::npos,
+          "support: fs_read8 empty stub shape");
+    check(header.find("inline void gs_write32(std::uint32_t offset, "
+                      "std::uint32_t value) {\n"
+                      "    (void)offset;\n"
+                      "    (void)value;\n"
+                      "}") != std::string::npos,
+          "support: gs_write32 empty stub shape");
+    check(header.find("template <class Fn, class... Args>\n"
+                      "std::uint32_t call_indirect(std::uint32_t target, "
+                      "Args... args) {\n"
+                      "    (void)target;\n"
+                      "    ((void)args, ...);\n"
+                      "    return {};\n"
+                      "}") != std::string::npos,
+          "support: call_indirect empty variadic template stub shape");
+    remember("support", header);
+}
+
+// 23) Import thunk bodies are whole manual.
+void guard_import_thunk() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+    const EmitResult result =
+        emit_bytes(bytes_of({0xC3}), facts, abi, nullptr, true);
+    check(result.status == EmitStatus::ManualFunction,
+          "import thunk: manual_function status");
+    check(result.whole_reason.has_value() &&
+              *result.whole_reason == Reason::ImportThunkBody,
+          "import thunk: whole reason import_thunk_body");
+    remember("import thunk", result.definition);
+}
+
+// 24) Register defaults: entry non-parameter registers are zero.
+void guard_register_defaults() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    BodyAbiResolution abi = make_abi();
+    abi.ecx = true;
+    abi.stack_offsets = {0};
+    BodyStackArg arg0;
+    arg0.stack_off = 0;
+    arg0.width_bits = 32;
+    abi.stack_params = {arg0};
+    const EmitResult result = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0xC9, 0xC3}), facts, abi);
+    require_no_manual(result, "register defaults");
+    check(result.definition.find("std::uint32_t eax = 0;") !=
+              std::string::npos,
+          "register defaults: eax default zero");
+    check(result.definition.find("std::uint32_t ebx = 0;") !=
+              std::string::npos,
+          "register defaults: ebx default zero");
+    check(result.definition.find("std::uint32_t ecx = 0;") ==
+              std::string::npos,
+          "register defaults: parameter register not redeclared");
+    remember("register defaults", result.definition);
+}
+
+// 25) Cross-check with body_abi's read-clear predicates (shared contract):
+// self-mov/self-lea/zeroing/constant-result idioms clear the ABI entry read;
+// paired callee-saved push/pop clears the save read; the ABI-only `push ecx`
+// dummy exclusion is NOT used as a codegen skip.
+void guard_body_abi_cross() {
+    const auto scan = [](const std::vector<u8>& bytes, BodyFunctionScan* out) {
+        CodeRange range;
+        range.module = 1;
+        range.role = RangeRole::NormalBody;
+        range.begin = kEntry;
+        range.end = kEntry + static_cast<guest_ea>(bytes.size());
+        BodyInput input;
+        input.entry_ea = kEntry;
+        input.hull_base_ea = kEntry;
+        input.hull = std::span<const u8>(bytes.data(), bytes.size());
+        input.ranges = std::span<const CodeRange>(&range, 1);
+        std::string error;
+        return scan_body_function(input, out, &error);
+    };
+    const auto abi_facts = [&](const std::vector<u8>& bytes,
+                               BodyAbiFacts* out) {
+        BodyFunctionScan found;
+        if (!scan(bytes, &found)) return false;
+        *out = found.abi;
+        return true;
+    };
+    const struct {
+        const char* name;
+        std::vector<u8> bytes;
+    } read_clears[] = {
+        {"self mov", bytes_of({0x89, 0xC9, 0xC3})},
+        {"self lea", bytes_of({0x8D, 0x09, 0xC3})},
+        {"xor self", bytes_of({0x31, 0xC9, 0xC3})},
+        {"or all ones", bytes_of({0x83, 0xC9, 0xFF, 0xC3})},
+        {"and zero", bytes_of({0x83, 0xE1, 0x00, 0xC3})},
+    };
+    for (const auto& item : read_clears) {
+        BodyAbiFacts facts;
+        check(abi_facts(item.bytes, &facts),
+              std::string(item.name) + ": scan ok");
+        check(!facts.ecx_param,
+              std::string(item.name) + ": body_abi clears the entry ECX read");
+        BodyAbiFacts emit_facts = make_facts(BodyFrameKind::Frameless);
+        BodyAbiResolution abi = make_abi();
+        const EmitResult emitted =
+            emit_bytes(item.bytes, emit_facts, abi);
+        check(!has_spot(emitted, Reason::OpUnsupported),
+              std::string(item.name) + ": emitter lowers the idiom");
+        remember(item.name, emitted.definition);
+    }
+
+    {
+        BodyAbiFacts facts;
+        check(abi_facts(bytes_of({0x53, 0x5B, 0xC3}), &facts),
+              "save pair cross: scan ok");
+        check((facts.other_reg_mask & (1u << 3)) == 0,
+              "save pair cross: body_abi clears the paired EBX save read");
+        BodyAbiFacts emit_facts = make_facts(BodyFrameKind::Frameless);
+        BodyAbiResolution abi = make_abi();
+        const EmitResult emitted =
+            emit_bytes(bytes_of({0x53, 0x5B, 0xC3}), emit_facts, abi);
+        require_no_manual(emitted, "save pair cross");
+        remember("save pair cross", emitted.definition);
+    }
+
+    {
+        // `push ecx` in a standard frame with no sub esp: body_abi records the
+        // ABI-only dummy exclusion, while the emitter must treat the push as a
+        // real push (no codegen skip) and account for it as manual.
+        const std::vector<u8> bytes = bytes_of({0x55, 0x89, 0xE5, 0x51, 0xC3});
+        BodyAbiFacts facts;
+        check(abi_facts(bytes, &facts), "push ecx cross: scan ok");
+        check(facts.ecx_push_dummy_excluded,
+              "push ecx cross: body_abi records the ABI-only dummy");
+        const BodyAbiFacts emit_facts = make_facts(BodyFrameKind::StandardEbp);
+        const BodyAbiResolution abi = make_abi();
+        const EmitResult emitted = emit_bytes(bytes, emit_facts, abi);
+        check(emitted.definition.find("std::uint32_t p0") == std::string::npos,
+              "push ecx cross: emitter does not materialize an unused push");
+        check(has_spot_at(emitted, 0x00401003u, Reason::PushCrossBlock),
+              "push ecx cross: pending push is explicitly accounted");
+        check(emitted.definition.find("// MANUAL @0x00401003") !=
+                  std::string::npos,
+              "push ecx cross: push EA is named in a MANUAL marker");
+        remember("push ecx cross", emitted.definition);
+    }
+}
+
+// 26) Cross-block pending: the push is in the entry block and the call is in a
+// later block reached by a jump. pN must be function-scope and assigned at the
+// push, and the call must receive its value.
+void guard_cross_block_pending() {
+    BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution caller_abi = make_abi();
+    BodyAbiResolution callee_abi = make_abi();
+    callee_abi.stack_offsets = {0};
+    BodyStackArg arg0;
+    arg0.stack_off = 0;
+    arg0.width_bits = 32;
+    callee_abi.stack_params = {arg0};
+    std::vector<EmitAbiEntry> abis = {
+        EmitAbiEntry{0x00401100u, &callee_abi, false},
+    };
+    std::vector<EmitImportThunk> imports;
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+    index.imports =
+        std::span<const EmitImportThunk>(imports.data(), imports.size());
+    const EmitResult result = emit_bytes(
+        bytes_of({0x68, 0x02, 0x00, 0x00, 0x00, 0xEB, 0x05, 0xC3, 0x90, 0x90,
+                  0x90, 0x90, 0xE8, 0xEF, 0x00, 0x00, 0x00, 0xC3}),
+        facts, caller_abi, &index);
+    require_no_manual(result, "cross-block pending");
+    check(result.definition.find("std::uint32_t p0 = 0;") != std::string::npos,
+          "cross-block pending: p0 is declared at function scope");
+    check(result.definition.find("p0 = 0x00000002u;") != std::string::npos,
+          "cross-block pending: the push block assigns p0");
+    check(result.definition.find("eax = guest_fn_00401100(p0);") !=
+              std::string::npos,
+          "cross-block pending: the call block receives the p0 value");
+    check(result.definition.find("std::uint32_t p0 = 0x00000002u;") ==
+              std::string::npos,
+          "cross-block pending: no shadowing block-local p0");
+    check(result.incompatible.empty(),
+          "cross-block pending: no incompatible call");
+    remember("cross-block pending", result.definition);
+}
+
+// 27) Typed-call gate: unreliable callee or pending != declared stack slots
+// must block the call itself, keep every consumed push accounted, and emit an
+// incompatible.tsv row.
+void guard_call_gate() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution caller_abi = make_abi();
+    std::vector<EmitImportThunk> imports;
+
+    {
+        BodyAbiResolution callee_abi = make_abi();
+        callee_abi.stack_offsets = {0, 4};
+        BodyStackArg a0;
+        a0.stack_off = 0;
+        a0.width_bits = 32;
+        BodyStackArg a1;
+        a1.stack_off = 4;
+        a1.width_bits = 32;
+        callee_abi.stack_params = {a0, a1};
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{0x00401100u, &callee_abi, false},
+        };
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports = std::span<const EmitImportThunk>(imports.data(),
+                                                         imports.size());
+        const EmitResult r = emit_bytes(
+            bytes_of({0x68, 0x02, 0x00, 0x00, 0x00, 0xE8, 0xF6, 0x00, 0x00,
+                      0x00, 0xC3}),
+            facts, caller_abi, &index);
+        check(r.definition.find("= guest_fn_") == std::string::npos,
+              "gate missing: no live call is emitted");
+        check(has_spot_at(r, 0x00401005u, Reason::CallArgsMismatch),
+              "gate missing: call site has call_args_mismatch");
+        check(has_spot_at(r, 0x00401005u, Reason::CallArgMissing),
+              "gate missing: missing stack arg spot retained");
+        check(has_spot_at(r, 0x00401000u, Reason::CallArgsUnconsumed),
+              "gate missing: consumed push is recorded");
+        const ManualSpot* call =
+            find_spot(r, 0x00401005u, Reason::CallArgsMismatch);
+        check(call != nullptr && call->action == "call_skipped",
+              "gate missing: call action is call_skipped");
+        check(r.definition.find("eax = 0x00000000u;") != std::string::npos,
+              "gate missing: eax zero placeholder");
+        check(r.incompatible.size() == 1 &&
+                  r.incompatible[0].site_ea == 0x00401005u &&
+                  r.incompatible[0].target_ea == 0x00401100u &&
+                  r.incompatible[0].reason == Reason::CallArgsMismatch &&
+                  !r.incompatible[0].tail,
+              "gate missing: incompatible row");
+        remember("gate missing", r.definition);
+    }
+    {
+        BodyAbiResolution callee_abi = make_abi();
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{0x00401100u, &callee_abi, false},
+        };
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports = std::span<const EmitImportThunk>(imports.data(),
+                                                         imports.size());
+        const EmitResult r = emit_bytes(
+            bytes_of({0x68, 0x02, 0x00, 0x00, 0x00, 0xE8, 0xF6, 0x00, 0x00,
+                      0x00, 0xC3}),
+            facts, caller_abi, &index);
+        check(r.definition.find("= guest_fn_") == std::string::npos,
+              "gate surplus: no live call is emitted");
+        check(has_spot_at(r, 0x00401005u, Reason::CallArgsMismatch),
+              "gate surplus: call site has call_args_mismatch");
+        check(has_spot_at(r, 0x00401000u, Reason::PushSurplus),
+              "gate surplus: surplus push spot retained");
+        check(has_spot_at(r, 0x00401000u, Reason::CallArgsUnconsumed),
+              "gate surplus: consumed push is recorded");
+        check(r.incompatible.size() == 1 &&
+                  r.incompatible[0].reason == Reason::CallArgsMismatch,
+              "gate surplus: incompatible row");
+        remember("gate surplus", r.definition);
+    }
+    {
+        BodyAbiResolution callee_abi = make_abi();
+        callee_abi.unknown_reasons = "width";
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{0x00401100u, &callee_abi, false},
+        };
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports = std::span<const EmitImportThunk>(imports.data(),
+                                                         imports.size());
+        const EmitResult r = emit_bytes(
+            bytes_of({0xE8, 0xFB, 0x00, 0x00, 0x00, 0xC3}), facts, caller_abi,
+            &index);
+        check(r.definition.find("= guest_fn_") == std::string::npos,
+              "gate unreliable: no live call is emitted");
+        check(has_spot_at(r, 0x00401000u, Reason::CalleeAbiUnsupported),
+              "gate unreliable: call site has callee_abi_unsupported");
+        check(r.incompatible.size() == 1 &&
+                  r.incompatible[0].reason == Reason::CalleeAbiUnsupported &&
+                  r.incompatible[0].detail.find("unknown_reasons=width") !=
+                      std::string::npos,
+              "gate unreliable: incompatible row names the reason");
+        remember("gate unreliable", r.definition);
+    }
+    {
+        BodyAbiResolution callee_abi = make_abi();
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{0x00401100u, &callee_abi, false},
+        };
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports = std::span<const EmitImportThunk>(imports.data(),
+                                                         imports.size());
+        const EmitResult r = emit_bytes(
+            bytes_of({0xE8, 0xFB, 0x00, 0x00, 0x00, 0xC3}), facts, caller_abi,
+            &index);
+        require_no_manual(r, "gate reliable empty");
+        check(r.definition.find("eax = guest_fn_00401100();") !=
+                  std::string::npos,
+              "gate reliable empty: zero-arg reliable call stays live");
+        remember("gate reliable empty", r.definition);
+    }
+}
+
+// 28) Call-gate token narrowing: caller_conflict_* is allowed, everything
+// else (including ret_imm_conflict and unknown tokens) stays fail-closed.
+// An explicit ECX callee parameter always receives the current C++ ecx.
+void guard_call_gate_conflicts() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    std::vector<EmitImportThunk> imports;
+
+    {
+        BodyAbiResolution callee_abi = make_abi();
+        callee_abi.unknown_reasons = "caller_conflict_ecx";
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{0x00401100u, &callee_abi, false},
+        };
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports = std::span<const EmitImportThunk>(imports.data(),
+                                                         imports.size());
+        const EmitResult r = emit_bytes(
+            bytes_of({0xE8, 0xFB, 0x00, 0x00, 0x00, 0xC3}), facts, make_abi(),
+            &index);
+        require_no_manual(r, "caller_conflict ecx live");
+        check(r.definition.find("eax = guest_fn_00401100();") !=
+                  std::string::npos,
+              "caller_conflict ecx live: no ecx argument is passed");
+        check(r.definition.find("guest_fn_00401100(ecx") == std::string::npos,
+              "caller_conflict ecx live: callee has no ecx parameter");
+        check(r.incompatible.empty(),
+              "caller_conflict ecx live: no incompatible row");
+        remember("caller_conflict ecx live", r.definition);
+    }
+    {
+        BodyAbiResolution callee_abi = make_abi();
+        callee_abi.unknown_reasons = "caller_conflict_ecx, caller_conflict_edx";
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{0x00401100u, &callee_abi, false},
+        };
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports = std::span<const EmitImportThunk>(imports.data(),
+                                                         imports.size());
+        const EmitResult r = emit_bytes(
+            bytes_of({0xE8, 0xFB, 0x00, 0x00, 0x00, 0xC3}), facts, make_abi(),
+            &index);
+        require_no_manual(r, "caller_conflict edx live");
+        check(r.definition.find("eax = guest_fn_00401100();") !=
+                  std::string::npos,
+              "caller_conflict edx live: allowlisted token is trimmed");
+        remember("caller_conflict edx live", r.definition);
+    }
+    {
+        BodyAbiResolution callee_abi = make_abi();
+        callee_abi.unknown_reasons = "caller_conflict_ecx,extent_incomplete";
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{0x00401100u, &callee_abi, false},
+        };
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports = std::span<const EmitImportThunk>(imports.data(),
+                                                         imports.size());
+        const EmitResult r = emit_bytes(
+            bytes_of({0xE8, 0xFB, 0x00, 0x00, 0x00, 0xC3}), facts, make_abi(),
+            &index);
+        check(r.definition.find("= guest_fn_") == std::string::npos,
+              "gate token unknown: no live call");
+        check(r.incompatible.size() == 1 &&
+                  r.incompatible[0].detail.find(
+                      "unknown_reasons=extent_incomplete") !=
+                      std::string::npos,
+              "gate token unknown: only the blocking token is named");
+        check(r.incompatible.size() == 1 &&
+                  r.incompatible[0].detail.find("caller_conflict_ecx") ==
+                      std::string::npos,
+              "gate token unknown: allowlisted token is not reported as blocker");
+        remember("gate token unknown", r.definition);
+    }
+    {
+        BodyAbiResolution callee_abi = make_abi();
+        callee_abi.unknown_reasons = "caller_conflict_ecx,ret_imm_conflict";
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{0x00401100u, &callee_abi, false},
+        };
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports = std::span<const EmitImportThunk>(imports.data(),
+                                                         imports.size());
+        const EmitResult r = emit_bytes(
+            bytes_of({0xE8, 0xFB, 0x00, 0x00, 0x00, 0xC3}), facts, make_abi(),
+            &index);
+        check(r.definition.find("= guest_fn_") == std::string::npos,
+              "gate ret_imm_conflict: no live call");
+        check(r.incompatible.size() == 1 &&
+                  r.incompatible[0].detail.find(
+                      "unknown_reasons=ret_imm_conflict") != std::string::npos,
+              "gate ret_imm_conflict: remains a blocking token");
+        remember("gate ret_imm_conflict", r.definition);
+    }
+    {
+        BodyAbiResolution callee_abi = make_abi();
+        callee_abi.ecx = true;
+        BodyAbiResolution caller_abi = make_abi();
+        caller_abi.ecx = true;
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{0x00401100u, &callee_abi, false},
+        };
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports = std::span<const EmitImportThunk>(imports.data(),
+                                                         imports.size());
+        const EmitResult r = emit_bytes(
+            bytes_of({0xE8, 0xFB, 0x00, 0x00, 0x00, 0xC3}), facts, caller_abi,
+            &index);
+        require_no_manual(r, "call gate explicit ecx");
+        check(definition_signature_line(r.definition).find(
+                  "std::uint32_t ecx") != std::string::npos,
+              "call gate explicit ecx: caller ecx is a parameter");
+        check(r.definition.find("eax = guest_fn_00401100(ecx);") !=
+                  std::string::npos,
+              "call gate explicit ecx: passes the current ecx without a mov");
+        check(r.definition.find("ecx = ") == std::string::npos,
+              "call gate explicit ecx: no synthetic ecx write");
+        remember("call gate explicit ecx", r.definition);
+    }
+}
+
+// 29) Sparse stack offsets: [0,8] declares max slot 2 but has a hole at slot
+// 1. With three pending pushes the old max-count check would have called live
+// and silently dropped the middle push; the gate must skip the call instead.
+void guard_sparse_stack_offsets() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution caller_abi = make_abi();
+    BodyAbiResolution callee_abi = make_abi();
+    callee_abi.stack_offsets = {0, 8};
+    BodyStackArg a0;
+    a0.stack_off = 0;
+    a0.width_bits = 32;
+    BodyStackArg a1;
+    a1.stack_off = 8;
+    a1.width_bits = 32;
+    callee_abi.stack_params = {a0, a1};
+    std::vector<EmitAbiEntry> abis = {
+        EmitAbiEntry{0x00401100u, &callee_abi, false},
+    };
+    std::vector<EmitImportThunk> imports;
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+    index.imports =
+        std::span<const EmitImportThunk>(imports.data(), imports.size());
+    const EmitResult r = emit_bytes(
+        bytes_of({0x6A, 0x01, 0x6A, 0x02, 0x6A, 0x03, 0xE8, 0xF5, 0x00, 0x00,
+                  0x00, 0xC3}),
+        facts, caller_abi, &index);
+    check(r.definition.find("= guest_fn_") == std::string::npos,
+          "sparse stack offsets: no live call is emitted");
+    check(has_spot_at(r, 0x00401006u, Reason::CallArgsMismatch),
+          "sparse stack offsets: call site has call_args_mismatch");
+    check(r.incompatible.size() == 1 &&
+              r.incompatible[0].reason == Reason::CallArgsMismatch &&
+              r.incompatible[0].detail.find("sparse stack offsets") !=
+                  std::string::npos &&
+              r.incompatible[0].detail.find("[0,8]") != std::string::npos,
+          "sparse stack offsets: incompatible detail names the sparse offsets");
+    check(has_spot_at(r, 0x00401000u, Reason::CallArgsUnconsumed) &&
+              has_spot_at(r, 0x00401002u, Reason::CallArgsUnconsumed) &&
+              has_spot_at(r, 0x00401004u, Reason::CallArgsUnconsumed),
+          "sparse stack offsets: all three pushes stay accounted");
+    remember("sparse stack offsets", r.definition);
+}
+
+// 30) P1.7 join: two reachable predecessors with equal pending_out propagate
+// the pending push; unequal pending_out lists do not.
+void guard_join_pending() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution caller_abi = make_abi();
+    BodyAbiResolution callee_abi = make_abi();
+    callee_abi.stack_offsets = {0};
+    BodyStackArg a0;
+    a0.stack_off = 0;
+    a0.width_bits = 32;
+    callee_abi.stack_params = {a0};
+    std::vector<EmitAbiEntry> abis = {
+        EmitAbiEntry{0x00401100u, &callee_abi, false},
+    };
+    std::vector<EmitImportThunk> imports;
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+    index.imports =
+        std::span<const EmitImportThunk>(imports.data(), imports.size());
+    {
+        // test eax,eax; push 2; jz call; jmp call; (unreachable ret/nops);
+        // call 0x401100; ret. Both predecessors carry the same push index.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x68, 0x02, 0x00, 0x00, 0x00, 0x74, 0x08,
+                      0xEB, 0x06, 0xC3, 0x90, 0x90, 0x90, 0x90, 0x90, 0xE8,
+                      0xEA, 0x00, 0x00, 0x00, 0xC3}),
+            facts, caller_abi, &index);
+        require_no_manual(r, "join pending equal");
+        check(r.definition.find("std::uint32_t p0 = 0;") !=
+                  std::string::npos,
+              "join pending equal: p0 is function-scope");
+        check(r.definition.find("p0 = 0x00000002u;") != std::string::npos,
+              "join pending equal: push assigns p0");
+        check(r.definition.find("eax = guest_fn_00401100(p0);") !=
+                  std::string::npos,
+              "join pending equal: both predecessors propagate the push");
+        check(r.incompatible.empty(),
+              "join pending equal: no incompatible row");
+        remember("join pending equal", r.definition);
+    }
+    {
+        // jz pathB; pathA push 2; jmp join; pathB push 3; jmp join; call.
+        // The two pending lists hold different push indices, so they disagree.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x74, 0x08, 0x6A, 0x02, 0xEB, 0x09, 0xC3,
+                      0x90, 0x90, 0x90, 0x6A, 0x03, 0xEB, 0x01, 0x90, 0xE8,
+                      0xEA, 0x00, 0x00, 0x00, 0xC3}),
+            facts, caller_abi, &index);
+        check(r.definition.find("= guest_fn_") == std::string::npos,
+              "join pending unequal: no live call is emitted");
+        check(has_spot_at(r, 0x00401011u, Reason::CallArgsMismatch),
+              "join pending unequal: call is gated");
+        check(has_spot_at(r, 0x00401004u, Reason::PushCrossBlock) &&
+                  has_spot_at(r, 0x0040100Cu, Reason::PushCrossBlock),
+              "join pending unequal: each path keeps its own push accounting");
+        remember("join pending unequal", r.definition);
+    }
+}
+
+// 31) P1.9: a manual non-call Pop must not silently consume pending. The push
+// before pop [esp] survives to the following live call.
+void guard_manual_pop_keeps_pending() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution caller_abi = make_abi();
+    BodyAbiResolution callee_abi = make_abi();
+    callee_abi.stack_offsets = {0};
+    BodyStackArg a0;
+    a0.stack_off = 0;
+    a0.width_bits = 32;
+    callee_abi.stack_params = {a0};
+    std::vector<EmitAbiEntry> abis = {
+        EmitAbiEntry{0x00401100u, &callee_abi, false},
+    };
+    std::vector<EmitImportThunk> imports;
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+    index.imports =
+        std::span<const EmitImportThunk>(imports.data(), imports.size());
+    const EmitResult r = emit_bytes(
+        bytes_of({0x6A, 0x02, 0x8F, 0x04, 0x24, 0xE8, 0xF6, 0x00, 0x00, 0x00,
+                  0xC3}),
+        facts, caller_abi, &index);
+    check(has_spot_at(r, 0x00401002u, Reason::EspRelative),
+          "manual pop keeps pending: pop [esp] remains manual");
+    check(r.definition.find("eax = guest_fn_00401100(p0);") !=
+              std::string::npos,
+          "manual pop keeps pending: following call still sees the push");
+    check(has_spot_at(r, 0x00401005u, Reason::CallArgsMismatch) == false,
+          "manual pop keeps pending: call is not gated for missing arg");
+    check(has_spot_at(r, 0x00401000u, Reason::CallArgsUnconsumed) == false &&
+              has_spot_at(r, 0x00401000u, Reason::PushCrossBlock) == false,
+          "manual pop keeps pending: the push is consumed by the call");
+    check(r.incompatible.empty(),
+          "manual pop keeps pending: no incompatible row");
+    remember("manual pop keeps pending", r.definition);
+}
+
+// 32) PF: parity of the low byte, with both jp and jnp polarity.
+void guard_pf_bit() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    const auto run = [&](u8 opcode) {
+        return emit_bytes(bytes_of({0x85, 0xC0, opcode, 0x00, 0xC3}), facts,
+                          abi);
+    };
+    const EmitResult jp = run(0x7A);
+    require_no_manual(jp, "pf jp");
+    check(jp.definition.find("std::uint32_t t0 = (eax & eax);") !=
+              std::string::npos,
+          "pf jp: test result is materialized");
+    check(jp.definition.find("(t0 ^ (t0 >> 0x00000004u))") !=
+              std::string::npos &&
+              jp.definition.find("0x00000001u) == 0x00000000u") !=
+                  std::string::npos,
+          "pf jp: PF is parity of the low byte");
+    check(jp.definition.find("0x80000000u") == std::string::npos,
+          "pf jp: only PF is computed");
+    check(jp.definition.find("if (!") == std::string::npos,
+          "pf jp: condition polarity is positive");
+    check(jp.definition.find("goto L_00401004;") != std::string::npos,
+          "pf jp: true edge target");
+
+    const EmitResult jnp = run(0x7B);
+    require_no_manual(jnp, "pf jnp");
+    check(jnp.definition.find("(t0 ^ (t0 >> 0x00000004u))") !=
+              std::string::npos &&
+              jnp.definition.find("if (!") != std::string::npos,
+          "pf jnp: PF condition is negated");
+    remember("pf jp", jp.definition);
+    remember("pf jnp", jnp.definition);
+}
+
+// 32b) x87 helpers: supported forms lower to empty-stub calls with the right
+// width, pop, ST index and address/value-bits argument; fnstsw ax preserves the
+// high half; unsupported forms and existing manual memory categories stay
+// manual; x87 compare/status instructions are flag-pure.
+void guard_x87_helpers() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    abi.ecx = true;
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
+    const auto expect = [&](const std::vector<u8>& bytes,
+                            const std::string& label,
+                            const std::string& shape) {
+        const EmitResult r = emit_bytes(bytes, frameless, abi);
+        require_no_manual(r, label);
+        check(has(r, shape), label + " shape", shape.c_str());
+        remember(label, r.definition);
+        return r;
+    };
+
+    expect({0xD9, 0x00, 0xC3}, "x87 fld m32", "rt::x87_load_m32(eax);");
+    expect({0xDD, 0x00, 0xC3}, "x87 fld m64", "rt::x87_load_m64(eax);");
+    expect({0xDB, 0x00, 0xC3}, "x87 fild m32int",
+           "rt::x87_load_m32int(eax);");
+    expect({0xD9, 0x18, 0xC3}, "x87 fstp m32",
+           "rt::x87_store_m32_pop(eax);");
+    expect({0xDD, 0x18, 0xC3}, "x87 fstp m64",
+           "rt::x87_store_m64_pop(eax);");
+    expect({0xDF, 0x38, 0xC3}, "x87 fistp m64int",
+           "rt::x87_store_m64int_pop(eax);");
+    expect({0xD9, 0xC2, 0xC3}, "x87 fld st(2)",
+           "rt::x87_load_st(0x00000002u);");
+    expect({0xDD, 0xD9, 0xC3}, "x87 fstp st(1)",
+           "rt::x87_store_st_pop(0x00000001u);");
+    expect({0xD9, 0xC9, 0xC3}, "x87 fxch st(1)",
+           "rt::x87_exchange_st(0x00000001u);");
+    expect({0xD8, 0xC1, 0xC3}, "x87 fadd st,st(1)",
+           "rt::x87_add_st(0x00000000u, 0x00000001u);");
+    expect({0xDE, 0xC1, 0xC3}, "x87 faddp st(1),st",
+           "rt::x87_add_st_pop(0x00000001u, 0x00000000u);");
+    expect({0xDE, 0xE1, 0xC3}, "x87 fsubrp st(1),st",
+           "rt::x87_subtract_reversed_st_pop(0x00000001u, "
+           "0x00000000u);");
+    expect({0xD8, 0xD1, 0xC3}, "x87 fcom st(1)",
+           "rt::x87_compare_st(0x00000001u);");
+    expect({0xD8, 0xD9, 0xC3}, "x87 fcomp st(1)",
+           "rt::x87_compare_pop_st(0x00000001u);");
+    expect({0xDD, 0xE1, 0xC3}, "x87 fucom st(1)",
+           "rt::x87_compare_unordered_st(0x00000001u);");
+    expect({0xDD, 0xEA, 0xC3}, "x87 fucomp st(2)",
+           "rt::x87_compare_unordered_pop_st(0x00000002u);");
+    expect({0xDE, 0xD9, 0xC3}, "x87 fcompp",
+           "rt::x87_compare_pop2();");
+    expect({0xDA, 0xE9, 0xC3}, "x87 fucompp",
+           "rt::x87_compare_unordered_pop2();");
+    expect({0xDC, 0x10, 0xC3}, "x87 fcom m64",
+           "rt::x87_compare_m64(eax);");
+    expect({0xD8, 0x18, 0xC3}, "x87 fcomp m32",
+           "rt::x87_compare_pop_m32(eax);");
+    expect({0xD9, 0x28, 0xC3}, "x87 fldcw",
+           "rt::x87_load_control(eax);");
+    expect({0xD9, 0x38, 0xC3}, "x87 fnstcw",
+           "rt::x87_store_control(eax);");
+    expect({0xDF, 0xE0, 0xC3}, "x87 fnstsw ax",
+           "eax = (eax & 0xffff0000u) | (rt::x87_status_word() & "
+           "0x0000ffffu);");
+    expect({0xDD, 0x38, 0xC3}, "x87 fnstsw mem",
+           "rt::x87_store_status(eax);");
+    expect({0x9B, 0xC3}, "x87 fwait", "rt::x87_wait();");
+    expect({0xD9, 0xEE, 0xC3}, "x87 fldz", "rt::x87_push_zero();");
+    expect({0xD9, 0xE8, 0xC3}, "x87 fld1", "rt::x87_push_one();");
+    expect({0xD9, 0xE0, 0xC3}, "x87 fchs", "rt::x87_negate();");
+    expect({0xD9, 0xE1, 0xC3}, "x87 fabs", "rt::x87_abs();");
+    expect({0xD9, 0xFA, 0xC3}, "x87 fsqrt", "rt::x87_sqrt();");
+    expect({0xD9, 0xF0, 0xC3}, "x87 f2xm1",
+           "rt::x87_two_to_x_minus_one();");
+
+    // Width coverage beyond m32/m64: m16int and m80.
+    expect({0xDF, 0x00, 0xC3}, "x87 fild m16int",
+           "rt::x87_load_m16int(eax);");
+    expect({0xDF, 0x28, 0xC3}, "x87 fild m64int",
+           "rt::x87_load_m64int(eax);");
+    expect({0xDB, 0x28, 0xC3}, "x87 fld m80",
+           "rt::x87_load_m80(eax);");
+    expect({0xDB, 0x38, 0xC3}, "x87 fstp m80",
+           "rt::x87_store_m80_pop(eax);");
+    expect({0xDF, 0x10, 0xC3}, "x87 fist m16int",
+           "rt::x87_store_m16int(eax);");
+    expect({0xDF, 0x18, 0xC3}, "x87 fistp m16int",
+           "rt::x87_store_m16int_pop(eax);");
+
+    // Non-pop stores and the integer store widths.
+    expect({0xD9, 0x10, 0xC3}, "x87 fst m32",
+           "rt::x87_store_m32(eax);");
+    expect({0xDD, 0x10, 0xC3}, "x87 fst m64",
+           "rt::x87_store_m64(eax);");
+    expect({0xDB, 0x10, 0xC3}, "x87 fist m32int",
+           "rt::x87_store_m32int(eax);");
+    expect({0xDB, 0x18, 0xC3}, "x87 fistp m32int",
+           "rt::x87_store_m32int_pop(eax);");
+
+    // Arithmetic memory forms, including integer arithmetic and the reversed
+    // operand order (fsubr/fdivr/fisubr/fidivr must not alias fsub/fdiv).
+    expect({0xD8, 0x00, 0xC3}, "x87 fadd m32",
+           "rt::x87_add_m32(eax);");
+    expect({0xDC, 0x00, 0xC3}, "x87 fadd m64",
+           "rt::x87_add_m64(eax);");
+    expect({0xD8, 0x20, 0xC3}, "x87 fsub m32",
+           "rt::x87_subtract_m32(eax);");
+    expect({0xD8, 0x28, 0xC3}, "x87 fsubr m32",
+           "rt::x87_subtract_reversed_m32(eax);");
+    expect({0xD8, 0x30, 0xC3}, "x87 fdiv m32",
+           "rt::x87_divide_m32(eax);");
+    expect({0xD8, 0x38, 0xC3}, "x87 fdivr m32",
+           "rt::x87_divide_reversed_m32(eax);");
+    expect({0xD8, 0xE9, 0xC3}, "x87 fsubr st,st(1)",
+           "rt::x87_subtract_reversed_st(0x00000000u, "
+           "0x00000001u);");
+    expect({0xD8, 0xF9, 0xC3}, "x87 fdivr st,st(1)",
+           "rt::x87_divide_reversed_st(0x00000000u, "
+           "0x00000001u);");
+    expect({0xDA, 0x00, 0xC3}, "x87 fiadd m32int",
+           "rt::x87_add_int_m32int(eax);");
+    expect({0xDA, 0x20, 0xC3}, "x87 fisub m32int",
+           "rt::x87_subtract_int_m32int(eax);");
+    expect({0xDA, 0x28, 0xC3}, "x87 fisubr m32int",
+           "rt::x87_subtract_reversed_int_m32int(eax);");
+    expect({0xDA, 0x30, 0xC3}, "x87 fidiv m32int",
+           "rt::x87_divide_int_m32int(eax);");
+    expect({0xDA, 0x38, 0xC3}, "x87 fidivr m32int",
+           "rt::x87_divide_reversed_int_m32int(eax);");
+
+    // Stack arguments are C++ parameters: value bits, never an address.
+    const BodyAbiFacts std_facts = make_facts(BodyFrameKind::StandardEbp);
+    BodyStackArg arg64;
+    arg64.stack_off = 0;
+    arg64.ebp_disp = 8;
+    arg64.width_bits = 64;
+    BodyAbiResolution stack64 = make_abi();
+    stack64.ecx = true;
+    stack64.stack_params = {arg64};
+    const auto emit_stack = [&](const std::vector<u8>& body,
+                                const BodyAbiResolution& a) {
+        std::vector<u8> bytes = {0x55, 0x89, 0xE5};
+        bytes.insert(bytes.end(), body.begin(), body.end());
+        bytes.push_back(0xC9);
+        bytes.push_back(0xC3);
+        return emit_bytes(bytes, std_facts, a);
+    };
+    const auto expect_stack = [&](const std::vector<u8>& body,
+                                  const BodyAbiResolution& a,
+                                  const std::string& label,
+                                  const std::string& shape) {
+        const EmitResult r = emit_stack(body, a);
+        require_no_manual(r, label);
+        check(has(r, shape), label + " shape", shape.c_str());
+        remember(label, r.definition);
+        return r;
+    };
+    {
+        const EmitResult r = expect_stack(
+            {0xDD, 0x45, 0x08}, stack64, "x87 stack64 fld m64",
+            "rt::x87_load_m64_bits(arg0);");
+        check(r.definition.find("rt::rd") == std::string::npos,
+              "x87 stack64 fld m64: no guest memory read");
+    }
+    expect_stack({0xDD, 0x5D, 0x08}, stack64, "x87 stack64 fstp m64",
+                 "arg0 = rt::x87_store_m64_pop_bits();");
+    expect_stack(
+        {0xDB, 0x45, 0x0C}, stack64, "x87 stack64 fild m32int",
+        "rt::x87_load_m32int_bits(static_cast<std::uint32_t>(((arg0 >> "
+        "0x00000020u) & 0xffffffffu)));");
+    expect_stack(
+        {0xD9, 0x6D, 0x0E}, stack64, "x87 stack64 fldcw",
+        "rt::x87_load_control_bits(static_cast<std::uint32_t>(((arg0 >> "
+        "0x00000030u) & 0x0000ffffu)));");
+    expect_stack(
+        {0xD9, 0x7D, 0x0E}, stack64, "x87 stack64 fnstcw",
+        "arg0 = (arg0 & 0x0000ffffffffffffull) | "
+        "(static_cast<std::uint64_t>(rt::x87_store_control_bits() & "
+        "0x0000ffffu) << 0x00000030u);");
+    expect_stack(
+        {0xD9, 0x5D, 0x08}, stack64, "x87 stack64 fstp m32",
+        "arg0 = (arg0 & 0xffffffff00000000ull) | "
+        "(rt::x87_store_m32_pop_bits() & 0xffffffffu);");
+
+    BodyStackArg arg32;
+    arg32.stack_off = 0;
+    arg32.ebp_disp = 8;
+    arg32.width_bits = 32;
+    BodyAbiResolution stack32 = make_abi();
+    stack32.ecx = true;
+    stack32.stack_params = {arg32};
+    expect_stack(
+        {0xD9, 0x6D, 0x0A}, stack32, "x87 stack32 fldcw",
+        "rt::x87_load_control_bits(((arg0 >> 0x00000010u) & "
+        "0x0000ffffu));");
+    expect_stack(
+        {0xD9, 0x7D, 0x0A}, stack32, "x87 stack32 fnstcw",
+        "arg0 = (arg0 & 0x0000ffffu) | "
+        "((rt::x87_store_control_bits() & 0x0000ffffu) << "
+        "0x00000010u);");
+    expect_stack({0xD9, 0x5D, 0x08}, stack32, "x87 stack32 fstp m32",
+                 "arg0 = rt::x87_store_m32_pop_bits();");
+
+    // Existing manual categories stay manual.
+    const EmitResult esp =
+        emit_bytes(bytes_of({0xD9, 0x04, 0x24, 0xC3}), frameless, abi);
+    check(has_spot_at(esp, 0x00401000u, Reason::EspRelative),
+          "x87 esp memory stays manual");
+    remember("x87 esp manual", esp.definition);
+    const EmitResult segment = emit_bytes(
+        bytes_of({0x64, 0xD9, 0x00, 0xC3}), frameless, abi);
+    check(has_spot_at(segment, 0x00401000u, Reason::SegmentOverride),
+          "x87 segment memory stays manual");
+    remember("x87 segment manual", segment.definition);
+    const EmitResult fcomi =
+        emit_bytes(bytes_of({0xDB, 0xF1, 0xC3}), frameless, abi);
+    check(has_spot_at(fcomi, 0x00401000u, Reason::FpOrVector),
+          "x87 fcomi stays manual");
+    remember("x87 fcomi manual", fcomi.definition);
+    const EmitResult fldenv =
+        emit_bytes(bytes_of({0xD9, 0x20, 0xC3}), frameless, abi);
+    check(has_spot_at(fldenv, 0x00401000u, Reason::FpOrVector),
+          "x87 unsupported form stays manual");
+    remember("x87 fldenv manual", fldenv.definition);
+
+    // A lowered x87 compare does not write EFLAGS and is skipped by the flag
+    // scan: cmp; fcom st(1); jz -> jz uses the cmp.
+    const EmitResult flag = emit_bytes(
+        bytes_of({0x83, 0xF8, 0x01, 0xD8, 0xD1, 0x74, 0x00, 0xC3}),
+        frameless, abi);
+    require_no_manual(flag, "x87 compare is flag-pure");
+    check(has(flag, "rt::x87_compare_st(0x00000001u);"),
+          "x87 compare is flag-pure: helper preserved");
+    remember("x87 compare flag pure", flag.definition);
+}
+
+// 32c) S2c-FS: FS/GS segment memory lowers to fs_/gs_ read/write helper calls;
+// LEA ignores the segment prefix; stack-base segment memory and segment
+// register moves stay manual.
+void guard_s2c_fs_helpers() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    abi.ecx = true;
+    abi.edx = true;
+
+    const auto expect_lowered = [&](const std::vector<u8>& bytes,
+                                    const std::string& label,
+                                    const std::string& needle) {
+        const EmitResult result = emit_bytes(bytes, facts, abi);
+        require_no_manual(result, label);
+        check(result.definition.find(needle) != std::string::npos,
+              label + ": helper/offset shape");
+        remember(label, result.definition);
+    };
+
+    struct SegmentCase {
+        unsigned prefix;
+        const char* name;
+    };
+    const SegmentCase segments[] = {{0x64u, "fs"}, {0x65u, "gs"}};
+    for (const SegmentCase& seg : segments) {
+        const std::string helper = std::string("rt::") + seg.name;
+        const std::string label = seg.name;
+        expect_lowered(bytes_of({seg.prefix, 0x8A, 0x00, 0xC3}),
+                       "s2c " + label + " read8", helper + "_read8(eax)");
+        expect_lowered(bytes_of({seg.prefix, 0x66, 0x8B, 0x00, 0xC3}),
+                       "s2c " + label + " read16", helper + "_read16(eax)");
+        expect_lowered(bytes_of({seg.prefix, 0x8B, 0x00, 0xC3}),
+                       "s2c " + label + " read32", helper + "_read32(eax)");
+        expect_lowered(bytes_of({seg.prefix, 0x88, 0x00, 0xC3}),
+                       "s2c " + label + " write8", helper + "_write8(eax,");
+        expect_lowered(bytes_of({seg.prefix, 0x66, 0x89, 0x00, 0xC3}),
+                       "s2c " + label + " write16", helper + "_write16(eax,");
+        expect_lowered(bytes_of({seg.prefix, 0x89, 0x00, 0xC3}),
+                       "s2c " + label + " write32",
+                       helper + "_write32(eax, eax);");
+    }
+
+    expect_lowered(bytes_of({0x64, 0x8B, 0x44, 0x88, 0x10, 0xC3}),
+                   "s2c fs base+index*scale+disp",
+                   "rt::fs_read32(eax + (ecx * 0x00000004u) + 0x00000010u)");
+    expect_lowered(bytes_of({0x64, 0x8B, 0x05, 0x78, 0x56, 0x34, 0x12, 0xC3}),
+                   "s2c fs absolute offset", "rt::fs_read32(0x12345678u)");
+
+    const EmitResult rmw =
+        emit_bytes(bytes_of({0x64, 0x01, 0x00, 0xC3}), facts, abi);
+    require_no_manual(rmw, "s2c fs rmw add");
+    check(rmw.definition.find("rt::fs_read32(eax)") != std::string::npos &&
+              rmw.definition.find("rt::fs_write32(eax, (rt::fs_read32(eax) + "
+                                  "eax));") != std::string::npos,
+          "s2c fs rmw add: read then write");
+    remember("s2c fs rmw add", rmw.definition);
+
+    const EmitResult rmw_flag = emit_bytes(
+        bytes_of({0x64, 0x01, 0x08, 0x74, 0x00, 0xC3}), facts, abi);
+    require_no_manual(rmw_flag, "s2c fs rmw add flags");
+    check(rmw_flag.definition.find(
+              "std::uint32_t t0 = (rt::fs_read32(eax) + ecx);") !=
+              std::string::npos,
+          "s2c fs rmw add flags: read result materialized once");
+    check(rmw_flag.definition.find("rt::fs_write32(eax, t0);") !=
+              std::string::npos,
+          "s2c fs rmw add flags: write uses the computed result");
+    check(rmw_flag.definition.find("if (t0 == 0x00000000u) {") !=
+              std::string::npos,
+          "s2c fs rmw add flags: jz consumes the add flags");
+    remember("s2c fs rmw add flags", rmw_flag.definition);
+
+    for (const SegmentCase& seg : segments) {
+        const std::string label = seg.name;
+        const EmitResult lea = emit_bytes(
+            bytes_of({seg.prefix, 0x8D, 0x44, 0x88, 0x10, 0xC3}), facts, abi);
+        require_no_manual(lea, "s2c " + label + " lea ignores segment");
+        check(lea.definition.find(
+                  "eax = eax + (ecx * 0x00000004u) + 0x00000010u;") !=
+                  std::string::npos,
+              "s2c " + label + " lea ignores segment: offset only");
+        check(lea.definition.find("rt::fs_") == std::string::npos &&
+                  lea.definition.find("rt::gs_") == std::string::npos,
+              "s2c " + label + " lea ignores segment: no segment helper call");
+        remember("s2c " + label + " lea ignores segment", lea.definition);
+    }
+
+    const EmitResult esp = emit_bytes(
+        bytes_of({0x64, 0x8B, 0x44, 0x24, 0x04, 0xC3}), facts, abi);
+    check(has_spot_at(esp, 0x00401000u, Reason::EspRelative),
+          "s2c fs esp-base segment memory stays manual");
+    check(esp.definition.find("rt::fs_") == std::string::npos,
+          "s2c fs esp-base segment memory: no helper call");
+    remember("s2c fs esp-base manual", esp.definition);
+
+    const EmitResult ebp = emit_bytes(
+        bytes_of({0x64, 0x8B, 0x45, 0x08, 0xC3}), facts, abi);
+    check(has_spot_at(ebp, 0x00401000u, Reason::FrameSlotUnknown),
+          "s2c fs ebp-base segment memory stays manual");
+    check(ebp.definition.find("rt::fs_") == std::string::npos,
+          "s2c fs ebp-base segment memory: no helper call");
+    remember("s2c fs ebp-base manual", ebp.definition);
+
+    const EmitResult ebp_index = emit_bytes(
+        bytes_of({0x64, 0x8B, 0x44, 0x68, 0x08, 0xC3}), facts, abi);
+    check(has_spot_at(ebp_index, 0x00401000u, Reason::FrameIndexed),
+          "s2c fs indexed ebp segment memory stays manual");
+    check(ebp_index.definition.find("rt::fs_") == std::string::npos,
+          "s2c fs indexed ebp segment memory: no helper call");
+    remember("s2c fs indexed ebp manual", ebp_index.definition);
+
+    const EmitResult seg_mov = emit_bytes(
+        bytes_of({0x8C, 0xE0, 0xC3}), facts, abi);
+    check(has_spot_at(seg_mov, 0x00401000u, Reason::FormUnsupported),
+          "s2c segment-register mov ax, fs stays manual");
+    check(seg_mov.definition.find("rt::fs_") == std::string::npos,
+          "s2c segment-register mov ax, fs: no helper call");
+    remember("s2c segment-register mov manual", seg_mov.definition);
+}
+
+// 32d) S2c indirect calls: default call-site inference, same-slot conflict,
+// manual override, save-like pending, width/N limits, target kinds and the
+// output record used for indirect_calls.tsv.
+void guard_s2c_indirect_calls() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+    const auto has = [](const EmitResult& result, const std::string& text) {
+        return result.definition.find(text) != std::string::npos;
+    };
+    const auto ov = [](guest_ea ea, bool ecx, bool edx, bool eax, bool ebx,
+                       bool esi, bool edi, u8 stack, const char* note) {
+        IndirectOverride o;
+        o.call_ea = ea;
+        o.ecx = ecx;
+        o.edx = edx;
+        o.eax = eax;
+        o.ebx = ebx;
+        o.esi = esi;
+        o.edi = edi;
+        o.stack_args = stack;
+        o.note = note;
+        return o;
+    };
+    const auto expect_live = [&](const EmitResult& result,
+                                 const std::string& label,
+                                 const std::string& shape) {
+        require_no_manual(result, label);
+        check(has(result, shape), label + ": shape", shape.c_str());
+        check(has(result, "rt::call_indirect<"),
+              label + ": call_indirect emitted");
+        remember(label, result.definition);
+    };
+
+    // 1) call r32 + stack arg + explicit same-block ECX/EDX writes.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xB9, 0x01, 0x00, 0x00, 0x00, 0xBA, 0x02, 0x00, 0x00,
+                      0x00, 0x8B, 0x03, 0x6A, 0x03, 0xFF, 0xD0, 0xC3}),
+            frameless, abi);
+        expect_live(
+            r, "s2c indirect r32 stack ecx edx",
+            "eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, "
+            "std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, ecx, edx, p0);");
+        check(r.indirect.size() == 1 &&
+                  r.indirect[0].status == IndirectStatus::AutoInferred &&
+                  r.indirect[0].ecx && r.indirect[0].edx &&
+                  r.indirect[0].stack_args == 1 &&
+                  r.indirect[0].target_kind == "reg" &&
+                  !r.indirect[0].has_abs_target &&
+                  r.indirect[0].note == "-",
+              "s2c indirect r32: record signature/target kind");
+    }
+
+    // 2) call r32 target register is excluded from the argument list.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xB9, 0x01, 0x00, 0x00, 0x00, 0x8B, 0x13, 0xFF, 0xD2,
+                      0xC3}),
+            frameless, abi);
+        expect_live(
+            r, "s2c indirect target register excluded",
+            "eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/)>("
+            "edx, ecx);");
+        check(!has(r, "/*edx*/"),
+              "s2c indirect target register excluded: edx is not an argument");
+        check(r.indirect.size() == 1 && r.indirect[0].ecx &&
+                  !r.indirect[0].edx,
+              "s2c indirect target register excluded: record");
+    }
+
+    // 3) cdq/mul implicit EDX writes are not argument evidence.
+    {
+        const EmitResult cdq = emit_bytes(
+            bytes_of({0xB9, 0x01, 0x00, 0x00, 0x00, 0x99, 0xFF, 0x15, 0x78,
+                      0x56, 0x34, 0x12, 0xC3}),
+            frameless, abi);
+        expect_live(
+            cdq, "s2c indirect implicit cdq not an argument",
+            "eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/)>("
+            "rt::rd32(0x12345678u), ecx);");
+        check(!has(cdq, "/*edx*/"),
+              "s2c indirect implicit cdq: edx is not an argument");
+        check(cdq.indirect.size() == 1 &&
+                  cdq.indirect[0].has_abs_target &&
+                  cdq.indirect[0].target_ea == 0x12345678u &&
+                  cdq.indirect[0].target_kind == "abs" &&
+                  cdq.indirect[0].note.find("target_abs=0x12345678") !=
+                      std::string::npos,
+              "s2c indirect abs target record");
+        const EmitResult mul = emit_bytes(
+            bytes_of({0xB9, 0x01, 0x00, 0x00, 0x00, 0xF7, 0xE1, 0xFF, 0x15,
+                      0x78, 0x56, 0x34, 0x12, 0xC3}),
+            frameless, abi);
+        expect_live(
+            mul, "s2c indirect implicit mul not an argument",
+            "eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/)>("
+            "rt::rd32(0x12345678u), ecx);");
+        check(!has(mul, "/*edx*/"),
+              "s2c indirect implicit mul: edx is not an argument");
+    }
+
+    // 4) inherited call r32 target -> manual_ambiguous.
+    {
+        const EmitResult r =
+            emit_bytes(bytes_of({0xFF, 0xD0, 0xC3}), frameless, abi);
+        check(!has(r, "rt::call_indirect<"),
+              "s2c indirect inherited target: no live call");
+        check(has_spot_at(r, 0x00401000u, Reason::IndirectTargetAmbiguous),
+              "s2c indirect inherited target: manual_ambiguous spot");
+        const ManualSpot* spot =
+            find_spot(r, 0x00401000u, Reason::IndirectTargetAmbiguous);
+        check(spot != nullptr && spot->action == "call_skipped",
+              "s2c indirect inherited target: call_skipped");
+        check(r.incompatible.size() == 1 &&
+                  r.incompatible[0].indirect &&
+                  r.incompatible[0].reason == Reason::IndirectTargetAmbiguous,
+              "s2c indirect inherited target: incompatible row");
+        remember("s2c indirect inherited target", r.definition);
+    }
+
+    // 5) block-head/branch-target call -> manual_ambiguous.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xEB, 0x01, 0x90, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12,
+                      0xC3}),
+            frameless, abi);
+        check(!has(r, "rt::call_indirect<"),
+              "s2c indirect block head: no live call");
+        check(has_spot_at(r, 0x00401003u, Reason::IndirectSignatureAmbiguous),
+              "s2c indirect block head: manual_ambiguous spot");
+        const ManualSpot* spot =
+            find_spot(r, 0x00401003u, Reason::IndirectSignatureAmbiguous);
+        check(spot != nullptr &&
+                  spot->detail.find("block head/join") != std::string::npos,
+              "s2c indirect block head: detail names the join");
+        remember("s2c indirect block head", r.definition);
+    }
+
+    // 6) multi-predecessor pending disagreement: the call later in the join
+    // block is manual even though it is not itself the block head.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x74, 0x07, 0x68, 0x01, 0x00, 0x00, 0x00,
+                      0xEB, 0x09, 0x68, 0x02, 0x00, 0x00, 0x00, 0x90, 0x90,
+                      0x90, 0x90, 0x90, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12,
+                      0xC3}),
+            frameless, abi);
+        check(!has(r, "rt::call_indirect<"),
+              "s2c indirect join incomplete: no live call");
+        check(has_spot_at(r, 0x00401015u, Reason::IndirectSignatureAmbiguous),
+              "s2c indirect join incomplete: manual_ambiguous spot");
+        const ManualSpot* spot =
+            find_spot(r, 0x00401015u, Reason::IndirectSignatureAmbiguous);
+        check(spot != nullptr &&
+                  spot->detail.find("pending lost after join") !=
+                      std::string::npos,
+              "s2c indirect join incomplete: detail names pending loss");
+        remember("s2c indirect join incomplete", r.definition);
+    }
+
+    // 7) call(m_abs32): same slot conflict forces non-overridden sites
+    // manual; an override is trusted and stays live.
+    {
+        const std::vector<guest_ea> conflict = {0x12345678u};
+        const std::span<const guest_ea> conflict_span(conflict.data(),
+                                                      conflict.size());
+        const EmitResult plain = emit_bytes(
+            bytes_of({0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0xC3}), frameless,
+            abi);
+        expect_live(plain, "s2c indirect abs no conflict",
+                    "eax = rt::call_indirect<std::uint32_t()>("
+                    "rt::rd32(0x12345678u));");
+        const EmitResult conflicted = emit_bytes(
+            bytes_of({0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0xC3}), frameless,
+            abi, nullptr, false, true, std::span<const IndirectOverride>(),
+            conflict_span);
+        check(!has(conflicted, "rt::call_indirect<"),
+              "s2c indirect slot conflict: no live call");
+        check(has_spot_at(conflicted, 0x00401000u,
+                          Reason::IndirectSignatureAmbiguous),
+              "s2c indirect slot conflict: manual_ambiguous spot");
+        const ManualSpot* spot = find_spot(
+            conflicted, 0x00401000u, Reason::IndirectSignatureAmbiguous);
+        check(spot != nullptr &&
+                  spot->detail.find("signature conflict at target slot "
+                                    "0x12345678") != std::string::npos,
+              "s2c indirect slot conflict: detail names the slot");
+        check(conflicted.indirect.size() == 1 &&
+                  conflicted.indirect[0].status ==
+                      IndirectStatus::ManualAmbiguous &&
+                  conflicted.indirect[0].note.find("signature conflict") !=
+                      std::string::npos,
+              "s2c indirect slot conflict: record status/note");
+        remember("s2c indirect slot conflict", conflicted.definition);
+
+        std::vector<IndirectOverride> overrides = {
+            ov(0x00401000u, true, false, false, false, false, false, 0,
+               "slot override"),
+        };
+        const EmitResult overridden = emit_bytes(
+            bytes_of({0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0xC3}), frameless,
+            abi, nullptr, false, true,
+            std::span<const IndirectOverride>(overrides.data(),
+                                              overrides.size()),
+            conflict_span);
+        expect_live(
+            overridden, "s2c indirect slot conflict override",
+            "eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/)>("
+            "rt::rd32(0x12345678u), ecx);");
+        check(overridden.indirect.size() == 1 &&
+                  overridden.indirect[0].status ==
+                      IndirectStatus::AutoOverride &&
+                  overridden.indirect[0].note.find("slot override") !=
+                      std::string::npos,
+              "s2c indirect slot conflict override: record");
+    }
+
+    // 8) override with EAX/EBX/ESI/EDI parameters and two stack args: arg0 is
+    // the last push (p1), arg1 the earlier push (p0); the inherited EDX target
+    // is trusted by the override.
+    {
+        std::vector<IndirectOverride> overrides = {
+            ov(0x0040100Au, true, false, true, true, true, true, 2,
+               "manual-vtable"),
+        };
+        const EmitResult r = emit_bytes(
+            bytes_of({0x68, 0x01, 0x00, 0x00, 0x00, 0x68, 0x02, 0x00, 0x00,
+                      0x00, 0xFF, 0xD2, 0xC3}),
+            frameless, abi, nullptr, false, true,
+            std::span<const IndirectOverride>(overrides.data(),
+                                              overrides.size()));
+        expect_live(
+            r, "s2c indirect override live",
+            "eax = rt::call_indirect<std::uint32_t("
+            "std::uint32_t /*ecx*/, std::uint32_t /*eax*/, "
+            "std::uint32_t /*ebx*/, std::uint32_t /*esi*/, "
+            "std::uint32_t /*edi*/, std::uint32_t /*arg0*/, "
+            "std::uint32_t /*arg1*/)>(edx, ecx, eax, ebx, esi, edi, p1, p0);");
+        check(!has(r, "/*edx*/"),
+              "s2c indirect override live: target EDX is not a parameter");
+        check(r.indirect.size() == 1 &&
+                  r.indirect[0].status == IndirectStatus::AutoOverride &&
+                  r.indirect[0].stack_args == 2 && r.indirect[0].ecx &&
+                  !r.indirect[0].edx && r.indirect[0].eax &&
+                  r.indirect[0].ebx && r.indirect[0].esi &&
+                  r.indirect[0].edi &&
+                  r.indirect[0].note == "manual-vtable",
+              "s2c indirect override live: record");
+    }
+
+    // 9) an override with stack_args < pending consumes only the top pushes;
+    // the earlier pending push survives for the next call.
+    {
+        std::vector<IndirectOverride> overrides = {
+            ov(0x0040100Cu, false, false, false, false, false, false, 1, ""),
+        };
+        const EmitResult r = emit_bytes(
+            bytes_of({0x68, 0x01, 0x00, 0x00, 0x00, 0x68, 0x02, 0x00, 0x00,
+                      0x00, 0x8B, 0x03, 0xFF, 0xD0, 0x8B, 0x03, 0xFF, 0xD0,
+                      0xC3}),
+            frameless, abi, nullptr, false, true,
+            std::span<const IndirectOverride>(overrides.data(),
+                                              overrides.size()));
+        require_no_manual(r, "s2c indirect override keeps pending");
+        check(has(r, "eax = rt::call_indirect<std::uint32_t("
+                     "std::uint32_t /*arg0*/)>(eax, p1);"),
+              "s2c indirect override keeps pending: first call takes p1");
+        check(has(r, "eax = rt::call_indirect<std::uint32_t("
+                     "std::uint32_t /*arg0*/)>(eax, p0);"),
+              "s2c indirect override keeps pending: next call sees p0");
+        check(r.indirect.size() == 2 &&
+                  r.indirect[0].status == IndirectStatus::AutoOverride &&
+                  r.indirect[1].status == IndirectStatus::AutoInferred &&
+                  r.indirect[0].stack_args == 1 &&
+                  r.indirect[1].stack_args == 1,
+              "s2c indirect override keeps pending: records");
+        remember("s2c indirect override keeps pending", r.definition);
+    }
+
+    // 10) save-like pending (saved EBX/ESI/EDI pushed before any explicit
+    // write) is manual_ambiguous; an explicit write beforehand clears it.
+    {
+        const struct {
+            unsigned push_op;
+            const char* reg;
+            unsigned mov_op;
+        } saves[] = {
+            {0x53u, "ebx", 0xBBu},
+            {0x56u, "esi", 0xBEu},
+            {0x57u, "edi", 0xBFu},
+        };
+        for (const auto& save : saves) {
+            const std::string label =
+                std::string("s2c indirect save-like ") + save.reg;
+            const EmitResult r = emit_bytes(
+                bytes_of({save.push_op, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12,
+                          0xC3}),
+                frameless, abi);
+            check(!has(r, "rt::call_indirect<"),
+                  label + ": no live call");
+            check(has_spot_at(r, 0x00401001u,
+                              Reason::IndirectSignatureAmbiguous),
+                  label + ": manual_ambiguous spot");
+            const ManualSpot* spot =
+                find_spot(r, 0x00401001u, Reason::IndirectSignatureAmbiguous);
+            check(spot != nullptr &&
+                      spot->detail.find(std::string("save-like pending push ") +
+                                        save.reg) != std::string::npos,
+                  label + ": detail names the saved register");
+            remember(label, r.definition);
+
+            const EmitResult written = emit_bytes(
+                bytes_of({save.mov_op, 0x01, 0x00, 0x00, 0x00, save.push_op,
+                          0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0xC3}),
+                frameless, abi);
+            require_no_manual(written, label + " written");
+            check(has(written, "/*arg0*/"),
+                  label + " written: explicit write turns the push into an arg");
+            remember(label + " written", written.definition);
+        }
+    }
+
+    // 11) push width must be 32 bits.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x66, 0x6A, 0x01, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12,
+                      0xC3}),
+            frameless, abi);
+        check(!has(r, "rt::call_indirect<"),
+              "s2c indirect push width: no live call");
+        check(has_spot_at(r, 0x00401003u,
+                          Reason::IndirectSignatureUnsupported),
+              "s2c indirect push width: manual_unsupported spot");
+        const ManualSpot* spot =
+            find_spot(r, 0x00401003u, Reason::IndirectSignatureUnsupported);
+        check(spot != nullptr &&
+                  spot->detail.find("width 16") != std::string::npos,
+              "s2c indirect push width: detail names the 16-bit push");
+        remember("s2c indirect push width", r.definition);
+    }
+
+    // 12) more than 16 pending stack args.
+    {
+        std::vector<u8> bytes;
+        for (unsigned i = 0; i < 17; ++i) {
+            bytes.push_back(0x6A);
+            bytes.push_back(static_cast<u8>(i + 1));
+        }
+        const auto tail = bytes_of({0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0xC3});
+        bytes.insert(bytes.end(), tail.begin(), tail.end());
+        const EmitResult r = emit_bytes(bytes, frameless, abi);
+        check(!has(r, "rt::call_indirect<"),
+              "s2c indirect >16 stack args: no live call");
+        check(has_spot_at(r, 0x00401022u,
+                          Reason::IndirectSignatureUnsupported),
+              "s2c indirect >16 stack args: manual_unsupported spot");
+        const ManualSpot* spot =
+            find_spot(r, 0x00401022u, Reason::IndirectSignatureUnsupported);
+        check(spot != nullptr && spot->detail.find("> 16") != std::string::npos,
+              "s2c indirect >16 stack args: detail names the cap");
+        check(r.indirect.size() == 1 && r.indirect[0].stack_args == 17 &&
+                  r.indirect[0].status ==
+                      IndirectStatus::ManualUnsupported,
+              "s2c indirect >16 stack args: record");
+        remember("s2c indirect >16 stack args", r.definition);
+    }
+
+    // 13) invalid overrides are reported to the driver (fail-closed).
+    {
+        std::vector<IndirectOverride> too_many = {
+            ov(0x00401000u, false, false, false, false, false, false, 1, ""),
+        };
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFF, 0xD0, 0xC3}), frameless, abi, nullptr, false, true,
+            std::span<const IndirectOverride>(too_many.data(),
+                                              too_many.size()));
+        check(r.override_errors.size() == 1 &&
+                  r.override_errors[0].find("exceeds pending") !=
+                      std::string::npos,
+              "s2c indirect override error: stack_args exceeds pending");
+        check(!has(r, "rt::call_indirect<"),
+              "s2c indirect override error: no live call");
+        check(has_spot_at(r, 0x00401000u,
+                          Reason::IndirectSignatureUnsupported),
+              "s2c indirect override error: manual_unsupported spot");
+        remember("s2c indirect override error", r.definition);
+    }
+    {
+        std::vector<IndirectOverride> unsupported = {
+            ov(0x00401000u, true, false, false, false, false, false, 0, ""),
+        };
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFF, 0x54, 0x24, 0x04, 0xC3}), frameless, abi, nullptr,
+            false, true,
+            std::span<const IndirectOverride>(unsupported.data(),
+                                              unsupported.size()));
+        check(r.override_errors.size() == 1 &&
+                  r.override_errors[0].find("target unsupported") !=
+                      std::string::npos,
+              "s2c indirect override error: unsupported target");
+        check(!has(r, "rt::call_indirect<"),
+              "s2c indirect override error target: no live call");
+        check(has_spot_at(r, 0x00401000u, Reason::IndirectTargetUnsupported),
+              "s2c indirect override error target: manual_unsupported spot");
+        remember("s2c indirect override error target", r.definition);
+    }
+
+    // 14) target kinds: general memory and frame stack-arg memory; an
+    // undecodable frame target is unsupported.
+    {
+        const EmitResult mem = emit_bytes(
+            bytes_of({0xFF, 0x50, 0x04, 0xC3}), frameless, abi);
+        expect_live(mem, "s2c indirect target mem",
+                    "eax = rt::call_indirect<std::uint32_t()>("
+                    "rt::rd32(eax + 0x00000004u));");
+        check(mem.indirect.size() == 1 &&
+                  mem.indirect[0].target_kind == "mem" &&
+                  !mem.indirect[0].has_abs_target,
+              "s2c indirect target mem: record");
+
+        BodyAbiResolution stack_abi = make_abi();
+        BodyStackArg arg0;
+        arg0.stack_off = 0;
+        arg0.width_bits = 32;
+        stack_abi.stack_offsets = {0};
+        stack_abi.stack_params = {arg0};
+        const EmitResult ebp = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0xFF, 0x55, 0x08, 0xC9, 0xC3}),
+            make_facts(BodyFrameKind::StandardEbp), stack_abi);
+        expect_live(ebp, "s2c indirect target ebp",
+                    "eax = rt::call_indirect<std::uint32_t()>(arg0);");
+        check(ebp.indirect.size() == 1 &&
+                  ebp.indirect[0].target_kind == "ebp",
+              "s2c indirect target ebp: record");
+
+        const EmitResult ebp_unknown =
+            emit_bytes(bytes_of({0xFF, 0x55, 0x08, 0xC3}), frameless, abi);
+        check(!has(ebp_unknown, "rt::call_indirect<"),
+              "s2c indirect target ebp unknown: no live call");
+        check(has_spot_at(ebp_unknown, 0x00401000u,
+                          Reason::IndirectTargetUnsupported),
+              "s2c indirect target ebp unknown: manual_unsupported spot");
+        remember("s2c indirect target ebp unknown", ebp_unknown.definition);
+    }
+
+    // 15) ECX/EDX inherited from the function ABI without a write -> manual;
+    // a same-block explicit write suppresses the ambiguity.
+    {
+        BodyAbiResolution ecx_edx = make_abi();
+        ecx_edx.ecx = true;
+        ecx_edx.edx = true;
+        const EmitResult inherited = emit_bytes(
+            bytes_of({0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0xC3}), frameless,
+            ecx_edx);
+        check(!has(inherited, "rt::call_indirect<"),
+              "s2c indirect entry inherit: no live call");
+        check(has_spot_at(inherited, 0x00401000u,
+                          Reason::IndirectSignatureAmbiguous),
+              "s2c indirect entry inherit: manual_ambiguous spot");
+        const ManualSpot* spot = find_spot(
+            inherited, 0x00401000u, Reason::IndirectSignatureAmbiguous);
+        check(spot != nullptr &&
+                  spot->detail.find("ecx inherited from entry") !=
+                      std::string::npos &&
+                  spot->detail.find("edx inherited from entry") !=
+                      std::string::npos,
+              "s2c indirect entry inherit: detail names both registers");
+        remember("s2c indirect entry inherit", inherited.definition);
+
+        BodyAbiResolution ecx_only = make_abi();
+        ecx_only.ecx = true;
+        const EmitResult written = emit_bytes(
+            bytes_of({0xB9, 0x01, 0x00, 0x00, 0x00, 0xFF, 0x15, 0x78, 0x56,
+                      0x34, 0x12, 0xC3}),
+            frameless, ecx_only);
+        expect_live(written, "s2c indirect entry written",
+                    "eax = rt::call_indirect<std::uint32_t(std::uint32_t "
+                    "/*ecx*/)>(rt::rd32(0x12345678u), ecx);");
+    }
+}
+
+// 32e) S2c review fix round: join pending-loss taint propagates to successor
+// blocks until a structural stack reset; cross-block override retains the
+// pending pushes it does not consume; and the driver-side TSV/conflict
+// helpers keep their strict contract.
+void guard_s2c_indirect_fix_round() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+    const auto has = [](const EmitResult& result, const std::string& text) {
+        return result.definition.find(text) != std::string::npos;
+    };
+
+    // 1) join at 0x401010; the fallthrough block 0x401014 has the indirect
+    // call at 0x401016. The pending loss must propagate into that successor
+    // block and force manual_ambiguous (not auto_inferred).
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x74, 0x07, 0x68, 0x01, 0x00, 0x00, 0x00,
+                      0xEB, 0x05, 0x68, 0x02, 0x00, 0x00, 0x00, 0x85, 0xC0,
+                      0x74, 0x08, 0x90, 0x90, 0xFF, 0x15, 0x78, 0x56, 0x34,
+                      0x12, 0xC3}),
+            frameless, abi);
+        check(!has(r, "rt::call_indirect<"),
+              "s2c fix join successor lost: no live call");
+        check(has_spot_at(r, 0x00401016u, Reason::IndirectSignatureAmbiguous),
+              "s2c fix join successor lost: manual_ambiguous spot");
+        const ManualSpot* spot =
+            find_spot(r, 0x00401016u, Reason::IndirectSignatureAmbiguous);
+        check(spot != nullptr &&
+                  spot->detail.find("pending lost after join") !=
+                      std::string::npos,
+              "s2c fix join successor lost: detail names pending loss");
+        bool found = false;
+        for (const IndirectCallRecord& rec : r.indirect) {
+            if (rec.call_ea != 0x00401016u) continue;
+            found = true;
+            check(rec.status == IndirectStatus::ManualAmbiguous,
+                  "s2c fix join successor lost: record is manual_ambiguous");
+            check(rec.note.find("pending lost after join") !=
+                      std::string::npos,
+                  "s2c fix join successor lost: record note names loss");
+        }
+        check(found, "s2c fix join successor lost: record present");
+        remember("s2c fix join successor lost", r.definition);
+    }
+
+    // 2) same join, but the join block first performs a structural stack
+    // reset (add esp,4), then pushes one file argument and makes the indirect
+    // call at 0x401018. The reset clears the lost taint, so this call recovers
+    // auto_inferred with stack_args=1.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x74, 0x07, 0x68, 0x01, 0x00, 0x00, 0x00,
+                      0xEB, 0x05, 0x68, 0x02, 0x00, 0x00, 0x00, 0x83, 0xC4,
+                      0x04, 0x68, 0x03, 0x00, 0x00, 0x00, 0xFF, 0x15, 0x78,
+                      0x56, 0x34, 0x12, 0xC3}),
+            frameless, abi);
+        check(has(r,
+                  "eax = rt::call_indirect<std::uint32_t(std::uint32_t "
+                  "/*arg0*/)>(rt::rd32(0x12345678u), p0);"),
+              "s2c fix join reset recovers auto: live call shape");
+        bool found = false;
+        for (const IndirectCallRecord& rec : r.indirect) {
+            if (rec.call_ea != 0x00401018u) continue;
+            found = true;
+            check(rec.status == IndirectStatus::AutoInferred,
+                  "s2c fix join reset recovers auto: status auto_inferred");
+            check(rec.stack_args == 1,
+                  "s2c fix join reset recovers auto: stack_args 1");
+            check(rec.note.find("pending lost") == std::string::npos,
+                  "s2c fix join reset recovers auto: no lost note");
+        }
+        check(found, "s2c fix join reset recovers auto: record present");
+        check(find_spot(r, 0x00401018u, Reason::IndirectSignatureAmbiguous) ==
+                  nullptr,
+              "s2c fix join reset recovers auto: call not manual");
+        remember("s2c fix join reset recovers auto", r.definition);
+    }
+
+    // 3) cross-block override: 0x40100C consumes only p1; the successor block
+    // at 0x401010 still sees p0 and infers stack_args=1. This exercises the
+    // simulate_pending override branch across a CFG edge.
+    {
+        std::vector<IndirectOverride> overrides;
+        IndirectOverride o;
+        o.call_ea = 0x0040100Cu;
+        o.stack_args = 1;
+        o.note = "cross-block";
+        overrides.push_back(o);
+        const EmitResult r = emit_bytes(
+            bytes_of({0x68, 0x02, 0x00, 0x00, 0x00, 0x68, 0x01, 0x00, 0x00,
+                      0x00, 0x8B, 0x03, 0xFF, 0xD0, 0xEB, 0x00, 0x8B, 0x03,
+                      0xFF, 0xD0, 0xC3}),
+            frameless, abi, nullptr, false, true,
+            std::span<const IndirectOverride>(overrides.data(),
+                                              overrides.size()));
+        require_no_manual(r, "s2c fix cross-block override keeps pending");
+        check(has(r, "eax = rt::call_indirect<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(eax, p1);"),
+              "s2c fix cross-block override keeps pending: override takes p1");
+        check(has(r, "eax = rt::call_indirect<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(eax, p0);"),
+              "s2c fix cross-block override keeps pending: next block sees p0");
+        bool first = false;
+        bool second = false;
+        for (const IndirectCallRecord& rec : r.indirect) {
+            if (rec.call_ea == 0x0040100Cu) {
+                first = true;
+                check(rec.status == IndirectStatus::AutoOverride &&
+                          rec.stack_args == 1,
+                      "s2c fix cross-block override: override record");
+            } else if (rec.call_ea == 0x00401012u) {
+                second = true;
+                check(rec.status == IndirectStatus::AutoInferred &&
+                          rec.stack_args == 1,
+                      "s2c fix cross-block override: successor record");
+            }
+        }
+        check(first && second,
+              "s2c fix cross-block override: both records present");
+        remember("s2c fix cross-block override keeps pending", r.definition);
+    }
+
+    // 4) defensive sorting of indirect_conflict_slots in run(): callers pass
+    // descending slots, the emitter still finds the target slot.
+    {
+        const std::vector<guest_ea> unsorted = {0x20000000u, 0x10000000u};
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFF, 0x15, 0x00, 0x00, 0x00, 0x10, 0xC3}), frameless,
+            abi, nullptr, false, true, std::span<const IndirectOverride>(),
+            std::span<const guest_ea>(unsorted.data(), unsorted.size()));
+        check(!has(r, "rt::call_indirect<"),
+              "s2c fix conflict slots sorted: no live call");
+        check(has_spot_at(r, 0x00401000u, Reason::IndirectSignatureAmbiguous),
+              "s2c fix conflict slots sorted: manual spot");
+        const ManualSpot* spot = find_spot(
+            r, 0x00401000u, Reason::IndirectSignatureAmbiguous);
+        check(spot != nullptr &&
+                  spot->detail.find("signature conflict at target slot "
+                                    "0x10000000") != std::string::npos,
+              "s2c fix conflict slots sorted: detail names the slot");
+        remember("s2c fix conflict slots sorted", r.definition);
+    }
+}
+
+// 32f) S2c P2-1: lost taint propagation must reach a fixed point for any CFG.
+// A reverse-index chain of 70 blocks needs >64 sweeps in an index-ordered
+// fixed-point loop: the join sits at the highest block index and the taint
+// walks down the chain to (and through 70 blocks). The far call must still be
+// manual while an unrelated entry-block call stays auto (it is not a successor
+// of the join). Forward long chains and loops keep their normal behaviour.
+void guard_s2c_lost_convergence() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+    const auto has = [](const EmitResult& result, const std::string& text) {
+        return result.definition.find(text) != std::string::npos;
+    };
+    const auto record_at = [](const EmitResult& result, guest_ea ea)
+        -> const IndirectCallRecord* {
+        for (const IndirectCallRecord& rec : result.indirect) {
+            if (rec.call_ea == ea) return &rec;
+        }
+        return nullptr;
+    };
+    const auto emit_into = [](std::vector<u8>& code,
+                              std::initializer_list<unsigned> values) {
+        for (const unsigned value : values) {
+            code.push_back(static_cast<u8>(value));
+        }
+    };
+    const auto emit_jmp32 = [&](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next = kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(target - next);
+        emit_into(code, {0xE9, rel & 0xFF, (rel >> 8) & 0xFF,
+                         (rel >> 16) & 0xFF, (rel >> 24) & 0xFF});
+    };
+    constexpr std::size_t kChainBlocks = 70;
+
+    // 1) Reverse-index chain: entry (with an unrelated auto indirect call) ->
+    // two push predecessors -> join at the highest address -> 70 preserving
+    // jmp blocks descending to the indirect call at the lowest chain address.
+    {
+        const guest_ea chain_base =
+            kEntry + 6 + 2 + 2 + 5 + 5 + 5 + 5;  // entry call/test/jz/pushes
+        const guest_ea join = chain_base + 7 + 2 * (kChainBlocks - 1);
+        const guest_ea chain_last = join - 2;
+        std::vector<u8> code;
+        emit_into(code, {0xFF, 0x15, 0x78, 0x56, 0x34, 0x12});  // entry call
+        emit_into(code, {0x85, 0xC0});                          // test eax,eax
+        emit_into(code, {0x74, 0x0A});                          // jz P2
+        emit_into(code, {0x68, 0x01, 0x00, 0x00, 0x00});        // push 1
+        emit_jmp32(code, join);
+        emit_into(code, {0x68, 0x02, 0x00, 0x00, 0x00});        // push 2
+        emit_jmp32(code, join);
+        emit_into(code, {0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0xC3});
+        emit_into(code, {0xEB, 0xF7});  // chain block 1 -> chain block 0
+        for (std::size_t i = 2; i < kChainBlocks; ++i) {
+            emit_into(code, {0xEB, 0xFC});  // -> previous (lower) block
+        }
+        emit_jmp32(code, chain_last);  // join -> highest chain block
+        check(kEntry + static_cast<guest_ea>(code.size()) == join + 5,
+              "s2c fix lost reverse chain: layout");
+        const EmitResult r = emit_bytes(code, frameless, abi);
+        const IndirectCallRecord* entry = record_at(r, kEntry);
+        check(entry != nullptr &&
+                  entry->status == IndirectStatus::AutoInferred &&
+                  entry->stack_args == 0 &&
+                  entry->note.find("pending lost") == std::string::npos,
+              "s2c fix lost reverse chain: entry call stays auto");
+        const IndirectCallRecord* far = record_at(r, chain_base);
+        check(far != nullptr &&
+                  far->status == IndirectStatus::ManualAmbiguous &&
+                  far->note.find("pending lost after join") !=
+                      std::string::npos,
+              "s2c fix lost reverse chain: far call is manual_ambiguous");
+        const ManualSpot* spot =
+            find_spot(r, chain_base, Reason::IndirectSignatureAmbiguous);
+        check(spot != nullptr &&
+                  spot->detail.find("pending lost after join") !=
+                      std::string::npos,
+              "s2c fix lost reverse chain: far call detail names loss");
+        remember("s2c fix lost reverse chain", r.definition);
+    }
+
+    // 2) Forward long chain: join at the lowest blocks, the taint walks up 70
+    // preserving blocks in index order; the far block still sees the loss,
+    // then a structural reset + push recovers auto_inferred.
+    {
+        const guest_ea join = kEntry + 2 + 2 + 5 + 5 + 5 + 5;  // 0x401018
+        const guest_ea far = join + 2 * kChainBlocks;
+        std::vector<u8> code;
+        emit_into(code, {0x85, 0xC0});                    // test
+        emit_into(code, {0x74, 0x0A});                    // jz P2
+        emit_into(code, {0x68, 0x01, 0x00, 0x00, 0x00});  // push 1
+        emit_jmp32(code, join);                           // jmp join
+        emit_into(code, {0x68, 0x02, 0x00, 0x00, 0x00});  // push 2
+        emit_jmp32(code, join);                           // jmp join
+        emit_into(code, {0xEB, 0x00});                    // join -> chain 0
+        for (std::size_t i = 1; i < kChainBlocks; ++i) {
+            emit_into(code, {0xEB, 0x00});                // -> next block
+        }
+        emit_into(code, {0xFF, 0x15, 0x78, 0x56, 0x34, 0x12});  // lost call
+        emit_into(code, {0x83, 0xC4, 0x04});                    // add esp,4
+        emit_into(code, {0x68, 0x03, 0x00, 0x00, 0x00});        // push 3
+        emit_into(code, {0xFF, 0x15, 0x78, 0x56, 0x34, 0x12});  // call
+        emit_into(code, {0xC3});                                // ret
+        check(kEntry + static_cast<guest_ea>(code.size()) == far + 21,
+              "s2c fix lost forward long chain: layout");
+        const EmitResult r = emit_bytes(code, frameless, abi);
+        const IndirectCallRecord* lost = record_at(r, far);
+        check(lost != nullptr &&
+                  lost->status == IndirectStatus::ManualAmbiguous &&
+                  lost->note.find("pending lost after join") !=
+                      std::string::npos,
+              "s2c fix lost forward long chain: far call is manual");
+        const IndirectCallRecord* recovered = record_at(r, far + 14);
+        check(recovered != nullptr &&
+                  recovered->status == IndirectStatus::AutoInferred &&
+                  recovered->stack_args == 1 &&
+                  recovered->note.find("pending lost") == std::string::npos,
+              "s2c fix lost forward long chain: reset recovers auto");
+        check(has(r, "eax = rt::call_indirect<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(rt::rd32(0x12345678u), p0);"),
+              "s2c fix lost forward long chain: recovered call shape");
+        remember("s2c fix lost forward long chain", r.definition);
+    }
+
+    // 3) Loop/backedge: join header with a lost call, a structural reset, then
+    // a deterministic call; the jnz backedge must not re-taint it.
+    {
+        const guest_ea loop = kEntry + 19;  // 0x401013
+        std::vector<u8> code;
+        emit_into(code, {0x85, 0xC0});                    // test
+        emit_into(code, {0x74, 0x0A});                    // jz P2
+        emit_into(code, {0x68, 0x01, 0x00, 0x00, 0x00});  // push 1
+        emit_jmp32(code, loop);
+        emit_into(code, {0x68, 0x02, 0x00, 0x00, 0x00});  // push 2
+        emit_into(code, {0xFF, 0x15, 0x78, 0x56, 0x34, 0x12});  // lost call
+        emit_into(code, {0x83, 0xC4, 0x04});                    // add esp,4
+        emit_into(code, {0x68, 0x03, 0x00, 0x00, 0x00});        // push 3
+        emit_into(code, {0xFF, 0x15, 0x78, 0x56, 0x34, 0x12});  // call
+        emit_into(code, {0x75, 0xEA});                          // jnz loop
+        emit_into(code, {0xC3});                                // ret
+        check(kEntry + static_cast<guest_ea>(code.size()) == loop + 23,
+              "s2c fix lost loop: layout");
+        const EmitResult r = emit_bytes(code, frameless, abi);
+        const IndirectCallRecord* lost = record_at(r, loop);
+        check(lost != nullptr &&
+                  lost->status == IndirectStatus::ManualAmbiguous &&
+                  lost->note.find("pending lost after join") !=
+                      std::string::npos,
+              "s2c fix lost loop: header call is manual");
+        const IndirectCallRecord* recovered = record_at(r, loop + 14);
+        check(recovered != nullptr &&
+                  recovered->status == IndirectStatus::AutoInferred &&
+                  recovered->stack_args == 1 &&
+                  recovered->note.find("pending lost") == std::string::npos,
+              "s2c fix lost loop: reset recovers auto");
+        remember("s2c fix lost loop", r.definition);
+    }
+}
+
+// S2c-r2: target-priority emitter contract (synthetic bytes only).
+void guard_s2c_r2_target_priority() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    const auto record_at = [](const EmitResult& result, guest_ea ea)
+        -> const IndirectCallRecord* {
+        for (const IndirectCallRecord& rec : result.indirect) {
+            if (rec.call_ea == ea) return &rec;
+        }
+        return nullptr;
+    };
+    const auto has_note = [](const IndirectCallRecord* rec,
+                             const char* text) {
+        return rec != nullptr && rec->note.find(text) != std::string::npos;
+    };
+    const auto append32 = [](std::vector<u8>& code, u32 value) {
+        code.push_back(static_cast<u8>(value & 0xFF));
+        code.push_back(static_cast<u8>((value >> 8) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 16) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 24) & 0xFF));
+    };
+    const auto push_imm8 = [](std::vector<u8>& code, unsigned value) {
+        code.push_back(0x6A);
+        code.push_back(static_cast<u8>(value));
+    };
+    const auto push_reg = [](std::vector<u8>& code, u8 reg) {
+        code.push_back(static_cast<u8>(0x50 + reg));
+    };
+    const auto call_abs = [&](std::vector<u8>& code, u32 slot) {
+        code.push_back(0xFF);
+        code.push_back(0x15);
+        append32(code, slot);
+    };
+    const auto call_reg = [](std::vector<u8>& code, u8 reg) {
+        code.push_back(0xFF);
+        code.push_back(static_cast<u8>(0xD0 + reg));
+    };
+    const auto mov_reg_abs = [&](std::vector<u8>& code, u8 reg, u32 slot) {
+        code.push_back(0x8B);
+        code.push_back(static_cast<u8>(0x05 | (reg << 3)));
+        append32(code, slot);
+    };
+    const auto mov_reg_imm = [&](std::vector<u8>& code, u8 reg, u32 value) {
+        code.push_back(static_cast<u8>(0xB8 + reg));
+        append32(code, value);
+    };
+    const auto mov_reg_reg = [](std::vector<u8>& code, u8 dst, u8 src) {
+        code.push_back(0x89);
+        code.push_back(static_cast<u8>(0xC0 | (src << 3) | dst));
+    };
+    const auto call_direct = [&](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next = kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(target - next);
+        code.push_back(0xE8);
+        append32(code, rel);
+    };
+    const auto make_override = [](guest_ea ea, u8 stack, const char* note) {
+        IndirectOverride ov;
+        ov.call_ea = ea;
+        ov.stack_args = stack;
+        ov.note = note;
+        return ov;
+    };
+
+    // 1) IAT m_abs32 target with a stdcall contract.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500010u, "KERNEL32.dll",
+                                          "LeaveCriticalSection",
+                                          ImportContractState::Usable, 1));
+        auto target = t.target();
+        std::vector<u8> code;
+        push_imm8(code, 1);
+        call_abs(code, 0x00500010u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        require_no_manual(r, "s2c r2 IAT abs");
+        const IndirectCallRecord* rec = record_at(r, kEntry + 2);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->target_resolution == TargetResolution::Import &&
+                  rec->abi_source == TargetAbiSource::ImportContract &&
+                  rec->resolved_ea == 0x00500010u && !rec->ecx && !rec->edx &&
+                  rec->stack_args == 1,
+              "s2c r2 IAT abs: record target/resolved_ea/signature");
+        check(has_note(rec, "src=target; target=import "
+                            "KERNEL32.dll!LeaveCriticalSection; "
+                            "abi=import_contract"),
+              "s2c r2 IAT abs: note prefix");
+        check(has_note(rec, "target_abs=0x00500010"),
+              "s2c r2 IAT abs: note keeps target_abs");
+        check(r.definition.find(
+                  "eax = rt::call_indirect<std::uint32_t(std::uint32_t "
+                  "/*arg0*/)>(rt::rd32(0x00500010u), p0);") !=
+                  std::string::npos,
+              "s2c r2 IAT abs: no ecx/edx in call type");
+        remember("s2c r2 IAT abs", r.definition);
+    }
+
+    // 2) IAT r32 same-block and cross-block/predecessor merge.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500020u, "KERNEL32.dll", "FnA",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_reg_abs(code, 3, 0x00500020u);
+        call_reg(code, 3);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        require_no_manual(r, "s2c r2 IAT r32");
+        const IndirectCallRecord* rec = record_at(r, kEntry + 6);
+        check(rec != nullptr && rec->target_resolution == TargetResolution::Import &&
+                  rec->status == IndirectStatus::AutoInferred &&
+                  rec->target_kind == "reg",
+              "s2c r2 IAT r32: same-block target");
+        check(has_note(rec, "target_slot=0x00500020"),
+              "s2c r2 IAT r32: target slot detail");
+        remember("s2c r2 IAT r32", r.definition);
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500030u, "KERNEL32.dll", "FnB",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        code.push_back(0x85);
+        code.push_back(0xC0);  // test eax,eax
+        code.push_back(0x74);
+        code.push_back(0x08);  // jz L2 (ea kEntry+12)
+        mov_reg_abs(code, 3, 0x00500030u);
+        code.push_back(0xEB);
+        code.push_back(0x06);  // jmp L3 (ea kEntry+18)
+        mov_reg_abs(code, 3, 0x00500030u);
+        call_reg(code, 3);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        require_no_manual(r, "s2c r2 predecessor same");
+        const IndirectCallRecord* rec = record_at(r, kEntry + 18);
+        check(rec != nullptr && rec->target_resolution == TargetResolution::Import,
+              "s2c r2 predecessor same: resolves to Import");
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500030u, "KERNEL32.dll", "FnB",
+                                          ImportContractState::Usable, 0));
+        t.imports.push_back(make_contract(0x00500040u, "KERNEL32.dll", "FnC",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        code.push_back(0x85);
+        code.push_back(0xC0);
+        code.push_back(0x74);
+        code.push_back(0x08);
+        mov_reg_abs(code, 3, 0x00500030u);
+        code.push_back(0xEB);
+        code.push_back(0x06);
+        mov_reg_abs(code, 3, 0x00500040u);
+        call_reg(code, 3);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 18);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::MultipleCandidates &&
+                  rec->status == IndirectStatus::ManualAmbiguous &&
+                  rec->reason == Reason::IndirectTargetAmbiguous,
+              "s2c r2 predecessor different: MultipleCandidates manual");
+        check(has_note(rec, "src=target; target=multi; abi=unavailable"),
+              "s2c r2 predecessor different: note multi");
+        check(r.definition.find("rt::call_indirect<") == std::string::npos,
+              "s2c r2 predecessor different: no fallback call");
+        std::vector<IndirectOverride> overrides;
+        overrides.push_back(make_override(kEntry + 18, 0, "multi override"));
+        const EmitResult overridden = emit_bytes(
+            code, frameless, caller, nullptr, false, true,
+            std::span<const IndirectOverride>(overrides.data(),
+                                              overrides.size()),
+            {}, &target);
+        const IndirectCallRecord* fixed = record_at(overridden, kEntry + 18);
+        check(fixed != nullptr &&
+                  fixed->status == IndirectStatus::AutoOverride &&
+                  has_note(fixed, "src=override; target=multi; abi=override"),
+              "s2c r2 predecessor different: override wins");
+        remember("s2c r2 predecessor different", r.definition);
+    }
+
+    // 3) Loop fixed point: same value, concrete disagreement, Unknown merge.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500050u, "KERNEL32.dll", "FnL",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_reg_abs(code, 3, 0x00500050u);
+        code.push_back(0x85);
+        code.push_back(0xC0);
+        code.push_back(0x75);
+        code.push_back(0xFC);  // jnz back to the test (ea kEntry+6)
+        call_reg(code, 3);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 10);
+        check(rec != nullptr && rec->target_resolution == TargetResolution::Import &&
+                  rec->status == IndirectStatus::AutoInferred,
+              "s2c r2 loop same value: converges to Import");
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500050u, "KERNEL32.dll", "FnL",
+                                          ImportContractState::Usable, 0));
+        t.imports.push_back(make_contract(0x00500060u, "KERNEL32.dll", "FnM",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_reg_abs(code, 3, 0x00500050u);
+        call_reg(code, 3);  // 0x401006
+        code.push_back(0x85);
+        code.push_back(0xC0);
+        code.push_back(0x74);
+        code.push_back(0x08);
+        mov_reg_abs(code, 3, 0x00500060u);
+        code.push_back(0xEB);
+        code.push_back(0xF2);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 6);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::MultipleCandidates &&
+                  rec->status == IndirectStatus::ManualAmbiguous,
+              "s2c r2 loop disagreement: Multi manual");
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500050u, "KERNEL32.dll", "FnL",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_reg_abs(code, 3, 0x00500050u);
+        call_reg(code, 3);  // 0x401006
+        code.push_back(0x85);
+        code.push_back(0xC0);
+        code.push_back(0x74);
+        code.push_back(0x04);
+        mov_reg_reg(code, 3, 0);  // mov ebx,eax (eax is entry-Unknown)
+        code.push_back(0xEB);
+        code.push_back(0xF6);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 6);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Unresolved &&
+                  has_note(rec, "src=infer; target=unresolved; abi=infer"),
+              "s2c r2 loop unknown: Unresolved fallback");
+    }
+
+    // 4) PE initial value resolves to a group function; target ABI gate and
+    // required-register inheritance.
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.ecx = true;
+        callee.stack_offsets = {0};
+        BodyStackArg arg;
+        arg.stack_off = 0;
+        arg.width_bits = 32;
+        callee.stack_params = {arg};
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00600000u, 0x00402000u});
+        t.abis.push_back(EmitAbiEntry{0x00402000u, &callee, false});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        mov_reg_imm(code, 1, 1);  // mov ecx,1
+        push_imm8(code, 1);
+        call_abs(code, 0x00600000u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        require_no_manual(r, "s2c r2 group auto");
+        const IndirectCallRecord* rec = record_at(r, kEntry + 7);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::GroupFunction &&
+                  rec->abi_source == TargetAbiSource::GroupAbi &&
+                  rec->status == IndirectStatus::AutoInferred && rec->ecx &&
+                  rec->stack_args == 1,
+              "s2c r2 group auto: target ABI signature");
+        check(has_note(rec, "src=target; target=func 0x00402000; "
+                            "abi=group_abi"),
+              "s2c r2 group auto: note");
+        remember("s2c r2 group auto", r.definition);
+
+        std::vector<u8> missing;
+        push_imm8(missing, 1);
+        call_abs(missing, 0x00600000u);
+        missing.push_back(0xC3);
+        const EmitResult mr = emit_bytes(missing, frameless, caller, &index,
+                                        false, true, {}, {}, &target);
+        const IndirectCallRecord* mrec = record_at(mr, kEntry + 2);
+        check(mrec != nullptr &&
+                  mrec->status == IndirectStatus::ManualUnsupported &&
+                  mrec->reason == Reason::IndirectTargetArgsMismatch &&
+                  mrec->target_resolution == TargetResolution::GroupFunction &&
+                  mrec->ecx && mrec->stack_args == 1,
+              "s2c r2 group missing ecx: args mismatch");
+        check(has_note(mrec, "target requires ecx (unavailable)"),
+              "s2c r2 group missing ecx: detail");
+
+        BodyAbiResolution inherited = caller;
+        inherited.ecx = true;
+        const EmitResult ir = emit_bytes(missing, frameless, inherited, &index,
+                                         false, true, {}, {}, &target);
+        const IndirectCallRecord* irec = record_at(ir, kEntry + 2);
+        check(irec != nullptr &&
+                  irec->status == IndirectStatus::AutoInferred && irec->ecx,
+              "s2c r2 group ecx entry inheritance: auto");
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.width_unconfirmed = true;
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00600010u, 0x00402010u});
+        t.abis.push_back(EmitAbiEntry{0x00402010u, &callee, false});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        call_abs(code, 0x00600010u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->status == IndirectStatus::ManualUnsupported &&
+                  rec->reason == Reason::IndirectTargetAbiUnavailable &&
+                  has_note(rec, "abi=unavailable") &&
+                  has_note(rec, "width_unconfirmed"),
+              "s2c r2 group ABI unavailable: width_unconfirmed");
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.unknown_reasons = "control_flow_unknown";
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00600018u, 0x00402018u});
+        t.abis.push_back(EmitAbiEntry{0x00402018u, &callee, false});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        call_abs(code, 0x00600018u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetAbiUnavailable &&
+                  has_note(rec, "unknown_reasons=control_flow_unknown"),
+              "s2c r2 group ABI unavailable: unknown_reasons");
+    }
+
+    // 5) Stack count / pending loss / push width consistency.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500070u, "KERNEL32.dll", "FnS",
+                                          ImportContractState::Usable, 1));
+        auto target = t.target();
+        std::vector<u8> none;
+        call_abs(none, 0x00500070u);
+        none.push_back(0xC3);
+        const EmitResult r0 = emit_bytes(none, frameless, caller, nullptr,
+                                         false, true, {}, {}, &target);
+        const IndirectCallRecord* rec0 = record_at(r0, kEntry);
+        check(rec0 != nullptr &&
+                  rec0->reason == Reason::IndirectTargetArgsMismatch &&
+                  rec0->stack_args == 1 &&
+                  has_note(rec0, "target stack slots=1 pending=0"),
+              "s2c r2 stack mismatch zero: detail");
+
+        std::vector<u8> two;
+        push_imm8(two, 1);
+        push_imm8(two, 2);
+        call_abs(two, 0x00500070u);
+        two.push_back(0xC3);
+        const EmitResult r2 = emit_bytes(two, frameless, caller, nullptr,
+                                         false, true, {}, {}, &target);
+        const IndirectCallRecord* rec2 = record_at(r2, kEntry + 4);
+        check(rec2 != nullptr &&
+                  rec2->reason == Reason::IndirectTargetArgsMismatch &&
+                  has_note(rec2, "target stack slots=1 pending=2"),
+              "s2c r2 stack mismatch two: detail");
+
+        std::vector<u8> wide;
+        wide.push_back(0x66);
+        push_imm8(wide, 1);
+        call_abs(wide, 0x00500070u);
+        wide.push_back(0xC3);
+        const EmitResult rw = emit_bytes(wide, frameless, caller, nullptr,
+                                         false, true, {}, {}, &target);
+        const IndirectCallRecord* recw = record_at(rw, kEntry + 3);
+        check(recw != nullptr &&
+                  recw->reason == Reason::IndirectTargetArgsMismatch &&
+                  has_note(recw, "width 16 != 32"),
+              "s2c r2 stack mismatch push width: detail");
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500080u, "KERNEL32.dll", "FnLost",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        const std::vector<u8> lost = bytes_of(
+            {0x85, 0xC0, 0x74, 0x07, 0x68, 0x01, 0x00, 0x00, 0x00, 0xEB, 0x05,
+             0x68, 0x02, 0x00, 0x00, 0x00, 0x85, 0xC0, 0x74, 0x08, 0x90, 0x90,
+             0xFF, 0x15, 0x80, 0x00, 0x50, 0x00, 0xC3});
+        const EmitResult r = emit_bytes(lost, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 22);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetArgsMismatch &&
+                  rec->target_resolution == TargetResolution::Import &&
+                  has_note(rec, "pending lost after join"),
+              "s2c r2 stack mismatch pending lost: detail");
+    }
+
+    // 6) Extra registers are ignored when the target ABI does not take them.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500090u, "KERNEL32.dll", "FnX",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_reg_imm(code, 1, 1);
+        mov_reg_imm(code, 2, 2);
+        call_abs(code, 0x00500090u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        require_no_manual(r, "s2c r2 extra ignored");
+        const IndirectCallRecord* rec = record_at(r, kEntry + 10);
+        check(rec != nullptr && !rec->ecx && !rec->edx &&
+                  rec->status == IndirectStatus::AutoInferred &&
+                  has_note(rec, "extra_ignored=ecx,edx"),
+              "s2c r2 extra ignored: ecx/edx dropped and listed");
+        if (rec != nullptr) {
+            const std::string& note = rec->note;
+            const std::size_t p_src = note.find("src=");
+            const std::size_t p_target = note.find("; target=");
+            const std::size_t p_abi = note.find("; abi=");
+            const std::size_t p_extra = note.find("; extra_ignored=");
+            const std::size_t p_detail = note.find(" | ");
+            check(p_src == 0 && p_target > p_src && p_abi > p_target &&
+                      p_extra > p_abi && p_detail > p_extra,
+                  "s2c r2 note field order: src; target; abi; extra | detail");
+        }
+    }
+
+    // 7) Required register missing and target register conflict.
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.edx = true;
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00600020u, 0x00402020u});
+        t.abis.push_back(EmitAbiEntry{0x00402020u, &callee, false});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        call_abs(code, 0x00600020u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetArgsMismatch &&
+                  has_note(rec, "target requires edx (unavailable)"),
+              "s2c r2 required edx missing: args mismatch");
+
+        std::vector<u8> conflict;
+        mov_reg_imm(conflict, 2, 0x00402020u);
+        call_reg(conflict, 2);
+        conflict.push_back(0xC3);
+        const EmitResult cr = emit_bytes(conflict, frameless, caller, &index,
+                                         false, true, {}, {}, &target);
+        const IndirectCallRecord* crec = record_at(cr, kEntry + 5);
+        check(crec != nullptr &&
+                  crec->target_resolution == TargetResolution::GroupFunction &&
+                  crec->reason == Reason::IndirectTargetArgsMismatch &&
+                  has_note(crec, "target requires edx (target register)"),
+              "s2c r2 target register not a formal");
+    }
+
+    // 8) Known ABI ignores the old block-head / save-like blockers.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x005000A0u, "KERNEL32.dll", "FnH",
+                                          ImportContractState::Usable, 1));
+        auto target = t.target();
+        std::vector<u8> code;
+        push_imm8(code, 1);
+        code.push_back(0xEB);
+        code.push_back(0x00);
+        call_abs(code, 0x005000A0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 4);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->target_resolution == TargetResolution::Import,
+              "s2c r2 known ABI block-head: auto");
+        remember("s2c r2 known ABI block-head", r.definition);
+
+        std::vector<u8> save;
+        push_reg(save, 3);
+        call_abs(save, 0x005000A0u);
+        save.push_back(0xC3);
+        const EmitResult sr = emit_bytes(save, frameless, caller, nullptr,
+                                         false, true, {}, {}, &target);
+        const IndirectCallRecord* srec = record_at(sr, kEntry + 1);
+        check(srec != nullptr &&
+                  srec->status == IndirectStatus::AutoInferred &&
+                  srec->target_resolution == TargetResolution::Import,
+              "s2c r2 known ABI save-like: auto");
+    }
+
+    // 9) Target ABI unavailable variants.
+    {
+        BodyAbiResolution sparse = make_abi();
+        sparse.stack_offsets = {0, 8};
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00600030u, 0x00402030u});
+        t.abis.push_back(EmitAbiEntry{0x00402030u, &sparse, false});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        call_abs(code, 0x00600030u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetAbiUnavailable &&
+                  has_note(rec, "sparse stack offsets [0,8]"),
+              "s2c r2 ABI sparse offsets: unavailable");
+    }
+    {
+        BodyAbiResolution many = make_abi();
+        for (u32 k = 0; k <= 64; k += 4) many.stack_offsets.push_back(k);
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00600040u, 0x00402040u});
+        t.abis.push_back(EmitAbiEntry{0x00402040u, &many, false});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        call_abs(code, 0x00600040u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetAbiUnavailable &&
+                  has_note(rec, "stack slots > 16"),
+              "s2c r2 ABI >16 slots: unavailable");
+    }
+    {
+        BodyAbiResolution wide = make_abi();
+        wide.stack_offsets = {0};
+        BodyStackArg arg;
+        arg.stack_off = 0;
+        arg.width_bits = 64;
+        wide.stack_params = {arg};
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00600050u, 0x00402050u});
+        t.abis.push_back(EmitAbiEntry{0x00402050u, &wide, false});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        call_abs(code, 0x00600050u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetAbiUnavailable &&
+                  has_note(rec, "stack argument wider than 32 bits"),
+              "s2c r2 ABI wide stack arg: unavailable");
+    }
+    {
+        BodyAbiResolution bare = make_abi();
+        bare.generated = false;
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00600060u, 0x00402060u});
+        t.abis.push_back(EmitAbiEntry{0x00402060u, &bare, false});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        call_abs(code, 0x00600060u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetAbiUnavailable &&
+                  has_note(rec, "no generated ABI"),
+              "s2c r2 ABI not generated: unavailable");
+    }
+    {
+        BodyAbiResolution label_abi = make_abi();
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00600070u, 0x00402070u});
+        t.abis.push_back(EmitAbiEntry{0x00402070u, &label_abi, true});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        call_abs(code, 0x00600070u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetAbiUnavailable &&
+                  has_note(rec, "label-only group"),
+              "s2c r2 ABI label-only: unavailable");
+    }
+    for (const auto& entry :
+         {std::make_pair(ImportContractState::VarArgs, "contract=varargs"),
+          std::make_pair(ImportContractState::NonStdcall, "contract=non_stdcall"),
+          std::make_pair(ImportContractState::NoPrototype,
+                         "contract=no_prototype"),
+          std::make_pair(ImportContractState::ParseError, "contract=parse_error"),
+          std::make_pair(ImportContractState::WideOrAggregate,
+                         "contract=wide_or_aggregate"),
+          std::make_pair(ImportContractState::TooManyArgs,
+                         "contract=too_many_args"),
+          std::make_pair(ImportContractState::LabelMismatch,
+                         "contract=label_mismatch"),
+          std::make_pair(ImportContractState::NotProvided,
+                         "contract=not_provided")}) {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x005000B0u, "USER32.dll", "FnU",
+                                          entry.first, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        call_abs(code, 0x005000B0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr,
+                                        false, true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetAbiUnavailable &&
+                  has_note(rec, entry.second),
+              std::string("s2c r2 import contract state ") + entry.second);
+    }
+
+    // 10) Override priority and invalid override fail-closed.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x005000C0u, "KERNEL32.dll", "FnO",
+                                          ImportContractState::Usable, 1));
+        auto target = t.target();
+        std::vector<IndirectOverride> overrides;
+        overrides.push_back(make_override(kEntry + 2, 1, "ecx override"));
+        overrides[0].ecx = true;
+        std::vector<u8> code;
+        push_imm8(code, 1);
+        call_abs(code, 0x005000C0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(
+            code, frameless, caller, nullptr, false, true,
+            std::span<const IndirectOverride>(overrides.data(),
+                                              overrides.size()),
+            {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 2);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoOverride &&
+                  rec->ecx && rec->stack_args == 1 &&
+                  has_note(rec, "src=override; target=import "
+                                "KERNEL32.dll!FnO; abi=override"),
+              "s2c r2 override priority: auto_override");
+        check(r.definition.find(
+                  "rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, "
+                  "std::uint32_t /*arg0*/)>") != std::string::npos,
+              "s2c r2 override priority: override signature emitted");
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x005000D0u, "USER32.dll", "FnBad",
+                                          ImportContractState::VarArgs, 0));
+        auto target = t.target();
+        std::vector<IndirectOverride> overrides;
+        overrides.push_back(make_override(kEntry, 0, "unavailable override"));
+        std::vector<u8> code;
+        call_abs(code, 0x005000D0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(
+            code, frameless, caller, nullptr, false, true,
+            std::span<const IndirectOverride>(overrides.data(),
+                                              overrides.size()),
+            {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoOverride &&
+                  has_note(rec, "src=override; target=import USER32.dll!FnBad; "
+                                "abi=override"),
+              "s2c r2 override on unavailable target: override wins");
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x005000E0u, "KERNEL32.dll", "FnInv",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<IndirectOverride> overrides;
+        overrides.push_back(make_override(kEntry, 1, "too many"));
+        std::vector<u8> code;
+        call_abs(code, 0x005000E0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(
+            code, frameless, caller, nullptr, false, true,
+            std::span<const IndirectOverride>(overrides.data(),
+                                              overrides.size()),
+            {}, &target);
+        check(!r.override_errors.empty() &&
+                  r.override_errors[0].find("exceeds pending") !=
+                      std::string::npos,
+              "s2c r2 invalid override: fail-closed error");
+        check(r.definition.find("rt::call_indirect<") == std::string::npos,
+              "s2c r2 invalid override: no live call");
+    }
+
+    // 11) Fallback (Unresolved / NotAttempted) and S2c-null notes.
+    {
+        GuardTargets t;
+        auto target = t.target();
+        std::vector<u8> code;
+        call_reg(code, 3);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Unresolved &&
+                  rec->status == IndirectStatus::ManualAmbiguous &&
+                  rec->reason == Reason::IndirectTargetAmbiguous &&
+                  has_note(rec, "src=infer; target=unresolved; abi=infer"),
+              "s2c r2 fallback r32 inherited: unresolved ambiguous");
+    }
+    {
+        GuardTargets t;
+        auto target = t.target();
+        std::vector<guest_ea> conflicts = {0x00700000u};
+        std::vector<u8> code;
+        call_abs(code, 0x00700000u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(
+            code, frameless, caller, nullptr, false, true, {},
+            std::span<const guest_ea>(conflicts.data(), conflicts.size()),
+            &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Unresolved &&
+                  rec->reason == Reason::IndirectSignatureAmbiguous &&
+                  has_note(rec, "signature conflict at target slot 0x00700000"),
+              "s2c r2 fallback abs same-slot conflict");
+    }
+    {
+        GuardTargets t;
+        auto target = t.target();
+        const BodyAbiFacts ebp_frame = make_facts(BodyFrameKind::StandardEbp);
+        std::vector<u8> code;
+        call_reg(code, 5);  // call ebp: r32 form, frame register
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, ebp_frame, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetUnsupported &&
+                  rec->target_resolution == TargetResolution::Unresolved &&
+                  has_note(rec, "src=target; target=unresolved; abi=unavailable"),
+              "s2c r2 form failure r32: target note");
+    }
+    {
+        GuardTargets t;
+        auto target = t.target();
+        std::vector<u8> code;
+        code.push_back(0xFF);
+        code.push_back(0x10);  // call [eax] (m_mem32)
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::NotAttempted &&
+                  has_note(rec, "src=infer; target=not_attempted; abi=infer"),
+              "s2c r2 m_mem32 not attempted");
+    }
+    {
+        GuardTargets t;
+        auto target = t.target();
+        std::vector<u8> code;
+        code.push_back(0xFF);
+        code.push_back(0x55);
+        code.push_back(0x08);  // call [ebp+8] (m_ebp32, frameless)
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetUnsupported &&
+                  rec->target_resolution == TargetResolution::NotAttempted &&
+                  has_note(rec, "src=infer; target=not_attempted; abi=infer"),
+              "s2c r2 m_ebp32 form failure: infer note");
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x005000F0u, "KERNEL32.dll", "FnN",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_reg_abs(code, 0, 0x005000F0u);
+        call_reg(code, 0);
+        code.push_back(0xC3);
+        const EmitResult with_target = emit_bytes(code, frameless, caller,
+                                                  nullptr, false, true, {}, {},
+                                                  &target);
+        const EmitResult without = emit_bytes(code, frameless, caller);
+        const IndirectCallRecord* rec_with = record_at(with_target, kEntry + 6);
+        const IndirectCallRecord* rec_without = record_at(without, kEntry + 6);
+        check(rec_with != nullptr &&
+                  rec_with->target_resolution == TargetResolution::Import &&
+                  has_note(rec_with, "src=target; target=import ") &&
+                  has_note(rec_with, "abi=import_contract"),
+              "s2c r2 target index enabled: structured note");
+        check(rec_without != nullptr &&
+                  rec_without->target_resolution ==
+                      TargetResolution::NotAttempted &&
+                  rec_without->note == "-",
+              "s2c r2 target index null: legacy note unchanged");
+    }
+
+    // 12) Register-parameter evidence (nearest writer): manual/structural
+    // writes, self-move no-ops, hidden writes and eax call writers.
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.ecx = true;
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00600080u, 0x00402080u});
+        t.abis.push_back(EmitAbiEntry{0x00402080u, &callee, false});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        code.push_back(0x87);
+        code.push_back(0xC8);  // xchg eax,ecx -> manual instruction
+        call_abs(code, 0x00600080u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 2);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetArgsMismatch &&
+                  has_note(rec, "target requires ecx (unavailable)"),
+              "s2c r2 manual write: not usable evidence");
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.ebx = true;
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00600090u, 0x00402090u});
+        t.abis.push_back(EmitAbiEntry{0x00402090u, &callee, false});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        push_reg(code, 3);
+        code.push_back(0x5B);  // pop ebx (save-pair structural write)
+        call_abs(code, 0x00600090u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 2);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetArgsMismatch &&
+                  has_note(rec, "target requires ebx (unavailable)"),
+              "s2c r2 structural write: not usable evidence");
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500100u, "KERNEL32.dll", "FnSelf",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_reg_abs(code, 3, 0x00500100u);
+        mov_reg_reg(code, 3, 3);  // self mov no-op
+        call_reg(code, 3);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 8);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Import &&
+                  rec->status == IndirectStatus::AutoInferred,
+              "s2c r2 self-mov no-op: does not kill target");
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500100u, "KERNEL32.dll", "FnSelf",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_reg_abs(code, 3, 0x00500100u);
+        code.push_back(0x8D);
+        code.push_back(0x1B);  // lea ebx,[ebx]
+        call_reg(code, 3);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 8);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Import &&
+                  rec->status == IndirectStatus::AutoInferred,
+              "s2c r2 self-lea no-op: does not kill target");
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.ebx = true;
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x006000A0u, 0x004020A0u});
+        t.abis.push_back(EmitAbiEntry{0x004020A0u, &callee, false});
+        auto target = t.target();
+        auto index = t.index();
+        BodyAbiResolution caller_ebx = caller;
+        caller_ebx.ebx = true;
+        std::vector<u8> code;
+        mov_reg_reg(code, 3, 3);  // self mov must not block entry inheritance
+        call_abs(code, 0x006000A0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller_ebx, &index,
+                                        false, true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 2);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->ebx,
+              "s2c r2 self-mov inherits entry parameter");
+    }
+
+    // 13) eax is killed by previous calls; ecx is not a call writer.
+    {
+        BodyAbiResolution direct_callee = make_abi();
+        BodyAbiResolution needs_eax = make_abi();
+        needs_eax.eax = true;
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x006000B0u, 0x00402100u});
+        t.abis.push_back(EmitAbiEntry{0x00403000u, &direct_callee, false});
+        t.abis.push_back(EmitAbiEntry{0x00402100u, &needs_eax, false});
+        auto target = t.target();
+        auto index = t.index();
+        BodyAbiResolution caller_eax = caller;
+        caller_eax.eax = true;
+        std::vector<u8> code;
+        call_direct(code, 0x00403000u);
+        call_abs(code, 0x006000B0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller_eax, &index,
+                                        false, true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 5);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetArgsMismatch &&
+                  has_note(rec, "target requires eax (unavailable)"),
+              "s2c r2 eax call writer blocks inheritance");
+    }
+    {
+        BodyAbiResolution direct_callee = make_abi();
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500290u, "KERNEL32.dll", "FnDc",
+                                          ImportContractState::Usable, 0));
+        t.abis.push_back(EmitAbiEntry{0x00403000u, &direct_callee, false});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        mov_reg_abs(code, 1, 0x00500290u);
+        call_direct(code, 0x00403000u);
+        call_reg(code, 1);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 11);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Unresolved,
+              "s2c r2 direct call kills ecx");
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500280u, "KERNEL32.dll", "FnIw",
+                                          ImportContractState::Usable, 0));
+        BodyAbiResolution needs_eax = make_abi();
+        needs_eax.eax = true;
+        t.abs_slots.push_back(EmitAbsSlot{0x00600100u, 0x00402150u});
+        t.abis.push_back(EmitAbiEntry{0x00402150u, &needs_eax, false});
+        auto target = t.target();
+        auto index = t.index();
+        BodyAbiResolution caller_eax = caller;
+        caller_eax.eax = true;
+        std::vector<u8> code;
+        call_abs(code, 0x00500280u);
+        call_abs(code, 0x00600100u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller_eax, &index,
+                                        false, true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 6);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetArgsMismatch &&
+                  has_note(rec, "target requires eax (unavailable)"),
+              "s2c r2 indirect call eax writer blocks inheritance");
+    }
+    {
+        BodyAbiResolution needs_edx = make_abi();
+        needs_edx.edx = true;
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00600110u, 0x00402160u});
+        t.abis.push_back(EmitAbiEntry{0x00402160u, &needs_edx, false});
+        auto target = t.target();
+        auto index = t.index();
+        BodyAbiResolution caller_edx = caller;
+        caller_edx.edx = true;
+        std::vector<u8> code;
+        code.push_back(0xF7);
+        code.push_back(0xE3);  // mul ebx (hidden edx write)
+        call_abs(code, 0x00600110u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller_edx, &index,
+                                        false, true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 2);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetArgsMismatch &&
+                  has_note(rec, "target requires edx (unavailable)"),
+              "s2c r2 mul hidden write blocks edx inheritance");
+    }
+    {
+        BodyAbiResolution needs_edx = make_abi();
+        needs_edx.edx = true;
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x006000C0u, 0x00402110u});
+        t.abis.push_back(EmitAbiEntry{0x00402110u, &needs_edx, false});
+        auto target = t.target();
+        auto index = t.index();
+        BodyAbiResolution caller_edx = caller;
+        caller_edx.edx = true;
+        std::vector<u8> code;
+        code.push_back(0x99);  // cdq (hidden edx write)
+        call_abs(code, 0x006000C0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller_edx, &index,
+                                        false, true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 1);
+        check(rec != nullptr &&
+                  rec->reason == Reason::IndirectTargetArgsMismatch &&
+                  has_note(rec, "target requires edx (unavailable)"),
+              "s2c r2 hidden write blocks edx inheritance");
+    }
+    {
+        BodyAbiResolution needs_ecx = make_abi();
+        needs_ecx.ecx = true;
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x006000D0u, 0x00402120u});
+        t.abis.push_back(EmitAbiEntry{0x00403000u, &caller, false});
+        t.abis.push_back(EmitAbiEntry{0x00402120u, &needs_ecx, false});
+        auto target = t.target();
+        auto index = t.index();
+        // direct callee must be a generated stack-0 ABI; reuse caller.
+        std::vector<u8> code;
+        mov_reg_imm(code, 1, 1);  // mov ecx,1
+        call_direct(code, 0x00403000u);
+        call_abs(code, 0x006000D0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 10);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->ecx,
+              "s2c r2 call is not an ecx writer");
+    }
+    {
+        BodyAbiResolution needs_eax = make_abi();
+        needs_eax.eax = true;
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x006000E0u, 0x00402130u});
+        t.abis.push_back(EmitAbiEntry{0x00402130u, &needs_eax, false});
+        auto target = t.target();
+        auto index = t.index();
+        BodyAbiResolution caller_eax = caller;
+        caller_eax.eax = true;
+        std::vector<u8> code;
+        call_abs(code, 0x006000E0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller_eax, &index,
+                                        false, true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->eax,
+              "s2c r2 eax entry inheritance: auto");
+    }
+
+    // 14) Target escaping in the note identity fields.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500110u, "DLL;A|B%C", "Fn;X|Y%Z",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        call_abs(code, 0x00500110u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(has_note(rec, "target=import DLL%3BA%7CB%25C!Fn%3BX%7CY%25Z"),
+              "s2c r2 note identity escaping");
+    }
+
+    // 15) EmitInput.index == nullptr with a target index: imports still
+    // resolve; group/constant targets fail closed without dereferencing.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500120u, "KERNEL32.dll", "FnIdx",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_reg_abs(code, 0, 0x00500120u);
+        call_reg(code, 0);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 6);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Import &&
+                  rec->status == IndirectStatus::AutoInferred,
+              "s2c r2 index null: import still resolved");
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x006000F0u, 0x00402140u});
+        t.abis.push_back(EmitAbiEntry{0x00402140u, &callee, false});
+        auto target = t.target();
+        std::vector<u8> code;
+        call_abs(code, 0x006000F0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Unresolved,
+              "s2c r2 index null: group/constant target unresolved");
+    }
+
+    // 16) Snapshot degradation (auto) and override fail-closed, using an
+    // invalid-override call to create the analysis/emission pending divergence.
+    {
+        const guest_ea call_bad = kEntry + 4;
+        const guest_ea call_degrade = kEntry + 7;
+        const guest_ea call_second = kEntry + 13;
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500130u, "KERNEL32.dll", "FnDeg",
+                                          ImportContractState::Usable, 2));
+        t.imports.push_back(make_contract(0x00500140u, "KERNEL32.dll", "FnTwo",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<IndirectOverride> overrides;
+        overrides.push_back(make_override(call_bad, 0, "bad target"));
+        std::vector<u8> code;
+        push_imm8(code, 1);
+        push_imm8(code, 2);
+        code.push_back(0xFF);
+        code.push_back(0x14);
+        code.push_back(0x24);  // call [esp]: target form failure
+        call_abs(code, 0x00500130u);
+        call_abs(code, 0x00500140u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(
+            code, frameless, caller, nullptr, false, true,
+            std::span<const IndirectOverride>(overrides.data(),
+                                              overrides.size()),
+            {}, &target);
+        const IndirectCallRecord* bad = record_at(r, call_bad);
+        check(bad != nullptr && !r.override_errors.empty() &&
+                  r.override_errors[0].find("target unsupported") !=
+                      std::string::npos,
+              "s2c r2 snapshot injector: invalid override reported");
+        const IndirectCallRecord* deg = record_at(r, call_degrade);
+        check(deg != nullptr &&
+                  deg->status == IndirectStatus::ManualUnsupported &&
+                  deg->reason == Reason::IndirectTargetArgsMismatch &&
+                  deg->target_resolution == TargetResolution::Import &&
+                  deg->abi_source == TargetAbiSource::ImportContract &&
+                  deg->note.find("pending snapshot not materialized") !=
+                      std::string::npos,
+              "s2c r2 snapshot degradation: record downgraded consistently");
+        check(has_spot_at(r, call_degrade, Reason::IndirectTargetArgsMismatch),
+              "s2c r2 snapshot degradation: manual spot");
+        bool degrade_incompatible = false;
+        for (const IncompatibleCall& call : r.incompatible) {
+            if (call.site_ea == call_degrade && call.indirect &&
+                call.reason == Reason::IndirectTargetArgsMismatch &&
+                call.detail.find("pending snapshot not materialized") !=
+                    std::string::npos) {
+                degrade_incompatible = true;
+            }
+        }
+        check(degrade_incompatible,
+              "s2c r2 snapshot degradation: incompatible row");
+        const IndirectCallRecord* second = record_at(r, call_second);
+        check(second != nullptr &&
+                  second->status == IndirectStatus::AutoInferred &&
+                  second->target_resolution == TargetResolution::Import &&
+                  second->stack_args == 0 &&
+                  has_note(second, "target=import KERNEL32.dll!FnTwo"),
+              "s2c r2 snapshot cascade: second call unchanged");
+        check(r.definition.find("rt::rd32(0x00500140u)") != std::string::npos,
+              "s2c r2 snapshot cascade: second call still emitted");
+        remember("s2c r2 snapshot cascade", r.definition);
+    }
+    {
+        const guest_ea call_bad = kEntry + 4;
+        const guest_ea call_override = kEntry + 7;
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500150u, "KERNEL32.dll", "FnOv",
+                                          ImportContractState::Usable, 1));
+        auto target = t.target();
+        std::vector<IndirectOverride> overrides;
+        overrides.push_back(make_override(call_bad, 0, "bad target"));
+        overrides.push_back(make_override(call_override, 1, "override snapshot"));
+        std::vector<u8> code;
+        push_imm8(code, 1);
+        push_imm8(code, 2);
+        code.push_back(0xFF);
+        code.push_back(0x14);
+        code.push_back(0x24);
+        call_abs(code, 0x00500150u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(
+            code, frameless, caller, nullptr, false, true,
+            std::span<const IndirectOverride>(overrides.data(),
+                                              overrides.size()),
+            {}, &target);
+        bool override_snapshot_error = false;
+        for (const std::string& message : r.override_errors) {
+            if (message.find("override @0x00401007") != std::string::npos &&
+                message.find("pending snapshot not materialized") !=
+                    std::string::npos) {
+                override_snapshot_error = true;
+            }
+        }
+        check(override_snapshot_error,
+              "s2c r2 override snapshot: override_errors fail-closed");
+        const IndirectCallRecord* rec = record_at(r, call_override);
+        check(rec != nullptr &&
+                  rec->status == IndirectStatus::ManualUnsupported &&
+                  rec->reason == Reason::IndirectSignatureUnsupported &&
+                  rec->note.find("pending snapshot not materialized") !=
+                      std::string::npos,
+              "s2c r2 override snapshot: no silent degradation");
+        check(r.definition.find("rt::call_indirect<") == std::string::npos,
+              "s2c r2 override snapshot: no live call emitted");
+    }
+}
+
+// S2c-r2: finite target worklist, unreachable blocks, indirect call kills and
+// absolute-slot write invalidation.
+void guard_s2c_r2_target_edges() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    const auto record_at = [](const EmitResult& result, guest_ea ea)
+        -> const IndirectCallRecord* {
+        for (const IndirectCallRecord& rec : result.indirect) {
+            if (rec.call_ea == ea) return &rec;
+        }
+        return nullptr;
+    };
+    const auto has_note = [](const IndirectCallRecord* rec,
+                             const char* text) {
+        return rec != nullptr && rec->note.find(text) != std::string::npos;
+    };
+    const auto append32 = [](std::vector<u8>& code, u32 value) {
+        code.push_back(static_cast<u8>(value & 0xFF));
+        code.push_back(static_cast<u8>((value >> 8) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 16) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 24) & 0xFF));
+    };
+    const auto push_imm8 = [](std::vector<u8>& code, unsigned value) {
+        code.push_back(0x6A);
+        code.push_back(static_cast<u8>(value));
+    };
+    const auto call_abs = [&](std::vector<u8>& code, u32 slot) {
+        code.push_back(0xFF);
+        code.push_back(0x15);
+        append32(code, slot);
+    };
+    const auto call_reg = [](std::vector<u8>& code, u8 reg) {
+        code.push_back(0xFF);
+        code.push_back(static_cast<u8>(0xD0 + reg));
+    };
+    const auto mov_reg_abs = [&](std::vector<u8>& code, u8 reg, u32 slot) {
+        code.push_back(0x8B);
+        code.push_back(static_cast<u8>(0x05 | (reg << 3)));
+        append32(code, slot);
+    };
+    const auto mov_abs_imm32 = [&](std::vector<u8>& code, u32 slot, u32 value) {
+        code.push_back(0xC7);
+        code.push_back(0x05);
+        append32(code, slot);
+        append32(code, value);
+    };
+    const auto mov_abs_imm16 = [&](std::vector<u8>& code, u32 slot, u16 value) {
+        code.push_back(0x66);
+        code.push_back(0xC7);
+        code.push_back(0x05);
+        append32(code, slot);
+        code.push_back(static_cast<u8>(value & 0xFF));
+        code.push_back(static_cast<u8>((value >> 8) & 0xFF));
+    };
+    const auto mov_abs_imm8 = [&](std::vector<u8>& code, u32 slot, u8 value) {
+        code.push_back(0xC6);
+        code.push_back(0x05);
+        append32(code, slot);
+        code.push_back(value);
+    };
+
+    // 1) >64 blocks and a long cyclic loop still converge (no 64/256 cap).
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500200u, "KERNEL32.dll", "FnChain",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_reg_abs(code, 3, 0x00500200u);
+        for (int i = 0; i < 70; ++i) {
+            code.push_back(0xEB);
+            code.push_back(0x00);
+        }
+        call_reg(code, 3);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 6 + 140);
+        check(rec != nullptr && rec->target_resolution == TargetResolution::Import &&
+                  rec->status == IndirectStatus::AutoInferred &&
+                  !r.target_worklist_failed,
+              "s2c r2 worklist >64 blocks: converges without failure");
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500210u, "KERNEL32.dll", "FnLoop",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_reg_abs(code, 3, 0x00500210u);
+        const guest_ea loop = kEntry + 6;
+        call_reg(code, 3);  // loop header call
+        for (int i = 0; i < 69; ++i) {
+            code.push_back(0xEB);
+            code.push_back(0x00);
+        }
+        const guest_ea back_next = kEntry + static_cast<guest_ea>(code.size()) + 2;
+        const u32 back_rel = static_cast<u32>(loop - back_next);
+        code.push_back(0xEB);
+        code.push_back(static_cast<u8>(back_rel & 0xFF));
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, loop);
+        check(rec != nullptr && rec->target_resolution == TargetResolution::Import &&
+                  rec->status == IndirectStatus::AutoInferred &&
+                  !r.target_worklist_failed,
+              "s2c r2 worklist long loop: converges without failure");
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500220u, "KERNEL32.dll", "FnFail",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_reg_abs(code, 3, 0x00500220u);
+        call_reg(code, 3);        // ea kEntry+6
+        call_abs(code, 0x00500220u);  // ea kEntry+8
+        code.push_back(0xFF);
+        code.push_back(0x10);     // call [eax] ea kEntry+14
+        code.push_back(0xFF);
+        code.push_back(0x55);
+        code.push_back(0x08);     // call [ebp+8] ea kEntry+16
+        code.push_back(0xEB);
+        code.push_back(0x00);
+        code.push_back(0xEB);
+        code.push_back(0x00);
+        code.push_back(0xC3);
+        EmitOptions options;
+        options.target_worklist_update_limit = 1;
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target, options);
+        check(r.target_worklist_failed,
+              "s2c r2 worklist failure: result flag");
+        const IndirectCallRecord* rreg = record_at(r, kEntry + 6);
+        const IndirectCallRecord* rabs = record_at(r, kEntry + 8);
+        const IndirectCallRecord* rmem = record_at(r, kEntry + 14);
+        const IndirectCallRecord* rebp = record_at(r, kEntry + 16);
+        check(rreg != nullptr &&
+                  rreg->target_resolution == TargetResolution::Unresolved,
+              "s2c r2 worklist failure: r32 maps to Unresolved");
+        check(rabs != nullptr &&
+                  rabs->target_resolution == TargetResolution::Unresolved,
+              "s2c r2 worklist failure: m_abs32 maps to Unresolved");
+        check(rmem != nullptr &&
+                  rmem->target_resolution == TargetResolution::NotAttempted,
+              "s2c r2 worklist failure: m_mem32 stays NotAttempted");
+        check(rebp != nullptr &&
+                  rebp->target_resolution == TargetResolution::NotAttempted,
+              "s2c r2 worklist failure: m_ebp32 stays NotAttempted");
+    }
+
+    // 2) Unreachable blocks: resolvable forms Unresolved, memory forms
+    // NotAttempted.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500230u, "KERNEL32.dll", "FnDead",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        code.push_back(0xC3);  // ret; following block is unreachable
+        call_reg(code, 3);     // ea kEntry+1
+        call_abs(code, 0x00500230u);  // ea kEntry+3
+        code.push_back(0xFF);
+        code.push_back(0x10);  // call [eax] ea kEntry+9
+        code.push_back(0xFF);
+        code.push_back(0x55);
+        code.push_back(0x08);  // call [ebp+8] ea kEntry+11
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rreg = record_at(r, kEntry + 1);
+        const IndirectCallRecord* rabs = record_at(r, kEntry + 3);
+        const IndirectCallRecord* rmem = record_at(r, kEntry + 9);
+        const IndirectCallRecord* rebp = record_at(r, kEntry + 11);
+        check(rreg != nullptr &&
+                  rreg->target_resolution == TargetResolution::Unresolved,
+              "s2c r2 unreachable r32: Unresolved");
+        check(rabs != nullptr &&
+                  rabs->target_resolution == TargetResolution::Unresolved,
+              "s2c r2 unreachable m_abs32: Unresolved");
+        check(rmem != nullptr &&
+                  rmem->target_resolution == TargetResolution::NotAttempted,
+              "s2c r2 unreachable m_mem32: NotAttempted");
+        check(rebp != nullptr &&
+                  rebp->target_resolution == TargetResolution::NotAttempted,
+              "s2c r2 unreachable m_ebp32: NotAttempted");
+    }
+
+    // 3) An indirect call kills eax/ecx/edx but preserves ebx/esi/edi.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500240u, "KERNEL32.dll", "FnKillA",
+                                          ImportContractState::Usable, 0));
+        t.imports.push_back(make_contract(0x00500250u, "KERNEL32.dll", "FnKillB",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_reg_abs(code, 3, 0x00500240u);
+        call_abs(code, 0x00500250u);
+        call_reg(code, 3);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 12);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Import &&
+                  rec->status == IndirectStatus::AutoInferred,
+              "s2c r2 indirect call kill: ebx preserved");
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500240u, "KERNEL32.dll", "FnKillA",
+                                          ImportContractState::Usable, 0));
+        t.imports.push_back(make_contract(0x00500250u, "KERNEL32.dll", "FnKillB",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_reg_abs(code, 1, 0x00500240u);
+        call_abs(code, 0x00500250u);
+        call_reg(code, 1);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 12);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Unresolved,
+              "s2c r2 indirect call kill: ecx killed");
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500240u, "KERNEL32.dll", "FnKillA",
+                                          ImportContractState::Usable, 0));
+        t.imports.push_back(make_contract(0x00500250u, "KERNEL32.dll", "FnKillB",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_reg_abs(code, 0, 0x00500240u);
+        call_abs(code, 0x00500250u);
+        call_reg(code, 0);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 12);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Unresolved,
+              "s2c r2 indirect call kill: eax killed");
+    }
+
+    // 4) Absolute-slot write invalidation (call-before/after, partial width,
+    // IAT slot, and executable-section slot omitted from abs_slots).
+    {
+        BodyAbiResolution callee = make_abi();
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00601000u, 0x00402200u});
+        t.abis.push_back(EmitAbiEntry{0x00402200u, &callee, false});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        mov_abs_imm32(code, 0x00601000u, 0);
+        call_abs(code, 0x00601000u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 10);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Unresolved,
+              "s2c r2 abs write before call: Unresolved");
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00601010u, 0x00402210u});
+        t.abis.push_back(EmitAbiEntry{0x00402210u, &callee, false});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        call_abs(code, 0x00601010u);
+        mov_abs_imm32(code, 0x00601010u, 0);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Unresolved,
+              "s2c r2 abs write after call: Unresolved");
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00601020u, 0x00402220u});
+        t.abis.push_back(EmitAbiEntry{0x00402220u, &callee, false});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        mov_abs_imm8(code, 0x00601020u, 0);
+        call_abs(code, 0x00601020u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 7);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Unresolved,
+              "s2c r2 abs partial byte write: Unresolved");
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        GuardTargets t;
+        t.abs_slots.push_back(EmitAbsSlot{0x00601030u, 0x00402230u});
+        t.abis.push_back(EmitAbiEntry{0x00402230u, &callee, false});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        mov_abs_imm16(code, 0x00601030u, 0);
+        call_abs(code, 0x00601030u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 9);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Unresolved,
+              "s2c r2 abs partial word write: Unresolved");
+    }
+    // Writes whose start lies inside the 4-byte slot (offset +1/+2/+3), for
+    // both non-IAT abs slots and IAT slots, must invalidate the slot. Cover
+    // 1/2/4-byte widths so the slot/interval overlap rule is exercised.
+    {
+        struct WriteCase {
+            int width;
+            int offset;
+        };
+        const WriteCase cases[] = {{1, 1}, {1, 2}, {1, 3}, {2, 1}, {2, 2},
+                                   {2, 3}, {4, 1}, {4, 2}, {4, 3}};
+        for (const WriteCase& c : cases) {
+            BodyAbiResolution callee = make_abi();
+            GuardTargets t;
+            const guest_ea slot = 0x00601100u;
+            t.abs_slots.push_back(EmitAbsSlot{slot, 0x00402300u});
+            t.abis.push_back(EmitAbiEntry{0x00402300u, &callee, false});
+            auto target = t.target();
+            auto index = t.index();
+            std::vector<u8> code;
+            const u32 write_slot = slot + static_cast<u32>(c.offset);
+            std::size_t write_size = 0;
+            if (c.width == 1) {
+                mov_abs_imm8(code, write_slot, 0);
+                write_size = 7;
+            } else if (c.width == 2) {
+                mov_abs_imm16(code, write_slot, 0);
+                write_size = 9;
+            } else {
+                mov_abs_imm32(code, write_slot, 0);
+                write_size = 10;
+            }
+            call_abs(code, slot);
+            code.push_back(0xC3);
+            const EmitResult r = emit_bytes(code, frameless, caller, &index,
+                                            false, true, {}, {}, &target);
+            const IndirectCallRecord* rec =
+                record_at(r, kEntry + static_cast<guest_ea>(write_size));
+            const std::string label = "s2c r2 abs overlap write offset+" +
+                                      std::to_string(c.offset) + " width " +
+                                      std::to_string(c.width) + ": Unresolved";
+            check(rec != nullptr &&
+                      rec->target_resolution == TargetResolution::Unresolved,
+                  label);
+        }
+        for (const WriteCase& c : cases) {
+            GuardTargets t;
+            const guest_ea slot = 0x00500280u;
+            t.imports.push_back(make_contract(slot, "KERNEL32.dll",
+                                              "FnOverlap",
+                                              ImportContractState::Usable, 0));
+            auto target = t.target();
+            std::vector<u8> code;
+            const u32 write_slot = slot + static_cast<u32>(c.offset);
+            std::size_t write_size = 0;
+            if (c.width == 1) {
+                mov_abs_imm8(code, write_slot, 0);
+                write_size = 7;
+            } else if (c.width == 2) {
+                mov_abs_imm16(code, write_slot, 0);
+                write_size = 9;
+            } else {
+                mov_abs_imm32(code, write_slot, 0);
+                write_size = 10;
+            }
+            call_abs(code, slot);
+            code.push_back(0xC3);
+            const EmitResult r = emit_bytes(code, frameless, caller, nullptr,
+                                            false, true, {}, {}, &target);
+            const IndirectCallRecord* rec =
+                record_at(r, kEntry + static_cast<guest_ea>(write_size));
+            const std::string label = "s2c r2 IAT overlap write offset+" +
+                                      std::to_string(c.offset) + " width " +
+                                      std::to_string(c.width) + ": Unresolved";
+            check(rec != nullptr &&
+                      rec->target_resolution == TargetResolution::Unresolved,
+                  label);
+        }
+    }
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500260u, "KERNEL32.dll", "FnIatW",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<u8> code;
+        mov_abs_imm32(code, 0x00500260u, 0);
+        call_abs(code, 0x00500260u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 10);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Unresolved,
+              "s2c r2 IAT write: Unresolved");
+    }
+    {
+        // A slot in an executable range is not in abs_slots and must not be
+        // treated as a callable EA or fall back to a PE value.
+        BodyAbiResolution callee = make_abi();
+        GuardTargets t;
+        t.abis.push_back(EmitAbiEntry{0x00402240u, &callee, false});
+        t.code_ranges.push_back(EmitCodeRange{0x00601040u, 0x00602040u});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        call_abs(code, 0x00601040u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Unresolved,
+              "s2c r2 executable slot: Unresolved");
+    }
+
+    // 5) Code outside the group table and non-code constants.
+    {
+        GuardTargets t;
+        t.code_ranges.push_back(EmitCodeRange{0x00500000u, 0x00501000u});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        code.push_back(0xB8);
+        append32(code, 0x00500000u);
+        call_reg(code, 0);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 5);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::CodeOutsideGroups &&
+                  rec->reason == Reason::IndirectTargetAbiUnavailable &&
+                  has_note(rec, "src=target; target=code 0x00500000; "
+                                "abi=unavailable"),
+              "s2c r2 code outside groups: ABI unavailable");
+    }
+    {
+        GuardTargets t;
+        t.code_ranges.push_back(EmitCodeRange{0x00500000u, 0x00501000u});
+        auto target = t.target();
+        auto index = t.index();
+        std::vector<u8> code;
+        code.push_back(0xB8);
+        append32(code, 0x00600000u);
+        call_reg(code, 0);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
+                                        true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, kEntry + 5);
+        check(rec != nullptr &&
+                  rec->target_resolution == TargetResolution::Unresolved,
+              "s2c r2 non-code constant: Unresolved");
+    }
+
+    // 6) Same-slot conflict scope: resolved imports skip; fallback unresolved
+    // still participates.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500270u, "KERNEL32.dll", "FnC1",
+                                          ImportContractState::Usable, 0));
+        auto target = t.target();
+        std::vector<guest_ea> conflicts = {0x00500270u};
+        std::vector<u8> code;
+        call_abs(code, 0x00500270u);
+        call_abs(code, 0x00500270u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(
+            code, frameless, caller, nullptr, false, true, {},
+            std::span<const guest_ea>(conflicts.data(), conflicts.size()),
+            &target);
+        const IndirectCallRecord* a = record_at(r, kEntry);
+        const IndirectCallRecord* b = record_at(r, kEntry + 6);
+        check(a != nullptr && b != nullptr &&
+                  a->target_resolution == TargetResolution::Import &&
+                  b->target_resolution == TargetResolution::Import &&
+                  a->status == IndirectStatus::AutoInferred &&
+                  b->status == IndirectStatus::AutoInferred,
+              "s2c r2 conflict scope: resolved import skips conflict");
+    }
+    {
+        GuardTargets t;
+        auto target = t.target();
+        std::vector<guest_ea> conflicts = {0x00700100u};
+        std::vector<u8> code;
+        push_imm8(code, 1);
+        call_abs(code, 0x00700100u);
+        call_abs(code, 0x00700100u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(
+            code, frameless, caller, nullptr, false, true, {},
+            std::span<const guest_ea>(conflicts.data(), conflicts.size()),
+            &target);
+        const IndirectCallRecord* a = record_at(r, kEntry + 2);
+        const IndirectCallRecord* b = record_at(r, kEntry + 8);
+        check(a != nullptr && b != nullptr &&
+                  a->reason == Reason::IndirectSignatureAmbiguous &&
+                  b->reason == Reason::IndirectSignatureAmbiguous &&
+                  has_note(a, "signature conflict at target slot 0x00700100"),
+              "s2c r2 conflict scope: fallback unresolved still conflicts");
+    }
+}
+
+// S2c-r2 driver-side import-contract parser and conflict-scope contract.
+void guard_s2c_r2_driver_support() {
+    using body_emit_driver::ExpectedImport;
+    using body_emit_driver::group_indirect_conflict_slots;
+    using body_emit_driver::parse_import_contracts_text;
+    std::string pe_sha;
+    for (int i = 0; i < 64; ++i) pe_sha += "0123456789abcdef"[i % 16];
+    std::string lst_sha;
+    for (int i = 0; i < 64; ++i) lst_sha += "fedcba9876543210"[i % 16];
+    const std::vector<ExpectedImport> expected = {
+        ExpectedImport{0x0051D148u, "KERNEL32.dll", false, 0,
+                       "LeaveCriticalSection"},
+        ExpectedImport{0x0051D200u, "OLEAUT32.dll", true, 8, ""},
+    };
+    const std::string header =
+        "# age-import-contracts v1\n"
+        "# pe_sha256 " + pe_sha + "\n"
+        "# lst_sha256 " + lst_sha + "\n"
+        "# generated_by build_import_contracts.py\n"
+        "slot_ea\tdll\timport_key\tlisting_name\tproto_conv\tproto_nargs\t"
+        "varargs\tstack_slots\tstatus\tprototype\n";
+    const std::string row_name =
+        "0x0051D148\tKERNEL32.dll\tLeaveCriticalSection\tLeaveCriticalSection\t"
+        "__stdcall\t1\t0\t1\tok\tvoid (__stdcall *LeaveCriticalSection)(LPVOID "
+        "lp)\n";
+    const std::string row_ord =
+        "0x0051D200\tOLEAUT32.dll\t#8\tSysStringLen\t__stdcall\t1\t0\t1\tok\t"
+        "BSTR (__stdcall *SysStringLen)(BSTR bstr)\n";
+    std::vector<EmitImportContract> contracts;
+    std::size_t missing = 0;
+    std::string error;
+    const auto parse = [&](const std::string& text) {
+        return parse_import_contracts_text(text, expected, pe_sha, &contracts,
+                                           &missing, &error);
+    };
+    {
+        const bool ok = parse(header + row_name + row_ord);
+        check(ok, "s2c r2 tsv: valid 10-column TSV accepted");
+        check(contracts.size() == 2 && missing == 0,
+              "s2c r2 tsv: all expected rows parsed");
+        check(contracts.size() == 2 &&
+                  contracts[0].slot_ea == 0x0051D148u &&
+                  contracts[0].state == ImportContractState::Usable &&
+                  contracts[0].stack_slots == 1 &&
+                  contracts[1].slot_ea == 0x0051D200u &&
+                  contracts[1].by_ordinal && contracts[1].ordinal == 8,
+              "s2c r2 tsv: sorted slots and ordinal identity");
+        check(contracts.size() == 2 && contracts[1].state ==
+                                           ImportContractState::Usable,
+              "s2c r2 tsv: ordinal ok row accepted");
+    }
+    {
+        const bool ok = parse(header + "# extra comment\n" + row_name + row_ord);
+        check(ok, "s2c r2 tsv: comment and column header accepted");
+    }
+    {
+        const bool ok = parse(
+            "# age-import-contracts v1\n# pe_sha256 " + pe_sha +
+            "\n# lst_sha256 " + lst_sha + "\n" + row_name + row_ord);
+        check(ok, "s2c r2 tsv: optional column-name row not required");
+    }
+    {
+        const std::string row = row_name.substr(0, row_name.size() - 1) +
+                                "\textra\n";
+        check(!parse(header + row),
+              "s2c r2 tsv: 11 columns rejected");
+        check(error.find("expected 10") != std::string::npos,
+              "s2c r2 tsv: 11-column error names 10 fields");
+    }
+    {
+        const std::string row =
+            "0x0051D148\tKERNEL32.dll\tLeaveCriticalSection\t"
+            "LeaveCriticalSection\t__stdcall\t1\t0\t1\tok\n";
+        check(!parse(header + row),
+              "s2c r2 tsv: 9 columns rejected");
+    }
+    {
+        check(!parse(header + "slot_ea\n" + row_name + row_ord),
+              "s2c r2 tsv: single-column slot_ea row rejected");
+        check(error.find("expected 10") != std::string::npos,
+              "s2c r2 tsv: single-column slot_ea error names 10 fields");
+    }
+    {
+        check(!parse(header + row_name + row_name + row_ord),
+              "s2c r2 tsv: duplicate slot rejected");
+        check(error.find("duplicate") != std::string::npos,
+              "s2c r2 tsv: duplicate error");
+    }
+    {
+        check(!parse(header + row_ord + row_name),
+              "s2c r2 tsv: unsorted slots rejected");
+        check(error.find("strictly ascending") != std::string::npos ||
+                  error.find("ascending") != std::string::npos,
+              "s2c r2 tsv: unsorted error");
+    }
+    {
+        std::string row = row_name;
+        const std::size_t pos = row.find("\tok\t");
+        row.replace(pos, 4, "\tmystery\t");
+        check(!parse(header + row + row_ord),
+              "s2c r2 tsv: unknown status rejected");
+        check(error.find("unknown status") != std::string::npos,
+              "s2c r2 tsv: unknown status error");
+    }
+    {
+        std::string row = row_name;
+        const std::size_t pos = row.find("\t__stdcall\t");
+        row.replace(pos, 11, "\t__cdecl\t");
+        check(!parse(header + row + row_ord),
+              "s2c r2 tsv: ok non-stdcall rejected");
+    }
+    {
+        std::string row = row_name;
+        const std::size_t pos = row.find("\t0\t1\tok\t");
+        row.replace(pos, 8, "\t1\t1\tok\t");
+        check(!parse(header + row + row_ord),
+              "s2c r2 tsv: ok varargs rejected");
+    }
+    {
+        std::string row = row_name;
+        const std::size_t pos = row.find("\t1\t0\t1\tok\t");
+        row.replace(pos, 10, "\t1\t0\t17\tok\t");
+        check(!parse(header + row + row_ord),
+              "s2c r2 tsv: ok stack_slots >16 rejected");
+    }
+    {
+        std::string row = row_name;
+        const std::size_t pos = row.find("\t1\t0\t1\tok\t");
+        row.replace(pos, 10, "\t2\t0\t1\tok\t");
+        check(!parse(header + row + row_ord),
+              "s2c r2 tsv: ok proto_nargs != stack_slots rejected");
+    }
+    {
+        std::string row = row_name;
+        const std::size_t pos = row.find("\t1\t0\t1\tok\t");
+        row.replace(pos, 10, "\t1\t0\t-\tok\t");
+        check(!parse(header + row + row_ord),
+              "s2c r2 tsv: ok stack_slots '-' rejected");
+    }
+    {
+        std::string text = header;
+        const std::string good = text;
+        const std::size_t pos = good.find(pe_sha);
+        std::string bad = good;
+        bad.replace(pos, 64, std::string(64, '0'));
+        check(!parse(bad + row_name + row_ord),
+              "s2c r2 tsv: pe_sha mismatch rejected");
+        check(error.find("pe_sha256") != std::string::npos,
+              "s2c r2 tsv: pe_sha error");
+        std::string no_pe = header;
+        const std::size_t line = no_pe.find("# pe_sha256");
+        const std::size_t end = no_pe.find('\n', line);
+        no_pe.erase(line, end - line + 1);
+        check(!parse(no_pe + row_name + row_ord),
+              "s2c r2 tsv: missing pe_sha header rejected");
+        std::string bad_lst = header;
+        const std::size_t lpos = bad_lst.find(lst_sha);
+        bad_lst.replace(lpos, 64, std::string(63, '0'));
+        check(!parse(bad_lst + row_name + row_ord),
+              "s2c r2 tsv: malformed lst_sha rejected");
+        std::string no_lst = header;
+        const std::size_t lh = no_lst.find("# lst_sha256");
+        const std::size_t le = no_lst.find('\n', lh);
+        no_lst.erase(lh, le - lh + 1);
+        check(!parse(no_lst + row_name + row_ord),
+              "s2c r2 tsv: missing lst_sha header rejected");
+        std::string no_version = header;
+        const std::size_t vline = no_version.find("# age-import-contracts v1");
+        const std::size_t vend = no_version.find('\n', vline);
+        no_version.erase(vline, vend - vline + 1);
+        check(!parse(no_version + row_name + row_ord),
+              "s2c r2 tsv: missing version header rejected");
+    }
+    {
+        std::string wrong_dll = row_name;
+        wrong_dll.replace(wrong_dll.find("KERNEL32.dll"), 12, "KERNEL33.dll");
+        check(!parse(header + wrong_dll + row_ord),
+              "s2c r2 tsv: dll identity mismatch rejected");
+    }
+    {
+        std::string wrong_name = row_name;
+        wrong_name.replace(wrong_name.find("\tLeaveCriticalSection\t"),
+                           22, "\tLeaveCriticalSectioN\t");
+        check(!parse(header + wrong_name + row_ord),
+              "s2c r2 tsv: name import identity mismatch rejected");
+    }
+    {
+        std::string wrong_ord = row_ord;
+        wrong_ord.replace(wrong_ord.find("\t#8\t"), 4, "\t#9\t");
+        check(!parse(header + row_name + wrong_ord),
+              "s2c r2 tsv: ordinal identity mismatch rejected");
+    }
+    {
+        const std::string extra =
+            "0x0051D300\tKERNEL32.dll\tFoo\tFoo\t__stdcall\t0\t0\t0\tok\t"
+            "void (__stdcall *Foo)()\n";
+        check(!parse(header + row_name + row_ord + extra),
+              "s2c r2 tsv: slot not in PE import table rejected");
+    }
+    {
+        const std::string row =
+            "0x0051D148\tKERNEL32.dll\tLeaveCriticalSection\t-\t-\t-\t0\t-\t"
+            "no_prototype\t\n";
+        check(parse(header + row),
+              "s2c r2 tsv: no_prototype placeholders accepted");
+        check(contracts.size() == 2 && missing == 1 &&
+                  contracts[0].state == ImportContractState::NoPrototype &&
+                  contracts[1].state == ImportContractState::NotProvided,
+              "s2c r2 tsv: no_prototype + missing row NotProvided");
+    }
+    {
+        const std::string row =
+            "0x0051D148\tKERNEL32.dll\tLeaveCriticalSection\t-\t-\t-\t0\t-\t"
+            "no_prototype\ttext\n";
+        check(!parse(header + row + row_ord),
+              "s2c r2 tsv: no_prototype with prototype rejected");
+    }
+    {
+        const std::string row =
+            "0x0051D148\tKERNEL32.dll\tLeaveCriticalSection\t-\t-\t-\t0\t-\t"
+            "no_prototype\n";
+        check(!parse(header + row + row_ord),
+              "s2c r2 tsv: non-ok column count still enforced");
+    }
+    {
+        const std::string row =
+            "0x0051D148\tKERNEL32.dll\tLeaveCriticalSection\tLeaveCriticalSection"
+            "\t-\t-\t0\t-\tparse_error\tint (__stdcall *Bad)(int,)\n";
+        check(parse(header + row + row_ord),
+              "s2c r2 tsv: parse_error placeholders accepted");
+        check(contracts.size() == 2 &&
+                  contracts[0].state == ImportContractState::ParseError,
+              "s2c r2 tsv: parse_error state");
+    }
+    {
+        const std::string row =
+            "0x0051D148\tKERNEL32.dll\tLeaveCriticalSection\tLeaveCriticalSection"
+            "\t-\t2\t1\t-\tvarargs\tint (*wsprintfA)(_DWORD, const char *, "
+            "...)\n";
+        check(parse(header + row + row_ord),
+              "s2c r2 tsv: varargs placeholders accepted");
+        check(contracts.size() == 2 &&
+                  contracts[0].state == ImportContractState::VarArgs,
+              "s2c r2 tsv: varargs state");
+        std::string bad_row = row;
+        bad_row.replace(bad_row.find("\t1\t-\tvarargs"), 12, "\t1\t1\tvarargs");
+        check(!parse(header + bad_row + row_ord),
+              "s2c r2 tsv: varargs with stack_slots rejected");
+    }
+    {
+        const std::string varargs_row =
+            "0x0051D148\tKERNEL32.dll\tLeaveCriticalSection\t"
+            "LeaveCriticalSection\t-\t2\t1\t-\tvarargs\t\n";
+        check(!parse(header + varargs_row + row_ord),
+              "s2c r2 tsv: empty-prototype varargs rejected");
+        const std::string parse_error_row =
+            "0x0051D148\tKERNEL32.dll\tLeaveCriticalSection\t"
+            "LeaveCriticalSection\t-\t-\t0\t-\tparse_error\t\n";
+        check(!parse(header + parse_error_row + row_ord),
+              "s2c r2 tsv: empty-prototype parse_error rejected");
+    }
+    {
+        const std::string row =
+            "0x0051D148\tKERNEL32.dll\tLeaveCriticalSection\t-\t__stdcall\t1\t0"
+            "\t-\tlabel_mismatch\tvoid (__stdcall *Bar)(int)\n";
+        check(parse(header + row + row_ord),
+              "s2c r2 tsv: label_mismatch state accepted (not exit 2)");
+        check(contracts.size() == 2 &&
+                  contracts[0].state == ImportContractState::LabelMismatch,
+              "s2c r2 tsv: label_mismatch state");
+    }
+    {
+        const std::vector<ExpectedImport> z_expected = {
+            ExpectedImport{0x0051D310u, "K.dll", false, 0, "Z"},
+            ExpectedImport{0x0051D314u, "K.dll", false, 0, "V"},
+        };
+        const std::string z_text =
+            header +
+            "0x0051D310\tK.dll\tZ\tZ\t__stdcall\t0\t0\t0\tok\t"
+            "void (__stdcall *Z)()\n"
+            "0x0051D314\tK.dll\tV\tV\t__stdcall\t0\t0\t0\tok\t"
+            "void (__stdcall *V)(void)\n";
+        std::vector<EmitImportContract> z_contracts;
+        std::size_t z_missing = 0;
+        std::string z_error;
+        check(parse_import_contracts_text(z_text, z_expected, pe_sha,
+                                          &z_contracts, &z_missing, &z_error),
+              "s2c r2 tsv: () and (void) zero-arg rows accepted");
+        check(z_contracts.size() == 2 && z_missing == 0 &&
+                  z_contracts[0].stack_slots == 0 &&
+                  z_contracts[1].stack_slots == 0,
+              "s2c r2 tsv: zero-arg stack slots");
+    }
+    {
+        const std::string only_name = header + row_name;
+        check(parse(only_name), "s2c r2 tsv: missing row accepted");
+        check(contracts.size() == 2 && missing == 1 &&
+                  contracts[1].slot_ea == 0x0051D200u &&
+                  contracts[1].state == ImportContractState::NotProvided,
+              "s2c r2 tsv: missing expected slot is NotProvided");
+    }
+
+    // Conflict grouping skips resolved/Multi records and keeps fallback.
+    {
+        std::vector<IndirectCallRecord> records;
+        IndirectCallRecord a;
+        a.has_abs_target = true;
+        a.target_ea = 0x0051D148u;
+        a.ecx = true;
+        a.target_resolution = TargetResolution::Import;
+        IndirectCallRecord b = a;
+        b.call_ea = 0x00402010u;
+        b.ecx = false;
+        b.edx = true;
+        records.push_back(a);
+        records.push_back(b);
+        check(group_indirect_conflict_slots(records).empty(),
+              "s2c r2 conflict grouping: Import records skipped");
+    }
+    {
+        std::vector<IndirectCallRecord> records;
+        IndirectCallRecord a;
+        a.has_abs_target = true;
+        a.target_ea = 0x00700000u;
+        a.ecx = true;
+        a.target_resolution = TargetResolution::Unresolved;
+        IndirectCallRecord b = a;
+        b.call_ea = 0x00402010u;
+        b.ecx = false;
+        b.edx = true;
+        records.push_back(a);
+        records.push_back(b);
+        const std::vector<guest_ea> slots =
+            group_indirect_conflict_slots(records);
+        check(slots.size() == 1 && slots[0] == 0x00700000u,
+              "s2c r2 conflict grouping: Unresolved still conflicts");
+    }
+    {
+        std::vector<IndirectCallRecord> records;
+        IndirectCallRecord a;
+        a.has_abs_target = true;
+        a.target_ea = 0x0051D148u;
+        a.ecx = true;
+        a.target_resolution = TargetResolution::MultipleCandidates;
+        IndirectCallRecord b = a;
+        b.call_ea = 0x00402010u;
+        b.ecx = false;
+        b.edx = true;
+        records.push_back(a);
+        records.push_back(b);
+        check(group_indirect_conflict_slots(records).empty(),
+              "s2c r2 conflict grouping: MultipleCandidates skipped");
+    }
+    {
+        std::vector<IndirectCallRecord> records;
+        IndirectCallRecord a;
+        a.has_abs_target = true;
+        a.target_ea = 0x0051D148u;
+        a.ecx = true;
+        a.target_resolution = TargetResolution::GroupFunction;
+        IndirectCallRecord b = a;
+        b.call_ea = 0x00402010u;
+        b.ecx = false;
+        b.edx = true;
+        b.target_resolution = TargetResolution::CodeOutsideGroups;
+        records.push_back(a);
+        records.push_back(b);
+        check(group_indirect_conflict_slots(records).empty(),
+              "s2c r2 conflict grouping: group/code records skipped");
+    }
+}
+
+// Driver-side shared helper contract (TSV parsing and conflict grouping).
+void guard_s2c_driver_support() {
+    using body_emit_driver::group_indirect_conflict_slots;
+    using body_emit_driver::parse_indirect_overrides_text;
+
+    std::vector<IndirectOverride> overrides;
+    std::string error;
+    {
+        const std::string line = "0x004010D5\t0\t0\t0\t0\t0\t0\t1\n";
+        check(!parse_indirect_overrides_text(line, &overrides, &error),
+              "s2c driver override: 8 columns rejected");
+        check(error.find("expected 9") != std::string::npos,
+              "s2c driver override: 8-column error names 9 fields");
+    }
+    {
+        const std::string text =
+            "call_ea\tecx\tedx\teax\tebx\tesi\tedi\tstack_args\tnote\n"
+            "# comment\n"
+            "0x004010D5\t1\t0\t0\t0\t0\t0\t1\t\n";
+        check(parse_indirect_overrides_text(text, &overrides, &error),
+              "s2c driver override: header + 9 columns accepted");
+        check(overrides.size() == 1 && overrides[0].call_ea == 0x004010D5u &&
+                  overrides[0].ecx && !overrides[0].edx &&
+                  overrides[0].stack_args == 1 && overrides[0].note.empty(),
+              "s2c driver override: empty trailing note parsed");
+    }
+    {
+        const std::string text =
+            "0x004010D5\t0\t1\t0\t1\t0\t0\t2\tmanual vtable\n";
+        check(parse_indirect_overrides_text(text, &overrides, &error),
+              "s2c driver override: non-empty note accepted");
+        check(overrides.size() == 1 && overrides[0].edx &&
+                  overrides[0].ebx && overrides[0].stack_args == 2 &&
+                  overrides[0].note == "manual vtable",
+              "s2c driver override: 9-column fields parsed");
+    }
+    {
+        const std::string text =
+            "0x004010D5\t0\t0\t0\t0\t0\t0\t1\t\n"
+            "0x004010D5\t0\t0\t0\t0\t0\t0\t2\t\n";
+        check(!parse_indirect_overrides_text(text, &overrides, &error),
+              "s2c driver override: duplicate call_ea rejected");
+        check(error.find("duplicate call_ea") != std::string::npos,
+              "s2c driver override: duplicate error names call_ea");
+    }
+    {
+        const std::string text =
+            "0x004010D5\t2\t0\t0\t0\t0\t0\t1\t\n";
+        check(!parse_indirect_overrides_text(text, &overrides, &error),
+              "s2c driver override: illegal flag rejected");
+        check(error.find("parameter flags") != std::string::npos,
+              "s2c driver override: illegal flag error");
+    }
+
+    // Conservative conflict grouping: manual candidates and override
+    // definitions both participate; identical signatures do not conflict.
+    {
+        std::vector<IndirectCallRecord> records;
+        IndirectCallRecord manual;
+        manual.call_ea = 0x00402000u;
+        manual.has_abs_target = true;
+        manual.target_ea = 0x0051D0D0u;
+        manual.ecx = true;
+        manual.status = IndirectStatus::ManualAmbiguous;
+        records.push_back(manual);
+
+        IndirectCallRecord overridden;
+        overridden.call_ea = 0x00402010u;
+        overridden.has_abs_target = true;
+        overridden.target_ea = 0x0051D0D0u;
+        overridden.status = IndirectStatus::AutoOverride;
+        records.push_back(overridden);
+
+        IndirectCallRecord same_a;
+        same_a.call_ea = 0x00402020u;
+        same_a.has_abs_target = true;
+        same_a.target_ea = 0x0051D0E0u;
+        same_a.status = IndirectStatus::AutoInferred;
+        records.push_back(same_a);
+        IndirectCallRecord same_b = same_a;
+        same_b.call_ea = 0x00402030u;
+        same_b.status = IndirectStatus::ManualAmbiguous;
+        records.push_back(same_b);
+
+        IndirectCallRecord non_abs;
+        non_abs.call_ea = 0x00402040u;
+        non_abs.has_abs_target = false;
+        non_abs.target_ea = 0x0051D0D0u;
+        records.push_back(non_abs);
+
+        const std::vector<guest_ea> slots =
+            group_indirect_conflict_slots(records);
+        check(slots.size() == 1 && slots[0] == 0x0051D0D0u,
+              "s2c driver conflicts: manual + override form one conflict");
+    }
+}
+
+// 33) Determinism.
+void guard_determinism() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    const std::vector<u8> bytes = bytes_of(
+        {0x55, 0x89, 0xE5, 0x83, 0xF8, 0x01, 0x75, 0x05, 0xB8, 0x02, 0x00,
+         0x00, 0x00, 0xC9, 0xC3});
+    const EmitResult first = emit_bytes(bytes, facts, abi);
+    const EmitResult second = emit_bytes(bytes, facts, abi);
+    check(first.definition == second.definition,
+          "determinism: definition bytes identical");
+    check(first.spots.size() == second.spots.size(),
+          "determinism: spot count identical");
+    for (std::size_t i = 0;
+         i < first.spots.size() && i < second.spots.size(); ++i) {
+        check(first.spots[i].ea == second.spots[i].ea &&
+                  first.spots[i].reason == second.spots[i].reason &&
+                  first.spots[i].detail == second.spots[i].detail,
+              "determinism: spot fields identical");
+    }
+    check(first.notes == second.notes, "determinism: notes identical");
+}
+
+}  // namespace
+
+int main() {
+    guard_standard_frame();
+    guard_parameter_names();
+    guard_register_direct();
+    guard_jcc_polarity();
+    guard_width_flags();
+    guard_sar_signedness();
+    guard_flag_scan();
+    guard_direct_call();
+    guard_import_shim();
+    guard_manual_call_pending();
+    guard_push_ecx_not_dummy();
+    guard_save_pairs();
+    guard_new_ops();
+    guard_movsx_class();
+    guard_s2a_ops();
+    guard_s2a_validator_rejects();
+    guard_stack_byte_offsets();
+    guard_partial_write();
+    guard_frame_checks();
+    guard_jump_and_call_manual();
+    guard_notes();
+    guard_census_classes();
+    guard_comment_mnemonic_sanitized();
+    guard_support_header();
+    guard_import_thunk();
+    guard_register_defaults();
+    guard_body_abi_cross();
+    guard_cross_block_pending();
+    guard_call_gate();
+    guard_call_gate_conflicts();
+    guard_sparse_stack_offsets();
+    guard_join_pending();
+    guard_manual_pop_keeps_pending();
+    guard_pf_bit();
+    guard_x87_helpers();
+    guard_s2c_fs_helpers();
+    guard_s2c_indirect_calls();
+    guard_s2c_indirect_fix_round();
+    guard_s2c_lost_convergence();
+    guard_s2c_r2_target_priority();
+    guard_s2c_r2_target_edges();
+    guard_s2c_r2_driver_support();
+    guard_s2c_driver_support();
+    guard_determinism();
+
+    for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
+        scan_text(g_labels[i], g_generated_texts[i]);
+    }
+    if (g_failures != 0) {
+        std::printf("%d guard check(s) failed\n", g_failures);
+        return 1;
+    }
+    std::printf("age-engine-body-emit guard: all checks passed\n");
+    return 0;
+}

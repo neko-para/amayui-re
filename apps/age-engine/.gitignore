@@ -1,8 +1,10 @@
 # Build tree: fixed at apps/age-engine/out (design 12 §3.3 / B5).
 /out/
 
-# Generated guest artifacts, objects, binaries, reports and local scratch all
-# live under /out or /.tmp; neither is ever committed.
+# Local build/scratch: generated guest artifacts, objects, binaries, reports
+# and local scratch live under /out or /.tmp; neither is ever committed.
+# Exception: the body-emitter snapshot is intentionally tracked under
+# /generated, and the frozen ABI/import-contract inputs under /abi.
 /.tmp/
 
 # Per-machine CMake user presets.

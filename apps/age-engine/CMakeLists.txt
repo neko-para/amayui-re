@@ -156,13 +156,13 @@ set_target_properties(age_engine_body_abi_guard PROPERTIES
     RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
 )
 
-# Frozen 5,550-group denominator guard (assets: generated group table and
-# RANGE/INSN sidecar under .tmp/age-abi-all). The target is built and its
-# CTest registered only when those files are present.
+# Frozen 5,550-group denominator guard (tracked group table and RANGE/INSN
+# sidecar under apps/age-engine/abi). The target is built and its CTest
+# registered only when those files are present.
 set(AGE_ENGINE_GROUP_TABLE
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../.tmp/age-abi-all/groups.tsv")
+    "${CMAKE_CURRENT_SOURCE_DIR}/abi/groups.tsv")
 set(AGE_ENGINE_GROUP_RANGES
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../.tmp/age-abi-all/group-ranges.tsv")
+    "${CMAKE_CURRENT_SOURCE_DIR}/abi/group-ranges.tsv")
 if(EXISTS "${AGE_ENGINE_GROUP_TABLE}" AND EXISTS "${AGE_ENGINE_GROUP_RANGES}")
     add_executable(age_engine_group_corpus_guard
         tests/group_corpus_guard.cpp
@@ -206,3 +206,35 @@ if(AGE_ENGINE_REAL_AGE_PRESENT)
                      "${AGE_ENGINE_REAL_AGE_PATH}"
                      "0x004BA890")
 endif()
+
+# Body C++ emitter (S1a): mechanical per-instruction lowering of a decoded
+# function body. Public API in src/codegen/emit/emit.h.
+add_library(age_engine_emit STATIC
+    src/codegen/emit/emit.cpp
+    src/codegen/emit/lower.cpp
+    src/codegen/emit/render.cpp
+    src/codegen/emit/tables.cpp
+)
+target_link_libraries(age_engine_emit PUBLIC age_engine_analysis age_engine_core)
+
+# Body emitter driver over the frozen group table (not a CTest).
+add_executable(age_engine_body_emit_gen
+    tests/body_emit_gen.cpp
+)
+target_link_libraries(age_engine_body_emit_gen PRIVATE age_engine_emit)
+set_target_properties(age_engine_body_emit_gen PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+# Synthetic body-emitter guard (no corpus asset). Top-level unconditional
+# CTest registration: pure tier.
+add_executable(age_engine_body_emit_guard
+    tests/body_emit_guard.cpp
+)
+target_link_libraries(age_engine_body_emit_guard PRIVATE age_engine_emit)
+set_target_properties(age_engine_body_emit_guard PROPERTIES
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+)
+
+add_test(NAME age-engine-body-emit
+         COMMAND $<TARGET_FILE:age_engine_body_emit_guard>)

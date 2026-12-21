@@ -1,0 +1,1869 @@
+// Body C++ emitter driver (S1a). Not a CTest and not part of the age-engine
+// CLI.
+//
+// Usage: age_engine_body_emit_gen <PE> <groups.tsv> <outdir>
+//                                  [manual-overrides.tsv|-] [group-ranges.tsv|-]
+//                                  [indirect-overrides.tsv|-]
+//
+// Two passes over the frozen group table:
+//   1) import-thunk classification -> ranges (extent for proc, union with the
+//      sidecar RANGE/INSN expansion; sidecar for collapsed/label) -> hull ->
+//      scan_body_function -> caller completion / manual override / tail
+//      inheritance -> resolve_body_abi;
+//   2) emit functions in EA order and write functions_00..15.cpp,
+//      functions.hpp, support.hpp, manifest.tsv, manual.tsv,
+//      incompatible.tsv and indirect_calls.tsv.
+// Output is deterministic (LF, no timestamps or absolute paths).
+
+#include <algorithm>
+#include <array>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <exception>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <map>
+#include <optional>
+#include <set>
+#include <span>
+#include <string>
+#include <string_view>
+#include <tuple>
+#include <utility>
+#include <vector>
+
+#include "abi/abi_model.h"
+#include "abi/body_abi.h"
+#include "age/contracts/types.h"
+#include "analysis/thunk_classification.h"
+#include "codegen/decode.h"
+#include "codegen/emit/emit.h"
+#include "codegen/function_extent.h"
+#include "codegen/ir.h"
+#include "loader/pe_image.h"
+
+#include "body_emit_driver_support.h"
+
+namespace {
+
+using namespace age::engine;
+using namespace age::engine::abi;
+using namespace age::engine::analysis;
+using namespace age::engine::codegen;
+using namespace age::engine::loader;
+using namespace age::engine::codegen::emit;
+
+constexpr ModuleId kModuleId = 1;
+constexpr std::size_t kNoIndex = static_cast<std::size_t>(-1);
+
+std::string hex32(u32 value) {
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "0x%08X",
+                  static_cast<unsigned>(value));
+    return buffer;
+}
+
+std::string hex_ea(guest_ea value) { return hex32(static_cast<u32>(value)); }
+
+std::string hex8(u32 value) {
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "%08X",
+                  static_cast<unsigned>(value));
+    return buffer;
+}
+
+std::string escape_field(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const char ch : text) {
+        if (ch == '\t' || ch == '\n' || ch == '\r') {
+            out.push_back(' ');
+        } else {
+            out.push_back(ch);
+        }
+    }
+    return out;
+}
+
+bool read_text_file(const std::string& path, std::string* out,
+                    std::string* error) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        *error = "cannot open input file: " + path;
+        return false;
+    }
+    std::string text((std::istreambuf_iterator<char>(in)),
+                     std::istreambuf_iterator<char>());
+    if (!in.good() && !in.eof()) {
+        *error = "failed while reading input file: " + path;
+        return false;
+    }
+    *out = std::move(text);
+    return true;
+}
+
+bool read_pe_byte(const PeImage& image, guest_ea ea, u8* out,
+                  std::string* error) {
+    if (ea < image.image_base) {
+        *error = "address below image base";
+        return false;
+    }
+    const u64 rva64 = static_cast<u64>(ea) - image.image_base;
+    if (rva64 >= static_cast<u64>(image.size_of_image) ||
+        rva64 > 0xFFFFFFFFull) {
+        *error = "address outside image";
+        return false;
+    }
+    const u32 rva = static_cast<u32>(rva64);
+    const PeSection* section = image.section_of_rva(rva);
+    if (section == nullptr || !section->executable()) {
+        *error = "address not in an executable section";
+        return false;
+    }
+    const u32 within = rva - section->va;
+    const u32 visible = std::min(section->raw_size, section->vsize);
+    if (within >= visible) {
+        *error = "address not raw-backed";
+        return false;
+    }
+    u32 file_offset = 0;
+    if (!image.rva_to_file_offset(rva, &file_offset) ||
+        file_offset >= image.bytes.size()) {
+        *error = "cannot map address to file bytes";
+        return false;
+    }
+    *out = image.bytes[file_offset];
+    return true;
+}
+
+bool read_pe_window(const PeImage& image, guest_ea ea, std::size_t max_len,
+                    std::vector<u8>* out, std::string* error) {
+    out->clear();
+    out->reserve(max_len);
+    for (std::size_t i = 0; i < max_len; ++i) {
+        u8 byte = 0;
+        if (!read_pe_byte(image, static_cast<guest_ea>(ea + i), &byte, error)) {
+            break;
+        }
+        out->push_back(byte);
+    }
+    return !out->empty();
+}
+
+struct SidecarRange {
+    guest_ea begin = 0;
+    guest_ea end = 0;
+};
+
+struct GroupSidecar {
+    std::map<guest_ea, std::vector<SidecarRange>> ranges;
+    std::map<guest_ea, std::vector<guest_ea>> insns;
+};
+
+bool parse_hex_u32(std::string_view text, u32* out) {
+    if (text.size() > 2 && text[0] == '0' &&
+        (text[1] == 'x' || text[1] == 'X')) {
+        text.remove_prefix(2);
+    }
+    if (text.empty()) return false;
+    const std::string s(text);
+    char* end = nullptr;
+    const unsigned long long value = std::strtoull(s.c_str(), &end, 16);
+    if (end == nullptr || *end != '\0' || value > 0xFFFFFFFFull) {
+        return false;
+    }
+    *out = static_cast<u32>(value);
+    return true;
+}
+
+bool load_group_sidecar(const std::string& path, GroupSidecar* out,
+                        std::string* error) {
+    std::string text;
+    if (!read_text_file(path, &text, error)) return false;
+    GroupSidecar parsed;
+    std::size_t line_number = 0;
+    std::size_t begin = 0;
+    while (begin <= text.size()) {
+        std::size_t end = text.find('\n', begin);
+        const bool last = end == std::string::npos;
+        if (last) end = text.size();
+        ++line_number;
+        std::string line = text.substr(begin, end - begin);
+        if (!line.empty() && line.back() == '\r') line.pop_back();
+        if (!line.empty() && line[0] != '#' && line.rfind("record\t", 0) != 0) {
+            std::vector<std::string> fields;
+            std::size_t field_begin = 0;
+            while (true) {
+                const std::size_t tab = line.find('\t', field_begin);
+                if (tab == std::string::npos) {
+                    fields.push_back(line.substr(field_begin));
+                    break;
+                }
+                fields.push_back(line.substr(field_begin, tab - field_begin));
+                field_begin = tab + 1;
+            }
+            if (fields.size() < 3) {
+                *error = "sidecar line " + std::to_string(line_number) +
+                         " has too few fields";
+                return false;
+            }
+            u32 group_ea = 0;
+            u32 a = 0;
+            if (!parse_hex_u32(fields[1], &group_ea) ||
+                !parse_hex_u32(fields[2], &a)) {
+                *error = "sidecar line " + std::to_string(line_number) +
+                         " has an invalid EA";
+                return false;
+            }
+            if (fields[0] == "RANGE") {
+                if (fields.size() < 4) {
+                    *error = "sidecar RANGE line has no end";
+                    return false;
+                }
+                u32 b = 0;
+                if (!parse_hex_u32(fields[3], &b)) {
+                    *error = "sidecar RANGE line has an invalid end";
+                    return false;
+                }
+                parsed.ranges[group_ea].push_back(
+                    SidecarRange{static_cast<guest_ea>(a),
+                                 static_cast<guest_ea>(b)});
+            } else if (fields[0] == "INSN") {
+                parsed.insns[group_ea].push_back(static_cast<guest_ea>(a));
+            } else {
+                *error = "sidecar line has unknown record type";
+                return false;
+            }
+        }
+        if (last) break;
+        begin = end + 1;
+    }
+    for (auto& [ea, ranges] : parsed.ranges) {
+        (void)ea;
+        std::sort(ranges.begin(), ranges.end(),
+                  [](const SidecarRange& x, const SidecarRange& y) {
+                      return x.begin < y.begin ||
+                             (x.begin == y.begin && x.end < y.end);
+                  });
+    }
+    for (auto& [ea, insns] : parsed.insns) {
+        (void)ea;
+        std::sort(insns.begin(), insns.end());
+        insns.erase(std::unique(insns.begin(), insns.end()), insns.end());
+    }
+    *out = std::move(parsed);
+    return true;
+}
+
+bool collect_sidecar_intervals(const PeImage& image, guest_ea group_ea,
+                               const GroupSidecar& sidecar,
+                               std::vector<SidecarRange>* intervals,
+                               std::string* error) {
+    const auto base_it = sidecar.ranges.find(group_ea);
+    if (base_it != sidecar.ranges.end()) {
+        for (const SidecarRange& range : base_it->second) {
+            if (range.end > range.begin) intervals->push_back(range);
+        }
+    }
+    const auto insn_it = sidecar.insns.find(group_ea);
+    if (insn_it != sidecar.insns.end()) {
+        const std::vector<guest_ea>& insns = insn_it->second;
+        for (std::size_t i = 0; i < insns.size(); ++i) {
+            const guest_ea ea = insns[i];
+            guest_ea end = 0;
+            std::vector<u8> window;
+            std::string read_error;
+            if (read_pe_window(image, ea, 15, &window, &read_error)) {
+                const DecodeResult decoded = decode_instruction(
+                    std::span<const u8>(window.data(), window.size()), ea);
+                if (decoded.ok() && decoded.insn->length != 0) {
+                    end = static_cast<guest_ea>(ea + decoded.insn->length);
+                }
+            }
+            if (end == 0 && i + 1 < insns.size() && insns[i + 1] > ea &&
+                insns[i + 1] - ea <= 15) {
+                end = insns[i + 1];
+            }
+            if (end == 0) {
+                *error = "cannot decode sidecar instruction " + hex_ea(ea);
+                return false;
+            }
+            intervals->push_back(SidecarRange{ea, end});
+        }
+    }
+    return true;
+}
+
+// Normalize intervals (sort, merge overlapping/touching, dedupe), ensure the
+// entry is covered, order an entry range first for scan_body_function, and
+// read the hull bytes.
+bool build_ranges(const PeImage& image, guest_ea group_ea,
+                  std::vector<SidecarRange> intervals,
+                  std::vector<CodeRange>* ranges, std::vector<u8>* hull,
+                  guest_ea* hull_base, std::string* error) {
+    intervals.erase(
+        std::remove_if(intervals.begin(), intervals.end(),
+                       [](const SidecarRange& range) {
+                           return range.end <= range.begin;
+                       }),
+        intervals.end());
+    if (intervals.empty()) {
+        *error = "no ranges";
+        return false;
+    }
+    std::sort(intervals.begin(), intervals.end(),
+              [](const SidecarRange& a, const SidecarRange& b) {
+                  return a.begin < b.begin ||
+                         (a.begin == b.begin && a.end < b.end);
+              });
+    std::vector<SidecarRange> merged;
+    for (const SidecarRange& interval : intervals) {
+        if (!merged.empty() && interval.begin <= merged.back().end) {
+            if (interval.end > merged.back().end) {
+                merged.back().end = interval.end;
+            }
+        } else {
+            merged.push_back(interval);
+        }
+    }
+    std::vector<SidecarRange> ordered;
+    bool entry_found = false;
+    for (const SidecarRange& interval : merged) {
+        if (interval.begin <= group_ea && group_ea < interval.end) {
+            if (interval.begin < group_ea) {
+                ordered.push_back(SidecarRange{interval.begin, group_ea});
+            }
+            ordered.push_back(SidecarRange{group_ea, interval.end});
+            entry_found = true;
+        } else {
+            ordered.push_back(interval);
+        }
+    }
+    if (!entry_found) {
+        *error = "ranges do not cover the group entry";
+        return false;
+    }
+    std::size_t entry_index = ordered.size();
+    for (std::size_t i = 0; i < ordered.size(); ++i) {
+        if (ordered[i].begin == group_ea) {
+            entry_index = i;
+            break;
+        }
+    }
+    if (entry_index == ordered.size()) {
+        *error = "ranges do not begin at the group entry";
+        return false;
+    }
+    const SidecarRange entry_range = ordered[entry_index];
+    ordered.erase(ordered.begin() + static_cast<std::ptrdiff_t>(entry_index));
+    std::sort(ordered.begin(), ordered.end(),
+              [](const SidecarRange& a, const SidecarRange& b) {
+                  return a.begin < b.begin;
+              });
+    ordered.insert(ordered.begin(), entry_range);
+    guest_ea min_begin = ordered.front().begin;
+    guest_ea max_end = ordered.front().end;
+    for (const SidecarRange& range : ordered) {
+        min_begin = std::min(min_begin, range.begin);
+        max_end = std::max(max_end, range.end);
+    }
+    hull->assign(static_cast<std::size_t>(max_end - min_begin), 0);
+    ranges->clear();
+    for (const SidecarRange& range : ordered) {
+        CodeRange code;
+        code.module = 1;
+        code.role = RangeRole::NormalBody;
+        code.begin = range.begin;
+        code.end = range.end;
+        ranges->push_back(code);
+        for (guest_ea ea = range.begin; ea < range.end; ++ea) {
+            u8 byte = 0;
+            if (!read_pe_byte(image, ea, &byte, error)) return false;
+            (*hull)[static_cast<std::size_t>(ea - min_begin)] = byte;
+        }
+    }
+    *hull_base = min_begin;
+    return true;
+}
+
+struct FunctionInput {
+    guest_ea ea = 0;
+    std::string symbol;
+    u64 static_insns = 0;
+    std::string kind = "proc";
+    std::string parent = "-";
+    std::string owner = "-";
+};
+
+bool parse_ea(const std::string& text, guest_ea* out) {
+    if (text.empty()) return false;
+    const bool hex = text.size() > 2 && text[0] == '0' &&
+                     (text[1] == 'x' || text[1] == 'X');
+    const int base = hex ? 16 : 10;
+    const std::string digits = hex ? text.substr(2) : text;
+    if (digits.empty()) return false;
+    char* end = nullptr;
+    const unsigned long long value = std::strtoull(digits.c_str(), &end, base);
+    if (end == nullptr || *end != '\0' || value == 0 ||
+        value > 0xFFFFFFFFull) {
+        return false;
+    }
+    *out = static_cast<guest_ea>(value);
+    return true;
+}
+
+bool parse_u64(const std::string& text, u64* out) {
+    if (text.empty()) return false;
+    char* end = nullptr;
+    const unsigned long long value = std::strtoull(text.c_str(), &end, 10);
+    if (end == nullptr || *end != '\0') return false;
+    *out = static_cast<u64>(value);
+    return true;
+}
+
+bool parse_functions_tsv(const std::string& text,
+                         std::vector<FunctionInput>* out, std::string* error) {
+    std::string_view view(text);
+    if (view.size() >= 3 &&
+        static_cast<unsigned char>(view[0]) == 0xEF &&
+        static_cast<unsigned char>(view[1]) == 0xBB &&
+        static_cast<unsigned char>(view[2]) == 0xBF) {
+        view.remove_prefix(3);
+    }
+    if (view.empty()) {
+        *error = "input TSV is empty";
+        return false;
+    }
+    std::vector<FunctionInput> rows;
+    std::size_t line_number = 0;
+    std::size_t begin = 0;
+    bool header_seen = false;
+    while (begin <= view.size()) {
+        std::size_t end = view.find('\n', begin);
+        const bool last = end == std::string_view::npos;
+        if (last) end = view.size();
+        ++line_number;
+        std::string_view line = view.substr(begin, end - begin);
+        if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+        if (line.empty()) {
+            if (last && begin == view.size()) break;
+            *error = "empty line at input line " + std::to_string(line_number);
+            return false;
+        }
+        std::vector<std::string_view> fields;
+        std::size_t field_begin = 0;
+        while (true) {
+            const std::size_t tab = line.find('\t', field_begin);
+            if (tab == std::string_view::npos) {
+                fields.push_back(line.substr(field_begin));
+                break;
+            }
+            fields.push_back(line.substr(field_begin, tab - field_begin));
+            field_begin = tab + 1;
+        }
+        if (!header_seen && field_begin != 0 && fields.size() == 6 &&
+            fields[0] == "ea" && fields[2] == "kind") {
+            header_seen = true;
+            if (last) break;
+            begin = end + 1;
+            continue;
+        }
+        if (fields.size() != 3 && fields.size() != 6) {
+            *error = "input line " + std::to_string(line_number) + " has " +
+                     std::to_string(fields.size()) +
+                     " tab-separated fields (expected 3 or 6)";
+            return false;
+        }
+        FunctionInput input;
+        if (!parse_ea(std::string(fields[0]), &input.ea)) {
+            *error = "input line " + std::to_string(line_number) +
+                     " has an invalid/non-zero EA: " +
+                     std::string(fields[0]);
+            return false;
+        }
+        input.symbol = std::string(fields[1]);
+        if (input.symbol.empty()) {
+            *error = "input line " + std::to_string(line_number) +
+                     " has an empty symbol";
+            return false;
+        }
+        const std::string_view static_field =
+            fields.size() == 6 ? fields[3] : fields[2];
+        if (fields.size() == 6) {
+            input.kind = std::string(fields[2]);
+            input.parent = std::string(fields[4]);
+            input.owner = std::string(fields[5]);
+            if (input.kind != "proc" && input.kind != "collapsed" &&
+                input.kind != "label") {
+                *error = "input line " + std::to_string(line_number) +
+                         " has an invalid kind: " + input.kind;
+                return false;
+            }
+        }
+        if (!parse_u64(std::string(static_field), &input.static_insns)) {
+            *error = "input line " + std::to_string(line_number) +
+                     " has an invalid static_insns: " +
+                     std::string(static_field);
+            return false;
+        }
+        rows.push_back(std::move(input));
+        if (last) break;
+        begin = end + 1;
+    }
+    if (rows.empty()) {
+        *error = "input TSV has no data rows";
+        return false;
+    }
+    std::sort(rows.begin(), rows.end(),
+              [](const FunctionInput& a, const FunctionInput& b) {
+                  return a.ea < b.ea;
+              });
+    for (std::size_t i = 1; i < rows.size(); ++i) {
+        if (rows[i - 1].ea == rows[i].ea) {
+            *error = "duplicate input EA " + hex_ea(rows[i].ea);
+            return false;
+        }
+    }
+    *out = std::move(rows);
+    return true;
+}
+
+bool write_temp_file(const std::filesystem::path& path,
+                     const std::string& content, std::string* error) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    if (!out) {
+        *error = "cannot open temporary output: " + path.string();
+        return false;
+    }
+    out.write(content.data(), static_cast<std::streamsize>(content.size()));
+    out.flush();
+    if (!out) {
+        *error = "failed while writing temporary output: " + path.string();
+        return false;
+    }
+    return true;
+}
+
+std::string gap_kind_name(FunctionExtentGapKind kind) {
+    switch (kind) {
+        case FunctionExtentGapKind::IndirectJmp: return "IndirectJmp";
+        case FunctionExtentGapKind::UnsupportedControlFlow:
+            return "UnsupportedControlFlow";
+        case FunctionExtentGapKind::DecodeFailed: return "DecodeFailed";
+        case FunctionExtentGapKind::OverlappingInstruction:
+            return "OverlappingInstruction";
+        case FunctionExtentGapKind::TargetNotExecutable:
+            return "TargetNotExecutable";
+        case FunctionExtentGapKind::FallthroughNotExecutable:
+            return "FallthroughNotExecutable";
+        case FunctionExtentGapKind::TargetBeforeEntry:
+            return "TargetBeforeEntry";
+        case FunctionExtentGapKind::EdgeIntoNonNormalWindow:
+            return "EdgeIntoNonNormalWindow";
+        case FunctionExtentGapKind::ConditionalBranchToOtherFunction:
+            return "ConditionalBranchToOtherFunction";
+        case FunctionExtentGapKind::FallthroughIntoOtherFunction:
+            return "FallthroughIntoOtherFunction";
+    }
+    return "?";
+}
+
+std::string offsets_text(const std::vector<u32>& offsets) {
+    if (offsets.empty()) return "-";
+    std::string text;
+    for (std::size_t i = 0; i < offsets.size(); ++i) {
+        if (i != 0) text += ",";
+        text += std::to_string(offsets[i]);
+    }
+    return text;
+}
+
+std::string cleanup_name(CleanupOwner owner) {
+    if (owner == CleanupOwner::Callee) return "Callee";
+    if (owner == CleanupOwner::Caller) return "Caller";
+    return "Unknown";
+}
+
+struct Prepared {
+    FunctionInput input;
+    bool import_thunk = false;
+    std::string import_reason;
+    guest_ea import_slot = 0;
+    bool extent_attempted = false;
+    bool extent_ok = false;
+    bool extent_complete = false;
+    bool hull_ok = false;
+    bool scan_ok = false;
+    std::string prep_reason;
+    std::string prep_detail;
+    std::string gap_detail;
+    BodyFunctionScan scan;
+    // Ranges/hull used for the ABI scan and the caller-evidence pass (the
+    // skeleton flow: extent for proc, sidecar for collapsed/label).
+    std::vector<CodeRange> scan_ranges;
+    std::vector<u8> scan_hull;
+    guest_ea scan_hull_base = 0;
+    // Ranges/hull handed to the emitter. For proc groups these are the extent
+    // ranges unioned with the sidecar RANGE/INSN expansion, so function
+    // chunks are never dropped from the lowering.
+    std::vector<CodeRange> ranges;
+    std::vector<u8> hull;
+    guest_ea hull_base = 0;
+};
+
+struct Entry {
+    BodyRegCompletion completion;
+    BodyAbiResolution resolution;
+    guest_ea inherit_target = 0;
+    bool pending = false;
+    std::string deny_reason;
+};
+
+struct ManualRow {
+    guest_ea func_ea = 0;
+    std::string symbol;
+    guest_ea spot_ea = 0;
+    u8 spot_len = 0;
+    std::string mnemonic;
+    std::string reason;
+    std::string op_class;
+    std::string form;
+    std::string action;
+    std::string detail;
+};
+
+void print_usage() {
+    std::cerr << "Usage: age_engine_body_emit_gen <PE> <groups.tsv> <outdir> "
+                 "[manual-overrides.tsv|-] [group-ranges.tsv|-] "
+                 "[indirect-overrides.tsv|-] [import-contracts.tsv|-]\n"
+              << "  Writes functions_00..15.cpp, functions.hpp, support.hpp, "
+                 "manifest.tsv, manual.tsv, incompatible.tsv and "
+                 "indirect_calls.tsv into outdir.\n"
+              << "  Indirect overrides TSV: strictly 9 tab-separated columns "
+                 "(call_ea ecx edx eax ebx esi edi stack_args note); a "
+                 "trailing empty note is allowed.\n"
+              << "  Import contracts TSV: strict 10 tab-separated columns "
+                 "(slot_ea dll import_key listing_name proto_conv proto_nargs "
+                 "varargs stack_slots status prototype); '-' or omitted "
+                 "keeps the S2c call-site-inference behavior.\n";
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    if (argc < 4 || argc > 8) {
+        print_usage();
+        return 2;
+    }
+    const std::string exe_path = argv[1];
+    const std::string tsv_path = argv[2];
+    const std::string out_dir_text = argv[3];
+    std::string override_path = argc >= 5 ? argv[4] : std::string();
+    if (override_path == "-") override_path.clear();
+    std::string sidecar_path = argc >= 6 ? argv[5] : std::string();
+    if (sidecar_path == "-") sidecar_path.clear();
+    std::string indirect_override_path = argc >= 7 ? argv[6] : std::string();
+    if (indirect_override_path == "-") indirect_override_path.clear();
+    std::string import_contract_path = argc >= 8 ? argv[7] : std::string();
+    if (import_contract_path == "-") import_contract_path.clear();
+    if (out_dir_text.empty()) {
+        std::cerr << "output directory is required\n";
+        return 2;
+    }
+
+    std::string error;
+    std::string tsv_text;
+    if (!read_text_file(tsv_path, &tsv_text, &error)) {
+        std::cerr << "[body-emit-gen] " << error << "\n";
+        return 2;
+    }
+    std::vector<FunctionInput> inputs;
+    if (!parse_functions_tsv(tsv_text, &inputs, &error)) {
+        std::cerr << "[body-emit-gen] " << error << "\n";
+        return 2;
+    }
+
+    ManualAbiOverride overrides;
+    bool have_overrides = false;
+    if (!override_path.empty()) {
+        if (!load_manual_overrides_file(override_path, &overrides, &error)) {
+            std::cerr << "[body-emit-gen] " << error << "\n";
+            return 2;
+        }
+        have_overrides = true;
+    }
+
+    GroupSidecar sidecar;
+    bool have_sidecar = false;
+    if (!sidecar_path.empty()) {
+        if (!load_group_sidecar(sidecar_path, &sidecar, &error)) {
+            std::cerr << "[body-emit-gen] " << error << "\n";
+            return 2;
+        }
+        have_sidecar = true;
+    }
+
+    std::vector<IndirectOverride> indirect_overrides;
+    if (!indirect_override_path.empty()) {
+        if (!body_emit_driver::load_indirect_overrides_file(
+                indirect_override_path, &indirect_overrides, &error)) {
+            std::cerr << "[body-emit-gen] " << error << "\n";
+            return 2;
+        }
+    }
+
+    PeImage image;
+    std::string load_error;
+    if (!load_pe_file(exe_path, image, &load_error)) {
+        std::cerr << "[body-emit-gen] PE load failed: " << load_error << "\n";
+        return 1;
+    }
+
+    // S2c-r2: optional frozen import-contract TSV -> EmitTargetIndex. Omitted
+    // or '-' keeps target_index == nullptr (S2c-compatible behavior).
+    std::vector<EmitImportContract> import_contracts;
+    std::vector<EmitAbsSlot> abs_slots;
+    std::vector<EmitCodeRange> code_ranges;
+    EmitTargetIndex target_index;
+    bool target_enabled = false;
+    if (!import_contract_path.empty()) {
+        std::vector<body_emit_driver::ExpectedImport> expected;
+        expected.reserve(image.imports.size());
+        for (const ImportSlot& slot : image.imports) {
+            body_emit_driver::ExpectedImport item;
+            item.slot_ea = slot.slot_ea;
+            item.dll = slot.dll_name;
+            item.by_ordinal = slot.key.by_ordinal;
+            item.ordinal = slot.key.ordinal;
+            item.name = slot.key.name;
+            expected.push_back(std::move(item));
+        }
+        std::size_t missing_contracts = 0;
+        if (!body_emit_driver::load_import_contracts_file(
+                import_contract_path, expected, image.sha256,
+                &import_contracts, &missing_contracts, &error)) {
+            std::cerr << "[body-emit-gen] " << error << "\n";
+            return 2;
+        }
+        std::set<guest_ea> iat_slots;
+        for (const ImportSlot& slot : image.imports) {
+            iat_slots.insert(slot.slot_ea);
+        }
+        for (const PeSection& section : image.sections) {
+            const u64 span = std::min<u64>(section.vsize, section.raw_size);
+            if (span == 0) continue;
+            if (static_cast<u64>(section.raw_offset) + span >
+                static_cast<u64>(image.bytes.size())) {
+                std::cerr << "[body-emit-gen] section " << section.name
+                          << " raw span exceeds the PE file\n";
+                return 2;
+            }
+            const u64 base =
+                static_cast<u64>(image.image_base) + section.va;
+            if (base > 0xFFFFFFFFull || base + span > 0x100000000ull) {
+                std::cerr << "[body-emit-gen] section " << section.name
+                          << " EA span exceeds 32 bits\n";
+                return 2;
+            }
+            if (section.executable()) {
+                EmitCodeRange range;
+                range.begin = static_cast<guest_ea>(base);
+                range.end = static_cast<guest_ea>(base + span);
+                code_ranges.push_back(range);
+                continue;
+            }
+            u64 first = 0;
+            while (first < span && ((base + first) % 4u) != 0) ++first;
+            for (u64 offset = first; offset + 4 <= span; offset += 4) {
+                const guest_ea ea =
+                    static_cast<guest_ea>(base + offset);
+                if (iat_slots.count(ea) != 0) continue;
+                const u64 file_offset =
+                    static_cast<u64>(section.raw_offset) + offset;
+                const u8* bytes = image.bytes.data() + file_offset;
+                const u32 value =
+                    static_cast<u32>(bytes[0]) |
+                    (static_cast<u32>(bytes[1]) << 8) |
+                    (static_cast<u32>(bytes[2]) << 16) |
+                    (static_cast<u32>(bytes[3]) << 24);
+                abs_slots.push_back(EmitAbsSlot{ea, value});
+            }
+        }
+        std::sort(abs_slots.begin(), abs_slots.end(),
+                  [](const EmitAbsSlot& a, const EmitAbsSlot& b) {
+                      return a.ea < b.ea;
+                  });
+        abs_slots.erase(
+            std::unique(abs_slots.begin(), abs_slots.end(),
+                        [](const EmitAbsSlot& a, const EmitAbsSlot& b) {
+                            return a.ea == b.ea;
+                        }),
+            abs_slots.end());
+        std::sort(code_ranges.begin(), code_ranges.end(),
+                  [](const EmitCodeRange& a, const EmitCodeRange& b) {
+                      return a.begin < b.begin ||
+                             (a.begin == b.begin && a.end < b.end);
+                  });
+        target_index.imports = std::span<const EmitImportContract>(
+            import_contracts.data(), import_contracts.size());
+        target_index.abs_slots =
+            std::span<const EmitAbsSlot>(abs_slots.data(), abs_slots.size());
+        target_index.code_ranges = std::span<const EmitCodeRange>(
+            code_ranges.data(), code_ranges.size());
+        target_enabled = true;
+    }
+
+    std::vector<guest_ea> all_entries;
+    std::vector<guest_ea> proc_entries;
+    std::set<guest_ea> entry_set;
+    std::map<guest_ea, std::string> kind_by_ea;
+    for (const FunctionInput& input : inputs) {
+        all_entries.push_back(input.ea);
+        if (input.kind == "proc") proc_entries.push_back(input.ea);
+        entry_set.insert(input.ea);
+        kind_by_ea[input.ea] = input.kind;
+    }
+    const auto has_sidecar_entry = [&](guest_ea ea) {
+        return have_sidecar &&
+               (sidecar.ranges.count(ea) != 0 ||
+                sidecar.insns.count(ea) != 0);
+    };
+
+    // ---- pass 1: ranges, hull, body ABI scan ----
+    std::vector<Prepared> prepared;
+    prepared.reserve(inputs.size());
+    for (const FunctionInput& input : inputs) {
+        Prepared p;
+        p.input = input;
+        if (input.kind == "proc") {
+            const ThunkClassification thunk =
+                classify_import_thunk(image, input.ea);
+            if (thunk.kind != ThunkKind::None) {
+                p.import_thunk = true;
+                const ImportThunkFact& fact = thunk.import;
+                p.import_reason = "import thunk " + fact.dll_name + "!" +
+                                  (fact.key.by_ordinal
+                                       ? ("#" + std::to_string(fact.key.ordinal))
+                                       : fact.key.name);
+                p.import_slot = fact.iat_slot_ea;
+                prepared.push_back(std::move(p));
+                continue;
+            }
+        }
+        const bool sidecar_group = input.kind != "proc" &&
+                                   has_sidecar_entry(input.ea);
+        std::vector<SidecarRange> scan_intervals;
+        std::vector<SidecarRange> emit_intervals;
+        p.extent_attempted = true;
+        if (sidecar_group) {
+            if (!collect_sidecar_intervals(image, input.ea, sidecar,
+                                           &scan_intervals, &error)) {
+                p.prep_reason = "group_ranges_fail";
+                p.prep_detail = error.empty()
+                                    ? "cannot expand sidecar ranges"
+                                    : error;
+                prepared.push_back(std::move(p));
+                continue;
+            }
+            emit_intervals = scan_intervals;
+            p.extent_ok = true;
+            p.extent_complete = true;
+        } else {
+            const std::vector<guest_ea>& other_source =
+                input.kind == "proc" ? proc_entries : all_entries;
+            std::vector<guest_ea> others;
+            others.reserve(other_source.size() - 1);
+            for (const guest_ea other : other_source) {
+                if (other != input.ea) others.push_back(other);
+            }
+            FunctionExtentInputs extent_inputs;
+            extent_inputs.other_function_entries =
+                std::span<const guest_ea>(others.data(), others.size());
+            std::vector<FunctionExtentWindow> no_windows;
+            extent_inputs.non_normal_windows =
+                std::span<const FunctionExtentWindow>(no_windows.data(),
+                                                      no_windows.size());
+            FunctionExtent extent;
+            std::string extent_error;
+            if (!recover_function_extent(image, kModuleId, input.ea,
+                                         extent_inputs, &extent,
+                                         &extent_error)) {
+                p.prep_reason = "extent_fail";
+                p.prep_detail =
+                    extent_error.empty() ? "recover_function_extent failed"
+                                         : extent_error;
+                prepared.push_back(std::move(p));
+                continue;
+            }
+            p.extent_ok = true;
+            p.extent_complete = extent.complete;
+            {
+                std::map<std::string, std::size_t> gap_counts;
+                for (const FunctionExtentGap& gap : extent.gaps) {
+                    ++gap_counts[gap_kind_name(gap.kind)];
+                }
+                for (const auto& [name, count] : gap_counts) {
+                    if (!p.gap_detail.empty()) p.gap_detail += ",";
+                    p.gap_detail += name + "=" + std::to_string(count);
+                }
+            }
+            for (const CodeRange& range : extent.normal_ranges) {
+                scan_intervals.push_back(SidecarRange{range.begin, range.end});
+            }
+            emit_intervals = scan_intervals;
+            if (input.kind == "proc" && has_sidecar_entry(input.ea)) {
+                if (!collect_sidecar_intervals(image, input.ea, sidecar,
+                                               &emit_intervals, &error)) {
+                    p.prep_reason = "sidecar_fail";
+                    p.prep_detail = error.empty()
+                                        ? "cannot expand sidecar ranges"
+                                        : error;
+                    prepared.push_back(std::move(p));
+                    continue;
+                }
+            }
+        }
+        if (!build_ranges(image, input.ea, scan_intervals, &p.scan_ranges,
+                          &p.scan_hull, &p.scan_hull_base, &error)) {
+            p.prep_reason = sidecar_group ? "group_ranges_fail" : "hull_fail";
+            p.prep_detail = error.empty() ? "cannot build ranges" : error;
+            prepared.push_back(std::move(p));
+            continue;
+        }
+        if (!build_ranges(image, input.ea, emit_intervals, &p.ranges,
+                          &p.hull, &p.hull_base, &error)) {
+            p.prep_reason = sidecar_group ? "group_ranges_fail" : "hull_fail";
+            p.prep_detail = error.empty() ? "cannot build ranges" : error;
+            prepared.push_back(std::move(p));
+            continue;
+        }
+        p.hull_ok = true;
+        BodyInput body_input;
+        body_input.entry_ea = input.ea;
+        body_input.hull_base_ea = p.scan_hull_base;
+        body_input.hull =
+            std::span<const u8>(p.scan_hull.data(), p.scan_hull.size());
+        body_input.ranges = std::span<const CodeRange>(p.scan_ranges.data(),
+                                                       p.scan_ranges.size());
+        std::string scan_error;
+        if (!scan_body_function(body_input, &p.scan, &scan_error)) {
+            p.prep_reason = "scan_fail";
+            p.prep_detail =
+                scan_error.empty() ? "scan_body_function failed" : scan_error;
+            prepared.push_back(std::move(p));
+            continue;
+        }
+        p.scan_ok = true;
+        prepared.push_back(std::move(p));
+    }
+
+    // Direct caller evidence (same filter as the skeleton driver).
+    std::map<guest_ea, std::vector<BodyCallSiteFact>> incoming;
+    for (const Prepared& p : prepared) {
+        if (!p.scan_ok) continue;
+        for (const BodyCallSiteFact& call : p.scan.direct_calls) {
+            if (entry_set.count(call.target_ea) == 0) continue;
+            if (kind_by_ea[call.target_ea] == "proc" &&
+                p.input.kind != "proc") {
+                continue;
+            }
+            incoming[call.target_ea].push_back(call);
+        }
+    }
+
+    std::map<guest_ea, std::size_t> index_by_ea;
+    for (std::size_t i = 0; i < prepared.size(); ++i) {
+        index_by_ea[prepared[i].input.ea] = i;
+    }
+
+    // ---- ABI resolution (manual override + caller completion + tail) ----
+    std::vector<Entry> entries(prepared.size());
+    for (std::size_t i = 0; i < prepared.size(); ++i) {
+        const Prepared& p = prepared[i];
+        const auto found = incoming.find(p.input.ea);
+        static const std::vector<BodyCallSiteFact> kNoCalls;
+        const std::vector<BodyCallSiteFact>& calls =
+            found == incoming.end() ? kNoCalls : found->second;
+        const BodyAbiFacts empty_facts;
+        const BodyAbiFacts& body = p.scan_ok ? p.scan.abi : empty_facts;
+        Entry& entry = entries[i];
+        entry.completion = complete_unused_registers(
+            body,
+            std::span<const BodyCallSiteFact>(calls.data(), calls.size()));
+        std::string manual_group;
+        const ManualAbiSignature* manual =
+            have_overrides
+                ? find_manual_signature(overrides, p.input.ea, &manual_group)
+                : nullptr;
+        if (manual == nullptr && have_overrides) {
+            const auto denied = overrides.denied.find(p.input.ea);
+            if (denied != overrides.denied.end()) {
+                entry.deny_reason = denied->second;
+            }
+        }
+        if (manual != nullptr) {
+            entry.resolution = resolve_body_abi(
+                body, entry.completion, manual, p.extent_ok,
+                p.extent_complete);
+            continue;
+        }
+        if (entry.deny_reason.empty() && p.scan_ok) {
+            const std::vector<guest_ea>& tail_entries =
+                p.input.kind == "proc" ? proc_entries : all_entries;
+            const BodyTailTarget tail =
+                choose_tail_target(p.scan.abi, tail_entries, p.input.ea);
+            if (tail.inherit) {
+                entry.inherit_target = tail.target_ea;
+                entry.pending = true;
+                continue;
+            }
+        }
+        entry.resolution = resolve_body_abi(
+            body, entry.completion, nullptr, p.extent_ok, p.extent_complete);
+    }
+
+    bool tail_changed = true;
+    std::size_t tail_iterations = 0;
+    while (tail_changed && tail_iterations++ < prepared.size() + 2) {
+        tail_changed = false;
+        for (Entry& entry : entries) {
+            if (!entry.pending) continue;
+            const auto target = index_by_ea.find(entry.inherit_target);
+            if (target == index_by_ea.end()) continue;
+            const Entry& target_entry = entries[target->second];
+            if (target_entry.pending || !target_entry.resolution.generated) {
+                continue;
+            }
+            entry.resolution = inherit_tail_abi(target_entry.resolution,
+                                                entry.inherit_target);
+            entry.pending = false;
+            tail_changed = true;
+        }
+    }
+    for (Entry& entry : entries) {
+        if (entry.pending) {
+            entry.resolution = BodyAbiResolution{};
+            entry.resolution.unsupported_reason = "tail_target_unresolved";
+        }
+    }
+
+    // ---- emit index (sorted by EA) ----
+    std::vector<EmitAbiEntry> abi_entries;
+    abi_entries.reserve(prepared.size());
+    for (std::size_t i = 0; i < prepared.size(); ++i) {
+        EmitAbiEntry entry;
+        entry.ea = prepared[i].input.ea;
+        entry.abi = &entries[i].resolution;
+        entry.label_only = prepared[i].input.kind == "label";
+        abi_entries.push_back(entry);
+    }
+    std::vector<EmitImportThunk> import_entries;
+    for (const Prepared& p : prepared) {
+        if (!p.import_thunk) continue;
+        import_entries.push_back(
+            EmitImportThunk{p.input.ea, p.import_slot});
+    }
+    EmitIndex emit_index;
+    emit_index.abis =
+        std::span<const EmitAbiEntry>(abi_entries.data(), abi_entries.size());
+    emit_index.imports = std::span<const EmitImportThunk>(
+        import_entries.data(), import_entries.size());
+
+    // ---- prototypes (same signature source as definitions) ----
+    std::string prototypes;
+    for (std::size_t i = 0; i < prepared.size(); ++i) {
+        const BodyAbiResolution& resolution = entries[i].resolution;
+        const abi::BodyAbiResolution* signature_abi =
+            resolution.generated ? &resolution : nullptr;
+        prototypes += render_prototype(prepared[i].input.ea, signature_abi);
+        prototypes += "\n";
+    }
+
+    // ---- pass 2: emit ----
+    std::vector<EmitResult> results;
+    std::vector<ImportUse> all_imports;
+    const auto run_emit = [&](const std::vector<guest_ea>& conflict_slots) {
+        results.clear();
+        all_imports.clear();
+        results.reserve(prepared.size());
+        for (std::size_t i = 0; i < prepared.size(); ++i) {
+            const Prepared& p = prepared[i];
+            const Entry& entry = entries[i];
+            const bool deny =
+                !entry.deny_reason.empty() && entry.resolution.generated &&
+                !entry.resolution.manual;
+            EmitInput input;
+            input.entry_ea = p.input.ea;
+            input.hull_base_ea = p.hull_base;
+            input.hull = std::span<const u8>(p.hull.data(), p.hull.size());
+            input.ranges =
+                std::span<const CodeRange>(p.ranges.data(), p.ranges.size());
+            input.facts = p.scan_ok ? &p.scan.abi : nullptr;
+            input.abi = &entry.resolution;
+            input.index = &emit_index;
+            input.symbol = p.input.symbol;
+            input.kind = p.input.kind;
+            input.parent = p.input.parent;
+            input.owner = p.input.owner;
+            input.import_thunk = p.import_thunk;
+            input.extent_complete = p.extent_complete;
+            input.abi_denied = deny;
+            input.deny_reason = entry.deny_reason;
+            input.indirect_overrides = std::span<const IndirectOverride>(
+                indirect_overrides.data(), indirect_overrides.size());
+            input.indirect_conflict_slots =
+                std::span<const guest_ea>(conflict_slots.data(),
+                                          conflict_slots.size());
+            input.target_index = target_enabled ? &target_index : nullptr;
+            EmitResult result = emit_function(input);
+            for (const ImportUse& use : result.imports) {
+                all_imports.push_back(use);
+            }
+            results.push_back(std::move(result));
+        }
+    };
+    const auto check_override_errors = [&]() {
+        bool ok = true;
+        for (const EmitResult& result : results) {
+            for (const std::string& message : result.override_errors) {
+                std::cerr << "[body-emit-gen] indirect " << message << "\n";
+                ok = false;
+            }
+        }
+        return ok;
+    };
+
+    run_emit({});
+    if (!check_override_errors()) return 2;
+
+    // S2c: every override call_ea must name an emitted indirect call site.
+    {
+        std::set<guest_ea> indirect_sites;
+        for (const EmitResult& result : results) {
+            for (const IndirectCallRecord& rec : result.indirect) {
+                indirect_sites.insert(rec.call_ea);
+            }
+        }
+        bool ok = true;
+        for (const IndirectOverride& ov : indirect_overrides) {
+            if (indirect_sites.count(ov.call_ea) != 0) continue;
+            std::cerr << "[body-emit-gen] indirect override call_ea "
+                      << hex_ea(ov.call_ea)
+                      << " is not an emitted indirect call site\n";
+            ok = false;
+        }
+        if (!ok) return 2;
+    }
+
+    // S2c: group call(m_abs32) sites by absolute target slot. The signature
+    // set includes manual candidates and override definitions (conservative
+    // §26.1). A slot with more than one signature forces all non-overridden
+    // sites at that slot to manual (the emitter receives the slot list and
+    // marks them).
+    std::vector<IndirectCallRecord> all_indirect_records;
+    for (const EmitResult& result : results) {
+        all_indirect_records.insert(all_indirect_records.end(),
+                                    result.indirect.begin(),
+                                    result.indirect.end());
+    }
+    const std::vector<guest_ea> conflict_slots =
+        body_emit_driver::group_indirect_conflict_slots(
+            all_indirect_records);
+    if (!conflict_slots.empty()) {
+        run_emit(conflict_slots);
+        if (!check_override_errors()) return 2;
+    }
+
+    // P0.3: every manual.tsv spot (local and whole-function) must have a
+    // matching // MANUAL @<spot_ea> marker in its function text.
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        const EmitResult& result = results[i];
+        for (const ManualSpot& spot : result.spots) {
+            if (result.definition.find("// MANUAL @" + hex_ea(spot.ea)) ==
+                std::string::npos) {
+                std::cerr << "[body-emit-gen] manual marker missing at "
+                          << hex_ea(spot.ea) << " in function "
+                          << hex_ea(prepared[i].input.ea) << "\n";
+                return 1;
+            }
+        }
+        if (result.whole_reason.has_value() &&
+            result.definition.find("// MANUAL @" +
+                                   hex_ea(prepared[i].input.ea)) ==
+                std::string::npos) {
+            std::cerr << "[body-emit-gen] whole-function manual marker missing "
+                      << "at " << hex_ea(prepared[i].input.ea) << "\n";
+            return 1;
+        }
+    }
+
+    std::map<guest_ea, std::string> symbol_by_ea;
+    for (const Prepared& p : prepared) {
+        symbol_by_ea[p.input.ea] = p.input.symbol;
+    }
+    struct IncompatibleRow {
+        guest_ea func_ea = 0;
+        std::string symbol;
+        guest_ea site_ea = 0;
+        std::string kind;
+        guest_ea target_ea = 0;
+        std::string target_symbol;
+        std::string form;
+        std::string reason;
+        std::string detail;
+    };
+    std::vector<IncompatibleRow> incompatible_rows;
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        for (const IncompatibleCall& rec : results[i].incompatible) {
+            bool has_call_spot = false;
+            for (const ManualSpot& spot : results[i].spots) {
+                if (spot.ea == rec.site_ea && spot.action == "call_skipped") {
+                    has_call_spot = true;
+                    break;
+                }
+            }
+            if (!has_call_spot) {
+                std::cerr << "[body-emit-gen] incompatible call site has no "
+                          << "call_skipped manual spot at "
+                          << hex_ea(rec.site_ea) << " in function "
+                          << hex_ea(prepared[i].input.ea) << "\n";
+                return 1;
+            }
+            IncompatibleRow row;
+            row.func_ea = prepared[i].input.ea;
+            row.symbol = prepared[i].input.symbol;
+            row.site_ea = rec.site_ea;
+            row.kind = rec.tail ? "tail_jmp"
+                                : (rec.indirect ? "indirect_call" : "call");
+            row.target_ea = rec.target_ea;
+            const auto target = symbol_by_ea.find(rec.target_ea);
+            row.target_symbol =
+                target == symbol_by_ea.end() ? "-" : target->second;
+            row.form = rec.form;
+            row.reason = reason_name(rec.reason);
+            row.detail = rec.detail;
+            incompatible_rows.push_back(std::move(row));
+        }
+    }
+    std::sort(incompatible_rows.begin(), incompatible_rows.end(),
+              [](const IncompatibleRow& a, const IncompatibleRow& b) {
+                  if (a.func_ea != b.func_ea) return a.func_ea < b.func_ea;
+                  if (a.site_ea != b.site_ea) return a.site_ea < b.site_ea;
+                  if (a.kind != b.kind) return a.kind < b.kind;
+                  if (a.target_ea != b.target_ea) {
+                      return a.target_ea < b.target_ea;
+                  }
+                  if (a.form != b.form) return a.form < b.form;
+                  if (a.reason != b.reason) return a.reason < b.reason;
+                  return a.detail < b.detail;
+              });
+    std::string incompatible =
+        "func_ea\tsymbol\tsite_ea\tkind\ttarget_ea\ttarget_symbol\tform\t"
+        "reason\tdetail\n";
+    for (const IncompatibleRow& row : incompatible_rows) {
+        incompatible += hex_ea(row.func_ea);
+        incompatible += '\t'; incompatible += escape_field(row.symbol);
+        incompatible += '\t'; incompatible += hex_ea(row.site_ea);
+        incompatible += '\t'; incompatible += escape_field(row.kind);
+        incompatible += '\t'; incompatible += hex_ea(row.target_ea);
+        incompatible += '\t'; incompatible += escape_field(row.target_symbol);
+        incompatible += '\t'; incompatible += escape_field(row.form);
+        incompatible += '\t'; incompatible += row.reason;
+        incompatible += '\t'; incompatible += escape_field(row.detail);
+        incompatible += '\n';
+    }
+
+    struct IndirectRow {
+        guest_ea func_ea = 0;
+        std::string symbol;
+        guest_ea call_ea = 0;
+        std::string form;
+        std::string target_kind;
+        bool ecx = false;
+        bool edx = false;
+        bool eax = false;
+        bool ebx = false;
+        bool esi = false;
+        bool edi = false;
+        u8 stack_args = 0;
+        std::string status;
+        std::string reason;
+        std::string note;
+    };
+    std::vector<IndirectRow> indirect_rows;
+    for (std::size_t i = 0; i < results.size(); ++i) {
+        const Prepared& p = prepared[i];
+        for (const IndirectCallRecord& rec : results[i].indirect) {
+            IndirectRow row;
+            row.func_ea = p.input.ea;
+            row.symbol = p.input.symbol;
+            row.call_ea = rec.call_ea;
+            row.form = rec.form;
+            row.target_kind = rec.target_kind;
+            row.ecx = rec.ecx;
+            row.edx = rec.edx;
+            row.eax = rec.eax;
+            row.ebx = rec.ebx;
+            row.esi = rec.esi;
+            row.edi = rec.edi;
+            row.stack_args = rec.stack_args;
+            row.status = indirect_status_name(rec.status);
+            row.reason = (rec.status == IndirectStatus::AutoInferred ||
+                          rec.status == IndirectStatus::AutoOverride)
+                             ? std::string("-")
+                             : std::string(reason_name(rec.reason));
+            row.note = rec.note;
+            indirect_rows.push_back(std::move(row));
+        }
+    }
+    std::sort(indirect_rows.begin(), indirect_rows.end(),
+              [](const IndirectRow& a, const IndirectRow& b) {
+                  if (a.func_ea != b.func_ea) return a.func_ea < b.func_ea;
+                  return a.call_ea < b.call_ea;
+              });
+    std::string indirect_calls =
+        "func_ea\tsymbol\tcall_ea\tform\ttarget_kind\tecx\tedx\teax\tebx\t"
+        "esi\tedi\tstack_args\tstatus\treason\tnote\n";
+    for (const IndirectRow& row : indirect_rows) {
+        indirect_calls += hex_ea(row.func_ea);
+        indirect_calls += '\t'; indirect_calls += escape_field(row.symbol);
+        indirect_calls += '\t'; indirect_calls += hex_ea(row.call_ea);
+        indirect_calls += '\t'; indirect_calls += escape_field(row.form);
+        indirect_calls += '\t'; indirect_calls += escape_field(row.target_kind);
+        indirect_calls += '\t'; indirect_calls += row.ecx ? "1" : "0";
+        indirect_calls += '\t'; indirect_calls += row.edx ? "1" : "0";
+        indirect_calls += '\t'; indirect_calls += row.eax ? "1" : "0";
+        indirect_calls += '\t'; indirect_calls += row.ebx ? "1" : "0";
+        indirect_calls += '\t'; indirect_calls += row.esi ? "1" : "0";
+        indirect_calls += '\t'; indirect_calls += row.edi ? "1" : "0";
+        indirect_calls += '\t';
+        indirect_calls += std::to_string(row.stack_args);
+        indirect_calls += '\t'; indirect_calls += row.status;
+        indirect_calls += '\t'; indirect_calls += row.reason;
+        indirect_calls += '\t'; indirect_calls += escape_field(row.note);
+        indirect_calls += '\n';
+    }
+
+    const std::string support = render_support_header(
+        std::span<const ImportUse>(all_imports.data(), all_imports.size()));
+
+    // ---- 16-way contiguous EA split, balanced by cumulative decoded_insns ----
+    std::vector<int> part_of(prepared.size(), 0);
+    {
+        std::size_t total_decoded = 0;
+        for (const EmitResult& result : results) {
+            total_decoded += result.decoded_insns;
+        }
+        std::size_t cumulative = 0;
+        int part = 0;
+        for (std::size_t i = 0; i < prepared.size(); ++i) {
+            if (part < 15 &&
+                cumulative >=
+                    (total_decoded * static_cast<std::size_t>(part + 1)) / 16u &&
+                (prepared.size() - i) > static_cast<std::size_t>(15 - part)) {
+                ++part;
+            }
+            part_of[i] = part;
+            cumulative += results[i].decoded_insns;
+        }
+    }
+
+    // ---- manifest ----
+    std::string manifest =
+        "ea\tsymbol\tkind\tparent\towner\tstatus\tprimary_reason\t"
+        "manual_spots\treasons\tdecoded_insns\tlowered_insns\t"
+        "extent_complete\tabi_source\tecx\tedx\tstack_offsets\tcleanup\t"
+        "ret_imm\treturn_unconfirmed\tstatic_insns\tnotes\tdetail\tpart\n";
+    std::vector<ManualRow> manual_rows;
+    std::size_t total_spots = 0;
+    std::size_t status_auto = 0;
+    std::size_t status_local = 0;
+    std::size_t status_whole = 0;
+    std::map<std::string, std::size_t> primary_reason_counts;
+    for (std::size_t i = 0; i < prepared.size(); ++i) {
+        const Prepared& p = prepared[i];
+        const BodyAbiResolution& resolution = entries[i].resolution;
+        const EmitResult& result = results[i];
+        std::map<std::string, std::size_t> reason_counts;
+        for (const ManualSpot& spot : result.spots) {
+            ++reason_counts[reason_name(spot.reason)];
+        }
+        std::string reasons;
+        for (const auto& [name, count] : reason_counts) {
+            if (!reasons.empty()) reasons += ";";
+            reasons += name + "=" + std::to_string(count);
+        }
+        if (reasons.empty()) reasons = "-";
+        std::string primary = "-";
+        if (result.whole_reason) {
+            primary = reason_name(*result.whole_reason);
+        } else if (!reason_counts.empty()) {
+            std::size_t best = 0;
+            for (const auto& [name, count] : reason_counts) {
+                if (count > best ||
+                    (count == best && (primary == "-" || name < primary))) {
+                    best = count;
+                    primary = name;
+                }
+            }
+        }
+        std::string notes;
+        for (const std::string& note : result.notes) {
+            if (!notes.empty()) notes += ";";
+            notes += note;
+        }
+        if (notes.empty()) notes = "-";
+        const bool generated = resolution.generated;
+        std::string row;
+        row += hex_ea(p.input.ea);
+        row += '\t'; row += escape_field(p.input.symbol);
+        row += '\t'; row += escape_field(p.input.kind);
+        row += '\t'; row += escape_field(p.input.parent);
+        row += '\t'; row += escape_field(p.input.owner);
+        row += '\t'; row += emit_status_name(result.status);
+        row += '\t'; row += primary;
+        row += '\t'; row += std::to_string(result.spots.size());
+        row += '\t'; row += reasons;
+        row += '\t'; row += std::to_string(result.decoded_insns);
+        row += '\t'; row += std::to_string(result.lowered_insns);
+        row += '\t'; row += p.extent_complete ? "true" : "false";
+        row += '\t';
+        row += generated ? (resolution.manual ? "manual" : "auto") : "none";
+        row += '\t';
+        row += generated ? (resolution.ecx ? "yes" : "no") : "NA";
+        row += '\t';
+        row += generated ? (resolution.edx ? "yes" : "no") : "NA";
+        row += '\t';
+        row += generated ? offsets_text(resolution.stack_offsets) : "NA";
+        row += '\t';
+        row += generated ? cleanup_name(resolution.cleanup) : "NA";
+        row += '\t';
+        row += generated ? std::to_string(resolution.ret_imm_bytes) : "NA";
+        row += '\t';
+        row += generated
+                   ? (resolution.return_unconfirmed ? "true" : "false")
+                   : "NA";
+        row += '\t'; row += std::to_string(p.input.static_insns);
+        row += '\t'; row += notes;
+        row += '\t';
+        row += result.whole_reason ? escape_field(result.detail) : "-";
+        row += '\t';
+        {
+            char part_name[32];
+            std::snprintf(part_name, sizeof(part_name), "functions_%02d.cpp",
+                          part_of[i]);
+            row += part_name;
+        }
+        row += '\n';
+        manifest += row;
+
+        if (result.status == EmitStatus::EmittedAuto) ++status_auto;
+        if (result.status == EmitStatus::EmittedLocalManual) ++status_local;
+        if (result.status == EmitStatus::ManualFunction) {
+            ++status_whole;
+            ++primary_reason_counts[primary];
+        }
+        total_spots += result.spots.size();
+        if (result.whole_reason) {
+            ManualRow manual;
+            manual.func_ea = p.input.ea;
+            manual.symbol = p.input.symbol;
+            manual.spot_ea = p.input.ea;
+            manual.spot_len = 0;
+            manual.mnemonic = "-";
+            manual.reason = reason_name(*result.whole_reason);
+            manual.op_class = "whole";
+            manual.form = "whole_function";
+            manual.action = "whole_function";
+            manual.detail = result.detail;
+            manual_rows.push_back(std::move(manual));
+        }
+        for (const ManualSpot& spot : result.spots) {
+            ManualRow manual;
+            manual.func_ea = p.input.ea;
+            manual.symbol = p.input.symbol;
+            manual.spot_ea = spot.ea;
+            manual.spot_len = spot.length;
+            manual.mnemonic = spot.mnemonic;
+            manual.reason = reason_name(spot.reason);
+            manual.op_class = spot.op_class;
+            manual.form = spot.form;
+            manual.action = spot.action;
+            manual.detail = spot.detail;
+            manual_rows.push_back(std::move(manual));
+        }
+    }
+    std::sort(manual_rows.begin(), manual_rows.end(),
+              [](const ManualRow& a, const ManualRow& b) {
+                  return std::tie(a.func_ea, a.spot_ea, a.reason, a.mnemonic,
+                                  a.op_class, a.form, a.action, a.detail) <
+                         std::tie(b.func_ea, b.spot_ea, b.reason, b.mnemonic,
+                                  b.op_class, b.form, b.action, b.detail);
+              });
+    std::string manual =
+        "func_ea\tsymbol\tspot_ea\tspot_len\tmnemonic\treason\tclass\tform\t"
+        "action\tdetail\n";
+    for (const ManualRow& row : manual_rows) {
+        manual += hex_ea(row.func_ea);
+        manual += '\t'; manual += escape_field(row.symbol);
+        manual += '\t'; manual += hex_ea(row.spot_ea);
+        manual += '\t'; manual += std::to_string(row.spot_len);
+        manual += '\t'; manual += escape_field(row.mnemonic);
+        manual += '\t'; manual += row.reason;
+        manual += '\t'; manual += escape_field(row.op_class);
+        manual += '\t'; manual += escape_field(row.form);
+        manual += '\t'; manual += escape_field(row.action);
+        manual += '\t'; manual += escape_field(row.detail);
+        manual += '\n';
+    }
+
+    // ---- self-checks ----
+    if (results.size() != inputs.size()) {
+        std::cerr << "[body-emit-gen] result count mismatch\n";
+        return 1;
+    }
+    if (status_auto + status_local + status_whole != inputs.size()) {
+        std::cerr << "[body-emit-gen] status total mismatch\n";
+        return 1;
+    }
+    std::vector<std::string> expected_prototypes;
+    std::vector<std::string> expected_signatures;
+    expected_prototypes.reserve(prepared.size());
+    expected_signatures.reserve(prepared.size());
+    for (std::size_t i = 0; i < prepared.size(); ++i) {
+        const BodyAbiResolution& resolution = entries[i].resolution;
+        const abi::BodyAbiResolution* signature_abi =
+            resolution.generated ? &resolution : nullptr;
+        expected_prototypes.push_back(
+            render_prototype(prepared[i].input.ea, signature_abi));
+        expected_signatures.push_back(
+            render_signature(prepared[i].input.ea, signature_abi));
+    }
+    const auto collect_guest_lines =
+        [](const std::string& text, std::vector<std::string>* lines) {
+            std::size_t pos = 0;
+            while (pos < text.size()) {
+                const std::size_t nl = text.find('\n', pos);
+                const std::size_t line_end =
+                    nl == std::string::npos ? text.size() : nl;
+                const std::string line = text.substr(pos, line_end - pos);
+                if (line.rfind("std::uint32_t guest_fn_", 0) == 0) {
+                    lines->push_back(line);
+                }
+                if (nl == std::string::npos) break;
+                pos = nl + 1;
+            }
+        };
+
+    // Shared prototype header: all prototypes in EA order, no definitions.
+    std::string functions_header;
+    functions_header +=
+        "// Generated by age_engine_body_emit_gen. Do not edit.\n"
+        "#pragma once\n"
+        "#include <cstdint>\n\n"
+        "namespace age::generated {\n\n"
+        "// Prototypes.\n";
+    functions_header += prototypes;
+    functions_header += "\n}  // namespace age::generated\n";
+    {
+        std::vector<std::string> lines;
+        collect_guest_lines(functions_header, &lines);
+        if (lines.size() != prepared.size()) {
+            std::cerr << "[body-emit-gen] functions.hpp prototype count "
+                      << "mismatch: " << lines.size() << " vs "
+                      << prepared.size() << "\n";
+            return 1;
+        }
+        for (std::size_t i = 0; i < lines.size(); ++i) {
+            if (lines[i].empty() || lines[i].back() != ';') {
+                std::cerr << "[body-emit-gen] functions.hpp contains a "
+                          << "definition at " << hex_ea(prepared[i].input.ea)
+                          << "\n";
+                return 1;
+            }
+            if (lines[i] != expected_prototypes[i]) {
+                std::cerr << "[body-emit-gen] functions.hpp prototype mismatch "
+                          << "at " << hex_ea(prepared[i].input.ea) << "\n";
+                return 1;
+            }
+        }
+    }
+
+    // 16 part files: contiguous EA ranges, one part per group, no prototypes.
+    std::array<std::string, 16> part_texts;
+    std::array<std::size_t, 16> part_groups{};
+    std::array<std::size_t, 16> part_decoded{};
+    std::array<guest_ea, 16> part_first{};
+    std::array<guest_ea, 16> part_last{};
+    for (std::size_t i = 1; i < prepared.size(); ++i) {
+        if (part_of[i] < part_of[i - 1]) {
+            std::cerr << "[body-emit-gen] part assignment is not EA-ordered\n";
+            return 1;
+        }
+    }
+    if (!prepared.empty() && (part_of.front() != 0 || part_of.back() != 15)) {
+        std::cerr << "[body-emit-gen] part range does not span 00..15\n";
+        return 1;
+    }
+    for (int p = 0; p < 16; ++p) {
+        std::size_t first = kNoIndex;
+        std::size_t last = kNoIndex;
+        std::size_t groups = 0;
+        std::size_t decoded = 0;
+        for (std::size_t i = 0; i < prepared.size(); ++i) {
+            if (part_of[i] != p) continue;
+            if (first == kNoIndex) first = i;
+            last = i;
+            ++groups;
+            decoded += results[i].decoded_insns;
+        }
+        char part_name[32];
+        std::snprintf(part_name, sizeof(part_name), "functions_%02d.cpp", p);
+        if (groups == 0) {
+            std::cerr << "[body-emit-gen] part " << part_name
+                      << " has no groups\n";
+            return 1;
+        }
+        part_groups[static_cast<std::size_t>(p)] = groups;
+        part_decoded[static_cast<std::size_t>(p)] = decoded;
+        part_first[static_cast<std::size_t>(p)] = prepared[first].input.ea;
+        part_last[static_cast<std::size_t>(p)] = prepared[last].input.ea;
+        std::string& text = part_texts[static_cast<std::size_t>(p)];
+        text += "// Generated by age_engine_body_emit_gen. Do not edit.\n";
+        char part_header[160];
+        std::snprintf(part_header, sizeof(part_header),
+                      "// part %02d/16 EA [0x%08X, 0x%08X] groups=%zu "
+                      "decoded_insns=%zu\n",
+                      p, static_cast<unsigned>(part_first[static_cast<std::size_t>(p)]),
+                      static_cast<unsigned>(part_last[static_cast<std::size_t>(p)]),
+                      groups, decoded);
+        text += part_header;
+        text += "#include \"functions.hpp\"\n";
+        text += "#include \"support.hpp\"\n\n";
+        text += "namespace age::generated {\n\n";
+        for (std::size_t i = 0; i < prepared.size(); ++i) {
+            if (part_of[i] == p) text += results[i].definition;
+        }
+        text += "}  // namespace age::generated\n";
+    }
+    std::size_t total_definition_lines = 0;
+    for (int p = 0; p < 16; ++p) {
+        const std::string& text = part_texts[static_cast<std::size_t>(p)];
+        if (text.find("#include \"functions.hpp\"") == std::string::npos ||
+            text.find("#include \"support.hpp\"") == std::string::npos ||
+            text.find("// part ") == std::string::npos) {
+            std::cerr << "[body-emit-gen] part header/include self-check "
+                      << "failed for part " << p << "\n";
+            return 1;
+        }
+        std::vector<std::string> lines;
+        collect_guest_lines(text, &lines);
+        std::vector<std::string> expected;
+        for (std::size_t i = 0; i < prepared.size(); ++i) {
+            if (part_of[i] == p) expected.push_back(expected_signatures[i]);
+        }
+        if (lines.size() != expected.size()) {
+            std::cerr << "[body-emit-gen] part " << p
+                      << " definition count mismatch: " << lines.size()
+                      << " vs " << expected.size() << "\n";
+            return 1;
+        }
+        for (std::size_t k = 0; k < lines.size(); ++k) {
+            if (!lines[k].empty() && lines[k].back() == ';') {
+                std::cerr << "[body-emit-gen] part " << p
+                          << " contains a prototype line\n";
+                return 1;
+            }
+            if (lines[k] != expected[k]) {
+                std::cerr << "[body-emit-gen] part " << p
+                          << " definition signature mismatch at index " << k
+                          << "\n";
+                return 1;
+            }
+        }
+        total_definition_lines += lines.size();
+    }
+    if (total_definition_lines != prepared.size()) {
+        std::cerr << "[body-emit-gen] definitions across parts do not equal "
+                  << "the group count: " << total_definition_lines << " vs "
+                  << prepared.size() << "\n";
+        return 1;
+    }
+    for (std::size_t i = 0; i < prepared.size(); ++i) {
+        const std::string& part = part_texts[static_cast<std::size_t>(part_of[i])];
+        if (part.find(results[i].definition) == std::string::npos) {
+            std::cerr << "[body-emit-gen] definition missing from its part for "
+                      << hex_ea(prepared[i].input.ea) << "\n";
+            return 1;
+        }
+    }
+
+    std::error_code ec;
+    std::filesystem::create_directories(out_dir_text, ec);
+    if (ec) {
+        std::cerr << "[body-emit-gen] cannot create output directory: "
+                  << ec.message() << "\n";
+        return 1;
+    }
+    const std::filesystem::path out_dir(out_dir_text);
+    std::vector<std::pair<std::string, std::string>> files;
+    for (int p = 0; p < 16; ++p) {
+        char part_name[32];
+        std::snprintf(part_name, sizeof(part_name), "functions_%02d.cpp", p);
+        files.push_back(
+            {part_name, part_texts[static_cast<std::size_t>(p)]});
+    }
+    files.push_back({"functions.hpp", functions_header});
+    files.push_back({"support.hpp", support});
+    files.push_back({"manifest.tsv", manifest});
+    files.push_back({"manual.tsv", manual});
+    files.push_back({"incompatible.tsv", incompatible});
+    files.push_back({"indirect_calls.tsv", indirect_calls});
+    std::vector<std::pair<std::filesystem::path, std::filesystem::path>> renames;
+    bool temp_ok = true;
+    for (const auto& [name, content] : files) {
+        const std::filesystem::path final_path = out_dir / name;
+        const std::filesystem::path temp_path = out_dir / (name + ".tmp");
+        temp_ok = write_temp_file(temp_path, content, &error) && temp_ok;
+        renames.push_back({temp_path, final_path});
+    }
+    if (!temp_ok) {
+        std::cerr << "[body-emit-gen] " << error << "\n";
+        for (const auto& [temp, unused] : renames) {
+            (void)unused;
+            std::filesystem::remove(temp, ec);
+        }
+        return 1;
+    }
+    for (const auto& [temp, final] : renames) {
+        std::filesystem::remove(final, ec);
+        ec.clear();
+        std::filesystem::rename(temp, final, ec);
+        if (ec) {
+            std::cerr << "[body-emit-gen] cannot replace output "
+                      << final.string() << ": " << ec.message() << "\n";
+            for (const auto& [remaining_temp, unused] : renames) {
+                (void)unused;
+                std::error_code cleanup_ec;
+                std::filesystem::remove(remaining_temp, cleanup_ec);
+            }
+            return 1;
+        }
+    }
+
+    std::cout << "input_rows=" << inputs.size() << "\n";
+    std::cout << "status_emitted_auto=" << status_auto << "\n";
+    std::cout << "status_emitted_local_manual=" << status_local << "\n";
+    std::cout << "status_manual_function=" << status_whole << "\n";
+    std::cout << "manual_spots_local=" << total_spots << "\n";
+    std::cout << "manual_rows=" << manual_rows.size() << "\n";
+    std::cout << "output_parts=16\n";
+    std::cout << "incompatible_calls=" << incompatible_rows.size() << "\n";
+    std::map<std::string, std::size_t> indirect_status_counts;
+    for (const IndirectRow& row : indirect_rows) {
+        ++indirect_status_counts[row.status];
+    }
+    std::cout << "indirect_calls=" << indirect_rows.size() << "\n";
+    for (const auto& [status, count] : indirect_status_counts) {
+        std::cout << "indirect_" << status << "=" << count << "\n";
+    }
+    std::cout << "indirect_slot_conflicts=" << conflict_slots.size() << "\n";
+    if (target_enabled) {
+        std::map<TargetResolution, std::size_t> target_counts;
+        std::size_t source_target_auto = 0;
+        std::size_t source_target_manual = 0;
+        std::size_t source_infer_auto = 0;
+        std::size_t source_infer_manual = 0;
+        std::size_t source_override = 0;
+        std::size_t target_abi_unavailable = 0;
+        std::size_t target_args_mismatch = 0;
+        std::size_t worklist_failed_functions = 0;
+        std::size_t worklist_failed_sites = 0;
+        for (const EmitResult& result : results) {
+            if (result.target_worklist_failed) {
+                ++worklist_failed_functions;
+            }
+            for (const IndirectCallRecord& rec : result.indirect) {
+                ++target_counts[rec.target_resolution];
+                const bool automatic =
+                    rec.status == IndirectStatus::AutoInferred ||
+                    rec.status == IndirectStatus::AutoOverride;
+                const bool override_source =
+                    rec.abi_source == TargetAbiSource::Override;
+                const bool target_source =
+                    rec.abi_source == TargetAbiSource::GroupAbi ||
+                    rec.abi_source == TargetAbiSource::ImportContract ||
+                    (rec.abi_source == TargetAbiSource::None &&
+                     rec.target_resolution != TargetResolution::NotAttempted);
+                if (override_source) {
+                    ++source_override;
+                } else if (target_source) {
+                    if (automatic) {
+                        ++source_target_auto;
+                    } else {
+                        ++source_target_manual;
+                    }
+                } else {
+                    if (automatic) {
+                        ++source_infer_auto;
+                    } else {
+                        ++source_infer_manual;
+                    }
+                }
+                if (rec.reason == Reason::IndirectTargetAbiUnavailable) {
+                    ++target_abi_unavailable;
+                }
+                if (rec.reason == Reason::IndirectTargetArgsMismatch) {
+                    ++target_args_mismatch;
+                }
+                if (result.target_worklist_failed &&
+                    rec.target_resolution == TargetResolution::Unresolved) {
+                    ++worklist_failed_sites;
+                }
+            }
+        }
+        std::cout << "indirect_target_import="
+                  << target_counts[TargetResolution::Import] << "\n";
+        std::cout << "indirect_target_group="
+                  << target_counts[TargetResolution::GroupFunction] << "\n";
+        std::cout << "indirect_target_code="
+                  << target_counts[TargetResolution::CodeOutsideGroups] << "\n";
+        std::cout << "indirect_target_multiple="
+                  << target_counts[TargetResolution::MultipleCandidates] << "\n";
+        std::cout << "indirect_target_unresolved="
+                  << target_counts[TargetResolution::Unresolved] << "\n";
+        std::cout << "indirect_target_not_attempted="
+                  << target_counts[TargetResolution::NotAttempted] << "\n";
+        std::cout << "indirect_source_target_auto=" << source_target_auto
+                  << "\n";
+        std::cout << "indirect_source_target_manual=" << source_target_manual
+                  << "\n";
+        std::cout << "indirect_source_infer_auto=" << source_infer_auto
+                  << "\n";
+        std::cout << "indirect_source_infer_manual=" << source_infer_manual
+                  << "\n";
+        std::cout << "indirect_source_override=" << source_override << "\n";
+        std::cout << "indirect_target_abi_unavailable="
+                  << target_abi_unavailable << "\n";
+        std::cout << "indirect_target_args_mismatch=" << target_args_mismatch
+                  << "\n";
+        std::cout << "indirect_target_worklist_failed_functions="
+                  << worklist_failed_functions << "\n";
+        std::cout << "indirect_target_worklist_failed_sites="
+                  << worklist_failed_sites << "\n";
+    }
+    for (int p = 0; p < 16; ++p) {
+        char label[32];
+        std::snprintf(label, sizeof(label), "part_%02d", p);
+        std::cout << label << "_groups="
+                  << part_groups[static_cast<std::size_t>(p)] << "\n";
+        std::cout << label << "_decoded="
+                  << part_decoded[static_cast<std::size_t>(p)] << "\n";
+    }
+    for (const auto& [reason, count] : primary_reason_counts) {
+        std::cout << "whole_reason_" << reason << "=" << count << "\n";
+    }
+    return 0;
+}

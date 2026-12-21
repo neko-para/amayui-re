@@ -1,0 +1,7495 @@
+// Body C++ emitter — direct per-instruction lowering.
+//
+// Output shape (contract decisions §11/§15):
+//   - guest registers are plain C++ locals named eax/ecx/edx/ebx/esi/edi
+//     (ABI register parameters keep the same names); stack args are argN;
+//     esp/ebp are never materialised;
+//   - no value-renaming (vN), no phi, no liveness/definedness reconstruction;
+//   - flags are never stored: a consumer (jcc/setcc/sbb) scans backward through
+//     the same function's linear fallthrough order, skipping instructions that
+//     do not write the needed flag bits, and takes each bit from its nearest
+//     writer; a label/branch target between producer and consumer (including
+//     the consumer itself), function entry, a gap, or a jmp/ret non-fallthrough
+//     boundary blocks and turns the consumer into a manual spot;
+//   - push/pop use ordinary snapshot temporaries pN (registers are mutable);
+//     callee-saved save/restore pairs are matched stack-style;
+//   - direct calls / tail jumps / import shims are typed;
+//   - unsupported points become explicit MANUAL spots; nothing is silently
+//     skipped.
+
+#include "codegen/emit/lower.h"
+
+#include <algorithm>
+#include <array>
+#include <cctype>
+#include <cstdint>
+#include <cstdio>
+#include <limits>
+#include <map>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "codegen/decode.h"
+#include "codegen/emit/tables.h"
+#include "codegen/emit_util.h"
+#include "codegen/ir.h"
+
+namespace age::engine::codegen::emit {
+
+namespace {
+
+const std::string kIndent = "    ";
+constexpr std::size_t kNpos = static_cast<std::size_t>(-1);
+constexpr std::size_t kCycle = static_cast<std::size_t>(-2);
+
+// Value GPRs: EAX ECX EDX EBX ESI EDI (ESP/EBP are frame registers).
+constexpr u8 kValueGprMask = 0xCFu;
+constexpr std::array<u8, 6> kValueGprs = {0, 1, 2, 3, 6, 7};
+constexpr std::array<u8, 8> kAllValueRegs = {0, 1, 2, 3, 6, 7, 4, 5};
+constexpr u8 kEaxBit = 1u << 0;
+constexpr u8 kEcxBit = 1u << 1;
+constexpr u8 kEdxBit = 1u << 2;
+
+const char* reg_name(u8 index) {
+    static constexpr const char* kNames[8] = {
+        "eax", "ecx", "edx", "ebx", nullptr, nullptr, "esi", "edi",
+    };
+    if (index >= 8) return "";
+    const char* name = kNames[index];
+    return name == nullptr ? "" : name;
+}
+
+bool is_value_gpr(u8 index) {
+    return index < 8 && index != 4 && index != 5;
+}
+
+bool is_save_reg(u8 index) {
+    return index == 3 || index == 5 || index == 6 || index == 7;
+}
+
+u8 gpr_bit(u8 index) {
+    return static_cast<u8>(1u << index);
+}
+
+u32 width_mask(u8 bits) {
+    if (bits == 32) return 0xFFFFFFFFu;
+    if (bits == 0 || bits >= 32) return 0u;
+    return (1u << bits) - 1u;
+}
+
+std::string hex_u32(u32 value) {
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "0x%08xu",
+                  static_cast<unsigned>(value));
+    return buffer;
+}
+
+std::string hex_u64(u64 value) {
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "0x%016llxull",
+                  static_cast<unsigned long long>(value));
+    return buffer;
+}
+
+std::string hex_ea(guest_ea value) {
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "0x%08X",
+                  static_cast<unsigned>(value));
+    return buffer;
+}
+
+std::string hex8(u32 value) {
+    char buffer[16];
+    std::snprintf(buffer, sizeof(buffer), "%08X",
+                  static_cast<unsigned>(value));
+    return buffer;
+}
+
+std::string label_for(guest_ea value) {
+    return "L_" + hex8(static_cast<u32>(value));
+}
+
+std::string mask_expr(const std::string& expr, u8 width) {
+    if (width == 32) return expr;
+    return "(" + expr + " & " + hex_u32(width_mask(width)) + ")";
+}
+
+// Even parity of the low byte (x86 PF).
+std::string parity_even(const std::string& r) {
+    const std::string p1 = "(" + r + " ^ (" + r + " >> 0x00000004u))";
+    const std::string p2 = "(" + p1 + " ^ (" + p1 + " >> 0x00000002u))";
+    const std::string p3 = "(" + p2 + " ^ (" + p2 + " >> 0x00000001u))";
+    return "((" + p3 + " & 0x00000001u) == 0x00000000u)";
+}
+
+bool forbidden_identifier(const std::string& token) {
+    std::string lower = token;
+    std::transform(lower.begin(), lower.end(), lower.begin(),
+                   [](unsigned char c) {
+                       return static_cast<char>(std::tolower(c));
+                   });
+    static const std::set<std::string> kBanned = {
+        "cf", "zf", "sf", "of", "pf", "af", "eflags", "fenv", "fldcw",
+        "fnstcw", "mxcsr", "st0", "st1", "st2", "st3", "st4", "st5",
+        "st6", "st7", "trampoline", "asm", "__asm", "reinterpret_cast",
+        "dlsym", "dlopen", "loadlibrary", "getprocaddress", "ffi", "phi",
+    };
+    if (kBanned.count(lower) != 0) return true;
+    if (lower.rfind("f_", 0) == 0 && lower.size() == 4 &&
+        (lower == "f_cf" || lower == "f_zf" || lower == "f_sf" ||
+         lower == "f_of" || lower == "f_pf" || lower == "f_af" ||
+         lower == "f_df")) {
+        return true;
+    }
+    if (lower.size() == 4 && lower[0] == 'r' && lower[1] == '_' &&
+        lower[2] == 'e' && lower[3] >= 'a' && lower[3] <= 'z') {
+        return true;
+    }
+    if (lower.rfind("xmm", 0) == 0 || lower.rfind("ymm", 0) == 0 ||
+        lower.rfind("zmm", 0) == 0) {
+        return true;
+    }
+    // vN value names from the retired reconstruction model.
+    if (lower.size() >= 2 && lower[0] == 'v') {
+        bool digits = true;
+        for (std::size_t i = 1; i < lower.size(); ++i) {
+            if (!(lower[i] >= '0' && lower[i] <= '9')) {
+                digits = false;
+                break;
+            }
+        }
+        if (digits) return true;
+    }
+    return false;
+}
+
+// Comments are C++ text too: never let a forbidden identifier token survive.
+std::string comment_safe(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    std::string token;
+    const auto flush = [&]() {
+        if (token.empty()) return;
+        if (forbidden_identifier(token)) {
+            out += "op";
+        } else {
+            out += token;
+        }
+        token.clear();
+    };
+    for (const char ch : text) {
+        if (std::isalnum(static_cast<unsigned char>(ch)) != 0 || ch == '_') {
+            token.push_back(ch);
+        } else {
+            flush();
+            out.push_back(ch);
+        }
+    }
+    flush();
+    return out;
+}
+
+bool fully_parenthesized(const std::string& text) {
+    if (text.size() < 2 || text.front() != '(' || text.back() != ')') {
+        return false;
+    }
+    int depth = 0;
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const char ch = text[i];
+        if (ch == '(') {
+            ++depth;
+        } else if (ch == ')') {
+            --depth;
+            if (depth < 0) return false;
+            if (depth == 0 && i + 1 != text.size()) return false;
+        }
+    }
+    return depth == 0;
+}
+
+std::string strip_outer_parens(const std::string& text) {
+    if (!fully_parenthesized(text)) return text;
+    return text.substr(1, text.size() - 2);
+}
+
+// Decode a GPR operand into its 32-bit parent plus the sub-register view.
+bool gpr_parent(const Reg& reg, u8* parent, u8* width, u8* shift) {
+    switch (reg.cls) {
+        case RegClass::Gpr32:
+            if (reg.index >= 8) return false;
+            *parent = reg.index;
+            *width = 32;
+            *shift = 0;
+            return true;
+        case RegClass::Gpr16:
+            if (reg.index >= 8) return false;
+            *parent = reg.index;
+            *width = 16;
+            *shift = 0;
+            return true;
+        case RegClass::Gpr8:
+            if (reg.index >= 8) return false;
+            if (reg.index < 4) {
+                *parent = reg.index;
+                *shift = 0;
+            } else {
+                *parent = static_cast<u8>(reg.index - 4);
+                *shift = 8;
+            }
+            *width = 8;
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool is_reg_class_supported(const Reg& reg) {
+    return reg.cls == RegClass::Gpr8 || reg.cls == RegClass::Gpr16 ||
+           reg.cls == RegClass::Gpr32;
+}
+
+bool is_gpr32_esp(const Operand& operand) {
+    return operand.kind == OperandKind::Reg &&
+           operand.reg.cls == RegClass::Gpr32 && operand.reg.index == 4;
+}
+
+bool is_gpr32_ebp(const Operand& operand) {
+    return operand.kind == OperandKind::Reg &&
+           operand.reg.cls == RegClass::Gpr32 && operand.reg.index == 5;
+}
+
+bool is_push_reg(const DecodedInsn& insn, u8* reg_out) {
+    if (insn.op != Op::Push || insn.operand_count != 1) return false;
+    const Operand& operand = insn.operands[0];
+    if (operand.kind != OperandKind::Reg ||
+        operand.reg.cls != RegClass::Gpr32) {
+        return false;
+    }
+    if (reg_out != nullptr) *reg_out = operand.reg.index;
+    return true;
+}
+
+bool is_sub_add_esp_imm(const DecodedInsn& insn) {
+    if ((insn.op != Op::Sub && insn.op != Op::Add) ||
+        insn.operand_count != 2) {
+        return false;
+    }
+    return is_gpr32_esp(insn.operands[0]) &&
+           insn.operands[1].kind == OperandKind::Imm;
+}
+
+bool is_mov_ebp_esp(const DecodedInsn& insn) {
+    return insn.op == Op::Mov && insn.operand_count == 2 &&
+           insn.operands[0].kind == OperandKind::Reg &&
+           insn.operands[0].reg.cls == RegClass::Gpr32 &&
+           insn.operands[0].reg.index == 5 &&
+           insn.operands[1].kind == OperandKind::Reg &&
+           insn.operands[1].reg.cls == RegClass::Gpr32 &&
+           insn.operands[1].reg.index == 4;
+}
+
+bool is_mov_esp_ebp(const DecodedInsn& insn) {
+    return insn.op == Op::Mov && insn.operand_count == 2 &&
+           insn.operands[0].kind == OperandKind::Reg &&
+           insn.operands[0].reg.cls == RegClass::Gpr32 &&
+           insn.operands[0].reg.index == 4 &&
+           insn.operands[1].kind == OperandKind::Reg &&
+           insn.operands[1].reg.cls == RegClass::Gpr32 &&
+           insn.operands[1].reg.index == 5;
+}
+
+bool is_push_imm(const DecodedInsn& insn, u64* value) {
+    if (insn.op != Op::Push || insn.operand_count != 1 ||
+        insn.operands[0].kind != OperandKind::Imm) {
+        return false;
+    }
+    if (value != nullptr) *value = insn.operands[0].imm;
+    return true;
+}
+
+bool is_fs0_read(const DecodedInsn& insn) {
+    if (insn.op != Op::Mov || insn.operand_count < 2) return false;
+    if (insn.seg_override != SegOverride::Fs) return false;
+    const Operand& dst = insn.operands[0];
+    const Operand& src = insn.operands[1];
+    return dst.kind == OperandKind::Reg && dst.reg.cls == RegClass::Gpr32 &&
+           src.kind == OperandKind::Mem && !src.mem.has_base &&
+           !src.mem.has_index && src.mem.disp == 0;
+}
+
+bool is_fs0_write(const DecodedInsn& insn, u8* reg_out) {
+    if (insn.op != Op::Mov || insn.operand_count < 2) return false;
+    if (insn.seg_override != SegOverride::Fs) return false;
+    const Operand& dst = insn.operands[0];
+    const Operand& src = insn.operands[1];
+    if (dst.kind != OperandKind::Mem || src.kind != OperandKind::Reg ||
+        dst.mem.has_base || dst.mem.has_index || dst.mem.disp != 0 ||
+        src.reg.cls != RegClass::Gpr32) {
+        return false;
+    }
+    if (reg_out != nullptr) *reg_out = src.reg.index;
+    return true;
+}
+
+// FS/GS segment memory is lowered to runtime helpers (S2c-FS). Other segment
+// overrides and segment-register forms stay manual.
+bool is_fsgs_segment(SegOverride segment) {
+    return segment == SegOverride::Fs || segment == SegOverride::Gs;
+}
+
+const char* segment_helper_name(SegOverride segment) {
+    if (segment == SegOverride::Fs) return "fs";
+    if (segment == SegOverride::Gs) return "gs";
+    return nullptr;
+}
+
+bool is_self_mov_noop_insn(const DecodedInsn& insn) {
+    if (insn.op != Op::Mov || insn.operand_count != 2) return false;
+    if (insn.lock || insn.rep != 0 || insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    const Operand& dst = insn.operands[0];
+    const Operand& src = insn.operands[1];
+    if (dst.kind != OperandKind::Reg || src.kind != OperandKind::Reg) {
+        return false;
+    }
+    if (!is_reg_class_supported(dst.reg)) return false;
+    return dst.reg.cls == src.reg.cls && dst.reg.index == src.reg.index;
+}
+
+bool is_self_lea_noop_insn(const DecodedInsn& insn) {
+    if (insn.op != Op::Lea || insn.operand_count < 2) return false;
+    if (insn.lock || insn.rep != 0 || insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    const Operand& dst = insn.operands[0];
+    const Operand& src = insn.operands[1];
+    if (dst.kind != OperandKind::Reg || src.kind != OperandKind::Mem) {
+        return false;
+    }
+    if (dst.reg.cls != RegClass::Gpr32 && dst.reg.cls != RegClass::Gpr16) {
+        return false;
+    }
+    if (src.mem.has_index || !src.mem.has_base) return false;
+    if (src.mem.base.cls != RegClass::Gpr32 ||
+        src.mem.base.index != dst.reg.index) {
+        return false;
+    }
+    if (src.mem.disp != 0 || src.mem.address_width_bits != 32) return false;
+    return true;
+}
+
+bool is_disp_below_zero(const DecodedInsn& insn) {
+    return insn.op == Op::Lea && insn.operand_count >= 2 &&
+           insn.operands[0].kind == OperandKind::Reg &&
+           insn.operands[0].reg.cls == RegClass::Gpr32 &&
+           insn.operands[1].kind == OperandKind::Mem &&
+           insn.operands[1].mem.has_base &&
+           insn.operands[1].mem.base.cls == RegClass::Gpr32 &&
+           insn.operands[1].mem.base.index == 5 &&
+           !insn.operands[1].mem.has_index &&
+           insn.operands[1].mem.disp < 0 &&
+           insn.operands[1].width_bits == 32;
+}
+
+std::vector<std::string> split_reason_tokens(const std::string& reasons) {
+    std::vector<std::string> tokens;
+    std::size_t start = 0;
+    while (start <= reasons.size()) {
+        const std::size_t comma = reasons.find(',', start);
+        const std::size_t end =
+            comma == std::string::npos ? reasons.size() : comma;
+        std::size_t first = start;
+        std::size_t last = end;
+        while (first < last &&
+               std::isspace(static_cast<unsigned char>(reasons[first]))) {
+            ++first;
+        }
+        while (last > first &&
+               std::isspace(static_cast<unsigned char>(reasons[last - 1]))) {
+            --last;
+        }
+        if (first < last) tokens.push_back(reasons.substr(first, last - first));
+        if (comma == std::string::npos) break;
+        start = comma + 1;
+    }
+    return tokens;
+}
+
+bool is_allowed_unknown_reason(const std::string& token) {
+    // caller_conflict_* only records caller write-evidence mixing; the callee
+    // signature itself (including the absence of an ECX/EDX parameter) is
+    // still determined. Anything else, including ret_imm_conflict and unknown
+    // future tokens, stays fail-closed.
+    return token == "caller_conflict_ecx" || token == "caller_conflict_edx";
+}
+
+// Manual instructions whose flag effect is known to be "does not write any of
+// CF/ZF/SF/OF/PF" can be skipped by the §15 backward scan. Anything not listed
+// here is conservatively treated as an unknown flag writer (blocks).
+bool is_known_no_flag_mnemonic(const std::string& m) {
+    static const std::set<std::string> kSafe = {
+        "movsx", "movsxd", "not", "xchg", "bswap", "lahf", "cpuid",
+        "rdtsc", "xlat", "pause",
+        "movsb", "movsw", "movsd", "movsq", "stosb", "stosw", "stosd",
+        "stosq", "lodsb", "lodsw", "lodsd", "lodsq",
+        // x87 instructions that do not affect EFLAGS. Only the compare-into-
+        // EFLAGS forms (fcomi/fucomi/fcomip/fucomip) write EFLAGS and are
+        // deliberately absent here.
+        "fld", "fst", "fstp", "fild", "fist", "fistp", "fisttp",
+        "fbld", "fbstp",
+        "fadd", "faddp", "fsub", "fsubp", "fsubr", "fsubrp", "fmul",
+        "fmulp", "fdiv", "fdivp", "fdivr", "fdivrp", "fiadd", "fisub",
+        "fisubr", "fimul", "fidiv", "fidivr", "fxch", "fabs", "fchs",
+        "fsqrt", "fsincos", "fptan", "fpatan", "fprem", "fprem1",
+        "frndint", "fscale", "fsin", "fcos", "f2xm1", "fyl2x", "fyl2xp1",
+        "ftst", "fxam", "fnclex", "fclex", "finit", "fninit", "fnop",
+        "fdecstp", "fincstp", "ffree", "ffreep", "fldz", "fld1", "fldpi",
+        "fldl2t", "fldl2e", "fldlg2", "fldln2", "fldcw", "fstcw", "fnstcw",
+        "fstsw", "fnstsw", "fwait", "wait", "fcom", "fcomp", "fcompp",
+        "ficom", "ficomp", "fucom", "fucomp", "fucompp", "fldenv",
+        "fstenv", "fnstenv", "fnsave", "frstor", "fxtract", "fsetpm",
+        "feni", "fdisi",
+    };
+    if (kSafe.count(m) != 0) return true;
+    if (m.rfind("cmov", 0) == 0) return true;   // reads flags, never writes
+    if (m.rfind("fcmov", 0) == 0) return true;  // reads flags, never writes
+    return false;
+}
+
+// Emitter-side x87 table (keyed by decoded mnemonic). The x87 value stack,
+// control word and status word live inside the runtime helper state; generated
+// code only calls the empty `age::generated::rt::x87_*` stubs.
+enum class X87Kind : u8 {
+    Load,
+    Store,
+    Arith,
+    Compare,
+    Exchange,
+    ControlLoad,
+    ControlStore,
+    Status,
+    Wait,
+    Constant,
+    Unary,
+};
+
+struct X87Desc {
+    const char* mnemonic = nullptr;
+    X87Kind kind = X87Kind::Unary;
+    const char* helper = nullptr;
+    bool pop = false;
+    bool pop2 = false;
+    bool integer = false;
+    bool unordered = false;
+};
+
+const X87Desc* find_x87_desc(const std::string& mnemonic) {
+    static const X87Desc kTable[] = {
+        {"fld", X87Kind::Load, "load"},
+        {"fild", X87Kind::Load, "load", false, false, true},
+        {"fst", X87Kind::Store, "store"},
+        {"fstp", X87Kind::Store, "store", true},
+        {"fist", X87Kind::Store, "store", false, false, true},
+        {"fistp", X87Kind::Store, "store", true, false, true},
+        {"fadd", X87Kind::Arith, "add"},
+        {"faddp", X87Kind::Arith, "add", true},
+        {"fmul", X87Kind::Arith, "multiply"},
+        {"fmulp", X87Kind::Arith, "multiply", true},
+        {"fsub", X87Kind::Arith, "subtract"},
+        {"fsubp", X87Kind::Arith, "subtract", true},
+        {"fsubr", X87Kind::Arith, "subtract_reversed"},
+        {"fsubrp", X87Kind::Arith, "subtract_reversed", true},
+        {"fdiv", X87Kind::Arith, "divide"},
+        {"fdivp", X87Kind::Arith, "divide", true},
+        {"fdivr", X87Kind::Arith, "divide_reversed"},
+        {"fdivrp", X87Kind::Arith, "divide_reversed", true},
+        {"fiadd", X87Kind::Arith, "add", false, false, true},
+        {"fimul", X87Kind::Arith, "multiply", false, false, true},
+        {"fisub", X87Kind::Arith, "subtract", false, false, true},
+        {"fisubr", X87Kind::Arith, "subtract_reversed", false, false, true},
+        {"fidiv", X87Kind::Arith, "divide", false, false, true},
+        {"fidivr", X87Kind::Arith, "divide_reversed", false, false, true},
+        {"fcom", X87Kind::Compare, "compare"},
+        {"fcomp", X87Kind::Compare, "compare", true},
+        {"fcompp", X87Kind::Compare, "compare", false, true},
+        {"fucom", X87Kind::Compare, "compare", false, false, false, true},
+        {"fucomp", X87Kind::Compare, "compare", true, false, false, true},
+        {"fucompp", X87Kind::Compare, "compare", false, true, false, true},
+        {"fxch", X87Kind::Exchange, "exchange"},
+        {"fldcw", X87Kind::ControlLoad, "load_control"},
+        {"fnstcw", X87Kind::ControlStore, "store_control"},
+        {"fstcw", X87Kind::ControlStore, "store_control"},
+        {"fnstsw", X87Kind::Status, "status"},
+        {"fstsw", X87Kind::Status, "status"},
+        {"fwait", X87Kind::Wait, "wait"},
+        {"wait", X87Kind::Wait, "wait"},
+        {"fldz", X87Kind::Constant, "push_zero"},
+        {"fld1", X87Kind::Constant, "push_one"},
+        {"fldpi", X87Kind::Constant, "push_pi"},
+        {"fldl2e", X87Kind::Constant, "push_log2_e"},
+        {"fldlg2", X87Kind::Constant, "push_log10_2"},
+        {"fldln2", X87Kind::Constant, "push_log_e_2"},
+        {"fchs", X87Kind::Unary, "negate"},
+        {"fabs", X87Kind::Unary, "abs"},
+        {"fsqrt", X87Kind::Unary, "sqrt"},
+        {"frndint", X87Kind::Unary, "round_integral"},
+        {"fscale", X87Kind::Unary, "scale"},
+        {"fsin", X87Kind::Unary, "sin"},
+        {"fcos", X87Kind::Unary, "cos"},
+        {"fsincos", X87Kind::Unary, "sincos"},
+        {"fptan", X87Kind::Unary, "partial_tangent"},
+        {"fpatan", X87Kind::Unary, "partial_arctangent"},
+        {"fprem", X87Kind::Unary, "partial_remainder"},
+        {"fprem1", X87Kind::Unary, "partial_remainder1"},
+        {"f2xm1", X87Kind::Unary, "two_to_x_minus_one"},
+        {"fyl2x", X87Kind::Unary, "y_times_log2_x"},
+        {"fyl2xp1", X87Kind::Unary, "y_times_log2_x_plus_one"},
+        {"ftst", X87Kind::Unary, "test"},
+        {"fxam", X87Kind::Unary, "examine"},
+        {"fnclex", X87Kind::Unary, "clear_exceptions"},
+        {"fclex", X87Kind::Unary, "clear_exceptions"},
+        {"fninit", X87Kind::Unary, "init"},
+        {"finit", X87Kind::Unary, "init"},
+        {"fnop", X87Kind::Unary, "noop"},
+        {"fdecstp", X87Kind::Unary, "dec_stack"},
+        {"fincstp", X87Kind::Unary, "inc_stack"},
+    };
+    for (const X87Desc& desc : kTable) {
+        if (mnemonic == desc.mnemonic) return &desc;
+    }
+    return nullptr;
+}
+
+// S2c-r2: finite target lattice. Bottom < concrete Const/AbsSlot < Multi <
+// Unknown; per register height <= 3, per-block state height <= 18.
+enum class TargetValueKind : u8 {
+    Bottom = 0,
+    Const,
+    AbsSlot,
+    Multi,
+    Unknown,
+};
+
+struct TargetValue {
+    TargetValueKind kind = TargetValueKind::Bottom;
+    u32 value = 0;
+};
+
+struct TargetState {
+    bool valid = false;  // false == Bottom (no path / unprocessed)
+    std::array<TargetValue, 6> regs{};
+};
+
+struct TargetResolutionInfo {
+    TargetResolution resolution = TargetResolution::NotAttempted;
+    // Note token: import <dll>!<key> | func 0x... | code 0x... | multi |
+    // unresolved | not_attempted.
+    std::string token = "not_attempted";
+    guest_ea resolved_ea = 0;
+    guest_ea slot_ea = 0;
+    bool has_slot = false;
+    std::string detail;
+    bool form_resolvable = false;
+};
+
+TargetValue target_bottom() { return TargetValue{}; }
+
+TargetValue target_unknown() {
+    TargetValue value;
+    value.kind = TargetValueKind::Unknown;
+    return value;
+}
+
+TargetValue target_const(u32 value) {
+    TargetValue result;
+    result.kind = TargetValueKind::Const;
+    result.value = value;
+    return result;
+}
+
+TargetValue target_abs_slot(u32 slot) {
+    TargetValue result;
+    result.kind = TargetValueKind::AbsSlot;
+    result.value = slot;
+    return result;
+}
+
+TargetValue target_multi() {
+    TargetValue result;
+    result.kind = TargetValueKind::Multi;
+    return result;
+}
+
+bool target_value_equal(const TargetValue& a, const TargetValue& b) {
+    return a.kind == b.kind && a.value == b.value;
+}
+
+TargetValue join_target_value(const TargetValue& a, const TargetValue& b) {
+    if (a.kind == TargetValueKind::Bottom) return b;
+    if (b.kind == TargetValueKind::Bottom) return a;
+    if (a.kind == TargetValueKind::Unknown ||
+        b.kind == TargetValueKind::Unknown) {
+        return target_unknown();
+    }
+    if (a.kind == TargetValueKind::Multi ||
+        b.kind == TargetValueKind::Multi) {
+        return target_multi();
+    }
+    if (target_value_equal(a, b)) return a;
+    return target_multi();
+}
+
+bool target_state_equal(const TargetState& a, const TargetState& b) {
+    if (a.valid != b.valid) return false;
+    for (std::size_t i = 0; i < a.regs.size(); ++i) {
+        if (!target_value_equal(a.regs[i], b.regs[i])) return false;
+    }
+    return true;
+}
+
+TargetState join_target_state(const TargetState& a, const TargetState& b) {
+    if (!a.valid) return b;
+    if (!b.valid) return a;
+    TargetState out;
+    out.valid = true;
+    for (std::size_t i = 0; i < out.regs.size(); ++i) {
+        out.regs[i] = join_target_value(a.regs[i], b.regs[i]);
+    }
+    return out;
+}
+
+int target_reg_slot(u8 reg) {
+    switch (reg) {
+        case 0: return 0;  // eax
+        case 1: return 1;  // ecx
+        case 2: return 2;  // edx
+        case 3: return 3;  // ebx
+        case 6: return 4;  // esi
+        case 7: return 5;  // edi
+        default: return -1;
+    }
+}
+
+// Escaping for the target identity token in indirect_calls.tsv notes:
+// % ; | and tab/CR/LF are percent-encoded (report decodes the same way).
+std::string escape_target_identity(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const char ch : text) {
+        switch (ch) {
+            case '%': out += "%25"; break;
+            case ';': out += "%3B"; break;
+            case '|': out += "%7C"; break;
+            case '\t': out += "%09"; break;
+            case '\r': out += "%0D"; break;
+            case '\n': out += "%0A"; break;
+            default: out.push_back(ch); break;
+        }
+    }
+    return out;
+}
+
+const char* import_contract_state_name(ImportContractState state) {
+    switch (state) {
+        case ImportContractState::Usable: return "ok";
+        case ImportContractState::VarArgs: return "varargs";
+        case ImportContractState::NonStdcall: return "non_stdcall";
+        case ImportContractState::NoPrototype: return "no_prototype";
+        case ImportContractState::ParseError: return "parse_error";
+        case ImportContractState::WideOrAggregate: return "wide_or_aggregate";
+        case ImportContractState::TooManyArgs: return "too_many_args";
+        case ImportContractState::LabelMismatch: return "label_mismatch";
+        case ImportContractState::NotProvided: return "not_provided";
+    }
+    return "not_provided";
+}
+
+struct PendingEntry {
+    std::size_t push_index = kNpos;
+    guest_ea push_ea = 0;
+    u8 length = 0;
+    u8 width_bits = 0;  // pushed width (stack width of the push instruction)
+    std::string value;  // pN snapshot name
+    std::string mnemonic;
+    std::string op_class;
+    std::string form;
+};
+
+// S2c indirect-call lowering decision, computed per call instruction after the
+// pending flow and before push-snapshot usage is decided.
+struct IndirectPlan {
+    bool valid = false;  // an indirect call instruction was analyzed
+    bool live = false;   // emit rt::call_indirect
+    bool has_override = false;
+    bool has_abs_target = false;
+    guest_ea abs_target = 0;
+    guest_ea target_ea = 0;
+    std::string target_expr;
+    std::string target_kind;
+    bool ecx = false;
+    bool edx = false;
+    bool eax = false;
+    bool ebx = false;
+    bool esi = false;
+    bool edi = false;
+    u8 stack_args = 0;
+    IndirectStatus status = IndirectStatus::ManualUnsupported;
+    Reason reason = Reason::IndirectSignatureAmbiguous;
+    std::string detail;
+    std::string note;
+    // S2c-r2 target-resolution audit (not output columns).
+    bool target_attempted = false;
+    TargetResolution target_resolution = TargetResolution::NotAttempted;
+    bool target_abi_usable = false;
+    TargetAbiSource abi_source = TargetAbiSource::None;
+    guest_ea resolved_ea = 0;
+    guest_ea target_slot = 0;
+    bool has_target_slot = false;
+    // Note token for the target field (import/func/code/multi/...).
+    std::string target_identity = "not_attempted";
+    // Ordered list of ignored same-block register writes (target ABI usable).
+    std::string extra_ignored;
+    // Target-analysis audit detail (written after the note prefix).
+    std::string target_detail;
+};
+
+struct Block {
+    std::size_t begin = 0;
+    std::size_t end = 0;
+    guest_ea start = 0;
+    std::vector<std::size_t> succ;
+    bool reachable = false;
+};
+
+struct MemPlan {
+    enum class Kind { General, StackParam, FrameLocal, Segment };
+    bool ok = true;
+    Reason reason = Reason::FormUnsupported;
+    std::string detail;
+    Kind kind = Kind::General;
+    SegOverride segment = SegOverride::None;
+    u32 stack_off = 0;
+    u32 frame_offset = 0;
+    u8 byte_offset = 0;
+};
+
+// Memory operand classification for x87 instructions. Stack arguments are
+// C++ parameters (value bits, never a guest address); frame locals and general
+// memory operands are passed by address. `arg_width` is the effective C++
+// parameter width (32 or 64 bits).
+struct X87MemPlan {
+    enum class Kind { General, FrameLocal, StackParam };
+    bool ok = true;
+    Reason reason = Reason::FpOrVector;
+    std::string detail;
+    Kind kind = Kind::General;
+    u32 frame_offset = 0;
+    u32 stack_arg_off = 0;
+    u8 arg_width = 32;
+    u8 shift_bits = 0;
+};
+
+struct X87Action {
+    enum class Kind {
+        StLoad,
+        MemLoad,
+        StStore,
+        MemStore,
+        StArith,
+        MemArith,
+        StCompare,
+        MemCompare,
+        ComparePop2,
+        Exchange,
+        ControlLoad,
+        ControlStore,
+        StatusAx,
+        StatusMem,
+        Simple,
+    };
+    bool ok = true;
+    Reason reason = Reason::FpOrVector;
+    std::string detail;
+    Kind kind = Kind::Simple;
+    const X87Desc* desc = nullptr;
+    u8 width = 0;
+    u8 st_dst = 0;
+    u8 st_src = 0;
+    X87MemPlan mem;
+};
+
+struct ReadResult {
+    bool ok = true;
+    Reason reason = Reason::OpUnsupported;
+    std::string detail;
+    std::string expr;
+};
+
+struct InsnState {
+    bool structural = false;
+    bool structural_noop = false;
+    bool clears_pending = false;
+    bool save_push = false;
+    bool save_pop = false;
+    u8 save_pop_reg = 0;
+    bool manual_pre = false;
+    Reason pre_reason = Reason::OpUnsupported;
+    std::string pre_detail;
+    bool primary_manual = false;
+};
+
+enum class FlagKind : u8 {
+    None = 0,
+    Cmp,
+    Test,
+    Add,
+    Sub,
+    And,
+    Or,
+    Xor,
+    Inc,
+    Dec,
+    Neg,
+    Shl,
+    Shr,
+    Sar,
+    Rol,
+    Sbb,
+    Mul,
+    Imul,
+    Adc,
+};
+
+// What a flag producer can contribute to one or more consumers. Expressions
+// reference only immutable temporaries (or registers when the value is not
+// needed by any consumer).
+struct FlagInfo {
+    FlagKind kind = FlagKind::None;
+    u8 width = 32;
+    std::string lhs;
+    std::string rhs;
+    std::string result;
+    std::string cf_in;
+    u32 count = 0;
+};
+
+struct FlagBits {
+    bool has_cf = false;
+    bool has_zf = false;
+    bool has_sf = false;
+    bool has_of = false;
+    bool has_pf = false;
+    std::string cf;
+    std::string zf;
+    std::string sf;
+    std::string of;
+    std::string pf;
+};
+
+bool cond_requires(Cond cond, bool* cf, bool* zf, bool* sf, bool* of,
+                   bool* pf) {
+    *cf = *zf = *sf = *of = *pf = false;
+    switch (cond) {
+        case Cond::O:
+        case Cond::No:
+            *of = true;
+            return true;
+        case Cond::B:
+        case Cond::Ae:
+            *cf = true;
+            return true;
+        case Cond::E:
+        case Cond::Ne:
+            *zf = true;
+            return true;
+        case Cond::Be:
+        case Cond::A:
+            *cf = true;
+            *zf = true;
+            return true;
+        case Cond::S:
+        case Cond::Ns:
+            *sf = true;
+            return true;
+        case Cond::P:
+        case Cond::Np:
+            *pf = true;
+            return true;
+        case Cond::L:
+        case Cond::Ge:
+            *sf = true;
+            *of = true;
+            return true;
+        case Cond::Le:
+        case Cond::G:
+            *zf = true;
+            *sf = true;
+            *of = true;
+            return true;
+        case Cond::None:
+            return false;
+    }
+    return false;
+}
+
+// Flag-bit bitmask used by the §15 backward scan.
+constexpr u8 kFlagCf = 1u << 0;
+constexpr u8 kFlagZf = 1u << 1;
+constexpr u8 kFlagSf = 1u << 2;
+constexpr u8 kFlagOf = 1u << 3;
+constexpr u8 kFlagPf = 1u << 4;
+constexpr u8 kFlagAll = kFlagCf | kFlagZf | kFlagSf | kFlagOf | kFlagPf;
+
+struct ProducerMeta {
+    FlagKind kind = FlagKind::None;
+    u8 width = 32;
+    u32 count = 0;
+};
+
+// How one instruction affects the tracked flags. `writes` includes bits that
+// are written but left undefined (e.g. mul ZF); `defines` is the subset the
+// emitter can actually compute.
+struct FlagEffect {
+    u8 writes = 0;
+    u8 defines = 0;
+    bool non_fallthrough = false;
+};
+
+struct ProducerPlan {
+    bool active = false;
+    bool need_lhs = false;
+    bool need_rhs = false;
+    bool need_result = false;
+    bool cross = false;
+    std::string lhs_temp;
+    std::string rhs_temp;
+    std::string result_temp;
+};
+
+struct ConsumerPlan {
+    bool analyzed = false;
+    bool ok = false;
+    Reason reason = Reason::FlagPrevNoProduce;
+    std::string detail;
+    u8 required = 0;
+    std::size_t src[5] = {kNpos, kNpos, kNpos, kNpos, kNpos};
+};
+
+enum class TargetKind : u8 { Unknown, Import, Typed, Unsupported };
+
+struct TargetInfo {
+    TargetKind kind = TargetKind::Unknown;
+    guest_ea target_ea = 0;
+    guest_ea slot_ea = 0;
+    const abi::BodyAbiResolution* abi = nullptr;
+    Reason reason = Reason::UnknownTarget;
+    std::string detail;
+};
+
+struct CallGate {
+    enum class Kind { LiveImport, LiveTyped, Gated };
+    Kind kind = Kind::Gated;
+    TargetInfo target;
+    Reason reason = Reason::CalleeAbiUnsupported;
+    std::string detail;
+    u32 slots = 0;
+};
+
+class Lowerer {
+public:
+    Lowerer(const EmitInput& input, const EmitOptions& options)
+        : in_(input), opt_(options) {}
+
+    EmitResult run();
+
+private:
+    // ---- setup ----
+    EmitResult make_whole(Reason reason, std::string detail,
+                          std::size_t decoded);
+    std::string header_comment(EmitStatus status) const;
+    bool decode_ranges();
+    bool build_blocks();
+    void compute_reachability();
+    void structural_analysis();
+    void mark_save_pairs();
+    std::size_t save_search(std::size_t block, std::size_t end_index,
+                            long depth, u8 target_reg,
+                            std::set<std::pair<std::size_t, long>>* active,
+                            long* budget);
+    long call_arg_estimate(std::size_t index) const;
+    bool register_written_before(std::size_t push_index, u8 reg) const;
+    bool register_written_between(std::size_t push_index, std::size_t pop_index,
+                                  u8 reg) const;
+    bool frame_check(Reason* reason, std::string* detail);
+    bool check_instruction(std::size_t index);
+    TargetInfo resolve_target(guest_ea target) const;
+    MemPlan plan_memory(const DecodedInsn& insn, const Operand& operand,
+                        bool is_lea) const;
+    bool find_x87_stack_arg(u32 relative, u8 access_bits, u32* arg_off,
+                            u8* arg_width, u8* shift_bits) const;
+    X87MemPlan plan_x87_memory(const DecodedInsn& insn,
+                               const Operand& operand) const;
+    X87Action classify_x87(const DecodedInsn& insn,
+                           const X87Desc& desc) const;
+    std::string x87_stack_read(const X87MemPlan& plan, u8 width) const;
+    std::string x87_stack_write(const X87MemPlan& plan, u8 width,
+                                const std::string& value) const;
+    std::string x87_memory_address(const X87MemPlan& plan,
+                                   const MemOperand& mem) const;
+    bool lower_x87(std::size_t index, const X87Action& action,
+                   std::string& code, Reason* fail_reason,
+                   std::string* fail_detail);
+    bool find_stack_param(u32 offset, u32* width_bits) const;
+    bool frame_recognized() const;
+    bool is_abi_param_reg(u8 reg) const;
+    bool entry_in_range(guest_ea ea) const;
+    std::size_t next_contiguous(std::size_t index) const;
+    std::size_t block_of_insn(std::size_t index) const;
+    std::size_t fallthrough_block(std::size_t block_index) const;
+    std::size_t block_for_start(guest_ea ea) const;
+    void mark_primary(guest_ea ea);
+    void add_spot(guest_ea ea, u8 length, const std::string& mnemonic,
+                  Reason reason, const std::string& detail,
+                  const std::string& op_class, const std::string& form,
+                  const std::string& action);
+
+    // ---- values / memory ----
+    std::string new_temp();
+    ReadResult read_reg(const Reg& reg) const;
+    ReadResult read_operand(const Operand& operand, const DecodedInsn& insn,
+                            bool is_lea) const;
+    std::string read_address(const MemOperand& mem) const;
+    bool assign_gpr(const Reg& reg, const std::string& value_expr,
+                    std::string& code, Reason* fail_reason,
+                    std::string* fail_detail);
+    bool write_memory(const Operand& dst, const std::string& value_expr,
+                      const DecodedInsn& insn, std::string& code,
+                      Reason* fail_reason, std::string* fail_detail);
+
+    // ---- flags (§15) ----
+    FlagBits bits_for(const FlagInfo& info) const;
+    ProducerMeta meta_for_insn(const DecodedInsn& insn) const;
+    FlagEffect flag_effect_for(std::size_t index, bool carry_lowered) const;
+    void analyze_flags();
+    bool scan_flag_sources(std::size_t consumer_index, u8 required,
+                           ConsumerPlan* plan) const;
+    static bool bit_components(FlagKind kind, u8 width, u32 count, u8 bits,
+                               bool* need_lhs, bool* need_rhs,
+                               bool* need_result);
+    static bool cond_required_bits(Cond cond, u8* bits);
+    std::string bit_expr_from_info(const FlagInfo& info, u8 bit) const;
+    bool condition_from_plan(std::size_t index, std::string* condition) const;
+    bool cf_from_plan(std::size_t index, std::string* cf_expr) const;
+    bool call_gate_reliable(const abi::BodyAbiResolution& abi) const;
+    std::string blocking_unknown_reasons(
+        const abi::BodyAbiResolution& abi) const;
+    std::vector<u32> callee_stack_offsets(
+        const abi::BodyAbiResolution& abi) const;
+    u32 callee_stack_slots(const abi::BodyAbiResolution& abi) const;
+
+    // ---- calls / pending ----
+    void compute_push_usage();
+    void compute_pending_flow();
+    std::vector<std::size_t> simulate_pending(
+        std::size_t block, const std::vector<std::size_t>& in) const;
+    // S2c: does a join-truncated pending stack remain unreliable after this
+    // block? Mirrors simulate_pending's clear/retain conditions.
+    bool simulate_pending_lost(std::size_t block, bool lost) const;
+    // S2c indirect calls.
+    const IndirectOverride* find_indirect_override(guest_ea call_ea) const;
+    bool visible_reg_written_before(std::size_t index, u8 reg) const;
+    bool visible_reg_written_in_block(std::size_t index, u8 reg) const;
+    bool push_is_save_like(std::size_t push_index) const;
+    bool indirect_target_ok(const DecodedInsn& insn, std::string* expr,
+                            std::string* target_kind, std::string* detail,
+                            bool* has_abs, guest_ea* abs_ea) const;
+    // S2c-r2 target resolution (finite lattice worklist + slot/constant
+    // resolution + target ABI lookup/consistency).
+    void analyze_indirect_targets();
+    TargetState apply_target_transfer(TargetState state, std::size_t index) const;
+    void target_analysis_written_slots();
+    bool target_abs_slot_written(guest_ea slot) const;
+    TargetResolutionInfo resolve_indirect_target_value(
+        std::size_t index, const TargetState& state) const;
+    TargetResolutionInfo resolve_indirect_target_slot(
+        guest_ea slot, bool from_abs_operand, guest_ea abs_operand) const;
+    TargetResolutionInfo resolve_indirect_target_constant(
+        u32 value, guest_ea source_slot, bool has_source_slot) const;
+    const EmitImportContract* find_import_contract(guest_ea slot) const;
+    const EmitAbsSlot* find_abs_slot(guest_ea slot) const;
+    bool target_in_code_range(guest_ea ea) const;
+    bool target_group_abi_usable(guest_ea target_ea, u32* slots,
+                                 bool* required, std::string* detail) const;
+    bool target_import_abi_usable(const EmitImportContract& contract,
+                                  u32* slots, std::string* detail) const;
+    bool target_register_available(std::size_t call_index, u8 reg,
+                                   u8 target_reg, bool target_is_reg) const;
+    bool target_register_extra(std::size_t call_index, u8 reg,
+                               u8 target_reg, bool target_is_reg) const;
+    std::string target_extra_ignored(std::size_t call_index, u8 required_mask,
+                                     u8 target_reg, bool target_is_reg) const;
+    std::string format_target_note(const IndirectPlan& plan,
+                                   const std::string& old_detail) const;
+    void analyze_indirect_calls();
+    void infer_indirect_call(std::size_t index, std::size_t block,
+                             const std::vector<std::size_t>& pending,
+                             bool pending_lost, IndirectPlan* plan);
+    void emit_indirect_call(std::size_t index, std::string& code);
+    PendingEntry pending_from_index(std::size_t push_index) const;
+    void clear_pending_with_spots(guest_ea at_ea, const std::string& detail,
+                                  std::string& code);
+    CallGate evaluate_call_gate(std::size_t index, guest_ea target,
+                                std::size_t pending_count) const;
+    std::vector<std::string> live_typed_arguments(
+        const abi::BodyAbiResolution& abi) const;
+    void record_gate_diagnostics(const TargetInfo& target, guest_ea site_ea,
+                                 u8 site_length, const std::string& mnemonic,
+                                 std::string& code);
+    void emit_manual_marker(std::string& code, guest_ea ea,
+                            const std::string& mnemonic, Reason reason) const;
+    void emit_push_snapshot(std::size_t index, const std::string& value,
+                            std::string& code);
+    void emit_direct_call(std::size_t index, std::string& code);
+    void emit_tail_call(std::size_t index, const TargetInfo& target,
+                        std::string& code);
+    void handle_manual_call(std::size_t index, Reason reason,
+                            const std::string& detail, std::string& code,
+                            bool tail = false);
+    void handle_manual_instruction(std::size_t index, Reason reason,
+                                   const std::string& detail,
+                                   std::string& code);
+    void handle_control(std::size_t block_index, std::size_t index,
+                        std::string& code);
+    bool lower_instruction(std::size_t index, std::string& out,
+                           Reason* fail_reason, std::string* fail_detail);
+    void emit_body(std::string* body);
+
+    const EmitInput& in_;
+    EmitOptions opt_;
+    EmitResult result_;
+    std::string signature_;
+    const abi::BodyAbiResolution* abi_ = nullptr;
+    bool have_abi_ = false;
+
+    struct Interval {
+        guest_ea begin = 0;
+        guest_ea end = 0;
+    };
+    std::vector<Interval> intervals_;
+    guest_ea hull_base_ = 0;
+    std::vector<DecodedInsn> insns_;
+    std::map<guest_ea, std::size_t> index_by_ea_;
+    std::size_t entry_index_ = kNpos;
+
+    std::vector<Block> blocks_;
+    std::size_t entry_block_ = kNpos;
+    std::map<guest_ea, std::size_t> block_by_start_;
+    std::vector<InsnState> states_;
+    std::vector<std::size_t> insn_block_;
+    std::vector<std::vector<std::size_t>> block_preds_;
+    std::vector<std::vector<std::size_t>> pending_in_;
+    std::vector<std::vector<std::size_t>> pending_out_;
+    std::vector<bool> pending_join_conflict_;
+    // S2c: pending is lost at this block's entry (join truncation or an
+    // upstream lost block); cleared by stack resets in the same model.
+    std::vector<bool> pending_lost_;
+    bool pending_fixed_point_failed_ = false;
+    std::map<guest_ea, const IndirectOverride*> overrides_;
+    std::vector<IndirectPlan> indirect_plans_;
+    std::vector<guest_ea> conflict_slots_;
+    // S2c-r2 target resolution state.
+    std::vector<TargetResolutionInfo> target_resolutions_;
+    std::vector<TargetState> target_states_;  // per-block in-state
+    std::vector<Interval> target_written_abs_;  // whole-function abs writes
+    bool target_worklist_failed_ = false;
+
+    std::vector<std::size_t> insn_push_temp_;
+    std::size_t push_counter_ = 0;
+    std::size_t temp_counter_ = 0;
+    std::vector<PendingEntry> pending_;
+    std::vector<bool> push_needed_;
+    std::vector<bool> push_cross_;
+    std::vector<bool> is_branch_target_;
+    std::vector<FlagEffect> flag_effects_;
+    std::vector<ProducerPlan> producer_plans_;
+    std::vector<ConsumerPlan> consumer_plans_;
+    std::vector<FlagInfo> producer_infos_;
+    bool note_fallthrough_ = false;
+    std::size_t current_block_ = kNpos;
+};
+
+std::string Lowerer::header_comment(EmitStatus status) const {
+    std::string text;
+    text += "// " + hex_ea(in_.entry_ea) + " " +
+            (in_.symbol.empty() ? std::string("-") : std::string(in_.symbol)) +
+            " kind=" +
+            (in_.kind.empty() ? std::string("-") : std::string(in_.kind)) +
+            "\n";
+    text += "// status=";
+    text += emit_status_name(status);
+    text += " abi=";
+    if (have_abi_) {
+        text += abi_->manual ? "manual" : "auto";
+    } else {
+        text += "none";
+    }
+    text += " params=";
+    const std::string params = render_parameters(have_abi_ ? abi_ : nullptr);
+    text += params.empty() ? std::string("none") : params;
+    if (have_abi_) {
+        text += " cleanup=";
+        if (abi_->cleanup == abi::CleanupOwner::Callee) {
+            text += "Callee";
+        } else if (abi_->cleanup == abi::CleanupOwner::Caller) {
+            text += "Caller";
+        } else {
+            text += "Unknown";
+        }
+        text += " ret_imm=" + std::to_string(abi_->ret_imm_bytes);
+        text += " return_unconfirmed=";
+        text += abi_->return_unconfirmed ? "true" : "false";
+    }
+    text += "\n";
+    return text;
+}
+
+EmitResult Lowerer::make_whole(Reason reason, std::string detail,
+                               std::size_t decoded) {
+    EmitResult result;
+    result.status = EmitStatus::ManualFunction;
+    result.whole_reason = reason;
+    result.detail = std::move(detail);
+    result.decoded_insns = decoded;
+    result.lowered_insns = 0;
+    std::string text;
+    if (opt_.comments) {
+        text += comment_safe(header_comment(EmitStatus::ManualFunction));
+    }
+    text += signature_ + "\n{\n";
+    text += "    // " + comment_safe("WHOLE_MANUAL: " +
+                                    std::string(reason_name(reason))) +
+            "\n";
+    text += "    // " + comment_safe("MANUAL @" + hex_ea(in_.entry_ea) +
+                                    " -: " + reason_name(reason)) +
+            "\n";
+    text += "    return {};\n";
+    text += "}\n\n";
+    result.definition = std::move(text);
+    return result;
+}
+
+bool Lowerer::frame_recognized() const {
+    if (in_.facts == nullptr || !in_.facts->frame_recognized) return false;
+    return in_.facts->frame == abi::BodyFrameKind::StandardEbp ||
+           in_.facts->frame == abi::BodyFrameKind::EhEbp;
+}
+
+bool Lowerer::is_abi_param_reg(u8 reg) const {
+    if (!have_abi_) return false;
+    switch (reg) {
+        case 0: return abi_->eax;
+        case 1: return abi_->ecx;
+        case 2: return abi_->edx;
+        case 3: return abi_->ebx;
+        case 6: return abi_->esi;
+        case 7: return abi_->edi;
+        default: return false;
+    }
+}
+
+bool Lowerer::find_stack_param(u32 offset, u32* width_bits) const {
+    if (!have_abi_) return false;
+    u32 width = 0;
+    bool found = false;
+    for (const abi::BodyStackArg& arg : abi_->stack_params) {
+        if (arg.stack_off == offset) {
+            width = std::max(width, arg.width_bits == 0 ? 32u : arg.width_bits);
+            found = true;
+        }
+    }
+    for (const u32 candidate : abi_->stack_offsets) {
+        if (candidate == offset) {
+            width = std::max(width, 32u);
+            found = true;
+        }
+    }
+    if (in_.facts != nullptr) {
+        for (const abi::BodyStackArg& arg : in_.facts->stack_args) {
+            if (arg.stack_off == offset) {
+                width = std::max(width, arg.width_bits);
+                found = true;
+            }
+        }
+    }
+    if (!found) return false;
+    *width_bits = width == 0 ? 32u : width;
+    return true;
+}
+
+std::size_t Lowerer::block_for_start(guest_ea ea) const {
+    const auto found = block_by_start_.find(ea);
+    if (found == block_by_start_.end()) return kNpos;
+    return found->second;
+}
+
+std::size_t Lowerer::next_contiguous(std::size_t index) const {
+    if (index + 1 >= insns_.size()) return kNpos;
+    if (insns_[index + 1].ea !=
+        static_cast<guest_ea>(insns_[index].ea + insns_[index].length)) {
+        return kNpos;
+    }
+    return index + 1;
+}
+
+std::size_t Lowerer::block_of_insn(std::size_t index) const {
+    if (index >= insn_block_.size()) return kNpos;
+    return insn_block_[index];
+}
+
+void Lowerer::mark_primary(guest_ea ea) {
+    const auto found = index_by_ea_.find(ea);
+    if (found == index_by_ea_.end()) return;
+    states_[found->second].primary_manual = true;
+}
+
+void Lowerer::add_spot(guest_ea ea, u8 length, const std::string& mnemonic,
+                       Reason reason, const std::string& detail,
+                       const std::string& op_class, const std::string& form,
+                       const std::string& action) {
+    ManualSpot spot;
+    spot.ea = ea;
+    spot.length = length;
+    spot.mnemonic = mnemonic;
+    spot.reason = reason;
+    spot.detail = detail;
+    spot.op_class = op_class;
+    spot.form = form;
+    spot.action = action;
+    result_.spots.push_back(std::move(spot));
+}
+
+bool Lowerer::decode_ranges() {
+    if (in_.hull.empty()) {
+        result_.detail = "empty hull";
+        return false;
+    }
+    if (in_.ranges.empty()) {
+        result_.detail = "no ranges";
+        return false;
+    }
+    hull_base_ = in_.hull_base_ea == 0 ? in_.entry_ea : in_.hull_base_ea;
+    const guest_ea hull_end =
+        hull_base_ + static_cast<guest_ea>(in_.hull.size());
+    intervals_.clear();
+    for (const abi::CodeRange& range : in_.ranges) {
+        if (range.end <= range.begin || range.begin < hull_base_ ||
+            range.end > hull_end) {
+            result_.detail = "range outside supplied hull";
+            return false;
+        }
+        intervals_.push_back(Interval{range.begin, range.end});
+    }
+    std::sort(intervals_.begin(), intervals_.end(),
+              [](const Interval& a, const Interval& b) {
+                  return a.begin < b.begin ||
+                         (a.begin == b.begin && a.end < b.end);
+              });
+    std::vector<Interval> merged;
+    for (const Interval& interval : intervals_) {
+        if (!merged.empty() && interval.begin < merged.back().end) {
+            if (interval.end > merged.back().end) {
+                merged.back().end = interval.end;
+            }
+        } else {
+            merged.push_back(interval);
+        }
+    }
+    intervals_ = std::move(merged);
+
+    insns_.clear();
+    for (const Interval& interval : intervals_) {
+        guest_ea ea = interval.begin;
+        while (ea < interval.end) {
+            const std::size_t offset = static_cast<std::size_t>(ea - hull_base_);
+            const std::size_t available = std::min(
+                static_cast<std::size_t>(interval.end - ea),
+                in_.hull.size() - offset);
+            if (available == 0) {
+                result_.detail = "decode window empty at " + hex_ea(ea);
+                return false;
+            }
+            const DecodeResult decoded = decode_instruction(
+                std::span<const u8>(in_.hull.data() + offset, available), ea);
+            if (!decoded.ok() || decoded.insn->length == 0) {
+                result_.detail = "decode failed at " + hex_ea(ea);
+                return false;
+            }
+            const u8 length = decoded.insn->length;
+            insns_.push_back(*decoded.insn);
+            ea = static_cast<guest_ea>(ea + length);
+        }
+    }
+    std::sort(insns_.begin(), insns_.end(),
+              [](const DecodedInsn& a, const DecodedInsn& b) {
+                  return a.ea < b.ea;
+              });
+    index_by_ea_.clear();
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        index_by_ea_[insns_[i].ea] = i;
+    }
+    const auto entry = index_by_ea_.find(in_.entry_ea);
+    if (entry == index_by_ea_.end()) {
+        result_.detail = "no decoded instruction starts at the entry";
+        return false;
+    }
+    entry_index_ = entry->second;
+    return true;
+}
+
+bool Lowerer::build_blocks() {
+    std::vector<bool> leader(insns_.size(), false);
+    if (!insns_.empty()) leader[0] = true;
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        if (i == 0) {
+            leader[i] = true;
+        } else if (insns_[i - 1].ea + insns_[i - 1].length !=
+                   insns_[i].ea) {
+            leader[i] = true;
+        }
+        const DecodedInsn& insn = insns_[i];
+        if ((insn.flow == FlowClass::Jump ||
+             insn.flow == FlowClass::Conditional) &&
+            insn.branch == BranchKind::Direct && insn.branch_target) {
+            const auto target = index_by_ea_.find(*insn.branch_target);
+            if (target != index_by_ea_.end()) leader[target->second] = true;
+        }
+        if (insn.flow == FlowClass::Jump ||
+            insn.flow == FlowClass::Conditional ||
+            insn.flow == FlowClass::Return) {
+            const guest_ea next_ea =
+                static_cast<guest_ea>(insn.ea + insn.length);
+            const auto next = index_by_ea_.find(next_ea);
+            if (next != index_by_ea_.end()) leader[next->second] = true;
+        }
+    }
+    const auto entry_index = index_by_ea_.find(in_.entry_ea);
+    if (entry_index == index_by_ea_.end()) {
+        return false;
+    }
+    leader[entry_index->second] = true;
+
+    blocks_.clear();
+    insn_block_.assign(insns_.size(), kNpos);
+    std::size_t begin = 0;
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        if (i != 0 && !leader[i]) continue;
+        if (i != begin) {
+            Block block;
+            block.begin = begin;
+            block.end = i;
+            block.start = insns_[begin].ea;
+            blocks_.push_back(block);
+            for (std::size_t j = begin; j < i; ++j) {
+                insn_block_[j] = blocks_.size() - 1;
+            }
+        }
+        begin = i;
+    }
+    Block last;
+    last.begin = begin;
+    last.end = insns_.size();
+    if (insns_.empty()) return false;
+    last.start = insns_[begin].ea;
+    blocks_.push_back(last);
+    for (std::size_t j = begin; j < insns_.size(); ++j) {
+        insn_block_[j] = blocks_.size() - 1;
+    }
+
+    block_by_start_.clear();
+    for (std::size_t b = 0; b < blocks_.size(); ++b) {
+        block_by_start_[blocks_[b].start] = b;
+    }
+    entry_block_ = block_for_start(in_.entry_ea);
+    if (entry_block_ == kNpos) return false;
+
+    for (std::size_t b = 0; b < blocks_.size(); ++b) {
+        Block& block = blocks_[b];
+        const DecodedInsn& last_insn = insns_[block.end - 1];
+        const auto add_succ = [&](std::size_t target) {
+            if (target == kNpos) return;
+            if (std::find(block.succ.begin(), block.succ.end(), target) ==
+                block.succ.end()) {
+                block.succ.push_back(target);
+            }
+        };
+        switch (last_insn.flow) {
+            case FlowClass::Jump:
+                if (last_insn.branch == BranchKind::Direct &&
+                    last_insn.branch_target) {
+                    add_succ(block_for_start(*last_insn.branch_target));
+                }
+                break;
+            case FlowClass::Conditional:
+                if (last_insn.branch == BranchKind::Direct &&
+                    last_insn.branch_target) {
+                    add_succ(block_for_start(*last_insn.branch_target));
+                }
+                if (block.end < insns_.size() &&
+                    last_insn.ea + last_insn.length ==
+                        insns_[block.end].ea) {
+                    add_succ(block_of_insn(block.end));
+                }
+                break;
+            case FlowClass::Return:
+                break;
+            case FlowClass::None:
+            case FlowClass::Call:
+                if (block.end < insns_.size() &&
+                    last_insn.ea + last_insn.length ==
+                        insns_[block.end].ea) {
+                    add_succ(block_of_insn(block.end));
+                }
+                break;
+            case FlowClass::Unsupported:
+                break;
+        }
+    }
+    return true;
+}
+
+std::size_t Lowerer::fallthrough_block(std::size_t block_index) const {
+    const Block& block = blocks_[block_index];
+    if (block.end == 0) return kNpos;
+    const DecodedInsn& last_insn = insns_[block.end - 1];
+    if (block.end >= insns_.size()) return kNpos;
+    if (last_insn.ea + last_insn.length != insns_[block.end].ea) return kNpos;
+    return block_of_insn(block.end);
+}
+
+void Lowerer::compute_reachability() {
+    for (Block& block : blocks_) block.reachable = false;
+    block_preds_.assign(blocks_.size(), {});
+    for (std::size_t b = 0; b < blocks_.size(); ++b) {
+        for (const std::size_t succ : blocks_[b].succ) {
+            if (succ < blocks_.size()) block_preds_[succ].push_back(b);
+        }
+    }
+    if (entry_block_ == kNpos) return;
+    std::vector<std::size_t> work;
+    blocks_[entry_block_].reachable = true;
+    work.push_back(entry_block_);
+    while (!work.empty()) {
+        const std::size_t b = work.back();
+        work.pop_back();
+        for (const std::size_t succ : blocks_[b].succ) {
+            if (blocks_[succ].reachable) continue;
+            blocks_[succ].reachable = true;
+            work.push_back(succ);
+        }
+    }
+}
+
+void Lowerer::structural_analysis() {
+    states_.assign(insns_.size(), InsnState{});
+    const auto mark = [&](std::size_t index, bool clears_pending) {
+        states_[index].structural = true;
+        if (clears_pending) states_[index].clears_pending = true;
+    };
+
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        if (insns_[i].op == Op::Nop || is_self_mov_noop_insn(insns_[i]) ||
+            is_self_lea_noop_insn(insns_[i])) {
+            mark(i, false);
+            states_[i].structural_noop = true;
+        }
+    }
+
+    // Narrow prologue/epilogue recognition, gated on the ABI frame kind.
+    if (frame_recognized()) {
+        const abi::BodyFrameKind frame = in_.facts->frame;
+        std::vector<std::size_t> candidate;
+        std::set<u8> saved_regs;
+        std::size_t i = entry_index_;
+        bool ok = true;
+        if (frame == abi::BodyFrameKind::StandardEbp) {
+            const DecodedInsn& first = insns_[i];
+            if (first.op == Op::Mov && first.operand_count == 2 &&
+                first.operands[0].kind == OperandKind::Reg &&
+                first.operands[1].kind == OperandKind::Reg &&
+                first.operands[0].reg.cls == RegClass::Gpr32 &&
+                first.operands[1].reg.cls == RegClass::Gpr32 &&
+                first.operands[0].reg.index == 7 &&
+                first.operands[1].reg.index == 7) {
+                candidate.push_back(i);
+                const std::size_t next = next_contiguous(i);
+                if (next == kNpos) {
+                    ok = false;
+                } else {
+                    i = next;
+                }
+            }
+            if (ok) {
+                u8 reg = 0;
+                if (i < insns_.size() && is_push_reg(insns_[i], &reg) &&
+                    reg == 5) {
+                    candidate.push_back(i);
+                    const std::size_t next = next_contiguous(i);
+                    if (next != kNpos && is_mov_ebp_esp(insns_[next])) {
+                        candidate.push_back(next);
+                        i = next_contiguous(next);
+                    } else {
+                        ok = false;
+                    }
+                } else {
+                    ok = false;
+                }
+            }
+            while (ok && i != kNpos && i < insns_.size()) {
+                if (is_sub_add_esp_imm(insns_[i])) {
+                    candidate.push_back(i);
+                    i = next_contiguous(i);
+                    continue;
+                }
+                u8 reg = 0;
+                if (is_push_reg(insns_[i], &reg) &&
+                    (reg == 3 || reg == 6 || reg == 7)) {
+                    candidate.push_back(i);
+                    saved_regs.insert(reg);
+                    i = next_contiguous(i);
+                    continue;
+                }
+                break;
+            }
+        } else if (frame == abi::BodyFrameKind::EhEbp) {
+            u8 reg = 0;
+            if (i < insns_.size() && is_push_reg(insns_[i], &reg) &&
+                reg == 5) {
+                candidate.push_back(i);
+                const std::size_t next = next_contiguous(i);
+                if (next != kNpos && is_mov_ebp_esp(insns_[next])) {
+                    candidate.push_back(next);
+                    i = next_contiguous(next);
+                } else {
+                    ok = false;
+                }
+            } else {
+                ok = false;
+            }
+            if (ok) {
+                u64 minus_one = 0;
+                u8 fs_reg = 0;
+                if (i == kNpos || i + 3 >= insns_.size() ||
+                    !is_push_imm(insns_[i], &minus_one) ||
+                    minus_one != 0xFFFFFFFFull ||
+                    !is_push_imm(insns_[i + 1], nullptr) ||
+                    !is_fs0_read(insns_[i + 2]) ||
+                    insns_[i + 2].operands[0].reg.index == 4 ||
+                    insns_[i + 2].operands[0].reg.index == 5 ||
+                    !is_push_reg(insns_[i + 3], &fs_reg) ||
+                    fs_reg != insns_[i + 2].operands[0].reg.index) {
+                    ok = false;
+                } else {
+                    for (std::size_t k = 0; k < 4; ++k) {
+                        candidate.push_back(i + k);
+                    }
+                    i = next_contiguous(i + 3);
+                }
+            }
+            while (ok && i != kNpos && i < insns_.size()) {
+                if (is_sub_add_esp_imm(insns_[i])) {
+                    candidate.push_back(i);
+                    i = next_contiguous(i);
+                    continue;
+                }
+                if (is_disp_below_zero(insns_[i])) {
+                    const std::size_t next = next_contiguous(i);
+                    u8 write_reg = 0;
+                    if (next != kNpos &&
+                        is_fs0_write(insns_[next], &write_reg) &&
+                        write_reg == insns_[i].operands[0].reg.index) {
+                        candidate.push_back(i);
+                        candidate.push_back(next);
+                        break;
+                    }
+                    ok = false;
+                    break;
+                }
+                if (is_push_reg(insns_[i], &reg) && reg != 4 && reg != 5) {
+                    candidate.push_back(i);
+                    if (reg == 3 || reg == 6 || reg == 7) {
+                        saved_regs.insert(reg);
+                    }
+                    i = next_contiguous(i);
+                    continue;
+                }
+                if (i + 2 < insns_.size()) {
+                    const DecodedInsn& first = insns_[i];
+                    const DecodedInsn& middle = insns_[i + 1];
+                    const DecodedInsn& last = insns_[i + 2];
+                    const bool abs_read =
+                        first.op == Op::Mov && first.operand_count >= 2 &&
+                        first.operands[0].kind == OperandKind::Reg &&
+                        first.operands[0].reg.cls == RegClass::Gpr32 &&
+                        first.operands[1].kind == OperandKind::Mem &&
+                        !first.operands[1].mem.has_base &&
+                        !first.operands[1].mem.has_index;
+                    bool triple = false;
+                    if (abs_read) {
+                        const u8 abs_reg = first.operands[0].reg.index;
+                        const bool mid_ok =
+                            middle.op == Op::Xor &&
+                            middle.operand_count >= 2 &&
+                            middle.operands[0].kind == OperandKind::Reg &&
+                            middle.operands[1].kind == OperandKind::Reg &&
+                            middle.operands[0].reg.cls == RegClass::Gpr32 &&
+                            middle.operands[1].reg.cls == RegClass::Gpr32 &&
+                            middle.operands[0].reg.index == abs_reg &&
+                            middle.operands[1].reg.index == 5;
+                        if (mid_ok) {
+                            const bool last_mov =
+                                last.op == Op::Mov &&
+                                last.operand_count >= 2 &&
+                                last.operands[0].kind == OperandKind::Mem &&
+                                last.operands[1].kind == OperandKind::Reg &&
+                                last.operands[1].reg.cls == RegClass::Gpr32 &&
+                                last.operands[1].reg.index == abs_reg &&
+                                last.operands[0].mem.has_base &&
+                                last.operands[0].mem.base.index == 5 &&
+                                !last.operands[0].mem.has_index &&
+                                last.operands[0].mem.disp < 0;
+                            const bool last_push =
+                                last.op == Op::Push &&
+                                last.operand_count == 1 &&
+                                last.operands[0].kind == OperandKind::Reg &&
+                                last.operands[0].reg.cls == RegClass::Gpr32 &&
+                                last.operands[0].reg.index == abs_reg;
+                            triple = last_mov || last_push;
+                        }
+                    }
+                    if (triple) {
+                        candidate.push_back(i);
+                        candidate.push_back(i + 1);
+                        candidate.push_back(i + 2);
+                        i = next_contiguous(i + 2);
+                        continue;
+                    }
+                }
+                break;
+            }
+        } else {
+            ok = false;
+        }
+        if (ok) {
+            for (const std::size_t index : candidate) {
+                mark(index, is_sub_add_esp_imm(insns_[index]));
+            }
+        }
+        if (!ok) saved_regs.clear();
+        std::set<u8> prologue_saved = saved_regs;
+        for (std::size_t r = 0; r < insns_.size(); ++r) {
+            const bool is_ret = insns_[r].op == Op::Ret;
+            bool tail_jump = false;
+            if (insns_[r].flow == FlowClass::Jump) {
+                if (insns_[r].branch != BranchKind::Direct ||
+                    !insns_[r].branch_target ||
+                    index_by_ea_.find(*insns_[r].branch_target) ==
+                        index_by_ea_.end()) {
+                    tail_jump = true;
+                }
+            }
+            if (!is_ret && !tail_jump) continue;
+            std::size_t current = r;
+            std::size_t j = r;
+            while (j > 0) {
+                const std::size_t prev = j - 1;
+                if (insns_[prev].ea + insns_[prev].length !=
+                    insns_[current].ea) {
+                    break;
+                }
+                const DecodedInsn& insn = insns_[prev];
+                bool epilogue = false;
+                if (insn.op == Op::Pop && insn.operand_count == 1 &&
+                    insn.operands[0].kind == OperandKind::Reg &&
+                    insn.operands[0].reg.cls == RegClass::Gpr32) {
+                    const u8 reg = insn.operands[0].reg.index;
+                    if (reg == 5 || prologue_saved.count(reg) != 0) {
+                        epilogue = true;
+                    }
+                } else if (insn.op == Op::Leave) {
+                    if (frame == abi::BodyFrameKind::StandardEbp ||
+                        frame == abi::BodyFrameKind::EhEbp) {
+                        epilogue = true;
+                    }
+                } else if (is_mov_esp_ebp(insn)) {
+                    const bool next_ok =
+                        current == r ||
+                        (current < states_.size() &&
+                         states_[current].structural);
+                    if (next_ok &&
+                        (frame == abi::BodyFrameKind::StandardEbp ||
+                         frame == abi::BodyFrameKind::EhEbp)) {
+                        epilogue = true;
+                    }
+                }
+                if (!epilogue) break;
+                mark(prev, true);
+                current = prev;
+                j = prev;
+            }
+        }
+    }
+
+    // Any stack-pointer adjustment is structural and clears pending.
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        if (is_sub_add_esp_imm(insns_[i])) {
+            mark(i, true);
+        }
+    }
+
+    // Save/restore pairs of callee-saved registers (function-level stack
+    // matching, across blocks and calls). Executed after the structural
+    // frame handling so prologue/epilogue pushes/pops participate.
+    mark_save_pairs();
+}
+
+bool Lowerer::register_written_before(std::size_t push_index, u8 reg) const {
+    const u8 bit = gpr_bit(reg);
+    for (std::size_t j = 0; j < push_index; ++j) {
+        if (states_[j].structural_noop) continue;
+        if ((insns_[j].gpr_write_mask & bit) != 0) return true;
+    }
+    return false;
+}
+
+bool Lowerer::register_written_between(std::size_t push_index,
+                                       std::size_t pop_index, u8 reg) const {
+    const u8 bit = gpr_bit(reg);
+    for (std::size_t j = push_index + 1; j < pop_index; ++j) {
+        if (states_[j].structural_noop) continue;
+        if ((insns_[j].gpr_write_mask & bit) != 0) return true;
+    }
+    return false;
+}
+
+long Lowerer::call_arg_estimate(std::size_t index) const {
+    const DecodedInsn& insn = insns_[index];
+    if (insn.op != Op::Call) return 0;
+    long typed_args = -1;
+    if (insn.branch == BranchKind::Direct && insn.branch_target) {
+        const TargetInfo target = resolve_target(*insn.branch_target);
+        if (target.kind == TargetKind::Typed && target.abi != nullptr) {
+            u32 max_off = 0;
+            bool any = false;
+            if (!target.abi->stack_params.empty()) {
+                for (const abi::BodyStackArg& arg : target.abi->stack_params) {
+                    max_off = std::max(max_off, arg.stack_off);
+                    any = true;
+                }
+            } else {
+                for (const u32 off : target.abi->stack_offsets) {
+                    max_off = std::max(max_off, off);
+                    any = true;
+                }
+            }
+            typed_args = any ? static_cast<long>(max_off / 4u) + 1 : 0;
+        }
+    }
+    // The call consumes/clears all pushes in its argument region except the
+    // leading callee-saved prefix (save candidates). For a typed call also
+    // take the callee's own stack-argument count (frozen ABI) into account;
+    // both are skipped by the backward save-pair scan.
+    const std::size_t block = block_of_insn(index);
+    if (block == kNpos) {
+        return typed_args < 0 ? 0 : typed_args;
+    }
+    std::size_t boundary = blocks_[block].begin;
+    for (std::size_t j = index; j-- > blocks_[block].begin;) {
+        const DecodedInsn& prev = insns_[j];
+        if (prev.op == Op::Call || is_sub_add_esp_imm(prev)) {
+            boundary = j + 1;
+            break;
+        }
+    }
+    std::vector<u8> regs;
+    for (std::size_t j = boundary; j < index; ++j) {
+        if (states_[j].structural) continue;
+        if (insns_[j].op != Op::Push) continue;
+        u8 reg = 0xFF;
+        if (!is_push_reg(insns_[j], &reg)) reg = 0xFF;
+        regs.push_back(reg);
+    }
+    std::size_t prefix = 0;
+    while (prefix < regs.size() && regs[prefix] != 0xFF &&
+           is_save_reg(regs[prefix])) {
+        ++prefix;
+    }
+    const long heuristic_args = static_cast<long>(regs.size() - prefix);
+    if (typed_args < 0) return heuristic_args;
+    return std::max(typed_args, heuristic_args);
+}
+
+std::size_t Lowerer::save_search(
+    std::size_t block, std::size_t end_index, long depth, u8 target_reg,
+    std::set<std::pair<std::size_t, long>>* active, long* budget) {
+    if (*budget <= 0) return kNpos;
+    const std::pair<std::size_t, long> key(block, depth);
+    if (active->count(key) != 0) return kCycle;
+    active->insert(key);
+    std::size_t result = kNpos;
+    bool failed = false;
+    const std::size_t begin = blocks_[block].begin;
+    for (std::size_t i = end_index; i-- > begin;) {
+        if (--(*budget) <= 0) {
+            failed = true;
+            break;
+        }
+        const DecodedInsn& insn = insns_[i];
+        if (insn.op == Op::Push) {
+            --depth;
+            if (depth == 0) {
+                u8 reg = 0;
+                if (is_push_reg(insn, &reg) && reg == target_reg) {
+                    result = i;
+                } else {
+                    failed = true;
+                }
+                break;
+            }
+        } else if (insn.op == Op::Pop) {
+            ++depth;
+        } else if (insn.op == Op::Call) {
+            depth += call_arg_estimate(i);
+        } else if (insn.op == Op::Leave) {
+            ++depth;
+        }
+        if (depth > 100000) {
+            failed = true;
+            break;
+        }
+    }
+    if (!failed && result == kNpos && depth != 0) {
+        // Reached the block start with an unsatisfied depth.
+        if (block_preds_[block].empty()) {
+            failed = true;
+        } else {
+            std::size_t common = kNpos;
+            bool any = false;
+            bool saw_cycle = false;
+            bool saw_none = false;
+            for (const std::size_t pred : block_preds_[block]) {
+                const std::size_t found =
+                    save_search(pred, blocks_[pred].end, depth, target_reg,
+                                active, budget);
+                if (found == kCycle) {
+                    saw_cycle = true;
+                    continue;
+                }
+                if (found == kNpos) {
+                    saw_none = true;
+                    continue;
+                }
+                if (!any) {
+                    common = found;
+                    any = true;
+                } else if (common != found) {
+                    saw_none = true;
+                }
+            }
+            if (any && !saw_none) {
+                result = common;
+            } else if (!any && saw_cycle && !saw_none) {
+                result = kCycle;
+            } else {
+                failed = true;
+            }
+        }
+    }
+    active->erase(key);
+    return failed ? kNpos : result;
+}
+
+void Lowerer::mark_save_pairs() {
+    for (std::size_t q = 0; q < insns_.size(); ++q) {
+        const DecodedInsn& pop = insns_[q];
+        if (states_[q].structural) continue;
+        if (pop.op != Op::Pop || pop.operand_count != 1) continue;
+        const Operand& dst = pop.operands[0];
+        if (dst.kind != OperandKind::Reg || dst.reg.cls != RegClass::Gpr32) {
+            continue;
+        }
+        const u8 reg = dst.reg.index;
+        if (!is_save_reg(reg)) continue;
+        const std::size_t block = block_of_insn(q);
+        if (block == kNpos) continue;
+        // The pop itself is not part of the scan.
+        std::set<std::pair<std::size_t, long>> active;
+        long budget = 20000;
+        const std::size_t found =
+            save_search(block, q, 1, reg, &active, &budget);
+        if (found == kNpos || found == kCycle) continue;
+        // The saved value must equal the function-entry value of the register:
+        // nothing may have written the register before the push.
+        if (register_written_before(found, reg)) continue;
+        // If the register is an ABI parameter, the parameter variable is the
+        // register itself; the pop can only be a no-op if the register was not
+        // written between the push and the pop.
+        if (is_abi_param_reg(reg) &&
+            register_written_between(found, q, reg)) {
+            continue;
+        }
+        states_[found].structural = true;
+        states_[found].save_push = true;
+        states_[q].structural = true;
+        states_[q].save_pop = true;
+        states_[q].save_pop_reg = reg;
+    }
+}
+
+bool Lowerer::frame_check(Reason* reason, std::string* detail) {
+    bool modified = false;
+    bool read = false;
+    guest_ea modified_ea = 0;
+    guest_ea read_ea = 0;
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        if (states_[i].structural) continue;
+        const DecodedInsn& insn = insns_[i];
+        if (insn.op == Op::Leave) {
+            if (!modified) modified_ea = insn.ea;
+            modified = true;
+        }
+        for (u8 op_index = 0; op_index < insn.operand_count; ++op_index) {
+            const Operand& operand = insn.operands[op_index];
+            if (operand.kind != OperandKind::Reg) continue;
+            if (operand.reg.cls != RegClass::Gpr32 &&
+                operand.reg.cls != RegClass::Gpr16) {
+                continue;
+            }
+            if (operand.reg.index != 4 && operand.reg.index != 5) continue;
+            if (operand.write) {
+                if (!modified) modified_ea = insn.ea;
+                modified = true;
+            }
+            if (operand.read) {
+                const bool mapped_frame_base =
+                    operand.reg.index == 5 && frame_recognized();
+                if (!mapped_frame_base) {
+                    if (!read) read_ea = insn.ea;
+                    read = true;
+                }
+            }
+        }
+    }
+    if (modified) {
+        *reason = Reason::FrameModified;
+        *detail = "stack-base register write at " + hex_ea(modified_ea);
+        return false;
+    }
+    if (read) {
+        *reason = Reason::FrameRegisterRead;
+        *detail = "stack-base register read at " + hex_ea(read_ea);
+        return false;
+    }
+    return true;
+}
+
+TargetInfo Lowerer::resolve_target(guest_ea target) const {
+    TargetInfo info;
+    info.target_ea = target;
+    if (in_.index == nullptr) {
+        info.kind = TargetKind::Unknown;
+        info.reason = Reason::UnknownTarget;
+        info.detail = "no target index; call target " + hex_ea(target);
+        return info;
+    }
+    const auto& imports = in_.index->imports;
+    const auto import_it = std::lower_bound(
+        imports.begin(), imports.end(), target,
+        [](const EmitImportThunk& entry, guest_ea value) {
+            return entry.entry_ea < value;
+        });
+    if (import_it != imports.end() && import_it->entry_ea == target) {
+        info.kind = TargetKind::Import;
+        info.slot_ea = import_it->slot_ea;
+        return info;
+    }
+    const auto& abis = in_.index->abis;
+    const auto abi_it = std::lower_bound(
+        abis.begin(), abis.end(), target,
+        [](const EmitAbiEntry& entry, guest_ea value) {
+            return entry.ea < value;
+        });
+    if (abi_it == abis.end() || abi_it->ea != target) {
+        info.kind = TargetKind::Unknown;
+        info.reason = Reason::UnknownTarget;
+        info.detail = "target " + hex_ea(target) + " is not in the group index";
+        return info;
+    }
+    info.kind = TargetKind::Unsupported;
+    info.abi = abi_it->abi;
+    info.reason = Reason::CalleeAbiUnsupported;
+    if (abi_it->label_only) {
+        info.detail = "target " + hex_ea(target) + " is a label-only group";
+        return info;
+    }
+    if (abi_it->abi == nullptr) {
+        info.detail = "target " + hex_ea(target) + " has no ABI resolution";
+        return info;
+    }
+    if (!abi_it->abi->generated) {
+        info.detail = "target " + hex_ea(target) + " has no generated ABI";
+        if (!abi_it->abi->unsupported_reason.empty()) {
+            info.detail += ": " + abi_it->abi->unsupported_reason;
+        }
+        return info;
+    }
+    for (const abi::BodyStackArg& arg : abi_it->abi->stack_params) {
+        if (arg.width_bits > 32) {
+            info.detail = "target " + hex_ea(target) +
+                          " has a stack argument wider than 32 bits";
+            return info;
+        }
+    }
+    info.kind = TargetKind::Typed;
+    info.reason = Reason::OpUnsupported;
+    info.detail.clear();
+    return info;
+}
+
+bool Lowerer::check_instruction(std::size_t index) {
+    const DecodedInsn& insn = insns_[index];
+    InsnState& state = states_[index];
+    const auto fail = [&](Reason reason, const std::string& detail) {
+        state.manual_pre = true;
+        state.pre_reason = reason;
+        state.pre_detail = detail;
+        return false;
+    };
+
+    const X87Desc* x87 = find_x87_desc(insn.mnemonic);
+    if (x87 != nullptr) {
+        if (insn.lock) {
+            return fail(Reason::AtomicOp, "atomic prefix");
+        }
+        if (insn.rep != 0 || insn.op == Op::Stosd) {
+            return fail(Reason::StringOp, "string instruction");
+        }
+        if (insn.seg_override != SegOverride::None) {
+            return fail(Reason::SegmentOverride, "segment override");
+        }
+        const X87Action action = classify_x87(insn, *x87);
+        if (!action.ok) return fail(action.reason, action.detail);
+        return true;
+    }
+    if (insn.fp_or_vector || insn.op == Op::Fld) {
+        return fail(Reason::FpOrVector, "floating-point/vector state");
+    }
+    if (insn.lock) {
+        return fail(Reason::AtomicOp, "atomic prefix");
+    }
+    if (insn.rep != 0 || insn.op == Op::Stosd) {
+        return fail(Reason::StringOp, "string instruction");
+    }
+    if (insn.seg_override != SegOverride::None &&
+        !is_fsgs_segment(insn.seg_override)) {
+        return fail(Reason::SegmentOverride, "segment override");
+    }
+    if (is_fsgs_segment(insn.seg_override)) {
+        // FS/GS memory operands are lowered to runtime helpers; LEA ignores
+        // the segment prefix (its operand is an offset, not a memory access).
+        bool has_mem = false;
+        for (u8 i = 0; i < insn.operand_count; ++i) {
+            if (insn.operands[i].kind == OperandKind::Mem) has_mem = true;
+        }
+        if (!has_mem) {
+            return fail(Reason::SegmentOverride, "segment override");
+        }
+    }
+    if (insn.op == Op::Call) {
+        // Direct calls are gated at emission time, when the pending stack
+        // arguments are known (P0.2). Indirect calls (S2c) are decided by
+        // analyze_indirect_calls(), which validates the target form too.
+        return true;
+    }
+    if (insn.op == Op::Jmp || insn.op == Op::Jcc || insn.op == Op::Ret) {
+        // Control transfers are handled by handle_control (manual branches
+        // become explicit spots there).
+        if (insn.op == Op::Ret && insn.operand_count > 1) {
+            return fail(Reason::FormUnsupported, "ret operand count");
+        }
+        if (insn.op == Op::Ret && insn.operand_count == 1) {
+            if (insn.operands[0].kind != OperandKind::Imm ||
+                insn.operands[0].width_bits != 16) {
+                return fail(Reason::FormUnsupported, "ret immediate");
+            }
+        }
+        return true;
+    }
+    if (!op_supported(insn.op)) {
+        return fail(Reason::OpUnsupported,
+                    std::string("unsupported op ") + op_name(insn.op));
+    }
+    if (insn.op == Op::Leave) {
+        return true;
+    }
+
+    const bool is_lea = insn.op == Op::Lea;
+    for (u8 i = 0; i < insn.operand_count; ++i) {
+        const Operand& operand = insn.operands[i];
+        if (operand.kind == OperandKind::Pointer) {
+            return fail(Reason::FormUnsupported, "pointer operand");
+        }
+        if (operand.kind == OperandKind::Reg) {
+            if (!is_reg_class_supported(operand.reg)) {
+                return fail(Reason::FormUnsupported, "register class");
+            }
+            const u8 expected =
+                operand.reg.cls == RegClass::Gpr8
+                    ? 8
+                    : (operand.reg.cls == RegClass::Gpr16 ? 16 : 32);
+            if (operand.width_bits != expected) {
+                return fail(Reason::FormUnsupported, "register width");
+            }
+        }
+        if (operand.kind == OperandKind::Mem) {
+            const MemPlan plan = plan_memory(insn, operand, is_lea);
+            if (!plan.ok) return fail(plan.reason, plan.detail);
+        }
+    }
+
+    const auto is_reg = [](const Operand& operand) {
+        return operand.kind == OperandKind::Reg;
+    };
+    const auto is_mem = [](const Operand& operand) {
+        return operand.kind == OperandKind::Mem;
+    };
+    const auto is_imm = [](const Operand& operand) {
+        return operand.kind == OperandKind::Imm;
+    };
+    const auto width_ok = [](u8 width) {
+        return width == 8 || width == 16 || width == 32;
+    };
+
+    switch (insn.op) {
+        case Op::Nop:
+            return true;
+        case Op::Not: {
+            if (insn.operand_count != 1) {
+                return fail(Reason::FormUnsupported, "not operand count");
+            }
+            const Operand& dst = insn.operands[0];
+            if (!(is_reg(dst) || is_mem(dst))) {
+                return fail(Reason::FormUnsupported, "not destination");
+            }
+            if (!width_ok(dst.width_bits)) {
+                return fail(Reason::FormUnsupported, "not width");
+            }
+            return true;
+        }
+        case Op::Cdq:
+            if (insn.operand_count != 0) {
+                return fail(Reason::FormUnsupported, "cdq operands");
+            }
+            return true;
+        case Op::Mov: {
+            if (insn.operand_count != 2) {
+                return fail(Reason::FormUnsupported, "mov operand count");
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!(is_reg(dst) || is_mem(dst)) || is_imm(dst)) {
+                return fail(Reason::FormUnsupported, "mov destination");
+            }
+            const u8 width = dst.width_bits;
+            if (!width_ok(width)) {
+                return fail(Reason::FormUnsupported, "mov width");
+            }
+            if (is_imm(src)) return true;
+            if (is_mem(src) && is_mem(dst)) {
+                return fail(Reason::FormUnsupported, "memory-to-memory mov");
+            }
+            if ((is_reg(src) || is_mem(src)) && src.width_bits != width) {
+                return fail(Reason::FormUnsupported, "mov source width");
+            }
+            return true;
+        }
+        case Op::Movzx: {
+            if (insn.operand_count != 2) {
+                return fail(Reason::FormUnsupported, "movzx operand count");
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!is_reg(dst) || dst.reg.cls != RegClass::Gpr32) {
+                return fail(Reason::FormUnsupported, "movzx destination");
+            }
+            if (is_reg(src)) {
+                if (src.width_bits != 8 && src.width_bits != 16) {
+                    return fail(Reason::FormUnsupported, "movzx source width");
+                }
+                return true;
+            }
+            if (is_mem(src)) {
+                if (src.width_bits != 8 && src.width_bits != 16) {
+                    return fail(Reason::FormUnsupported, "movzx source width");
+                }
+                return true;
+            }
+            return fail(Reason::FormUnsupported, "movzx source");
+        }
+        case Op::Movsx: {
+            if (insn.operand_count != 2) {
+                return fail(Reason::FormUnsupported, "movsx operand count");
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!is_reg(dst) || dst.reg.cls != RegClass::Gpr32) {
+                return fail(Reason::FormUnsupported, "movsx destination");
+            }
+            if (is_reg(src)) {
+                if (src.width_bits != 8 && src.width_bits != 16) {
+                    return fail(Reason::FormUnsupported, "movsx source width");
+                }
+                return true;
+            }
+            if (is_mem(src)) {
+                if (src.width_bits != 8 && src.width_bits != 16) {
+                    return fail(Reason::FormUnsupported, "movsx source width");
+                }
+                return true;
+            }
+            return fail(Reason::FormUnsupported, "movsx source");
+        }
+        case Op::Lea: {
+            if (insn.operand_count != 2) {
+                return fail(Reason::FormUnsupported, "lea operand count");
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!is_reg(dst) || dst.reg.cls != RegClass::Gpr32) {
+                return fail(Reason::FormUnsupported, "lea destination");
+            }
+            if (!is_mem(src)) {
+                return fail(Reason::FormUnsupported, "lea source");
+            }
+            return true;
+        }
+        case Op::Add:
+        case Op::Sub:
+        case Op::And:
+        case Op::Or:
+        case Op::Xor:
+        case Op::Cmp:
+        case Op::Test:
+        case Op::Sbb:
+        case Op::Adc: {
+            if (insn.operand_count != 2) {
+                return fail(Reason::FormUnsupported, "binary operand count");
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!(is_reg(dst) || is_mem(dst))) {
+                return fail(Reason::FormUnsupported, "binary destination");
+            }
+            if (!width_ok(dst.width_bits)) {
+                return fail(Reason::FormUnsupported, "binary width");
+            }
+            if (insn.op == Op::Adc && dst.width_bits != 32) {
+                return fail(Reason::FormUnsupported, "adc width");
+            }
+            if (is_imm(src)) {
+                if (insn.op == Op::Adc && src.width_bits != 32) {
+                    return fail(Reason::FormUnsupported, "adc immediate width");
+                }
+                return true;
+            }
+            if ((is_reg(src) || is_mem(src)) && src.width_bits != dst.width_bits) {
+                return fail(Reason::FormUnsupported, "binary source width");
+            }
+            if (is_imm(src) || is_reg(src) || is_mem(src)) return true;
+            return fail(Reason::FormUnsupported, "binary source");
+        }
+        case Op::Inc:
+        case Op::Dec:
+        case Op::Neg: {
+            if (insn.operand_count != 1) {
+                return fail(Reason::FormUnsupported, "unary operand count");
+            }
+            const Operand& dst = insn.operands[0];
+            if (!(is_reg(dst) || is_mem(dst))) {
+                return fail(Reason::FormUnsupported, "unary destination");
+            }
+            if (!width_ok(dst.width_bits)) {
+                return fail(Reason::FormUnsupported, "unary width");
+            }
+            return true;
+        }
+        case Op::Shl:
+        case Op::Shr:
+        case Op::Sar:
+        case Op::Rol: {
+            if (insn.operand_count != 2) {
+                return fail(Reason::FormUnsupported, "shift operand count");
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!(is_reg(dst) || is_mem(dst))) {
+                return fail(Reason::FormUnsupported, "shift destination");
+            }
+            if (dst.width_bits != 32) {
+                return fail(Reason::FormUnsupported, "shift width");
+            }
+            if (is_reg(src)) {
+                return fail(Reason::ShiftVariable, "variable shift count");
+            }
+            if (!is_imm(src)) {
+                return fail(Reason::FormUnsupported, "shift count form");
+            }
+            return true;
+        }
+        case Op::Setcc: {
+            if (insn.operand_count != 1) {
+                return fail(Reason::FormUnsupported, "setcc operand count");
+            }
+            const Operand& dst = insn.operands[0];
+            if (is_reg(dst)) {
+                if (dst.reg.cls != RegClass::Gpr8) {
+                    return fail(Reason::FormUnsupported, "setcc destination");
+                }
+                return true;
+            }
+            if (is_mem(dst)) {
+                if (dst.width_bits != 8) {
+                    return fail(Reason::FormUnsupported, "setcc width");
+                }
+                return true;
+            }
+            return fail(Reason::FormUnsupported, "setcc destination");
+        }
+        case Op::Imul: {
+            if (insn.operand_count == 1) {
+                const Operand& src = insn.operands[0];
+                if (is_reg(src)) {
+                    if (src.reg.cls != RegClass::Gpr32 ||
+                        src.width_bits != 32) {
+                        return fail(Reason::FormUnsupported,
+                                    "imul source width");
+                    }
+                    return true;
+                }
+                if (is_mem(src)) {
+                    if (src.width_bits != 32) {
+                        return fail(Reason::FormUnsupported,
+                                    "imul memory width");
+                    }
+                    return true;
+                }
+                return fail(Reason::FormUnsupported, "imul source");
+            }
+            if (insn.operand_count != 2 && insn.operand_count != 3) {
+                return fail(Reason::FormUnsupported, "imul operand count");
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!is_reg(dst) || dst.reg.cls != RegClass::Gpr32) {
+                return fail(Reason::FormUnsupported, "imul destination");
+            }
+            if (is_reg(src)) {
+                if (src.width_bits != 32) {
+                    return fail(Reason::FormUnsupported, "imul source width");
+                }
+            } else if (is_mem(src)) {
+                if (src.width_bits != 32) {
+                    return fail(Reason::FormUnsupported, "imul memory width");
+                }
+            } else {
+                return fail(Reason::FormUnsupported, "imul source");
+            }
+            if (insn.operand_count == 3) {
+                const Operand& imm = insn.operands[2];
+                if (!is_imm(imm) || imm.width_bits != 32 ||
+                    (imm.imm_width_bits != 8 && imm.imm_width_bits != 32)) {
+                    return fail(Reason::FormUnsupported, "imul immediate");
+                }
+            }
+            return true;
+        }
+        case Op::Mul:
+        case Op::Div:
+        case Op::Idv: {
+            if (insn.operand_count != 1) {
+                return fail(Reason::FormUnsupported, "mul operand count");
+            }
+            const Operand& src = insn.operands[0];
+            if (is_reg(src)) {
+                if (src.reg.cls != RegClass::Gpr32) {
+                    return fail(Reason::FormUnsupported, "mul source width");
+                }
+                return true;
+            }
+            if (is_mem(src)) {
+                if (src.width_bits != 32) {
+                    return fail(Reason::FormUnsupported, "mul memory width");
+                }
+                return true;
+            }
+            return fail(Reason::FormUnsupported, "mul source");
+        }
+        case Op::Push: {
+            if (insn.operand_count != 1) {
+                return fail(Reason::FormUnsupported, "push operand count");
+            }
+            const Operand& src = insn.operands[0];
+            if (is_reg(src)) {
+                if (src.reg.cls != RegClass::Gpr32 &&
+                    src.reg.cls != RegClass::Gpr16) {
+                    return fail(Reason::FormUnsupported, "push register width");
+                }
+                return true;
+            }
+            if (is_imm(src)) return true;
+            if (is_mem(src)) {
+                if (src.width_bits != 16 && src.width_bits != 32) {
+                    return fail(Reason::FormUnsupported, "push memory width");
+                }
+                return true;
+            }
+            return fail(Reason::FormUnsupported, "push operand");
+        }
+        case Op::Pop: {
+            if (insn.operand_count != 1) {
+                return fail(Reason::FormUnsupported, "pop operand count");
+            }
+            const Operand& dst = insn.operands[0];
+            if (is_reg(dst)) {
+                if (dst.reg.cls != RegClass::Gpr32 &&
+                    dst.reg.cls != RegClass::Gpr16) {
+                    return fail(Reason::FormUnsupported, "pop register width");
+                }
+                return true;
+            }
+            if (is_mem(dst)) {
+                if (dst.width_bits != 16 && dst.width_bits != 32) {
+                    return fail(Reason::FormUnsupported, "pop memory width");
+                }
+                return true;
+            }
+            return fail(Reason::FormUnsupported, "pop operand");
+        }
+        default:
+            return fail(Reason::OpUnsupported,
+                        std::string("unsupported op ") + op_name(insn.op));
+    }
+}
+
+MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
+                             bool is_lea) const {
+    MemPlan plan;
+    if (operand.kind != OperandKind::Mem) {
+        plan.ok = false;
+        plan.reason = Reason::FormUnsupported;
+        plan.detail = "not a memory operand";
+        return plan;
+    }
+    const MemOperand& mem = operand.mem;
+    const auto fail = [&](Reason reason, const std::string& detail) {
+        plan.ok = false;
+        plan.reason = reason;
+        plan.detail = detail;
+        return plan;
+    };
+    if (insn.seg_override != SegOverride::None &&
+        !is_fsgs_segment(insn.seg_override)) {
+        return fail(Reason::SegmentOverride, "segment override");
+    }
+    const bool insn_fsgs = is_fsgs_segment(insn.seg_override);
+    const bool mem_fsgs = is_fsgs_segment(mem.segment);
+    if (insn_fsgs && mem_fsgs && insn.seg_override != mem.segment) {
+        return fail(Reason::SegmentOverride, "conflicting segment override");
+    }
+    if (mem.address_width_bits != 32) {
+        return fail(Reason::FormUnsupported, "address width");
+    }
+    if (!is_lea) {
+        if (operand.width_bits != 8 && operand.width_bits != 16 &&
+            operand.width_bits != 32) {
+            return fail(Reason::FormUnsupported, "memory width");
+        }
+    }
+    if (mem.has_base &&
+        (mem.base.cls != RegClass::Gpr32 || mem.base.index >= 8)) {
+        return fail(Reason::FormUnsupported, "address base register");
+    }
+    if (mem.has_index &&
+        (mem.index.cls != RegClass::Gpr32 || mem.index.index >= 8)) {
+        return fail(Reason::FormUnsupported, "address index register");
+    }
+    const bool base_ebp = mem.has_base && mem.base.index == 5;
+    const bool base_esp = mem.has_base && mem.base.index == 4;
+    const bool index_ebp = mem.has_index && mem.index.index == 5;
+    const bool index_esp = mem.has_index && mem.index.index == 4;
+
+    if (is_lea) {
+        // LEA ignores the segment prefix: it computes the offset only.
+        if (base_ebp || base_esp || index_ebp || index_esp) {
+            return fail(Reason::ArgAddressTaken,
+                        "stack-relative address materialized");
+        }
+        plan.kind = MemPlan::Kind::General;
+        return plan;
+    }
+    if (insn_fsgs || mem_fsgs) {
+        // FS/GS segment memory: offset = base + index*scale + disp using the
+        // current register values. Stack-base segment memory stays manual; no
+        // new ESP/EBP tracking is introduced.
+        if (base_esp || index_esp) {
+            return fail(Reason::EspRelative,
+                        "stack-pointer-relative segment memory");
+        }
+        if (index_ebp || (base_ebp && mem.has_index)) {
+            return fail(Reason::FrameIndexed,
+                        "indexed stack-base segment memory");
+        }
+        if (base_ebp) {
+            return fail(Reason::FrameSlotUnknown,
+                        "stack-base segment memory without frame mapping");
+        }
+        plan.kind = MemPlan::Kind::Segment;
+        plan.segment = mem_fsgs ? mem.segment : insn.seg_override;
+        return plan;
+    }
+    if (base_esp || index_esp) {
+        return fail(Reason::EspRelative, "stack-pointer-relative memory");
+    }
+    if (index_ebp || (base_ebp && mem.has_index)) {
+        return fail(Reason::FrameIndexed, "indexed stack-base memory");
+    }
+    if (base_ebp) {
+        if (!frame_recognized()) {
+            return fail(Reason::FrameSlotUnknown,
+                        "stack-base memory without recognized stack frame");
+        }
+        if (mem.disp < 0) {
+            if (mem.disp < std::numeric_limits<std::int32_t>::min()) {
+                return fail(Reason::FormUnsupported,
+                            "stack displacement out of range");
+            }
+            plan.kind = MemPlan::Kind::FrameLocal;
+            plan.frame_offset =
+                static_cast<u32>(static_cast<std::int32_t>(mem.disp));
+            return plan;
+        }
+        if (mem.disp < 8) {
+            return fail(Reason::FrameSlotUnknown,
+                        "stack slot between 0 and 7 is not an argument slot");
+        }
+        if (mem.disp > std::numeric_limits<std::int32_t>::max()) {
+            return fail(Reason::FormUnsupported,
+                        "stack displacement out of range");
+        }
+        const u64 relative = static_cast<u64>(mem.disp - 8);
+        const u32 offset = static_cast<u32>((relative / 4u) * 4u);
+        const u8 byte_offset = static_cast<u8>(relative % 4u);
+        u32 declared_width = 32;
+        if (!find_stack_param(offset, &declared_width)) {
+            return fail(Reason::FrameSlotUnknown,
+                        "stack slot not declared in the signature");
+        }
+        if (declared_width > 32) {
+            return fail(Reason::FormUnsupported, "stack_arg_width_gt32");
+        }
+        const u8 access_width =
+            operand.width_bits == 0 ? 32 : operand.width_bits;
+        if (static_cast<u32>(byte_offset) + access_width > 32u) {
+            return fail(Reason::FormUnsupported, "stack_arg_cross_slot");
+        }
+        plan.kind = MemPlan::Kind::StackParam;
+        plan.stack_off = offset;
+        plan.byte_offset = byte_offset;
+        return plan;
+    }
+    plan.kind = MemPlan::Kind::General;
+    return plan;
+}
+
+bool Lowerer::find_x87_stack_arg(u32 relative, u8 access_bits, u32* arg_off,
+                                 u8* arg_width, u8* shift_bits) const {
+    if (abi_ == nullptr) return false;
+    bool found = false;
+    u32 best_off = 0;
+    u8 best_width = 32;
+    u8 best_shift = 0;
+    const auto consider = [&](u32 off, u32 width_bits) {
+        const u8 effective = width_bits > 32 ? 64 : 32;
+        if (relative < off) return;
+        const u32 delta = relative - off;
+        if (delta * 8u + access_bits > effective) return;
+        if (!found || off > best_off ||
+            (off == best_off && effective > best_width)) {
+            found = true;
+            best_off = off;
+            best_width = effective;
+            best_shift = static_cast<u8>(delta * 8u);
+        }
+    };
+    if (!abi_->stack_params.empty()) {
+        for (const abi::BodyStackArg& arg : abi_->stack_params) {
+            consider(arg.stack_off,
+                     arg.width_bits == 0 ? 32u : arg.width_bits);
+        }
+    } else {
+        for (const u32 off : abi_->stack_offsets) {
+            consider(off, 32u);
+        }
+    }
+    if (!found) return false;
+    *arg_off = best_off;
+    *arg_width = best_width;
+    *shift_bits = best_shift;
+    return true;
+}
+
+X87MemPlan Lowerer::plan_x87_memory(const DecodedInsn& insn,
+                                    const Operand& operand) const {
+    X87MemPlan plan;
+    const auto fail = [&](Reason reason, const std::string& detail) {
+        plan.ok = false;
+        plan.reason = reason;
+        plan.detail = detail;
+        return plan;
+    };
+    if (operand.kind != OperandKind::Mem) {
+        return fail(Reason::FpOrVector, "x87 memory operand");
+    }
+    const MemOperand& mem = operand.mem;
+    if (insn.seg_override != SegOverride::None ||
+        mem.segment == SegOverride::Fs || mem.segment == SegOverride::Gs) {
+        return fail(Reason::SegmentOverride, "segment override");
+    }
+    if (mem.address_width_bits != 32) {
+        return fail(Reason::FormUnsupported, "address width");
+    }
+    if (mem.has_base &&
+        (mem.base.cls != RegClass::Gpr32 || mem.base.index >= 8)) {
+        return fail(Reason::FormUnsupported, "address base register");
+    }
+    if (mem.has_index &&
+        (mem.index.cls != RegClass::Gpr32 || mem.index.index >= 8)) {
+        return fail(Reason::FormUnsupported, "address index register");
+    }
+    const bool base_ebp = mem.has_base && mem.base.index == 5;
+    const bool base_esp = mem.has_base && mem.base.index == 4;
+    const bool index_ebp = mem.has_index && mem.index.index == 5;
+    const bool index_esp = mem.has_index && mem.index.index == 4;
+    if (base_esp || index_esp) {
+        return fail(Reason::EspRelative, "stack-pointer-relative memory");
+    }
+    if (index_ebp || (base_ebp && mem.has_index)) {
+        return fail(Reason::FrameIndexed, "indexed stack-base memory");
+    }
+    if (base_ebp) {
+        if (!frame_recognized()) {
+            return fail(Reason::FrameSlotUnknown,
+                        "stack-base memory without recognized stack frame");
+        }
+        if (mem.disp < 0) {
+            if (mem.disp < std::numeric_limits<std::int32_t>::min()) {
+                return fail(Reason::FormUnsupported,
+                            "stack displacement out of range");
+            }
+            plan.kind = X87MemPlan::Kind::FrameLocal;
+            plan.frame_offset =
+                static_cast<u32>(static_cast<std::int32_t>(mem.disp));
+            return plan;
+        }
+        if (mem.disp < 8) {
+            return fail(Reason::FrameSlotUnknown,
+                        "stack slot between 0 and 7 is not an argument slot");
+        }
+        if (mem.disp > std::numeric_limits<std::int32_t>::max()) {
+            return fail(Reason::FormUnsupported,
+                        "stack displacement out of range");
+        }
+        const u8 access_bits =
+            operand.width_bits == 0 ? 32 : operand.width_bits;
+        if (access_bits > 64) {
+            return fail(Reason::FormUnsupported, "x87 stack argument width");
+        }
+        const u32 relative = static_cast<u32>(mem.disp - 8);
+        u32 arg_off = 0;
+        u8 arg_width = 32;
+        u8 shift_bits = 0;
+        if (!find_x87_stack_arg(relative, access_bits, &arg_off, &arg_width,
+                                &shift_bits)) {
+            return fail(Reason::FrameSlotUnknown,
+                        "stack slot not declared in the signature");
+        }
+        plan.kind = X87MemPlan::Kind::StackParam;
+        plan.stack_arg_off = arg_off;
+        plan.arg_width = arg_width;
+        plan.shift_bits = shift_bits;
+        return plan;
+    }
+    plan.kind = X87MemPlan::Kind::General;
+    return plan;
+}
+
+X87Action Lowerer::classify_x87(const DecodedInsn& insn,
+                                const X87Desc& desc) const {
+    X87Action action;
+    action.desc = &desc;
+    const auto fail = [&](Reason reason, const std::string& detail) {
+        action.ok = false;
+        action.reason = reason;
+        action.detail = detail;
+        return action;
+    };
+    const auto is_st = [](const Operand& operand) {
+        return operand.kind == OperandKind::Reg &&
+               operand.reg.cls == RegClass::St;
+    };
+    switch (desc.kind) {
+        case X87Kind::Load: {
+            if (insn.operand_count != 1) {
+                return fail(Reason::FpOrVector, "x87 load operand count");
+            }
+            const Operand& op = insn.operands[0];
+            if (op.kind == OperandKind::Reg) {
+                if (desc.integer || !is_st(op)) {
+                    return fail(Reason::FpOrVector,
+                                "x87 load register form");
+                }
+                action.kind = X87Action::Kind::StLoad;
+                action.st_src = op.reg.index;
+                return action;
+            }
+            if (op.kind != OperandKind::Mem) {
+                return fail(Reason::FpOrVector, "x87 load operand");
+            }
+            action.kind = X87Action::Kind::MemLoad;
+            action.width = op.width_bits == 0 ? 32 : op.width_bits;
+            if (desc.integer) {
+                if (action.width != 16 && action.width != 32 &&
+                    action.width != 64) {
+                    return fail(Reason::FpOrVector,
+                                "x87 integer load width");
+                }
+            } else if (action.width != 32 && action.width != 64 &&
+                       action.width != 80) {
+                return fail(Reason::FpOrVector, "x87 load width");
+            }
+            action.mem = plan_x87_memory(insn, op);
+            if (!action.mem.ok) {
+                action.ok = false;
+                action.reason = action.mem.reason;
+                action.detail = action.mem.detail;
+            }
+            return action;
+        }
+        case X87Kind::Store: {
+            if (insn.operand_count != 1) {
+                return fail(Reason::FpOrVector, "x87 store operand count");
+            }
+            const Operand& op = insn.operands[0];
+            if (op.kind == OperandKind::Reg) {
+                if (desc.integer || !is_st(op)) {
+                    return fail(Reason::FpOrVector,
+                                "x87 store register form");
+                }
+                action.kind = X87Action::Kind::StStore;
+                action.st_src = op.reg.index;
+                return action;
+            }
+            if (op.kind != OperandKind::Mem) {
+                return fail(Reason::FpOrVector, "x87 store operand");
+            }
+            action.kind = X87Action::Kind::MemStore;
+            action.width = op.width_bits == 0 ? 32 : op.width_bits;
+            if (desc.integer) {
+                if (action.width != 16 && action.width != 32 &&
+                    action.width != 64) {
+                    return fail(Reason::FpOrVector,
+                                "x87 integer store width");
+                }
+            } else if (action.width != 32 && action.width != 64 &&
+                       action.width != 80) {
+                return fail(Reason::FpOrVector, "x87 store width");
+            }
+            action.mem = plan_x87_memory(insn, op);
+            if (!action.mem.ok) {
+                action.ok = false;
+                action.reason = action.mem.reason;
+                action.detail = action.mem.detail;
+            }
+            return action;
+        }
+        case X87Kind::Arith: {
+            if (!desc.integer && insn.operand_count == 2 &&
+                is_st(insn.operands[0]) && is_st(insn.operands[1])) {
+                action.kind = X87Action::Kind::StArith;
+                action.st_dst = insn.operands[0].reg.index;
+                action.st_src = insn.operands[1].reg.index;
+                return action;
+            }
+            if (insn.operand_count != 1 ||
+                insn.operands[0].kind != OperandKind::Mem) {
+                return fail(Reason::FpOrVector, "x87 arithmetic form");
+            }
+            if (desc.pop) {
+                return fail(Reason::FpOrVector,
+                            "x87 arithmetic pop without register form");
+            }
+            const Operand& op = insn.operands[0];
+            action.kind = X87Action::Kind::MemArith;
+            action.width = op.width_bits == 0 ? 32 : op.width_bits;
+            if (desc.integer) {
+                if (action.width != 16 && action.width != 32 &&
+                    action.width != 64) {
+                    return fail(Reason::FpOrVector,
+                                "x87 integer arithmetic width");
+                }
+            } else if (action.width != 32 && action.width != 64) {
+                return fail(Reason::FpOrVector, "x87 arithmetic width");
+            }
+            action.mem = plan_x87_memory(insn, op);
+            if (!action.mem.ok) {
+                action.ok = false;
+                action.reason = action.mem.reason;
+                action.detail = action.mem.detail;
+            }
+            return action;
+        }
+        case X87Kind::Compare: {
+            if (desc.pop2) {
+                if (insn.operand_count != 0) {
+                    return fail(Reason::FpOrVector,
+                                "x87 compare operand count");
+                }
+                action.kind = X87Action::Kind::ComparePop2;
+                return action;
+            }
+            if (insn.operand_count == 1 && is_st(insn.operands[0])) {
+                action.kind = X87Action::Kind::StCompare;
+                action.st_src = insn.operands[0].reg.index;
+                return action;
+            }
+            if (insn.operand_count == 2 && desc.unordered && desc.pop &&
+                is_st(insn.operands[0]) && is_st(insn.operands[1])) {
+                action.kind = X87Action::Kind::StCompare;
+                action.st_src = insn.operands[1].reg.index;
+                return action;
+            }
+            if (insn.operand_count == 1 &&
+                insn.operands[0].kind == OperandKind::Mem && !desc.unordered) {
+                const Operand& op = insn.operands[0];
+                action.kind = X87Action::Kind::MemCompare;
+                action.width = op.width_bits == 0 ? 32 : op.width_bits;
+                if (action.width != 32 && action.width != 64) {
+                    return fail(Reason::FpOrVector, "x87 compare width");
+                }
+                action.mem = plan_x87_memory(insn, op);
+                if (!action.mem.ok) {
+                    action.ok = false;
+                    action.reason = action.mem.reason;
+                    action.detail = action.mem.detail;
+                }
+                return action;
+            }
+            return fail(Reason::FpOrVector, "x87 compare form");
+        }
+        case X87Kind::Exchange: {
+            if (insn.operand_count != 1 || !is_st(insn.operands[0])) {
+                return fail(Reason::FpOrVector, "x87 exchange form");
+            }
+            action.kind = X87Action::Kind::Exchange;
+            action.st_src = insn.operands[0].reg.index;
+            return action;
+        }
+        case X87Kind::ControlLoad:
+        case X87Kind::ControlStore: {
+            if (insn.operand_count != 1 ||
+                insn.operands[0].kind != OperandKind::Mem ||
+                insn.operands[0].width_bits != 16) {
+                return fail(Reason::FpOrVector, "x87 control memory form");
+            }
+            action.kind = desc.kind == X87Kind::ControlLoad
+                              ? X87Action::Kind::ControlLoad
+                              : X87Action::Kind::ControlStore;
+            action.width = 16;
+            action.mem = plan_x87_memory(insn, insn.operands[0]);
+            if (!action.mem.ok) {
+                action.ok = false;
+                action.reason = action.mem.reason;
+                action.detail = action.mem.detail;
+            }
+            return action;
+        }
+        case X87Kind::Status: {
+            if (insn.operand_count != 1) {
+                return fail(Reason::FpOrVector, "x87 status operand count");
+            }
+            const Operand& op = insn.operands[0];
+            if (op.kind == OperandKind::Reg) {
+                if (op.reg.cls != RegClass::Gpr16 || op.reg.index != 0) {
+                    return fail(Reason::FpOrVector,
+                                "x87 status destination");
+                }
+                action.kind = X87Action::Kind::StatusAx;
+                return action;
+            }
+            if (op.kind == OperandKind::Mem && op.width_bits == 16) {
+                action.kind = X87Action::Kind::StatusMem;
+                action.width = 16;
+                action.mem = plan_x87_memory(insn, op);
+                if (!action.mem.ok) {
+                    action.ok = false;
+                    action.reason = action.mem.reason;
+                    action.detail = action.mem.detail;
+                }
+                return action;
+            }
+            return fail(Reason::FpOrVector, "x87 status form");
+        }
+        case X87Kind::Wait:
+        case X87Kind::Constant:
+        case X87Kind::Unary: {
+            if (insn.operand_count != 0) {
+                return fail(Reason::FpOrVector, "x87 operand count");
+            }
+            action.kind = X87Action::Kind::Simple;
+            return action;
+        }
+    }
+    return fail(Reason::FpOrVector, "x87 unclassified form");
+}
+
+std::string Lowerer::x87_stack_read(const X87MemPlan& plan, u8 width) const {
+    const bool arg64 = plan.arg_width > 32;
+    const std::string name =
+        "arg" + std::to_string(plan.stack_arg_off / 4u);
+    if (width == 64) return name;
+    std::string expr = name;
+    if (plan.shift_bits != 0) {
+        expr = "(" + name + " >> " +
+               hex_u32(static_cast<u32>(plan.shift_bits)) + ")";
+    }
+    if (!(width == 32 && plan.shift_bits == 0)) {
+        expr = "(" + expr + " & " + hex_u32(width_mask(width)) + ")";
+    }
+    if (arg64) {
+        expr = "static_cast<std::uint32_t>(" + expr + ")";
+    }
+    return expr;
+}
+
+std::string Lowerer::x87_stack_write(const X87MemPlan& plan, u8 width,
+                                     const std::string& value) const {
+    const bool arg64 = plan.arg_width > 32;
+    const std::string name =
+        "arg" + std::to_string(plan.stack_arg_off / 4u);
+    const u32 shift = plan.shift_bits;
+    if (width == 64) {
+        return name + " = " + value;
+    }
+    const u64 mask = width == 32 ? 0xFFFFFFFFull
+                                  : ((u64{1} << width) - u64{1});
+    if (!arg64 && width == 32 && shift == 0) {
+        return name + " = " + value;
+    }
+    if (arg64) {
+        const u64 keep = ~(mask << shift);
+        std::string rhs;
+        if (shift == 0) {
+            rhs = "(" + value + " & " +
+                  hex_u32(static_cast<u32>(mask)) + ")";
+        } else {
+            rhs = "(static_cast<std::uint64_t>(" + value + " & " +
+                  hex_u32(static_cast<u32>(mask)) + ") << " +
+                  hex_u32(shift) + ")";
+        }
+        return name + " = (" + name + " & " + hex_u64(keep) + ") | " + rhs;
+    }
+    const u32 keep = ~(static_cast<u32>(mask) << shift);
+    std::string rhs;
+    if (shift == 0) {
+        rhs = "(" + value + " & " + hex_u32(static_cast<u32>(mask)) + ")";
+    } else {
+        rhs = "((" + value + " & " + hex_u32(static_cast<u32>(mask)) +
+              ") << " + hex_u32(shift) + ")";
+    }
+    return name + " = (" + name + " & " + hex_u32(keep) + ") | " + rhs;
+}
+
+std::string Lowerer::x87_memory_address(const X87MemPlan& plan,
+                                        const MemOperand& mem) const {
+    if (plan.kind == X87MemPlan::Kind::FrameLocal) {
+        return "rt::frame_base() + " + hex_u32(plan.frame_offset);
+    }
+    return read_address(mem);
+}
+
+bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
+                        std::string& code, Reason* fail_reason,
+                        std::string* fail_detail) {
+    const DecodedInsn& insn = insns_[index];
+    const X87Desc& desc = *action.desc;
+    const auto index_expr = [](u8 value) {
+        return hex_u32(static_cast<u32>(value));
+    };
+    const auto emit = [&](const std::string& statement) {
+        code += kIndent + statement + ";\n";
+    };
+    const auto token = [](u8 width, bool integer) -> std::string {
+        if (integer) {
+            if (width == 16) return "m16int";
+            if (width == 32) return "m32int";
+            if (width == 64) return "m64int";
+            return std::string();
+        }
+        if (width == 32) return "m32";
+        if (width == 64) return "m64";
+        if (width == 80) return "m80";
+        return std::string();
+    };
+    const auto fail = [&](const std::string& detail) {
+        *fail_reason = Reason::FpOrVector;
+        *fail_detail = detail;
+        return false;
+    };
+    switch (action.kind) {
+        case X87Action::Kind::StLoad:
+            emit("rt::x87_load_st(" + index_expr(action.st_src) + ")");
+            return true;
+        case X87Action::Kind::MemLoad: {
+            const std::string width = token(action.width, desc.integer);
+            if (width.empty()) return fail("x87 load width");
+            if (action.mem.kind == X87MemPlan::Kind::StackParam) {
+                emit("rt::x87_load_" + width + "_bits(" +
+                     x87_stack_read(action.mem, action.width) + ")");
+            } else {
+                emit("rt::x87_load_" + width + "(" +
+                     x87_memory_address(action.mem,
+                                        insn.operands[0].mem) +
+                     ")");
+            }
+            return true;
+        }
+        case X87Action::Kind::StStore: {
+            std::string name = "rt::x87_store_st";
+            if (desc.pop) name += "_pop";
+            emit(name + "(" + index_expr(action.st_src) + ")");
+            return true;
+        }
+        case X87Action::Kind::MemStore: {
+            const std::string width = token(action.width, desc.integer);
+            if (width.empty()) return fail("x87 store width");
+            std::string name = "rt::x87_store_" + width;
+            if (desc.pop) name += "_pop";
+            if (action.mem.kind == X87MemPlan::Kind::StackParam) {
+                emit(x87_stack_write(action.mem, action.width,
+                                     name + "_bits()"));
+            } else {
+                emit(name + "(" +
+                     x87_memory_address(action.mem,
+                                        insn.operands[0].mem) +
+                     ")");
+            }
+            return true;
+        }
+        case X87Action::Kind::StArith: {
+            std::string name =
+                "rt::x87_" + std::string(desc.helper) + "_st";
+            if (desc.pop) name += "_pop";
+            emit(name + "(" + index_expr(action.st_dst) + ", " +
+                 index_expr(action.st_src) + ")");
+            return true;
+        }
+        case X87Action::Kind::MemArith: {
+            const std::string width = token(action.width, desc.integer);
+            if (width.empty()) return fail("x87 arithmetic width");
+            const std::string name =
+                "rt::x87_" + std::string(desc.helper) +
+                (desc.integer ? "_int" : "") + "_" + width;
+            if (action.mem.kind == X87MemPlan::Kind::StackParam) {
+                emit(name + "_bits(" +
+                     x87_stack_read(action.mem, action.width) + ")");
+            } else {
+                emit(name + "(" +
+                     x87_memory_address(action.mem,
+                                        insn.operands[0].mem) +
+                     ")");
+            }
+            return true;
+        }
+        case X87Action::Kind::StCompare: {
+            std::string name = desc.unordered
+                                   ? "rt::x87_compare_unordered"
+                                   : "rt::x87_compare";
+            if (desc.pop) name += "_pop";
+            emit(name + "_st(" + index_expr(action.st_src) + ")");
+            return true;
+        }
+        case X87Action::Kind::MemCompare: {
+            const std::string width = token(action.width, false);
+            if (width.empty()) return fail("x87 compare width");
+            std::string name = desc.unordered
+                                   ? "rt::x87_compare_unordered"
+                                   : "rt::x87_compare";
+            if (desc.pop) name += "_pop";
+            name += "_" + width;
+            if (action.mem.kind == X87MemPlan::Kind::StackParam) {
+                emit(name + "_bits(" +
+                     x87_stack_read(action.mem, action.width) + ")");
+            } else {
+                emit(name + "(" +
+                     x87_memory_address(action.mem,
+                                        insn.operands[0].mem) +
+                     ")");
+            }
+            return true;
+        }
+        case X87Action::Kind::ComparePop2: {
+            std::string name = desc.unordered
+                                   ? "rt::x87_compare_unordered"
+                                   : "rt::x87_compare";
+            emit(name + "_pop2()");
+            return true;
+        }
+        case X87Action::Kind::Exchange:
+            emit("rt::x87_exchange_st(" + index_expr(action.st_src) + ")");
+            return true;
+        case X87Action::Kind::ControlLoad:
+            if (action.mem.kind == X87MemPlan::Kind::StackParam) {
+                emit("rt::x87_load_control_bits(" +
+                     x87_stack_read(action.mem, 16) + ")");
+            } else {
+                emit("rt::x87_load_control(" +
+                     x87_memory_address(action.mem,
+                                        insn.operands[0].mem) +
+                     ")");
+            }
+            return true;
+        case X87Action::Kind::ControlStore:
+            if (action.mem.kind == X87MemPlan::Kind::StackParam) {
+                emit(x87_stack_write(action.mem, 16,
+                                     "rt::x87_store_control_bits()"));
+            } else {
+                emit("rt::x87_store_control(" +
+                     x87_memory_address(action.mem,
+                                        insn.operands[0].mem) +
+                     ")");
+            }
+            return true;
+        case X87Action::Kind::StatusAx:
+            code += kIndent +
+                    "eax = (eax & 0xffff0000u) | (rt::x87_status_word() & "
+                    "0x0000ffffu);\n";
+            return true;
+        case X87Action::Kind::StatusMem:
+            if (action.mem.kind == X87MemPlan::Kind::StackParam) {
+                emit(x87_stack_write(action.mem, 16,
+                                     "rt::x87_store_status_bits()"));
+            } else {
+                emit("rt::x87_store_status(" +
+                     x87_memory_address(action.mem,
+                                        insn.operands[0].mem) +
+                     ")");
+            }
+            return true;
+        case X87Action::Kind::Simple:
+            emit("rt::x87_" + std::string(desc.helper) + "()");
+            return true;
+    }
+    return fail("x87 unhandled form");
+}
+
+std::string Lowerer::new_temp() {
+    return "t" + std::to_string(temp_counter_++);
+}
+
+std::string Lowerer::read_address(const MemOperand& mem) const {
+    std::string text;
+    const auto append = [&](const std::string& part) {
+        if (!text.empty()) text += " + ";
+        text += part;
+    };
+    if (mem.has_base) {
+        const char* name = reg_name(mem.base.index);
+        append(name);
+    }
+    if (mem.has_index) {
+        const u8 scale = mem.scale == 0 ? 1 : mem.scale;
+        append("(" + std::string(reg_name(mem.index.index)) + " * " +
+               hex_u32(scale) + ")");
+    }
+    if (mem.has_disp && mem.disp != 0) {
+        append(hex_u32(static_cast<u32>(mem.disp)));
+    }
+    if (text.empty()) text = hex_u32(0);
+    return text;
+}
+
+ReadResult Lowerer::read_reg(const Reg& reg) const {
+    ReadResult result;
+    u8 parent = 0;
+    u8 width = 0;
+    u8 shift = 0;
+    if (!gpr_parent(reg, &parent, &width, &shift)) {
+        result.ok = false;
+        result.reason = Reason::FormUnsupported;
+        result.detail = "unsupported register read";
+        return result;
+    }
+    if (parent == 5 && frame_recognized()) {
+        if (width == 32) {
+            result.expr = "rt::frame_base()";
+            return result;
+        }
+        if (width == 16) {
+            result.expr = "(rt::frame_base() & 0x0000ffffu)";
+            return result;
+        }
+    }
+    if (!is_value_gpr(parent)) {
+        result.ok = false;
+        result.reason = Reason::FrameRegisterRead;
+        result.detail = "stack-base register read";
+        return result;
+    }
+    const std::string name = reg_name(parent);
+    if (width == 32) {
+        result.expr = name;
+    } else if (width == 16) {
+        result.expr = "(" + name + " & 0x0000ffffu)";
+    } else if (shift == 0) {
+        result.expr = "(" + name + " & 0x000000ffu)";
+    } else {
+        result.expr = "((" + name + " >> 0x00000008u) & 0x000000ffu)";
+    }
+    return result;
+}
+
+ReadResult Lowerer::read_operand(const Operand& operand,
+                                 const DecodedInsn& insn,
+                                 bool is_lea) const {
+    ReadResult result;
+    if (operand.kind == OperandKind::Reg) {
+        return read_reg(operand.reg);
+    }
+    if (operand.kind == OperandKind::Imm) {
+        result.expr = hex_u32(static_cast<u32>(operand.imm));
+        return result;
+    }
+    if (operand.kind != OperandKind::Mem) {
+        result.ok = false;
+        result.reason = Reason::FormUnsupported;
+        result.detail = "unsupported source operand";
+        return result;
+    }
+    const MemPlan plan = plan_memory(insn, operand, is_lea);
+    if (!plan.ok) {
+        result.ok = false;
+        result.reason = plan.reason;
+        result.detail = plan.detail;
+        return result;
+    }
+    const u8 width = operand.width_bits == 0 ? 32 : operand.width_bits;
+    if (plan.kind == MemPlan::Kind::General) {
+        result.expr = "rt::rd" + std::to_string(width) + "(" +
+                      read_address(operand.mem) + ")";
+        return result;
+    }
+    if (plan.kind == MemPlan::Kind::Segment) {
+        const char* seg = segment_helper_name(plan.segment);
+        if (seg == nullptr) {
+            result.ok = false;
+            result.reason = Reason::SegmentOverride;
+            result.detail = "segment helper unavailable";
+            return result;
+        }
+        result.expr = "rt::" + std::string(seg) + "_read" +
+                      std::to_string(width) + "(" + read_address(operand.mem) +
+                      ")";
+        return result;
+    }
+    if (plan.kind == MemPlan::Kind::FrameLocal) {
+        result.expr = "rt::rd" + std::to_string(width) +
+                      "(rt::frame_base() + " + hex_u32(plan.frame_offset) + ")";
+        return result;
+    }
+    const std::string name = "arg" + std::to_string(plan.stack_off / 4u);
+    if (plan.byte_offset == 0 && width == 32) {
+        result.expr = name;
+    } else {
+        result.expr = "((" + name + " >> " +
+                      hex_u32(static_cast<u32>(plan.byte_offset) * 8u) + ") & " +
+                      hex_u32(width_mask(width)) + ")";
+    }
+    return result;
+}
+
+bool Lowerer::assign_gpr(const Reg& reg, const std::string& value_expr,
+                         std::string& code, Reason* fail_reason,
+                         std::string* fail_detail) {
+    u8 parent = 0;
+    u8 width = 0;
+    u8 shift = 0;
+    if (!gpr_parent(reg, &parent, &width, &shift)) {
+        *fail_reason = Reason::FormUnsupported;
+        *fail_detail = "unsupported register write";
+        return false;
+    }
+    if (!is_value_gpr(parent)) {
+        *fail_reason = Reason::FrameModified;
+        *fail_detail = "stack-base register write";
+        return false;
+    }
+    const std::string name = reg_name(parent);
+    code += kIndent;
+    if (width == 32) {
+        code += name + " = " + value_expr + ";\n";
+        return true;
+    }
+    if (width == 16) {
+        code += name + " = (" + name + " & 0xffff0000u) | (" + value_expr +
+                " & 0x0000ffffu);\n";
+    } else if (shift == 0) {
+        code += name + " = (" + name + " & 0xffffff00u) | (" + value_expr +
+                " & 0x000000ffu);\n";
+    } else {
+        code += name + " = (" + name + " & 0xffff00ffu) | ((" + value_expr +
+                " & 0x000000ffu) << 0x00000008u);\n";
+    }
+    return true;
+}
+
+bool Lowerer::write_memory(const Operand& dst, const std::string& value_expr,
+                           const DecodedInsn& insn, std::string& code,
+                           Reason* fail_reason, std::string* fail_detail) {
+    const MemPlan plan = plan_memory(insn, dst, false);
+    if (!plan.ok) {
+        *fail_reason = plan.reason;
+        *fail_detail = plan.detail;
+        return false;
+    }
+    const u8 width = dst.width_bits;
+    if (width != 8 && width != 16 && width != 32) {
+        *fail_reason = Reason::FormUnsupported;
+        *fail_detail = "memory width";
+        return false;
+    }
+    const u32 mask = width_mask(width);
+    const auto masked = [&](const std::string& expr) {
+        return width == 32 ? expr : "(" + expr + " & " + hex_u32(mask) + ")";
+    };
+    if (plan.kind == MemPlan::Kind::Segment) {
+        const char* seg = segment_helper_name(plan.segment);
+        if (seg == nullptr) {
+            *fail_reason = Reason::SegmentOverride;
+            *fail_detail = "segment helper unavailable";
+            return false;
+        }
+        code += kIndent + "rt::" + std::string(seg) + "_write" +
+                std::to_string(width) + "(" + read_address(dst.mem) + ", " +
+                masked(value_expr) + ");\n";
+        return true;
+    }
+    code += kIndent;
+    if (plan.kind == MemPlan::Kind::StackParam) {
+        const std::string name = "arg" + std::to_string(plan.stack_off / 4u);
+        if (width == 32 && plan.byte_offset == 0) {
+            code += name + " = " + value_expr + ";\n";
+            return true;
+        }
+        const u32 shift = static_cast<u32>(plan.byte_offset) * 8u;
+        const u32 keep = ~(mask << shift);
+        code += name + " = (" + name + " & " + hex_u32(keep) + ") | ";
+        if (shift == 0) {
+            code += "(" + value_expr + " & " + hex_u32(mask) + ")";
+        } else {
+            code += "((" + value_expr + " & " + hex_u32(mask) + ") << " +
+                    hex_u32(shift) + ")";
+        }
+        code += ";\n";
+        return true;
+    }
+    std::string address;
+    if (plan.kind == MemPlan::Kind::FrameLocal) {
+        address = "rt::frame_base() + " + hex_u32(plan.frame_offset);
+    } else {
+        address = read_address(dst.mem);
+    }
+    code += "rt::wr" + std::to_string(width) + "(" + address + ", " +
+            masked(value_expr) + ");\n";
+    return true;
+}
+
+FlagBits Lowerer::bits_for(const FlagInfo& info) const {
+    FlagBits bits;
+    std::string sign;
+    if (info.width == 0 || info.width > 32) {
+        sign = hex_u32(0x80000000u);
+    } else {
+        sign = hex_u32(1u << (info.width - 1));
+    }
+    const std::string& lhs = info.lhs;
+    const std::string& rhs = info.rhs;
+    const std::string& result = info.result;
+    const auto set_zsp = [&]() {
+        bits.has_zf = true;
+        bits.has_sf = true;
+        bits.has_pf = true;
+        bits.zf = "(" + result + " == 0x00000000u)";
+        bits.sf = "((" + result + " & " + sign + ") != 0x00000000u)";
+        bits.pf = parity_even(result);
+    };
+    switch (info.kind) {
+        case FlagKind::Cmp:
+        case FlagKind::Sub:
+            bits.has_cf = true;
+            bits.cf = "(" + lhs + " < " + rhs + ")";
+            bits.has_of = true;
+            bits.of = "(((" + lhs + " ^ " + rhs + ") & (" + lhs + " ^ " +
+                      result + ")) & " + sign + ")";
+            bits.of = "(" + bits.of + " != 0x00000000u)";
+            set_zsp();
+            break;
+        case FlagKind::Sbb:
+            bits.has_cf = true;
+            bits.cf = "((" + lhs + " < " + rhs + ") || (" + info.cf_in +
+                      " && (" + lhs + " == " + rhs + ")))";
+            bits.has_of = true;
+            bits.of = "(((" + lhs + " ^ " + rhs + ") & (" + lhs + " ^ " +
+                      result + ")) & " + sign + ")";
+            bits.of = "(" + bits.of + " != 0x00000000u)";
+            set_zsp();
+            break;
+        case FlagKind::Adc:
+            bits.has_cf = true;
+            bits.cf = "((" + result + " < " + lhs + ") || (" + info.cf_in +
+                      " && (" + result + " == " + lhs + ")))";
+            bits.has_of = true;
+            bits.of = "(((" + lhs + " ^ " + result + ") & (" + rhs + " ^ " +
+                      result + ")) & " + sign + ")";
+            bits.of = "(" + bits.of + " != 0x00000000u)";
+            set_zsp();
+            break;
+        case FlagKind::Add:
+            bits.has_cf = true;
+            bits.cf = "(" + result + " < " + lhs + ")";
+            bits.has_of = true;
+            bits.of = "(((" + lhs + " ^ " + result + ") & (" + rhs + " ^ " +
+                      result + ")) & " + sign + ")";
+            bits.of = "(" + bits.of + " != 0x00000000u)";
+            set_zsp();
+            break;
+        case FlagKind::Test:
+        case FlagKind::And:
+        case FlagKind::Or:
+        case FlagKind::Xor:
+            bits.has_cf = true;
+            bits.has_of = true;
+            bits.cf = "(false)";
+            bits.of = "(false)";
+            set_zsp();
+            break;
+        case FlagKind::Inc:
+            bits.has_of = true;
+            bits.of = "(" + result + " == " + sign + ")";
+            set_zsp();
+            break;
+        case FlagKind::Dec:
+            bits.has_of = true;
+            bits.of = "(" + lhs + " == " + sign + ")";
+            set_zsp();
+            break;
+        case FlagKind::Neg:
+            bits.has_cf = true;
+            bits.cf = "(" + lhs + " != 0x00000000u)";
+            bits.has_of = true;
+            bits.of = "(" + lhs + " == " + sign + ")";
+            set_zsp();
+            break;
+        case FlagKind::Shl:
+            bits.has_cf = true;
+            bits.cf = "(((" + lhs + " >> " +
+                      hex_u32(info.count == 0 ? 0u : 32u - info.count) +
+                      ") & 0x00000001u) != 0x00000000u)";
+            if (info.count == 1) {
+                bits.has_of = true;
+                bits.of = "(((" + result + " ^ " + lhs + ") & " + sign +
+                          ") != 0x00000000u)";
+            }
+            set_zsp();
+            break;
+        case FlagKind::Shr:
+        case FlagKind::Sar:
+            bits.has_cf = true;
+            bits.cf = "(((" + lhs + " >> " +
+                      hex_u32(info.count == 0 ? 0u : info.count - 1) +
+                      ") & 0x00000001u) != 0x00000000u)";
+            if (info.count == 1) {
+                bits.has_of = true;
+                bits.of = info.kind == FlagKind::Shr
+                              ? "((" + lhs + " & " + sign +
+                                    ") != 0x00000000u)"
+                              : "(false)";
+            }
+            set_zsp();
+            break;
+        case FlagKind::Rol:
+            bits.has_cf = true;
+            bits.cf = "((" + result + " & 0x00000001u) != 0x00000000u)";
+            if (info.count == 1) {
+                bits.has_of = true;
+                bits.of = "(((" + result + " >> " + hex_u32(info.width - 1) +
+                          ") ^ (" + result + " & 0x00000001u)) != 0x00000000u)";
+            }
+            break;
+        case FlagKind::Mul:
+            bits.has_cf = true;
+            bits.has_of = true;
+            bits.cf = "(" + result + " != 0x00000000u)";
+            bits.of = bits.cf;
+            break;
+        case FlagKind::Imul:
+            bits.has_cf = true;
+            bits.has_of = true;
+            bits.cf = "(static_cast<std::int64_t>(static_cast<std::int32_t>(" +
+                      lhs + ")) * static_cast<std::int64_t>(" +
+                      "static_cast<std::int32_t>(" + rhs + ")) != " +
+                      "static_cast<std::int64_t>(static_cast<std::int32_t>(" +
+                      result + ")))";
+            bits.of = bits.cf;
+            break;
+        case FlagKind::None:
+            break;
+    }
+    return bits;
+}
+
+ProducerMeta Lowerer::meta_for_insn(const DecodedInsn& insn) const {
+    ProducerMeta meta;
+    switch (insn.op) {
+        case Op::Cmp:
+            meta.kind = FlagKind::Cmp;
+            if (insn.operand_count >= 1) meta.width = insn.operands[0].width_bits;
+            return meta;
+        case Op::Test:
+            meta.kind = FlagKind::Test;
+            if (insn.operand_count >= 1) meta.width = insn.operands[0].width_bits;
+            return meta;
+        case Op::Add:
+            meta.kind = FlagKind::Add;
+            if (insn.operand_count >= 1) meta.width = insn.operands[0].width_bits;
+            return meta;
+        case Op::Sub:
+            meta.kind = FlagKind::Sub;
+            if (insn.operand_count >= 1) meta.width = insn.operands[0].width_bits;
+            return meta;
+        case Op::And:
+            meta.kind = FlagKind::And;
+            if (insn.operand_count >= 1) meta.width = insn.operands[0].width_bits;
+            return meta;
+        case Op::Or:
+            meta.kind = FlagKind::Or;
+            if (insn.operand_count >= 1) meta.width = insn.operands[0].width_bits;
+            return meta;
+        case Op::Xor:
+            meta.kind = FlagKind::Xor;
+            if (insn.operand_count >= 1) meta.width = insn.operands[0].width_bits;
+            return meta;
+        case Op::Inc:
+            meta.kind = FlagKind::Inc;
+            if (insn.operand_count >= 1) meta.width = insn.operands[0].width_bits;
+            return meta;
+        case Op::Dec:
+            meta.kind = FlagKind::Dec;
+            if (insn.operand_count >= 1) meta.width = insn.operands[0].width_bits;
+            return meta;
+        case Op::Neg:
+            meta.kind = FlagKind::Neg;
+            if (insn.operand_count >= 1) meta.width = insn.operands[0].width_bits;
+            return meta;
+        case Op::Shl:
+            meta.kind = FlagKind::Shl;
+            meta.width = 32;
+            if (insn.operand_count == 2 &&
+                insn.operands[1].kind == OperandKind::Imm) {
+                meta.count = static_cast<u32>(insn.operands[1].imm) & 31u;
+            }
+            return meta;
+        case Op::Shr:
+            meta.kind = FlagKind::Shr;
+            meta.width = 32;
+            if (insn.operand_count == 2 &&
+                insn.operands[1].kind == OperandKind::Imm) {
+                meta.count = static_cast<u32>(insn.operands[1].imm) & 31u;
+            }
+            return meta;
+        case Op::Sar:
+            meta.kind = FlagKind::Sar;
+            meta.width = 32;
+            if (insn.operand_count == 2 &&
+                insn.operands[1].kind == OperandKind::Imm) {
+                meta.count = static_cast<u32>(insn.operands[1].imm) & 31u;
+            }
+            return meta;
+        case Op::Rol:
+            meta.kind = FlagKind::Rol;
+            meta.width = 32;
+            if (insn.operand_count == 2 &&
+                insn.operands[1].kind == OperandKind::Imm) {
+                meta.count = static_cast<u32>(insn.operands[1].imm) & 31u;
+            }
+            return meta;
+        case Op::Sbb:
+            meta.kind = FlagKind::Sbb;
+            if (insn.operand_count >= 1) meta.width = insn.operands[0].width_bits;
+            return meta;
+        case Op::Adc:
+            meta.kind = FlagKind::Adc;
+            if (insn.operand_count >= 1) meta.width = insn.operands[0].width_bits;
+            return meta;
+        case Op::Mul:
+            meta.kind = FlagKind::Mul;
+            meta.width = 32;
+            return meta;
+        case Op::Imul:
+            meta.kind = FlagKind::Imul;
+            meta.width = 32;
+            return meta;
+        default:
+            return meta;
+    }
+}
+
+bool Lowerer::cond_required_bits(Cond cond, u8* bits) {
+    bool cf = false;
+    bool zf = false;
+    bool sf = false;
+    bool of = false;
+    bool pf = false;
+    *bits = 0;
+    if (!cond_requires(cond, &cf, &zf, &sf, &of, &pf)) return false;
+    if (cf) *bits |= kFlagCf;
+    if (zf) *bits |= kFlagZf;
+    if (sf) *bits |= kFlagSf;
+    if (of) *bits |= kFlagOf;
+    if (pf) *bits |= kFlagPf;
+    return true;
+}
+
+bool Lowerer::bit_components(FlagKind kind, u8 width, u32 count, u8 bits,
+                             bool* need_lhs, bool* need_rhs, bool* need_result) {
+    *need_lhs = false;
+    *need_rhs = false;
+    *need_result = false;
+    if (bits == 0) return true;
+    const bool cf = (bits & kFlagCf) != 0;
+    const bool zf = (bits & kFlagZf) != 0;
+    const bool sf = (bits & kFlagSf) != 0;
+    const bool of = (bits & kFlagOf) != 0;
+    const bool pf = (bits & kFlagPf) != 0;
+    const bool zsp = zf || sf || pf;
+    switch (kind) {
+        case FlagKind::Cmp:
+        case FlagKind::Sub:
+        case FlagKind::Sbb:
+            *need_lhs = cf || of;
+            *need_rhs = cf || of;
+            *need_result = zsp || of;
+            return true;
+        case FlagKind::Add:
+            *need_lhs = cf || of;
+            *need_rhs = of;
+            *need_result = zsp || cf || of;
+            return true;
+        case FlagKind::Adc:
+            *need_lhs = cf || of;
+            *need_rhs = of;
+            *need_result = zsp || cf || of;
+            return true;
+        case FlagKind::And:
+        case FlagKind::Or:
+        case FlagKind::Xor:
+        case FlagKind::Test:
+            *need_result = zsp;
+            return true;
+        case FlagKind::Inc:
+            *need_result = zsp || of;
+            return true;
+        case FlagKind::Dec:
+            *need_lhs = of;
+            *need_result = zsp;
+            return true;
+        case FlagKind::Neg:
+            *need_lhs = cf || of;
+            *need_result = zsp;
+            return true;
+        case FlagKind::Shl:
+            *need_lhs = cf || (of && count == 1);
+            *need_result = zsp || (of && count == 1);
+            return true;
+        case FlagKind::Shr:
+            *need_lhs = cf || (of && count == 1);
+            *need_result = zsp;
+            return true;
+        case FlagKind::Sar:
+            *need_lhs = cf;
+            *need_result = zsp;
+            return true;
+        case FlagKind::Rol:
+            *need_result = cf || (of && count == 1);
+            return true;
+        case FlagKind::Mul:
+            *need_result = cf || of;
+            return true;
+        case FlagKind::Imul:
+            *need_lhs = cf || of;
+            *need_rhs = cf || of;
+            *need_result = cf || of;
+            return true;
+        case FlagKind::None:
+            return false;
+    }
+    (void)width;
+    return false;
+}
+
+FlagEffect Lowerer::flag_effect_for(std::size_t index, bool carry_lowered) const {
+    const DecodedInsn& insn = insns_[index];
+    FlagEffect effect;
+    if (insn.op == Op::Jmp || insn.op == Op::Ret) {
+        effect.non_fallthrough = true;
+        return effect;
+    }
+    if (states_[index].structural) {
+        if (is_sub_add_esp_imm(insn)) {
+            effect.writes = kFlagAll;
+        }
+        return effect;
+    }
+    if (insn.op == Op::Call) {
+        effect.writes = kFlagAll;
+        return effect;
+    }
+    const ProducerMeta meta = meta_for_insn(insn);
+    if (!states_[index].manual_pre && meta.kind != FlagKind::None) {
+        if ((meta.kind == FlagKind::Sbb || meta.kind == FlagKind::Adc) &&
+            !carry_lowered) {
+            effect.writes = kFlagAll;
+            return effect;
+        }
+        switch (meta.kind) {
+            case FlagKind::Cmp:
+            case FlagKind::Test:
+            case FlagKind::Add:
+            case FlagKind::Sub:
+            case FlagKind::And:
+            case FlagKind::Or:
+            case FlagKind::Xor:
+            case FlagKind::Neg:
+            case FlagKind::Sbb:
+            case FlagKind::Adc:
+                effect.writes = kFlagAll;
+                effect.defines = kFlagAll;
+                return effect;
+            case FlagKind::Inc:
+            case FlagKind::Dec:
+                effect.writes = kFlagZf | kFlagSf | kFlagOf | kFlagPf;
+                effect.defines = effect.writes;
+                return effect;
+            case FlagKind::Shl:
+            case FlagKind::Shr:
+            case FlagKind::Sar:
+                if (meta.count == 0) return effect;
+                effect.writes = kFlagAll;
+                effect.defines = kFlagCf | kFlagZf | kFlagSf | kFlagPf;
+                if (meta.count == 1) effect.defines |= kFlagOf;
+                return effect;
+            case FlagKind::Rol:
+                if (meta.count == 0) return effect;
+                effect.writes = kFlagCf | kFlagOf;
+                effect.defines = kFlagCf;
+                if (meta.count == 1) effect.defines |= kFlagOf;
+                return effect;
+            case FlagKind::Mul:
+            case FlagKind::Imul:
+                effect.writes = kFlagAll;
+                effect.defines = kFlagCf | kFlagOf;
+                return effect;
+            case FlagKind::None:
+                return effect;
+        }
+    }
+    // Unsupported / manual_pre instructions.
+    if (insn.op == Op::Mov || insn.op == Op::Movzx || insn.op == Op::Movsx ||
+        insn.op == Op::Not || insn.op == Op::Lea || insn.op == Op::Push ||
+        insn.op == Op::Pop || insn.op == Op::Nop || insn.op == Op::Cdq ||
+        insn.op == Op::Leave || insn.op == Op::Setcc || insn.op == Op::Jcc ||
+        insn.op == Op::Fld || insn.op == Op::Stosd) {
+        return effect;
+    }
+    if (meta.kind != FlagKind::None) {
+        // A producer shape that was rejected by check_instruction: its flag
+        // effect is unknown, so block without tracing through it.
+        effect.writes = kFlagAll;
+        return effect;
+    }
+    if (is_known_no_flag_mnemonic(insn.mnemonic)) {
+        return effect;
+    }
+    effect.writes = kFlagAll;
+    return effect;
+}
+
+std::string Lowerer::bit_expr_from_info(const FlagInfo& info, u8 bit) const {
+    const FlagBits bits = bits_for(info);
+    switch (bit) {
+        case kFlagCf: return bits.has_cf ? bits.cf : std::string();
+        case kFlagZf: return bits.has_zf ? bits.zf : std::string();
+        case kFlagSf: return bits.has_sf ? bits.sf : std::string();
+        case kFlagOf: return bits.has_of ? bits.of : std::string();
+        case kFlagPf: return bits.has_pf ? bits.pf : std::string();
+        default: return std::string();
+    }
+}
+
+bool Lowerer::condition_from_plan(std::size_t index,
+                                  std::string* condition) const {
+    const ConsumerPlan& plan = consumer_plans_[index];
+    if (!plan.analyzed || !plan.ok) return false;
+    std::string cf;
+    std::string zf;
+    std::string sf;
+    std::string of;
+    std::string pf;
+    bool ready = true;
+    const auto take = [&](std::size_t src, u8 bit, std::string* out) {
+        if (src == kNpos) {
+            ready = false;
+            return;
+        }
+        const std::string expr = bit_expr_from_info(producer_infos_[src], bit);
+        if (expr.empty()) {
+            ready = false;
+            return;
+        }
+        *out = expr;
+    };
+    if ((plan.required & kFlagCf) != 0) take(plan.src[0], kFlagCf, &cf);
+    if ((plan.required & kFlagZf) != 0) take(plan.src[1], kFlagZf, &zf);
+    if ((plan.required & kFlagSf) != 0) take(plan.src[2], kFlagSf, &sf);
+    if ((plan.required & kFlagOf) != 0) take(plan.src[3], kFlagOf, &of);
+    if ((plan.required & kFlagPf) != 0) take(plan.src[4], kFlagPf, &pf);
+    if (!ready) return false;
+    *condition = cond_from_bits(insns_[index].cond, cf, zf, sf, of, pf);
+    return !condition->empty();
+}
+
+bool Lowerer::cf_from_plan(std::size_t index, std::string* cf_expr) const {
+    const ConsumerPlan& plan = consumer_plans_[index];
+    if (!plan.analyzed || !plan.ok) return false;
+    if (plan.src[0] == kNpos) return false;
+    *cf_expr = bit_expr_from_info(producer_infos_[plan.src[0]], kFlagCf);
+    return !cf_expr->empty();
+}
+
+bool Lowerer::call_gate_reliable(const abi::BodyAbiResolution& abi) const {
+    if (!abi.generated || abi.width_unconfirmed || abi.type_unconfirmed ||
+        !abi.unsupported_reason.empty()) {
+        return false;
+    }
+    for (const std::string& token : split_reason_tokens(abi.unknown_reasons)) {
+        if (!is_allowed_unknown_reason(token)) return false;
+    }
+    return true;
+}
+
+std::string Lowerer::blocking_unknown_reasons(
+    const abi::BodyAbiResolution& abi) const {
+    std::string out;
+    for (const std::string& token : split_reason_tokens(abi.unknown_reasons)) {
+        if (is_allowed_unknown_reason(token)) continue;
+        if (!out.empty()) out += ",";
+        out += token;
+    }
+    return out;
+}
+
+std::vector<u32> Lowerer::callee_stack_offsets(
+    const abi::BodyAbiResolution& abi) const {
+    std::vector<u32> offsets;
+    if (!abi.stack_params.empty()) {
+        for (const abi::BodyStackArg& arg : abi.stack_params) {
+            offsets.push_back(arg.stack_off);
+        }
+    } else {
+        offsets = abi.stack_offsets;
+    }
+    std::sort(offsets.begin(), offsets.end());
+    offsets.erase(std::unique(offsets.begin(), offsets.end()), offsets.end());
+    return offsets;
+}
+
+u32 Lowerer::callee_stack_slots(const abi::BodyAbiResolution& abi) const {
+    const std::vector<u32> offsets = callee_stack_offsets(abi);
+    return offsets.empty() ? 0u : (offsets.back() / 4u + 1u);
+}
+
+void Lowerer::analyze_flags() {
+    const std::size_t count = insns_.size();
+    producer_plans_.assign(count, ProducerPlan{});
+    consumer_plans_.assign(count, ConsumerPlan{});
+    producer_infos_.assign(count, FlagInfo{});
+    is_branch_target_.assign(count, false);
+    temp_counter_ = 0;
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const DecodedInsn& insn = insns_[i];
+        if ((insn.flow == FlowClass::Jump ||
+             insn.flow == FlowClass::Conditional) &&
+            insn.branch == BranchKind::Direct && insn.branch_target) {
+            const auto found = index_by_ea_.find(*insn.branch_target);
+            if (found != index_by_ea_.end()) {
+                is_branch_target_[found->second] = true;
+            }
+        }
+    }
+    flag_effects_.assign(count, FlagEffect{});
+    for (std::size_t i = 0; i < count; ++i) {
+        const Op op = insns_[i].op;
+        flag_effects_[i] =
+            flag_effect_for(i, op != Op::Sbb && op != Op::Adc);
+    }
+
+    std::vector<u8> used_bits(count, 0);
+    std::vector<bool> producer_cross(count, false);
+    const auto attribute = [&](std::size_t consumer, const ConsumerPlan& plan) {
+        for (int b = 0; b < 5; ++b) {
+            const u8 bit = static_cast<u8>(1u << b);
+            if ((plan.required & bit) == 0) continue;
+            const std::size_t src = plan.src[b];
+            if (src == kNpos) continue;
+            used_bits[src] = static_cast<u8>(used_bits[src] | bit);
+            if (block_of_insn(src) != block_of_insn(consumer)) {
+                producer_cross[src] = true;
+            }
+        }
+    };
+
+    for (std::size_t i = 0; i < count; ++i) {
+        const DecodedInsn& insn = insns_[i];
+        if (states_[i].structural || states_[i].manual_pre) continue;
+        if (insn.op == Op::Jcc) {
+            if (insn.branch != BranchKind::Direct || !insn.branch_target ||
+                block_for_start(*insn.branch_target) == kNpos) {
+                continue;  // manual branch for target/indirect reasons
+            }
+            ConsumerPlan plan;
+            plan.analyzed = true;
+            u8 required = 0;
+            if (!cond_required_bits(insn.cond, &required) || required == 0) {
+                plan.ok = false;
+                plan.reason = Reason::FlagPrevNoProduce;
+                plan.detail = "condition has no flag requirement";
+                consumer_plans_[i] = plan;
+                continue;
+            }
+            plan.required = required;
+            plan.ok = scan_flag_sources(i, required, &plan);
+            consumer_plans_[i] = plan;
+            if (plan.ok) attribute(i, plan);
+            continue;
+        }
+        if (insn.op == Op::Setcc) {
+            ConsumerPlan plan;
+            plan.analyzed = true;
+            u8 required = 0;
+            if (!cond_required_bits(insn.cond, &required) || required == 0) {
+                plan.ok = false;
+                plan.reason = Reason::FlagPrevNoProduce;
+                plan.detail = "condition has no flag requirement";
+                consumer_plans_[i] = plan;
+                continue;
+            }
+            plan.required = required;
+            plan.ok = scan_flag_sources(i, required, &plan);
+            consumer_plans_[i] = plan;
+            if (plan.ok) attribute(i, plan);
+            continue;
+        }
+        if (insn.op == Op::Sbb || insn.op == Op::Adc) {
+            ConsumerPlan plan;
+            plan.analyzed = true;
+            plan.required = kFlagCf;
+            plan.ok = scan_flag_sources(i, kFlagCf, &plan);
+            consumer_plans_[i] = plan;
+            if (plan.ok) {
+                attribute(i, plan);
+                flag_effects_[i] = flag_effect_for(i, true);
+            }
+            continue;
+        }
+    }
+
+    for (std::size_t i = 0; i < count; ++i) {
+        if (states_[i].structural || states_[i].manual_pre) continue;
+        const ProducerMeta meta = meta_for_insn(insns_[i]);
+        if (meta.kind == FlagKind::None) continue;
+        if ((insns_[i].op == Op::Sbb || insns_[i].op == Op::Adc) &&
+            !(consumer_plans_[i].analyzed && consumer_plans_[i].ok)) {
+            continue;  // Sbb/Adc rejected by the CF gate: manual writer
+        }
+        if (used_bits[i] == 0) continue;
+        bool need_lhs = false;
+        bool need_rhs = false;
+        bool need_result = false;
+        if (!bit_components(meta.kind, meta.width, meta.count, used_bits[i],
+                            &need_lhs, &need_rhs, &need_result)) {
+            continue;
+        }
+        ProducerPlan plan;
+        plan.active = true;
+        plan.need_lhs = need_lhs;
+        plan.need_rhs = need_rhs;
+        plan.need_result = need_result;
+        plan.cross = producer_cross[i];
+        if (need_lhs) plan.lhs_temp = new_temp();
+        if (need_rhs) plan.rhs_temp = new_temp();
+        if (need_result) plan.result_temp = new_temp();
+        producer_plans_[i] = plan;
+    }
+}
+
+bool Lowerer::scan_flag_sources(std::size_t consumer_index, u8 required,
+                                ConsumerPlan* plan) const {
+    plan->required = required;
+    for (int b = 0; b < 5; ++b) plan->src[b] = kNpos;
+    if (required == 0) {
+        plan->ok = false;
+        plan->reason = Reason::FlagPrevNoProduce;
+        plan->detail = "condition has no flag requirement";
+        return false;
+    }
+    u8 fail_reason[5] = {0, 0, 0, 0, 0};
+    const char* const bit_names[5] = {"CF", "ZF", "SF", "OF", "PF"};
+    u8 remaining = required;
+    const auto block_bits = [&](u8 bits, Reason reason) {
+        for (int b = 0; b < 5; ++b) {
+            const u8 bit = static_cast<u8>(1u << b);
+            if ((bits & bit) == 0) continue;
+            if (fail_reason[b] == 0) {
+                fail_reason[b] = static_cast<u8>(reason);
+            }
+            remaining = static_cast<u8>(remaining & ~bit);
+        }
+    };
+    if (is_branch_target_[consumer_index]) {
+        block_bits(required, Reason::FlagLabelBetween);
+        plan->ok = false;
+        plan->reason = Reason::FlagLabelBetween;
+        plan->detail = "consumer itself is a branch target";
+        return false;
+    }
+    const std::size_t consumer_block = block_of_insn(consumer_index);
+    const bool consumer_reachable =
+        consumer_block != kNpos && blocks_[consumer_block].reachable;
+    std::size_t j = consumer_index;
+    while (remaining != 0) {
+        if (j == 0) {
+            block_bits(remaining, Reason::FlagPrevNotAdjacent);
+            break;
+        }
+        --j;
+        if (j < entry_index_) {
+            block_bits(remaining, Reason::FlagPrevNotAdjacent);
+            break;
+        }
+        if (insns_[j].ea + insns_[j].length != insns_[j + 1].ea) {
+            block_bits(remaining, Reason::FlagPrevNotAdjacent);
+            break;
+        }
+        const std::size_t jb = block_of_insn(j);
+        if (consumer_reachable && jb != kNpos && !blocks_[jb].reachable) {
+            block_bits(remaining, Reason::FlagPrevNotAdjacent);
+            break;
+        }
+        const FlagEffect effect = flag_effects_[j];
+        if (effect.non_fallthrough) {
+            block_bits(remaining, Reason::FlagPrevNotAdjacent);
+            break;
+        }
+        const u8 written = static_cast<u8>(remaining & effect.writes);
+        if (written != 0) {
+            const u8 defined = static_cast<u8>(written & effect.defines);
+            for (int b = 0; b < 5; ++b) {
+                const u8 bit = static_cast<u8>(1u << b);
+                if ((defined & bit) != 0) {
+                    plan->src[b] = j;
+                    remaining = static_cast<u8>(remaining & ~bit);
+                }
+            }
+            const u8 undefined_bits =
+                static_cast<u8>(written & static_cast<u8>(~effect.defines));
+            if (undefined_bits != 0) {
+                block_bits(undefined_bits, Reason::FlagPrevNoProduce);
+            }
+        }
+        if (remaining == 0) break;
+        if (is_branch_target_[j]) {
+            block_bits(remaining, Reason::FlagLabelBetween);
+            break;
+        }
+        if (j == entry_index_) {
+            block_bits(remaining, Reason::FlagPrevNotAdjacent);
+            break;
+        }
+    }
+    if (remaining != 0) {
+        // Defensive: the loop should have blocked every unresolved bit.
+        block_bits(remaining, Reason::FlagPrevNotAdjacent);
+    }
+    // Deterministic reason precedence: no_produce > label_between > not_adjacent.
+    bool saw_no_produce = false;
+    bool saw_label = false;
+    bool saw_not_adjacent = false;
+    for (int b = 0; b < 5; ++b) {
+        if (fail_reason[b] == static_cast<u8>(Reason::FlagPrevNoProduce)) {
+            saw_no_produce = true;
+        } else if (fail_reason[b] == static_cast<u8>(Reason::FlagLabelBetween)) {
+            saw_label = true;
+        } else if (fail_reason[b] ==
+                   static_cast<u8>(Reason::FlagPrevNotAdjacent)) {
+            saw_not_adjacent = true;
+        }
+    }
+    if (!saw_no_produce && !saw_label && !saw_not_adjacent) {
+        plan->ok = true;
+        return true;
+    }
+    plan->ok = false;
+    plan->reason = saw_no_produce
+                       ? Reason::FlagPrevNoProduce
+                       : (saw_label ? Reason::FlagLabelBetween
+                                    : (saw_not_adjacent
+                                           ? Reason::FlagPrevNotAdjacent
+                                           : Reason::FlagPrevNoProduce));
+    std::string detail;
+    for (int b = 0; b < 5; ++b) {
+        if (fail_reason[b] == 0) continue;
+        if (!detail.empty()) detail += "; ";
+        detail += bit_names[b];
+        detail += "=";
+        detail += reason_name(static_cast<Reason>(fail_reason[b]));
+    }
+    plan->detail = detail;
+    return false;
+}
+
+PendingEntry Lowerer::pending_from_index(std::size_t push_index) const {
+    PendingEntry entry;
+    entry.push_index = push_index;
+    const DecodedInsn& insn = insns_[push_index];
+    entry.push_ea = insn.ea;
+    entry.length = insn.length;
+    // Pushed width is the operand width (a 66-prefixed push pushes 16 bits);
+    // Zydis stack_width is the stack-pointer width, not the operand width.
+    entry.width_bits = insn.operand_count != 0
+                           ? insn.operands[0].width_bits
+                           : insn.stack_width_bits;
+    if (push_index < insn_push_temp_.size() &&
+        insn_push_temp_[push_index] != kNpos) {
+        entry.value = "p" + std::to_string(insn_push_temp_[push_index]);
+    }
+    entry.mnemonic = insn.mnemonic;
+    entry.op_class = instruction_class(insn);
+    entry.form = instruction_form(insn);
+    return entry;
+}
+
+std::vector<std::size_t> Lowerer::simulate_pending(
+    std::size_t block, const std::vector<std::size_t>& in) const {
+    std::vector<std::size_t> pending = in;
+    for (std::size_t i = blocks_[block].begin; i < blocks_[block].end; ++i) {
+        if (states_[i].structural) {
+            if (states_[i].clears_pending) pending.clear();
+            continue;
+        }
+        const DecodedInsn& insn = insns_[i];
+        if (insn.op == Op::Push) {
+            pending.push_back(i);
+        } else if (insn.op == Op::Pop) {
+            // P1.9: a manual non-call Pop does not silently consume pending.
+            if (states_[i].manual_pre) continue;
+            if (!pending.empty()) pending.pop_back();
+        } else if (insn.op == Op::Call) {
+            if (insn.branch != BranchKind::Direct) {
+                const IndirectOverride* ov = find_indirect_override(insn.ea);
+                if (ov != nullptr) {
+                    // S2c: an override consumes only its stack_args top
+                    // pushes; any extra pending pushes are retained.
+                    for (u8 k = 0; k < ov->stack_args && !pending.empty();
+                         ++k) {
+                        pending.pop_back();
+                    }
+                    continue;
+                }
+            }
+            pending.clear();
+        }
+    }
+    return pending;
+}
+
+bool Lowerer::simulate_pending_lost(std::size_t block, bool lost) const {
+    for (std::size_t i = blocks_[block].begin; i < blocks_[block].end; ++i) {
+        if (states_[i].structural) {
+            if (states_[i].clears_pending) lost = false;
+            continue;
+        }
+        const DecodedInsn& insn = insns_[i];
+        if (insn.op == Op::Push || insn.op == Op::Pop) continue;
+        if (insn.op == Op::Call) {
+            if (insn.branch != BranchKind::Direct &&
+                find_indirect_override(insn.ea) != nullptr) {
+                // An override retains the pending pushes it does not consume.
+                continue;
+            }
+            lost = false;
+            continue;
+        }
+        if (insn.op == Op::Jmp) {
+            if (insn.branch == BranchKind::Direct && insn.branch_target &&
+                block_for_start(*insn.branch_target) != kNpos) {
+                continue;
+            }
+            lost = false;
+            continue;
+        }
+        if (insn.op == Op::Jcc) continue;
+        if (insn.op == Op::Ret) {
+            lost = false;
+            continue;
+        }
+    }
+    return lost;
+}
+
+void Lowerer::compute_pending_flow() {
+    const std::size_t count = blocks_.size();
+    pending_in_.assign(count, {});
+    pending_out_.assign(count, {});
+    bool changed = true;
+    std::size_t iterations = 0;
+    while (changed && iterations++ < 64) {
+        changed = false;
+        for (std::size_t b = 0; b < count; ++b) {
+            std::vector<std::size_t> in;
+            if (b != entry_block_) {
+                bool any = false;
+                bool same = true;
+                std::vector<std::size_t> first;
+                for (const std::size_t p : block_preds_[b]) {
+                    if (!blocks_[p].reachable) continue;
+                    if (!any) {
+                        first = pending_out_[p];
+                        any = true;
+                    } else if (pending_out_[p] != first) {
+                        same = false;
+                    }
+                }
+                // P1.7: propagate when all reachable predecessors agree
+                // exactly; otherwise the join consumes nothing.
+                if (any && same) in = first;
+            }
+            if (in.size() > 256) in.clear();
+            if (in != pending_in_[b]) {
+                pending_in_[b] = in;
+                changed = true;
+            }
+            std::vector<std::size_t> out = simulate_pending(b, pending_in_[b]);
+            if (out.size() > 256) out.clear();
+            if (out != pending_out_[b]) {
+                pending_out_[b] = out;
+                changed = true;
+            }
+        }
+    }
+    pending_fixed_point_failed_ = changed;
+    pending_join_conflict_.assign(count, false);
+    if (changed) {
+        // No fixed point (a loop that pushes without consuming): fail closed
+        // for pending propagation; leftover pushes become manual spots.
+        for (std::size_t b = 0; b < count; ++b) {
+            pending_in_[b].clear();
+            pending_out_[b].clear();
+            pending_join_conflict_[b] = true;
+        }
+    } else {
+        // S2c: a block whose reachable predecessors disagree on pending_out
+        // has an incomplete pending stack. Record it so indirect calls in the
+        // block are not inferred from a truncated stack.
+        for (std::size_t b = 0; b < count; ++b) {
+            if (b == entry_block_) continue;
+            bool any = false;
+            bool same = true;
+            std::vector<std::size_t> first;
+            for (const std::size_t p : block_preds_[b]) {
+                if (!blocks_[p].reachable) continue;
+                if (!any) {
+                    first = pending_out_[p];
+                    any = true;
+                } else if (pending_out_[p] != first) {
+                    same = false;
+                }
+            }
+            if (any && !same) pending_join_conflict_[b] = true;
+        }
+    }
+
+    // S2c P0: propagate the "pending lost" taint through the CFG. A join
+    // whose predecessors disagree loses its pending stack; successors inherit
+    // that loss until a structural stack reset / call that clears pending /
+    // return makes the pending stack deterministic again.
+    //
+    // S2c P2-1: run a worklist to its fixed point instead of capping the
+    // propagation at 64 sweeps. The taint only moves false -> true (a join
+    // conflict is permanent and simulate_pending_lost(false) is always false),
+    // so the worklist terminates after at most one relaxation per block plus
+    // one per CFG edge. The explicit relaxation bound below is a defensive
+    // guard against a future non-monotone change: if it is ever exceeded the
+    // result fails closed (every block is treated as having lost pending)
+    // instead of keeping a half-propagated state.
+    pending_lost_.assign(count, false);
+    if (entry_block_ == kNpos) return;
+    std::vector<bool> out_lost(count, false);
+    std::vector<bool> queued(count, false);
+    std::vector<std::size_t> work;
+    work.reserve(count);
+    for (std::size_t b = 0; b < count; ++b) {
+        queued[b] = true;
+        work.push_back(b);
+    }
+    std::size_t edge_count = 0;
+    for (std::size_t b = 0; b < count; ++b) {
+        edge_count += blocks_[b].succ.size();
+    }
+    const std::size_t relaxation_limit = count + edge_count + 1;
+    std::size_t relaxations = 0;
+    std::size_t cursor = 0;
+    bool converged = true;
+    while (cursor < work.size()) {
+        if (++relaxations > relaxation_limit) {
+            converged = false;
+            break;
+        }
+        const std::size_t b = work[cursor++];
+        queued[b] = false;
+        bool in_lost = b < pending_join_conflict_.size() &&
+                       pending_join_conflict_[b];
+        if (!in_lost && b != entry_block_) {
+            for (const std::size_t p : block_preds_[b]) {
+                if (!blocks_[p].reachable) continue;
+                if (out_lost[p]) {
+                    in_lost = true;
+                    break;
+                }
+            }
+        }
+        bool changed = false;
+        if (in_lost != pending_lost_[b]) {
+            pending_lost_[b] = in_lost;
+            changed = true;
+        }
+        const bool out = simulate_pending_lost(b, in_lost);
+        if (out != out_lost[b]) {
+            out_lost[b] = out;
+            changed = true;
+        }
+        if (!changed) continue;
+        for (const std::size_t s : blocks_[b].succ) {
+            if (!blocks_[s].reachable) continue;
+            if (queued[s]) continue;
+            queued[s] = true;
+            work.push_back(s);
+        }
+    }
+    if (!converged) {
+        // Fail closed: do not leave a partially propagated taint in place.
+        // Every block is conservatively treated as having lost pending; an
+        // in-block structural reset can still make a later call deterministic.
+        pending_lost_.assign(count, true);
+    }
+}
+
+void Lowerer::emit_manual_marker(std::string& code, guest_ea ea,
+                                 const std::string& mnemonic,
+                                 Reason reason) const {
+    code += kIndent +
+            "// " + comment_safe("MANUAL @" + hex_ea(ea) + " " + mnemonic +
+                                 ": " + reason_name(reason)) +
+            "\n";
+}
+
+void Lowerer::emit_push_snapshot(std::size_t index, const std::string& value,
+                                 std::string& code) {
+    if (index >= push_needed_.size() || !push_needed_[index]) return;
+    if (index >= insn_push_temp_.size() || insn_push_temp_[index] == kNpos) {
+        return;
+    }
+    const std::string name = "p" + std::to_string(insn_push_temp_[index]);
+    if (push_cross_[index]) {
+        code += kIndent + name + " = " + value + ";\n";
+    } else {
+        code += kIndent + "std::uint32_t " + name + " = " + value + ";\n";
+    }
+}
+
+void Lowerer::compute_push_usage() {
+    const std::size_t count = insns_.size();
+    push_needed_.assign(count, false);
+    push_cross_.assign(count, false);
+    insn_push_temp_.assign(count, kNpos);
+    push_counter_ = 0;
+    if (pending_in_.size() != blocks_.size()) return;
+
+    for (std::size_t b = 0; b < blocks_.size(); ++b) {
+        std::vector<std::size_t> pending = pending_in_[b];
+        for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
+            if (states_[i].structural) {
+                if (states_[i].clears_pending) pending.clear();
+                continue;
+            }
+            const DecodedInsn& insn = insns_[i];
+            if (insn.op == Op::Push) {
+                pending.push_back(i);
+                continue;
+            }
+            if (insn.op == Op::Pop) {
+                // P1.9: manual non-call pops keep pending.
+                if (states_[i].manual_pre) continue;
+                if (!pending.empty()) {
+                    push_needed_[pending.back()] = true;
+                    pending.pop_back();
+                }
+                continue;
+            }
+            if (insn.op == Op::Call) {
+                if (insn.branch != BranchKind::Direct) {
+                    const IndirectPlan plan =
+                        i < indirect_plans_.size() ? indirect_plans_[i]
+                                                   : IndirectPlan{};
+                    if (plan.live) {
+                        const std::size_t take =
+                            std::min<std::size_t>(plan.stack_args, pending.size());
+                        for (std::size_t k = 0; k < take; ++k) {
+                            push_needed_[pending[pending.size() - 1 - k]] = true;
+                        }
+                        for (std::size_t k = 0; k < take; ++k) {
+                            pending.pop_back();
+                        }
+                    } else {
+                        pending.clear();
+                    }
+                    continue;
+                }
+                if (!states_[i].manual_pre) {
+                    const guest_ea target =
+                        insn.branch_target ? *insn.branch_target : 0;
+                    const CallGate gate = evaluate_call_gate(
+                        i, target, pending.size());
+                    if (gate.kind == CallGate::Kind::LiveImport) {
+                        for (const std::size_t p : pending) {
+                            push_needed_[p] = true;
+                        }
+                    } else if (gate.kind == CallGate::Kind::LiveTyped) {
+                        const std::size_t take =
+                            std::min<std::size_t>(gate.slots, pending.size());
+                        for (std::size_t k = 0; k < take; ++k) {
+                            push_needed_[pending[pending.size() - 1 - k]] = true;
+                        }
+                    }
+                }
+                pending.clear();
+                continue;
+            }
+            if (insn.op == Op::Jmp) {
+                if (insn.branch == BranchKind::Direct && insn.branch_target &&
+                    block_for_start(*insn.branch_target) != kNpos) {
+                    continue;  // internal goto; pending may propagate
+                }
+                if (insn.branch == BranchKind::Direct && insn.branch_target) {
+                    const CallGate gate = evaluate_call_gate(
+                        i, *insn.branch_target, pending.size());
+                    if (gate.kind == CallGate::Kind::LiveImport) {
+                        for (const std::size_t p : pending) {
+                            push_needed_[p] = true;
+                        }
+                    } else if (gate.kind == CallGate::Kind::LiveTyped) {
+                        const std::size_t take =
+                            std::min<std::size_t>(gate.slots, pending.size());
+                        for (std::size_t k = 0; k < take; ++k) {
+                            push_needed_[pending[pending.size() - 1 - k]] = true;
+                        }
+                    }
+                }
+                pending.clear();
+                continue;
+            }
+            if (insn.op == Op::Jcc) continue;
+            if (insn.op == Op::Ret) continue;
+        }
+    }
+
+    std::vector<bool> in_pending_in(count, false);
+    for (const auto& list : pending_in_) {
+        for (const std::size_t p : list) {
+            if (p < in_pending_in.size()) in_pending_in[p] = true;
+        }
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        if (!push_needed_[i]) continue;
+        push_cross_[i] = in_pending_in[i];
+    }
+    for (std::size_t i = 0; i < count; ++i) {
+        if (insns_[i].op != Op::Push || states_[i].structural) continue;
+        if (!push_needed_[i]) continue;
+        insn_push_temp_[i] = push_counter_++;
+    }
+}
+
+const IndirectOverride* Lowerer::find_indirect_override(
+    guest_ea call_ea) const {
+    const auto it = overrides_.find(call_ea);
+    return it == overrides_.end() ? nullptr : it->second;
+}
+
+// S2c: explicit visible register writes only (hidden writes from cdq/mul/div/
+// loop are excluded). Structural instructions are skipped: they are not
+// lowered as ordinary guest register writes.
+bool Lowerer::visible_reg_written_before(std::size_t index, u8 reg) const {
+    const u8 bit = gpr_bit(reg);
+    for (std::size_t j = 0; j < index && j < insns_.size(); ++j) {
+        if (states_[j].structural) continue;
+        if ((insns_[j].visible_gpr_write_mask & bit) != 0) return true;
+    }
+    return false;
+}
+
+bool Lowerer::visible_reg_written_in_block(std::size_t index, u8 reg) const {
+    if (index >= insn_block_.size()) return false;
+    const std::size_t block = insn_block_[index];
+    if (block == kNpos || block >= blocks_.size()) return false;
+    const u8 bit = gpr_bit(reg);
+    for (std::size_t j = blocks_[block].begin; j < index; ++j) {
+        if (states_[j].structural) continue;
+        if ((insns_[j].visible_gpr_write_mask & bit) != 0) return true;
+    }
+    return false;
+}
+
+bool Lowerer::push_is_save_like(std::size_t push_index) const {
+    const DecodedInsn& insn = insns_[push_index];
+    if (insn.op != Op::Push || insn.operand_count == 0) return false;
+    const Operand& src = insn.operands[0];
+    if (src.kind != OperandKind::Reg || src.reg.cls != RegClass::Gpr32) {
+        return false;
+    }
+    const u8 reg = src.reg.index;
+    if (reg != 3 && reg != 6 && reg != 7) return false;  // ebx/esi/edi
+    return !visible_reg_written_before(push_index, reg);
+}
+
+bool Lowerer::indirect_target_ok(const DecodedInsn& insn, std::string* expr,
+                                 std::string* target_kind, std::string* detail,
+                                 bool* has_abs, guest_ea* abs_ea) const {
+    *has_abs = false;
+    *abs_ea = 0;
+    expr->clear();
+    *target_kind = "unknown";
+    const auto fail = [&](const std::string& text) {
+        *detail = text;
+        return false;
+    };
+    if (insn.operand_count != 1) {
+        return fail("indirect call operand count " +
+                    std::to_string(insn.operand_count));
+    }
+    const Operand& op = insn.operands[0];
+    if (insn.branch == BranchKind::IndirectReg) {
+        *target_kind = "reg";
+        if (op.kind != OperandKind::Reg || op.reg.cls != RegClass::Gpr32 ||
+            op.width_bits != 32) {
+            return fail("indirect register target form");
+        }
+        if (!is_value_gpr(op.reg.index)) {
+            return fail("indirect target register is a frame register");
+        }
+        *expr = reg_name(op.reg.index);
+        return true;
+    }
+    if (insn.branch == BranchKind::IndirectMem) {
+        if (op.kind != OperandKind::Mem) {
+            return fail("indirect memory target operand");
+        }
+        if (op.width_bits != 32) {
+            *target_kind = "mem";
+            return fail("indirect target width " + std::to_string(op.width_bits));
+        }
+        const MemOperand& mem = op.mem;
+        const bool mem_fsgs = is_fsgs_segment(mem.segment);
+        const bool insn_fsgs = is_fsgs_segment(insn.seg_override);
+        const bool absolute = !mem.has_base && !mem.has_index &&
+                              mem.address_width_bits == 32 && !mem_fsgs &&
+                              !insn_fsgs;
+        if (absolute) {
+            *has_abs = true;
+            *abs_ea = static_cast<guest_ea>(static_cast<u32>(
+                mem.has_disp ? mem.disp : 0));
+            *target_kind = "abs";
+        } else if (mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+                   mem.base.index == 5) {
+            *target_kind = "ebp";
+        } else if (mem.has_index && mem.index.cls == RegClass::Gpr32 &&
+                   mem.index.index == 5) {
+            *target_kind = "ebp";
+        } else {
+            *target_kind = "mem";
+        }
+        const MemPlan plan = plan_memory(insn, op, false);
+        if (!plan.ok) {
+            return fail("target memory read plan failed: " +
+                        std::string(reason_name(plan.reason)) + " (" +
+                        plan.detail + ")");
+        }
+        const ReadResult read = read_operand(op, insn, false);
+        if (!read.ok) {
+            return fail("target memory read failed: " +
+                        std::string(reason_name(read.reason)) + " (" +
+                        read.detail + ")");
+        }
+        *expr = read.expr;
+        return true;
+    }
+    return fail("unsupported indirect branch kind");
+}
+
+TargetState Lowerer::apply_target_transfer(TargetState state,
+                                           std::size_t index) const {
+    if (!state.valid) return state;
+    const DecodedInsn& insn = insns_[index];
+    const InsnState& st = states_[index];
+    // Self-mov / self-lea no-ops are hotpatch placeholders and do not write.
+    if (st.structural_noop) return state;
+    const auto kill = [&](u8 reg) {
+        const int slot = target_reg_slot(reg);
+        if (slot >= 0) state.regs[static_cast<std::size_t>(slot)] = target_unknown();
+    };
+    if (insn.op == Op::Call) {
+        // Target resolution records the call target before this transfer; the
+        // standard ABI then kills eax/ecx/edx and preserves ebx/esi/edi.
+        kill(0);
+        kill(1);
+        kill(2);
+        return state;
+    }
+    if (st.structural || st.manual_pre) {
+        // Structural/manual instructions only conservatively kill their
+        // actual register writes (including hidden writes).
+        for (const u8 g : kValueGprs) {
+            if ((insn.gpr_write_mask & gpr_bit(g)) != 0) kill(g);
+        }
+        return state;
+    }
+    if (insn.op == Op::Mov && insn.operand_count == 2) {
+        const Operand& dst = insn.operands[0];
+        const Operand& src = insn.operands[1];
+        if (dst.kind == OperandKind::Reg && dst.reg.cls == RegClass::Gpr32 &&
+            dst.width_bits == 32 && is_value_gpr(dst.reg.index)) {
+            TargetValue result = target_unknown();
+            if (src.kind == OperandKind::Imm && src.width_bits == 32) {
+                result = target_const(static_cast<u32>(src.imm));
+            } else if (src.kind == OperandKind::Reg &&
+                       src.reg.cls == RegClass::Gpr32 &&
+                       src.width_bits == 32) {
+                const int src_slot = target_reg_slot(src.reg.index);
+                if (src_slot >= 0) {
+                    result = state.regs[static_cast<std::size_t>(src_slot)];
+                }
+            } else if (src.kind == OperandKind::Mem &&
+                       src.width_bits == 32) {
+                const MemOperand& mem = src.mem;
+                const bool absolute =
+                    !mem.has_base && !mem.has_index &&
+                    mem.address_width_bits == 32 &&
+                    !is_fsgs_segment(mem.segment) &&
+                    !is_fsgs_segment(insn.seg_override);
+                if (absolute) {
+                    result = target_abs_slot(static_cast<u32>(
+                        mem.has_disp ? mem.disp : 0));
+                }
+            }
+            const int dst_slot = target_reg_slot(dst.reg.index);
+            state.regs[static_cast<std::size_t>(dst_slot)] = result;
+            return state;
+        }
+    }
+    if (insn.op == Op::Lea && insn.operand_count == 2) {
+        const Operand& dst = insn.operands[0];
+        const Operand& src = insn.operands[1];
+        if (dst.kind == OperandKind::Reg && dst.reg.cls == RegClass::Gpr32 &&
+            dst.width_bits == 32 && is_value_gpr(dst.reg.index) &&
+            src.kind == OperandKind::Mem) {
+            const MemOperand& mem = src.mem;
+            const bool absolute =
+                !mem.has_base && !mem.has_index &&
+                mem.address_width_bits == 32 &&
+                !is_fsgs_segment(mem.segment) &&
+                !is_fsgs_segment(insn.seg_override);
+            const int dst_slot = target_reg_slot(dst.reg.index);
+            state.regs[static_cast<std::size_t>(dst_slot)] =
+                absolute ? target_const(static_cast<u32>(
+                               mem.has_disp ? mem.disp : 0))
+                         : target_unknown();
+            return state;
+        }
+    }
+    for (const u8 g : kValueGprs) {
+        if ((insn.gpr_write_mask & gpr_bit(g)) != 0) kill(g);
+    }
+    return state;
+}
+
+void Lowerer::target_analysis_written_slots() {
+    target_written_abs_.clear();
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        const DecodedInsn& insn = insns_[i];
+        for (u8 op_index = 0; op_index < insn.operand_count; ++op_index) {
+            const Operand& operand = insn.operands[op_index];
+            if (operand.kind != OperandKind::Mem || !operand.write) continue;
+            const MemOperand& mem = operand.mem;
+            if (mem.has_base || mem.has_index) continue;
+            if (mem.address_width_bits != 32) continue;
+            if (is_fsgs_segment(mem.segment) ||
+                is_fsgs_segment(insn.seg_override)) {
+                continue;
+            }
+            const u32 ea = static_cast<u32>(mem.has_disp ? mem.disp : 0);
+            u32 bytes = operand.width_bits == 0
+                            ? 4u
+                            : static_cast<u32>((operand.width_bits + 7) / 8);
+            if (bytes == 0) bytes = 1;
+            const u64 end = static_cast<u64>(ea) + bytes;
+            target_written_abs_.push_back(Interval{
+                static_cast<guest_ea>(ea),
+                static_cast<guest_ea>(
+                    end > 0x100000000ull ? 0xFFFFFFFFu
+                                         : static_cast<u32>(end))});
+        }
+    }
+    std::sort(target_written_abs_.begin(), target_written_abs_.end(),
+              [](const Interval& a, const Interval& b) {
+                  return a.begin < b.begin ||
+                         (a.begin == b.begin && a.end < b.end);
+              });
+    std::vector<Interval> merged;
+    for (const Interval& interval : target_written_abs_) {
+        if (!merged.empty() &&
+            interval.begin <= merged.back().end) {
+            if (interval.end > merged.back().end) {
+                merged.back().end = interval.end;
+            }
+        } else {
+            merged.push_back(interval);
+        }
+    }
+    target_written_abs_ = std::move(merged);
+}
+
+bool Lowerer::target_abs_slot_written(guest_ea slot) const {
+    if (target_written_abs_.empty()) return false;
+    // A 4-byte slot [slot, slot+4) is invalidated by any recorded absolute
+    // write interval that overlaps it, including writes whose start lies
+    // inside the slot (slot+1..slot+3). Use u64 so slot+4 cannot wrap.
+    const u64 slot_begin = static_cast<u64>(slot);
+    const u64 slot_end = slot_begin + 4;
+    std::size_t lo = 0;
+    std::size_t hi = target_written_abs_.size();
+    while (lo < hi) {
+        const std::size_t mid = lo + (hi - lo) / 2;
+        if (static_cast<u64>(target_written_abs_[mid].begin) < slot_end) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo == 0) return false;
+    const Interval& interval = target_written_abs_[lo - 1];
+    return static_cast<u64>(interval.end) > slot_begin;
+}
+
+const EmitImportContract* Lowerer::find_import_contract(guest_ea slot) const {
+    if (in_.target_index == nullptr) return nullptr;
+    const auto& imports = in_.target_index->imports;
+    const auto it = std::lower_bound(
+        imports.begin(), imports.end(), slot,
+        [](const EmitImportContract& entry, guest_ea value) {
+            return entry.slot_ea < value;
+        });
+    if (it == imports.end() || it->slot_ea != slot) return nullptr;
+    return &*it;
+}
+
+const EmitAbsSlot* Lowerer::find_abs_slot(guest_ea slot) const {
+    if (in_.target_index == nullptr) return nullptr;
+    const auto& slots = in_.target_index->abs_slots;
+    const auto it = std::lower_bound(
+        slots.begin(), slots.end(), slot,
+        [](const EmitAbsSlot& entry, guest_ea value) {
+            return entry.ea < value;
+        });
+    if (it == slots.end() || it->ea != slot) return nullptr;
+    return &*it;
+}
+
+bool Lowerer::target_in_code_range(guest_ea ea) const {
+    if (in_.target_index == nullptr) return false;
+    const auto& ranges = in_.target_index->code_ranges;
+    if (ranges.empty()) return false;
+    std::size_t lo = 0;
+    std::size_t hi = ranges.size();
+    while (lo < hi) {
+        const std::size_t mid = lo + (hi - lo) / 2;
+        if (ranges[mid].begin <= ea) {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    if (lo == 0) return false;
+    const EmitCodeRange& range = ranges[lo - 1];
+    return ea < range.end;
+}
+
+TargetResolutionInfo Lowerer::resolve_indirect_target_constant(
+    u32 value, guest_ea source_slot, bool has_source_slot) const {
+    TargetResolutionInfo info;
+    info.resolution = TargetResolution::Unresolved;
+    info.token = "unresolved";
+    info.form_resolvable = true;
+    if (has_source_slot) {
+        info.slot_ea = source_slot;
+        info.has_slot = true;
+    }
+    if (in_.index == nullptr) {
+        info.detail = "no EmitIndex";
+        return info;
+    }
+    const auto& thunks = in_.index->imports;
+    const auto thunk_it = std::lower_bound(
+        thunks.begin(), thunks.end(), value,
+        [](const EmitImportThunk& entry, guest_ea entry_ea) {
+            return entry.entry_ea < entry_ea;
+        });
+    if (thunk_it != thunks.end() && thunk_it->entry_ea == value) {
+        const guest_ea slot = thunk_it->slot_ea;
+        if (target_abs_slot_written(slot)) {
+            info.detail = "absolute slot written in function";
+            return info;
+        }
+        const EmitImportContract* contract = find_import_contract(slot);
+        if (contract == nullptr) {
+            info.detail = "import contract not provided";
+            return info;
+        }
+        info.resolution = TargetResolution::Import;
+        info.resolved_ea = slot;
+        if (!has_source_slot) {
+            info.slot_ea = slot;
+            info.has_slot = true;
+        }
+        const std::string key =
+            contract->by_ordinal
+                ? ("#" + std::to_string(contract->ordinal))
+                : contract->name;
+        info.token = "import " + escape_target_identity(contract->dll) + "!" +
+                     escape_target_identity(key);
+        return info;
+    }
+    const auto& abis = in_.index->abis;
+    const auto abi_it = std::lower_bound(
+        abis.begin(), abis.end(), value,
+        [](const EmitAbiEntry& entry, guest_ea entry_ea) {
+            return entry.ea < entry_ea;
+        });
+    if (abi_it != abis.end() && abi_it->ea == value) {
+        info.resolution = TargetResolution::GroupFunction;
+        info.resolved_ea = value;
+        info.token = "func " + hex_ea(value);
+        return info;
+    }
+    if (target_in_code_range(value)) {
+        info.resolution = TargetResolution::CodeOutsideGroups;
+        info.resolved_ea = value;
+        info.token = "code " + hex_ea(value);
+        return info;
+    }
+    info.detail = "target value not code";
+    return info;
+}
+
+TargetResolutionInfo Lowerer::resolve_indirect_target_slot(
+    guest_ea slot, bool from_abs_operand, guest_ea abs_operand) const {
+    (void)from_abs_operand;
+    (void)abs_operand;
+    TargetResolutionInfo info;
+    info.resolution = TargetResolution::Unresolved;
+    info.token = "unresolved";
+    info.form_resolvable = true;
+    if (target_abs_slot_written(slot)) {
+        info.detail = "absolute slot written in function";
+        return info;
+    }
+    if (const EmitImportContract* contract = find_import_contract(slot)) {
+        info.resolution = TargetResolution::Import;
+        info.resolved_ea = slot;
+        info.slot_ea = slot;
+        info.has_slot = true;
+        const std::string key =
+            contract->by_ordinal
+                ? ("#" + std::to_string(contract->ordinal))
+                : contract->name;
+        info.token = "import " + escape_target_identity(contract->dll) + "!" +
+                     escape_target_identity(key);
+        return info;
+    }
+    if (const EmitAbsSlot* abs_slot = find_abs_slot(slot)) {
+        TargetResolutionInfo inner =
+            resolve_indirect_target_constant(abs_slot->value, slot, true);
+        inner.form_resolvable = true;
+        return inner;
+    }
+    info.detail = "absolute slot not initialized";
+    return info;
+}
+
+TargetResolutionInfo Lowerer::resolve_indirect_target_value(
+    std::size_t index, const TargetState& state) const {
+    TargetResolutionInfo info;
+    info.resolution = TargetResolution::NotAttempted;
+    info.token = "not_attempted";
+    info.form_resolvable = false;
+    const DecodedInsn& insn = insns_[index];
+    if (insn.branch == BranchKind::IndirectReg && insn.operand_count == 1 &&
+        insn.operands[0].kind == OperandKind::Reg &&
+        insn.operands[0].reg.cls == RegClass::Gpr32 &&
+        insn.operands[0].width_bits == 32) {
+        info.form_resolvable = true;
+        info.resolution = TargetResolution::Unresolved;
+        info.token = "unresolved";
+        const int slot = target_reg_slot(insn.operands[0].reg.index);
+        if (slot < 0) {
+            info.detail = "target register is not tracked";
+            return info;
+        }
+        const TargetValue value = state.regs[static_cast<std::size_t>(slot)];
+        switch (value.kind) {
+            case TargetValueKind::Bottom:
+            case TargetValueKind::Unknown:
+                info.detail = "target value unknown";
+                return info;
+            case TargetValueKind::Multi:
+                info.resolution = TargetResolution::MultipleCandidates;
+                info.token = "multi";
+                info.detail.clear();
+                return info;
+            case TargetValueKind::Const: {
+                TargetResolutionInfo resolved = resolve_indirect_target_constant(
+                    value.value, 0, false);
+                resolved.form_resolvable = true;
+                return resolved;
+            }
+            case TargetValueKind::AbsSlot: {
+                TargetResolutionInfo resolved =
+                    resolve_indirect_target_slot(value.value, false, 0);
+                resolved.form_resolvable = true;
+                return resolved;
+            }
+        }
+        return info;
+    }
+    if (insn.branch == BranchKind::IndirectMem && insn.operand_count == 1 &&
+        insn.operands[0].kind == OperandKind::Mem &&
+        insn.operands[0].width_bits == 32) {
+        const MemOperand& mem = insn.operands[0].mem;
+        const bool absolute =
+            !mem.has_base && !mem.has_index &&
+            mem.address_width_bits == 32 &&
+            !is_fsgs_segment(mem.segment) &&
+            !is_fsgs_segment(insn.seg_override);
+        if (absolute) {
+            const guest_ea slot =
+                static_cast<guest_ea>(static_cast<u32>(mem.has_disp ? mem.disp : 0));
+            TargetResolutionInfo resolved =
+                resolve_indirect_target_slot(slot, true, slot);
+            resolved.form_resolvable = true;
+            return resolved;
+        }
+    }
+    return info;
+}
+
+bool Lowerer::target_group_abi_usable(guest_ea target_ea, u32* slots,
+                                      bool* required,
+                                      std::string* detail) const {
+    *slots = 0;
+    for (std::size_t i = 0; i < 6; ++i) required[i] = false;
+    const auto unavailable = [&](const std::string& text) {
+        *detail = "target ABI unavailable: " + text;
+        return false;
+    };
+    if (in_.index == nullptr) return unavailable("no EmitIndex");
+    const auto& abis = in_.index->abis;
+    const auto it = std::lower_bound(
+        abis.begin(), abis.end(), target_ea,
+        [](const EmitAbiEntry& entry, guest_ea value) {
+            return entry.ea < value;
+        });
+    if (it == abis.end() || it->ea != target_ea) {
+        return unavailable("target not in group index");
+    }
+    if (it->label_only) return unavailable("label-only group");
+    if (it->abi == nullptr) return unavailable("no ABI resolution");
+    const abi::BodyAbiResolution& abi = *it->abi;
+    if (!abi.generated) {
+        std::string text = "no generated ABI";
+        if (!abi.unsupported_reason.empty()) {
+            text += ": " + abi.unsupported_reason;
+        }
+        return unavailable(text);
+    }
+    if (!call_gate_reliable(abi)) {
+        std::string text = "unreliable";
+        const std::string blocking = blocking_unknown_reasons(abi);
+        if (!blocking.empty()) text += " unknown_reasons=" + blocking;
+        if (abi.width_unconfirmed) text += " width_unconfirmed";
+        if (abi.type_unconfirmed) text += " type_unconfirmed";
+        if (!abi.unsupported_reason.empty()) {
+            text += " unsupported_reason=" + abi.unsupported_reason;
+        }
+        return unavailable(text);
+    }
+    for (const abi::BodyStackArg& arg : abi.stack_params) {
+        if (arg.width_bits > 32) {
+            return unavailable("stack argument wider than 32 bits");
+        }
+    }
+    const std::vector<u32> offsets = callee_stack_offsets(abi);
+    const u32 count = offsets.empty()
+                          ? 0u
+                          : static_cast<u32>(offsets.back() / 4u + 1u);
+    if (offsets.size() != count) {
+        std::string text = "sparse stack offsets [";
+        for (std::size_t k = 0; k < offsets.size(); ++k) {
+            if (k != 0) text += ",";
+            text += std::to_string(offsets[k]);
+        }
+        text += "]";
+        return unavailable(text);
+    }
+    for (std::size_t k = 0; k < offsets.size(); ++k) {
+        if (offsets[k] != static_cast<u32>(k) * 4u) {
+            return unavailable("non-contiguous stack offsets");
+        }
+    }
+    if (count > 16) return unavailable("stack slots > 16");
+    *slots = count;
+    required[0] = abi.eax;
+    required[1] = abi.ecx;
+    required[2] = abi.edx;
+    required[3] = abi.ebx;
+    required[4] = abi.esi;
+    required[5] = abi.edi;
+    return true;
+}
+
+bool Lowerer::target_import_abi_usable(const EmitImportContract& contract,
+                                       u32* slots, std::string* detail) const {
+    if (contract.state != ImportContractState::Usable) {
+        *detail = std::string("contract=") +
+                  import_contract_state_name(contract.state);
+        return false;
+    }
+    if (contract.stack_slots > 16) {
+        *detail = "contract=ok; stack slots > 16";
+        return false;
+    }
+    *slots = contract.stack_slots;
+    return true;
+}
+
+bool Lowerer::target_register_available(std::size_t call_index, u8 reg,
+                                        u8 target_reg,
+                                        bool target_is_reg) const {
+    if (target_is_reg && reg == target_reg) return false;
+    const u8 bit = gpr_bit(reg);
+    const auto writer = [&](std::size_t j) {
+        const DecodedInsn& insn = insns_[j];
+        if (states_[j].structural_noop) return false;
+        if (insn.op == Op::Call) return reg == 0;  // call writes eax only
+        if ((insn.gpr_write_mask & bit) != 0) return true;
+        if (states_[j].structural && states_[j].save_pop &&
+            states_[j].save_pop_reg == reg) {
+            return true;
+        }
+        return false;
+    };
+    long nearest = -1;
+    for (std::size_t j = 0; j < call_index && j < insns_.size(); ++j) {
+        if (writer(j)) nearest = static_cast<long>(j);
+    }
+    if (nearest >= 0) {
+        const std::size_t j = static_cast<std::size_t>(nearest);
+        if (j < insn_block_.size() && j < states_.size() &&
+            insn_block_[j] == insn_block_[call_index] &&
+            (insns_[j].visible_gpr_write_mask & bit) != 0 &&
+            !states_[j].manual_pre && !states_[j].structural &&
+            insns_[j].op != Op::Call) {
+            return true;
+        }
+        return false;
+    }
+    if (!is_abi_param_reg(reg)) return false;
+    // No writer at all: entry inheritance. For eax any prior call is a
+    // writer, so "no writer" already implies there is no prior call.
+    return true;
+}
+
+bool Lowerer::target_register_extra(std::size_t call_index, u8 reg,
+                                    u8 target_reg,
+                                    bool target_is_reg) const {
+    if (target_is_reg && reg == target_reg) return false;
+    if (call_index >= insn_block_.size()) return false;
+    const std::size_t block = insn_block_[call_index];
+    if (block == kNpos || block >= blocks_.size()) return false;
+    const u8 bit = gpr_bit(reg);
+    for (std::size_t j = blocks_[block].begin; j < call_index; ++j) {
+        if (j >= states_.size()) break;
+        if (states_[j].structural_noop) continue;
+        if (states_[j].manual_pre || states_[j].structural) continue;
+        if (insns_[j].op == Op::Call) continue;
+        if ((insns_[j].visible_gpr_write_mask & bit) != 0) return true;
+    }
+    return false;
+}
+
+std::string Lowerer::target_extra_ignored(std::size_t call_index,
+                                          u8 required_mask, u8 target_reg,
+                                          bool target_is_reg) const {
+    static constexpr std::array<u8, 6> kOrder = {1, 2, 0, 3, 6, 7};
+    std::string out;
+    for (const u8 reg : kOrder) {
+        if ((required_mask & gpr_bit(reg)) != 0) continue;
+        if (!target_register_extra(call_index, reg, target_reg, target_is_reg)) {
+            continue;
+        }
+        if (!out.empty()) out += ",";
+        out += reg_name(reg);
+    }
+    return out;
+}
+
+std::string Lowerer::format_target_note(const IndirectPlan& plan,
+                                        const std::string& old_detail) const {
+    std::string src;
+    if (plan.abi_source == TargetAbiSource::Override) {
+        src = "override";
+    } else if (plan.abi_source == TargetAbiSource::GroupAbi ||
+               plan.abi_source == TargetAbiSource::ImportContract) {
+        src = "target";
+    } else if (plan.abi_source == TargetAbiSource::None &&
+               plan.target_attempted &&
+               plan.target_resolution != TargetResolution::NotAttempted) {
+        src = "target";
+    } else {
+        src = "infer";
+    }
+    std::string abi;
+    switch (plan.abi_source) {
+        case TargetAbiSource::Override: abi = "override"; break;
+        case TargetAbiSource::GroupAbi: abi = "group_abi"; break;
+        case TargetAbiSource::ImportContract: abi = "import_contract"; break;
+        case TargetAbiSource::CallSiteInfer: abi = "infer"; break;
+        case TargetAbiSource::None:
+            abi = src == "target" ? "unavailable" : "infer";
+            break;
+    }
+    std::string note = "src=" + src + "; target=" + plan.target_identity +
+                       "; abi=" + abi;
+    if (!plan.extra_ignored.empty()) {
+        note += "; extra_ignored=" + plan.extra_ignored;
+    }
+    if (!old_detail.empty()) {
+        note += " | " + old_detail;
+    }
+    return note;
+}
+
+void Lowerer::analyze_indirect_targets() {
+    target_worklist_failed_ = false;
+    target_resolutions_.assign(insns_.size(), TargetResolutionInfo{});
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        const DecodedInsn& insn = insns_[i];
+        if (insn.op != Op::Call || insn.branch == BranchKind::Direct) continue;
+        TargetResolutionInfo info;
+        bool resolvable = false;
+        if (insn.branch == BranchKind::IndirectReg &&
+            insn.operand_count == 1 &&
+            insn.operands[0].kind == OperandKind::Reg &&
+            insn.operands[0].reg.cls == RegClass::Gpr32 &&
+            insn.operands[0].width_bits == 32) {
+            resolvable = true;
+        } else if (insn.branch == BranchKind::IndirectMem &&
+                   insn.operand_count == 1 &&
+                   insn.operands[0].kind == OperandKind::Mem &&
+                   insn.operands[0].width_bits == 32) {
+            const MemOperand& mem = insn.operands[0].mem;
+            resolvable =
+                !mem.has_base && !mem.has_index &&
+                mem.address_width_bits == 32 &&
+                !is_fsgs_segment(mem.segment) &&
+                !is_fsgs_segment(insn.seg_override);
+        }
+        if (in_.target_index != nullptr && resolvable) {
+            info.resolution = TargetResolution::Unresolved;
+            info.token = "unresolved";
+            info.form_resolvable = true;
+        } else {
+            info.resolution = TargetResolution::NotAttempted;
+            info.token = "not_attempted";
+            info.form_resolvable = false;
+        }
+        target_resolutions_[i] = info;
+    }
+    if (in_.target_index == nullptr) return;
+    target_analysis_written_slots();
+    target_states_.assign(blocks_.size(), TargetState{});
+    if (entry_block_ != kNpos && entry_block_ < target_states_.size()) {
+        target_states_[entry_block_].valid = true;
+        for (TargetValue& value : target_states_[entry_block_].regs) {
+            value = target_unknown();
+        }
+    }
+    if (blocks_.empty()) return;
+    std::vector<bool> queued(blocks_.size(), false);
+    std::vector<std::size_t> work;
+    if (entry_block_ != kNpos && entry_block_ < blocks_.size()) {
+        queued[entry_block_] = true;
+        work.push_back(entry_block_);
+    }
+    const std::size_t limit =
+        opt_.target_worklist_update_limit != 0
+            ? opt_.target_worklist_update_limit
+            : 18u * blocks_.size();
+    std::size_t updates = 0;
+    std::size_t pops = 0;
+    bool failed = false;
+    while (!work.empty() && !failed) {
+        const std::size_t b = work.back();
+        work.pop_back();
+        queued[b] = false;
+        ++pops;
+        if (pops > blocks_.size() + limit) {
+            failed = true;
+            break;
+        }
+        TargetState out = target_states_[b];
+        for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
+            out = apply_target_transfer(out, i);
+        }
+        if (!out.valid) continue;
+        for (const std::size_t succ : blocks_[b].succ) {
+            if (succ >= blocks_.size() || !blocks_[succ].reachable) continue;
+            TargetState joined =
+                join_target_state(target_states_[succ], out);
+            if (target_state_equal(joined, target_states_[succ])) continue;
+            if (updates >= limit) {
+                failed = true;
+                break;
+            }
+            target_states_[succ] = joined;
+            ++updates;
+            if (!queued[succ]) {
+                queued[succ] = true;
+                work.push_back(succ);
+            }
+        }
+    }
+    if (failed) {
+        target_worklist_failed_ = true;
+        // Resolvable forms keep their default Unresolved; NotAttempted stays.
+        return;
+    }
+    for (std::size_t b = 0; b < blocks_.size(); ++b) {
+        if (!blocks_[b].reachable) continue;
+        TargetState state = target_states_[b];
+        if (!state.valid) continue;
+        for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
+            const DecodedInsn& insn = insns_[i];
+            if (insn.op == Op::Call && insn.branch != BranchKind::Direct) {
+                target_resolutions_[i] =
+                    resolve_indirect_target_value(i, state);
+            }
+            state = apply_target_transfer(state, i);
+        }
+    }
+}
+
+void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
+                                  const std::vector<std::size_t>& pending,
+                                  bool pending_lost, IndirectPlan* plan) {
+    const DecodedInsn& insn = insns_[index];
+    plan->valid = true;
+    const bool target_attempted = in_.target_index != nullptr;
+    plan->target_attempted = target_attempted;
+    TargetResolutionInfo target_info;
+    if (index < target_resolutions_.size()) {
+        target_info = target_resolutions_[index];
+    }
+    plan->target_resolution = target_info.resolution;
+    plan->target_identity = target_info.token;
+    plan->resolved_ea = target_info.resolved_ea;
+    plan->has_target_slot = target_info.has_slot;
+    plan->target_slot = target_info.slot_ea;
+    plan->target_detail = target_info.detail;
+    const auto push_width = [&](std::size_t p) -> u8 {
+        const DecodedInsn& pi = insns_[p];
+        if (pi.operand_count != 0) return pi.operands[0].width_bits;
+        return pi.stack_width_bits;
+    };
+    const auto clamp_stack = [](std::size_t n) -> u8 {
+        return static_cast<u8>(n > 255 ? 255 : n);
+    };
+
+    std::string target_detail;
+    const bool target_ok = indirect_target_ok(
+        insn, &plan->target_expr, &plan->target_kind, &target_detail,
+        &plan->has_abs_target, &plan->abs_target);
+    plan->target_ea = plan->has_abs_target ? plan->abs_target : 0;
+
+    const bool target_is_reg =
+        insn.branch == BranchKind::IndirectReg && insn.operand_count == 1 &&
+        insn.operands[0].kind == OperandKind::Reg &&
+        insn.operands[0].reg.cls == RegClass::Gpr32;
+    const u8 target_reg = target_is_reg ? insn.operands[0].reg.index : 255;
+    const bool target_reg_ecx = target_is_reg && target_reg == 1;
+    const bool target_reg_edx = target_is_reg && target_reg == 2;
+
+    // Candidate signature (also written to indirect_calls.tsv for manual
+    // sites). ECX/EDX are parameters only with an explicit visible write in
+    // the same basic block; the call r32 target register is never an argument.
+    const bool cand_ecx =
+        !target_reg_ecx && visible_reg_written_in_block(index, 1);
+    const bool cand_edx =
+        !target_reg_edx && visible_reg_written_in_block(index, 2);
+    const u8 pending_stack_args = clamp_stack(pending.size());
+
+    const IndirectOverride* ov = find_indirect_override(insn.ea);
+    if (ov != nullptr) {
+        plan->has_override = true;
+        plan->ecx = ov->ecx;
+        plan->edx = ov->edx;
+        plan->eax = ov->eax;
+        plan->ebx = ov->ebx;
+        plan->esi = ov->esi;
+        plan->edi = ov->edi;
+        plan->stack_args = ov->stack_args;
+        plan->note = ov->note;
+        plan->abi_source = TargetAbiSource::Override;
+        // Validate the override (fail closed; the driver exits non-zero).
+        std::string err;
+        if (!target_ok) {
+            err = "target unsupported: " + target_detail;
+        } else if (ov->stack_args > pending.size()) {
+            err = "stack_args " + std::to_string(ov->stack_args) +
+                  " exceeds pending " + std::to_string(pending.size());
+        } else {
+            for (std::size_t k = 0; k < ov->stack_args; ++k) {
+                const std::size_t p = pending[pending.size() - 1 - k];
+                const u8 w = push_width(p);
+                if (w != 32) {
+                    err = "selected stack arg push @" + hex_ea(insns_[p].ea) +
+                          " width " + std::to_string(w) + " != 32";
+                    break;
+                }
+            }
+        }
+        if (!err.empty()) {
+            plan->live = false;
+            plan->status = IndirectStatus::ManualUnsupported;
+            plan->reason = target_ok ? Reason::IndirectSignatureUnsupported
+                                     : Reason::IndirectTargetUnsupported;
+            plan->detail = err;
+            plan->note = ov->note.empty() ? err : ov->note + "; " + err;
+            result_.override_errors.push_back("override @" + hex_ea(insn.ea) +
+                                              ": " + err);
+            IncompatibleCall rec;
+            rec.site_ea = insn.ea;
+            rec.target_ea = plan->target_ea;
+            rec.tail = false;
+            rec.mnemonic = insn.mnemonic;
+            rec.form = instruction_form(insn);
+            rec.reason = plan->reason;
+            rec.detail = err;
+            rec.indirect = true;
+            result_.incompatible.push_back(rec);
+            return;
+        }
+        plan->live = true;
+        plan->status = IndirectStatus::AutoOverride;
+        plan->reason = Reason::OpUnsupported;
+        return;
+    }
+
+    plan->ecx = cand_ecx;
+    plan->edx = cand_edx;
+    plan->stack_args = pending_stack_args;
+
+    // Target form / read plan failure (order: override, form, target, fallback).
+    if (!target_ok) {
+        plan->live = false;
+        plan->status = IndirectStatus::ManualUnsupported;
+        plan->reason = Reason::IndirectTargetUnsupported;
+        plan->detail = target_detail;
+        plan->note = target_detail;
+        if (!target_attempted || !target_info.form_resolvable) {
+            plan->abi_source = TargetAbiSource::CallSiteInfer;
+        } else {
+            plan->abi_source = TargetAbiSource::None;
+        }
+        IncompatibleCall rec;
+        rec.site_ea = insn.ea;
+        rec.target_ea = plan->target_ea;
+        rec.tail = false;
+        rec.mnemonic = insn.mnemonic;
+        rec.form = instruction_form(insn);
+        rec.reason = plan->reason;
+        rec.detail = plan->detail;
+        rec.indirect = true;
+        result_.incompatible.push_back(rec);
+        return;
+    }
+
+    // Multiple concrete targets: manual_ambiguous; no call-site fallback.
+    if (target_attempted &&
+        target_info.resolution == TargetResolution::MultipleCandidates) {
+        plan->live = false;
+        plan->status = IndirectStatus::ManualAmbiguous;
+        plan->reason = Reason::IndirectTargetAmbiguous;
+        plan->detail = "target value has multiple candidates";
+        plan->note.clear();
+        plan->abi_source = TargetAbiSource::None;
+        IncompatibleCall rec;
+        rec.site_ea = insn.ea;
+        rec.target_ea = plan->target_ea;
+        rec.tail = false;
+        rec.mnemonic = insn.mnemonic;
+        rec.form = instruction_form(insn);
+        rec.reason = plan->reason;
+        rec.detail = plan->detail;
+        rec.indirect = true;
+        result_.incompatible.push_back(rec);
+        return;
+    }
+
+    const bool target_known =
+        target_attempted &&
+        (target_info.resolution == TargetResolution::Import ||
+         target_info.resolution == TargetResolution::GroupFunction ||
+         target_info.resolution == TargetResolution::CodeOutsideGroups);
+    if (target_known) {
+        u32 slots = 0;
+        bool required[6] = {false, false, false, false, false, false};
+        std::string abi_detail;
+        bool usable = false;
+        if (target_info.resolution == TargetResolution::Import) {
+            const EmitImportContract* contract =
+                find_import_contract(target_info.resolved_ea);
+            if (contract == nullptr) {
+                abi_detail = "contract=not_provided";
+            } else {
+                usable = target_import_abi_usable(*contract, &slots,
+                                                  &abi_detail);
+            }
+            plan->abi_source = usable ? TargetAbiSource::ImportContract
+                                      : TargetAbiSource::None;
+        } else if (target_info.resolution ==
+                   TargetResolution::GroupFunction) {
+            usable = target_group_abi_usable(target_info.resolved_ea, &slots,
+                                             required, &abi_detail);
+            plan->abi_source =
+                usable ? TargetAbiSource::GroupAbi : TargetAbiSource::None;
+        } else {
+            abi_detail =
+                "target ABI unavailable: target is outside the group ABI table";
+            plan->abi_source = TargetAbiSource::None;
+        }
+        plan->target_abi_usable = usable;
+        const auto add_target_slot = [&](std::string* text) {
+            if (plan->has_abs_target || !target_info.has_slot) return;
+            const std::string prefix =
+                "target_slot=" + hex_ea(target_info.slot_ea);
+            if (text->empty()) {
+                *text = prefix;
+            } else {
+                *text = prefix + "; " + *text;
+            }
+        };
+        if (!usable) {
+            plan->live = false;
+            plan->status = IndirectStatus::ManualUnsupported;
+            plan->reason = Reason::IndirectTargetAbiUnavailable;
+            std::string detail = abi_detail;
+            add_target_slot(&detail);
+            plan->detail = detail;
+            plan->note = detail;
+            IncompatibleCall rec;
+            rec.site_ea = insn.ea;
+            rec.target_ea = plan->target_ea;
+            rec.tail = false;
+            rec.mnemonic = insn.mnemonic;
+            rec.form = instruction_form(insn);
+            rec.reason = plan->reason;
+            rec.detail = plan->detail;
+            rec.indirect = true;
+            result_.incompatible.push_back(rec);
+            return;
+        }
+        u8 required_mask = 0;
+        for (std::size_t i = 0; i < 6; ++i) {
+            if (required[i]) required_mask |= gpr_bit(kValueGprs[i]);
+        }
+        bool mismatch = false;
+        std::string mismatch_detail =
+            "target stack slots=" + std::to_string(slots) +
+            " pending=" + std::to_string(pending.size());
+        const auto append = [&](const std::string& text) {
+            if (!mismatch_detail.empty()) mismatch_detail += "; ";
+            mismatch_detail += text;
+        };
+        if (pending_lost) {
+            mismatch = true;
+            append("pending lost after join");
+        }
+        if (pending.size() != slots) mismatch = true;
+        for (const std::size_t p : pending) {
+            const u8 w = push_width(p);
+            if (w != 32) {
+                mismatch = true;
+                append("pending push @" + hex_ea(insns_[p].ea) + " width " +
+                       std::to_string(w) + " != 32");
+            }
+        }
+        for (std::size_t i = 0; i < 6; ++i) {
+            if (!required[i]) continue;
+            const u8 reg = kValueGprs[i];
+            if (target_register_available(index, reg,
+                                          target_is_reg ? target_reg : 255,
+                                          target_is_reg)) {
+                continue;
+            }
+            mismatch = true;
+            if (target_is_reg && reg == target_reg) {
+                append("target requires " + std::string(reg_name(reg)) +
+                       " (target register)");
+            } else {
+                append("target requires " + std::string(reg_name(reg)) +
+                       " (unavailable)");
+            }
+        }
+        plan->extra_ignored =
+            target_extra_ignored(index, required_mask,
+                                 target_is_reg ? target_reg : 255,
+                                 target_is_reg);
+        const auto set_target_signature = [&]() {
+            plan->eax = required[0];
+            plan->ecx = required[1];
+            plan->edx = required[2];
+            plan->ebx = required[3];
+            plan->esi = required[4];
+            plan->edi = required[5];
+            plan->stack_args = static_cast<u8>(slots);
+        };
+        if (mismatch) {
+            plan->live = false;
+            plan->status = IndirectStatus::ManualUnsupported;
+            plan->reason = Reason::IndirectTargetArgsMismatch;
+            set_target_signature();
+            add_target_slot(&mismatch_detail);
+            plan->detail = mismatch_detail;
+            plan->note = mismatch_detail;
+            IncompatibleCall rec;
+            rec.site_ea = insn.ea;
+            rec.target_ea = plan->target_ea;
+            rec.tail = false;
+            rec.mnemonic = insn.mnemonic;
+            rec.form = instruction_form(insn);
+            rec.reason = plan->reason;
+            rec.detail = plan->detail;
+            rec.indirect = true;
+            result_.incompatible.push_back(rec);
+            return;
+        }
+        plan->live = true;
+        plan->status = IndirectStatus::AutoInferred;
+        plan->reason = Reason::OpUnsupported;
+        set_target_signature();
+        std::string note_detail;
+        add_target_slot(&note_detail);
+        plan->note = note_detail;
+        plan->detail = note_detail;
+        return;
+    }
+
+    // Fallback: target Unresolved / NotAttempted (or target index disabled).
+    // Existing R-A+ call-site inference rules are preserved verbatim here.
+    plan->abi_source = TargetAbiSource::CallSiteInfer;
+    std::vector<std::pair<Reason, std::string>> unsupported;
+    std::vector<std::pair<Reason, std::string>> ambiguous;
+
+    if (target_is_reg && !visible_reg_written_in_block(index, target_reg)) {
+        ambiguous.push_back(
+            {Reason::IndirectTargetAmbiguous,
+             "target register " + std::string(reg_name(target_reg)) +
+                 " inherited (no same-block write)"});
+    }
+    const bool block_head =
+        (index == blocks_[block].begin && index != entry_index_) ||
+        (index < is_branch_target_.size() && is_branch_target_[index]);
+    if (block_head) {
+        ambiguous.push_back(
+            {Reason::IndirectSignatureAmbiguous,
+             "call at block head/join"});
+    }
+    if (pending_lost) {
+        ambiguous.push_back(
+            {Reason::IndirectSignatureAmbiguous,
+             "pending lost after join"});
+    }
+    if (!target_reg_ecx && !cand_ecx && have_abi_ && abi_->ecx &&
+        !visible_reg_written_before(index, 1)) {
+        ambiguous.push_back(
+            {Reason::IndirectSignatureAmbiguous,
+             "ecx inherited from entry (never written)"});
+    }
+    if (!target_reg_edx && !cand_edx && have_abi_ && abi_->edx &&
+        !visible_reg_written_before(index, 2)) {
+        ambiguous.push_back(
+            {Reason::IndirectSignatureAmbiguous,
+             "edx inherited from entry (never written)"});
+    }
+    for (const std::size_t p : pending) {
+        if (!push_is_save_like(p)) continue;
+        const DecodedInsn& pi = insns_[p];
+        const u8 reg = pi.operands[0].reg.index;
+        ambiguous.push_back(
+            {Reason::IndirectSignatureAmbiguous,
+             "save-like pending push " + std::string(reg_name(reg)) + " @" +
+                 hex_ea(pi.ea)});
+    }
+    // Same-slot conflicts apply only to fallback sites.
+    if (plan->has_abs_target &&
+        std::binary_search(conflict_slots_.begin(), conflict_slots_.end(),
+                           plan->abs_target)) {
+        ambiguous.push_back(
+            {Reason::IndirectSignatureAmbiguous,
+             "signature conflict at target slot " + hex_ea(plan->abs_target)});
+    }
+    for (const std::size_t p : pending) {
+        const u8 w = push_width(p);
+        if (w != 32) {
+            unsupported.push_back(
+                {Reason::IndirectSignatureUnsupported,
+                 "pending push @" + hex_ea(insns_[p].ea) + " width " +
+                     std::to_string(w) + " != 32"});
+        }
+    }
+    if (pending.size() > 16) {
+        unsupported.push_back(
+            {Reason::IndirectSignatureUnsupported,
+             "pending stack args " + std::to_string(pending.size()) +
+                 " > 16"});
+    }
+
+    if (!unsupported.empty() || !ambiguous.empty()) {
+        plan->live = false;
+        std::string detail;
+        const auto append = [&](const std::string& text) {
+            if (!detail.empty()) detail += "; ";
+            detail += text;
+        };
+        if (!unsupported.empty()) {
+            plan->status = IndirectStatus::ManualUnsupported;
+            plan->reason = unsupported.front().first;
+            for (const auto& entry : unsupported) append(entry.second);
+        } else {
+            plan->status = IndirectStatus::ManualAmbiguous;
+            plan->reason = ambiguous.front().first;
+        }
+        if (!ambiguous.empty()) {
+            for (const auto& entry : ambiguous) append(entry.second);
+        }
+        plan->detail = detail;
+        plan->note = detail;
+        IncompatibleCall rec;
+        rec.site_ea = insn.ea;
+        rec.target_ea = plan->target_ea;
+        rec.tail = false;
+        rec.mnemonic = insn.mnemonic;
+        rec.form = instruction_form(insn);
+        rec.reason = plan->reason;
+        rec.detail = detail;
+        rec.indirect = true;
+        result_.incompatible.push_back(rec);
+        return;
+    }
+
+    plan->live = true;
+    plan->status = IndirectStatus::AutoInferred;
+    plan->reason = Reason::OpUnsupported;
+}
+
+void Lowerer::analyze_indirect_calls() {
+    indirect_plans_.assign(insns_.size(), IndirectPlan{});
+    if (pending_in_.size() != blocks_.size()) return;
+    for (std::size_t b = 0; b < blocks_.size(); ++b) {
+        std::vector<std::size_t> pending = pending_in_[b];
+        bool lost = b < pending_lost_.size() && pending_lost_[b];
+        for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
+            if (states_[i].structural) {
+                if (states_[i].clears_pending) {
+                    pending.clear();
+                    lost = false;
+                }
+                continue;
+            }
+            const DecodedInsn& insn = insns_[i];
+            if (insn.op == Op::Push) {
+                pending.push_back(i);
+                continue;
+            }
+            if (insn.op == Op::Pop) {
+                if (states_[i].manual_pre) continue;
+                if (!pending.empty()) pending.pop_back();
+                continue;
+            }
+            if (insn.op == Op::Call) {
+                if (insn.branch != BranchKind::Direct) {
+                    IndirectPlan plan;
+                    infer_indirect_call(i, b, pending, lost, &plan);
+                    indirect_plans_[i] = plan;
+                    const IndirectOverride* ov =
+                        find_indirect_override(insn.ea);
+                    if (ov != nullptr) {
+                        for (u8 k = 0; k < ov->stack_args && !pending.empty();
+                             ++k) {
+                            pending.pop_back();
+                        }
+                    } else if (plan.live) {
+                        const std::size_t take = std::min<std::size_t>(
+                            plan.stack_args, pending.size());
+                        for (std::size_t k = 0; k < take; ++k) {
+                            pending.pop_back();
+                        }
+                    } else {
+                        pending.clear();
+                        lost = false;
+                    }
+                } else {
+                    pending.clear();
+                    lost = false;
+                }
+                continue;
+            }
+            if (insn.op == Op::Jmp) {
+                if (insn.branch == BranchKind::Direct && insn.branch_target &&
+                    block_for_start(*insn.branch_target) != kNpos) {
+                    continue;
+                }
+                pending.clear();
+                lost = false;
+                continue;
+            }
+            if (insn.op == Op::Jcc) continue;
+            if (insn.op == Op::Ret) {
+                lost = false;
+                continue;
+            }
+        }
+    }
+}
+
+CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
+                                     std::size_t pending_count) const {
+    CallGate gate;
+    const DecodedInsn& insn = insns_[index];
+    if (insn.op == Op::Call && insn.branch != BranchKind::Direct) {
+        gate.kind = CallGate::Kind::Gated;
+        gate.reason = Reason::IndirectCall;
+        gate.detail = "indirect call not lowered";
+        return gate;
+    }
+    if (target == 0) {
+        gate.kind = CallGate::Kind::Gated;
+        gate.reason = Reason::UnknownTarget;
+        gate.detail = "direct call has no target";
+        return gate;
+    }
+    const TargetInfo info = resolve_target(target);
+    gate.target = info;
+    if (info.kind == TargetKind::Import) {
+        gate.kind = CallGate::Kind::LiveImport;
+        return gate;
+    }
+    if (info.kind == TargetKind::Typed && info.abi != nullptr) {
+        gate.slots = callee_stack_slots(*info.abi);
+        if (!call_gate_reliable(*info.abi)) {
+            gate.kind = CallGate::Kind::Gated;
+            gate.reason = Reason::CalleeAbiUnsupported;
+            std::string detail = "callee signature unreliable";
+            const std::string blocking = blocking_unknown_reasons(*info.abi);
+            if (!blocking.empty()) {
+                detail += " unknown_reasons=" + blocking;
+            }
+            if (info.abi->width_unconfirmed) detail += " width_unconfirmed";
+            if (info.abi->type_unconfirmed) detail += " type_unconfirmed";
+            if (!info.abi->unsupported_reason.empty()) {
+                detail += " unsupported_reason=" + info.abi->unsupported_reason;
+            }
+            gate.detail = detail;
+            return gate;
+        }
+        const std::vector<u32> offsets = callee_stack_offsets(*info.abi);
+        bool contiguous = offsets.size() == gate.slots;
+        if (contiguous) {
+            for (std::size_t k = 0; k < offsets.size(); ++k) {
+                if (offsets[k] != static_cast<u32>(k) * 4u) {
+                    contiguous = false;
+                    break;
+                }
+            }
+        }
+        if (!contiguous) {
+            gate.kind = CallGate::Kind::Gated;
+            gate.reason = Reason::CallArgsMismatch;
+            std::string detail = "sparse stack offsets [";
+            for (std::size_t k = 0; k < offsets.size(); ++k) {
+                if (k != 0) detail += ",";
+                detail += std::to_string(offsets[k]);
+            }
+            detail += "] (declared slots " + std::to_string(gate.slots) +
+                      ", pending " + std::to_string(pending_count) + ")";
+            gate.detail = detail;
+            return gate;
+        }
+        if (pending_count != gate.slots) {
+            gate.kind = CallGate::Kind::Gated;
+            gate.reason = Reason::CallArgsMismatch;
+            gate.detail = "pending stack args " +
+                          std::to_string(pending_count) +
+                          " != declared slots " +
+                          std::to_string(gate.slots);
+            return gate;
+        }
+        gate.kind = CallGate::Kind::LiveTyped;
+        return gate;
+    }
+    gate.kind = CallGate::Kind::Gated;
+    gate.reason = info.kind == TargetKind::Unsupported
+                      ? (info.reason == Reason::OpUnsupported
+                             ? Reason::CalleeAbiUnsupported
+                             : info.reason)
+                      : Reason::UnknownTarget;
+    gate.detail = info.detail;
+    if (info.abi != nullptr) gate.slots = callee_stack_slots(*info.abi);
+    return gate;
+}
+
+void Lowerer::clear_pending_with_spots(guest_ea at_ea,
+                                       const std::string& detail,
+                                       std::string& code) {
+    for (const PendingEntry& entry : pending_) {
+        add_spot(entry.push_ea, entry.length, entry.mnemonic,
+                 Reason::PushCrossBlock, detail + " @" + hex_ea(at_ea),
+                 entry.op_class, entry.form, "placeholder");
+        emit_manual_marker(code, entry.push_ea, entry.mnemonic,
+                           Reason::PushCrossBlock);
+        mark_primary(entry.push_ea);
+    }
+    pending_.clear();
+}
+
+std::vector<std::string> Lowerer::live_typed_arguments(
+    const abi::BodyAbiResolution& abi) const {
+    std::vector<std::string> args;
+    const auto add_reg = [&](bool present, const char* name) {
+        if (present) args.push_back(name);
+    };
+    add_reg(abi.ecx, "ecx");
+    add_reg(abi.edx, "edx");
+    add_reg(abi.eax, "eax");
+    add_reg(abi.ebx, "ebx");
+    add_reg(abi.esi, "esi");
+    add_reg(abi.edi, "edi");
+    std::vector<u32> offsets;
+    if (!abi.stack_params.empty()) {
+        for (const abi::BodyStackArg& arg : abi.stack_params) {
+            offsets.push_back(arg.stack_off);
+        }
+    } else {
+        offsets = abi.stack_offsets;
+    }
+    std::sort(offsets.begin(), offsets.end());
+    offsets.erase(std::unique(offsets.begin(), offsets.end()), offsets.end());
+    const std::size_t n = pending_.size();
+    for (const u32 offset : offsets) {
+        const u32 k = offset / 4u;
+        if (k < n) {
+            args.push_back(pending_[n - 1 - k].value);
+        } else {
+            args.push_back(std::string());
+        }
+    }
+    return args;
+}
+
+void Lowerer::record_gate_diagnostics(const TargetInfo& target,
+                                      guest_ea site_ea, u8 site_length,
+                                      const std::string& mnemonic,
+                                      std::string& code) {
+    if (target.abi == nullptr) return;
+    std::vector<u32> offsets;
+    if (!target.abi->stack_params.empty()) {
+        for (const abi::BodyStackArg& arg : target.abi->stack_params) {
+            offsets.push_back(arg.stack_off);
+        }
+    } else {
+        offsets = target.abi->stack_offsets;
+    }
+    std::sort(offsets.begin(), offsets.end());
+    offsets.erase(std::unique(offsets.begin(), offsets.end()), offsets.end());
+    const u32 slots = callee_stack_slots(*target.abi);
+    const std::size_t n = pending_.size();
+    for (const u32 offset : offsets) {
+        const u32 k = offset / 4u;
+        if (k >= n) {
+            add_spot(site_ea, site_length, mnemonic, Reason::CallArgMissing,
+                     "missing stack argument at offset " +
+                         std::to_string(offset) + " for call @" +
+                         hex_ea(site_ea),
+                     "gp", "call", "placeholder");
+            emit_manual_marker(code, site_ea, mnemonic,
+                               Reason::CallArgMissing);
+        }
+    }
+    if (n > slots) {
+        const std::size_t surplus = n - slots;
+        for (std::size_t j = 0; j < surplus; ++j) {
+            const PendingEntry& entry = pending_[j];
+            add_spot(entry.push_ea, entry.length, entry.mnemonic,
+                     Reason::PushSurplus,
+                     "surplus pending push for call @" + hex_ea(site_ea),
+                     entry.op_class, entry.form, "placeholder");
+            emit_manual_marker(code, entry.push_ea, entry.mnemonic,
+                               Reason::PushSurplus);
+            mark_primary(entry.push_ea);
+        }
+    }
+}
+
+void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
+    const DecodedInsn& insn = insns_[index];
+    const guest_ea target_ea = insn.branch_target ? *insn.branch_target : 0;
+    const CallGate gate = evaluate_call_gate(index, target_ea, pending_.size());
+    if (gate.kind == CallGate::Kind::LiveImport) {
+        bool ready = true;
+        for (const PendingEntry& entry : pending_) {
+            if (entry.value.empty()) ready = false;
+        }
+        if (ready && pending_.size() <= 255) {
+            const u8 arity = static_cast<u8>(pending_.size());
+            std::string args;
+            for (std::size_t k = pending_.size(); k-- > 0;) {
+                if (!args.empty()) args += ", ";
+                args += pending_[k].value;
+            }
+            code += kIndent + "eax = rt::shim_" +
+                    hex8(static_cast<u32>(gate.target.slot_ea)) + "(" + args +
+                    ");\n";
+            ImportUse use;
+            use.slot_ea = gate.target.slot_ea;
+            use.arity = arity;
+            result_.imports.push_back(use);
+            pending_.clear();
+            return;
+        }
+        const Reason reason = ready ? Reason::CalleeAbiUnsupported
+                                    : Reason::CalleeAbiUnsupported;
+        const std::string detail =
+            ready ? "import call arity exceeds 255"
+                  : "internal: pending snapshot not materialized";
+        IncompatibleCall record;
+        record.site_ea = insn.ea;
+        record.target_ea = target_ea;
+        record.tail = false;
+        record.mnemonic = insn.mnemonic;
+        record.form = instruction_form(insn);
+        record.reason = reason;
+        record.detail = detail;
+        result_.incompatible.push_back(record);
+        handle_manual_call(index, reason, detail, code, false);
+        return;
+    }
+    if (gate.kind == CallGate::Kind::LiveTyped && gate.target.abi != nullptr) {
+        const std::vector<std::string> args =
+            live_typed_arguments(*gate.target.abi);
+        bool ready = true;
+        for (const std::string& arg : args) {
+            if (arg.empty()) ready = false;
+        }
+        if (ready) {
+            std::string arg_text;
+            for (const std::string& arg : args) {
+                if (!arg_text.empty()) arg_text += ", ";
+                arg_text += arg;
+            }
+            code += kIndent + "eax = guest_fn_" +
+                    hex8(static_cast<u32>(gate.target.target_ea)) + "(" +
+                    arg_text + ");\n";
+            pending_.clear();
+            return;
+        }
+        const Reason reason = Reason::CalleeAbiUnsupported;
+        const std::string detail =
+            "internal: pending snapshot not materialized";
+        IncompatibleCall record;
+        record.site_ea = insn.ea;
+        record.target_ea = target_ea;
+        record.tail = false;
+        record.mnemonic = insn.mnemonic;
+        record.form = instruction_form(insn);
+        record.reason = reason;
+        record.detail = detail;
+        result_.incompatible.push_back(record);
+        handle_manual_call(index, reason, detail, code, false);
+        return;
+    }
+    record_gate_diagnostics(gate.target, insn.ea, insn.length,
+                            insn.mnemonic, code);
+    IncompatibleCall record;
+    record.site_ea = insn.ea;
+    record.target_ea = target_ea;
+    record.tail = false;
+    record.mnemonic = insn.mnemonic;
+    record.form = instruction_form(insn);
+    record.reason = gate.reason;
+    record.detail = gate.detail;
+    result_.incompatible.push_back(record);
+    handle_manual_call(index, gate.reason, gate.detail, code, false);
+}
+
+void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
+    const DecodedInsn& insn = insns_[index];
+    IndirectPlan plan = index < indirect_plans_.size()
+                            ? indirect_plans_[index]
+                            : IndirectPlan{};
+    if (!plan.live) {
+        const Reason reason =
+            plan.valid ? plan.reason : Reason::IndirectSignatureAmbiguous;
+        const std::string detail =
+            plan.valid ? plan.detail : "indirect call analysis missing";
+        handle_manual_call(index, reason, detail, code, false);
+        return;
+    }
+    const std::size_t n = pending_.size();
+    bool snapshot_ok = plan.stack_args <= n;
+    if (snapshot_ok) {
+        for (std::size_t k = 0; k < plan.stack_args; ++k) {
+            if (pending_[n - 1 - k].value.empty()) {
+                snapshot_ok = false;
+                break;
+            }
+        }
+    }
+    if (!snapshot_ok) {
+        std::string detail = "pending snapshot not materialized";
+        if (!plan.has_abs_target && plan.has_target_slot) {
+            detail = "target_slot=" + hex_ea(plan.target_slot) + "; " + detail;
+        }
+        if (plan.has_override) {
+            // Overrides fail closed: record the error (driver exits 2); no
+            // silent degradation.
+            plan.live = false;
+            plan.status = IndirectStatus::ManualUnsupported;
+            plan.reason = Reason::IndirectSignatureUnsupported;
+            plan.detail = detail;
+            plan.note = plan.note.empty() ? detail : plan.note + "; " + detail;
+            if (index < indirect_plans_.size()) {
+                indirect_plans_[index] = plan;
+            }
+            result_.override_errors.push_back(
+                "override @" + hex_ea(insn.ea) +
+                ": pending snapshot not materialized");
+            IncompatibleCall rec;
+            rec.site_ea = insn.ea;
+            rec.target_ea = plan.target_ea;
+            rec.tail = false;
+            rec.mnemonic = insn.mnemonic;
+            rec.form = instruction_form(insn);
+            rec.reason = plan.reason;
+            rec.detail = detail;
+            rec.indirect = true;
+            result_.incompatible.push_back(rec);
+            handle_manual_call(index, plan.reason, detail, code, false);
+            return;
+        }
+        // Auto plan (target priority or fallback): downgrade to manual and
+        // keep plan/record/manual/incompatible consistent. Pending accounting
+        // is unchanged: the auto plan consumed all pending and the manual
+        // call clears them as well.
+        const bool target_abi_used =
+            plan.abi_source == TargetAbiSource::GroupAbi ||
+            plan.abi_source == TargetAbiSource::ImportContract;
+        const Reason reason = target_abi_used
+                                  ? Reason::IndirectTargetArgsMismatch
+                                  : Reason::IndirectSignatureUnsupported;
+        plan.live = false;
+        plan.status = IndirectStatus::ManualUnsupported;
+        plan.reason = reason;
+        plan.detail = detail;
+        plan.note = detail;
+        if (index < indirect_plans_.size()) {
+            indirect_plans_[index] = plan;
+        }
+        IncompatibleCall rec;
+        rec.site_ea = insn.ea;
+        rec.target_ea = plan.target_ea;
+        rec.tail = false;
+        rec.mnemonic = insn.mnemonic;
+        rec.form = instruction_form(insn);
+        rec.reason = reason;
+        rec.detail = detail;
+        rec.indirect = true;
+        result_.incompatible.push_back(rec);
+        handle_manual_call(index, reason, detail, code, false);
+        return;
+    }
+    std::vector<std::string> param_decls;
+    std::vector<std::string> arg_exprs;
+    const auto add_reg = [&](bool present, const char* name) {
+        if (!present) return;
+        param_decls.push_back(std::string("std::uint32_t /*") + name + "*/");
+        arg_exprs.push_back(name);
+    };
+    add_reg(plan.ecx, "ecx");
+    add_reg(plan.edx, "edx");
+    add_reg(plan.eax, "eax");
+    add_reg(plan.ebx, "ebx");
+    add_reg(plan.esi, "esi");
+    add_reg(plan.edi, "edi");
+    for (std::size_t k = 0; k < plan.stack_args; ++k) {
+        const std::string& value = pending_[n - 1 - k].value;
+        param_decls.push_back("std::uint32_t /*arg" + std::to_string(k) + "*/");
+        arg_exprs.push_back(value);
+    }
+    std::string fn_type = "std::uint32_t(";
+    for (std::size_t i = 0; i < param_decls.size(); ++i) {
+        if (i != 0) fn_type += ", ";
+        fn_type += param_decls[i];
+    }
+    fn_type += ")";
+    std::string call = "rt::call_indirect<" + fn_type + ">(" + plan.target_expr;
+    for (const std::string& arg : arg_exprs) {
+        call += ", " + arg;
+    }
+    call += ")";
+    code += kIndent + "eax = " + call + ";\n";
+    for (std::size_t k = 0; k < plan.stack_args; ++k) pending_.pop_back();
+}
+
+void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
+                             std::string& code) {
+    const DecodedInsn& insn = insns_[index];
+    const CallGate gate =
+        evaluate_call_gate(index, target.target_ea, pending_.size());
+    if (gate.kind == CallGate::Kind::LiveImport) {
+        bool ready = true;
+        for (const PendingEntry& entry : pending_) {
+            if (entry.value.empty()) ready = false;
+        }
+        if (ready && pending_.size() <= 255) {
+            const u8 arity = static_cast<u8>(pending_.size());
+            std::string args;
+            for (std::size_t k = pending_.size(); k-- > 0;) {
+                if (!args.empty()) args += ", ";
+                args += pending_[k].value;
+            }
+            code += kIndent + "return rt::shim_" +
+                    hex8(static_cast<u32>(gate.target.slot_ea)) + "(" + args +
+                    ");\n";
+            ImportUse use;
+            use.slot_ea = gate.target.slot_ea;
+            use.arity = arity;
+            result_.imports.push_back(use);
+            pending_.clear();
+            return;
+        }
+        const std::string detail =
+            ready ? "import tail call arity exceeds 255"
+                  : "internal: pending snapshot not materialized";
+        IncompatibleCall record;
+        record.site_ea = insn.ea;
+        record.target_ea = target.target_ea;
+        record.tail = true;
+        record.mnemonic = insn.mnemonic;
+        record.form = instruction_form(insn);
+        record.reason = Reason::CalleeAbiUnsupported;
+        record.detail = detail;
+        result_.incompatible.push_back(record);
+        handle_manual_call(index, Reason::CalleeAbiUnsupported, detail, code,
+                           true);
+        return;
+    }
+    if (gate.kind == CallGate::Kind::LiveTyped && gate.target.abi != nullptr) {
+        const std::vector<std::string> args =
+            live_typed_arguments(*gate.target.abi);
+        bool ready = true;
+        for (const std::string& arg : args) {
+            if (arg.empty()) ready = false;
+        }
+        if (ready) {
+            std::string arg_text;
+            for (const std::string& arg : args) {
+                if (!arg_text.empty()) arg_text += ", ";
+                arg_text += arg;
+            }
+            code += kIndent + "return guest_fn_" +
+                    hex8(static_cast<u32>(gate.target.target_ea)) + "(" +
+                    arg_text + ");\n";
+            pending_.clear();
+            return;
+        }
+        const std::string detail =
+            "internal: pending snapshot not materialized";
+        IncompatibleCall record;
+        record.site_ea = insn.ea;
+        record.target_ea = target.target_ea;
+        record.tail = true;
+        record.mnemonic = insn.mnemonic;
+        record.form = instruction_form(insn);
+        record.reason = Reason::CalleeAbiUnsupported;
+        record.detail = detail;
+        result_.incompatible.push_back(record);
+        handle_manual_call(index, Reason::CalleeAbiUnsupported, detail, code,
+                           true);
+        return;
+    }
+    record_gate_diagnostics(gate.target, insn.ea, insn.length,
+                            insn.mnemonic, code);
+    IncompatibleCall record;
+    record.site_ea = insn.ea;
+    record.target_ea = target.target_ea;
+    record.tail = true;
+    record.mnemonic = insn.mnemonic;
+    record.form = instruction_form(insn);
+    record.reason = gate.reason;
+    record.detail = gate.detail;
+    result_.incompatible.push_back(record);
+    handle_manual_call(index, gate.reason, gate.detail, code, true);
+}
+
+void Lowerer::handle_manual_call(std::size_t index, Reason reason,
+                                 const std::string& detail,
+                                 std::string& code, bool tail) {
+    const DecodedInsn& insn = insns_[index];
+    std::string full_detail = detail;
+    if (!pending_.empty()) {
+        full_detail += " pending_push=";
+        bool first = true;
+        for (const PendingEntry& entry : pending_) {
+            if (!first) full_detail += ",";
+            first = false;
+            full_detail += hex_ea(entry.push_ea);
+        }
+        for (const PendingEntry& entry : pending_) {
+            add_spot(entry.push_ea, entry.length, entry.mnemonic,
+                     Reason::CallArgsUnconsumed,
+                     "consumed by manual call @" + hex_ea(insn.ea) + " " +
+                         insn.mnemonic,
+                     entry.op_class, entry.form, "manual_call_args");
+            emit_manual_marker(code, entry.push_ea, entry.mnemonic,
+                               Reason::CallArgsUnconsumed);
+            mark_primary(entry.push_ea);
+        }
+        pending_.clear();
+    }
+    emit_manual_marker(code, insn.ea, insn.mnemonic, reason);
+    add_spot(insn.ea, insn.length, insn.mnemonic, reason, full_detail,
+             instruction_class(insn), instruction_form(insn), "call_skipped");
+    if (tail) {
+        code += kIndent + "return 0x00000000u;\n";
+    } else {
+        code += kIndent + "eax = 0x00000000u; // " +
+                comment_safe("placeholder for MANUAL @" + hex_ea(insn.ea)) +
+                "\n";
+    }
+    states_[index].primary_manual = true;
+}
+
+void Lowerer::handle_manual_instruction(std::size_t index, Reason reason,
+                                        const std::string& detail,
+                                        std::string& code) {
+    const DecodedInsn& insn = insns_[index];
+    if (insn.op == Op::Call) {
+        handle_manual_call(index, reason, detail, code, false);
+        return;
+    }
+    emit_manual_marker(code, insn.ea, insn.mnemonic, reason);
+    add_spot(insn.ea, insn.length, insn.mnemonic, reason, detail,
+             instruction_class(insn), instruction_form(insn), "placeholder");
+    for (const u8 g : kValueGprs) {
+        if ((insn.gpr_write_mask & gpr_bit(g)) == 0) continue;
+        code += kIndent + std::string(reg_name(g)) +
+                " = 0x00000000u; // " +
+                comment_safe("placeholder for MANUAL @" + hex_ea(insn.ea)) +
+                "\n";
+    }
+    if (insn.op == Op::Push) {
+        emit_push_snapshot(index, "0x00000000u", code);
+        pending_.push_back(pending_from_index(index));
+    } else if (insn.op == Op::Pop) {
+        // P1.9: a manual non-call Pop does not silently consume pending.
+    }
+    states_[index].primary_manual = true;
+}
+
+void Lowerer::handle_control(std::size_t block_index, std::size_t index,
+                             std::string& code) {
+    const DecodedInsn& insn = insns_[index];
+    if (insn.op == Op::Ret) {
+        if (states_[index].manual_pre) {
+            handle_manual_instruction(index, states_[index].pre_reason,
+                                      states_[index].pre_detail, code);
+        }
+        code += kIndent + "return eax;\n";
+        return;
+    }
+    if (insn.op == Op::Jmp) {
+        if (insn.branch != BranchKind::Direct || !insn.branch_target) {
+            const Reason reason = Reason::IndirectJump;
+            emit_manual_marker(code, insn.ea, insn.mnemonic, reason);
+            add_spot(insn.ea, insn.length, insn.mnemonic, reason,
+                     "indirect jump not lowered",
+                     instruction_class(insn), instruction_form(insn),
+                     "placeholder");
+            states_[index].primary_manual = true;
+            code += kIndent + "return eax;\n";
+            return;
+        }
+        const std::size_t target = block_for_start(*insn.branch_target);
+        if (target != kNpos) {
+            code += kIndent + "goto " + label_for(blocks_[target].start) +
+                    ";\n";
+            return;
+        }
+        const TargetInfo info = resolve_target(*insn.branch_target);
+        emit_tail_call(index, info, code);
+        return;
+    }
+    if (insn.op != Op::Jcc) return;
+
+    const std::size_t fallthrough = fallthrough_block(block_index);
+    const bool target_valid =
+        insn.branch == BranchKind::Direct && insn.branch_target.has_value() &&
+        block_for_start(*insn.branch_target) != kNpos;
+    const auto emit_fallthrough = [&]() {
+        if (fallthrough == kNpos) {
+            code += kIndent + "return eax;\n";
+            note_fallthrough_ = true;
+            return;
+        }
+        code += kIndent + "goto " + label_for(blocks_[fallthrough].start) +
+                ";\n";
+    };
+
+    if (insn.branch != BranchKind::Direct) {
+        const Reason reason = Reason::IndirectJump;
+        emit_manual_marker(code, insn.ea, insn.mnemonic, reason);
+        add_spot(insn.ea, insn.length, insn.mnemonic, reason,
+                 "indirect conditional jump not lowered",
+                 instruction_class(insn), instruction_form(insn),
+                 "manual_branch_not_taken");
+        states_[index].primary_manual = true;
+        code += kIndent + "if (false) {}\n";
+        emit_fallthrough();
+        return;
+    }
+
+    Reason reason = Reason::UnknownTarget;
+    std::string detail;
+    std::string condition;
+    bool ok = false;
+    if (!target_valid) {
+        reason = Reason::UnknownTarget;
+        detail = insn.branch_target
+                     ? "conditional target " + hex_ea(*insn.branch_target) +
+                           " is not a decoded block"
+                     : std::string("conditional branch has no target");
+    } else {
+        const ConsumerPlan& plan = consumer_plans_[index];
+        if (!plan.analyzed) {
+            reason = Reason::FlagPrevNoProduce;
+            detail = "flag source not planned";
+        } else if (!plan.ok) {
+            reason = plan.reason;
+            detail = plan.detail;
+        } else {
+            std::string cf;
+            std::string zf;
+            std::string sf;
+            std::string of;
+            std::string pf;
+            bool ready = true;
+            const auto take = [&](std::size_t src, u8 bit, std::string* out) {
+                if (src == kNpos) {
+                    ready = false;
+                    return;
+                }
+                const std::string expr =
+                    bit_expr_from_info(producer_infos_[src], bit);
+                if (expr.empty()) {
+                    ready = false;
+                    return;
+                }
+                *out = expr;
+            };
+            if ((plan.required & kFlagCf) != 0) take(plan.src[0], kFlagCf, &cf);
+            if ((plan.required & kFlagZf) != 0) take(plan.src[1], kFlagZf, &zf);
+            if ((plan.required & kFlagSf) != 0) take(plan.src[2], kFlagSf, &sf);
+            if ((plan.required & kFlagOf) != 0) take(plan.src[3], kFlagOf, &of);
+            if ((plan.required & kFlagPf) != 0) take(plan.src[4], kFlagPf, &pf);
+            if (ready) {
+                condition = cond_from_bits(insn.cond, cf, zf, sf, of, pf);
+                if (!condition.empty()) ok = true;
+            }
+            if (!ok) {
+                reason = Reason::FlagPrevNoProduce;
+                detail = "condition could not be formed from planned sources";
+            }
+        }
+    }
+    if (!ok) {
+        emit_manual_marker(code, insn.ea, insn.mnemonic, reason);
+        add_spot(insn.ea, insn.length, insn.mnemonic, reason, detail,
+                 instruction_class(insn), instruction_form(insn),
+                 "manual_branch_not_taken");
+        states_[index].primary_manual = true;
+        code += kIndent + "if (false) {}\n";
+        emit_fallthrough();
+        return;
+    }
+    const std::size_t target = block_for_start(*insn.branch_target);
+    code += kIndent + "if (" + strip_outer_parens(condition) + ") {\n";
+    code += kIndent + kIndent + "goto " +
+            label_for(blocks_[target].start) + ";\n";
+    code += kIndent + "}\n";
+    emit_fallthrough();
+}
+
+bool Lowerer::lower_instruction(std::size_t index, std::string& out,
+                                Reason* fail_reason, std::string* fail_detail) {
+    const DecodedInsn& insn = insns_[index];
+    const ProducerPlan& plan = producer_plans_[index];
+    std::string code;
+    const std::size_t saved_counter = temp_counter_;
+    const std::size_t saved_pending = pending_.size();
+    const auto fail = [&](Reason reason, const std::string& detail) {
+        *fail_reason = reason;
+        *fail_detail = detail;
+        temp_counter_ = saved_counter;
+        if (pending_.size() > saved_pending) pending_.resize(saved_pending);
+        return false;
+    };
+    const auto assign_temp = [&](const std::string& name,
+                                 const std::string& expr) {
+        if (name.empty()) return;
+        if (plan.cross) {
+            code += kIndent + name + " = " + expr + ";\n";
+        } else {
+            code += kIndent + "std::uint32_t " + name + " = " + expr + ";\n";
+        }
+    };
+    const auto store_info = [&](FlagKind kind, u8 width, u32 count,
+                                const std::string& lhs,
+                                const std::string& rhs,
+                                const std::string& result,
+                                const std::string& cf_in) {
+        FlagInfo info;
+        info.kind = kind;
+        info.width = width;
+        info.count = count;
+        info.lhs = lhs;
+        info.rhs = rhs;
+        info.result = result;
+        info.cf_in = cf_in;
+        producer_infos_[index] = info;
+    };
+    if (const X87Desc* x87 = find_x87_desc(insn.mnemonic)) {
+        const X87Action action = classify_x87(insn, *x87);
+        if (!action.ok) return fail(action.reason, action.detail);
+        Reason x87_reason = Reason::FpOrVector;
+        std::string x87_detail;
+        if (!lower_x87(index, action, code, &x87_reason, &x87_detail)) {
+            return fail(x87_reason, x87_detail);
+        }
+        out += code;
+        return true;
+    }
+    switch (insn.op) {
+        case Op::Mov: {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            ReadResult value = read_operand(src, insn, false);
+            if (!value.ok) return fail(value.reason, value.detail);
+            const std::string masked = mask_expr(value.expr, dst.width_bits);
+            if (dst.kind == OperandKind::Reg) {
+                if (!assign_gpr(dst.reg, masked, code, fail_reason,
+                                fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            } else {
+                if (!write_memory(dst, masked, insn, code, fail_reason,
+                                  fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            }
+            break;
+        }
+        case Op::Movzx: {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            ReadResult value = read_operand(src, insn, false);
+            if (!value.ok) return fail(value.reason, value.detail);
+            const std::string masked =
+                "(" + value.expr + " & " + hex_u32(width_mask(src.width_bits)) +
+                ")";
+            if (!assign_gpr(dst.reg, masked, code, fail_reason, fail_detail)) {
+                temp_counter_ = saved_counter;
+                return false;
+            }
+            break;
+        }
+        case Op::Not: {
+            const Operand& dst = insn.operands[0];
+            const u8 width = dst.width_bits;
+            const u32 mask = width_mask(width);
+            ReadResult old = read_operand(dst, insn, false);
+            if (!old.ok) return fail(old.reason, old.detail);
+            const std::string lhs_val = mask_expr(old.expr, width);
+            const std::string expr = "(~" + lhs_val + ")";
+            const std::string result_expr =
+                width == 32 ? expr : "(" + expr + " & " + hex_u32(mask) + ")";
+            if (dst.kind == OperandKind::Reg) {
+                if (!assign_gpr(dst.reg, result_expr, code, fail_reason,
+                                fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            } else {
+                if (!write_memory(dst, result_expr, insn, code, fail_reason,
+                                  fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            }
+            break;
+        }
+        case Op::Movsx: {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            ReadResult value = read_operand(src, insn, false);
+            if (!value.ok) return fail(value.reason, value.detail);
+            const u8 width = src.width_bits;
+            const std::string masked = mask_expr(value.expr, width);
+            std::string expr;
+            if (width == 8) {
+                expr =
+                    "static_cast<std::uint32_t>(static_cast<std::int32_t>("
+                    "static_cast<std::int8_t>(" +
+                    masked + ")))";
+            } else {
+                expr =
+                    "static_cast<std::uint32_t>(static_cast<std::int32_t>("
+                    "static_cast<std::int16_t>(" +
+                    masked + ")))";
+            }
+            if (!assign_gpr(dst.reg, expr, code, fail_reason, fail_detail)) {
+                temp_counter_ = saved_counter;
+                return false;
+            }
+            break;
+        }
+        case Op::Lea: {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            if (!assign_gpr(dst.reg, read_address(src.mem), code, fail_reason,
+                            fail_detail)) {
+                temp_counter_ = saved_counter;
+                return false;
+            }
+            break;
+        }
+        case Op::Cdq: {
+            code += kIndent +
+                    "edx = (static_cast<std::int32_t>(eax) < 0) ? "
+                    "0xffffffffu : 0x00000000u;\n";
+            break;
+        }
+        case Op::Cmp:
+        case Op::Test: {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            const u8 width = dst.width_bits;
+            const u32 mask = width_mask(width);
+            ReadResult lhs = read_operand(dst, insn, false);
+            if (!lhs.ok) return fail(lhs.reason, lhs.detail);
+            ReadResult rhs = read_operand(src, insn, false);
+            if (!rhs.ok) return fail(rhs.reason, rhs.detail);
+            std::string lhs_val = mask_expr(lhs.expr, width);
+            std::string rhs_val = mask_expr(rhs.expr, width);
+            if (plan.need_lhs) {
+                assign_temp(plan.lhs_temp, lhs_val);
+                lhs_val = plan.lhs_temp;
+            }
+            if (plan.need_rhs) {
+                assign_temp(plan.rhs_temp, rhs_val);
+                rhs_val = plan.rhs_temp;
+            }
+            std::string result;
+            if (plan.need_result) {
+                std::string expr =
+                    insn.op == Op::Cmp
+                        ? "(" + lhs_val + " - " + rhs_val + ")"
+                        : "(" + lhs_val + " & " + rhs_val + ")";
+                if (width != 32) {
+                    expr = "(" + expr + " & " + hex_u32(mask) + ")";
+                }
+                assign_temp(plan.result_temp, expr);
+                result = plan.result_temp;
+            }
+            store_info(insn.op == Op::Cmp ? FlagKind::Cmp : FlagKind::Test,
+                       width, 0, plan.need_lhs ? plan.lhs_temp : std::string(),
+                       plan.need_rhs ? plan.rhs_temp : std::string(), result,
+                       std::string());
+            break;
+        }
+        case Op::Add:
+        case Op::Sub:
+        case Op::And:
+        case Op::Or:
+        case Op::Xor:
+        case Op::Sbb:
+        case Op::Adc: {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            const u8 width = dst.width_bits;
+            const u32 mask = width_mask(width);
+            std::string cf_in;
+            if (insn.op == Op::Sbb || insn.op == Op::Adc) {
+                const ConsumerPlan& cp = consumer_plans_[index];
+                const std::string op_text =
+                    insn.op == Op::Sbb ? "sbb" : "adc";
+                if (!cp.analyzed) {
+                    return fail(Reason::FlagPrevNoProduce,
+                                op_text + " CF source was not planned");
+                }
+                if (!cp.ok) return fail(cp.reason, cp.detail);
+                if (!cf_from_plan(index, &cf_in)) {
+                    return fail(Reason::FlagPrevNoProduce,
+                                op_text + " CF source expression unavailable");
+                }
+            }
+            ReadResult lhs = read_operand(dst, insn, false);
+            if (!lhs.ok) return fail(lhs.reason, lhs.detail);
+            ReadResult rhs = read_operand(src, insn, false);
+            if (!rhs.ok) return fail(rhs.reason, rhs.detail);
+            std::string lhs_val = mask_expr(lhs.expr, width);
+            std::string rhs_val = mask_expr(rhs.expr, width);
+            if (plan.need_lhs) {
+                assign_temp(plan.lhs_temp, lhs_val);
+                lhs_val = plan.lhs_temp;
+            }
+            if (plan.need_rhs) {
+                assign_temp(plan.rhs_temp, rhs_val);
+                rhs_val = plan.rhs_temp;
+            }
+            std::string expr;
+            switch (insn.op) {
+                case Op::Add: expr = "(" + lhs_val + " + " + rhs_val + ")"; break;
+                case Op::Sub: expr = "(" + lhs_val + " - " + rhs_val + ")"; break;
+                case Op::And: expr = "(" + lhs_val + " & " + rhs_val + ")"; break;
+                case Op::Or: expr = "(" + lhs_val + " | " + rhs_val + ")"; break;
+                case Op::Xor: expr = "(" + lhs_val + " ^ " + rhs_val + ")"; break;
+                case Op::Sbb:
+                    expr = "(" + lhs_val + " - " + rhs_val + " - (" + cf_in +
+                           " ? 0x00000001u : 0x00000000u))";
+                    break;
+                case Op::Adc:
+                    expr = "(" + lhs_val + " + " + rhs_val + " + (" + cf_in +
+                           " ? 0x00000001u : 0x00000000u))";
+                    break;
+                default: break;
+            }
+            std::string result_expr =
+                width == 32 ? expr : "(" + expr + " & " + hex_u32(mask) + ")";
+            std::string result;
+            if (plan.need_result) {
+                assign_temp(plan.result_temp, result_expr);
+                result = plan.result_temp;
+            }
+            const std::string written = plan.need_result ? result : result_expr;
+            if (dst.kind == OperandKind::Reg) {
+                if (!assign_gpr(dst.reg, written, code, fail_reason,
+                                fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            } else {
+                if (!write_memory(dst, written, insn, code, fail_reason,
+                                  fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            }
+            FlagKind kind = FlagKind::Add;
+            if (insn.op == Op::Sub) kind = FlagKind::Sub;
+            if (insn.op == Op::And) kind = FlagKind::And;
+            if (insn.op == Op::Or) kind = FlagKind::Or;
+            if (insn.op == Op::Xor) kind = FlagKind::Xor;
+            if (insn.op == Op::Sbb) kind = FlagKind::Sbb;
+            if (insn.op == Op::Adc) kind = FlagKind::Adc;
+            store_info(kind, width, 0,
+                       plan.need_lhs ? plan.lhs_temp : std::string(),
+                       plan.need_rhs ? plan.rhs_temp : std::string(), result,
+                       cf_in);
+            break;
+        }
+        case Op::Inc:
+        case Op::Dec:
+        case Op::Neg: {
+            const Operand& dst = insn.operands[0];
+            const u8 width = dst.width_bits;
+            const u32 mask = width_mask(width);
+            ReadResult old = read_operand(dst, insn, false);
+            if (!old.ok) return fail(old.reason, old.detail);
+            std::string lhs_val = mask_expr(old.expr, width);
+            if (plan.need_lhs) {
+                assign_temp(plan.lhs_temp, lhs_val);
+                lhs_val = plan.lhs_temp;
+            }
+            std::string expr;
+            if (insn.op == Op::Inc) {
+                expr = "(" + lhs_val + " + 0x00000001u)";
+            } else if (insn.op == Op::Dec) {
+                expr = "(" + lhs_val + " - 0x00000001u)";
+            } else {
+                expr = "(0x00000000u - " + lhs_val + ")";
+            }
+            std::string result_expr =
+                width == 32 ? expr : "(" + expr + " & " + hex_u32(mask) + ")";
+            std::string result;
+            if (plan.need_result) {
+                assign_temp(plan.result_temp, result_expr);
+                result = plan.result_temp;
+            }
+            const std::string written = plan.need_result ? result : result_expr;
+            if (dst.kind == OperandKind::Reg) {
+                if (!assign_gpr(dst.reg, written, code, fail_reason,
+                                fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            } else {
+                if (!write_memory(dst, written, insn, code, fail_reason,
+                                  fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            }
+            store_info(insn.op == Op::Inc
+                           ? FlagKind::Inc
+                           : (insn.op == Op::Dec ? FlagKind::Dec
+                                                 : FlagKind::Neg),
+                       width, 0, plan.need_lhs ? plan.lhs_temp : std::string(),
+                       std::string(), result, std::string());
+            break;
+        }
+        case Op::Shl:
+        case Op::Shr:
+        case Op::Sar:
+        case Op::Rol: {
+            const Operand& dst = insn.operands[0];
+            const u32 count = static_cast<u32>(insn.operands[1].imm) & 31u;
+            if (count == 0) {
+                // Shift/rotate by zero leaves destination and flags untouched.
+                break;
+            }
+            ReadResult old = read_operand(dst, insn, false);
+            if (!old.ok) return fail(old.reason, old.detail);
+            std::string lhs_val = old.expr;
+            if (plan.need_lhs) {
+                assign_temp(plan.lhs_temp, lhs_val);
+                lhs_val = plan.lhs_temp;
+            }
+            std::string expr;
+            if (insn.op == Op::Shl) {
+                expr = "static_cast<std::uint32_t>((" + lhs_val + ") << " +
+                       hex_u32(count) + ")";
+            } else if (insn.op == Op::Shr) {
+                expr = "static_cast<std::uint32_t>((" + lhs_val + ") >> " +
+                       hex_u32(count) + ")";
+            } else if (insn.op == Op::Sar) {
+                expr = "static_cast<std::uint32_t>(static_cast<std::int32_t>(" +
+                       lhs_val + ") >> " + hex_u32(count) + ")";
+            } else {
+                expr = "static_cast<std::uint32_t>((" + lhs_val + " << " +
+                       hex_u32(count) + ") | (" + lhs_val + " >> " +
+                       hex_u32(32u - count) + "))";
+            }
+            std::string result;
+            if (plan.need_result) {
+                assign_temp(plan.result_temp, expr);
+                result = plan.result_temp;
+            }
+            const std::string written = plan.need_result ? result : expr;
+            if (dst.kind == OperandKind::Reg) {
+                if (!assign_gpr(dst.reg, written, code, fail_reason,
+                                fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            } else {
+                if (!write_memory(dst, written, insn, code, fail_reason,
+                                  fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            }
+            FlagKind kind = FlagKind::Shl;
+            if (insn.op == Op::Shr) kind = FlagKind::Shr;
+            if (insn.op == Op::Sar) kind = FlagKind::Sar;
+            if (insn.op == Op::Rol) kind = FlagKind::Rol;
+            store_info(kind, 32, count,
+                       plan.need_lhs ? plan.lhs_temp : std::string(),
+                       std::string(), result, std::string());
+            break;
+        }
+        case Op::Imul: {
+            if (insn.operand_count == 1) {
+                const Operand& src = insn.operands[0];
+                ReadResult rhs = read_operand(src, insn, false);
+                if (!rhs.ok) return fail(rhs.reason, rhs.detail);
+                std::string lhs_val = "eax";
+                std::string rhs_val = mask_expr(rhs.expr, 32);
+                if (plan.need_lhs) {
+                    assign_temp(plan.lhs_temp, lhs_val);
+                    lhs_val = plan.lhs_temp;
+                }
+                if (plan.need_rhs) {
+                    assign_temp(plan.rhs_temp, rhs_val);
+                    rhs_val = plan.rhs_temp;
+                }
+                const std::string product = new_temp();
+                code += kIndent + "std::int64_t " + product +
+                        " = static_cast<std::int64_t>("
+                        "static_cast<std::int32_t>(" +
+                        lhs_val + ")) * static_cast<std::int64_t>("
+                        "static_cast<std::int32_t>(" +
+                        rhs_val + "));\n";
+                const std::string low_expr =
+                    "static_cast<std::uint32_t>(static_cast<std::uint64_t>(" +
+                    product + ") & 0xffffffffu)";
+                std::string result;
+                if (plan.need_result) {
+                    assign_temp(plan.result_temp, low_expr);
+                    result = plan.result_temp;
+                }
+                code += kIndent + "eax = " +
+                        (plan.need_result ? result : low_expr) + ";\n";
+                code += kIndent +
+                        "edx = static_cast<std::uint32_t>("
+                        "static_cast<std::uint64_t>(" +
+                        product + ") >> 0x00000020u);\n";
+                store_info(FlagKind::Imul, 32, 0,
+                           plan.need_lhs ? plan.lhs_temp : std::string(),
+                           plan.need_rhs ? plan.rhs_temp : std::string(),
+                           plan.need_result ? plan.result_temp : std::string(),
+                           std::string());
+                break;
+            }
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            std::string lhs_val;
+            std::string rhs_val;
+            if (insn.operand_count == 2) {
+                ReadResult lhs = read_operand(dst, insn, false);
+                if (!lhs.ok) return fail(lhs.reason, lhs.detail);
+                ReadResult rhs = read_operand(src, insn, false);
+                if (!rhs.ok) return fail(rhs.reason, rhs.detail);
+                lhs_val = mask_expr(lhs.expr, 32);
+                rhs_val = mask_expr(rhs.expr, 32);
+            } else {
+                ReadResult lhs = read_operand(src, insn, false);
+                if (!lhs.ok) return fail(lhs.reason, lhs.detail);
+                lhs_val = mask_expr(lhs.expr, 32);
+                rhs_val = hex_u32(
+                    static_cast<u32>(insn.operands[2].imm));
+            }
+            if (plan.need_lhs) {
+                assign_temp(plan.lhs_temp, lhs_val);
+                lhs_val = plan.lhs_temp;
+            }
+            if (plan.need_rhs) {
+                assign_temp(plan.rhs_temp, rhs_val);
+                rhs_val = plan.rhs_temp;
+            }
+            const std::string product_expr =
+                "(" + lhs_val + " * " + rhs_val + ")";
+            std::string result;
+            if (plan.need_result) {
+                assign_temp(plan.result_temp, product_expr);
+                result = plan.result_temp;
+            }
+            const std::string written =
+                plan.need_result ? result : product_expr;
+            if (!assign_gpr(dst.reg, written, code, fail_reason,
+                            fail_detail)) {
+                temp_counter_ = saved_counter;
+                return false;
+            }
+            store_info(FlagKind::Imul, 32, 0,
+                       plan.need_lhs ? plan.lhs_temp : std::string(),
+                       plan.need_rhs ? plan.rhs_temp : std::string(),
+                       plan.need_result ? plan.result_temp : std::string(),
+                       std::string());
+            break;
+        }
+        case Op::Mul: {
+            const Operand& src = insn.operands[0];
+            ReadResult value = read_operand(src, insn, false);
+            if (!value.ok) return fail(value.reason, value.detail);
+            const std::string product = new_temp();
+            code += kIndent + "std::uint64_t " + product +
+                    " = static_cast<std::uint64_t>(eax) * "
+                    "static_cast<std::uint64_t>(" +
+                    mask_expr(value.expr, 32) + ");\n";
+            std::string high;
+            if (plan.need_result) {
+                high = plan.result_temp;
+                assign_temp(high, "static_cast<std::uint32_t>(" + product +
+                                      " >> 0x00000020u)");
+            } else {
+                high = new_temp();
+                code += kIndent + "std::uint32_t " + high +
+                        " = static_cast<std::uint32_t>(" + product +
+                        " >> 0x00000020u);\n";
+            }
+            code += kIndent + "eax = static_cast<std::uint32_t>(" + product +
+                    " & 0xffffffffu);\n";
+            code += kIndent + "edx = " + high + ";\n";
+            store_info(FlagKind::Mul, 32, 0, std::string(), std::string(),
+                       plan.need_result ? plan.result_temp : std::string(),
+                       std::string());
+            break;
+        }
+        case Op::Div:
+        case Op::Idv: {
+            const Operand& src = insn.operands[0];
+            ReadResult value = read_operand(src, insn, false);
+            if (!value.ok) return fail(value.reason, value.detail);
+            const std::string res = new_temp();
+            code += kIndent + "rt::div_result " + res + " = rt::" +
+                    (insn.op == Op::Div ? "udiv32" : "sdiv32") + "(edx, eax, " +
+                    mask_expr(value.expr, 32) + ");\n";
+            code += kIndent + "eax = " + res + ".quotient;\n";
+            code += kIndent + "edx = " + res + ".remainder;\n";
+            break;
+        }
+        case Op::Setcc: {
+            const Operand& dst = insn.operands[0];
+            const ConsumerPlan& cp = consumer_plans_[index];
+            if (!cp.analyzed) {
+                return fail(Reason::FlagPrevNoProduce,
+                            "setcc flag source was not planned");
+            }
+            if (!cp.ok) return fail(cp.reason, cp.detail);
+            std::string condition;
+            if (!condition_from_plan(index, &condition)) {
+                return fail(Reason::FlagPrevNoProduce,
+                            "setcc condition could not be formed");
+            }
+            const std::string value =
+                "((" + strip_outer_parens(condition) + ") ? 0x00000001u : "
+                "0x00000000u)";
+            if (dst.kind == OperandKind::Reg) {
+                if (!assign_gpr(dst.reg, value, code, fail_reason,
+                                fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            } else {
+                if (!write_memory(dst, value, insn, code, fail_reason,
+                                  fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            }
+            break;
+        }
+        case Op::Push: {
+            const Operand& src = insn.operands[0];
+            std::string value;
+            if (src.kind == OperandKind::Imm) {
+                value = hex_u32(static_cast<u32>(src.imm));
+            } else {
+                ReadResult read = read_operand(src, insn, false);
+                if (!read.ok) return fail(read.reason, read.detail);
+                value = read.expr;
+                if (src.width_bits == 16) {
+                    value = "(" + value + " & 0x0000ffffu)";
+                }
+            }
+            emit_push_snapshot(index, value, code);
+            pending_.push_back(pending_from_index(index));
+            break;
+        }
+        case Op::Pop: {
+            if (pending_.empty()) {
+                return fail(Reason::PopWithoutPush,
+                            "pop with no matching push");
+            }
+            const PendingEntry entry = pending_.back();
+            const Operand& dst = insn.operands[0];
+            if (dst.kind == OperandKind::Reg) {
+                if (!assign_gpr(dst.reg, entry.value, code, fail_reason,
+                                fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            } else if (dst.kind == OperandKind::Mem) {
+                if (!write_memory(dst, entry.value, insn, code, fail_reason,
+                                  fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            } else {
+                return fail(Reason::FormUnsupported, "pop operand");
+            }
+            pending_.pop_back();
+            break;
+        }
+        default:
+            return fail(Reason::OpUnsupported,
+                        std::string("unsupported op ") + op_name(insn.op));
+    }
+    out += code;
+    return true;
+}
+
+void Lowerer::emit_body(std::string* body) {
+    // Non-parameter registers start at zero; ABI register parameters are the
+    // function parameters themselves (same names). No flag variables exist.
+    for (const u8 g : kValueGprs) {
+        if (!is_abi_param_reg(g)) {
+            *body += kIndent + "std::uint32_t " + reg_name(g) + " = 0;\n";
+        }
+    }
+    // P0.1/P1.6: pN is declared at function scope ONLY when its snapshot is
+    // consumed in another block; same-block snapshots are block-local.
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        if (insns_[i].op != Op::Push || states_[i].structural) continue;
+        if (!push_cross_[i]) continue;
+        if (insn_push_temp_[i] == kNpos) continue;
+        *body += kIndent + "std::uint32_t p" +
+                 std::to_string(insn_push_temp_[i]) + " = 0;\n";
+    }
+    // §15: flag temporaries are declared at function scope only when their
+    // consumer is in another (fallthrough) block.
+    for (const ProducerPlan& plan : producer_plans_) {
+        if (!plan.cross) continue;
+        if (!plan.lhs_temp.empty()) {
+            *body += kIndent + "std::uint32_t " + plan.lhs_temp + " = 0;\n";
+        }
+        if (!plan.rhs_temp.empty()) {
+            *body += kIndent + "std::uint32_t " + plan.rhs_temp + " = 0;\n";
+        }
+        if (!plan.result_temp.empty()) {
+            *body += kIndent + "std::uint32_t " + plan.result_temp +
+                     " = 0;\n";
+        }
+    }
+
+    for (std::size_t b = 0; b < blocks_.size(); ++b) {
+        const Block& block = blocks_[b];
+        current_block_ = b;
+        pending_.clear();
+        for (const std::size_t push_index : pending_in_[b]) {
+            pending_.push_back(pending_from_index(push_index));
+        }
+        std::string block_text;
+        bool terminated = false;
+        for (std::size_t i = block.begin; i < block.end; ++i) {
+            const DecodedInsn& insn = insns_[i];
+            if (states_[i].structural) {
+                if (states_[i].clears_pending) {
+                    clear_pending_with_spots(
+                        insn.ea, "pending push cleared by stack update",
+                        block_text);
+                }
+                if (states_[i].save_pop) {
+                    const u8 reg = states_[i].save_pop_reg;
+                    if (is_value_gpr(reg) && !is_abi_param_reg(reg)) {
+                        block_text += kIndent + std::string(reg_name(reg)) +
+                                      " = 0;\n";
+                    }
+                }
+                continue;
+            }
+            if (states_[i].structural_noop) {
+                continue;
+            }
+            if (insn.op == Op::Jmp || insn.op == Op::Jcc ||
+                insn.op == Op::Ret) {
+                handle_control(b, i, block_text);
+                terminated = true;
+                break;
+            }
+            if (states_[i].manual_pre) {
+                handle_manual_instruction(i, states_[i].pre_reason,
+                                          states_[i].pre_detail, block_text);
+                continue;
+            }
+            if (insn.op == Op::Call) {
+                if (insn.branch == BranchKind::Direct) {
+                    emit_direct_call(i, block_text);
+                } else {
+                    emit_indirect_call(i, block_text);
+                }
+                continue;
+            }
+            Reason fail_reason = Reason::OpUnsupported;
+            std::string fail_detail;
+            if (!lower_instruction(i, block_text, &fail_reason, &fail_detail)) {
+                handle_manual_instruction(i, fail_reason, fail_detail,
+                                          block_text);
+            }
+        }
+        if (!terminated) {
+            const std::size_t fallthrough = fallthrough_block(b);
+            if (fallthrough != kNpos) {
+                block_text += kIndent + "goto " +
+                              label_for(blocks_[fallthrough].start) + ";\n";
+            } else {
+                block_text += kIndent + "return eax;\n";
+                note_fallthrough_ = true;
+            }
+        }
+        if (!pending_.empty()) {
+            std::vector<std::size_t> indices;
+            for (const PendingEntry& entry : pending_) {
+                indices.push_back(entry.push_index);
+            }
+            bool propagated = false;
+            for (const std::size_t succ : block.succ) {
+                if (pending_in_[succ] == indices) {
+                    propagated = true;
+                    break;
+                }
+            }
+            if (!propagated) {
+                clear_pending_with_spots(
+                    insns_[block.end - 1].ea,
+                    "pending push not consumed before block end", block_text);
+            }
+        }
+        *body += label_for(block.start) + ": {\n";
+        *body += block_text;
+        *body += "}\n";
+    }
+}
+
+EmitResult Lowerer::run() {
+    abi_ = in_.abi;
+    have_abi_ = abi_ != nullptr && abi_->generated;
+    signature_ = render_signature(in_.entry_ea, have_abi_ ? abi_ : nullptr);
+    overrides_.clear();
+    for (const IndirectOverride& ov : in_.indirect_overrides) {
+        overrides_[ov.call_ea] = &ov;
+    }
+    conflict_slots_.assign(in_.indirect_conflict_slots.begin(),
+                           in_.indirect_conflict_slots.end());
+    // Defensive: callers are required to pass ascending slots (the lookup
+    // uses binary_search); sort and deduplicate here anyway.
+    std::sort(conflict_slots_.begin(), conflict_slots_.end());
+    conflict_slots_.erase(
+        std::unique(conflict_slots_.begin(), conflict_slots_.end()),
+        conflict_slots_.end());
+
+    if (in_.import_thunk) {
+        return make_whole(Reason::ImportThunkBody,
+                          "import thunk body is not lowered", 0);
+    }
+    if (in_.abi_denied) {
+        return make_whole(Reason::AbiUnsupported,
+                          "manual DENY: " + std::string(in_.deny_reason), 0);
+    }
+    if (!have_abi_) {
+        std::string detail = "body ABI is not generated";
+        if (abi_ != nullptr && !abi_->unsupported_reason.empty()) {
+            detail += ": " + abi_->unsupported_reason;
+        }
+        return make_whole(Reason::AbiUnsupported, detail, 0);
+    }
+
+    if (!decode_ranges()) {
+        const bool decode_failure = result_.detail.rfind("decode ", 0) == 0;
+        return make_whole(decode_failure ? Reason::DecodeFailed
+                                         : Reason::CfgFailed,
+                          result_.detail, insns_.size());
+    }
+    for (const DecodedInsn& insn : insns_) {
+        if (insn.flow == FlowClass::Unsupported) {
+            return make_whole(Reason::UnsupportedControlFlow,
+                              "unsupported control flow at " +
+                                  hex_ea(insn.ea),
+                              insns_.size());
+        }
+    }
+    if (!build_blocks()) {
+        return make_whole(Reason::CfgFailed, "cannot build blocks",
+                          insns_.size());
+    }
+    compute_reachability();
+    structural_analysis();
+    Reason frame_reason = Reason::FrameModified;
+    std::string frame_detail;
+    if (!frame_check(&frame_reason, &frame_detail)) {
+        return make_whole(frame_reason, frame_detail, insns_.size());
+    }
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        if (states_[i].structural) continue;
+        check_instruction(i);
+    }
+    analyze_indirect_targets();
+    analyze_flags();
+    compute_pending_flow();
+    analyze_indirect_calls();
+    compute_push_usage();
+
+    std::string body;
+    emit_body(&body);
+
+    // S2c: one record per emitted indirect call site (EA order).
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        const DecodedInsn& insn = insns_[i];
+        if (insn.op != Op::Call || insn.branch == BranchKind::Direct) {
+            continue;
+        }
+        const IndirectPlan plan =
+            i < indirect_plans_.size() ? indirect_plans_[i]
+                                       : IndirectPlan{};
+        if (!plan.valid) continue;
+        IndirectCallRecord rec;
+        rec.call_ea = insn.ea;
+        rec.target_ea = plan.target_ea;
+        rec.has_abs_target = plan.has_abs_target;
+        rec.mnemonic = insn.mnemonic;
+        rec.form = instruction_form(insn);
+        rec.target_kind = plan.target_kind;
+        rec.ecx = plan.ecx;
+        rec.edx = plan.edx;
+        rec.eax = plan.eax;
+        rec.ebx = plan.ebx;
+        rec.esi = plan.esi;
+        rec.edi = plan.edi;
+        rec.stack_args = plan.stack_args;
+        rec.status = plan.status;
+        rec.reason = plan.reason;
+        rec.target_resolution = plan.target_resolution;
+        rec.abi_source = plan.abi_source;
+        rec.resolved_ea = plan.resolved_ea;
+        std::string old_detail = plan.note;
+        if (plan.has_abs_target) {
+            const std::string abs =
+                "target_abs=" + hex_ea(plan.abs_target);
+            old_detail = old_detail.empty() ? abs : abs + "; " + old_detail;
+        }
+        if (in_.target_index == nullptr) {
+            rec.note = old_detail.empty() ? std::string("-") : old_detail;
+        } else {
+            rec.note = format_target_note(plan, old_detail);
+        }
+        result_.indirect.push_back(rec);
+    }
+
+    EmitResult result;
+    result.spots = std::move(result_.spots);
+    result.status = result.spots.empty() ? EmitStatus::EmittedAuto
+                                         : EmitStatus::EmittedLocalManual;
+    result.decoded_insns = insns_.size();
+    std::size_t primary = 0;
+    for (const InsnState& state : states_) {
+        if (state.primary_manual) ++primary;
+    }
+    result.lowered_insns = insns_.size() - primary;
+    if (in_.facts != nullptr && in_.facts->no_ret) {
+        result.notes.push_back("no_ret");
+    }
+    if (in_.facts != nullptr && in_.facts->ret_imm_conflict) {
+        result.notes.push_back("ret_imm_conflict");
+    }
+    if (!in_.extent_complete) result.notes.push_back("extent_incomplete");
+    if (note_fallthrough_) result.notes.push_back("fallthrough_return");
+    std::sort(result.notes.begin(), result.notes.end());
+    result.notes.erase(std::unique(result.notes.begin(), result.notes.end()),
+                       result.notes.end());
+
+    std::string text;
+    if (opt_.comments) {
+        text += comment_safe(header_comment(result.status));
+    }
+    text += signature_ + "\n{\n";
+    text += body;
+    text += "}\n\n";
+    result.definition = std::move(text);
+    result.imports = std::move(result_.imports);
+    result.incompatible = std::move(result_.incompatible);
+    result.indirect = std::move(result_.indirect);
+    result.override_errors = std::move(result_.override_errors);
+    result.target_worklist_failed = target_worklist_failed_;
+    return result;
+}
+
+}  // namespace
+
+EmitResult lower_function(const EmitInput& input, const EmitOptions& options) {
+    Lowerer lowerer(input, options);
+    return lowerer.run();
+}
+
+}  // namespace age::engine::codegen::emit

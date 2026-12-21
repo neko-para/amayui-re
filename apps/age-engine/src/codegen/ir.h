@@ -264,6 +264,21 @@ enum class Op : u8 {
     // CF/OF flag facts; P1 keeps it Opaque (NoExtractionRule) and P6 fails
     // closed. Appended last so existing enum values do not move.
     Rol,
+    // S2a decode additions. These ops are normalized for the body emitter;
+    // the shared unified classifier keeps rejecting them explicitly with the
+    // same diagnostic as Op::Unclassified so ABI classification is unchanged.
+    // `NOT r/m`: bitwise complement; writes no flags.
+    Not,
+    // `IMUL r32, r/m32`, `IMUL r32, r/m32, imm` and `IMUL r/m32`
+    // (one-operand implicit EDX:EAX): signed multiply; CF/OF are defined,
+    // ZF/SF/PF/AF are undefined. 8/16-bit forms remain unsupported/manual.
+    Imul,
+    // `ADC r/m32, reg32` and `ADC r/m32, imm`: add with carry; reads CF and
+    // writes the arithmetic flags.
+    Adc,
+    // `MOVSX r32, r/m8` and `MOVSX r32, r/m16`: sign-extending move; writes
+    // no flags. MOVSXD/CMOVcc stay outside the normalized op table.
+    Movsx,
 };
 
 // Structural control-flow fact derived from the decoder (separate from `Op`,

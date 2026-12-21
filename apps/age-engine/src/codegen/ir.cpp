@@ -39,6 +39,10 @@ const char* op_name(Op op) noexcept {
         case Op::Setcc: return "setcc";
         case Op::Stosd: return "stosd";
         case Op::Rol: return "rol";
+        case Op::Not: return "not";
+        case Op::Imul: return "imul";
+        case Op::Adc: return "adc";
+        case Op::Movsx: return "movsx";
     }
     return "unclassified";
 }
