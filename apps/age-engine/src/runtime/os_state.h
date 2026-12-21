@@ -9,6 +9,7 @@
 #include "guest_heap.h"
 #include "handle_table.h"
 #include "memory_arena.h"
+#include "vfs.h"
 
 namespace age::runtime {
 
@@ -116,8 +117,8 @@ private:
 
 // Process state is created and owned explicitly by the host.  There is no
 // mutable global singleton and no process-wide lock: the heap, handle table,
-// memory arena and the two slot registries each guard their own state with an
-// independent mutex.
+// memory arena, VFS and the two slot registries each guard their own state
+// with an independent mutex.
 class ProcessState {
 public:
     explicit ProcessState(std::uint32_t heap_base = 0, std::uint32_t heap_size = 0);
@@ -144,6 +145,12 @@ public:
     MemoryArena& memory() noexcept { return memory_; }
     const MemoryArena& memory() const noexcept { return memory_; }
 
+    // Per-process virtual filesystem (read-only install root + writable
+    // appdata overlay).  Has its own lock and shares no lock with the other
+    // members; the host configures its roots via vfs().set_*_root().
+    Vfs& vfs() noexcept { return vfs_; }
+    const Vfs& vfs() const noexcept { return vfs_; }
+
     // Per-process TLS/FLS slot registries.  Each registry has its own lock.
     // These functions never call guest code.
     std::uint32_t tls_alloc();
@@ -169,6 +176,7 @@ private:
     GuestHeap heap_;
     HandleTable handles_;
     MemoryArena memory_;
+    Vfs vfs_;
     SlotTable tls_slots_;
     SlotTable fls_slots_;
 };
