@@ -127,8 +127,10 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     text += "// Empty inline stubs; safe to include repeatedly.\n";
     text += "#pragma once\n";
     text += "#include <bit>\n";
+    text += "#include <cmath>\n";
     text += "#include <cstdint>\n";
-    text += "#include <type_traits>\n\n";
+    text += "#include <type_traits>\n";
+    text += "#include <utility>\n\n";
     text += "namespace age::generated::rt {\n\n";
     text += "struct div_result {\n";
     text += "    std::uint32_t quotient;\n";
@@ -188,8 +190,6 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     text += "    else return {};\n";
     text += "}\n";
 
-    // x87 helper stubs. The x87 value stack, control word and status word stay
-    // in runtime helper state; generated functions never hold that state.
     const auto add_stub =
         [&](const std::string& ret, const std::string& name,
             const std::vector<std::pair<std::string, std::string>>& params) {
@@ -205,9 +205,7 @@ std::string render_support_header(std::span<const ImportUse> imports) {
             if (ret != "void") text += "    return {};\n";
             text += "}\n";
         };
-    const std::string u8_type = "std::uint8_t";
     const std::string u32_type = "std::uint32_t";
-    const std::string u64_type = "std::uint64_t";
 
     // FS/GS segment-memory helper stubs (S2c-FS). The runtime holds the FS/GS
     // base internally; generated functions carry no segment state.
@@ -218,94 +216,6 @@ std::string render_support_header(std::span<const ImportUse> imports) {
             add_stub("void", std::string(segment) + "_write" + width,
                      {{u32_type, "offset"}, {u32_type, "value"}});
         }
-    }
-
-    add_stub("void", "x87_load_st", {{u8_type, "index"}});
-    add_stub("void", "x87_load_m16int", {{u32_type, "address"}});
-    add_stub("void", "x87_load_m16int_bits", {{u32_type, "bits"}});
-    add_stub("void", "x87_load_m32", {{u32_type, "address"}});
-    add_stub("void", "x87_load_m32_bits", {{u32_type, "bits"}});
-    add_stub("void", "x87_load_m64", {{u32_type, "address"}});
-    add_stub("void", "x87_load_m64_bits", {{u64_type, "bits"}});
-    add_stub("void", "x87_load_m80", {{u32_type, "address"}});
-    add_stub("void", "x87_load_m32int", {{u32_type, "address"}});
-    add_stub("void", "x87_load_m32int_bits", {{u32_type, "bits"}});
-    add_stub("void", "x87_load_m64int", {{u32_type, "address"}});
-    add_stub("void", "x87_load_m64int_bits", {{u64_type, "bits"}});
-
-    add_stub("void", "x87_store_st", {{u8_type, "index"}});
-    add_stub("void", "x87_store_st_pop", {{u8_type, "index"}});
-    add_stub("void", "x87_exchange_st", {{u8_type, "index"}});
-    const auto add_store_stubs = [&](const std::string& token,
-                                     const std::string& value_type) {
-        add_stub("void", "x87_store_" + token, {{u32_type, "address"}});
-        add_stub(value_type, "x87_store_" + token + "_bits", {});
-        add_stub("void", "x87_store_" + token + "_pop",
-                 {{u32_type, "address"}});
-        add_stub(value_type, "x87_store_" + token + "_pop_bits", {});
-    };
-    add_store_stubs("m16int", u32_type);
-    add_store_stubs("m32", u32_type);
-    add_store_stubs("m32int", u32_type);
-    add_store_stubs("m64", u64_type);
-    add_store_stubs("m64int", u64_type);
-    add_stub("void", "x87_store_m80", {{u32_type, "address"}});
-    add_stub("void", "x87_store_m80_pop", {{u32_type, "address"}});
-
-    const std::vector<std::string> arith_bases = {
-        "add", "multiply", "subtract", "subtract_reversed", "divide",
-        "divide_reversed",
-    };
-    for (const std::string& base : arith_bases) {
-        add_stub("void", "x87_" + base + "_st",
-                 {{u8_type, "dst"}, {u8_type, "src"}});
-        add_stub("void", "x87_" + base + "_st_pop",
-                 {{u8_type, "dst"}, {u8_type, "src"}});
-        add_stub("void", "x87_" + base + "_m32", {{u32_type, "address"}});
-        add_stub("void", "x87_" + base + "_m32_bits", {{u32_type, "bits"}});
-        add_stub("void", "x87_" + base + "_m64", {{u32_type, "address"}});
-        add_stub("void", "x87_" + base + "_m64_bits", {{u64_type, "bits"}});
-        const std::string int_base = "x87_" + base + "_int";
-        add_stub("void", int_base + "_m16int", {{u32_type, "address"}});
-        add_stub("void", int_base + "_m16int_bits", {{u32_type, "bits"}});
-        add_stub("void", int_base + "_m32int", {{u32_type, "address"}});
-        add_stub("void", int_base + "_m32int_bits", {{u32_type, "bits"}});
-        add_stub("void", int_base + "_m64int", {{u32_type, "address"}});
-        add_stub("void", int_base + "_m64int_bits", {{u64_type, "bits"}});
-    }
-
-    add_stub("void", "x87_compare_st", {{u8_type, "index"}});
-    add_stub("void", "x87_compare_pop_st", {{u8_type, "index"}});
-    add_stub("void", "x87_compare_pop2", {});
-    add_stub("void", "x87_compare_unordered_st", {{u8_type, "index"}});
-    add_stub("void", "x87_compare_unordered_pop_st", {{u8_type, "index"}});
-    add_stub("void", "x87_compare_unordered_pop2", {});
-    add_stub("void", "x87_compare_m32", {{u32_type, "address"}});
-    add_stub("void", "x87_compare_m32_bits", {{u32_type, "bits"}});
-    add_stub("void", "x87_compare_pop_m32", {{u32_type, "address"}});
-    add_stub("void", "x87_compare_pop_m32_bits", {{u32_type, "bits"}});
-    add_stub("void", "x87_compare_m64", {{u32_type, "address"}});
-    add_stub("void", "x87_compare_m64_bits", {{u64_type, "bits"}});
-    add_stub("void", "x87_compare_pop_m64", {{u32_type, "address"}});
-    add_stub("void", "x87_compare_pop_m64_bits", {{u64_type, "bits"}});
-
-    add_stub("void", "x87_load_control", {{u32_type, "address"}});
-    add_stub("void", "x87_load_control_bits", {{u32_type, "bits"}});
-    add_stub("void", "x87_store_control", {{u32_type, "address"}});
-    add_stub(u32_type, "x87_store_control_bits", {});
-    add_stub(u32_type, "x87_status_word", {});
-    add_stub("void", "x87_store_status", {{u32_type, "address"}});
-    add_stub(u32_type, "x87_store_status_bits", {});
-
-    for (const char* const simple :
-         {"wait", "push_zero", "push_one", "push_pi", "push_log2_e",
-          "push_log10_2", "push_log_e_2", "negate", "abs", "sqrt",
-          "round_integral", "scale", "sin", "cos", "sincos",
-          "partial_tangent", "partial_arctangent", "partial_remainder",
-          "partial_remainder1", "two_to_x_minus_one", "y_times_log2_x",
-          "y_times_log2_x_plus_one", "test", "examine", "clear_exceptions",
-          "init", "noop", "dec_stack", "inc_stack"}) {
-        add_stub("void", std::string("x87_") + simple, {});
     }
 
     for (const ImportUse& use : unique) {

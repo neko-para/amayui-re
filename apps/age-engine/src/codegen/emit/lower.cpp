@@ -464,9 +464,9 @@ bool is_known_no_flag_mnemonic(const std::string& m) {
     return false;
 }
 
-// Emitter-side x87 table (keyed by decoded mnemonic). The x87 value stack,
-// control word and status word live inside the runtime helper state; generated
-// code only calls the empty `age::generated::rt::x87_*` stubs.
+// Emitter-side x87 table (keyed by decoded mnemonic). The x87 value stack is
+// lowered to native C++ double locals (`fp0..fp7`) selected by static stack
+// height analysis; unsupported forms stay manual.
 enum class X87Kind : u8 {
     Load,
     Store,
@@ -841,6 +841,76 @@ struct X87Action {
     X87MemPlan mem;
 };
 
+int x87_stack_delta(const std::string& mnemonic, const X87Desc& desc) {
+    switch (desc.kind) {
+        case X87Kind::Load:
+        case X87Kind::Constant:
+            return 1;
+        case X87Kind::Store:
+        case X87Kind::Arith:
+            return desc.pop ? -1 : 0;
+        case X87Kind::Compare:
+            if (desc.pop2) return -2;
+            return desc.pop ? -1 : 0;
+        case X87Kind::Exchange:
+        case X87Kind::ControlLoad:
+        case X87Kind::ControlStore:
+        case X87Kind::Status:
+        case X87Kind::Wait:
+            return 0;
+        case X87Kind::Unary:
+            if (mnemonic == "fptan" || mnemonic == "fsincos") return 1;
+            if (mnemonic == "fpatan" || mnemonic == "fyl2x" ||
+                mnemonic == "fyl2xp1") {
+                return -1;
+            }
+            return 0;
+    }
+    return 0;
+}
+
+bool x87_native_supported(const DecodedInsn& insn, const X87Desc& desc,
+                          const X87Action& action) {
+    switch (action.kind) {
+        case X87Action::Kind::StLoad:
+        case X87Action::Kind::StStore:
+        case X87Action::Kind::StArith:
+        case X87Action::Kind::StCompare:
+        case X87Action::Kind::MemCompare:
+        case X87Action::Kind::ComparePop2:
+        case X87Action::Kind::Exchange:
+            return true;
+        case X87Action::Kind::MemLoad:
+        case X87Action::Kind::MemStore:
+            if (action.width == 80) return false;
+            if (desc.integer) {
+                return action.width == 16 || action.width == 32 ||
+                       action.width == 64;
+            }
+            return action.width == 32 || action.width == 64;
+        case X87Action::Kind::MemArith:
+            if (desc.integer) {
+                return action.width == 16 || action.width == 32 ||
+                       action.width == 64;
+            }
+            return action.width == 32 || action.width == 64;
+        case X87Action::Kind::ControlLoad:
+        case X87Action::Kind::ControlStore:
+            return insn.mnemonic == "fldcw" || insn.mnemonic == "fnstcw" ||
+                   insn.mnemonic == "fstcw";
+        case X87Action::Kind::StatusAx:
+        case X87Action::Kind::StatusMem:
+            return insn.mnemonic == "fnstsw" || insn.mnemonic == "fstsw";
+        case X87Action::Kind::Simple:
+            return insn.mnemonic == "fwait" || insn.mnemonic == "wait" ||
+                   insn.mnemonic == "fldz" || insn.mnemonic == "fld1" ||
+                   insn.mnemonic == "fchs" || insn.mnemonic == "fabs" ||
+                   insn.mnemonic == "fsqrt" || insn.mnemonic == "fsin" ||
+                   insn.mnemonic == "fcos";
+    }
+    return false;
+}
+
 struct ReadResult {
     bool ok = true;
     Reason reason = Reason::OpUnsupported;
@@ -1054,6 +1124,9 @@ private:
                                const Operand& operand) const;
     X87Action classify_x87(const DecodedInsn& insn,
                            const X87Desc& desc) const;
+    void analyze_x87_heights();
+    bool x87_step_valid(const DecodedInsn& insn, const X87Desc& desc,
+                        int depth) const;
     std::string x87_stack_read(const X87MemPlan& plan, u8 width) const;
     std::string x87_stack_write(const X87MemPlan& plan, u8 width,
                                 const std::string& value) const;
@@ -1250,6 +1323,16 @@ private:
     std::vector<FlagInfo> producer_infos_;
     bool note_fallthrough_ = false;
     std::size_t current_block_ = kNpos;
+    // Static x87 stack height (max depth 8, entry depth 0).
+    bool x87_static_ok_ = true;
+    bool x87_has_lowered_ = false;
+    bool x87_uses_sw_ = false;
+    int x87_declared_depth_ = 0;
+    int cur_x87_depth_ = -1;
+    std::vector<int> x87_depth_before_;
+    std::vector<int> x87_depth_after_;
+    std::vector<int> x87_block_in_;
+    std::vector<int> x87_block_out_;
 };
 
 std::string Lowerer::header_comment(EmitStatus status) const {
@@ -1314,8 +1397,13 @@ void Lowerer::emit_return_value(std::string& code, bool placeholder) const {
             code += "return;\n";
             break;
         case abi::ReturnKind::Double:
-            code += "return std::bit_cast<double>("
-                    "rt::x87_store_m64_pop_bits());\n";
+            if (cur_x87_depth_ >= 1 &&
+                cur_x87_depth_ <= x87_declared_depth_ && x87_has_lowered_) {
+                code += "return fp" +
+                        std::to_string(cur_x87_depth_ - 1) + ";\n";
+            } else {
+                code += "return 0.0;\n";
+            }
             break;
         case abi::ReturnKind::U32:
         case abi::ReturnKind::Unknown:
@@ -2323,6 +2411,10 @@ bool Lowerer::check_instruction(std::size_t index) {
 
     const X87Desc* x87 = find_x87_desc(insn.mnemonic);
     if (x87 != nullptr) {
+        if (!x87_static_ok_) {
+            return fail(Reason::FpOrVector,
+                        "x87 stack height not statically determined");
+        }
         if (insn.lock) {
             return fail(Reason::AtomicOp, "atomic prefix");
         }
@@ -2334,6 +2426,10 @@ bool Lowerer::check_instruction(std::size_t index) {
         }
         const X87Action action = classify_x87(insn, *x87);
         if (!action.ok) return fail(action.reason, action.detail);
+        if (!x87_native_supported(insn, *x87, action)) {
+            return fail(Reason::FpOrVector,
+                        "x87 instruction has no native double lowering");
+        }
         return true;
     }
     if (insn.fp_or_vector || insn.op == Op::Fld) {
@@ -2988,6 +3084,148 @@ X87MemPlan Lowerer::plan_x87_memory(const DecodedInsn& insn,
     return plan;
 }
 
+bool Lowerer::x87_step_valid(const DecodedInsn& insn, const X87Desc& desc,
+                             int depth) const {
+    if (depth < 0 || depth > 8) return false;
+    const std::string& mnemonic = insn.mnemonic;
+    // Instructions that reset or rotate the physical x87 stack cannot be
+    // represented by a fixed fp0..fp7 slot mapping.
+    if (mnemonic == "finit" || mnemonic == "fninit" ||
+        mnemonic == "fdecstp" || mnemonic == "fincstp") {
+        return false;
+    }
+    const auto st_indices_ok = [&]() {
+        for (u8 k = 0; k < insn.operand_count; ++k) {
+            const Operand& op = insn.operands[k];
+            if (op.kind == OperandKind::Reg &&
+                op.reg.cls == RegClass::St &&
+                static_cast<int>(op.reg.index) >= depth) {
+                return false;
+            }
+        }
+        return true;
+    };
+    switch (desc.kind) {
+        case X87Kind::Load:
+            if (depth + 1 > 8) return false;
+            return st_indices_ok();
+        case X87Kind::Store:
+            return depth >= 1 && st_indices_ok();
+        case X87Kind::Arith:
+            return depth >= 1 && st_indices_ok();
+        case X87Kind::Compare:
+            if (desc.pop2) return depth >= 2;
+            if (insn.operand_count == 0) return false;
+            return depth >= 1 && st_indices_ok();
+        case X87Kind::Exchange:
+            return depth >= 1 && st_indices_ok();
+        case X87Kind::ControlLoad:
+        case X87Kind::ControlStore:
+        case X87Kind::Status:
+        case X87Kind::Wait:
+            return true;
+        case X87Kind::Constant:
+            return depth + 1 <= 8;
+        case X87Kind::Unary: {
+            int need = 1;
+            if (mnemonic == "fpatan" || mnemonic == "fyl2x" ||
+                mnemonic == "fyl2xp1") {
+                need = 2;
+            }
+            if (depth < need) return false;
+            const int delta = x87_stack_delta(mnemonic, desc);
+            return depth + delta >= 0 && depth + delta <= 8;
+        }
+    }
+    return false;
+}
+
+void Lowerer::analyze_x87_heights() {
+    x87_static_ok_ = true;
+    x87_has_lowered_ = false;
+    x87_uses_sw_ = false;
+    x87_declared_depth_ = 0;
+    cur_x87_depth_ = -1;
+    x87_depth_before_.assign(insns_.size(), -1);
+    x87_depth_after_.assign(insns_.size(), -1);
+    x87_block_in_.assign(blocks_.size(), -1);
+    x87_block_out_.assign(blocks_.size(), -1);
+    if (blocks_.empty() || entry_block_ == kNpos) return;
+    std::vector<int> in_depth(blocks_.size(), -1);
+    std::vector<bool> conflict(blocks_.size(), false);
+    in_depth[entry_block_] = 0;
+    bool changed = true;
+    while (changed) {
+        changed = false;
+        for (std::size_t b = 0; b < blocks_.size(); ++b) {
+            if (in_depth[b] < 0 || conflict[b]) continue;
+            const Block& block = blocks_[b];
+            int depth = in_depth[b];
+            bool ok = true;
+            for (std::size_t i = block.begin; i < block.end; ++i) {
+                const DecodedInsn& insn = insns_[i];
+                const X87Desc* desc = find_x87_desc(insn.mnemonic);
+                if (desc == nullptr) continue;
+                if (!x87_step_valid(insn, *desc, depth)) {
+                    ok = false;
+                    break;
+                }
+                depth += x87_stack_delta(insn.mnemonic, *desc);
+                if (depth < 0 || depth > 8) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (!ok) {
+                conflict[b] = true;
+                x87_static_ok_ = false;
+                continue;
+            }
+            for (const std::size_t succ : block.succ) {
+                if (succ >= blocks_.size() || conflict[succ]) continue;
+                if (in_depth[succ] < 0) {
+                    in_depth[succ] = depth;
+                    changed = true;
+                } else if (in_depth[succ] != depth) {
+                    conflict[succ] = true;
+                    x87_static_ok_ = false;
+                }
+            }
+        }
+    }
+    if (!x87_static_ok_) return;
+    // Every x87 instruction (including unreachable code that is still
+    // emitted) must have a statically known height.
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        if (find_x87_desc(insns_[i].mnemonic) == nullptr) continue;
+        if (i >= insn_block_.size() || insn_block_[i] >= blocks_.size()) {
+            x87_static_ok_ = false;
+            return;
+        }
+        const std::size_t b = insn_block_[i];
+        if (in_depth[b] < 0 || conflict[b]) {
+            x87_static_ok_ = false;
+            return;
+        }
+    }
+    for (std::size_t b = 0; b < blocks_.size(); ++b) {
+        if (in_depth[b] < 0 || conflict[b]) continue;
+        const Block& block = blocks_[b];
+        int depth = in_depth[b];
+        x87_block_in_[b] = depth;
+        for (std::size_t i = block.begin; i < block.end; ++i) {
+            const DecodedInsn& insn = insns_[i];
+            x87_depth_before_[i] = depth;
+            const X87Desc* desc = find_x87_desc(insn.mnemonic);
+            if (desc != nullptr) {
+                depth += x87_stack_delta(insn.mnemonic, *desc);
+            }
+            x87_depth_after_[i] = depth;
+        }
+        x87_block_out_[b] = depth;
+    }
+}
+
 X87Action Lowerer::classify_x87(const DecodedInsn& insn,
                                 const X87Desc& desc) const {
     X87Action action;
@@ -3287,172 +3525,318 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
                         std::string* fail_detail) {
     const DecodedInsn& insn = insns_[index];
     const X87Desc& desc = *action.desc;
-    const auto index_expr = [](u8 value) {
-        return hex_u32(static_cast<u32>(value));
-    };
     const auto emit = [&](const std::string& statement) {
         code += kIndent + statement + ";\n";
-    };
-    const auto token = [](u8 width, bool integer) -> std::string {
-        if (integer) {
-            if (width == 16) return "m16int";
-            if (width == 32) return "m32int";
-            if (width == 64) return "m64int";
-            return std::string();
-        }
-        if (width == 32) return "m32";
-        if (width == 64) return "m64";
-        if (width == 80) return "m80";
-        return std::string();
     };
     const auto fail = [&](const std::string& detail) {
         *fail_reason = Reason::FpOrVector;
         *fail_detail = detail;
         return false;
     };
-    switch (action.kind) {
-        case X87Action::Kind::StLoad:
-            emit("rt::x87_load_st(" + index_expr(action.st_src) + ")");
-            return true;
-        case X87Action::Kind::MemLoad: {
-            const std::string width = token(action.width, desc.integer);
-            if (width.empty()) return fail("x87 load width");
-            if (action.mem.kind == X87MemPlan::Kind::StackParam) {
-                emit("rt::x87_load_" + width + "_bits(" +
-                     x87_stack_read(action.mem, action.width) + ")");
-            } else {
-                emit("rt::x87_load_" + width + "(" +
-                     x87_memory_address(action.mem,
-                                        insn.operands[0].mem) +
-                     ")");
+    if (!x87_static_ok_) {
+        return fail("x87 stack height not statically determined");
+    }
+    if (index >= x87_depth_before_.size() ||
+        x87_depth_before_[index] < 0) {
+        return fail("x87 stack height not statically determined");
+    }
+    const int depth = x87_depth_before_[index];
+    if (depth < 0 || depth > 8) {
+        return fail("x87 stack height out of range");
+    }
+    const std::string top_expr =
+        depth >= 1 ? "fp" + std::to_string(depth - 1) : std::string();
+    const auto at = [&](u8 st_index) -> std::string {
+        const int slot = depth - 1 - static_cast<int>(st_index);
+        if (slot < 0 || slot >= 8) return std::string();
+        return "fp" + std::to_string(slot);
+    };
+    const auto plus4 = [](const std::string& addr) {
+        return "(" + addr + " + 0x00000004u)";
+    };
+    const auto load_value = [&](const X87MemPlan& plan, u8 width,
+                                bool integer,
+                                const MemOperand& mem) -> std::string {
+        const auto from_u32 = [&](const std::string& src) -> std::string {
+            if (integer) {
+                if (width == 16) {
+                    return "static_cast<double>(static_cast<std::int16_t>(" +
+                           src + "))";
+                }
+                if (width == 32) {
+                    return "static_cast<double>(static_cast<std::int32_t>(" +
+                           src + "))";
+                }
+                return "static_cast<double>(static_cast<std::int64_t>(" +
+                       src + "))";
             }
+            if (width == 32) {
+                return "static_cast<double>(std::bit_cast<float>(" + src +
+                       "))";
+            }
+            return "std::bit_cast<double>(static_cast<std::uint64_t>(" + src +
+                   "))";
+        };
+        if (plan.kind == X87MemPlan::Kind::StackParam) {
+            if (width == 64) {
+                const std::string src = x87_stack_read(plan, 64);
+                if (integer) {
+                    return "static_cast<double>(static_cast<std::int64_t>(" +
+                           src + "))";
+                }
+                return "std::bit_cast<double>(static_cast<std::uint64_t>(" +
+                       src + "))";
+            }
+            return from_u32(x87_stack_read(plan, width));
+        }
+        const std::string addr = x87_memory_address(plan, mem);
+        if (width == 64) {
+            const std::string bits =
+                "static_cast<std::uint64_t>(rt::rd32(" + addr + ")) | "
+                "(static_cast<std::uint64_t>(rt::rd32(" + plus4(addr) +
+                ")) << 0x00000020u)";
+            if (integer) {
+                return "static_cast<double>(static_cast<std::int64_t>(" +
+                       bits + "))";
+            }
+            return "std::bit_cast<double>(" + bits + ")";
+        }
+        if (integer) {
+            if (width == 16) {
+                return "static_cast<double>(static_cast<std::int16_t>("
+                       "rt::rd16(" + addr + ")))";
+            }
+            return "static_cast<double>(static_cast<std::int32_t>("
+                   "rt::rd32(" + addr + ")))";
+        }
+        return "static_cast<double>(std::bit_cast<float>(rt::rd32(" + addr +
+               ")))";
+    };
+    const auto float_bits = [](const std::string& value) {
+        return "std::bit_cast<std::uint32_t>(static_cast<float>(" + value +
+               "))";
+    };
+    const auto double_bits = [](const std::string& value) {
+        return "std::bit_cast<std::uint64_t>(" + value + ")";
+    };
+    const auto int_bits = [](u8 width, const std::string& value) {
+        if (width == 16) {
+            return "static_cast<std::uint32_t>(static_cast<std::uint16_t>("
+                   "static_cast<std::int16_t>(" + value + ")))";
+        }
+        if (width == 32) {
+            return "static_cast<std::uint32_t>(static_cast<std::int32_t>(" +
+                   value + "))";
+        }
+        return "static_cast<std::uint64_t>(static_cast<std::int64_t>(" +
+               value + "))";
+    };
+    const auto store_mem = [&](const X87MemPlan& plan, u8 width,
+                               bool integer, const std::string& value,
+                               const MemOperand& mem) {
+        const std::string bits =
+            integer ? int_bits(width, value)
+                    : (width == 32 ? float_bits(value) : double_bits(value));
+        if (plan.kind == X87MemPlan::Kind::StackParam) {
+            emit(x87_stack_write(plan, width, bits));
+            return;
+        }
+        const std::string addr = x87_memory_address(plan, mem);
+        if (width == 16) {
+            emit("rt::wr16(" + addr + ", " + bits + ")");
+            return;
+        }
+        if (width == 32) {
+            emit("rt::wr32(" + addr + ", " + bits + ")");
+            return;
+        }
+        emit("rt::wr32(" + addr +
+             ", static_cast<std::uint32_t>(" + bits + "))");
+        emit("rt::wr32(" + plus4(addr) +
+             ", static_cast<std::uint32_t>((" + bits +
+             ") >> 0x00000020u))");
+    };
+    const auto arith_expr = [](const std::string& helper,
+                               const std::string& lhs,
+                               const std::string& rhs) -> std::string {
+        if (helper == "add") return "(" + lhs + " + " + rhs + ")";
+        if (helper == "multiply") return "(" + lhs + " * " + rhs + ")";
+        if (helper == "subtract") return "(" + lhs + " - " + rhs + ")";
+        if (helper == "subtract_reversed") {
+            return "(" + rhs + " - " + lhs + ")";
+        }
+        if (helper == "divide") return "(" + lhs + " / " + rhs + ")";
+        return "(" + rhs + " / " + lhs + ")";
+    };
+    const auto emit_compare = [&](const std::string& rhs) {
+        const std::string& top = top_expr;
+        const std::string sw =
+            "static_cast<std::uint16_t>((fp_sw & 0xbaffu) | "
+            "((std::isnan(" +
+            top + ") || std::isnan(" + rhs + ")) ? 0x4500u : ((" + top +
+            " < " + rhs + ") ? 0x0100u : ((" + top + " > " + rhs +
+            ") ? 0x0000u : 0x4000u))))";
+        emit("fp_sw = " + sw);
+    };
+    switch (action.kind) {
+        case X87Action::Kind::StLoad: {
+            const std::string src = at(action.st_src);
+            if (src.empty()) return fail("x87 stack operand out of range");
+            emit("fp" + std::to_string(depth) + " = " + src);
+            return true;
+        }
+        case X87Action::Kind::MemLoad: {
+            if (action.width != 32 && action.width != 64 &&
+                !(desc.integer &&
+                  (action.width == 16 || action.width == 64))) {
+                return fail("x87 load width has no native lowering");
+            }
+            emit("fp" + std::to_string(depth) + " = " +
+                 load_value(action.mem, action.width, desc.integer,
+                            insn.operands[0].mem));
             return true;
         }
         case X87Action::Kind::StStore: {
-            std::string name = "rt::x87_store_st";
-            if (desc.pop) name += "_pop";
-            emit(name + "(" + index_expr(action.st_src) + ")");
+            const std::string dst = at(action.st_src);
+            if (dst.empty() || top_expr.empty()) {
+                return fail("x87 stack operand out of range");
+            }
+            emit(dst + " = " + top_expr);
             return true;
         }
         case X87Action::Kind::MemStore: {
-            const std::string width = token(action.width, desc.integer);
-            if (width.empty()) return fail("x87 store width");
-            std::string name = "rt::x87_store_" + width;
-            if (desc.pop) name += "_pop";
-            if (action.mem.kind == X87MemPlan::Kind::StackParam) {
-                emit(x87_stack_write(action.mem, action.width,
-                                     name + "_bits()"));
-            } else {
-                emit(name + "(" +
-                     x87_memory_address(action.mem,
-                                        insn.operands[0].mem) +
-                     ")");
+            if (action.width != 32 && action.width != 64 &&
+                !(desc.integer &&
+                  (action.width == 16 || action.width == 64))) {
+                return fail("x87 store width has no native lowering");
             }
+            if (top_expr.empty()) {
+                return fail("x87 stack operand out of range");
+            }
+            store_mem(action.mem, action.width, desc.integer, top_expr,
+                      insn.operands[0].mem);
             return true;
         }
         case X87Action::Kind::StArith: {
-            std::string name =
-                "rt::x87_" + std::string(desc.helper) + "_st";
-            if (desc.pop) name += "_pop";
-            emit(name + "(" + index_expr(action.st_dst) + ", " +
-                 index_expr(action.st_src) + ")");
+            const std::string lhs = at(action.st_dst);
+            const std::string rhs = at(action.st_src);
+            if (lhs.empty() || rhs.empty()) {
+                return fail("x87 stack operand out of range");
+            }
+            emit(lhs + " = " + arith_expr(desc.helper, lhs, rhs));
             return true;
         }
         case X87Action::Kind::MemArith: {
-            const std::string width = token(action.width, desc.integer);
-            if (width.empty()) return fail("x87 arithmetic width");
-            const std::string name =
-                "rt::x87_" + std::string(desc.helper) +
-                (desc.integer ? "_int" : "") + "_" + width;
-            if (action.mem.kind == X87MemPlan::Kind::StackParam) {
-                emit(name + "_bits(" +
-                     x87_stack_read(action.mem, action.width) + ")");
-            } else {
-                emit(name + "(" +
-                     x87_memory_address(action.mem,
-                                        insn.operands[0].mem) +
-                     ")");
+            if (top_expr.empty()) {
+                return fail("x87 stack operand out of range");
             }
+            const std::string rhs =
+                load_value(action.mem, action.width, desc.integer,
+                           insn.operands[0].mem);
+            emit(top_expr + " = " +
+                 arith_expr(desc.helper, top_expr, rhs));
             return true;
         }
         case X87Action::Kind::StCompare: {
-            std::string name = desc.unordered
-                                   ? "rt::x87_compare_unordered"
-                                   : "rt::x87_compare";
-            if (desc.pop) name += "_pop";
-            emit(name + "_st(" + index_expr(action.st_src) + ")");
+            const std::string rhs = at(action.st_src);
+            if (rhs.empty() || top_expr.empty()) {
+                return fail("x87 stack operand out of range");
+            }
+            emit_compare(rhs);
             return true;
         }
         case X87Action::Kind::MemCompare: {
-            const std::string width = token(action.width, false);
-            if (width.empty()) return fail("x87 compare width");
-            std::string name = desc.unordered
-                                   ? "rt::x87_compare_unordered"
-                                   : "rt::x87_compare";
-            if (desc.pop) name += "_pop";
-            name += "_" + width;
-            if (action.mem.kind == X87MemPlan::Kind::StackParam) {
-                emit(name + "_bits(" +
-                     x87_stack_read(action.mem, action.width) + ")");
-            } else {
-                emit(name + "(" +
-                     x87_memory_address(action.mem,
-                                        insn.operands[0].mem) +
-                     ")");
+            if (top_expr.empty()) {
+                return fail("x87 stack operand out of range");
             }
+            const std::string rhs_name = new_temp();
+            emit("const double " + rhs_name + " = " +
+                 load_value(action.mem, action.width, false,
+                            insn.operands[0].mem));
+            emit_compare(rhs_name);
             return true;
         }
         case X87Action::Kind::ComparePop2: {
-            std::string name = desc.unordered
-                                   ? "rt::x87_compare_unordered"
-                                   : "rt::x87_compare";
-            emit(name + "_pop2()");
+            if (depth < 2) return fail("x87 stack operand out of range");
+            const std::string rhs = at(1);
+            emit_compare(rhs);
             return true;
         }
-        case X87Action::Kind::Exchange:
-            emit("rt::x87_exchange_st(" + index_expr(action.st_src) + ")");
+        case X87Action::Kind::Exchange: {
+            const std::string other = at(action.st_src);
+            if (other.empty() || top_expr.empty()) {
+                return fail("x87 stack operand out of range");
+            }
+            emit("std::swap(" + top_expr + ", " + other + ")");
             return true;
+        }
         case X87Action::Kind::ControlLoad:
+            // fldcw is structurally ignored: the emitter keeps no runtime
+            // x87 control-word state.
+            return true;
+        case X87Action::Kind::ControlStore: {
+            const std::string kDefaultControl = "0x0000027fu";
             if (action.mem.kind == X87MemPlan::Kind::StackParam) {
-                emit("rt::x87_load_control_bits(" +
-                     x87_stack_read(action.mem, 16) + ")");
+                emit(x87_stack_write(action.mem, 16, kDefaultControl));
             } else {
-                emit("rt::x87_load_control(" +
+                emit("rt::wr16(" +
                      x87_memory_address(action.mem,
                                         insn.operands[0].mem) +
-                     ")");
+                     ", " + kDefaultControl + ")");
             }
             return true;
-        case X87Action::Kind::ControlStore:
-            if (action.mem.kind == X87MemPlan::Kind::StackParam) {
-                emit(x87_stack_write(action.mem, 16,
-                                     "rt::x87_store_control_bits()"));
-            } else {
-                emit("rt::x87_store_control(" +
-                     x87_memory_address(action.mem,
-                                        insn.operands[0].mem) +
-                     ")");
-            }
-            return true;
+        }
         case X87Action::Kind::StatusAx:
-            code += kIndent +
-                    "eax = (eax & 0xffff0000u) | (rt::x87_status_word() & "
-                    "0x0000ffffu);\n";
+            emit("eax = (eax & 0xffff0000u) | "
+                 "static_cast<std::uint32_t>(fp_sw)");
             return true;
         case X87Action::Kind::StatusMem:
             if (action.mem.kind == X87MemPlan::Kind::StackParam) {
                 emit(x87_stack_write(action.mem, 16,
-                                     "rt::x87_store_status_bits()"));
+                                     "static_cast<std::uint32_t>(fp_sw)"));
             } else {
-                emit("rt::x87_store_status(" +
+                emit("rt::wr16(" +
                      x87_memory_address(action.mem,
                                         insn.operands[0].mem) +
-                     ")");
+                     ", static_cast<std::uint32_t>(fp_sw))");
             }
             return true;
-        case X87Action::Kind::Simple:
-            emit("rt::x87_" + std::string(desc.helper) + "()");
-            return true;
+        case X87Action::Kind::Simple: {
+            const std::string& mnemonic = insn.mnemonic;
+            if (mnemonic == "fwait" || mnemonic == "wait") return true;
+            if (mnemonic == "fldz") {
+                emit("fp" + std::to_string(depth) + " = 0.0");
+                return true;
+            }
+            if (mnemonic == "fld1") {
+                emit("fp" + std::to_string(depth) + " = 1.0");
+                return true;
+            }
+            if (top_expr.empty()) {
+                return fail("x87 stack operand out of range");
+            }
+            if (mnemonic == "fchs") {
+                emit(top_expr + " = -" + top_expr);
+                return true;
+            }
+            if (mnemonic == "fabs") {
+                emit(top_expr + " = std::fabs(" + top_expr + ")");
+                return true;
+            }
+            if (mnemonic == "fsqrt") {
+                emit(top_expr + " = std::sqrt(" + top_expr + ")");
+                return true;
+            }
+            if (mnemonic == "fsin") {
+                emit(top_expr + " = std::sin(" + top_expr + ")");
+                return true;
+            }
+            if (mnemonic == "fcos") {
+                emit(top_expr + " = std::cos(" + top_expr + ")");
+                return true;
+            }
+            return fail("x87 instruction has no native lowering");
+        }
     }
     return fail("x87 unhandled form");
 }
@@ -8072,10 +8456,54 @@ void Lowerer::emit_body(std::string* body) {
                      " = 0;\n";
         }
     }
+    // Static x87 stack slots: declare only the fp0..fpN actually referenced
+    // by lowered x87 instructions (plus the status word when compare/status
+    // instructions are lowered).
+    x87_has_lowered_ = false;
+    x87_uses_sw_ = false;
+    x87_declared_depth_ = 0;
+    if (x87_static_ok_) {
+        for (std::size_t i = 0; i < insns_.size(); ++i) {
+            if (states_[i].structural || states_[i].manual_pre) continue;
+            const X87Desc* desc = find_x87_desc(insns_[i].mnemonic);
+            if (desc == nullptr) continue;
+            x87_has_lowered_ = true;
+            const int before =
+                i < x87_depth_before_.size() ? x87_depth_before_[i] : -1;
+            const int after =
+                i < x87_depth_after_.size() ? x87_depth_after_[i] : -1;
+            if (before > x87_declared_depth_) {
+                x87_declared_depth_ = before;
+            }
+            if (after > x87_declared_depth_) {
+                x87_declared_depth_ = after;
+            }
+            const std::string& mnemonic = insns_[i].mnemonic;
+            if (mnemonic.rfind("fcom", 0) == 0 ||
+                mnemonic.rfind("fucom", 0) == 0 ||
+                mnemonic == "fnstsw" || mnemonic == "fstsw") {
+                x87_uses_sw_ = true;
+            }
+        }
+        if (x87_declared_depth_ > 8) x87_declared_depth_ = 8;
+        if (x87_declared_depth_ > 0) {
+            *body += kIndent + "double ";
+            for (int slot = 0; slot < x87_declared_depth_; ++slot) {
+                if (slot != 0) *body += ", ";
+                *body += "fp" + std::to_string(slot) + " = 0.0";
+            }
+            *body += ";\n";
+        }
+        if (x87_uses_sw_) {
+            *body += kIndent + "std::uint16_t fp_sw = 0;\n";
+        }
+    }
 
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
         const Block& block = blocks_[b];
         current_block_ = b;
+        cur_x87_depth_ =
+            x87_static_ok_ ? x87_block_in_[b] : -1;
         pending_.clear();
         for (const std::size_t push_index : pending_in_[b]) {
             pending_.push_back(pending_from_index(push_index));
@@ -8084,6 +8512,7 @@ void Lowerer::emit_body(std::string* body) {
         bool terminated = false;
         for (std::size_t i = block.begin; i < block.end; ++i) {
             const DecodedInsn& insn = insns_[i];
+            if (x87_static_ok_) cur_x87_depth_ = x87_depth_before_[i];
             if (states_[i].structural) {
                 if (states_[i].clears_pending) {
                     clear_pending_with_spots(
@@ -8128,6 +8557,7 @@ void Lowerer::emit_body(std::string* body) {
                                           block_text);
             }
         }
+        if (x87_static_ok_) cur_x87_depth_ = x87_block_out_[b];
         if (!terminated) {
             const std::size_t fallthrough = fallthrough_block(b);
             if (fallthrough != kNpos) {
@@ -8289,6 +8719,7 @@ EmitResult Lowerer::run() {
     if (!frame_check(&frame_reason, &frame_detail)) {
         return make_whole(frame_reason, frame_detail, insns_.size());
     }
+    analyze_x87_heights();
     for (std::size_t i = 0; i < insns_.size(); ++i) {
         if (states_[i].structural) continue;
         check_instruction(i);

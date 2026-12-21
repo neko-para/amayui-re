@@ -596,14 +596,19 @@ void guard_flag_scan() {
         remember("flag call writer", r.definition);
     }
     {
-        // cmp; fld; jz -> known x87 data movement does not write flags.
+        // cmp; fld; jz -> x87 data movement lowers to native double and
+        // does not write flags.
         const EmitResult r = emit_bytes(
             bytes_of({0x83, 0xF8, 0x01, 0xD9, 0x00, 0x74, 0x00, 0xC3}),
             frameless, abi);
         check(!has_spot_at(r, 0x00401003u, Reason::FpOrVector),
-              "flag skip fld: fld lowers to a helper");
-        check(r.definition.find("rt::x87_load_m32(eax);") != std::string::npos,
-              "flag skip fld: fld helper call");
+              "flag skip fld: fld lowers natively");
+        check(r.definition.find(
+                  "fp0 = static_cast<double>(std::bit_cast<float>("
+                  "rt::rd32(eax)));") != std::string::npos,
+              "flag skip fld: native double load");
+        check(r.definition.find("rt::x87_") == std::string::npos,
+              "flag skip fld: no x87 runtime helper");
         check(!has_spot_at(r, 0x00401005u, Reason::FlagPrevNoProduce) &&
                   !has_spot_at(r, 0x00401005u, Reason::FlagPrevNotAdjacent) &&
                   !has_spot_at(r, 0x00401005u, Reason::FlagLabelBetween),
@@ -1624,41 +1629,12 @@ void guard_support_header() {
         check(header.compare(line_begin, 7, "inline ") == 0,
               "support: inline helper " + name);
     }
-    const std::vector<std::string> x87_helpers = {
-        "x87_load_st(", "x87_load_m32(", "x87_load_m32_bits(",
-        "x87_load_m64(", "x87_load_m80(", "x87_load_m16int(",
-        "x87_load_m32int(", "x87_load_m64int(", "x87_store_st(",
-        "x87_store_m32(", "x87_store_m32_pop(", "x87_store_m32_pop_bits(",
-        "x87_store_m64_pop_bits(", "x87_store_m80_pop(",
-        "x87_store_m16int_pop(", "x87_store_m32int_pop(",
-        "x87_store_m64int_pop(", "x87_exchange_st(", "x87_add_st(",
-        "x87_add_st_pop(",
-        "x87_add_m32(", "x87_add_int_m32int(", "x87_compare_st(",
-        "x87_compare_pop_st(", "x87_compare_pop2(",
-        "x87_compare_unordered_pop_st(", "x87_compare_unordered_pop2(",
-        "x87_load_control(", "x87_load_control_bits(",
-        "x87_store_control(", "x87_store_control_bits(",
-        "x87_status_word(", "x87_store_status(", "x87_store_status_bits(",
-        "x87_wait(", "x87_push_zero(", "x87_negate(",
-    };
-    for (const std::string& name : x87_helpers) {
-        const std::size_t at = header.find(name);
-        if (at == std::string::npos) {
-            check(false, "support: x87 helper present " + name);
-            continue;
-        }
-        const std::size_t line_begin =
-            header.rfind('\n', at) == std::string::npos
-                ? 0
-                : header.rfind('\n', at) + 1;
-        check(header.compare(line_begin, 7, "inline ") == 0,
-              "support: inline x87 helper " + name);
-    }
-    check(header.find("x87_add_st(std::uint8_t dst, std::uint8_t src)") !=
-              std::string::npos,
-          "support: x87 register arithmetic stub shape");
-    check(header.find("x87_store_m64_pop_bits()") != std::string::npos,
-          "support: x87 value-bits store stub shape");
+    check(header.find("x87_") == std::string::npos,
+          "support: no x87 runtime helper stubs");
+    check(header.find("#include <cmath>") != std::string::npos,
+          "support: cmath included for native double <=> ops");
+    check(header.find("#include <utility>") != std::string::npos,
+          "support: utility included for std::swap");
     const std::vector<std::string> fsgs_helpers = {
         "fs_read8(", "fs_read16(", "fs_read32(", "fs_write8(",
         "fs_write16(", "fs_write32(", "gs_read8(", "gs_read16(",
@@ -2307,127 +2283,214 @@ void guard_x87_helpers() {
     const auto has = [](const EmitResult& r, const std::string& text) {
         return r.definition.find(text) != std::string::npos;
     };
+    const auto with_fld1 = [&](int count, std::initializer_list<unsigned> body) {
+        std::vector<u8> bytes;
+        for (int i = 0; i < count; ++i) {
+            bytes.push_back(0xD9);
+            bytes.push_back(0xE8);
+        }
+        const std::vector<u8> tail = bytes_of(body);
+        bytes.insert(bytes.end(), tail.begin(), tail.end());
+        return bytes;
+    };
     const auto expect = [&](const std::vector<u8>& bytes,
                             const std::string& label,
                             const std::string& shape) {
         const EmitResult r = emit_bytes(bytes, frameless, abi);
         require_no_manual(r, label);
         check(has(r, shape), label + " shape", shape.c_str());
+        check(!has(r, "rt::x87_"), label + ": no rt::x87_ helper");
+        remember(label, r.definition);
+        return r;
+    };
+    const auto expect_no_code = [&](const std::vector<u8>& bytes,
+                                    const std::string& label) {
+        const EmitResult r = emit_bytes(bytes, frameless, abi);
+        require_no_manual(r, label);
+        check(!has(r, "rt::x87_"), label + ": no rt::x87_ helper");
         remember(label, r.definition);
         return r;
     };
 
-    expect({0xD9, 0x00, 0xC3}, "x87 fld m32", "rt::x87_load_m32(eax);");
-    expect({0xDD, 0x00, 0xC3}, "x87 fld m64", "rt::x87_load_m64(eax);");
+    {
+        const EmitResult r = expect(
+            {0xD9, 0x00, 0xC3}, "x87 fld m32",
+            "fp0 = static_cast<double>(std::bit_cast<float>("
+            "rt::rd32(eax)));");
+        check(has(r, "double fp0 = 0.0;"), "x87 fld m32: fp0 declared");
+    }
+    expect({0xDD, 0x00, 0xC3}, "x87 fld m64",
+           "fp0 = std::bit_cast<double>(static_cast<std::uint64_t>("
+           "rt::rd32(eax)) |");
     expect({0xDB, 0x00, 0xC3}, "x87 fild m32int",
-           "rt::x87_load_m32int(eax);");
-    expect({0xD9, 0x18, 0xC3}, "x87 fstp m32",
-           "rt::x87_store_m32_pop(eax);");
-    expect({0xDD, 0x18, 0xC3}, "x87 fstp m64",
-           "rt::x87_store_m64_pop(eax);");
-    expect({0xDF, 0x38, 0xC3}, "x87 fistp m64int",
-           "rt::x87_store_m64int_pop(eax);");
-    expect({0xD9, 0xC2, 0xC3}, "x87 fld st(2)",
-           "rt::x87_load_st(0x00000002u);");
-    expect({0xDD, 0xD9, 0xC3}, "x87 fstp st(1)",
-           "rt::x87_store_st_pop(0x00000001u);");
-    expect({0xD9, 0xC9, 0xC3}, "x87 fxch st(1)",
-           "rt::x87_exchange_st(0x00000001u);");
-    expect({0xD8, 0xC1, 0xC3}, "x87 fadd st,st(1)",
-           "rt::x87_add_st(0x00000000u, 0x00000001u);");
-    expect({0xDE, 0xC1, 0xC3}, "x87 faddp st(1),st",
-           "rt::x87_add_st_pop(0x00000001u, 0x00000000u);");
-    expect({0xDE, 0xE1, 0xC3}, "x87 fsubrp st(1),st",
-           "rt::x87_subtract_reversed_st_pop(0x00000001u, "
-           "0x00000000u);");
-    expect({0xD8, 0xD1, 0xC3}, "x87 fcom st(1)",
-           "rt::x87_compare_st(0x00000001u);");
-    expect({0xD8, 0xD9, 0xC3}, "x87 fcomp st(1)",
-           "rt::x87_compare_pop_st(0x00000001u);");
-    expect({0xDD, 0xE1, 0xC3}, "x87 fucom st(1)",
-           "rt::x87_compare_unordered_st(0x00000001u);");
-    expect({0xDD, 0xEA, 0xC3}, "x87 fucomp st(2)",
-           "rt::x87_compare_unordered_pop_st(0x00000002u);");
-    expect({0xDE, 0xD9, 0xC3}, "x87 fcompp",
-           "rt::x87_compare_pop2();");
-    expect({0xDA, 0xE9, 0xC3}, "x87 fucompp",
-           "rt::x87_compare_unordered_pop2();");
-    expect({0xDC, 0x10, 0xC3}, "x87 fcom m64",
-           "rt::x87_compare_m64(eax);");
-    expect({0xD8, 0x18, 0xC3}, "x87 fcomp m32",
-           "rt::x87_compare_pop_m32(eax);");
-    expect({0xD9, 0x28, 0xC3}, "x87 fldcw",
-           "rt::x87_load_control(eax);");
+           "fp0 = static_cast<double>(static_cast<std::int32_t>("
+           "rt::rd32(eax)));");
+    expect(with_fld1(1, {0xD9, 0x18, 0xC3}), "x87 fstp m32",
+           "rt::wr32(eax, std::bit_cast<std::uint32_t>("
+           "static_cast<float>(fp0)));");
+    expect(with_fld1(1, {0xDD, 0x18, 0xC3}), "x87 fstp m64",
+           "rt::wr32(eax, static_cast<std::uint32_t>("
+           "std::bit_cast<std::uint64_t>(fp0)));");
+    expect(with_fld1(1, {0xDF, 0x38, 0xC3}), "x87 fistp m64int",
+           "static_cast<std::int64_t>(fp0)");
+    expect(with_fld1(3, {0xD9, 0xC2, 0xC3}), "x87 fld st(2)",
+           "fp3 = fp0;");
+    expect(with_fld1(2, {0xDD, 0xD9, 0xC3}), "x87 fstp st(1)",
+           "fp0 = fp1;");
+    expect(with_fld1(2, {0xD9, 0xC9, 0xC3}), "x87 fxch st(1)",
+           "std::swap(fp1, fp0);");
+    expect(with_fld1(2, {0xD8, 0xC1, 0xC3}), "x87 fadd st,st(1)",
+           "fp1 = (fp1 + fp0);");
+    expect(with_fld1(2, {0xDE, 0xC1, 0xC3}), "x87 faddp st(1),st",
+           "fp0 = (fp0 + fp1);");
+    expect(with_fld1(2, {0xDE, 0xE1, 0xC3}), "x87 fsubrp st(1),st",
+           "fp0 = (fp1 - fp0);");
+
+    const std::string sw_decl = "std::uint16_t fp_sw = 0;";
+    const std::string sw_assign =
+        "fp_sw = static_cast<std::uint16_t>((fp_sw & 0xbaffu) |";
+    const std::string nan_a = "std::isnan(fp1) || std::isnan(fp0)";
+    {
+        const EmitResult r = expect(with_fld1(2, {0xD8, 0xD1, 0xC3}),
+                                    "x87 fcom st(1)", sw_assign);
+        check(has(r, sw_decl), "x87 fcom st(1): fp_sw declared");
+        check(has(r, nan_a) && has(r, "0x4500u") && has(r, "0x0100u") &&
+                  has(r, "0x4000u"),
+              "x87 fcom st(1): NaN/greater/less/equal flags composed");
+    }
+    expect(with_fld1(2, {0xD8, 0xD9, 0xC3}), "x87 fcomp st(1)",
+           nan_a);
+    expect(with_fld1(2, {0xDD, 0xE1, 0xC3}), "x87 fucom st(1)",
+           nan_a);
+    expect(with_fld1(3, {0xDD, 0xEA, 0xC3}), "x87 fucomp st(2)",
+           "std::isnan(fp2) || std::isnan(fp0)");
+    expect(with_fld1(2, {0xDE, 0xD9, 0xC3}), "x87 fcompp", nan_a);
+    expect(with_fld1(2, {0xDA, 0xE9, 0xC3}), "x87 fucompp", nan_a);
+    expect(with_fld1(1, {0xDC, 0x10, 0xC3}), "x87 fcom m64",
+           "const double t0 = std::bit_cast<double>");
+    expect(with_fld1(1, {0xD8, 0x18, 0xC3}), "x87 fcomp m32",
+           "const double t0 = static_cast<double>("
+           "std::bit_cast<float>(rt::rd32(eax)));");
+
+    {
+        const EmitResult r = expect_no_code({0xD9, 0x28, 0xC3},
+                                            "x87 fldcw");
+        check(!has(r, "fldcw"), "x87 fldcw: structurally ignored");
+    }
     expect({0xD9, 0x38, 0xC3}, "x87 fnstcw",
-           "rt::x87_store_control(eax);");
-    expect({0xDF, 0xE0, 0xC3}, "x87 fnstsw ax",
-           "eax = (eax & 0xffff0000u) | (rt::x87_status_word() & "
-           "0x0000ffffu);");
+           "rt::wr16(eax, 0x0000027fu);");
+    {
+        const EmitResult r = expect(
+            {0xDF, 0xE0, 0xC3}, "x87 fnstsw ax",
+            "eax = (eax & 0xffff0000u) | "
+            "static_cast<std::uint32_t>(fp_sw);");
+        check(has(r, sw_decl), "x87 fnstsw ax: fp_sw declared");
+    }
     expect({0xDD, 0x38, 0xC3}, "x87 fnstsw mem",
-           "rt::x87_store_status(eax);");
-    expect({0x9B, 0xC3}, "x87 fwait", "rt::x87_wait();");
-    expect({0xD9, 0xEE, 0xC3}, "x87 fldz", "rt::x87_push_zero();");
-    expect({0xD9, 0xE8, 0xC3}, "x87 fld1", "rt::x87_push_one();");
-    expect({0xD9, 0xE0, 0xC3}, "x87 fchs", "rt::x87_negate();");
-    expect({0xD9, 0xE1, 0xC3}, "x87 fabs", "rt::x87_abs();");
-    expect({0xD9, 0xFA, 0xC3}, "x87 fsqrt", "rt::x87_sqrt();");
-    expect({0xD9, 0xF0, 0xC3}, "x87 f2xm1",
-           "rt::x87_two_to_x_minus_one();");
+           "rt::wr16(eax, static_cast<std::uint32_t>(fp_sw));");
+    expect_no_code({0x9B, 0xC3}, "x87 fwait");
+    expect({0xD9, 0xEE, 0xC3}, "x87 fldz", "fp0 = 0.0;");
+    expect({0xD9, 0xE8, 0xC3}, "x87 fld1", "fp0 = 1.0;");
+    expect(with_fld1(1, {0xD9, 0xE0, 0xC3}), "x87 fchs",
+           "fp0 = -fp0;");
+    expect(with_fld1(1, {0xD9, 0xE1, 0xC3}), "x87 fabs",
+           "fp0 = std::fabs(fp0);");
+    expect(with_fld1(1, {0xD9, 0xFA, 0xC3}), "x87 fsqrt",
+           "fp0 = std::sqrt(fp0);");
+    expect(with_fld1(1, {0xD9, 0xFE, 0xC3}), "x87 fsin",
+           "fp0 = std::sin(fp0);");
+    expect(with_fld1(1, {0xD9, 0xFF, 0xC3}), "x87 fcos",
+           "fp0 = std::cos(fp0);");
 
-    // Width coverage beyond m32/m64: m16int and m80.
+    // Cold x87 operations stay fail-closed manual, not runtime-stack calls.
+    const auto expect_cold_manual = [&](unsigned opcode,
+                                       const std::string& label) {
+        const EmitResult r =
+            emit_bytes(with_fld1(1, {0xD9, opcode, 0xC3}), frameless, abi);
+        check(has_spot_at(r, 0x00401002u, Reason::FpOrVector),
+              label + ": fail-closed manual spot");
+        check(!has(r, "rt::x87_"), label + ": no rt::x87_ helper");
+        remember(label, r.definition);
+    };
+    expect_cold_manual(0xF0, "x87 f2xm1 manual");
+    expect_cold_manual(0xF8, "x87 fprem manual");
+    expect_cold_manual(0xFD, "x87 fscale manual");
+    expect_cold_manual(0xE5, "x87 fxam manual");
+
     expect({0xDF, 0x00, 0xC3}, "x87 fild m16int",
-           "rt::x87_load_m16int(eax);");
+           "fp0 = static_cast<double>(static_cast<std::int16_t>("
+           "rt::rd16(eax)));");
     expect({0xDF, 0x28, 0xC3}, "x87 fild m64int",
-           "rt::x87_load_m64int(eax);");
-    expect({0xDB, 0x28, 0xC3}, "x87 fld m80",
-           "rt::x87_load_m80(eax);");
-    expect({0xDB, 0x38, 0xC3}, "x87 fstp m80",
-           "rt::x87_store_m80_pop(eax);");
-    expect({0xDF, 0x10, 0xC3}, "x87 fist m16int",
-           "rt::x87_store_m16int(eax);");
-    expect({0xDF, 0x18, 0xC3}, "x87 fistp m16int",
-           "rt::x87_store_m16int_pop(eax);");
+           "fp0 = static_cast<double>(static_cast<std::int64_t>(");
+    {
+        const EmitResult r = emit_bytes(bytes_of({0xDB, 0x28, 0xC3}),
+                                        frameless, abi);
+        check(has_spot_at(r, 0x00401000u, Reason::FpOrVector),
+              "x87 fld m80: unsupported width stays manual");
+        check(!has(r, "rt::x87_"), "x87 fld m80: no rt::x87_ helper");
+        remember("x87 fld m80 manual", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(with_fld1(1, {0xDB, 0x38, 0xC3}),
+                                        frameless, abi);
+        check(has_spot_at(r, 0x00401002u, Reason::FpOrVector),
+              "x87 fstp m80: unsupported width stays manual");
+        check(!has(r, "rt::x87_"), "x87 fstp m80: no rt::x87_ helper");
+        remember("x87 fstp m80 manual", r.definition);
+    }
 
-    // Non-pop stores and the integer store widths.
-    expect({0xD9, 0x10, 0xC3}, "x87 fst m32",
-           "rt::x87_store_m32(eax);");
-    expect({0xDD, 0x10, 0xC3}, "x87 fst m64",
-           "rt::x87_store_m64(eax);");
-    expect({0xDB, 0x10, 0xC3}, "x87 fist m32int",
-           "rt::x87_store_m32int(eax);");
-    expect({0xDB, 0x18, 0xC3}, "x87 fistp m32int",
-           "rt::x87_store_m32int_pop(eax);");
+    expect(with_fld1(1, {0xDF, 0x10, 0xC3}), "x87 fist m16int",
+           "rt::wr16(eax, static_cast<std::uint32_t>("
+           "static_cast<std::uint16_t>(static_cast<std::int16_t>(fp0))));");
+    expect(with_fld1(1, {0xDF, 0x18, 0xC3}), "x87 fistp m16int",
+           "static_cast<std::int16_t>(fp0)");
+    expect(with_fld1(1, {0xD9, 0x10, 0xC3}), "x87 fst m32",
+           "rt::wr32(eax, std::bit_cast<std::uint32_t>("
+           "static_cast<float>(fp0)));");
+    expect(with_fld1(1, {0xDD, 0x10, 0xC3}), "x87 fst m64",
+           "std::bit_cast<std::uint64_t>(fp0)");
+    expect(with_fld1(1, {0xDB, 0x10, 0xC3}), "x87 fist m32int",
+           "rt::wr32(eax, static_cast<std::uint32_t>("
+           "static_cast<std::int32_t>(fp0)));");
+    expect(with_fld1(1, {0xDB, 0x18, 0xC3}), "x87 fistp m32int",
+           "static_cast<std::int32_t>(fp0)");
 
-    // Arithmetic memory forms, including integer arithmetic and the reversed
-    // operand order (fsubr/fdivr/fisubr/fidivr must not alias fsub/fdiv).
-    expect({0xD8, 0x00, 0xC3}, "x87 fadd m32",
-           "rt::x87_add_m32(eax);");
-    expect({0xDC, 0x00, 0xC3}, "x87 fadd m64",
-           "rt::x87_add_m64(eax);");
-    expect({0xD8, 0x20, 0xC3}, "x87 fsub m32",
-           "rt::x87_subtract_m32(eax);");
-    expect({0xD8, 0x28, 0xC3}, "x87 fsubr m32",
-           "rt::x87_subtract_reversed_m32(eax);");
-    expect({0xD8, 0x30, 0xC3}, "x87 fdiv m32",
-           "rt::x87_divide_m32(eax);");
-    expect({0xD8, 0x38, 0xC3}, "x87 fdivr m32",
-           "rt::x87_divide_reversed_m32(eax);");
-    expect({0xD8, 0xE9, 0xC3}, "x87 fsubr st,st(1)",
-           "rt::x87_subtract_reversed_st(0x00000000u, "
-           "0x00000001u);");
-    expect({0xD8, 0xF9, 0xC3}, "x87 fdivr st,st(1)",
-           "rt::x87_divide_reversed_st(0x00000000u, "
-           "0x00000001u);");
-    expect({0xDA, 0x00, 0xC3}, "x87 fiadd m32int",
-           "rt::x87_add_int_m32int(eax);");
-    expect({0xDA, 0x20, 0xC3}, "x87 fisub m32int",
-           "rt::x87_subtract_int_m32int(eax);");
-    expect({0xDA, 0x28, 0xC3}, "x87 fisubr m32int",
-           "rt::x87_subtract_reversed_int_m32int(eax);");
-    expect({0xDA, 0x30, 0xC3}, "x87 fidiv m32int",
-           "rt::x87_divide_int_m32int(eax);");
-    expect({0xDA, 0x38, 0xC3}, "x87 fidivr m32int",
-           "rt::x87_divide_reversed_int_m32int(eax);");
+    expect(with_fld1(1, {0xD8, 0x00, 0xC3}), "x87 fadd m32",
+           "fp0 = (fp0 + static_cast<double>(std::bit_cast<float>("
+           "rt::rd32(eax))));");
+    expect(with_fld1(1, {0xDC, 0x00, 0xC3}), "x87 fadd m64",
+           "fp0 = (fp0 + std::bit_cast<double>(");
+    expect(with_fld1(1, {0xD8, 0x20, 0xC3}), "x87 fsub m32",
+           "fp0 = (fp0 - static_cast<double>(std::bit_cast<float>("
+           "rt::rd32(eax))));");
+    expect(with_fld1(1, {0xD8, 0x28, 0xC3}), "x87 fsubr m32",
+           "fp0 = (static_cast<double>(std::bit_cast<float>("
+           "rt::rd32(eax))) - fp0);");
+    expect(with_fld1(1, {0xD8, 0x30, 0xC3}), "x87 fdiv m32",
+           "fp0 = (fp0 / static_cast<double>(std::bit_cast<float>("
+           "rt::rd32(eax))));");
+    expect(with_fld1(1, {0xD8, 0x38, 0xC3}), "x87 fdivr m32",
+           "fp0 = (static_cast<double>(std::bit_cast<float>("
+           "rt::rd32(eax))) / fp0);");
+    expect(with_fld1(2, {0xD8, 0xE9, 0xC3}), "x87 fsubr st,st(1)",
+           "fp1 = (fp0 - fp1);");
+    expect(with_fld1(2, {0xD8, 0xF9, 0xC3}), "x87 fdivr st,st(1)",
+           "fp1 = (fp0 / fp1);");
+    expect(with_fld1(1, {0xDA, 0x00, 0xC3}), "x87 fiadd m32int",
+           "fp0 = (fp0 + static_cast<double>(static_cast<std::int32_t>("
+           "rt::rd32(eax))));");
+    expect(with_fld1(1, {0xDA, 0x20, 0xC3}), "x87 fisub m32int",
+           "fp0 = (fp0 - static_cast<double>(static_cast<std::int32_t>("
+           "rt::rd32(eax))));");
+    expect(with_fld1(1, {0xDA, 0x28, 0xC3}), "x87 fisubr m32int",
+           "fp0 = (static_cast<double>(static_cast<std::int32_t>("
+           "rt::rd32(eax))) - fp0);");
+    expect(with_fld1(1, {0xDA, 0x30, 0xC3}), "x87 fidiv m32int",
+           "fp0 = (fp0 / static_cast<double>(static_cast<std::int32_t>("
+           "rt::rd32(eax))));");
+    expect(with_fld1(1, {0xDA, 0x38, 0xC3}), "x87 fidivr m32int",
+           "fp0 = (static_cast<double>(static_cast<std::int32_t>("
+           "rt::rd32(eax))) / fp0);");
 
     // Stack arguments are C++ parameters: value bits, never an address.
     const BodyAbiFacts std_facts = make_facts(BodyFrameKind::StandardEbp);
@@ -2453,35 +2516,44 @@ void guard_x87_helpers() {
         const EmitResult r = emit_stack(body, a);
         require_no_manual(r, label);
         check(has(r, shape), label + " shape", shape.c_str());
+        check(!has(r, "rt::x87_"), label + ": no rt::x87_ helper");
         remember(label, r.definition);
         return r;
     };
     {
         const EmitResult r = expect_stack(
-            {0xDD, 0x45, 0x08}, stack64, "x87 stack64 fld m64",
-            "rt::x87_load_m64_bits(arg0);");
+            with_fld1(0, {0xDD, 0x45, 0x08}), stack64,
+            "x87 stack64 fld m64",
+            "fp0 = std::bit_cast<double>(static_cast<std::uint64_t>("
+            "arg0));");
         check(r.definition.find("rt::rd") == std::string::npos,
               "x87 stack64 fld m64: no guest memory read");
     }
-    expect_stack({0xDD, 0x5D, 0x08}, stack64, "x87 stack64 fstp m64",
-                 "arg0 = rt::x87_store_m64_pop_bits();");
+    expect_stack(with_fld1(1, {0xDD, 0x5D, 0x08}), stack64,
+                 "x87 stack64 fstp m64",
+                 "arg0 = std::bit_cast<std::uint64_t>(fp0);");
     expect_stack(
-        {0xDB, 0x45, 0x0C}, stack64, "x87 stack64 fild m32int",
-        "rt::x87_load_m32int_bits(static_cast<std::uint32_t>(((arg0 >> "
-        "0x00000020u) & 0xffffffffu)));");
+        with_fld1(0, {0xDB, 0x45, 0x0C}), stack64,
+        "x87 stack64 fild m32int",
+        "fp0 = static_cast<double>(static_cast<std::int32_t>("
+        "static_cast<std::uint32_t>(((arg0 >> 0x00000020u) & "
+        "0xffffffffu))));");
+    {
+        const EmitResult r = expect_stack(with_fld1(0, {0xD9, 0x6D, 0x0E}),
+                                          stack64, "x87 stack64 fldcw", "");
+        check(!has(r, "rt::x87_"), "x87 stack64 fldcw: no helper");
+    }
     expect_stack(
-        {0xD9, 0x6D, 0x0E}, stack64, "x87 stack64 fldcw",
-        "rt::x87_load_control_bits(static_cast<std::uint32_t>(((arg0 >> "
-        "0x00000030u) & 0x0000ffffu)));");
-    expect_stack(
-        {0xD9, 0x7D, 0x0E}, stack64, "x87 stack64 fnstcw",
+        with_fld1(0, {0xD9, 0x7D, 0x0E}), stack64,
+        "x87 stack64 fnstcw",
         "arg0 = (arg0 & 0x0000ffffffffffffull) | "
-        "(static_cast<std::uint64_t>(rt::x87_store_control_bits() & "
-        "0x0000ffffu) << 0x00000030u);");
+        "(static_cast<std::uint64_t>(0x0000027fu & 0x0000ffffu) << "
+        "0x00000030u);");
     expect_stack(
-        {0xD9, 0x5D, 0x08}, stack64, "x87 stack64 fstp m32",
+        with_fld1(1, {0xD9, 0x5D, 0x08}), stack64, "x87 stack64 fstp m32",
         "arg0 = (arg0 & 0xffffffff00000000ull) | "
-        "(rt::x87_store_m32_pop_bits() & 0xffffffffu);");
+        "(std::bit_cast<std::uint32_t>(static_cast<float>(fp0)) & "
+        "0xffffffffu);");
 
     BodyStackArg arg32;
     arg32.stack_off = 0;
@@ -2490,17 +2562,20 @@ void guard_x87_helpers() {
     BodyAbiResolution stack32 = make_abi();
     stack32.ecx = true;
     stack32.stack_params = {arg32};
+    {
+        const EmitResult r = expect_stack(with_fld1(0, {0xD9, 0x6D, 0x0A}),
+                                          stack32, "x87 stack32 fldcw", "");
+        check(!has(r, "rt::x87_"), "x87 stack32 fldcw: no helper");
+    }
     expect_stack(
-        {0xD9, 0x6D, 0x0A}, stack32, "x87 stack32 fldcw",
-        "rt::x87_load_control_bits(((arg0 >> 0x00000010u) & "
-        "0x0000ffffu));");
-    expect_stack(
-        {0xD9, 0x7D, 0x0A}, stack32, "x87 stack32 fnstcw",
+        with_fld1(0, {0xD9, 0x7D, 0x0A}), stack32,
+        "x87 stack32 fnstcw",
         "arg0 = (arg0 & 0x0000ffffu) | "
-        "((rt::x87_store_control_bits() & 0x0000ffffu) << "
-        "0x00000010u);");
-    expect_stack({0xD9, 0x5D, 0x08}, stack32, "x87 stack32 fstp m32",
-                 "arg0 = rt::x87_store_m32_pop_bits();");
+        "((0x0000027fu & 0x0000ffffu) << 0x00000010u);");
+    expect_stack(with_fld1(1, {0xD9, 0x5D, 0x08}), stack32,
+                 "x87 stack32 fstp m32",
+                 "arg0 = std::bit_cast<std::uint32_t>("
+                 "static_cast<float>(fp0));");
 
     // Existing manual categories stay manual.
     const EmitResult esp =
@@ -2525,16 +2600,18 @@ void guard_x87_helpers() {
     remember("x87 fldenv manual", fldenv.definition);
 
     // A lowered x87 compare does not write EFLAGS and is skipped by the flag
-    // scan: cmp; fcom st(1); jz -> jz uses the cmp.
+    // scan: cmp; fld1; fld1; fcom st(1); jz -> jz uses the cmp.
     const EmitResult flag = emit_bytes(
-        bytes_of({0x83, 0xF8, 0x01, 0xD8, 0xD1, 0x74, 0x00, 0xC3}),
+        bytes_of({0x83, 0xF8, 0x01, 0xD9, 0xE8, 0xD9, 0xE8, 0xD8, 0xD1,
+                  0x74, 0x00, 0xC3}),
         frameless, abi);
     require_no_manual(flag, "x87 compare is flag-pure");
-    check(has(flag, "rt::x87_compare_st(0x00000001u);"),
-          "x87 compare is flag-pure: helper preserved");
+    check(has(flag, sw_assign) && has(flag, nan_a),
+          "x87 compare is flag-pure: native fp_sw compare preserved");
+    check(!has(flag, "rt::x87_"),
+          "x87 compare is flag-pure: no runtime helper");
     remember("x87 compare flag pure", flag.definition);
 }
-
 // 32c) S2c-FS: FS/GS segment memory lowers to fs_/gs_ read/write helper calls;
 // LEA ignores the segment prefix; stack-base segment memory and segment
 // register moves stay manual.
@@ -6308,11 +6385,22 @@ void guard_return_kind_emission() {
         require_no_manual(result, "return kind double ret");
         check(has(result, "double guest_fn_00401000()"),
               "return kind double: definition signature");
-        check(has(result,
-                  "return std::bit_cast<double>("
-                  "rt::x87_store_m64_pop_bits());"),
-              "return kind double: ret returns the popped x87 bits");
+        check(has(result, "return 0.0;"),
+              "return kind double: empty stack returns 0.0");
+        check(!has(result, "rt::x87_"),
+              "return kind double: no x87 runtime helper");
         remember("return kind double ret", result.definition);
+
+        const EmitResult pushed = emit_bytes(
+            bytes_of({0xD9, 0xE8, 0xC3}), frameless, abi);
+        require_no_manual(pushed, "return kind double fld1 ret");
+        check(has(pushed, "double fp0 = 0.0;"),
+              "return kind double fld1: fp0 declared");
+        check(has(pushed, "return fp0;"),
+              "return kind double fld1: ret returns the native top slot");
+        check(!has(pushed, "rt::x87_"),
+              "return kind double fld1: no x87 runtime helper");
+        remember("return kind double fld1 ret", pushed.definition);
     }
 
     const BodyAbiResolution caller_unknown = make_abi();
@@ -6724,6 +6812,49 @@ void guard_direct_winapi_shim_emission() {
     }
 }
 
+// 49) Static x87 height analysis is fail-closed: a branch merge with
+// conflicting stack heights (or a negative depth) turns the affected x87
+// instructions into manual spots; no software x87 stack is emitted.
+void guard_x87_height_fail_closed() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+    {
+        // test eax,eax; jz +2; fld1; fld1; ret
+        // Fallthrough path reaches the join at depth 1; the taken path reaches
+        // it at depth 0 -> conflicting merge height.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x74, 0x02, 0xD9, 0xE8, 0xD9, 0xE8, 0xC3}),
+            facts, abi);
+        check(r.status != EmitStatus::EmittedAuto,
+              "x87 height conflict: function is not emitted auto");
+        check(has_spot_at(r, 0x00401004u, Reason::FpOrVector),
+              "x87 height conflict: first fld1 is manual");
+        check(has_spot_at(r, 0x00401006u, Reason::FpOrVector),
+              "x87 height conflict: join fld1 is manual");
+        check(r.definition.find("rt::x87_") == std::string::npos,
+              "x87 height conflict: no rt::x87_ helper");
+        check(r.definition.find("double fp0") == std::string::npos,
+              "x87 height conflict: no x87 locals declared");
+        check(r.definition.find("// MANUAL @0x00401006") != std::string::npos,
+              "x87 height conflict: manual marker at the join");
+        remember("x87 height conflict manual", r.definition);
+    }
+    {
+        // fstp m32 at entry depth 0 -> negative stack depth.
+        const EmitResult r =
+            emit_bytes(bytes_of({0xD9, 0x18, 0xC3}), facts, abi);
+        check(r.status != EmitStatus::EmittedAuto,
+              "x87 negative depth: function is not emitted auto");
+        check(has_spot_at(r, 0x00401000u, Reason::FpOrVector),
+              "x87 negative depth: fstp is manual");
+        check(r.definition.find("rt::x87_") == std::string::npos,
+              "x87 negative depth: no rt::x87_ helper");
+        check(r.definition.find("double fp") == std::string::npos,
+              "x87 negative depth: no x87 locals declared");
+        remember("x87 negative depth manual", r.definition);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -6775,6 +6906,7 @@ int main() {
     guard_eh_epilogue_pop_ecx();
     guard_determinism();
     guard_return_kind_emission();
+    guard_x87_height_fail_closed();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);
