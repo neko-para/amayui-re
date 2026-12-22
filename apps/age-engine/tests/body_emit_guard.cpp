@@ -852,20 +852,149 @@ void guard_manual_call_pending() {
     remember("manual call pending", result.definition);
 }
 
-// 11) `push ecx` is an ordinary push (no dummy special case).
+// 11) A non-prologue `push ecx` is an ordinary push (no dummy special case).
 void guard_push_ecx_not_dummy() {
     BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
     BodyAbiResolution abi = make_abi();
+    // The push sits after a body instruction, so it is not the StandardEbp
+    // prologue slot run and keeps its pending value even though the function
+    // ends with `leave`.
     const EmitResult result = emit_bytes(
-        bytes_of({0x55, 0x89, 0xE5, 0x51, 0xC9, 0xC3}), facts, abi);
-    check(has_spot_at(result, 0x00401003u, Reason::PushCrossBlock),
+        bytes_of({0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x51, 0xC9,
+                  0xC3}),
+        facts, abi);
+    check(has_spot_at(result, 0x00401008u, Reason::PushCrossBlock),
           "push ecx: left pending then cleared -> explicit manual spot");
     check(result.definition.find("std::uint32_t p0") == std::string::npos,
           "push ecx: an unused pending push is not materialized");
-    check(result.definition.find("// MANUAL @0x00401003") !=
+    check(result.definition.find("// MANUAL @0x00401008") !=
               std::string::npos,
           "push ecx: pending clear names the push EA");
     remember("push ecx", result.definition);
+}
+
+// 11b) StandardEbp leading `push ecx` run = local stack slot allocation, but
+// only with fail-closed evidence: an EBP-relative access overlapping
+// [ebp - 4*k, ebp), a following callee-saved prologue push, or leave /
+// mov esp,ebp. Non-prologue `push ecx` stays an ordinary argument push.
+void guard_prologue_push_ecx_slots() {
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+
+    // Positive 1: leading `push ecx` + `[ebp-4]` access; the following call
+    // takes zero stack args, so the push must clear pending instead of being
+    // consumed as a mismatched argument.
+    {
+        BodyAbiResolution caller = make_abi();
+        BodyAbiResolution callee = make_abi();
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{0x00401100u, &callee, false},
+        };
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x51, 0x89, 0x45, 0xFC, 0x8B, 0x45,
+                      0xFC, 0xE8, 0xF1, 0x00, 0x00, 0x00, 0x5D, 0xC3}),
+            standard, caller, &index);
+        require_no_manual(r, "leading push ecx slot");
+        check(r.definition.find("guest_fn_00401100()") != std::string::npos,
+              "leading push ecx slot: call keeps its zero-slot signature");
+        check(r.definition.find("std::uint32_t p0") == std::string::npos,
+              "leading push ecx slot: push ecx is not a pending argument");
+        remember("leading push ecx slot", r.definition);
+    }
+
+    // Positive 2: two leading `push ecx` reserve [ebp-8, ebp) via the
+    // `[ebp-8]` access, and the scan continues to collect `push ebx` so the
+    // matching `pop ebx` is structural too.
+    {
+        const BodyAbiResolution abi = make_abi();
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x51, 0x51, 0x53, 0x89, 0x45, 0xF8,
+                      0x89, 0xC3, 0x8B, 0x45, 0xF8, 0x5B, 0x5D, 0xC3}),
+            standard, abi);
+        require_no_manual(r, "leading push ecx slots double");
+        check(r.definition.find("std::uint32_t p0") == std::string::npos,
+              "leading push ecx slots double: pushes are not pending");
+        remember("leading push ecx slots double", r.definition);
+    }
+
+    // Negative 1: a non-leading `push ecx` in the body is a real argument even
+    // though the function has a StandardEbp frame (0x40E710 shape).
+    {
+        BodyAbiResolution caller = make_abi();
+        BodyAbiResolution callee = make_abi();
+        callee.stack_offsets = {0};
+        BodyStackArg arg0;
+        arg0.stack_off = 0;
+        arg0.width_bits = 32;
+        callee.stack_params = {arg0};
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{0x00401100u, &callee, false},
+        };
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00, 0x51,
+                      0xE8, 0xF2, 0x00, 0x00, 0x00, 0x5D, 0xC3}),
+            standard, caller, &index);
+        require_no_manual(r, "mid-body push ecx argument");
+        check(r.definition.find("std::uint32_t p0 = ecx;") !=
+                  std::string::npos,
+              "mid-body push ecx argument: push ecx snapshots p0");
+        check(r.definition.find("guest_fn_00401100(p0)") != std::string::npos,
+              "mid-body push ecx argument: call receives the pushed ecx");
+        remember("mid-body push ecx argument", r.definition);
+    }
+
+    // Positive 3: leading `push ecx` with only the `leave` epilogue as
+    // evidence (0x478730 / 0x478760 shape).
+    {
+        const BodyAbiResolution abi = make_abi();
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x51, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                      0xC9, 0xC3}),
+            standard, abi);
+        require_no_manual(r, "leading push ecx leave evidence");
+        remember("leading push ecx leave evidence", r.definition);
+    }
+
+    // Negative 2: a leading `push ecx` with no evidence (no [ebp-4] access, no
+    // following saved push, no leave / mov esp,ebp) fails closed and stays an
+    // ordinary argument push.
+    {
+        BodyAbiResolution caller = make_abi();
+        BodyAbiResolution callee = make_abi();
+        callee.stack_offsets = {0};
+        BodyStackArg arg0;
+        arg0.stack_off = 0;
+        arg0.width_bits = 32;
+        callee.stack_params = {arg0};
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{0x00401100u, &callee, false},
+        };
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x51, 0xE8, 0xF7, 0x00, 0x00, 0x00,
+                      0x5D, 0xC3}),
+            standard, caller, &index);
+        require_no_manual(r, "leading push ecx no evidence");
+        check(r.definition.find("std::uint32_t p0 = ecx;") !=
+                  std::string::npos,
+              "leading push ecx no evidence: stays a pending argument");
+        check(r.definition.find("guest_fn_00401100(p0)") != std::string::npos,
+              "leading push ecx no evidence: call receives the pushed ecx");
+        remember("leading push ecx no evidence", r.definition);
+    }
 }
 
 // 12) Stack-style save pairing: stack order is respected.
@@ -7805,6 +7934,7 @@ int main() {
     guard_import_shim();
     guard_manual_call_pending();
     guard_push_ecx_not_dummy();
+    guard_prologue_push_ecx_slots();
     guard_save_pairs();
     guard_new_ops();
     guard_movsx_class();

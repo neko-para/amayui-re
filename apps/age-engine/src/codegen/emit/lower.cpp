@@ -423,6 +423,29 @@ bool operand_overlaps_eh_saved_esp_slot(const Operand& operand) {
            mem.disp + width_bytes > kEhSavedEspSlotDisp;
 }
 
+// PR (prologue push ecx): a leading StandardEbp `push ecx` run of `slots`
+// instructions reserves the local byte range [ebp - 4*slots, ebp). An EBP
+// relative memory operand is fail-closed evidence for that allocation only
+// when its statically known byte interval (operand width) overlaps the range.
+// Indexed EBP accesses are attributed to their base displacement; a width-less
+// operand (LEA address materialization) is counted at its displacement byte.
+bool operand_overlaps_leading_ecx_slots(const Operand& operand,
+                                        std::size_t slots) {
+    if (operand.kind != OperandKind::Mem) return false;
+    const MemOperand& mem = operand.mem;
+    if (!mem.has_base || mem.base.cls != RegClass::Gpr32 ||
+        mem.base.index != 5) {
+        return false;
+    }
+    if (mem.address_width_bits != 32) return false;
+    const std::int64_t low = -4 * static_cast<std::int64_t>(slots);
+    const std::int64_t width_bytes =
+        operand.width_bits == 0
+            ? 1
+            : (static_cast<std::int64_t>(operand.width_bits) + 7) / 8;
+    return mem.disp < 0 && mem.disp + width_bytes > low;
+}
+
 bool is_push_imm(const DecodedInsn& insn, u64* value) {
     if (insn.op != Op::Push || insn.operand_count != 1 ||
         insn.operands[0].kind != OperandKind::Imm) {
@@ -2162,6 +2185,7 @@ void Lowerer::structural_analysis() {
         const abi::BodyFrameKind frame = in_.facts->frame;
         std::vector<std::size_t> candidate;
         std::set<u8> saved_regs;
+        std::set<std::size_t> prologue_ecx;
         std::size_t i = entry_index_;
         bool ok = true;
         // EhEbp only: the recognized prologue candidate owns an SEH or GS
@@ -2201,7 +2225,68 @@ void Lowerer::structural_analysis() {
                     ok = false;
                 }
             }
+            // PR (prologue push ecx): only the run immediately following
+            // `mov ebp, esp` may be the StandardEbp local-slot allocation.
+            // It is structural only with fail-closed evidence: (a) an
+            // EBP-relative access overlapping [ebp - 4*k, ebp), (b) a
+            // following callee-saved prologue push, or (c) leave / mov
+            // esp,ebp in the function. Without evidence the push stays an
+            // ordinary pending push. Once accepted, the loop continues so
+            // the following push ebx/esi/edi enter prologue_saved.
+            bool at_prologue_head = true;
             while (ok && i != kNpos && i < insns_.size()) {
+                if (at_prologue_head) {
+                    u8 ecx_reg = 0;
+                    if (is_push_reg(insns_[i], &ecx_reg) && ecx_reg == 1) {
+                        std::vector<std::size_t> run;
+                        std::size_t j = i;
+                        while (j != kNpos && j < insns_.size() &&
+                               is_push_reg(insns_[j], &ecx_reg) &&
+                               ecx_reg == 1) {
+                            run.push_back(j);
+                            j = next_contiguous(j);
+                        }
+                        bool evidenced = false;
+                        for (std::size_t r = 0;
+                             r < insns_.size() && !evidenced; ++r) {
+                            const DecodedInsn& insn = insns_[r];
+                            for (u8 oi = 0; oi < insn.operand_count; ++oi) {
+                                if (operand_overlaps_leading_ecx_slots(
+                                        insn.operands[oi], run.size())) {
+                                    evidenced = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (!evidenced && j < insns_.size()) {
+                            u8 next_reg = 0;
+                            if (is_push_reg(insns_[j], &next_reg) &&
+                                (next_reg == 3 || next_reg == 6 ||
+                                 next_reg == 7)) {
+                                evidenced = true;
+                            }
+                        }
+                        if (!evidenced) {
+                            for (const DecodedInsn& insn : insns_) {
+                                if (insn.op == Op::Leave ||
+                                    is_mov_esp_ebp(insn)) {
+                                    evidenced = true;
+                                    break;
+                                }
+                            }
+                        }
+                        if (evidenced) {
+                            for (const std::size_t index : run) {
+                                candidate.push_back(index);
+                                prologue_ecx.insert(index);
+                            }
+                            i = j;
+                            at_prologue_head = false;
+                            continue;
+                        }
+                    }
+                }
+                at_prologue_head = false;
                 if (is_sub_add_esp_imm(insns_[i])) {
                     candidate.push_back(i);
                     i = next_contiguous(i);
@@ -2345,7 +2430,8 @@ void Lowerer::structural_analysis() {
         }
         if (ok) {
             for (const std::size_t index : candidate) {
-                mark(index, is_sub_add_esp_imm(insns_[index]));
+                mark(index, is_sub_add_esp_imm(insns_[index]) ||
+                               prologue_ecx.count(index) != 0);
             }
         }
         if (!ok) saved_regs.clear();
