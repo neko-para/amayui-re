@@ -74,36 +74,6 @@ std::uint32_t D3DXCreateTextureFromFileInMemory(ThreadCtx& thread, std::uint32_t
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D49Cu, "d3dx9_43.dll", "D3DXCreateTextureFromFileInMemory", "D3DXCreateTextureFromFileInMemory");
 }
 
-// slot=0x0051D4A0 import=D3DXMatrixTranslation
-std::uint32_t D3DXMatrixTranslation(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t x, std::uint32_t y, std::uint32_t z) {
-    (void)thread;
-    (void)pOut;
-    (void)x;
-    (void)y;
-    (void)z;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4A0u, "d3dx9_43.dll", "D3DXMatrixTranslation", "D3DXMatrixTranslation");
-}
-
-// slot=0x0051D4A4 import=D3DXMatrixRotationYawPitchRoll
-std::uint32_t D3DXMatrixRotationYawPitchRoll(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t fYaw, std::uint32_t fPitch, std::uint32_t fRoll) {
-    (void)thread;
-    (void)pOut;
-    (void)fYaw;
-    (void)fPitch;
-    (void)fRoll;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4A4u, "d3dx9_43.dll", "D3DXMatrixRotationYawPitchRoll", "D3DXMatrixRotationYawPitchRoll");
-}
-
-// slot=0x0051D4A8 import=D3DXMatrixScaling
-std::uint32_t D3DXMatrixScaling(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t sx, std::uint32_t sy, std::uint32_t sz) {
-    (void)thread;
-    (void)pOut;
-    (void)sx;
-    (void)sy;
-    (void)sz;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4A8u, "d3dx9_43.dll", "D3DXMatrixScaling", "D3DXMatrixScaling");
-}
-
 // slot=0x0051D4AC import=D3DXFrameFind
 std::uint32_t D3DXFrameFind(ThreadCtx& thread, std::uint32_t pFrameRoot, std::uint32_t pName) {
     (void)thread;
@@ -162,89 +132,12 @@ std::uint32_t D3DXCreateTexture(ThreadCtx& thread, std::uint32_t pDevice, std::u
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4BCu, "d3dx9_43.dll", "D3DXCreateTexture", "D3DXCreateTexture");
 }
 
-// slot=0x0051D4C0 import=D3DXMatrixLookAtLH
-std::uint32_t D3DXMatrixLookAtLH(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t pEye, std::uint32_t pAt, std::uint32_t pUp) {
-    (void)thread;
-    (void)pOut;
-    (void)pEye;
-    (void)pAt;
-    (void)pUp;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4C0u, "d3dx9_43.dll", "D3DXMatrixLookAtLH", "D3DXMatrixLookAtLH");
-}
-
-// slot=0x0051D4C4 import=D3DXVec3Normalize
-std::uint32_t D3DXVec3Normalize(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t pV) {
-    (void)thread;
-    (void)pOut;
-    (void)pV;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4C4u, "d3dx9_43.dll", "D3DXVec3Normalize", "D3DXVec3Normalize");
-}
-
-// slot=0x0051D4C8 import=D3DXMatrixPerspectiveFovLH
-std::uint32_t D3DXMatrixPerspectiveFovLH(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t fovY, std::uint32_t Aspect, std::uint32_t zn, std::uint32_t zf) {
-    (void)thread;
-    (void)pOut;
-    (void)fovY;
-    (void)Aspect;
-    (void)zn;
-    (void)zf;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4C8u, "d3dx9_43.dll", "D3DXMatrixPerspectiveFovLH", "D3DXMatrixPerspectiveFovLH");
-}
-
-// slot=0x0051D4CC import=D3DXMatrixRotationAxis
-std::uint32_t D3DXMatrixRotationAxis(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t pV, std::uint32_t Angle) {
-    (void)thread;
-    (void)pOut;
-    (void)pV;
-    (void)Angle;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4CCu, "d3dx9_43.dll", "D3DXMatrixRotationAxis", "D3DXMatrixRotationAxis");
-}
-
-// slot=0x0051D4D0 import=D3DXMatrixDecompose
-std::uint32_t D3DXMatrixDecompose(ThreadCtx& thread, std::uint32_t pOutScale, std::uint32_t pOutRotation, std::uint32_t pOutTranslation, std::uint32_t pM) {
-    (void)thread;
-    (void)pOutScale;
-    (void)pOutRotation;
-    (void)pOutTranslation;
-    (void)pM;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4D0u, "d3dx9_43.dll", "D3DXMatrixDecompose", "D3DXMatrixDecompose");
-}
-
 // slot=0x0051D4D4 import=D3DXCreateSprite
 std::uint32_t D3DXCreateSprite(ThreadCtx& thread, std::uint32_t pDevice, std::uint32_t ppSprite) {
     (void)thread;
     (void)pDevice;
     (void)ppSprite;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4D4u, "d3dx9_43.dll", "D3DXCreateSprite", "D3DXCreateSprite");
-}
-
-// slot=0x0051D4D8 import=D3DXMatrixOrthoLH
-std::uint32_t D3DXMatrixOrthoLH(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t w, std::uint32_t h, std::uint32_t zn, std::uint32_t zf) {
-    (void)thread;
-    (void)pOut;
-    (void)w;
-    (void)h;
-    (void)zn;
-    (void)zf;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4D8u, "d3dx9_43.dll", "D3DXMatrixOrthoLH", "D3DXMatrixOrthoLH");
-}
-
-// slot=0x0051D4DC import=D3DXVec4Transform
-std::uint32_t D3DXVec4Transform(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t pV, std::uint32_t pM) {
-    (void)thread;
-    (void)pOut;
-    (void)pV;
-    (void)pM;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4DCu, "d3dx9_43.dll", "D3DXVec4Transform", "D3DXVec4Transform");
-}
-
-// slot=0x0051D4E0 import=D3DXMatrixMultiply
-std::uint32_t D3DXMatrixMultiply(ThreadCtx& thread, std::uint32_t pOut, std::uint32_t pM1, std::uint32_t pM2) {
-    (void)thread;
-    (void)pOut;
-    (void)pM1;
-    (void)pM2;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4E0u, "d3dx9_43.dll", "D3DXMatrixMultiply", "D3DXMatrixMultiply");
 }
 
 }  // namespace age::runtime::win32::d3dx9_43
