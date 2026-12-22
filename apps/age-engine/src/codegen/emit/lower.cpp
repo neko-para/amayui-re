@@ -3920,7 +3920,11 @@ void Lowerer::recover_save_pairs_by_token() {
     };
     std::vector<Candidate> candidates;
     for (std::size_t p = 0; p < insns_.size(); ++p) {
-        if (states_[p].structural) continue;
+        // A callee-saved save push may feed more than one epilogue pop (one
+        // per exit path). mark_save_pairs() marks the push and the first pop
+        // it proves, so re-validate an already-structural save push here to
+        // recover the remaining exits with the same forward token proof.
+        if (states_[p].structural && !states_[p].save_push) continue;
         u8 reg = 0;
         if (!is_recoverable_save_push(insns_[p], &reg)) continue;
         if ((entry_before[p] & gpr_bit(reg)) == 0) continue;

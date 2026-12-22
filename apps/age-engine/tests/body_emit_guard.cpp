@@ -1451,6 +1451,87 @@ void guard_save_push_recovery() {
         remember("save recovery frameless", r.definition);
     }
 
+    // Positive 3b: one callee-saved save push feeding two exit pops (the
+    // __mtinit shape). The legacy backward scan pairs the early-exit pop and
+    // marks the push structural, but its approximate argument accounting
+    // double-counts the caller-cleanup args (call slots plus the following
+    // `pop ecx` cleanup) and cannot find the same push for the main-exit pop.
+    // The token pass must re-validate the already-structural save push so the
+    // remaining epilogue pop is recovered instead of staying a manual
+    // pop_without_push spot.
+    {
+        BodyAbiResolution callee = make_callee(2, false);
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{callee_ea, &callee, false},
+        };
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        GuardTargets t;
+        t.imports.push_back(make_contract(
+            0x0051d228u, "KERNEL32.dll", "GetModuleHandleW",
+            ImportContractState::Usable, 1));
+        t.imports.push_back(make_contract(
+            0x0051d260u, "KERNEL32.dll", "DecodePointer",
+            ImportContractState::Usable, 1));
+        auto target = t.target();
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        std::vector<u8> code;
+        code.insert(code.end(), {0x8B, 0xFF,  // mov edi, edi
+                                 0x57,        // push edi (save)
+                                 0x68});      // push 0x005303b0 (arg)
+        append32(code, 0x005303b0u);
+        code.insert(code.end(), {0xFF, 0x15});  // call [slotA]
+        append32(code, 0x0051d228u);
+        code.insert(code.end(), {0x89, 0xC7,  // mov edi, eax (clobber)
+                                 0x85, 0xFF,  // test edi, edi
+                                 0x75, 0x00});  // jne main (patched)
+        const std::size_t branch_pos = code.size() - 1;
+        code.insert(code.end(), {0x5F, 0xC3});  // early: pop edi; ret
+        const guest_ea main_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        fix_jcc8(code, branch_pos, main_ea);
+        code.insert(code.end(), {0x56,        // push esi (save)
+                                 0x89, 0xCE,  // mov esi, ecx (clobber)
+                                 0x68});      // push 0x214
+        append32(code, 0x00000214u);
+        code.push_back(0x6A);  // push 1
+        code.push_back(0x01);
+        call_direct(code, callee_ea);  // call callee1 (2 args, caller cleanup)
+        code.insert(code.end(), {0x59, 0x59,  // pop ecx; pop ecx (cleanup)
+                                 0x68});      // push A (for call eax)
+        append32(code, 0x22222222u);
+        code.push_back(0x68);  // push B (for call [slotB])
+        append32(code, 0x11111111u);
+        code.insert(code.end(), {0xFF, 0x15});  // call [slotB] (1 arg)
+        append32(code, 0x0051d260u);
+        code.insert(code.end(), {0xFF, 0xD0,  // call eax (inferred 1 arg)
+                                 0x5E});      // pop esi
+        const guest_ea main_pop_edi_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        code.insert(code.end(), {0x5F, 0xC3});  // pop edi; ret
+        const EmitResult r = emit_bytes(code, frameless, abi, &index, false,
+                                        true, {}, {}, &target);
+        require_no_manual(r, "save recovery multi-exit epilogue");
+        check(!has_spot_at(r, main_pop_edi_ea, Reason::PopWithoutPush),
+              "save recovery multi-exit epilogue: main-exit pop paired");
+        std::size_t edi_restores = 0;
+        for (std::size_t pos = r.definition.find("\n    edi = 0;\n");
+             pos != std::string::npos;
+             pos = r.definition.find("\n    edi = 0;\n", pos + 1)) {
+            ++edi_restores;
+        }
+        check(edi_restores == 2,
+              "save recovery multi-exit epilogue: both exit pops restore");
+        check(r.definition.find("rt::resolve_fn<") != std::string::npos &&
+                  r.definition.find(">(eax)(") != std::string::npos,
+              "save recovery multi-exit epilogue: unknown call stays live");
+        remember("save recovery multi-exit epilogue", r.definition);
+    }
+
     // Positive 4: save + same-register argument (sub_4FA798 shape); the
     // caller-cleanup pop ecx is not a save pop.
     {
