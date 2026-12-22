@@ -52,6 +52,25 @@ struct ThreadCtx {
 
     // Host-assigned identity, for diagnostics only.
     std::uint32_t thread_id = 0;
+
+    // Guest frame stack (lazily allocated by ensure_frame_stack()): a private
+    // 32-bit guest region used only by generated FrameScope frames.  The
+    // cursor starts at base + size and grows toward lower addresses;
+    // frame_base is the EBP anchor of the currently active generated frame
+    // (zero when no FrameScope is active).
+    std::uint32_t frame_stack_base = 0;
+    std::uint32_t frame_stack_size = 0;
+    std::uint32_t frame_cursor = 0;
+    std::uint32_t frame_base = 0;
+
+    // Reserved guest segment bases (FS/GS).  Zero means "not configured";
+    // the generated runtime helpers fail loudly instead of using address 0.
+    std::uint32_t fs_base = 0;
+    std::uint32_t gs_base = 0;
+
+    // Allocates the per-thread guest frame stack on first use.  An allocation
+    // failure prints a diagnostic and aborts.
+    void ensure_frame_stack();
 };
 
 // Lookup pointer only: it never owns a ThreadCtx and is never a fallback for an

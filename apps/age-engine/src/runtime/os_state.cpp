@@ -16,6 +16,10 @@ ThreadCtx::~ThreadCtx() {
     if (g_active_thread == this) {
         std::abort();
     }
+    if (frame_stack_base != 0 && process != nullptr) {
+        process->memory().virtual_free(frame_stack_base, 0,
+                                       MemoryArena::FreeMode::Release);
+    }
 }
 
 std::uint32_t ProcessState::SlotTable::alloc() {

@@ -1,0 +1,403 @@
+// L0 runtime guard: executes three real emitted_auto leaf functions from the
+// generated partitions through the real age::runtime state (no mocks), plus
+// direct FrameScope nesting/readback/restore and udiv32/sdiv32 boundary checks.
+
+#include <cstdint>
+#include <cstdio>
+#include <vector>
+
+#include "functions.hpp"
+#include "runtime/age_engine_generated_runtime.hpp"
+#include "runtime/frame_scope.h"
+#include "runtime/memory_arena.h"
+#include "runtime/os_state.h"
+
+namespace {
+
+using age::runtime::FrameScope;
+using age::runtime::MemoryProtection;
+using age::runtime::ProcessState;
+using age::runtime::ThreadActivation;
+
+int g_failures = 0;
+
+void check(bool condition, const char* label) {
+    if (condition) return;
+    ++g_failures;
+    std::printf("FAIL %s\n", label);
+}
+
+std::uint32_t map_zero_page(ProcessState& process, std::uint32_t base) {
+    std::vector<std::uint8_t> zeros(4096, 0);
+    return process.memory().map_image_section(
+        base, zeros.data(), zeros.size(), MemoryProtection::ReadWrite);
+}
+
+void put32(ProcessState& process, std::uint32_t address, std::uint32_t value) {
+    check(process.memory().wr32(address, value), "put32 write");
+}
+
+bool read32_is(ProcessState& process, std::uint32_t address,
+               std::uint32_t expected) {
+    const auto value = process.memory().rd32(address);
+    return value.has_value() && *value == expected;
+}
+
+void write_text(ProcessState& process, std::uint32_t base, const char* text) {
+    for (std::size_t i = 0; text[i] != '\0'; ++i) {
+        check(process.memory().wr8(
+                  static_cast<std::uint32_t>(base + i),
+                  static_cast<std::uint8_t>(text[i])),
+              "write_text byte");
+    }
+}
+
+bool text_is(ProcessState& process, std::uint32_t base, const char* text) {
+    for (std::size_t i = 0; text[i] != '\0'; ++i) {
+        const auto value = process.memory().rd8(
+            static_cast<std::uint32_t>(base + i));
+        if (!value.has_value() ||
+            *value != static_cast<std::uint8_t>(text[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// 0x004015E0: writes a vftable pointer at ECX and zero at ECX+0x1C.
+void guard_leaf_4015e0() {
+    ProcessState process;
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+
+    const std::uint32_t page_a = 0x10000000u;
+    const std::uint32_t page_b = 0x10001000u;
+    check(map_zero_page(process, page_a) == page_a, "A: map page a");
+    check(map_zero_page(process, page_b) == page_b, "A: map page b");
+    check(thread->frame_stack_base == 0,
+          "A: no frame stack allocation without frame_base");
+
+    const std::uint32_t result_a =
+        age::generated::guest_fn_004015E0(page_a);
+    check(result_a == page_a, "A: returns ECX");
+    check(read32_is(process, page_a, 0x0051D6ECu),
+          "A: wrote vftable pointer");
+    check(read32_is(process, page_a + 0x1Cu, 0u),
+          "A: wrote zero at +0x1C");
+    for (const std::uint32_t offset :
+         {0x04u, 0x08u, 0x10u, 0x18u, 0x20u}) {
+        check(read32_is(process, page_a + offset, 0u),
+              "A: other bytes untouched");
+    }
+
+    const std::uint32_t result_b =
+        age::generated::guest_fn_004015E0(page_b);
+    check(result_b == page_b, "A: second call returns ECX");
+    check(read32_is(process, page_b, 0x0051D6ECu),
+          "A: second call wrote pointer to new page");
+    check(read32_is(process, page_b + 0x1Cu, 0u),
+          "A: second call wrote zero to new page");
+    check(read32_is(process, page_a, 0x0051D6ECu),
+          "A: second call left old page intact");
+    check(thread->frame_stack_base == 0,
+          "A: still no frame stack allocation");
+}
+
+// 0x00401000: memcmp-like leaf (rd32/rd8, 4-byte and byte loops).
+void guard_leaf_401000() {
+    ProcessState process;
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+
+    const std::uint32_t page_a = 0x10020000u;
+    const std::uint32_t page_b = 0x10021000u;
+    check(map_zero_page(process, page_a) == page_a, "B: map page a");
+    check(map_zero_page(process, page_b) == page_b, "B: map page b");
+
+    write_text(process, page_a, "hello world");
+    write_text(process, page_b, "hello world");
+    check(age::generated::guest_fn_00401000(page_a, page_b, 11u) == 0u,
+          "B: equal 11 bytes returns 0");
+    check(text_is(process, page_a, "hello world") &&
+              text_is(process, page_b, "hello world"),
+          "B: equal inputs unmodified");
+
+    write_text(process, page_a, "hello world");
+    write_text(process, page_b, "hello Xorld");
+    check(age::generated::guest_fn_00401000(page_a, page_b, 11u) == 1u,
+          "B: positive difference returns 1");
+    check(text_is(process, page_a, "hello world") &&
+              text_is(process, page_b, "hello Xorld"),
+          "B: positive diff inputs unmodified");
+
+    write_text(process, page_a, "hello world");
+    write_text(process, page_b, "hello zorld");
+    check(age::generated::guest_fn_00401000(page_a, page_b, 11u) ==
+              0xFFFFFFFFu,
+          "B: negative difference returns -1");
+    check(text_is(process, page_a, "hello world") &&
+              text_is(process, page_b, "hello zorld"),
+          "B: negative diff inputs unmodified");
+
+    // len == 0 must not touch either pointer: pass unmapped addresses.
+    check(age::generated::guest_fn_00401000(0xDEAD0000u, 0xDEAD1000u, 0u) ==
+              0u,
+          "B: len 0 returns 0 without reading memory");
+
+    write_text(process, page_a, "abcX");
+    write_text(process, page_b, "abdX");
+    check(age::generated::guest_fn_00401000(page_a, page_b, 3u) ==
+              0xFFFFFFFFu,
+          "B: len 3 byte loop negative difference");
+    check(text_is(process, page_a, "abcX") &&
+              text_is(process, page_b, "abdX"),
+          "B: len 3 inputs unmodified");
+    check(thread->frame_stack_base == 0,
+          "B: no frame stack allocation without frame_base");
+}
+
+// 0x0041A620: sorted 16-byte-record insertion using frame locals.
+void guard_leaf_41a620() {
+    ProcessState process;
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+
+    const std::uint32_t base = 0x10030000u;
+    const std::uint32_t key = 0x10031000u;
+    check(map_zero_page(process, base) == base, "C: map base page");
+    check(map_zero_page(process, key) == key, "C: map key page");
+    check(thread->frame_base == 0, "C: frame_base starts at 0");
+
+    const std::uint32_t rec0[4] = {0x11110000u, 0x11110001u, 0x11110002u,
+                                   0x11110003u};
+    const std::uint32_t rec1[4] = {0xAAAAAAAAu, 0xFFFFFFFFu, 0x11110006u,
+                                   0x11110007u};
+    const std::uint32_t rec2[4] = {0x11110008u, 0x11110009u, 0x1111000Au,
+                                   0x1111000Bu};
+    const std::uint32_t rec3[4] = {0x1111000Cu, 0x1111000Du, 0x1111000Eu,
+                                   0x1111000Fu};
+    const std::uint32_t key_words[4] = {0xAAAAAAAAu, 0x00000001u,
+                                        0x12345678u, 0x9ABCDEF0u};
+    const std::uint32_t* records[4] = {rec0, rec1, rec2, rec3};
+    for (std::size_t r = 0; r < 4; ++r) {
+        for (std::size_t i = 0; i < 4; ++i) {
+            put32(process, base + static_cast<std::uint32_t>(r * 16 + i * 4),
+                  records[r][i]);
+        }
+    }
+    for (std::size_t i = 0; i < 4; ++i) {
+        put32(process, key + static_cast<std::uint32_t>(i * 4), key_words[i]);
+    }
+
+    const std::uint32_t result =
+        age::generated::guest_fn_0041A620(0u, base, 3u, 0u, key);
+    check(result == 0x12345678u, "C: returns key[8]");
+    check(thread->frame_stack_base != 0, "C: frame stack lazily allocated");
+    check(thread->frame_stack_size == 1024u * 1024u,
+          "C: frame stack is 1 MiB");
+    check(thread->frame_base == 0, "C: frame_base restored after return");
+    const std::uint32_t stack_top =
+        thread->frame_stack_base + thread->frame_stack_size;
+    check(thread->frame_cursor == stack_top,
+          "C: frame cursor restored after return");
+
+    for (std::size_t i = 0; i < 4; ++i) {
+        check(read32_is(process, base + static_cast<std::uint32_t>(i * 4),
+                        rec0[i]),
+              "C: rec0 unchanged");
+        check(read32_is(process, base + 16u + static_cast<std::uint32_t>(i * 4),
+                        key_words[i]),
+              "C: rec1 replaced by key");
+        check(read32_is(process, base + 32u + static_cast<std::uint32_t>(i * 4),
+                        rec2[i]),
+              "C: rec2 unchanged");
+        check(read32_is(process, base + 48u + static_cast<std::uint32_t>(i * 4),
+                        rec1[i]),
+              "C: rec3 replaced by old rec1");
+        check(read32_is(process, key + static_cast<std::uint32_t>(i * 4),
+                        key_words[i]),
+              "C: key page unchanged");
+    }
+    check(thread->frame_base == 0, "C: frame_base still 0");
+    // The only frame-local slots written are frame_base-8 and frame_base-4;
+    // frame_base was the previous cursor (stack_top).
+    check(read32_is(process, stack_top - 8u, 0x12345678u),
+          "C: frame local -8 written in frame stack");
+    check(read32_is(process, stack_top - 4u, 0x9ABCDEF0u),
+          "C: frame local -4 written in frame stack");
+}
+
+void guard_frame_scope_direct() {
+    {
+        ProcessState process;
+        {
+            auto thread = process.create_thread();
+            {
+                ThreadActivation active(*thread);
+                check(thread->frame_stack_base == 0,
+                      "direct: frame stack is lazy");
+                {
+                    FrameScope outer(0x20);
+                    check(thread->frame_stack_base != 0,
+                          "direct: outer allocates frame stack");
+                    check(thread->frame_stack_size == 1024u * 1024u,
+                          "direct: default frame stack 1 MiB");
+                    const std::uint32_t outer_base =
+                        age::generated::rt::frame_base();
+                    const std::uint32_t stack_top =
+                        thread->frame_stack_base + thread->frame_stack_size;
+                    check(outer_base == stack_top,
+                          "direct: outer frame_base at stack top");
+                    check(thread->frame_cursor == outer_base - 0x20u,
+                          "direct: outer advances cursor by 0x20");
+                    age::generated::rt::wr32(outer_base + 0xFFFFFFE0u,
+                                             0x11111111u);
+                    age::generated::rt::wr32(outer_base + 0xFFFFFFF0u,
+                                             0x22222222u);
+                    {
+                        FrameScope inner(0x10);
+                        const std::uint32_t inner_base =
+                            age::generated::rt::frame_base();
+                        check(inner_base == outer_base - 0x20u,
+                              "direct: inner frame_base below outer");
+                        check(thread->frame_cursor == inner_base - 0x10u,
+                              "direct: inner advances cursor by 0x10");
+                        age::generated::rt::wr32(inner_base + 0xFFFFFFF0u,
+                                                 0x33333333u);
+                        check(age::generated::rt::rd32(
+                                  inner_base + 0xFFFFFFF0u) == 0x33333333u,
+                              "direct: frame local write/readback");
+                        check(age::generated::rt::rd32(
+                                  outer_base + 0xFFFFFFE0u) == 0x11111111u,
+                              "direct: inner write leaves outer low slot");
+                        check(age::generated::rt::rd32(
+                                  outer_base + 0xFFFFFFF0u) == 0x22222222u,
+                              "direct: inner write leaves outer high slot");
+                    }
+                    check(age::generated::rt::frame_base() == outer_base,
+                          "direct: inner destruction restores outer base");
+                    check(thread->frame_cursor == outer_base - 0x20u,
+                          "direct: inner destruction restores cursor");
+                    check(age::generated::rt::rd32(
+                              outer_base + 0xFFFFFFE0u) == 0x11111111u,
+                          "direct: outer low slot persists after inner pop");
+                }
+                check(thread->frame_base == 0,
+                      "direct: outer destruction restores frame_base 0");
+                check(thread->frame_cursor ==
+                          thread->frame_stack_base + thread->frame_stack_size,
+                      "direct: outer destruction restores cursor");
+                const std::uint32_t top = thread->frame_cursor;
+                {
+                    FrameScope aligned(0x21u);
+                    check(age::generated::rt::frame_base() == top,
+                          "direct: aligned frame_base at cursor");
+                    check(thread->frame_cursor == top - 0x30u,
+                          "direct: 0x21 rounds up to 0x30");
+                }
+                {
+                    FrameScope tiny(0x02u);
+                    check(thread->frame_cursor == top - 0x10u,
+                          "direct: 0x02 rounds up to 0x10");
+                }
+                {
+                    FrameScope zero(0x00u);
+                    check(thread->frame_cursor == top - 0x10u,
+                          "direct: 0 rounds up to minimum 0x10");
+                }
+                check(thread->frame_cursor == top,
+                      "direct: alignment scopes restore cursor");
+            }
+            check(thread->frame_stack_base != 0,
+                  "direct: ThreadCtx still owns frame stack");
+        }
+        check(process.memory().stats().regions == 0,
+              "direct: ThreadCtx destructor releases frame stack region");
+    }
+}
+
+void guard_div32() {
+    {
+        const auto q = age::generated::rt::udiv32(0u, 100u, 7u);
+        check(q.quotient == 14u && q.remainder == 2u,
+              "udiv32: 100 / 7");
+    }
+    {
+        const auto q = age::generated::rt::udiv32(1u, 0u, 2u);
+        check(q.quotient == 0x80000000u && q.remainder == 0u,
+              "udiv32: 64-bit dividend crossing bit 31");
+    }
+    {
+        const auto q =
+            age::generated::rt::udiv32(0xFFFFFFFEu, 0u, 0xFFFFFFFFu);
+        check(q.quotient == 0xFFFFFFFEu && q.remainder == 0xFFFFFFFEu,
+              "udiv32: maximal 64-bit division");
+    }
+    {
+        const auto q =
+            age::generated::rt::udiv32(0u, 0xFFFFFFFFu, 0xFFFFFFFFu);
+        check(q.quotient == 1u && q.remainder == 0u,
+              "udiv32: 0xFFFFFFFF / 0xFFFFFFFF");
+    }
+
+    {
+        const auto q = age::generated::rt::sdiv32(0u, 100u, 7u);
+        check(q.quotient == 14u && q.remainder == 2u,
+              "sdiv32: positive / positive");
+    }
+    {
+        const auto q =
+            age::generated::rt::sdiv32(0xFFFFFFFFu, 0xFFFFFF9Cu, 7u);
+        check(q.quotient == static_cast<std::uint32_t>(-14) &&
+                  q.remainder == static_cast<std::uint32_t>(-2),
+              "sdiv32: negative dividend keeps negative remainder");
+    }
+    {
+        const auto q =
+            age::generated::rt::sdiv32(0u, 100u, 0xFFFFFFF9u);
+        check(q.quotient == static_cast<std::uint32_t>(-14) &&
+                  q.remainder == 2u,
+              "sdiv32: negative divisor keeps dividend sign remainder");
+    }
+    {
+        const auto q =
+            age::generated::rt::sdiv32(0xFFFFFFFFu, 0x80000000u, 2u);
+        check(q.quotient == 0xC0000000u && q.remainder == 0u,
+              "sdiv32: INT32_MIN / 2");
+    }
+    {
+        const auto q =
+            age::generated::rt::sdiv32(0xFFFFFFFFu, 0u, 2u);
+        check(q.quotient == 0x80000000u && q.remainder == 0u,
+              "sdiv32: -2^32 / 2 reaches INT32_MIN");
+    }
+    {
+        const auto q =
+            age::generated::rt::sdiv32(0u, 5u, 0xFFFFFFFFu);
+        check(q.quotient == static_cast<std::uint32_t>(-5) &&
+                  q.remainder == 0u,
+              "sdiv32: divide by -1");
+    }
+    {
+        const auto q =
+            age::generated::rt::sdiv32(0xFFFFFFFFu, 0x80000000u, 1u);
+        check(q.quotient == 0x80000000u && q.remainder == 0u,
+              "sdiv32: INT32_MIN / 1");
+    }
+}
+
+}  // namespace
+
+int main() {
+    guard_leaf_4015e0();
+    guard_leaf_401000();
+    guard_leaf_41a620();
+    guard_frame_scope_direct();
+    guard_div32();
+    if (g_failures != 0) {
+        std::printf("%d guard check(s) failed\n", g_failures);
+        return 1;
+    }
+    std::printf("age-engine runtime L0 guard: all checks passed\n");
+    return 0;
+}

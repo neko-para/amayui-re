@@ -1595,6 +1595,33 @@ void guard_support_header() {
     check(header == again, "support: deterministic");
     check(header.find("#pragma once") != std::string::npos,
           "support: repeated include guard");
+    check(header.find("#ifdef AGE_ENGINE_USE_RUNTIME") != std::string::npos,
+          "support: runtime mode guard present");
+    check(header.find("#include \"runtime/age_engine_generated_runtime.hpp\"") !=
+              std::string::npos,
+          "support: runtime mode includes bridge header");
+    const std::size_t runtime_branch =
+        header.find("#ifdef AGE_ENGINE_USE_RUNTIME");
+    const std::size_t else_branch = header.find("#else");
+    const std::size_t frame_scope = header.find("struct FrameScope {");
+    const std::size_t endif_branch =
+        header.find("#endif  // AGE_ENGINE_USE_RUNTIME");
+    check(runtime_branch != std::string::npos &&
+              else_branch != std::string::npos &&
+              frame_scope != std::string::npos &&
+              endif_branch != std::string::npos &&
+              runtime_branch < else_branch && else_branch < frame_scope &&
+              frame_scope < endif_branch,
+          "support: FrameScope stub lives in the non-runtime branch");
+    check(header.find("explicit FrameScope(std::uint32_t frame_bytes) noexcept") !=
+              std::string::npos,
+          "support: FrameScope stub constructor");
+    check(header.find("FrameScope(const FrameScope&) = delete;") !=
+              std::string::npos,
+          "support: FrameScope stub copy deleted");
+    check(header.find("FrameScope(FrameScope&&) = delete;") !=
+              std::string::npos,
+          "support: FrameScope stub move deleted");
     check(header.find("shim_50000008(std::uint32_t a0,") !=
               std::string::npos,
           "support: arity 2 shim has two parameters");
@@ -6439,10 +6466,12 @@ void guard_return_kind_emission() {
     {
         const EmitResult result = emit_direct_to(ReturnKind::Double);
         require_no_manual(result, "return kind double direct call");
-        check(has(result, "const double t0 = guest_fn_00401100();"),
-              "return kind double direct: double receives the call");
-        check(has(result, "(void)t0;"),
-              "return kind double direct: unused result is discarded");
+        check(has(result, "fp0 = guest_fn_00401100();"),
+              "return kind double direct: return value lands on ST0 slot");
+        check(!has(result, "(void)"),
+              "return kind double direct: return value is never discarded");
+        check(has(result, "double fp0 = 0.0;"),
+              "return kind double direct: fp0 declared");
         check(!has(result, "eax = guest_fn_00401100"),
               "return kind double direct: no eax assignment");
         remember("return kind double direct", result.definition);
@@ -6470,11 +6499,13 @@ void guard_return_kind_emission() {
             emit_indirect_to(ReturnKind::Double, 0x00600020u, 0x00402020u);
         require_no_manual(result, "return kind double indirect call");
         check(has(result,
-                  "const double t0 = rt::call_indirect<double()>("
+                  "fp0 = rt::call_indirect<double()>("
                   "rt::rd32(0x00600020u));"),
-              "return kind double indirect: double Fn type");
-        check(has(result, "(void)t0;"),
-              "return kind double indirect: unused result is discarded");
+              "return kind double indirect: double Fn type writes ST0 slot");
+        check(!has(result, "(void)"),
+              "return kind double indirect: return value is never discarded");
+        check(has(result, "double fp0 = 0.0;"),
+              "return kind double indirect: fp0 declared");
         check(!has(result, "eax = rt::call_indirect<double"),
               "return kind double indirect: no eax assignment");
         remember("return kind double indirect", result.definition);
@@ -6538,6 +6569,151 @@ void guard_return_kind_emission() {
         check(has(live, "return guest_fn_00401100();"),
               "return kind u64 tail match: typed tail return");
         remember("return kind u64 tail match", live.definition);
+    }
+
+    // Double-returning call at height 0 with a Double-returning caller: the
+    // result is written to fp0 and returned (never discarded).
+    {
+        BodyAbiResolution caller_double = make_abi();
+        caller_double.return_kind = ReturnKind::Double;
+        BodyAbiResolution callee = make_abi();
+        callee.return_kind = ReturnKind::Double;
+        GuardTargets targets;
+        targets.abis.push_back(EmitAbiEntry{0x00401100u, &callee, false});
+        EmitIndex index = targets.index();
+        const std::vector<u8> code = {0xE8, 0xFB, 0x00, 0x00,
+                                      0x00, 0xC3};
+        const EmitResult result =
+            emit_bytes(code, frameless, caller_double, &index);
+        require_no_manual(result, "return kind double call then ret");
+        check(has(result, "double fp0 = 0.0;"),
+              "return kind double call+ret: fp0 declared at depth 0");
+        check(has(result, "fp0 = guest_fn_00401100();"),
+              "return kind double call+ret: call result written to fp0");
+        check(has(result, "return fp0;"),
+              "return kind double call+ret: ret returns fp0");
+        check(!has(result, "return 0.0;"),
+              "return kind double call+ret: no empty-stack return 0.0");
+        check(!has(result, "(void)"),
+              "return kind double call+ret: result never discarded");
+        remember("return kind double call then ret", result.definition);
+    }
+
+    // Height propagation: fld1 pushes depth to 1, the Double call writes
+    // fp1 at depth 1, the pop-combine returns to depth 1, and ret reads fp0.
+    {
+        BodyAbiResolution caller_double = make_abi();
+        caller_double.return_kind = ReturnKind::Double;
+        BodyAbiResolution callee = make_abi();
+        callee.return_kind = ReturnKind::Double;
+        GuardTargets targets;
+        targets.abis.push_back(EmitAbiEntry{0x00401100u, &callee, false});
+        EmitIndex index = targets.index();
+        const std::vector<u8> code = {0xD9, 0xE8, 0xE8, 0xF9, 0x00,
+                                      0x00, 0x00, 0xDE, 0xC1, 0xC3};
+        const EmitResult result =
+            emit_bytes(code, frameless, caller_double, &index);
+        require_no_manual(result, "return kind double depth propagation");
+        check(has(result, "double fp0 = 0.0, fp1 = 0.0;"),
+              "return kind double depth: fp0+fp1 declared");
+        check(has(result, "fp0 = 1.0;"),
+              "return kind double depth: fld1 writes fp0");
+        check(has(result, "fp1 = guest_fn_00401100();"),
+              "return kind double depth: call writes fp1 at depth 1");
+        check(has(result, "return fp0;"),
+              "return kind double depth: ret returns top slot fp0");
+        check(!has(result, "(void)"),
+              "return kind double depth: result never discarded");
+        remember("return kind double depth propagation", result.definition);
+    }
+
+    // Tail Double -> Double passes through as a typed tail return.
+    {
+        BodyAbiResolution caller_double = make_abi();
+        caller_double.return_kind = ReturnKind::Double;
+        BodyAbiResolution callee = make_abi();
+        callee.return_kind = ReturnKind::Double;
+        GuardTargets targets;
+        targets.abis.push_back(EmitAbiEntry{0x00401100u, &callee, false});
+        EmitIndex index = targets.index();
+        std::vector<u8> code;
+        code.push_back(0xE9);
+        append32(code, 0x00401100u - (kEntry + 5u));
+        const EmitResult result =
+            emit_bytes(code, frameless, caller_double, &index);
+        require_no_manual(result, "return kind double tail match");
+        check(has(result, "return guest_fn_00401100();"),
+              "return kind double tail match: typed tail return");
+        remember("return kind double tail match", result.definition);
+
+        BodyAbiResolution caller_u32 = make_abi();
+        caller_u32.return_kind = ReturnKind::U32;
+        const EmitResult mismatch =
+            emit_bytes(code, frameless, caller_u32, &index);
+        check(has_spot_at(mismatch, kEntry, Reason::CalleeAbiUnsupported),
+              "return kind double tail mismatch: manual spot");
+        check(mismatch.incompatible.size() == 1 &&
+                  mismatch.incompatible[0].tail &&
+                  mismatch.incompatible[0].reason ==
+                      Reason::CalleeAbiUnsupported &&
+                  mismatch.incompatible[0].detail.find("return kind mismatch") !=
+                      std::string::npos,
+              "return kind double tail mismatch: rejected");
+        check(!has(mismatch, "return guest_fn_00401100"),
+              "return kind double tail mismatch: no typed tail return");
+        remember("return kind double tail mismatch", mismatch.definition);
+    }
+
+    // Unknown/conflicting x87 height (faddp on an empty stack) makes the
+    // Double-returning direct call fail closed to a manual call, never a
+    // discarded `(void)t0` and never a typed call.
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.return_kind = ReturnKind::Double;
+        GuardTargets targets;
+        targets.abis.push_back(EmitAbiEntry{0x00401100u, &callee, false});
+        EmitIndex index = targets.index();
+        const std::vector<u8> code = {0xDE, 0xC1, 0xE8, 0xF9,
+                                      0x00, 0x00, 0x00, 0xC3};
+        const EmitResult result =
+            emit_bytes(code, frameless, caller_unknown, &index);
+        check(has_spot_at(result, kEntry + 2u, Reason::FpOrVector),
+              "return kind double x87 fail-closed: manual call spot");
+        check(!has(result, "(void)"),
+              "return kind double x87 fail-closed: no discarded result");
+        check(!has(result, "guest_fn_00401100"),
+              "return kind double x87 fail-closed: no typed call");
+        check(!has(result, "double fp0"),
+              "return kind double x87 fail-closed: no fp slot declared");
+        remember("return kind double x87 fail-closed", result.definition);
+    }
+
+    // Same fail-closed behavior for an indirect Double call site.
+    {
+        GuardTargets targets;
+        targets.abs_slots.push_back(
+            EmitAbsSlot{0x00600020u, 0x00402020u});
+        BodyAbiResolution callee = make_abi();
+        callee.return_kind = ReturnKind::Double;
+        targets.abis.push_back(
+            EmitAbiEntry{0x00402020u, &callee, false});
+        EmitTargetIndex target_index = targets.target();
+        EmitIndex index = targets.index();
+        const std::vector<u8> code = {0xDE, 0xC1, 0xFF, 0x15, 0x20,
+                                      0x00, 0x60, 0x00, 0xC3};
+        const EmitResult result =
+            emit_bytes(code, frameless, caller_unknown, &index, false, true,
+                       {}, {}, &target_index);
+        check(has_spot_at(result, kEntry + 2u, Reason::FpOrVector),
+              "return kind double indirect x87 fail-closed: manual spot");
+        check(!has(result, "(void)"),
+              "return kind double indirect x87 fail-closed: no discard");
+        check(!has(result, "call_indirect<double"),
+              "return kind double indirect x87 fail-closed: no typed call");
+        check(!has(result, "double fp0"),
+              "return kind double indirect x87 fail-closed: no fp slot");
+        remember("return kind double indirect x87 fail-closed",
+                 result.definition);
     }
 }
 
@@ -6855,6 +7031,97 @@ void guard_x87_height_fail_closed() {
     }
 }
 
+// FrameScope is emitted exactly for functions whose body uses frame_base():
+// first statement after the opening brace, size is the max negative frame
+// offset rounded up to 16 (minimum 16), and functions without frame_base()
+// get none.
+void guard_frame_scope_emission() {
+    const BodyAbiFacts std_facts = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0xF0, 0xC9, 0xC3}),
+            std_facts, abi);
+        require_no_manual(r, "frame scope -0x10");
+        const std::size_t scope = r.definition.find(
+            "rt::FrameScope frame_scope(0x00000010u);");
+        check(scope != std::string::npos,
+              "frame scope -0x10: aligned literal 0x10");
+        const std::size_t brace = r.definition.find("{\n");
+        check(brace != std::string::npos && scope == brace + 6,
+              "frame scope -0x10: first statement after opening brace");
+        const std::size_t eax =
+            r.definition.find("std::uint32_t eax = 0;");
+        const std::size_t label = r.definition.find("L_00401000:");
+        check(scope < eax && eax < label,
+              "frame scope -0x10: before register declarations and labels");
+        check(r.definition.find(
+                  "rt::rd32(rt::frame_base() + 0xfffffff0u)") !=
+                  std::string::npos,
+              "frame scope -0x10: frame local read emitted");
+        remember("frame scope -0x10", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0xE0, 0xC9, 0xC3}),
+            std_facts, abi);
+        require_no_manual(r, "frame scope -0x20");
+        check(r.definition.find("rt::FrameScope frame_scope(0x00000020u);") !=
+                  std::string::npos,
+              "frame scope -0x20: aligned literal 0x20");
+        remember("frame scope -0x20", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x0F, 0xB6, 0x45, 0xFE, 0xC9,
+                      0xC3}),
+            std_facts, abi);
+        require_no_manual(r, "frame scope -0x2 byte");
+        check(r.definition.find("rt::FrameScope frame_scope(0x00000010u);") !=
+                  std::string::npos,
+              "frame scope -0x2 byte: rounds up to 0x10");
+        check(r.definition.find(
+                  "rt::rd8(rt::frame_base() + 0xfffffffeu)") !=
+                  std::string::npos,
+              "frame scope -0x2 byte: byte frame local read emitted");
+        remember("frame scope -0x2 byte", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0xDF, 0xC9, 0xC3}),
+            std_facts, abi);
+        require_no_manual(r, "frame scope -0x21");
+        check(r.definition.find("rt::FrameScope frame_scope(0x00000030u);") !=
+                  std::string::npos,
+              "frame scope -0x21: rounds up to 0x30");
+        remember("frame scope -0x21", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0xC5, 0xC9, 0xC3}),
+            std_facts, abi);
+        require_no_manual(r, "frame scope EBP read");
+        check(r.definition.find("rt::FrameScope frame_scope(0x00000010u);") !=
+                  std::string::npos,
+              "frame scope EBP read: minimum 0x10 frame");
+        check(r.definition.find("rt::frame_base()") != std::string::npos,
+              "frame scope EBP read: frame_base emitted");
+        remember("frame scope EBP read", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0xB8, 0x01, 0x00, 0x00, 0x00,
+                      0xC9, 0xC3}),
+            std_facts, abi);
+        require_no_manual(r, "frame scope absent");
+        check(r.definition.find("FrameScope") == std::string::npos,
+              "frame scope absent: no FrameScope line without frame_base");
+        check(r.definition.find("frame_base") == std::string::npos,
+              "frame scope absent: no frame_base use");
+        remember("frame scope absent", r.definition);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -6907,6 +7174,7 @@ int main() {
     guard_determinism();
     guard_return_kind_emission();
     guard_x87_height_fail_closed();
+    guard_frame_scope_emission();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

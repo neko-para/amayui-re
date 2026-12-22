@@ -35,6 +35,7 @@
 #include "codegen/emit/tables.h"
 #include "codegen/emit_util.h"
 #include "codegen/ir.h"
+#include "codegen/x87_semantics.h"
 
 namespace age::engine::codegen::emit {
 
@@ -84,6 +85,58 @@ std::string hex_u32(u32 value) {
     std::snprintf(buffer, sizeof(buffer), "0x%08xu",
                   static_cast<unsigned>(value));
     return buffer;
+}
+
+struct FrameUsage {
+    bool uses_frame = false;
+    u32 frame_bytes = 0;
+};
+
+// Derive the FrameScope size from the body that was actually emitted.  Every
+// frame_base() use is emitted either bare (reading EBP) or as
+// "rt::frame_base() + 0x........u" (a [ebp-d] local access); the extent is the
+// largest unsigned magnitude of those negative offsets, rounded up to 16 and
+// at least 16 bytes when only the EBP anchor itself is read.
+FrameUsage scan_frame_usage(const std::string& body) {
+    FrameUsage usage;
+    static const std::string kBase = "rt::frame_base()";
+    std::size_t pos = 0;
+    while ((pos = body.find(kBase, pos)) != std::string::npos) {
+        usage.uses_frame = true;
+        const std::size_t after = pos + kBase.size();
+        if (after + 14 <= body.size() &&
+            body.compare(after, 3, " + ") == 0 &&
+            body.compare(after + 3, 2, "0x") == 0 &&
+            body[after + 13] == 'u') {
+            u32 offset = 0;
+            bool ok = true;
+            for (std::size_t i = 0; i < 8; ++i) {
+                const char c = body[after + 5 + i];
+                u32 nibble = 0;
+                if (c >= '0' && c <= '9') {
+                    nibble = static_cast<u32>(c - '0');
+                } else if (c >= 'a' && c <= 'f') {
+                    nibble = static_cast<u32>(c - 'a' + 10);
+                } else {
+                    ok = false;
+                    break;
+                }
+                offset = (offset << 4) | nibble;
+            }
+            if (ok) {
+                const u32 magnitude = static_cast<u32>(0u - offset);
+                if (magnitude > usage.frame_bytes) {
+                    usage.frame_bytes = magnitude;
+                }
+            }
+        }
+        pos = after;
+    }
+    if (usage.uses_frame) {
+        if (usage.frame_bytes < 16u) usage.frame_bytes = 16u;
+        usage.frame_bytes = (usage.frame_bytes + 15u) & ~15u;
+    }
+    return usage;
 }
 
 std::string hex_u64(u64 value) {
@@ -464,110 +517,6 @@ bool is_known_no_flag_mnemonic(const std::string& m) {
     return false;
 }
 
-// Emitter-side x87 table (keyed by decoded mnemonic). The x87 value stack is
-// lowered to native C++ double locals (`fp0..fp7`) selected by static stack
-// height analysis; unsupported forms stay manual.
-enum class X87Kind : u8 {
-    Load,
-    Store,
-    Arith,
-    Compare,
-    Exchange,
-    ControlLoad,
-    ControlStore,
-    Status,
-    Wait,
-    Constant,
-    Unary,
-};
-
-struct X87Desc {
-    const char* mnemonic = nullptr;
-    X87Kind kind = X87Kind::Unary;
-    const char* helper = nullptr;
-    bool pop = false;
-    bool pop2 = false;
-    bool integer = false;
-    bool unordered = false;
-};
-
-const X87Desc* find_x87_desc(const std::string& mnemonic) {
-    static const X87Desc kTable[] = {
-        {"fld", X87Kind::Load, "load"},
-        {"fild", X87Kind::Load, "load", false, false, true},
-        {"fst", X87Kind::Store, "store"},
-        {"fstp", X87Kind::Store, "store", true},
-        {"fist", X87Kind::Store, "store", false, false, true},
-        {"fistp", X87Kind::Store, "store", true, false, true},
-        {"fadd", X87Kind::Arith, "add"},
-        {"faddp", X87Kind::Arith, "add", true},
-        {"fmul", X87Kind::Arith, "multiply"},
-        {"fmulp", X87Kind::Arith, "multiply", true},
-        {"fsub", X87Kind::Arith, "subtract"},
-        {"fsubp", X87Kind::Arith, "subtract", true},
-        {"fsubr", X87Kind::Arith, "subtract_reversed"},
-        {"fsubrp", X87Kind::Arith, "subtract_reversed", true},
-        {"fdiv", X87Kind::Arith, "divide"},
-        {"fdivp", X87Kind::Arith, "divide", true},
-        {"fdivr", X87Kind::Arith, "divide_reversed"},
-        {"fdivrp", X87Kind::Arith, "divide_reversed", true},
-        {"fiadd", X87Kind::Arith, "add", false, false, true},
-        {"fimul", X87Kind::Arith, "multiply", false, false, true},
-        {"fisub", X87Kind::Arith, "subtract", false, false, true},
-        {"fisubr", X87Kind::Arith, "subtract_reversed", false, false, true},
-        {"fidiv", X87Kind::Arith, "divide", false, false, true},
-        {"fidivr", X87Kind::Arith, "divide_reversed", false, false, true},
-        {"fcom", X87Kind::Compare, "compare"},
-        {"fcomp", X87Kind::Compare, "compare", true},
-        {"fcompp", X87Kind::Compare, "compare", false, true},
-        {"fucom", X87Kind::Compare, "compare", false, false, false, true},
-        {"fucomp", X87Kind::Compare, "compare", true, false, false, true},
-        {"fucompp", X87Kind::Compare, "compare", false, true, false, true},
-        {"fxch", X87Kind::Exchange, "exchange"},
-        {"fldcw", X87Kind::ControlLoad, "load_control"},
-        {"fnstcw", X87Kind::ControlStore, "store_control"},
-        {"fstcw", X87Kind::ControlStore, "store_control"},
-        {"fnstsw", X87Kind::Status, "status"},
-        {"fstsw", X87Kind::Status, "status"},
-        {"fwait", X87Kind::Wait, "wait"},
-        {"wait", X87Kind::Wait, "wait"},
-        {"fldz", X87Kind::Constant, "push_zero"},
-        {"fld1", X87Kind::Constant, "push_one"},
-        {"fldpi", X87Kind::Constant, "push_pi"},
-        {"fldl2e", X87Kind::Constant, "push_log2_e"},
-        {"fldlg2", X87Kind::Constant, "push_log10_2"},
-        {"fldln2", X87Kind::Constant, "push_log_e_2"},
-        {"fchs", X87Kind::Unary, "negate"},
-        {"fabs", X87Kind::Unary, "abs"},
-        {"fsqrt", X87Kind::Unary, "sqrt"},
-        {"frndint", X87Kind::Unary, "round_integral"},
-        {"fscale", X87Kind::Unary, "scale"},
-        {"fsin", X87Kind::Unary, "sin"},
-        {"fcos", X87Kind::Unary, "cos"},
-        {"fsincos", X87Kind::Unary, "sincos"},
-        {"fptan", X87Kind::Unary, "partial_tangent"},
-        {"fpatan", X87Kind::Unary, "partial_arctangent"},
-        {"fprem", X87Kind::Unary, "partial_remainder"},
-        {"fprem1", X87Kind::Unary, "partial_remainder1"},
-        {"f2xm1", X87Kind::Unary, "two_to_x_minus_one"},
-        {"fyl2x", X87Kind::Unary, "y_times_log2_x"},
-        {"fyl2xp1", X87Kind::Unary, "y_times_log2_x_plus_one"},
-        {"ftst", X87Kind::Unary, "test"},
-        {"fxam", X87Kind::Unary, "examine"},
-        {"fnclex", X87Kind::Unary, "clear_exceptions"},
-        {"fclex", X87Kind::Unary, "clear_exceptions"},
-        {"fninit", X87Kind::Unary, "init"},
-        {"finit", X87Kind::Unary, "init"},
-        {"fnop", X87Kind::Unary, "noop"},
-        {"fdecstp", X87Kind::Unary, "dec_stack"},
-        {"fincstp", X87Kind::Unary, "inc_stack"},
-    };
-    for (const X87Desc& desc : kTable) {
-        if (mnemonic == desc.mnemonic) return &desc;
-    }
-    return nullptr;
-}
-
 // S2c-r2: finite target lattice. Bottom < concrete Const/AbsSlot < Multi <
 // Unknown; per register height <= 3, per-block state height <= 18.
 enum class TargetValueKind : u8 {
@@ -840,34 +789,6 @@ struct X87Action {
     u8 st_src = 0;
     X87MemPlan mem;
 };
-
-int x87_stack_delta(const std::string& mnemonic, const X87Desc& desc) {
-    switch (desc.kind) {
-        case X87Kind::Load:
-        case X87Kind::Constant:
-            return 1;
-        case X87Kind::Store:
-        case X87Kind::Arith:
-            return desc.pop ? -1 : 0;
-        case X87Kind::Compare:
-            if (desc.pop2) return -2;
-            return desc.pop ? -1 : 0;
-        case X87Kind::Exchange:
-        case X87Kind::ControlLoad:
-        case X87Kind::ControlStore:
-        case X87Kind::Status:
-        case X87Kind::Wait:
-            return 0;
-        case X87Kind::Unary:
-            if (mnemonic == "fptan" || mnemonic == "fsincos") return 1;
-            if (mnemonic == "fpatan" || mnemonic == "fyl2x" ||
-                mnemonic == "fyl2xp1") {
-                return -1;
-            }
-            return 0;
-    }
-    return 0;
-}
 
 bool x87_native_supported(const DecodedInsn& insn, const X87Desc& desc,
                           const X87Action& action) {
@@ -2411,10 +2332,6 @@ bool Lowerer::check_instruction(std::size_t index) {
 
     const X87Desc* x87 = find_x87_desc(insn.mnemonic);
     if (x87 != nullptr) {
-        if (!x87_static_ok_) {
-            return fail(Reason::FpOrVector,
-                        "x87 stack height not statically determined");
-        }
         if (insn.lock) {
             return fail(Reason::AtomicOp, "atomic prefix");
         }
@@ -3165,12 +3082,29 @@ void Lowerer::analyze_x87_heights() {
             for (std::size_t i = block.begin; i < block.end; ++i) {
                 const DecodedInsn& insn = insns_[i];
                 const X87Desc* desc = find_x87_desc(insn.mnemonic);
-                if (desc == nullptr) continue;
-                if (!x87_step_valid(insn, *desc, depth)) {
-                    ok = false;
-                    break;
+                int delta = 0;
+                if (desc != nullptr) {
+                    if (!x87_step_valid(insn, *desc, depth)) {
+                        ok = false;
+                        break;
+                    }
+                    delta = x87_stack_delta(insn.mnemonic, *desc);
+                } else if (insn.op == Op::Call) {
+                    // A Double-returning call pushes its return value at ST0
+                    // (the caller's fp height grows by one).
+                    const abi::ReturnKind kind =
+                        effective_return_kind(call_return_kind(i));
+                    if (kind == abi::ReturnKind::Double) {
+                        if (depth + 1 > 8) {
+                            ok = false;
+                            break;
+                        }
+                        delta = 1;
+                    }
+                } else {
+                    continue;
                 }
-                depth += x87_stack_delta(insn.mnemonic, *desc);
+                depth += delta;
                 if (depth < 0 || depth > 8) {
                     ok = false;
                     break;
@@ -3217,9 +3151,15 @@ void Lowerer::analyze_x87_heights() {
             const DecodedInsn& insn = insns_[i];
             x87_depth_before_[i] = depth;
             const X87Desc* desc = find_x87_desc(insn.mnemonic);
+            int delta = 0;
             if (desc != nullptr) {
-                depth += x87_stack_delta(insn.mnemonic, *desc);
+                delta = x87_stack_delta(insn.mnemonic, *desc);
+            } else if (insn.op == Op::Call &&
+                       effective_return_kind(call_return_kind(i)) ==
+                           abi::ReturnKind::Double) {
+                delta = 1;
             }
+            depth += delta;
             x87_depth_after_[i] = depth;
         }
         x87_block_out_[b] = depth;
@@ -7144,10 +7084,29 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
             } else if (kind == abi::ReturnKind::Void) {
                 code += kIndent + callee + "(" + arg_text + ");\n";
             } else if (kind == abi::ReturnKind::Double) {
-                const std::string temp = new_temp();
-                code += kIndent + "const double " + temp + " = " + callee +
-                        "(" + arg_text + ");\n";
-                code += kIndent + "(void)" + temp + ";\n";
+                if (!x87_static_ok_ || cur_x87_depth_ < 0 ||
+                    cur_x87_depth_ >= 8) {
+                    const std::string detail =
+                        !x87_static_ok_
+                            ? "x87 stack height not statically determined "
+                              "for Double return call"
+                            : "x87 stack height out of range for Double "
+                              "return call";
+                    IncompatibleCall record;
+                    record.site_ea = insn.ea;
+                    record.target_ea = target_ea;
+                    record.tail = false;
+                    record.mnemonic = insn.mnemonic;
+                    record.form = instruction_form(insn);
+                    record.reason = Reason::FpOrVector;
+                    record.detail = detail;
+                    result_.incompatible.push_back(record);
+                    handle_manual_call(index, Reason::FpOrVector, detail, code,
+                                       false);
+                    return;
+                }
+                code += kIndent + "fp" + std::to_string(cur_x87_depth_) +
+                        " = " + callee + "(" + arg_text + ");\n";
             } else {
                 code +=
                     kIndent + "eax = " + callee + "(" + arg_text + ");\n";
@@ -7359,9 +7318,35 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
     } else if (kind == abi::ReturnKind::Void) {
         code += kIndent + call + ";\n";
     } else if (kind == abi::ReturnKind::Double) {
-        const std::string temp = new_temp();
-        code += kIndent + "const double " + temp + " = " + call + ";\n";
-        code += kIndent + "(void)" + temp + ";\n";
+        if (!x87_static_ok_ || cur_x87_depth_ < 0 || cur_x87_depth_ >= 8) {
+            const std::string detail =
+                !x87_static_ok_
+                    ? "x87 stack height not statically determined for "
+                      "Double return call"
+                    : "x87 stack height out of range for Double return call";
+            plan.live = false;
+            plan.status = IndirectStatus::ManualUnsupported;
+            plan.reason = Reason::FpOrVector;
+            plan.detail = detail;
+            plan.note = detail;
+            if (index < indirect_plans_.size()) {
+                indirect_plans_[index] = plan;
+            }
+            IncompatibleCall rec;
+            rec.site_ea = insn.ea;
+            rec.target_ea = plan.target_ea;
+            rec.tail = false;
+            rec.mnemonic = insn.mnemonic;
+            rec.form = instruction_form(insn);
+            rec.reason = Reason::FpOrVector;
+            rec.detail = detail;
+            rec.indirect = true;
+            result_.incompatible.push_back(rec);
+            handle_manual_call(index, Reason::FpOrVector, detail, code, false);
+            return;
+        }
+        code += kIndent + "fp" + std::to_string(cur_x87_depth_) + " = " +
+                call + ";\n";
     } else {
         code += kIndent + "eax = " + call + ";\n";
     }
@@ -8466,7 +8451,11 @@ void Lowerer::emit_body(std::string* body) {
         for (std::size_t i = 0; i < insns_.size(); ++i) {
             if (states_[i].structural || states_[i].manual_pre) continue;
             const X87Desc* desc = find_x87_desc(insns_[i].mnemonic);
-            if (desc == nullptr) continue;
+            const bool double_call =
+                desc == nullptr && insns_[i].op == Op::Call &&
+                effective_return_kind(call_return_kind(i)) ==
+                    abi::ReturnKind::Double;
+            if (desc == nullptr && !double_call) continue;
             x87_has_lowered_ = true;
             const int before =
                 i < x87_depth_before_.size() ? x87_depth_before_[i] : -1;
@@ -8478,11 +8467,13 @@ void Lowerer::emit_body(std::string* body) {
             if (after > x87_declared_depth_) {
                 x87_declared_depth_ = after;
             }
-            const std::string& mnemonic = insns_[i].mnemonic;
-            if (mnemonic.rfind("fcom", 0) == 0 ||
-                mnemonic.rfind("fucom", 0) == 0 ||
-                mnemonic == "fnstsw" || mnemonic == "fstsw") {
-                x87_uses_sw_ = true;
+            if (desc != nullptr) {
+                const std::string& mnemonic = insns_[i].mnemonic;
+                if (mnemonic.rfind("fcom", 0) == 0 ||
+                    mnemonic.rfind("fucom", 0) == 0 ||
+                    mnemonic == "fnstsw" || mnemonic == "fstsw") {
+                    x87_uses_sw_ = true;
+                }
             }
         }
         if (x87_declared_depth_ > 8) x87_declared_depth_ = 8;
@@ -8719,7 +8710,6 @@ EmitResult Lowerer::run() {
     if (!frame_check(&frame_reason, &frame_detail)) {
         return make_whole(frame_reason, frame_detail, insns_.size());
     }
-    analyze_x87_heights();
     for (std::size_t i = 0; i < insns_.size(); ++i) {
         if (states_[i].structural) continue;
         check_instruction(i);
@@ -8728,11 +8718,15 @@ EmitResult Lowerer::run() {
     analyze_flags();
     compute_pending_flow();
     analyze_indirect_calls();
+    // Static x87 height depends on the resolved return kind of every call
+    // (direct and indirect plans), so it runs after analyze_indirect_calls().
+    analyze_x87_heights();
     analyze_iat_jumps();
     compute_push_usage();
 
     std::string body;
     emit_body(&body);
+    const FrameUsage frame_usage = scan_frame_usage(body);
 
     // S2c: one record per emitted indirect call site (EA order).
     for (std::size_t i = 0; i < insns_.size(); ++i) {
@@ -8804,6 +8798,10 @@ EmitResult Lowerer::run() {
         text += comment_safe(header_comment(result.status));
     }
     text += signature_ + "\n{\n";
+    if (frame_usage.uses_frame) {
+        text += kIndent + "rt::FrameScope frame_scope(" +
+                hex_u32(frame_usage.frame_bytes) + ");\n";
+    }
     text += body;
     text += "}\n\n";
     result.definition = std::move(text);

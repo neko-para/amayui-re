@@ -131,6 +131,9 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     text += "#include <cstdint>\n";
     text += "#include <type_traits>\n";
     text += "#include <utility>\n\n";
+    text += "#ifdef AGE_ENGINE_USE_RUNTIME\n";
+    text += "#include \"runtime/age_engine_generated_runtime.hpp\"\n";
+    text += "#else\n";
     text += "namespace age::generated::rt {\n\n";
     text += "struct div_result {\n";
     text += "    std::uint32_t quotient;\n";
@@ -161,6 +164,15 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     text += "    (void)value;\n";
     text += "}\n";
     text += "inline std::uint32_t frame_base() { return {}; }\n";
+    text += "struct FrameScope {\n";
+    text += "    explicit FrameScope(std::uint32_t frame_bytes) noexcept {\n";
+    text += "        (void)frame_bytes;\n";
+    text += "    }\n";
+    text += "    FrameScope(const FrameScope&) = delete;\n";
+    text += "    FrameScope& operator=(const FrameScope&) = delete;\n";
+    text += "    FrameScope(FrameScope&&) = delete;\n";
+    text += "    FrameScope& operator=(FrameScope&&) = delete;\n";
+    text += "};\n";
     text += "inline div_result udiv32(std::uint32_t hi, std::uint32_t lo,\n";
     text += "                         std::uint32_t divisor) {\n";
     text += "    (void)hi;\n";
@@ -255,6 +267,7 @@ std::string render_support_header(std::span<const ImportUse> imports) {
         }
     }
     text += "\n}  // namespace age::generated::rt\n";
+    text += "#endif  // AGE_ENGINE_USE_RUNTIME\n";
     return text;
 }
 
