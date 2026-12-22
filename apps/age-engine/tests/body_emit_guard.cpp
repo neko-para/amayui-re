@@ -17,6 +17,7 @@
 #include <set>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "abi/abi_model.h"
@@ -78,25 +79,20 @@ BodyAbiResolution make_abi() {
     return abi;
 }
 
-EmitResult emit_bytes(const std::vector<u8>& bytes, const BodyAbiFacts& facts,
-                      const BodyAbiResolution& abi,
-                      const EmitIndex* index = nullptr,
-                      bool import_thunk = false,
-                      bool extent_complete = true,
-                      std::span<const IndirectOverride> overrides = {},
-                      std::span<const guest_ea> conflict_slots = {},
-                      const EmitTargetIndex* target_index = nullptr,
-                      const EmitOptions& options = EmitOptions{}) {
-    CodeRange range;
-    range.module = 1;
-    range.role = RangeRole::NormalBody;
-    range.begin = kEntry;
-    range.end = kEntry + static_cast<guest_ea>(bytes.size());
+EmitResult emit_with_ranges(
+    const std::vector<u8>& bytes, std::span<const CodeRange> ranges,
+    const BodyAbiFacts& facts, const BodyAbiResolution& abi,
+    const EmitIndex* index = nullptr, bool import_thunk = false,
+    bool extent_complete = true,
+    std::span<const IndirectOverride> overrides = {},
+    std::span<const guest_ea> conflict_slots = {},
+    const EmitTargetIndex* target_index = nullptr,
+    const EmitOptions& options = EmitOptions{}) {
     EmitInput input;
     input.entry_ea = kEntry;
     input.hull_base_ea = kEntry;
     input.hull = std::span<const u8>(bytes.data(), bytes.size());
-    input.ranges = std::span<const CodeRange>(&range, 1);
+    input.ranges = ranges;
     input.facts = &facts;
     input.abi = &abi;
     input.index = index;
@@ -121,6 +117,48 @@ EmitResult emit_bytes(const std::vector<u8>& bytes, const BodyAbiFacts& facts,
               "manual comment coverage (whole) @" + hex_ea(kEntry));
     }
     return result;
+}
+
+EmitResult emit_bytes(const std::vector<u8>& bytes, const BodyAbiFacts& facts,
+                      const BodyAbiResolution& abi,
+                      const EmitIndex* index = nullptr,
+                      bool import_thunk = false,
+                      bool extent_complete = true,
+                      std::span<const IndirectOverride> overrides = {},
+                      std::span<const guest_ea> conflict_slots = {},
+                      const EmitTargetIndex* target_index = nullptr,
+                      const EmitOptions& options = EmitOptions{}) {
+    CodeRange range;
+    range.module = 1;
+    range.role = RangeRole::NormalBody;
+    range.begin = kEntry;
+    range.end = kEntry + static_cast<guest_ea>(bytes.size());
+    const CodeRange only = range;
+    return emit_with_ranges(bytes, std::span<const CodeRange>(&only, 1), facts,
+                            abi, index, import_thunk, extent_complete,
+                            overrides, conflict_slots, target_index, options);
+}
+
+// Emit a synthetic function whose decoded ranges are disjoint (main body plus
+// an out-of-line chunk). Intervals are byte offsets from kEntry; the hull pads
+// the gaps with zeros, which are not decoded because they are outside ranges.
+EmitResult emit_bytes_disjoint_ranges(
+    const std::vector<u8>& bytes,
+    const std::vector<std::pair<u32, u32>>& intervals,
+    const BodyAbiFacts& facts, const BodyAbiResolution& abi) {
+    std::vector<CodeRange> ranges;
+    ranges.reserve(intervals.size());
+    for (const auto& interval : intervals) {
+        CodeRange range;
+        range.module = 1;
+        range.role = RangeRole::NormalBody;
+        range.begin = kEntry + interval.first;
+        range.end = kEntry + interval.second;
+        ranges.push_back(range);
+    }
+    return emit_with_ranges(bytes, std::span<const CodeRange>(
+                                       ranges.data(), ranges.size()),
+                            facts, abi);
 }
 
 bool has_spot(const EmitResult& result, Reason reason) {
@@ -6305,6 +6343,194 @@ void guard_eh_epilogue_pop_ecx() {
     }
 }
 
+// 32c) F1 (frame_register_read): EhEbp write-only SEH saved-ESP slot store.
+// `mov dword [ebp-0x10], esp` is structural only when the frame is EhEbp and
+// the whole decoded function (all ranges, out-of-line chunks included) shows
+// the [ebp-0x10] byte range is written by such stores and nothing else.
+void guard_frame_register_saved_esp_store() {
+    const BodyAbiFacts eh = make_facts(BodyFrameKind::EhEbp);
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+    const std::vector<u8> eh_head = bytes_of({
+        0x55,                          // push ebp
+        0x89, 0xE5,                    // mov ebp, esp
+        0x6A, 0xFF,                    // push -1
+        0x68, 0x78, 0x56, 0x34, 0x12,  // push handler
+        0x64, 0x8B, 0x05, 0x00, 0x00, 0x00, 0x00,  // mov eax, fs:[0]
+        0x50,                          // push eax
+        0x83, 0xEC, 0x10,              // sub esp, 0x10
+        0x8D, 0x4D, 0xF4,              // lea ecx, [ebp-0x0C]
+        0x64, 0x89, 0x0D, 0x00, 0x00, 0x00, 0x00,  // mov fs:[0], ecx
+    });
+    const std::vector<u8> eh_store_tail = bytes_of({
+        0x89, 0x65, 0xF0,              // mov [ebp-0x10], esp
+        0xC9,                          // leave
+        0xC3,                          // ret
+    });
+    const guest_ea store_ea =
+        kEntry + static_cast<guest_ea>(eh_head.size());
+    const auto join = [](std::initializer_list<std::vector<u8>> parts) {
+        std::vector<u8> out;
+        for (const std::vector<u8>& part : parts) {
+            out.insert(out.end(), part.begin(), part.end());
+        }
+        return out;
+    };
+    const auto whole_reason_is = [](const EmitResult& result, Reason reason) {
+        return result.status == EmitStatus::ManualFunction &&
+               result.whole_reason.has_value() &&
+               *result.whole_reason == reason;
+    };
+
+    // Positive: EhEbp frame, valid SEH prologue, [ebp-0x10] write-only.
+    {
+        const std::vector<u8> code = join({eh_head, eh_store_tail});
+        const EmitResult r = emit_bytes(code, eh, abi);
+        check(!has_spot(r, Reason::FrameRegisterRead),
+              "frame reg saved-esp store: EhEbp write-only slot not manual");
+        check(r.status != EmitStatus::ManualFunction &&
+                  !r.whole_reason.has_value(),
+              "frame reg saved-esp store: EhEbp write-only slot emits");
+        remember("frame reg saved-esp store positive", r.definition);
+    }
+
+    // Positive: an indexed EBP access is attributed to its static base
+    // displacement (the WinMain shape [ebp+edx+Destination]); a displacement
+    // that does not overlap the slot is not a slot access.
+    {
+        std::vector<u8> body = eh_head;
+        body.insert(body.end(), {
+            0x89, 0x65, 0xF0,              // mov [ebp-0x10], esp
+            0x8B, 0x84, 0x15, 0xEC, 0xFE, 0xFF, 0xFF,  // [ebp+edx-0x114]
+            0xC9, 0xC3});
+        const EmitResult r = emit_bytes(body, eh, abi);
+        check(!has_spot(r, Reason::FrameRegisterRead) &&
+                  !r.whole_reason.has_value() &&
+                  r.status != EmitStatus::ManualFunction,
+              "frame reg saved-esp store: unrelated indexed EBP access is not a slot access");
+        remember("frame reg saved-esp store indexed positive", r.definition);
+    }
+
+    // Negative 1a: the same store in a StandardEbp frame (prologue is
+    // recognized, so the only frame violation is the ESP read at the store).
+    {
+        const std::vector<u8> code = bytes_of({
+            0x55,              // push ebp
+            0x89, 0xE5,        // mov ebp, esp
+            0x83, 0xEC, 0x10,  // sub esp, 0x10
+            0x89, 0x65, 0xF0,  // mov [ebp-0x10], esp
+            0xC9,              // leave
+            0xC3,              // ret
+        });
+        const EmitResult r = emit_bytes(code, standard, abi);
+        check(whole_reason_is(r, Reason::FrameRegisterRead),
+              "frame reg saved-esp store: StandardEbp stays FrameRegisterRead");
+        check(r.detail.find(hex_ea(kEntry + 6)) != std::string::npos,
+              "frame reg saved-esp store: StandardEbp points at the store");
+        remember("frame reg saved-esp store standard", r.definition);
+    }
+
+    // Negative 1b: Frameless frame with the same store.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x89, 0x65, 0xF0, 0xC3}), frameless, abi);
+        check(whole_reason_is(r, Reason::FrameRegisterRead),
+              "frame reg saved-esp store: Frameless stays FrameRegisterRead");
+    }
+
+    // Negative 2a: a later read of the slot.
+    {
+        std::vector<u8> body = eh_head;
+        body.insert(body.end(), {0x89, 0x65, 0xF0, 0x8B, 0x4D, 0xF0, 0xC9,
+                                 0xC3});
+        const EmitResult r = emit_bytes(body, eh, abi);
+        check(whole_reason_is(r, Reason::FrameRegisterRead),
+              "frame reg saved-esp store: slot read stays FrameRegisterRead");
+        check(r.detail.find(hex_ea(store_ea)) != std::string::npos,
+              "frame reg saved-esp store: read case points at the store");
+    }
+
+    // Negative 2b: LEA materializes the slot address.
+    {
+        std::vector<u8> body = eh_head;
+        body.insert(body.end(), {0x89, 0x65, 0xF0, 0x8D, 0x45, 0xF0, 0xC9,
+                                 0xC3});  // lea eax, [ebp-0x10]
+        const EmitResult r = emit_bytes(body, eh, abi);
+        check(whole_reason_is(r, Reason::FrameRegisterRead),
+              "frame reg saved-esp store: slot LEA stays FrameRegisterRead");
+    }
+
+    // Negative 2c: another store into the same slot.
+    {
+        std::vector<u8> body = eh_head;
+        body.insert(body.end(), {0x89, 0x65, 0xF0, 0x89, 0x45, 0xF0, 0xC9,
+                                 0xC3});  // mov [ebp-0x10], eax
+        const EmitResult r = emit_bytes(body, eh, abi);
+        check(whole_reason_is(r, Reason::FrameRegisterRead),
+              "frame reg saved-esp store: second slot write fails closed");
+    }
+
+    // Negative 2d: a 16-bit store overlaps the low half of the 32-bit slot.
+    {
+        std::vector<u8> body = eh_head;
+        body.insert(body.end(), {0x89, 0x65, 0xF0, 0x66, 0x89, 0x65, 0xF2,
+                                 0xC9, 0xC3});  // mov word [ebp-0xe], sp
+        const EmitResult r = emit_bytes(body, eh, abi);
+        check(whole_reason_is(r, Reason::FrameRegisterRead),
+              "frame reg saved-esp store: partial overlap fails closed");
+    }
+
+    // Negative 3: a different local slot ([ebp-0x14]) is not the SEH slot.
+    {
+        std::vector<u8> body = eh_head;
+        body.insert(body.end(), {0x89, 0x65, 0xEC, 0xC9,
+                                 0xC3});  // mov [ebp-0x14], esp
+        const EmitResult r = emit_bytes(body, eh, abi);
+        check(whole_reason_is(r, Reason::FrameRegisterRead),
+              "frame reg saved-esp store: -0x14 slot stays FrameRegisterRead");
+    }
+
+    // Negative 3b: an indexed EBP access whose static displacement overlaps
+    // the slot is still a slot access (the index does not bypass the check).
+    {
+        std::vector<u8> body = eh_head;
+        body.insert(body.end(), {0x89, 0x65, 0xF0, 0x8B, 0x44, 0x15, 0xF0,
+                                 0xC9, 0xC3});  // mov eax, [ebp+edx-0x10]
+        const EmitResult r = emit_bytes(body, eh, abi);
+        check(whole_reason_is(r, Reason::FrameRegisterRead),
+              "frame reg saved-esp store: indexed overlapping slot fails closed");
+    }
+
+    // Chunk range coverage: the conflicting slot read lives in an
+    // out-of-line chunk (separate decoded range), not the entry body.
+    {
+        const std::vector<u8> main_code = join({eh_head, eh_store_tail});
+        const std::vector<u8> chunk_read =
+            bytes_of({0x8B, 0x4D, 0xF0, 0xC3});  // mov ecx,[ebp-0x10]; ret
+        const std::vector<u8> chunk_ok =
+            bytes_of({0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3});
+        const u32 chunk_off = static_cast<u32>(main_code.size()) + 4;
+        std::vector<u8> bytes = main_code;
+        bytes.insert(bytes.end(), 4, 0);
+        const auto emit_chunk = [&](const std::vector<u8>& chunk) {
+            std::vector<u8> all = bytes;
+            all.insert(all.end(), chunk.begin(), chunk.end());
+            const std::vector<std::pair<u32, u32>> intervals = {
+                {0, static_cast<u32>(main_code.size())},
+                {chunk_off, chunk_off + static_cast<u32>(chunk.size())}};
+            return emit_bytes_disjoint_ranges(all, intervals, eh, abi);
+        };
+        const EmitResult ok = emit_chunk(chunk_ok);
+        check(ok.status != EmitStatus::ManualFunction &&
+                  !has_spot(ok, Reason::FrameRegisterRead),
+              "frame reg saved-esp store: unrelated chunk keeps store structural");
+        const EmitResult bad = emit_chunk(chunk_read);
+        check(whole_reason_is(bad, Reason::FrameRegisterRead),
+              "frame reg saved-esp store: chunk slot read fails closed");
+    }
+}
+
 // 33) Determinism.
 void guard_determinism() {
     const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
@@ -7171,6 +7397,7 @@ int main() {
     guard_iat_jump_lowering();
     guard_direct_winapi_shim_emission();
     guard_eh_epilogue_pop_ecx();
+    guard_frame_register_saved_esp_store();
     guard_determinism();
     guard_return_kind_emission();
     guard_x87_height_fail_closed();

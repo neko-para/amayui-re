@@ -358,6 +358,62 @@ bool is_mov_esp_ebp(const DecodedInsn& insn) {
            insn.operands[1].reg.index == 5;
 }
 
+// F1 (frame_register_read): the EhEbp SEH saved-ESP store
+// `mov dword ptr [ebp - 0x10], esp` is structural only when the entry is an
+// EhEbp frame and every decoded instruction of the function (all ranges,
+// out-of-line chunks included) proves that the [ebp-0x10] slot is write-only:
+// no read, no LEA address materialization and no other opening of its byte
+// range. The slot has no reader on the normal lowering path (EH stays fully
+// fail-closed today). If EH lowering is ever introduced this store must be
+// materialized again: the saved ESP is part of the exception state.
+constexpr std::int64_t kEhSavedEspSlotDisp = -16;
+constexpr std::int64_t kEhSavedEspSlotBytes = 4;
+
+bool is_eh_saved_esp_store(const DecodedInsn& insn) {
+    if (insn.op != Op::Mov || insn.operand_count != 2) return false;
+    if (insn.lock || insn.rep != 0 ||
+        insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    const Operand& dst = insn.operands[0];
+    const Operand& src = insn.operands[1];
+    if (dst.kind != OperandKind::Mem || src.kind != OperandKind::Reg) {
+        return false;
+    }
+    if (dst.width_bits != 32 || !dst.write || dst.read) return false;
+    if (src.width_bits != 32 || src.reg.cls != RegClass::Gpr32 ||
+        src.reg.index != 4) {
+        return false;
+    }
+    if (dst.mem.address_width_bits != 32 || !dst.mem.has_base ||
+        dst.mem.base.cls != RegClass::Gpr32 ||
+        dst.mem.base.index != 5 || dst.mem.has_index ||
+        dst.mem.disp != kEhSavedEspSlotDisp) {
+        return false;
+    }
+    return true;
+}
+
+// True when the operand is an EBP-relative memory access whose statically
+// known byte interval overlaps the [ebp-0x10] saved-ESP slot. An indexed
+// EBP access is attributed to its base displacement only (the dynamic index
+// is not part of the slot's static identity); the displacement interval must
+// still overlap for it to count.
+bool operand_overlaps_eh_saved_esp_slot(const Operand& operand) {
+    if (operand.kind != OperandKind::Mem) return false;
+    const MemOperand& mem = operand.mem;
+    if (!mem.has_base || mem.base.cls != RegClass::Gpr32 ||
+        mem.base.index != 5) {
+        return false;
+    }
+    if (mem.address_width_bits != 32) return false;
+    if (operand.width_bits == 0) return true;
+    const std::int64_t width_bytes =
+        (static_cast<std::int64_t>(operand.width_bits) + 7) / 8;
+    return mem.disp < kEhSavedEspSlotDisp + kEhSavedEspSlotBytes &&
+           mem.disp + width_bytes > kEhSavedEspSlotDisp;
+}
+
 bool is_push_imm(const DecodedInsn& insn, u64* value) {
     if (insn.op != Op::Push || insn.operand_count != 1 ||
         insn.operands[0].kind != OperandKind::Imm) {
@@ -2015,6 +2071,36 @@ void Lowerer::structural_analysis() {
     // matching, across blocks and calls). Executed after the structural
     // frame handling so prologue/epilogue pushes/pops participate.
     mark_save_pairs();
+
+    // F1 (frame_register_read): EhEbp SEH saved-ESP store. Scan every decoded
+    // instruction (the full function, including out-of-line chunks) and only
+    // mark the store structural when the [ebp-0x10] byte range is written by
+    // such stores and nothing else reads, computes the address of, or writes
+    // any overlapping byte.
+    if (frame_recognized() &&
+        in_.facts->frame == abi::BodyFrameKind::EhEbp) {
+        bool any_store = false;
+        bool slot_write_only = true;
+        for (std::size_t i = 0; i < insns_.size(); ++i) {
+            const DecodedInsn& insn = insns_[i];
+            for (u8 op_index = 0; op_index < insn.operand_count; ++op_index) {
+                if (!operand_overlaps_eh_saved_esp_slot(
+                        insn.operands[op_index])) {
+                    continue;
+                }
+                if (op_index == 0 && is_eh_saved_esp_store(insn)) {
+                    any_store = true;
+                } else {
+                    slot_write_only = false;
+                }
+            }
+        }
+        if (any_store && slot_write_only) {
+            for (std::size_t i = 0; i < insns_.size(); ++i) {
+                if (is_eh_saved_esp_store(insns_[i])) mark(i, false);
+            }
+        }
+    }
 }
 
 bool Lowerer::register_written_before(std::size_t push_index, u8 reg) const {
