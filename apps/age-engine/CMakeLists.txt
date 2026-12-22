@@ -308,6 +308,7 @@ if(EXISTS "${AGE_ENGINE_GENERATED_DIR}/functions_00.cpp"
         src/runtime/win32/kernel32_thread_slist.cpp
         src/runtime/win32/user32_msg_input.cpp
         src/runtime/win32/user32_window.cpp
+        src/runtime/win32/d3dx9_math.cpp
     )
     target_include_directories(age_engine_win32_shims PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/src"

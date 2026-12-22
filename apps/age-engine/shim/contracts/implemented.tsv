@@ -297,3 +297,14 @@ USER32.dll	LoadMenuA	deterministic fake HMENU 0x00010001 (no menu resource parsi
 USER32.dll	DrawMenuBar	valid HWND -> TRUE; invalid -> FALSE + 1400
 USER32.dll	WaitMessage	non-blocking deterministic TRUE (no host event source)
 USER32.dll	GetWindowRect	writes outer rect (x,y,x+outer_w,y+outer_h); bad pointer -> FALSE + 87/1400
+d3dx9_43.dll	D3DXMatrixTranslation	row-vector D3DXMATRIX translation (flat 12/13/14); returns pOut
+d3dx9_43.dll	D3DXMatrixRotationYawPitchRoll	roll->pitch->yaw row-vector rotation Rz*Rx*Ry with double intermediates; returns pOut
+d3dx9_43.dll	D3DXMatrixScaling	row-vector diagonal scale matrix; returns pOut
+d3dx9_43.dll	D3DXMatrixLookAtLH	left-handed row-vector look-at; eye==at -> identity, up parallel to view keeps zero x/y axes; returns pOut
+d3dx9_43.dll	D3DXVec3Normalize	normalizes to pOut (zero -> zero); returns length float bits like lift shim
+d3dx9_43.dll	D3DXMatrixPerspectiveFovLH	left-handed [0,1]-depth perspective; aspect==0 keeps raw division; returns pOut
+d3dx9_43.dll	D3DXMatrixRotationAxis	normalized axis rotation; zero axis -> diagonal cos (lift fallback); returns pOut
+d3dx9_43.dll	D3DXMatrixDecompose	DirectXMath-style float decompose: scale+translation always written, rotation only on S_OK; INVALIDCALL 0x8876086C on shear
+d3dx9_43.dll	D3DXMatrixOrthoLH	symmetric left-handed ortho with [0,1] depth; returns pOut
+d3dx9_43.dll	D3DXVec4Transform	row-vector v*M transform; aliasing-safe; returns pOut
+d3dx9_43.dll	D3DXMatrixMultiply	row-vector matrix multiply out = M1*M2; aliasing-safe; returns pOut
