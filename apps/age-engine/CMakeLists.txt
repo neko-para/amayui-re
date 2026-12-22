@@ -311,6 +311,16 @@ if(EXISTS "${AGE_ENGINE_GENERATED_DIR}/functions_00.cpp"
         "${CMAKE_CURRENT_SOURCE_DIR}/shim/generated"
     )
     target_compile_definitions(age_engine_generated PRIVATE AGE_ENGINE_USE_RUNTIME=1)
+    # Windows x64 host-stack workaround: emitted [ebp-d] promoted locals are
+    # separate C++ scalars whose host layout is not guest-contiguous (documented
+    # limitation; see boot-runtime-design.md section 3.1).  Guest code addressing
+    # adjacent guest slots through rt::addr32(&local_xx) can therefore cross a
+    # host compiler-inserted /GS stack cookie (observed in
+    # __security_init_cookie).  Disable host /GS for generated bodies only;
+    # guest stack-cookie semantics (global dword 0x00559A68) are unaffected.
+    if(MSVC)
+        target_compile_options(age_engine_generated PRIVATE /GS-)
+    endif()
     target_link_libraries(age_engine_generated PUBLIC
         age_engine_runtime
         age_engine_win32_shims_stub
