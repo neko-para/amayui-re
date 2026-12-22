@@ -258,16 +258,6 @@ std::uint32_t UpdateWindow(ThreadCtx& thread, std::uint32_t arg0) {
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D32Cu, "USER32.dll", "UpdateWindow", "UpdateWindow");
 }
 
-// slot=0x0051D330 import=PostMessageA
-std::uint32_t PostMessageA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D330u, "USER32.dll", "PostMessageA", "PostMessageA");
-}
-
 // slot=0x0051D334 import=InvalidateRect
 std::uint32_t InvalidateRect(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
     (void)thread;
@@ -293,23 +283,6 @@ std::uint32_t GetWindowLongA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D33Cu, "USER32.dll", "GetWindowLongA", "GetWindowLongA");
 }
 
-// slot=0x0051D340 import=DefWindowProcA
-std::uint32_t DefWindowProcA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D340u, "USER32.dll", "DefWindowProcA", "DefWindowProcA");
-}
-
-// slot=0x0051D344 import=IsIconic
-std::uint32_t IsIconic(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D344u, "USER32.dll", "IsIconic", "IsIconic");
-}
-
 // slot=0x0051D348 import=DestroyWindow
 std::uint32_t DestroyWindow(ThreadCtx& thread, std::uint32_t arg0) {
     (void)thread;
@@ -323,13 +296,6 @@ std::uint32_t ShowWindow(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t ar
     (void)arg0;
     (void)arg1;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D34Cu, "USER32.dll", "ShowWindow", "ShowWindow");
-}
-
-// slot=0x0051D350 import=PostQuitMessage
-std::uint32_t PostQuitMessage(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D350u, "USER32.dll", "PostQuitMessage", "PostQuitMessage");
 }
 
 // slot=0x0051D354 import=GetSystemMenu
@@ -391,20 +357,6 @@ std::uint32_t RegisterClassExA(ThreadCtx& thread, std::uint32_t arg0) {
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D368u, "USER32.dll", "RegisterClassExA", "RegisterClassExA");
 }
 
-// slot=0x0051D36C import=GetQueueStatus
-std::uint32_t GetQueueStatus(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D36Cu, "USER32.dll", "GetQueueStatus", "GetQueueStatus");
-}
-
-// slot=0x0051D370 import=RegisterWindowMessageA
-std::uint32_t RegisterWindowMessageA(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D370u, "USER32.dll", "RegisterWindowMessageA", "RegisterWindowMessageA");
-}
-
 // slot=0x0051D374 import=MsgWaitForMultipleObjects
 std::uint32_t MsgWaitForMultipleObjects(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
     (void)thread;
@@ -414,36 +366,6 @@ std::uint32_t MsgWaitForMultipleObjects(ThreadCtx& thread, std::uint32_t arg0, s
     (void)arg3;
     (void)arg4;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D374u, "USER32.dll", "MsgWaitForMultipleObjects", "MsgWaitForMultipleObjects");
-}
-
-// slot=0x0051D378 import=wsprintfA
-std::uint32_t wsprintfA(ThreadCtx& thread, std::uint32_t lpOut, std::uint32_t lpFmt, ...) {
-    (void)thread;
-    (void)lpOut;
-    (void)lpFmt;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D378u, "USER32.dll", "wsprintfA", "wsprintfA");
-}
-
-// slot=0x0051D37C import=SetRectEmpty
-std::uint32_t SetRectEmpty(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D37Cu, "USER32.dll", "SetRectEmpty", "SetRectEmpty");
-}
-
-// slot=0x0051D380 import=ScreenToClient
-std::uint32_t ScreenToClient(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D380u, "USER32.dll", "ScreenToClient", "ScreenToClient");
-}
-
-// slot=0x0051D384 import=GetCursorPos
-std::uint32_t GetCursorPos(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D384u, "USER32.dll", "GetCursorPos", "GetCursorPos");
 }
 
 // slot=0x0051D388 import=GetSubMenu
@@ -474,13 +396,6 @@ std::uint32_t DestroyMenu(ThreadCtx& thread, std::uint32_t arg0) {
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D390u, "USER32.dll", "DestroyMenu", "DestroyMenu");
 }
 
-// slot=0x0051D394 import=ShowCursor
-std::uint32_t ShowCursor(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D394u, "USER32.dll", "ShowCursor", "ShowCursor");
-}
-
 // slot=0x0051D398 import=KillTimer
 std::uint32_t KillTimer(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
     (void)thread;
@@ -497,22 +412,6 @@ std::uint32_t LoadIconA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D39Cu, "USER32.dll", "LoadIconA", "LoadIconA");
 }
 
-// slot=0x0051D3A0 import=GetForegroundWindow
-std::uint32_t GetForegroundWindow(ThreadCtx& thread) {
-    (void)thread;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3A0u, "USER32.dll", "GetForegroundWindow", "GetForegroundWindow");
-}
-
-// slot=0x0051D3A4 import=MessageBoxA
-std::uint32_t MessageBoxA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3A4u, "USER32.dll", "MessageBoxA", "MessageBoxA");
-}
-
 // slot=0x0051D3A8 import=GetClientRect
 std::uint32_t GetClientRect(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
     (void)thread;
@@ -527,16 +426,6 @@ std::uint32_t GetWindowPlacement(ThreadCtx& thread, std::uint32_t arg0, std::uin
     (void)arg0;
     (void)arg1;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3ACu, "USER32.dll", "GetWindowPlacement", "GetWindowPlacement");
-}
-
-// slot=0x0051D3B0 import=SendMessageA
-std::uint32_t SendMessageA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3B0u, "USER32.dll", "SendMessageA", "SendMessageA");
 }
 
 // slot=0x0051D3B4 import=SetWindowPos
@@ -569,69 +458,11 @@ std::uint32_t ValidateRgn(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t a
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3BCu, "USER32.dll", "ValidateRgn", "ValidateRgn");
 }
 
-// slot=0x0051D3C0 import=LoadCursorA
-std::uint32_t LoadCursorA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3C0u, "USER32.dll", "LoadCursorA", "LoadCursorA");
-}
-
-// slot=0x0051D3C4 import=SetCursor
-std::uint32_t SetCursor(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3C4u, "USER32.dll", "SetCursor", "SetCursor");
-}
-
-// slot=0x0051D3C8 import=PostThreadMessageA
-std::uint32_t PostThreadMessageA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3C8u, "USER32.dll", "PostThreadMessageA", "PostThreadMessageA");
-}
-
-// slot=0x0051D3CC import=GetAsyncKeyState
-std::uint32_t GetAsyncKeyState(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3CCu, "USER32.dll", "GetAsyncKeyState", "GetAsyncKeyState");
-}
-
-// slot=0x0051D3D0 import=GetParent
-std::uint32_t GetParent(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3D0u, "USER32.dll", "GetParent", "GetParent");
-}
-
 // slot=0x0051D3D4 import=UnhookWindowsHookEx
 std::uint32_t UnhookWindowsHookEx(ThreadCtx& thread, std::uint32_t arg0) {
     (void)thread;
     (void)arg0;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3D4u, "USER32.dll", "UnhookWindowsHookEx", "UnhookWindowsHookEx");
-}
-
-// slot=0x0051D3D8 import=SetRect
-std::uint32_t SetRect(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    (void)arg4;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3D8u, "USER32.dll", "SetRect", "SetRect");
-}
-
-// slot=0x0051D3DC import=ClientToScreen
-std::uint32_t ClientToScreen(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3DCu, "USER32.dll", "ClientToScreen", "ClientToScreen");
 }
 
 // slot=0x0051D3E0 import=MonitorFromWindow
@@ -682,63 +513,10 @@ std::uint32_t DrawMenuBar(ThreadCtx& thread, std::uint32_t arg0) {
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3F4u, "USER32.dll", "DrawMenuBar", "DrawMenuBar");
 }
 
-// slot=0x0051D3F8 import=PeekMessageA
-std::uint32_t PeekMessageA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    (void)arg4;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3F8u, "USER32.dll", "PeekMessageA", "PeekMessageA");
-}
-
-// slot=0x0051D3FC import=GetMessageA
-std::uint32_t GetMessageA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D3FCu, "USER32.dll", "GetMessageA", "GetMessageA");
-}
-
-// slot=0x0051D400 import=TranslateMessage
-std::uint32_t TranslateMessage(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D400u, "USER32.dll", "TranslateMessage", "TranslateMessage");
-}
-
-// slot=0x0051D404 import=DispatchMessageA
-std::uint32_t DispatchMessageA(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D404u, "USER32.dll", "DispatchMessageA", "DispatchMessageA");
-}
-
 // slot=0x0051D408 import=WaitMessage
 std::uint32_t WaitMessage(ThreadCtx& thread) {
     (void)thread;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D408u, "USER32.dll", "WaitMessage", "WaitMessage");
-}
-
-// slot=0x0051D40C import=IsDialogMessageA
-std::uint32_t IsDialogMessageA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D40Cu, "USER32.dll", "IsDialogMessageA", "IsDialogMessageA");
-}
-
-// slot=0x0051D410 import=SystemParametersInfoA
-std::uint32_t SystemParametersInfoA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D410u, "USER32.dll", "SystemParametersInfoA", "SystemParametersInfoA");
 }
 
 // slot=0x0051D414 import=GetWindowRect
@@ -747,28 +525,6 @@ std::uint32_t GetWindowRect(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t
     (void)arg0;
     (void)arg1;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D414u, "USER32.dll", "GetWindowRect", "GetWindowRect");
-}
-
-// slot=0x0051D418 import=SetCursorPos
-std::uint32_t SetCursorPos(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D418u, "USER32.dll", "SetCursorPos", "SetCursorPos");
-}
-
-// slot=0x0051D41C import=GetSystemMetrics
-std::uint32_t GetSystemMetrics(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D41Cu, "USER32.dll", "GetSystemMetrics", "GetSystemMetrics");
-}
-
-// slot=0x0051D420 import=LoadCursorFromFileA
-std::uint32_t LoadCursorFromFileA(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D420u, "USER32.dll", "LoadCursorFromFileA", "LoadCursorFromFileA");
 }
 
 }  // namespace age::runtime::win32::user32
