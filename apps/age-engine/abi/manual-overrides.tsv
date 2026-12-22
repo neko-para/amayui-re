@@ -1062,3 +1062,5 @@ GROUP	manual_099	0	0	0	Caller	0	true	verified_lst_double_cdecl_1stack
 MEMBER	manual_099	0x004D9230
 RETEA	0x004D9230	double	verified_lst_x87_double_return
 RETEA	0x004E7F70	double	verified_bytes_x87_st0_in_double_out
+GROUP	manual_100	0	0	0	Caller	0	true	verified_bytes_initp_eh_hooks_caller_cleaned_1stack
+MEMBER	manual_100	0x004F0EE4
