@@ -517,6 +517,88 @@ bool is_disp_below_zero(const DecodedInsn& insn) {
            insn.operands[1].width_bits == 32;
 }
 
+// S2 (pop_without_push): bounded epilogue interlude whitelist. MSVC places
+// instructions that are not pop/leave between the restored callee-saved
+// registers and `ret` (the GS cookie check, return-value writes, ...). Such
+// instructions are lowered normally; they may only be stepped over while
+// the backwards epilogue scan searches for the matching saved pops.
+//
+// The whitelist is deliberately narrow: only a direct return-value write to
+// EAX (`xor eax, ...` / `mov eax, ...`) and the GS cookie check triple
+// `mov r32,[ebp+neg]; xor r32,ebp; call direct` are recognized. `call` is
+// only allowed as the last instruction of that triple. Everything that
+// writes ESP/EBP, pushes, adjusts ESP, branches or is not lowered keeps
+// breaking the scan (fail-closed).
+constexpr std::size_t kMaxEpilogueInterludes = 32;
+
+bool is_epilogue_return_value_write(const DecodedInsn& insn) {
+    if (insn.op != Op::Mov && insn.op != Op::Xor) return false;
+    if (insn.operand_count != 2) return false;
+    const Operand& dst = insn.operands[0];
+    return dst.kind == OperandKind::Reg && dst.reg.cls == RegClass::Gpr32 &&
+           dst.reg.index == 0;  // eax: return value
+}
+
+bool is_epilogue_interlude(const DecodedInsn& insn) {
+    if (insn.op == Op::Push || insn.op == Op::Pop || insn.op == Op::Call ||
+        insn.op == Op::Jmp || insn.op == Op::Jcc || insn.op == Op::Ret ||
+        insn.op == Op::Leave || is_mov_esp_ebp(insn) ||
+        is_sub_add_esp_imm(insn)) {
+        return false;
+    }
+    if (insn.flow != FlowClass::None || insn.op == Op::Unclassified) {
+        return false;
+    }
+    if (insn.lock || insn.rep != 0 || insn.fp_or_vector) return false;
+    if ((insn.gpr_write_mask & (gpr_bit(4) | gpr_bit(5))) != 0) return false;
+    if (insn.op == Op::Nop || is_self_mov_noop_insn(insn) ||
+        is_self_lea_noop_insn(insn)) {
+        return true;
+    }
+    return is_epilogue_return_value_write(insn);
+}
+
+// GS cookie check: `mov r32,[ebp+neg]; xor r32,ebp; call direct`.
+bool is_gs_cookie_check(const DecodedInsn& first, const DecodedInsn& middle,
+                        const DecodedInsn& last) {
+    if (first.op != Op::Mov || first.operand_count != 2 ||
+        first.lock || first.rep != 0 ||
+        first.seg_override != SegOverride::None ||
+        first.flow != FlowClass::None) {
+        return false;
+    }
+    const Operand& dst = first.operands[0];
+    const Operand& src = first.operands[1];
+    if (dst.kind != OperandKind::Reg || dst.reg.cls != RegClass::Gpr32 ||
+        dst.reg.index == 4 || dst.reg.index == 5 ||
+        dst.width_bits != 32 || !dst.write || dst.read) {
+        return false;
+    }
+    if (src.kind != OperandKind::Mem || src.width_bits != 32 ||
+        src.mem.address_width_bits != 32 || !src.mem.has_base ||
+        src.mem.base.cls != RegClass::Gpr32 || src.mem.base.index != 5 ||
+        src.mem.has_index || src.mem.disp >= 0) {
+        return false;
+    }
+    const u8 reg = dst.reg.index;
+    if (middle.op != Op::Xor || middle.operand_count != 2 ||
+        middle.lock || middle.rep != 0 ||
+        middle.seg_override != SegOverride::None ||
+        middle.flow != FlowClass::None) {
+        return false;
+    }
+    const Operand& mid_dst = middle.operands[0];
+    const Operand& mid_src = middle.operands[1];
+    if (mid_dst.kind != OperandKind::Reg ||
+        mid_dst.reg.cls != RegClass::Gpr32 || mid_dst.reg.index != reg ||
+        mid_src.kind != OperandKind::Reg ||
+        mid_src.reg.cls != RegClass::Gpr32 || mid_src.reg.index != 5) {
+        return false;
+    }
+    return last.op == Op::Call && last.flow == FlowClass::Call &&
+           last.branch == BranchKind::Direct && last.branch_target.has_value();
+}
+
 std::vector<std::string> split_reason_tokens(const std::string& reasons) {
     std::vector<std::string> tokens;
     std::size_t start = 0;
@@ -2282,6 +2364,16 @@ void Lowerer::structural_analysis() {
             if (!is_ret && !tail_jump) continue;
             std::size_t current = r;
             std::size_t j = r;
+            // S2 (pop_without_push): only a Ret tail may step over the
+            // bounded, whitelisted epilogue interludes below. The interludes
+            // stay non-structural and are lowered normally; only the
+            // prologue-saved pops are skipped. `interlude_live` is the set of
+            // registers whose value (if restored by a pop) would be read by
+            // a later interlude; writes between the read and the pop kill
+            // the dependency (e.g. the cookie check rewrites ECX).
+            std::size_t interlude_steps = 0;
+            u8 interlude_live = 0;
+            bool current_interlude = false;
             while (j > 0) {
                 const std::size_t prev = j - 1;
                 if (insns_[prev].ea + insns_[prev].length !=
@@ -2294,7 +2386,8 @@ void Lowerer::structural_analysis() {
                 insn.operands[0].kind == OperandKind::Reg &&
                 insn.operands[0].reg.cls == RegClass::Gpr32) {
                     const u8 reg = insn.operands[0].reg.index;
-                    if (reg == 5 || prologue_saved.count(reg) != 0) {
+                    if ((reg == 5 || prologue_saved.count(reg) != 0) &&
+                        (interlude_live & gpr_bit(reg)) == 0) {
                         epilogue = true;
                     }
                 } else if (insn.op == Op::Leave) {
@@ -2304,7 +2397,7 @@ void Lowerer::structural_analysis() {
                     }
                 } else if (is_mov_esp_ebp(insn)) {
                     const bool next_ok =
-                        current == r ||
+                        current == r || current_interlude ||
                         (current < states_.size() &&
                          states_[current].structural);
                     if (next_ok &&
@@ -2322,7 +2415,7 @@ void Lowerer::structural_analysis() {
                 if (!epilogue && is_ret &&
                     frame == abi::BodyFrameKind::EhEbp && ok &&
                     eh_structural_slot && prev > 0 &&
-                    (current == r || states_[current].structural) &&
+                    (interlude_live & gpr_bit(1)) == 0 &&
                     block_of_insn(prev) == block_of_insn(current) &&
                     block_of_insn(prev - 1) == block_of_insn(prev) &&
                     insn.op == Op::Pop && insn.operand_count == 1 &&
@@ -2337,9 +2430,57 @@ void Lowerer::structural_analysis() {
                         epilogue = true;
                     }
                 }
-                if (!epilogue) break;
+                if (!epilogue) {
+                    if (!is_ret) break;
+                    bool skipped = false;
+                    // GS cookie check triple, in backwards order: the Call is
+                    // the current `prev` and the Mov is two instructions
+                    // earlier. The Call is only accepted as part of this
+                    // exact triple.
+                    if (prev >= 2 &&
+                        is_gs_cookie_check(insns_[prev - 2],
+                                           insns_[prev - 1], insns_[prev]) &&
+                        insns_[prev - 2].ea + insns_[prev - 2].length ==
+                            insns_[prev - 1].ea &&
+                        insns_[prev - 1].ea + insns_[prev - 1].length ==
+                            insns_[prev].ea &&
+                        block_of_insn(prev - 2) == block_of_insn(prev) &&
+                        block_of_insn(prev - 1) == block_of_insn(prev) &&
+                        block_of_insn(prev) == block_of_insn(current)) {
+                        if (interlude_steps + 3 > kMaxEpilogueInterludes) {
+                            break;
+                        }
+                        for (std::size_t k = prev + 1; k-- > prev - 2;) {
+                            const DecodedInsn& part = insns_[k];
+                            interlude_live = static_cast<u8>(
+                                (interlude_live & ~part.gpr_write_mask) |
+                                part.gpr_read_mask);
+                        }
+                        interlude_steps += 3;
+                        current = prev - 2;
+                        current_interlude = true;
+                        j = prev - 2;
+                        skipped = true;
+                    } else if (is_epilogue_interlude(insn)) {
+                        if (interlude_steps >= kMaxEpilogueInterludes) break;
+                        if (block_of_insn(prev) != block_of_insn(current)) {
+                            break;
+                        }
+                        interlude_live = static_cast<u8>(
+                            (interlude_live & ~insn.gpr_write_mask) |
+                            insn.gpr_read_mask);
+                        ++interlude_steps;
+                        current = prev;
+                        current_interlude = true;
+                        j = prev;
+                        skipped = true;
+                    }
+                    if (!skipped) break;
+                    continue;
+                }
                 mark(prev, true);
                 current = prev;
+                current_interlude = false;
                 j = prev;
             }
         }

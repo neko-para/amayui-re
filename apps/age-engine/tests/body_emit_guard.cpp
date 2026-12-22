@@ -6348,6 +6348,205 @@ void guard_eh_epilogue_pop_ecx() {
     }
 }
 
+// 32b) S2 (pop_without_push): bounded epilogue interlude whitelist. A Ret
+// tail may step over a narrow set of already-lowered instructions (return
+// value writes and the GS cookie check triple) between the restored
+// prologue-saved pops and `ret`. The interludes themselves stay
+// non-structural; a pop whose target is read by such an interlude is
+// fail-closed, and any push/ESP update/branch/frame write stops the scan.
+void guard_pop_without_push_interludes() {
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiFacts eh = make_facts(BodyFrameKind::EhEbp);
+    const BodyAbiResolution abi = make_abi();
+    const auto join = [](std::initializer_list<std::vector<u8>> parts) {
+        std::vector<u8> out;
+        for (const std::vector<u8>& part : parts) {
+            out.insert(out.end(), part.begin(), part.end());
+        }
+        return out;
+    };
+    // EhEbp prologue with `push ebx; push ecx`: both pushes are structural,
+    // but save_search() hits `push ecx` at depth zero (register mismatch) for
+    // a following `pop ebx`, so mark_save_pairs() cannot claim the pop. The
+    // pop is structural only through the S2 interlude walk.
+    const std::vector<u8> eh_scratch_prologue = bytes_of({
+        0x55, 0x89, 0xE5,                    // push ebp; mov ebp, esp
+        0x6A, 0xFF,                          // push -1
+        0x68, 0x78, 0x56, 0x34, 0x12,        // push handler
+        0x64, 0x8B, 0x05, 0x00, 0x00, 0x00, 0x00,  // mov eax, fs:[0]
+        0x50,                                // push eax
+        0x53, 0x51,                          // push ebx; push ecx
+    });
+
+    // Positive 1a: saved-register pop tail, then `xor eax, eax` before ret.
+    {
+        const std::vector<u8> code = join({eh_scratch_prologue, bytes_of({
+            0x5B,                    // pop ebx
+            0x31, 0xC0,              // xor eax, eax
+            0xC3,                    // ret
+        })});
+        const EmitResult r = emit_bytes(code, eh, abi);
+        require_no_manual(r, "pop interlude xor eax");
+        check(!has_spot_at(r, kEntry + 20, Reason::PopWithoutPush),
+              "pop interlude xor eax: pop ebx structural");
+        check(r.definition.find("eax = (eax ^ eax);") != std::string::npos,
+              "pop interlude xor eax: return value still lowered");
+        remember("pop interlude xor eax", r.definition);
+    }
+
+    // Positive 1b: same tail with `mov eax, 1` before ret.
+    {
+        const std::vector<u8> code = join({eh_scratch_prologue, bytes_of({
+            0x5B,                    // pop ebx
+            0xB8, 0x01, 0x00, 0x00, 0x00,  // mov eax, 1
+            0xC3,                    // ret
+        })});
+        const EmitResult r = emit_bytes(code, eh, abi);
+        require_no_manual(r, "pop interlude mov eax");
+        check(!has_spot_at(r, kEntry + 20, Reason::PopWithoutPush),
+              "pop interlude mov eax: pop ebx structural");
+        check(r.definition.find("eax = 0x00000001u;") != std::string::npos,
+              "pop interlude mov eax: return value still lowered");
+        remember("pop interlude mov eax", r.definition);
+    }
+
+    // Positive 2: EhEbp dummy pop ecx (after the SEH restore) plus saved
+    // pops, interrupted by the GS cookie check triple before mov esp,ebp.
+    {
+        std::vector<u8> code = bytes_of({
+            0x55,                          // push ebp
+            0x89, 0xE5,                    // mov ebp, esp
+            0x6A, 0xFF,                    // push -1
+            0x68, 0x78, 0x56, 0x34, 0x12,  // push handler
+            0x64, 0x8B, 0x05, 0x00, 0x00, 0x00, 0x00,  // mov eax, fs:[0]
+            0x50,                          // push eax
+            0x53, 0x56, 0x57,              // push ebx; push esi; push edi
+            0x83, 0xEC, 0x10,              // sub esp, 0x10
+            0x8D, 0x4D, 0xF4,              // lea ecx, [ebp-0x0C]
+            0x64, 0x89, 0x0D, 0x00, 0x00, 0x00, 0x00,  // mov fs:[0], ecx
+            0x59,                          // pop ecx (dummy)
+            0x5F, 0x5E, 0x5B,              // pop edi; pop esi; pop ebx
+            0x8B, 0x4D, 0xF0,              // mov ecx, [ebp-0x10]
+            0x33, 0xCD,                    // xor ecx, ebp
+        });
+        const std::size_t call_offset = code.size();
+        const guest_ea call_ea = kEntry + static_cast<guest_ea>(call_offset);
+        const guest_ea helper_ea = 0x00401100u;
+        const std::int64_t rel = static_cast<std::int64_t>(helper_ea) -
+                                 static_cast<std::int64_t>(call_ea + 5);
+        const u32 rel32 = static_cast<u32>(rel);
+        code.push_back(0xE8);  // call helper
+        for (int k = 0; k < 4; ++k) {
+            code.push_back(static_cast<u8>((rel32 >> (8 * k)) & 0xFFu));
+        }
+        code.insert(code.end(), {0x8B, 0xE5, 0x5D, 0xC3});  // mov esp,ebp; pop ebp; ret
+        BodyAbiResolution helper_abi = make_abi();
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{helper_ea, &helper_abi, false},
+        };
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis =
+            std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        const EmitResult r = emit_bytes(code, eh, abi, &index);
+        require_no_manual(r, "pop interlude gs cookie");
+        check(!has_spot_at(r, kEntry + 34, Reason::PopWithoutPush),
+              "pop interlude gs cookie: dummy pop ecx structural");
+        check(!has_spot_at(r, kEntry + 37, Reason::PopWithoutPush),
+              "pop interlude gs cookie: saved pop ebx structural");
+        check(r.definition.find("guest_fn_00401100()") != std::string::npos,
+              "pop interlude gs cookie: cookie call still lowered");
+        remember("pop interlude gs cookie", r.definition);
+    }
+
+    // Negative 1: an interlude reads the register a saved pop would restore.
+    // The extra prologue `push ecx` makes the save-pair scan fail closed, so
+    // the pop must be lowered from its pending push (ebx = p0).
+    {
+        const std::vector<u8> head = bytes_of({
+            0x55, 0x89, 0xE5,        // push ebp; mov ebp, esp
+            0x53,                    // push ebx (recognized prologue save)
+            0x51,                    // push ecx (scratch; breaks save pairing)
+        });
+        const std::vector<u8> code = join({head, bytes_of({
+            0x5B,                    // pop ebx
+            0x89, 0xD8,              // mov eax, ebx
+            0xC3,                    // ret
+        })});
+        const EmitResult r = emit_bytes(code, standard, abi);
+        check(r.definition.find("ebx = p0;") != std::string::npos,
+              "pop interlude read: pop ebx is not structural");
+        check(r.definition.find("p0 = ecx;") != std::string::npos,
+              "pop interlude read: pending push still lowered");
+        remember("pop interlude read", r.definition);
+    }
+
+    // Negative 2 (push / add esp / jcc): these instructions stop the
+    // backwards scan, so the saved pop is not marked structural. The same
+    // prologue desync keeps the save-pair scan from claiming it.
+    {
+        const std::vector<u8> head = bytes_of({
+            0x55, 0x89, 0xE5, 0x53, 0x51,  // push ebp; mov ebp,esp; push ebx; push ecx
+            0x5B,                          // pop ebx
+        });
+        const auto check_stops = [&](const std::vector<u8>& interlude,
+                                     const char* label) {
+            const std::vector<u8> code =
+                join({head, interlude, bytes_of({0xC3})});
+            const EmitResult r = emit_bytes(code, standard, abi);
+            check(r.definition.find("ebx = p0;") != std::string::npos,
+                  std::string("pop interlude stop ") + label +
+                      ": pop ebx stays lowered");
+        };
+        check_stops(bytes_of({0x50}), "push");           // push eax
+        check_stops(bytes_of({0x83, 0xC4, 0x04}), "add esp");  // add esp, 4
+        check_stops(bytes_of({0x74, 0x00}), "jcc");      // je $+2
+    }
+
+    // Negative 2 (ESP/EBP write): the write is not an interlude, and the
+    // whole function stays fail-closed at frame_check.
+    {
+        const std::vector<u8> head = bytes_of({
+            0x55, 0x89, 0xE5, 0x53, 0x51,
+            0x5B,                          // pop ebx
+        });
+        const std::vector<u8> esp_write = join({head, bytes_of({
+            0x89, 0xC4,                    // mov esp, eax
+            0xC3,
+        })});
+        const EmitResult re = emit_bytes(esp_write, standard, abi);
+        check(re.status == EmitStatus::ManualFunction &&
+                  re.whole_reason.has_value() &&
+                  *re.whole_reason == Reason::FrameModified,
+              "pop interlude stop esp write: FrameModified whole");
+        const std::vector<u8> ebp_write = join({head, bytes_of({
+            0x89, 0xC5,                    // mov ebp, eax
+            0xC3,
+        })});
+        const EmitResult rb = emit_bytes(ebp_write, standard, abi);
+        check(rb.status == EmitStatus::ManualFunction &&
+                  rb.whole_reason.has_value() &&
+                  *rb.whole_reason == Reason::FrameModified,
+              "pop interlude stop ebp write: FrameModified whole");
+    }
+
+    // Negative 3: the pop target is not in prologue_saved and is not ebp.
+    {
+        const std::vector<u8> code = bytes_of({
+            0x55, 0x89, 0xE5,        // push ebp; mov ebp, esp
+            0x53,                    // push ebx
+            0x5A,                    // pop edx (not saved, not ebp)
+            0x5B,                    // pop ebx
+            0xC3,                    // ret
+        });
+        const EmitResult r = emit_bytes(code, standard, abi);
+        check(has_spot_at(r, kEntry + 4, Reason::PopWithoutPush),
+              "pop interlude target: pop edx stays PopWithoutPush");
+    }
+}
+
 // 32c) F1 (frame_register_read): EhEbp write-only SEH saved-ESP slot store.
 // `mov dword [ebp-0x10], esp` is structural only when the frame is EhEbp and
 // the whole decoded function (all ranges, out-of-line chunks included) shows
@@ -7641,6 +7840,7 @@ int main() {
     guard_iat_jump_lowering();
     guard_direct_winapi_shim_emission();
     guard_eh_epilogue_pop_ecx();
+    guard_pop_without_push_interludes();
     guard_frame_register_saved_esp_store();
     guard_determinism();
     guard_return_kind_emission();
