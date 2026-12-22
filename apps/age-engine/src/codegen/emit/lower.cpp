@@ -1259,7 +1259,7 @@ struct PendingEntry {
 // pending flow and before push-snapshot usage is decided.
 struct IndirectPlan {
     bool valid = false;  // an indirect call instruction was analyzed
-    bool live = false;   // emit rt::call_indirect
+    bool live = false;   // emit rt::resolve_fn<Fn>(target)(args...)
     bool has_override = false;
     bool has_abs_target = false;
     guest_ea abs_target = 0;
@@ -1751,6 +1751,10 @@ private:
     const IndirectOverride* find_indirect_override(guest_ea call_ea) const;
     bool visible_reg_written_before(std::size_t index, u8 reg) const;
     bool visible_reg_written_in_block(std::size_t index, u8 reg) const;
+    // R2: same-block register definition: explicit visible writes plus the
+    // ABI return-register writes of earlier non-structural calls in the block
+    // (U32/Unknown -> eax, U64 -> eax+edx, Double -> no GPR, Void -> none).
+    bool register_defined_in_block(std::size_t index, u8 reg) const;
     bool push_is_save_like(std::size_t push_index) const;
     bool indirect_target_ok(const DecodedInsn& insn, std::string* expr,
                             std::string* target_kind, std::string* detail,
@@ -7695,6 +7699,33 @@ bool Lowerer::visible_reg_written_in_block(std::size_t index, u8 reg) const {
     return false;
 }
 
+bool Lowerer::register_defined_in_block(std::size_t index, u8 reg) const {
+    if (index >= insn_block_.size()) return false;
+    const std::size_t block = insn_block_[index];
+    if (block == kNpos || block >= blocks_.size()) return false;
+    const u8 bit = gpr_bit(reg);
+    for (std::size_t j = blocks_[block].begin; j < index; ++j) {
+        if (states_[j].structural) continue;
+        if ((insns_[j].visible_gpr_write_mask & bit) != 0) return true;
+        if (insns_[j].op == Op::Call) {
+            switch (effective_return_kind(call_return_kind(j))) {
+                case abi::ReturnKind::U64:
+                    if (reg == 0 || reg == 2) return true;
+                    break;
+                case abi::ReturnKind::Void:
+                case abi::ReturnKind::Double:
+                    break;
+                case abi::ReturnKind::U32:
+                case abi::ReturnKind::Unknown:
+                default:
+                    if (reg == 0) return true;
+                    break;
+            }
+        }
+    }
+    return false;
+}
+
 bool Lowerer::push_is_save_like(std::size_t push_index) const {
     const DecodedInsn& insn = insns_[push_index];
     if (insn.op != Op::Push || insn.operand_count == 0) return false;
@@ -8544,9 +8575,9 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
     // sites). ECX/EDX are parameters only with an explicit visible write in
     // the same basic block; the call r32 target register is never an argument.
     const bool cand_ecx =
-        !target_reg_ecx && visible_reg_written_in_block(index, 1);
+        !target_reg_ecx && register_defined_in_block(index, 1);
     const bool cand_edx =
-        !target_reg_edx && visible_reg_written_in_block(index, 2);
+        !target_reg_edx && register_defined_in_block(index, 2);
     const u8 pending_stack_args = clamp_stack(pending.size());
 
     const IndirectOverride* ov = find_indirect_override(insn.ea);
@@ -8747,10 +8778,20 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
                 append("pending stack args " +
                        std::to_string(pending.size()) + " > 255");
             }
-        } else if (pending.size() != slots) {
+        } else if (pending.size() < slots) {
+            // R1: a target-known stdcall consumes only the top `slots` pending
+            // pushes.  Surplus pending pushes below them are pre-positioned
+            // outer-call arguments retained for a later call in this block
+            // (save-like save pushes are structural and already excluded from
+            // pending by mark_save_pairs()).
             mismatch = true;
         }
-        for (const std::size_t p : pending) {
+        const std::size_t width_check_count =
+            contract_varargs
+                ? pending.size()
+                : std::min<std::size_t>(pending.size(), slots);
+        for (std::size_t k = 0; k < width_check_count; ++k) {
+            const std::size_t p = pending[pending.size() - 1 - k];
             const u8 w = push_width(p);
             if (w != 32) {
                 mismatch = true;
@@ -8826,7 +8867,7 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
     std::vector<std::pair<Reason, std::string>> unsupported;
     std::vector<std::pair<Reason, std::string>> ambiguous;
 
-    if (target_is_reg && !visible_reg_written_in_block(index, target_reg)) {
+    if (target_is_reg && !register_defined_in_block(index, target_reg)) {
         ambiguous.push_back(
             {Reason::IndirectTargetAmbiguous,
              "target register " + std::string(reg_name(target_reg)) +
@@ -8845,14 +8886,30 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
             {Reason::IndirectSignatureAmbiguous,
              "pending lost after join"});
     }
+    // A prior non-structural call in this block clobbers the caller-saved
+    // scratch registers (ecx/edx cannot still hold their entry values), so
+    // the entry-inheritance ambiguity below only applies before any call.
+    bool call_before_in_block = false;
+    if (index < insn_block_.size()) {
+        const std::size_t blk = insn_block_[index];
+        if (blk != kNpos && blk < blocks_.size()) {
+            for (std::size_t j = blocks_[blk].begin; j < index; ++j) {
+                if (states_[j].structural) continue;
+                if (insns_[j].op == Op::Call) {
+                    call_before_in_block = true;
+                    break;
+                }
+            }
+        }
+    }
     if (!target_reg_ecx && !cand_ecx && have_abi_ && abi_->ecx &&
-        !visible_reg_written_before(index, 1)) {
+        !call_before_in_block && !visible_reg_written_before(index, 1)) {
         ambiguous.push_back(
             {Reason::IndirectSignatureAmbiguous,
              "ecx inherited from entry (never written)"});
     }
     if (!target_reg_edx && !cand_edx && have_abi_ && abi_->edx &&
-        !visible_reg_written_before(index, 2)) {
+        !call_before_in_block && !visible_reg_written_before(index, 2)) {
         ambiguous.push_back(
             {Reason::IndirectSignatureAmbiguous,
              "edx inherited from entry (never written)"});
@@ -9087,7 +9144,7 @@ void Lowerer::analyze_iat_jumps() {
     iat_jump_plans_.assign(insns_.size(), IatJumpPlan{});
     if (pending_in_.size() != blocks_.size()) return;
     // A tail jump after a stack-pointer adjustment is semantically unsafe for
-    // direct call_indirect lowering unless the adjustment is a verified
+    // direct typed resolve_fn lowering unless the adjustment is a verified
     // standard epilogue restore (leave / mov esp,ebp / epilogue pop), which
     // restores the entry stack before the jump. Any other add/sub esp,leave,
     // mov esp,ebp, ... before the jmp fails closed.
@@ -9778,8 +9835,8 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
     }
     // Win32 shim manifest: a statically resolved import whose contract
     // carries a shim_name is called directly as rt::shim_<name>(...). The
-    // legacy call_indirect path remains for contracts without a shim name
-    // (S2c compatibility) and for every other target class.
+    // typed rt::resolve_fn<Fn>(target)(...) path remains for contracts without
+    // a shim name (S2c compatibility) and for every other target class.
     if (plan.target_resolution == TargetResolution::Import &&
         plan.target_abi_usable &&
         plan.abi_source == TargetAbiSource::ImportContract) {
@@ -9788,11 +9845,14 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
         if (contract != nullptr && !contract->shim_name.empty() &&
             !target_abs_slot_written(contract->slot_ea)) {
             const bool varargs = contract->is_cdecl_varargs;
+            // R1: a stdcall shim consumes only the top plan.stack_args pushes;
+            // lower pending pushes are pre-positioned outer-call arguments and
+            // remain for a later call in the same block.
             const bool arity_ok =
                 varargs
                     ? (n >= contract->stack_slots && n <= 255)
                     : (contract->state == ImportContractState::Usable &&
-                       n == plan.stack_args &&
+                       n >= plan.stack_args &&
                        plan.stack_args == contract->stack_slots);
             if (arity_ok) {
                 const std::size_t take = varargs ? n : plan.stack_args;
@@ -9850,9 +9910,11 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
         fn_type += param_decls[i];
     }
     fn_type += ")";
-    std::string call = "rt::call_indirect<" + fn_type + ">(" + plan.target_expr;
-    for (const std::string& arg : arg_exprs) {
-        call += ", " + arg;
+    std::string call =
+        "rt::resolve_fn<" + fn_type + ">(" + plan.target_expr + ")(";
+    for (std::size_t i = 0; i < arg_exprs.size(); ++i) {
+        if (i != 0) call += ", ";
+        call += arg_exprs[i];
     }
     call += ")";
     if (kind == abi::ReturnKind::U64) {
@@ -10239,11 +10301,12 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                         }
                         fn_type += ")";
                         std::string call =
-                            "rt::call_indirect<" + fn_type +
+                            "rt::resolve_fn<" + fn_type +
                             ">(rt::rd32(" +
-                            hex_u32(static_cast<u32>(plan.slot)) + ")";
-                        for (const std::string& arg : args) {
-                            call += ", " + arg;
+                            hex_u32(static_cast<u32>(plan.slot)) + "))(";
+                        for (std::size_t k = 0; k < args.size(); ++k) {
+                            if (k != 0) call += ", ";
+                            call += args[k];
                         }
                         call += ")";
                         code += kIndent + "return " + call + ";\n";

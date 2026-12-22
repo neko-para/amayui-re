@@ -48,6 +48,11 @@ std::uint32_t ProcessState::SlotTable::count() const {
     return static_cast<std::uint32_t>(used_.size());
 }
 
+bool ProcessState::SlotTable::in_use(std::uint32_t index) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return index < used_.size() && used_[index] != 0;
+}
+
 ProcessState::ProcessState(std::uint32_t heap_base, std::uint32_t heap_size)
     : heap_(heap_base, heap_size) {}
 
@@ -63,10 +68,18 @@ bool ProcessState::tls_free(std::uint32_t index) { return tls_slots_.free(index)
 
 std::uint32_t ProcessState::tls_slot_count() const { return tls_slots_.count(); }
 
+bool ProcessState::tls_in_use(std::uint32_t index) const {
+    return tls_slots_.in_use(index);
+}
+
 std::uint32_t ProcessState::fls_alloc() { return fls_slots_.alloc(); }
 
 bool ProcessState::fls_free(std::uint32_t index) { return fls_slots_.free(index); }
 
 std::uint32_t ProcessState::fls_slot_count() const { return fls_slots_.count(); }
+
+bool ProcessState::fls_in_use(std::uint32_t index) const {
+    return fls_slots_.in_use(index);
+}
 
 }  // namespace age::runtime

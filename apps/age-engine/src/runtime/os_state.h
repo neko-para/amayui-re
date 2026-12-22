@@ -175,10 +175,12 @@ public:
     std::uint32_t tls_alloc();
     bool tls_free(std::uint32_t index);
     std::uint32_t tls_slot_count() const;
+    bool tls_in_use(std::uint32_t index) const;
 
     std::uint32_t fls_alloc();
     bool fls_free(std::uint32_t index);
     std::uint32_t fls_slot_count() const;
+    bool fls_in_use(std::uint32_t index) const;
 
 private:
     class SlotTable {
@@ -186,6 +188,7 @@ private:
         std::uint32_t alloc();
         bool free(std::uint32_t index);
         std::uint32_t count() const;
+        bool in_use(std::uint32_t index) const;
 
     private:
         mutable std::mutex mutex_;

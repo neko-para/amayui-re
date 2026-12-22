@@ -1,0 +1,185 @@
+#pragma once
+
+// GetProcAddress + fixed-ABI dynamic call dispatch (rt::resolve_fn<Fn>).
+//
+// Every "function address known only at run time" call is lowered to:
+//
+//   rt::resolve_fn<Fn>(target)(args...)
+//
+// resolve_fn<Fn> looks the target up in one of two read-only static tables:
+//   * [kDynamicShimBase, kDynamicShimEnd): a GetProcAddress handle that indexes
+//     the generated DynamicShimEntry table (flat boundary wrappers).  The low
+//     bits must be zero (stride 16) and the index must be in range.
+//   * [kImageBase, kImageRegionEnd): a generated guest_fn_* entry point looked
+//     up by its guest EA.
+// In both cases the table entry's SignatureTag must match fn_traits<Fn>.
+// Any mismatch or unknown target aborts loudly (diagnostic + std::abort); the
+// failure path is never compiled out by NDEBUG (no assert()).
+
+#include <cstddef>
+#include <cstdint>
+#include <initializer_list>
+#include <type_traits>
+
+#include "address_layout.h"
+
+namespace age::runtime::dynamic_dispatch {
+
+enum class RetTag : std::uint8_t { Void = 0, U32 = 1, U64 = 2, Double = 3 };
+enum class ArgTag : std::uint8_t { U32 = 1, U64 = 2, Double = 3 };
+using SignatureTag = std::uint64_t;
+
+struct DynamicShimEntry {
+    const char* module_key;    // normalized lowercase, no ".dll": "kernel32"
+    const char* export_name;   // byte-exact GetProcAddress export name
+    std::uint8_t arity;        // flat 32-bit argument count (= x86 stack slots)
+    RetTag ret;                // boundary wrapper return type tag
+    std::uintptr_t fn_addr;    // pointer to flat boundary wrapper Fn
+    SignatureTag signature;    // make_signature_tag(ret, {U32 x arity})
+};
+
+struct GuestFnEntry {
+    std::uint32_t ea;
+    std::uintptr_t fn_addr;  // &guest_fn_XXXXXXXX (prototype matches Fn)
+    SignatureTag signature;
+};
+
+constexpr std::uint32_t kNoDynamicExport = 0xFFFFFFFFu;
+
+template <class T>
+struct return_tag_of;
+template <>
+struct return_tag_of<void> {
+    static constexpr RetTag tag = RetTag::Void;
+};
+template <>
+struct return_tag_of<std::uint32_t> {
+    static constexpr RetTag tag = RetTag::U32;
+};
+template <>
+struct return_tag_of<std::uint64_t> {
+    static constexpr RetTag tag = RetTag::U64;
+};
+template <>
+struct return_tag_of<double> {
+    static constexpr RetTag tag = RetTag::Double;
+};
+
+template <class T>
+struct arg_tag_of;
+template <>
+struct arg_tag_of<std::uint32_t> {
+    static constexpr ArgTag tag = ArgTag::U32;
+};
+template <>
+struct arg_tag_of<std::uint64_t> {
+    static constexpr ArgTag tag = ArgTag::U64;
+};
+template <>
+struct arg_tag_of<double> {
+    static constexpr ArgTag tag = ArgTag::Double;
+};
+
+constexpr SignatureTag make_signature_tag(RetTag ret,
+                                          std::initializer_list<ArgTag> args) noexcept {
+    // bits[1:0]  ret (Void=0, U32=1, U64=2, Double=3)
+    // bits[7:2]  arity (0..63)
+    // bits[8+2*i +: 2] arg_i (U32=1, U64=2, Double=3)
+    std::uint64_t tag =
+        static_cast<std::uint64_t>(ret) & 3u;
+    tag |= (static_cast<std::uint64_t>(args.size()) & 0x3Fu) << 2;
+    std::uint32_t shift = 8;
+    for (const ArgTag arg : args) {
+        tag |= (static_cast<std::uint64_t>(arg) & 3u) << shift;
+        shift += 2;
+    }
+    return tag;
+}
+
+template <class Fn>
+struct fn_traits;
+
+template <class R, class... A>
+struct fn_traits<R(A...)> {
+    using result_type = R;
+    static constexpr std::size_t arity = sizeof...(A);
+    static constexpr SignatureTag signature = make_signature_tag(
+        return_tag_of<R>::tag, {arg_tag_of<A>::tag...});
+};
+
+// Defined by the generated shim/generated/win32_dynamic_exports.cpp.  Sorted
+// ascending by (module_key bytewise, export_name bytewise).
+extern const DynamicShimEntry kDynamicShimEntries[];
+extern const std::size_t kDynamicShimEntryCount;
+
+// Binary-search the dynamic export table.  Returns kNoDynamicExport when the
+// (module_key, export_name) pair is absent.  Case-sensitive on both fields.
+std::uint32_t find_dynamic_export(const char* module_key,
+                                  const char* export_name) noexcept;
+
+// Non-inline, NDEBUG-proof diagnostics (dynamic_dispatch.cpp).
+[[noreturn]] void abort_bad_target(std::uint32_t target, SignatureTag expected,
+                                  const char* reason);
+[[noreturn]] void abort_signature_mismatch(std::uint32_t target,
+                                           SignatureTag expected,
+                                           SignatureTag got,
+                                           const char* module_key,
+                                           const char* export_name);
+
+}  // namespace age::runtime::dynamic_dispatch
+
+namespace age::generated::dispatch {
+
+// Defined by the generated guest_dispatch_table.cpp: binary-search the static
+// guest function table; returns nullptr when the EA is not an entry point.
+const ::age::runtime::dynamic_dispatch::GuestFnEntry* lookup_guest_fn(
+    std::uint32_t ea) noexcept;
+
+}  // namespace age::generated::dispatch
+
+namespace age::runtime::dynamic_dispatch {
+
+template <class Fn>
+Fn* resolve_fn(std::uint32_t target) {
+    static_assert(std::is_function_v<Fn>,
+                  "resolve_fn<Fn> requires a function type");
+    constexpr SignatureTag expected = fn_traits<Fn>::signature;
+
+    if (target >= layout::kDynamicShimBase &&
+        target < layout::kDynamicShimEnd) {
+        const std::uint32_t delta = target - layout::kDynamicShimBase;
+        if ((delta & (layout::kDynamicShimStride - 1u)) != 0u ||
+            delta / layout::kDynamicShimStride >= kDynamicShimEntryCount) {
+            abort_bad_target(
+                target, expected,
+                "unaligned/out-of-range dynamic shim handle");
+        }
+        const DynamicShimEntry& entry =
+            kDynamicShimEntries[delta / layout::kDynamicShimStride];
+        if (entry.signature != expected) {
+            abort_signature_mismatch(target, expected, entry.signature,
+                                     entry.module_key, entry.export_name);
+        }
+        return reinterpret_cast<Fn*>(entry.fn_addr);
+    }
+
+    if (target >= layout::kImageBase && target < layout::kImageRegionEnd) {
+        const ::age::runtime::dynamic_dispatch::GuestFnEntry* entry =
+            ::age::generated::dispatch::lookup_guest_fn(target);
+        if (entry == nullptr) {
+            abort_bad_target(
+                target, expected,
+                "PE image target is not a generated guest_fn entry");
+        }
+        if (entry->signature != expected) {
+            abort_signature_mismatch(target, expected, entry->signature,
+                                     "guest_fn", "");
+        }
+        return reinterpret_cast<Fn*>(entry->fn_addr);
+    }
+
+    abort_bad_target(target, expected,
+                     "target outside dynamic shim and PE image ranges");
+}
+
+}  // namespace age::runtime::dynamic_dispatch

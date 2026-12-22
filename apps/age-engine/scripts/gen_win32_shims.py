@@ -6,12 +6,16 @@ Inputs:
   apps/age-engine/shim/contracts/win32-overrides.tsv    metadata for non-ok slots
   apps/age-engine/shim/contracts/implemented.tsv        slots with real semantic impls
                                                         (optional; default path)
+  apps/age-engine/shim/contracts/dynamic_exports.tsv    GetProcAddress dynamic export table
+                                                         (optional; default path)
 
 Outputs (deterministic, LF, sorted by slot EA, no timestamps/absolute paths):
   apps/age-engine/shim/generated/win32_shims.hpp
   apps/age-engine/shim/generated/win32_shim_catalog.inc
   apps/age-engine/shim/generated/manifest.tsv
   apps/age-engine/shim/generated/win32_shim_stubs.cpp
+  apps/age-engine/shim/generated/win32_dynamic_exports.hpp
+  apps/age-engine/shim/generated/win32_dynamic_exports.cpp
 
 Usage:
   python apps/age-engine/scripts/gen_win32_shims.py --write
@@ -64,6 +68,9 @@ DEFAULT_OVERRIDES = (
 DEFAULT_IMPLEMENTED = (
     REPO_ROOT / "apps" / "age-engine" / "shim" / "contracts" / "implemented.tsv"
 )
+DEFAULT_DYNAMIC_EXPORTS = (
+    REPO_ROOT / "apps" / "age-engine" / "shim" / "contracts" / "dynamic_exports.tsv"
+)
 DEFAULT_OUT_DIR = REPO_ROOT / "apps" / "age-engine" / "shim" / "generated"
 
 CONTRACT_COLUMNS = (
@@ -87,12 +94,36 @@ OVERRIDE_COLUMNS = (
     "reason",
 )
 IMPLEMENTED_COLUMNS = ("dll", "symbol", "note")
+DYNAMIC_EXPORT_COLUMNS = (
+    "module_key",
+    "export_name",
+    "arity",
+    "ret",
+    "semantic",
+    "status",
+    "note",
+)
 OUTPUT_NAMES = (
     "win32_shims.hpp",
     "win32_shim_catalog.inc",
     "manifest.tsv",
     "win32_shim_stubs.cpp",
+    "win32_dynamic_exports.hpp",
+    "win32_dynamic_exports.cpp",
 )
+
+DYNAMIC_RET_TAGS = {
+    "u32": "U32",
+    "u64": "U64",
+    "double": "Double",
+    "void": "Void",
+}
+DYNAMIC_RET_TYPES = {
+    "u32": "std::uint32_t",
+    "u64": "std::uint64_t",
+    "double": "double",
+    "void": "void",
+}
 
 STATUSES = frozenset(
     {
@@ -279,6 +310,17 @@ class OverrideRow:
 class ImplementedRow:
     dll: str
     symbol: str
+    note: str
+
+
+@dataclass(frozen=True)
+class DynamicExportRow:
+    module_key: str
+    export_name: str
+    arity: int
+    ret: str
+    semantic: str
+    status: str
     note: str
 
 
@@ -516,6 +558,71 @@ def parse_implemented(text: str) -> list[ImplementedRow]:
             )
         seen.add(key)
         result.append(ImplementedRow(dll=dll, symbol=symbol, note=note))
+    return result
+
+
+def parse_dynamic_exports(text: str) -> list[DynamicExportRow]:
+    """Parse the GetProcAddress dynamic export table (fail closed)."""
+    if not text.strip():
+        return []
+    raw_rows = _parse_tsv(text, DYNAMIC_EXPORT_COLUMNS, "dynamic_exports")
+    module_re = re.compile(r"^[a-z0-9_]+$")
+    semantic_re = re.compile(r"^([a-z0-9_]+)::([A-Za-z_][A-Za-z0-9_]*)$")
+    result: list[DynamicExportRow] = []
+    seen: set[tuple[str, str]] = set()
+    for index, raw in enumerate(raw_rows, 2):
+        label = "dynamic_exports row %d" % index
+        module_key = raw["module_key"]
+        export_name = raw["export_name"]
+        ret = raw["ret"]
+        semantic = raw["semantic"]
+        status = raw["status"]
+        note = raw["note"]
+        if not module_re.match(module_key):
+            raise ContractError(
+                "%s: module_key %r is not normalized lowercase (no .dll)" % (label, module_key)
+            )
+        if not export_name or any(ord(ch) < 33 or ord(ch) > 126 for ch in export_name):
+            raise ContractError("%s: export_name %r is not a printable ASCII name" % (label, export_name))
+        if any(ch in "\\/\"\t\r\n" for ch in export_name):
+            raise ContractError("%s: export_name %r contains an illegal character" % (label, export_name))
+        try:
+            arity = int(raw["arity"], 10)
+        except ValueError:
+            raise ContractError("%s: arity %r is not an integer" % (label, raw["arity"])) from None
+        if arity < 0 or arity > 63:
+            raise ContractError("%s: arity %d outside 0..63" % (label, arity))
+        if ret not in DYNAMIC_RET_TAGS:
+            raise ContractError("%s: unknown ret %r (expected u32/u64/double/void)" % (label, ret))
+        if status not in ("implemented", "absent"):
+            raise ContractError("%s: unknown status %r (expected implemented/absent)" % (label, status))
+        if status == "implemented":
+            if not semantic_re.match(semantic):
+                raise ContractError(
+                    "%s: implemented semantic %r must be <module_ns>::<symbol>" % (label, semantic)
+                )
+        elif semantic != "-":
+            raise ContractError("%s: absent row must use '-' as semantic" % label)
+        if any(ord(ch) < 32 or ord(ch) > 126 for ch in note):
+            raise ContractError("%s: note is not printable ASCII" % label)
+        key = (module_key, export_name)
+        if key in seen:
+            raise ContractError(
+                "%s: duplicate dynamic export %s!%s" % (label, module_key, export_name)
+            )
+        seen.add(key)
+        result.append(
+            DynamicExportRow(
+                module_key=module_key,
+                export_name=export_name,
+                arity=arity,
+                ret=ret,
+                semantic=semantic,
+                status=status,
+                note=note,
+            )
+        )
+    result.sort(key=lambda row: (row.module_key.encode("ascii"), row.export_name.encode("ascii")))
     return result
 
 
@@ -1117,6 +1224,163 @@ def render_stubs(entries: list[ShimEntry]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _dynamic_wrapper_name(row: DynamicExportRow) -> str:
+    return "dyn_shim_" + sanitize_identifier(row.export_name, "export")
+
+
+def _dynamic_semantic_parts(row: DynamicExportRow) -> tuple[str, str]:
+    ns, symbol = row.semantic.split("::", 1)
+    return ns, symbol
+
+
+def _dynamic_params(row: DynamicExportRow, include_type: bool) -> str:
+    parts = []
+    for index in range(row.arity):
+        if include_type:
+            parts.append("std::uint32_t arg%d" % index)
+        else:
+            parts.append("arg%d" % index)
+    return ", ".join(parts)
+
+
+def render_dynamic_header(
+    entries: list[ShimEntry], dynamic_rows: list[DynamicExportRow]
+) -> str:
+    existing_semantics = {
+        (entry.dll_ns, entry.cpp_name) for entry in entries if not entry.is_trap
+    }
+    implemented = [row for row in dynamic_rows if row.status == "implemented"]
+    new_decls: dict[str, list[tuple[DynamicExportRow, str]]] = {}
+    for row in implemented:
+        ns, symbol = _dynamic_semantic_parts(row)
+        if (ns, symbol) not in existing_semantics:
+            new_decls.setdefault(ns, []).append((row, symbol))
+
+    lines: list[str] = [
+        "// Generated by apps/age-engine/scripts/gen_win32_shims.py --write.",
+        "// DO NOT EDIT. Re-run the generator; --check verifies byte identity.",
+        "//",
+        "// Inputs (repo-relative):",
+        "//   apps/age-engine/shim/contracts/dynamic_exports.tsv",
+        "//",
+        "// Dynamic exports reachable through GetProcAddress.  GetProcAddress",
+        "// returns kDynamicShimBase + index * kDynamicShimStride; rt::resolve_fn<Fn>",
+        "// validates the signature tag and returns the flat boundary wrapper.",
+        "#pragma once",
+        "",
+        "#include <cstdint>",
+        "",
+    ]
+    if new_decls:
+        lines.append('#include "../../src/runtime/os_state.h"')
+        lines.append("")
+        lines.append("// ---- semantic declarations for dynamic-only exports ----")
+        lines.append("")
+        for ns in sorted(new_decls):
+            lines.append("namespace age::runtime::win32::%s {" % ns)
+            lines.append("")
+            for row, symbol in new_decls[ns]:
+                params = ["ThreadCtx& thread", _dynamic_params(row, True)]
+                signature = ", ".join(part for part in params if part)
+                lines.append("std::uint32_t %s(%s);" % (symbol, signature))
+            lines.append("")
+            lines.append("}  // namespace age::runtime::win32::%s" % ns)
+            lines.append("")
+    lines.extend(
+        [
+            "// ---- flat boundary wrappers (Fn = ret(uint32_t x arity)) ----",
+            "",
+            "namespace age::generated::rt {",
+            "",
+        ]
+    )
+    for row in implemented:
+        lines.append(
+            "%s %s(%s);"
+            % (
+                DYNAMIC_RET_TYPES[row.ret],
+                _dynamic_wrapper_name(row),
+                _dynamic_params(row, True),
+            )
+        )
+    lines.extend(["", "}  // namespace age::generated::rt", ""])
+    return "\n".join(lines) + "\n"
+
+
+def render_dynamic_cpp(dynamic_rows: list[DynamicExportRow]) -> str:
+    implemented = [row for row in dynamic_rows if row.status == "implemented"]
+    lines: list[str] = [
+        "// Generated by apps/age-engine/scripts/gen_win32_shims.py --write.",
+        "// DO NOT EDIT. Re-run the generator; --check verifies byte identity.",
+        "//",
+        "// Flat boundary wrappers for dynamic exports and the sorted",
+        "// kDynamicShimEntries table indexed by GetProcAddress handles.",
+        '#include "win32_dynamic_exports.hpp"',
+        '#include "win32_shims.hpp"',
+        '#include "runtime/dynamic_dispatch.h"',
+        "",
+        "#include <cstddef>",
+        "#include <cstdint>",
+        "",
+        "namespace age::generated::rt {",
+        "",
+    ]
+    for row in implemented:
+        ns, symbol = _dynamic_semantic_parts(row)
+        ret = DYNAMIC_RET_TYPES[row.ret]
+        wrapper = _dynamic_wrapper_name(row)
+        call_args = ["::age::runtime::current_thread()"]
+        call_args.extend("arg%d" % index for index in range(row.arity))
+        call = "::age::runtime::win32::%s::%s(%s)" % (
+            ns,
+            symbol,
+            ", ".join(call_args),
+        )
+        lines.append("%s %s(%s) {" % (ret, wrapper, _dynamic_params(row, True)))
+        if row.ret == "void":
+            lines.append("    %s;" % call)
+        else:
+            lines.append("    return %s;" % call)
+        lines.append("}")
+        lines.append("")
+    lines.append("}  // namespace age::generated::rt")
+    lines.append("")
+    lines.append("namespace age::runtime::dynamic_dispatch {")
+    lines.append("")
+    if implemented:
+        lines.append("const DynamicShimEntry kDynamicShimEntries[] = {")
+        for row in implemented:
+            wrapper = _dynamic_wrapper_name(row)
+            arg_tags = ", ".join(["ArgTag::U32"] * row.arity)
+            lines.append(
+                '    {%s, %s, %du, RetTag::%s, '
+                "reinterpret_cast<std::uintptr_t>(&::age::generated::rt::%s), "
+                "make_signature_tag(RetTag::%s, {%s})},"
+                % (
+                    cpp_string(row.module_key),
+                    cpp_string(row.export_name),
+                    row.arity,
+                    DYNAMIC_RET_TAGS[row.ret],
+                    wrapper,
+                    DYNAMIC_RET_TAGS[row.ret],
+                    arg_tags,
+                )
+            )
+        lines.append("};")
+        lines.append(
+            "const std::size_t kDynamicShimEntryCount = "
+            "sizeof(kDynamicShimEntries) / sizeof(kDynamicShimEntries[0]);"
+        )
+    else:
+        lines.append("const DynamicShimEntry kDynamicShimEntries[1] = {")
+        lines.append('    {"", "", 0u, RetTag::Void, 0u, 0u},')
+        lines.append("};")
+        lines.append("const std::size_t kDynamicShimEntryCount = 0;")
+    lines.append("")
+    lines.append("}  // namespace age::runtime::dynamic_dispatch")
+    return "\n".join(lines) + "\n"
+
+
 def compute_stats(entries: list[ShimEntry], override_count: int) -> dict[str, object]:
     status_counts = Counter(entry.contract_status for entry in entries)
     statuses = ",".join(
@@ -1145,16 +1409,36 @@ def generate(
     contracts_text: str,
     overrides_text: str,
     implemented_text: str = "",
+    dynamic_exports_text: str = "",
 ) -> tuple[dict[str, str], dict[str, object]]:
     contracts = parse_contracts(contracts_text)
     overrides = parse_overrides(overrides_text)
     implemented = parse_implemented(implemented_text) if implemented_text.strip() else []
+    dynamic_rows = (
+        parse_dynamic_exports(dynamic_exports_text)
+        if dynamic_exports_text.strip()
+        else []
+    )
+    wrapper_names: dict[str, str] = {}
+    for row in dynamic_rows:
+        if row.status != "implemented":
+            continue
+        wrapper = _dynamic_wrapper_name(row)
+        owner = wrapper_names.get(wrapper)
+        if owner is not None:
+            raise ContractError(
+                "dynamic export wrapper collision: %s for %s and %s"
+                % (wrapper, owner, row.export_name)
+            )
+        wrapper_names[wrapper] = row.export_name
     entries = build_plan(contracts, overrides, implemented)
     outputs = {
         "win32_shims.hpp": render_header(entries),
         "win32_shim_catalog.inc": render_catalog(entries),
         "manifest.tsv": render_manifest(entries),
         "win32_shim_stubs.cpp": render_stubs(entries),
+        "win32_dynamic_exports.hpp": render_dynamic_header(entries, dynamic_rows),
+        "win32_dynamic_exports.cpp": render_dynamic_cpp(dynamic_rows),
     }
     for name, text in outputs.items():
         if "\r" in text:
@@ -1914,6 +2198,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--contracts", type=Path, default=DEFAULT_CONTRACTS)
     parser.add_argument("--overrides", type=Path, default=DEFAULT_OVERRIDES)
     parser.add_argument("--implemented", type=Path, default=DEFAULT_IMPLEMENTED)
+    parser.add_argument("--dynamic-exports", type=Path, default=DEFAULT_DYNAMIC_EXPORTS)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     args = parser.parse_args(argv)
 
@@ -1927,11 +2212,20 @@ def main(argv: list[str] | None = None) -> int:
             implemented_text = ""
         else:
             implemented_text = args.implemented.read_text(encoding="utf-8")
+        if (
+            args.dynamic_exports == DEFAULT_DYNAMIC_EXPORTS
+            and not args.dynamic_exports.is_file()
+        ):
+            dynamic_exports_text = ""
+        else:
+            dynamic_exports_text = args.dynamic_exports.read_text(encoding="utf-8")
     except OSError as error:
         print("error: %s" % error, file=sys.stderr)
         return 2
     try:
-        outputs, stats = generate(contracts_text, overrides_text, implemented_text)
+        outputs, stats = generate(
+            contracts_text, overrides_text, implemented_text, dynamic_exports_text
+        )
     except ContractError as error:
         print("error: %s" % error, file=sys.stderr)
         return 2

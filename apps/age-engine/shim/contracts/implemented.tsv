@@ -32,3 +32,10 @@ KERNEL32.dll	HeapSize	live GuestHeap block size; invalid pointer/handle -> 0xFFF
 KERNEL32.dll	HeapReAlloc	allocates a new block, copies min(old,new) bytes, zero-fills new tail for HEAP_ZERO_MEMORY, frees old
 KERNEL32.dll	GetModuleHandleW	NULL -> main image base; loaded modules (ntdll/kernel32/import DLLs) -> deterministic non-zero fake handle; unknown -> 0 + 126
 KERNEL32.dll	GetModuleHandleA	ANSI variant of GetModuleHandleW: main image / loaded modules / unknown 0 + 126
+KERNEL32.dll	GetProcAddress	module handle + ANSI export name -> dynamic shim handle in [kDynamicShimBase,kDynamicShimEnd); miss/unknown/bad name -> 0 + 127
+KERNEL32.dll	EncodePointer	pointer ^ fixed process cookie 0x5A17C0DE (bijection over every 32-bit value)
+KERNEL32.dll	DecodePointer	pointer ^ fixed process cookie 0x5A17C0DE (exact inverse of EncodePointer)
+KERNEL32.dll	TlsAlloc	process TLS slot table alloc; returns 0-based slot index
+KERNEL32.dll	TlsGetValue	per-thread TLS value (lazily sized); valid read clears last_error; invalid index -> 0 + 87
+KERNEL32.dll	TlsSetValue	per-thread TLS value; invalid index -> 0 + 87
+KERNEL32.dll	TlsFree	free process TLS slot; invalid index -> 0 + 87

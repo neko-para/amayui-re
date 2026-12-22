@@ -46,6 +46,15 @@ inline constexpr std::uint32_t kPebEa = 0x7FFDF000u;
 inline constexpr std::uint32_t kTlsArrayEa = 0x7FFDD000u;
 inline constexpr std::uint32_t kGsEa = 0x7FFDC000u;
 
+// Dynamic GetProcAddress shim handles: one opaque code-pointer-shaped value per
+// registered dynamic export.  These addresses are never dereferenced as guest
+// memory; they are decoded back to a table index by rt::resolve_fn<Fn>.
+inline constexpr std::uint32_t kDynamicShimBase = 0x7FFE0000u;
+inline constexpr std::uint32_t kDynamicShimStride = 16u;  // power of two
+inline constexpr std::uint32_t kDynamicShimCapacity = 0x2000u;  // 8192 exports
+inline constexpr std::uint32_t kDynamicShimEnd =
+    kDynamicShimBase + kDynamicShimCapacity * kDynamicShimStride;
+
 [[nodiscard]] constexpr bool ranges_overlap(std::uint32_t a_begin,
                                             std::uint32_t a_end,
                                             std::uint32_t b_begin,
@@ -64,5 +73,9 @@ static_assert(kGsEa + kPageSize <= kTlsArrayEa);
 static_assert(kTlsArrayEa + kPageSize <= kTebEa);
 static_assert(kTebEa + kPageSize <= kPebEa);
 static_assert(kPebEa + kPageSize <= kSystemRegionEnd);
+static_assert(kSystemRegionEnd <= kDynamicShimBase);
+static_assert(kDynamicShimEnd <= 0x80000000u);
+static_assert((kDynamicShimStride & (kDynamicShimStride - 1u)) == 0u);
+static_assert((kDynamicShimBase & (kDynamicShimStride - 1u)) == 0u);
 
 }  // namespace age::runtime::layout

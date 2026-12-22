@@ -612,27 +612,6 @@ std::uint32_t TerminateProcess(ThreadCtx& thread, std::uint32_t arg0, std::uint3
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0C0u, "KERNEL32.dll", "TerminateProcess", "TerminateProcess");
 }
 
-// slot=0x0051D0C8 import=TlsFree
-std::uint32_t TlsFree(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0C8u, "KERNEL32.dll", "TlsFree", "TlsFree");
-}
-
-// slot=0x0051D0CC import=TlsSetValue
-std::uint32_t TlsSetValue(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0CCu, "KERNEL32.dll", "TlsSetValue", "TlsSetValue");
-}
-
-// slot=0x0051D0D0 import=TlsAlloc
-std::uint32_t TlsAlloc(ThreadCtx& thread) {
-    (void)thread;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0D0u, "KERNEL32.dll", "TlsAlloc", "TlsAlloc");
-}
-
 // slot=0x0051D0D4 import=LCMapStringW
 std::uint32_t LCMapStringW(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
     (void)thread;
@@ -1349,32 +1328,11 @@ std::uint32_t SwitchToThread(ThreadCtx& thread) {
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D24Cu, "KERNEL32.dll", "SwitchToThread", "SwitchToThread");
 }
 
-// slot=0x0051D250 import=TlsGetValue
-std::uint32_t TlsGetValue(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D250u, "KERNEL32.dll", "TlsGetValue", "TlsGetValue");
-}
-
 // slot=0x0051D25C import=ExitThread
 std::uint32_t ExitThread(ThreadCtx& thread, std::uint32_t arg0) {
     (void)thread;
     (void)arg0;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D25Cu, "KERNEL32.dll", "ExitThread", "ExitThread");
-}
-
-// slot=0x0051D260 import=DecodePointer
-std::uint32_t DecodePointer(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D260u, "KERNEL32.dll", "DecodePointer", "DecodePointer");
-}
-
-// slot=0x0051D264 import=EncodePointer
-std::uint32_t EncodePointer(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D264u, "KERNEL32.dll", "EncodePointer", "EncodePointer");
 }
 
 // slot=0x0051D268 import=RtlUnwind
@@ -1540,14 +1498,6 @@ std::uint32_t CreateEventW(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t 
     (void)arg2;
     (void)arg3;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D2C4u, "KERNEL32.dll", "CreateEventW", "CreateEventW");
-}
-
-// slot=0x0051D2C8 import=GetProcAddress
-std::uint32_t GetProcAddress(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D2C8u, "KERNEL32.dll", "GetProcAddress", "GetProcAddress");
 }
 
 }  // namespace age::runtime::win32::kernel32

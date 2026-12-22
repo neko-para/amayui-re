@@ -104,6 +104,40 @@ std::string render_prototype(guest_ea ea,
     return render_signature(ea, abi) + ";";
 }
 
+std::string render_signature_tag(const abi::BodyAbiResolution* abi) {
+    const char* ret = "::age::runtime::dynamic_dispatch::RetTag::U32";
+    if (abi != nullptr) {
+        switch (abi->return_kind) {
+            case abi::ReturnKind::U64:
+                ret = "::age::runtime::dynamic_dispatch::RetTag::U64";
+                break;
+            case abi::ReturnKind::Double:
+                ret = "::age::runtime::dynamic_dispatch::RetTag::Double";
+                break;
+            case abi::ReturnKind::Void:
+                ret = "::age::runtime::dynamic_dispatch::RetTag::Void";
+                break;
+            case abi::ReturnKind::U32:
+            case abi::ReturnKind::Unknown:
+            default:
+                break;
+        }
+    }
+    std::string args;
+    for (const SignatureParam& param : signature_params(abi)) {
+        if (!args.empty()) args += ", ";
+        if (param.type == "std::uint64_t") {
+            args += "::age::runtime::dynamic_dispatch::ArgTag::U64";
+        } else if (param.type == "double") {
+            args += "::age::runtime::dynamic_dispatch::ArgTag::Double";
+        } else {
+            args += "::age::runtime::dynamic_dispatch::ArgTag::U32";
+        }
+    }
+    return std::string("::age::runtime::dynamic_dispatch::make_signature_tag(") +
+           ret + ", {" + args + "})";
+}
+
 std::string render_support_header(std::span<const ImportUse> imports) {
     std::vector<ImportUse> unique(imports.begin(), imports.end());
     std::sort(unique.begin(), unique.end(),
@@ -211,16 +245,14 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     text += "    (void)mnemonic;\n";
     text += "    (void)reason;\n";
     text += "}\n";
-    // S2c typed indirect call: Fn is the target function type (its return
-    // type follows the target return kind). The runtime signature/handle
-    // table semantics come later; this stub is empty and accepts zero or more
-    // arguments.
-    text += "template <class Fn, class... Args>\n";
-    text += "std::invoke_result_t<Fn, Args...> call_indirect(std::uint32_t target, Args... args) {\n";
+    // Fixed-ABI dynamic call dispatch stub: Fn is the target function type.
+    // Only the non-runtime -fsyntax-only path sees this stub; resolve_fn
+    // returns nullptr and is never executed there. The runtime branch maps
+    // rt::resolve_fn to age::runtime::dynamic_dispatch::resolve_fn.
+    text += "template <class Fn>\n";
+    text += "Fn* resolve_fn(std::uint32_t target) {\n";
     text += "    (void)target;\n";
-    text += "    ((void)args, ...);\n";
-    text += "    if constexpr (std::is_void_v<std::invoke_result_t<Fn, Args...>>) return;\n";
-    text += "    else return {};\n";
+    text += "    return nullptr;\n";
     text += "}\n";
 
     const auto add_stub =

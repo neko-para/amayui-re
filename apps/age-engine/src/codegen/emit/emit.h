@@ -197,7 +197,7 @@ struct EmitImportContract {
     u8 stack_slots = 0;  // valid when state == Usable, 0..16
     std::string detail;  // audit text (unavailable reason token)
     // Win32 shim manifest identity (shim/generated/manifest.tsv). Empty keeps
-    // the S2c fallback: slot-named shim stub or rt::call_indirect.
+    // the S2c fallback: slot-named shim stub or rt::resolve_fn<Fn> call.
     std::string shim_name;
     // cdecl-varargs shim (wsprintfA): stack_slots is the fixed parameter
     // prefix count and a call forwards every pending 32-bit stack argument.
@@ -351,6 +351,9 @@ EmitResult emit_function(const EmitInput& input,
 std::string render_parameters(const abi::BodyAbiResolution* abi);
 std::string render_signature(guest_ea ea, const abi::BodyAbiResolution* abi);
 std::string render_prototype(guest_ea ea, const abi::BodyAbiResolution* abi);
+// Canonical SignatureTag expression for the same prototype (dynamic dispatch
+// table). Must use the exact return/parameter typing of render_signature().
+std::string render_signature_tag(const abi::BodyAbiResolution* abi);
 
 // Minimal support header (all stubs inline; safe to include repeatedly).
 // Imports are sorted/deduplicated by (slot, arity).

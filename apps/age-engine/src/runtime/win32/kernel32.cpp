@@ -29,6 +29,7 @@
 #include <vector>
 
 #include "runtime/address_layout.h"
+#include "runtime/dynamic_dispatch.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32::kernel32 {
@@ -549,6 +550,183 @@ std::uint32_t GetModuleHandleW(ThreadCtx& thread, std::uint32_t lpModuleName) {
 
 std::uint32_t GetModuleHandleA(ThreadCtx& thread, std::uint32_t lpModuleName) {
     return get_module_handle_impl(thread, lpModuleName, false);
+}
+
+namespace {
+
+constexpr std::uint32_t kPointerCookie = 0x5A17C0DEu;
+constexpr std::uint32_t kErrorProcNotFound = 127u;
+constexpr std::uint32_t kTlsOutOfIndexes = 0xFFFFFFFFu;
+
+std::string module_key_for_handle(std::uint32_t handle) {
+    if (handle == layout::kImageBase) return "age";
+    if (handle >= kFakeModuleBase) {
+        const std::uint32_t off = handle - kFakeModuleBase;
+        if (off % kFakeModuleStride == 0u) {
+            const std::size_t index = off / kFakeModuleStride;
+            if (index < std::size(kLoadedModules)) return kLoadedModules[index];
+        }
+    }
+    return {};
+}
+
+std::uint32_t* tls_value_slot(ThreadCtx& thread, std::uint32_t index) {
+    if (thread.process == nullptr || !thread.process->tls_in_use(index)) {
+        return nullptr;
+    }
+    const std::uint32_t count = thread.process->tls_slot_count();
+    if (index >= count) return nullptr;
+    if (thread.tls_values.size() <= index) {
+        thread.tls_values.resize(count, 0u);
+    }
+    return &thread.tls_values[index];
+}
+
+std::uint32_t* fls_value_slot(ThreadCtx& thread, std::uint32_t index) {
+    if (thread.process == nullptr || !thread.process->fls_in_use(index)) {
+        return nullptr;
+    }
+    const std::uint32_t count = thread.process->fls_slot_count();
+    if (index >= count) return nullptr;
+    if (thread.fls_values.size() <= index) {
+        thread.fls_values.resize(count, 0u);
+    }
+    return &thread.fls_values[index];
+}
+
+}  // namespace
+
+std::uint32_t GetProcAddress(ThreadCtx& thread, std::uint32_t hModule,
+                             std::uint32_t lpProcName) {
+    const std::string key = module_key_for_handle(hModule);
+    if (key.empty()) {
+        thread.last_error = kErrorProcNotFound;
+        return 0u;
+    }
+    std::string name;
+    if (lpProcName < 0x10000u) {
+        // MAKEINTRESOURCE ordinal: the dynamic table only registers names.
+        name = "#" + std::to_string(lpProcName);
+    } else {
+        if (lpProcName == 0u ||
+            !read_guest_ansi_string(thread, lpProcName, &name)) {
+            thread.last_error = kErrorProcNotFound;
+            return 0u;
+        }
+    }
+    const std::uint32_t index =
+        ::age::runtime::dynamic_dispatch::find_dynamic_export(key.c_str(),
+                                                              name.c_str());
+    if (index == ::age::runtime::dynamic_dispatch::kNoDynamicExport) {
+        thread.last_error = kErrorProcNotFound;
+        return 0u;
+    }
+    return layout::kDynamicShimBase + index * layout::kDynamicShimStride;
+}
+
+std::uint32_t EncodePointer(ThreadCtx& thread, std::uint32_t pointer) {
+    (void)thread;
+    return pointer ^ kPointerCookie;
+}
+
+std::uint32_t DecodePointer(ThreadCtx& thread, std::uint32_t pointer) {
+    (void)thread;
+    return pointer ^ kPointerCookie;
+}
+
+std::uint32_t TlsAlloc(ThreadCtx& thread) {
+    if (thread.process == nullptr) {
+        thread.last_error = kErrorNotEnoughMemory;
+        return kTlsOutOfIndexes;
+    }
+    const std::uint32_t index = thread.process->tls_alloc();
+    if (index == kTlsOutOfIndexes) {
+        thread.last_error = kErrorNotEnoughMemory;
+        return kTlsOutOfIndexes;
+    }
+    return index;
+}
+
+std::uint32_t TlsSetValue(ThreadCtx& thread, std::uint32_t dwTlsIndex,
+                          std::uint32_t lpTlsValue) {
+    std::uint32_t* slot = tls_value_slot(thread, dwTlsIndex);
+    if (slot == nullptr) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    *slot = lpTlsValue;
+    return 1u;
+}
+
+std::uint32_t TlsGetValue(ThreadCtx& thread, std::uint32_t dwTlsIndex) {
+    const std::uint32_t* slot = tls_value_slot(thread, dwTlsIndex);
+    if (slot == nullptr) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    const std::uint32_t value = *slot;
+    thread.last_error = 0u;
+    return value;
+}
+
+std::uint32_t TlsFree(ThreadCtx& thread, std::uint32_t dwTlsIndex) {
+    if (thread.process == nullptr || !thread.process->tls_in_use(dwTlsIndex)) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    if (!thread.process->tls_free(dwTlsIndex)) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    return 1u;
+}
+
+std::uint32_t FlsAlloc(ThreadCtx& thread, std::uint32_t callback) {
+    (void)callback;
+    if (thread.process == nullptr) {
+        thread.last_error = kErrorNotEnoughMemory;
+        return kTlsOutOfIndexes;
+    }
+    const std::uint32_t index = thread.process->fls_alloc();
+    if (index == kTlsOutOfIndexes) {
+        thread.last_error = kErrorNotEnoughMemory;
+        return kTlsOutOfIndexes;
+    }
+    return index;
+}
+
+std::uint32_t FlsSetValue(ThreadCtx& thread, std::uint32_t dwFlsIndex,
+                          std::uint32_t lpFlsData) {
+    std::uint32_t* slot = fls_value_slot(thread, dwFlsIndex);
+    if (slot == nullptr) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    *slot = lpFlsData;
+    return 1u;
+}
+
+std::uint32_t FlsGetValue(ThreadCtx& thread, std::uint32_t dwFlsIndex) {
+    const std::uint32_t* slot = fls_value_slot(thread, dwFlsIndex);
+    if (slot == nullptr) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    const std::uint32_t value = *slot;
+    thread.last_error = 0u;
+    return value;
+}
+
+std::uint32_t FlsFree(ThreadCtx& thread, std::uint32_t dwFlsIndex) {
+    if (thread.process == nullptr || !thread.process->fls_in_use(dwFlsIndex)) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    if (!thread.process->fls_free(dwFlsIndex)) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    return 1u;
 }
 
 }  // namespace age::runtime::win32::kernel32

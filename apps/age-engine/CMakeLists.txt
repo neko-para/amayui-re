@@ -358,3 +358,18 @@ else()
                    "${AGE_ENGINE_GENERATED_DIR}; skip age_engine_generated / "
                    "age-engine-runtime-l0 (run scripts/regenerate.sh first)")
 endif()
+
+# Dynamic GetProcAddress dispatch (rt::resolve_fn<Fn>): the lookup/diagnostic
+# unit and the generated dynamic export table live with the Win32 shims; the
+# static guest function table lives with the generated body partitions.
+if(TARGET age_engine_win32_shims)
+    target_sources(age_engine_win32_shims PRIVATE
+        src/runtime/dynamic_dispatch.cpp
+        shim/generated/win32_dynamic_exports.cpp
+    )
+endif()
+if(TARGET age_engine_generated)
+    target_sources(age_engine_generated PRIVATE
+        "${AGE_ENGINE_GENERATED_DIR}/guest_dispatch_table.cpp"
+    )
+endif()

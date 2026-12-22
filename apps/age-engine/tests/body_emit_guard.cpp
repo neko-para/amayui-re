@@ -2856,20 +2856,18 @@ void guard_support_header() {
                       "}") != std::string::npos,
           "support: gs_write32 empty stub shape");
     check(header.find("#include <type_traits>") != std::string::npos,
-          "support: type_traits included for call_indirect");
+          "support: type_traits included for runtime compatibility");
     check(header.find("#include <bit>") != std::string::npos,
           "support: bit included for bit_cast");
     check(header.find(
-              "template <class Fn, class... Args>\n"
-              "std::invoke_result_t<Fn, Args...> call_indirect("
-              "std::uint32_t target, Args... args) {\n"
+              "template <class Fn>\n"
+              "Fn* resolve_fn(std::uint32_t target) {\n"
               "    (void)target;\n"
-              "    ((void)args, ...);\n"
-              "    if constexpr (std::is_void_v<std::invoke_result_t<Fn, "
-              "Args...>>) return;\n"
-              "    else return {};\n"
+              "    return nullptr;\n"
               "}") != std::string::npos,
-          "support: generic call_indirect template shape");
+          "support: generic resolve_fn stub shape");
+    check(header.find("rt::call_" "indirect") == std::string::npos,
+          "support: no legacy indirect-call template remains (resolve_fn only)");
     remember("support", header);
 }
 
@@ -4117,8 +4115,8 @@ void guard_s2c_indirect_calls() {
                                  const std::string& shape) {
         require_no_manual(result, label);
         check(has(result, shape), label + ": shape", shape.c_str());
-        check(has(result, "rt::call_indirect<"),
-              label + ": call_indirect emitted");
+        check(has(result, "rt::resolve_fn<"),
+              label + ": resolve_fn emitted");
         remember(label, result.definition);
     };
 
@@ -4130,8 +4128,8 @@ void guard_s2c_indirect_calls() {
             frameless, abi);
         expect_live(
             r, "s2c indirect r32 stack ecx edx",
-            "eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, "
-            "std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax, ecx, edx, p0);");
+            "eax = rt::resolve_fn<std::uint32_t(std::uint32_t /*ecx*/, "
+            "std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax)(ecx, edx, p0);");
         check(r.indirect.size() == 1 &&
                   r.indirect[0].status == IndirectStatus::AutoInferred &&
                   r.indirect[0].ecx && r.indirect[0].edx &&
@@ -4150,8 +4148,8 @@ void guard_s2c_indirect_calls() {
             frameless, abi);
         expect_live(
             r, "s2c indirect target register excluded",
-            "eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/)>("
-            "edx, ecx);");
+            "eax = rt::resolve_fn<std::uint32_t(std::uint32_t /*ecx*/)>("
+            "edx)(ecx);");
         check(!has(r, "/*edx*/"),
               "s2c indirect target register excluded: edx is not an argument");
         check(r.indirect.size() == 1 && r.indirect[0].ecx &&
@@ -4167,8 +4165,8 @@ void guard_s2c_indirect_calls() {
             frameless, abi);
         expect_live(
             cdq, "s2c indirect implicit cdq not an argument",
-            "eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/)>("
-            "rt::rd32(0x12345678u), ecx);");
+            "eax = rt::resolve_fn<std::uint32_t(std::uint32_t /*ecx*/)>("
+            "rt::rd32(0x12345678u))(ecx);");
         check(!has(cdq, "/*edx*/"),
               "s2c indirect implicit cdq: edx is not an argument");
         check(cdq.indirect.size() == 1 &&
@@ -4184,8 +4182,8 @@ void guard_s2c_indirect_calls() {
             frameless, abi);
         expect_live(
             mul, "s2c indirect implicit mul not an argument",
-            "eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/)>("
-            "rt::rd32(0x12345678u), ecx);");
+            "eax = rt::resolve_fn<std::uint32_t(std::uint32_t /*ecx*/)>("
+            "rt::rd32(0x12345678u))(ecx);");
         check(!has(mul, "/*edx*/"),
               "s2c indirect implicit mul: edx is not an argument");
     }
@@ -4194,7 +4192,7 @@ void guard_s2c_indirect_calls() {
     {
         const EmitResult r =
             emit_bytes(bytes_of({0xFF, 0xD0, 0xC3}), frameless, abi);
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "s2c indirect inherited target: no live call");
         check(has_spot_at(r, 0x00401000u, Reason::IndirectTargetAmbiguous),
               "s2c indirect inherited target: manual_ambiguous spot");
@@ -4215,7 +4213,7 @@ void guard_s2c_indirect_calls() {
             bytes_of({0xEB, 0x01, 0x90, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12,
                       0xC3}),
             frameless, abi);
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "s2c indirect block head: no live call");
         check(has_spot_at(r, 0x00401003u, Reason::IndirectSignatureAmbiguous),
               "s2c indirect block head: manual_ambiguous spot");
@@ -4236,7 +4234,7 @@ void guard_s2c_indirect_calls() {
                       0x90, 0x90, 0x90, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12,
                       0xC3}),
             frameless, abi);
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "s2c indirect join incomplete: no live call");
         check(has_spot_at(r, 0x00401015u, Reason::IndirectSignatureAmbiguous),
               "s2c indirect join incomplete: manual_ambiguous spot");
@@ -4259,13 +4257,13 @@ void guard_s2c_indirect_calls() {
             bytes_of({0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0xC3}), frameless,
             abi);
         expect_live(plain, "s2c indirect abs no conflict",
-                    "eax = rt::call_indirect<std::uint32_t()>("
-                    "rt::rd32(0x12345678u));");
+                    "eax = rt::resolve_fn<std::uint32_t()>("
+                    "rt::rd32(0x12345678u))();");
         const EmitResult conflicted = emit_bytes(
             bytes_of({0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0xC3}), frameless,
             abi, nullptr, false, true, std::span<const IndirectOverride>(),
             conflict_span);
-        check(!has(conflicted, "rt::call_indirect<"),
+        check(!has(conflicted, "rt::resolve_fn<"),
               "s2c indirect slot conflict: no live call");
         check(has_spot_at(conflicted, 0x00401000u,
                           Reason::IndirectSignatureAmbiguous),
@@ -4296,8 +4294,8 @@ void guard_s2c_indirect_calls() {
             conflict_span);
         expect_live(
             overridden, "s2c indirect slot conflict override",
-            "eax = rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/)>("
-            "rt::rd32(0x12345678u), ecx);");
+            "eax = rt::resolve_fn<std::uint32_t(std::uint32_t /*ecx*/)>("
+            "rt::rd32(0x12345678u))(ecx);");
         check(overridden.indirect.size() == 1 &&
                   overridden.indirect[0].status ==
                       IndirectStatus::AutoOverride &&
@@ -4322,11 +4320,11 @@ void guard_s2c_indirect_calls() {
                                               overrides.size()));
         expect_live(
             r, "s2c indirect override live",
-            "eax = rt::call_indirect<std::uint32_t("
+            "eax = rt::resolve_fn<std::uint32_t("
             "std::uint32_t /*ecx*/, std::uint32_t /*eax*/, "
             "std::uint32_t /*ebx*/, std::uint32_t /*esi*/, "
             "std::uint32_t /*edi*/, std::uint32_t /*arg0*/, "
-            "std::uint32_t /*arg1*/)>(edx, ecx, eax, ebx, esi, edi, p1, p0);");
+            "std::uint32_t /*arg1*/)>(edx)(ecx, eax, ebx, esi, edi, p1, p0);");
         check(!has(r, "/*edx*/"),
               "s2c indirect override live: target EDX is not a parameter");
         check(r.indirect.size() == 1 &&
@@ -4353,11 +4351,11 @@ void guard_s2c_indirect_calls() {
             std::span<const IndirectOverride>(overrides.data(),
                                               overrides.size()));
         require_no_manual(r, "s2c indirect override keeps pending");
-        check(has(r, "eax = rt::call_indirect<std::uint32_t("
-                     "std::uint32_t /*arg0*/)>(eax, p1);"),
+        check(has(r, "eax = rt::resolve_fn<std::uint32_t("
+                     "std::uint32_t /*arg0*/)>(eax)(p1);"),
               "s2c indirect override keeps pending: first call takes p1");
-        check(has(r, "eax = rt::call_indirect<std::uint32_t("
-                     "std::uint32_t /*arg0*/)>(eax, p0);"),
+        check(has(r, "eax = rt::resolve_fn<std::uint32_t("
+                     "std::uint32_t /*arg0*/)>(eax)(p0);"),
               "s2c indirect override keeps pending: next call sees p0");
         check(r.indirect.size() == 2 &&
                   r.indirect[0].status == IndirectStatus::AutoOverride &&
@@ -4387,7 +4385,7 @@ void guard_s2c_indirect_calls() {
                 bytes_of({save.push_op, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12,
                           0xC3}),
                 frameless, abi);
-            check(!has(r, "rt::call_indirect<"),
+            check(!has(r, "rt::resolve_fn<"),
                   label + ": no live call");
             check(has_spot_at(r, 0x00401001u,
                               Reason::IndirectSignatureAmbiguous),
@@ -4417,7 +4415,7 @@ void guard_s2c_indirect_calls() {
             bytes_of({0x66, 0x6A, 0x01, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12,
                       0xC3}),
             frameless, abi);
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "s2c indirect push width: no live call");
         check(has_spot_at(r, 0x00401003u,
                           Reason::IndirectSignatureUnsupported),
@@ -4440,7 +4438,7 @@ void guard_s2c_indirect_calls() {
         const auto tail = bytes_of({0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0xC3});
         bytes.insert(bytes.end(), tail.begin(), tail.end());
         const EmitResult r = emit_bytes(bytes, frameless, abi);
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "s2c indirect >16 stack args: no live call");
         check(has_spot_at(r, 0x00401022u,
                           Reason::IndirectSignatureUnsupported),
@@ -4469,7 +4467,7 @@ void guard_s2c_indirect_calls() {
                   r.override_errors[0].find("exceeds pending") !=
                       std::string::npos,
               "s2c indirect override error: stack_args exceeds pending");
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "s2c indirect override error: no live call");
         check(has_spot_at(r, 0x00401000u,
                           Reason::IndirectSignatureUnsupported),
@@ -4489,7 +4487,7 @@ void guard_s2c_indirect_calls() {
                   r.override_errors[0].find("target unsupported") !=
                       std::string::npos,
               "s2c indirect override error: unsupported target");
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "s2c indirect override error target: no live call");
         check(has_spot_at(r, 0x00401000u, Reason::IndirectTargetUnsupported),
               "s2c indirect override error target: manual_unsupported spot");
@@ -4502,8 +4500,8 @@ void guard_s2c_indirect_calls() {
         const EmitResult mem = emit_bytes(
             bytes_of({0xFF, 0x50, 0x04, 0xC3}), frameless, abi);
         expect_live(mem, "s2c indirect target mem",
-                    "eax = rt::call_indirect<std::uint32_t()>("
-                    "rt::rd32(eax + 0x00000004u));");
+                    "eax = rt::resolve_fn<std::uint32_t()>("
+                    "rt::rd32(eax + 0x00000004u))();");
         check(mem.indirect.size() == 1 &&
                   mem.indirect[0].target_kind == "mem" &&
                   !mem.indirect[0].has_abs_target,
@@ -4519,14 +4517,14 @@ void guard_s2c_indirect_calls() {
             bytes_of({0x55, 0x89, 0xE5, 0xFF, 0x55, 0x08, 0xC9, 0xC3}),
             make_facts(BodyFrameKind::StandardEbp), stack_abi);
         expect_live(ebp, "s2c indirect target ebp",
-                    "eax = rt::call_indirect<std::uint32_t()>(arg0);");
+                    "eax = rt::resolve_fn<std::uint32_t()>(arg0)();");
         check(ebp.indirect.size() == 1 &&
                   ebp.indirect[0].target_kind == "ebp",
               "s2c indirect target ebp: record");
 
         const EmitResult ebp_unknown =
             emit_bytes(bytes_of({0xFF, 0x55, 0x08, 0xC3}), frameless, abi);
-        check(!has(ebp_unknown, "rt::call_indirect<"),
+        check(!has(ebp_unknown, "rt::resolve_fn<"),
               "s2c indirect target ebp unknown: no live call");
         check(has_spot_at(ebp_unknown, 0x00401000u,
                           Reason::IndirectTargetUnsupported),
@@ -4543,7 +4541,7 @@ void guard_s2c_indirect_calls() {
         const EmitResult inherited = emit_bytes(
             bytes_of({0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0xC3}), frameless,
             ecx_edx);
-        check(!has(inherited, "rt::call_indirect<"),
+        check(!has(inherited, "rt::resolve_fn<"),
               "s2c indirect entry inherit: no live call");
         check(has_spot_at(inherited, 0x00401000u,
                           Reason::IndirectSignatureAmbiguous),
@@ -4565,8 +4563,8 @@ void guard_s2c_indirect_calls() {
                       0x34, 0x12, 0xC3}),
             frameless, ecx_only);
         expect_live(written, "s2c indirect entry written",
-                    "eax = rt::call_indirect<std::uint32_t(std::uint32_t "
-                    "/*ecx*/)>(rt::rd32(0x12345678u), ecx);");
+                    "eax = rt::resolve_fn<std::uint32_t(std::uint32_t "
+                    "/*ecx*/)>(rt::rd32(0x12345678u))(ecx);");
     }
 }
 
@@ -4591,7 +4589,7 @@ void guard_s2c_indirect_fix_round() {
                       0x74, 0x08, 0x90, 0x90, 0xFF, 0x15, 0x78, 0x56, 0x34,
                       0x12, 0xC3}),
             frameless, abi);
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "s2c fix join successor lost: no live call");
         check(has_spot_at(r, 0x00401016u, Reason::IndirectSignatureAmbiguous),
               "s2c fix join successor lost: manual_ambiguous spot");
@@ -4627,8 +4625,8 @@ void guard_s2c_indirect_fix_round() {
                       0x56, 0x34, 0x12, 0xC3}),
             frameless, abi);
         check(has(r,
-                  "eax = rt::call_indirect<std::uint32_t(std::uint32_t "
-                  "/*arg0*/)>(rt::rd32(0x12345678u), p0);"),
+                  "eax = rt::resolve_fn<std::uint32_t(std::uint32_t "
+                  "/*arg0*/)>(rt::rd32(0x12345678u))(p0);"),
               "s2c fix join reset recovers auto: live call shape");
         bool found = false;
         for (const IndirectCallRecord& rec : r.indirect) {
@@ -4666,11 +4664,11 @@ void guard_s2c_indirect_fix_round() {
             std::span<const IndirectOverride>(overrides.data(),
                                               overrides.size()));
         require_no_manual(r, "s2c fix cross-block override keeps pending");
-        check(has(r, "eax = rt::call_indirect<std::uint32_t(std::uint32_t "
-                     "/*arg0*/)>(eax, p1);"),
+        check(has(r, "eax = rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(eax)(p1);"),
               "s2c fix cross-block override keeps pending: override takes p1");
-        check(has(r, "eax = rt::call_indirect<std::uint32_t(std::uint32_t "
-                     "/*arg0*/)>(eax, p0);"),
+        check(has(r, "eax = rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(eax)(p0);"),
               "s2c fix cross-block override keeps pending: next block sees p0");
         bool first = false;
         bool second = false;
@@ -4700,7 +4698,7 @@ void guard_s2c_indirect_fix_round() {
             bytes_of({0xFF, 0x15, 0x00, 0x00, 0x00, 0x10, 0xC3}), frameless,
             abi, nullptr, false, true, std::span<const IndirectOverride>(),
             std::span<const guest_ea>(unsorted.data(), unsorted.size()));
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "s2c fix conflict slots sorted: no live call");
         check(has_spot_at(r, 0x00401000u, Reason::IndirectSignatureAmbiguous),
               "s2c fix conflict slots sorted: manual spot");
@@ -4830,8 +4828,8 @@ void guard_s2c_lost_convergence() {
                   recovered->stack_args == 1 &&
                   recovered->note.find("pending lost") == std::string::npos,
               "s2c fix lost forward long chain: reset recovers auto");
-        check(has(r, "eax = rt::call_indirect<std::uint32_t(std::uint32_t "
-                     "/*arg0*/)>(rt::rd32(0x12345678u), p0);"),
+        check(has(r, "eax = rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(rt::rd32(0x12345678u))(p0);"),
               "s2c fix lost forward long chain: recovered call shape");
         remember("s2c fix lost forward long chain", r.definition);
     }
@@ -4963,8 +4961,8 @@ void guard_s2c_r2_target_priority() {
         check(has_note(rec, "target_abs=0x00500010"),
               "s2c r2 IAT abs: note keeps target_abs");
         check(r.definition.find(
-                  "eax = rt::call_indirect<std::uint32_t(std::uint32_t "
-                  "/*arg0*/)>(rt::rd32(0x00500010u), p0);") !=
+                  "eax = rt::resolve_fn<std::uint32_t(std::uint32_t "
+                  "/*arg0*/)>(rt::rd32(0x00500010u))(p0);") !=
                   std::string::npos,
               "s2c r2 IAT abs: no ecx/edx in call type");
         remember("s2c r2 IAT abs", r.definition);
@@ -5043,7 +5041,7 @@ void guard_s2c_r2_target_priority() {
               "s2c r2 predecessor different: MultipleCandidates manual");
         check(has_note(rec, "src=target; target=multi; abi=unavailable"),
               "s2c r2 predecessor different: note multi");
-        check(r.definition.find("rt::call_indirect<") == std::string::npos,
+        check(r.definition.find("rt::resolve_fn<") == std::string::npos,
               "s2c r2 predecessor different: no fallback call");
         std::vector<IndirectOverride> overrides;
         overrides.push_back(make_override(kEntry + 18, 0, "multi override"));
@@ -5260,9 +5258,10 @@ void guard_s2c_r2_target_priority() {
                                          false, true, {}, {}, &target);
         const IndirectCallRecord* rec2 = record_at(r2, kEntry + 4);
         check(rec2 != nullptr &&
-                  rec2->reason == Reason::IndirectTargetArgsMismatch &&
-                  has_note(rec2, "target stack slots=1 pending=2"),
-              "s2c r2 stack mismatch two: detail");
+                  rec2->status == IndirectStatus::AutoInferred &&
+                  rec2->stack_args == 1 &&
+                  has_spot_at(r2, kEntry, Reason::PushCrossBlock),
+              "s2c r2 stack surplus: top push consumed, leftover reported");
 
         std::vector<u8> wide;
         wide.push_back(0x66);
@@ -5549,7 +5548,7 @@ void guard_s2c_r2_target_priority() {
                                 "KERNEL32.dll!FnO; abi=override"),
               "s2c r2 override priority: auto_override");
         check(r.definition.find(
-                  "rt::call_indirect<std::uint32_t(std::uint32_t /*ecx*/, "
+                  "rt::resolve_fn<std::uint32_t(std::uint32_t /*ecx*/, "
                   "std::uint32_t /*arg0*/)>") != std::string::npos,
               "s2c r2 override priority: override signature emitted");
     }
@@ -5593,7 +5592,7 @@ void guard_s2c_r2_target_priority() {
                   r.override_errors[0].find("exceeds pending") !=
                       std::string::npos,
               "s2c r2 invalid override: fail-closed error");
-        check(r.definition.find("rt::call_indirect<") == std::string::npos,
+        check(r.definition.find("rt::resolve_fn<") == std::string::npos,
               "s2c r2 invalid override: no live call");
     }
 
@@ -6125,7 +6124,7 @@ void guard_s2c_r2_target_priority() {
                   rec->note.find("pending snapshot not materialized") !=
                       std::string::npos,
               "s2c r2 override snapshot: no silent degradation");
-        check(r.definition.find("rt::call_indirect<") == std::string::npos,
+        check(r.definition.find("rt::resolve_fn<") == std::string::npos,
               "s2c r2 override snapshot: no live call emitted");
     }
 }
@@ -7164,8 +7163,8 @@ void guard_iat_jump_lowering() {
         const EmitResult r = emit_bytes(jmp_iat_bytes(slot), frameless, abi,
                                         nullptr, false, true, {}, {}, &target);
         require_no_manual(r, "iat jmp zero-slot thunk");
-        check(has(r, "return rt::call_indirect<std::uint32_t()>("
-                     "rt::rd32(0x00500010u));"),
+        check(has(r, "return rt::resolve_fn<std::uint32_t()>("
+                     "rt::rd32(0x00500010u))();"),
               "iat jmp zero-slot thunk: zero-arg call shape");
         check(r.decoded_insns == 1 && r.lowered_insns == 1,
               "iat jmp zero-slot thunk: decoded/lowered counts");
@@ -7182,8 +7181,8 @@ void guard_iat_jump_lowering() {
         const EmitResult r = emit_bytes(jmp_iat_bytes(slot), frameless, abi,
                                         nullptr, false, true, {}, {}, &target);
         require_no_manual(r, "iat jmp unused ecx param");
-        check(has(r, "return rt::call_indirect<std::uint32_t()>("
-                     "rt::rd32(0x00500014u));"),
+        check(has(r, "return rt::resolve_fn<std::uint32_t()>("
+                     "rt::rd32(0x00500014u))();"),
               "iat jmp unused ecx param: register param ignored");
         check(!has(r, "/*ecx*/"),
               "iat jmp unused ecx param: ecx not in call type");
@@ -7194,7 +7193,7 @@ void guard_iat_jump_lowering() {
     }
 
     // 2) add esp,4; jmp [IAT] tail-jmp (sub_5C3510 shape): the stack-pointer
-    // adjustment discards the return address, so direct call_indirect
+    // adjustment discards the return address, so direct resolve_fn
     // lowering must fail closed.
     {
         constexpr u32 slot = 0x00500018u;
@@ -7208,7 +7207,7 @@ void guard_iat_jump_lowering() {
         jmp_iat(code, slot);
         const EmitResult r = emit_bytes(code, frameless, abi, nullptr, false,
                                         true, {}, {}, &target);
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "iat jmp add-esp tail: no live call");
         check(has_spot_at(r, kEntry + 3, Reason::IndirectJump),
               "iat jmp add-esp tail: manual indirect_jump");
@@ -7231,8 +7230,8 @@ void guard_iat_jump_lowering() {
         const EmitResult r = emit_bytes(code, std_facts, abi, nullptr, false,
                                         true, {}, {}, &target);
         require_no_manual(r, "iat jmp standard epilogue");
-        check(has(r, "return rt::call_indirect<std::uint32_t()>("
-                     "rt::rd32(0x00500060u));"),
+        check(has(r, "return rt::resolve_fn<std::uint32_t()>("
+                     "rt::rd32(0x00500060u))();"),
               "iat jmp standard epilogue: call shape");
         remember("iat jmp standard epilogue", r.definition);
     }
@@ -7253,8 +7252,8 @@ void guard_iat_jump_lowering() {
         check(has(r, "std::uint32_t p0 = 0x00000001u;"),
               "iat jmp pending arg: push snapshot materialized");
         check(has(r, "return "
-                     "rt::call_indirect<std::uint32_t(std::uint32_t "
-                     "/*arg0*/)>(rt::rd32(0x0050001cu), p0);"),
+                     "rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(rt::rd32(0x0050001cu))(p0);"),
               "iat jmp pending arg: forwards p0 as arg0");
         remember("iat jmp pending arg", r.definition);
     }
@@ -7271,9 +7270,9 @@ void guard_iat_jump_lowering() {
                                         true, {}, {}, &target);
         require_no_manual(r, "iat jmp two pending args");
         check(has(r, "return "
-                     "rt::call_indirect<std::uint32_t(std::uint32_t "
+                     "rt::resolve_fn<std::uint32_t(std::uint32_t "
                      "/*arg0*/, std::uint32_t /*arg1*/)>("
-                     "rt::rd32(0x00500020u), p1, p0);"),
+                     "rt::rd32(0x00500020u))(p1, p0);"),
               "iat jmp two pending args: top push is arg0");
         remember("iat jmp two pending args", r.definition);
     }
@@ -7292,9 +7291,9 @@ void guard_iat_jump_lowering() {
                                         nullptr, false, true, {}, {}, &target);
         require_no_manual(r, "iat jmp entry stack offsets");
         check(has(r, "return "
-                     "rt::call_indirect<std::uint32_t(std::uint32_t "
+                     "rt::resolve_fn<std::uint32_t(std::uint32_t "
                      "/*arg0*/, std::uint32_t /*arg1*/)>("
-                     "rt::rd32(0x00500024u), arg0, arg1);"),
+                     "rt::rd32(0x00500024u))(arg0, arg1);"),
               "iat jmp entry stack offsets: forwards arg0,arg1");
         check(!has(r, "/*ecx*/"),
               "iat jmp entry stack offsets: unused ecx ignored");
@@ -7317,7 +7316,7 @@ void guard_iat_jump_lowering() {
         const EmitResult r = emit_bytes(jmp_iat_bytes(slot), frameless, abi,
                                         nullptr, false, true, {}, {}, &target);
         require_no_manual(r, "iat jmp entry stack params");
-        check(has(r, "rt::rd32(0x00500028u), arg0, arg1);"),
+        check(has(r, "rt::rd32(0x00500028u))(arg0, arg1);"),
               "iat jmp entry stack params: forwards arg0,arg1");
         remember("iat jmp entry stack params", r.definition);
     }
@@ -7335,7 +7334,7 @@ void guard_iat_jump_lowering() {
         jmp_iat(code, slot);
         const EmitResult r = emit_bytes(code, frameless, abi, nullptr, false,
                                         true, {}, {}, &target);
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "iat jmp pending mismatch: no live call");
         check(has_spot_at(r, kEntry + 4, Reason::IndirectJump),
               "iat jmp pending mismatch: manual indirect_jump");
@@ -7355,7 +7354,7 @@ void guard_iat_jump_lowering() {
         abi.stack_offsets = {0, 8};
         const EmitResult r = emit_bytes(jmp_iat_bytes(slot), frameless, abi,
                                         nullptr, false, true, {}, {}, &target);
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "iat jmp entry sparse stack: no live call");
         check(has_spot_at(r, kEntry, Reason::IndirectJump),
               "iat jmp entry sparse stack: manual indirect_jump");
@@ -7375,7 +7374,7 @@ void guard_iat_jump_lowering() {
         jmp_iat(code, slot);
         const EmitResult r = emit_bytes(code, frameless, abi, nullptr, false,
                                         true, {}, {}, &target);
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "iat jmp 16-bit push: no live call");
         check(has_spot_at(r, kEntry + 3, Reason::IndirectJump),
               "iat jmp 16-bit push: manual indirect_jump");
@@ -7393,7 +7392,7 @@ void guard_iat_jump_lowering() {
         const BodyAbiResolution abi = make_abi();
         const EmitResult r = emit_bytes(jmp_iat_bytes(slot), frameless, abi,
                                         nullptr, false, true, {}, {}, &target);
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "iat jmp non-usable contract: no live call");
         check(has_spot_at(r, kEntry, Reason::IndirectJump),
               "iat jmp non-usable contract: manual indirect_jump");
@@ -7410,7 +7409,7 @@ void guard_iat_jump_lowering() {
                                         nullptr, false, true, {}, {}, &target);
         check(has_spot_at(r, kEntry, Reason::IndirectJump) &&
                   fail_detail(r, kEntry, "import contract not provided") &&
-                  !has(r, "rt::call_indirect<"),
+                  !has(r, "rt::resolve_fn<"),
               "iat jmp missing contract: fail closed");
         remember("iat jmp missing contract", r.definition);
     }
@@ -7425,7 +7424,7 @@ void guard_iat_jump_lowering() {
                                         nullptr, false, true, {}, {}, &target);
         check(has_spot_at(r, kEntry, Reason::IndirectJump) &&
                   fail_detail(r, kEntry, "stack slots > 16") &&
-                  !has(r, "rt::call_indirect<"),
+                  !has(r, "rt::resolve_fn<"),
               "iat jmp >16 contract slots: fail closed");
         remember("iat jmp >16 contract slots", r.definition);
     }
@@ -7438,7 +7437,7 @@ void guard_iat_jump_lowering() {
               "iat jmp target_index null: manual indirect_jump");
         check(fail_detail(r, kEntry, "import contracts not provided"),
               "iat jmp target_index null: detail names missing contracts");
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "iat jmp target_index null: no live call");
         remember("iat jmp target_index null", r.definition);
     }
@@ -7453,19 +7452,19 @@ void guard_iat_jump_lowering() {
                                           abi, nullptr, false, true, {}, {},
                                           &target);
         check(has_spot_at(reg, kEntry, Reason::IndirectJump) &&
-                  !has(reg, "rt::call_indirect<"),
+                  !has(reg, "rt::resolve_fn<"),
               "iat jmp non-IAT reg: fail closed");
         const EmitResult mem = emit_bytes(bytes_of({0xFF, 0x60, 0x04}), frameless,
                                           abi, nullptr, false, true, {}, {},
                                           &target);
         check(has_spot_at(mem, kEntry, Reason::IndirectJump) &&
-                  !has(mem, "rt::call_indirect<"),
+                  !has(mem, "rt::resolve_fn<"),
               "iat jmp non-IAT base+disp: fail closed");
         const EmitResult indexed = emit_bytes(
             bytes_of({0xFF, 0x24, 0x85, 0x4C, 0x00, 0x50, 0x00}), frameless,
             abi, nullptr, false, true, {}, {}, &target);
         check(has_spot_at(indexed, kEntry, Reason::IndirectJump) &&
-                  !has(indexed, "rt::call_indirect<"),
+                  !has(indexed, "rt::resolve_fn<"),
               "iat jmp non-IAT index: fail closed");
         remember("iat jmp non-IAT reg", reg.definition);
         remember("iat jmp non-IAT base", mem.definition);
@@ -7485,7 +7484,7 @@ void guard_iat_jump_lowering() {
         jmp_iat(code, slot);
         const EmitResult r = emit_bytes(code, frameless, abi, nullptr, false,
                                         true, {}, {}, &target);
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "iat jmp slot written: no live call");
         check(has_spot_at(r, kEntry + 10, Reason::IndirectJump),
               "iat jmp slot written: manual indirect_jump");
@@ -7506,7 +7505,7 @@ void guard_iat_jump_lowering() {
         jmp_iat(code, slot);
         const EmitResult r = emit_bytes(code, frameless, abi, nullptr, false,
                                         true, {}, {}, &target);
-        check(!has(r, "rt::call_indirect<"),
+        check(!has(r, "rt::resolve_fn<"),
               "iat jmp prefixed: no live call");
         check(has_spot_at(r, kEntry, Reason::IndirectJump),
               "iat jmp prefixed: manual indirect_jump");
@@ -8477,14 +8476,14 @@ void guard_return_kind_emission() {
             emit_indirect_to(ReturnKind::Double, 0x00600020u, 0x00402020u);
         require_no_manual(result, "return kind double indirect call");
         check(has(result,
-                  "fp0 = rt::call_indirect<double()>("
-                  "rt::rd32(0x00600020u));"),
+                  "fp0 = rt::resolve_fn<double()>("
+                  "rt::rd32(0x00600020u))();"),
               "return kind double indirect: double Fn type writes ST0 slot");
         check(!has(result, "(void)"),
               "return kind double indirect: return value is never discarded");
         check(has(result, "double fp0 = 0.0;"),
               "return kind double indirect: fp0 declared");
-        check(!has(result, "eax = rt::call_indirect<double"),
+        check(!has(result, "eax = rt::resolve_fn<double"),
               "return kind double indirect: no eax assignment");
         remember("return kind double indirect", result.definition);
     }
@@ -8493,9 +8492,9 @@ void guard_return_kind_emission() {
             emit_indirect_to(ReturnKind::Void, 0x00600030u, 0x00402030u);
         require_no_manual(result, "return kind void indirect call");
         check(has(result,
-                  "rt::call_indirect<void()>(rt::rd32(0x00600030u));"),
+                  "rt::resolve_fn<void()>(rt::rd32(0x00600030u))();"),
               "return kind void indirect: void Fn type");
-        check(!has(result, "eax = rt::call_indirect"),
+        check(!has(result, "eax = rt::resolve_fn"),
               "return kind void indirect: no assignment");
         remember("return kind void indirect", result.definition);
     }
@@ -8505,8 +8504,8 @@ void guard_return_kind_emission() {
         require_no_manual(result, "return kind u64 indirect call");
         check(has(result,
                   "const std::uint64_t t0 = "
-                  "rt::call_indirect<std::uint64_t()>("
-                  "rt::rd32(0x00600010u));"),
+                  "rt::resolve_fn<std::uint64_t()>("
+                  "rt::rd32(0x00600010u))();"),
               "return kind u64 indirect: u64 Fn type");
         check(has(result, "eax = static_cast<std::uint32_t>(t0);"),
               "return kind u64 indirect: low half to eax");
@@ -8686,7 +8685,7 @@ void guard_return_kind_emission() {
               "return kind double indirect x87 fail-closed: manual spot");
         check(!has(result, "(void)"),
               "return kind double indirect x87 fail-closed: no discard");
-        check(!has(result, "call_indirect<double"),
+        check(!has(result, "resolve_fn<double"),
               "return kind double indirect x87 fail-closed: no typed call");
         check(!has(result, "double fp0"),
               "return kind double indirect x87 fail-closed: no fp slot");
@@ -8738,8 +8737,8 @@ void guard_direct_winapi_shim_emission() {
     const auto has = [](const EmitResult& result, const char* text) {
         return result.definition.find(text) != std::string::npos;
     };
-    const auto no_call_indirect = [](const EmitResult& result) {
-        return result.definition.find("call_indirect") ==
+    const auto no_resolve_fn = [](const EmitResult& result) {
+        return result.definition.find("rt::resolve_fn<") ==
                    std::string::npos &&
                result.definition.find("rt::rd32(") == std::string::npos;
     };
@@ -8755,7 +8754,7 @@ void guard_direct_winapi_shim_emission() {
         return contract;
     };
 
-    // 1) call [IAT] -> eax = rt::shim_CreateFileA(...), no call_indirect.
+    // 1) call [IAT] -> eax = rt::shim_CreateFileA(...), no resolve_fn.
     {
         GuardTargets t;
         t.imports.push_back(shim_contract(
@@ -8772,8 +8771,8 @@ void guard_direct_winapi_shim_emission() {
         check(has(r, "eax = rt::shim_CreateFileA(p6, p5, p4, p3, p2, p1, p0);"),
               "direct shim: call [IAT] emits rt::shim_CreateFileA with "
               "reversed args");
-        check(no_call_indirect(r),
-              "direct shim: no call_indirect/rd32 for CreateFileA");
+        check(no_resolve_fn(r),
+              "direct shim: no resolve_fn/rd32 for CreateFileA");
         check(r.imports.size() == 1 &&
                   r.imports[0].shim_name == "CreateFileA" &&
                   r.imports[0].arity == 7 &&
@@ -8799,8 +8798,8 @@ void guard_direct_winapi_shim_emission() {
                                         true, {}, {}, &target);
         require_no_manual(r, label);
         check(has(r, expected), label);
-        check(no_call_indirect(r),
-              std::string(label) + ": no call_indirect/rd32");
+        check(no_resolve_fn(r),
+              std::string(label) + ": no resolve_fn/rd32");
         check(r.imports.size() == 1 &&
                   r.imports[0].shim_name == "wsprintfA" &&
                   r.imports[0].arity == 2 &&
@@ -8829,8 +8828,8 @@ void guard_direct_winapi_shim_emission() {
         require_no_manual(r, "direct shim SetFilePointerEx");
         check(has(r, "eax = rt::shim_SetFilePointerEx(p4, p3, p2, p1, p0);"),
               "direct shim: SetFilePointerEx 5 slots");
-        check(no_call_indirect(r),
-              "direct shim: no call_indirect/rd32 for SetFilePointerEx");
+        check(no_resolve_fn(r),
+              "direct shim: no resolve_fn/rd32 for SetFilePointerEx");
         check(r.imports.size() == 1 && r.imports[0].shim_name ==
                                               "SetFilePointerEx" &&
                   r.imports[0].arity == 5,
@@ -8855,8 +8854,8 @@ void guard_direct_winapi_shim_emission() {
                                         true, {}, {}, &target);
         check(!has(r, "rt::shim_CreateFileA"),
               "written IAT slot: no direct shim emission");
-        check(has(r, "rt::call_indirect"),
-              "written IAT slot: fails closed to runtime slot call_indirect");
+        check(has(r, "rt::resolve_fn<"),
+              "written IAT slot: fails closed to runtime slot resolve_fn");
         const IndirectCallRecord* rec =
             record_at(r, kEntry + 12);
         check(rec != nullptr &&
@@ -8896,8 +8895,8 @@ void guard_direct_winapi_shim_emission() {
         require_no_manual(r, "pure IAT thunk named shim");
         check(has(r, "return rt::shim_FnThunk(arg0, arg1);"),
               "pure IAT thunk: direct shim return forwards arg0, arg1");
-        check(no_call_indirect(r),
-              "pure IAT thunk: no call_indirect/rd32 for named shim");
+        check(no_resolve_fn(r),
+              "pure IAT thunk: no resolve_fn/rd32 for named shim");
         check(r.imports.size() == 1 &&
                   r.imports[0].shim_name == "FnThunk" &&
                   r.imports[0].arity == 2,
@@ -9583,6 +9582,80 @@ void guard_manual_trap_emission() {
     }
 }
 
+// 34) S2c R1 + R2: a target-known stdcall consumes only the top `slots`
+// pending pushes (pre-positioned outer args remain), and an earlier call in
+// the same block defines EAX for the following indirect call.
+void guard_s2c_r1_r2_prepositioned_args() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    const auto has = [](const EmitResult& result, const std::string& needle) {
+        return result.definition.find(needle) != std::string::npos;
+    };
+
+    // mov edi,[0x00500010]; push 0x11111111; push 0x22222222;
+    // call edi; call eax; ret
+    const std::vector<u8> code = bytes_of(
+        {0x8B, 0x3D, 0x10, 0x00, 0x50, 0x00,
+         0x68, 0x11, 0x11, 0x11, 0x11,
+         0x68, 0x22, 0x22, 0x22, 0x22,
+         0xFF, 0xD7,
+         0xFF, 0xD0,
+         0xC3});
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500010u, "KERNEL32.dll",
+                                          "DecodePointer",
+                                          ImportContractState::Usable, 1));
+        auto target = t.target();
+        const EmitResult r = emit_bytes(code, frameless, caller, nullptr, false,
+                                        true, {}, {}, &target);
+        require_no_manual(r, "s2c R1+R2 pre-positioned outer arg");
+        check(has(r, "eax = rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(edi)(p1);"),
+              "s2c R1: target-known call consumes only top push p1");
+        check(has(r, "eax = rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(eax)(p0);"),
+              "s2c R2: preceding call defines eax for call eax");
+        check(r.indirect.size() == 2 &&
+                  r.indirect[0].call_ea == kEntry + 16 &&
+                  r.indirect[0].ecx == false &&
+                  r.indirect[0].edx == false &&
+                  r.indirect[0].stack_args == 1 &&
+                  r.indirect[0].status == IndirectStatus::AutoInferred &&
+                  r.indirect[0].target_resolution == TargetResolution::Import &&
+                  r.indirect[1].call_ea == kEntry + 18 &&
+                  r.indirect[1].ecx == false &&
+                  r.indirect[1].edx == false &&
+                  r.indirect[1].stack_args == 1 &&
+                  r.indirect[1].status == IndirectStatus::AutoInferred &&
+                  r.indirect[1].target_resolution ==
+                      TargetResolution::Unresolved,
+              "s2c R1+R2: records keep leftover pending for the second call");
+        remember("s2c R1+R2 pre-positioned args", r.definition);
+    }
+    {
+        // Without the consuming `call eax`, the leftover pre-positioned push
+        // must still be reported as unconsumed (no silent surplus).
+        const std::vector<u8> surplus = bytes_of(
+            {0x8B, 0x3D, 0x10, 0x00, 0x50, 0x00,
+             0x68, 0x11, 0x11, 0x11, 0x11,
+             0x68, 0x22, 0x22, 0x22, 0x22,
+             0xFF, 0xD7,
+             0xC3});
+        GuardTargets t;
+        t.imports.push_back(make_contract(0x00500010u, "KERNEL32.dll",
+                                          "DecodePointer",
+                                          ImportContractState::Usable, 1));
+        auto target = t.target();
+        const EmitResult r = emit_bytes(surplus, frameless, caller, nullptr,
+                                        false, true, {}, {}, &target);
+        check(has_spot_at(r, kEntry + 6, Reason::PushCrossBlock) ||
+                  has_spot_at(r, kEntry + 6, Reason::CallArgsUnconsumed),
+              "s2c R1: leftover pre-positioned push still reported");
+        remember("s2c R1 leftover push reported", r.definition);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -9649,6 +9722,7 @@ int main() {
     guard_frame_lea_lowering();
     guard_string_ops();
     guard_manual_trap_emission();
+    guard_s2c_r1_r2_prepositioned_args();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

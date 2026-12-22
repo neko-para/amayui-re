@@ -5,7 +5,12 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cwchar>
+#include <filesystem>
+#include <fstream>
+#include <initializer_list>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -14,9 +19,11 @@
 #include "runtime/age_engine_generated_runtime.hpp"
 #include "runtime/arena_stack.h"
 #include "runtime/boot_loader.h"
+#include "runtime/dynamic_dispatch.h"
 #include "runtime/frame_scope.h"
 #include "runtime/memory_arena.h"
 #include "runtime/os_state.h"
+#include "win32_dynamic_exports.hpp"
 #include "win32_shims.hpp"
 
 namespace {
@@ -1192,9 +1199,388 @@ void guard_get_module_handle() {
           "module: unknown module returns 0 + ERROR_MOD_NOT_FOUND(126)");
 }
 
+std::uint32_t dynamic_export_handle(const char* export_name) {
+    const std::uint32_t index =
+        age::runtime::dynamic_dispatch::find_dynamic_export("kernel32",
+                                                            export_name);
+    if (index == age::runtime::dynamic_dispatch::kNoDynamicExport) return 0u;
+    return age::runtime::layout::kDynamicShimBase +
+           index * age::runtime::layout::kDynamicShimStride;
+}
+
+void guard_get_proc_address_and_pointer_codec() {
+    using namespace age::runtime;
+    namespace layout = age::runtime::layout;
+    namespace k32 = age::runtime::win32::kernel32;
+    namespace dd = age::runtime::dynamic_dispatch;
+
+    ProcessState process;
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+    const std::uint32_t page = map_zero_page(process, 0x10080000u);
+    check(page == 0x10080000u, "GetProcAddress: map scratch page");
+    if (page == 0u) return;
+
+    write_text(process, page, "KERNEL32.DLL");
+    const std::uint32_t kernel32 = k32::GetModuleHandleA(*thread, page);
+    check(kernel32 != 0u, "GetProcAddress: Kernel32 handle resolves");
+    write_text(process, page + 0x100u, "FlsAlloc");
+    thread->last_error = 0x12345678u;
+    const std::uint32_t fls_alloc =
+        k32::GetProcAddress(*thread, kernel32, page + 0x100u);
+    const std::uint32_t fls_alloc_index =
+        dd::find_dynamic_export("kernel32", "FlsAlloc");
+    check(fls_alloc_index != dd::kNoDynamicExport,
+          "GetProcAddress: FlsAlloc is registered");
+    check(fls_alloc == layout::kDynamicShimBase +
+                           fls_alloc_index * layout::kDynamicShimStride,
+          "GetProcAddress: FlsAlloc handle maps to its table index");
+    check(fls_alloc >= layout::kDynamicShimBase &&
+              fls_alloc < layout::kDynamicShimEnd &&
+              ((fls_alloc - layout::kDynamicShimBase) %
+                   layout::kDynamicShimStride ==
+               0u),
+          "GetProcAddress: handle is in range and stride-aligned");
+    check(thread->last_error == 0x12345678u,
+          "GetProcAddress: success preserves last_error");
+    check(k32::GetProcAddress(*thread, kernel32, page + 0x100u) == fls_alloc,
+          "GetProcAddress: repeated lookup returns the same handle");
+    check(age::generated::rt::shim_GetProcAddress(kernel32, page + 0x100u) ==
+              fls_alloc,
+          "GetProcAddress: machine shim returns the same handle");
+    check(!process.memory().rd32(fls_alloc).has_value(),
+          "GetProcAddress: handle is opaque, not mapped guest memory");
+
+    const char* const registered[] = {
+        "FlsAlloc",      "FlsGetValue",    "FlsSetValue",  "FlsFree",
+        "EncodePointer", "DecodePointer",  "GetProcAddress"};
+    std::vector<std::uint32_t> handles;
+    for (const char* name : registered) {
+        const std::uint32_t handle = dynamic_export_handle(name);
+        check(handle != 0u,
+              (std::string("dynamic table: ") + name + " registered")
+                  .c_str());
+        handles.push_back(handle);
+    }
+    for (std::size_t i = 0; i < handles.size(); ++i) {
+        for (std::size_t j = i + 1; j < handles.size(); ++j) {
+            if (i < j && handles[i] == handles[j]) {
+                check(false, "dynamic table: handles are distinct");
+            }
+        }
+    }
+    check(dd::kDynamicShimEntryCount == 7u,
+          "dynamic table: exactly the seven registered exports");
+    check(dd::find_dynamic_export("kernel32", "flsalloc") ==
+              dd::kNoDynamicExport,
+          "dynamic table: export names are case-sensitive");
+    check(dd::find_dynamic_export("user32", "FlsAlloc") ==
+              dd::kNoDynamicExport,
+          "dynamic table: module key must match");
+
+    write_text(process, page + 0x120u, "NoSuchExport");
+    thread->last_error = 0u;
+    check(k32::GetProcAddress(*thread, kernel32, page + 0x120u) == 0u &&
+              thread->last_error == 127u,
+          "GetProcAddress: unknown export -> 0 + 127");
+    write_text(process, page + 0x140u, "flsalloc");
+    thread->last_error = 0u;
+    check(k32::GetProcAddress(*thread, kernel32, page + 0x140u) == 0u &&
+              thread->last_error == 127u,
+          "GetProcAddress: wrong-case export -> 0 + 127");
+    thread->last_error = 0u;
+    check(k32::GetProcAddress(*thread, 0x12345678u, page + 0x100u) == 0u &&
+              thread->last_error == 127u,
+          "GetProcAddress: unknown module handle -> 0 + 127");
+    thread->last_error = 0u;
+    check(k32::GetProcAddress(*thread, layout::kImageBase, page + 0x100u) ==
+                  0u &&
+              thread->last_error == 127u,
+          "GetProcAddress: main image has no exports -> 0 + 127");
+    thread->last_error = 0u;
+    check(k32::GetProcAddress(*thread, kernel32, 0u) == 0u &&
+              thread->last_error == 127u,
+          "GetProcAddress: NULL name -> 0 + 127");
+    thread->last_error = 0u;
+    check(k32::GetProcAddress(*thread, kernel32, 0x0000BEEFu) == 0u &&
+              thread->last_error == 127u,
+          "GetProcAddress: MAKEINTRESOURCE ordinal -> 0 + 127");
+    thread->last_error = 0u;
+    check(k32::GetProcAddress(*thread, kernel32, 0x0BADF000u) == 0u &&
+              thread->last_error == 127u,
+          "GetProcAddress: unreadable name pointer -> 0 + 127");
+
+    for (const std::uint32_t value :
+         {0u, 1u, 0x12345678u, 0xFFFFFFFFu, fls_alloc}) {
+        const std::uint32_t encoded = k32::EncodePointer(*thread, value);
+        check(k32::DecodePointer(*thread, encoded) == value,
+              "EncodePointer/DecodePointer: XOR roundtrip is bit-exact");
+        check(age::generated::rt::shim_DecodePointer(
+                  age::generated::rt::shim_EncodePointer(value)) == value,
+              "EncodePointer/DecodePointer: shim roundtrip is bit-exact");
+    }
+    check(k32::EncodePointer(*thread, 0u) != 0u,
+          "EncodePointer: encoded null is non-zero");
+    check(k32::EncodePointer(*thread, fls_alloc) != fls_alloc,
+          "EncodePointer: dynamic shim handle is encoded");
+    const std::uint32_t decoded_handle = age::generated::rt::shim_DecodePointer(
+        age::generated::rt::shim_EncodePointer(fls_alloc));
+    auto resolved = age::generated::rt::resolve_fn<
+        std::uint32_t(std::uint32_t)>(decoded_handle);
+    check(resolved == &age::generated::rt::dyn_shim_FlsAlloc,
+          "DecodePointer: encoded dynamic handle resolves to the boundary wrapper");
+}
+
+void guard_fls_tls_semantics() {
+    using namespace age::runtime;
+    namespace k32 = age::runtime::win32::kernel32;
+
+    ProcessState process;
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+    check(thread->fls_values.empty() && thread->tls_values.empty(),
+          "FLS/TLS: per-thread tables start empty before lazy growth");
+
+    const std::uint32_t index = k32::FlsAlloc(*thread, 0x004F0B48u);
+    check(index == 0u, "FLS: fresh process allocates index 0");
+    check(k32::FlsSetValue(*thread, index, 0xDEADBEEFu) == 1u,
+          "FLS: FlsSetValue succeeds on a live slot");
+    check(thread->fls_values.size() == 1u,
+          "FLS: FlsSetValue lazily grows the per-thread table");
+    thread->last_error = 99u;
+    check(k32::FlsGetValue(*thread, index) == 0xDEADBEEFu &&
+              thread->last_error == 0u,
+          "FLS: FlsGetValue returns the stored value and clears last_error");
+    check(k32::FlsSetValue(*thread, 7u, 1u) == 0u &&
+              thread->last_error == 87u,
+          "FLS: FlsSetValue invalid index -> 0 + 87");
+    check(k32::FlsGetValue(*thread, 7u) == 0u && thread->last_error == 87u,
+          "FLS: FlsGetValue invalid index -> 0 + 87");
+    check(k32::FlsFree(*thread, 7u) == 0u && thread->last_error == 87u,
+          "FLS: FlsFree invalid index -> 0 + 87");
+    check(k32::FlsFree(*thread, index) == 1u,
+          "FLS: FlsFree frees a live slot");
+    check(k32::FlsGetValue(*thread, index) == 0u &&
+              thread->last_error == 87u,
+          "FLS: freed slot read -> 0 + 87");
+    check(k32::FlsFree(*thread, index) == 0u && thread->last_error == 87u,
+          "FLS: double free -> 0 + 87");
+    check(k32::FlsAlloc(*thread, 0u) == 0u,
+          "FLS: freed slot index is recycled");
+    check(k32::FlsAlloc(*thread, 0u) == 1u,
+          "FLS: second live slot gets index 1");
+
+    const std::uint32_t tls = k32::TlsAlloc(*thread);
+    check(tls == 0u, "TLS: fresh process allocates index 0");
+    check(k32::TlsSetValue(*thread, tls, 0x12345678u) == 1u,
+          "TLS: TlsSetValue succeeds on a live slot");
+    check(thread->tls_values.size() == 1u,
+          "TLS: TlsSetValue lazily grows the per-thread table");
+    thread->last_error = 55u;
+    check(k32::TlsGetValue(*thread, tls) == 0x12345678u &&
+              thread->last_error == 0u,
+          "TLS: TlsGetValue returns the stored value and clears last_error");
+    check(k32::TlsSetValue(*thread, 9u, 1u) == 0u &&
+              thread->last_error == 87u,
+          "TLS: TlsSetValue invalid index -> 0 + 87");
+    check(k32::TlsGetValue(*thread, 9u) == 0u && thread->last_error == 87u,
+          "TLS: TlsGetValue invalid index -> 0 + 87");
+    check(k32::TlsFree(*thread, tls) == 1u,
+          "TLS: TlsFree frees a live slot");
+    check(k32::TlsFree(*thread, tls) == 0u && thread->last_error == 87u,
+          "TLS: double free -> 0 + 87");
+    check(k32::TlsAlloc(*thread) == 0u,
+          "TLS: freed slot index is recycled");
+}
+
+void guard_resolve_fn_dispatch() {
+    using namespace age::runtime;
+    namespace k32 = age::runtime::win32::kernel32;
+    namespace rt = age::generated::rt;
+
+    ProcessState process;
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+
+    const std::uint32_t fls_alloc = dynamic_export_handle("FlsAlloc");
+    const std::uint32_t fls_get = dynamic_export_handle("FlsGetValue");
+    const std::uint32_t fls_set = dynamic_export_handle("FlsSetValue");
+    const std::uint32_t fls_free = dynamic_export_handle("FlsFree");
+    auto call_alloc = rt::resolve_fn<std::uint32_t(std::uint32_t)>(fls_alloc);
+    auto call_get =
+        rt::resolve_fn<std::uint32_t(std::uint32_t)>(fls_get);
+    auto call_set =
+        rt::resolve_fn<std::uint32_t(std::uint32_t, std::uint32_t)>(fls_set);
+    auto call_free = rt::resolve_fn<std::uint32_t(std::uint32_t)>(fls_free);
+    check(call_alloc == &rt::dyn_shim_FlsAlloc &&
+              call_get == &rt::dyn_shim_FlsGetValue &&
+              call_set == &rt::dyn_shim_FlsSetValue &&
+              call_free == &rt::dyn_shim_FlsFree,
+          "resolve_fn: typed pointer is the generated flat boundary wrapper");
+    const std::uint32_t index = call_alloc(0x004F0B48u);
+    check(index == 0u, "resolve_fn: FlsAlloc via dynamic handle works");
+    check(call_set(index, 0xCAFEBABEu) == 1u,
+          "resolve_fn: FlsSetValue via dynamic handle works");
+    check(call_get(index) == 0xCAFEBABEu,
+          "resolve_fn: FlsGetValue via dynamic handle works");
+    check(call_free(index) == 1u,
+          "resolve_fn: FlsFree via dynamic handle works");
+
+    auto call_gpa =
+        rt::resolve_fn<std::uint32_t(std::uint32_t, std::uint32_t)>(
+            dynamic_export_handle("GetProcAddress"));
+    check(call_gpa == &rt::dyn_shim_GetProcAddress,
+          "resolve_fn: GetProcAddress itself is dispatched dynamically");
+    auto call_enc = rt::resolve_fn<std::uint32_t(std::uint32_t)>(
+        dynamic_export_handle("EncodePointer"));
+    auto call_dec = rt::resolve_fn<std::uint32_t(std::uint32_t)>(
+        dynamic_export_handle("DecodePointer"));
+    check(call_dec(call_enc(index)) == index,
+          "resolve_fn: Encode/Decode dynamic wrappers roundtrip");
+    (void)k32::DecodePointer;
+}
+
+void guard_resolve_fn_guest_table() {
+    using namespace age::runtime;
+
+    ProcessState process;
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+
+    const auto* entry =
+        age::generated::dispatch::lookup_guest_fn(0x004015E0u);
+    check(entry != nullptr && entry->ea == 0x004015E0u,
+          "guest dispatch table: lookup finds 0x004015E0");
+    check(age::generated::dispatch::lookup_guest_fn(0x00400000u) == nullptr,
+          "guest dispatch table: non-entry image EA is rejected");
+    check(age::generated::dispatch::lookup_guest_fn(0x004015E1u) == nullptr,
+          "guest dispatch table: mid-function EA is rejected");
+
+    const std::uint32_t page = map_zero_page(process, 0x10080000u);
+    check(page == 0x10080000u, "guest dispatch: map page for u32 function");
+    if (page != 0u) {
+        auto fn = age::generated::rt::resolve_fn<std::uint32_t(std::uint32_t)>(
+            0x004015E0u);
+        check(fn == &age::generated::guest_fn_004015E0,
+              "resolve_fn: u32(ecx) guest target returns its host pointer");
+        check(fn(page) == age::generated::guest_fn_004015E0(page),
+              "resolve_fn: u32(ecx) result matches the direct guest call");
+    }
+
+    const std::uint32_t fpage = map_zero_page(process, 0x10081000u);
+    check(fpage == 0x10081000u, "guest dispatch: map page for double function");
+    if (fpage != 0u) {
+        put32(process, fpage + 0x488u, 0u);
+        put32(process, fpage + 0x4E0u, 0x3F800000u);  // float 1.0f
+        auto fn = age::generated::rt::resolve_fn<double(std::uint32_t)>(
+            0x00418290u);
+        check(fn == &age::generated::guest_fn_00418290,
+              "resolve_fn: double(u32) guest target returns its host pointer");
+        const double via_resolve = fn(fpage);
+        const double direct = age::generated::guest_fn_00418290(fpage);
+        check(via_resolve == direct && via_resolve == 1.0,
+              "resolve_fn: double(u32) result matches the direct guest call");
+    }
+
+    auto fn_double_arg = age::generated::rt::resolve_fn<double(double)>(
+        0x004E7F70u);
+    check(fn_double_arg == &age::generated::guest_fn_004E7F70,
+          "resolve_fn: double(double) guest target matches its prototype tag");
+    auto fn_u64_ret = age::generated::rt::resolve_fn<std::uint64_t()>(
+        0x004EE9D0u);
+    check(fn_u64_ret == &age::generated::guest_fn_004EE9D0,
+          "resolve_fn: u64() guest target matches its prototype tag");
+    auto fn_u64_arg = age::generated::rt::resolve_fn<
+        std::uint32_t(std::uint64_t)>(0x004C01B0u);
+    check(fn_u64_arg == &age::generated::guest_fn_004C01B0,
+          "resolve_fn: u32(u64) guest target matches its prototype tag");
+}
+
+int run_death_case(const std::string& name) {
+    using namespace age::runtime;
+    namespace dd = age::runtime::dynamic_dispatch;
+    namespace layout = age::runtime::layout;
+
+    ProcessState process;
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+    if (name == "sig_mismatch") {
+        const std::uint32_t handle = dynamic_export_handle("FlsSetValue");
+        auto fn = dd::resolve_fn<std::uint32_t(std::uint32_t)>(handle);
+        (void)fn;
+        return 0;
+    }
+    if (name == "bad_target_zero") {
+        auto fn = dd::resolve_fn<std::uint32_t()>(0u);
+        (void)fn;
+        return 0;
+    }
+    if (name == "unaligned_handle") {
+        auto fn = dd::resolve_fn<std::uint32_t()>(
+            layout::kDynamicShimBase + 1u);
+        (void)fn;
+        return 0;
+    }
+    if (name == "non_entry_image") {
+        auto fn = dd::resolve_fn<std::uint32_t()>(0x00400000u);
+        (void)fn;
+        return 0;
+    }
+    return 2;
+}
+
+void check_death_case(const char* exe_path, const char* case_name,
+                      std::initializer_list<const char*> needles) {
+    const std::filesystem::path log =
+        std::filesystem::temp_directory_path() /
+        (std::string("age_engine_l0_death_") + case_name + ".log");
+    std::error_code ec;
+    std::filesystem::remove(log, ec);
+    const std::string inner = "\"" + std::string(exe_path) + "\" --death " +
+                              case_name + " 2> \"" + log.string() + "\"";
+#ifdef _WIN32
+    // cmd /c strips the outermost quote pair; wrap the whole command once more.
+    const std::string command = "\"" + inner + "\"";
+#else
+    const std::string command = inner;
+#endif
+    const int rc = std::system(command.c_str());
+    check(rc != 0,
+          (std::string("resolve_fn fail-closed ") + case_name +
+           ": child aborts with non-zero exit")
+              .c_str());
+    std::ifstream in(log, std::ios::binary);
+    std::stringstream buffer;
+    buffer << in.rdbuf();
+    const std::string text = buffer.str();
+    for (const char* needle : needles) {
+        check(text.find(needle) != std::string::npos,
+              (std::string("resolve_fn fail-closed ") + case_name +
+               ": diagnostic contains " + needle)
+                  .c_str());
+    }
+    std::filesystem::remove(log, ec);
+}
+
+void guard_resolve_fn_fail_closed(const char* exe_path) {
+    check_death_case(exe_path, "sig_mismatch",
+                     {"expected_sig=", "got_sig=", "module=kernel32",
+                      "name=FlsSetValue"});
+    check_death_case(exe_path, "bad_target_zero",
+                     {"target=0x00000000", "expected_sig=",
+                      "target outside dynamic shim and PE image ranges"});
+    check_death_case(exe_path, "unaligned_handle",
+                     {"unaligned/out-of-range dynamic shim handle"});
+    check_death_case(exe_path, "non_entry_image",
+                     {"PE image target is not a generated guest_fn entry"});
+}
+
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 3 && std::string(argv[1]) == "--death") {
+        return run_death_case(argv[2]);
+    }
     guard_leaf_4015e0();
     guard_leaf_401000();
     guard_leaf_41a620();
@@ -1210,6 +1596,11 @@ int main() {
     guard_get_startup_info_w();
     guard_kernel32_heap();
     guard_get_module_handle();
+    guard_get_proc_address_and_pointer_codec();
+    guard_fls_tls_semantics();
+    guard_resolve_fn_dispatch();
+    guard_resolve_fn_guest_table();
+    guard_resolve_fn_fail_closed(argc > 0 ? argv[0] : "");
     if (g_failures != 0) {
         std::printf("%d guard check(s) failed\n", g_failures);
         return 1;

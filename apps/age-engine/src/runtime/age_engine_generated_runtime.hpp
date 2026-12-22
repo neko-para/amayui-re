@@ -16,6 +16,7 @@
 #include <optional>
 #include <type_traits>
 
+#include "dynamic_dispatch.h"
 #include "frame_scope.h"
 #include "os_state.h"
 #include "../../shim/generated/win32_shims.hpp"
@@ -189,12 +190,11 @@ inline void trap(std::uint32_t code) {
     std::abort();
 }
 
-template <class Fn, class... Args>
-std::invoke_result_t<Fn, Args...> call_indirect(std::uint32_t target,
-                                                Args... args) {
-    ((void)args, ...);
-    detail::generated_runtime_abort("call_indirect is not implemented", target);
-}
+// Fixed-ABI dynamic call dispatch: rt::resolve_fn<Fn>(target) validates the
+// target against the dynamic shim / guest function tables and returns a
+// strongly typed Fn*; the generated code calls it as
+// rt::resolve_fn<Fn>(target)(args...).
+using ::age::runtime::dynamic_dispatch::resolve_fn;
 
 // FS/GS segment-memory helpers: offset is added to the thread's configured
 // segment base (32-bit wrap), then routed through the guest memory arena.

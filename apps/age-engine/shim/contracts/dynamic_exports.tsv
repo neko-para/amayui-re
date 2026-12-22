@@ -1,0 +1,16 @@
+# age-engine Win32 dynamic export table (GetProcAddress targets).
+#
+# Each row is one export reachable through kernel32!GetProcAddress.  Only
+# `implemented` rows are emitted into the C++ dynamic shim table; `absent`
+# rows document deliberately unregistered exports (GetProcAddress returns
+# 0 + ERROR_PROC_NOT_FOUND 127 for them).
+#
+# columns: module_key	export_name	arity	ret	semantic	status	note
+module_key	export_name	arity	ret	semantic	status	note
+kernel32	DecodePointer	1	u32	kernel32::DecodePointer	implemented	pointer ^ fixed process cookie (inverse of EncodePointer)
+kernel32	EncodePointer	1	u32	kernel32::EncodePointer	implemented	pointer ^ fixed process cookie 0x5A17C0DE
+kernel32	FlsAlloc	1	u32	kernel32::FlsAlloc	implemented	process FLS slot alloc; callback argument ignored (no guest teardown model)
+kernel32	FlsFree	1	u32	kernel32::FlsFree	implemented	free FLS slot; invalid index -> 0 + 87
+kernel32	FlsGetValue	1	u32	kernel32::FlsGetValue	implemented	per-thread FLS value; valid read clears last_error
+kernel32	FlsSetValue	2	u32	kernel32::FlsSetValue	implemented	per-thread FLS value; invalid index -> 0 + 87
+kernel32	GetProcAddress	2	u32	kernel32::GetProcAddress	implemented	module handle + export name -> dynamic shim handle; miss 0 + 127
