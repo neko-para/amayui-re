@@ -116,3 +116,37 @@ GDI32.dll	SetBkMode	TRANSPARENT(1)/OPAQUE(2); returns previous mode; invalid mod
 GDI32.dll	TextOutA	validates DC/text and records text_calls/glyphs_drawn; no pixel surface yet
 GDI32.dll	GetCurrentObject	OBJ_FONT defaults to stock GUI font; returns current bitmap/pen/brush/palette handles
 GDI32.dll	SetTextColor	stores COLORREF and returns previous color; invalid DC -> 0
+KERNEL32.dll	CreateFileA	Vfs file open; access/append bits; dispositions; CREATE_ALWAYS/OPEN_ALWAYS existing sets last_error 183; bidirectional sharing; writes only in overlay
+KERNEL32.dll	ReadFile	File-handle read through Vfs-opened host FILE; access bit enforced; EOF TRUE + 0; overlapped ignored
+KERNEL32.dll	WriteFile	File-handle write; append seeks to end; flushes host FILE; access bit enforced; 0-byte TRUE
+KERNEL32.dll	CloseHandle	HandleTable untyped close (File/Find/other live tags); unknown -> FALSE + 6
+KERNEL32.dll	SetFilePointer	4-slot ABI; signed low DWORD when high ptr NULL; begin/current/end; negative -> 131, bad method 87; access-0 -> 5
+KERNEL32.dll	SetFilePointerEx	fixed_stdcall 5-slot ABI (hFile, dist_lo, dist_hi, lpNewFilePointer, dwMoveMethod); writes 64-bit new pointer; negative -> 131
+KERNEL32.dll	GetFileSize	seek-derived 64-bit size; optional high DWORD; >MAXDWORD with NULL high -> 0xFFFFFFFF + 87; bad handle -> 6
+KERNEL32.dll	GetFileType	HandleTag::File -> FILE_TYPE_DISK(1); other live non-file / invalid -> FILE_TYPE_UNKNOWN(0) with 6 on invalid
+KERNEL32.dll	GetFileAttributesA	Vfs resolve -> DIRECTORY(0x10) or ARCHIVE(0x20)|READONLY(0x1); missing -> 0xFFFFFFFF + ERROR_FILE_NOT_FOUND(2)/3
+KERNEL32.dll	DeleteFileA	deletes overlay-only file via Vfs; install-only/read-only -> 5; directory -> 5; missing -> 2/3
+KERNEL32.dll	FindFirstFileA	merged overlay+install enumeration; DOS '*'/'?' matching ('*.*' matches all); deterministic lower-name order; 320-byte WIN32_FIND_DATAA
+KERNEL32.dll	FindNextFileA	advances HandleTag::Find cursor; exhausted -> FALSE + ERROR_NO_MORE_FILES(18); invalid -> 6
+KERNEL32.dll	FindClose	HandleTag::Find tagged close; invalid/already closed -> FALSE + 6
+KERNEL32.dll	FlushFileBuffers	fflush on host FILE; failure -> FALSE + ERROR_WRITE_FAULT(29)
+KERNEL32.dll	MoveFileA	renames overlay-only entry via host file rename; target must not exist (183); parent dir required (3); install-only source -> 5
+KERNEL32.dll	CopyFileA	copies Vfs source to overlay destination via copy_file; bFailIfExists -> 80; parent dir required (3)
+KERNEL32.dll	CreateDirectoryA	creates one overlay directory; existing -> 183; missing parent -> 3; overlay required
+KERNEL32.dll	GetLocalTime	host localtime/DST via CRT; writes 16-byte SYSTEMTIME incl. milliseconds; NULL/invalid -> no-op
+KERNEL32.dll	GetACP	fixed 932 (Japanese Shift-JIS) deterministic guest answer
+KERNEL32.dll	GetOEMCP	fixed 932 (same as ACP)
+KERNEL32.dll	GetCPInfo	18-byte CPINFO; CP932 family MaxCharSize=2 + lead bytes 81,9F,E0,FC; other accepted cps 1 byte; invalid/NULL -> FALSE + 87
+KERNEL32.dll	IsValidCodePage	TRUE for 0/1/3/437/932/1252/65001; else FALSE
+KERNEL32.dll	GetVersionExA	Windows XP 5.1.2600 platform 2; preserves dwOSVersionInfoSize; < 0x14 -> 122; zeroes CSD/ext to min(size,0x11C)
+KERNEL32.dll	GetVersionExW	shared implementation with GetVersionExA: same five DWORD fields and zeroed CSD/extent up to min(size,0x11C)
+KERNEL32.dll	GetUserDefaultLCID	fixed en-US 0x0409
+KERNEL32.dll	GetSystemDefaultLCID	fixed en-US 0x0409
+KERNEL32.dll	lstrlenA	guest ANSI byte length until NUL/unreadable; NULL -> 0
+KERNEL32.dll	GetSystemInfo	36-byte x86 SYSTEM_INFO: 4 KiB pages, mask 1, 1 processor, type 586, 64 KiB granularity
+KERNEL32.dll	Sleep	0 -> yield; finite -> host sleep; INFINITE capped to 1 s then returns 0
+KERNEL32.dll	SleepEx	same host sleep as Sleep; alertable ignored; returns 0 (no WAIT_IO_COMPLETION)
+KERNEL32.dll	GetComputerNameA	fixed "AGE-LIFT"; success writes length to *nSize; small buffer -> FALSE + 111 + required size
+KERNEL32.dll	IsProcessorFeaturePresent	deterministic FALSE(0) baseline 586 feature set
+KERNEL32.dll	IsDebuggerPresent	fixed FALSE(0)
+KERNEL32.dll	MulDiv	exact 64-bit product/quotient, round half away from zero; zero denominator/overflow -> -1
