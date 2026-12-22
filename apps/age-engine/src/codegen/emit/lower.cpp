@@ -622,6 +622,112 @@ bool is_gs_cookie_check(const DecodedInsn& first, const DecodedInsn& middle,
            last.branch == BranchKind::Direct && last.branch_target.has_value();
 }
 
+// MSVC /GS prologue: `mov r32, [abs32]; xor r32, ebp; mov [ebp+neg], r32`
+// or the pushed-cookie form `...; push r32`. The absolute address is the
+// security-cookie global (never hard-coded). The caller records the slot and
+// the global for the paired epilogue proof.
+struct GsCookiePrologueShape {
+    u8 reg = 0;
+    bool push_form = false;
+    std::int32_t slot = 0;
+    guest_ea global_ea = 0;
+};
+
+bool is_gpr32_reg(const Operand& operand, u8 index) {
+    return operand.kind == OperandKind::Reg &&
+           operand.reg.cls == RegClass::Gpr32 && operand.reg.index == index &&
+           operand.width_bits == 32;
+}
+
+bool match_gs_cookie_prologue_shape(const DecodedInsn& first,
+                                    const DecodedInsn& middle,
+                                    const DecodedInsn& last,
+                                    GsCookiePrologueShape* out) {
+    if (first.op != Op::Mov || first.operand_count != 2 || first.lock ||
+        first.rep != 0 || first.seg_override != SegOverride::None ||
+        first.flow != FlowClass::None) {
+        return false;
+    }
+    const Operand& dst = first.operands[0];
+    const Operand& src = first.operands[1];
+    if (dst.kind != OperandKind::Reg || dst.reg.cls != RegClass::Gpr32 ||
+        dst.reg.index == 4 || dst.reg.index == 5 || dst.width_bits != 32 ||
+        !dst.write || dst.read) {
+        return false;
+    }
+    if (src.kind != OperandKind::Mem || src.width_bits != 32 ||
+        src.mem.address_width_bits != 32 || src.mem.has_base ||
+        src.mem.has_index || !src.mem.has_disp ||
+        is_fsgs_segment(src.mem.segment)) {
+        return false;
+    }
+    const u8 reg = dst.reg.index;
+    if (middle.op != Op::Xor || middle.operand_count != 2 || middle.lock ||
+        middle.rep != 0 || middle.seg_override != SegOverride::None ||
+        middle.flow != FlowClass::None || !is_gpr32_reg(middle.operands[0], reg) ||
+        !is_gpr32_reg(middle.operands[1], 5)) {
+        return false;
+    }
+    GsCookiePrologueShape shape;
+    shape.reg = reg;
+    shape.global_ea =
+        static_cast<guest_ea>(static_cast<u32>(src.mem.disp));
+    if (last.op == Op::Mov && last.operand_count == 2 && !last.lock &&
+        last.rep == 0 && last.seg_override == SegOverride::None &&
+        last.flow == FlowClass::None) {
+        const Operand& mdst = last.operands[0];
+        const Operand& msrc = last.operands[1];
+        if (mdst.kind != OperandKind::Mem || mdst.width_bits != 32 ||
+            mdst.mem.address_width_bits != 32 || !mdst.mem.has_base ||
+            mdst.mem.base.cls != RegClass::Gpr32 ||
+            mdst.mem.base.index != 5 || mdst.mem.has_index ||
+            mdst.mem.disp >= 0 || is_fsgs_segment(mdst.mem.segment) ||
+            !mdst.write) {
+            return false;
+        }
+        if (msrc.kind != OperandKind::Reg ||
+            msrc.reg.cls != RegClass::Gpr32 || msrc.reg.index != reg ||
+            msrc.width_bits != 32) {
+            return false;
+        }
+        shape.push_form = false;
+        shape.slot = static_cast<std::int32_t>(mdst.mem.disp);
+    } else if (last.op == Op::Push && last.operand_count == 1 &&
+               !last.lock && last.rep == 0 &&
+               last.seg_override == SegOverride::None &&
+               last.flow == FlowClass::None &&
+               last.operands[0].kind == OperandKind::Reg &&
+               last.operands[0].reg.cls == RegClass::Gpr32 &&
+               last.operands[0].reg.index == reg &&
+               last.operands[0].width_bits == 32) {
+        shape.push_form = true;
+        shape.slot = 0;  // computed by the prologue stack-depth scan
+    } else {
+        return false;
+    }
+    if (out != nullptr) *out = shape;
+    return true;
+}
+
+// True when the memory operand opens the cookie slot (byte-range overlap).
+// It is only used to prove that no non-cookie instruction touches the slot.
+bool operand_overlaps_ebp_cookie_slot(const Operand& operand,
+                                      std::int32_t slot) {
+    if (operand.kind != OperandKind::Mem) return false;
+    const MemOperand& mem = operand.mem;
+    if (mem.address_width_bits != 32 || !mem.has_base ||
+        mem.base.cls != RegClass::Gpr32 || mem.base.index != 5 ||
+        mem.has_index) {
+        return false;
+    }
+    const std::int64_t width_bytes =
+        operand.width_bits == 0
+            ? 1
+            : (static_cast<std::int64_t>(operand.width_bits) + 7) / 8;
+    return mem.disp < static_cast<std::int64_t>(slot) + 4 &&
+           mem.disp + width_bytes > slot;
+}
+
 std::vector<std::string> split_reason_tokens(const std::string& reasons) {
     std::vector<std::string> tokens;
     std::size_t start = 0;
@@ -2333,6 +2439,13 @@ void Lowerer::structural_analysis() {
         std::vector<std::size_t> candidate;
         std::set<u8> saved_regs;
         std::set<std::size_t> prologue_ecx;
+        std::set<std::size_t> prologue_gs;
+        std::set<std::size_t> prologue_gs_clear;
+        bool gs_recognized = false;
+        GsCookiePrologueShape gs_shape;
+        std::vector<std::int32_t> gs_slots;
+        bool has_seh_slot = false;
+        std::int32_t seh_slot = 0;
         std::size_t i = entry_index_;
         bool ok = true;
         // EhEbp only: the recognized prologue candidate owns an SEH or GS
@@ -2381,6 +2494,7 @@ void Lowerer::structural_analysis() {
             // ordinary pending push. Once accepted, the loop continues so
             // the following push ebx/esi/edi enter prologue_saved.
             bool at_prologue_head = true;
+            std::int64_t esp_depth = 0;
             while (ok && i != kNpos && i < insns_.size()) {
                 if (at_prologue_head) {
                     u8 ecx_reg = 0;
@@ -2427,6 +2541,8 @@ void Lowerer::structural_analysis() {
                                 candidate.push_back(index);
                                 prologue_ecx.insert(index);
                             }
+                            esp_depth +=
+                                4 * static_cast<std::int64_t>(run.size());
                             i = j;
                             at_prologue_head = false;
                             continue;
@@ -2434,7 +2550,41 @@ void Lowerer::structural_analysis() {
                     }
                 }
                 at_prologue_head = false;
+                // MSVC /GS prologue triple: mark it structural and keep
+                // scanning so the following callee-saved pushes still enter
+                // prologue_saved.
+                if (!gs_recognized && i + 2 < insns_.size() &&
+                    insns_[i].ea + insns_[i].length == insns_[i + 1].ea &&
+                    insns_[i + 1].ea + insns_[i + 1].length ==
+                        insns_[i + 2].ea) {
+                    GsCookiePrologueShape shape;
+                    if (match_gs_cookie_prologue_shape(
+                            insns_[i], insns_[i + 1], insns_[i + 2],
+                            &shape)) {
+                        candidate.push_back(i);
+                        candidate.push_back(i + 1);
+                        candidate.push_back(i + 2);
+                        prologue_gs.insert(i);
+                        prologue_gs.insert(i + 1);
+                        prologue_gs.insert(i + 2);
+                        if (shape.push_form) {
+                            shape.slot = static_cast<std::int32_t>(
+                                -(esp_depth + 4));
+                            prologue_gs_clear.insert(i + 2);
+                            esp_depth += 4;
+                        }
+                        gs_shape = shape;
+                        gs_recognized = true;
+                        gs_slots.push_back(shape.slot);
+                        i = next_contiguous(i + 2);
+                        continue;
+                    }
+                }
                 if (is_sub_add_esp_imm(insns_[i])) {
+                    const std::int64_t imm =
+                        static_cast<std::int64_t>(insns_[i].operands[1].imm);
+                    esp_depth +=
+                        insns_[i].op == Op::Sub ? imm : -imm;
                     candidate.push_back(i);
                     i = next_contiguous(i);
                     continue;
@@ -2442,6 +2592,7 @@ void Lowerer::structural_analysis() {
                 u8 reg = 0;
                 if (is_push_reg(insns_[i], &reg) &&
                     (reg == 3 || reg == 6 || reg == 7)) {
+                    esp_depth += 4;
                     candidate.push_back(i);
                     saved_regs.insert(reg);
                     i = next_contiguous(i);
@@ -2486,8 +2637,13 @@ void Lowerer::structural_analysis() {
                     i = next_contiguous(i + 3);
                 }
             }
+            std::int64_t esp_depth = ok ? 12 : 0;
             while (ok && i != kNpos && i < insns_.size()) {
                 if (is_sub_add_esp_imm(insns_[i])) {
+                    const std::int64_t imm =
+                        static_cast<std::int64_t>(insns_[i].operands[1].imm);
+                    esp_depth +=
+                        insns_[i].op == Op::Sub ? imm : -imm;
                     candidate.push_back(i);
                     i = next_contiguous(i);
                     continue;
@@ -2503,12 +2659,27 @@ void Lowerer::structural_analysis() {
                         // SEH node registration slot: lea r,[ebp-neg]; mov
                         // fs:[0], r.
                         eh_structural_slot = true;
+                        has_seh_slot = true;
+                        seh_slot =
+                            static_cast<std::int32_t>(
+                                insns_[i].operands[1].mem.disp);
                         break;
                     }
                     ok = false;
                     break;
                 }
                 if (is_push_reg(insns_[i], &reg) && reg != 4 && reg != 5) {
+                    if (gs_recognized && !gs_shape.push_form &&
+                        reg == gs_shape.reg && reg != 3 && reg != 6 &&
+                        reg != 7) {
+                        const std::int32_t copy_slot =
+                            static_cast<std::int32_t>(-(esp_depth + 4));
+                        if (std::find(gs_slots.begin(), gs_slots.end(),
+                                      copy_slot) == gs_slots.end()) {
+                            gs_slots.push_back(copy_slot);
+                        }
+                    }
+                    esp_depth += 4;
                     candidate.push_back(i);
                     if (reg == 3 || reg == 6 || reg == 7) {
                         saved_regs.insert(reg);
@@ -2517,53 +2688,29 @@ void Lowerer::structural_analysis() {
                     continue;
                 }
                 if (i + 2 < insns_.size()) {
-                    const DecodedInsn& first = insns_[i];
-                    const DecodedInsn& middle = insns_[i + 1];
-                    const DecodedInsn& last = insns_[i + 2];
-                    const bool abs_read =
-                        first.op == Op::Mov && first.operand_count >= 2 &&
-                        first.operands[0].kind == OperandKind::Reg &&
-                        first.operands[0].reg.cls == RegClass::Gpr32 &&
-                        first.operands[1].kind == OperandKind::Mem &&
-                        !first.operands[1].mem.has_base &&
-                        !first.operands[1].mem.has_index;
-                    bool triple = false;
-                    if (abs_read) {
-                        const u8 abs_reg = first.operands[0].reg.index;
-                        const bool mid_ok =
-                            middle.op == Op::Xor &&
-                            middle.operand_count >= 2 &&
-                            middle.operands[0].kind == OperandKind::Reg &&
-                            middle.operands[1].kind == OperandKind::Reg &&
-                            middle.operands[0].reg.cls == RegClass::Gpr32 &&
-                            middle.operands[1].reg.cls == RegClass::Gpr32 &&
-                            middle.operands[0].reg.index == abs_reg &&
-                            middle.operands[1].reg.index == 5;
-                        if (mid_ok) {
-                            const bool last_mov =
-                                last.op == Op::Mov &&
-                                last.operand_count >= 2 &&
-                                last.operands[0].kind == OperandKind::Mem &&
-                                last.operands[1].kind == OperandKind::Reg &&
-                                last.operands[1].reg.cls == RegClass::Gpr32 &&
-                                last.operands[1].reg.index == abs_reg &&
-                                last.operands[0].mem.has_base &&
-                                last.operands[0].mem.base.index == 5 &&
-                                !last.operands[0].mem.has_index &&
-                                last.operands[0].mem.disp < 0;
-                            const bool last_push =
-                                last.op == Op::Push &&
-                                last.operand_count == 1 &&
-                                last.operands[0].kind == OperandKind::Reg &&
-                                last.operands[0].reg.cls == RegClass::Gpr32 &&
-                                last.operands[0].reg.index == abs_reg;
-                            triple = last_mov || last_push;
-                        }
-                    }
-                    if (triple) {
+                    GsCookiePrologueShape shape;
+                    if (insns_[i].ea + insns_[i].length ==
+                            insns_[i + 1].ea &&
+                        insns_[i + 1].ea + insns_[i + 1].length ==
+                            insns_[i + 2].ea &&
+                        match_gs_cookie_prologue_shape(
+                            insns_[i], insns_[i + 1], insns_[i + 2],
+                            &shape)) {
                         candidate.push_back(i);
                         candidate.push_back(i + 1);
                         candidate.push_back(i + 2);
+                        prologue_gs.insert(i);
+                        prologue_gs.insert(i + 1);
+                        prologue_gs.insert(i + 2);
+                        if (shape.push_form) {
+                            shape.slot = static_cast<std::int32_t>(
+                                -(esp_depth + 4));
+                            prologue_gs_clear.insert(i + 2);
+                            esp_depth += 4;
+                        }
+                        gs_shape = shape;
+                        gs_recognized = true;
+                        gs_slots.push_back(shape.slot);
                         // GS cookie / saved-slot structural triple.
                         eh_structural_slot = true;
                         i = next_contiguous(i + 2);
@@ -2575,13 +2722,303 @@ void Lowerer::structural_analysis() {
         } else {
             ok = false;
         }
+        if (!ok) {
+            saved_regs.clear();
+            gs_recognized = false;
+        }
+
+        struct GsEpilogueMatch {
+            std::size_t mov = kNpos;
+            std::size_t xor_index = kNpos;
+            std::size_t call = kNpos;
+            bool alias = false;
+        };
+        std::vector<GsEpilogueMatch> gs_matches;
+        bool gs_keep = false;
+        if (ok && gs_recognized) {
+            const auto gs_slot_ok = [&](std::int64_t disp) {
+                for (const std::int32_t slot : gs_slots) {
+                    if (disp == static_cast<std::int64_t>(slot)) return true;
+                }
+                return false;
+            };
+            const auto is_ecx_mov_from_slot = [&](const DecodedInsn& d) {
+                if (d.op != Op::Mov || d.operand_count != 2 || d.lock ||
+                    d.rep != 0 || d.seg_override != SegOverride::None ||
+                    d.flow != FlowClass::None) {
+                    return false;
+                }
+                const Operand& dst = d.operands[0];
+                const Operand& src = d.operands[1];
+                if (dst.kind != OperandKind::Reg ||
+                    dst.reg.cls != RegClass::Gpr32 || dst.reg.index != 1 ||
+                    dst.width_bits != 32 || !dst.write || dst.read) {
+                    return false;
+                }
+                if (src.kind != OperandKind::Mem || src.width_bits != 32 ||
+                    src.mem.address_width_bits != 32 ||
+                    !src.mem.has_base || !src.mem.has_disp ||
+                    src.mem.base.cls != RegClass::Gpr32 ||
+                    src.mem.base.index != 5 || src.mem.has_index ||
+                    is_fsgs_segment(src.mem.segment) ||
+                    src.mem.disp >= 0) {
+                    return false;
+                }
+                return gs_slot_ok(src.mem.disp);
+            };
+            const auto is_xor_ecx_ebp = [&](const DecodedInsn& d) {
+                return d.op == Op::Xor && d.operand_count == 2 && !d.lock &&
+                       d.rep == 0 &&
+                       d.seg_override == SegOverride::None &&
+                       d.flow == FlowClass::None &&
+                       is_gpr32_reg(d.operands[0], 1) &&
+                       is_gpr32_reg(d.operands[1], 5);
+            };
+            const auto is_gs_interlude = [&](const DecodedInsn& d) {
+                if (d.op == Op::Pop) {
+                    if (d.operand_count != 1) return false;
+                    const Operand& o = d.operands[0];
+                    if (o.kind != OperandKind::Reg ||
+                        o.reg.cls != RegClass::Gpr32) {
+                        return false;
+                    }
+                    const u8 r = o.reg.index;
+                    return r == 3 || r == 6 || r == 7;
+                }
+                return is_epilogue_interlude(d);
+            };
+            const auto match_ebp = [&](std::size_t call_index,
+                                       GsEpilogueMatch* out) {
+                const DecodedInsn& call = insns_[call_index];
+                if (call.op != Op::Call ||
+                    call.flow != FlowClass::Call ||
+                    call.branch != BranchKind::Direct ||
+                    !call.branch_target.has_value()) {
+                    return false;
+                }
+                std::size_t cursor = call_index;
+                std::size_t xor_index = kNpos;
+                while (cursor > 0) {
+                    const std::size_t p = cursor - 1;
+                    if (block_of_insn(p) != block_of_insn(call_index)) break;
+                    if (insns_[p].ea + insns_[p].length !=
+                        insns_[cursor].ea) {
+                        break;
+                    }
+                    if (is_xor_ecx_ebp(insns_[p])) {
+                        xor_index = p;
+                        break;
+                    }
+                    if (!is_gs_interlude(insns_[p])) break;
+                    cursor = p;
+                }
+                if (xor_index == kNpos) return false;
+                cursor = xor_index;
+                std::size_t mov_index = kNpos;
+                while (cursor > 0) {
+                    const std::size_t p = cursor - 1;
+                    if (block_of_insn(p) != block_of_insn(call_index)) break;
+                    if (insns_[p].ea + insns_[p].length !=
+                        insns_[cursor].ea) {
+                        break;
+                    }
+                    if (is_ecx_mov_from_slot(insns_[p])) {
+                        mov_index = p;
+                        break;
+                    }
+                    if (!is_gs_interlude(insns_[p])) break;
+                    cursor = p;
+                }
+                if (mov_index == kNpos) return false;
+                out->mov = mov_index;
+                out->xor_index = xor_index;
+                out->call = call_index;
+                out->alias = false;
+                return true;
+            };
+            const auto match_alias = [&](std::size_t call_index,
+                                         GsEpilogueMatch* out) {
+                if (!has_seh_slot || call_index < 2) return false;
+                const DecodedInsn& call = insns_[call_index];
+                if (call.op != Op::Call ||
+                    call.flow != FlowClass::Call ||
+                    call.branch != BranchKind::Direct ||
+                    !call.branch_target.has_value()) {
+                    return false;
+                }
+                const std::size_t x_i = call_index - 1;
+                const std::size_t m_i = call_index - 2;
+                if (insns_[m_i].ea + insns_[m_i].length != insns_[x_i].ea ||
+                    insns_[x_i].ea + insns_[x_i].length != call.ea ||
+                    block_of_insn(m_i) != block_of_insn(call_index) ||
+                    block_of_insn(x_i) != block_of_insn(call_index)) {
+                    return false;
+                }
+                const DecodedInsn& x = insns_[x_i];
+                if (x.op != Op::Xor || x.operand_count != 2 || x.lock ||
+                    x.rep != 0 ||
+                    x.seg_override != SegOverride::None ||
+                    x.flow != FlowClass::None ||
+                    !is_gpr32_reg(x.operands[0], 1) ||
+                    x.operands[1].kind != OperandKind::Reg ||
+                    x.operands[1].reg.cls != RegClass::Gpr32 ||
+                    x.operands[1].width_bits != 32) {
+                    return false;
+                }
+                const u8 key = x.operands[1].reg.index;
+                if (key == 1 || key == 4 || key == 5) return false;
+                const DecodedInsn& m = insns_[m_i];
+                if (m.op != Op::Mov || m.operand_count != 2 || m.lock ||
+                    m.rep != 0 ||
+                    m.seg_override != SegOverride::None ||
+                    m.flow != FlowClass::None ||
+                    !is_gpr32_reg(m.operands[0], 1) ||
+                    !m.operands[0].write || m.operands[0].read) {
+                    return false;
+                }
+                const Operand& src = m.operands[1];
+                if (src.kind != OperandKind::Mem || src.width_bits != 32 ||
+                    src.mem.address_width_bits != 32 ||
+                    !src.mem.has_base || !src.mem.has_disp ||
+                    src.mem.base.cls != RegClass::Gpr32 ||
+                    src.mem.has_index || is_fsgs_segment(src.mem.segment)) {
+                    return false;
+                }
+                const u8 base = src.mem.base.index;
+                if (base == 1 || base == 4 || base == 5) return false;
+                if (!gs_slot_ok(static_cast<std::int64_t>(seh_slot) +
+                                src.mem.disp)) {
+                    return false;
+                }
+                // The key register must be `lea key, [base + (-seh_slot)]`
+                // (the EBP value reconstructed from the SEH frame pointer),
+                // and base must come from the establisher-frame stack slot.
+                bool key_found = false;
+                for (std::size_t k = m_i; k-- > 0;) {
+                    if (block_of_insn(k) != block_of_insn(call_index)) break;
+                    const DecodedInsn& d = insns_[k];
+                    if (d.op == Op::Call) continue;
+                    if ((d.gpr_write_mask & gpr_bit(key)) == 0) continue;
+                    if (d.op == Op::Lea && d.operand_count == 2 &&
+                        !d.lock && d.rep == 0 &&
+                        d.seg_override == SegOverride::None &&
+                        d.flow == FlowClass::None &&
+                        is_gpr32_reg(d.operands[0], key) &&
+                        d.operands[1].kind == OperandKind::Mem &&
+                        d.operands[1].width_bits == 32 &&
+                        d.operands[1].mem.address_width_bits == 32 &&
+                        d.operands[1].mem.has_base &&
+                        d.operands[1].mem.base.cls == RegClass::Gpr32 &&
+                        d.operands[1].mem.base.index == base &&
+                        !d.operands[1].mem.has_index &&
+                        d.operands[1].mem.has_disp &&
+                        d.operands[1].mem.disp ==
+                            -static_cast<std::int64_t>(seh_slot)) {
+                        key_found = true;
+                    }
+                    break;
+                }
+                if (!key_found) return false;
+                bool base_found = false;
+                for (std::size_t k = m_i; k-- > 0;) {
+                    if (block_of_insn(k) != block_of_insn(call_index)) break;
+                    const DecodedInsn& d = insns_[k];
+                    if (d.op == Op::Call) continue;
+                    if ((d.gpr_write_mask & gpr_bit(base)) == 0) continue;
+                    if (d.op == Op::Mov && d.operand_count == 2 &&
+                        !d.lock && d.rep == 0 &&
+                        d.seg_override == SegOverride::None &&
+                        d.flow == FlowClass::None &&
+                        is_gpr32_reg(d.operands[0], base) &&
+                        d.operands[1].kind == OperandKind::Mem &&
+                        d.operands[1].width_bits == 32 &&
+                        d.operands[1].mem.address_width_bits == 32 &&
+                        d.operands[1].mem.has_base &&
+                        d.operands[1].mem.base.cls == RegClass::Gpr32 &&
+                        d.operands[1].mem.base.index == 4 &&
+                        !d.operands[1].mem.has_index) {
+                        base_found = true;
+                    }
+                    break;
+                }
+                if (!base_found) return false;
+                out->mov = m_i;
+                out->xor_index = x_i;
+                out->call = call_index;
+                out->alias = true;
+                return true;
+            };
+
+            std::set<std::size_t> gs_call_set;
+            for (std::size_t k = 0; k < insns_.size(); ++k) {
+                if (insns_[k].op != Op::Call) continue;
+                GsEpilogueMatch match;
+                if (match_ebp(k, &match) || match_alias(k, &match)) {
+                    gs_matches.push_back(match);
+                    gs_call_set.insert(k);
+                }
+            }
+            std::set<guest_ea> helper_targets;
+            for (const GsEpilogueMatch& match : gs_matches) {
+                helper_targets.insert(*insns_[match.call].branch_target);
+            }
+            // A function may carry a prologue cookie without any check
+            // (the cookie slot is then simply dead). That case stays
+            // structural; only a call to the cookie helper that is not
+            // covered by a recognized shape fails closed.
+            bool covered = true;
+            for (std::size_t k = 0; k < insns_.size() && covered; ++k) {
+                const DecodedInsn& d = insns_[k];
+                if (d.op != Op::Call ||
+                    d.branch != BranchKind::Direct ||
+                    !d.branch_target.has_value()) {
+                    continue;
+                }
+                if (helper_targets.count(*d.branch_target) != 0 &&
+                    gs_call_set.count(k) == 0) {
+                    covered = false;
+                }
+            }
+            bool slot_safe = covered;
+            for (std::size_t k = 0; k < insns_.size() && slot_safe; ++k) {
+                if (prologue_gs.count(k) != 0) continue;
+                bool epilogue_mov = false;
+                for (const GsEpilogueMatch& match : gs_matches) {
+                    if (!match.alias && match.mov == k) {
+                        epilogue_mov = true;
+                        break;
+                    }
+                }
+                if (epilogue_mov) continue;
+                const DecodedInsn& d = insns_[k];
+                for (u8 oi = 0; oi < d.operand_count && slot_safe; ++oi) {
+                    for (const std::int32_t slot : gs_slots) {
+                        if (operand_overlaps_ebp_cookie_slot(
+                                d.operands[oi], slot)) {
+                            slot_safe = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            gs_keep = slot_safe;
+        }
+
         if (ok) {
             for (const std::size_t index : candidate) {
+                if (prologue_gs.count(index) != 0 && !gs_keep) continue;
                 mark(index, is_sub_add_esp_imm(insns_[index]) ||
-                               prologue_ecx.count(index) != 0);
+                               prologue_ecx.count(index) != 0 ||
+                               prologue_gs_clear.count(index) != 0);
             }
         }
-        if (!ok) saved_regs.clear();
+        if (gs_keep) {
+            for (const GsEpilogueMatch& match : gs_matches) {
+                mark(match.mov, false);
+                mark(match.xor_index, false);
+                mark(match.call, true);
+            }
+        }
         std::set<u8> prologue_saved = saved_regs;
         for (std::size_t r = 0; r < insns_.size(); ++r) {
             const bool is_ret = insns_[r].op == Op::Ret;
@@ -2664,8 +3101,47 @@ void Lowerer::structural_analysis() {
                     }
                 }
                 if (!epilogue) {
-                    if (!is_ret) break;
                     bool skipped = false;
+                    // Paired structural GS cookie check: the pre-pass already
+                    // proved the shape and the cookie slot pairing. Step the
+                    // epilogue scan over the whole triple so the pops before
+                    // it are still matched; the triple itself is structural.
+                    if (gs_keep) {
+                        const GsEpilogueMatch* gm = nullptr;
+                        for (const GsEpilogueMatch& match : gs_matches) {
+                            if (match.call == prev) {
+                                gm = &match;
+                                break;
+                            }
+                        }
+                        if (gm != nullptr &&
+                            block_of_insn(gm->mov) ==
+                                block_of_insn(current) &&
+                            block_of_insn(prev) ==
+                                block_of_insn(current)) {
+                            const std::size_t range =
+                                gm->call - gm->mov + 1;
+                            if (interlude_steps + range >
+                                kMaxEpilogueInterludes) {
+                                break;
+                            }
+                            for (std::size_t k = gm->call + 1;
+                                 k-- > gm->mov;) {
+                                const DecodedInsn& part = insns_[k];
+                                interlude_live = static_cast<u8>(
+                                    (interlude_live &
+                                     ~part.gpr_write_mask) |
+                                    part.gpr_read_mask);
+                            }
+                            interlude_steps += range;
+                            current = gm->mov;
+                            current_interlude = true;
+                            j = gm->mov;
+                            skipped = true;
+                        }
+                    }
+                    if (!skipped) {
+                    if (!is_ret) break;
                     // GS cookie check triple, in backwards order: the Call is
                     // the current `prev` and the Mov is two instructions
                     // earlier. The Call is only accepted as part of this
@@ -2707,6 +3183,7 @@ void Lowerer::structural_analysis() {
                         current_interlude = true;
                         j = prev;
                         skipped = true;
+                    }
                     }
                     if (!skipped) break;
                     continue;

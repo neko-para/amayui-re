@@ -7085,6 +7085,192 @@ void guard_pop_without_push_interludes() {
     }
 }
 
+// 32b2) GS stack-cookie pairing: the MSVC /GS prologue triple
+// `mov r32,[abs]; xor r32,ebp; mov [ebp+neg],r32` and the paired epilogue
+// check `mov ecx,[ebp+neg]; xor ecx,ebp; call helper` are marked structural
+// together. The absolute cookie global is never hard-coded, the epilogue may
+// have saved-register pops / return-value writes between the three parts, and
+// the cookie slot must not be read or address-taken by any other instruction
+// (fail-closed otherwise).
+void guard_gs_cookie_pairing() {
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiFacts eh = make_facts(BodyFrameKind::EhEbp);
+    const BodyAbiResolution abi = make_abi();
+    const guest_ea helper_ea = 0x00401100u;
+    const std::vector<u8> prologue = bytes_of({
+        0x55, 0x89, 0xE5,                    // push ebp; mov ebp, esp
+        0x83, 0xEC, 0x08,                    // sub esp, 8
+        0xA1, 0x68, 0x9A, 0x55, 0x00,        // mov eax, [0x00559A68]
+        0x33, 0xC5,                          // xor eax, ebp
+        0x89, 0x45, 0xFC,                    // mov [ebp-4], eax
+    });
+    const auto append_call = [&](std::vector<u8>& code) {
+        const guest_ea call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        const std::int64_t rel =
+            static_cast<std::int64_t>(helper_ea) -
+            static_cast<std::int64_t>(call_ea + 5);
+        const u32 rel32 = static_cast<u32>(rel);
+        code.push_back(0xE8);
+        for (int k = 0; k < 4; ++k) {
+            code.push_back(static_cast<u8>((rel32 >> (8 * k)) & 0xFFu));
+        }
+    };
+    const auto join = [](std::initializer_list<std::vector<u8>> parts) {
+        std::vector<u8> out;
+        for (const std::vector<u8>& part : parts) {
+            out.insert(out.end(), part.begin(), part.end());
+        }
+        return out;
+    };
+    BodyAbiResolution helper_abi = make_abi();
+    std::vector<EmitAbiEntry> abis = {
+        EmitAbiEntry{helper_ea, &helper_abi, false},
+    };
+    std::vector<EmitImportThunk> imports;
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+    index.imports =
+        std::span<const EmitImportThunk>(imports.data(), imports.size());
+    const auto no_gs = [](const EmitResult& r) {
+        return r.definition.find("FrameScope") == std::string::npos &&
+               r.definition.find("rt::frame_base()") == std::string::npos &&
+               r.definition.find("00559a68") == std::string::npos &&
+               r.definition.find("guest_fn_00401100(") == std::string::npos;
+    };
+
+    // Positive 1: StandardEbp GS prologue + `push ebx` + a remaining local
+    // `[ebp-8]` + paired epilogue check. The cookie slot is not part of the
+    // promoted local set; `local_08` is.
+    {
+        std::vector<u8> code = prologue;
+        code.insert(code.end(), {0x53,                     // push ebx
+                                 0x8B, 0x45, 0xF8,         // mov eax,[ebp-8]
+                                 0x89, 0x45, 0xF8,         // mov [ebp-8],eax
+                                 0x5B,                     // pop ebx
+                                 0x8B, 0x4D, 0xFC,         // mov ecx,[ebp-4]
+                                 0x33, 0xCD});              // xor ecx,ebp
+        append_call(code);
+        code.insert(code.end(), {0x8B, 0xE5, 0x5D, 0xC3});  // mov esp,ebp; pop ebp; ret
+        const EmitResult r = emit_bytes(code, standard, abi, &index);
+        require_no_manual(r, "gs cookie positive 1");
+        check(no_gs(r), "gs cookie positive 1: no GS lowering / frame_base");
+        check(r.definition.find("std::uint32_t local_08 = 0;") !=
+                  std::string::npos,
+              "gs cookie positive 1: local_08 promoted");
+        check(r.definition.find("local_08 = ") != std::string::npos,
+              "gs cookie positive 1: local_08 lowered");
+        check(!has_spot(r, Reason::PopWithoutPush),
+              "gs cookie positive 1: push/pop ebx paired");
+        remember("gs cookie positive 1", r.definition);
+    }
+
+    // Positive 2: the 0x00420910 shape, with `pop edi` between `mov` and
+    // `xor` and `pop esi` between `xor` and `call`.
+    {
+        std::vector<u8> code = prologue;
+        code.insert(code.end(), {0x56, 0x57,              // push esi; push edi
+                                 0x8B, 0x45, 0xF8,        // mov eax,[ebp-8]
+                                 0x89, 0x45, 0xF8,        // mov [ebp-8],eax
+                                 0x8B, 0x4D, 0xFC,        // mov ecx,[ebp-4]
+                                 0x5F,                    // pop edi
+                                 0x33, 0xCD,              // xor ecx,ebp
+                                 0x5E});                  // pop esi
+        append_call(code);
+        code.insert(code.end(), {0x8B, 0xE5, 0x5D, 0xC3});
+        const EmitResult r = emit_bytes(code, standard, abi, &index);
+        require_no_manual(r, "gs cookie positive 2");
+        check(no_gs(r), "gs cookie positive 2: no GS lowering / frame_base");
+        check(r.definition.find("std::uint32_t local_08 = 0;") !=
+                  std::string::npos,
+              "gs cookie positive 2: local_08 promoted");
+        check(r.definition.find("edi = 0;") != std::string::npos &&
+                  r.definition.find("esi = 0;") != std::string::npos,
+              "gs cookie positive 2: interleaved pops structural");
+        remember("gs cookie positive 2", r.definition);
+    }
+
+    // Positive 3: EhEbp SEH prologue with the GS cookie triple, paired with
+    // the EBP-form epilogue check after the SEH restore. Both halves are
+    // structural (the old behavior skipped the prologue but lowered the
+    // check).
+    {
+        std::vector<u8> code = bytes_of({
+            0x55,                          // push ebp
+            0x89, 0xE5,                    // mov ebp, esp
+            0x6A, 0xFF,                    // push -1
+            0x68, 0x78, 0x56, 0x34, 0x12,  // push handler
+            0x64, 0x8B, 0x05, 0x00, 0x00, 0x00, 0x00,  // mov eax, fs:[0]
+            0x50,                          // push eax
+            0x53, 0x56, 0x57,              // push ebx; push esi; push edi
+            0x83, 0xEC, 0x10,              // sub esp, 0x10
+            0xA1, 0x68, 0x9A, 0x55, 0x00,  // mov eax, [0x00559A68]
+            0x33, 0xC5,                    // xor eax, ebp
+            0x89, 0x45, 0xF0,              // mov [ebp-0x10], eax
+            0x8D, 0x4D, 0xF4,              // lea ecx, [ebp-0x0C]
+            0x64, 0x89, 0x0D, 0x00, 0x00, 0x00, 0x00,  // mov fs:[0], ecx
+            0x59,                          // pop ecx (dummy)
+            0x5F, 0x5E, 0x5B,              // pop edi; pop esi; pop ebx
+            0x8B, 0x4D, 0xF0,              // mov ecx, [ebp-0x10]
+            0x33, 0xCD,                    // xor ecx, ebp
+        });
+        append_call(code);
+        code.insert(code.end(), {0x8B, 0xE5, 0x5D, 0xC3});
+        const EmitResult r = emit_bytes(code, eh, abi, &index);
+        require_no_manual(r, "gs cookie positive 3 eh");
+        check(no_gs(r), "gs cookie positive 3 eh: no GS lowering / frame_base");
+        check(r.definition.find("guest_fn_00401100(") ==
+                  std::string::npos,
+              "gs cookie positive 3 eh: check stays structural");
+        remember("gs cookie positive 3 eh", r.definition);
+    }
+
+    // Negative 1: only the epilogue check, no paired prologue GS cookie.
+    // The old epilogue-interlude path may still lower the call; it must not
+    // become structural.
+    {
+        std::vector<u8> code = bytes_of({
+            0x55, 0x89, 0xE5,                    // push ebp; mov ebp, esp
+            0x83, 0xEC, 0x04,                    // sub esp, 4
+            0xB8, 0x01, 0x00, 0x00, 0x00,        // mov eax, 1
+            0x89, 0x45, 0xFC,                    // mov [ebp-4], eax
+            0x8B, 0x4D, 0xFC,                    // mov ecx, [ebp-4]
+            0x33, 0xCD,                          // xor ecx, ebp
+        });
+        append_call(code);
+        code.insert(code.end(), {0x8B, 0xE5, 0x5D, 0xC3});
+        const EmitResult r = emit_bytes(code, standard, abi, &index);
+        check(r.definition.find("guest_fn_00401100(") !=
+                  std::string::npos,
+              "gs cookie negative no prologue: call stays lowered");
+        check(r.definition.find("rt::frame_base()") != std::string::npos,
+              "gs cookie negative no prologue: xor ecx,ebp stays lowered");
+        remember("gs cookie negative no prologue", r.definition);
+    }
+
+    // Negative 2: the cookie slot is read by business logic (not the check),
+    // so neither the prologue nor the epilogue may be structural.
+    {
+        std::vector<u8> code = prologue;
+        code.insert(code.end(), {0x53,                     // push ebx
+                                 0x8B, 0x55, 0xFC,         // mov edx,[ebp-4]
+                                 0x8B, 0x45, 0xF8,         // mov eax,[ebp-8]
+                                 0x89, 0x45, 0xF8,         // mov [ebp-8],eax
+                                 0x5B,                     // pop ebx
+                                 0x8B, 0x4D, 0xFC,         // mov ecx,[ebp-4]
+                                 0x33, 0xCD});              // xor ecx,ebp
+        append_call(code);
+        code.insert(code.end(), {0x8B, 0xE5, 0x5D, 0xC3});
+        const EmitResult r = emit_bytes(code, standard, abi, &index);
+        check(r.definition.find("00559a68") != std::string::npos,
+              "gs cookie negative slot read: prologue stays lowered");
+        check(r.definition.find("guest_fn_00401100(") !=
+                  std::string::npos,
+              "gs cookie negative slot read: call stays lowered");
+        remember("gs cookie negative slot read", r.definition);
+    }
+}
+
 // 32c) F1 (frame_register_read): EhEbp write-only SEH saved-ESP slot store.
 // `mov dword [ebp-0x10], esp` is structural only when the frame is EhEbp and
 // the whole decoded function (all ranges, out-of-line chunks included) shows
@@ -8546,6 +8732,7 @@ int main() {
     guard_direct_winapi_shim_emission();
     guard_eh_epilogue_pop_ecx();
     guard_pop_without_push_interludes();
+    guard_gs_cookie_pairing();
     guard_frame_register_saved_esp_store();
     guard_determinism();
     guard_return_kind_emission();
