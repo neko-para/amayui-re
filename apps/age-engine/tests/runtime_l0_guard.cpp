@@ -823,6 +823,110 @@ void guard_get_system_time_as_filetime() {
     }
 }
 
+void guard_kernel32_crt_basics() {
+    using namespace age::runtime;
+
+    ProcessState process;
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+    check_arena_base(process);
+
+    const std::uint32_t page = process.memory().virtual_alloc(
+        0u, 4096u, MemoryArena::AllocMode::ReserveCommit,
+        MemoryProtection::ReadWrite);
+    check(page != 0, "kernel32: map scratch page");
+    if (page == 0) return;
+
+    check(age::runtime::win32::kernel32::GetCurrentProcessId(*thread) != 0u,
+          "kernel32: GetCurrentProcessId is non-zero");
+    check(age::generated::rt::shim_GetCurrentProcessId() != 0u,
+          "kernel32: shim GetCurrentProcessId is non-zero");
+
+    thread->thread_id = 0x00002001u;
+    check(age::runtime::win32::kernel32::GetCurrentThreadId(*thread) ==
+              thread->thread_id,
+          "kernel32: GetCurrentThreadId matches thread.thread_id");
+    check(age::generated::rt::shim_GetCurrentThreadId() ==
+              thread->thread_id,
+          "kernel32: shim GetCurrentThreadId matches thread.thread_id");
+    thread->thread_id = 0u;
+    check(age::runtime::win32::kernel32::GetCurrentThreadId(*thread) == 1u,
+          "kernel32: GetCurrentThreadId fallback is 1");
+
+    check(age::runtime::win32::kernel32::GetCurrentProcess(*thread) ==
+              0xFFFFFFFFu,
+          "kernel32: GetCurrentProcess pseudo handle");
+    check(age::runtime::win32::kernel32::GetCurrentThread(*thread) ==
+              0xFFFFFFFEu,
+          "kernel32: GetCurrentThread pseudo handle");
+
+    thread->last_error = 0u;
+    check(age::runtime::win32::kernel32::SetLastError(*thread,
+                                                      0x12345678u) == 0u,
+          "kernel32: SetLastError returns 0");
+    check(age::runtime::win32::kernel32::GetLastError(*thread) ==
+              0x12345678u,
+          "kernel32: GetLastError returns the stored code");
+    check(age::generated::rt::shim_GetLastError() == 0x12345678u,
+          "kernel32: shim GetLastError returns the stored code");
+    age::generated::rt::shim_SetLastError(0x0000002Au);
+    check(age::generated::rt::shim_GetLastError() == 0x0000002Au,
+          "kernel32: shim SetLastError/GetLastError round-trip");
+
+    const std::uint32_t tick_a =
+        age::runtime::win32::kernel32::GetTickCount(*thread);
+    const std::uint32_t tick_b =
+        age::runtime::win32::kernel32::GetTickCount(*thread);
+    check(tick_b >= tick_a,
+          "kernel32: GetTickCount is monotonic non-decreasing");
+    check(age::generated::rt::shim_GetTickCount() >= tick_b,
+          "kernel32: shim GetTickCount is monotonic non-decreasing");
+
+    check(age::runtime::win32::kernel32::QueryPerformanceCounter(*thread,
+                                                                 page) == 1u,
+          "kernel32: QueryPerformanceCounter returns 1");
+    const auto qpc_lo = process.memory().rd32(page);
+    const auto qpc_hi = process.memory().rd32(page + 4u);
+    check(qpc_lo.has_value() && qpc_hi.has_value(),
+          "kernel32: QueryPerformanceCounter dwords readable");
+    if (!qpc_lo.has_value() || !qpc_hi.has_value()) return;
+    const std::uint64_t qpc =
+        (static_cast<std::uint64_t>(*qpc_hi) << 32) | *qpc_lo;
+    check(qpc != 0u,
+          "kernel32: QueryPerformanceCounter writes non-zero 64-bit");
+
+    thread->last_error = 0u;
+    check(age::runtime::win32::kernel32::QueryPerformanceCounter(*thread,
+                                                                0u) == 0u,
+          "kernel32: QueryPerformanceCounter NULL returns 0");
+    check(thread->last_error == 87u,
+          "kernel32: QueryPerformanceCounter NULL sets last_error=87");
+
+    // GetStartupInfoA fills the 0x44-byte STARTUPINFOA with zeroes and cb.
+    for (std::uint32_t i = 0; i < 0x44u; ++i) {
+        check(process.memory().wr8(page + i, 0xA5u),
+              "kernel32: prefill STARTUPINFOA");
+    }
+    check(age::generated::rt::shim_GetStartupInfoA(page) == 0u,
+          "kernel32: shim GetStartupInfoA returns 0");
+    check(read32_is(process, page, 0x44u),
+          "kernel32: GetStartupInfoA writes cb=0x44");
+    bool startup_zero = true;
+    for (std::uint32_t i = 4u; i < 0x44u; ++i) {
+        const auto byte = process.memory().rd8(page + i);
+        if (!byte.has_value() || *byte != 0u) {
+            startup_zero = false;
+            break;
+        }
+    }
+    check(startup_zero, "kernel32: GetStartupInfoA zeroes the remaining bytes");
+    thread->last_error = 0u;
+    check(age::runtime::win32::kernel32::GetStartupInfoA(*thread, 0u) == 0u,
+          "kernel32: GetStartupInfoA NULL returns 0");
+    check(thread->last_error == 87u,
+          "kernel32: GetStartupInfoA NULL sets last_error=87");
+}
+
 }  // namespace
 
 int main() {
@@ -837,6 +941,7 @@ int main() {
     guard_boot_layout();
     guard_advapi32_registry();
     guard_get_system_time_as_filetime();
+    guard_kernel32_crt_basics();
     if (g_failures != 0) {
         std::printf("%d guard check(s) failed\n", g_failures);
         return 1;

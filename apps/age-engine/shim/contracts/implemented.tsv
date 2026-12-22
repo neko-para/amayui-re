@@ -14,3 +14,12 @@ ADVAPI32.dll	RegEnumValueA	registry no-op: empty enumeration ERROR_NO_MORE_ITEMS
 ADVAPI32.dll	RegSetValueExA	registry no-op: accept without persisting (ERROR_SUCCESS)
 ADVAPI32.dll	RegCreateKeyExA	registry no-op: ERROR_SUCCESS + fake key handle; NULL phkResult -> 87
 KERNEL32.dll	GetSystemTimeAsFileTime	UTC wall clock as 64-bit FILETIME; NULL output pointer is a safe no-op
+KERNEL32.dll	GetCurrentProcessId	fixed nonzero guest PID 0x00001000 (matches TEB ClientId)
+KERNEL32.dll	GetCurrentThreadId	thread.thread_id, fallback 1 when no id was assigned
+KERNEL32.dll	GetTickCount	monotonic steady_clock milliseconds truncated to DWORD
+KERNEL32.dll	QueryPerformanceCounter	monotonic 100ns steady_clock ticks (10 MHz); NULL -> 0 + last_error 87
+KERNEL32.dll	GetLastError	per-thread last_error
+KERNEL32.dll	SetLastError	store per-thread last_error
+KERNEL32.dll	GetCurrentProcess	Win32 pseudo handle 0xFFFFFFFF
+KERNEL32.dll	GetCurrentThread	Win32 pseudo handle 0xFFFFFFFE
+KERNEL32.dll	GetStartupInfoA	zeroed 0x44-byte STARTUPINFOA with cb=0x44; NULL -> last_error 87
