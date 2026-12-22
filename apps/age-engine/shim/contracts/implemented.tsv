@@ -235,3 +235,65 @@ KERNEL32.dll	CreateProcessA	validate app/cmd, STARTUPINFO.cb=0x44; zero PROCESS_
 KERNEL32.dll	CreateTimerQueue	no timer-queue dispatcher; NULL + ERROR_CALL_NOT_IMPLEMENTED(120); no fake handle
 KERNEL32.dll	CreateTimerQueueTimer	validate output/callback/flags; zero *phNewTimer; NULL default queue only; FALSE + 120
 KERNEL32.dll	DeleteTimerQueueTimer	no timer handles issued; non-null queue/NULL timer reject; otherwise FALSE + 120; no callbacks
+USER32.dll	wsprintfA	ANSI cdecl varargs formatter (%d %i %u %o %x %X %s %c %p %% with flags/width/precision/h/hh/l/ll/I64/I32/w); va_list reads 32-bit guest words; lpOut capped at 1024 bytes incl NUL
+USER32.dll	PeekMessageA	empty-queue fast path O(1) with no heap allocation and POD filter; FIFO scan for first matching hwnd/range, non-matching messages stay queued; PM_REMOVE vs PM_NOREMOVE; NULL lpMsg -> 87
+USER32.dll	GetMessageA	removes first matching message; WM_QUIT writes MSG and returns 0; other messages return 1; empty queue returns -1 (no blocking event source); NULL lpMsg -> 87
+USER32.dll	TranslateMessage	WM_KEYDOWN/WM_SYSKEYDOWN -> WM_CHAR/WM_SYSCHAR for covered VK table using shadow Shift/CapsLock state; key messages return 1; other messages return 0
+USER32.dll	DispatchMessageA	reads guest MSG and returns DefWindowProc default result (no guest WndProc callback dispatch in this runtime)
+USER32.dll	PostMessageA	appends message to current thread queue with steady-clock time; updates shadow key state for WM_KEYDOWN/UP and SYS variants; accepts any hwnd
+USER32.dll	PostThreadMessageA	single guest thread: idThread must equal current thread id (thread_id or 1) -> post hwnd=0 message; otherwise FALSE + ERROR_INVALID_THREAD_ID(1444)
+USER32.dll	PostQuitMessage	queues WM_QUIT(0x0012) with wParam=exit code on the current thread queue
+USER32.dll	SendMessageA	no guest WndProc dispatch: returns DefWindowProc default result for the message id
+USER32.dll	DefWindowProcA	deterministic defaults: WM_NCCREATE/WM_ERASEBKGND/WM_SETCURSOR -> 1; all others including WM_CLOSE -> 0
+USER32.dll	GetQueueStatus	scans current queue for QS_KEY/QS_MOUSEMOVE/QS_MOUSEBUTTON/QS_TIMER/QS_PAINT/QS_POSTMESSAGE; returns (status & flags) << 16, low word changes=0
+USER32.dll	RegisterWindowMessageA	deterministic 0xC000 + low 12 bits of FNV-1a(guest ANSI name)
+USER32.dll	IsDialogMessageA	always FALSE (no Win32 dialog navigation model)
+USER32.dll	GetCursorPos	writes virtual cursor screen position (initial 0,0); NULL/unwritable lpPoint -> FALSE + 87
+USER32.dll	SetCursorPos	stores virtual cursor screen position under input mutex; returns TRUE (no host cursor warp)
+USER32.dll	ShowCursor	adjusts display count (+1 bShow!=0, -1 bShow==0) and returns new count; initial count 0
+USER32.dll	SetCursor	stores current virtual cursor handle under input mutex; returns previous handle; NULL allowed
+USER32.dll	LoadCursorA	returns deterministic pseudo HCURSOR 0x00020002 (no cursor resource load)
+USER32.dll	LoadCursorFromFileA	NULL filename -> 0; otherwise deterministic pseudo HCURSOR 0x00020002 (does not read .cur file)
+USER32.dll	GetAsyncKeyState	shadow 256-key table: high bit = down, low bit = pressed since previous query (cleared on read); vKey masked to 8 bits
+USER32.dll	GetSystemMetrics	fixed 1280x720 virtual screen plus deterministic scroll/caption/frame/icon/cursor/menu/min metrics; unmodelled indexes -> 0
+USER32.dll	SystemParametersInfoA	SPI_GETSELECTIONFADE writes FALSE; SPI_SETSELECTIONFADE TRUE no-op; SPI_GETWINDOWSEXTENSION and other actions FALSE (NT); bad pvParam -> 87
+USER32.dll	MessageBoxA	headless deterministic default button by uType (MB_YESNO -> IDNO 7; DEFBUTTONn honored except YESNO); no dialog or blocking
+USER32.dll	SetRect	writes four 32-bit RECT fields to guest memory; NULL/unwritable -> FALSE + 87
+USER32.dll	SetRectEmpty	writes zeroed 16-byte RECT to guest memory; NULL/unwritable -> FALSE + 87
+USER32.dll	ScreenToClient	validates non-zero HWND and 8-byte POINT; virtual full-screen client origin (0,0) => identity; FALSE + error on bad args
+USER32.dll	ClientToScreen	validates non-zero HWND and 8-byte POINT; virtual full-screen client origin (0,0) => identity; FALSE + error on bad args
+USER32.dll	GetForegroundWindow	always 0 (foreground/activation not modelled; avoids synthetic WM_ACTIVATEAPP)
+USER32.dll	IsIconic	always FALSE (no minimized state in headless runtime)
+USER32.dll	GetParent	always NULL (no parent/child window hierarchy in this batch)
+USER32.dll	UpdateWindow	valid HWND clears the GDI update region to empty and returns TRUE; no WndProc dispatch; invalid -> FALSE + 1400
+USER32.dll	InvalidateRect	ORs client-space RECT (NULL = whole client) into the window GDI update region; bad args -> FALSE + 87/1400
+USER32.dll	ValidateRect	subtracts RECT from the window GDI update region; NULL clears the whole update region
+USER32.dll	GetWindowLongA	GWL_WNDPROC/GWL_STYLE/GWL_EXSTYLE/GWL_USERDATA from the O(1) window table; other index -> 0
+USER32.dll	DestroyWindow	erases HWND, kills its timers and frees its GDI update region; invalid HWND -> FALSE + 1400
+USER32.dll	ShowWindow	sets visible = (nCmdShow != 0) and returns the previous visibility; no window messages
+USER32.dll	GetSystemMenu	valid HWND -> deterministic fake system-menu HMENU 0x00010003 (bRevert ignored); invalid -> NULL
+USER32.dll	RemoveMenu	deterministic TRUE no-op (fake menus have no real items)
+USER32.dll	CreateWindowExA	O(1) HWND table with style/exstyle/title/menu/userdata and real client/outer rects; zero/CW_USEDEFAULT size -> default 1280x720 client
+USER32.dll	SetTimer	per-(HWND,id) timer record (id 0 -> 0x00010000+n); recorded only, no WM_TIMER synthesis or guest callback pump
+USER32.dll	GetMenu	returns the window's stored HMENU (CreateWindowExA hMenu / SetMenu) or NULL
+USER32.dll	RegisterClassExA	validates x86 WNDCLASSEXA + ANSI class name; first atom 0x00011000 step 4; duplicate name returns existing atom
+USER32.dll	MsgWaitForMultipleObjects	non-blocking: GetQueueStatus mask match -> WAIT_OBJECT_0+nCount; else WAIT_TIMEOUT (0 or finite), INFINITE -> WAIT_FAILED + 87
+USER32.dll	GetSubMenu	always NULL (fake menus have no child items)
+USER32.dll	TrackPopupMenu	returns 0 immediately (non-blocking, no menu tracking)
+USER32.dll	DestroyMenu	deterministic TRUE (fake handles own no resources)
+USER32.dll	KillTimer	erases matching (HWND,id) timer record and returns TRUE iff it existed
+USER32.dll	LoadIconA	deterministic pseudo HICON 0x00020001 without reading module resources
+USER32.dll	GetClientRect	writes client rect (0,0,client_w,client_h) from the window table; bad pointer -> FALSE + 87/1400
+USER32.dll	GetWindowPlacement	writes x86 44-byte WINDOWPLACEMENT: showCmd SW_SHOWNORMAL, min/max (-1,-1), rcNormalPosition = window rect
+USER32.dll	SetWindowPos	applies X/Y unless SWP_NOMOVE, cx/cy unless SWP_NOSIZE, recomputes client rect, invalidates whole client; honors SWP_SHOWWINDOW/SWP_HIDEWINDOW
+USER32.dll	GetUpdateRgn	copies window GDI update region (client coords) into caller HRGN via CombineRgn COPY; returns region type, 0 on bad HRGN
+USER32.dll	ValidateRgn	subtracts caller HRGN from update region (NULL clears whole window); invalid HRGN -> FALSE
+USER32.dll	UnhookWindowsHookEx	deterministic TRUE (no SetWindowsHookEx import / hook table in this runtime)
+USER32.dll	MonitorFromWindow	single 1280x720 primary HMONITOR 0x00030001; valid window -> primary; invalid + DEFAULTTONULL -> NULL, other flags -> primary
+USER32.dll	GetMonitorInfoA	requires 40-byte MONITORINFO (cbSize=40) and primary monitor; writes rcMonitor=rcWork=(0,0,1280,720), dwFlags=PRIMARY
+USER32.dll	SetWindowLongA	updates GWL_WNDPROC/STYLE/EXSTYLE/USERDATA and returns previous value; style change recomputes client rect; other index -> 0
+USER32.dll	SetMenu	records HMENU on a valid window and returns TRUE (also TRUE for unknown HWND, lift no-op contract)
+USER32.dll	LoadMenuA	deterministic fake HMENU 0x00010001 (no menu resource parsing)
+USER32.dll	DrawMenuBar	valid HWND -> TRUE; invalid -> FALSE + 1400
+USER32.dll	WaitMessage	non-blocking deterministic TRUE (no host event source)
+USER32.dll	GetWindowRect	writes outer rect (x,y,x+outer_w,y+outer_h); bad pointer -> FALSE + 87/1400
