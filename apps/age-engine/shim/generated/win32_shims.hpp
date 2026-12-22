@@ -4,6 +4,7 @@
 // Inputs (repo-relative):
 //   apps/age-engine/abi/import-contracts.tsv
 //   apps/age-engine/shim/contracts/win32-overrides.tsv
+//   apps/age-engine/shim/contracts/implemented.tsv
 //
 // Two layers:
 //   age::runtime::win32::<dll>::<ApiName>(ThreadCtx&, uint32_t...)  semantic layer
