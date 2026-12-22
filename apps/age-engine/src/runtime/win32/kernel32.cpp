@@ -13,16 +13,22 @@
 //     (NULL lpPerformanceCount -> 0 + ERROR_INVALID_PARAMETER 87)
 //   * GetLastError / SetLastError -> per-thread last_error
 //   * GetCurrentProcess / GetCurrentThread -> Win32 pseudo handles
-//   * GetStartupInfoA     -> zeroed STARTUPINFOA (cb = 0x44)
+//   * GetStartupInfoA/W   -> zeroed STARTUPINFOA/W (cb = 0x44)
+//   * HeapSetInformation -> HeapCompatibilityInformation(0) / HeapEnableTerminationOnCorruption(1)
 //
 // A non-NULL pointer that cannot be written fails loudly rather than silently
 // dropping the store.
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
 
+#include "runtime/address_layout.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32::kernel32 {
@@ -35,6 +41,22 @@ constexpr std::uint64_t kFiletimeEpochDelta = 116444736000000000ull;
 // TEB ClientId.UniqueProcess slot (TEB+0x20).
 constexpr std::uint32_t kGuestProcessId = 0x00001000u;
 constexpr std::uint32_t kErrorInvalidParameter = 87u;
+constexpr std::uint32_t kErrorNotEnoughMemory = 8u;
+constexpr std::uint32_t kErrorInvalidHandle = 6u;
+// The age-engine runtime has one guest heap (the ProcessState::heap()
+// region reserved at boot).  HeapCreate/GetProcessHeap expose this one
+// handle; HeapAlloc/HeapFree/HeapSize/HeapReAlloc all allocate from the same
+// GuestHeap and commit backing pages in the shared MemoryArena.
+constexpr std::uint32_t kProcessHeapHandle = layout::kGuestHeapBase;
+constexpr std::uint32_t kHeapZeroMemory = 0x00000008u;
+constexpr std::uint32_t kHeapNoSerialize = 0x00000001u;
+constexpr std::uint32_t kHeapGenerateExceptions = 0x00000004u;
+constexpr std::uint32_t kHeapCreateAllowedFlags =
+    kHeapNoSerialize | kHeapGenerateExceptions | 0x00040000u;
+constexpr std::uint32_t kGuestPageSize = 4096u;
+constexpr std::uint32_t kErrorModNotFound = 126u;
+constexpr std::uint32_t kFakeModuleBase = 0x7F000000u;
+constexpr std::uint32_t kFakeModuleStride = 0x00010000u;
 constexpr std::uint32_t kCurrentProcessPseudoHandle = 0xFFFFFFFFu;
 constexpr std::uint32_t kCurrentThreadPseudoHandle = 0xFFFFFFFEu;
 // sizeof(STARTUPINFOA) == sizeof(STARTUPINFOW) == 0x44 on x86.
@@ -158,7 +180,9 @@ std::uint32_t GetCurrentThread(ThreadCtx& thread) {
     return kCurrentThreadPseudoHandle;
 }
 
-std::uint32_t GetStartupInfoA(ThreadCtx& thread, std::uint32_t lpStartupInfo) {
+namespace {
+
+std::uint32_t get_startup_info(ThreadCtx& thread, std::uint32_t lpStartupInfo) {
     if (lpStartupInfo == 0 || thread.process == nullptr) {
         thread.last_error = kErrorInvalidParameter;
         return 0u;
@@ -175,6 +199,356 @@ std::uint32_t GetStartupInfoA(ThreadCtx& thread, std::uint32_t lpStartupInfo) {
         return 0u;
     }
     return 0u;
+}
+
+}  // namespace
+
+std::uint32_t GetStartupInfoA(ThreadCtx& thread, std::uint32_t lpStartupInfo) {
+    return get_startup_info(thread, lpStartupInfo);
+}
+
+std::uint32_t GetStartupInfoW(ThreadCtx& thread, std::uint32_t lpStartupInfo) {
+    return get_startup_info(thread, lpStartupInfo);
+}
+
+
+
+namespace {
+
+bool heap_handle_valid(std::uint32_t handle) {
+    return handle == kProcessHeapHandle;
+}
+
+std::uint32_t heap_alloc_impl(ThreadCtx& thread, std::uint32_t flags,
+                              std::uint32_t bytes) {
+    if (thread.process == nullptr ||
+        (flags & ~(kHeapZeroMemory | kHeapNoSerialize |
+                   kHeapGenerateExceptions)) != 0u) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    const std::uint32_t allocation_bytes = bytes == 0u ? 1u : bytes;
+    auto& heap = thread.process->heap();
+    const std::uint32_t ptr = heap.allocate(allocation_bytes, 16u);
+    if (ptr == 0u) {
+        thread.last_error = kErrorNotEnoughMemory;
+        return 0u;
+    }
+    auto& memory = thread.process->memory();
+    const std::uint32_t page_base = ptr & ~(kGuestPageSize - 1u);
+    const std::uint64_t block_end =
+        static_cast<std::uint64_t>(ptr) + allocation_bytes;
+    const std::uint32_t page_end = static_cast<std::uint32_t>(
+        (block_end + (kGuestPageSize - 1u)) & ~static_cast<std::uint64_t>(kGuestPageSize - 1u));
+    if (memory.virtual_alloc(page_base, page_end - page_base,
+                             MemoryArena::AllocMode::Commit,
+                             MemoryProtection::ReadWrite) != page_base) {
+        heap.release(ptr);
+        thread.last_error = kErrorNotEnoughMemory;
+        return 0u;
+    }
+    if ((flags & kHeapZeroMemory) != 0u) {
+        std::memset(memory.base() + ptr, 0, allocation_bytes);
+    }
+    return ptr;
+}
+
+bool heap_free_impl(ThreadCtx& thread, std::uint32_t ptr) {
+    if (thread.process == nullptr) {
+        return false;
+    }
+    if (ptr == 0u) {
+        return true;
+    }
+    auto& heap = thread.process->heap();
+    if (!heap.owns(ptr) || heap.block_size(ptr) == 0u) {
+        return false;
+    }
+    return heap.release(ptr);
+}
+
+}  // namespace
+
+std::uint32_t HeapCreate(ThreadCtx& thread, std::uint32_t flOptions,
+                         std::uint32_t dwInitialSize,
+                         std::uint32_t dwMaximumSize) {
+    (void)dwInitialSize;
+    (void)dwMaximumSize;
+    if (thread.process == nullptr ||
+        (flOptions & ~kHeapCreateAllowedFlags) != 0u) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    if (thread.process->heap().stats().region_bytes == 0u) {
+        thread.last_error = kErrorNotEnoughMemory;
+        return 0u;
+    }
+    return kProcessHeapHandle;
+}
+
+std::uint32_t HeapAlloc(ThreadCtx& thread, std::uint32_t hHeap,
+                        std::uint32_t dwFlags, std::uint32_t dwBytes) {
+    if (!heap_handle_valid(hHeap)) {
+        thread.last_error = kErrorInvalidHandle;
+        return 0u;
+    }
+    return heap_alloc_impl(thread, dwFlags, dwBytes);
+}
+
+std::uint32_t HeapFree(ThreadCtx& thread, std::uint32_t hHeap,
+                       std::uint32_t dwFlags, std::uint32_t lpMem) {
+    if (!heap_handle_valid(hHeap)) {
+        thread.last_error = kErrorInvalidHandle;
+        return 0u;
+    }
+    if ((dwFlags & ~kHeapNoSerialize) != 0u) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    if (!heap_free_impl(thread, lpMem)) {
+        std::fprintf(stderr,
+                     "age-engine win32 shim: kernel32!HeapFree: invalid or "
+                     "already freed block 0x%08X\n",
+                     static_cast<unsigned>(lpMem));
+        std::fflush(stderr);
+        std::abort();
+    }
+    return 1u;
+}
+
+std::uint32_t HeapSize(ThreadCtx& thread, std::uint32_t hHeap,
+                       std::uint32_t dwFlags, std::uint32_t lpMem) {
+    if (!heap_handle_valid(hHeap)) {
+        thread.last_error = kErrorInvalidHandle;
+        return 0xFFFFFFFFu;
+    }
+    if ((dwFlags & ~kHeapNoSerialize) != 0u || thread.process == nullptr ||
+        lpMem == 0u) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0xFFFFFFFFu;
+    }
+    const auto& heap = thread.process->heap();
+    if (!heap.owns(lpMem)) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0xFFFFFFFFu;
+    }
+    const std::uint32_t size = heap.block_size(lpMem);
+    if (size == 0u) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0xFFFFFFFFu;
+    }
+    return size;
+}
+
+std::uint32_t HeapReAlloc(ThreadCtx& thread, std::uint32_t hHeap,
+                          std::uint32_t dwFlags, std::uint32_t lpMem,
+                          std::uint32_t dwBytes) {
+    if (!heap_handle_valid(hHeap)) {
+        thread.last_error = kErrorInvalidHandle;
+        return 0u;
+    }
+    if (lpMem == 0u) {
+        return heap_alloc_impl(thread, dwFlags, dwBytes);
+    }
+    if (thread.process == nullptr ||
+        (dwFlags & ~(kHeapZeroMemory | kHeapNoSerialize |
+                     kHeapGenerateExceptions)) != 0u) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    const std::uint32_t old_size = thread.process->heap().block_size(lpMem);
+    if (old_size == 0u) {
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
+    const std::uint32_t fresh =
+        heap_alloc_impl(thread, dwFlags & ~kHeapZeroMemory, dwBytes);
+    if (fresh == 0u) {
+        return 0u;
+    }
+    const std::uint32_t new_size = dwBytes == 0u ? 1u : dwBytes;
+    auto& memory = thread.process->memory();
+    const std::uint32_t copy_size = std::min(old_size, new_size);
+    std::memcpy(memory.base() + fresh, memory.base() + lpMem, copy_size);
+    if ((dwFlags & kHeapZeroMemory) != 0u && new_size > copy_size) {
+        std::memset(memory.base() + fresh + copy_size, 0, new_size - copy_size);
+    }
+    if (!thread.process->heap().release(lpMem)) {
+        thread.process->heap().release(fresh);
+        std::fprintf(stderr,
+                     "age-engine win32 shim: kernel32!HeapReAlloc: old block "
+                     "0x%08X could not be released\n",
+                     static_cast<unsigned>(lpMem));
+        std::fflush(stderr);
+        std::abort();
+    }
+    return fresh;
+}
+
+// HeapSetInformation: the guest has one implicit process heap backed by
+// ProcessState::heap().  HeapCompatibilityInformation (class 0) takes a ULONG
+// compatibility flag (0 default, 1 disable LFH, 2 enable LFH); we have no LFH
+// so all three documented values are accepted.  HeapEnableTerminationOnCorruption
+// (class 1) requires a NULL buffer of length 0 and is accepted (the engine
+// cannot byte-patch its own heap, so the option is recorded as a no-op policy).
+constexpr std::uint32_t kHeapCompatibilityInformation = 0u;
+constexpr std::uint32_t kHeapEnableTerminationOnCorruption = 1u;
+
+std::uint32_t HeapSetInformation(ThreadCtx& thread, std::uint32_t HeapHandle,
+                                 std::uint32_t HeapInformationClass,
+                                 std::uint32_t HeapInformation,
+                                 std::uint32_t HeapInformationLength) {
+    // NULL selects the process heap (the CRT startup passes NULL for
+    // HeapEnableTerminationOnCorruption); a non-NULL handle must be ours.
+    if (HeapHandle != 0u && HeapHandle != kProcessHeapHandle) {
+        thread.last_error = kErrorInvalidHandle;
+        return 0u;
+    }
+    if (HeapInformationClass == kHeapCompatibilityInformation) {
+        if (HeapInformation == 0 || HeapInformationLength != 4u ||
+            thread.process == nullptr) {
+            thread.last_error = kErrorInvalidParameter;
+            return 0u;
+        }
+        const auto flags = thread.process->memory().rd32(HeapInformation);
+        if (!flags.has_value() || *flags > 2u) {
+            thread.last_error = kErrorInvalidParameter;
+            return 0u;
+        }
+        return 1u;
+    }
+    if (HeapInformationClass == kHeapEnableTerminationOnCorruption) {
+        if (HeapInformation != 0 || HeapInformationLength != 0) {
+            thread.last_error = kErrorInvalidParameter;
+            return 0u;
+        }
+        return 1u;
+    }
+    thread.last_error = kErrorInvalidParameter;
+    return 0u;
+}
+
+
+namespace {
+
+// Names of modules the loader has mapped before the PE entry point.  The main
+// image is always at layout::kImageBase; ntdll/kernel32 are always present in
+// a Win32 process; every DLL in the import contracts is mapped by the loader.
+// Names are case-insensitive and may omit the trailing ".dll" (Win32 loader
+// semantics); a path prefix is stripped to its basename.
+const char* const kLoadedModules[] = {
+    "ntdll",     "kernel32",  "advapi32", "evr",      "gdi32",
+    "imm32",     "mf",        "mfplat",   "oleaut32", "shell32",
+    "shlwapi",   "user32",    "version",  "winmm",    "d3d9",
+    "d3dx9_43",  "dxva2",     "imagehlp", "ole32",
+};
+
+std::string module_key(const std::string& raw) {
+    std::string name = raw;
+    const std::size_t slash = name.find_last_of("\\/");
+    if (slash != std::string::npos) {
+        name = name.substr(slash + 1u);
+    }
+    for (char& ch : name) {
+        if (ch >= 'A' && ch <= 'Z') {
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+    }
+    constexpr const char kDllSuffix[] = ".dll";
+    if (name.size() > 4u && name.compare(name.size() - 4u, 4u, kDllSuffix) == 0) {
+        name.resize(name.size() - 4u);
+    }
+    return name;
+}
+
+std::uint32_t module_handle_for(const std::string& raw_name) {
+    const std::string key = module_key(raw_name);
+    if (key.empty()) {
+        return 0u;
+    }
+    if (key == "age" || key == "age.exe" || key == "age_exe") {
+        return layout::kImageBase;
+    }
+    for (std::size_t index = 0; index < std::size(kLoadedModules); ++index) {
+        if (key == kLoadedModules[index]) {
+            return kFakeModuleBase +
+                   static_cast<std::uint32_t>(index) * kFakeModuleStride;
+        }
+    }
+    return 0u;
+}
+
+bool read_guest_ansi_string(ThreadCtx& thread, std::uint32_t ea,
+                            std::string* out) {
+    out->clear();
+    if (thread.process == nullptr || ea == 0u) {
+        return false;
+    }
+    auto& memory = thread.process->memory();
+    for (std::uint32_t offset = 0u; offset < 4096u; ++offset) {
+        const auto ch = memory.rd8(ea + offset);
+        if (!ch.has_value()) {
+            return false;
+        }
+        if (*ch == 0u) {
+            return true;
+        }
+        out->push_back(static_cast<char>(*ch));
+    }
+    return false;
+}
+
+bool read_guest_wide_string(ThreadCtx& thread, std::uint32_t ea,
+                            std::string* out) {
+    out->clear();
+    if (thread.process == nullptr || ea == 0u) {
+        return false;
+    }
+    auto& memory = thread.process->memory();
+    for (std::uint32_t offset = 0u; offset < 4096u; offset += 2u) {
+        const auto ch = memory.rd16(ea + offset);
+        if (!ch.has_value()) {
+            return false;
+        }
+        if (*ch == 0u) {
+            return true;
+        }
+        if (*ch < 0x80u) {
+            out->push_back(static_cast<char>(*ch));
+        } else {
+            out->push_back('?');
+        }
+    }
+    return false;
+}
+
+std::uint32_t get_module_handle_impl(ThreadCtx& thread,
+                                     std::uint32_t module_name, bool wide) {
+    if (module_name == 0u) {
+        return layout::kImageBase;
+    }
+    std::string name;
+    const bool ok = wide ? read_guest_wide_string(thread, module_name, &name)
+                         : read_guest_ansi_string(thread, module_name, &name);
+    if (!ok) {
+        thread.last_error = kErrorModNotFound;
+        return 0u;
+    }
+    const std::uint32_t handle = module_handle_for(name);
+    if (handle == 0u) {
+        thread.last_error = kErrorModNotFound;
+    }
+    return handle;
+}
+
+}  // namespace
+
+std::uint32_t GetModuleHandleW(ThreadCtx& thread, std::uint32_t lpModuleName) {
+    return get_module_handle_impl(thread, lpModuleName, true);
+}
+
+std::uint32_t GetModuleHandleA(ThreadCtx& thread, std::uint32_t lpModuleName) {
+    return get_module_handle_impl(thread, lpModuleName, false);
 }
 
 }  // namespace age::runtime::win32::kernel32

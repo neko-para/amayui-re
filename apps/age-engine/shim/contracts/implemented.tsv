@@ -23,3 +23,12 @@ KERNEL32.dll	SetLastError	store per-thread last_error
 KERNEL32.dll	GetCurrentProcess	Win32 pseudo handle 0xFFFFFFFF
 KERNEL32.dll	GetCurrentThread	Win32 pseudo handle 0xFFFFFFFE
 KERNEL32.dll	GetStartupInfoA	zeroed 0x44-byte STARTUPINFOA with cb=0x44; NULL -> last_error 87
+KERNEL32.dll	GetStartupInfoW	zeroed 0x44-byte STARTUPINFOW with cb=0x44; NULL/non-writable -> last_error 87
+KERNEL32.dll	HeapSetInformation	HeapCompatibilityInformation(0) validates ULONG flags 0..2; HeapEnableTerminationOnCorruption(1) NULL/0; others -> 87
+KERNEL32.dll	HeapCreate	single guest heap: validates flags, returns process heap handle 0x10000000 (or 0 + 87/8)
+KERNEL32.dll	HeapAlloc	ProcessState::heap().allocate + MemoryArena commit; HEAP_ZERO_MEMORY zeroes; failure 0 + 8
+KERNEL32.dll	HeapFree	releases a live GuestHeap block (NULL succeeds); bad/double free aborts loudly; wrong handle 6
+KERNEL32.dll	HeapSize	live GuestHeap block size; invalid pointer/handle -> 0xFFFFFFFF + 87/6
+KERNEL32.dll	HeapReAlloc	allocates a new block, copies min(old,new) bytes, zero-fills new tail for HEAP_ZERO_MEMORY, frees old
+KERNEL32.dll	GetModuleHandleW	NULL -> main image base; loaded modules (ntdll/kernel32/import DLLs) -> deterministic non-zero fake handle; unknown -> 0 + 126
+KERNEL32.dll	GetModuleHandleA	ANSI variant of GetModuleHandleW: main image / loaded modules / unknown 0 + 126

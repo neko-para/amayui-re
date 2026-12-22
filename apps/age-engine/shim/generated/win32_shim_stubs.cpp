@@ -550,15 +550,6 @@ std::uint32_t GetLocaleInfoW(ThreadCtx& thread, std::uint32_t arg0, std::uint32_
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D098u, "KERNEL32.dll", "GetLocaleInfoW", "GetLocaleInfoW");
 }
 
-// slot=0x0051D09C import=HeapSize
-std::uint32_t HeapSize(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D09Cu, "KERNEL32.dll", "HeapSize", "HeapSize");
-}
-
 // slot=0x0051D0A0 import=IsValidCodePage
 std::uint32_t IsValidCodePage(ThreadCtx& thread, std::uint32_t arg0) {
     (void)thread;
@@ -652,15 +643,6 @@ std::uint32_t LCMapStringW(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t 
     (void)arg4;
     (void)arg5;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0D4u, "KERNEL32.dll", "LCMapStringW", "LCMapStringW");
-}
-
-// slot=0x0051D0D8 import=HeapCreate
-std::uint32_t HeapCreate(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0D8u, "KERNEL32.dll", "HeapCreate", "HeapCreate");
 }
 
 // slot=0x0051D0DC import=CreateFileW
@@ -1313,45 +1295,11 @@ std::uint32_t CreateTimerQueue(ThreadCtx& thread) {
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D21Cu, "KERNEL32.dll", "CreateTimerQueue", "CreateTimerQueue");
 }
 
-// slot=0x0051D220 import=HeapReAlloc
-std::uint32_t HeapReAlloc(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D220u, "KERNEL32.dll", "HeapReAlloc", "HeapReAlloc");
-}
-
 // slot=0x0051D224 import=ExitProcess
 std::uint32_t ExitProcess(ThreadCtx& thread, std::uint32_t arg0) {
     (void)thread;
     (void)arg0;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D224u, "KERNEL32.dll", "ExitProcess", "ExitProcess");
-}
-
-// slot=0x0051D228 import=GetModuleHandleW
-std::uint32_t GetModuleHandleW(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D228u, "KERNEL32.dll", "GetModuleHandleW", "GetModuleHandleW");
-}
-
-// slot=0x0051D230 import=GetStartupInfoW
-std::uint32_t GetStartupInfoW(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D230u, "KERNEL32.dll", "GetStartupInfoW", "GetStartupInfoW");
-}
-
-// slot=0x0051D234 import=HeapSetInformation
-std::uint32_t HeapSetInformation(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D234u, "KERNEL32.dll", "HeapSetInformation", "HeapSetInformation");
 }
 
 // slot=0x0051D238 import=GetCommandLineA
@@ -1406,24 +1354,6 @@ std::uint32_t TlsGetValue(ThreadCtx& thread, std::uint32_t arg0) {
     (void)thread;
     (void)arg0;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D250u, "KERNEL32.dll", "TlsGetValue", "TlsGetValue");
-}
-
-// slot=0x0051D254 import=HeapAlloc
-std::uint32_t HeapAlloc(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D254u, "KERNEL32.dll", "HeapAlloc", "HeapAlloc");
-}
-
-// slot=0x0051D258 import=HeapFree
-std::uint32_t HeapFree(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D258u, "KERNEL32.dll", "HeapFree", "HeapFree");
 }
 
 // slot=0x0051D25C import=ExitThread
@@ -1506,13 +1436,6 @@ std::uint32_t GetThreadPriority(ThreadCtx& thread, std::uint32_t arg0) {
 std::uint32_t GetEnvironmentStringsW(ThreadCtx& thread) {
     (void)thread;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D28Cu, "KERNEL32.dll", "GetEnvironmentStringsW", "GetEnvironmentStringsW");
-}
-
-// slot=0x0051D290 import=GetModuleHandleA
-std::uint32_t GetModuleHandleA(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D290u, "KERNEL32.dll", "GetModuleHandleA", "GetModuleHandleA");
 }
 
 // slot=0x0051D294 import=FreeEnvironmentStringsW

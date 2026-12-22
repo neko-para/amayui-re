@@ -5,6 +5,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <cwchar>
 #include <string>
 #include <vector>
 
@@ -927,6 +928,270 @@ void guard_kernel32_crt_basics() {
           "kernel32: GetStartupInfoA NULL sets last_error=87");
 }
 
+
+void write_wide_text(ProcessState& process, std::uint32_t base, const wchar_t* text) {
+    for (std::size_t i = 0; text[i] != L'\0'; ++i) {
+        check(process.memory().wr16(
+                  static_cast<std::uint32_t>(base + i * 2u),
+                  static_cast<std::uint16_t>(text[i])),
+              "write_wide_text code unit");
+    }
+    check(process.memory().wr16(
+              static_cast<std::uint32_t>(base + std::wcslen(text) * 2u), 0u),
+          "write_wide_text terminator");
+}
+
+void guard_get_startup_info_w() {
+    using namespace age::runtime;
+
+    ProcessState process;
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+    const std::uint32_t page = process.memory().virtual_alloc(
+        0u, 4096u, MemoryArena::AllocMode::ReserveCommit,
+        MemoryProtection::ReadWrite);
+    check(page != 0, "startupinfow: map scratch page");
+    if (page == 0) return;
+    for (std::uint32_t i = 0; i < 0x44u; ++i) {
+        check(process.memory().wr8(page + i, 0xA5u),
+              "startupinfow: prefill bytes");
+    }
+    check(age::generated::rt::shim_GetStartupInfoW(page) == 0u,
+          "startupinfow: shim returns 0");
+    check(read32_is(process, page, 0x44u),
+          "startupinfow: writes cb=0x44");
+    bool zero_rest = true;
+    for (std::uint32_t i = 4u; i < 0x44u; ++i) {
+        const auto byte = process.memory().rd8(page + i);
+        if (!byte.has_value() || *byte != 0u) {
+            zero_rest = false;
+            break;
+        }
+    }
+    check(zero_rest, "startupinfow: zeroes remaining bytes");
+    thread->last_error = 0u;
+    check(age::runtime::win32::kernel32::GetStartupInfoW(*thread, 0u) == 0u,
+          "startupinfow: NULL returns 0");
+    check(thread->last_error == 87u,
+          "startupinfow: NULL sets last_error=87");
+}
+
+void guard_kernel32_heap() {
+    using namespace age::runtime;
+    namespace layout = age::runtime::layout;
+
+    ProcessState process(layout::kGuestHeapBase, layout::kGuestHeapSize);
+    check(process.memory().virtual_alloc(
+              layout::kGuestHeapBase, layout::kGuestHeapSize,
+              MemoryArena::AllocMode::Reserve, MemoryProtection::ReadWrite) ==
+              layout::kGuestHeapBase,
+          "heap: reserve guest heap region");
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+
+    const std::uint32_t handle = age::generated::rt::shim_HeapCreate(0u, 0u, 0u);
+    check(handle == layout::kGuestHeapBase,
+          "heap: shim HeapCreate returns the process heap handle");
+    thread->last_error = 0u;
+    check(age::runtime::win32::kernel32::HeapCreate(*thread, 0x8000u, 0u,
+                                                    0u) == 0u,
+          "heap: HeapCreate rejects unknown flags");
+    check(thread->last_error == 87u,
+          "heap: HeapCreate invalid flags sets last_error=87");
+
+    thread->last_error = 0u;
+    check(age::generated::rt::shim_HeapAlloc(0x1234u, 0u, 8u) == 0u,
+          "heap: HeapAlloc rejects a foreign heap handle");
+    check(thread->last_error == 6u,
+          "heap: HeapAlloc invalid handle sets last_error=6");
+
+    // HEAP_GENERATE_EXCEPTIONS is 0x4; 0x2 is HEAP_GROWABLE (HeapCreate-only)
+    // and is not a valid HeapAlloc flag.
+    const std::uint32_t exceptions_block =
+        age::runtime::win32::kernel32::HeapAlloc(*thread, handle, 0x4u, 16u);
+    check(exceptions_block != 0u,
+          "heap: HeapAlloc accepts HEAP_GENERATE_EXCEPTIONS(0x4)");
+    if (exceptions_block != 0u) {
+        check(age::runtime::win32::kernel32::HeapFree(*thread, handle, 0u,
+                                                      exceptions_block) == 1u,
+              "heap: free HEAP_GENERATE_EXCEPTIONS block");
+    }
+    thread->last_error = 0u;
+    check(age::runtime::win32::kernel32::HeapAlloc(
+              *thread, handle, 0x2u, 16u) == 0u,
+          "heap: HeapAlloc rejects HEAP_GROWABLE(0x2)");
+    check(thread->last_error == 87u,
+          "heap: HeapAlloc rejected 0x2 sets last_error=87");
+
+    const std::uint32_t block =
+        age::generated::rt::shim_HeapAlloc(handle, 0u, 64u);
+    check(block != 0u, "heap: HeapAlloc returns non-zero");
+    check(process.memory().rd32(block).has_value(),
+          "heap: HeapAlloc commits backing arena pages");
+    check(age::runtime::win32::kernel32::HeapSize(*thread, handle, 0u, block) ==
+              64u,
+          "heap: HeapSize returns the allocated size");
+    put32(process, block, 0xDEADBEEFu);
+    check(read32_is(process, block, 0xDEADBEEFu),
+          "heap: committed block is writable");
+    check(age::generated::rt::shim_HeapFree(handle, 0u, block) == 1u,
+          "heap: HeapFree releases a live block");
+    thread->last_error = 0u;
+    check(age::runtime::win32::kernel32::HeapSize(*thread, handle, 0u, block) ==
+                  0xFFFFFFFFu &&
+              thread->last_error == 87u,
+          "heap: HeapSize on a freed block fails with 87");
+    check(age::generated::rt::shim_HeapFree(handle, 0u, 0u) == 1u,
+          "heap: HeapFree(NULL) succeeds");
+
+    // HEAP_ZERO_MEMORY zeroes a recycled block.
+    const std::uint32_t recycled =
+        age::generated::rt::shim_HeapAlloc(handle, 0u, 64u);
+    check(recycled != 0u, "heap: reallocate recycled block");
+    for (std::uint32_t offset = 0u; offset < 64u; offset += 4u) {
+        put32(process, recycled + offset, 0xA5A5A5A5u);
+    }
+    check(age::runtime::win32::kernel32::HeapFree(*thread, handle, 0u,
+                                                  recycled) == 1u,
+          "heap: free recycled block");
+    const std::uint32_t zeroed =
+        age::generated::rt::shim_HeapAlloc(handle, 0x8u, 64u);
+    check(zeroed != 0u, "heap: HEAP_ZERO_MEMORY alloc succeeds");
+    bool all_zero = true;
+    for (std::uint32_t offset = 0u; offset < 64u; offset += 4u) {
+        if (!read32_is(process, zeroed + offset, 0u)) {
+            all_zero = false;
+            break;
+        }
+    }
+    check(all_zero, "heap: HEAP_ZERO_MEMORY zeroes the block");
+
+    // Huge allocation fails with ERROR_NOT_ENOUGH_MEMORY(8).
+    thread->last_error = 0u;
+    check(age::runtime::win32::kernel32::HeapAlloc(
+              *thread, handle, 0u, layout::kGuestHeapSize + 16u) == 0u,
+          "heap: oversized HeapAlloc returns 0");
+    check(thread->last_error == 8u,
+          "heap: oversized HeapAlloc sets last_error=8");
+
+    // HeapReAlloc preserves the prefix and zeroes the new tail.
+    const std::uint32_t before =
+        age::generated::rt::shim_HeapAlloc(handle, 0u, 16u);
+    check(before != 0u, "heap: realloc source alloc");
+    for (std::uint32_t offset = 0u; offset < 16u; offset += 4u) {
+        put32(process, before + offset, 0x11110000u + offset);
+    }
+    const std::uint32_t after =
+        age::generated::rt::shim_HeapReAlloc(handle, 0x8u, before, 32u);
+    check(after != 0u, "heap: HeapReAlloc succeeds");
+    bool prefix_ok = true;
+    for (std::uint32_t offset = 0u; offset < 16u; offset += 4u) {
+        if (!read32_is(process, after + offset, 0x11110000u + offset)) {
+            prefix_ok = false;
+        }
+    }
+    check(prefix_ok, "heap: HeapReAlloc preserves the old prefix");
+    check(read32_is(process, after + 16u, 0u) &&
+              read32_is(process, after + 28u, 0u),
+          "heap: HeapReAlloc zeroes the new tail");
+    check(age::runtime::win32::kernel32::HeapSize(*thread, handle, 0u, after) ==
+              32u,
+          "heap: HeapReAlloc result has the requested size");
+    thread->last_error = 0u;
+    check(age::runtime::win32::kernel32::HeapReAlloc(
+              *thread, handle, 0u, before, 8u) == 0u,
+          "heap: HeapReAlloc rejects a freed source block");
+    check(thread->last_error == 87u,
+          "heap: HeapReAlloc invalid source sets last_error=87");
+
+    // HeapSetInformation: compatibility classes 0..2, termination class 1.
+    const std::uint32_t scratch = process.memory().virtual_alloc(
+        0u, 4096u, MemoryArena::AllocMode::ReserveCommit,
+        MemoryProtection::ReadWrite);
+    check(scratch != 0u, "heap: map info scratch page");
+    if (scratch == 0u) return;
+    for (std::uint32_t value = 0u; value <= 2u; ++value) {
+        put32(process, scratch, value);
+        check(age::generated::rt::shim_HeapSetInformation(
+                  handle, 0u, scratch, 4u) == 1u,
+              "heap: HeapSetInformation accepts flags 0..2");
+    }
+    put32(process, scratch, 3u);
+    thread->last_error = 0u;
+    check(age::runtime::win32::kernel32::HeapSetInformation(
+              *thread, handle, 0u, scratch, 4u) == 0u &&
+              thread->last_error == 87u,
+          "heap: HeapSetInformation rejects flag 3 with 87");
+    thread->last_error = 0u;
+    check(age::runtime::win32::kernel32::HeapSetInformation(
+              *thread, handle, 0u, scratch, 3u) == 0u &&
+              thread->last_error == 87u,
+          "heap: HeapSetInformation rejects short buffer with 87");
+    check(age::runtime::win32::kernel32::HeapSetInformation(
+              *thread, 0u, 1u, 0u, 0u) == 1u,
+          "heap: HeapEnableTerminationOnCorruption NULL/0 succeeds");
+    thread->last_error = 0u;
+    check(age::runtime::win32::kernel32::HeapSetInformation(
+              *thread, 0u, 1u, scratch, 0u) == 0u &&
+              thread->last_error == 87u,
+          "heap: HeapEnableTerminationOnCorruption rejects non-NULL buffer");
+    thread->last_error = 0u;
+    check(age::runtime::win32::kernel32::HeapSetInformation(
+              *thread, 0u, 99u, 0u, 0u) == 0u &&
+              thread->last_error == 87u,
+          "heap: HeapSetInformation rejects unknown class");
+    (void)zeroed;
+}
+
+void guard_get_module_handle() {
+    using namespace age::runtime;
+    namespace layout = age::runtime::layout;
+
+    ProcessState process;
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+    const std::uint32_t page = process.memory().virtual_alloc(
+        0u, 4096u, MemoryArena::AllocMode::ReserveCommit,
+        MemoryProtection::ReadWrite);
+    check(page != 0u, "module: map scratch page");
+    if (page == 0u) return;
+
+    check(age::runtime::win32::kernel32::GetModuleHandleW(*thread, 0u) ==
+              layout::kImageBase,
+          "module: GetModuleHandleW(NULL) is the main image base");
+    check(age::generated::rt::shim_GetModuleHandleW(0u) == layout::kImageBase,
+          "module: shim GetModuleHandleW(NULL) is the main image base");
+
+    write_wide_text(process, page, L"KERNEL32.DLL");
+    const std::uint32_t kernel32_w =
+        age::runtime::win32::kernel32::GetModuleHandleW(*thread, page);
+    check(kernel32_w != 0u && kernel32_w != layout::kImageBase,
+          "module: KERNEL32.DLL returns a distinct non-zero handle");
+    write_wide_text(process, page, L"C:\\Windows\\System32\\kernel32");
+    check(age::runtime::win32::kernel32::GetModuleHandleW(*thread, page) ==
+              kernel32_w,
+          "module: path/case/suffix-insensitive matching");
+    write_text(process, page + 0x100u, "kernel32.dll");
+    check(age::runtime::win32::kernel32::GetModuleHandleA(*thread,
+                                                           page + 0x100u) ==
+              kernel32_w,
+          "module: GetModuleHandleA matches GetModuleHandleW");
+    check(age::generated::rt::shim_GetModuleHandleA(page + 0x100u) ==
+              kernel32_w,
+          "module: shim GetModuleHandleA returns the same handle");
+    write_wide_text(process, page, L"USER32.dll");
+    const std::uint32_t user32 =
+        age::runtime::win32::kernel32::GetModuleHandleW(*thread, page);
+    check(user32 != 0u && user32 != kernel32_w,
+          "module: USER32.dll returns its own deterministic handle");
+    write_wide_text(process, page, L"not-a-real-module.dll");
+    thread->last_error = 0u;
+    check(age::runtime::win32::kernel32::GetModuleHandleW(*thread, page) ==
+              0u &&
+              thread->last_error == 126u,
+          "module: unknown module returns 0 + ERROR_MOD_NOT_FOUND(126)");
+}
+
 }  // namespace
 
 int main() {
@@ -942,6 +1207,9 @@ int main() {
     guard_advapi32_registry();
     guard_get_system_time_as_filetime();
     guard_kernel32_crt_basics();
+    guard_get_startup_info_w();
+    guard_kernel32_heap();
+    guard_get_module_handle();
     if (g_failures != 0) {
         std::printf("%d guard check(s) failed\n", g_failures);
         return 1;
