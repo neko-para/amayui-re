@@ -8844,6 +8844,86 @@ void guard_string_ops() {
     }
 }
 
+
+// Manual lowering points are loud at runtime: the generated C++ calls
+// rt::manual_trap(func_ea, spot_ea, mnemonic, reason) at primary points only.
+// The non-runtime support header carries the same four-argument no-op stub.
+void guard_manual_trap_emission() {
+    {
+        // Whole-manual: mov eax, ebp; ret -> frame_register_read.
+        const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+        const BodyAbiResolution abi = make_abi();
+        const EmitResult r =
+            emit_bytes(bytes_of({0x8B, 0xC5, 0xC3}), facts, abi);
+        check(r.status == EmitStatus::ManualFunction,
+              "manual trap: whole-manual status");
+        check(r.definition.find(
+                  "rt::manual_trap(0x00401000u, 0x00401000u, "
+                  "\"whole_function\", \"frame_register_read\");") != std::string::npos,
+              "manual trap: whole-function trap uses whole_function mnemonic");
+        check(r.definition.find("// MANUAL @0x00401000") != std::string::npos,
+              "manual trap: whole-function marker kept");
+        check(r.definition.find("return {};") != std::string::npos,
+              "manual trap: whole-function return placeholder kept");
+        remember("manual trap whole", r.definition);
+    }
+    {
+        // Primary local manual: push 0; ret -> pending push cleared at block end.
+        const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+        const BodyAbiResolution abi = make_abi();
+        const EmitResult r =
+            emit_bytes(bytes_of({0x6A, 0x00, 0xC3}), facts, abi);
+        check(has_spot_at(r, 0x00401000u, Reason::PushCrossBlock),
+              "manual trap: pending push is a primary manual spot");
+        check(r.definition.find(
+                  "rt::manual_trap(0x00401000u, 0x00401000u, \"push\", "
+                  "\"push_cross_block\");") != std::string::npos,
+              "manual trap: primary local trap names mnemonic and reason");
+        check(r.definition.find("// MANUAL @0x00401000") != std::string::npos,
+              "manual trap: primary local marker kept");
+        remember("manual trap push", r.definition);
+    }
+    {
+        // Secondary call_args_unconsumed push: only the call itself traps.
+        const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+        const BodyAbiResolution abi = make_abi();
+        const EmitResult r = emit_bytes(
+            bytes_of({0x56, 0x6A, 0x00, 0xFF, 0xD0, 0x5E, 0xC3}), facts, abi);
+        check(has_spot_at(r, 0x00401001u, Reason::CallArgsUnconsumed),
+              "manual trap: secondary push spot present");
+        check(has_spot_at(r, 0x00401003u, Reason::IndirectTargetAmbiguous),
+              "manual trap: primary call spot present");
+        const std::size_t first = r.definition.find("rt::manual_trap(");
+        const std::size_t last = r.definition.rfind("rt::manual_trap(");
+        check(first != std::string::npos && first == last,
+              "manual trap: exactly one trap (the primary call)");
+        check(r.definition.find(
+                  "rt::manual_trap(0x00401000u, 0x00401003u, \"call\", "
+                  "\"indirect_target_ambiguous\");") != std::string::npos,
+              "manual trap: call trap names the call site");
+        check(r.definition.find("rt::manual_trap(0x00401000u, 0x00401001u,") ==
+                  std::string::npos,
+              "manual trap: secondary push does not emit a trap");
+        check(r.definition.find("// MANUAL @0x00401001") != std::string::npos,
+              "manual trap: secondary push marker kept");
+        remember("manual trap secondary", r.definition);
+    }
+    {
+        const std::string header = render_support_header(
+            std::span<const ImportUse>());
+        check(header.find(
+                  "inline void manual_trap(std::uint32_t func_ea, "
+                  "std::uint32_t spot_ea,\n"
+                  "                        const char* mnemonic, "
+                  "const char* reason) {") != std::string::npos,
+              "manual trap: support header has the four-argument stub");
+        check(header.find("    (void)mnemonic;\n") != std::string::npos &&
+                  header.find("    (void)reason;\n") != std::string::npos,
+              "manual trap: support stub voids both string parameters");
+        remember("manual trap support", header);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -8907,6 +8987,7 @@ int main() {
     guard_local_promotion();
     guard_frame_lea_lowering();
     guard_string_ops();
+    guard_manual_trap_emission();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

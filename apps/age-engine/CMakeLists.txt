@@ -240,6 +240,7 @@ add_test(NAME age-engine-body-emit
          COMMAND $<TARGET_FILE:age_engine_body_emit_guard>)
 
 # Shared guest runtime (platform-independent, no windows.h).
+find_package(Threads REQUIRED)
 add_library(age_engine_runtime STATIC
     src/runtime/os_state.cpp
     src/runtime/guest_heap.cpp
@@ -247,11 +248,13 @@ add_library(age_engine_runtime STATIC
     src/runtime/memory_arena.cpp
     src/runtime/vfs.cpp
     src/runtime/frame_scope.cpp
+    src/runtime/arena_stack.cpp
 )
 target_include_directories(age_engine_runtime PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
+target_link_libraries(age_engine_runtime PUBLIC Threads::Threads)
 
 # Generated body partition + L0 leaf runtime guard.  Generated/ is local
 # (not tracked), so these targets exist only after scripts/regenerate.sh has
@@ -309,6 +312,20 @@ if(EXISTS "${AGE_ENGINE_GENERATED_DIR}/functions_00.cpp"
     )
     add_test(NAME age-engine-runtime-l0
              COMMAND $<TARGET_FILE:age_engine_runtime_l0_guard>)
+
+    # M0 boot driver: standard CRT entry (PE entry 0x004EDBDE) on the
+    # arena-backed host stack with the mapped PE and minimal guest TEB/PEB.
+    add_executable(age_engine_boot
+        src/entry/boot_main.cpp
+        src/runtime/boot_loader.cpp
+    )
+    target_link_libraries(age_engine_boot PRIVATE
+        age_engine_generated
+        age_engine_core
+    )
+    set_target_properties(age_engine_boot PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
 else()
     message(STATUS "age-engine: generated body sources not found at "
                    "${AGE_ENGINE_GENERATED_DIR}; skip age_engine_generated / "

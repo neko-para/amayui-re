@@ -8,6 +8,7 @@
 
 #include "functions.hpp"
 #include "runtime/age_engine_generated_runtime.hpp"
+#include "runtime/arena_stack.h"
 #include "runtime/frame_scope.h"
 #include "runtime/memory_arena.h"
 #include "runtime/os_state.h"
@@ -485,6 +486,112 @@ void guard_atomic_helpers() {
           "atomic: or32 stores the merged value");
 }
 
+
+// Arena-backed host stack: rt::addr32(&local) is a valid guest EA and
+// rt::rd32/wr32 round-trip the same host local.  A real emitted_auto function
+// is then called with that addr32 argument (previously an out-of-arena low-32
+// pointer that would fault on the fast arena read).
+struct ArenaStackTest {
+    ProcessState* process = nullptr;
+    age::runtime::HostStackSpec spec{};
+    std::uint32_t target_page = 0;
+    int runs = 0;
+};
+
+void arena_stack_worker(void* raw) {
+    auto* ctx = static_cast<ArenaStackTest*>(raw);
+    ++ctx->runs;
+    check(age::runtime::has_active_thread(),
+          "arena stack: worker has an active ThreadActivation");
+    age::runtime::ThreadCtx* const bound =
+        age::runtime::try_current_thread();
+    check(bound != nullptr && bound->process == ctx->process,
+          "arena stack: worker activation binds the expected ThreadCtx");
+
+    const std::uintptr_t arena_base = reinterpret_cast<std::uintptr_t>(
+        ctx->process->memory().base());
+    std::uint32_t local_var = 0x11223344u;
+    const std::uintptr_t local_host =
+        reinterpret_cast<std::uintptr_t>(&local_var);
+    check(local_host >= arena_base + ctx->spec.lo_ea &&
+              local_host < arena_base + ctx->spec.hi_ea,
+          "arena stack: &local lies in the arena usable stack range");
+    const std::uint32_t local_ea =
+        age::generated::rt::addr32(&local_var);
+    check(local_ea == static_cast<std::uint32_t>(local_host),
+          "arena stack: rt::addr32(&local) is the host pointer low 32 bits");
+    check(age::generated::rt::rd32(local_ea) == 0x11223344u,
+          "arena stack: rt::rd32(rt::addr32(&local)) reads the local");
+    age::generated::rt::wr32(local_ea, 0x55667788u);
+    check(local_var == 0x55667788u,
+          "arena stack: rt::wr32(rt::addr32(&local)) writes the local");
+
+    // 0x00453860: eax = rt::rd32(ecx); return eax; (real emitted_auto).
+    check(age::generated::guest_fn_00453860(local_ea) == 0x55667788u,
+          "arena stack: real emitted_auto reads the local via rt::addr32 arg");
+
+    // 0x0048E260: copies 16 dwords from rt::addr32(&arg0) to ecx+0x10.
+    // The first copied dword must be the argument value itself.
+    check(age::generated::guest_fn_0048E260(ctx->target_page, 0xA1B2C3D4u) ==
+              0u,
+          "arena stack: real emitted_auto addr32(&arg0) copy returns");
+    check(read32_is(*ctx->process, ctx->target_page + 0x10u, 0xA1B2C3D4u),
+          "arena stack: real emitted_auto copied the host arg through addr32");
+}
+
+void guard_arena_stack() {
+    ProcessState process;
+    check_arena_base(process);
+    auto thread = process.create_thread();
+
+    auto stack = age::runtime::HostStack::create(
+        process.memory(), 0x70000000u,
+        age::runtime::kDefaultHostStackUsableBytes);
+    check(stack.has_value(), "arena stack: create succeeds");
+    if (!stack.has_value()) return;
+    const age::runtime::HostStackSpec spec = stack->spec();
+    check(spec.guard_ea == 0x70000000u, "arena stack: guard at the hint");
+    check(spec.guard_bytes >= 4096u, "arena stack: at least one guard page");
+    check(spec.lo_ea == spec.guard_ea + spec.guard_bytes,
+          "arena stack: usable starts after the guard");
+    check(spec.usable_bytes == 4u * 1024u * 1024u,
+          "arena stack: default usable is 4 MiB");
+    check(spec.hi_ea == spec.lo_ea + spec.usable_bytes,
+          "arena stack: hi is lo + usable");
+    check((spec.lo_ea % spec.guard_bytes) == 0,
+          "arena stack: usable base is OS page aligned");
+    check(!process.memory().rd32(spec.guard_ea).has_value(),
+          "arena stack: guard page is uncommitted");
+    check(process.memory().rd32(spec.lo_ea).has_value(),
+          "arena stack: first usable page is committed");
+
+    const std::uint32_t target_page = process.memory().virtual_alloc(
+        0x10000000u, 4096u,
+        age::runtime::MemoryArena::AllocMode::ReserveCommit,
+        MemoryProtection::ReadWrite);
+    check(target_page == 0x10000000u, "arena stack: map target page");
+
+    ArenaStackTest ctx;
+    ctx.process = &process;
+    ctx.spec = spec;
+    ctx.target_page = target_page;
+    stack->run(*thread, &arena_stack_worker, &ctx);
+    check(ctx.runs == 1, "arena stack: worker ran once");
+    check(!age::runtime::has_active_thread(),
+          "arena stack: main thread activation restored after run");
+    check(read32_is(process, target_page + 0x10u, 0xA1B2C3D4u),
+          "arena stack: generated copy result persists after join");
+
+    stack->run(*thread, &arena_stack_worker, &ctx);
+    check(ctx.runs == 2, "arena stack: repeated run succeeds");
+
+    stack->release(process.memory());
+    check(!process.memory().rd32(spec.lo_ea).has_value(),
+          "arena stack: usable range released");
+    check(read32_is(process, target_page, 0u),
+          "arena stack: unrelated guest page survives stack release");
+}
+
 }  // namespace
 
 int main() {
@@ -495,6 +602,7 @@ int main() {
     guard_os_page_granularity();
     guard_div32();
     guard_atomic_helpers();
+    guard_arena_stack();
     if (g_failures != 0) {
         std::printf("%d guard check(s) failed\n", g_failures);
         return 1;

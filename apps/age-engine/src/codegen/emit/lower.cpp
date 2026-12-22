@@ -258,6 +258,30 @@ std::string comment_safe(const std::string& text) {
     return out;
 }
 
+// C++ string literal for emitted diagnostics (ASCII mnemonic/reason text).
+std::string cpp_string_literal(const std::string& text) {
+    std::string out = "\"";
+    for (const unsigned char ch : text) {
+        switch (ch) {
+            case '\\': out += "\\\\"; break;
+            case '"': out += "\\\""; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (ch >= 0x20 && ch < 0x7F) {
+                    out.push_back(static_cast<char>(ch));
+                } else {
+                    char buffer[8];
+                    std::snprintf(buffer, sizeof(buffer), "\\%03o", ch);
+                    out += buffer;
+                }
+        }
+    }
+    out += "\"";
+    return out;
+}
+
 bool fully_parenthesized(const std::string& text) {
     if (text.size() < 2 || text.front() != '(' || text.back() != ')') {
         return false;
@@ -1631,6 +1655,8 @@ private:
                                  std::string& code);
     void emit_manual_marker(std::string& code, guest_ea ea,
                             const std::string& mnemonic, Reason reason) const;
+    void emit_manual_trap(std::string& code, guest_ea spot_ea,
+                          const std::string& mnemonic, Reason reason) const;
     void emit_push_snapshot(std::size_t index, const std::string& value,
                             std::string& code);
     void emit_direct_call(std::size_t index, std::string& code);
@@ -1885,6 +1911,7 @@ EmitResult Lowerer::make_whole(Reason reason, std::string detail,
     text += "    // " + comment_safe("MANUAL @" + hex_ea(in_.entry_ea) +
                                     " -: " + reason_name(reason)) +
             "\n";
+    emit_manual_trap(text, in_.entry_ea, "whole_function", reason);
     if (have_abi_ && abi_ != nullptr &&
         abi_->return_kind == abi::ReturnKind::Void) {
         text += "    return;\n";
@@ -6511,6 +6538,17 @@ void Lowerer::emit_manual_marker(std::string& code, guest_ea ea,
             "\n";
 }
 
+void Lowerer::emit_manual_trap(std::string& code, guest_ea spot_ea,
+                               const std::string& mnemonic,
+                               Reason reason) const {
+    // The trap text is C++ too: apply the same forbidden-identifier filter as
+    // comments so no banned token leaks into the generated source.
+    code += kIndent + "rt::manual_trap(" + hex_u32(in_.entry_ea) + ", " +
+            hex_u32(spot_ea) + ", " +
+            cpp_string_literal(comment_safe(mnemonic)) + ", " +
+            cpp_string_literal(comment_safe(reason_name(reason))) + ");\n";
+}
+
 void Lowerer::emit_push_snapshot(std::size_t index, const std::string& value,
                                  std::string& code) {
     if (index >= push_needed_.size() || !push_needed_[index]) return;
@@ -8380,6 +8418,8 @@ void Lowerer::clear_pending_with_spots(guest_ea at_ea,
         emit_manual_marker(code, entry.push_ea, entry.mnemonic,
                            Reason::PushCrossBlock);
         mark_primary(entry.push_ea);
+        emit_manual_trap(code, entry.push_ea, entry.mnemonic,
+                         Reason::PushCrossBlock);
     }
     pending_.clear();
 }
@@ -9076,6 +9116,7 @@ void Lowerer::handle_manual_call(std::size_t index, Reason reason,
     emit_manual_marker(code, insn.ea, insn.mnemonic, reason);
     add_spot(insn.ea, insn.length, insn.mnemonic, reason, full_detail,
              instruction_class(insn), instruction_form(insn), "call_skipped");
+    emit_manual_trap(code, insn.ea, insn.mnemonic, reason);
     if (tail) {
         emit_return_value(code, true);
     } else {
@@ -9097,6 +9138,7 @@ void Lowerer::handle_manual_instruction(std::size_t index, Reason reason,
     emit_manual_marker(code, insn.ea, insn.mnemonic, reason);
     add_spot(insn.ea, insn.length, insn.mnemonic, reason, detail,
              instruction_class(insn), instruction_form(insn), "placeholder");
+    emit_manual_trap(code, insn.ea, insn.mnemonic, reason);
     for (const u8 g : kValueGprs) {
         if ((insn.gpr_write_mask & gpr_bit(g)) == 0) continue;
         code += kIndent + std::string(reg_name(g)) +
@@ -9257,6 +9299,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                      instruction_class(insn), instruction_form(insn),
                      "placeholder");
             states_[index].primary_manual = true;
+            emit_manual_trap(code, insn.ea, insn.mnemonic, reason);
             emit_return_value(code);
             return;
         }
@@ -9294,6 +9337,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                  instruction_class(insn), instruction_form(insn),
                  "manual_branch_not_taken");
         states_[index].primary_manual = true;
+        emit_manual_trap(code, insn.ea, insn.mnemonic, reason);
         code += kIndent + "if (false) {}\n";
         emit_fallthrough();
         return;
@@ -9358,6 +9402,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                  instruction_class(insn), instruction_form(insn),
                  "manual_branch_not_taken");
         states_[index].primary_manual = true;
+        emit_manual_trap(code, insn.ea, insn.mnemonic, reason);
         code += kIndent + "if (false) {}\n";
         emit_fallthrough();
         return;

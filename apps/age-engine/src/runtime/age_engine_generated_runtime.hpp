@@ -171,6 +171,24 @@ inline void trap(std::uint32_t code) {
     detail::generated_runtime_abort("guest trap", code);
 }
 
+// Loud runtime failure for a primary manual lowering point.  Never returns;
+// the emitted placeholder after the call is unreachable at runtime but keeps
+// the non-runtime syntax shape identical.
+[[noreturn]] inline void manual_trap(std::uint32_t func_ea,
+                                     std::uint32_t spot_ea,
+                                     const char* mnemonic,
+                                     const char* reason) {
+    std::fprintf(stderr,
+                 "age-engine manual trap: func=0x%08X spot=0x%08X "
+                 "mnemonic=%s reason=%s\n",
+                 static_cast<unsigned>(func_ea),
+                 static_cast<unsigned>(spot_ea),
+                 mnemonic != nullptr ? mnemonic : "?",
+                 reason != nullptr ? reason : "?");
+    std::fflush(stderr);
+    std::abort();
+}
+
 template <class Fn, class... Args>
 std::invoke_result_t<Fn, Args...> call_indirect(std::uint32_t target,
                                                 Args... args) {
@@ -187,7 +205,12 @@ inline std::uint16_t fs_read16(std::uint32_t offset) {
     return rd16(detail::fs_address("fs_read16", offset));
 }
 inline std::uint32_t fs_read32(std::uint32_t offset) {
-    return rd32(detail::fs_address("fs_read32", offset));
+    ::age::runtime::ThreadCtx* thread = ::age::runtime::try_current_thread();
+    if (thread == nullptr || thread->fs_base == 0) {
+        detail::generated_runtime_abort("fs_read32", offset);
+    }
+    return ::age::runtime::current_process().memory().fast_rd32(
+        static_cast<std::uint32_t>(thread->fs_base + offset));
 }
 inline void fs_write8(std::uint32_t offset, std::uint32_t value) {
     wr8(detail::fs_address("fs_write8", offset), value);
@@ -196,7 +219,12 @@ inline void fs_write16(std::uint32_t offset, std::uint32_t value) {
     wr16(detail::fs_address("fs_write16", offset), value);
 }
 inline void fs_write32(std::uint32_t offset, std::uint32_t value) {
-    wr32(detail::fs_address("fs_write32", offset), value);
+    ::age::runtime::ThreadCtx* thread = ::age::runtime::try_current_thread();
+    if (thread == nullptr || thread->fs_base == 0) {
+        detail::generated_runtime_abort("fs_write32", offset);
+    }
+    ::age::runtime::current_process().memory().fast_wr32(
+        static_cast<std::uint32_t>(thread->fs_base + offset), value);
 }
 
 // Locked/atomic 32-bit guest-memory helpers. The guest x86 LOCK semantics

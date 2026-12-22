@@ -201,6 +201,16 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     text += "inline void trap(std::uint32_t code) {\n";
     text += "    (void)code;\n";
     text += "}\n";
+    // Non-runtime manual placeholder: no-op so -fsyntax-only and the body
+    // emitter guard keep compiling.  The runtime branch defines the
+    // [[noreturn]] loud-trap implementation instead.
+    text += "inline void manual_trap(std::uint32_t func_ea, std::uint32_t spot_ea,\n";
+    text += "                        const char* mnemonic, const char* reason) {\n";
+    text += "    (void)func_ea;\n";
+    text += "    (void)spot_ea;\n";
+    text += "    (void)mnemonic;\n";
+    text += "    (void)reason;\n";
+    text += "}\n";
     // S2c typed indirect call: Fn is the target function type (its return
     // type follows the target return kind). The runtime signature/handle
     // table semantics come later; this stub is empty and accepts zero or more
