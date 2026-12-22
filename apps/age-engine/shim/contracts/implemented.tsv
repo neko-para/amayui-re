@@ -86,3 +86,26 @@ WINMM.dll	mmioDescend	RIFF/LIST/chunk search with parent bound; writes MMCKINFO;
 WINMM.dll	mmioOpenA	Vfs read-only file or FOURCC_MEM stream; write/FHOPEN refused; NULL on failure
 WINMM.dll	timeKillEvent	removes recorded timer ID -> TIMERR_NOERROR (0); unknown -> MMSYSERR_INVALPARAM (11); no callbacks
 WINMM.dll	timeEndPeriod	TIMERR_NOERROR (0); accepts any period
+GDI32.dll	DeleteObject	O(1) object-table erase; stock/DC/fontmem/selected -> FALSE
+GDI32.dll	AddFontMemResourceEx	validates pNumFonts and readable image; opaque O(1) font token, *pNumFonts=1 (no FreeType parse)
+GDI32.dll	SelectObject	O(1) select; returns previous object; incremental selected_refcount; stock fonts/brushes/pens/palette
+GDI32.dll	GetTextExtentPoint32A	deterministic model width from full font desc + text; cached by desc+text (never HDC)
+GDI32.dll	GetTextMetricsA	writes 56-byte TEXTMETRICA from full font desc (height/width/weight/face); cached by desc
+GDI32.dll	GetGlyphOutlineA	GGO_METRICS/BITMAP/GRAY4/GRAY8 deterministic filled-box; identity MAT2; GDI_ERROR otherwise
+GDI32.dll	CreateFontIndirectA	reads 60-byte LOGFONTA into O(1) font object (full desc incl. face); invalid -> 0
+GDI32.dll	PtInRegion	half-open canonical rectangle hit test; invalid region -> FALSE
+GDI32.dll	RemoveFontMemResourceEx	O(1) erase of memory-font token; invalid/wrong kind -> FALSE
+GDI32.dll	DeleteDC	O(1) erase DC; decrements selected-object refcounts; invalid -> FALSE
+GDI32.dll	EnumFontFamiliesExA	no guest-callback dispatch in age-engine: validates DC/callback, invokes none, returns 0
+GDI32.dll	CreateICA	creates display DC with default stock GUI font; O(1) allocation; driver/device read safely
+GDI32.dll	GetRegionData	RGNDATA (32B header + 16B rects); NULL/short buffer -> required bytes; success -> 1
+GDI32.dll	GetRgnBox	writes bounds (empty -> 0,0,0,0) and returns NULL/SIMPLE/COMPLEX region type
+GDI32.dll	CreateRectRgn	canonical rectangle region; empty/degenerate still returns a handle
+GDI32.dll	GetStockObject	deterministic stock token 0x00013000+index for indexes 0..31; else NULL
+GDI32.dll	CreatePolygonRgn	integer pixel-centre odd-even scanlines; WINDING refused; out-of-range -> NULL
+GDI32.dll	CombineRgn	AND/OR/XOR/DIFF/COPY via y-band rectangle algebra; COPY ignores src2
+GDI32.dll	CreateEllipticRgnIndirect	integer scanline ellipse inside RECT; invalid/out-of-range -> NULL
+GDI32.dll	SetBkMode	TRANSPARENT(1)/OPAQUE(2); returns previous mode; invalid mode -> 0
+GDI32.dll	TextOutA	validates DC/text and records text_calls/glyphs_drawn; no pixel surface yet
+GDI32.dll	GetCurrentObject	OBJ_FONT defaults to stock GUI font; returns current bitmap/pen/brush/palette handles
+GDI32.dll	SetTextColor	stores COLORREF and returns previous color; invalid DC -> 0

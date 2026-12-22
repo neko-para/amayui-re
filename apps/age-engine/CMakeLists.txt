@@ -301,6 +301,7 @@ if(EXISTS "${AGE_ENGINE_GENERATED_DIR}/functions_00.cpp"
         src/runtime/win32/ole32.cpp
         src/runtime/win32/media_foundation.cpp
         src/runtime/win32/winmm.cpp
+        src/runtime/win32/gdi32.cpp
     )
     target_include_directories(age_engine_win32_shims PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
