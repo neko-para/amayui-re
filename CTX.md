@@ -1,99 +1,87 @@
-# CTX — 交接快照（2026-12-21 · macOS arm64 · main）
+# CTX — 交接快照（2026-12-22 · Windows x64 · main）
 
-> 本文件只记录当前交接状态；真源仍是 git、`docs/` 与 `apps/age-engine` 源码。上一版（ABI-only 原型/ABI 骨架之前的快照）已整体替换。
-> 代码基线：`0189ce7e`（`feat: add body C++ emitter with target-priority indirect calls`）；文档归档 `6cfd48bd` / `bd1e2414`；本 CTX 更新单独提交，HEAD 以 `git log -1` 为准。
-> 当前状态：`apps/age-engine` 的 body C++ emitter 已实现到 S2c-r2，并按用户 2026-12-21 的指示收尾；**没有新任务在跑，未 push**。
+> 本文件只记录当前交接状态；真源仍是 git、`docs/` 与 `apps/age-engine` 源码。上一版（2026-12-21 macOS S2c-r2 快照）已整体替换。
+> 代码基线：`ad38f965`（`feat(age-engine): eliminate x87 stack into native double locals and remove x87 stubs`）；`main` 与 `dev` 完全对齐（`0 0`），两棵工作树均干净，**未 push**。
 
 ## 1. 当前状态
 
 | 项 | 值 |
 |---|---|
-| 仓库 / 设备 | `/Users/nekosu/Documents/Projects/amayui-re`；macOS arm64；`main`（本机只有这棵工作树）。Windows x64 用 `windows-x64` 预设；若使用 Windows 的 `dev` 工作树，先按 `AGENTS.md §14` 做 `--ff-only` 同步。 |
-| 构建树 | `apps/age-engine/out`（C++20；CMake/Ninja；Zydis 4.1.1）。不要新建 `out-*`。 |
-| 当前实现 | body C++ emitter（S1a–S2c-r2）；ABI 前端/ABI skeleton；body ABI driver/guard；`age_engine_body_emit_gen` / `age_engine_body_emit_guard`；冻结 5,550 组 ABI 与 import 契约。 |
-| 冻结输入 | `apps/age-engine/abi/`：`groups.tsv`、`group-ranges.tsv`、`manual-overrides.tsv`、`import-contracts.tsv`。 |
-| 生成快照 | `apps/age-engine/generated/`：22 件（16 个 part + `functions.hpp` + `support.hpp` + `manifest.tsv` + `manual.tsv` + `incompatible.tsv` + `indirect_calls.tsv`），由脚本生成并入库。 |
-| 脚本 | `apps/age-engine/scripts/build_import_contracts.py`（PE + `.lst` → import 契约）、`apps/age-engine/scripts/regenerate.sh`（重生成 22 件）。 |
-| 归档 | `docs/05-redesign/2026-12-21-lift-body-codegen/`：`decisions.md`（父级裁决 §1–§30）、`design.md`、S2c-r2 设计/复审、分阶段报告 `reports/`、目标解析普查 `census/`、ABI 骨架 `abi-skeleton/`。 |
-| 在跑 | 无。S2c-r2 实现复审的 P1-1（绝对写区间重叠）修复后已复核放行。 |
+| 仓库 / 设备 | `E:\Projects\amayui-re`（`main`）与 `E:\Projects\amayui-re-dev`（`dev`），Windows x64，`main`/`dev` 已对齐 `ad38f965`。 |
+| 构建树 | `apps/age-engine/out`（C++20；CMake/Ninja + clang-cl + vcpkg Zydis 4.1.1；预设 `windows-x64`）。不要新建 `out-*`。 |
+| 当前实现（codegen） | body C++ emitter（S1a–S2c-r2 + P1a/P1b/P1c + 返回值机制 S0–S2 + 静态导入/纯 IAT thunk 直调 `rt::shim_<ApiName>` + x87 静态消除为原生 `double fp0..fp7`）。 |
+| 当前实现（runtime / shim） | 模块化 OS 状态骨架 `apps/age-engine/src/runtime/`（`os_state`、`guest_heap` O(logN)/O(1)、`handle_table` O(1)、`memory_arena` 两级页表、`vfs` 懒建目录索引+有界正负缓存；尚未接入 `CMakeLists.txt`）；WinAPI shim 骨架生成器 `scripts/gen_win32_shims.py` + `shim/contracts/win32-overrides.tsv` → `shim/generated/`（310/310 正式双层语义骨架，0 trap）。 |
+| 冻结 / 手写输入 | `apps/age-engine/abi/`：`groups.tsv`（5,550 组）、`group-ranges.tsv`、`manual-overrides.tsv`（已补 Top 23 高频 callee ABI）、`import-contracts.tsv`（310 槽）。 |
+| 本地生成输出 | `apps/age-engine/generated/`：22 件（16 个 part + `functions.hpp` + `support.hpp` + 4 个 TSV）。**已于 `88799e9d` 移出 git 跟踪并加入 `.gitignore`**，本地路径保留以便直接查阅，按需重生成。 |
+| 脚本 | `apps/age-engine/scripts/build_import_contracts.py`、`apps/age-engine/scripts/gen_win32_shims.py`、`apps/age-engine/scripts/regenerate.sh`。 |
+| 归档 | `docs/05-redesign/2026-12-21-lift-body-codegen/`（`decisions.md`、`design.md`、各阶段报告与普查）。 |
+| 在跑 | 无。 |
 
-`generated/` 是逐指令 C++ 快照；`support.hpp` 的 helper/shim/`call_indirect` 仍是空 stub，**没有运行期语义**。`-fsyntax-only` 可编译不代表可执行。
+`generated/` 目前仍是静态可编译快照；`support.hpp` 中的 `rt::shim_*`、`rd/wr`、`call_indirect` 等为空 inline stub，**尚未链接 `src/runtime/` 与真实 WinAPI 实现**。
 
-## 2. 当前读数（2026-12-21，`apps/age-engine/generated/`）
+## 2. 当前读数（2026-12-22，`ad38f965`，本地 `apps/age-engine/generated/`）
 
-- 5,550 组；`manifest.tsv` status：`emitted_auto` 1,548 / `emitted_local_manual` 3,667 / `manual_function` 335。
-- `manual.tsv` 46,844 行（本地 spots 46,509）；`incompatible.tsv` 8,403 行（call 7,034 / tail_jmp 694 / indirect_call 675）。
-- 间接调用 4,325 点：`auto_inferred` 3,650 / `manual_ambiguous` 365 / `manual_unsupported` 310 / `auto_override` 0；同槽冲突 77→1；目标解析 worklist 失败 0 函数 / 0 点；目标类别 Import 1,784 / GroupFunction 2 / Code 0 / Multi 0 / Unresolved 2,285 / NotAttempted 254。
-- 间接 manual reason：`indirect_signature_ambiguous` 271、`indirect_target_ambiguous` 94、`indirect_target_unsupported` 7、`indirect_target_abi_unavailable` 70、`indirect_target_args_mismatch` 233。
-- import 契约：PE import 310（307 name + 3 ordinal）；`.lst` FP 形注释 290 / `no_prototype` 20；状态 `ok` 288 / `varargs` 1 / `wide_or_aggregate` 1 / `no_prototype` 20；B 用 171 槽 / 1,789 点，`ok` 169 槽 / 1,720 点；`()` 27 槽；`__noreturn` 3 槽。`ExitProcess` 已按 `__stdcall` 接受（1 点 auto，签名无 ecx）；`wsprintfA`(67)/`SetFilePointerEx`(2) 走 manual。
-- 主要剩余 manual（按 `manual.tsv` reason）：`call_args_unconsumed` 12,947、`push_surplus` 5,109、`arg_address_taken` 5,007、`call_args_mismatch` 4,282、`pop_without_push` 3,949、`call_arg_missing` 3,923、`callee_abi_unsupported` 3,277、`push_cross_block` 1,470、`frame_slot_unknown` 1,178、`esp_relative` 1,161、`fp_or_vector` 1,092、`shift_variable` 462、`indirect_jump` 443、`op_unsupported` 291、`string_op` 244、`atomic_op` 209、`frame_register_read` 215 等。
+- 5,550 组；`manifest.tsv` status：`emitted_auto` **2,470**（44.5%，相对 2026-12-21 基线 1,548 净增 +922）/ `emitted_local_manual` **2,745** / `manual_function` **335**。
+- `manual.tsv`：**39,632** 行；`incompatible.tsv`：**4,295** 行（相对基线 8,403 降低 48.9%）；`indirect_calls.tsv`：**4,325** 行。
+- 静态导入与纯 IAT thunk 直调：`generated/` 中已直接发射 **1,881 处** `rt::shim_<ApiName>(...)`（含 `CreateFileA`、`SetFilePointerEx` 5 槽、`wsprintfA` cdecl 变参、`D3DXMatrixMultiply` 等 260 个唯一 shim 名，`support.hpp` `missing_decl=0`）；`indirect_jump` 已降至 **115**。
+- x87 消除：`support.hpp`（1,513 行）中 `x87_` 声明 **159 → 0**；`functions_*.cpp` 中 `rt::x87_` 调用 **14,119 → 0**；16/16 个分片均有原生 `double fp0..fp7` 浮点降级，高度冲突/负深度/冷门指令 fail-closed。
+- WinAPI shim 骨架（`shim/generated/`）：310 槽 = **310** 正式双层语义骨架（288 `ok` + 21 `fixed_stdcall` + 1 `cdecl_varargs`），**0 trap**；`gen_win32_shims.py --check` byte-identical，`--selftest` 147 checks 通过。
 
-## 3. 当前合同 / 口径（摘要，详见归档 `decisions.md`）
+## 3. 核心合同 / 新裁决（2026-12-22 更新）
 
-- **变量模型**：直接用寄存器名（`eax`…`edi`），不做 SSA/`vN`/phi/liveness；`esp/ebp` 不物化；标准 prologue/epilogue 结构跳过；`[ebp+8+4k]`→`argN`、`[ebp-d]`→`rt::frame_base()+off`。
-- **flags**：不建 flag 变量；读取点向后扫描同一直落序列，跳过纯/保留 flags 的指令，从最近生产者取所需位；label/分支目标/`jmp`/`ret`/gap/未知生产者 → manual。
-- **指令**：基础整数/分支/call/ret/push/pop/栈帧已 lowering；新增 Op `Not/Imul/Adc/Movsx`；x87→`rt::x87_*` 空 helper；FS/GS 访存→`rt::fs_*`/`rt::gs_*` 空 helper；SSE/MMX、string、atomic、variable shift 等仍未做。
-- **直接调用**：typed `guest_fn_<EA>` / import `rt::shim_<slot>`；callee ABI 不可靠/栈参不符/sparse stack hole/ret_imm 冲突等 fail-closed 到 manual/incompatible。
-- **间接调用（S2c-r2）**：有限格值传播（`⊥/Unknown/Const/AbsSlot/Multi`，worklist 单调固定点，无 64/256 业务上限，超限 fail-closed 到 Unresolved）解析目标；IAT 身份来自 PE import 表，签名来自 `.lst` IAT 槽原型契约；组内函数用 5,550 ABI（须过 direct-call 可靠性门）；目标 ABI 优先，调用点只做栈参/寄存器一致性检查，目标不取的寄存器多余写忽略；寄存器形参按“最近写者”谓词（eax 的 call 写者、隐藏写/manual 写阻断继承）；`Multi`/ABI 不可用/参数不一致→manual；未解析目标（E/F）保留 R-A+ 备用推断；override 优先。**不做** points-to/对象/vtable/类型/SSA/跨函数/表索引/运行时目标校验。
-- **无运行时/FFI/trampoline/x86 状态**：`support.hpp` 全为空 stub；不生成 guest 寄存器/EFLAGS/FENV/x87/SSE 状态变量；不重建对象/类/vtable/高层 CFG。
-- **测试纪律**：只跑改动面具名测试；不把全量 CTest 当日常门禁；变异走临时改源+恢复核 sha（见归档各报告）。
+- **无 80-bit 浮点 / 无 x87 软件模拟**：所有 ≥64-bit 浮点数退化为 64-bit `double`；emitter 通过 CFG 静态栈高度分析直接生成 `double fp0..fp7` 与原生算术/`<cmath>`/`fp_sw`，无法静态确定高度时 fail-closed 走 manual。
+- **OS 状态管理模型**：采用「宿主显式持有的 `ProcessState`（无 C++ 可变全局单例）+ 每 guest 线程 `ThreadCtx` + `thread_local ThreadCtx*` 仅作查找指针（未绑定硬 abort）」混合模型，按模块独立加锁（`GuestHeap`、`HandleTable`、`MemoryArena`、`Vfs` 各自独立 `std::mutex`，无全局大锁，持锁不阻塞/不回调 guest）。
+- **WinAPI Shim 命名与边界**：按符号命名 `rt::shim_<ApiName>`（ordinal 用 `ordinal_NNNN`），`SetFilePointerEx` 按标准 x86 ABI 5 槽，`wsprintfA` 生成为 cdecl 变长调用；语义层显式接 `ThreadCtx&` 且跨平台不依赖 `windows.h`。
+- **EH / SEH**：保持完全 fail-closed（正常游玩路径仅唯一退出路径依赖，前期测试不强行翻译异常展开）。
+- **生成物不入库**：`apps/age-engine/generated/` 保留在本地路径方便查阅，但已 `.gitignore` 不入 git，仅手写/冻结真源入库。
+- **既有红线不变**：无 trampoline/FFI/运行时 EA 解析；不做完整 SSA/phi/points-to/对象布局/jump-table 恢复；不修改 `apps/emulator-lift`；只跑改动面具名测试（`AGENTS.md §18`）。
 
-## 4. 已知局限 / 边界（详见 `IMPLEMENTATION_STATUS.md`）
+## 4. 已知局限 / 待接线项
 
-- **无运行期**：runtime、EH/SEH、Win32 shim 真实行为、CRT、线程/TLS、arena、vtable/函数指针真实分派都未实现。
-- **E 仍占多数**：对象/vtable 2,427 点按既有调用点推断（auto 2,134 / manual 293），没有目标 ABI；不引入 points-to。
-- **7 个 B 点不可达**：SEH cleanup / collapsed chunk 的 `call(m_abs32)` 在 emitter 块图中不可达，按 Unresolved 走备用（4 auto / 3 manual_ambiguous）；**2 个 F 点**经 `mov ebx,[IAT]` + `lea ebx,[ebx+0]`（self-lea noop）解析为 Import。设计期 Import 预计 1,791（1,789 B + 2 F），实际 1,784（−7 B +2 F）。
-- **import 契约局限**：`.lst` 原型未按微软文档逐条核验；只收 `__stdcall`、无变参、宽≤32、参数≤16；未知按值聚合 typedef 按 4 字节；返回类型不建模；`wsprintfA`/`SetFilePointerEx` 等走 manual/override。
-- **ABI 数据 followups**：`abi-data-followups.md`（已归档）；`caller_conflict`、`ret_imm_conflict`、sparse stack hole 等门控口径见 `decisions.md` §17/§24/§30。
-- **剩余指令类**：间接 `jmp` 443、SSE/MMX（`fp_or_vector` 残量）、variable shift 462、string 244、atomic 209 等；`arg_address_taken`/`pop_without_push`/`push_cross_block`/`frame_slot_unknown`/`esp_relative` 等仍 manual。
+- **`functions.hpp` 返回值目前仍全为 `std::uint32_t`**：返回值识别的**机制层**（`body_abi` 的 `ReturnKind`/`RET`/`RETEA`/`infer_return_kind`、`lower.cpp`/`render.cpp` 的 `u32/u64/double/void` 发射与泛型 `call_indirect`）已落地并通过合成守卫，但**尚未将自动推断接线到 `body_emit_gen.cpp` 全量重生成，也未在 `abi/manual-overrides.tsv` 写入 6 个 `u64` + 27 个 `double` 候选的 `RET`/`RETEA`**；因此全量生成时 `return_kind` 仍为 `Unknown`，默认渲染为 `std::uint32_t`。
+- **运行期尚未接入 CMake 与链接**：`src/runtime/*.cpp`（5 个模块）与 `shim/generated/win32_shims.hpp` 已通过独立 `clang-cl /W4` 与 `clang++` 编译及冒烟测试，但尚未写入 `apps/age-engine/CMakeLists.txt`，也尚未联编 `generated/functions_*.cpp`；另外 `rt::frame_base()` 进入运行期前需在生成函数入口补局部 RAII `FrameScope`（不改签名）。
+- **剩余 manual 残量**：`manual_function` 335 个（含 `_WinMain@16`，因 `frame_register_read`）与 2,745 个局部 manual 函数暂按策略忽略，后续增量逐个清。
 
-## 5. 构建 / 验证 / 重生成
+## 5. 构建 / 验证 / 重生成（Windows x64）
 
-```bash
-cd /Users/nekosu/Documents/Projects/amayui-re
-# 只构建需要的 target
-cmake --build apps/age-engine/out --target age_engine_body_emit_gen age_engine_body_emit_guard --parallel 4
-# 具名测试
-ctest --test-dir apps/age-engine/out -R '^age-engine-body-emit$' --output-on-failure
-ctest --test-dir apps/age-engine/out -R '^age-engine-group-corpus$' --output-on-failure
-# import 契约校验（需 corpus/disasm/files 的 .lst 解压视图；缺了先 pnpm tools disasm build）
-python3 apps/age-engine/scripts/build_import_contracts.py --check
-python3 apps/age-engine/scripts/build_import_contracts.py --selftest
-# 重生成 22 件到 apps/age-engine/generated/
-bash apps/age-engine/scripts/regenerate.sh
-# S2c 兼容对照（contracts='-'；必须独立 outdir）
-bash apps/age-engine/scripts/regenerate.sh - - /tmp/s2c-compat
+```powershell
+# 配置与增量构建
+cd apps/age-engine
+cmake --preset windows-x64
+cmake --build out --target age_engine_body_abi_guard age_engine_body_emit_gen age_engine_body_emit_guard age_engine_group_corpus_guard --parallel 4
+
+# 具名测试（只跑改动面）
+ctest --test-dir out -R "^age-engine-body-(abi|emit)$" --output-on-failure
+ctest --test-dir out -R "^age-engine-group-corpus$" --output-on-failure
+
+# 契约与 WinAPI shim 骨架校验（仓库根目录）
+python apps/age-engine/scripts/build_import_contracts.py --check
+python apps/age-engine/scripts/build_import_contracts.py --selftest
+python apps/age-engine/scripts/gen_win32_shims.py --check
+python apps/age-engine/scripts/gen_win32_shims.py --selftest
+
+# 重生成本地 22 件到 apps/age-engine/generated/
+apps/age-engine/out/bin/age_engine_body_emit_gen.exe `
+  corpus/assets/age/AGE.EXE__dumped.sectfix.EXE `
+  apps/age-engine/abi/groups.tsv `
+  apps/age-engine/generated `
+  apps/age-engine/abi/manual-overrides.tsv `
+  apps/age-engine/abi/group-ranges.tsv `
+  - `
+  apps/age-engine/abi/import-contracts.tsv
 ```
 
-- 重生成会改 `apps/age-engine/generated/`；改 emitter 后重新生成并把快照一起提交。S2c 对照必须写独立目录；脚本拒绝 `contracts=-` 写 `apps/age-engine/generated` 或其别名。
-- `generated/` 的哈希基线见归档 `docs/05-redesign/2026-12-21-lift-body-codegen/generated-hashes.txt`；当前 22 件与之一致。
-- 更早的 ABI 骨架/原型构建命令见 `apps/age-engine/README.md`；body skeleton/emit driver 的完整参数见各源码用法。
+## 6. 下一步建议
 
-## 6. 下一步（本轮未启动；按用户指示只收尾）
+1. **接通全量返回值推断与 override**：将 callee+caller 双侧返回值推断接入 `body_emit_gen.cpp`，并在 `abi/manual-overrides.tsv` 补齐已核验的 `u64` / `double` `RET`/`RETEA`，重生成后验证 `functions.hpp` 出现真实 `std::uint64_t` / `double` 签名。
+2. **CMake 联编与 L0 叶子运行期闭环**：将 `src/runtime/*.cpp`、`shim/generated/win32_shims.hpp` 与 `generated/functions_*.cpp` 接入 `apps/age-engine/CMakeLists.txt`，为 `frame_base()` 补局部 `FrameScope`，跑通首个 `emitted_auto` 叶子函数真实执行校验。
+3. **增量清 manual**：按需推进 `pop_without_push` S2、`frame_register_read`（解锁 `WinMain`）等剩余高杠杆项。
 
-本轮没有再安排后续开发任务。恢复后可选的剩余项（按需选，不要一次全开）：
+## 7. 文档 / 路径索引
 
-1. 间接 `jmp`（443）——与间接 call 的 typed 目标/ABI 规则相关，需先定策略。
-2. SSE/MMX（`fp_or_vector` 残量）→ x87 残量（esp_relative/frame_slot_unknown/frame_indexed）→ string/atomic/移位等指令类。
-3. `arg_address_taken`、`pop_without_push`、`push_cross_block`、`frame_slot_unknown`、`esp_relative` 等栈帧/pending 类。
-4. `call_args_mismatch` / `callee_abi_unsupported` / `unknown_target` 的 ABI 数据 followups；`abi-data-followups.md`。
-5. 若要做真正运行期：`support.hpp` helper/shim/`call_indirect`、arena/内存/EH/线程/CRT——目前均为空 stub 或未实现。
-
-## 7. 文档 / 路径
-
-- 当前实现边界/读数：[`apps/age-engine/IMPLEMENTATION_STATUS.md`](apps/age-engine/IMPLEMENTATION_STATUS.md)
+- 实现边界/读数：[`apps/age-engine/IMPLEMENTATION_STATUS.md`](apps/age-engine/IMPLEMENTATION_STATUS.md)
 - 构建/数据/脚本：[`apps/age-engine/README.md`](apps/age-engine/README.md)
 - 冻结输入：[`apps/age-engine/abi/README.md`](apps/age-engine/abi/README.md)
-- 本轮设计/裁决/复审归档：[`docs/05-redesign/2026-12-21-lift-body-codegen/`](docs/05-redesign/2026-12-21-lift-body-codegen/README.md)
-- 更早的 ABI 原型/清理/调研证据归档：[`docs/05-redesign/2026-12-21-lift-evidence/`](docs/05-redesign/2026-12-21-lift-evidence/README.md)
-- 当前方案/审计：[`docs/05-redesign/2026-12-21-lift-technical-plan-revision.md`](docs/05-redesign/2026-12-21-lift-technical-plan-revision.md)、[`docs/05-redesign/2026-12-21-lift-plan-audit.md`](docs/05-redesign/2026-12-21-lift-plan-audit.md)
-- 变更历史：`git log --oneline -- apps/age-engine docs/05-redesign/2026-12-21-lift-body-codegen CTX.md`
-- `.tmp/age-codegen/` 仍保留旧阶段输出、变异备份与分析缓存（本机 scratch，不是真源）；归档/入库副本见上。
-
-## 8. 交接口径 / 文档漂移
-
-- 不要复活已删除的 Action IR/P1–P7、guest 寄存器/flags 输出模型、静态 vtable/call-plan、旧 x86-state 测试；不要修改/复用 `apps/emulator-lift` 的 x86 AOT codegen。
-- 需要“类型”的地方只在调用边界；不做对象/类/vtable 布局重建、points-to、完整 SSA、FFI、trampoline、运行时 EA 目标解析。
-- import 契约/ABI 输入是冻结数据；更新它们要重新生成、复核并更新 `generated/`、读数与 CTX。`apps/age-engine/abi/README.md` 说明了来源。
-- 本轮未 push；本机只有 `main` 一棵工作树；Windows 侧 `dev` 树若使用先按 `AGENTS.md §14` 同步。
-- **文档漂移**：`docs/05-redesign/2026-12-21-lift-technical-plan-revision.md` 仍把 body emitter 写成“后置”；当前实现状态以本 CTX、`IMPLEMENTATION_STATUS.md` 与归档为准。`docs/05-redesign/README.md` 已补本轮归档入口，不再写“没有实现”。
+- WinAPI shim 骨架与覆盖：[`apps/age-engine/shim/contracts/win32-overrides.tsv`](apps/age-engine/shim/contracts/win32-overrides.tsv)、[`apps/age-engine/shim/generated/win32_shims.hpp`](apps/age-engine/shim/generated/win32_shims.hpp)
+- 模块化 runtime：[`apps/age-engine/src/runtime/`](apps/age-engine/src/runtime/os_state.h)
+- 历史设计/裁决/复审归档：[`docs/05-redesign/2026-12-21-lift-body-codegen/`](docs/05-redesign/2026-12-21-lift-body-codegen/README.md)
