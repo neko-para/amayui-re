@@ -1046,3 +1046,4 @@ GROUP	manual_094	0	0	0	Callee	4	true	verified_lst_stdcall_1stack_ret4
 MEMBER	manual_094	0x004B77E0
 GROUP	manual_095	1	0	-	Caller	0	true	verified_lst_thiscall_no_stack
 MEMBER	manual_095	0x00481BC0
+RET	manual_047	u64	64-bit integer helper group (EDX:EAX)

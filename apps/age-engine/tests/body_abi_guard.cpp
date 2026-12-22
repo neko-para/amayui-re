@@ -1038,6 +1038,190 @@ void guard_return_kind_abi() {
     }
 }
 
+// 9b) Scan-side ReturnFacts and BodyCallSiteFact return-use evidence.
+void guard_return_facts_scan() {
+    // Straight-line EAX+EDX definition: must-defined on all rets, no x87.
+    {
+        const BodyFunctionScan scan = scan_bytes(bytes_of(
+            {0xB8, 0x01, 0x00, 0x00, 0x00, 0xBA, 0x02, 0x00, 0x00, 0x00,
+             0xC3}));
+        const ReturnFacts& f = scan.abi.returns;
+        check(f.has_normal_ret && f.ret_sites_consistent &&
+                  f.eax_must_defined_all_rets &&
+                  f.edx_must_defined_all_rets && !f.u64_shape_evidence &&
+                  !f.x87_net_depth_all_rets_plus1,
+              "scan returns: eax+edx defined, no x87/shape");
+        const auto plain =
+            infer_return_kind(f, CallerReturnUse{}, ReturnKind::Unknown);
+        check(plain.first == ReturnKind::U32 &&
+                  plain.second == ReturnSource::Inferred,
+              "scan returns: eax+edx without shape/caller EDX -> U32");
+        CallerReturnUse edx_use;
+        edx_use.edx_consumed = true;
+        const auto wide =
+            infer_return_kind(f, edx_use, ReturnKind::Unknown);
+        check(wide.first == ReturnKind::U64 &&
+                  wide.second == ReturnSource::Inferred,
+              "scan returns: eax+edx + caller EDX -> U64");
+    }
+    // EAX alone -> U32; partial 16-bit write does not define EAX; xor does.
+    {
+        const BodyFunctionScan eax_only = scan_bytes(bytes_of(
+            {0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3}));
+        check(eax_only.abi.returns.eax_must_defined_all_rets &&
+                  !eax_only.abi.returns.edx_must_defined_all_rets &&
+                  infer_return_kind(eax_only.abi.returns,
+                                    CallerReturnUse{},
+                                    ReturnKind::Unknown)
+                          .first == ReturnKind::U32,
+              "scan returns: eax-only -> U32");
+        const BodyFunctionScan partial = scan_bytes(bytes_of(
+            {0x66, 0xB8, 0x01, 0x00, 0xC3}));
+        check(!partial.abi.returns.eax_must_defined_all_rets &&
+                  infer_return_kind(partial.abi.returns,
+                                    CallerReturnUse{},
+                                    ReturnKind::Unknown)
+                          .first == ReturnKind::Unknown,
+              "scan returns: 16-bit write is not a full EAX definition");
+        const BodyFunctionScan zeroed = scan_bytes(bytes_of(
+            {0x31, 0xC0, 0xC3}));
+        check(zeroed.abi.returns.eax_must_defined_all_rets &&
+                  infer_return_kind(zeroed.abi.returns,
+                                    CallerReturnUse{},
+                                    ReturnKind::Unknown)
+                          .first == ReturnKind::U32,
+              "scan returns: xor eax,eax defines EAX");
+    }
+    // A CALL clobber is not a definition.
+    {
+        const BodyFunctionScan call_ret = scan_bytes(bytes_of(
+            {0xE8, 0x00, 0x00, 0x00, 0x00, 0xC3}));
+        check(call_ret.abi.returns.has_normal_ret &&
+                  call_ret.abi.returns.ret_sites_consistent &&
+                  !call_ret.abi.returns.eax_must_defined_all_rets &&
+                  !call_ret.abi.returns.edx_must_defined_all_rets &&
+                  infer_return_kind(call_ret.abi.returns,
+                                    CallerReturnUse{},
+                                    ReturnKind::Unknown)
+                          .first == ReturnKind::Unknown,
+              "scan returns: call is not an EAX/EDX definition");
+    }
+    // Two reachable rets with different EAX/EDX defined sets: the per-register
+    // must-defined flags fail closed (all-rets conjunction), while the ret
+    // sites themselves remain consistent (same x87 depth, no ret imm conflict).
+    {
+        const BodyFunctionScan split = scan_bytes(bytes_of(
+            {0x85, 0xC0, 0x74, 0x07, 0xB8, 0x01, 0x00, 0x00, 0x00, 0xC3,
+             0x90, 0xBA, 0x02, 0x00, 0x00, 0x00, 0xC3}));
+        const ReturnFacts& f = split.abi.returns;
+        check(f.has_normal_ret && f.ret_sites_consistent &&
+                  !f.eax_must_defined_all_rets &&
+                  !f.edx_must_defined_all_rets &&
+                  f.ret_sites_consistent &&
+                  infer_return_kind(f, CallerReturnUse{},
+                                    ReturnKind::Unknown)
+                          .first == ReturnKind::Unknown,
+              "scan returns: differing ret defined sets fail the "
+              "must-defined all-rets flags");
+    }
+    // ret imm conflict (plus an unreachable ret) is inconsistent.
+    {
+        const BodyFunctionScan conflict = scan_bytes(bytes_of(
+            {0xC3, 0xC2, 0x04, 0x00}));
+        check(conflict.abi.ret_imm_conflict &&
+                  conflict.abi.returns.has_normal_ret &&
+                  !conflict.abi.returns.ret_sites_consistent,
+              "scan returns: ret imm conflict fails consistency");
+    }
+    // x87 depth: both reachable rets at depth 1 -> evidence; mixed depths
+    // (2 vs 1) fail consistency and the +1 evidence.
+    {
+        const BodyFunctionScan pair = scan_bytes(bytes_of(
+            {0x85, 0xC0, 0x74, 0x03, 0xD9, 0xE8, 0xC3, 0xD9, 0xE8, 0xC3}));
+        const ReturnFacts& f = pair.abi.returns;
+        check(f.has_normal_ret && f.ret_sites_consistent &&
+                  f.x87_net_depth_all_rets_plus1,
+              "scan returns: both rets depth 1 -> x87 plus1");
+        CallerReturnUse st0;
+        st0.st0_consumed = true;
+        const auto double_kind =
+            infer_return_kind(f, st0, ReturnKind::Unknown);
+        check(double_kind.first == ReturnKind::Double &&
+                  double_kind.second == ReturnSource::Inferred,
+              "scan returns: x87 plus1 + caller ST0 -> Double");
+        check(infer_return_kind(f, CallerReturnUse{}, ReturnKind::Unknown)
+                      .first == ReturnKind::Unknown,
+              "scan returns: x87 plus1 without caller ST0 -> Unknown");
+
+        const BodyFunctionScan mixed = scan_bytes(bytes_of(
+            {0xD9, 0xE8, 0x85, 0xC0, 0x74, 0x03, 0xD9, 0xE8, 0xC3, 0xC3}));
+        check(mixed.abi.returns.has_normal_ret &&
+                  !mixed.abi.returns.ret_sites_consistent &&
+                  !mixed.abi.returns.x87_net_depth_all_rets_plus1,
+              "scan returns: mixed x87 ret depths are inconsistent");
+    }
+    // Huge hidden write: one-operand mul defines both EAX/EDX and produces
+    // strict pair shape evidence.
+    {
+        const BodyFunctionScan mul = scan_bytes(bytes_of(
+            {0xF7, 0xE1, 0xC3}));
+        const ReturnFacts& f = mul.abi.returns;
+        check(f.has_normal_ret && f.ret_sites_consistent &&
+                  f.eax_must_defined_all_rets &&
+                  f.edx_must_defined_all_rets && f.u64_shape_evidence,
+              "scan returns: mul defines EDX:EAX with pair shape evidence");
+        check(infer_return_kind(f, CallerReturnUse{}, ReturnKind::Unknown)
+                      .first == ReturnKind::U64,
+              "scan returns: mul pair evidence alone infers U64");
+    }
+    // Caller EAX use (ret counts as an EAX use only), EDX use, and ST0 use
+    // (first same-block x87 instruction decides).
+    {
+        const BodyFunctionScan ret_use = scan_bytes(bytes_of(
+            {0xE8, 0x00, 0x00, 0x00, 0x00, 0xC3}));
+        check(ret_use.direct_calls.size() == 1 &&
+                  ret_use.direct_calls[0].eax_consumed &&
+                  !ret_use.direct_calls[0].edx_consumed &&
+                  !ret_use.direct_calls[0].st0_consumed,
+              "scan call use: ret consumes EAX only");
+
+        const BodyFunctionScan killed = scan_bytes(bytes_of(
+            {0xE8, 0x00, 0x00, 0x00, 0x00, 0xB8, 0x00, 0x00, 0x00, 0x00,
+             0xC3}));
+        check(killed.direct_calls.size() == 1 &&
+                  !killed.direct_calls[0].eax_consumed &&
+                  !killed.direct_calls[0].edx_consumed,
+              "scan call use: mov eax overwrites the return before ret");
+
+        const BodyFunctionScan edx_use = scan_bytes(bytes_of(
+            {0xE8, 0x00, 0x00, 0x00, 0x00, 0x89, 0xD3, 0x31, 0xC0, 0xC3}));
+        check(edx_use.direct_calls.size() == 1 &&
+                  edx_use.direct_calls[0].edx_consumed &&
+                  !edx_use.direct_calls[0].eax_consumed,
+              "scan call use: mov ebx,edx consumes EDX");
+
+        const BodyFunctionScan st0_use = scan_bytes(bytes_of(
+            {0xE8, 0x00, 0x00, 0x00, 0x00, 0xD9, 0x18, 0xC3}));
+        check(st0_use.direct_calls.size() == 1 &&
+                  st0_use.direct_calls[0].st0_consumed &&
+                  st0_use.direct_calls[0].eax_consumed,
+              "scan call use: fstp consumes ST0");
+
+        const BodyFunctionScan st0_push = scan_bytes(bytes_of(
+            {0xE8, 0x00, 0x00, 0x00, 0x00, 0xD9, 0xE8, 0xC3}));
+        check(st0_push.direct_calls.size() == 1 &&
+                  !st0_push.direct_calls[0].st0_consumed,
+              "scan call use: first x87 push is not ST0 consumption");
+
+        const BodyFunctionScan st0_block = scan_bytes(bytes_of(
+            {0xE8, 0x00, 0x00, 0x00, 0x00, 0x85, 0xC0, 0x74, 0x00, 0xD9,
+             0x18, 0xC3}));
+        check(st0_block.direct_calls.size() == 1 &&
+                  !st0_block.direct_calls[0].st0_consumed,
+              "scan call use: ST0 evidence does not cross a block boundary");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1054,6 +1238,7 @@ int main() {
     guard_multi_range_owner();
     guard_other_unsupported_shapes();
     guard_return_kind_abi();
+    guard_return_facts_scan();
     if (g_failures != 0) {
         std::printf("%d of %d guard check(s) failed\n", g_failures, g_checks);
         return 1;

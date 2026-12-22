@@ -1036,6 +1036,16 @@ int main(int argc, char** argv) {
             incoming[call.target_ea].push_back(call);
         }
     }
+    std::map<guest_ea, CallerReturnUse> caller_return_use;
+    for (const auto& [target_ea, calls] : incoming) {
+        CallerReturnUse use;
+        for (const BodyCallSiteFact& call : calls) {
+            use.eax_consumed = use.eax_consumed || call.eax_consumed;
+            use.edx_consumed = use.edx_consumed || call.edx_consumed;
+            use.st0_consumed = use.st0_consumed || call.st0_consumed;
+        }
+        caller_return_use[target_ea] = use;
+    }
 
     std::map<guest_ea, std::size_t> index_by_ea;
     for (std::size_t i = 0; i < prepared.size(); ++i) {
@@ -1086,6 +1096,46 @@ int main(int argc, char** argv) {
         }
         entry.resolution = resolve_body_abi(
             body, entry.completion, nullptr, p.extent_ok, p.extent_complete);
+    }
+
+    // Callee+caller return-kind inference. Runs before the tail fixed point so
+    // inherit_tail_abi() copies the already-inferred return kind/source.
+    // Manual overrides keep their explicit return kind/source from the TSV
+    // (including a manual Unknown kind, which is not upgraded here; e.g. the
+    // manual_function _ceil/_floor group members stay unchanged).
+    for (std::size_t i = 0; i < prepared.size(); ++i) {
+        const Prepared& p = prepared[i];
+        Entry& entry = entries[i];
+        if (!p.scan_ok || entry.pending ||
+            !entry.resolution.generated || entry.resolution.manual) {
+            continue;
+        }
+        const auto use_it = caller_return_use.find(p.input.ea);
+        const CallerReturnUse use =
+            use_it == caller_return_use.end() ? CallerReturnUse{}
+                                              : use_it->second;
+        auto [kind, source] = infer_return_kind(p.scan.abi.returns, use,
+                                                ReturnKind::Unknown);
+        if (kind == ReturnKind::U64 && source == ReturnSource::Inferred) {
+            // First-version fail-closed: U64 signatures come only from an
+            // explicit manual RET (e.g. `RET manual_047 u64`). Automatic U64
+            // inference stays disabled until the pair abstract domain is
+            // validated; degrade to the U32 signature when EAX is confirmed,
+            // otherwise stay Unknown/Unconfirmed.
+            if (p.scan.abi.returns.eax_must_defined_all_rets) {
+                kind = ReturnKind::U32;
+                source = ReturnSource::Inferred;
+            } else {
+                kind = ReturnKind::Unknown;
+                source = ReturnSource::Unconfirmed;
+            }
+        }
+        entry.resolution.return_kind = kind;
+        entry.resolution.return_source = source;
+        if (kind != ReturnKind::Unknown &&
+            source != ReturnSource::Unconfirmed) {
+            entry.resolution.return_unconfirmed = false;
+        }
     }
 
     bool tail_changed = true;
@@ -1500,7 +1550,8 @@ int main(int argc, char** argv) {
         "ea\tsymbol\tkind\tparent\towner\tstatus\tprimary_reason\t"
         "manual_spots\treasons\tdecoded_insns\tlowered_insns\t"
         "extent_complete\tabi_source\tecx\tedx\tstack_offsets\tcleanup\t"
-        "ret_imm\treturn_unconfirmed\tstatic_insns\tnotes\tdetail\tpart\n";
+        "ret_imm\treturn_unconfirmed\tstatic_insns\tnotes\tdetail\tpart\t"
+        "return_kind\treturn_source\n";
     std::vector<ManualRow> manual_rows;
     std::size_t total_spots = 0;
     std::size_t status_auto = 0;
@@ -1581,6 +1632,10 @@ int main(int argc, char** argv) {
                           part_of[i]);
             row += part_name;
         }
+        row += '\t';
+        row += generated ? return_kind_name(resolution.return_kind) : "NA";
+        row += '\t';
+        row += generated ? return_source_name(resolution.return_source) : "NA";
         row += '\n';
         manifest += row;
 
@@ -1674,7 +1729,10 @@ int main(int argc, char** argv) {
                 const std::size_t line_end =
                     nl == std::string::npos ? text.size() : nl;
                 const std::string line = text.substr(pos, line_end - pos);
-                if (line.rfind("std::uint32_t guest_fn_", 0) == 0) {
+                if (line.rfind("std::uint32_t guest_fn_", 0) == 0 ||
+                    line.rfind("std::uint64_t guest_fn_", 0) == 0 ||
+                    line.rfind("double guest_fn_", 0) == 0 ||
+                    line.rfind("void guest_fn_", 0) == 0) {
                     lines->push_back(line);
                 }
                 if (nl == std::string::npos) break;

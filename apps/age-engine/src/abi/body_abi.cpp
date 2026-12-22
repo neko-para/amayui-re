@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "codegen/decode.h"
+#include "codegen/x87_semantics.h"
 
 namespace age::engine::abi {
 namespace {
@@ -30,7 +31,7 @@ constexpr u8 kBitEsi = kGprBit(Gpr32::Esi);
 constexpr u8 kBitEdi = kGprBit(Gpr32::Edi);
 constexpr u8 kOtherRegMask = static_cast<u8>(kBitEbx | kBitEsi | kBitEdi);
 constexpr u8 kTrackMask =
-    static_cast<u8>(kBitEcx | kBitEdx | kOtherRegMask);
+    static_cast<u8>(kBitEax | kBitEcx | kBitEdx | kOtherRegMask);
 
 std::string hex32(u32 value) {
     char buffer[16];
@@ -724,6 +725,10 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
     std::vector<u8> use_masks(insns.size(), 0);
     std::vector<u8> def_masks(insns.size(), 0);
     std::vector<u8> explicit_write_masks(insns.size(), 0);
+    // Full 32-bit definitions used by must-defined/shape analyses. Unlike
+    // def_masks (which include CALL clobbers for liveness), a CALL never
+    // defines EAX/EDX here; 8/16-bit partial writes never count as definitions.
+    std::vector<u8> full32_def_masks(insns.size(), 0);
     std::map<u32, BodyStackArg> stack_map;
     bool ret_invalid = false;
     std::set<u16> ret_imms;
@@ -810,6 +815,37 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
             read_mask &= static_cast<u8>(~read_clear);
         }
 
+        u8 full32_def = 0;
+        for (u8 k = 0; k < insn.operand_count; ++k) {
+            const Operand& op = insn.operands[k];
+            if (op.kind == OperandKind::Reg && op.write &&
+                op.reg.cls == RegClass::Gpr32 && op.width_bits == 32 &&
+                op.reg.index < 8) {
+                full32_def |= static_cast<u8>(1u << op.reg.index);
+            }
+        }
+        if (insn.operand_width_bits == 32) {
+            switch (insn.op) {
+                case Op::Mul:
+                case Op::Div:
+                case Op::Idv:
+                    full32_def |= static_cast<u8>(kBitEax | kBitEdx);
+                    break;
+                case Op::Imul:
+                    if (insn.operand_count <= 1) {
+                        full32_def |= static_cast<u8>(kBitEax | kBitEdx);
+                    }
+                    break;
+                case Op::Cdq:
+                    full32_def |= kBitEdx;
+                    break;
+                default:
+                    break;
+            }
+        }
+        full32_def &= static_cast<u8>(~noop_bits);
+        full32_def_masks[i] = full32_def;
+
         if (insn.op == Op::Push && insn.operand_count == 1) {
             Gpr32 reg = Gpr32::Eax;
             if (is_gpr32(insn.operands[0], &reg) &&
@@ -840,6 +876,11 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
         }
         if (insn.flow == FlowClass::Call) {
             write_mask |= static_cast<u8>(kBitEax | kBitEcx | kBitEdx);
+        }
+        if (insn.op == Op::Ret) {
+            // `ret` consumes the EAX return value (EAX only: EDX may be
+            // caller-local and is never an implicit ret use).
+            read_mask |= kBitEax;
         }
 
         use_masks[i] = static_cast<u8>(read_mask & kTrackMask);
@@ -1038,8 +1079,286 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
         facts.cleanup_callee = facts.ret_imm_bytes > 0;
     }
 
+    // ---- return-kind facts (callee side; every flag fail-closed) ----
+    {
+        const std::size_t n = insns.size();
+        std::vector<bool> reachable(n, false);
+        if (n > 0) {
+            std::vector<std::size_t> work = {0};
+            reachable[0] = true;
+            while (!work.empty()) {
+                const std::size_t i = work.back();
+                work.pop_back();
+                for (const std::size_t succ : successors[i]) {
+                    if (succ < n && !reachable[succ]) {
+                        reachable[succ] = true;
+                        work.push_back(succ);
+                    }
+                }
+            }
+        }
+        std::vector<std::vector<std::size_t>> preds(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            for (const std::size_t succ : successors[i]) {
+                if (succ < n) preds[succ].push_back(i);
+            }
+        }
+        const bool control_ok = !facts.has_indirect_jump &&
+                                facts.unsupported_control_flow_count == 0 &&
+                                !facts.decode_failed && !facts.liveness_unknown;
+        const u8 kDefBits = static_cast<u8>(kBitEax | kBitEdx);
+
+        // (1) Forward must-defined analysis for EAX/EDX on full 32-bit
+        // definitions only (CALL clobbers and partial writes do not count).
+        std::vector<u8> must_in(n, kDefBits);
+        std::vector<u8> must_out(n, kDefBits);
+        if (n > 0) must_in[0] = 0;
+        bool must_converged = true;
+        {
+            bool changed = true;
+            std::size_t iterations = 0;
+            while (changed) {
+                changed = false;
+                if (++iterations > 100000) {
+                    must_converged = false;
+                    break;
+                }
+                for (std::size_t i = 0; i < n; ++i) {
+                    if (i != 0 && !preds[i].empty()) {
+                        u8 value = kDefBits;
+                        for (const std::size_t pred : preds[i]) {
+                            value = static_cast<u8>(value & must_out[pred]);
+                        }
+                        if (value != must_in[i]) {
+                            must_in[i] = value;
+                            changed = true;
+                        }
+                    }
+                    const u8 out = static_cast<u8>(
+                        must_in[i] | full32_def_masks[i]);
+                    if (out != must_out[i]) {
+                        must_out[i] = out;
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        // (2) Strict "64-bit pair" abstract domain: EAX:EDX hold the result
+        // of a paired operation on all paths reaching this point. Pair
+        // producers (mul/imul/div/idiv/cdq, 32-bit) set it; add/sub/adc/sbb
+        // touching only EDX may preserve it; any other write to EAX/EDX (and
+        // any CALL) clears it. This is intentionally conservative.
+        std::vector<u8> shape_in(n, 1);
+        std::vector<u8> shape_out(n, 1);
+        if (n > 0) shape_in[0] = 0;
+        bool shape_converged = true;
+        {
+            bool changed = true;
+            std::size_t iterations = 0;
+            while (changed) {
+                changed = false;
+                if (++iterations > 100000) {
+                    shape_converged = false;
+                    break;
+                }
+                for (std::size_t i = 0; i < n; ++i) {
+                    if (i != 0 && !preds[i].empty()) {
+                        u8 value = 1;
+                        for (const std::size_t pred : preds[i]) {
+                            value = static_cast<u8>(value & shape_out[pred]);
+                        }
+                        if (value != shape_in[i]) {
+                            shape_in[i] = value;
+                            changed = true;
+                        }
+                    }
+                    const DecodedInsn& insn = insns[i];
+                    const u8 def = full32_def_masks[i];
+                    const bool writes_eax = (def & kBitEax) != 0;
+                    const bool writes_edx = (def & kBitEdx) != 0;
+                    u8 out = shape_in[i];
+                    if (insn.flow == FlowClass::Call) {
+                        out = 0;
+                    } else if (writes_eax || writes_edx) {
+                        const bool pair_producer =
+                            insn.operand_width_bits == 32 &&
+                            (insn.op == Op::Mul ||
+                             (insn.op == Op::Imul &&
+                              insn.operand_count <= 1) ||
+                             insn.op == Op::Div || insn.op == Op::Idv ||
+                             insn.op == Op::Cdq);
+                        const bool preserves =
+                            insn.operand_width_bits == 32 && writes_edx &&
+                            !writes_eax &&
+                            (insn.op == Op::Add || insn.op == Op::Sub ||
+                             insn.op == Op::Adc || insn.op == Op::Sbb);
+                        if (pair_producer) {
+                            out = 1;
+                        } else if (preserves) {
+                            out = shape_in[i];
+                        } else {
+                            out = 0;
+                        }
+                    }
+                    if (out != shape_out[i]) {
+                        shape_out[i] = out;
+                        changed = true;
+                    }
+                }
+            }
+        }
+
+        // (3) Forward x87 stack height. Calls are depth-neutral here (delta
+        // 0): the scan has no resolved callee return_kind; caller-side call
+        // effects are handled at lowering time.
+        constexpr int kX87Unknown = -1000000;
+        std::vector<int> x87_in(n, kX87Unknown);
+        std::vector<int> x87_out(n, kX87Unknown);
+        if (n > 0) x87_in[0] = 0;
+        bool x87_known = true;
+        {
+            bool changed = true;
+            std::size_t iterations = 0;
+            while (changed) {
+                changed = false;
+                if (++iterations > 100000) {
+                    x87_known = false;
+                    break;
+                }
+                for (std::size_t i = 0; i < n; ++i) {
+                    if (i != 0 && !preds[i].empty()) {
+                        bool any = false;
+                        bool same = true;
+                        int value = kX87Unknown;
+                        for (const std::size_t pred : preds[i]) {
+                            if (x87_out[pred] == kX87Unknown) continue;
+                            if (!any) {
+                                value = x87_out[pred];
+                                any = true;
+                            } else if (value != x87_out[pred]) {
+                                same = false;
+                            }
+                        }
+                        if (any) {
+                            if (!same) {
+                                x87_known = false;
+                                value = kX87Unknown;
+                            }
+                            if (value != x87_in[i]) {
+                                x87_in[i] = value;
+                                changed = true;
+                            }
+                        }
+                    }
+                    if (x87_in[i] == kX87Unknown) continue;
+                    int depth = x87_in[i];
+                    const DecodedInsn& insn = insns[i];
+                    const X87Desc* desc = find_x87_desc(insn.mnemonic);
+                    if (desc != nullptr) {
+                        depth += x87_stack_delta(insn.mnemonic, *desc);
+                        if (depth < 0 || depth > 8) x87_known = false;
+                    } else if (insn.fp_or_vector && insn.op != Op::Call) {
+                        // An x87/FP/vector form outside the shared table is
+                        // not modeled: fail closed.
+                        x87_known = false;
+                    }
+                    if (depth != x87_out[i]) {
+                        x87_out[i] = depth;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for (std::size_t i = 0; i < n; ++i) {
+            if (find_x87_desc(insns[i].mnemonic) != nullptr) {
+                if (x87_in[i] == kX87Unknown || x87_out[i] == kX87Unknown) {
+                    x87_known = false;
+                }
+            } else if (insns[i].fp_or_vector && insns[i].op != Op::Call) {
+                x87_known = false;
+            }
+        }
+
+        std::size_t reachable_rets = 0;
+        bool first_ret = true;
+        int first_depth = -1;
+        bool same_ret_x87_depth = true;
+        bool all_eax = true;
+        bool all_edx = true;
+        bool all_plus1 = true;
+        bool all_shape = true;
+        for (std::size_t i = 0; i < n; ++i) {
+            if (insns[i].op != Op::Ret || !reachable[i]) continue;
+            ++reachable_rets;
+            const bool eax_def = (must_in[i] & kBitEax) != 0;
+            const bool edx_def = (must_in[i] & kBitEdx) != 0;
+            const int depth = x87_in[i];
+            if (first_ret) {
+                first_ret = false;
+                first_depth = depth;
+            } else if (depth != first_depth) {
+                same_ret_x87_depth = false;
+            }
+            all_eax = all_eax && eax_def;
+            all_edx = all_edx && edx_def;
+            all_plus1 = all_plus1 && depth == 1;
+            all_shape = all_shape && shape_in[i] != 0;
+        }
+        const bool dataflow_ok = control_ok && must_converged &&
+                                 shape_converged;
+        ReturnFacts& returns = facts.returns;
+        returns = ReturnFacts{};
+        returns.has_normal_ret = reachable_rets > 0;
+        returns.eax_must_defined_all_rets =
+            dataflow_ok && reachable_rets > 0 && all_eax;
+        returns.edx_must_defined_all_rets =
+            dataflow_ok && reachable_rets > 0 && all_edx;
+        returns.u64_shape_evidence =
+            dataflow_ok && reachable_rets > 0 && all_shape;
+        returns.x87_net_depth_all_rets_plus1 =
+            control_ok && x87_known && reachable_rets > 0 && all_plus1;
+        returns.ret_sites_consistent =
+            dataflow_ok && x87_known && reachable_rets > 0 &&
+            reachable_rets == facts.ret_count && !facts.ret_imm_conflict &&
+            same_ret_x87_depth;
+    }
+
     out->abi = facts;
     out->direct_calls.clear();
+    const auto st0_consumed_after_call = [&](std::size_t call_index) -> bool {
+        for (std::size_t j = call_index + 1; j < insns.size(); ++j) {
+            if (insns[j].ea !=
+                static_cast<guest_ea>(insns[j - 1].ea + insns[j - 1].length)) {
+                break;
+            }
+            if (j != call_index + 1 &&
+                block_starts.count(insns[j].ea) != 0) {
+                break;  // left the basic block (another path may enter here)
+            }
+            const DecodedInsn& next = insns[j];
+            if (next.flow == FlowClass::Call) {
+                return false;  // another call consumes / clobbers the stack
+            }
+            const X87Desc* desc = find_x87_desc(next.mnemonic);
+            if (desc != nullptr) {
+                // The first x87 instruction in the same basic block decides:
+                // a ST0 consumer is sufficient positive evidence; a push or
+                // control instruction fails closed.
+                return x87_consumes_st0(*desc);
+            }
+            if (next.fp_or_vector) {
+                return false;  // unknown FP instruction: fail closed
+            }
+            if (next.flow == FlowClass::Conditional ||
+                next.flow == FlowClass::Jump ||
+                next.flow == FlowClass::Return ||
+                next.flow == FlowClass::Unsupported) {
+                break;
+            }
+        }
+        return false;
+    };
     for (std::size_t i = 0; i < insns.size(); ++i) {
         const DecodedInsn& insn = insns[i];
         if (insn.flow != FlowClass::Call ||
@@ -1060,6 +1379,12 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
             insns, explicit_write_masks, block_starts, frame, i, kBitEdx,
             &upstream);
         call.edx_write_upstream = upstream;
+        const std::size_t next = next_contiguous(i);
+        if (!facts.liveness_unknown && next != static_cast<std::size_t>(-1)) {
+            call.eax_consumed = (live_in[next] & kBitEax) != 0;
+            call.edx_consumed = (live_in[next] & kBitEdx) != 0;
+            call.st0_consumed = st0_consumed_after_call(i);
+        }
         out->direct_calls.push_back(call);
     }
     return true;

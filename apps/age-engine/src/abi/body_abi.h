@@ -61,11 +61,21 @@ const char* return_source_name(ReturnSource source) noexcept;
 
 // Body-side return facts. Every flag defaults to false (fail-closed).
 struct ReturnFacts {
+    // Must-defined on all reachable normal returns (full 32-bit definitions;
+    // CALL clobbers and 8/16-bit partial writes do not count).
     bool eax_must_defined_all_rets = false;
     bool edx_must_defined_all_rets = false;
+    // Strict 64-bit pair domain: on all reachable rets EAX:EDX is the result
+    // of a paired operation (mul/imul/div/idiv/cdq, add/sub/adc/sbb on EDX).
     bool u64_shape_evidence = false;
+    // Every reachable normal ret has x87 net depth +1. Scan-side height
+    // analysis treats calls as depth-neutral (delta 0).
     bool x87_net_depth_all_rets_plus1 = false;
+    // At least one normal ret is reachable from entry.
     bool has_normal_ret = false;
+    // All decoded rets are reachable, ret_imm is unique, x87 heights are
+    // statically known/conflict-free, and every reachable ret has the same
+    // x87 depth (EAX/EDX all-rets evidence is carried by the flags above).
     bool ret_sites_consistent = false;
 };
 
@@ -135,11 +145,22 @@ struct BodyAbiFacts {
     u32 ret_count = 0;
     bool cleanup_known = true;
     bool cleanup_callee = false;
+
+    // Return-kind evidence (callee-side). All flags default false (fail-closed);
+    // scan_body_function fills them from the decoded CFG. Note that x87 depth
+    // treats a call as depth-neutral (delta 0): a call whose callee returns
+    // Double is only modeled at the caller's emission site.
+    ReturnFacts returns;
 };
 
-// One direct call site and the explicit ECX/EDX write evidence seen before it.
+// One direct call site and the explicit ECX/EDX write evidence seen before it,
+// plus the caller-side return-use evidence seen after it.
 // "explicit" means a visible-operand write (including LEA/POP/MOV/XOR), not
 // hidden side effects such as the EDX:EAX write of MUL and not a CALL clobber.
+// eax_consumed/edx_consumed are backward-liveness facts at the fallthrough
+// instruction (ret counts as an EAX use only, never EDX). st0_consumed is
+// positive evidence from the first x87 instruction in the same basic block
+// (a sufficient condition: false means "no evidence", not "not consumed").
 struct BodyCallSiteFact {
     guest_ea caller_ea = 0;
     guest_ea site_ea = 0;
@@ -148,6 +169,9 @@ struct BodyCallSiteFact {
     bool ecx_write_upstream = false;
     bool edx_write_same_block = false;
     bool edx_write_upstream = false;
+    bool eax_consumed = false;
+    bool edx_consumed = false;
+    bool st0_consumed = false;
 };
 
 struct BodyFunctionScan {
@@ -217,9 +241,13 @@ BodyRegCompletion complete_unused_registers(
 //   DENY <TAB> reason <TAB> ea        (manual exclusion; body result ignored)
 //   RET <TAB> group <TAB> kind [<TAB> note]    (group-level return kind)
 //   RETEA <TAB> ea <TAB> kind [<TAB> note]     (single-EA, wins over RET)
+// RETEA is restricted to EAs listed as MEMBER of a group; a RETEA for a
+// non-member EA is rejected. There is no return-kind-only override record.
 // `kind` is void/u32/u64/double/x87/unknown; x87 normalizes to Double.
 // An invalid kind fails parsing. A RET/RETEA with kind != Unknown confirms the
-// return and sets return_source = Manual.
+// return and sets return_source = Manual. A known manual kind wins over body
+// inference unconditionally; a manual Unknown kind leaves the body inference
+// in charge (fail-closed).
 // `stack_offsets` is "-" / "none" / empty or a comma-separated list of byte
 // offsets relative to [ebp+8] (multiples of 4). `cleanup` is Caller/Callee/
 // Unknown. `REGS` lists extra usercall register parameters (EAX/EBX/ESI/EDI).
