@@ -32,3 +32,13 @@ KERNEL32.dll	HeapSize	live GuestHeap block size; invalid pointer/handle -> 0xFFF
 KERNEL32.dll	HeapReAlloc	allocates a new block, copies min(old,new) bytes, zero-fills new tail for HEAP_ZERO_MEMORY, frees old
 KERNEL32.dll	GetModuleHandleW	NULL -> main image base; loaded modules (ntdll/kernel32/import DLLs) -> deterministic non-zero fake handle; unknown -> 0 + 126
 KERNEL32.dll	GetModuleHandleA	ANSI variant of GetModuleHandleW: main image / loaded modules / unknown 0 + 126
+VERSION.dll	GetFileVersionInfoSizeA	PE RT_VERSION block size via Vfs file; empty path -> 0 + 87; missing -> 2; no RT_VERSION -> 1813; lpdwHandle <- 0
+VERSION.dll	GetFileVersionInfoA	copies the RT_VERSION block into the guest buffer; NULL/empty path -> 0 + 87; NULL lpData -> 87; dwLen too small -> 122
+VERSION.dll	VerQueryValueA	"\\" -> VS_FIXEDFILEINFO (52 bytes); \\StringFileInfo\\<langcp>\\<Field> -> ANSI in scratch page 0x7FFF0000; failure zeroes outputs + 1813/122/87
+OLEAUT32.dll	#7	SysStringLen: BSTR byte length at bstr-4 divided by 2 (UTF-16 code units); NULL/unreadable -> 0
+OLEAUT32.dll	#8	VariantInit: zero the 16-byte x86 VARIANTARG; returns S_OK(0)
+OLEAUT32.dll	#9	VariantClear: zero the 16-byte x86 VARIANTARG (simple clear, complex payloads not released); returns S_OK(0)
+SHLWAPI.dll	PathRemoveFileSpecA	removes trailing file spec/separator, preserves roots; TRUE iff something was removed; pure guest-memory edit
+SHELL32.dll	SHGetSpecialFolderPathA	CSIDL 0x1A/0x1C/0x05 -> fixed guest paths; needs Vfs appdata overlay else 5; fCreate makes the Roaming/Local/Documents overlay dir
+IMM32.dll	ImmAssociateContext	hIMC==0 -> NULL (no IME); hIMC!=0 loud trap (IME input contexts out of scope)
+imagehlp.dll	MakeSureDirectoryPathExists	creates each separator-terminated prefix in the Vfs overlay (existing=success); needs appdata else 5; empty path -> 87

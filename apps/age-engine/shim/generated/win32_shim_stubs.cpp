@@ -479,29 +479,6 @@ std::uint32_t SetTextColor(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t 
 
 }  // namespace age::runtime::win32::gdi32
 
-namespace age::runtime::win32::imagehlp {
-
-// slot=0x0051D4F0 import=MakeSureDirectoryPathExists
-std::uint32_t MakeSureDirectoryPathExists(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4F0u, "imagehlp.dll", "MakeSureDirectoryPathExists", "MakeSureDirectoryPathExists");
-}
-
-}  // namespace age::runtime::win32::imagehlp
-
-namespace age::runtime::win32::imm32 {
-
-// slot=0x0051D080 import=ImmAssociateContext
-std::uint32_t ImmAssociateContext(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D080u, "IMM32.dll", "ImmAssociateContext", "ImmAssociateContext");
-}
-
-}  // namespace age::runtime::win32::imm32
-
 namespace age::runtime::win32::kernel32 {
 
 // slot=0x0051D088 import=GetStringTypeW
@@ -1728,56 +1705,6 @@ std::uint32_t CoTaskMemFree(ThreadCtx& thread, std::uint32_t arg0) {
 
 }  // namespace age::runtime::win32::ole32
 
-namespace age::runtime::win32::oleaut32 {
-
-// slot=0x0051D30C import=#8
-std::uint32_t ordinal_0008(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D30Cu, "OLEAUT32.dll", "#8", "ordinal_0008");
-}
-
-// slot=0x0051D310 import=#7
-std::uint32_t ordinal_0007(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D310u, "OLEAUT32.dll", "#7", "ordinal_0007");
-}
-
-// slot=0x0051D314 import=#9
-std::uint32_t ordinal_0009(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D314u, "OLEAUT32.dll", "#9", "ordinal_0009");
-}
-
-}  // namespace age::runtime::win32::oleaut32
-
-namespace age::runtime::win32::shell32 {
-
-// slot=0x0051D31C import=SHGetSpecialFolderPathA
-std::uint32_t SHGetSpecialFolderPathA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D31Cu, "SHELL32.dll", "SHGetSpecialFolderPathA", "SHGetSpecialFolderPathA");
-}
-
-}  // namespace age::runtime::win32::shell32
-
-namespace age::runtime::win32::shlwapi {
-
-// slot=0x0051D324 import=PathRemoveFileSpecA
-std::uint32_t PathRemoveFileSpecA(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D324u, "SHLWAPI.dll", "PathRemoveFileSpecA", "PathRemoveFileSpecA");
-}
-
-}  // namespace age::runtime::win32::shlwapi
-
 namespace age::runtime::win32::user32 {
 
 // slot=0x0051D32C import=UpdateWindow
@@ -2301,38 +2228,6 @@ std::uint32_t LoadCursorFromFileA(ThreadCtx& thread, std::uint32_t arg0) {
 }
 
 }  // namespace age::runtime::win32::user32
-
-namespace age::runtime::win32::version {
-
-// slot=0x0051D428 import=VerQueryValueA
-std::uint32_t VerQueryValueA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D428u, "VERSION.dll", "VerQueryValueA", "VerQueryValueA");
-}
-
-// slot=0x0051D42C import=GetFileVersionInfoA
-std::uint32_t GetFileVersionInfoA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D42Cu, "VERSION.dll", "GetFileVersionInfoA", "GetFileVersionInfoA");
-}
-
-// slot=0x0051D430 import=GetFileVersionInfoSizeA
-std::uint32_t GetFileVersionInfoSizeA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D430u, "VERSION.dll", "GetFileVersionInfoSizeA", "GetFileVersionInfoSizeA");
-}
-
-}  // namespace age::runtime::win32::version
 
 namespace age::runtime::win32::winmm {
 
