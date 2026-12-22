@@ -759,6 +759,78 @@ bool is_known_no_flag_mnemonic(const std::string& m) {
     return false;
 }
 
+enum class StringOpKind : u8 {
+    None,
+    Movs,
+    Stos,
+    Scas,
+    Cmps,
+    Unsupported,
+};
+
+struct StringOpPlan {
+    StringOpKind kind = StringOpKind::None;
+    u8 width = 0;
+    u8 rep = 0;
+};
+
+// Recognize the whole string-instruction mnemonic family. Movs/stos have a
+// direct lowering; scas/cmps and cold forms (lods/ins/outs/64-bit) stay
+// Reason::StringOp fail-closed.
+bool classify_string_op(const DecodedInsn& insn, StringOpPlan* plan) {
+    static const std::pair<std::string, StringOpKind> kForms[] = {
+        {"movs", StringOpKind::Movs},
+        {"stos", StringOpKind::Stos},
+        {"scas", StringOpKind::Scas},
+        {"cmps", StringOpKind::Cmps},
+        {"lods", StringOpKind::Unsupported},
+        {"ins", StringOpKind::Unsupported},
+        {"outs", StringOpKind::Unsupported},
+    };
+    const std::string& mnemonic = insn.mnemonic;
+    for (const auto& [base, kind] : kForms) {
+        if (mnemonic.size() != base.size() + 1) continue;
+        if (mnemonic.compare(0, base.size(), base) != 0) continue;
+        u8 width = 0;
+        switch (mnemonic[base.size()]) {
+            case 'b': width = 8; break;
+            case 'w': width = 16; break;
+            case 'd': width = 32; break;
+            case 'q': width = 64; break;
+            default: return false;
+        }
+        plan->kind = kind;
+        plan->width = width;
+        plan->rep = insn.rep;
+        return true;
+    }
+    return false;
+}
+
+bool function_contains_std(const std::vector<DecodedInsn>& insns) {
+    for (const DecodedInsn& insn : insns) {
+        if (insn.mnemonic == "std") return true;
+    }
+    return false;
+}
+
+// DF=0 direction-safety gate: a function containing `std` keeps every string
+// op fail-closed because the lowering uses forward (+width) addressing.
+bool string_op_lowerable(const DecodedInsn& insn, const StringOpPlan& plan,
+                         bool has_std) {
+    if (plan.kind != StringOpKind::Movs && plan.kind != StringOpKind::Stos) {
+        return false;
+    }
+    if (plan.width != 8 && plan.width != 16 && plan.width != 32) return false;
+    if (insn.lock || insn.has_other_prefix) return false;
+    if (insn.seg_override != SegOverride::None) return false;
+    if (insn.address_size_override || insn.address_width_bits != 32) return false;
+    if (insn.operand_count != 0) return false;
+    if (insn.fp_or_vector) return false;
+    if (has_std) return false;
+    return plan.rep == 0 || plan.rep == 0xF3;
+}
+
 // S2c-r2: finite target lattice. Bottom < concrete Const/AbsSlot < Multi <
 // Unknown; per register height <= 3, per-block state height <= 18.
 enum class TargetValueKind : u8 {
@@ -3026,6 +3098,14 @@ bool Lowerer::check_instruction(std::size_t index) {
         return fail(Reason::FpOrVector, "floating-point/vector state");
     }
     const bool atomic_like = is_atomic_like(insn);
+    StringOpPlan string_plan;
+    if (classify_string_op(insn, &string_plan)) {
+        if (!string_op_lowerable(insn, string_plan,
+                                 function_contains_std(insns_))) {
+            return fail(Reason::StringOp, "string instruction");
+        }
+        return true;
+    }
     if (insn.rep != 0 || insn.op == Op::Stosd) {
         return fail(Reason::StringOp, "string instruction");
     }
@@ -5230,6 +5310,19 @@ FlagEffect Lowerer::flag_effect_for(std::size_t index, bool carry_lowered) const
         // A producer shape that was rejected by check_instruction: its flag
         // effect is unknown, so block without tracing through it.
         effect.writes = kFlagAll;
+        return effect;
+    }
+    // String ops: movs/stos/lods/ins/outs leave EFLAGS untouched; scas/cmps
+    // write the arithmetic flags without a statically fused expression, so
+    // conservative flag scanning (writes=kFlagAll, defines=0) refuses to
+    // trace flags through them to an earlier producer such as cmp.
+    StringOpPlan string_plan;
+    if (classify_string_op(insn, &string_plan)) {
+        if (string_plan.kind == StringOpKind::Scas ||
+            string_plan.kind == StringOpKind::Cmps) {
+            effect.writes = kFlagAll;
+            return effect;
+        }
         return effect;
     }
     if (is_known_no_flag_mnemonic(insn.mnemonic)) {
@@ -8871,6 +8964,39 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                        plan.need_rhs ? plan.rhs_temp : std::string(),
                        plan.need_result ? plan.result_temp : std::string(),
                        std::string());
+        }
+        out += code;
+        return true;
+    }
+    StringOpPlan string_plan;
+    if (classify_string_op(insn, &string_plan)) {
+        if (!string_op_lowerable(insn, string_plan,
+                                 function_contains_std(insns_))) {
+            return fail(Reason::StringOp, "string instruction");
+        }
+        const std::string width_text = std::to_string(string_plan.width);
+        const std::string step =
+            hex_u32(static_cast<u32>(string_plan.width / 8u));
+        const bool rep = string_plan.rep == 0xF3;
+        const auto emit_step = [&](const std::string& indent) {
+            if (string_plan.kind == StringOpKind::Movs) {
+                code += indent + "rt::wr" + width_text + "(edi, rt::rd" +
+                        width_text + "(esi));\n";
+                code += indent + "esi = (esi + " + step + ");\n";
+                code += indent + "edi = (edi + " + step + ");\n";
+            } else {
+                code += indent + "rt::wr" + width_text + "(edi, " +
+                        mask_expr("eax", string_plan.width) + ");\n";
+                code += indent + "edi = (edi + " + step + ");\n";
+            }
+        };
+        if (rep) {
+            code += kIndent + "while (ecx != 0x00000000u) {\n";
+            emit_step(kIndent + kIndent);
+            code += kIndent + kIndent + "ecx = (ecx - 0x00000001u);\n";
+            code += kIndent + "}\n";
+        } else {
+            emit_step(kIndent);
         }
         out += code;
         return true;

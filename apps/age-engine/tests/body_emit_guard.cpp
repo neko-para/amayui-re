@@ -8329,6 +8329,170 @@ void guard_frame_lea_lowering() {
     }
 }
 
+// String instructions: movs/stos lower directly to rt::rdN/wrN with forward
+// (+width) pointer updates and optional rep loops; DF is assumed zero and a
+// function containing `std` keeps every string op fail-closed. Cold forms
+// (scas/cmps/lods/...) stay Reason::StringOp fail-closed.
+void guard_string_ops() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    const std::size_t npos = std::string::npos;
+
+    {
+        const EmitResult r =
+            emit_bytes(bytes_of({0xF3, 0xA5, 0xC3}), facts, abi);
+        require_no_manual(r, "rep movsd");
+        check(r.definition.find("while (ecx != 0x00000000u) {") != npos,
+              "rep movsd: zero-count loop");
+        check(r.definition.find("rt::wr32(edi, rt::rd32(esi));") != npos,
+              "rep movsd: copies dword from esi to edi");
+        check(r.definition.find("esi = (esi + 0x00000004u);") != npos &&
+                  r.definition.find("edi = (edi + 0x00000004u);") != npos,
+              "rep movsd: advances esi/edi by +4");
+        check(r.definition.find("ecx = (ecx - 0x00000001u);") != npos,
+              "rep movsd: decrements ecx");
+        remember("rep movsd", r.definition);
+    }
+    {
+        const EmitResult r =
+            emit_bytes(bytes_of({0xF3, 0xA4, 0xC3}), facts, abi);
+        require_no_manual(r, "rep movsb");
+        check(r.definition.find("while (ecx != 0x00000000u) {") != npos,
+              "rep movsb: zero-count loop");
+        check(r.definition.find("rt::wr8(edi, rt::rd8(esi));") != npos,
+              "rep movsb: byte copy");
+        check(r.definition.find("esi = (esi + 0x00000001u);") != npos &&
+                  r.definition.find("edi = (edi + 0x00000001u);") != npos,
+              "rep movsb: advances esi/edi by +1");
+        remember("rep movsb", r.definition);
+    }
+    {
+        const EmitResult r =
+            emit_bytes(bytes_of({0xF3, 0xAB, 0xC3}), facts, abi);
+        require_no_manual(r, "rep stosd");
+        check(r.definition.find("while (ecx != 0x00000000u) {") != npos,
+              "rep stosd: zero-count loop");
+        check(r.definition.find("rt::wr32(edi, eax);") != npos,
+              "rep stosd: stores eax");
+        check(r.definition.find("edi = (edi + 0x00000004u);") != npos &&
+                  r.definition.find("rt::rd32(esi)") == npos,
+              "rep stosd: advances edi and does not read esi");
+        remember("rep stosd", r.definition);
+    }
+    {
+        const EmitResult r =
+            emit_bytes(bytes_of({0xF3, 0xAA, 0xC3}), facts, abi);
+        require_no_manual(r, "rep stosb");
+        check(r.definition.find("rt::wr8(edi, (eax & 0x000000ffu));") != npos,
+              "rep stosb: stores al");
+        check(r.definition.find("edi = (edi + 0x00000001u);") != npos,
+              "rep stosb: advances edi by +1");
+        remember("rep stosb", r.definition);
+    }
+    {
+        const EmitResult r =
+            emit_bytes(bytes_of({0x66, 0xF3, 0xAB, 0xC3}), facts, abi);
+        require_no_manual(r, "rep stosw");
+        check(r.definition.find("rt::wr16(edi, (eax & 0x0000ffffu));") != npos &&
+                  r.definition.find("edi = (edi + 0x00000002u);") != npos,
+              "rep stosw: stores ax and advances edi by +2");
+        remember("rep stosw", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(bytes_of({0xA5, 0xC3}), facts, abi);
+        require_no_manual(r, "movsd");
+        check(r.definition.find("rt::wr32(edi, rt::rd32(esi));") != npos &&
+                  r.definition.find("while (") == npos,
+              "movsd: single dword copy, no loop");
+        check(r.definition.find("esi = (esi + 0x00000004u);") != npos &&
+                  r.definition.find("edi = (edi + 0x00000004u);") != npos &&
+                  r.definition.find("ecx = (ecx - 0x00000001u);") == npos,
+              "movsd: advances pointers without touching ecx");
+        remember("movsd", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(bytes_of({0xAA, 0xC3}), facts, abi);
+        require_no_manual(r, "stosb");
+        check(r.definition.find("rt::wr8(edi, (eax & 0x000000ffu));") != npos &&
+                  r.definition.find("edi = (edi + 0x00000001u);") != npos &&
+                  r.definition.find("rt::rd8(esi)") == npos &&
+                  r.definition.find("while (") == npos,
+              "stosb: single byte store, advances edi only");
+        remember("stosb", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(bytes_of({0xAB, 0xC3}), facts, abi);
+        require_no_manual(r, "stosd");
+        check(r.definition.find("rt::wr32(edi, eax);") != npos &&
+                  r.definition.find("edi = (edi + 0x00000004u);") != npos &&
+                  r.definition.find("while (") == npos,
+              "stosd: single dword store, advances edi only");
+        remember("stosd", r.definition);
+    }
+    {
+        // cmp eax, ecx; rep movsd; jz +0; ret: movs leaves flags untouched,
+        // and the compare's operands are captured before ecx is decremented.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x39, 0xC8, 0xF3, 0xA5, 0x74, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "cmp rep movsd jz");
+        const std::size_t cmp_pos =
+            r.definition.find("std::uint32_t t0 = (eax - ecx);");
+        const std::size_t loop_pos =
+            r.definition.find("while (ecx != 0x00000000u) {");
+        const std::size_t jz_pos =
+            r.definition.find("if (t0 == 0x00000000u) {");
+        check(cmp_pos != npos && loop_pos != npos && jz_pos != npos &&
+                  cmp_pos < loop_pos && loop_pos < jz_pos,
+              "cmp rep movsd jz: cmp result survives the loop into jz");
+        remember("cmp rep movsd jz", r.definition);
+    }
+    {
+        // std before rep movsd: DF is not known to be 0, keep fail-closed.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFD, 0xF3, 0xA5, 0xC3}), facts, abi);
+        check(has_spot_at(r, 0x00401001u, Reason::StringOp),
+              "std before rep movsd: string_op fail-closed");
+        check(r.definition.find("while (ecx != 0x00000000u)") == npos,
+              "std before rep movsd: no forward loop emitted");
+        remember("std before rep movsd", r.definition);
+    }
+    {
+        // std after rep movsd still gates the whole function.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xF3, 0xA5, 0xFD, 0xC3}), facts, abi);
+        check(has_spot_at(r, 0x00401000u, Reason::StringOp),
+              "std after rep movsd: string_op fail-closed");
+        check(r.definition.find("while (ecx != 0x00000000u)") == npos,
+              "std after rep movsd: no forward loop emitted");
+        remember("std after rep movsd", r.definition);
+    }
+    {
+        // repne scasb stays fail-closed; a following jz sees flag writes with
+        // no static definition and cannot reuse an earlier cmp.
+        const EmitResult scas =
+            emit_bytes(bytes_of({0xF2, 0xAE, 0xC3}), facts, abi);
+        check(has_spot_at(scas, 0x00401000u, Reason::StringOp),
+              "repne scasb: stays string_op fail-closed");
+        check(scas.definition.find("rt::rd8(edi)") == npos,
+              "repne scasb: no read emitted");
+        remember("repne scasb", scas.definition);
+        const EmitResult r = emit_bytes(
+            bytes_of({0x39, 0xC8, 0xF2, 0xAE, 0x74, 0x00, 0xC3}), facts, abi);
+        check(has_spot_at(r, 0x00401002u, Reason::StringOp),
+              "repne scasb after cmp: string_op fail-closed");
+        check(has_spot_at(r, 0x00401004u, Reason::FlagPrevNoProduce),
+              "repne scasb: following jz cannot trace through scas flags");
+        remember("repne scasb flags", r.definition);
+    }
+    {
+        // Cold string forms stay Reason::StringOp.
+        const EmitResult lods = emit_bytes(bytes_of({0xAC, 0xC3}), facts, abi);
+        check(has_spot_at(lods, 0x00401000u, Reason::StringOp),
+              "lodsb: stays string_op fail-closed");
+        remember("lodsb", lods.definition);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -8389,6 +8553,7 @@ int main() {
     guard_frame_scope_emission();
     guard_local_promotion();
     guard_frame_lea_lowering();
+    guard_string_ops();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);
