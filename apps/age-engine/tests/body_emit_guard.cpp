@@ -1246,6 +1246,589 @@ void guard_save_pairs() {
     remember("save order", stacked.definition);
 }
 
+// 12b) F-class save-pair recovery: token-stack forward validation over delayed
+// and branch-local callee-saved saves, caller-cleanup calls, unknown calls
+// with a non-empty pending area, and the fail-closed counterexamples.
+void guard_save_push_recovery() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    const guest_ea callee_ea = 0x00401100u;
+
+    const auto append32 = [](std::vector<u8>& code, u32 value) {
+        code.push_back(static_cast<u8>(value & 0xFF));
+        code.push_back(static_cast<u8>((value >> 8) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 16) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 24) & 0xFF));
+    };
+    const auto push_imm8 = [](std::vector<u8>& code, unsigned value) {
+        code.push_back(0x6A);
+        code.push_back(static_cast<u8>(value));
+    };
+    const auto push_imm32 = [&](std::vector<u8>& code, u32 value) {
+        code.push_back(0x68);
+        append32(code, value);
+    };
+    const auto call_direct = [&](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(code.size()) + 5;
+        code.push_back(0xE8);
+        append32(code, static_cast<u32>(target - next));
+    };
+    const auto jmp_direct = [&](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(code.size()) + 5;
+        code.push_back(0xE9);
+        append32(code, static_cast<u32>(target - next));
+    };
+    const auto mov_reg_reg = [](std::vector<u8>& code, u8 dst, u8 src) {
+        code.push_back(0x89);
+        code.push_back(static_cast<u8>(0xC0 | (src << 3) | dst));
+    };
+    const auto mov_reg_imm = [&](std::vector<u8>& code, u8 reg, u32 value) {
+        code.push_back(static_cast<u8>(0xB8 + reg));
+        append32(code, value);
+    };
+    const auto add_esp = [](std::vector<u8>& code, u8 bytes) {
+        code.push_back(0x83);
+        code.push_back(0xC4);
+        code.push_back(bytes);
+    };
+    const auto jcc8_placeholder = [](std::vector<u8>& code, u8 op) {
+        code.push_back(op);
+        code.push_back(0);
+        return code.size() - 1;
+    };
+    const auto fix_jcc8 = [](std::vector<u8>& code, std::size_t rel_pos,
+                             guest_ea target) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(rel_pos) + 1;
+        code[rel_pos] =
+            static_cast<u8>(static_cast<std::int64_t>(target) -
+                            static_cast<std::int64_t>(next));
+    };
+    const auto make_callee = [](u32 slots, bool callee_cleanup) {
+        BodyAbiResolution callee = make_abi();
+        callee.cleanup = callee_cleanup ? CleanupOwner::Callee
+                                        : CleanupOwner::Caller;
+        callee.ret_imm_bytes =
+            callee_cleanup ? static_cast<u16>(slots * 4u) : 0;
+        for (u32 k = 0; k < slots; ++k) {
+            callee.stack_offsets.push_back(k * 4u);
+            BodyStackArg arg;
+            arg.stack_off = k * 4u;
+            arg.width_bits = 32;
+            callee.stack_params.push_back(arg);
+        }
+        return callee;
+    };
+    const auto make_index = [&](BodyAbiResolution* callee) {
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{callee_ea, callee, false},
+        };
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        // The spans point into local vectors; copy them into a stable holder.
+        // (GuardTargets keeps its own storage; tests here call emit_bytes
+        // immediately while the local variables are still alive.)
+        return std::make_pair(index, std::move(abis));
+    };
+
+    // Positive 1: delayed StandardEbp save; push ebx must not enter pending.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        std::vector<u8> code = bytes_of({
+            0x55, 0x89, 0xE5,  // push ebp; mov ebp, esp
+            0x56,              // push esi (prologue save)
+            0x89, 0xCE,        // mov esi, ecx
+            0x53,              // push ebx (delayed save)
+            0x89, 0xC3,        // mov ebx, eax
+            0x6A, 0x07,        // push 7 (call argument)
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x83, 0xC4, 0x04,  // add esp, 4
+                                 0x89, 0xD8,        // mov eax, ebx
+                                 0x5B,              // pop ebx
+                                 0x5E,              // pop esi
+                                 0xC9, 0xC3});      // leave; ret
+        const EmitResult r = emit_bytes(code, standard, abi, &index);
+        require_no_manual(r, "save recovery delayed StandardEbp");
+        check(has_spot_at(r, kEntry + 3, Reason::PushCrossBlock) == false,
+              "save recovery delayed: push ebx not pending");
+        check(r.definition.find("guest_fn_00401100(") != std::string::npos,
+              "save recovery delayed: call live after save removed");
+        remember("save recovery delayed", r.definition);
+    }
+
+    // Positive 2: branch-local save + multiple return paths.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        std::vector<u8> code;
+        code.insert(code.end(), {0x57,        // push edi
+                                 0x85, 0xC0,  // test eax, eax
+                                 0x74, 0x00});  // je L1 (patched)
+        const std::size_t branch_pos = code.size() - 1;
+        code.insert(code.end(), {0x89, 0xC7,  // mov edi, eax
+                                 0x6A, 0x05});  // push 5
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x83, 0xC4, 0x04,  // add esp, 4
+                                 0x5F, 0xC3});  // pop edi; ret
+        const guest_ea l1 =
+            kEntry + static_cast<guest_ea>(code.size());
+        fix_jcc8(code, branch_pos, l1);
+        code.insert(code.end(), {0x56,        // push esi
+                                 0x89, 0xCE,  // mov esi, ecx
+                                 0x89, 0xF7,  // mov edi, esi
+                                 0x6A, 0x05});  // push 5
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x83, 0xC4, 0x04,  // add esp, 4
+                                 0x5E, 0x5F, 0xC3});  // pop esi; pop edi; ret
+        const EmitResult r = emit_bytes(code, frameless, abi, &index);
+        require_no_manual(r, "save recovery branch save multi-ret");
+        check(!has_spot(r, Reason::PopWithoutPush),
+              "save recovery branch save: no pop_without_push");
+        check(r.definition.find("guest_fn_00401100(") != std::string::npos,
+              "save recovery branch save: call live");
+        remember("save recovery branch save", r.definition);
+    }
+
+    // Positive 3: frameless mov edi,edi; push edi; je early; push esi/...
+    // call [GetProcAddress]; pops; ret; early: pop edi; ret.
+    {
+        GuardTargets t;
+        EmitImportContract contract = make_contract(
+            0x0051d2c8u, "KERNEL32.dll", "GetProcAddress",
+            ImportContractState::Usable, 2);
+        contract.shim_name = "GetProcAddress";
+        t.imports.push_back(contract);
+        auto target = t.target();
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        std::vector<u8> code;
+        code.insert(code.end(), {0x8B, 0xFF,  // mov edi, edi
+                                 0x57,        // push edi
+                                 0x85, 0xFF,  // test edi, edi
+                                 0x74, 0x00});  // je early (patched)
+        const std::size_t branch_pos = code.size() - 1;
+        code.insert(code.end(), {0x89, 0xC7,  // mov edi, eax (clobber)
+                                 0x56,        // push esi
+                                 0x89, 0xCE,  // mov esi, ecx
+                                 0x68});      // push 0x005303ec
+        append32(code, 0x005303ecu);
+        code.push_back(0x57);  // push edi
+        code.insert(code.end(), {0xFF, 0x15});  // call [slot]
+        append32(code, 0x0051d2c8u);
+        code.insert(code.end(), {0x5E, 0x5F, 0xC3});  // pop esi; pop edi; ret
+        const guest_ea early =
+            kEntry + static_cast<guest_ea>(code.size());
+        fix_jcc8(code, branch_pos, early);
+        code.insert(code.end(), {0x5F, 0xC3});  // early: pop edi; ret
+        const EmitResult r =
+            emit_bytes(code, frameless, abi, nullptr, false, true, {}, {},
+                       &target);
+        require_no_manual(r, "save recovery frameless GetProcAddress");
+        check(r.definition.find("rt::shim_GetProcAddress(") !=
+                  std::string::npos,
+              "save recovery frameless: GetProcAddress shim live");
+        check(r.definition.find("0x005303ecu") != std::string::npos,
+              "save recovery frameless: proc name argument present");
+        check(r.definition.find("std::uint32_t p") != std::string::npos,
+              "save recovery frameless: call has two stack arguments");
+        remember("save recovery frameless", r.definition);
+    }
+
+    // Positive 4: save + same-register argument (sub_4FA798 shape); the
+    // caller-cleanup pop ecx is not a save pop.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        std::vector<u8> code = bytes_of({
+            0x56,        // push esi
+            0x89, 0xCE,  // mov esi, ecx
+            0x56,        // push esi (argument, not a save)
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x59, 0x5E, 0xC3});  // pop ecx; pop esi; ret
+        const EmitResult r = emit_bytes(code, frameless, abi, &index);
+        check(r.definition.find("guest_fn_00401100(") != std::string::npos,
+              "save recovery same-reg arg: call live");
+        check(!has_spot_at(r, 0x00401000u, Reason::CallArgsUnconsumed),
+              "save recovery same-reg arg: save push not an argument");
+        check(!has_spot_at(r, 0x0040100Au, Reason::PopWithoutPush),
+              "save recovery same-reg arg: pop esi paired");
+        check(has_spot_at(r, 0x00401009u, Reason::PopWithoutPush),
+              "save recovery same-reg arg: pop ecx stays cleanup manual");
+        check(r.definition.find("\n    esi = 0;\n") != std::string::npos,
+              "save recovery same-reg arg: save pop structural");
+        remember("save recovery same-reg arg", r.definition);
+    }
+
+    // Positive 5: caller-cleanup add esp,0xc (_memset shape).
+    {
+        BodyAbiResolution callee = make_callee(3, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x53,        // push ebx
+            0x89, 0xC3,  // mov ebx, eax
+            0x6A, 0x6C,  // push 0x6c
+            0x6A, 0x00,  // push 0
+            0x53,        // push ebx
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x81, 0xC4, 0x0C, 0x00, 0x00, 0x00,
+                                 0x5B, 0xC3});  // add esp,0xc; pop ebx; ret
+        const EmitResult r =
+            emit_bytes(code, frameless, make_abi(), &index);
+        require_no_manual(r, "save recovery caller cleanup add esp");
+        check(r.definition.find("guest_fn_00401100(") != std::string::npos,
+              "save recovery caller cleanup add: call live");
+        check(r.definition.find("\n    ebx = 0;\n") != std::string::npos,
+              "save recovery caller cleanup add: pop ebx structural");
+        remember("save recovery caller cleanup add", r.definition);
+    }
+
+    // Positive 6: caller-cleanup pop ecx is not a save pop.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x53,        // push ebx
+            0x89, 0xC3,  // mov ebx, eax
+            0x6A, 0x01,  // push 1
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x59, 0x5B, 0xC3});  // pop ecx; pop ebx; ret
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        check(r.definition.find("guest_fn_00401100(") != std::string::npos,
+              "save recovery pop ecx: call live");
+        check(has_spot_at(r, 0x0040100Au, Reason::PopWithoutPush),
+              "save recovery pop ecx: cleanup pop stays manual");
+        check(!has_spot_at(r, 0x0040100Bu, Reason::PopWithoutPush),
+              "save recovery pop ecx: pop ebx paired");
+        check(r.definition.find("\n    ebx = 0;\n") != std::string::npos,
+              "save recovery pop ecx: save pop structural");
+        remember("save recovery pop ecx", r.definition);
+    }
+
+    // Positive 7: multiple saved registers with two return paths.
+    {
+        BodyAbiResolution callee1 = make_callee(1, false);
+        BodyAbiResolution callee3 = make_callee(3, false);
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{callee_ea, &callee1, false},
+            EmitAbiEntry{0x00401200u, &callee3, false},
+        };
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        abi.edx = true;
+        std::vector<u8> code = bytes_of({
+            0x53,              // push ebx
+            0x89, 0xC3,        // mov ebx, eax
+            0x56,              // push esi
+            0x57,              // push edi
+            0x89, 0xCE,        // mov esi, ecx
+            0x89, 0xD7,        // mov edi, edx
+            0x85, 0xF6,        // test esi, esi
+            0x74, 0x00});      // je L1 (patched)
+        const std::size_t branch_pos = code.size() - 1;
+        code.insert(code.end(), {0x6A, 0x01, 0x6A, 0x02, 0x6A, 0x03});
+        call_direct(code, 0x00401200u);
+        add_esp(code, 0x0C);
+        code.insert(code.end(), {0x5F, 0x5E, 0x89, 0xD8, 0x5B, 0xC3});
+        const guest_ea l1 =
+            kEntry + static_cast<guest_ea>(code.size());
+        fix_jcc8(code, branch_pos, l1);
+        code.insert(code.end(), {0x6A, 0x04});
+        call_direct(code, callee_ea);
+        add_esp(code, 0x04);
+        code.insert(code.end(), {0x5F, 0x5E, 0x31, 0xC0, 0x5B, 0xC3});
+        const EmitResult r = emit_bytes(code, frameless, abi, &index);
+        require_no_manual(r, "save recovery multi regs branches");
+        check(!has_spot(r, Reason::PopWithoutPush),
+              "save recovery multi regs: no pop_without_push");
+        check(r.definition.find("guest_fn_00401100(") != std::string::npos &&
+                  r.definition.find("guest_fn_00401200(") != std::string::npos,
+              "save recovery multi regs: both calls live");
+        remember("save recovery multi regs", r.definition);
+    }
+
+    // Positive 8: tail-jump exit.
+    {
+        BodyAbiResolution callee = make_callee(0, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x53,        // push ebx
+            0x89, 0xC3,  // mov ebx, eax
+            0x5B,        // pop ebx
+        });
+        jmp_direct(code, callee_ea);
+        const EmitResult r =
+            emit_bytes(code, frameless, make_abi(), &index);
+        require_no_manual(r, "save recovery tail jump");
+        check(r.definition.find("return guest_fn_00401100(") !=
+                  std::string::npos,
+              "save recovery tail jump: tail call retained");
+        remember("save recovery tail jump", r.definition);
+    }
+
+    // Positive 9: unknown call with d>0 and the saved register rewritten.
+    {
+        std::vector<u8> code = bytes_of({
+            0x56,        // push esi
+            0x89, 0xCE,  // mov esi, ecx
+            0x6A, 0x00,  // push 0
+            0xFF, 0xD0,  // call eax (unknown target)
+            0x5E,        // pop esi
+            0xC3});      // ret
+        const EmitResult r =
+            emit_bytes(code, frameless, make_abi());
+        check(has_spot_at(r, 0x00401005u, Reason::IndirectTargetAmbiguous),
+              "save recovery unknown call: call stays manual");
+        check(!has_spot_at(r, 0x00401000u, Reason::CallArgsUnconsumed) &&
+                  !has_spot_at(r, 0x00401007u, Reason::PopWithoutPush),
+              "save recovery unknown call: save pair structural");
+        check(r.definition.find("\n    esi = 0;\n") != std::string::npos,
+              "save recovery unknown call: save pop emitted");
+        remember("save recovery unknown call", r.definition);
+    }
+
+    // Negative 1: candidate on top with unknown call (d == 0). The preceding
+    // caller-cleanup pop defeats the legacy backward search so only the new
+    // token pass is responsible for the rejection.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x53,        // push ebx
+            0x89, 0xC3,  // mov ebx, eax
+            0x6A, 0x05,  // push 5
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x59,        // pop ecx (caller cleanup)
+                                 0xFF, 0xD0,  // call eax (unknown, d == 0)
+                                 0x5B,        // pop ebx
+                                 0xC3});      // ret
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        check(has_spot_at(r, 0x0040100Du, Reason::PopWithoutPush),
+              "save recovery negative unknown d0: pop not paired");
+        check(r.definition.find("\n    ebx = 0;\n") == std::string::npos,
+              "save recovery negative unknown d0: pop stays manual");
+        remember("save recovery negative unknown d0", r.definition);
+    }
+
+    // Negative 2: entry value passed as the only argument, never rewritten.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({0x53});  // push ebx (argument)
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x5B, 0xC3});  // pop ebx (cleanup); ret
+        const EmitResult r =
+            emit_bytes(code, frameless, make_abi(), &index);
+        check(r.definition.find("guest_fn_00401100(") != std::string::npos,
+              "save recovery negative argument: call live");
+        check(has_spot_at(r, 0x00401006u, Reason::PopWithoutPush),
+              "save recovery negative argument: pop ebx not save");
+        check(r.definition.find("\n    ebx = 0;\n") == std::string::npos,
+              "save recovery negative argument: pop stays manual");
+        remember("save recovery negative argument", r.definition);
+    }
+
+    // Negative 3: only one branch writes esi before the push -> join Other.
+    {
+        std::vector<u8> code = bytes_of({
+            0x85, 0xC0,  // test eax, eax
+            0x74, 0x02,  // je +2
+            0x89, 0xC6,  // mov esi, eax
+            0x56,        // push esi
+            0x89, 0xCE,  // mov esi, ecx
+            0x5E,        // pop esi
+            0xC3});      // ret
+        const EmitResult r =
+            emit_bytes(code, frameless, make_abi());
+        require_no_manual(r, "save recovery negative branch entry");
+        check(r.definition.find("std::uint32_t p0 = esi;") !=
+                  std::string::npos &&
+                  r.definition.find("esi = p0;") != std::string::npos,
+              "save recovery negative branch entry: ordinary push/pop kept");
+        check(r.definition.find("\n    esi = 0;\n") == std::string::npos,
+              "save recovery negative branch entry: not saved as Entry");
+        remember("save recovery negative branch entry", r.definition);
+    }
+
+    // Negative 4: read after pop (save pop would emit r = 0). The
+    // caller-cleanup pop defeats the legacy search.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x53,        // push ebx
+            0x89, 0xC3,  // mov ebx, eax
+            0x6A, 0x05,  // push 5
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x59,        // pop ecx (caller cleanup)
+                                 0x5B,        // pop ebx
+                                 0x89, 0xD8,  // mov eax, ebx (read after pop)
+                                 0xC3});      // ret
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        check(has_spot_at(r, 0x0040100Bu, Reason::PopWithoutPush),
+              "save recovery negative read after pop: pop not paired");
+        check(r.definition.find("\n    ebx = 0;\n") == std::string::npos,
+              "save recovery negative read after pop: not structural save");
+        remember("save recovery negative read after pop", r.definition);
+    }
+
+    // Negative 5: memory write clobbers the candidate slot.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x53,              // push ebx
+            0x89, 0xC3,        // mov ebx, eax
+            0x6A, 0x05,        // push 5
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x59,              // pop ecx (cleanup)
+                                 0x89, 0x04, 0x24,  // mov [esp], eax
+                                 0x5B,              // pop ebx
+                                 0xC3});            // ret
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        check(has_spot_at(r, 0x0040100Bu, Reason::EspRelative),
+              "save recovery negative slot clobber: esp write manual");
+        check(r.definition.find("\n    ebx = 0;\n") == std::string::npos,
+              "save recovery negative slot clobber: push/pop not save");
+        remember("save recovery negative slot clobber", r.definition);
+    }
+
+    // Negative 6: known callee pops 3 words with no pending area (d == 0).
+    {
+        BodyAbiResolution callee = make_callee(3, true);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({0x53});  // push ebx (candidate only)
+        call_direct(code, callee_ea);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_bytes(code, frameless, make_abi(), &index);
+        check(has_spot_at(r, 0x00401001u, Reason::CallArgsMismatch),
+              "save recovery negative callee pop: ABI mismatch preserved");
+        check(has_spot_at(r, 0x00401000u, Reason::CallArgsUnconsumed) ||
+                  has_spot_at(r, 0x00401000u, Reason::PushSurplus),
+              "save recovery negative callee pop: push stays pending");
+        check(r.definition.find("\n    ebx = 0;\n") == std::string::npos,
+              "save recovery negative callee pop: not structural save");
+        remember("save recovery negative callee pop", r.definition);
+    }
+
+    // Negative 7: push ebx; pop ecx; pop ebx; ret (existing order negative).
+    {
+        const EmitResult r = emit_bytes(bytes_of({0x53, 0x59, 0x5B, 0xC3}),
+                                        frameless, make_abi());
+        check(has_spot_at(r, 0x00401002u, Reason::PopWithoutPush),
+              "save recovery negative stack order: pop ebx not paired");
+        check(r.definition.find("std::uint32_t p0 = ebx;") !=
+                  std::string::npos &&
+                  r.definition.find("ecx = p0;") != std::string::npos,
+              "save recovery negative stack order: ordinary push/pop");
+        remember("save recovery negative stack order", r.definition);
+    }
+
+    // Negative 8: push ebx; push ecx; pop ebx; ret (pop consumes pending).
+    {
+        std::vector<u8> code = bytes_of({
+            0x53, 0x51, 0x5B, 0xC3});  // push ebx; push ecx; pop ebx; ret
+        const EmitResult r =
+            emit_bytes(code, frameless, make_abi());
+        check(r.definition.find("\n    ebx = 0;\n") == std::string::npos,
+              "save recovery negative pending pop: push ebx not paired");
+        check(r.definition.find("std::uint32_t p0 = ecx;") !=
+                  std::string::npos &&
+                  r.definition.find("ebx = p0;") != std::string::npos,
+              "save recovery negative pending pop: pop ebx consumes ecx");
+        remember("save recovery negative pending pop", r.definition);
+    }
+
+    // Negative 9: matching LIFO order accepted; reversed pops rejected.
+    {
+        std::vector<u8> good = bytes_of({
+            0x53, 0x57,        // push ebx; push edi
+            0x89, 0xC3,        // mov ebx, eax
+            0x89, 0xCF,        // mov edi, ecx
+            0x5F, 0x5B, 0xC3});  // pop edi; pop ebx; ret
+        const EmitResult rg = emit_bytes(good, frameless, make_abi());
+        require_no_manual(rg, "save recovery LIFO order");
+        check(rg.definition.find("\n    ebx = 0;\n") != std::string::npos &&
+                  rg.definition.find("\n    edi = 0;\n") != std::string::npos,
+              "save recovery LIFO order: both save pops structural");
+
+        std::vector<u8> bad = bytes_of({
+            0x53, 0x57,        // push ebx; push edi
+            0x89, 0xC3,        // mov ebx, eax
+            0x89, 0xCF,        // mov edi, ecx
+            0x5B, 0x5F, 0xC3});  // pop ebx; pop edi; ret (reversed)
+        const EmitResult rb = emit_bytes(bad, frameless, make_abi());
+        require_no_manual(rb, "save recovery reversed LIFO order");
+        check(rb.definition.find("\n    ebx = 0;\n") == std::string::npos &&
+                  rb.definition.find("\n    edi = 0;\n") == std::string::npos,
+              "save recovery reversed LIFO: no structural save pops");
+        check(rb.definition.find("std::uint32_t p0 = ebx;") !=
+                  std::string::npos &&
+                  rb.definition.find("std::uint32_t p1 = edi;") !=
+                      std::string::npos,
+              "save recovery reversed LIFO: ordinary push/pop kept");
+        remember("save recovery LIFO order", rg.definition);
+        remember("save recovery reversed LIFO", rb.definition);
+    }
+}
+
 // 13) Sbb/Setcc/Rol/Mul/Div/Idv lowerings.
 void guard_new_ops() {
     BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
@@ -9017,6 +9600,7 @@ int main() {
     guard_push_ecx_not_dummy();
     guard_prologue_push_ecx_slots();
     guard_save_pairs();
+    guard_save_push_recovery();
     guard_new_ops();
     guard_movsx_class();
     guard_s2a_ops();

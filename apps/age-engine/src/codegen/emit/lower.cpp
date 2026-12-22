@@ -445,6 +445,71 @@ bool is_sub_add_esp_imm(const DecodedInsn& insn) {
            insn.operands[1].kind == OperandKind::Imm;
 }
 
+// F-class save-pair recovery (§3.1): only a plain 32-bit GPR push of a
+// callee-saved register (ebx/esi/edi) can be a save token. EBP is the frame
+// pointer and stays with the existing prologue/epilogue handling.
+bool is_recoverable_save_push(const DecodedInsn& insn, u8* reg_out) {
+    if (insn.op != Op::Push || insn.operand_count != 1) return false;
+    if (insn.lock || insn.rep != 0 ||
+        insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    const Operand& op = insn.operands[0];
+    if (op.kind != OperandKind::Reg || op.reg.cls != RegClass::Gpr32 ||
+        op.width_bits != 32) {
+        return false;
+    }
+    const u8 reg = op.reg.index;
+    if (reg != 3 && reg != 6 && reg != 7) return false;
+    if (reg_out != nullptr) *reg_out = reg;
+    return true;
+}
+
+bool is_recoverable_save_pop(const DecodedInsn& insn, u8* reg_out) {
+    if (insn.op != Op::Pop || insn.operand_count != 1) return false;
+    if (insn.lock || insn.rep != 0 ||
+        insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    const Operand& op = insn.operands[0];
+    if (op.kind != OperandKind::Reg || op.reg.cls != RegClass::Gpr32 ||
+        op.width_bits != 32) {
+        return false;
+    }
+    if (reg_out != nullptr) *reg_out = op.reg.index;
+    return true;
+}
+
+// Stack effects the token model does not represent stay fail-closed.
+bool is_unmodeled_stack_effect(const DecodedInsn& insn) {
+    const std::string& m = insn.mnemonic;
+    return m == "pushad" || m == "pushal" || m == "pusha" ||
+           m == "popad" || m == "popal" || m == "popa" ||
+           m == "pushfd" || m == "pushf" || m == "popfd" || m == "popf" ||
+           m == "enter" || m == "iret" || m == "iretd" || m == "iretq" ||
+           m == "retf" || m == "retfq";
+}
+
+// Bytes added to ESP by a plain add/sub esp, imm32/imm8, as a 4-byte word
+// count (positive means ESP moves up). Returns false for a non-multiple-of-4
+// adjustment or a non-plain form.
+bool esp_adjust_word_delta(const DecodedInsn& insn, std::int64_t* delta) {
+    if (!is_sub_add_esp_imm(insn) || insn.lock || insn.rep != 0 ||
+        insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    const Operand& dst = insn.operands[0];
+    const Operand& imm = insn.operands[1];
+    if (dst.width_bits != 32 || imm.kind != OperandKind::Imm) return false;
+    std::int64_t bytes =
+        static_cast<std::int64_t>(static_cast<std::int32_t>(
+            static_cast<u32>(imm.imm)));
+    if (insn.op == Op::Sub) bytes = -bytes;
+    if (bytes % 4 != 0) return false;
+    *delta = bytes / 4;
+    return true;
+}
+
 bool is_mov_ebp_esp(const DecodedInsn& insn) {
     return insn.op == Op::Mov && insn.operand_count == 2 &&
            insn.operands[0].kind == OperandKind::Reg &&
@@ -1569,6 +1634,14 @@ private:
     void compute_reachability();
     void structural_analysis();
     void mark_save_pairs();
+    void recover_save_pairs_by_token();
+    bool import_contract_stack_effect(const EmitImportContract& contract,
+                                      u32* words) const;
+    bool body_abi_stack_effect(const abi::BodyAbiResolution& abi,
+                               u32* words) const;
+    u32 callee_stack_effect(std::size_t call_index, bool* known) const;
+    u32 callee_declared_stack_slots(std::size_t call_index,
+                                    bool* known) const;
     std::size_t save_search(std::size_t block, std::size_t end_index,
                             long depth, u8 target_reg,
                             std::set<std::pair<std::size_t, long>>* active,
@@ -3368,6 +3441,12 @@ void Lowerer::structural_analysis() {
     // matching, across blocks and calls). Executed after the structural
     // frame handling so prologue/epilogue pushes/pops participate.
     mark_save_pairs();
+    // F-class save-pair recovery: a token-stack proof over the remaining
+    // non-structural callee-saved pushes/pops (delayed saves, branch saves,
+    // frameless saves, caller-cleanup calls, ...). Runs after the existing
+    // prologue/epilogue and mark_save_pairs() passes so it only handles what
+    // those passes left unpaired.
+    recover_save_pairs_by_token();
 
     // F1 (frame_register_read): EhEbp SEH saved-ESP store. Scan every decoded
     // instruction (the full function, including out-of-line chunks) and only
@@ -3590,6 +3669,755 @@ void Lowerer::mark_save_pairs() {
         states_[q].structural = true;
         states_[q].save_pop = true;
         states_[q].save_pop_reg = reg;
+    }
+}
+
+bool Lowerer::import_contract_stack_effect(const EmitImportContract& contract,
+                                           u32* words) const {
+    if (contract.state == ImportContractState::VarArgs) {
+        // Variadic imports (e.g. wsprintfA) are cdecl: the caller cleans.
+        *words = 0;
+        return true;
+    }
+    if (contract.is_cdecl_varargs) return false;
+    if (contract.state != ImportContractState::Usable) return false;
+    if (contract.stack_slots > 16) return false;
+    *words = contract.stack_slots;
+    return true;
+}
+
+bool Lowerer::body_abi_stack_effect(const abi::BodyAbiResolution& abi,
+                                    u32* words) const {
+    if (!abi.generated || abi.width_unconfirmed || abi.type_unconfirmed) {
+        return false;
+    }
+    if (abi.cleanup == abi::CleanupOwner::Unknown) return false;
+    if (abi.cleanup == abi::CleanupOwner::Caller) {
+        *words = 0;
+        return true;
+    }
+    if (abi.cleanup != abi::CleanupOwner::Callee) return false;
+    if (abi.ret_imm_bytes % 4 != 0) return false;
+    *words = static_cast<u32>(abi.ret_imm_bytes / 4);
+    return true;
+}
+
+u32 Lowerer::callee_stack_effect(std::size_t call_index, bool* known) const {
+    *known = false;
+    if (call_index >= insns_.size()) return 0;
+    const DecodedInsn& insn = insns_[call_index];
+    if (insn.op != Op::Call) return 0;
+    u32 words = 0;
+    if (insn.branch == BranchKind::Direct && insn.branch_target) {
+        const TargetInfo target = resolve_target(*insn.branch_target);
+        if (target.kind == TargetKind::Typed && target.abi != nullptr &&
+            body_abi_stack_effect(*target.abi, &words)) {
+            *known = true;
+            return words;
+        }
+        if (target.kind == TargetKind::Import) {
+            const EmitImportContract* contract =
+                find_import_contract(target.slot_ea);
+            if (contract != nullptr &&
+                import_contract_stack_effect(*contract, &words)) {
+                *known = true;
+                return words;
+            }
+        }
+        return 0;
+    }
+    if (call_index >= target_resolutions_.size()) return 0;
+    const TargetResolutionInfo& resolution = target_resolutions_[call_index];
+    if (resolution.resolution == TargetResolution::Import) {
+        const guest_ea slot =
+            resolution.has_slot ? resolution.slot_ea : resolution.resolved_ea;
+        const EmitImportContract* contract = find_import_contract(slot);
+        if (contract != nullptr &&
+            import_contract_stack_effect(*contract, &words)) {
+            *known = true;
+            return words;
+        }
+    } else if (resolution.resolution ==
+               TargetResolution::GroupFunction) {
+        const TargetInfo target = resolve_target(resolution.resolved_ea);
+        if (target.kind == TargetKind::Typed && target.abi != nullptr &&
+            body_abi_stack_effect(*target.abi, &words)) {
+            *known = true;
+            return words;
+        }
+    }
+    return 0;
+}
+
+// Declared stack-argument count of a resolved call target. Used by the token
+// pass to enforce the §3.3 invariant that no call's parameter area reaches
+// into a protected Save token (a dual-use save/argument push fails closed).
+u32 Lowerer::callee_declared_stack_slots(std::size_t call_index,
+                                         bool* known) const {
+    *known = false;
+    if (call_index >= insns_.size()) return 0;
+    const DecodedInsn& insn = insns_[call_index];
+    if (insn.op != Op::Call) return 0;
+    const auto abi_slots = [&](const abi::BodyAbiResolution& abi,
+                               u32* slots) -> bool {
+        u32 unused = 0;
+        if (!body_abi_stack_effect(abi, &unused)) return false;
+        *slots = callee_stack_slots(abi);
+        return true;
+    };
+    const auto contract_slots = [&](const EmitImportContract& contract,
+                                    u32* slots) -> bool {
+        u32 unused = 0;
+        if (!import_contract_stack_effect(contract, &unused)) return false;
+        *slots = contract.stack_slots;
+        return true;
+    };
+    u32 slots = 0;
+    if (insn.branch == BranchKind::Direct && insn.branch_target) {
+        const TargetInfo target = resolve_target(*insn.branch_target);
+        if (target.kind == TargetKind::Typed && target.abi != nullptr &&
+            abi_slots(*target.abi, &slots)) {
+            *known = true;
+            return slots;
+        }
+        if (target.kind == TargetKind::Import) {
+            const EmitImportContract* contract =
+                find_import_contract(target.slot_ea);
+            if (contract != nullptr &&
+                contract_slots(*contract, &slots)) {
+                *known = true;
+                return slots;
+            }
+        }
+        return 0;
+    }
+    if (call_index >= target_resolutions_.size()) return 0;
+    const TargetResolutionInfo& resolution = target_resolutions_[call_index];
+    if (resolution.resolution == TargetResolution::Import) {
+        const guest_ea slot =
+            resolution.has_slot ? resolution.slot_ea : resolution.resolved_ea;
+        const EmitImportContract* contract = find_import_contract(slot);
+        if (contract != nullptr && contract_slots(*contract, &slots)) {
+            *known = true;
+            return slots;
+        }
+    } else if (resolution.resolution ==
+               TargetResolution::GroupFunction) {
+        const TargetInfo target = resolve_target(resolution.resolved_ea);
+        if (target.kind == TargetKind::Typed && target.abi != nullptr &&
+            abi_slots(*target.abi, &slots)) {
+            *known = true;
+            return slots;
+        }
+    }
+    return 0;
+}
+
+// F-class save-pair recovery (§3): a per-candidate forward token-stack proof
+// at the end of structural_analysis(). Existing prologue/epilogue recognition
+// is kept untouched; this pass only marks still-non-structural ebx/esi/edi
+// push/pop pairs that can be proven to protect the function-entry register
+// value across every path to a normal exit.
+void Lowerer::recover_save_pairs_by_token() {
+    if (insns_.empty() || blocks_.empty()) return;
+    const u8 kSaveRegMask = static_cast<u8>((1u << 3) | (1u << 6) | (1u << 7));
+    // Resolve indirect call targets for the stack-effect lookup below. The
+    // normal pipeline call after check_instruction() runs again so existing
+    // target-resolution consumers keep their exact post-check state.
+    analyze_indirect_targets();
+
+    // ---- Entry(r) per instruction: forward may dataflow over blocks. ----
+    std::vector<u8> entry_before(insns_.size(), 0);
+    {
+        const std::size_t nb = blocks_.size();
+        std::vector<u8> block_in(nb, 0);
+        std::vector<u8> block_out(nb, 0);
+        for (std::size_t b = 0; b < nb; ++b) {
+            if (!blocks_[b].reachable) continue;
+            block_in[b] = kSaveRegMask;
+            block_out[b] = kSaveRegMask;
+        }
+        bool changed = true;
+        bool converged = false;
+        const std::size_t limit = nb * 4u + 16u;
+        std::size_t iterations = 0;
+        while (changed && iterations++ < limit) {
+            changed = false;
+            for (std::size_t b = 0; b < nb; ++b) {
+                if (!blocks_[b].reachable) continue;
+                u8 in = 0;
+                if (b == entry_block_) {
+                    in = kSaveRegMask;
+                } else {
+                    bool any = false;
+                    u8 value = kSaveRegMask;
+                    for (const std::size_t pred : block_preds_[b]) {
+                        if (pred >= nb || !blocks_[pred].reachable) continue;
+                        any = true;
+                        value = static_cast<u8>(value & block_out[pred]);
+                    }
+                    in = any ? value : 0;
+                }
+                if (in != block_in[b]) {
+                    block_in[b] = in;
+                    changed = true;
+                }
+                u8 cur = block_in[b];
+                for (std::size_t i = blocks_[b].begin;
+                     i < blocks_[b].end; ++i) {
+                    entry_before[i] = cur;
+                    if (!states_[i].structural_noop) {
+                        cur = static_cast<u8>(
+                            cur & ~insns_[i].gpr_write_mask);
+                    }
+                }
+                cur = static_cast<u8>(cur & kSaveRegMask);
+                if (cur != block_out[b]) {
+                    block_out[b] = cur;
+                    changed = true;
+                }
+            }
+        }
+        if (iterations >= limit && changed) {
+            // Fixed point did not converge: fail closed for the whole pass.
+            return;
+        }
+        converged = !changed;
+        (void)converged;
+    }
+
+    struct Candidate {
+        std::size_t push = kNpos;
+        u8 reg = 0;
+    };
+    std::vector<Candidate> candidates;
+    for (std::size_t p = 0; p < insns_.size(); ++p) {
+        if (states_[p].structural) continue;
+        u8 reg = 0;
+        if (!is_recoverable_save_push(insns_[p], &reg)) continue;
+        if ((entry_before[p] & gpr_bit(reg)) == 0) continue;
+        const std::size_t block = block_of_insn(p);
+        if (block == kNpos || block >= blocks_.size() ||
+            !blocks_[block].reachable) {
+            continue;
+        }
+        candidates.push_back(Candidate{p, reg});
+    }
+    if (candidates.empty()) return;
+
+    std::vector<bool> active(insns_.size(), false);
+    for (const Candidate& candidate : candidates) {
+        active[candidate.push] = true;
+    }
+
+    // ---- ESP relative to EBP at each instruction (framed functions). ----
+    std::vector<char> ebp_esp_known(insns_.size(), 0);
+    std::vector<std::int64_t> ebp_esp_offset(insns_.size(), 0);
+    if (frame_recognized() && in_.facts != nullptr &&
+        (in_.facts->frame == abi::BodyFrameKind::StandardEbp ||
+         in_.facts->frame == abi::BodyFrameKind::EhEbp)) {
+        const std::size_t nb = blocks_.size();
+        std::vector<char> in_seen(nb, 0);
+        std::vector<char> in_known(nb, 0);
+        std::vector<std::int64_t> in_value(nb, 0);
+        std::vector<char> queued(nb, 0);
+        std::vector<std::size_t> work;
+        if (entry_block_ != kNpos && entry_block_ < nb) {
+            in_seen[entry_block_] = 1;
+            in_known[entry_block_] = 0;
+            queued[entry_block_] = 1;
+            work.push_back(entry_block_);
+        }
+        const auto step_delta = [&](std::size_t i, bool& known,
+                                    std::int64_t& value) {
+            const DecodedInsn& insn = insns_[i];
+            if (is_unmodeled_stack_effect(insn)) {
+                known = false;
+                return;
+            }
+            if (is_mov_ebp_esp(insn) || is_mov_esp_ebp(insn)) {
+                known = true;
+                value = 0;
+                return;
+            }
+            if (insn.op == Op::Leave) {
+                known = false;
+                return;
+            }
+            if (insn.op == Op::Push) {
+                if (known) {
+                    if (insn.operand_count == 1 &&
+                        insn.operands[0].width_bits == 32) {
+                        value -= 4;
+                    } else {
+                        known = false;
+                    }
+                }
+                return;
+            }
+            if (insn.op == Op::Pop) {
+                if (known) {
+                    if (insn.operand_count == 1 &&
+                        insn.operands[0].width_bits == 32) {
+                        value += 4;
+                    } else {
+                        known = false;
+                    }
+                }
+                if (insn.operand_count == 1 &&
+                    insn.operands[0].kind == OperandKind::Reg &&
+                    insn.operands[0].reg.cls == RegClass::Gpr32 &&
+                    (insn.operands[0].reg.index == 4 ||
+                     insn.operands[0].reg.index == 5)) {
+                    known = false;
+                }
+                return;
+            }
+            if (insn.op == Op::Call) {
+                bool call_known = false;
+                const u32 call_words =
+                    callee_stack_effect(i, &call_known);
+                if (known && call_known) {
+                    value += 4 * static_cast<std::int64_t>(call_words);
+                } else {
+                    known = false;
+                }
+                return;
+            }
+            if (is_sub_add_esp_imm(insn)) {
+                std::int64_t delta = 0;
+                if (known && esp_adjust_word_delta(insn, &delta)) {
+                    value += 4 * delta;
+                } else {
+                    known = false;
+                }
+                return;
+            }
+            if (insn.op == Op::Ret || insn.op == Op::Jmp ||
+                insn.op == Op::Jcc) {
+                return;
+            }
+            if ((insn.gpr_write_mask &
+                 (gpr_bit(4) | gpr_bit(5))) != 0) {
+                known = false;
+            }
+        };
+        while (!work.empty()) {
+            const std::size_t b = work.back();
+            work.pop_back();
+            queued[b] = 0;
+            bool known = in_known[b] != 0;
+            std::int64_t value = in_value[b];
+            for (std::size_t i = blocks_[b].begin; i < blocks_[b].end;
+                 ++i) {
+                step_delta(i, known, value);
+            }
+            for (const std::size_t succ : blocks_[b].succ) {
+                if (succ >= nb || !blocks_[succ].reachable) continue;
+                bool changed_in = false;
+                if (!in_seen[succ]) {
+                    in_seen[succ] = 1;
+                    in_known[succ] = known ? 1 : 0;
+                    in_value[succ] = value;
+                    changed_in = true;
+                } else if (in_known[succ] != 0) {
+                    if (!known || in_value[succ] != value) {
+                        in_known[succ] = 0;
+                        changed_in = true;
+                    }
+                }
+                if (changed_in && !queued[succ]) {
+                    queued[succ] = 1;
+                    work.push_back(succ);
+                }
+            }
+        }
+        for (std::size_t b = 0; b < nb; ++b) {
+            if (!blocks_[b].reachable || !in_seen[b]) continue;
+            bool known = in_known[b] != 0;
+            std::int64_t value = in_value[b];
+            for (std::size_t i = blocks_[b].begin; i < blocks_[b].end;
+                 ++i) {
+                ebp_esp_known[i] = known ? 1 : 0;
+                ebp_esp_offset[i] = value;
+                step_delta(i, known, value);
+            }
+        }
+    }
+
+    struct SimState {
+        bool restored = false;
+        std::int64_t d = 0;
+        // {register, was a non-structural candidate before this pass}
+        std::vector<std::pair<u8, bool>> toks;
+        bool clobbered = false;
+        bool post_restore_written = false;
+    };
+    const auto state_eq = [](const SimState& a, const SimState& b) {
+        return a.restored == b.restored && a.d == b.d &&
+               a.toks == b.toks && a.clobbered == b.clobbered &&
+               a.post_restore_written == b.post_restore_written;
+    };
+
+    const std::size_t max_stack_words = 100000;
+    const std::size_t budget_limit =
+        64u * blocks_.size() + 4096u;
+
+    // Validate one active candidate; returns true and fills q_out when every
+    // reachable path restores r at a matching pop and reaches a normal exit.
+    const auto validate = [&](const Candidate& candidate,
+                              std::set<std::size_t>* q_out) -> bool {
+        const std::size_t p = candidate.push;
+        const u8 reg = candidate.reg;
+        const u8 reg_bit = gpr_bit(reg);
+        const bool cand_ebp_known =
+            frame_recognized() && ebp_esp_known[p] != 0;
+        const std::int64_t cand_ebp_off =
+            cand_ebp_known ? ebp_esp_offset[p] - 4 : 0;
+
+        const auto push_is_token =
+            [&](std::size_t idx, u8* out_reg) -> bool {
+            u8 preg = 0;
+            if (!is_recoverable_save_push(insns_[idx], &preg)) return false;
+            if ((entry_before[idx] & gpr_bit(preg)) == 0) return false;
+            if (states_[idx].structural || active[idx]) {
+                if (out_reg != nullptr) *out_reg = preg;
+                return true;
+            }
+            return false;
+        };
+
+        const auto memory_write_clobbers =
+            [&](const DecodedInsn& insn, const SimState& st) -> bool {
+            for (u8 oi = 0; oi < insn.operand_count; ++oi) {
+                const Operand& operand = insn.operands[oi];
+                if (operand.kind != OperandKind::Mem || !operand.write) {
+                    continue;
+                }
+                const MemOperand& mem = operand.mem;
+                const bool base_esp =
+                    mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+                    mem.base.index == 4;
+                const bool base_ebp =
+                    mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+                    mem.base.index == 5;
+                const bool index_esp =
+                    mem.has_index && mem.index.cls == RegClass::Gpr32 &&
+                    mem.index.index == 4;
+                const bool index_ebp =
+                    mem.has_index && mem.index.cls == RegClass::Gpr32 &&
+                    mem.index.index == 5;
+                if (!base_esp && !base_ebp && !index_esp && !index_ebp) {
+                    // Absolute / non-stack-base memory cannot be tied to the
+                    // candidate slot; stay conservative on stack-relative
+                    // operands only (the existing ESP-relative lowering is
+                    // already manual-independent of this pass).
+                    continue;
+                }
+                if (is_fsgs_segment(mem.segment) ||
+                    is_fsgs_segment(insn.seg_override)) {
+                    return true;
+                }
+                if (mem.address_width_bits != 32 || mem.has_index) {
+                    return true;
+                }
+                const std::int64_t width_bits =
+                    operand.width_bits == 0
+                        ? 32
+                        : static_cast<std::int64_t>(operand.width_bits);
+                const std::int64_t width_bytes = (width_bits + 7) / 8;
+                if (width_bytes <= 0) return true;
+                const std::int64_t low =
+                    mem.has_disp ? mem.disp : 0;
+                const std::int64_t high = low + width_bytes;
+                if (base_esp) {
+                    const std::int64_t protected_low =
+                        4 * st.d;
+                    const std::int64_t protected_high =
+                        4 * (st.d +
+                             static_cast<std::int64_t>(st.toks.size()) +
+                             1);
+                    if (low < protected_high && high > protected_low) {
+                        return true;
+                    }
+                } else if (base_ebp) {
+                    if (!cand_ebp_known) return true;
+                    const std::int64_t protected_low =
+                        cand_ebp_off -
+                        4 * static_cast<std::int64_t>(st.toks.size());
+                    const std::int64_t protected_high =
+                        cand_ebp_off + 4;
+                    if (low < protected_high && high > protected_low) {
+                        return true;
+                    }
+                } else {
+                    return true;
+                }
+            }
+            return false;
+        };
+
+        const auto transfer = [&](std::size_t idx, SimState& st) -> bool {
+            const DecodedInsn& insn = insns_[idx];
+            if (is_unmodeled_stack_effect(insn)) return false;
+            if (st.restored) {
+                if ((insn.gpr_read_mask & reg_bit) != 0 &&
+                    !st.post_restore_written) {
+                    return false;
+                }
+                if ((insn.gpr_write_mask & reg_bit) != 0) {
+                    st.post_restore_written = true;
+                }
+                return true;
+            }
+            if (memory_write_clobbers(insn, st)) return false;
+            if (insn.op == Op::Push) {
+                u8 preg = 0;
+                if (push_is_token(idx, &preg)) {
+                    st.toks.push_back(
+                        {preg, active[idx] && !states_[idx].structural});
+                } else {
+                    if (insn.operand_count != 1 ||
+                        insn.operands[0].width_bits != 32) {
+                        return false;
+                    }
+                    st.d += 1;
+                    if (st.d > static_cast<std::int64_t>(max_stack_words)) {
+                        return false;
+                    }
+                }
+            } else if (insn.op == Op::Pop) {
+                u8 preg = 0;
+                if (!is_recoverable_save_pop(insn, &preg)) return false;
+                if (st.d > 0) {
+                    st.d -= 1;
+                    if (preg == reg) st.clobbered = true;
+                } else if (!st.toks.empty()) {
+                    if (st.toks.back().first != preg) return false;
+                    st.toks.pop_back();
+                    if (preg == reg) st.clobbered = true;
+                } else {
+                    if (preg != reg) return false;
+                    if (!st.clobbered) return false;
+                    st.restored = true;
+                    st.d = 0;
+                    st.toks.clear();
+                    st.clobbered = true;
+                    st.post_restore_written = false;
+                    if (q_out != nullptr) q_out->insert(idx);
+                    return true;
+                }
+            } else if (insn.op == Op::Call) {
+                bool known = false;
+                const u32 words = callee_stack_effect(idx, &known);
+                bool slots_known = false;
+                const u32 declared_slots =
+                    callee_declared_stack_slots(idx, &slots_known);
+                if (slots_known &&
+                    static_cast<std::int64_t>(declared_slots) > st.d) {
+                    // Do not turn a call that the old pending model could
+                    // satisfy into a newly missing-argument call by dropping
+                    // save pushes from its pending stack (a dual-use slot).
+                    std::int64_t old_extra = 1;
+                    for (const auto& token : st.toks) {
+                        if (token.second) ++old_extra;
+                    }
+                    if (static_cast<std::int64_t>(declared_slots) ==
+                        st.d + old_extra) {
+                        return false;
+                    }
+                }
+                if (known) {
+                    if (static_cast<std::int64_t>(words) > st.d) {
+                        return false;
+                    }
+                    st.d -= words;
+                } else {
+                    // Unknown cleanup (§3.5): only when the candidate is not
+                    // on top and r has already been rewritten as scratch.
+                    if (st.d == 0) return false;
+                    if (!st.clobbered) return false;
+                    st.d = 0;
+                }
+                if (!states_[idx].structural_noop &&
+                    (insn.gpr_write_mask & reg_bit) != 0) {
+                    st.clobbered = true;
+                }
+                return true;
+            } else if (insn.op == Op::Leave ||
+                       is_mov_esp_ebp(insn) || is_mov_ebp_esp(insn) ||
+                       insn.op == Op::Ret) {
+                return false;
+            } else if (is_sub_add_esp_imm(insn)) {
+                std::int64_t delta = 0;
+                if (!esp_adjust_word_delta(insn, &delta)) return false;
+                st.d -= delta;
+                if (st.d < 0 ||
+                    st.d > static_cast<std::int64_t>(max_stack_words)) {
+                    return false;
+                }
+            } else {
+                if ((insn.gpr_write_mask & gpr_bit(4)) != 0) {
+                    return false;
+                }
+                if ((insn.gpr_write_mask & gpr_bit(5)) != 0) {
+                    return false;
+                }
+            }
+            if (!states_[idx].structural_noop &&
+                (insn.gpr_write_mask & reg_bit) != 0) {
+                st.clobbered = true;
+            }
+            return true;
+        };
+
+        struct WorkItem {
+            std::size_t index = kNpos;
+            SimState state;
+        };
+        std::vector<WorkItem> work;
+        std::size_t budget = budget_limit;
+        const auto push_work = [&](std::size_t idx,
+                                   const SimState& st) -> bool {
+            if (idx >= insns_.size() || budget == 0) return false;
+            work.push_back(WorkItem{idx, st});
+            return true;
+        };
+        const auto route = [&](std::size_t idx,
+                               const SimState& st) -> bool {
+            const std::size_t b = block_of_insn(idx);
+            if (b == kNpos || b >= blocks_.size()) return false;
+            const Block& block = blocks_[b];
+            if (idx + 1 < block.end) {
+                return push_work(idx + 1, st);
+            }
+            if (idx + 1 != block.end) return false;
+            const DecodedInsn& insn = insns_[idx];
+            switch (insn.flow) {
+                case FlowClass::Return:
+                    return st.restored;
+                case FlowClass::Jump: {
+                    if (insn.branch == BranchKind::Direct &&
+                        insn.branch_target) {
+                        const std::size_t tb =
+                            block_for_start(*insn.branch_target);
+                        if (tb != kNpos) {
+                            return push_work(blocks_[tb].begin, st);
+                        }
+                    }
+                    return st.restored;
+                }
+                case FlowClass::Conditional: {
+                    if (insn.branch == BranchKind::Direct &&
+                        insn.branch_target) {
+                        const std::size_t tb =
+                            block_for_start(*insn.branch_target);
+                        if (tb != kNpos) {
+                            if (!push_work(blocks_[tb].begin, st)) {
+                                return false;
+                            }
+                        } else if (!st.restored) {
+                            return false;
+                        }
+                    } else if (!st.restored) {
+                        return false;
+                    }
+                    if (block.end < insns_.size() &&
+                        insn.ea + insn.length == insns_[block.end].ea) {
+                        const std::size_t fb = block_of_insn(block.end);
+                        if (fb == kNpos) return false;
+                        if (!push_work(blocks_[fb].begin, st)) return false;
+                    } else if (!st.restored) {
+                        return false;
+                    }
+                    return true;
+                }
+                case FlowClass::None:
+                case FlowClass::Call: {
+                    if (block.end < insns_.size() &&
+                        insn.ea + insn.length == insns_[block.end].ea) {
+                        const std::size_t fb = block_of_insn(block.end);
+                        if (fb == kNpos) return false;
+                        return push_work(blocks_[fb].begin, st);
+                    }
+                    // No successor: never silently succeed while Live.
+                    return st.restored;
+                }
+                case FlowClass::Unsupported:
+                    return st.restored;
+            }
+            return false;
+        };
+
+        std::vector<char> seen(insns_.size(), 0);
+        std::vector<SimState> in_state(insns_.size());
+        SimState initial;
+        if (!route(p, initial)) return false;
+        while (!work.empty()) {
+            if (budget == 0) return false;
+            --budget;
+            WorkItem item = std::move(work.back());
+            work.pop_back();
+            const std::size_t idx = item.index;
+            if (seen[idx]) {
+                if (!state_eq(in_state[idx], item.state)) return false;
+                continue;
+            }
+            seen[idx] = 1;
+            in_state[idx] = item.state;
+            SimState out = std::move(item.state);
+            if (!transfer(idx, out)) return false;
+            if (!route(idx, out)) return false;
+        }
+        return q_out != nullptr && !q_out->empty();
+    };
+
+    // Fixed point: any candidate that fails the token proof is withdrawn; the
+    // remaining candidates treat each other as protected Save tokens.
+    std::vector<std::set<std::size_t>> candidate_qs(candidates.size());
+    std::vector<char> active_slot(candidates.size(), 1);
+    while (true) {
+        bool changed = false;
+        for (std::size_t ci = 0; ci < candidates.size(); ++ci) {
+            if (!active_slot[ci]) continue;
+            std::set<std::size_t> qs;
+            const bool ok = validate(candidates[ci], &qs);
+            bool conflict = false;
+            if (ok) {
+                for (const std::size_t q : qs) {
+                    if (q >= states_.size()) {
+                        conflict = true;
+                        break;
+                    }
+                    if (states_[q].structural &&
+                        !(states_[q].save_pop &&
+                          states_[q].save_pop_reg == candidates[ci].reg)) {
+                        conflict = true;
+                        break;
+                    }
+                }
+            }
+            if (!ok || conflict) {
+                active[candidates[ci].push] = false;
+                active_slot[ci] = 0;
+                candidate_qs[ci].clear();
+                changed = true;
+            } else {
+                candidate_qs[ci] = std::move(qs);
+            }
+        }
+        if (!changed) break;
+    }
+    for (std::size_t ci = 0; ci < candidates.size(); ++ci) {
+        if (!active_slot[ci]) continue;
+        const Candidate& candidate = candidates[ci];
+        states_[candidate.push].structural = true;
+        states_[candidate.push].save_push = true;
+        for (const std::size_t q : candidate_qs[ci]) {
+            states_[q].structural = true;
+            states_[q].save_pop = true;
+            states_[q].save_pop_reg = candidate.reg;
+        }
     }
 }
 
