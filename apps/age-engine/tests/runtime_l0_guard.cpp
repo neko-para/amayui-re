@@ -2,16 +2,21 @@
 // generated partitions through the real age::runtime state (no mocks), plus
 // direct FrameScope nesting/readback/restore and udiv32/sdiv32 boundary checks.
 
+#include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <string>
 #include <vector>
 
 #include "functions.hpp"
+#include "runtime/address_layout.h"
 #include "runtime/age_engine_generated_runtime.hpp"
 #include "runtime/arena_stack.h"
+#include "runtime/boot_loader.h"
 #include "runtime/frame_scope.h"
 #include "runtime/memory_arena.h"
 #include "runtime/os_state.h"
+#include "win32_shims.hpp"
 
 namespace {
 
@@ -545,12 +550,13 @@ void guard_arena_stack() {
     auto thread = process.create_thread();
 
     auto stack = age::runtime::HostStack::create(
-        process.memory(), 0x70000000u,
+        process.memory(), age::runtime::layout::kHostStackHint,
         age::runtime::kDefaultHostStackUsableBytes);
     check(stack.has_value(), "arena stack: create succeeds");
     if (!stack.has_value()) return;
     const age::runtime::HostStackSpec spec = stack->spec();
-    check(spec.guard_ea == 0x70000000u, "arena stack: guard at the hint");
+    check(spec.guard_ea == age::runtime::layout::kHostStackHint,
+          "arena stack: guard at the hint");
     check(spec.guard_bytes >= 4096u, "arena stack: at least one guard page");
     check(spec.lo_ea == spec.guard_ea + spec.guard_bytes,
           "arena stack: usable starts after the guard");
@@ -592,6 +598,231 @@ void guard_arena_stack() {
           "arena stack: unrelated guest page survives stack release");
 }
 
+void guard_boot_layout() {
+    using namespace age::runtime;
+    namespace layout = age::runtime::layout;
+    using age::engine::boot::GuestTebInit;
+    using age::engine::boot::MappedPeImage;
+
+    ProcessState process(layout::kGuestHeapBase, layout::kGuestHeapSize);
+    check_arena_base(process);
+
+    const std::uint32_t heap = process.memory().virtual_alloc(
+        layout::kGuestHeapBase, layout::kGuestHeapSize,
+        MemoryArena::AllocMode::Reserve, MemoryProtection::ReadWrite);
+    check(heap == layout::kGuestHeapBase,
+          "layout: guest heap reserved at kGuestHeapBase");
+
+    auto stack = HostStack::create(process.memory(), layout::kHostStackHint,
+                                   layout::kHostStackUsableBytes);
+    check(stack.has_value(), "layout: main host stack created at kHostStackHint");
+    if (!stack.has_value()) return;
+    const HostStackSpec spec = stack->spec();
+    check(spec.guard_ea == layout::kHostStackHint,
+          "layout: stack guard at kHostStackHint");
+    check(spec.hi_ea <= layout::kHostStackRegionEnd,
+          "layout: stack fits its high-user region");
+    check(!layout::ranges_overlap(spec.guard_ea, spec.hi_ea,
+                                  layout::kDynamicBase, layout::kDynamicEnd),
+          "layout: stack does not overlap the dynamic window");
+    check(!layout::ranges_overlap(spec.guard_ea, spec.hi_ea,
+                                  layout::kSystemRegionBase,
+                                  layout::kSystemRegionEnd),
+          "layout: stack does not overlap system pages");
+
+    auto thread = process.create_thread();
+    thread->ensure_frame_stack();
+    check(thread->frame_stack_base >= layout::kDynamicBase &&
+              thread->frame_stack_base + thread->frame_stack_size <=
+                  layout::kDynamicEnd,
+          "layout: automatic frame stack lands in the dynamic window");
+    check(!layout::ranges_overlap(thread->frame_stack_base,
+                                  thread->frame_stack_base +
+                                      thread->frame_stack_size,
+                                  spec.guard_ea, spec.hi_ea),
+          "layout: automatic frame stack does not overlap the main stack");
+
+    MappedPeImage mapped;
+    mapped.image_base = layout::kImageBase;
+    GuestTebInit teb;
+    std::string error;
+    check(age::engine::boot::initialize_guest_teb(
+              process.memory(), mapped, spec.hi_ea, spec.lo_ea,
+              spec.guard_ea, *thread, &teb, &error),
+          "layout: initialize_guest_teb succeeds");
+    check(teb.teb_ea == layout::kTebEa && teb.peb_ea == layout::kPebEa &&
+              teb.tls_array_ea == layout::kTlsArrayEa &&
+              teb.gs_ea == layout::kGsEa,
+          "layout: TEB/PEB/TLS/GS use the shared constants");
+    check(thread->fs_base == layout::kTebEa,
+          "layout: fs_base is the guest TEB");
+    check(thread->gs_base == layout::kGsEa,
+          "layout: gs_base is the guest GS page");
+    check(read32_is(process, thread->fs_base + 0x00u, 0xFFFFFFFFu),
+          "layout: fs:[0] is the SEH chain end");
+    check(read32_is(process, thread->fs_base + 0x18u, layout::kTebEa),
+          "layout: fs:[0x18] is the TEB self pointer");
+    check(read32_is(process, thread->fs_base + 0x30u, layout::kPebEa),
+          "layout: fs:[0x30] is the PEB pointer");
+    check(read32_is(process, layout::kPebEa + 0x08u, layout::kImageBase),
+          "layout: PEB ImageBaseAddress");
+
+    // Automatic allocations must stay inside the dynamic window and away from
+    // the stack and the TEB/PEB system pages.
+    for (int index = 0; index < 32; ++index) {
+        const std::uint32_t page = process.memory().virtual_alloc(
+            0u, 4096u, MemoryArena::AllocMode::ReserveCommit,
+            MemoryProtection::ReadWrite);
+        check(page != MemoryArena::kNoAddress,
+              "layout: automatic allocation succeeds");
+        if (page == MemoryArena::kNoAddress) break;
+        check(page >= layout::kDynamicBase &&
+                  page + 4096u <= layout::kDynamicEnd,
+              "layout: automatic allocation stays in the dynamic window");
+        check(!layout::ranges_overlap(page, page + 4096u, spec.guard_ea,
+                                      spec.hi_ea),
+              "layout: automatic allocation avoids the main stack");
+        check(!layout::ranges_overlap(page, page + 4096u,
+                                      layout::kSystemRegionBase,
+                                      layout::kSystemRegionEnd),
+              "layout: automatic allocation avoids TEB/PEB system pages");
+    }
+
+    stack->release(process.memory());
+}
+
+void guard_advapi32_registry() {
+    using namespace age::runtime;
+
+    ProcessState process;
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+    check_arena_base(process);
+
+    const std::uint32_t scratch = process.memory().virtual_alloc(
+        0u, 4096u, MemoryArena::AllocMode::ReserveCommit,
+        MemoryProtection::ReadWrite);
+    check(scratch != 0, "advapi32: map scratch page");
+    if (scratch == 0) return;
+
+    // NULL output pointer -> 87 (ERROR_INVALID_PARAMETER), no writes.
+    thread->last_error = 0;
+    check(age::runtime::win32::advapi32::RegOpenKeyExA(
+              *thread, 0x80000001u, 0u, 0u, 0u, 0u) == 87u,
+          "advapi32: RegOpenKeyExA NULL phkResult -> 87");
+    check(thread->last_error == 87u,
+          "advapi32: RegOpenKeyExA NULL sets last_error=87");
+
+    // Valid open -> ERROR_SUCCESS + fake non-null handle.
+    check(age::runtime::win32::advapi32::RegOpenKeyExA(
+              *thread, 0x80000001u, 0u, 0u, 0u, scratch) == 0u,
+          "advapi32: RegOpenKeyExA valid -> 0");
+    check(read32_is(process, scratch, 0x00020001u),
+          "advapi32: RegOpenKeyExA writes the fake handle");
+
+    // RegQueryValueExA rejects lpData != NULL with lpcbData == NULL.
+    thread->last_error = 0;
+    check(age::runtime::win32::advapi32::RegQueryValueExA(
+              *thread, 0x80000001u, 0u, 0u, 0u, scratch, 0u) == 87u,
+          "advapi32: RegQueryValueExA lpData!=0 lpcbData==NULL -> 87");
+    check(thread->last_error == 87u,
+          "advapi32: RegQueryValueExA invalid sets last_error=87");
+
+    // Normal query -> ERROR_FILE_NOT_FOUND(2), type/size zeroed.
+    const std::uint32_t type_slot = scratch + 0x10u;
+    const std::uint32_t size_slot = scratch + 0x14u;
+    put32(process, type_slot, 0xDEADBEEFu);
+    put32(process, size_slot, 0x12345678u);
+    check(age::runtime::win32::advapi32::RegQueryValueExA(
+              *thread, 0x80000001u, 0u, 0u, type_slot, scratch + 0x20u,
+              size_slot) == 2u,
+          "advapi32: RegQueryValueExA normal query -> 2");
+    check(read32_is(process, type_slot, 0u) &&
+              read32_is(process, size_slot, 0u),
+          "advapi32: RegQueryValueExA clears type and size");
+    check(age::runtime::win32::advapi32::RegQueryValueExA(
+              *thread, 0x80000001u, 0u, 0u, 0u, 0u, 0u) == 2u,
+          "advapi32: RegQueryValueExA NULL lpData/lpcbData -> 2");
+
+    // RegEnumValueA: valid call -> ERROR_NO_MORE_ITEMS(259); NULL -> 87.
+    check(age::runtime::win32::advapi32::RegEnumValueA(
+              *thread, 0x80000001u, 0u, scratch + 0x40u, scratch + 0x50u,
+              0u, 0u, 0u, 0u) == 259u,
+          "advapi32: RegEnumValueA empty enumeration -> 259");
+    check(age::runtime::win32::advapi32::RegEnumValueA(
+              *thread, 0x80000001u, 0u, 0u, scratch + 0x50u, 0u, 0u, 0u,
+              0u) == 87u,
+          "advapi32: RegEnumValueA NULL name -> 87");
+
+    // RegSetValueExA accepts without persisting; RegCreateKeyExA -> fake handle.
+    check(age::runtime::win32::advapi32::RegSetValueExA(
+              *thread, 0x80000001u, 0u, 0u, 0u, 0u, 0u) == 0u,
+          "advapi32: RegSetValueExA no-op -> 0");
+    thread->last_error = 0;
+    check(age::runtime::win32::advapi32::RegCreateKeyExA(
+              *thread, 0x80000001u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u) == 87u,
+          "advapi32: RegCreateKeyExA NULL phkResult -> 87");
+    check(thread->last_error == 87u,
+          "advapi32: RegCreateKeyExA NULL sets last_error=87");
+    put32(process, scratch + 0x60u, 0xFFFFFFFFu);
+    check(age::runtime::win32::advapi32::RegCreateKeyExA(
+              *thread, 0x80000001u, 0u, 0u, 0u, 0u, 0u, 0u, scratch + 0x70u,
+              scratch + 0x60u) == 0u,
+          "advapi32: RegCreateKeyExA valid -> 0");
+    check(read32_is(process, scratch + 0x70u, 0x00020001u) &&
+              read32_is(process, scratch + 0x60u, 1u),
+          "advapi32: RegCreateKeyExA writes handle and disposition");
+}
+
+void guard_get_system_time_as_filetime() {
+    using namespace age::runtime;
+
+    ProcessState process;
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+    check_arena_base(process);
+
+    const std::uint32_t page = process.memory().virtual_alloc(
+        0u, 4096u, MemoryArena::AllocMode::ReserveCommit,
+        MemoryProtection::ReadWrite);
+    check(page != 0, "filetime: map scratch page");
+    if (page == 0) return;
+
+    check(age::runtime::win32::kernel32::GetSystemTimeAsFileTime(
+              *thread, 0u) == 0u,
+          "filetime: NULL pointer is a safe no-op");
+
+    check(age::generated::rt::shim_GetSystemTimeAsFileTime(page) == 0u,
+          "filetime: machine wrapper returns 0");
+    const auto lo = process.memory().rd32(page);
+    const auto hi = process.memory().rd32(page + 4u);
+    check(lo.has_value() && hi.has_value(),
+          "filetime: both FILETIME dwords are readable");
+    if (!lo.has_value() || !hi.has_value()) return;
+    const std::uint64_t filetime =
+        (static_cast<std::uint64_t>(*hi) << 32) | *lo;
+    check(filetime != 0, "filetime: 64-bit FILETIME is non-zero");
+
+    // FILETIME is 100 ns units since 1601-01-01.  A plausible current value is
+    // above the 1601->1970 delta and close to the host UTC wall clock.
+    constexpr std::uint64_t kEpochDelta = 116444736000000000ull;
+    check(filetime > kEpochDelta, "filetime: value is after 1970-01-01");
+    if (filetime <= kEpochDelta) return;
+    const std::uint64_t unix_100ns = filetime - kEpochDelta;
+    const auto now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::system_clock::now()
+                                .time_since_epoch())
+                            .count();
+    if (now_ns > 0) {
+        const std::uint64_t now_100ns =
+            static_cast<std::uint64_t>(now_ns) / 100u;
+        const std::uint64_t tolerance = 60ull * 10000000ull;  // 60 seconds
+        check(unix_100ns + tolerance >= now_100ns &&
+                  now_100ns + tolerance >= unix_100ns,
+              "filetime: value is close to the current UTC time");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -603,6 +834,9 @@ int main() {
     guard_div32();
     guard_atomic_helpers();
     guard_arena_stack();
+    guard_boot_layout();
+    guard_advapi32_registry();
+    guard_get_system_time_as_filetime();
     if (g_failures != 0) {
         std::printf("%d guard check(s) failed\n", g_failures);
         return 1;

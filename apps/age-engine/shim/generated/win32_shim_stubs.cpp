@@ -2,8 +2,10 @@
 // DO NOT EDIT. Re-run the generator; --check verifies byte identity.
 //
 // Loud-trap definitions for every semantic-layer declaration in
-// win32_shims.hpp.  The WinAPI semantic layer is not implemented yet:
-// reaching any of these functions prints a diagnostic and aborts.
+// win32_shims.hpp that is not listed in shim/contracts/implemented.tsv.
+// Slots with a real implementation are skipped here so the semantic
+// definitions live only in age_engine_win32_shims.  Reaching any
+// remaining stub prints a diagnostic and aborts.
 #include "win32_shims.hpp"
 
 #include <cstdio>
@@ -25,74 +27,6 @@ namespace detail {
 
 }  // namespace detail
 }  // namespace age::generated::rt
-
-namespace age::runtime::win32::advapi32 {
-
-// slot=0x0051D000 import=RegQueryValueExA
-std::uint32_t RegQueryValueExA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    (void)arg4;
-    (void)arg5;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D000u, "ADVAPI32.dll", "RegQueryValueExA", "RegQueryValueExA");
-}
-
-// slot=0x0051D004 import=RegOpenKeyExA
-std::uint32_t RegOpenKeyExA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    (void)arg4;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D004u, "ADVAPI32.dll", "RegOpenKeyExA", "RegOpenKeyExA");
-}
-
-// slot=0x0051D008 import=RegEnumValueA
-std::uint32_t RegEnumValueA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    (void)arg4;
-    (void)arg5;
-    (void)arg6;
-    (void)arg7;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D008u, "ADVAPI32.dll", "RegEnumValueA", "RegEnumValueA");
-}
-
-// slot=0x0051D00C import=RegSetValueExA
-std::uint32_t RegSetValueExA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    (void)arg4;
-    (void)arg5;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D00Cu, "ADVAPI32.dll", "RegSetValueExA", "RegSetValueExA");
-}
-
-// slot=0x0051D010 import=RegCreateKeyExA
-std::uint32_t RegCreateKeyExA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7, std::uint32_t arg8) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    (void)arg4;
-    (void)arg5;
-    (void)arg6;
-    (void)arg7;
-    (void)arg8;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D010u, "ADVAPI32.dll", "RegCreateKeyExA", "RegCreateKeyExA");
-}
-
-}  // namespace age::runtime::win32::advapi32
 
 namespace age::runtime::win32::d3d9 {
 
@@ -1440,13 +1374,6 @@ std::uint32_t GetModuleHandleW(ThreadCtx& thread, std::uint32_t arg0) {
     (void)thread;
     (void)arg0;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D228u, "KERNEL32.dll", "GetModuleHandleW", "GetModuleHandleW");
-}
-
-// slot=0x0051D22C import=GetSystemTimeAsFileTime
-std::uint32_t GetSystemTimeAsFileTime(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D22Cu, "KERNEL32.dll", "GetSystemTimeAsFileTime", "GetSystemTimeAsFileTime");
 }
 
 // slot=0x0051D230 import=GetStartupInfoW

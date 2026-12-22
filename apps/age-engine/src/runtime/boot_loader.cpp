@@ -69,6 +69,15 @@ bool map_pe_image(const loader::PeImage& image, runtime::MemoryArena& memory,
     if (image_end > (std::uint64_t{1} << 32)) {
         return fail(error, "map_pe_image: image range exceeds the 32-bit guest space");
     }
+    if (image.image_base < runtime::layout::kImageBase ||
+        image_end > runtime::layout::kDynamicBase) {
+        return fail(error, "map_pe_image: image range [" +
+                               hex32(image.image_base) + ", " +
+                               hex32(static_cast<std::uint32_t>(image_end)) +
+                               ") is outside the PE image region [" +
+                               hex32(runtime::layout::kImageBase) + ", " +
+                               hex32(runtime::layout::kDynamicBase) + ")");
+    }
     if (image.entry_rva >= image.size_of_image) {
         return fail(error, "map_pe_image: entry RVA " + hex32(image.entry_rva) +
                                " is outside SizeOfImage");
@@ -179,6 +188,17 @@ bool initialize_guest_teb(runtime::MemoryArena& memory,
     }
     if (out == nullptr) {
         return fail(error, "initialize_guest_teb: null output pointer");
+    }
+    if (stack_base_ea <= stack_limit_ea || stack_limit_ea < stack_guard_ea ||
+        runtime::layout::ranges_overlap(stack_guard_ea, stack_base_ea,
+                                        runtime::layout::kDynamicBase,
+                                        runtime::layout::kDynamicEnd) ||
+        runtime::layout::ranges_overlap(stack_guard_ea, stack_base_ea,
+                                        runtime::layout::kSystemRegionBase,
+                                        runtime::layout::kSystemRegionEnd)) {
+        return fail(error,
+                    "initialize_guest_teb: invalid stack range or overlap with "
+                    "the fixed layout");
     }
 
     const std::uint32_t pages[] = {kGuestTebEa, kGuestPebEa, kGuestTlsArrayEa,

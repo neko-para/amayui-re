@@ -1,0 +1,68 @@
+#pragma once
+
+// Single source of truth for the 32-bit guest address layout shared by the
+// boot loader, the arena host stack, and MemoryArena's automatic allocator.
+//
+//   0x00400000 .. 0x10000000   PE image (fixed ImageBase 0x00400000)
+//   0x10000000 .. 0x70000000   dynamic window: GuestHeap + virtual_alloc(0)
+//   0x7E000000 .. 0x7E800000   main-thread arena host stack (guard + usable)
+//   0x7FFDC000 .. 0x7FFE0000   TEB / PEB / TLS array / GS pages
+//
+// Only the dynamic window is used for hint == 0 automatic placement.  The
+// stack and system pages are allocated with explicit hints at fixed addresses
+// outside it.  Ranges must never overlap.
+
+#include <cstdint>
+
+namespace age::runtime::layout {
+
+inline constexpr std::uint32_t kPageSize = 0x1000u;
+
+// PE image: AGE.EXE is linked at 0x00400000 and may occupy everything up to
+// the dynamic window.
+inline constexpr std::uint32_t kImageBase = 0x00400000u;
+inline constexpr std::uint32_t kImageRegionEnd = 0x10000000u;
+
+// Dynamic window used by the GuestHeap reservation and by
+// MemoryArena::virtual_alloc(hint = 0, ...) automatic placement.
+inline constexpr std::uint32_t kDynamicBase = 0x10000000u;
+inline constexpr std::uint32_t kDynamicEnd = 0x70000000u;
+
+inline constexpr std::uint32_t kGuestHeapBase = kDynamicBase;
+// 256 MiB: [0x10000000, 0x20000000), inside the dynamic window.
+inline constexpr std::uint32_t kGuestHeapSize = 0x10000000u;
+
+// Win32-style high-user arena stack for the main guest thread.
+inline constexpr std::uint32_t kHostStackHint = 0x7E000000u;
+inline constexpr std::uint32_t kHostStackUsableBytes = 4u * 1024u * 1024u;
+// 4 MiB usable plus at most one 16 KiB host OS guard page.
+inline constexpr std::uint32_t kHostStackRegionEnd = 0x7E800000u;
+
+// Win32-style system structure pages (TEB 0x7FFDE000, PEB 0x7FFDF000).
+inline constexpr std::uint32_t kSystemRegionBase = 0x7FF00000u;
+inline constexpr std::uint32_t kSystemRegionEnd = 0x7FFE0000u;
+inline constexpr std::uint32_t kTebEa = 0x7FFDE000u;
+inline constexpr std::uint32_t kPebEa = 0x7FFDF000u;
+inline constexpr std::uint32_t kTlsArrayEa = 0x7FFDD000u;
+inline constexpr std::uint32_t kGsEa = 0x7FFDC000u;
+
+[[nodiscard]] constexpr bool ranges_overlap(std::uint32_t a_begin,
+                                            std::uint32_t a_end,
+                                            std::uint32_t b_begin,
+                                            std::uint32_t b_end) noexcept {
+    return a_begin < b_end && b_begin < a_end;
+}
+
+static_assert(kImageBase < kImageRegionEnd);
+static_assert(kImageRegionEnd <= kDynamicBase);
+static_assert(kDynamicBase < kDynamicEnd);
+static_assert(kDynamicEnd <= kHostStackHint);
+static_assert(kHostStackHint + kHostStackUsableBytes < kHostStackRegionEnd);
+static_assert(kHostStackRegionEnd <= kSystemRegionBase);
+static_assert(kSystemRegionBase <= kGsEa);
+static_assert(kGsEa + kPageSize <= kTlsArrayEa);
+static_assert(kTlsArrayEa + kPageSize <= kTebEa);
+static_assert(kTebEa + kPageSize <= kPebEa);
+static_assert(kPebEa + kPageSize <= kSystemRegionEnd);
+
+}  // namespace age::runtime::layout

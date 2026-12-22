@@ -4,6 +4,8 @@
 Inputs:
   apps/age-engine/abi/import-contracts.tsv              310-slot frozen import contracts
   apps/age-engine/shim/contracts/win32-overrides.tsv    metadata for non-ok slots
+  apps/age-engine/shim/contracts/implemented.tsv        slots with real semantic impls
+                                                        (optional; default path)
 
 Outputs (deterministic, LF, sorted by slot EA, no timestamps/absolute paths):
   apps/age-engine/shim/generated/win32_shims.hpp
@@ -33,6 +35,11 @@ Design:
   * A slot explicitly marked `manual_trap` (or a non-ok slot without an
     override) gets a loud trap placeholder that prints a diagnostic and aborts.
     It never returns 0.
+  * `implemented.tsv` lists (dll, symbol) pairs whose real implementation is
+    compiled separately.  Every pair must match exactly one semantic manifest
+    row (never a trap slot); duplicates and unknown rows fail closed.  The
+    header keeps every declaration and machine wrapper, while the generated
+    stub file skips the implemented semantic definitions.
   * Both layers use flat uint32_t words; the original WinAPI prototype is kept
     as a comment above each wrapper (the generator does not invent C types).
   * Names come from the import key (ordinals -> ordinal_NNNN).  Sanitized
@@ -46,13 +53,16 @@ import re
 import sys
 import tempfile
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[3]
 DEFAULT_CONTRACTS = REPO_ROOT / "apps" / "age-engine" / "abi" / "import-contracts.tsv"
 DEFAULT_OVERRIDES = (
     REPO_ROOT / "apps" / "age-engine" / "shim" / "contracts" / "win32-overrides.tsv"
+)
+DEFAULT_IMPLEMENTED = (
+    REPO_ROOT / "apps" / "age-engine" / "shim" / "contracts" / "implemented.tsv"
 )
 DEFAULT_OUT_DIR = REPO_ROOT / "apps" / "age-engine" / "shim" / "generated"
 
@@ -76,6 +86,7 @@ OVERRIDE_COLUMNS = (
     "disposition",
     "reason",
 )
+IMPLEMENTED_COLUMNS = ("dll", "symbol", "note")
 OUTPUT_NAMES = (
     "win32_shims.hpp",
     "win32_shim_catalog.inc",
@@ -265,6 +276,13 @@ class OverrideRow:
 
 
 @dataclass(frozen=True)
+class ImplementedRow:
+    dll: str
+    symbol: str
+    note: str
+
+
+@dataclass(frozen=True)
 class ShimEntry:
     slot_ea: int
     dll: str
@@ -282,6 +300,7 @@ class ShimEntry:
     variadic: bool
     return_type: str
     decl_name: str
+    implemented: bool = False
 
 
 # ---------------------------------------------------------------------------
@@ -477,6 +496,29 @@ def parse_overrides(text: str) -> dict[int, OverrideRow]:
     return result
 
 
+def parse_implemented(text: str) -> list[ImplementedRow]:
+    raw_rows = _parse_tsv(text, IMPLEMENTED_COLUMNS, "implemented")
+    result: list[ImplementedRow] = []
+    seen: set[tuple[str, str]] = set()
+    for index, raw in enumerate(raw_rows, 2):
+        label = "implemented row %d" % index
+        dll = raw["dll"].strip()
+        symbol = raw["symbol"].strip()
+        note = raw["note"].strip()
+        if not dll or not symbol:
+            raise ContractError("%s: empty dll or symbol" % label)
+        if any(char in note for char in "\t\r\n"):
+            raise ContractError("%s: note contains a control delimiter" % label)
+        key = (dll.lower(), symbol)
+        if key in seen:
+            raise ContractError(
+                "%s: duplicate implemented entry %s!%s" % (label, dll, symbol)
+            )
+        seen.add(key)
+        result.append(ImplementedRow(dll=dll, symbol=symbol, note=note))
+    return result
+
+
 # ---------------------------------------------------------------------------
 # Naming
 # ---------------------------------------------------------------------------
@@ -641,8 +683,37 @@ def _formal_prototype(row: ContractRow, disposition: str) -> PrototypeInfo:
     return proto
 
 
+def _resolve_implemented(
+    implemented: list[ImplementedRow], entries: list[ShimEntry]
+) -> set[int]:
+    """Map implemented.tsv rows to manifest entries (fail closed)."""
+    by_symbol: dict[tuple[str, str], ShimEntry] = {}
+    for entry in entries:
+        dll = entry.dll.lower()
+        by_symbol[(dll, entry.import_key)] = entry
+        if entry.listing_name not in ("", "-"):
+            by_symbol.setdefault((dll, entry.listing_name), entry)
+    slots: set[int] = set()
+    for row in implemented:
+        entry = by_symbol.get((row.dll.lower(), row.symbol))
+        if entry is None:
+            raise ContractError(
+                "implemented entry %s!%s is not present in manifest.tsv"
+                % (row.dll, row.symbol)
+            )
+        if entry.is_trap:
+            raise ContractError(
+                "implemented entry %s!%s refers to trap slot 0x%08X"
+                % (row.dll, row.symbol, entry.slot_ea)
+            )
+        slots.add(entry.slot_ea)
+    return slots
+
+
 def build_plan(
-    contracts: list[ContractRow], overrides: dict[int, OverrideRow]
+    contracts: list[ContractRow],
+    overrides: dict[int, OverrideRow],
+    implemented: list[ImplementedRow] | None = None,
 ) -> list[ShimEntry]:
     by_slot = {row.slot_ea: row for row in contracts}
     for slot, override in overrides.items():
@@ -709,6 +780,12 @@ def build_plan(
                 decl_name=proto.decl_name if proto is not None else "",
             )
         )
+    implemented_slots = _resolve_implemented(implemented or [], entries)
+    if implemented_slots:
+        entries = [
+            replace(entry, implemented=entry.slot_ea in implemented_slots)
+            for entry in entries
+        ]
     return entries
 
 
@@ -741,6 +818,7 @@ def render_header(entries: list[ShimEntry]) -> str:
         "// Inputs (repo-relative):",
         "//   apps/age-engine/abi/import-contracts.tsv",
         "//   apps/age-engine/shim/contracts/win32-overrides.tsv",
+        "//   apps/age-engine/shim/contracts/implemented.tsv",
         "//",
         "// Two layers:",
         "//   age::runtime::win32::<dll>::<ApiName>(ThreadCtx&, uint32_t...)  semantic layer",
@@ -971,8 +1049,10 @@ def render_stubs(entries: list[ShimEntry]) -> str:
         "// DO NOT EDIT. Re-run the generator; --check verifies byte identity.",
         "//",
         "// Loud-trap definitions for every semantic-layer declaration in",
-        "// win32_shims.hpp.  The WinAPI semantic layer is not implemented yet:",
-        "// reaching any of these functions prints a diagnostic and aborts.",
+        "// win32_shims.hpp that is not listed in shim/contracts/implemented.tsv.",
+        "// Slots with a real implementation are skipped here so the semantic",
+        "// definitions live only in age_engine_win32_shims.  Reaching any",
+        "// remaining stub prints a diagnostic and aborts.",
         '#include "win32_shims.hpp"',
         "",
         "#include <cstdio>",
@@ -998,7 +1078,7 @@ def render_stubs(entries: list[ShimEntry]) -> str:
     ]
     by_namespace: dict[str, list[ShimEntry]] = {}
     for entry in entries:
-        if entry.is_trap:
+        if entry.is_trap or entry.implemented:
             continue
         by_namespace.setdefault(entry.dll_ns, []).append(entry)
     for namespace in sorted(by_namespace):
@@ -1049,6 +1129,7 @@ def compute_stats(entries: list[ShimEntry], override_count: int) -> dict[str, ob
         "ok": status_counts.get("ok", 0),
         "non_ok": len(entries) - status_counts.get("ok", 0),
         "semantic": sum(1 for entry in entries if not entry.is_trap),
+        "implemented": sum(1 for entry in entries if entry.implemented),
         "traps": sum(1 for entry in entries if entry.is_trap),
         "manual_trap": sum(1 for entry in entries if entry.disposition == "manual_trap"),
         "auto_trap": sum(1 for entry in entries if entry.disposition == "auto_trap"),
@@ -1060,10 +1141,15 @@ def compute_stats(entries: list[ShimEntry], override_count: int) -> dict[str, ob
     }
 
 
-def generate(contracts_text: str, overrides_text: str) -> tuple[dict[str, str], dict[str, object]]:
+def generate(
+    contracts_text: str,
+    overrides_text: str,
+    implemented_text: str = "",
+) -> tuple[dict[str, str], dict[str, object]]:
     contracts = parse_contracts(contracts_text)
     overrides = parse_overrides(overrides_text)
-    entries = build_plan(contracts, overrides)
+    implemented = parse_implemented(implemented_text) if implemented_text.strip() else []
+    entries = build_plan(contracts, overrides, implemented)
     outputs = {
         "win32_shims.hpp": render_header(entries),
         "win32_shim_catalog.inc": render_catalog(entries),
@@ -1078,7 +1164,8 @@ def generate(contracts_text: str, overrides_text: str) -> tuple[dict[str, str], 
 
 def stats_line(stats: dict[str, object]) -> str:
     return (
-        "slots={slots} ok={ok} non_ok={non_ok} semantic={semantic} traps={traps} "
+        "slots={slots} ok={ok} non_ok={non_ok} semantic={semantic} "
+        "implemented={implemented} traps={traps} "
         "manual_trap={manual_trap} auto_trap={auto_trap} "
         "fixed_stdcall={fixed_stdcall} cdecl_varargs={cdecl_varargs} "
         "overrides={overrides} dlls={dlls} non_ok_statuses={non_ok_statuses}"
@@ -1413,6 +1500,100 @@ def selftest() -> int:
     outputs_repeat, _ = generate(contracts_text, override_text)
     expect(outputs_repeat == outputs, "repeat generation is byte-identical")
 
+    # implemented.tsv skips only the stub definition; header declarations and
+    # machine wrappers stay, and unknown/duplicate/trap entries fail closed.
+    implemented_text = "\n".join(
+        [
+            "# synthetic implemented slots",
+            "\t".join(IMPLEMENTED_COLUMNS),
+            "KERNEL32.dll\tGetLastError\timplemented by a real cpp",
+        ]
+    ) + "\n"
+    implemented_outputs, implemented_stats = generate(
+        contracts_text, override_text, implemented_text
+    )
+    expect(implemented_stats["implemented"] == 1, "implemented stats count")
+    expect(implemented_stats["semantic"] == 6, "implemented keeps semantic count")
+    implemented_header = implemented_outputs["win32_shims.hpp"]
+    expect(
+        "std::uint32_t GetLastError(ThreadCtx& thread);" in implemented_header,
+        "implemented slot keeps semantic declaration",
+    )
+    expect(
+        "inline std::uint32_t shim_GetLastError() {" in implemented_header,
+        "implemented slot keeps machine wrapper",
+    )
+    implemented_stubs = implemented_outputs["win32_shim_stubs.cpp"]
+    expect(
+        "std::uint32_t GetLastError(ThreadCtx& thread) {" not in implemented_stubs,
+        "implemented slot skips stub definition",
+    )
+    expect("GetLastError" not in implemented_stubs, "implemented slot absent from stubs")
+    expect(
+        implemented_stubs.count("::age::generated::rt::detail::stub_win32_shim_trap(0x") == 5,
+        "implemented slot removes exactly one stub trap",
+    )
+    expect(
+        "std::uint32_t Foo_00001004(ThreadCtx& thread, std::uint32_t arg0, "
+        "std::uint32_t arg1) {" in implemented_stubs,
+        "unimplemented slots keep stub definitions",
+    )
+
+    header_only_implemented = "\n".join(
+        ["# synthetic implemented slots", "\t".join(IMPLEMENTED_COLUMNS)]
+    ) + "\n"
+    header_only_outputs, header_only_stats = generate(
+        contracts_text, override_text, header_only_implemented
+    )
+    expect(header_only_stats["implemented"] == 0, "empty implemented list")
+    expect(header_only_outputs == outputs, "empty implemented list is byte-identical")
+
+    duplicate_implemented = "\n".join(
+        [
+            "\t".join(IMPLEMENTED_COLUMNS),
+            "KERNEL32.dll\tGetLastError\ta",
+            "KERNEL32.dll\tGetLastError\tb",
+        ]
+    ) + "\n"
+    expect_raises(
+        lambda: generate(contracts_text, override_text, duplicate_implemented),
+        "duplicate implemented entry",
+    )
+    unknown_implemented = "\n".join(
+        [
+            "\t".join(IMPLEMENTED_COLUMNS),
+            "KERNEL32.dll\tNoSuchApi\ta",
+        ]
+    ) + "\n"
+    expect_raises(
+        lambda: generate(contracts_text, override_text, unknown_implemented),
+        "unknown implemented symbol",
+    )
+    unknown_dll_implemented = "\n".join(
+        [
+            "\t".join(IMPLEMENTED_COLUMNS),
+            "OTHER.dll\tGetLastError\ta",
+        ]
+    ) + "\n"
+    expect_raises(
+        lambda: generate(contracts_text, override_text, unknown_dll_implemented),
+        "implemented unknown dll",
+    )
+    trap_implemented = "\n".join(
+        [
+            "\t".join(IMPLEMENTED_COLUMNS),
+            "d3dx9_43.dll\tD3DXThing\ta",
+        ]
+    ) + "\n"
+    expect_raises(
+        lambda: generate(contracts_text, override_text, trap_implemented),
+        "implemented trap slot",
+    )
+    expect_raises(
+        lambda: parse_implemented("dll\tsymbol\nKERNEL32.dll\tGetLastError\n"),
+        "implemented header mismatch",
+    )
+
     # Explicit manual_trap on an otherwise ok slot wins.
     trap_ok_text = "\n".join(
         [
@@ -1732,6 +1913,7 @@ def main(argv: list[str] | None = None) -> int:
     action.add_argument("--selftest", action="store_true", help="run built-in unit tests")
     parser.add_argument("--contracts", type=Path, default=DEFAULT_CONTRACTS)
     parser.add_argument("--overrides", type=Path, default=DEFAULT_OVERRIDES)
+    parser.add_argument("--implemented", type=Path, default=DEFAULT_IMPLEMENTED)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     args = parser.parse_args(argv)
 
@@ -1741,11 +1923,15 @@ def main(argv: list[str] | None = None) -> int:
     try:
         contracts_text = args.contracts.read_text(encoding="utf-8")
         overrides_text = args.overrides.read_text(encoding="utf-8")
+        if args.implemented == DEFAULT_IMPLEMENTED and not args.implemented.is_file():
+            implemented_text = ""
+        else:
+            implemented_text = args.implemented.read_text(encoding="utf-8")
     except OSError as error:
         print("error: %s" % error, file=sys.stderr)
         return 2
     try:
-        outputs, stats = generate(contracts_text, overrides_text)
+        outputs, stats = generate(contracts_text, overrides_text, implemented_text)
     except ContractError as error:
         print("error: %s" % error, file=sys.stderr)
         return 2

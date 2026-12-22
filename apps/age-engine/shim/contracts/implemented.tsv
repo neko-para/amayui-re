@@ -1,0 +1,16 @@
+# age-engine implemented WinAPI semantic slots.
+#
+# Each non-comment row marks one (dll, symbol) from
+# apps/age-engine/shim/generated/manifest.tsv whose real implementation lives
+# in src/runtime/win32/<dll>.cpp.  The generator validates every row against
+# the manifest, rejects duplicates and trap slots, and omits the loud-trap
+# stub definition for the listed slot.
+#
+# columns: dll	symbol	note
+dll	symbol	note
+ADVAPI32.dll	RegQueryValueExA	registry no-op: ERROR_FILE_NOT_FOUND(2); invalid output pointers -> 87
+ADVAPI32.dll	RegOpenKeyExA	registry no-op: ERROR_SUCCESS + fake key handle; NULL phkResult -> 87
+ADVAPI32.dll	RegEnumValueA	registry no-op: empty enumeration ERROR_NO_MORE_ITEMS(259); invalid pointers -> 87
+ADVAPI32.dll	RegSetValueExA	registry no-op: accept without persisting (ERROR_SUCCESS)
+ADVAPI32.dll	RegCreateKeyExA	registry no-op: ERROR_SUCCESS + fake key handle; NULL phkResult -> 87
+KERNEL32.dll	GetSystemTimeAsFileTime	UTC wall clock as 64-bit FILETIME; NULL output pointer is a safe no-op

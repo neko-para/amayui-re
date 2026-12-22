@@ -28,13 +28,16 @@
 #include <cstdint>
 #include <optional>
 
+#include "address_layout.h"
+
 namespace age::runtime {
 
 class MemoryArena;
 struct ThreadCtx;
 
 // Default usable stack size (4 MiB).  The guard page is added on top.
-inline constexpr std::uint32_t kDefaultHostStackUsableBytes = 4u * 1024u * 1024u;
+inline constexpr std::uint32_t kDefaultHostStackUsableBytes =
+    layout::kHostStackUsableBytes;
 
 struct HostStackSpec {
     std::uint32_t guard_ea = 0;   // first page (uncommitted guard)

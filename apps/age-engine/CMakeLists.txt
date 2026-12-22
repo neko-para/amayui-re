@@ -291,6 +291,19 @@ if(EXISTS "${AGE_ENGINE_GENERATED_DIR}/functions_00.cpp"
     )
     target_link_libraries(age_engine_win32_shims_stub PUBLIC age_engine_runtime)
 
+    # Real WinAPI semantic implementations.  Slots listed in
+    # shim/contracts/implemented.tsv are skipped by the generated stub so the
+    # two libraries provide disjoint definitions (no duplicate symbols).
+    add_library(age_engine_win32_shims STATIC
+        src/runtime/win32/advapi32.cpp
+        src/runtime/win32/kernel32.cpp
+    )
+    target_include_directories(age_engine_win32_shims PUBLIC
+        "${CMAKE_CURRENT_SOURCE_DIR}/src"
+        "${CMAKE_CURRENT_SOURCE_DIR}/shim/generated"
+    )
+    target_link_libraries(age_engine_win32_shims PUBLIC age_engine_runtime)
+
     add_library(age_engine_generated STATIC ${AGE_ENGINE_GENERATED_SOURCES})
     target_include_directories(age_engine_generated PUBLIC
         "${AGE_ENGINE_GENERATED_DIR}"
@@ -301,9 +314,13 @@ if(EXISTS "${AGE_ENGINE_GENERATED_DIR}/functions_00.cpp"
     target_link_libraries(age_engine_generated PUBLIC
         age_engine_runtime
         age_engine_win32_shims_stub
+        age_engine_win32_shims
     )
 
-    add_executable(age_engine_runtime_l0_guard tests/runtime_l0_guard.cpp)
+    add_executable(age_engine_runtime_l0_guard
+        tests/runtime_l0_guard.cpp
+        src/runtime/boot_loader.cpp
+    )
     target_link_libraries(age_engine_runtime_l0_guard PRIVATE
         age_engine_generated
     )

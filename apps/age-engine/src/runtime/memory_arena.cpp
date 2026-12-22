@@ -1,5 +1,7 @@
 #include "memory_arena.h"
 
+#include "address_layout.h"
+
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -27,9 +29,11 @@ constexpr std::uint64_t kAddressSpaceEnd = std::uint64_t{1} << 32;
 constexpr std::uint64_t kReservationBytes = std::uint64_t{1} << 32;
 constexpr std::uint64_t kReservationAlignment = std::uint64_t{1} << 32;
 constexpr std::uint64_t kPageMask = MemoryArena::kPageSize - 1;
-// The automatic allocator leaves the first 64 KiB of the address space
-// unmapped, mirroring the conventional null-page guard area.
-constexpr std::uint64_t kAutoAllocStart = 64 * 1024;
+// Automatic placement (hint == 0) is confined to the shared dynamic window
+// [layout::kDynamicBase, layout::kDynamicEnd): the PE image is below it, and
+// the arena host stack / TEB / PEB / system pages are above it.
+constexpr std::uint64_t kAutoAllocStart = layout::kDynamicBase;
+constexpr std::uint64_t kAutoAllocEnd = layout::kDynamicEnd;
 
 constexpr std::uint64_t round_up_pages(std::uint32_t size) noexcept {
     return (static_cast<std::uint64_t>(size) + kPageMask) & ~kPageMask;
@@ -208,7 +212,7 @@ bool MemoryArena::overlaps_locked(std::uint64_t base, std::uint64_t end) const {
 }
 
 std::uint64_t MemoryArena::find_free_gap_locked(std::uint64_t size) const {
-    if (size == 0 || size > kAddressSpaceEnd) {
+    if (size == 0 || size > kAutoAllocEnd - kAutoAllocStart) {
         return 0;
     }
     std::uint64_t candidate = kAutoAllocStart;
@@ -225,11 +229,11 @@ std::uint64_t MemoryArena::find_free_gap_locked(std::uint64_t size) const {
         // candidate); continue after the region.  All region edges are page
         // aligned, so candidate stays page aligned.
         candidate = region_end;
-        if (candidate + size > kAddressSpaceEnd) {
+        if (candidate + size > kAutoAllocEnd) {
             return 0;
         }
     }
-    if (candidate + size > kAddressSpaceEnd) {
+    if (candidate + size > kAutoAllocEnd) {
         return 0;
     }
     return candidate;

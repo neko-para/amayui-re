@@ -5,6 +5,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "address_layout.h"
 #include "memory_arena.h"
 #include "os_state.h"
 
@@ -192,6 +193,21 @@ std::optional<HostStack> HostStack::create(MemoryArena& arena,
         static_cast<std::uint64_t>(os_page) + static_cast<std::uint64_t>(usable_bytes);
     if (total > 0xFFFFFFFFull ||
         static_cast<std::uint64_t>(hint) + total > (std::uint64_t{1} << 32)) {
+        return std::nullopt;
+    }
+    // The fixed-hint stack must stay outside the PE image region, the dynamic
+    // allocation window and the TEB/PEB system pages of the shared layout.
+    const std::uint64_t hint_end = static_cast<std::uint64_t>(hint) + total;
+    if (static_cast<std::uint64_t>(hint) < layout::kImageRegionEnd &&
+        layout::kImageBase < hint_end) {
+        return std::nullopt;
+    }
+    if (static_cast<std::uint64_t>(hint) < layout::kDynamicEnd &&
+        layout::kDynamicBase < hint_end) {
+        return std::nullopt;
+    }
+    if (static_cast<std::uint64_t>(hint) < layout::kSystemRegionEnd &&
+        layout::kSystemRegionBase < hint_end) {
         return std::nullopt;
     }
     const std::uint32_t base = arena.virtual_alloc(

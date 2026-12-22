@@ -11,20 +11,23 @@
 #include <string>
 
 #include "loader/pe_image.h"
+#include "runtime/address_layout.h"
 #include "runtime/memory_arena.h"
 #include "runtime/os_state.h"
 
 namespace age::engine::boot {
 
-// Fixed guest layout (design §2.2).
-inline constexpr std::uint32_t kGuestImageBase = 0x00400000u;
-inline constexpr std::uint32_t kGuestHeapBase = 0x10000000u;
-inline constexpr std::uint32_t kGuestHeapSize = 256u * 1024u * 1024u;
-inline constexpr std::uint32_t kGuestTebEa = 0x30000000u;
-inline constexpr std::uint32_t kGuestPebEa = 0x30001000u;
-inline constexpr std::uint32_t kGuestTlsArrayEa = 0x30003000u;
-inline constexpr std::uint32_t kGuestGsEa = 0x30004000u;
-inline constexpr std::uint32_t kHostStackHint = 0x70000000u;
+// Fixed guest layout.  All values come from runtime/address_layout.h so the
+// boot loader, the arena host stack and MemoryArena's automatic allocator
+// share one non-overlapping definition.
+inline constexpr std::uint32_t kGuestImageBase = runtime::layout::kImageBase;
+inline constexpr std::uint32_t kGuestHeapBase = runtime::layout::kGuestHeapBase;
+inline constexpr std::uint32_t kGuestHeapSize = runtime::layout::kGuestHeapSize;
+inline constexpr std::uint32_t kGuestTebEa = runtime::layout::kTebEa;
+inline constexpr std::uint32_t kGuestPebEa = runtime::layout::kPebEa;
+inline constexpr std::uint32_t kGuestTlsArrayEa = runtime::layout::kTlsArrayEa;
+inline constexpr std::uint32_t kGuestGsEa = runtime::layout::kGsEa;
+inline constexpr std::uint32_t kHostStackHint = runtime::layout::kHostStackHint;
 
 // Guest x86 TEB field offsets (public x86 TEB layout; not the host x64 TEB).
 inline constexpr std::uint32_t kTebExceptionList = 0x00u;

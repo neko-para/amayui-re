@@ -149,9 +149,10 @@ public:
     // Allocates virtual pages.  size is rounded up to a page multiple.
     //
     // Reserve / ReserveCommit: hint == 0 picks the first sufficiently large
-    // free gap from the arena's automatic allocation start (64 KiB); a non-zero
-    // hint is rounded down to a page boundary and must be free.  The region
-    // gets the given protection.
+    // free gap in the shared dynamic window
+    // [layout::kDynamicBase, layout::kDynamicEnd) (0x10000000..0x70000000,
+    // see runtime/address_layout.h); a non-zero hint is rounded down to a page
+    // boundary and must be free.  The region gets the given protection.
     //
     // Commit: hint must be non-zero and address an existing virtual region;
     // rounds down to a page boundary and commits the requested pages inside
