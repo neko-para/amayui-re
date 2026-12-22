@@ -304,6 +304,7 @@ if(EXISTS "${AGE_ENGINE_GENERATED_DIR}/functions_00.cpp"
         src/runtime/win32/gdi32.cpp
         src/runtime/win32/kernel32_fs_sys.cpp
         src/runtime/win32/kernel32_sync_mem.cpp
+        src/runtime/win32/kernel32_locale_misc.cpp
     )
     target_include_directories(age_engine_win32_shims PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
