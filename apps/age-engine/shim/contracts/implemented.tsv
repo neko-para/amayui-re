@@ -42,3 +42,27 @@ SHLWAPI.dll	PathRemoveFileSpecA	removes trailing file spec/separator, preserves 
 SHELL32.dll	SHGetSpecialFolderPathA	CSIDL 0x1A/0x1C/0x05 -> fixed guest paths; needs Vfs appdata overlay else 5; fCreate makes the Roaming/Local/Documents overlay dir
 IMM32.dll	ImmAssociateContext	hIMC==0 -> NULL (no IME); hIMC!=0 loud trap (IME input contexts out of scope)
 imagehlp.dll	MakeSureDirectoryPathExists	creates each separator-terminated prefix in the Vfs overlay (existing=success); needs appdata else 5; empty path -> 87
+ole32.dll	CoAddRefServerProcess	lift policy: constant module refcount 1 (no host COM module state)
+ole32.dll	CoReleaseServerProcess	lift policy: same constant 1 as CoAddRefServerProcess
+ole32.dll	CoInitialize	S_OK no-op (single-threaded apartment; no host COM initialization); pvReserved ignored
+ole32.dll	PropVariantClear	zero the 16-byte x86 PROPVARIANT; complex payloads not freed; returns S_OK
+ole32.dll	CoUninitialize	void no-op (no host COM teardown)
+ole32.dll	CoCreateInstance	validate ppv/outer/rclsid/riid; *ppv=0; E_POINTER / E_INVALIDARG / CLASS_E_NOAGGREGATION / CLASS_E_CLASSNOTAVAILABLE (no COM class table yet)
+ole32.dll	CoTaskMemAlloc	guest heap + committed MemoryArena pages; cb 0 -> 1 byte; failure 0 + last_error 8
+ole32.dll	CoFreeUnusedLibraries	void no-op
+ole32.dll	CoTaskMemFree	releases guest heap block (NULL no-op); invalid/double free aborts loudly
+MF.dll	MFCreateTopologyNode	E_FAIL + *ppNode=0 (no fake COM object; video/media deferred)
+MF.dll	MFGetService	E_FAIL + *ppvObject=0 (no fake COM object; video/media deferred)
+MF.dll	MFCreateVideoRendererActivate	E_FAIL + *ppActivate=0 (no fake COM object; video/media deferred)
+MF.dll	MFCreateAudioRendererActivate	E_FAIL + *ppActivate=0 (no fake COM object; audio/video deferred)
+MF.dll	MFCreateTopology	E_FAIL + *ppTopo=0 (no fake COM object; video/media deferred)
+MF.dll	MFCreateMediaSession	E_FAIL + *ppMediaSession=0 (no fake COM object; video/media deferred)
+MF.dll	MFCreateSourceResolver	E_FAIL + *ppISourceResolver=0 (no fake COM object; video/media deferred)
+MFPlat.DLL	MFInvokeCallback	S_OK no-op (no async result queue; media stack not initialized)
+MFPlat.DLL	MFCreateAsyncResult	E_FAIL + *ppAsyncResult=0 (no fake COM object; media deferred)
+MFPlat.DLL	MFCreateAttributes	E_FAIL + *ppMFAttributes=0 (no fake COM object; media deferred)
+MFPlat.DLL	MFShutdown	S_OK no-op (media stack was never initialized)
+MFPlat.DLL	MFStartup	S_OK no-op (does not initialize a real media stack; version/flags ignored)
+MFPlat.DLL	MFCreateMediaType	E_FAIL + *ppMFType=0 (no fake COM object; media deferred)
+EVR.dll	MFCreateVideoSampleFromSurface	E_FAIL + *ppSample=0 (no fake COM object; video deferred)
+dxva2.dll	DXVA2CreateDirect3DDeviceManager9	zero *pResetToken; E_FAIL + *ppDeviceManager=0 (no fake COM object; video deferred)

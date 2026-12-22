@@ -298,6 +298,8 @@ if(EXISTS "${AGE_ENGINE_GENERATED_DIR}/functions_00.cpp"
         src/runtime/win32/advapi32.cpp
         src/runtime/win32/kernel32.cpp
         src/runtime/win32/misc_dlls.cpp
+        src/runtime/win32/ole32.cpp
+        src/runtime/win32/media_foundation.cpp
     )
     target_include_directories(age_engine_win32_shims PUBLIC
         "${CMAKE_CURRENT_SOURCE_DIR}/src"
