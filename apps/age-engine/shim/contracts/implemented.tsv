@@ -265,3 +265,35 @@ USER32.dll	ClientToScreen	validates non-zero HWND and 8-byte POINT; virtual full
 USER32.dll	GetForegroundWindow	always 0 (foreground/activation not modelled; avoids synthetic WM_ACTIVATEAPP)
 USER32.dll	IsIconic	always FALSE (no minimized state in headless runtime)
 USER32.dll	GetParent	always NULL (no parent/child window hierarchy in this batch)
+USER32.dll	UpdateWindow	valid HWND clears the GDI update region to empty and returns TRUE; no WndProc dispatch; invalid -> FALSE + 1400
+USER32.dll	InvalidateRect	ORs client-space RECT (NULL = whole client) into the window GDI update region; bad args -> FALSE + 87/1400
+USER32.dll	ValidateRect	subtracts RECT from the window GDI update region; NULL clears the whole update region
+USER32.dll	GetWindowLongA	GWL_WNDPROC/GWL_STYLE/GWL_EXSTYLE/GWL_USERDATA from the O(1) window table; other index -> 0
+USER32.dll	DestroyWindow	erases HWND, kills its timers and frees its GDI update region; invalid HWND -> FALSE + 1400
+USER32.dll	ShowWindow	sets visible = (nCmdShow != 0) and returns the previous visibility; no window messages
+USER32.dll	GetSystemMenu	valid HWND -> deterministic fake system-menu HMENU 0x00010003 (bRevert ignored); invalid -> NULL
+USER32.dll	RemoveMenu	deterministic TRUE no-op (fake menus have no real items)
+USER32.dll	CreateWindowExA	O(1) HWND table with style/exstyle/title/menu/userdata and real client/outer rects; zero/CW_USEDEFAULT size -> default 1280x720 client
+USER32.dll	SetTimer	per-(HWND,id) timer record (id 0 -> 0x00010000+n); recorded only, no WM_TIMER synthesis or guest callback pump
+USER32.dll	GetMenu	returns the window's stored HMENU (CreateWindowExA hMenu / SetMenu) or NULL
+USER32.dll	RegisterClassExA	validates x86 WNDCLASSEXA + ANSI class name; first atom 0x00011000 step 4; duplicate name returns existing atom
+USER32.dll	MsgWaitForMultipleObjects	non-blocking: GetQueueStatus mask match -> WAIT_OBJECT_0+nCount; else WAIT_TIMEOUT (0 or finite), INFINITE -> WAIT_FAILED + 87
+USER32.dll	GetSubMenu	always NULL (fake menus have no child items)
+USER32.dll	TrackPopupMenu	returns 0 immediately (non-blocking, no menu tracking)
+USER32.dll	DestroyMenu	deterministic TRUE (fake handles own no resources)
+USER32.dll	KillTimer	erases matching (HWND,id) timer record and returns TRUE iff it existed
+USER32.dll	LoadIconA	deterministic pseudo HICON 0x00020001 without reading module resources
+USER32.dll	GetClientRect	writes client rect (0,0,client_w,client_h) from the window table; bad pointer -> FALSE + 87/1400
+USER32.dll	GetWindowPlacement	writes x86 44-byte WINDOWPLACEMENT: showCmd SW_SHOWNORMAL, min/max (-1,-1), rcNormalPosition = window rect
+USER32.dll	SetWindowPos	applies X/Y unless SWP_NOMOVE, cx/cy unless SWP_NOSIZE, recomputes client rect, invalidates whole client; honors SWP_SHOWWINDOW/SWP_HIDEWINDOW
+USER32.dll	GetUpdateRgn	copies window GDI update region (client coords) into caller HRGN via CombineRgn COPY; returns region type, 0 on bad HRGN
+USER32.dll	ValidateRgn	subtracts caller HRGN from update region (NULL clears whole window); invalid HRGN -> FALSE
+USER32.dll	UnhookWindowsHookEx	deterministic TRUE (no SetWindowsHookEx import / hook table in this runtime)
+USER32.dll	MonitorFromWindow	single 1280x720 primary HMONITOR 0x00030001; valid window -> primary; invalid + DEFAULTTONULL -> NULL, other flags -> primary
+USER32.dll	GetMonitorInfoA	requires 40-byte MONITORINFO (cbSize=40) and primary monitor; writes rcMonitor=rcWork=(0,0,1280,720), dwFlags=PRIMARY
+USER32.dll	SetWindowLongA	updates GWL_WNDPROC/STYLE/EXSTYLE/USERDATA and returns previous value; style change recomputes client rect; other index -> 0
+USER32.dll	SetMenu	records HMENU on a valid window and returns TRUE (also TRUE for unknown HWND, lift no-op contract)
+USER32.dll	LoadMenuA	deterministic fake HMENU 0x00010001 (no menu resource parsing)
+USER32.dll	DrawMenuBar	valid HWND -> TRUE; invalid -> FALSE + 1400
+USER32.dll	WaitMessage	non-blocking deterministic TRUE (no host event source)
+USER32.dll	GetWindowRect	writes outer rect (x,y,x+outer_w,y+outer_h); bad pointer -> FALSE + 87/1400
