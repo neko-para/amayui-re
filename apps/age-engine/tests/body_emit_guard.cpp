@@ -1667,6 +1667,47 @@ void guard_save_push_recovery() {
         remember("save recovery multi regs", r.definition);
     }
 
+    // Positive 7b: token validation must join the candidate's may-clobber flag
+    // across incoming paths. One path reaches the join before the first write
+    // to the saved register, the other has already written it; both then reach
+    // the same caller-cleanup pop epilogue. The caller-cleanup pop defeats the
+    // legacy backward scan (so only the token pass can pair this push/pop), and
+    // the path-dependent clobber is a join of false|true, not a conflict.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{callee_ea, &callee, false},
+        };
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        std::vector<u8> code = bytes_of({
+            0x53,              // push ebx (save)
+            0x85, 0xC0,        // test eax, eax
+            0x74, 0x02,        // je join (+2 skips the clobber)
+            0x89, 0xCB,        // mov ebx, ecx (clobber on one path)
+            0x6A, 0x05,        // join: push 5 (call argument)
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x59,  // pop ecx (caller cleanup)
+                                 0x5B,  // pop ebx (save restore)
+                                 0xC3});  // ret
+        const EmitResult r =
+            emit_bytes(code, frameless, make_abi(), &index);
+        require_no_manual(r, "save recovery joined clobber");
+        check(!has_spot(r, Reason::PopWithoutPush),
+              "save recovery joined clobber: no pop_without_push");
+        check(!has_spot_at(r, kEntry, Reason::PushCrossBlock),
+              "save recovery joined clobber: push ebx not pending");
+        check(r.definition.find("guest_fn_00401100(") != std::string::npos,
+              "save recovery joined clobber: call live");
+        check(r.definition.find("\n    ebx = 0;\n") != std::string::npos,
+              "save recovery joined clobber: save pop structural");
+        remember("save recovery joined clobber", r.definition);
+    }
+
     // Positive 8: tail-jump exit.
     {
         BodyAbiResolution callee = make_callee(0, false);

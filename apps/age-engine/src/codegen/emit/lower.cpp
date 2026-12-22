@@ -4090,6 +4090,25 @@ void Lowerer::recover_save_pairs_by_token() {
                a.toks == b.toks && a.clobbered == b.clobbered &&
                a.post_restore_written == b.post_restore_written;
     };
+    // Join two incoming states for the same instruction. The token stack,
+    // pending depth and restored bit must agree exactly: they determine how a
+    // later pop is resolved. `clobbered` is a may property (true when any
+    // incoming path has overwritten the candidate since its push), and
+    // `post_restore_written` is a must property (true only when every
+    // incoming path has overwritten the register after its restore). The
+    // previous exact equality rejected valid joins where only these two
+    // monotone flags differed between a branch that reached the join before
+    // the first clobber and one that had already executed it.
+    const auto join_state = [](SimState& into, const SimState& other) {
+        if (into.restored != other.restored || into.d != other.d ||
+            into.toks != other.toks) {
+            return false;
+        }
+        into.clobbered = into.clobbered || other.clobbered;
+        into.post_restore_written =
+            into.post_restore_written && other.post_restore_written;
+        return true;
+    };
 
     const std::size_t max_stack_words = 100000;
     const std::size_t budget_limit =
@@ -4392,14 +4411,25 @@ void Lowerer::recover_save_pairs_by_token() {
             work.pop_back();
             const std::size_t idx = item.index;
             if (seen[idx]) {
-                if (!state_eq(in_state[idx], item.state)) return false;
-                continue;
+                SimState merged = in_state[idx];
+                if (!join_state(merged, item.state)) return false;
+                if (state_eq(merged, in_state[idx])) continue;
+                // The may/must flags only move monotonically (clobbered
+                // false->true, post_restore_written true->false); re-run this
+                // instruction and its successors with the joined state.
+                in_state[idx] = merged;
+                item.state = merged;
+            } else {
+                seen[idx] = 1;
+                in_state[idx] = item.state;
             }
-            seen[idx] = 1;
-            in_state[idx] = item.state;
             SimState out = std::move(item.state);
-            if (!transfer(idx, out)) return false;
-            if (!route(idx, out)) return false;
+            if (!transfer(idx, out)) {
+                return false;
+            }
+            if (!route(idx, out)) {
+                return false;
+            }
         }
         return q_out != nullptr && !q_out->empty();
     };
