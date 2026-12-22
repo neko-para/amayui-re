@@ -33,6 +33,10 @@ constexpr u8 kOtherRegMask = static_cast<u8>(kBitEbx | kBitEsi | kBitEdi);
 constexpr u8 kTrackMask =
     static_cast<u8>(kBitEax | kBitEcx | kBitEdx | kOtherRegMask);
 
+// MSVC SEH frame helper in the pinned AGE.EXE: the caller of __SEH_prolog4
+// has no inline `push ebp; mov ebp, esp`; the helper performs the frame setup.
+constexpr guest_ea kSehProlog4Ea = 0x004F1230u;
+
 std::string hex32(u32 value) {
     char buffer[16];
     std::snprintf(buffer, sizeof(buffer), "0x%08X",
@@ -158,6 +162,31 @@ FrameInfo detect_frame(const std::vector<DecodedInsn>& insns) {
         insns[0].operands[0].reg.index == static_cast<u8>(Gpr32::Edi) &&
         insns[0].operands[1].reg.index == static_cast<u8>(Gpr32::Edi);
     const std::size_t push_index = hotpatch ? 1 : 0;
+    // MSVC __SEH_prolog4 frame shape:
+    //   push imm (frame/scope); push imm32 (handler); call __SEH_prolog4
+    // The helper owns the EBP frame setup, so the entry itself has no
+    // `push ebp; mov ebp, esp`. Recognize the exact entry shape as EhEbp with
+    // the three-instruction prologue so [ebp-d] locals and frame_base() work.
+    if (!hotpatch && insns.size() >= 3 &&
+        insns[0].op == Op::Push && insns[0].operand_count == 1 &&
+        insns[0].operands[0].kind == OperandKind::Imm &&
+        !insns[0].lock && insns[0].rep == 0 &&
+        insns[0].seg_override == SegOverride::None &&
+        insns[1].op == Op::Push && insns[1].operand_count == 1 &&
+        insns[1].operands[0].kind == OperandKind::Imm &&
+        insns[1].operands[0].imm_width_bits == 32 &&
+        !insns[1].lock && insns[1].rep == 0 &&
+        insns[1].seg_override == SegOverride::None &&
+        insns[2].op == Op::Call && insns[2].branch == BranchKind::Direct &&
+        insns[2].branch_target.has_value() &&
+        *insns[2].branch_target == kSehProlog4Ea &&
+        insns[0].ea + insns[0].length == insns[1].ea &&
+        insns[1].ea + insns[1].length == insns[2].ea) {
+        info.kind = BodyFrameKind::EhEbp;
+        info.has_prologue = true;
+        info.prologue_last_index = 2;
+        return info;
+    }
     if (insns.size() < push_index + 2 ||
         !(is_push_ebp(insns[push_index]) &&
           is_mov_ebp_esp(insns[push_index + 1]))) {

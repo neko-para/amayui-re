@@ -7051,6 +7051,82 @@ void guard_eh_epilogue_pop_ecx() {
     }
 }
 
+// 32c) MSVC __SEH_prolog4 / __SEH_epilog4 frame shape. The helper owns the
+// EBP frame; a `mov esp, [ebp-d]` in an unreachable SEH handler block is a
+// local manual spot (frame_modified) while the normal path emits. The same
+// store on a reachable path stays whole-manual fail-closed, and any other
+// stack-base write in an unreachable block is not downgraded.
+void guard_seh_prolog4_frame() {
+    const BodyAbiFacts eh = make_facts(BodyFrameKind::EhEbp);
+    const BodyAbiResolution abi = make_abi();
+    constexpr guest_ea kResetEa = kEntry + 0x18;
+    const EmitResult positive = emit_bytes(bytes_of({
+        0x6A, 0x08,                    // push 8
+        0x68, 0x10, 0x20, 0x30, 0x40,  // push imm32
+        0xE8, 0x24, 0x02, 0x0F, 0x00,  // call 0x004F1230 (__SEH_prolog4)
+        0x8B, 0x45, 0xFC,              // mov eax, [ebp-4]
+        0x89, 0x45, 0xFC,              // mov [ebp-4], eax
+        0xE8, 0x5E, 0x02, 0x0F, 0x00,  // call 0x004F1275 (__SEH_epilog4)
+        0xC3,                          // ret
+        0x8B, 0x65, 0xE8,              // unreachable: mov esp, [ebp-0x18]
+        0x8B, 0x45, 0xFC,              // mov eax, [ebp-4]
+        0xE8, 0x52, 0x02, 0x0F, 0x00,  // call 0x004F1275 (__SEH_epilog4)
+        0xC3,                          // ret
+    }), eh, abi);
+    check(!positive.whole_reason.has_value(),
+          "seh prolog4: unreachable mov esp does not whole-manual");
+    check(positive.status == EmitStatus::EmittedLocalManual,
+          "seh prolog4: positive emits as local-manual");
+    check(positive.spots.size() == 1 &&
+              has_spot_at(positive, kResetEa, Reason::FrameModified),
+          "seh prolog4: only the unreachable mov esp is a frame_modified spot");
+    check(positive.definition.find(
+              "rt::manual_trap(0x00401000u, 0x00401018u, \"mov\", "
+              "\"frame_modified\");") != std::string::npos,
+          "seh prolog4: unreachable mov esp emits a local manual_trap");
+    check(positive.definition.find("eax = local_04;") != std::string::npos &&
+              positive.definition.find("local_04 = eax;") !=
+                  std::string::npos,
+          "seh prolog4: normal path [ebp-4] accesses lower normally");
+    check(positive.definition.find("WHOLE_MANUAL") == std::string::npos,
+          "seh prolog4: no whole-manual placeholder");
+    remember("seh prolog4 positive", positive.definition);
+
+    // Negative: the mov esp,[ebp-0x18] is on the reachable entry path.
+    const EmitResult reachable = emit_bytes(bytes_of({
+        0x6A, 0x08,
+        0x68, 0x10, 0x20, 0x30, 0x40,
+        0xE8, 0x24, 0x02, 0x0F, 0x00,
+        0x8B, 0x65, 0xE8,              // reachable: mov esp, [ebp-0x18]
+        0xE8, 0x61, 0x02, 0x0F, 0x00,  // call 0x004F1275
+        0xC3,                          // ret
+    }), eh, abi);
+    check(reachable.status == EmitStatus::ManualFunction &&
+              reachable.whole_reason.has_value() &&
+              *reachable.whole_reason == Reason::FrameModified,
+          "seh prolog4: reachable mov esp stays whole frame_modified");
+    check(reachable.definition.find("WHOLE_MANUAL: frame_modified") !=
+              std::string::npos,
+          "seh prolog4: reachable mov esp emits WHOLE_MANUAL");
+    check(reachable.detail.find("0x0040100C") != std::string::npos,
+          "seh prolog4: reachable failure detail names the mov esp EA");
+
+    // Negative: another stack-base write in an unreachable block is not the
+    // recognized handler restore and must stay whole-manual.
+    const EmitResult other_write = emit_bytes(bytes_of({
+        0x6A, 0x08,
+        0x68, 0x10, 0x20, 0x30, 0x40,
+        0xE8, 0x24, 0x02, 0x0F, 0x00,
+        0xC3,                          // ret ends the reachable path
+        0x89, 0xC5,                    // unreachable: mov ebp, eax
+        0xC3,                          // ret
+    }), eh, abi);
+    check(other_write.status == EmitStatus::ManualFunction &&
+              other_write.whole_reason.has_value() &&
+              *other_write.whole_reason == Reason::FrameModified,
+          "seh prolog4: unreachable mov ebp stays whole frame_modified");
+}
+
 // 32b) S2 (pop_without_push): bounded epilogue interlude whitelist. A Ret
 // tail may step over a narrow set of already-lowered instructions (return
 // value writes and the GS cookie check triple) between the restored
@@ -8977,6 +9053,7 @@ int main() {
     guard_iat_jump_lowering();
     guard_direct_winapi_shim_emission();
     guard_eh_epilogue_pop_ecx();
+    guard_seh_prolog4_frame();
     guard_pop_without_push_interludes();
     guard_gs_cookie_pairing();
     guard_frame_register_saved_esp_store();

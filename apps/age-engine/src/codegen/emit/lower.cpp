@@ -53,6 +53,12 @@ constexpr u8 kEaxBit = 1u << 0;
 constexpr u8 kEcxBit = 1u << 1;
 constexpr u8 kEdxBit = 1u << 2;
 
+// MSVC SEH frame helpers in the pinned AGE.EXE. `__SEH_prolog4` owns the EBP
+// frame setup for a `push imm; push imm32; call __SEH_prolog4` entry;
+// `__SEH_epilog4` performs the matching restore and is followed by ret[ imm].
+constexpr guest_ea kSehProlog4HelperEa = 0x004F1230u;
+constexpr guest_ea kSehEpilog4HelperEa = 0x004F1275u;
+
 const char* reg_name(u8 index) {
     static constexpr const char* kNames[8] = {
         "eax", "ecx", "edx", "ebx", nullptr, nullptr, "esi", "edi",
@@ -68,6 +74,74 @@ bool is_value_gpr(u8 index) {
 
 bool is_save_reg(u8 index) {
     return index == 3 || index == 5 || index == 6 || index == 7;
+}
+
+bool is_push_imm_insn(const DecodedInsn& insn, bool want_imm32) {
+    if (insn.op != Op::Push || insn.operand_count != 1 ||
+        insn.operands[0].kind != OperandKind::Imm || insn.lock ||
+        insn.rep != 0 || insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    return !want_imm32 || insn.operands[0].imm_width_bits == 32;
+}
+
+// MSVC __SEH_prolog4 entry: push imm; push imm32; call __SEH_prolog4.
+bool is_seh_prolog4_entry(const std::vector<DecodedInsn>& insns,
+                          std::size_t index) {
+    if (index + 2 >= insns.size()) return false;
+    const DecodedInsn& first = insns[index];
+    const DecodedInsn& second = insns[index + 1];
+    const DecodedInsn& call = insns[index + 2];
+    if (!is_push_imm_insn(first, false) ||
+        !is_push_imm_insn(second, true)) {
+        return false;
+    }
+    if (call.op != Op::Call || call.branch != BranchKind::Direct ||
+        !call.branch_target.has_value() ||
+        *call.branch_target != kSehProlog4HelperEa) {
+        return false;
+    }
+    return first.ea + first.length == second.ea &&
+           second.ea + second.length == call.ea;
+}
+
+// Tail shape: call __SEH_epilog4 immediately followed by ret / ret imm.
+bool is_seh_epilog4_tail(const std::vector<DecodedInsn>& insns,
+                         std::size_t index) {
+    if (index + 1 >= insns.size()) return false;
+    const DecodedInsn& call = insns[index];
+    const DecodedInsn& next = insns[index + 1];
+    if (call.op != Op::Call || call.branch != BranchKind::Direct ||
+        !call.branch_target.has_value() ||
+        *call.branch_target != kSehEpilog4HelperEa) {
+        return false;
+    }
+    return next.ea == call.ea + call.length && next.op == Op::Ret;
+}
+
+// `mov esp, [ebp - d]` is the SEH handler's frame restore. Only this exact
+// 32-bit ESP write from an unprefixed negative EBP displacement is eligible
+// for the unreachable-block local-manual downgrade in frame_check().
+bool is_mov_esp_from_ebp_disp(const DecodedInsn& insn) {
+    if (insn.op != Op::Mov || insn.operand_count != 2 || insn.lock ||
+        insn.rep != 0 || insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    const Operand& dst = insn.operands[0];
+    const Operand& src = insn.operands[1];
+    if (dst.kind != OperandKind::Reg || dst.reg.cls != RegClass::Gpr32 ||
+        dst.reg.index != static_cast<u8>(Gpr32::Esp) ||
+        dst.width_bits != 32 || !dst.write || dst.read) {
+        return false;
+    }
+    if (src.kind != OperandKind::Mem || src.width_bits != 32 ||
+        src.mem.address_width_bits != 32 || !src.mem.has_base ||
+        src.mem.base.cls != RegClass::Gpr32 ||
+        src.mem.base.index != static_cast<u8>(Gpr32::Ebp) ||
+        src.mem.has_index || src.mem.disp >= 0) {
+        return false;
+    }
+    return true;
 }
 
 u8 gpr_bit(u8 index) {
@@ -1504,6 +1578,7 @@ private:
     bool register_written_between(std::size_t push_index, std::size_t pop_index,
                                   u8 reg) const;
     bool frame_check(Reason* reason, std::string* detail);
+    bool is_unreachable_frame_reset(std::size_t index) const;
     bool check_instruction(std::size_t index);
     void plan_frame_usage();
     bool classify_stack_arg_lea(const MemOperand& mem, u32* stack_off,
@@ -2502,8 +2577,25 @@ void Lowerer::structural_analysis() {
         }
     }
 
+    // MSVC __SEH_prolog4 frame shape. The helper (not this function) performs
+    // the EBP frame setup, so the three-instruction entry is the structural
+    // prologue; the matching `call __SEH_epilog4; ret[ imm]` tail is
+    // structural too. [ebp-d] locals / frame_base() then work as for EhEbp.
+    bool seh_prolog4_shape = false;
+    if (frame_recognized() &&
+        in_.facts->frame == abi::BodyFrameKind::EhEbp &&
+        is_seh_prolog4_entry(insns_, entry_index_)) {
+        seh_prolog4_shape = true;
+        mark(entry_index_, false);
+        mark(entry_index_ + 1, false);
+        mark(entry_index_ + 2, true);
+        for (std::size_t k = 0; k + 1 < insns_.size(); ++k) {
+            if (is_seh_epilog4_tail(insns_, k)) mark(k, true);
+        }
+    }
+
     // Narrow prologue/epilogue recognition, gated on the ABI frame kind.
-    if (frame_recognized()) {
+    if (frame_recognized() && !seh_prolog4_shape) {
         const abi::BodyFrameKind frame = in_.facts->frame;
         std::vector<std::size_t> candidate;
         std::set<u8> saved_regs;
@@ -3501,6 +3593,34 @@ void Lowerer::mark_save_pairs() {
     }
 }
 
+// A `mov esp, [ebp - d]` in a block not forward-reachable from the entry block
+// is an SEH handler's frame restore, not the function's normal frame write.
+// Reachability here is the simple forward set over direct branches and
+// fallthrough (`Block::succ`), exactly what compute_reachability() uses.
+bool Lowerer::is_unreachable_frame_reset(std::size_t index) const {
+    if (index >= insns_.size() || entry_block_ == kNpos ||
+        entry_block_ >= blocks_.size() ||
+        !is_mov_esp_from_ebp_disp(insns_[index])) {
+        return false;
+    }
+    const std::size_t block = block_of_insn(index);
+    if (block == kNpos || block >= blocks_.size()) return false;
+    std::vector<bool> reachable(blocks_.size(), false);
+    std::vector<std::size_t> work;
+    reachable[entry_block_] = true;
+    work.push_back(entry_block_);
+    while (!work.empty()) {
+        const std::size_t b = work.back();
+        work.pop_back();
+        for (const std::size_t succ : blocks_[b].succ) {
+            if (succ >= reachable.size() || reachable[succ]) continue;
+            reachable[succ] = true;
+            work.push_back(succ);
+        }
+    }
+    return !reachable[block];
+}
+
 bool Lowerer::frame_check(Reason* reason, std::string* detail) {
     bool modified = false;
     bool read = false;
@@ -3509,6 +3629,11 @@ bool Lowerer::frame_check(Reason* reason, std::string* detail) {
     for (std::size_t i = 0; i < insns_.size(); ++i) {
         if (states_[i].structural) continue;
         const DecodedInsn& insn = insns_[i];
+        // Unreachable handler restore: downgraded to a local manual spot in
+        // check_instruction() instead of failing the whole function. A
+        // reachable `mov esp, [ebp-d]` falls through to the fail-closed
+        // FrameModified path below.
+        if (is_unreachable_frame_reset(i)) continue;
         if (insn.op == Op::Leave) {
             if (!modified) modified_ea = insn.ea;
             modified = true;
@@ -3620,6 +3745,13 @@ bool Lowerer::check_instruction(std::size_t index) {
         state.pre_detail = detail;
         return false;
     };
+
+    // An unreachable-block SEH handler restore `mov esp, [ebp - d]` is a local
+    // manual spot (frame_modified) rather than a whole-function failure.
+    if (is_unreachable_frame_reset(index)) {
+        return fail(Reason::FrameModified,
+                    "stack-base register write at " + hex_ea(insn.ea));
+    }
 
     const X87Desc* x87 = find_x87_desc(insn.mnemonic);
     if (x87 != nullptr) {

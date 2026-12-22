@@ -1261,6 +1261,38 @@ void guard_return_facts_scan() {
     }
 }
 
+// 10) MSVC __SEH_prolog4 entry frame shape.
+void guard_seh_prolog4_frame() {
+    // Entry 0x00401000: push imm8; push imm32; call 0x004F1230; mov eax,
+    // [ebp-4]; ret. The rel32 at 0x00401007 targets 0x004F1230 (next EA
+    // 0x0040100C).
+    const BodyFunctionScan seh = scan_bytes(bytes_of(
+        {0x6A, 0x08,
+         0x68, 0x10, 0x20, 0x30, 0x40,
+         0xE8, 0x24, 0x02, 0x0F, 0x00,
+         0x8B, 0x45, 0xFC,
+         0xC3}));
+    check(seh.abi.frame == BodyFrameKind::EhEbp,
+          "seh prolog4: entry recognized as EhEbp");
+    check(seh.abi.frame_recognized,
+          "seh prolog4: frame_recognized is true");
+    const BodyAbiResolution resolved = resolve_auto(seh.abi);
+    check(resolved.generated,
+          "seh prolog4: frame-recognized body resolves generated");
+
+    // Same shape with a call to a different target is not the SEH prolog4
+    // helper: it must stay Frameless (no push ebp / mov ebp, esp).
+    const BodyFunctionScan not_seh = scan_bytes(bytes_of(
+        {0x6A, 0x08,
+         0x68, 0x10, 0x20, 0x30, 0x40,
+         0xE8, 0x28, 0x02, 0x0F, 0x00,
+         0x8B, 0x45, 0xFC,
+         0xC3}));
+    check(not_seh.abi.frame == BodyFrameKind::Frameless &&
+              !not_seh.abi.frame_recognized,
+          "seh prolog4: other call target stays Frameless");
+}
+
 }  // namespace
 
 int main() {
@@ -1278,6 +1310,7 @@ int main() {
     guard_other_unsupported_shapes();
     guard_return_kind_abi();
     guard_return_facts_scan();
+    guard_seh_prolog4_frame();
     if (g_failures != 0) {
         std::printf("%d of %d guard check(s) failed\n", g_failures, g_checks);
         return 1;
