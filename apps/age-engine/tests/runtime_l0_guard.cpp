@@ -192,14 +192,15 @@ void guard_leaf_41a620() {
     const std::uint32_t result =
         age::generated::guest_fn_0041A620(0u, base, 3u, 0u, key);
     check(result == 0x12345678u, "C: returns key[8]");
-    check(thread->frame_stack_base != 0, "C: frame stack lazily allocated");
-    check(thread->frame_stack_size == 1024u * 1024u,
-          "C: frame stack is 1 MiB");
+    // Scheme A promotes this clean function's [ebp-8] / [ebp-4] slots to C++
+    // locals, so no guest frame stack is allocated for the call.
+    check(thread->frame_stack_base == 0,
+          "C: promoted locals need no frame stack");
+    check(thread->frame_stack_size == 0,
+          "C: no frame stack size without a FrameScope");
     check(thread->frame_base == 0, "C: frame_base restored after return");
-    const std::uint32_t stack_top =
-        thread->frame_stack_base + thread->frame_stack_size;
-    check(thread->frame_cursor == stack_top,
-          "C: frame cursor restored after return");
+    check(thread->frame_cursor == 0,
+          "C: frame cursor untouched without a FrameScope");
 
     for (std::size_t i = 0; i < 4; ++i) {
         check(read32_is(process, base + static_cast<std::uint32_t>(i * 4),
@@ -219,12 +220,10 @@ void guard_leaf_41a620() {
               "C: key page unchanged");
     }
     check(thread->frame_base == 0, "C: frame_base still 0");
-    // The only frame-local slots written are frame_base-8 and frame_base-4;
-    // frame_base was the previous cursor (stack_top).
-    check(read32_is(process, stack_top - 8u, 0x12345678u),
-          "C: frame local -8 written in frame stack");
-    check(read32_is(process, stack_top - 4u, 0x9ABCDEF0u),
-          "C: frame local -4 written in frame stack");
+    check(thread->frame_stack_base == 0 &&
+              thread->frame_stack_size == 0 &&
+              thread->frame_cursor == 0,
+          "C: still no frame stack after return");
 }
 
 void guard_frame_scope_direct() {

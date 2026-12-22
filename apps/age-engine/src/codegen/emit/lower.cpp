@@ -87,6 +87,15 @@ std::string hex_u32(u32 value) {
     return buffer;
 }
 
+std::string local_slot_name(std::int32_t start) {
+    char buffer[32];
+    const u32 magnitude =
+        0u - static_cast<u32>(static_cast<std::int32_t>(start));
+    std::snprintf(buffer, sizeof(buffer), "local_%02x",
+                  static_cast<unsigned>(magnitude));
+    return buffer;
+}
+
 struct FrameUsage {
     bool uses_frame = false;
     u32 frame_bytes = 0;
@@ -799,6 +808,17 @@ struct MemPlan {
     u32 stack_off = 0;
     u32 frame_offset = 0;
     u8 byte_offset = 0;
+    bool is_lea = false;
+};
+
+// A clean function's [ebp-d] frame slots are promoted to real C++ locals.
+// Overlapping byte ranges are merged into one slot and accessed with the same
+// shift/mask merge rules as the argN stack parameters / partial GPR writes.
+struct PromotedLocalSlot {
+    std::int32_t start = 0;   // negative EBP displacement of the first byte
+    std::uint32_t span = 0;   // backing-store width in bytes (1, 2, 4 or 8)
+    u8 bits = 0;              // 8, 16, 32 or 64
+    std::string name;         // local_<hex magnitude>
 };
 
 // Memory operand classification for x87 instructions. Stack arguments are
@@ -1092,6 +1112,16 @@ private:
                                   u8 reg) const;
     bool frame_check(Reason* reason, std::string* detail);
     bool check_instruction(std::size_t index);
+    void plan_frame_usage();
+    bool classify_stack_arg_lea(const MemOperand& mem, u32* stack_off,
+                                u8* byte_offset) const;
+    const PromotedLocalSlot* find_promoted_local(std::int32_t disp, u8 width,
+                                                 u32* shift_bits) const;
+    std::string promoted_local_read(const PromotedLocalSlot& slot,
+                                    u32 shift_bits, u8 width) const;
+    std::string promoted_local_write(const PromotedLocalSlot& slot,
+                                     u32 shift_bits, u8 width,
+                                     const std::string& value) const;
     TargetInfo resolve_target(guest_ea target) const;
     MemPlan plan_memory(const DecodedInsn& insn, const Operand& operand,
                         bool is_lea) const;
@@ -1290,6 +1320,8 @@ private:
     std::vector<std::size_t> insn_push_temp_;
     std::size_t push_counter_ = 0;
     std::size_t temp_counter_ = 0;
+    // Function-level frame plan (computed once after frame_check()).
+    std::vector<PromotedLocalSlot> promoted_locals_;
     std::vector<PendingEntry> pending_;
     std::vector<bool> push_needed_;
     std::vector<bool> push_cross_;
@@ -1510,6 +1542,259 @@ bool Lowerer::find_stack_param(u32 offset, u32* width_bits) const {
     if (!found) return false;
     *width_bits = width == 0 ? 32u : width;
     return true;
+}
+
+bool Lowerer::classify_stack_arg_lea(const MemOperand& mem, u32* stack_off,
+                                     u8* byte_offset) const {
+    if (!(mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+          mem.base.index == 5)) {
+        return false;
+    }
+    if (mem.has_index || !frame_recognized()) return false;
+    if (mem.disp < 8) return false;
+    if (mem.disp > std::numeric_limits<std::int32_t>::max()) return false;
+    const u64 relative = static_cast<u64>(mem.disp - 8);
+    if (relative > 0x7fffffffull) return false;
+    u32 arg_off = 0;
+    u8 arg_width = 32;
+    u8 shift_bits = 0;
+    if (!find_x87_stack_arg(static_cast<u32>(relative), 8, &arg_off,
+                            &arg_width, &shift_bits)) {
+        return false;
+    }
+    if (shift_bits % 8u != 0) return false;
+    *stack_off = arg_off;
+    *byte_offset = static_cast<u8>(shift_bits / 8u);
+    return true;
+}
+
+const PromotedLocalSlot* Lowerer::find_promoted_local(
+    std::int32_t disp, u8 width, u32* shift_bits) const {
+    const std::int32_t bytes = static_cast<std::int32_t>(width / 8u);
+    for (const PromotedLocalSlot& slot : promoted_locals_) {
+        if (disp < slot.start) continue;
+        if (disp + bytes > slot.start + static_cast<std::int32_t>(slot.span)) {
+            continue;
+        }
+        if (shift_bits != nullptr) {
+            *shift_bits =
+                static_cast<u32>(disp - slot.start) * 8u;
+        }
+        return &slot;
+    }
+    return nullptr;
+}
+
+std::string Lowerer::promoted_local_read(const PromotedLocalSlot& slot,
+                                         u32 shift_bits, u8 width) const {
+    if (width == 64) {
+        if (slot.bits == 64 && shift_bits == 0) return slot.name;
+        return "(static_cast<std::uint64_t>(" + slot.name + ") >> " +
+               hex_u32(shift_bits) + ")";
+    }
+    if (slot.bits == 32 && width == 32 && shift_bits == 0) {
+        return slot.name;
+    }
+    std::string expr = slot.name;
+    if (shift_bits != 0) {
+        expr = "(" + expr + " >> " + hex_u32(shift_bits) + ")";
+    }
+    return "(static_cast<std::uint32_t>(" + expr + ") & " +
+           hex_u32(width_mask(width)) + ")";
+}
+
+std::string Lowerer::promoted_local_write(const PromotedLocalSlot& slot,
+                                          u32 shift_bits, u8 width,
+                                          const std::string& value) const {
+    if (slot.bits == 64) {
+        if (width == 64 && shift_bits == 0) {
+            return slot.name + " = static_cast<std::uint64_t>(" + value +
+                   ")";
+        }
+        const u64 mask = width >= 64 ? ~u64{0}
+                                     : ((u64{1} << width) - u64{1});
+        const u64 keep = ~(mask << shift_bits);
+        std::string rhs;
+        if (shift_bits == 0) {
+            rhs = "(" + value + " & " + hex_u64(mask) + ")";
+        } else {
+            rhs = "(static_cast<std::uint64_t>(" + value + " & " +
+                  hex_u64(mask) + ") << " + hex_u32(shift_bits) + ")";
+        }
+        return slot.name + " = (" + slot.name + " & " + hex_u64(keep) +
+               ") | " + rhs;
+    }
+    if (slot.bits == 32 && width == 32 && shift_bits == 0) {
+        return slot.name + " = " + value;
+    }
+    if (width == slot.bits && shift_bits == 0) {
+        return slot.name + " = static_cast<std::uint" +
+               std::to_string(static_cast<unsigned>(slot.bits)) + "_t>(" +
+               value + ")";
+    }
+    const u32 mask = width_mask(width);
+    const u32 keep = ~(mask << shift_bits);
+    std::string rhs;
+    if (shift_bits == 0) {
+        rhs = "(" + value + " & " + hex_u32(mask) + ")";
+    } else {
+        rhs = "((" + value + " & " + hex_u32(mask) + ") << " +
+              hex_u32(shift_bits) + ")";
+    }
+    return slot.name + " = (" + slot.name + " & " + hex_u32(keep) + ") | " +
+           rhs;
+}
+
+void Lowerer::plan_frame_usage() {
+    promoted_locals_.clear();
+    if (!frame_recognized()) return;
+
+    bool clean = true;
+    std::vector<std::pair<std::int32_t, std::uint32_t>> intervals;
+    std::vector<std::int32_t> lea_offsets;
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        if (states_[i].structural) continue;
+        const DecodedInsn& insn = insns_[i];
+        const X87Desc* x87 = find_x87_desc(insn.mnemonic);
+        for (u8 op_index = 0; op_index < insn.operand_count; ++op_index) {
+            const Operand& operand = insn.operands[op_index];
+            if (operand.kind == OperandKind::Reg) {
+                u8 parent = 0;
+                u8 width = 0;
+                u8 shift = 0;
+                if (gpr_parent(operand.reg, &parent, &width, &shift) &&
+                    parent == 5) {
+                    clean = false;  // bare EBP value read
+                }
+                continue;
+            }
+            if (operand.kind != OperandKind::Mem) continue;
+            const MemOperand& mem = operand.mem;
+            if (mem.address_width_bits != 32) {
+                clean = false;
+                continue;
+            }
+            const bool base_ebp =
+                mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+                mem.base.index == 5;
+            const bool base_esp =
+                mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+                mem.base.index == 4;
+            const bool index_ebp =
+                mem.has_index && mem.index.cls == RegClass::Gpr32 &&
+                mem.index.index == 5;
+            const bool index_esp =
+                mem.has_index && mem.index.cls == RegClass::Gpr32 &&
+                mem.index.index == 4;
+            if (base_esp || index_esp) clean = false;
+            if (index_ebp || (base_ebp && mem.has_index)) clean = false;
+            if (!(base_ebp && !mem.has_index && mem.disp < 0)) continue;
+            if (mem.disp < std::numeric_limits<std::int32_t>::min()) {
+                clean = false;
+                continue;
+            }
+            // A fixed [ebp-d] LEA is address-taken, not a memory access.
+            // Its slot is still promoted and addressed with rt::addr32().
+            // Only the addressed byte pins the slot: the LEA must not widen a
+            // direct access slot (sub-byte offsets are handled on &local).
+            if (insn.op == Op::Lea) {
+                lea_offsets.push_back(
+                    static_cast<std::int32_t>(mem.disp));
+                continue;
+            }
+            if (insn.op == Op::Call || insn.op == Op::Jmp) {
+                clean = false;
+            }
+            const u8 width =
+                operand.width_bits == 0 ? 32u : operand.width_bits;
+            if (width != 8 && width != 16 && width != 32 && width != 64) {
+                clean = false;
+                continue;
+            }
+            if (width == 64 && x87 == nullptr) {
+                clean = false;  // only x87 f64 locals use 64-bit backing
+            }
+            const u32 bytes = width / 8u;
+            if (mem.disp + bytes > 0) clean = false;
+            intervals.emplace_back(static_cast<std::int32_t>(mem.disp),
+                                   bytes);
+        }
+    }
+
+    if (clean && (!intervals.empty() || !lea_offsets.empty())) {
+        const std::vector<std::pair<std::int32_t, std::uint32_t>>
+            direct_intervals = intervals;
+        for (const std::int32_t offset : lea_offsets) {
+            intervals.emplace_back(offset, 1u);
+        }
+        std::sort(intervals.begin(), intervals.end());
+        std::vector<PromotedLocalSlot> slots;
+        bool ok = true;
+        for (std::size_t k = 0; k < intervals.size();) {
+            const std::int32_t start = intervals[k].first;
+            std::int64_t end =
+                static_cast<std::int64_t>(start) + intervals[k].second;
+            std::size_t j = k + 1;
+            while (j < intervals.size() &&
+                   static_cast<std::int64_t>(intervals[j].first) < end) {
+                end = std::max<std::int64_t>(
+                    end, static_cast<std::int64_t>(intervals[j].first) +
+                             intervals[j].second);
+                ++j;
+            }
+            const std::int64_t span = end - start;
+            if (span <= 0 || span > 8 || end > 0) {
+                ok = false;
+                break;
+            }
+            PromotedLocalSlot slot;
+            slot.start = start;
+            slot.span = static_cast<std::uint32_t>(span);
+            slot.bits = span <= 1 ? 8
+                       : span <= 2 ? 16
+                       : span <= 4 ? 32
+                                   : 64;
+            slot.name = local_slot_name(start);
+            slots.push_back(std::move(slot));
+            k = j;
+        }
+        if (ok) {
+            // A slot that exists only because its address is taken gets a
+            // pointer-width (4-byte) backing store when the adjacent frame
+            // bytes allow it. Directly accessed slots keep their exact span.
+            for (std::size_t si = 0; si < slots.size(); ++si) {
+                PromotedLocalSlot& slot = slots[si];
+                bool direct = false;
+                for (const auto& interval : direct_intervals) {
+                    const std::int64_t a = interval.first;
+                    const std::int64_t b = a + interval.second;
+                    if (a < static_cast<std::int64_t>(slot.start) +
+                                slot.span &&
+                        b > slot.start) {
+                        direct = true;
+                        break;
+                    }
+                }
+                if (direct || slot.span >= 4) continue;
+                std::int64_t limit = 0;
+                if (si + 1 < slots.size()) {
+                    limit = std::min<std::int64_t>(limit, slots[si + 1].start);
+                }
+                const std::int64_t widened = std::min<std::int64_t>(
+                    static_cast<std::int64_t>(slot.start) + 4, limit);
+                if (widened >
+                    static_cast<std::int64_t>(slot.start) + slot.span) {
+                    slot.span =
+                        static_cast<std::uint32_t>(widened - slot.start);
+                    slot.bits = slot.span <= 1 ? 8
+                              : slot.span <= 2 ? 16
+                              : slot.span <= 4 ? 32
+                                               : 64;
+                }
+            }
+            promoted_locals_ = std::move(slots);
+        }
+    }
 }
 
 std::size_t Lowerer::block_for_start(guest_ea ea) const {
@@ -2884,9 +3169,43 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
 
     if (is_lea) {
         // LEA ignores the segment prefix: it computes the offset only.
-        if (base_ebp || base_esp || index_ebp || index_esp) {
+        if (base_esp || index_esp || index_ebp ||
+            (base_ebp && mem.has_index)) {
             return fail(Reason::ArgAddressTaken,
                         "stack-relative address materialized");
+        }
+        if (base_ebp) {
+            if (!frame_recognized()) {
+                return fail(Reason::ArgAddressTaken,
+                            "stack-relative address materialized");
+            }
+            if (mem.disp < 0) {
+                if (mem.disp <
+                    std::numeric_limits<std::int32_t>::min()) {
+                    return fail(Reason::FormUnsupported,
+                                "stack displacement out of range");
+                }
+                plan.kind = MemPlan::Kind::FrameLocal;
+                plan.frame_offset =
+                    static_cast<u32>(static_cast<std::int32_t>(mem.disp));
+                plan.is_lea = true;
+                return plan;
+            }
+            if (mem.disp < 8) {
+                return fail(Reason::ArgAddressTaken,
+                            "stack-relative address materialized");
+            }
+            u32 stack_off = 0;
+            u8 byte_offset = 0;
+            if (!classify_stack_arg_lea(mem, &stack_off, &byte_offset)) {
+                return fail(Reason::ArgAddressTaken,
+                            "stack-relative address materialized");
+            }
+            plan.kind = MemPlan::Kind::StackParam;
+            plan.stack_off = stack_off;
+            plan.byte_offset = byte_offset;
+            plan.is_lea = true;
+            return plan;
         }
         plan.kind = MemPlan::Kind::General;
         return plan;
@@ -2976,7 +3295,7 @@ bool Lowerer::find_x87_stack_arg(u32 relative, u8 access_bits, u32* arg_off,
         const u8 effective = width_bits > 32 ? 64 : 32;
         if (relative < off) return;
         const u32 delta = relative - off;
-        if (delta * 8u + access_bits > effective) return;
+        if (static_cast<u64>(delta) * 8u + access_bits > effective) return;
         if (!found || off > best_off ||
             (off == best_off && effective > best_width)) {
             found = true;
@@ -3615,6 +3934,16 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
             }
             return from_u32(x87_stack_read(plan, width));
         }
+        if (plan.kind == X87MemPlan::Kind::FrameLocal) {
+            u32 shift_bits = 0;
+            const PromotedLocalSlot* slot = find_promoted_local(
+                static_cast<std::int32_t>(plan.frame_offset), width,
+                &shift_bits);
+            if (slot != nullptr) {
+                return from_u32(
+                    promoted_local_read(*slot, shift_bits, width));
+            }
+        }
         const std::string addr = x87_memory_address(plan, mem);
         if (width == 64) {
             const std::string bits =
@@ -3663,6 +3992,16 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
         const std::string bits =
             integer ? int_bits(width, value)
                     : (width == 32 ? float_bits(value) : double_bits(value));
+        if (plan.kind == X87MemPlan::Kind::FrameLocal) {
+            u32 shift_bits = 0;
+            const PromotedLocalSlot* slot = find_promoted_local(
+                static_cast<std::int32_t>(plan.frame_offset), width,
+                &shift_bits);
+            if (slot != nullptr) {
+                emit(promoted_local_write(*slot, shift_bits, width, bits));
+                return;
+            }
+        }
         if (plan.kind == X87MemPlan::Kind::StackParam) {
             emit(x87_stack_write(plan, width, bits));
             return;
@@ -3802,6 +4141,17 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
             return true;
         case X87Action::Kind::ControlStore: {
             const std::string kDefaultControl = "0x0000027fu";
+            if (action.mem.kind == X87MemPlan::Kind::FrameLocal) {
+                u32 shift_bits = 0;
+                const PromotedLocalSlot* slot = find_promoted_local(
+                    static_cast<std::int32_t>(action.mem.frame_offset), 16,
+                    &shift_bits);
+                if (slot != nullptr) {
+                    emit(promoted_local_write(*slot, shift_bits, 16,
+                                              kDefaultControl));
+                    return true;
+                }
+            }
             if (action.mem.kind == X87MemPlan::Kind::StackParam) {
                 emit(x87_stack_write(action.mem, 16, kDefaultControl));
             } else {
@@ -3817,6 +4167,18 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
                  "static_cast<std::uint32_t>(fp_sw)");
             return true;
         case X87Action::Kind::StatusMem:
+            if (action.mem.kind == X87MemPlan::Kind::FrameLocal) {
+                u32 shift_bits = 0;
+                const PromotedLocalSlot* slot = find_promoted_local(
+                    static_cast<std::int32_t>(action.mem.frame_offset), 16,
+                    &shift_bits);
+                if (slot != nullptr) {
+                    emit(promoted_local_write(
+                        *slot, shift_bits, 16,
+                        "static_cast<std::uint32_t>(fp_sw)"));
+                    return true;
+                }
+            }
             if (action.mem.kind == X87MemPlan::Kind::StackParam) {
                 emit(x87_stack_write(action.mem, 16,
                                      "static_cast<std::uint32_t>(fp_sw)"));
@@ -3977,6 +4339,13 @@ ReadResult Lowerer::read_operand(const Operand& operand,
         return result;
     }
     if (plan.kind == MemPlan::Kind::FrameLocal) {
+        u32 shift_bits = 0;
+        const PromotedLocalSlot* slot = find_promoted_local(
+            static_cast<std::int32_t>(plan.frame_offset), width, &shift_bits);
+        if (slot != nullptr) {
+            result.expr = promoted_local_read(*slot, shift_bits, width);
+            return result;
+        }
         result.expr = "rt::rd" + std::to_string(width) +
                       "(rt::frame_base() + " + hex_u32(plan.frame_offset) + ")";
         return result;
@@ -4059,6 +4428,18 @@ bool Lowerer::write_memory(const Operand& dst, const std::string& value_expr,
         return true;
     }
     code += kIndent;
+    if (plan.kind == MemPlan::Kind::FrameLocal) {
+        u32 shift_bits = 0;
+        const PromotedLocalSlot* slot = find_promoted_local(
+            static_cast<std::int32_t>(plan.frame_offset), width,
+            &shift_bits);
+        if (slot != nullptr) {
+            code += promoted_local_write(*slot, shift_bits, width,
+                                         value_expr) +
+                    ";\n";
+            return true;
+        }
+    }
     if (plan.kind == MemPlan::Kind::StackParam) {
         const std::string name = "arg" + std::to_string(plan.stack_off / 4u);
         if (width == 32 && plan.byte_offset == 0) {
@@ -8031,7 +8412,40 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
         case Op::Lea: {
             const Operand& dst = insn.operands[0];
             const Operand& src = insn.operands[1];
-            if (!assign_gpr(dst.reg, read_address(src.mem), code, fail_reason,
+            const MemPlan plan = plan_memory(insn, src, true);
+            if (!plan.ok) {
+                *fail_reason = plan.reason;
+                *fail_detail = plan.detail;
+                return false;
+            }
+            std::string address;
+            if (plan.kind == MemPlan::Kind::FrameLocal) {
+                u32 shift_bits = 0;
+                const PromotedLocalSlot* slot = find_promoted_local(
+                    static_cast<std::int32_t>(plan.frame_offset), 8,
+                    &shift_bits);
+                if (slot != nullptr) {
+                    address = "rt::addr32(&" + slot->name + ")";
+                    if (shift_bits != 0) {
+                        address = "(" + address + " + " +
+                                  hex_u32(shift_bits / 8u) + ")";
+                    }
+                } else {
+                    address = "(rt::frame_base() + " +
+                              hex_u32(plan.frame_offset) + ")";
+                }
+            } else if (plan.kind == MemPlan::Kind::StackParam) {
+                const std::string name =
+                    "arg" + std::to_string(plan.stack_off / 4u);
+                address = "rt::addr32(&" + name + ")";
+                if (plan.byte_offset != 0) {
+                    address = "(" + address + " + " +
+                              hex_u32(plan.byte_offset) + ")";
+                }
+            } else {
+                address = read_address(src.mem);
+            }
+            if (!assign_gpr(dst.reg, address, code, fail_reason,
                             fail_detail)) {
                 temp_counter_ = saved_counter;
                 return false;
@@ -8496,6 +8910,13 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
 }
 
 void Lowerer::emit_body(std::string* body) {
+    // Promoted [ebp-d] slots are real C++ locals. Their guest addresses are
+    // rt::addr32(&local_<hex>); stack arguments keep their argN parameters.
+    for (const PromotedLocalSlot& slot : promoted_locals_) {
+        *body += kIndent + "std::uint" +
+                 std::to_string(static_cast<unsigned>(slot.bits)) + "_t " +
+                 slot.name + " = 0;\n";
+    }
     // Non-parameter registers start at zero; ABI register parameters are the
     // function parameters themselves (same names). No flag variables exist.
     for (const u8 g : kValueGprs) {
@@ -8796,6 +9217,7 @@ EmitResult Lowerer::run() {
     if (!frame_check(&frame_reason, &frame_detail)) {
         return make_whole(frame_reason, frame_detail, insns_.size());
     }
+    plan_frame_usage();
     for (std::size_t i = 0; i < insns_.size(); ++i) {
         if (states_[i].structural) continue;
         check_instruction(i);

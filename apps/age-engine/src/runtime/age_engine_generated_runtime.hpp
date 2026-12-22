@@ -123,6 +123,11 @@ inline std::uint32_t frame_base() {
     return thread->frame_base;
 }
 
+inline std::uint32_t addr32(const void* ptr) noexcept {
+    return static_cast<std::uint32_t>(
+        reinterpret_cast<std::uintptr_t>(ptr) & 0xffffffffu);
+}
+
 inline div_result udiv32(std::uint32_t hi, std::uint32_t lo,
                          std::uint32_t divisor) {
     if (divisor == 0) {

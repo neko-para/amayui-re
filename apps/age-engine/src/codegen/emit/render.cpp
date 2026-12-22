@@ -164,6 +164,10 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     text += "    (void)value;\n";
     text += "}\n";
     text += "inline std::uint32_t frame_base() { return {}; }\n";
+    text += "inline std::uint32_t addr32(const void* ptr) {\n";
+    text += "    (void)ptr;\n";
+    text += "    return {};\n";
+    text += "}\n";
     text += "struct FrameScope {\n";
     text += "    explicit FrameScope(std::uint32_t frame_bytes) noexcept {\n";
     text += "        (void)frame_bytes;\n";

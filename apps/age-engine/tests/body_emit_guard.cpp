@@ -1679,7 +1679,7 @@ void guard_support_header() {
     check(shim_count == 3, "support: shims deduplicated by (slot, arity)");
     const std::vector<std::string> helper_names = {
         "rd8(", "rd16(", "rd32(", "wr8(", "wr16(", "wr32(",
-        "frame_base(", "udiv32(", "sdiv32(", "trap(",
+        "frame_base(", "addr32(", "udiv32(", "sdiv32(", "trap(",
     };
     for (const std::string& name : helper_names) {
         const std::size_t at = header.find(name);
@@ -1694,6 +1694,11 @@ void guard_support_header() {
         check(header.compare(line_begin, 7, "inline ") == 0,
               "support: inline helper " + name);
     }
+    check(header.find("inline std::uint32_t addr32(const void* ptr) {\n"
+                      "    (void)ptr;\n"
+                      "    return {};\n"
+                      "}") != std::string::npos,
+          "support: addr32 empty stub shape");
     check(header.find("x87_") == std::string::npos,
           "support: no x87 runtime helper stubs");
     check(header.find("#include <cmath>") != std::string::npos,
@@ -7257,16 +7262,18 @@ void guard_x87_height_fail_closed() {
     }
 }
 
-// FrameScope is emitted exactly for functions whose body uses frame_base():
-// first statement after the opening brace, size is the max negative frame
-// offset rounded up to 16 (minimum 16), and functions without frame_base()
-// get none.
+// FrameScope is emitted exactly for functions whose body still uses
+// frame_base(): first statement after the opening brace, size is the max
+// negative frame offset rounded up to 16 (minimum 16), and functions without
+// frame_base() get none. These fixtures keep the frame arena alive with a bare
+// EBP read so [ebp-d] slots are not promoted to C++ locals.
 void guard_frame_scope_emission() {
     const BodyAbiFacts std_facts = make_facts(BodyFrameKind::StandardEbp);
     const BodyAbiResolution abi = make_abi();
     {
         const EmitResult r = emit_bytes(
-            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0xF0, 0xC9, 0xC3}),
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0xC5, 0x8B, 0x45, 0xF0,
+                      0xC9, 0xC3}),
             std_facts, abi);
         require_no_manual(r, "frame scope -0x10");
         const std::size_t scope = r.definition.find(
@@ -7289,7 +7296,8 @@ void guard_frame_scope_emission() {
     }
     {
         const EmitResult r = emit_bytes(
-            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0xE0, 0xC9, 0xC3}),
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0xC5, 0x8B, 0x45, 0xE0,
+                      0xC9, 0xC3}),
             std_facts, abi);
         require_no_manual(r, "frame scope -0x20");
         check(r.definition.find("rt::FrameScope frame_scope(0x00000020u);") !=
@@ -7299,8 +7307,8 @@ void guard_frame_scope_emission() {
     }
     {
         const EmitResult r = emit_bytes(
-            bytes_of({0x55, 0x89, 0xE5, 0x0F, 0xB6, 0x45, 0xFE, 0xC9,
-                      0xC3}),
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0xC5, 0x0F, 0xB6, 0x45,
+                      0xFE, 0xC9, 0xC3}),
             std_facts, abi);
         require_no_manual(r, "frame scope -0x2 byte");
         check(r.definition.find("rt::FrameScope frame_scope(0x00000010u);") !=
@@ -7314,7 +7322,8 @@ void guard_frame_scope_emission() {
     }
     {
         const EmitResult r = emit_bytes(
-            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0xDF, 0xC9, 0xC3}),
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0xC5, 0x8B, 0x45, 0xDF,
+                      0xC9, 0xC3}),
             std_facts, abi);
         require_no_manual(r, "frame scope -0x21");
         check(r.definition.find("rt::FrameScope frame_scope(0x00000030u);") !=
@@ -7345,6 +7354,241 @@ void guard_frame_scope_emission() {
         check(r.definition.find("frame_base") == std::string::npos,
               "frame scope absent: no frame_base use");
         remember("frame scope absent", r.definition);
+    }
+}
+
+// Every mergeable [ebp-d] local slot becomes a real C++ local
+// (local_<hex>) declared before all labels, with no FrameScope / frame_base
+// left. Mixed 8/16/32-bit accesses merge with the same masks as argN /
+// partial GPR writes; x87 f32/f64 locals keep their bit pattern through
+// std::bit_cast. Fixed local LEAs are address-taken through
+// rt::addr32(&local_<hex>); bare EBP reads / 80-bit / >8-byte intervals /
+// indexed EBP / ESP-relative keep the frame_base() fallback.
+void guard_local_promotion() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0xFC, 0x89, 0x45,
+                      0xF8, 0x66, 0x8B, 0x4D, 0xFC, 0x66, 0x89, 0x4D,
+                      0xFC, 0x8A, 0x55, 0xFC, 0x88, 0x55, 0xFC, 0x66,
+                      0x8B, 0x75, 0xF8, 0x66, 0x89, 0x75, 0xF8, 0x8A,
+                      0x55, 0xF8, 0x88, 0x55, 0xF8, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "local promotion");
+        check(has(r, "std::uint32_t local_04 = 0;"),
+              "local promotion: local_04 declaration");
+        check(has(r, "std::uint32_t local_08 = 0;"),
+              "local promotion: local_08 declaration");
+        check(has(r, "eax = local_04;"),
+              "local promotion: 32-bit read uses local_04");
+        check(has(r, "local_08 = eax;"),
+              "local promotion: 32-bit write uses local_08");
+        check(has(r, "0x0000ffffu") && has(r, "0x000000ffu"),
+              "local promotion: 8/16-bit read/write masks emitted");
+        const std::size_t decl = r.definition.find("local_04");
+        const std::size_t label = r.definition.find("L_00401000:");
+        check(decl != std::string::npos && label != std::string::npos &&
+                  decl < label,
+              "local promotion: declarations precede labels");
+        check(r.definition.find("rt::frame_base()") == std::string::npos,
+              "local promotion: no frame_base for clean locals");
+        check(r.definition.find("FrameScope") == std::string::npos,
+              "local promotion: no FrameScope for clean locals");
+        remember("local promotion", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0xD9, 0x45, 0xFC, 0xD9, 0x5D,
+                      0xFC, 0xDD, 0x45, 0xF0, 0xDD, 0x5D, 0xF0, 0xC9,
+                      0xC3}),
+            facts, abi);
+        require_no_manual(r, "local promotion x87");
+        check(has(r, "std::uint32_t local_04 = 0;"),
+              "local promotion x87: 32-bit slot");
+        check(has(r, "std::uint64_t local_10 = 0;"),
+              "local promotion x87: 64-bit slot");
+        check(has(r, "std::bit_cast<float>(local_04)"),
+              "local promotion x87: f32 load bit_cast");
+        check(has(r, "std::bit_cast<std::uint32_t>(static_cast<float>(fp0))"),
+              "local promotion x87: f32 store bit_cast");
+        check(has(r, "std::bit_cast<double>(static_cast<std::uint64_t>(local_10))"),
+              "local promotion x87: f64 load bit_cast");
+        check(has(r, "std::bit_cast<std::uint64_t>(fp0)"),
+              "local promotion x87: f64 store bit_cast");
+        check(r.definition.find("rt::frame_base()") == std::string::npos &&
+                  r.definition.find("FrameScope") == std::string::npos,
+              "local promotion x87: no frame_base / FrameScope");
+        remember("local promotion x87", r.definition);
+    }
+    {
+        // A fixed local LEA no longer taints promotion: the slot becomes a
+        // C++ local and its guest address is rt::addr32(&local_<hex>).
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0xFC, 0x8D, 0x45,
+                      0xFC, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "local promotion lea");
+        check(has(r, "std::uint32_t local_04 = 0;"),
+              "local promotion lea: local_04 declaration");
+        check(has(r, "eax = local_04;"),
+              "local promotion lea: direct read uses local_04");
+        check(has(r, "eax = rt::addr32(&local_04);"),
+              "local promotion lea: LEA uses rt::addr32(&local_04)");
+        check(r.definition.find("rt::frame_base()") == std::string::npos &&
+                  r.definition.find("FrameScope") == std::string::npos,
+              "local promotion lea: no frame_base / FrameScope");
+        check(!has_spot(r, Reason::ArgAddressTaken),
+              "local promotion lea: no ArgAddressTaken");
+        remember("local promotion lea", r.definition);
+    }
+    {
+        // A LEA into the middle of a promoted dword slot carries the sub-byte
+        // displacement inside the rt::addr32() expression.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0xF0, 0x8D, 0x4D,
+                      0xF2, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "local promotion lea subbyte");
+        check(has(r, "std::uint32_t local_10 = 0;"),
+              "local promotion lea subbyte: local_10 declaration");
+        check(has(r, "eax = local_10;"),
+              "local promotion lea subbyte: direct read uses local_10");
+        check(has(r, "ecx = (rt::addr32(&local_10) + 0x00000002u);"),
+              "local promotion lea subbyte: offset address expression");
+        check(r.definition.find("rt::frame_base()") == std::string::npos &&
+                  r.definition.find("FrameScope") == std::string::npos,
+              "local promotion lea subbyte: no frame_base / FrameScope");
+        remember("local promotion lea subbyte", r.definition);
+    }
+}
+
+// Fixed local / stack-argument LEAs lower to the address of the promoted C++
+// local / parameter: rt::addr32(&local_<hex>) and rt::addr32(&argN), with the
+// sub-byte displacement added when the slot byte is offset. Stack arguments
+// stay C++ parameters (no entry spill). Indexed EBP, the [ebp+0..7] gap,
+// ESP-relative LEAs and unrecognized frames stay ArgAddressTaken fail-closed.
+void guard_frame_lea_lowering() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
+    {
+        const BodyAbiResolution abi = make_abi();
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8D, 0x45, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame local lea");
+        check(has(r, "std::uint32_t local_10 = 0;"),
+              "frame local lea: promoted local_10");
+        check(has(r, "eax = rt::addr32(&local_10);"),
+              "frame local lea: rt::addr32(&local_10) address expression");
+        check(r.definition.find("rt::frame_base()") == std::string::npos &&
+                  r.definition.find("FrameScope") == std::string::npos,
+              "frame local lea: no frame_base / FrameScope");
+        check(!has_spot(r, Reason::ArgAddressTaken),
+              "frame local lea: no ArgAddressTaken");
+        remember("frame local lea", r.definition);
+    }
+    {
+        BodyAbiResolution abi = make_abi();
+        abi.stack_offsets = {0};
+        BodyStackArg arg0;
+        arg0.stack_off = 0;
+        arg0.ebp_disp = 8;
+        arg0.width_bits = 32;
+        abi.stack_params = {arg0};
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8D, 0x45, 0x08, 0x8B, 0x4D,
+                      0x08, 0x89, 0x4D, 0x08, 0x8D, 0x45, 0x0B, 0xD9,
+                      0x45, 0x08, 0xD9, 0x5D, 0x08, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame arg lea");
+        check(has(r, "std::uint32_t arg0"),
+              "frame arg lea: arg0 parameter stays");
+        check(has(r, "eax = rt::addr32(&arg0);"),
+              "frame arg lea: arg0 address via rt::addr32");
+        check(has(r, "eax = (rt::addr32(&arg0) + 0x00000003u);"),
+              "frame arg lea: arg0+3 sub-byte address");
+        check(has(r, "ecx = arg0;"),
+              "frame arg lea: read stays on arg0");
+        check(has(r, "arg0 = ecx;"),
+              "frame arg lea: write stays on arg0");
+        check(has(r, "fp0 = static_cast<double>(std::bit_cast<float>(arg0));"),
+              "frame arg lea: x87 read stays on arg0");
+        check(has(r, "arg0 = std::bit_cast<std::uint32_t>(static_cast<float>(fp0));"),
+              "frame arg lea: x87 write stays on arg0");
+        check(r.definition.find("FrameScope") == std::string::npos &&
+                  r.definition.find("rt::frame_base()") == std::string::npos,
+              "frame arg lea: no FrameScope / frame_base");
+        check(r.definition.find("rt::wr32(rt::frame_base()") == std::string::npos,
+              "frame arg lea: no entry spill");
+        check(!has_spot(r, Reason::ArgAddressTaken),
+              "frame arg lea: no ArgAddressTaken");
+        remember("frame arg lea", r.definition);
+    }
+    {
+        BodyAbiResolution abi = make_abi();
+        BodyStackArg arg0;
+        arg0.stack_off = 0;
+        arg0.ebp_disp = 8;
+        arg0.width_bits = 64;
+        abi.stack_params = {arg0};
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8D, 0x45, 0x08, 0x8D, 0x4D,
+                      0x0C, 0xDD, 0x45, 0x08, 0xDD, 0x5D, 0x08, 0xC9,
+                      0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame arg64 lea");
+        check(has(r, "std::uint64_t arg0"),
+              "frame arg64 lea: 64-bit parameter stays");
+        check(has(r, "eax = rt::addr32(&arg0);") &&
+                  has(r, "ecx = (rt::addr32(&arg0) + 0x00000004u);"),
+              "frame arg64 lea: arg0 and sub-word addresses");
+        check(has(r, "fp0 = std::bit_cast<double>(static_cast<std::uint64_t>(arg0));"),
+              "frame arg64 lea: x87 64-bit read stays on arg0");
+        check(has(r, "arg0 = std::bit_cast<std::uint64_t>(fp0);"),
+              "frame arg64 lea: x87 64-bit write stays on arg0");
+        check(r.definition.find("FrameScope") == std::string::npos &&
+                  r.definition.find("rt::frame_base()") == std::string::npos,
+              "frame arg64 lea: no FrameScope / frame_base");
+        check(!has_spot(r, Reason::ArgAddressTaken),
+              "frame arg64 lea: no ArgAddressTaken");
+        remember("frame arg64 lea", r.definition);
+    }
+    {
+        const BodyAbiResolution abi = make_abi();
+        const EmitResult gap = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8D, 0x45, 0x04, 0xC9, 0xC3}),
+            facts, abi);
+        check(has_spot(gap, Reason::ArgAddressTaken),
+              "frame lea gap: ArgAddressTaken fail-closed");
+        remember("frame lea gap", gap.definition);
+        const EmitResult esp = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8D, 0x44, 0x24, 0x04, 0xC9,
+                      0xC3}),
+            facts, abi);
+        check(has_spot(esp, Reason::ArgAddressTaken),
+              "frame lea esp: ArgAddressTaken fail-closed");
+        remember("frame lea esp", esp.definition);
+        const EmitResult indexed = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8D, 0x44, 0x8D, 0xFC, 0xC9,
+                      0xC3}),
+            facts, abi);
+        check(has_spot(indexed, Reason::ArgAddressTaken),
+              "frame lea indexed: ArgAddressTaken fail-closed");
+        remember("frame lea indexed", indexed.definition);
+        const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+        const EmitResult unknown = emit_bytes(
+            bytes_of({0x8D, 0x45, 0xF0, 0xC3}), frameless, abi);
+        check(has_spot(unknown, Reason::ArgAddressTaken),
+              "frame lea unrecognized frame: ArgAddressTaken fail-closed");
+        check(unknown.definition.find("rt::addr32") == std::string::npos,
+              "frame lea unrecognized frame: no addr32 emitted");
+        remember("frame lea unrecognized", unknown.definition);
     }
 }
 
@@ -7402,6 +7646,8 @@ int main() {
     guard_return_kind_emission();
     guard_x87_height_fail_closed();
     guard_frame_scope_emission();
+    guard_local_promotion();
+    guard_frame_lea_lowering();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);
