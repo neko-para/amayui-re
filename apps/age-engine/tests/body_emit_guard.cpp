@@ -572,6 +572,221 @@ void guard_sar_signedness() {
     remember("shr", shr.definition);
 }
 
+// 6b) Variable shift/rotate by CL: 32-bit shl/shr/sar/rol (register and
+// memory), 8/16-bit shl/shr/sar (register and memory). Counts are masked to
+// 5 bits without UB, and flags never get a static expression from a CL
+// producer (jz after the shift fails closed).
+void guard_variable_shift() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    abi.ecx = true;
+    const std::string cl_mask = "(ecx & 0x0000001fu)";
+
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD3, 0xE0, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable shl32");
+        check(r.definition.find(
+                  "eax = static_cast<std::uint32_t>((eax) << " + cl_mask +
+                  ");") != std::string::npos,
+              "shift variable shl32: unsigned shift by cl & 0x1f");
+        remember("shift variable shl32", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD3, 0xE8, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable shr32");
+        check(r.definition.find(
+                  "eax = static_cast<std::uint32_t>((eax) >> " + cl_mask +
+                  ");") != std::string::npos,
+              "shift variable shr32: logical shift by cl & 0x1f");
+        remember("shift variable shr32", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD3, 0xF8, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable sar32");
+        check(r.definition.find(
+                  "eax = static_cast<std::uint32_t>(static_cast<std::int32_t>("
+                  "eax) >> " + cl_mask + ");") != std::string::npos,
+              "shift variable sar32: signed shift by cl & 0x1f");
+        remember("shift variable sar32", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD3, 0xC0, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable rol32");
+        check(r.definition.find("std::rotl(static_cast<std::uint32_t>(eax), "
+                                "static_cast<int>(" + cl_mask + "))") !=
+                  std::string::npos,
+              "shift variable rol32: std::rotl with cl & 0x1f");
+        remember("shift variable rol32", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD3, 0x20, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable shl32 mem");
+        check(r.definition.find(
+                  "rt::wr32(eax, static_cast<std::uint32_t>((rt::rd32(eax)) << " +
+                  cl_mask + "))") != std::string::npos,
+              "shift variable shl32 mem: masked count and memory write");
+        remember("shift variable shl32 mem", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD3, 0x28, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable shr32 mem");
+        check(r.definition.find(
+                  "rt::wr32(eax, static_cast<std::uint32_t>((rt::rd32(eax)) >> " +
+                  cl_mask + "))") != std::string::npos,
+              "shift variable shr32 mem: logical shift memory write");
+        remember("shift variable shr32 mem", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD3, 0x38, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable sar32 mem");
+        check(r.definition.find("static_cast<std::int32_t>(rt::rd32(eax)) >> " +
+                                cl_mask) != std::string::npos,
+              "shift variable sar32 mem: signed shift memory write");
+        remember("shift variable sar32 mem", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD3, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable rol32 mem");
+        check(r.definition.find("std::rotl(static_cast<std::uint32_t>("
+                                "rt::rd32(eax)), static_cast<int>(") !=
+                      std::string::npos &&
+                  r.definition.find("rt::wr32(eax, ") != std::string::npos,
+              "shift variable rol32 mem: rotate memory destination");
+        remember("shift variable rol32 mem", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x66, 0xD3, 0xE0, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable shl16");
+        check(r.definition.find(
+                  "static_cast<std::uint32_t>((eax & 0x0000ffffu))") !=
+                      std::string::npos &&
+                  r.definition.find("<< " + cl_mask) != std::string::npos &&
+                  r.definition.find("& 0x0000ffffu") != std::string::npos,
+              "shift variable shl16: zero-extend before shift, mask result");
+        remember("shift variable shl16", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x66, 0xD3, 0xE8, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable shr16");
+        check(r.definition.find(">> " + cl_mask) != std::string::npos &&
+                  r.definition.find("& 0x0000ffffu") != std::string::npos,
+              "shift variable shr16: zero-extended logical shift");
+        remember("shift variable shr16", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x66, 0xD3, 0xF8, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable sar16");
+        check(r.definition.find(
+                  "static_cast<std::int16_t>(static_cast<std::uint32_t>("
+                  "(eax & 0x0000ffffu)))") != std::string::npos &&
+                  r.definition.find(">> " + cl_mask) != std::string::npos,
+              "shift variable sar16: sign-extend before signed shift");
+        remember("shift variable sar16", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD2, 0xE0, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable shl8");
+        check(r.definition.find(
+                  "static_cast<std::uint32_t>((eax & 0x000000ffu))") !=
+                      std::string::npos &&
+                  r.definition.find("<< " + cl_mask) != std::string::npos &&
+                  r.definition.find("& 0x000000ffu") != std::string::npos,
+              "shift variable shl8: zero-extend before shift, mask result");
+        remember("shift variable shl8", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD2, 0xE8, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable shr8");
+        check(r.definition.find(">> " + cl_mask) != std::string::npos &&
+                  r.definition.find("& 0x000000ffu") != std::string::npos,
+              "shift variable shr8: zero-extended logical shift");
+        remember("shift variable shr8", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD2, 0xF8, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable sar8");
+        check(r.definition.find(
+                  "static_cast<std::int8_t>(static_cast<std::uint32_t>("
+                  "(eax & 0x000000ffu)))") != std::string::npos &&
+                  r.definition.find(">> " + cl_mask) != std::string::npos,
+              "shift variable sar8: sign-extend before signed shift");
+        remember("shift variable sar8", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x66, 0xD3, 0x20, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable shl16 mem");
+        check(r.definition.find("rt::rd16(eax)") != std::string::npos &&
+                  r.definition.find("rt::wr16(eax, ") != std::string::npos &&
+                  r.definition.find("<< " + cl_mask) != std::string::npos,
+              "shift variable shl16 mem: 16-bit memory destination");
+        remember("shift variable shl16 mem", r.definition);
+    }
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD2, 0x20, 0xC3}), facts, abi);
+        require_no_manual(r, "shift variable shl8 mem");
+        check(r.definition.find("rt::rd8(eax)") != std::string::npos &&
+                  r.definition.find("rt::wr8(eax, ") != std::string::npos &&
+                  r.definition.find("<< " + cl_mask) != std::string::npos,
+              "shift variable shl8 mem: 8-bit memory destination");
+        remember("shift variable shl8 mem", r.definition);
+    }
+    {
+        // 8/16-bit rotate counts are modulo width; keep those forms
+        // fail-closed instead of using the 32-bit std::rotl path.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD2, 0xC0, 0xC3}), facts, abi);
+        check(has_spot_at(r, 0x00401000u, Reason::FormUnsupported),
+              "shift variable rol8: fail-closed width");
+        remember("shift variable rol8", r.definition);
+    }
+    {
+        // shl eax,cl; jz: the variable shift writes flags without defining
+        // any static bit, so the consumer is a FlagPrevNoProduce manual spot.
+        const EmitResult r = emit_bytes(
+            bytes_of({0xD3, 0xE0, 0x74, 0x00, 0xC3}), facts, abi);
+        check(has_spot_at(r, 0x00401002u, Reason::FlagPrevNoProduce),
+              "shift variable flags: jz after shl eax,cl fails closed");
+        check(r.definition.find("if (false) {}") != std::string::npos &&
+                  r.definition.find("if (t") == std::string::npos,
+              "shift variable flags: no static condition is generated");
+        check(r.definition.find(
+                  "eax = static_cast<std::uint32_t>((eax) << " + cl_mask +
+                  ");") != std::string::npos,
+              "shift variable flags: shift itself still lowers");
+        remember("shift variable flags", r.definition);
+    }
+    {
+        // cmp; shl eax,cl; jz: an earlier CF/ZF producer must not be used
+        // through the variable shift (cl may be zero, but this is unknown).
+        const EmitResult r = emit_bytes(
+            bytes_of({0x83, 0xF8, 0x01, 0xD3, 0xE0, 0x74, 0x00, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, 0x00401005u, Reason::FlagPrevNoProduce),
+              "shift variable flags: earlier cmp is not reused through cl shift");
+        check(r.definition.find("if (false) {}") != std::string::npos &&
+                  r.definition.find("if (t") == std::string::npos,
+              "shift variable flags: no fused jz condition");
+        remember("shift variable flags earlier cmp", r.definition);
+    }
+}
+
 // 7) §15 flag scan: skip pure instructions, per-bit writers, label/boundary
 // blocking, and fallthrough across unlabeled blocks.
 void guard_flag_scan() {
@@ -7929,6 +8144,7 @@ int main() {
     guard_jcc_polarity();
     guard_width_flags();
     guard_sar_signedness();
+    guard_variable_shift();
     guard_flag_scan();
     guard_direct_call();
     guard_import_shim();

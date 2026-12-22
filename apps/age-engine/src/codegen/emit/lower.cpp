@@ -1139,6 +1139,9 @@ struct ProducerMeta {
     FlagKind kind = FlagKind::None;
     u8 width = 32;
     u32 count = 0;
+    // A variable count (CL) is unknown at compile time: consumers of this
+    // producer's flags must fail closed instead of using a static formula.
+    bool variable_count = false;
 };
 
 // How one instruction affects the tracked flags. `writes` includes bits that
@@ -3201,11 +3204,21 @@ bool Lowerer::check_instruction(std::size_t index) {
             if (!(is_reg(dst) || is_mem(dst))) {
                 return fail(Reason::FormUnsupported, "shift destination");
             }
-            if (dst.width_bits != 32) {
+            if (insn.op == Op::Rol) {
+                if (dst.width_bits != 32) {
+                    return fail(Reason::FormUnsupported, "shift width");
+                }
+            } else if (!width_ok(dst.width_bits)) {
                 return fail(Reason::FormUnsupported, "shift width");
             }
             if (is_reg(src)) {
-                return fail(Reason::ShiftVariable, "variable shift count");
+                // x86 variable shifts use CL. Other register counts are not a
+                // form the decoder can produce for these opcodes.
+                if (src.reg.cls != RegClass::Gpr8 || src.reg.index != 1) {
+                    return fail(Reason::FormUnsupported,
+                                "variable shift count register");
+                }
+                return true;
             }
             if (!is_imm(src)) {
                 return fail(Reason::FormUnsupported, "shift count form");
@@ -4884,35 +4897,34 @@ ProducerMeta Lowerer::meta_for_insn(const DecodedInsn& insn) const {
             if (insn.operand_count >= 1) meta.width = insn.operands[0].width_bits;
             return meta;
         case Op::Shl:
-            meta.kind = FlagKind::Shl;
-            meta.width = 32;
-            if (insn.operand_count == 2 &&
-                insn.operands[1].kind == OperandKind::Imm) {
-                meta.count = static_cast<u32>(insn.operands[1].imm) & 31u;
-            }
-            return meta;
         case Op::Shr:
-            meta.kind = FlagKind::Shr;
-            meta.width = 32;
-            if (insn.operand_count == 2 &&
-                insn.operands[1].kind == OperandKind::Imm) {
-                meta.count = static_cast<u32>(insn.operands[1].imm) & 31u;
+        case Op::Sar: {
+            if (insn.op == Op::Shl) meta.kind = FlagKind::Shl;
+            if (insn.op == Op::Shr) meta.kind = FlagKind::Shr;
+            if (insn.op == Op::Sar) meta.kind = FlagKind::Sar;
+            // Shifts by CL use the same 5-bit count mask as immediates, but
+            // the count is unknown until runtime.
+            if (insn.operand_count >= 1) meta.width = insn.operands[0].width_bits;
+            if (insn.operand_count == 2) {
+                if (insn.operands[1].kind == OperandKind::Imm) {
+                    meta.count =
+                        static_cast<u32>(insn.operands[1].imm) & 31u;
+                } else if (insn.operands[1].kind == OperandKind::Reg) {
+                    meta.variable_count = true;
+                }
             }
             return meta;
-        case Op::Sar:
-            meta.kind = FlagKind::Sar;
-            meta.width = 32;
-            if (insn.operand_count == 2 &&
-                insn.operands[1].kind == OperandKind::Imm) {
-                meta.count = static_cast<u32>(insn.operands[1].imm) & 31u;
-            }
-            return meta;
+        }
         case Op::Rol:
             meta.kind = FlagKind::Rol;
             meta.width = 32;
-            if (insn.operand_count == 2 &&
-                insn.operands[1].kind == OperandKind::Imm) {
-                meta.count = static_cast<u32>(insn.operands[1].imm) & 31u;
+            if (insn.operand_count == 2) {
+                if (insn.operands[1].kind == OperandKind::Imm) {
+                    meta.count =
+                        static_cast<u32>(insn.operands[1].imm) & 31u;
+                } else if (insn.operands[1].kind == OperandKind::Reg) {
+                    meta.variable_count = true;
+                }
             }
             return meta;
         case Op::Sbb:
@@ -5075,12 +5087,26 @@ FlagEffect Lowerer::flag_effect_for(std::size_t index, bool carry_lowered) const
             case FlagKind::Shl:
             case FlagKind::Shr:
             case FlagKind::Sar:
+                if (meta.variable_count || meta.width != 32) {
+                    // CL may be zero (flags untouched) or nonzero (flags
+                    // overwritten); 8/16-bit shift flag corner cases differ
+                    // from the 32-bit formulas. Conservatively write every
+                    // flag bit without defining any static expression.
+                    effect.writes = kFlagAll;
+                    return effect;
+                }
                 if (meta.count == 0) return effect;
                 effect.writes = kFlagAll;
                 effect.defines = kFlagCf | kFlagZf | kFlagSf | kFlagPf;
                 if (meta.count == 1) effect.defines |= kFlagOf;
                 return effect;
             case FlagKind::Rol:
+                if (meta.variable_count) {
+                    // The CL count is unknown; never fuse a static CF/OF
+                    // expression from this producer.
+                    effect.writes = kFlagAll;
+                    return effect;
+                }
                 if (meta.count == 0) return effect;
                 effect.writes = kFlagCf | kFlagOf;
                 effect.defines = kFlagCf;
@@ -8869,32 +8895,67 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
         case Op::Sar:
         case Op::Rol: {
             const Operand& dst = insn.operands[0];
-            const u32 count = static_cast<u32>(insn.operands[1].imm) & 31u;
-            if (count == 0) {
-                // Shift/rotate by zero leaves destination and flags untouched.
-                break;
+            const Operand& src = insn.operands[1];
+            const bool variable = src.kind == OperandKind::Reg;
+            const u8 width = dst.width_bits;
+            const u32 mask = width_mask(width);
+            u32 count = 0;
+            if (!variable) {
+                count = static_cast<u32>(src.imm) & 31u;
+                if (count == 0) {
+                    // Shift/rotate by zero leaves destination and flags
+                    // untouched.
+                    break;
+                }
             }
             ReadResult old = read_operand(dst, insn, false);
             if (!old.ok) return fail(old.reason, old.detail);
-            std::string lhs_val = old.expr;
+            // 8/16-bit sources can be uint8_t/uint16_t; convert to uint32_t
+            // before shifting so the shift cannot overflow a promoted int.
+            std::string lhs_val =
+                width == 32 ? old.expr
+                            : "static_cast<std::uint32_t>(" + old.expr + ")";
             if (plan.need_lhs) {
                 assign_temp(plan.lhs_temp, lhs_val);
                 lhs_val = plan.lhs_temp;
             }
+            const std::string shift_expr =
+                variable ? "(ecx & 0x0000001fu)" : hex_u32(count);
             std::string expr;
             if (insn.op == Op::Shl) {
                 expr = "static_cast<std::uint32_t>((" + lhs_val + ") << " +
-                       hex_u32(count) + ")";
+                       shift_expr + ")";
             } else if (insn.op == Op::Shr) {
                 expr = "static_cast<std::uint32_t>((" + lhs_val + ") >> " +
-                       hex_u32(count) + ")";
+                       shift_expr + ")";
             } else if (insn.op == Op::Sar) {
-                expr = "static_cast<std::uint32_t>(static_cast<std::int32_t>(" +
-                       lhs_val + ") >> " + hex_u32(count) + ")";
+                std::string signed_lhs = "static_cast<std::int32_t>(" +
+                                         lhs_val + ")";
+                if (width == 8) {
+                    signed_lhs =
+                        "static_cast<std::int32_t>(static_cast<std::int8_t>(" +
+                        lhs_val + "))";
+                } else if (width == 16) {
+                    signed_lhs =
+                        "static_cast<std::int32_t>(static_cast<std::int16_t>(" +
+                        lhs_val + "))";
+                }
+                expr = "static_cast<std::uint32_t>(" + signed_lhs + " >> " +
+                       shift_expr + ")";
+            } else if (variable) {
+                // std::rotl reduces the count modulo the 32-bit width and
+                // defines count == 0 as the unchanged value without UB.
+                expr =
+                    "static_cast<std::uint32_t>(std::rotl("
+                    "static_cast<std::uint32_t>(" +
+                    lhs_val + "), static_cast<int>(" + shift_expr + ")))";
             } else {
                 expr = "static_cast<std::uint32_t>((" + lhs_val + " << " +
                        hex_u32(count) + ") | (" + lhs_val + " >> " +
                        hex_u32(32u - count) + "))";
+            }
+            if (width != 32) {
+                expr = "(" + expr + " & " + hex_u32(mask) + ")";
             }
             std::string result;
             if (plan.need_result) {
@@ -8915,13 +8976,19 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
                     return false;
                 }
             }
-            FlagKind kind = FlagKind::Shl;
-            if (insn.op == Op::Shr) kind = FlagKind::Shr;
-            if (insn.op == Op::Sar) kind = FlagKind::Sar;
-            if (insn.op == Op::Rol) kind = FlagKind::Rol;
-            store_info(kind, 32, count,
-                       plan.need_lhs ? plan.lhs_temp : std::string(),
-                       std::string(), result, std::string());
+            // Variable and 8/16-bit shifts deliberately provide no static
+            // flag expressions (flag_effect_for writes all bits with no
+            // defines), so only the statically-known 32-bit forms record a
+            // producer that a consumer could ever reference.
+            if (!variable && width == 32) {
+                FlagKind kind = FlagKind::Shl;
+                if (insn.op == Op::Shr) kind = FlagKind::Shr;
+                if (insn.op == Op::Sar) kind = FlagKind::Sar;
+                if (insn.op == Op::Rol) kind = FlagKind::Rol;
+                store_info(kind, 32, count,
+                           plan.need_lhs ? plan.lhs_temp : std::string(),
+                           std::string(), result, std::string());
+            }
             break;
         }
         case Op::Imul: {
