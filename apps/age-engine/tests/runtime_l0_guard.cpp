@@ -435,6 +435,56 @@ void guard_div32() {
     }
 }
 
+void guard_atomic_helpers() {
+    ProcessState process;
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+    check_arena_base(process);
+    const std::uint32_t page = 0x10040000u;
+    check(map_zero_page(process, page) == page, "atomic: map page");
+
+    put32(process, page, 5u);
+    check(age::generated::rt::atomic_xadd32(page, 3u) == 5u,
+          "atomic: xadd32 returns the old value");
+    check(read32_is(process, page, 8u),
+          "atomic: xadd32 stores old + value");
+
+    check(age::generated::rt::atomic_xchg32(page, 0x10u) == 8u,
+          "atomic: xchg32 returns the old value");
+    check(read32_is(process, page, 0x10u),
+          "atomic: xchg32 stores the new value");
+
+    put32(process, page + 4u, 0x20u);
+    const auto exchanged =
+        age::generated::rt::atomic_cmpxchg32(page + 4u, 0x20u, 0x12345678u);
+    check(exchanged.exchanged && exchanged.old_value == 0x20u,
+          "atomic: cmpxchg32 success reports old value and exchange");
+    check(read32_is(process, page + 4u, 0x12345678u),
+          "atomic: cmpxchg32 success stores desired");
+
+    const auto failed =
+        age::generated::rt::atomic_cmpxchg32(page + 4u, 0x20u, 0xDEADBEEFu);
+    check(!failed.exchanged && failed.old_value == 0x12345678u,
+          "atomic: cmpxchg32 failure reports observed value");
+    check(read32_is(process, page + 4u, 0x12345678u),
+          "atomic: cmpxchg32 failure leaves memory unchanged");
+
+    check(age::generated::rt::atomic_dec32(page + 4u) == 0x12345678u,
+          "atomic: dec32 returns the old value");
+    check(read32_is(process, page + 4u, 0x12345677u),
+          "atomic: dec32 stores old - 1");
+    check(age::generated::rt::atomic_and32(page + 4u, 0xFFFFFF00u) ==
+              0x12345677u,
+          "atomic: and32 returns the old value");
+    check(read32_is(process, page + 4u, 0x12345600u),
+          "atomic: and32 stores the masked value");
+    check(age::generated::rt::atomic_or32(page + 4u, 0x000000ABu) ==
+              0x12345600u,
+          "atomic: or32 returns the old value");
+    check(read32_is(process, page + 4u, 0x123456ABu),
+          "atomic: or32 stores the merged value");
+}
+
 }  // namespace
 
 int main() {
@@ -444,6 +494,7 @@ int main() {
     guard_frame_scope_direct();
     guard_os_page_granularity();
     guard_div32();
+    guard_atomic_helpers();
     if (g_failures != 0) {
         std::printf("%d guard check(s) failed\n", g_failures);
         return 1;

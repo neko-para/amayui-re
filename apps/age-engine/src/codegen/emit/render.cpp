@@ -139,6 +139,10 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     text += "    std::uint32_t quotient;\n";
     text += "    std::uint32_t remainder;\n";
     text += "};\n\n";
+    text += "struct cmpxchg_result {\n";
+    text += "    std::uint32_t old_value;\n";
+    text += "    bool exchanged;\n";
+    text += "};\n\n";
     text += "inline std::uint8_t rd8(std::uint32_t address) {\n";
     text += "    (void)address;\n";
     text += "    return {};\n";
@@ -233,6 +237,30 @@ std::string render_support_header(std::span<const ImportUse> imports) {
                      {{u32_type, "offset"}, {u32_type, "value"}});
         }
     }
+
+    // Locked/atomic 32-bit guest-memory helpers. In the non-runtime branch
+    // every helper is an empty stub; the runtime header implements them with
+    // std::atomic_ref over the guest arena.
+    add_stub(u32_type, "atomic_xadd32",
+             {{u32_type, "address"}, {u32_type, "value"}});
+    add_stub(u32_type, "atomic_xchg32",
+             {{u32_type, "address"}, {u32_type, "value"}});
+    add_stub("cmpxchg_result", "atomic_cmpxchg32",
+             {{u32_type, "address"},
+              {u32_type, "expected"},
+              {u32_type, "desired"}});
+    add_stub(u32_type, "atomic_add32",
+             {{u32_type, "address"}, {u32_type, "value"}});
+    add_stub(u32_type, "atomic_sub32",
+             {{u32_type, "address"}, {u32_type, "value"}});
+    add_stub(u32_type, "atomic_and32",
+             {{u32_type, "address"}, {u32_type, "value"}});
+    add_stub(u32_type, "atomic_or32",
+             {{u32_type, "address"}, {u32_type, "value"}});
+    add_stub(u32_type, "atomic_xor32",
+             {{u32_type, "address"}, {u32_type, "value"}});
+    add_stub(u32_type, "atomic_inc32", {{u32_type, "address"}});
+    add_stub(u32_type, "atomic_dec32", {{u32_type, "address"}});
 
     for (const ImportUse& use : unique) {
         const std::string name =

@@ -1914,20 +1914,214 @@ void guard_census_classes() {
     }
     check(fld_ok, "unsupported x87 form: class x87 and form fldenv(m_mem224)");
     const EmitResult atomic = emit_bytes(
-        bytes_of({0x55, 0x89, 0xE5, 0xF0, 0x01, 0x08, 0xC9, 0xC3}),
+        bytes_of({0x55, 0x89, 0xE5, 0xF0, 0xF7, 0x10, 0xC9, 0xC3}),
         std_facts, abi);
     bool atomic_ok = false;
     for (const ManualSpot& spot : atomic.spots) {
         if (spot.reason == Reason::AtomicOp && spot.op_class == "atomic" &&
-            spot.form == "lock:add(m_mem32,r32)") {
+            spot.form == "lock:not(m_mem32)") {
             atomic_ok = true;
         }
     }
-    check(atomic_ok, "lock add: class atomic and lock:add form");
+    check(atomic_ok, "lock not: class atomic and lock:not form");
     remember("esp relative", esp.definition);
     remember("segment override", segment.definition);
     remember("fld", fld.definition);
-    remember("lock add", atomic.definition);
+    remember("lock not", atomic.definition);
+}
+
+// 20b) Atomic ops: locked memory RMW lowering into rt::atomic_*, register
+// exchange via temporaries, flag production/consumption (lock xadd,
+// lock dec; jz refcount release, lock cmpxchg; jz, xchg purity), fail-closed
+// cold forms, and the support-header atomic stub shapes.
+void guard_atomic_ops() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    abi.ecx = true;
+    abi.edx = true;
+    const std::size_t npos = std::string::npos;
+
+    {
+        // lock xadd [eax], ecx; jz +0; ret
+        const EmitResult r = emit_bytes(
+            bytes_of({0xF0, 0x0F, 0xC1, 0x08, 0x74, 0x00, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "atomic xadd");
+        check(r.definition.find("rt::atomic_xadd32(eax, ecx)") != npos,
+              "atomic xadd: calls rt::atomic_xadd32(address, source)");
+        check(r.definition.find("ecx = t") != npos,
+              "atomic xadd: source register receives the old value");
+        check(r.definition.find("== 0x00000000u") != npos,
+              "atomic xadd: jz consumes the ADD result flags");
+        remember("atomic xadd", r.definition);
+    }
+    {
+        // lock dec dword [eax]; jz +0; ret (reference-count release pattern)
+        const EmitResult r = emit_bytes(
+            bytes_of({0xF0, 0xFF, 0x08, 0x74, 0x00, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "atomic dec jz");
+        check(r.definition.find("rt::atomic_dec32(eax)") != npos,
+              "atomic dec jz: calls rt::atomic_dec32(address)");
+        check(r.definition.find("- 0x00000001u") != npos,
+              "atomic dec jz: flags come from old_value - 1");
+        check(r.definition.find("== 0x00000000u") != npos,
+              "atomic dec jz: jz consumes the decrement ZF");
+        remember("atomic dec jz", r.definition);
+    }
+    {
+        // cmp eax, ecx; lock dec dword [eax]; jb +0; ret
+        // lock dec writes ZF/SF/OF/PF but must preserve CF from the cmp.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x39, 0xC8, 0xF0, 0xFF, 0x08, 0x72, 0x00, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "atomic dec preserves cf");
+        check(r.definition.find("rt::atomic_dec32(eax);") != npos,
+              "atomic dec preserves cf: no consumed result temp");
+        check(r.definition.find(" < ") != npos,
+              "atomic dec preserves cf: jb still reads the earlier cmp CF");
+        remember("atomic dec preserves cf", r.definition);
+    }
+    {
+        // lock cmpxchg [eax], ecx; jz +0; ret
+        const EmitResult r = emit_bytes(
+            bytes_of({0xF0, 0x0F, 0xB1, 0x08, 0x74, 0x00, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "atomic cmpxchg jz");
+        check(r.definition.find("rt::atomic_cmpxchg32(eax, eax, ecx)") != npos,
+              "atomic cmpxchg jz: calls rt::atomic_cmpxchg32(addr, eax, src)");
+        check(r.definition.find(".exchanged") != npos &&
+                  r.definition.find(".old_value") != npos,
+              "atomic cmpxchg jz: handles exchanged/old_value result");
+        check(r.definition.find("== 0x00000000u") != npos,
+              "atomic cmpxchg jz: ZF comes from eax - old_value");
+        remember("atomic cmpxchg jz", r.definition);
+    }
+    {
+        // xchg eax, ecx: direct temporary swap, no runtime helper, no flags.
+        const EmitResult r = emit_bytes(bytes_of({0x91, 0xC3}), facts, abi);
+        require_no_manual(r, "atomic xchg reg reg");
+        check(r.definition.find("rt::atomic") == npos,
+              "atomic xchg reg reg: no runtime call");
+        const bool swapped =
+            r.definition.find("eax = ecx;") != npos &&
+            r.definition.find("ecx = t") != npos;
+        const bool swapped_rev =
+            r.definition.find("ecx = eax;") != npos &&
+            r.definition.find("eax = t") != npos;
+        check(swapped || swapped_rev,
+              "atomic xchg reg reg: swaps through a temporary");
+        remember("atomic xchg reg reg", r.definition);
+    }
+    {
+        // cmp eax, ecx; xchg eax, edx; jz +0; ret: xchg is flag-pure.
+        const EmitResult r = emit_bytes(
+            bytes_of({0x39, 0xC8, 0x92, 0x74, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "atomic xchg flag pure");
+        check(r.definition.find("rt::atomic") == npos &&
+                  r.definition.find("== 0x00000000u") != npos,
+              "atomic xchg flag pure: jz keeps the cmp condition");
+        remember("atomic xchg flag pure", r.definition);
+    }
+    {
+        // xchg dword [eax], ecx; ret
+        const EmitResult r = emit_bytes(
+            bytes_of({0x87, 0x08, 0xC3}), facts, abi);
+        require_no_manual(r, "atomic xchg mem");
+        check(r.definition.find("rt::atomic_xchg32(eax, ecx)") != npos,
+              "atomic xchg mem: calls rt::atomic_xchg32(address, source)");
+        check(r.definition.find("ecx = t") != npos,
+              "atomic xchg mem: source register receives the old value");
+        remember("atomic xchg mem", r.definition);
+    }
+    {
+        // lock and [eax], ecx; jz +0; ret (corpus lock:and shape)
+        const EmitResult r = emit_bytes(
+            bytes_of({0xF0, 0x21, 0x08, 0x74, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "atomic and jz");
+        check(r.definition.find("rt::atomic_and32(eax, ecx)") != npos &&
+                  r.definition.find("== 0x00000000u") != npos,
+              "atomic and jz: helper call and result-based ZF");
+        remember("atomic and jz", r.definition);
+    }
+    {
+        // lock or [eax], ecx; ret (corpus lock:or shape)
+        const EmitResult r = emit_bytes(
+            bytes_of({0xF0, 0x09, 0x08, 0xC3}), facts, abi);
+        require_no_manual(r, "atomic or");
+        check(r.definition.find("rt::atomic_or32(eax, ecx)") != npos,
+              "atomic or: calls rt::atomic_or32(address, source)");
+        remember("atomic or", r.definition);
+    }
+    {
+        // lock inc dword [eax]; ret
+        const EmitResult r = emit_bytes(
+            bytes_of({0xF0, 0xFF, 0x00, 0xC3}), facts, abi);
+        require_no_manual(r, "atomic inc");
+        check(r.definition.find("rt::atomic_inc32(eax)") != npos,
+              "atomic inc: calls rt::atomic_inc32(address)");
+        remember("atomic inc", r.definition);
+    }
+    {
+        // Cold/unsupported atomic forms stay explicit AtomicOp manual spots.
+        const EmitResult neg = emit_bytes(
+            bytes_of({0xF0, 0xF7, 0x18, 0xC3}), facts, abi);
+        check(has_spot_at(neg, 0x00401000u, Reason::AtomicOp),
+              "atomic cold: lock neg stays AtomicOp");
+        const EmitResult xchg8 = emit_bytes(
+            bytes_of({0x86, 0xC8, 0xC3}), facts, abi);
+        check(has_spot_at(xchg8, 0x00401000u, Reason::AtomicOp),
+              "atomic cold: 8-bit xchg stays AtomicOp");
+        remember("atomic cold neg", neg.definition);
+        remember("atomic cold xchg8", xchg8.definition);
+    }
+    {
+        // Support-header non-runtime stubs for every atomic helper.
+        const std::string header = render_support_header(
+            std::span<const ImportUse>());
+        check(header.find("struct cmpxchg_result {\n"
+                          "    std::uint32_t old_value;\n"
+                          "    bool exchanged;\n"
+                          "};") != npos,
+              "support: cmpxchg_result stub struct");
+        const std::vector<std::string> stubs = {
+            "inline std::uint32_t atomic_xadd32(std::uint32_t address, "
+            "std::uint32_t value) {\n    (void)address;\n    "
+            "(void)value;\n    return {};\n}",
+            "inline std::uint32_t atomic_xchg32(std::uint32_t address, "
+            "std::uint32_t value) {\n    (void)address;\n    "
+            "(void)value;\n    return {};\n}",
+            "inline cmpxchg_result atomic_cmpxchg32(std::uint32_t address, "
+            "std::uint32_t expected, std::uint32_t desired) {\n    "
+            "(void)address;\n    (void)expected;\n    (void)desired;\n    "
+            "return {};\n}",
+            "inline std::uint32_t atomic_add32(std::uint32_t address, "
+            "std::uint32_t value) {\n    (void)address;\n    "
+            "(void)value;\n    return {};\n}",
+            "inline std::uint32_t atomic_sub32(std::uint32_t address, "
+            "std::uint32_t value) {\n    (void)address;\n    "
+            "(void)value;\n    return {};\n}",
+            "inline std::uint32_t atomic_and32(std::uint32_t address, "
+            "std::uint32_t value) {\n    (void)address;\n    "
+            "(void)value;\n    return {};\n}",
+            "inline std::uint32_t atomic_or32(std::uint32_t address, "
+            "std::uint32_t value) {\n    (void)address;\n    "
+            "(void)value;\n    return {};\n}",
+            "inline std::uint32_t atomic_xor32(std::uint32_t address, "
+            "std::uint32_t value) {\n    (void)address;\n    "
+            "(void)value;\n    return {};\n}",
+            "inline std::uint32_t atomic_inc32(std::uint32_t address) {\n"
+            "    (void)address;\n    return {};\n}",
+            "inline std::uint32_t atomic_dec32(std::uint32_t address) {\n"
+            "    (void)address;\n    return {};\n}",
+        };
+        for (const std::string& stub : stubs) {
+            check(header.find(stub) != npos,
+                  "support: atomic stub shape " + stub.substr(0, 54));
+        }
+        remember("support atomic stubs", header);
+    }
 }
 
 // 21) Forbidden mnemonics never leak into C++ comments.
@@ -4776,8 +4970,8 @@ void guard_s2c_r2_target_priority() {
         auto target = t.target();
         auto index = t.index();
         std::vector<u8> code;
-        code.push_back(0x87);
-        code.push_back(0xC8);  // xchg eax,ecx -> manual instruction
+        code.push_back(0x0F);
+        code.push_back(0xC9);  // bswap ecx -> manual instruction
         call_abs(code, 0x00600080u);
         code.push_back(0xC3);
         const EmitResult r = emit_bytes(code, frameless, caller, &index, false,
@@ -8162,6 +8356,7 @@ int main() {
     guard_jump_and_call_manual();
     guard_notes();
     guard_census_classes();
+    guard_atomic_ops();
     guard_comment_mnemonic_sanitized();
     guard_support_header();
     guard_import_thunk();

@@ -8,6 +8,7 @@
 // + abort) on an invalid access or an unimplemented feature.  It never returns
 // a silent zero placeholder.
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -27,6 +28,11 @@ using FrameScope = ::age::runtime::FrameScope;
 struct div_result {
     std::uint32_t quotient;
     std::uint32_t remainder;
+};
+
+struct cmpxchg_result {
+    std::uint32_t old_value;
+    bool exchanged;
 };
 
 namespace detail {
@@ -64,6 +70,17 @@ inline std::uint32_t gs_address(const char* what, std::uint32_t offset) {
         generated_runtime_abort(what, offset);
     }
     return segment_address(what, thread->gs_base, offset);
+}
+
+inline std::uint32_t* atomic_pointer32(std::uint32_t address,
+                                       const char* what) {
+    std::uint8_t* ptr =
+        ::age::runtime::current_process().memory().base() + address;
+    if ((reinterpret_cast<std::uintptr_t>(ptr) & (alignof(std::uint32_t) - 1u)) !=
+        0u) {
+        generated_runtime_abort(what, address);
+    }
+    return reinterpret_cast<std::uint32_t*>(ptr);
 }
 
 }  // namespace detail
@@ -180,6 +197,84 @@ inline void fs_write16(std::uint32_t offset, std::uint32_t value) {
 }
 inline void fs_write32(std::uint32_t offset, std::uint32_t value) {
     wr32(detail::fs_address("fs_write32", offset), value);
+}
+
+// Locked/atomic 32-bit guest-memory helpers. The guest x86 LOCK semantics
+// map to sequentially consistent std::atomic_ref operations over the guest
+// arena's direct base() + address mapping.
+inline std::uint32_t atomic_xadd32(std::uint32_t address,
+                                   std::uint32_t value) {
+    std::atomic_ref<std::uint32_t> ref(
+        *detail::atomic_pointer32(address, "atomic_xadd32"));
+    return ref.fetch_add(value, std::memory_order_seq_cst);
+}
+
+inline std::uint32_t atomic_xchg32(std::uint32_t address,
+                                   std::uint32_t value) {
+    std::atomic_ref<std::uint32_t> ref(
+        *detail::atomic_pointer32(address, "atomic_xchg32"));
+    return ref.exchange(value, std::memory_order_seq_cst);
+}
+
+inline cmpxchg_result atomic_cmpxchg32(std::uint32_t address,
+                                       std::uint32_t expected,
+                                       std::uint32_t desired) {
+    std::atomic_ref<std::uint32_t> ref(
+        *detail::atomic_pointer32(address, "atomic_cmpxchg32"));
+    std::uint32_t observed = expected;
+    const bool exchanged = ref.compare_exchange_strong(
+        observed, desired, std::memory_order_seq_cst);
+    cmpxchg_result result;
+    result.old_value = observed;
+    result.exchanged = exchanged;
+    return result;
+}
+
+inline std::uint32_t atomic_add32(std::uint32_t address,
+                                  std::uint32_t value) {
+    std::atomic_ref<std::uint32_t> ref(
+        *detail::atomic_pointer32(address, "atomic_add32"));
+    return ref.fetch_add(value, std::memory_order_seq_cst);
+}
+
+inline std::uint32_t atomic_sub32(std::uint32_t address,
+                                  std::uint32_t value) {
+    std::atomic_ref<std::uint32_t> ref(
+        *detail::atomic_pointer32(address, "atomic_sub32"));
+    return ref.fetch_sub(value, std::memory_order_seq_cst);
+}
+
+inline std::uint32_t atomic_and32(std::uint32_t address,
+                                  std::uint32_t value) {
+    std::atomic_ref<std::uint32_t> ref(
+        *detail::atomic_pointer32(address, "atomic_and32"));
+    return ref.fetch_and(value, std::memory_order_seq_cst);
+}
+
+inline std::uint32_t atomic_or32(std::uint32_t address,
+                                 std::uint32_t value) {
+    std::atomic_ref<std::uint32_t> ref(
+        *detail::atomic_pointer32(address, "atomic_or32"));
+    return ref.fetch_or(value, std::memory_order_seq_cst);
+}
+
+inline std::uint32_t atomic_xor32(std::uint32_t address,
+                                  std::uint32_t value) {
+    std::atomic_ref<std::uint32_t> ref(
+        *detail::atomic_pointer32(address, "atomic_xor32"));
+    return ref.fetch_xor(value, std::memory_order_seq_cst);
+}
+
+inline std::uint32_t atomic_inc32(std::uint32_t address) {
+    std::atomic_ref<std::uint32_t> ref(
+        *detail::atomic_pointer32(address, "atomic_inc32"));
+    return ref.fetch_add(1u, std::memory_order_seq_cst);
+}
+
+inline std::uint32_t atomic_dec32(std::uint32_t address) {
+    std::atomic_ref<std::uint32_t> ref(
+        *detail::atomic_pointer32(address, "atomic_dec32"));
+    return ref.fetch_sub(1u, std::memory_order_seq_cst);
 }
 
 inline std::uint8_t gs_read8(std::uint32_t offset) {

@@ -654,6 +654,78 @@ bool is_allowed_unknown_reason(const std::string& token) {
     return token == "caller_conflict_ecx" || token == "caller_conflict_edx";
 }
 
+// Atomic instruction recognition. Only the forms with an explicit lowering
+// are accepted; every other locked/atomic-looking form stays fail-closed with
+// Reason::AtomicOp. All memory forms are 32-bit general-memory accesses (the
+// runtime helpers use std::atomic_ref<std::uint32_t> on base() + address).
+bool is_atomic_like(const DecodedInsn& insn) {
+    if (insn.lock) return true;
+    const std::string& m = insn.mnemonic;
+    return m.rfind("xchg", 0) == 0 || m.rfind("xadd", 0) == 0 ||
+           m.rfind("cmpxchg", 0) == 0;
+}
+
+bool is_atomic_reg32(const Operand& op) {
+    return op.kind == OperandKind::Reg && op.width_bits == 32 &&
+           op.reg.cls == RegClass::Gpr32 && op.reg.index < 8 &&
+           is_value_gpr(op.reg.index);
+}
+
+bool is_atomic_mem32(const DecodedInsn& insn, const Operand& op) {
+    if (op.kind != OperandKind::Mem || op.width_bits != 32) return false;
+    if (is_fsgs_segment(insn.seg_override) ||
+        is_fsgs_segment(op.mem.segment)) {
+        return false;
+    }
+    return true;
+}
+
+bool is_supported_atomic_form(const DecodedInsn& insn) {
+    const std::string& m = insn.mnemonic;
+    if (m.rfind("xchg", 0) == 0) {
+        if (insn.operand_count != 2) return false;
+        const Operand& a = insn.operands[0];
+        const Operand& b = insn.operands[1];
+        if (a.kind == OperandKind::Reg && b.kind == OperandKind::Reg) {
+            if (insn.lock) return false;
+            return is_atomic_reg32(a) && is_atomic_reg32(b);
+        }
+        const Operand* mem = nullptr;
+        const Operand* reg = nullptr;
+        if (a.kind == OperandKind::Mem && b.kind == OperandKind::Reg) {
+            mem = &a;
+            reg = &b;
+        } else if (b.kind == OperandKind::Mem &&
+                   a.kind == OperandKind::Reg) {
+            mem = &b;
+            reg = &a;
+        } else {
+            return false;
+        }
+        return is_atomic_reg32(*reg) && is_atomic_mem32(insn, *mem);
+    }
+    if (m.rfind("xadd", 0) == 0 || m.rfind("cmpxchg", 0) == 0) {
+        if (insn.operand_count != 2) return false;
+        return is_atomic_mem32(insn, insn.operands[0]) &&
+               is_atomic_reg32(insn.operands[1]);
+    }
+    if (!insn.lock) return false;
+    if (insn.op == Op::Inc || insn.op == Op::Dec) {
+        if (insn.operand_count != 1) return false;
+        return is_atomic_mem32(insn, insn.operands[0]);
+    }
+    if (insn.op == Op::Add || insn.op == Op::Sub || insn.op == Op::And ||
+        insn.op == Op::Or || insn.op == Op::Xor) {
+        if (insn.operand_count != 2) return false;
+        const Operand& dst = insn.operands[0];
+        const Operand& src = insn.operands[1];
+        if (!is_atomic_mem32(insn, dst)) return false;
+        if (src.kind == OperandKind::Reg) return is_atomic_reg32(src);
+        return src.kind == OperandKind::Imm;
+    }
+    return false;
+}
+
 // Manual instructions whose flag effect is known to be "does not write any of
 // CF/ZF/SF/OF/PF" can be skipped by the §15 backward scan. Anything not listed
 // here is conservatively treated as an unknown flag writer (blocks).
@@ -2953,9 +3025,7 @@ bool Lowerer::check_instruction(std::size_t index) {
     if (insn.fp_or_vector || insn.op == Op::Fld) {
         return fail(Reason::FpOrVector, "floating-point/vector state");
     }
-    if (insn.lock) {
-        return fail(Reason::AtomicOp, "atomic prefix");
-    }
+    const bool atomic_like = is_atomic_like(insn);
     if (insn.rep != 0 || insn.op == Op::Stosd) {
         return fail(Reason::StringOp, "string instruction");
     }
@@ -2994,7 +3064,7 @@ bool Lowerer::check_instruction(std::size_t index) {
         }
         return true;
     }
-    if (!op_supported(insn.op)) {
+    if (!op_supported(insn.op) && !atomic_like) {
         return fail(Reason::OpUnsupported,
                     std::string("unsupported op ") + op_name(insn.op));
     }
@@ -3024,6 +3094,21 @@ bool Lowerer::check_instruction(std::size_t index) {
             const MemPlan plan = plan_memory(insn, operand, is_lea);
             if (!plan.ok) return fail(plan.reason, plan.detail);
         }
+    }
+
+    if (atomic_like) {
+        if (!is_supported_atomic_form(insn)) {
+            return fail(Reason::AtomicOp, "atomic form not supported");
+        }
+        for (u8 i = 0; i < insn.operand_count; ++i) {
+            if (insn.operands[i].kind != OperandKind::Mem) continue;
+            const MemPlan plan = plan_memory(insn, insn.operands[i], false);
+            if (!plan.ok) return fail(plan.reason, plan.detail);
+            if (plan.kind != MemPlan::Kind::General) {
+                return fail(Reason::AtomicOp, "atomic memory location");
+            }
+        }
+        return true;
     }
 
     const auto is_reg = [](const Operand& operand) {
@@ -4855,6 +4940,18 @@ FlagBits Lowerer::bits_for(const FlagInfo& info) const {
 
 ProducerMeta Lowerer::meta_for_insn(const DecodedInsn& insn) const {
     ProducerMeta meta;
+    if (is_supported_atomic_form(insn)) {
+        if (insn.mnemonic.rfind("xadd", 0) == 0) {
+            meta.kind = FlagKind::Add;
+            meta.width = 32;
+            return meta;
+        }
+        if (insn.mnemonic.rfind("cmpxchg", 0) == 0) {
+            meta.kind = FlagKind::Cmp;
+            meta.width = 32;
+            return meta;
+        }
+    }
     switch (insn.op) {
         case Op::Cmp:
             meta.kind = FlagKind::Cmp;
@@ -8572,6 +8669,208 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
         std::string x87_detail;
         if (!lower_x87(index, action, code, &x87_reason, &x87_detail)) {
             return fail(x87_reason, x87_detail);
+        }
+        out += code;
+        return true;
+    }
+    if (is_supported_atomic_form(insn)) {
+        const std::string& mnemonic = insn.mnemonic;
+        if (mnemonic.rfind("xchg", 0) == 0) {
+            const Operand& first = insn.operands[0];
+            const Operand& second = insn.operands[1];
+            if (first.kind == OperandKind::Reg &&
+                second.kind == OperandKind::Reg) {
+                ReadResult a = read_operand(first, insn, false);
+                if (!a.ok) return fail(a.reason, a.detail);
+                ReadResult b = read_operand(second, insn, false);
+                if (!b.ok) return fail(b.reason, b.detail);
+                const std::string tmp = new_temp();
+                code += kIndent + "std::uint32_t " + tmp + " = " +
+                        mask_expr(a.expr, 32) + ";\n";
+                if (!assign_gpr(first.reg, mask_expr(b.expr, 32), code,
+                                fail_reason, fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+                if (!assign_gpr(second.reg, tmp, code, fail_reason,
+                                fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            } else {
+                const Operand& mem = first.kind == OperandKind::Mem ? first
+                                                                   : second;
+                const Operand& reg = first.kind == OperandKind::Mem ? second
+                                                                   : first;
+                ReadResult value = read_operand(reg, insn, false);
+                if (!value.ok) return fail(value.reason, value.detail);
+                const std::string old = new_temp();
+                code += kIndent + "std::uint32_t " + old +
+                        " = rt::atomic_xchg32(" + read_address(mem.mem) +
+                        ", " + mask_expr(value.expr, 32) + ");\n";
+                if (!assign_gpr(reg.reg, old, code, fail_reason, fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+            }
+        } else if (mnemonic.rfind("xadd", 0) == 0) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            ReadResult rhs = read_operand(src, insn, false);
+            if (!rhs.ok) return fail(rhs.reason, rhs.detail);
+            std::string rhs_val = mask_expr(rhs.expr, 32);
+            if (plan.need_rhs) {
+                assign_temp(plan.rhs_temp, rhs_val);
+                rhs_val = plan.rhs_temp;
+            }
+            const std::string call =
+                "rt::atomic_xadd32(" + read_address(dst.mem) + ", " +
+                rhs_val + ")";
+            std::string old_expr;
+            if (plan.need_lhs) {
+                assign_temp(plan.lhs_temp, call);
+                old_expr = plan.lhs_temp;
+            } else {
+                old_expr = new_temp();
+                code += kIndent + "std::uint32_t " + old_expr + " = " +
+                        call + ";\n";
+            }
+            if (plan.need_result) {
+                assign_temp(plan.result_temp,
+                            "(" + old_expr + " + " + rhs_val + ")");
+            }
+            if (!assign_gpr(src.reg, old_expr, code, fail_reason,
+                            fail_detail)) {
+                temp_counter_ = saved_counter;
+                return false;
+            }
+            store_info(FlagKind::Add, 32, 0,
+                       plan.need_lhs ? plan.lhs_temp : std::string(),
+                       plan.need_rhs ? plan.rhs_temp : std::string(),
+                       plan.need_result ? plan.result_temp : std::string(),
+                       std::string());
+        } else if (mnemonic.rfind("cmpxchg", 0) == 0) {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            ReadResult desired = read_operand(src, insn, false);
+            if (!desired.ok) return fail(desired.reason, desired.detail);
+            const std::string desired_val = mask_expr(desired.expr, 32);
+            if (plan.need_lhs) assign_temp(plan.lhs_temp, "eax");
+            const std::string lhs_expr =
+                plan.need_lhs ? plan.lhs_temp : std::string("eax");
+            const std::string res = new_temp();
+            code += kIndent + "rt::cmpxchg_result " + res +
+                    " = rt::atomic_cmpxchg32(" + read_address(dst.mem) +
+                    ", eax, " + desired_val + ");\n";
+            std::string old_expr;
+            if (plan.need_rhs) {
+                assign_temp(plan.rhs_temp, res + ".old_value");
+                old_expr = plan.rhs_temp;
+            } else {
+                old_expr = new_temp();
+                code += kIndent + "std::uint32_t " + old_expr + " = " + res +
+                        ".old_value;\n";
+            }
+            if (plan.need_result) {
+                assign_temp(plan.result_temp,
+                            "(" + lhs_expr + " - " + old_expr + ")");
+            }
+            code += kIndent + "if (!" + res + ".exchanged) {\n" + kIndent +
+                    kIndent + "eax = " + old_expr + ";\n" + kIndent + "}\n";
+            store_info(FlagKind::Cmp, 32, 0,
+                       plan.need_lhs ? plan.lhs_temp : std::string(),
+                       plan.need_rhs ? plan.rhs_temp : std::string(),
+                       plan.need_result ? plan.result_temp : std::string(),
+                       std::string());
+        } else if (insn.lock &&
+                   (insn.op == Op::Inc || insn.op == Op::Dec)) {
+            const Operand& dst = insn.operands[0];
+            const bool inc = insn.op == Op::Inc;
+            const std::string call =
+                std::string("rt::atomic_") + (inc ? "inc32(" : "dec32(") +
+                read_address(dst.mem) + ")";
+            const std::string delta =
+                inc ? " + 0x00000001u" : " - 0x00000001u";
+            if (plan.need_lhs) {
+                assign_temp(plan.lhs_temp, call);
+                if (plan.need_result) {
+                    assign_temp(plan.result_temp,
+                                "(" + plan.lhs_temp + delta + ")");
+                }
+            } else if (plan.need_result) {
+                assign_temp(plan.result_temp,
+                            "(" + call + delta + ")");
+            } else {
+                code += kIndent + call + ";\n";
+            }
+            store_info(inc ? FlagKind::Inc : FlagKind::Dec, 32, 0,
+                       plan.need_lhs ? plan.lhs_temp : std::string(),
+                       std::string(),
+                       plan.need_result ? plan.result_temp : std::string(),
+                       std::string());
+        } else {
+            const Operand& dst = insn.operands[0];
+            const Operand& src = insn.operands[1];
+            ReadResult rhs = read_operand(src, insn, false);
+            if (!rhs.ok) return fail(rhs.reason, rhs.detail);
+            std::string rhs_val = mask_expr(rhs.expr, 32);
+            if (plan.need_rhs) {
+                assign_temp(plan.rhs_temp, rhs_val);
+                rhs_val = plan.rhs_temp;
+            }
+            const char* helper = "add32";
+            const char* op_text = " + ";
+            FlagKind kind = FlagKind::Add;
+            switch (insn.op) {
+                case Op::Add:
+                    helper = "add32";
+                    op_text = " + ";
+                    kind = FlagKind::Add;
+                    break;
+                case Op::Sub:
+                    helper = "sub32";
+                    op_text = " - ";
+                    kind = FlagKind::Sub;
+                    break;
+                case Op::And:
+                    helper = "and32";
+                    op_text = " & ";
+                    kind = FlagKind::And;
+                    break;
+                case Op::Or:
+                    helper = "or32";
+                    op_text = " | ";
+                    kind = FlagKind::Or;
+                    break;
+                case Op::Xor:
+                    helper = "xor32";
+                    op_text = " ^ ";
+                    kind = FlagKind::Xor;
+                    break;
+                default:
+                    break;
+            }
+            const std::string call =
+                std::string("rt::atomic_") + helper + "(" +
+                read_address(dst.mem) + ", " + rhs_val + ")";
+            if (plan.need_lhs) {
+                assign_temp(plan.lhs_temp, call);
+                if (plan.need_result) {
+                    assign_temp(plan.result_temp, "(" + plan.lhs_temp +
+                                                      op_text + rhs_val +
+                                                      ")");
+                }
+            } else if (plan.need_result) {
+                assign_temp(plan.result_temp,
+                            "(" + call + op_text + rhs_val + ")");
+            } else {
+                code += kIndent + call + ";\n";
+            }
+            store_info(kind, 32, 0,
+                       plan.need_lhs ? plan.lhs_temp : std::string(),
+                       plan.need_rhs ? plan.rhs_temp : std::string(),
+                       plan.need_result ? plan.result_temp : std::string(),
+                       std::string());
         }
         out += code;
         return true;
