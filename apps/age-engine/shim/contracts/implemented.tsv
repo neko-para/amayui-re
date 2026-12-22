@@ -180,3 +180,58 @@ KERNEL32.dll	WriteConsoleW	pseudo console handle; UTF-16 guest buffer -> UTF-8 h
 KERNEL32.dll	GetModuleFileNameA	fixed guest "C:\\AGE.EXE" (NULL/main module); small buffer truncates + 122; bad module -> 0 + 126
 KERNEL32.dll	GetModuleFileNameW	wide variant of GetModuleFileNameA: UTF-16 "C:\\AGE.EXE"; truncates + 122
 KERNEL32.dll	ExitProcess	flush host stdio and terminate host process with guest exit code; does not return to generated code
+KERNEL32.dll	GetStringTypeW	CT_CTYPE1/2/3 classification (CT_CTYPE3 range approximation); -1 includes NUL; NULL src -> 0 + 87
+KERNEL32.dll	IsValidLocale	en-US(0x0409)/ja-JP(0x0411) TRUE for LCID_INSTALLED/SUPPORTED; invalid locale/flags FALSE
+KERNEL32.dll	EnumSystemLocalesA	validates callback/flags; no guest-callback dispatch -> FALSE + ERROR_CALL_NOT_IMPLEMENTED(120)
+KERNEL32.dll	GetLocaleInfoA	en-US/ja-JP determinism; CP932 ANSI encoding; query/truncate(122); LOCALE_RETURN_NUMBER
+KERNEL32.dll	GetLocaleInfoW	wide locale data (en-US 0x0409, ja-JP 0x0411); query/truncate 122; return includes NUL
+KERNEL32.dll	SetUnhandledExceptionFilter	per-process stored filter pointer; returns previous filter (0 initially)
+KERNEL32.dll	UnhandledExceptionFilter	returns EXCEPTION_CONTINUE_SEARCH(0); no guest-callback dispatch
+KERNEL32.dll	TerminateProcess	current-process pseudo handle only flushes host stdio and exits; other handle FALSE + 6
+KERNEL32.dll	LCMapStringW	LCMAP_LOWERCASE/UPPERCASE simple case mapping; -1 includes NUL; dest sizing -> 122
+KERNEL32.dll	CreateFileW	UTF-16 path -> CP932 temp guest buffer -> CreateFileA (same FileState/handle semantics)
+KERNEL32.dll	SetStdHandle	accepts STD_INPUT/OUTPUT/ERROR selectors -> TRUE; other -> FALSE + 87; GetStdHandle fixed
+KERNEL32.dll	GetCurrentDirectoryA	per-process cwd initial "C:\\"; short buffer returns required size
+KERNEL32.dll	GetVolumeInformationA	C: only, volume "Amayui", NTFS, serial 0x4A4D5941, max component 255, flags 0x6; other drive -> 15
+KERNEL32.dll	GetDriveTypeA	NULL/C: -> DRIVE_FIXED(3); UNC -> DRIVE_REMOTE(4); other -> DRIVE_NO_ROOT_DIR(1)/DRIVE_UNKNOWN(0)
+KERNEL32.dll	GetLogicalDrives	mask 0x00000004 (C: only)
+KERNEL32.dll	WideCharToMultiByte	CP932/437/1252/UTF-8 encode; query/122/default-char/used-default/strict 1113 per docs
+KERNEL32.dll	FreeLibrary	TRUE for known module handles; unknown -> FALSE + 126; modules are never unmapped
+KERNEL32.dll	LoadLibraryA	known pre-mapped module table -> handle; NULL/unknown -> 0 + 126
+KERNEL32.dll	OutputDebugStringA	forwards NUL-terminated guest string to host stderr; NULL/unreadable no-op
+KERNEL32.dll	VirtualLock	validates committed guest pages -> TRUE without host lock; NULL/zero/unmapped -> FALSE + 87
+KERNEL32.dll	RaiseException	loud diagnostic with code/flags/args then abort (no guest SEH dispatcher)
+KERNEL32.dll	MultiByteToWideChar	CP932/437/1252/UTF-8 decode; query/122/1113; CP_ACP/OEMCP/THREAD_ACP -> 932
+KERNEL32.dll	SetFileAttributesA	existing file: read-only bit via VFS copy-up + host perms; dirs TRUE; missing -> FALSE + 2
+KERNEL32.dll	SetFileTime	per-handle recorded creation/access/write FILETIMEs; File-tag handle; unreadable pointer -> 87
+KERNEL32.dll	GetFileTime	per-handle recorded timestamps (default 1980-01-01); File-tag handle; invalid -> 6
+KERNEL32.dll	GetTempFileNameA	creates empty overlay file under guest TEMP/arg path; uUnique==0 searches 1..FFFF; returns unique value
+KERNEL32.dll	GetTempPathA	fixed C:\Users\Amayui\AppData\Local\Temp\ ; query returns length+NUL; short buffer returns required size
+KERNEL32.dll	SetCurrentDirectoryA	validates existing VFS directory; stores canonical C:\... path; missing -> FALSE + 3/267
+KERNEL32.dll	FreeLibraryAndExitThread	FreeLibrary then flush host stdio and exit host with dwExitCode (no guest thread teardown)
+KERNEL32.dll	LoadLibraryW	wide ASCII module name variant of LoadLibraryA; non-ASCII/unknown -> 0 + 126
+KERNEL32.dll	RtlUnwind	loud diagnostic with target frame/ip then abort (no guest SEH dispatcher)
+KERNEL32.dll	InitializeSListHead	zero 8-byte x86 SLIST_HEADER (Next + Depth/Sequence); dedicated SLIST mutex
+KERNEL32.dll	InterlockedPushEntrySList	mutex-atomic push: entry->Next=old head, Depth+1, Sequence+1; returns old head
+KERNEL32.dll	InterlockedPopEntrySList	mutex-atomic pop head, Depth-1, Sequence+1; empty -> NULL
+KERNEL32.dll	InterlockedFlushSList	mutex-atomic detach whole chain, zero Next/Depth, bump Sequence; returns first entry
+KERNEL32.dll	QueryDepthSList	mutex-atomic snapshot of 16-bit SLIST Depth
+KERNEL32.dll	CreateSemaphoreA	HandleTag::Mutex semaphore object; named registry; count<=max validation; existing name -> 183
+KERNEL32.dll	CreateSemaphoreW	CP932 wide name -> shared semaphore impl; HandleTag::Mutex; named registry
+KERNEL32.dll	ReleaseSemaphore	semaphore count += release; max overflow -> 298; optional previous count; wakes waiters
+KERNEL32.dll	CreateEventW	UTF-16 name via CP932 temp guest string -> CreateEventA; reuses event state/waits
+KERNEL32.dll	DuplicateHandle	HandleTable duplicate of live handle; current-process only; CLOSE_SOURCE/SAME_ACCESS; pseudo handles rejected
+KERNEL32.dll	SignalObjectAndWait	validate event/semaphore handles; signal first then wait (timeout); no APC alertability
+KERNEL32.dll	CreateThread	validate start/flags/thread-id slot; zero *lpThreadId; no dispatcher -> NULL + ERROR_CALL_NOT_IMPLEMENTED(120)
+KERNEL32.dll	ExitThread	no guest-thread teardown; record ERROR_CALL_NOT_IMPLEMENTED(120) and return; never exits host
+KERNEL32.dll	ResumeThread	current-thread pseudo handle; no suspended threads -> previous suspend count 0; invalid -> -1 + 6
+KERNEL32.dll	GetThreadPriority	per-ThreadCtx current-thread priority, default NORMAL(0); invalid -> THREAD_PRIORITY_ERROR_RETURN + 6
+KERNEL32.dll	SetThreadPriority	validate documented priority constants; store per-ThreadCtx priority; invalid handle/priority -> 6/87
+KERNEL32.dll	SetThreadAffinityMask	single-processor mask 1 only; returns previous mask 1; other masks -> 87
+KERNEL32.dll	GetProcessAffinityMask	current process only; writes process/system masks 1,1; invalid pointers -> 87
+KERNEL32.dll	GetThreadTimes	stable per-thread creation FILETIME; exit/kernel/user zero (no CPU clock); requires all four pointers
+KERNEL32.dll	SwitchToThread	std::this_thread::yield(); returns TRUE(1)
+KERNEL32.dll	CreateProcessA	validate app/cmd, STARTUPINFO.cb=0x44; zero PROCESS_INFORMATION; no child dispatch -> FALSE + 120
+KERNEL32.dll	CreateTimerQueue	no timer-queue dispatcher; NULL + ERROR_CALL_NOT_IMPLEMENTED(120); no fake handle
+KERNEL32.dll	CreateTimerQueueTimer	validate output/callback/flags; zero *phNewTimer; NULL default queue only; FALSE + 120
+KERNEL32.dll	DeleteTimerQueueTimer	no timer handles issued; non-null queue/NULL timer reject; otherwise FALSE + 120; no callbacks
