@@ -1475,8 +1475,10 @@ void guard_save_push_recovery() {
               "save recovery same-reg arg: save push not an argument");
         check(!has_spot_at(r, 0x0040100Au, Reason::PopWithoutPush),
               "save recovery same-reg arg: pop esi paired");
-        check(has_spot_at(r, 0x00401009u, Reason::PopWithoutPush),
-              "save recovery same-reg arg: pop ecx stays cleanup manual");
+        check(!has_spot_at(r, 0x00401009u, Reason::PopWithoutPush),
+              "save recovery same-reg arg: pop ecx lowered from cleanup slot");
+        check(r.definition.find("ecx = p0;") != std::string::npos,
+              "save recovery same-reg arg: pop ecx restores the pushed esi");
         check(r.definition.find("\n    esi = 0;\n") != std::string::npos,
               "save recovery same-reg arg: save pop structural");
         remember("save recovery same-reg arg", r.definition);
@@ -1526,8 +1528,10 @@ void guard_save_push_recovery() {
         const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
         check(r.definition.find("guest_fn_00401100(") != std::string::npos,
               "save recovery pop ecx: call live");
-        check(has_spot_at(r, 0x0040100Au, Reason::PopWithoutPush),
-              "save recovery pop ecx: cleanup pop stays manual");
+        check(!has_spot_at(r, 0x0040100Au, Reason::PopWithoutPush),
+              "save recovery pop ecx: cleanup pop lowered");
+        check(r.definition.find("ecx = p0;") != std::string::npos,
+              "save recovery pop ecx: pop ecx restores the pushed value");
         check(!has_spot_at(r, 0x0040100Bu, Reason::PopWithoutPush),
               "save recovery pop ecx: pop ebx paired");
         check(r.definition.find("\n    ebx = 0;\n") != std::string::npos,
@@ -1666,8 +1670,10 @@ void guard_save_push_recovery() {
             emit_bytes(code, frameless, make_abi(), &index);
         check(r.definition.find("guest_fn_00401100(") != std::string::npos,
               "save recovery negative argument: call live");
-        check(has_spot_at(r, 0x00401006u, Reason::PopWithoutPush),
-              "save recovery negative argument: pop ebx not save");
+        check(!has_spot_at(r, 0x00401006u, Reason::PopWithoutPush),
+              "save recovery negative argument: pop ebx lowered from cleanup");
+        check(r.definition.find("ebx = p0;") != std::string::npos,
+              "save recovery negative argument: pop ebx is not a save restore");
         check(r.definition.find("\n    ebx = 0;\n") == std::string::npos,
               "save recovery negative argument: pop stays manual");
         remember("save recovery negative argument", r.definition);
@@ -7908,6 +7914,243 @@ void guard_pop_without_push_interludes() {
     }
 }
 
+// 32b3) Caller-cleanup `pop r32`: a live direct CleanupOwner::Caller call
+// leaves the snapshots of its consumed 32-bit stack slots available to plain
+// `pop r32` instructions later in the same block. The retained stack is
+// invalidated by a push, another call, a stack adjustment, a manual mark, or
+// a block boundary; callee cleanup, non-live/indirect calls and exhausted
+// slots stay fail-closed PopWithoutPush.
+void guard_caller_cleanup_pop_r32() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller_abi = make_abi();
+    const guest_ea callee_ea = 0x00401100u;
+    std::vector<EmitImportThunk> imports;
+    const auto append32 = [](std::vector<u8>& code, u32 value) {
+        code.push_back(static_cast<u8>(value & 0xFF));
+        code.push_back(static_cast<u8>((value >> 8) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 16) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 24) & 0xFF));
+    };
+    const auto push_imm8 = [](std::vector<u8>& code, unsigned value) {
+        code.push_back(0x6A);
+        code.push_back(static_cast<u8>(value));
+    };
+    const auto call_direct = [&](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(code.size()) + 5;
+        code.push_back(0xE8);
+        append32(code, static_cast<u32>(target - next));
+    };
+    const auto jmp_direct = [&](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(code.size()) + 5;
+        code.push_back(0xE9);
+        append32(code, static_cast<u32>(target - next));
+    };
+    const auto make_callee = [](u32 slots, CleanupOwner cleanup) {
+        BodyAbiResolution callee = make_abi();
+        callee.cleanup = cleanup;
+        callee.ret_imm_bytes =
+            cleanup == CleanupOwner::Callee
+                ? static_cast<u16>(slots * 4u)
+                : 0;
+        for (u32 k = 0; k < slots; ++k) {
+            callee.stack_offsets.push_back(k * 4u);
+            BodyStackArg arg;
+            arg.stack_off = k * 4u;
+            arg.width_bits = 32;
+            callee.stack_params.push_back(arg);
+        }
+        return callee;
+    };
+    const auto make_index = [&](BodyAbiResolution* callee,
+                                std::vector<EmitAbiEntry>& entries) {
+        entries = {EmitAbiEntry{callee_ea, callee, false}};
+        EmitIndex index;
+        index.abis =
+            std::span<const EmitAbiEntry>(entries.data(), entries.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        return index;
+    };
+
+    // Positive 1: live cdecl call with one stack slot, then pop ecx.
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller);
+        std::vector<EmitAbiEntry> entries;
+        const EmitIndex index = make_index(&callee, entries);
+        std::vector<u8> code;
+        push_imm8(code, 0x2A);
+        call_direct(code, callee_ea);
+        const std::size_t pop_off = code.size();
+        code.push_back(0x59);  // pop ecx
+        code.push_back(0xC3);  // ret
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        require_no_manual(r, "caller cleanup single pop ecx");
+        check(!has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off),
+                           Reason::PopWithoutPush),
+              "caller cleanup single pop ecx: no PopWithoutPush");
+        check(r.definition.find("ecx = p0;") != std::string::npos,
+              "caller cleanup single pop ecx: ecx takes the pushed snapshot");
+        remember("caller cleanup single pop ecx", r.definition);
+    }
+
+    // Positive 2: two-slot cdecl call, consecutive pops drain top to bottom.
+    {
+        BodyAbiResolution callee = make_callee(2, CleanupOwner::Caller);
+        std::vector<EmitAbiEntry> entries;
+        const EmitIndex index = make_index(&callee, entries);
+        std::vector<u8> code;
+        push_imm8(code, 0x11);
+        push_imm8(code, 0x22);
+        call_direct(code, callee_ea);
+        const std::size_t pop_off = code.size();
+        code.insert(code.end(), {0x59, 0x5A, 0xC3});  // pop ecx; pop edx; ret
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        require_no_manual(r, "caller cleanup multi pop ecx edx");
+        check(!has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off),
+                           Reason::PopWithoutPush) &&
+                  !has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off + 1),
+                               Reason::PopWithoutPush),
+              "caller cleanup multi pop: both pops lowered");
+        const std::size_t first = r.definition.find("ecx = p1;");
+        const std::size_t second = r.definition.find("edx = p0;");
+        check(first != std::string::npos && second != std::string::npos &&
+                  first < second,
+              "caller cleanup multi pop: first pop takes the last push");
+        remember("caller cleanup multi pop", r.definition);
+    }
+
+    // Positive 3: the AGE shape with two consecutive `pop ecx` (same reg).
+    {
+        BodyAbiResolution callee = make_callee(2, CleanupOwner::Caller);
+        std::vector<EmitAbiEntry> entries;
+        const EmitIndex index = make_index(&callee, entries);
+        std::vector<u8> code;
+        push_imm8(code, 0x14);
+        push_imm8(code, 0x01);
+        call_direct(code, callee_ea);
+        const std::size_t pop_off = code.size();
+        code.insert(code.end(), {0x59, 0x59, 0xC3});  // pop ecx; pop ecx; ret
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        require_no_manual(r, "caller cleanup consecutive pop ecx");
+        check(!has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off),
+                           Reason::PopWithoutPush) &&
+                  !has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off + 1),
+                               Reason::PopWithoutPush),
+              "caller cleanup consecutive pop ecx: both pops lowered");
+        check(r.definition.find("ecx = p1;") != std::string::npos &&
+                  r.definition.find("ecx = p0;") != std::string::npos,
+              "caller cleanup consecutive pop ecx: both snapshots assigned");
+        remember("caller cleanup consecutive pop ecx", r.definition);
+    }
+
+    // Negative 1: callee-cleanup must not leave a caller-cleanup stack.
+    {
+        BodyAbiResolution callee = make_callee(2, CleanupOwner::Callee);
+        std::vector<EmitAbiEntry> entries;
+        const EmitIndex index = make_index(&callee, entries);
+        std::vector<u8> code;
+        push_imm8(code, 0x11);
+        push_imm8(code, 0x22);
+        call_direct(code, callee_ea);
+        const std::size_t pop_off = code.size();
+        code.insert(code.end(), {0x59, 0x59, 0xC3});
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        check(r.definition.find("guest_fn_00401100(") != std::string::npos,
+              "caller cleanup callee-cleanup: call is live");
+        check(has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off),
+                          Reason::PopWithoutPush) &&
+                  has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off + 1),
+                              Reason::PopWithoutPush),
+              "caller cleanup callee-cleanup: both pops fail closed");
+        remember("caller cleanup callee-cleanup", r.definition);
+    }
+
+    // Negative 2: one caller-cleanup slot, second pop exceeds the stack.
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller);
+        std::vector<EmitAbiEntry> entries;
+        const EmitIndex index = make_index(&callee, entries);
+        std::vector<u8> code;
+        push_imm8(code, 0x11);
+        call_direct(code, callee_ea);
+        const std::size_t pop_off = code.size();
+        code.insert(code.end(), {0x59, 0x59, 0xC3});
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        check(!has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off),
+                           Reason::PopWithoutPush),
+              "caller cleanup overrun: first pop lowered");
+        check(has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off + 1),
+                          Reason::PopWithoutPush),
+              "caller cleanup overrun: beyond-slot pop fails closed");
+        check(r.definition.find("ecx = p0;") != std::string::npos,
+              "caller cleanup overrun: first pop takes its snapshot");
+        remember("caller cleanup overrun", r.definition);
+    }
+
+    // Negative 3: a non-live (gated) direct call cannot own cleanup slots.
+    {
+        BodyAbiResolution callee = make_callee(2, CleanupOwner::Caller);
+        std::vector<EmitAbiEntry> entries;
+        const EmitIndex index = make_index(&callee, entries);
+        std::vector<u8> code;
+        push_imm8(code, 0x11);
+        call_direct(code, callee_ea);
+        const std::size_t pop_off = code.size();
+        code.insert(code.end(), {0x59, 0xC3});
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        check(has_spot_at(r, kEntry + 2, Reason::CallArgsMismatch),
+              "caller cleanup non-live: call is gated");
+        check(has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off),
+                          Reason::PopWithoutPush),
+              "caller cleanup non-live: pop fails closed");
+        remember("caller cleanup non-live", r.definition);
+    }
+
+    // Negative 4: the caller-cleanup pop is in another block.
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller);
+        std::vector<EmitAbiEntry> entries;
+        const EmitIndex index = make_index(&callee, entries);
+        std::vector<u8> code;
+        push_imm8(code, 0x11);
+        call_direct(code, callee_ea);
+        const std::size_t pop_off = code.size() + 5;
+        jmp_direct(code, kEntry + static_cast<guest_ea>(pop_off));
+        code.insert(code.end(), {0x59, 0xC3});  // pop ecx; ret
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        check(r.definition.find("guest_fn_00401100(") != std::string::npos,
+              "caller cleanup cross-block: call is live");
+        check(has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off),
+                          Reason::PopWithoutPush),
+              "caller cleanup cross-block: pop fails closed");
+        remember("caller cleanup cross-block", r.definition);
+    }
+
+    // Negative 5: a push after the call invalidates the retained stack.
+    {
+        BodyAbiResolution callee = make_callee(2, CleanupOwner::Caller);
+        std::vector<EmitAbiEntry> entries;
+        const EmitIndex index = make_index(&callee, entries);
+        std::vector<u8> code;
+        push_imm8(code, 0x11);
+        push_imm8(code, 0x22);
+        call_direct(code, callee_ea);
+        push_imm8(code, 0x33);
+        const std::size_t pop_off = code.size();
+        code.insert(code.end(), {0x59, 0x59, 0xC3});
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        check(!has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off),
+                           Reason::PopWithoutPush),
+              "caller cleanup push invalidates: first pop takes the new push");
+        check(has_spot_at(r, kEntry + static_cast<guest_ea>(pop_off + 1),
+                          Reason::PopWithoutPush),
+              "caller cleanup push invalidates: second pop fails closed");
+        remember("caller cleanup push invalidates", r.definition);
+    }
+}
+
 // 32b2) GS stack-cookie pairing: the MSVC /GS prologue triple
 // `mov r32,[abs]; xor r32,ebp; mov [ebp+neg],r32` and the paired epilogue
 // check `mov ecx,[ebp+neg]; xor ecx,ebp; call helper` are marked structural
@@ -9712,6 +9955,7 @@ int main() {
     guard_eh_epilogue_pop_ecx();
     guard_seh_prolog4_frame();
     guard_pop_without_push_interludes();
+    guard_caller_cleanup_pop_r32();
     guard_gs_cookie_pairing();
     guard_frame_register_saved_esp_store();
     guard_determinism();

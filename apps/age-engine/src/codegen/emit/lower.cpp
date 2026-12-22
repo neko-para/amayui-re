@@ -480,6 +480,24 @@ bool is_recoverable_save_pop(const DecodedInsn& insn, u8* reg_out) {
     return true;
 }
 
+// Caller-cleanup `pop r32`: only a plain 32-bit GPR pop can consume a
+// materialized caller-cleanup slot. 16-bit and memory destinations keep the
+// fail-closed PopWithoutPush path.
+bool is_plain_r32_pop(const DecodedInsn& insn, u8* reg_out) {
+    if (insn.op != Op::Pop || insn.operand_count != 1) return false;
+    if (insn.lock || insn.rep != 0 ||
+        insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    const Operand& op = insn.operands[0];
+    if (op.kind != OperandKind::Reg || op.reg.cls != RegClass::Gpr32 ||
+        op.width_bits != 32) {
+        return false;
+    }
+    if (reg_out != nullptr) *reg_out = op.reg.index;
+    return true;
+}
+
 // Stack effects the token model does not represent stay fail-closed.
 bool is_unmodeled_stack_effect(const DecodedInsn& insn) {
     const std::string& m = insn.mnemonic;
@@ -1741,6 +1759,8 @@ private:
 
     // ---- calls / pending ----
     void compute_push_usage();
+    bool direct_caller_cleanup_call(
+        std::size_t index, const std::vector<std::size_t>& pending) const;
     void compute_pending_flow();
     std::vector<std::size_t> simulate_pending(
         std::size_t block, const std::vector<std::size_t>& in) const;
@@ -1872,6 +1892,9 @@ private:
     // Function-level frame plan (computed once after frame_check()).
     std::vector<PromotedLocalSlot> promoted_locals_;
     std::vector<PendingEntry> pending_;
+    // Per Pop instruction: the push_index of the caller-cleanup stack slot it
+    // consumes; kNpos when no live direct caller-cleanup call owns it.
+    std::vector<std::size_t> caller_cleanup_push_;
     std::vector<bool> push_needed_;
     std::vector<bool> push_cross_;
     std::vector<bool> is_branch_target_;
@@ -7527,37 +7550,89 @@ void Lowerer::emit_push_snapshot(std::size_t index, const std::string& value,
     }
 }
 
+bool Lowerer::direct_caller_cleanup_call(
+    std::size_t index, const std::vector<std::size_t>& pending) const {
+    if (index >= insns_.size() || index >= states_.size()) return false;
+    if (states_[index].manual_pre) return false;
+    const DecodedInsn& insn = insns_[index];
+    if (insn.op != Op::Call || insn.branch != BranchKind::Direct ||
+        !insn.branch_target.has_value()) {
+        return false;
+    }
+    const CallGate gate =
+        evaluate_call_gate(index, *insn.branch_target, pending.size());
+    if (gate.kind != CallGate::Kind::LiveTyped ||
+        gate.target.abi == nullptr) {
+        return false;
+    }
+    const abi::BodyAbiResolution& abi = *gate.target.abi;
+    if (abi.cleanup != abi::CleanupOwner::Caller) return false;
+    // These cases downgrade the call to a manual call during emission.
+    if (abi.st0) return false;
+    if (effective_return_kind(abi.return_kind) == abi::ReturnKind::Double) {
+        return false;
+    }
+    if (pending.size() != gate.slots) return false;
+    for (const std::size_t p : pending) {
+        if (p >= insns_.size() || insns_[p].op != Op::Push) return false;
+        if (states_[p].structural || states_[p].manual_pre) return false;
+        if (push_width_at(p) != 32) return false;
+    }
+    return true;
+}
+
 void Lowerer::compute_push_usage() {
     const std::size_t count = insns_.size();
     push_needed_.assign(count, false);
     push_cross_.assign(count, false);
     insn_push_temp_.assign(count, kNpos);
+    caller_cleanup_push_.assign(count, kNpos);
     push_counter_ = 0;
     if (pending_in_.size() != blocks_.size()) return;
 
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
         std::vector<std::size_t> pending = pending_in_[b];
+        // Caller-cleanup slots, bottom (first push) to top (first pop).
+        // Block-local only: every block starts without a retained stack.
+        std::vector<std::size_t> cleanup;
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
             if (states_[i].structural) {
+                cleanup.clear();
                 if (states_[i].clears_pending) pending.clear();
                 continue;
             }
             const DecodedInsn& insn = insns_[i];
             if (insn.op == Op::Push) {
+                cleanup.clear();
                 pending.push_back(i);
                 continue;
             }
             if (insn.op == Op::Pop) {
                 // P1.9: manual non-call pops keep pending.
-                if (states_[i].manual_pre) continue;
+                if (states_[i].manual_pre) {
+                    cleanup.clear();
+                    continue;
+                }
                 if (!pending.empty()) {
                     push_needed_[pending.back()] = true;
                     pending.pop_back();
+                    continue;
+                }
+                // A live direct caller-cleanup call leaves its consumed
+                // stack slots in the pending order; each following plain
+                // `pop r32` takes one from the top.
+                if (!cleanup.empty() && is_plain_r32_pop(insn, nullptr)) {
+                    const std::size_t p = cleanup.back();
+                    cleanup.pop_back();
+                    caller_cleanup_push_[i] = p;
+                    push_needed_[p] = true;
                 }
                 continue;
             }
+            if (states_[i].manual_pre) cleanup.clear();
             if (insn.op == Op::Call) {
                 if (insn.branch != BranchKind::Direct) {
+                    cleanup.clear();
                     const IndirectPlan plan =
                         i < indirect_plans_.size() ? indirect_plans_[i]
                                                    : IndirectPlan{};
@@ -7592,10 +7667,16 @@ void Lowerer::compute_push_usage() {
                         }
                     }
                 }
+                if (direct_caller_cleanup_call(i, pending)) {
+                    cleanup = pending;
+                } else {
+                    cleanup.clear();
+                }
                 pending.clear();
                 continue;
             }
             if (insn.op == Op::Jmp) {
+                cleanup.clear();
                 if (insn.branch == BranchKind::Direct && insn.branch_target &&
                     block_for_start(*insn.branch_target) != kNpos) {
                     continue;  // internal goto; pending may propagate
@@ -7647,8 +7728,14 @@ void Lowerer::compute_push_usage() {
                 pending.clear();
                 continue;
             }
-            if (insn.op == Op::Jcc) continue;
-            if (insn.op == Op::Ret) continue;
+            if (insn.op == Op::Jcc) {
+                cleanup.clear();
+                continue;
+            }
+            if (insn.op == Op::Ret) {
+                cleanup.clear();
+                continue;
+            }
         }
     }
 
@@ -11318,8 +11405,28 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
         }
         case Op::Pop: {
             if (pending_.empty()) {
-                return fail(Reason::PopWithoutPush,
-                            "pop with no matching push");
+                const std::size_t push_index =
+                    index < caller_cleanup_push_.size()
+                        ? caller_cleanup_push_[index]
+                        : kNpos;
+                if (push_index == kNpos || !is_plain_r32_pop(insn, nullptr)) {
+                    return fail(Reason::PopWithoutPush,
+                                "pop with no matching push");
+                }
+                if (push_index >= insn_push_temp_.size() ||
+                    insn_push_temp_[push_index] == kNpos) {
+                    return fail(Reason::PopWithoutPush,
+                                "caller-cleanup snapshot not materialized");
+                }
+                const std::string value =
+                    "p" + std::to_string(insn_push_temp_[push_index]);
+                const Operand& dst = insn.operands[0];
+                if (!assign_gpr(dst.reg, value, code, fail_reason,
+                                fail_detail)) {
+                    temp_counter_ = saved_counter;
+                    return false;
+                }
+                break;
             }
             const PendingEntry entry = pending_.back();
             const Operand& dst = insn.operands[0];
