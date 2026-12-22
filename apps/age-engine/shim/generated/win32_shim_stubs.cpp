@@ -297,46 +297,6 @@ std::uint32_t GetLocaleInfoW(ThreadCtx& thread, std::uint32_t arg0, std::uint32_
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D098u, "KERNEL32.dll", "GetLocaleInfoW", "GetLocaleInfoW");
 }
 
-// slot=0x0051D0A0 import=IsValidCodePage
-std::uint32_t IsValidCodePage(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0A0u, "KERNEL32.dll", "IsValidCodePage", "IsValidCodePage");
-}
-
-// slot=0x0051D0A4 import=GetOEMCP
-std::uint32_t GetOEMCP(ThreadCtx& thread) {
-    (void)thread;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0A4u, "KERNEL32.dll", "GetOEMCP", "GetOEMCP");
-}
-
-// slot=0x0051D0A8 import=GetACP
-std::uint32_t GetACP(ThreadCtx& thread) {
-    (void)thread;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0A8u, "KERNEL32.dll", "GetACP", "GetACP");
-}
-
-// slot=0x0051D0AC import=GetCPInfo
-std::uint32_t GetCPInfo(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0ACu, "KERNEL32.dll", "GetCPInfo", "GetCPInfo");
-}
-
-// slot=0x0051D0B0 import=IsProcessorFeaturePresent
-std::uint32_t IsProcessorFeaturePresent(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0B0u, "KERNEL32.dll", "IsProcessorFeaturePresent", "IsProcessorFeaturePresent");
-}
-
-// slot=0x0051D0B4 import=IsDebuggerPresent
-std::uint32_t IsDebuggerPresent(ThreadCtx& thread) {
-    (void)thread;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0B4u, "KERNEL32.dll", "IsDebuggerPresent", "IsDebuggerPresent");
-}
-
 // slot=0x0051D0B8 import=SetUnhandledExceptionFilter
 std::uint32_t SetUnhandledExceptionFilter(ThreadCtx& thread, std::uint32_t arg0) {
     (void)thread;
@@ -384,14 +344,6 @@ std::uint32_t CreateFileW(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t a
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0DCu, "KERNEL32.dll", "CreateFileW", "CreateFileW");
 }
 
-// slot=0x0051D0E0 import=SleepEx
-std::uint32_t SleepEx(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0E0u, "KERNEL32.dll", "SleepEx", "SleepEx");
-}
-
 // slot=0x0051D0E4 import=SignalObjectAndWait
 std::uint32_t SignalObjectAndWait(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
     (void)thread;
@@ -421,13 +373,6 @@ std::uint32_t WriteConsoleW(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0ECu, "KERNEL32.dll", "WriteConsoleW", "WriteConsoleW");
 }
 
-// slot=0x0051D0F0 import=FlushFileBuffers
-std::uint32_t FlushFileBuffers(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0F0u, "KERNEL32.dll", "FlushFileBuffers", "FlushFileBuffers");
-}
-
 // slot=0x0051D0F4 import=GetConsoleMode
 std::uint32_t GetConsoleMode(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
     (void)thread;
@@ -440,13 +385,6 @@ std::uint32_t GetConsoleMode(ThreadCtx& thread, std::uint32_t arg0, std::uint32_
 std::uint32_t GetConsoleCP(ThreadCtx& thread) {
     (void)thread;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D0F8u, "KERNEL32.dll", "GetConsoleCP", "GetConsoleCP");
-}
-
-// slot=0x0051D104 import=GetFileType
-std::uint32_t GetFileType(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D104u, "KERNEL32.dll", "GetFileType", "GetFileType");
 }
 
 // slot=0x0051D108 import=SetHandleCount
@@ -463,14 +401,6 @@ std::uint32_t GlobalFree(ThreadCtx& thread, std::uint32_t arg0) {
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D10Cu, "KERNEL32.dll", "GlobalFree", "GlobalFree");
 }
 
-// slot=0x0051D110 import=GetFileSize
-std::uint32_t GetFileSize(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D110u, "KERNEL32.dll", "GetFileSize", "GetFileSize");
-}
-
 // slot=0x0051D114 import=GlobalAlloc
 std::uint32_t GlobalAlloc(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
     (void)thread;
@@ -479,80 +409,12 @@ std::uint32_t GlobalAlloc(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t a
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D114u, "KERNEL32.dll", "GlobalAlloc", "GlobalAlloc");
 }
 
-// slot=0x0051D118 import=SetFilePointer
-std::uint32_t SetFilePointer(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D118u, "KERNEL32.dll", "SetFilePointer", "SetFilePointer");
-}
-
-// slot=0x0051D11C import=CreateFileA
-std::uint32_t CreateFileA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    (void)arg4;
-    (void)arg5;
-    (void)arg6;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D11Cu, "KERNEL32.dll", "CreateFileA", "CreateFileA");
-}
-
-// slot=0x0051D120 import=FindClose
-std::uint32_t FindClose(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D120u, "KERNEL32.dll", "FindClose", "FindClose");
-}
-
-// slot=0x0051D124 import=FindNextFileA
-std::uint32_t FindNextFileA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D124u, "KERNEL32.dll", "FindNextFileA", "FindNextFileA");
-}
-
-// slot=0x0051D128 import=FindFirstFileA
-std::uint32_t FindFirstFileA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D128u, "KERNEL32.dll", "FindFirstFileA", "FindFirstFileA");
-}
-
 // slot=0x0051D12C import=GetCurrentDirectoryA
 std::uint32_t GetCurrentDirectoryA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
     (void)thread;
     (void)arg0;
     (void)arg1;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D12Cu, "KERNEL32.dll", "GetCurrentDirectoryA", "GetCurrentDirectoryA");
-}
-
-// slot=0x0051D130 import=ReadFile
-std::uint32_t ReadFile(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    (void)arg4;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D130u, "KERNEL32.dll", "ReadFile", "ReadFile");
-}
-
-// slot=0x0051D134 import=WriteFile
-std::uint32_t WriteFile(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    (void)arg3;
-    (void)arg4;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D134u, "KERNEL32.dll", "WriteFile", "WriteFile");
 }
 
 // slot=0x0051D138 import=LocalAlloc
@@ -613,13 +475,6 @@ std::uint32_t ResetEvent(ThreadCtx& thread, std::uint32_t arg0) {
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D154u, "KERNEL32.dll", "ResetEvent", "ResetEvent");
 }
 
-// slot=0x0051D158 import=CloseHandle
-std::uint32_t CloseHandle(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D158u, "KERNEL32.dll", "CloseHandle", "CloseHandle");
-}
-
 // slot=0x0051D15C import=WaitForMultipleObjects
 std::uint32_t WaitForMultipleObjects(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3) {
     (void)thread;
@@ -647,13 +502,6 @@ std::uint32_t LocalFree(ThreadCtx& thread, std::uint32_t arg0) {
     (void)thread;
     (void)arg0;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D168u, "KERNEL32.dll", "LocalFree", "LocalFree");
-}
-
-// slot=0x0051D16C import=GetFileAttributesA
-std::uint32_t GetFileAttributesA(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D16Cu, "KERNEL32.dll", "GetFileAttributesA", "GetFileAttributesA");
 }
 
 // slot=0x0051D170 import=GetVolumeInformationA
@@ -697,13 +545,6 @@ std::uint32_t InterlockedIncrement(ThreadCtx& thread, std::uint32_t arg0) {
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D180u, "KERNEL32.dll", "InterlockedIncrement", "InterlockedIncrement");
 }
 
-// slot=0x0051D184 import=Sleep
-std::uint32_t Sleep(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D184u, "KERNEL32.dll", "Sleep", "Sleep");
-}
-
 // slot=0x0051D18C import=WideCharToMultiByte
 std::uint32_t WideCharToMultiByte(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7) {
     (void)thread;
@@ -730,37 +571,6 @@ std::uint32_t LoadLibraryA(ThreadCtx& thread, std::uint32_t arg0) {
     (void)thread;
     (void)arg0;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D194u, "KERNEL32.dll", "LoadLibraryA", "LoadLibraryA");
-}
-
-// slot=0x0051D198 import=GetVersionExA
-std::uint32_t GetVersionExA(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D198u, "KERNEL32.dll", "GetVersionExA", "GetVersionExA");
-}
-
-// slot=0x0051D19C import=MoveFileA
-std::uint32_t MoveFileA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D19Cu, "KERNEL32.dll", "MoveFileA", "MoveFileA");
-}
-
-// slot=0x0051D1A0 import=DeleteFileA
-std::uint32_t DeleteFileA(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D1A0u, "KERNEL32.dll", "DeleteFileA", "DeleteFileA");
-}
-
-// slot=0x0051D1A4 import=CopyFileA
-std::uint32_t CopyFileA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D1A4u, "KERNEL32.dll", "CopyFileA", "CopyFileA");
 }
 
 // slot=0x0051D1A8 import=VirtualFree
@@ -797,33 +607,6 @@ std::uint32_t VirtualAlloc(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t 
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D1B4u, "KERNEL32.dll", "VirtualAlloc", "VirtualAlloc");
 }
 
-// slot=0x0051D1B8 import=GetLocalTime
-std::uint32_t GetLocalTime(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D1B8u, "KERNEL32.dll", "GetLocalTime", "GetLocalTime");
-}
-
-// slot=0x0051D1BC import=GetUserDefaultLCID
-std::uint32_t GetUserDefaultLCID(ThreadCtx& thread) {
-    (void)thread;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D1BCu, "KERNEL32.dll", "GetUserDefaultLCID", "GetUserDefaultLCID");
-}
-
-// slot=0x0051D1C0 import=GetSystemDefaultLCID
-std::uint32_t GetSystemDefaultLCID(ThreadCtx& thread) {
-    (void)thread;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D1C0u, "KERNEL32.dll", "GetSystemDefaultLCID", "GetSystemDefaultLCID");
-}
-
-// slot=0x0051D1C4 import=CreateDirectoryA
-std::uint32_t CreateDirectoryA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D1C4u, "KERNEL32.dll", "CreateDirectoryA", "CreateDirectoryA");
-}
-
 // slot=0x0051D1C8 import=CreateProcessA
 std::uint32_t CreateProcessA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6, std::uint32_t arg7, std::uint32_t arg8, std::uint32_t arg9) {
     (void)thread;
@@ -838,24 +621,6 @@ std::uint32_t CreateProcessA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_
     (void)arg8;
     (void)arg9;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D1C8u, "KERNEL32.dll", "CreateProcessA", "CreateProcessA");
-}
-
-// slot=0x0051D1CC import=lstrlenA
-std::uint32_t lstrlenA(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D1CCu, "KERNEL32.dll", "lstrlenA", "lstrlenA");
-}
-
-// slot=0x0051D1D0 import=SetFilePointerEx
-std::uint32_t SetFilePointerEx(ThreadCtx& thread, std::uint32_t hFile, std::uint32_t dist_lo, std::uint32_t dist_hi, std::uint32_t lpNewFilePointer, std::uint32_t dwMoveMethod) {
-    (void)thread;
-    (void)hFile;
-    (void)dist_lo;
-    (void)dist_hi;
-    (void)lpNewFilePointer;
-    (void)dwMoveMethod;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D1D0u, "KERNEL32.dll", "SetFilePointerEx", "SetFilePointerEx");
 }
 
 // slot=0x0051D1D4 import=CreateEventA
@@ -896,14 +661,6 @@ std::uint32_t MultiByteToWideChar(ThreadCtx& thread, std::uint32_t arg0, std::ui
     (void)arg4;
     (void)arg5;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D1E0u, "KERNEL32.dll", "MultiByteToWideChar", "MultiByteToWideChar");
-}
-
-// slot=0x0051D1E4 import=GetComputerNameA
-std::uint32_t GetComputerNameA(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D1E4u, "KERNEL32.dll", "GetComputerNameA", "GetComputerNameA");
 }
 
 // slot=0x0051D1E8 import=SetFileAttributesA
@@ -1092,15 +849,6 @@ std::uint32_t RtlUnwind(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D268u, "KERNEL32.dll", "RtlUnwind", "RtlUnwind");
 }
 
-// slot=0x0051D26C import=MulDiv
-std::uint32_t MulDiv(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
-    (void)thread;
-    (void)arg0;
-    (void)arg1;
-    (void)arg2;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D26Cu, "KERNEL32.dll", "MulDiv", "MulDiv");
-}
-
 // slot=0x0051D274 import=DuplicateHandle
 std::uint32_t DuplicateHandle(ThreadCtx& thread, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4, std::uint32_t arg5, std::uint32_t arg6) {
     (void)thread;
@@ -1112,13 +860,6 @@ std::uint32_t DuplicateHandle(ThreadCtx& thread, std::uint32_t arg0, std::uint32
     (void)arg5;
     (void)arg6;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D274u, "KERNEL32.dll", "DuplicateHandle", "DuplicateHandle");
-}
-
-// slot=0x0051D278 import=GetSystemInfo
-std::uint32_t GetSystemInfo(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D278u, "KERNEL32.dll", "GetSystemInfo", "GetSystemInfo");
 }
 
 // slot=0x0051D27C import=ReleaseSemaphore
@@ -1175,13 +916,6 @@ std::uint32_t GetProcessAffinityMask(ThreadCtx& thread, std::uint32_t arg0, std:
     (void)arg1;
     (void)arg2;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D2A0u, "KERNEL32.dll", "GetProcessAffinityMask", "GetProcessAffinityMask");
-}
-
-// slot=0x0051D2A4 import=GetVersionExW
-std::uint32_t GetVersionExW(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D2A4u, "KERNEL32.dll", "GetVersionExW", "GetVersionExW");
 }
 
 // slot=0x0051D2A8 import=GetStdHandle
