@@ -1,28 +1,35 @@
 #include "memory_arena.h"
 
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <iterator>
 #include <utility>
-#include <vector>
+
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 namespace age::runtime {
 namespace {
 
 constexpr std::uint64_t kAddressSpaceEnd = std::uint64_t{1} << 32;
+constexpr std::uint64_t kReservationBytes = std::uint64_t{1} << 32;
+constexpr std::uint64_t kReservationAlignment = std::uint64_t{1} << 32;
 constexpr std::uint64_t kPageMask = MemoryArena::kPageSize - 1;
 // The automatic allocator leaves the first 64 KiB of the address space
 // unmapped, mirroring the conventional null-page guard area.
 constexpr std::uint64_t kAutoAllocStart = 64 * 1024;
-
-// PageSlot::prot_flags layout: low two bits are the effective
-// MemoryProtection; the remaining bits mark whether this page is the first or
-// last page of its region.  The boundary bits let the hot path verify "one
-// whole access stays inside one region" from the touched leaf slots alone,
-// without a region-map lookup.
-constexpr std::uint8_t kProtMask = 0x03u;
-constexpr std::uint8_t kFlagRegionFirst = 0x04u;
-constexpr std::uint8_t kFlagRegionLast = 0x08u;
 
 constexpr std::uint64_t round_up_pages(std::uint32_t size) noexcept {
     return (static_cast<std::uint64_t>(size) + kPageMask) & ~kPageMask;
@@ -38,30 +45,117 @@ constexpr bool valid_protection(MemoryProtection protection) noexcept {
     return false;
 }
 
-constexpr std::uint8_t region_flags(std::uint32_t index, std::uint32_t page_count,
-                                    MemoryProtection protection) noexcept {
-    std::uint8_t flags = static_cast<std::uint8_t>(protection);
-    if (index == 0) {
-        flags |= kFlagRegionFirst;
+void arena_host_failure(const char* what) {
+    std::fprintf(stderr, "age-engine memory arena: %s failed\n", what);
+    std::fflush(stderr);
+    std::abort();
+}
+
+#if defined(_WIN32)
+// Reserve a 4 GiB-aligned, 4 GiB-long address range at a 4 GiB boundary.
+// VirtualAlloc honours an explicit reserved base address when the candidate
+// range is free, so probing 4 GiB-aligned candidates yields an exactly aligned
+// reservation without relying on VirtualAlloc2 availability.
+void* reserve_aligned_windows() {
+    constexpr std::uintptr_t kFirstCandidate = std::uintptr_t{1} << 32;
+    constexpr std::uintptr_t kLastCandidate = (std::uintptr_t{1} << 47) - 1;
+    for (std::uintptr_t candidate = kFirstCandidate; candidate <= kLastCandidate;
+         candidate += static_cast<std::uintptr_t>(kReservationAlignment)) {
+        void* reserved = VirtualAlloc(reinterpret_cast<void*>(candidate),
+                                      static_cast<SIZE_T>(kReservationBytes),
+                                      MEM_RESERVE, PAGE_NOACCESS);
+        if (reserved != nullptr) {
+            if (reinterpret_cast<std::uintptr_t>(reserved) % kReservationAlignment != 0) {
+                // Explicit candidates are honoured as given; treat anything
+                // else as a failure rather than silently losing alignment.
+                VirtualFree(reserved, 0, MEM_RELEASE);
+                return nullptr;
+            }
+            return reserved;
+        }
     }
-    if (index + 1 == page_count) {
-        flags |= kFlagRegionLast;
+    return nullptr;
+}
+#endif
+
+std::uint32_t page_shift_for(std::uint32_t page_size) {
+    std::uint32_t shift = 0;
+    while ((std::uint64_t{1} << shift) < page_size) {
+        ++shift;
     }
-    return flags;
+    return shift;
 }
 
 }  // namespace
 
-MemoryArena::~MemoryArena() {
-    for (auto& table : page_tables_) {
-        if (!table) {
-            continue;
-        }
-        for (PageSlot& slot : table->slots) {
-            delete[] slot.data;
-            slot.data = nullptr;
-        }
+MemoryArena::MemoryArena() {
+    committed_bitmap_.assign(kGuestPageCount / 64u, 0);
+
+#if defined(_WIN32)
+    SYSTEM_INFO system_info{};
+    GetSystemInfo(&system_info);
+    os_page_size_ = static_cast<std::uint32_t>(system_info.dwPageSize);
+    base_ = static_cast<std::uint8_t*>(reserve_aligned_windows());
+#else
+    const long host_page_size = sysconf(_SC_PAGESIZE);
+    if (host_page_size <= 0) {
+        arena_host_failure("sysconf(_SC_PAGESIZE)");
     }
+    os_page_size_ = static_cast<std::uint32_t>(host_page_size);
+
+    int flags = MAP_PRIVATE;
+#if defined(__APPLE__)
+    flags |= MAP_ANON;
+#else
+    flags |= MAP_ANONYMOUS;
+#endif
+#if defined(MAP_NORESERVE)
+    flags |= MAP_NORESERVE;
+#endif
+
+    // Reserve twice the address-space size, align the interior 4 GiB up to a
+    // 4 GiB boundary, then give back the unused prefix and suffix.
+    void* raw = mmap(nullptr, static_cast<std::size_t>(kReservationBytes * 2), PROT_NONE,
+                     flags, -1, 0);
+    if (raw == MAP_FAILED) {
+        arena_host_failure("mmap reserve");
+    }
+    const std::uintptr_t raw_address = reinterpret_cast<std::uintptr_t>(raw);
+    const std::uintptr_t aligned_address =
+        (raw_address + (kReservationAlignment - 1)) & ~(kReservationAlignment - 1);
+    const std::size_t prefix = static_cast<std::size_t>(aligned_address - raw_address);
+    const std::size_t suffix = static_cast<std::size_t>(
+        (raw_address + kReservationBytes * 2) - (aligned_address + kReservationBytes));
+    if (prefix != 0) {
+        munmap(raw, prefix);
+    }
+    if (suffix != 0) {
+        munmap(reinterpret_cast<void*>(aligned_address + kReservationBytes), suffix);
+    }
+    base_ = reinterpret_cast<std::uint8_t*>(aligned_address);
+#endif
+
+    if (os_page_size_ < kPageSize || (os_page_size_ % kPageSize) != 0 ||
+        (os_page_size_ & (os_page_size_ - 1)) != 0) {
+        arena_host_failure("unsupported OS page size");
+    }
+    os_page_shift_ = page_shift_for(os_page_size_);
+    if (base_ == nullptr ||
+        (reinterpret_cast<std::uintptr_t>(base_) & (kReservationAlignment - 1)) != 0) {
+        arena_host_failure("4 GiB-aligned reservation");
+    }
+}
+
+MemoryArena::~MemoryArena() {
+    if (base_ == nullptr) {
+        return;
+    }
+#if defined(_WIN32)
+    VirtualFree(base_, 0, MEM_RELEASE);
+#else
+    munmap(base_, static_cast<std::size_t>(kReservationBytes));
+#endif
+    base_ = nullptr;
 }
 
 MemoryArena::RegionMap::iterator MemoryArena::find_region_locked(std::uint64_t begin, std::uint64_t end) {
@@ -142,85 +236,127 @@ std::uint64_t MemoryArena::find_free_gap_locked(std::uint64_t size) const {
 }
 
 // ---------------------------------------------------------------------------
-// Two-level sparse page directory
+// Committed-page bitmap and OS-page protection
 // ---------------------------------------------------------------------------
 
-MemoryArena::PageSlot* MemoryArena::slot_locked(std::uint32_t page_base) noexcept {
-    const std::uint32_t page = page_base >> kPageShift;
-    auto& table = page_tables_[page >> kL2IndexBits];
-    if (!table) {
-        return nullptr;
+bool MemoryArena::page_committed_locked(std::uint32_t guest_page) const noexcept {
+    return ((committed_bitmap_[guest_page >> 6] >> (guest_page & 63u)) & 1ull) != 0;
+}
+
+void MemoryArena::set_page_committed_locked(std::uint32_t guest_page) noexcept {
+    committed_bitmap_[guest_page >> 6] |= std::uint64_t{1} << (guest_page & 63u);
+}
+
+void MemoryArena::clear_page_committed_locked(std::uint32_t guest_page) noexcept {
+    committed_bitmap_[guest_page >> 6] &= ~(std::uint64_t{1} << (guest_page & 63u));
+}
+
+std::uint8_t MemoryArena::page_protection_locked(std::uint32_t guest_page) const noexcept {
+    const std::uint32_t address = guest_page << kPageShift;
+    auto it = regions_.upper_bound(address);
+    if (it == regions_.begin()) {
+        return 0;
     }
-    return &table->slots[page & kL2IndexMask];
-}
-
-const MemoryArena::PageSlot* MemoryArena::slot_locked(std::uint32_t page_base) const noexcept {
-    const std::uint32_t page = page_base >> kPageShift;
-    const auto& table = page_tables_[page >> kL2IndexBits];
-    if (!table) {
-        return nullptr;
+    --it;
+    const std::uint64_t region_end = static_cast<std::uint64_t>(it->second.base) + it->second.size;
+    if (address < it->second.base || static_cast<std::uint64_t>(address) >= region_end) {
+        return 0;
     }
-    return &table->slots[page & kL2IndexMask];
+    return static_cast<std::uint8_t>(it->second.protection);
 }
 
-MemoryArena::PageSlot* MemoryArena::ensure_slot_locked(std::uint32_t page_base) {
-    const std::uint32_t page = page_base >> kPageShift;
-    auto& table = page_tables_[page >> kL2IndexBits];
-    if (!table) {
-        table = std::make_unique<PageTable>();
-    }
-    return &table->slots[page & kL2IndexMask];
-}
-
-void MemoryArena::publish_page_locked(std::uint32_t page_base, std::uint8_t* data, std::uint8_t prot_flags) {
-    PageSlot* slot = ensure_slot_locked(page_base);
-    slot->data = data;
-    slot->prot_flags = prot_flags;
-    ++committed_pages_;
-}
-
-bool MemoryArena::table_empty(const PageTable& table) noexcept {
-    for (const PageSlot& slot : table.slots) {
-        if (slot.data != nullptr) {
-            return false;
-        }
-    }
-    return true;
-}
-
-void MemoryArena::detach_pages_locked(std::uint32_t first_page, std::uint32_t end_page,
-                                      std::vector<std::unique_ptr<std::uint8_t[]>>& released_pages,
-                                      std::vector<std::unique_ptr<PageTable>>& released_tables,
-                                      std::uint32_t& detached_count) {
-    detached_count = 0;
-    if (first_page >= end_page) {
+void MemoryArena::apply_os_page_protection_locked(std::uint32_t os_page,
+                                                  std::uint8_t protection) noexcept {
+    auto it = os_pages_.find(os_page);
+    const bool was_committed = it != os_pages_.end();
+    const std::uint8_t previous = was_committed ? it->second : 0;
+    if (was_committed && previous == protection) {
         return;
     }
-    const std::uint32_t first_l1 = first_page >> kL2IndexBits;
-    const std::uint32_t last_l1 = (end_page - 1) >> kL2IndexBits;
-    for (std::uint32_t l1 = first_l1; l1 <= last_l1; ++l1) {
-        auto& table = page_tables_[l1];
-        if (!table) {
-            continue;
+    if (!was_committed && protection == 0) {
+        return;
+    }
+
+    void* address = base_ + static_cast<std::uint64_t>(os_page) * os_page_size_;
+#if defined(_WIN32)
+    if (protection == 0) {
+        if (was_committed &&
+            !VirtualFree(address, os_page_size_, MEM_DECOMMIT)) {
+            arena_host_failure("VirtualFree(MEM_DECOMMIT)");
         }
-        const std::uint32_t slot_begin = (l1 == first_l1) ? (first_page & kL2IndexMask) : 0;
-        const std::uint32_t slot_end =
-            (l1 == last_l1) ? ((end_page - 1) & kL2IndexMask) : (kL2SlotCount - 1);
-        for (std::uint32_t index = slot_begin; index <= slot_end; ++index) {
-            PageSlot& slot = table->slots[index];
-            if (slot.data == nullptr) {
-                continue;
+    } else {
+        if (!was_committed) {
+            if (VirtualAlloc(address, os_page_size_, MEM_COMMIT, PAGE_READWRITE) == nullptr) {
+                arena_host_failure("VirtualAlloc(MEM_COMMIT)");
             }
-            released_pages.emplace_back(slot.data);
-            slot.data = nullptr;
-            slot.prot_flags = 0;
-            ++detached_count;
         }
-        if (table_empty(*table)) {
-            released_tables.push_back(std::move(table));
+        DWORD old_protection = 0;
+        const DWORD new_protection =
+            protection == static_cast<std::uint8_t>(MemoryProtection::ReadOnly)
+                ? PAGE_READONLY
+                : PAGE_READWRITE;
+        if (!VirtualProtect(address, os_page_size_, new_protection, &old_protection)) {
+            arena_host_failure("VirtualProtect");
         }
     }
-    committed_pages_ -= detached_count;
+#else
+    int native_protection = PROT_NONE;
+    if (protection == static_cast<std::uint8_t>(MemoryProtection::ReadOnly)) {
+        native_protection = PROT_READ;
+    } else if (protection == static_cast<std::uint8_t>(MemoryProtection::ReadWrite)) {
+        native_protection = PROT_READ | PROT_WRITE;
+    }
+    if (mprotect(address, os_page_size_, native_protection) != 0) {
+        arena_host_failure("mprotect");
+    }
+#if defined(MADV_DONTNEED)
+    if (protection == 0) {
+        // mprotect(PROT_NONE) keeps the physical pages; drop them so a later
+        // commit starts from fresh zero-filled memory.
+        (void)madvise(address, os_page_size_, MADV_DONTNEED);
+    }
+#endif
+#endif
+
+    if (protection == 0) {
+        os_pages_.erase(os_page);
+    } else {
+        os_pages_[os_page] = protection;
+    }
+}
+
+void MemoryArena::make_os_page_writable_locked(std::uint32_t os_page) noexcept {
+    apply_os_page_protection_locked(
+        os_page, static_cast<std::uint8_t>(MemoryProtection::ReadWrite));
+}
+
+void MemoryArena::refresh_os_page_locked(std::uint32_t os_page) noexcept {
+    const std::uint64_t os_base = static_cast<std::uint64_t>(os_page) * os_page_size_;
+    const std::uint32_t guest_pages_per_os_page = os_page_size_ >> kPageShift;
+    const std::uint32_t first_guest_page = static_cast<std::uint32_t>(os_base >> kPageShift);
+    std::uint8_t desired = static_cast<std::uint8_t>(MemoryProtection::NoAccess);
+    for (std::uint32_t index = 0; index < guest_pages_per_os_page; ++index) {
+        const std::uint32_t guest_page = first_guest_page + index;
+        if (guest_page >= kGuestPageCount) {
+            break;
+        }
+        if (!page_committed_locked(guest_page)) {
+            continue;
+        }
+        desired = std::max(desired, page_protection_locked(guest_page));
+    }
+    apply_os_page_protection_locked(os_page, desired);
+}
+
+void MemoryArena::refresh_os_pages_locked(std::uint64_t begin, std::uint64_t end) noexcept {
+    if (begin >= end) {
+        return;
+    }
+    const std::uint32_t first_os_page = static_cast<std::uint32_t>(begin >> os_page_shift_);
+    const std::uint32_t last_os_page = static_cast<std::uint32_t>((end - 1) >> os_page_shift_);
+    for (std::uint32_t os_page = first_os_page; os_page <= last_os_page; ++os_page) {
+        refresh_os_page_locked(os_page);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -248,66 +384,66 @@ std::uint32_t MemoryArena::map_image_section(std::uint32_t base, const void* byt
         return kNoAddress;
     }
 
-    // Build the whole backing store before touching shared metadata.  If the
-    // range turns out to overlap, these pages are destroyed after the lock has
-    // been released.
     const std::uint32_t page_count = static_cast<std::uint32_t>(rounded / kPageSize);
-    std::vector<std::unique_ptr<std::uint8_t[]>> pages;
-    pages.reserve(page_count);
-    const auto* source = static_cast<const std::uint8_t*>(bytes);
-    for (std::uint64_t offset = 0; offset < rounded; offset += kPageSize) {
-        auto page = std::make_unique<std::uint8_t[]>(kPageSize);
-        if (offset < requested) {
-            const std::uint64_t remaining = requested - offset;
-            const std::size_t chunk =
-                static_cast<std::size_t>(std::min<std::uint64_t>(kPageSize, remaining));
-            std::memcpy(page.get(), source + static_cast<std::size_t>(offset), chunk);
-        }
-        pages.push_back(std::move(page));
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (overlaps_locked(base, end)) {
+        return kNoAddress;
     }
 
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (overlaps_locked(base, end)) {
-            return kNoAddress;
-        }
-        Region region;
-        region.base = base;
-        region.size = static_cast<std::uint32_t>(rounded);
-        region.protection = protection;
-        region.image = true;
-        region.committed = page_count;
-        regions_.emplace(region.base, region);
-        for (std::uint32_t index = 0; index < page_count; ++index) {
-            publish_page_locked(
-                static_cast<std::uint32_t>(base + static_cast<std::uint64_t>(index) * kPageSize),
-                pages[index].release(), region_flags(index, page_count, protection));
-        }
-        ++image_regions_;
-        image_bytes_ += rounded;
+    const std::uint32_t first_os_page = static_cast<std::uint32_t>(base >> os_page_shift_);
+    const std::uint32_t last_os_page = static_cast<std::uint32_t>((end - 1) >> os_page_shift_);
+    for (std::uint32_t os_page = first_os_page; os_page <= last_os_page; ++os_page) {
+        make_os_page_writable_locked(os_page);
+    }
+
+    std::memcpy(base_ + base, bytes, static_cast<std::size_t>(requested));
+    if (rounded > requested) {
+        std::memset(base_ + base + requested, 0, static_cast<std::size_t>(rounded - requested));
+    }
+
+    Region region;
+    region.base = base;
+    region.size = static_cast<std::uint32_t>(rounded);
+    region.protection = protection;
+    region.image = true;
+    region.committed = page_count;
+    regions_.emplace(region.base, region);
+
+    const std::uint32_t first_page = static_cast<std::uint32_t>(base >> kPageShift);
+    for (std::uint32_t index = 0; index < page_count; ++index) {
+        set_page_committed_locked(first_page + index);
+    }
+    committed_pages_ += page_count;
+    ++image_regions_;
+    image_bytes_ += rounded;
+
+    for (std::uint32_t os_page = first_os_page; os_page <= last_os_page; ++os_page) {
+        refresh_os_page_locked(os_page);
     }
     return base;
 }
 
 bool MemoryArena::unmap_image_section(std::uint32_t base) {
-    std::vector<std::unique_ptr<std::uint8_t[]>> released_pages;
-    std::vector<std::unique_ptr<PageTable>> released_tables;
-    {
-        std::lock_guard<std::mutex> lock(mutex_);
-        const auto it = regions_.find(base);
-        if (it == regions_.end() || !it->second.image) {
-            return false;
-        }
-        Region& region = it->second;
-        const std::uint32_t first_page = region.base >> kPageShift;
-        const std::uint32_t end_page = first_page + region.size / kPageSize;
-        std::uint32_t detached = 0;
-        detach_pages_locked(first_page, end_page, released_pages, released_tables, detached);
-        --image_regions_;
-        image_bytes_ -= region.size;
-        regions_.erase(it);
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = regions_.find(base);
+    if (it == regions_.end() || !it->second.image) {
+        return false;
     }
-    // `released_pages` / `released_tables` are destroyed here, after unlocking.
+    const std::uint64_t begin = it->second.base;
+    const std::uint64_t end = begin + it->second.size;
+    const std::uint32_t first_page = static_cast<std::uint32_t>(begin >> kPageShift);
+    const std::uint32_t page_count = it->second.size / kPageSize;
+    for (std::uint32_t index = 0; index < page_count; ++index) {
+        const std::uint32_t page = first_page + index;
+        if (page_committed_locked(page)) {
+            clear_page_committed_locked(page);
+            --committed_pages_;
+        }
+    }
+    --image_regions_;
+    image_bytes_ -= it->second.size;
+    regions_.erase(it);
+    refresh_os_pages_locked(begin, end);
     return true;
 }
 
@@ -336,81 +472,39 @@ std::uint32_t MemoryArena::virtual_alloc(std::uint32_t hint, std::uint32_t size,
         const std::uint32_t first_page = static_cast<std::uint32_t>(base >> kPageShift);
         const std::uint32_t end_page = static_cast<std::uint32_t>(end >> kPageShift);
 
-        // Snapshot the pages that need backing, allocate/zero them outside the
-        // lock, then publish them.  Already committed pages keep their existing
-        // contents (a concurrent committer's page wins).  The final scan under
-        // the lock catches a page decommitted concurrently between passes.
-        for (;;) {
-            std::vector<std::uint32_t> missing;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                const auto it = find_region_locked(base, end);
-                if (it == regions_.end() || it->second.image) {
-                    return kNoAddress;
-                }
-                for (std::uint32_t page = first_page; page < end_page; ++page) {
-                    const PageSlot* slot = slot_locked(page << kPageShift);
-                    if (slot == nullptr || slot->data == nullptr) {
-                        missing.push_back(page);
-                    }
-                }
-                if (missing.empty()) {
-                    return static_cast<std::uint32_t>(base);
-                }
-            }
-
-            std::vector<std::unique_ptr<std::uint8_t[]>> prepared;
-            prepared.reserve(missing.size());
-            for (std::size_t index = 0; index < missing.size(); ++index) {
-                prepared.emplace_back(std::make_unique<std::uint8_t[]>(kPageSize));
-            }
-
-            bool complete = false;
-            {
-                std::lock_guard<std::mutex> lock(mutex_);
-                const auto it = find_region_locked(base, end);
-                if (it == regions_.end() || it->second.image) {
-                    return kNoAddress;
-                }
-                Region& region = it->second;
-                const std::uint32_t region_first_page = region.base >> kPageShift;
-                const std::uint32_t region_last_page =
-                    region_first_page + region.size / kPageSize - 1;
-                std::uint32_t published = 0;
-                for (std::size_t index = 0; index < missing.size(); ++index) {
-                    const std::uint32_t page = missing[index];
-                    PageSlot* slot = slot_locked(page << kPageShift);
-                    if (slot != nullptr && slot->data != nullptr) {
-                        continue;  // Committed concurrently: keep its contents.
-                    }
-                    std::uint8_t flags = static_cast<std::uint8_t>(region.protection);
-                    if (page == region_first_page) {
-                        flags |= kFlagRegionFirst;
-                    }
-                    if (page == region_last_page) {
-                        flags |= kFlagRegionLast;
-                    }
-                    publish_page_locked(page << kPageShift, prepared[index].release(), flags);
-                    ++published;
-                }
-                region.committed += published;
-
-                complete = true;
-                for (std::uint32_t page = first_page; page < end_page; ++page) {
-                    const PageSlot* slot = slot_locked(page << kPageShift);
-                    if (slot == nullptr || slot->data == nullptr) {
-                        complete = false;
-                        break;
-                    }
-                }
-                if (complete) {
-                    return static_cast<std::uint32_t>(base);
-                }
-            }
-            // Rare concurrent decommit left some pages uncommitted; retry the
-            // preparation pass for them.
-            (void)complete;
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = find_region_locked(base, end);
+        if (it == regions_.end() || it->second.image) {
+            return kNoAddress;
         }
+        Region& region = it->second;
+
+        bool any_missing = false;
+        for (std::uint32_t page = first_page; page < end_page; ++page) {
+            if (page_committed_locked(page)) {
+                continue;
+            }
+            any_missing = true;
+            const std::uint32_t os_page = static_cast<std::uint32_t>(
+                (static_cast<std::uint64_t>(page) << kPageShift) >> os_page_shift_);
+            make_os_page_writable_locked(os_page);
+        }
+        if (!any_missing) {
+            return static_cast<std::uint32_t>(base);
+        }
+
+        for (std::uint32_t page = first_page; page < end_page; ++page) {
+            if (page_committed_locked(page)) {
+                continue;
+            }
+            const std::uint64_t address = static_cast<std::uint64_t>(page) << kPageShift;
+            std::memset(base_ + address, 0, kPageSize);
+            set_page_committed_locked(page);
+            ++committed_pages_;
+            ++region.committed;
+        }
+        refresh_os_pages_locked(base, end);
+        return static_cast<std::uint32_t>(base);
     }
 
     if (mode != AllocMode::Reserve && mode != AllocMode::ReserveCommit) {
@@ -421,16 +515,6 @@ std::uint32_t MemoryArena::virtual_alloc(std::uint32_t hint, std::uint32_t size,
     }
 
     const std::uint32_t page_count = static_cast<std::uint32_t>(rounded / kPageSize);
-    std::vector<std::unique_ptr<std::uint8_t[]>> prepared;
-    if (mode == AllocMode::ReserveCommit) {
-        // Prepare the whole zeroed backing outside the lock; only directory
-        // publication happens under it.
-        prepared.reserve(page_count);
-        for (std::uint32_t index = 0; index < page_count; ++index) {
-            prepared.emplace_back(std::make_unique<std::uint8_t[]>(kPageSize));
-        }
-    }
-
     std::lock_guard<std::mutex> lock(mutex_);
     std::uint64_t base = 0;
     if (hint != 0) {
@@ -455,41 +539,53 @@ std::uint32_t MemoryArena::virtual_alloc(std::uint32_t hint, std::uint32_t size,
     region.image = false;
     region.committed = (mode == AllocMode::ReserveCommit) ? page_count : 0;
     regions_.emplace(region.base, region);
+
     if (mode == AllocMode::ReserveCommit) {
+        const std::uint64_t end = base + rounded;
+        const std::uint32_t first_os_page = static_cast<std::uint32_t>(base >> os_page_shift_);
+        const std::uint32_t last_os_page = static_cast<std::uint32_t>((end - 1) >> os_page_shift_);
+        for (std::uint32_t os_page = first_os_page; os_page <= last_os_page; ++os_page) {
+            make_os_page_writable_locked(os_page);
+        }
+        std::memset(base_ + base, 0, static_cast<std::size_t>(rounded));
+        const std::uint32_t first_page = static_cast<std::uint32_t>(base >> kPageShift);
         for (std::uint32_t index = 0; index < page_count; ++index) {
-            publish_page_locked(
-                static_cast<std::uint32_t>(base + static_cast<std::uint64_t>(index) * kPageSize),
-                prepared[index].release(), region_flags(index, page_count, protection));
+            set_page_committed_locked(first_page + index);
+        }
+        committed_pages_ += page_count;
+        for (std::uint32_t os_page = first_os_page; os_page <= last_os_page; ++os_page) {
+            refresh_os_page_locked(os_page);
         }
     }
+
     reserved_bytes_ += rounded;
     return static_cast<std::uint32_t>(base);
 }
 
 bool MemoryArena::virtual_free(std::uint32_t address, std::uint32_t size, FreeMode mode) {
     if (mode == FreeMode::Release) {
-        std::vector<std::unique_ptr<std::uint8_t[]>> released_pages;
-        std::vector<std::unique_ptr<PageTable>> released_tables;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            const auto it = regions_.find(address);
-            if (it == regions_.end() || it->second.image) {
-                return false;
-            }
-            if (size != 0 && size != it->second.size) {
-                return false;
-            }
-            Region& region = it->second;
-            if (region.committed != 0) {
-                const std::uint32_t first_page = region.base >> kPageShift;
-                const std::uint32_t end_page = first_page + region.size / kPageSize;
-                std::uint32_t detached = 0;
-                detach_pages_locked(first_page, end_page, released_pages, released_tables, detached);
-            }
-            reserved_bytes_ -= region.size;
-            regions_.erase(it);
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = regions_.find(address);
+        if (it == regions_.end() || it->second.image) {
+            return false;
         }
-        // Backing pages and empty tables are destroyed here, after unlocking.
+        if (size != 0 && size != it->second.size) {
+            return false;
+        }
+        const std::uint64_t begin = it->second.base;
+        const std::uint64_t end = begin + it->second.size;
+        const std::uint32_t first_page = static_cast<std::uint32_t>(begin >> kPageShift);
+        const std::uint32_t page_count = it->second.size / kPageSize;
+        for (std::uint32_t index = 0; index < page_count; ++index) {
+            const std::uint32_t page = first_page + index;
+            if (page_committed_locked(page)) {
+                clear_page_committed_locked(page);
+                --committed_pages_;
+            }
+        }
+        reserved_bytes_ -= it->second.size;
+        regions_.erase(it);
+        refresh_os_pages_locked(begin, end);
         return true;
     }
 
@@ -506,22 +602,24 @@ bool MemoryArena::virtual_free(std::uint32_t address, std::uint32_t size, FreeMo
         if (end > kAddressSpaceEnd) {
             return false;
         }
-        std::vector<std::unique_ptr<std::uint8_t[]>> released_pages;
-        std::vector<std::unique_ptr<PageTable>> released_tables;
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            const auto it = find_region_locked(begin, end);
-            if (it == regions_.end() || it->second.image) {
-                return false;
-            }
-            Region& region = it->second;
-            const std::uint32_t first_page = static_cast<std::uint32_t>(begin >> kPageShift);
-            const std::uint32_t end_page = static_cast<std::uint32_t>(end >> kPageShift);
-            std::uint32_t detached = 0;
-            detach_pages_locked(first_page, end_page, released_pages, released_tables, detached);
-            region.committed -= detached;
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto it = find_region_locked(begin, end);
+        if (it == regions_.end() || it->second.image) {
+            return false;
         }
-        // `released_pages` / `released_tables` are destroyed here, after unlock.
+        Region& region = it->second;
+        const std::uint32_t first_page = static_cast<std::uint32_t>(begin >> kPageShift);
+        const std::uint32_t end_page = static_cast<std::uint32_t>(end >> kPageShift);
+        std::uint32_t detached = 0;
+        for (std::uint32_t page = first_page; page < end_page; ++page) {
+            if (page_committed_locked(page)) {
+                clear_page_committed_locked(page);
+                ++detached;
+            }
+        }
+        region.committed -= detached;
+        committed_pages_ -= detached;
+        refresh_os_pages_locked(begin, end);
         return true;
     }
 
@@ -542,36 +640,19 @@ bool MemoryArena::read_bytes(std::uint32_t address, std::uint8_t* out, std::size
         return false;
     }
     std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = find_region_locked(begin, end);
+    if (it == regions_.end() ||
+        it->second.protection == MemoryProtection::NoAccess) {
+        return false;
+    }
     const std::uint32_t first_page = static_cast<std::uint32_t>(begin >> kPageShift);
     const std::uint32_t last_page = static_cast<std::uint32_t>((end - 1) >> kPageShift);
-    // Validate every page (mapped, committed, readable, and within one region)
-    // before copying any byte.
     for (std::uint32_t page = first_page; page <= last_page; ++page) {
-        const PageSlot* slot = slot_locked(page << kPageShift);
-        if (slot == nullptr || slot->data == nullptr) {
-            return false;
-        }
-        if ((slot->prot_flags & kProtMask) == static_cast<std::uint8_t>(MemoryProtection::NoAccess)) {
-            return false;
-        }
-        if (page != last_page && (slot->prot_flags & kFlagRegionLast) != 0) {
-            return false;
-        }
-        if (page != first_page && (slot->prot_flags & kFlagRegionFirst) != 0) {
+        if (!page_committed_locked(page)) {
             return false;
         }
     }
-    std::size_t done = 0;
-    for (std::uint64_t cursor = begin; cursor < end;) {
-        const std::uint32_t page = static_cast<std::uint32_t>(cursor >> kPageShift);
-        const PageSlot* slot = slot_locked(page << kPageShift);
-        const std::size_t page_offset = static_cast<std::size_t>(cursor & kPageMask);
-        const std::size_t chunk = static_cast<std::size_t>(
-            std::min<std::uint64_t>(static_cast<std::uint64_t>(kPageSize) - page_offset, end - cursor));
-        std::memcpy(out + done, slot->data + page_offset, chunk);
-        cursor += chunk;
-        done += chunk;
-    }
+    std::memcpy(out, base_ + begin, size);
     return true;
 }
 
@@ -585,36 +666,19 @@ bool MemoryArena::write_bytes(std::uint32_t address, const std::uint8_t* in, std
         return false;
     }
     std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = find_region_locked(begin, end);
+    if (it == regions_.end() ||
+        it->second.protection != MemoryProtection::ReadWrite) {
+        return false;
+    }
     const std::uint32_t first_page = static_cast<std::uint32_t>(begin >> kPageShift);
     const std::uint32_t last_page = static_cast<std::uint32_t>((end - 1) >> kPageShift);
-    // Validate every page before storing the first byte: a failed write is a
-    // no-op even when it crosses pages.
     for (std::uint32_t page = first_page; page <= last_page; ++page) {
-        const PageSlot* slot = slot_locked(page << kPageShift);
-        if (slot == nullptr || slot->data == nullptr) {
-            return false;
-        }
-        if ((slot->prot_flags & kProtMask) != static_cast<std::uint8_t>(MemoryProtection::ReadWrite)) {
-            return false;
-        }
-        if (page != last_page && (slot->prot_flags & kFlagRegionLast) != 0) {
-            return false;
-        }
-        if (page != first_page && (slot->prot_flags & kFlagRegionFirst) != 0) {
+        if (!page_committed_locked(page)) {
             return false;
         }
     }
-    std::size_t done = 0;
-    for (std::uint64_t cursor = begin; cursor < end;) {
-        const std::uint32_t page = static_cast<std::uint32_t>(cursor >> kPageShift);
-        const PageSlot* slot = slot_locked(page << kPageShift);
-        const std::size_t page_offset = static_cast<std::size_t>(cursor & kPageMask);
-        const std::size_t chunk = static_cast<std::size_t>(
-            std::min<std::uint64_t>(static_cast<std::uint64_t>(kPageSize) - page_offset, end - cursor));
-        std::memcpy(slot->data + page_offset, in + done, chunk);
-        cursor += chunk;
-        done += chunk;
-    }
+    std::memcpy(base_ + begin, in, size);
     return true;
 }
 

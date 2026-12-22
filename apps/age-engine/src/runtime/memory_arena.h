@@ -1,10 +1,9 @@
 #pragma once
 
-#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <map>
-#include <memory>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -20,27 +19,23 @@ enum class MemoryProtection : std::uint8_t {
 
 // 32-bit guest linear address space.
 //
-// MemoryArena is a self-contained, platform-independent bookkeeping and
-// backing store for a flat 32-bit guest address space.  It does not include
-// windows.h and never touches the host virtual memory layout: every guest
-// page is backed by a host heap block that is allocated only when the page is
-// committed (or mapped), so reserving address space is cheap and a read or
-// write can never escape the guest's declared regions.
+// MemoryArena reserves one 4 GiB-aligned, 4 GiB-long virtual address range up
+// front (POSIX: mmap PROT_NONE + trim to alignment; Windows: aligned
+// MEM_RESERVE) and backs the guest address space directly with that range.
+// Guest pages are 4 KiB, while host protection is applied at the OS page size
+// (16 KiB on macOS arm64), so a reference count / aggregated protection is
+// kept per OS page: an OS page is only made PROT_NONE (or MEM_DECOMMIT) when
+// every committed guest page inside it is gone.
 //
-// The module owns its own mutex; there is no process-wide lock.  Every public
-// method takes only that lock for the duration of metadata/backing access, and
-// no method calls guest code or any host callback.  No raw backing pointer is
-// ever returned to the caller.
+// The module owns its own mutex; there is no process-wide lock.  All metadata
+// operations (map / commit / decommit / release / stats and the checked
+// rd*/wr* helpers) take that lock.  The hot generated-code path uses base()
+// and fast_rd*/fast_wr*, which touch the reserved memory directly with no
+// lock, no soft page table and no branch.
 //
-// Committed-page lookup uses a two-level sparse page directory over the 4 KB
-// guest page frame number: 10 + 10 directory bits (1024 first-level entries,
-// each pointing on demand to a 1024-slot second-level table).  A slot holds
-// the page's host backing pointer plus its effective protection and region
-// boundary flags, so rd*/wr* index a committed leaf directly instead of
-// consulting a region map and per-region hash table on every byte.  Backing
-// allocation/zeroing for Commit and ReserveCommit is prepared before taking
-// the mutex and only published (directory slots installed) while holding it.
-// Accounting counters are maintained incrementally, making stats() O(1).
+// Committed-page metadata is a flat bitmap over the 4 KiB guest page frame
+// number; region boundaries and protections come from the region map, which
+// is only consulted by the checked host/test helpers.
 //
 // Addresses are 32-bit guest EAs.  0 is used as the "no address" failure
 // return; ranges are computed in 64 bits so a range reaching the end of the
@@ -84,7 +79,10 @@ public:
         std::uint64_t committed_bytes = 0;        // committed_pages * kPageSize
     };
 
-    MemoryArena() = default;
+    // Reserves the 4 GiB-aligned guest address range.  Aborts if the host
+    // cannot provide the reservation (there is no smaller fallback: generated
+    // code relies on a stable 4 GiB-aligned base).
+    MemoryArena();
     ~MemoryArena();
 
     MemoryArena(const MemoryArena&) = delete;
@@ -92,12 +90,55 @@ public:
     MemoryArena(MemoryArena&&) = delete;
     MemoryArena& operator=(MemoryArena&&) = delete;
 
+    // Host base of the reserved 4 GiB guest address space.  Non-null and 4 GiB
+    // aligned for the lifetime of the arena.  Generated code reads/writes it
+    // directly through fast_* (no lock, no bounds/protection check).
+    [[nodiscard]] std::uint8_t* base() const noexcept { return base_; }
+
+    // Lock-free, branch-free hot memory helpers over the reserved range.
+    // Little-endian and safe for unaligned guest addresses: values are
+    // assembled from bytes obtained with std::memcpy, so there is no
+    // unaligned-load UB on any host byte order.
+    [[nodiscard]] std::uint8_t fast_rd8(std::uint32_t address) const noexcept {
+        return base_[address];
+    }
+    [[nodiscard]] std::uint16_t fast_rd16(std::uint32_t address) const noexcept {
+        std::uint8_t bytes[2];
+        std::memcpy(bytes, base_ + address, sizeof bytes);
+        return static_cast<std::uint16_t>(
+            static_cast<std::uint16_t>(bytes[0]) |
+            static_cast<std::uint16_t>(static_cast<std::uint16_t>(bytes[1]) << 8));
+    }
+    [[nodiscard]] std::uint32_t fast_rd32(std::uint32_t address) const noexcept {
+        std::uint8_t bytes[4];
+        std::memcpy(bytes, base_ + address, sizeof bytes);
+        return static_cast<std::uint32_t>(bytes[0]) |
+               (static_cast<std::uint32_t>(bytes[1]) << 8) |
+               (static_cast<std::uint32_t>(bytes[2]) << 16) |
+               (static_cast<std::uint32_t>(bytes[3]) << 24);
+    }
+    void fast_wr8(std::uint32_t address, std::uint8_t value) noexcept {
+        base_[address] = value;
+    }
+    void fast_wr16(std::uint32_t address, std::uint16_t value) noexcept {
+        const std::uint8_t bytes[2] = {static_cast<std::uint8_t>(value & 0xFFu),
+                                       static_cast<std::uint8_t>((value >> 8) & 0xFFu)};
+        std::memcpy(base_ + address, bytes, sizeof bytes);
+    }
+    void fast_wr32(std::uint32_t address, std::uint32_t value) noexcept {
+        const std::uint8_t bytes[4] = {static_cast<std::uint8_t>(value & 0xFFu),
+                                       static_cast<std::uint8_t>((value >> 8) & 0xFFu),
+                                       static_cast<std::uint8_t>((value >> 16) & 0xFFu),
+                                       static_cast<std::uint8_t>((value >> 24) & 0xFFu)};
+        std::memcpy(base_ + address, bytes, sizeof bytes);
+    }
+
     // Maps a fixed image section at [base, base + size).  base must be a
     // non-zero page-aligned address; bytes must be non-null and size non-zero.
-    // The bytes are copied into arena-owned zero-padded pages, so the caller
-    // may release its buffer immediately.  The page-rounded range must not
-    // overlap any existing region.  Returns base on success, kNoAddress on
-    // failure.
+    // The bytes are copied into the arena's reserved pages (zero-padded), so
+    // the caller may release its buffer immediately.  The page-rounded range
+    // must not overlap any existing region.  Returns base on success,
+    // kNoAddress on failure.
     [[nodiscard]] std::uint32_t map_image_section(std::uint32_t base, const void* bytes, std::size_t size,
                                                   MemoryProtection protection = MemoryProtection::ReadWrite);
 
@@ -147,7 +188,8 @@ public:
 
     // Little-endian guest reads.  Return std::nullopt when any byte of the
     // access is unmapped, uncommitted, crosses a region boundary, or the
-    // region is not readable.
+    // region is not readable.  These checked helpers are for the host/test
+    // side; generated code uses fast_rd*.
     [[nodiscard]] std::optional<std::uint8_t> rd8(std::uint32_t address) const;
     [[nodiscard]] std::optional<std::uint16_t> rd16(std::uint32_t address) const;
     [[nodiscard]] std::optional<std::uint32_t> rd32(std::uint32_t address) const;
@@ -164,24 +206,6 @@ public:
     Stats stats() const;
 
 private:
-    // One leaf of the two-level sparse page directory.  data == nullptr means
-    // the page is uncommitted (or not mapped).  prot_flags carries the low
-    // protection bits plus the region-boundary markers described in the .cpp.
-    struct PageSlot {
-        std::uint8_t* data = nullptr;
-        std::uint8_t prot_flags = 0;
-    };
-
-    static constexpr std::uint32_t kPageShift = 12;
-    static constexpr std::uint32_t kL2IndexBits = 10;
-    static constexpr std::uint32_t kL2SlotCount = 1u << kL2IndexBits;
-    static constexpr std::uint32_t kL2IndexMask = kL2SlotCount - 1u;
-    static constexpr std::uint32_t kL1SlotCount = 1u << (32u - kPageShift - kL2IndexBits);
-
-    struct PageTable {
-        PageSlot slots[kL2SlotCount] = {};
-    };
-
     struct Region {
         std::uint32_t base = 0;
         std::uint32_t size = 0;
@@ -193,6 +217,9 @@ private:
 
     using RegionMap = std::map<std::uint32_t, Region>;
 
+    static constexpr std::uint32_t kPageShift = 12;
+    static constexpr std::uint32_t kGuestPageCount = 1u << (32u - kPageShift);
+
     // Both return end() unless [begin, end) lies entirely inside one region.
     RegionMap::iterator find_region_locked(std::uint64_t begin, std::uint64_t end);
     RegionMap::const_iterator find_region_locked(std::uint64_t begin, std::uint64_t end) const;
@@ -201,28 +228,37 @@ private:
     // First page-aligned free gap of at least size bytes, or 0 when none fits.
     std::uint64_t find_free_gap_locked(std::uint64_t size) const;
 
-    // Page-directory helpers.  A "page" argument is always a page-aligned
-    // guest address; index helpers use the raw page-frame number.
-    PageSlot* slot_locked(std::uint32_t page_base) noexcept;
-    const PageSlot* slot_locked(std::uint32_t page_base) const noexcept;
-    PageSlot* ensure_slot_locked(std::uint32_t page_base);
-    // Installs a prepared backing page (ownership transferred to the slot).
-    void publish_page_locked(std::uint32_t page_base, std::uint8_t* data, std::uint8_t prot_flags);
-    // Detaches every committed page in [first_page, end_page) and releases
-    // empty second-level tables.  The caller frees the returned objects after
-    // dropping the lock.  detached_count receives the number of pages removed.
-    void detach_pages_locked(std::uint32_t first_page, std::uint32_t end_page,
-                             std::vector<std::unique_ptr<std::uint8_t[]>>& released_pages,
-                             std::vector<std::unique_ptr<PageTable>>& released_tables,
-                             std::uint32_t& detached_count);
-    static bool table_empty(const PageTable& table) noexcept;
+    // Committed-page bitmap helpers (4 KiB guest page index).
+    bool page_committed_locked(std::uint32_t guest_page) const noexcept;
+    void set_page_committed_locked(std::uint32_t guest_page) noexcept;
+    void clear_page_committed_locked(std::uint32_t guest_page) noexcept;
+    std::uint8_t page_protection_locked(std::uint32_t guest_page) const noexcept;
+
+    // Host OS-page helpers.  os_page is base_ >> os_page_shift_.
+    void apply_os_page_protection_locked(std::uint32_t os_page, std::uint8_t protection) noexcept;
+    // Temporarily raises an OS page to host read/write (committing it first on
+    // Windows) so callers can fill guest pages.  A refresh restores the
+    // aggregated protection afterwards.
+    void make_os_page_writable_locked(std::uint32_t os_page) noexcept;
+    // Recomputes the aggregated protection of one OS page from the committed
+    // guest pages inside it and applies it to the host.
+    void refresh_os_page_locked(std::uint32_t os_page) noexcept;
+    void refresh_os_pages_locked(std::uint64_t begin, std::uint64_t end) noexcept;
 
     bool read_bytes(std::uint32_t address, std::uint8_t* out, std::size_t size) const;
     bool write_bytes(std::uint32_t address, const std::uint8_t* in, std::size_t size);
 
     mutable std::mutex mutex_;
     RegionMap regions_;
-    std::array<std::unique_ptr<PageTable>, kL1SlotCount> page_tables_{};
+    // One bit per 4 KiB guest page, set while that guest page is committed.
+    std::vector<std::uint64_t> committed_bitmap_;
+    // Host-committed OS pages and their current host protection.  A missing
+    // entry means PROT_NONE / MEM_DECOMMIT.  The key is the OS page index in
+    // the reserved range.
+    std::map<std::uint32_t, std::uint8_t> os_pages_;
+    std::uint8_t* base_ = nullptr;
+    std::uint32_t os_page_size_ = kPageSize;
+    std::uint32_t os_page_shift_ = kPageShift;
     // Incremental accounting for stats().
     std::uint64_t image_regions_ = 0;
     std::uint64_t image_bytes_ = 0;

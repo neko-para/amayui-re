@@ -69,50 +69,29 @@ inline std::uint32_t gs_address(const char* what, std::uint32_t offset) {
 }  // namespace detail
 
 inline std::uint8_t rd8(std::uint32_t address) {
-    const std::optional<std::uint8_t> value =
-        ::age::runtime::current_process().memory().rd8(address);
-    if (!value.has_value()) {
-        detail::generated_runtime_abort("rd8 failed", address, 8);
-    }
-    return *value;
+    return ::age::runtime::current_process().memory().fast_rd8(address);
 }
 
 inline std::uint16_t rd16(std::uint32_t address) {
-    const std::optional<std::uint16_t> value =
-        ::age::runtime::current_process().memory().rd16(address);
-    if (!value.has_value()) {
-        detail::generated_runtime_abort("rd16 failed", address, 16);
-    }
-    return *value;
+    return ::age::runtime::current_process().memory().fast_rd16(address);
 }
 
 inline std::uint32_t rd32(std::uint32_t address) {
-    const std::optional<std::uint32_t> value =
-        ::age::runtime::current_process().memory().rd32(address);
-    if (!value.has_value()) {
-        detail::generated_runtime_abort("rd32 failed", address, 32);
-    }
-    return *value;
+    return ::age::runtime::current_process().memory().fast_rd32(address);
 }
 
 inline void wr8(std::uint32_t address, std::uint32_t value) {
-    if (!::age::runtime::current_process().memory().wr8(
-            address, static_cast<std::uint8_t>(value))) {
-        detail::generated_runtime_abort("wr8 failed", address, 8);
-    }
+    ::age::runtime::current_process().memory().fast_wr8(
+        address, static_cast<std::uint8_t>(value));
 }
 
 inline void wr16(std::uint32_t address, std::uint32_t value) {
-    if (!::age::runtime::current_process().memory().wr16(
-            address, static_cast<std::uint16_t>(value))) {
-        detail::generated_runtime_abort("wr16 failed", address, 16);
-    }
+    ::age::runtime::current_process().memory().fast_wr16(
+        address, static_cast<std::uint16_t>(value));
 }
 
 inline void wr32(std::uint32_t address, std::uint32_t value) {
-    if (!::age::runtime::current_process().memory().wr32(address, value)) {
-        detail::generated_runtime_abort("wr32 failed", address, 32);
-    }
+    ::age::runtime::current_process().memory().fast_wr32(address, value);
 }
 
 inline std::uint32_t frame_base() {

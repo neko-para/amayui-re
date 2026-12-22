@@ -27,6 +27,13 @@ void check(bool condition, const char* label) {
     std::printf("FAIL %s\n", label);
 }
 
+void check_arena_base(ProcessState& process) {
+    const std::uint8_t* const base = process.memory().base();
+    check(base != nullptr, "arena: base is non-null");
+    check((reinterpret_cast<std::uintptr_t>(base) & 0xFFFFFFFFull) == 0,
+          "arena: base is 4 GiB aligned");
+}
+
 std::uint32_t map_zero_page(ProcessState& process, std::uint32_t base) {
     std::vector<std::uint8_t> zeros(4096, 0);
     return process.memory().map_image_section(
@@ -69,6 +76,7 @@ void guard_leaf_4015e0() {
     ProcessState process;
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
+    check_arena_base(process);
 
     const std::uint32_t page_a = 0x10000000u;
     const std::uint32_t page_b = 0x10001000u;
@@ -108,6 +116,7 @@ void guard_leaf_401000() {
     ProcessState process;
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
+    check_arena_base(process);
 
     const std::uint32_t page_a = 0x10020000u;
     const std::uint32_t page_b = 0x10021000u;
@@ -161,6 +170,7 @@ void guard_leaf_41a620() {
     ProcessState process;
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
+    check_arena_base(process);
 
     const std::uint32_t base = 0x10030000u;
     const std::uint32_t key = 0x10031000u;
@@ -229,6 +239,7 @@ void guard_leaf_41a620() {
 void guard_frame_scope_direct() {
     {
         ProcessState process;
+        check_arena_base(process);
         {
             auto thread = process.create_thread();
             {
@@ -315,6 +326,45 @@ void guard_frame_scope_direct() {
     }
 }
 
+// A decommitted 4 KiB guest page that shares a 16 KiB macOS OS page with a
+// still-committed neighbor must not disable the neighbor's host protection.
+void guard_os_page_granularity() {
+    ProcessState process;
+    check_arena_base(process);
+
+    const std::uint32_t base = process.memory().virtual_alloc(
+        0, 8192, age::runtime::MemoryArena::AllocMode::ReserveCommit,
+        MemoryProtection::ReadWrite);
+    check(base != 0, "os-page: reserve two guest pages");
+    check(process.memory().wr32(base, 0x11112222u),
+          "os-page: write first guest page");
+    check(process.memory().wr32(base + 4096, 0x33334444u),
+          "os-page: write second guest page");
+
+    check(process.memory().virtual_free(
+              base, 4096, age::runtime::MemoryArena::FreeMode::Decommit),
+          "os-page: decommit first guest page");
+    check(!process.memory().rd32(base).has_value(),
+          "os-page: decommitted guest page fails checked read");
+    check(read32_is(process, base + 4096, 0x33334444u),
+          "os-page: neighbor guest page survives partial decommit");
+
+    check(process.memory().virtual_alloc(
+              base, 4096, age::runtime::MemoryArena::AllocMode::Commit,
+              MemoryProtection::ReadWrite) == base,
+          "os-page: recommit first guest page");
+    check(read32_is(process, base, 0u),
+          "os-page: recommitted guest page is zeroed");
+    check(read32_is(process, base + 4096, 0x33334444u),
+          "os-page: neighbor still intact after recommit");
+
+    check(process.memory().virtual_free(
+              base, 0, age::runtime::MemoryArena::FreeMode::Release),
+          "os-page: release reservation");
+    check(process.memory().stats().committed_pages == 0,
+          "os-page: no committed pages after release");
+}
+
 void guard_div32() {
     {
         const auto q = age::generated::rt::udiv32(0u, 100u, 7u);
@@ -392,6 +442,7 @@ int main() {
     guard_leaf_401000();
     guard_leaf_41a620();
     guard_frame_scope_direct();
+    guard_os_page_granularity();
     guard_div32();
     if (g_failures != 0) {
         std::printf("%d guard check(s) failed\n", g_failures);
