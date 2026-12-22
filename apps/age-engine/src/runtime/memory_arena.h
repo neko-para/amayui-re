@@ -179,13 +179,23 @@ public:
     // size must be 0 or the region's page-rounded size.  Removes the region and
     // all of its committed pages.
     //
-    // Decommit: address must be page-aligned and size non-zero; [address,
-    // address + size rounded up to a page) must lie inside one virtual region.
-    // Committed pages in that range lose their contents and backing; the range
-    // stays reserved and can be committed again.
+    // Decommit: address must be page-aligned; [address, address + size rounded
+    // up to a page) must lie inside one virtual region.  size may be 0 to
+    // decommit from address to the end of that region.  Committed pages in
+    // that range lose their contents and backing; the range stays reserved and
+    // can be committed again.
     //
     // Returns false (without changing anything) on any validation failure.
     bool virtual_free(std::uint32_t address, std::uint32_t size = 0, FreeMode mode = FreeMode::Release);
+
+    // Changes the protection of every page touched by [address, address + size)
+    // inside one region.  Both the starting address and the size are rounded
+    // to guest page boundaries; every touched page must be committed.  The
+    // previous protection is returned through old_protection when non-null.
+    // Returns false (without changing anything) on any validation failure.
+    bool virtual_protect(std::uint32_t address, std::uint32_t size,
+                         MemoryProtection protection,
+                         MemoryProtection* old_protection = nullptr);
 
     // Little-endian guest reads.  Return std::nullopt when any byte of the
     // access is unmapped, uncommitted, crosses a region boundary, or the
@@ -214,6 +224,10 @@ private:
         bool image = false;
         // Number of committed pages belonging to this region.
         std::uint32_t committed = 0;
+        // Per-page protection overrides set by virtual_protect; a missing
+        // entry inherits the region protection above.  Keyed by the 32-bit
+        // guest address of the page.
+        std::map<std::uint32_t, std::uint8_t> page_protections;
     };
 
     using RegionMap = std::map<std::uint32_t, Region>;

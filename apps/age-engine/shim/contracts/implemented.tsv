@@ -150,3 +150,33 @@ KERNEL32.dll	GetComputerNameA	fixed "AGE-LIFT"; success writes length to *nSize;
 KERNEL32.dll	IsProcessorFeaturePresent	deterministic FALSE(0) baseline 586 feature set
 KERNEL32.dll	IsDebuggerPresent	fixed FALSE(0)
 KERNEL32.dll	MulDiv	exact 64-bit product/quotient, round half away from zero; zero denominator/overflow -> -1
+KERNEL32.dll	InitializeCriticalSection	clear 0x18-byte CRITICAL_SECTION and install per-EA recursive_mutex side entry; SpinCount=0
+KERNEL32.dll	InitializeCriticalSectionAndSpinCount	clear 0x18-byte CRITICAL_SECTION, Store SpinCount@+0x14, per-EA recursive_mutex; returns TRUE
+KERNEL32.dll	EnterCriticalSection	lookup recursive_mutex without holding table lock, lock + mirror RecursionCount/LockCount/OwningThread; reentrant
+KERNEL32.dll	LeaveCriticalSection	owner/reentrancy checked Leave; mirrors counts/owner then unlocks recursive_mutex; invalid -> loud abort
+KERNEL32.dll	DeleteCriticalSection	zero 0x18-byte CRITICAL_SECTION and drop the per-EA recursive_mutex side entry
+KERNEL32.dll	InterlockedIncrement	atomic guest LONG +1 via shim mutex; returns new value
+KERNEL32.dll	InterlockedDecrement	atomic guest LONG -1 via shim mutex; returns new value
+KERNEL32.dll	CreateEventA	HandleTag::Event shared object; manual/initial state; process-local named event returns same object + 183
+KERNEL32.dll	SetEvent	event-tagged lookup; set signaled + wake single/multiple waiters; invalid handle -> FALSE + 6
+KERNEL32.dll	ResetEvent	event-tagged lookup; clear signaled; invalid handle -> FALSE + 6
+KERNEL32.dll	WaitForSingleObject	event wait with CV/timeout; auto-reset consumes, manual stays signaled; invalid -> WAIT_FAILED + 6
+KERNEL32.dll	WaitForMultipleObjects	1..64 event handles; WAIT_ANY first signaled / WAIT_ALL all signaled; CV wait with timeout; consumes signals
+KERNEL32.dll	VirtualAlloc	MemoryArena reserve/commit from ProcessState::memory(); bad size/type/protect -> 0 + 87; bad target -> 487
+KERNEL32.dll	VirtualFree	MemoryArena release (size 0, base) / decommit (size 0 -> to region end); invalid -> FALSE + 487/87
+KERNEL32.dll	VirtualProtect	MemoryArena region protection change + old PAGE_* out; uncommitted/cross-region/invalid -> FALSE + 487/87
+KERNEL32.dll	GlobalAlloc	ProcessState::heap() block + committed arena pages; GMEM_ZEROINIT; 0-byte -> 1 byte; failure 0 + 8
+KERNEL32.dll	GlobalFree	free guest heap block (NULL -> NULL); invalid/double free aborts loudly
+KERNEL32.dll	LocalAlloc	ProcessState::heap() block + committed arena pages; LMEM_ZEROINIT; 0-byte -> 1 byte; failure 0 + 8
+KERNEL32.dll	LocalFree	free guest heap block (NULL -> NULL); invalid/double free aborts loudly
+KERNEL32.dll	GetCommandLineA	deterministic guest command line "\"C:\\AGE.EXE\"" cached per process in guest heap
+KERNEL32.dll	GetEnvironmentStringsW	fresh heap UTF-16 environment block (fixed C:\\Users\\Amayui scaffold, appdata items when overlay enabled)
+KERNEL32.dll	FreeEnvironmentStringsW	releases only a block returned by GetEnvironmentStringsW; invalid/NULL -> FALSE + 87
+KERNEL32.dll	GetStdHandle	-10/-11/-12 -> fixed pseudo console handles outside HandleTable range; other -> 0 + 6
+KERNEL32.dll	SetHandleCount	echoes uNumber (legacy CRT query)
+KERNEL32.dll	GetConsoleCP	fixed CP932 (matches GetACP)
+KERNEL32.dll	GetConsoleMode	pseudo console handles -> mode 0x0003; NULL lpMode -> 87; non-console -> FALSE + 6
+KERNEL32.dll	WriteConsoleW	pseudo console handle; UTF-16 guest buffer -> UTF-8 host stdout; lpReserved!=0 -> 87; writes chars count
+KERNEL32.dll	GetModuleFileNameA	fixed guest "C:\\AGE.EXE" (NULL/main module); small buffer truncates + 122; bad module -> 0 + 126
+KERNEL32.dll	GetModuleFileNameW	wide variant of GetModuleFileNameA: UTF-16 "C:\\AGE.EXE"; truncates + 122
+KERNEL32.dll	ExitProcess	flush host stdio and terminate host process with guest exit code; does not return to generated code

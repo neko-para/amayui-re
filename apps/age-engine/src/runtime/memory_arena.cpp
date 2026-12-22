@@ -29,6 +29,9 @@ constexpr std::uint64_t kAddressSpaceEnd = std::uint64_t{1} << 32;
 constexpr std::uint64_t kReservationBytes = std::uint64_t{1} << 32;
 constexpr std::uint64_t kReservationAlignment = std::uint64_t{1} << 32;
 constexpr std::uint64_t kPageMask = MemoryArena::kPageSize - 1;
+// Host-side marker for an OS page backed by committed guest pages whose
+// effective protection is PAGE_NOACCESS.  Distinct from 0 (no OS backing).
+constexpr std::uint8_t kOsPageCommittedNoAccess = 3;
 // Automatic placement (hint == 0) is confined to the shared dynamic window
 // [layout::kDynamicBase, layout::kDynamicEnd): the PE image is below it, and
 // the arena host stack / TEB / PEB / system pages are above it.
@@ -266,6 +269,10 @@ std::uint8_t MemoryArena::page_protection_locked(std::uint32_t guest_page) const
     if (address < it->second.base || static_cast<std::uint64_t>(address) >= region_end) {
         return 0;
     }
+    const auto override_it = it->second.page_protections.find(address);
+    if (override_it != it->second.page_protections.end()) {
+        return override_it->second;
+    }
     return static_cast<std::uint8_t>(it->second.protection);
 }
 
@@ -298,7 +305,11 @@ void MemoryArena::apply_os_page_protection_locked(std::uint32_t os_page,
         const DWORD new_protection =
             protection == static_cast<std::uint8_t>(MemoryProtection::ReadOnly)
                 ? PAGE_READONLY
-                : PAGE_READWRITE;
+                : (protection ==
+                           static_cast<std::uint8_t>(
+                               MemoryProtection::ReadWrite)
+                       ? PAGE_READWRITE
+                       : PAGE_NOACCESS);
         if (!VirtualProtect(address, os_page_size_, new_protection, &old_protection)) {
             arena_host_failure("VirtualProtect");
         }
@@ -339,6 +350,7 @@ void MemoryArena::refresh_os_page_locked(std::uint32_t os_page) noexcept {
     const std::uint32_t guest_pages_per_os_page = os_page_size_ >> kPageShift;
     const std::uint32_t first_guest_page = static_cast<std::uint32_t>(os_base >> kPageShift);
     std::uint8_t desired = static_cast<std::uint8_t>(MemoryProtection::NoAccess);
+    bool any_committed = false;
     for (std::uint32_t index = 0; index < guest_pages_per_os_page; ++index) {
         const std::uint32_t guest_page = first_guest_page + index;
         if (guest_page >= kGuestPageCount) {
@@ -347,7 +359,12 @@ void MemoryArena::refresh_os_page_locked(std::uint32_t os_page) noexcept {
         if (!page_committed_locked(guest_page)) {
             continue;
         }
+        any_committed = true;
         desired = std::max(desired, page_protection_locked(guest_page));
+    }
+    if (any_committed &&
+        desired == static_cast<std::uint8_t>(MemoryProtection::NoAccess)) {
+        desired = kOsPageCommittedNoAccess;
     }
     apply_os_page_protection_locked(os_page, desired);
 }
@@ -594,22 +611,41 @@ bool MemoryArena::virtual_free(std::uint32_t address, std::uint32_t size, FreeMo
     }
 
     if (mode == FreeMode::Decommit) {
-        if (address == 0 || size == 0 || (static_cast<std::uint64_t>(address) & kPageMask) != 0) {
-            return false;
-        }
-        const std::uint64_t rounded = round_up_pages(size);
-        if (rounded == 0 || rounded > 0xFFFFFFFFull) {
-            return false;
-        }
-        const std::uint64_t begin = address;
-        const std::uint64_t end = begin + rounded;
-        if (end > kAddressSpaceEnd) {
+        if (address == 0 || (static_cast<std::uint64_t>(address) & kPageMask) != 0) {
             return false;
         }
         std::lock_guard<std::mutex> lock(mutex_);
-        const auto it = find_region_locked(begin, end);
-        if (it == regions_.end() || it->second.image) {
-            return false;
+        std::uint64_t begin = address;
+        std::uint64_t end = 0;
+        RegionMap::iterator it;
+        if (size == 0) {
+            it = regions_.upper_bound(address);
+            if (it == regions_.begin()) {
+                return false;
+            }
+            --it;
+            if (it->second.image) {
+                return false;
+            }
+            const std::uint64_t region_end =
+                static_cast<std::uint64_t>(it->first) + it->second.size;
+            if (begin < it->first || begin >= region_end) {
+                return false;
+            }
+            end = region_end;
+        } else {
+            const std::uint64_t rounded = round_up_pages(size);
+            if (rounded == 0 || rounded > 0xFFFFFFFFull) {
+                return false;
+            }
+            end = begin + rounded;
+            if (end > kAddressSpaceEnd) {
+                return false;
+            }
+            it = find_region_locked(begin, end);
+            if (it == regions_.end() || it->second.image) {
+                return false;
+            }
         }
         Region& region = it->second;
         const std::uint32_t first_page = static_cast<std::uint32_t>(begin >> kPageShift);
@@ -618,6 +654,8 @@ bool MemoryArena::virtual_free(std::uint32_t address, std::uint32_t size, FreeMo
         for (std::uint32_t page = first_page; page < end_page; ++page) {
             if (page_committed_locked(page)) {
                 clear_page_committed_locked(page);
+                region.page_protections.erase(static_cast<std::uint32_t>(
+                    static_cast<std::uint64_t>(page) << kPageShift));
                 ++detached;
             }
         }
@@ -628,6 +666,52 @@ bool MemoryArena::virtual_free(std::uint32_t address, std::uint32_t size, FreeMo
     }
 
     return false;
+}
+
+bool MemoryArena::virtual_protect(std::uint32_t address, std::uint32_t size,
+                                  MemoryProtection protection,
+                                  MemoryProtection* old_protection) {
+    if (address == 0 || size == 0 || !valid_protection(protection)) {
+        return false;
+    }
+    const std::uint64_t begin = static_cast<std::uint64_t>(address) & ~kPageMask;
+    const std::uint64_t raw_end = static_cast<std::uint64_t>(address) + size;
+    if (raw_end > kAddressSpaceEnd) {
+        return false;
+    }
+    const std::uint64_t end = (raw_end + kPageMask) & ~kPageMask;
+    if (end > kAddressSpaceEnd) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = find_region_locked(begin, end);
+    if (it == regions_.end()) {
+        return false;
+    }
+    const std::uint32_t first_page = static_cast<std::uint32_t>(begin >> kPageShift);
+    const std::uint32_t end_page = static_cast<std::uint32_t>(end >> kPageShift);
+    for (std::uint32_t page = first_page; page < end_page; ++page) {
+        if (!page_committed_locked(page)) {
+            return false;
+        }
+    }
+    const MemoryProtection previous =
+        static_cast<MemoryProtection>(page_protection_locked(first_page));
+    Region& region = it->second;
+    for (std::uint32_t page = first_page; page < end_page; ++page) {
+        const std::uint32_t page_address = page << kPageShift;
+        if (protection == region.protection) {
+            region.page_protections.erase(page_address);
+        } else {
+            region.page_protections[page_address] =
+                static_cast<std::uint8_t>(protection);
+        }
+    }
+    refresh_os_pages_locked(begin, end);
+    if (old_protection != nullptr) {
+        *old_protection = previous;
+    }
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -645,14 +729,15 @@ bool MemoryArena::read_bytes(std::uint32_t address, std::uint8_t* out, std::size
     }
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = find_region_locked(begin, end);
-    if (it == regions_.end() ||
-        it->second.protection == MemoryProtection::NoAccess) {
+    if (it == regions_.end()) {
         return false;
     }
     const std::uint32_t first_page = static_cast<std::uint32_t>(begin >> kPageShift);
     const std::uint32_t last_page = static_cast<std::uint32_t>((end - 1) >> kPageShift);
     for (std::uint32_t page = first_page; page <= last_page; ++page) {
-        if (!page_committed_locked(page)) {
+        if (!page_committed_locked(page) ||
+            page_protection_locked(page) ==
+                static_cast<std::uint8_t>(MemoryProtection::NoAccess)) {
             return false;
         }
     }
@@ -671,14 +756,15 @@ bool MemoryArena::write_bytes(std::uint32_t address, const std::uint8_t* in, std
     }
     std::lock_guard<std::mutex> lock(mutex_);
     const auto it = find_region_locked(begin, end);
-    if (it == regions_.end() ||
-        it->second.protection != MemoryProtection::ReadWrite) {
+    if (it == regions_.end()) {
         return false;
     }
     const std::uint32_t first_page = static_cast<std::uint32_t>(begin >> kPageShift);
     const std::uint32_t last_page = static_cast<std::uint32_t>((end - 1) >> kPageShift);
     for (std::uint32_t page = first_page; page <= last_page; ++page) {
-        if (!page_committed_locked(page)) {
+        if (!page_committed_locked(page) ||
+            page_protection_locked(page) !=
+                static_cast<std::uint8_t>(MemoryProtection::ReadWrite)) {
             return false;
         }
     }
