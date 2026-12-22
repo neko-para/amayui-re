@@ -9899,6 +9899,71 @@ void guard_s2c_r1_r2_prepositioned_args() {
     }
 }
 
+// 35) Intra-function direct call: a `call` whose target lives inside the
+// caller's own decoded range is a local helper entry, not a group function.
+// The straight-line push/call/pop/ret thunk is inlined at the call site (its
+// trailing `ret` becomes the call's return); non-thunk local targets stay
+// fail-closed as unknown_target.
+void guard_intra_function_local_call() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller_abi = make_abi();
+    BodyAbiResolution callee_abi = make_abi();
+    callee_abi.stack_offsets = {0};
+    BodyStackArg arg0;
+    arg0.stack_off = 0;
+    arg0.width_bits = 32;
+    callee_abi.stack_params = {arg0};
+    std::vector<EmitAbiEntry> abis = {
+        EmitAbiEntry{0x00401100u, &callee_abi, false},
+    };
+    std::vector<EmitImportThunk> imports;
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+    index.imports =
+        std::span<const EmitImportThunk>(imports.data(), imports.size());
+    {
+        // 0x401000 call 0x401020; 0x401005 ret; nops; then the local thunk
+        // 0x401020 push 0x0d; call 0x401100; pop ecx; ret.
+        std::vector<u8> code = bytes_of(
+            {0xE8, 0x1B, 0x00, 0x00, 0x00, 0xC3});
+        for (int i = 0; i < 26; ++i) code.push_back(0x90);
+        const std::vector<u8> thunk = bytes_of(
+            {0x6A, 0x0D, 0xE8, 0xD9, 0x00, 0x00, 0x00, 0x59, 0xC3});
+        code.insert(code.end(), thunk.begin(), thunk.end());
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        require_no_manual(r, "local thunk call");
+        check(r.definition.find("// local thunk @0x00401020") !=
+                  std::string::npos,
+              "local thunk call: same-function helper is inlined at the site");
+        check(r.definition.find("std::uint32_t p0 = 0x0000000du;") !=
+                  std::string::npos,
+              "local thunk call: thunk push is materialized at the call site");
+        check(r.definition.find("eax = guest_fn_00401100(p0);") !=
+                  std::string::npos,
+              "local thunk call: nested direct call is typed");
+        check(r.definition.find("ecx = p0;") != std::string::npos,
+              "local thunk call: thunk pop consumes the caller-cleanup slot");
+        check(r.definition.find("guest_fn_00401020") == std::string::npos,
+              "local thunk call: no fabricated guest function entry");
+        check(r.incompatible.empty(),
+              "local thunk call: no incompatible row");
+        remember("local thunk call", r.definition);
+    }
+    {
+        // 0x401000 call 0x401010; 0x401005 ret; nops; 0x401010 inc eax; ret.
+        // Not a straight-line call thunk: the call site stays unknown_target.
+        std::vector<u8> code = bytes_of(
+            {0xE8, 0x0B, 0x00, 0x00, 0x00, 0xC3});
+        for (int i = 0; i < 10; ++i) code.push_back(0x90);
+        code.push_back(0x40);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, facts, caller_abi, &index);
+        check(has_spot_at(r, 0x00401000u, Reason::UnknownTarget),
+              "local thunk call: non-thunk local target stays unknown_target");
+        remember("local thunk negative", r.definition);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -9967,6 +10032,7 @@ int main() {
     guard_string_ops();
     guard_manual_trap_emission();
     guard_s2c_r1_r2_prepositioned_args();
+    guard_intra_function_local_call();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

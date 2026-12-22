@@ -1832,6 +1832,7 @@ private:
     void emit_push_snapshot(std::size_t index, const std::string& value,
                             std::string& code);
     void emit_direct_call(std::size_t index, std::string& code);
+    bool try_inline_intra_function_call(guest_ea target, std::string& code);
     void emit_tail_call(std::size_t index, const TargetInfo& target,
                         std::string& code);
     void handle_manual_call(std::size_t index, Reason reason,
@@ -9606,9 +9607,139 @@ void Lowerer::record_gate_diagnostics(const TargetInfo& target,
     }
 }
 
+// A direct call to an address inside this same function's decoded ranges is a
+// local helper entry, not a separate function: MSVC emits the lock/unlock
+// wrappers (and similar out-of-line fragments) inside the owning function's
+// body, and `.lst` never gives them their own function. They are absent from
+// the group index by construction, not by omission. Lower a narrow
+// straight-line thunk by re-emitting its instructions at the call site and
+// dropping the trailing `ret` (the call returns to the next instruction).
+// Anything else stays fail-closed as unknown_target.
+bool Lowerer::try_inline_intra_function_call(guest_ea target,
+                                             std::string& code) {
+    if (in_.index == nullptr) return false;
+    if (resolve_target(target).kind != TargetKind::Unknown) return false;
+    const auto target_it = index_by_ea_.find(target);
+    if (target_it == index_by_ea_.end()) return false;
+    bool inside_own_ranges = false;
+    for (const Interval& interval : intervals_) {
+        if (interval.begin <= target && target < interval.end) {
+            inside_own_ranges = true;
+            break;
+        }
+    }
+    if (!inside_own_ranges) return false;
+    if (!pending_.empty()) return false;
+
+    std::vector<std::size_t> inline_sequence;
+    std::size_t pushes = 0;
+    std::size_t pops = 0;
+    bool saw_call = false;
+    bool terminated = false;
+    for (std::size_t i = target_it->second; i < insns_.size(); ++i) {
+        const DecodedInsn& insn = insns_[i];
+        if (insn.op == Op::Ret) {
+            if (insn.operand_count != 0) return false;
+            terminated = true;
+            break;
+        }
+        if (states_[i].structural || states_[i].manual_pre) return false;
+        switch (insn.op) {
+            case Op::Push:
+                ++pushes;
+                break;
+            case Op::Pop:
+                ++pops;
+                break;
+            case Op::Call: {
+                if (insn.branch != BranchKind::Direct ||
+                    !insn.branch_target.has_value()) {
+                    return false;
+                }
+                const TargetInfo nested = resolve_target(*insn.branch_target);
+                if (nested.kind != TargetKind::Import &&
+                    nested.kind != TargetKind::Typed) {
+                    return false;
+                }
+                if (nested.abi != nullptr &&
+                    (nested.abi->st0 ||
+                     effective_return_kind(nested.abi->return_kind) ==
+                         abi::ReturnKind::Double)) {
+                    return false;
+                }
+                saw_call = true;
+                break;
+            }
+            case Op::Mov:
+            case Op::Lea:
+            case Op::Nop:
+                break;
+            default:
+                return false;
+        }
+        inline_sequence.push_back(i);
+    }
+    if (!terminated || !saw_call || pushes != pops) return false;
+
+    // Emission is transactional: a nested gate may still refuse after the
+    // static scan (pending stack args, unresolved import contract). Restore
+    // the full pre-attempt state and fall back to the normal manual path.
+    const EmitResult saved_result = result_;
+    const std::vector<InsnState> saved_states = states_;
+    const std::vector<PendingEntry> saved_pending = pending_;
+    const std::size_t saved_temp = temp_counter_;
+    std::string inline_code;
+    bool ok = true;
+    for (const std::size_t i : inline_sequence) {
+        const DecodedInsn& insn = insns_[i];
+        if (insn.op == Op::Call) {
+            const std::size_t spots_before = result_.spots.size();
+            emit_direct_call(i, inline_code);
+            if (result_.spots.size() != spots_before) {
+                ok = false;
+                break;
+            }
+        } else {
+            Reason fail_reason = Reason::OpUnsupported;
+            std::string fail_detail;
+            if (!lower_instruction(i, inline_code, &fail_reason,
+                                   &fail_detail)) {
+                ok = false;
+                break;
+            }
+        }
+    }
+    if (ok) {
+        if (pending_.size() != saved_pending.size()) {
+            ok = false;
+        } else {
+            for (std::size_t k = 0; k < pending_.size(); ++k) {
+                if (pending_[k].push_index != saved_pending[k].push_index) {
+                    ok = false;
+                    break;
+                }
+            }
+        }
+    }
+    if (!ok) {
+        result_ = saved_result;
+        states_ = saved_states;
+        pending_ = saved_pending;
+        temp_counter_ = saved_temp;
+        return false;
+    }
+    code += kIndent + "// local thunk @" + hex_ea(target) +
+            " (same-function helper)\n";
+    code += inline_code;
+    return true;
+}
+
 void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
     const DecodedInsn& insn = insns_[index];
     const guest_ea target_ea = insn.branch_target ? *insn.branch_target : 0;
+    if (target_ea != 0 && try_inline_intra_function_call(target_ea, code)) {
+        return;
+    }
     const CallGate gate = evaluate_call_gate(index, target_ea, pending_.size());
     if (gate.kind == CallGate::Kind::LiveImport) {
         const EmitImportContract* contract =
