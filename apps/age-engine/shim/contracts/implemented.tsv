@@ -66,3 +66,23 @@ MFPlat.DLL	MFStartup	S_OK no-op (does not initialize a real media stack; version
 MFPlat.DLL	MFCreateMediaType	E_FAIL + *ppMFType=0 (no fake COM object; media deferred)
 EVR.dll	MFCreateVideoSampleFromSurface	E_FAIL + *ppSample=0 (no fake COM object; video deferred)
 dxva2.dll	DXVA2CreateDirect3DDeviceManager9	zero *pResetToken; E_FAIL + *ppDeviceManager=0 (no fake COM object; video deferred)
+WINMM.dll	timeSetEvent	minimal callback-free timer table: valid TIME_CALLBACK_FUNCTION -> non-zero ID; no callbacks fired; invalid -> 0
+WINMM.dll	mciGetErrorStringA	FALSE (0); clears pszText; no MCI message table
+WINMM.dll	mciSendCommandA	MCIERR_UNSUPPORTED_FUNCTION (274); no MCI device/command engine
+WINMM.dll	mixerClose	MMSYSERR_INVALHANDLE (5); no mixer handle was ever issued
+WINMM.dll	mixerSetControlDetails	MMSYSERR_NODRIVER (6); no mixer device
+WINMM.dll	mixerOpen	zero *phmx; MMSYSERR_NODRIVER (6); never fabricates an HMIXER
+WINMM.dll	timeGetTime	lock-free steady_clock milliseconds truncated to DWORD (O(1), no alloc/log)
+WINMM.dll	timeBeginPeriod	TIMERR_NOERROR (0); accepts any period (host steady_clock needs no resolution change)
+WINMM.dll	timeGetDevCaps	TIMECAPS{1, 1000000} + TIMERR_NOERROR (0); NULL/short buffer -> MMSYSERR_INVALPARAM (11)
+WINMM.dll	joyGetPosEx	JOYERR_UNPLUGGED (167); no joystick device
+WINMM.dll	joyGetDevCapsA	MMSYSERR_NODRIVER (6); no joystick device
+WINMM.dll	joyGetNumDevs	0 (no joystick devices)
+WINMM.dll	mciSendStringA	MCIERR_UNSUPPORTED_FUNCTION (274); clears return string; no MCI engine
+WINMM.dll	mmioClose	releases shim stream; invalid handle -> MMIOERR_INVALIDFILE (272)
+WINMM.dll	mmioAscend	seeks to chunk data offset + size + pad; invalid handle -> 272
+WINMM.dll	mmioRead	reads from Vfs file or FOURCC_MEM guest-buffer stream; invalid/EOF -> 0 bytes
+WINMM.dll	mmioDescend	RIFF/LIST/chunk search with parent bound; writes MMCKINFO; not found -> MMIOERR_CHUNKNOTFOUND (265)
+WINMM.dll	mmioOpenA	Vfs read-only file or FOURCC_MEM stream; write/FHOPEN refused; NULL on failure
+WINMM.dll	timeKillEvent	removes recorded timer ID -> TIMERR_NOERROR (0); unknown -> MMSYSERR_INVALPARAM (11); no callbacks
+WINMM.dll	timeEndPeriod	TIMERR_NOERROR (0); accepts any period
