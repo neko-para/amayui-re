@@ -211,3 +211,27 @@ KERNEL32.dll	SetCurrentDirectoryA	validates existing VFS directory; stores canon
 KERNEL32.dll	FreeLibraryAndExitThread	FreeLibrary then flush host stdio and exit host with dwExitCode (no guest thread teardown)
 KERNEL32.dll	LoadLibraryW	wide ASCII module name variant of LoadLibraryA; non-ASCII/unknown -> 0 + 126
 KERNEL32.dll	RtlUnwind	loud diagnostic with target frame/ip then abort (no guest SEH dispatcher)
+KERNEL32.dll	InitializeSListHead	zero 8-byte x86 SLIST_HEADER (Next + Depth/Sequence); dedicated SLIST mutex
+KERNEL32.dll	InterlockedPushEntrySList	mutex-atomic push: entry->Next=old head, Depth+1, Sequence+1; returns old head
+KERNEL32.dll	InterlockedPopEntrySList	mutex-atomic pop head, Depth-1, Sequence+1; empty -> NULL
+KERNEL32.dll	InterlockedFlushSList	mutex-atomic detach whole chain, zero Next/Depth, bump Sequence; returns first entry
+KERNEL32.dll	QueryDepthSList	mutex-atomic snapshot of 16-bit SLIST Depth
+KERNEL32.dll	CreateSemaphoreA	HandleTag::Mutex semaphore object; named registry; count<=max validation; existing name -> 183
+KERNEL32.dll	CreateSemaphoreW	CP932 wide name -> shared semaphore impl; HandleTag::Mutex; named registry
+KERNEL32.dll	ReleaseSemaphore	semaphore count += release; max overflow -> 298; optional previous count; wakes waiters
+KERNEL32.dll	CreateEventW	UTF-16 name via CP932 temp guest string -> CreateEventA; reuses event state/waits
+KERNEL32.dll	DuplicateHandle	HandleTable duplicate of live handle; current-process only; CLOSE_SOURCE/SAME_ACCESS; pseudo handles rejected
+KERNEL32.dll	SignalObjectAndWait	validate event/semaphore handles; signal first then wait (timeout); no APC alertability
+KERNEL32.dll	CreateThread	validate start/flags/thread-id slot; zero *lpThreadId; no dispatcher -> NULL + ERROR_CALL_NOT_IMPLEMENTED(120)
+KERNEL32.dll	ExitThread	no guest-thread teardown; record ERROR_CALL_NOT_IMPLEMENTED(120) and return; never exits host
+KERNEL32.dll	ResumeThread	current-thread pseudo handle; no suspended threads -> previous suspend count 0; invalid -> -1 + 6
+KERNEL32.dll	GetThreadPriority	per-ThreadCtx current-thread priority, default NORMAL(0); invalid -> THREAD_PRIORITY_ERROR_RETURN + 6
+KERNEL32.dll	SetThreadPriority	validate documented priority constants; store per-ThreadCtx priority; invalid handle/priority -> 6/87
+KERNEL32.dll	SetThreadAffinityMask	single-processor mask 1 only; returns previous mask 1; other masks -> 87
+KERNEL32.dll	GetProcessAffinityMask	current process only; writes process/system masks 1,1; invalid pointers -> 87
+KERNEL32.dll	GetThreadTimes	stable per-thread creation FILETIME; exit/kernel/user zero (no CPU clock); requires all four pointers
+KERNEL32.dll	SwitchToThread	std::this_thread::yield(); returns TRUE(1)
+KERNEL32.dll	CreateProcessA	validate app/cmd, STARTUPINFO.cb=0x44; zero PROCESS_INFORMATION; no child dispatch -> FALSE + 120
+KERNEL32.dll	CreateTimerQueue	no timer-queue dispatcher; NULL + ERROR_CALL_NOT_IMPLEMENTED(120); no fake handle
+KERNEL32.dll	CreateTimerQueueTimer	validate output/callback/flags; zero *phNewTimer; NULL default queue only; FALSE + 120
+KERNEL32.dll	DeleteTimerQueueTimer	no timer handles issued; non-null queue/NULL timer reject; otherwise FALSE + 120; no callbacks
