@@ -199,7 +199,7 @@ bool forbidden_identifier(const std::string& token) {
                    });
     static const std::set<std::string> kBanned = {
         "cf", "zf", "sf", "of", "pf", "af", "eflags", "fenv", "fldcw",
-        "fnstcw", "mxcsr", "st0", "st1", "st2", "st3", "st4", "st5",
+        "fnstcw", "mxcsr", "st1", "st2", "st3", "st4", "st5",
         "st6", "st7", "trampoline", "asm", "__asm", "reinterpret_cast",
         "dlsym", "dlopen", "loadlibrary", "getprocaddress", "ffi", "phi",
     };
@@ -1256,9 +1256,20 @@ bool x87_native_supported(const DecodedInsn& insn, const X87Desc& desc,
         case X87Action::Kind::Simple:
             return insn.mnemonic == "fwait" || insn.mnemonic == "wait" ||
                    insn.mnemonic == "fldz" || insn.mnemonic == "fld1" ||
+                   insn.mnemonic == "fldpi" ||
+                   insn.mnemonic == "fldl2e" ||
+                   insn.mnemonic == "fldlg2" ||
+                   insn.mnemonic == "fldln2" ||
                    insn.mnemonic == "fchs" || insn.mnemonic == "fabs" ||
                    insn.mnemonic == "fsqrt" || insn.mnemonic == "fsin" ||
-                   insn.mnemonic == "fcos";
+                   insn.mnemonic == "fcos" ||
+                   insn.mnemonic == "frndint" ||
+                   insn.mnemonic == "fscale" ||
+                   insn.mnemonic == "fyl2x" ||
+                   insn.mnemonic == "fpatan" ||
+                   insn.mnemonic == "f2xm1" ||
+                   insn.mnemonic == "fnclex" ||
+                   insn.mnemonic == "fclex" || insn.mnemonic == "fnop";
     }
     return false;
 }
@@ -1553,6 +1564,8 @@ private:
     abi::ReturnKind resolved_target_return_kind(
         const TargetResolutionInfo& info) const;
     abi::ReturnKind call_return_kind(std::size_t index) const;
+    bool group_abi_st0(guest_ea target_ea) const;
+    bool call_st0_input(std::size_t index) const;
 
     // ---- calls / pending ----
     void compute_push_usage();
@@ -1822,6 +1835,35 @@ abi::ReturnKind Lowerer::call_return_kind(std::size_t index) const {
         return indirect_plans_[index].return_kind;
     }
     return abi::ReturnKind::Unknown;
+}
+
+bool Lowerer::group_abi_st0(guest_ea target_ea) const {
+    if (in_.index == nullptr) return false;
+    const auto& abis = in_.index->abis;
+    const auto it = std::lower_bound(
+        abis.begin(), abis.end(), target_ea,
+        [](const EmitAbiEntry& entry, guest_ea value) {
+            return entry.ea < value;
+        });
+    if (it == abis.end() || it->ea != target_ea || it->label_only ||
+        it->abi == nullptr) {
+        return false;
+    }
+    return it->abi->st0;
+}
+
+bool Lowerer::call_st0_input(std::size_t index) const {
+    const DecodedInsn& insn = insns_[index];
+    if (insn.op != Op::Call) return false;
+    if (insn.branch == BranchKind::Direct) {
+        if (!insn.branch_target) return false;
+        const TargetInfo target = resolve_target(*insn.branch_target);
+        if (target.kind == TargetKind::Typed && target.abi != nullptr) {
+            return target.abi->st0;
+        }
+        return false;
+    }
+    return false;
 }
 
 EmitResult Lowerer::make_whole(Reason reason, std::string detail,
@@ -4327,13 +4369,14 @@ bool Lowerer::x87_step_valid(const DecodedInsn& insn, const X87Desc& desc,
         case X87Kind::ControlStore:
         case X87Kind::Status:
         case X87Kind::Wait:
+        case X87Kind::Control:
             return true;
         case X87Kind::Constant:
             return depth + 1 <= 8;
         case X87Kind::Unary: {
             int need = 1;
             if (mnemonic == "fpatan" || mnemonic == "fyl2x" ||
-                mnemonic == "fyl2xp1") {
+                mnemonic == "fyl2xp1" || mnemonic == "fscale") {
                 need = 2;
             }
             if (depth < need) return false;
@@ -4357,7 +4400,9 @@ void Lowerer::analyze_x87_heights() {
     if (blocks_.empty() || entry_block_ == kNpos) return;
     std::vector<int> in_depth(blocks_.size(), -1);
     std::vector<bool> conflict(blocks_.size(), false);
-    in_depth[entry_block_] = 0;
+    // A manual ABI with a hidden ST0 input starts with one live stack slot
+    // (called through `double st0`).
+    in_depth[entry_block_] = (abi_ != nullptr && abi_->st0) ? 1 : 0;
     bool changed = true;
     while (changed) {
         changed = false;
@@ -4378,15 +4423,29 @@ void Lowerer::analyze_x87_heights() {
                     delta = x87_stack_delta(insn.mnemonic, *desc);
                 } else if (insn.op == Op::Call) {
                     // A Double-returning call pushes its return value at ST0
-                    // (the caller's fp height grows by one).
-                    const abi::ReturnKind kind =
-                        effective_return_kind(call_return_kind(i));
-                    if (kind == abi::ReturnKind::Double) {
-                        if (depth + 1 > 8) {
-                            ok = false;
-                            break;
-                        }
+                    // (the caller's fp height grows by one). A callee with the
+                    // hidden ST0 input ABI consumes the caller's ST0 first
+                    // (delta -1; net 0 when it also returns Double).
+                    const bool pushes =
+                        effective_return_kind(call_return_kind(i)) ==
+                        abi::ReturnKind::Double;
+                    const bool consumes = call_st0_input(i);
+                    if (consumes && depth < 1) {
+                        ok = false;
+                        break;
+                    }
+                    if (pushes && !consumes && depth + 1 > 8) {
+                        ok = false;
+                        break;
+                    }
+                    if (pushes && consumes) {
+                        delta = 0;
+                    } else if (pushes) {
                         delta = 1;
+                    } else if (consumes) {
+                        delta = -1;
+                    } else {
+                        continue;
                     }
                 } else {
                     continue;
@@ -4441,10 +4500,12 @@ void Lowerer::analyze_x87_heights() {
             int delta = 0;
             if (desc != nullptr) {
                 delta = x87_stack_delta(insn.mnemonic, *desc);
-            } else if (insn.op == Op::Call &&
-                       effective_return_kind(call_return_kind(i)) ==
-                           abi::ReturnKind::Double) {
-                delta = 1;
+            } else if (insn.op == Op::Call) {
+                const bool pushes =
+                    effective_return_kind(call_return_kind(i)) ==
+                    abi::ReturnKind::Double;
+                const bool consumes = call_st0_input(i);
+                delta = (pushes ? 1 : 0) - (consumes ? 1 : 0);
             }
             depth += delta;
             x87_depth_after_[i] = depth;
@@ -4671,6 +4732,7 @@ X87Action Lowerer::classify_x87(const DecodedInsn& insn,
         }
         case X87Kind::Wait:
         case X87Kind::Constant:
+        case X87Kind::Control:
         case X87Kind::Unary: {
             if (insn.operand_count != 0) {
                 return fail(Reason::FpOrVector, "x87 operand count");
@@ -5074,12 +5136,36 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
         case X87Action::Kind::Simple: {
             const std::string& mnemonic = insn.mnemonic;
             if (mnemonic == "fwait" || mnemonic == "wait") return true;
+            if (mnemonic == "fnclex" || mnemonic == "fclex" ||
+                mnemonic == "fnop") {
+                return true;
+            }
             if (mnemonic == "fldz") {
                 emit("fp" + std::to_string(depth) + " = 0.0");
                 return true;
             }
             if (mnemonic == "fld1") {
                 emit("fp" + std::to_string(depth) + " = 1.0");
+                return true;
+            }
+            if (mnemonic == "fldpi") {
+                emit("fp" + std::to_string(depth) +
+                     " = 3.14159265358979323846");
+                return true;
+            }
+            if (mnemonic == "fldl2e") {
+                emit("fp" + std::to_string(depth) +
+                     " = 1.44269504088896340736");
+                return true;
+            }
+            if (mnemonic == "fldlg2") {
+                emit("fp" + std::to_string(depth) +
+                     " = 0.30102999566398119521");
+                return true;
+            }
+            if (mnemonic == "fldln2") {
+                emit("fp" + std::to_string(depth) +
+                     " = 0.69314718055994530942");
                 return true;
             }
             if (top_expr.empty()) {
@@ -5103,6 +5189,33 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
             }
             if (mnemonic == "fcos") {
                 emit(top_expr + " = std::cos(" + top_expr + ")");
+                return true;
+            }
+            if (mnemonic == "frndint") {
+                emit(top_expr + " = std::nearbyint(" + top_expr + ")");
+                return true;
+            }
+            if (mnemonic == "f2xm1") {
+                emit(top_expr + " = (std::exp2(" + top_expr + ") - 1.0)");
+                return true;
+            }
+            if (mnemonic == "fscale" || mnemonic == "fyl2x" ||
+                mnemonic == "fpatan") {
+                if (depth < 2) {
+                    return fail("x87 stack operand out of range");
+                }
+                const std::string st1 = at(1);
+                if (st1.empty()) return fail("x87 stack operand out of range");
+                if (mnemonic == "fscale") {
+                    emit(top_expr + " = (" + top_expr +
+                         " * std::exp2(std::trunc(" + st1 + ")))");
+                } else if (mnemonic == "fyl2x") {
+                    emit(st1 + " = (" + st1 + " * std::log2(" + top_expr +
+                         "))");
+                } else {
+                    emit(st1 + " = std::atan2(" + st1 + ", " + top_expr +
+                         ")");
+                }
                 return true;
             }
             return fail("x87 instruction has no native lowering");
@@ -7384,6 +7497,28 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
     plan->target_slot = target_info.slot_ea;
     plan->target_detail = target_info.detail;
     plan->return_kind = resolved_target_return_kind(target_info);
+    if (target_info.resolution == TargetResolution::GroupFunction &&
+        group_abi_st0(target_info.resolved_ea)) {
+        plan->live = false;
+        plan->target_abi_usable = false;
+        plan->status = IndirectStatus::ManualUnsupported;
+        plan->reason = Reason::IndirectSignatureUnsupported;
+        plan->detail =
+            "target requires a hidden st0 argument; indirect st0 calls are "
+            "unsupported";
+        plan->note = plan->detail;
+        IncompatibleCall rec;
+        rec.site_ea = insn.ea;
+        rec.target_ea = plan->target_ea;
+        rec.tail = false;
+        rec.mnemonic = insn.mnemonic;
+        rec.form = instruction_form(insn);
+        rec.reason = plan->reason;
+        rec.detail = plan->detail;
+        rec.indirect = true;
+        result_.incompatible.push_back(rec);
+        return;
+    }
     const auto push_width = [&](std::size_t p) -> u8 {
         const DecodedInsn& pi = insns_[p];
         if (pi.operand_count != 0) return pi.operands[0].width_bits;
@@ -8450,11 +8585,34 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
         for (const std::string& arg : args) {
             if (arg.empty()) ready = false;
         }
+        if (ready && gate.target.abi->st0 &&
+            (!x87_static_ok_ || cur_x87_depth_ < 1)) {
+            const std::string detail =
+                !x87_static_ok_
+                    ? "x87 stack height not statically determined for st0 "
+                      "argument"
+                    : "x87 stack height out of range for st0 argument";
+            IncompatibleCall record;
+            record.site_ea = insn.ea;
+            record.target_ea = target_ea;
+            record.tail = false;
+            record.mnemonic = insn.mnemonic;
+            record.form = instruction_form(insn);
+            record.reason = Reason::FpOrVector;
+            record.detail = detail;
+            result_.incompatible.push_back(record);
+            handle_manual_call(index, Reason::FpOrVector, detail, code, false);
+            return;
+        }
         if (ready) {
             std::string arg_text;
             for (const std::string& arg : args) {
                 if (!arg_text.empty()) arg_text += ", ";
                 arg_text += arg;
+            }
+            if (gate.target.abi->st0) {
+                if (!arg_text.empty()) arg_text += ", ";
+                arg_text += "fp" + std::to_string(cur_x87_depth_ - 1);
             }
             const std::string callee = "guest_fn_" +
                     hex8(static_cast<u32>(gate.target.target_ea));
@@ -8472,7 +8630,7 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                 code += kIndent + callee + "(" + arg_text + ");\n";
             } else if (kind == abi::ReturnKind::Double) {
                 if (!x87_static_ok_ || cur_x87_depth_ < 0 ||
-                    cur_x87_depth_ >= 8) {
+                    (cur_x87_depth_ >= 8 && !gate.target.abi->st0)) {
                     const std::string detail =
                         !x87_static_ok_
                             ? "x87 stack height not statically determined "
@@ -8492,7 +8650,9 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                                        false);
                     return;
                 }
-                code += kIndent + "fp" + std::to_string(cur_x87_depth_) +
+                const int result_slot =
+                    cur_x87_depth_ - (gate.target.abi->st0 ? 1 : 0);
+                code += kIndent + "fp" + std::to_string(result_slot) +
                         " = " + callee + "(" + arg_text + ");\n";
             } else {
                 code +=
@@ -8812,6 +8972,22 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
                 std::string(abi::return_kind_name(caller_kind)) +
                 " callee=" +
                 std::string(abi::return_kind_name(callee_kind));
+            IncompatibleCall record;
+            record.site_ea = insn.ea;
+            record.target_ea = target.target_ea;
+            record.tail = true;
+            record.mnemonic = insn.mnemonic;
+            record.form = instruction_form(insn);
+            record.reason = Reason::CalleeAbiUnsupported;
+            record.detail = detail;
+            result_.incompatible.push_back(record);
+            handle_manual_call(index, Reason::CalleeAbiUnsupported, detail,
+                               code, true);
+            return;
+        }
+        if (gate.target.abi->st0) {
+            const std::string detail =
+                "tail call to callee with hidden st0 argument is unsupported";
             IncompatibleCall record;
             record.site_ea = insn.ea;
             record.target_ea = target.target_ea;
@@ -10158,7 +10334,10 @@ void Lowerer::emit_body(std::string* body) {
                 desc == nullptr && insns_[i].op == Op::Call &&
                 effective_return_kind(call_return_kind(i)) ==
                     abi::ReturnKind::Double;
-            if (desc == nullptr && !double_call) continue;
+            const bool st0_call =
+                desc == nullptr && insns_[i].op == Op::Call &&
+                call_st0_input(i);
+            if (desc == nullptr && !double_call && !st0_call) continue;
             x87_has_lowered_ = true;
             const int before =
                 i < x87_depth_before_.size() ? x87_depth_before_[i] : -1;
@@ -10184,7 +10363,12 @@ void Lowerer::emit_body(std::string* body) {
             *body += kIndent + "double ";
             for (int slot = 0; slot < x87_declared_depth_; ++slot) {
                 if (slot != 0) *body += ", ";
-                *body += "fp" + std::to_string(slot) + " = 0.0";
+                *body += "fp" + std::to_string(slot) + " = ";
+                if (slot == 0 && abi_ != nullptr && abi_->st0) {
+                    *body += "st0";
+                } else {
+                    *body += "0.0";
+                }
             }
             *body += ";\n";
         }

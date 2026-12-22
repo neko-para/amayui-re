@@ -76,6 +76,9 @@ std::vector<SignatureParam> signature_params(
         params.push_back(SignatureParam{
             type, "arg" + std::to_string(arg.stack_off / 4u)});
     }
+    if (abi->st0) {
+        params.push_back(SignatureParam{"double", "st0"});
+    }
     return params;
 }
 

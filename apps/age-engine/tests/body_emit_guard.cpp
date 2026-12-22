@@ -271,7 +271,7 @@ void remember(const std::string& label, const std::string& text) {
 bool forbidden_token(const std::string& lower) {
     static const std::set<std::string> kBanned = {
         "cf", "zf", "sf", "of", "pf", "af", "eflags", "fenv", "fldcw",
-        "fnstcw", "mxcsr", "st0", "st1", "st2", "st3", "st4", "st5",
+        "fnstcw", "mxcsr", "st1", "st2", "st3", "st4", "st5",
         "st6", "st7", "trampoline", "asm", "__asm", "reinterpret_cast",
         "dlsym", "dlopen", "loadlibrary", "getprocaddress", "ffi", "phi",
     };
@@ -3010,6 +3010,29 @@ void guard_x87_helpers() {
     expect(with_fld1(1, {0xD9, 0xFF, 0xC3}), "x87 fcos",
            "fp0 = std::cos(fp0);");
 
+    // Mechanically lowered constants and <cmath> unary operations.
+    expect({0xD9, 0xEB, 0xC3}, "x87 fldpi",
+           "fp0 = 3.14159265358979323846;");
+    expect({0xD9, 0xEA, 0xC3}, "x87 fldl2e",
+           "fp0 = 1.44269504088896340736;");
+    expect({0xD9, 0xEC, 0xC3}, "x87 fldlg2",
+           "fp0 = 0.30102999566398119521;");
+    expect({0xD9, 0xED, 0xC3}, "x87 fldln2",
+           "fp0 = 0.69314718055994530942;");
+    expect(with_fld1(1, {0xD9, 0xFC, 0xC3}), "x87 frndint",
+           "fp0 = std::nearbyint(fp0);");
+    expect(with_fld1(1, {0xD9, 0xF0, 0xC3}), "x87 f2xm1",
+           "fp0 = (std::exp2(fp0) - 1.0);");
+    expect(with_fld1(2, {0xD9, 0xF1, 0xC3}), "x87 fyl2x",
+           "fp0 = (fp0 * std::log2(fp1));");
+    expect(with_fld1(2, {0xD9, 0xF3, 0xC3}), "x87 fpatan",
+           "fp0 = std::atan2(fp0, fp1);");
+    expect(with_fld1(2, {0xD9, 0xFD, 0xC3}), "x87 fscale",
+           "fp1 = (fp1 * std::exp2(std::trunc(fp0)));");
+    // fnclex/fclex/fnop are depth-free control no-ops: valid at depth 0.
+    expect_no_code({0xDB, 0xE2, 0xC3}, "x87 fnclex at depth 0");
+    expect_no_code({0xD9, 0xD0, 0xC3}, "x87 fnop at depth 0");
+
     // Cold x87 operations stay fail-closed manual, not runtime-stack calls.
     const auto expect_cold_manual = [&](unsigned opcode,
                                        const std::string& label) {
@@ -3020,9 +3043,8 @@ void guard_x87_helpers() {
         check(!has(r, "rt::x87_"), label + ": no rt::x87_ helper");
         remember(label, r.definition);
     };
-    expect_cold_manual(0xF0, "x87 f2xm1 manual");
     expect_cold_manual(0xF8, "x87 fprem manual");
-    expect_cold_manual(0xFD, "x87 fscale manual");
+    expect_cold_manual(0xFD, "x87 fscale depth1 manual");
     expect_cold_manual(0xE5, "x87 fxam manual");
 
     expect({0xDF, 0x00, 0xC3}, "x87 fild m16int",
@@ -3220,6 +3242,149 @@ void guard_x87_helpers() {
           "x87 compare is flag-pure: no runtime helper");
     remember("x87 compare flag pure", flag.definition);
 }
+
+// 32b-2) Hidden ST0 input ABI (`REGS <group> st0`): the signature appends
+// `double st0`; a st0 callee starts at x87 depth 1 with fp0 = st0; a caller
+// at depth d passes its top fp<d-1> and the height drops by one (net 0 when
+// the callee also returns Double); a depth-0 call fails closed.
+void guard_st0_abi() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
+    {
+        BodyAbiResolution abi = make_abi();
+        abi.st0 = true;
+        check(render_signature(kEntry, &abi) ==
+                  "std::uint32_t guest_fn_00401000(double st0)",
+              "st0 signature: appends double st0");
+        BodyAbiResolution full = make_abi();
+        full.ecx = true;
+        full.st0 = true;
+        full.stack_offsets = {0};
+        BodyStackArg arg0;
+        arg0.stack_off = 0;
+        arg0.width_bits = 32;
+        full.stack_params = {arg0};
+        check(render_signature(kEntry, &full) ==
+                  "std::uint32_t guest_fn_00401000(std::uint32_t ecx, "
+                  "std::uint32_t arg0, double st0)",
+              "st0 signature: appended after register and stack params");
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.st0 = true;
+        callee.return_kind = ReturnKind::Double;
+        const EmitResult r =
+            emit_bytes(bytes_of({0xD9, 0xE0, 0xC3}), frameless, callee);
+        require_no_manual(r, "st0 callee fchs ret");
+        check(has(r, "double fp0 = st0;"),
+              "st0 callee: fp0 initialized from the st0 parameter");
+        check(has(r, "fp0 = -fp0;"), "st0 callee: body lowers on fp0");
+        check(has(r, "return fp0;"), "st0 callee: ret returns fp0");
+        remember("st0 callee fchs ret", r.definition);
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.st0 = true;
+        GuardTargets targets;
+        targets.abis.push_back(EmitAbiEntry{0x00401100u, &callee, false});
+        EmitIndex index = targets.index();
+        // fld1; call 0x401100; ret
+        const std::vector<u8> code = {0xD9, 0xE8, 0xE8, 0xF9, 0x00,
+                                      0x00, 0x00, 0xC3};
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        require_no_manual(r, "st0 caller passes fp0");
+        check(has(r, "double fp0 = 0.0;"),
+              "st0 caller: depth 1 slot declared");
+        check(has(r, "eax = guest_fn_00401100(fp0);"),
+              "st0 caller: passes fp0 as the trailing st0 argument");
+        check(!has(r, "fp1"), "st0 caller: height drops by one after the call");
+        remember("st0 caller passes fp0", r.definition);
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.st0 = true;
+        callee.ecx = true;
+        GuardTargets targets;
+        targets.abis.push_back(EmitAbiEntry{0x00401100u, &callee, false});
+        EmitIndex index = targets.index();
+        // fld1; mov ecx,5; call 0x401100; ret
+        const std::vector<u8> code = {0xD9, 0xE8, 0xB9, 0x05, 0x00, 0x00,
+                                      0x00, 0xE8, 0xF4, 0x00, 0x00, 0x00,
+                                      0xC3};
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        require_no_manual(r, "st0 caller with ecx");
+        check(has(r, "eax = guest_fn_00401100(ecx, fp0);"),
+              "st0 caller: st0 argument follows the register arguments");
+        remember("st0 caller with ecx", r.definition);
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.st0 = true;
+        callee.return_kind = ReturnKind::Double;
+        BodyAbiResolution caller = make_abi();
+        caller.return_kind = ReturnKind::Double;
+        GuardTargets targets;
+        targets.abis.push_back(EmitAbiEntry{0x00401100u, &callee, false});
+        EmitIndex index = targets.index();
+        // fld1; call 0x401100; ret
+        const std::vector<u8> code = {0xD9, 0xE8, 0xE8, 0xF9, 0x00,
+                                      0x00, 0x00, 0xC3};
+        const EmitResult r = emit_bytes(code, frameless, caller, &index);
+        require_no_manual(r, "st0 double callee caller");
+        check(has(r, "double fp0 = 0.0;"),
+              "st0 double callee: caller depth 1 slot declared");
+        check(has(r, "fp0 = 1.0;"), "st0 double callee: caller push");
+        check(has(r, "fp0 = guest_fn_00401100(fp0);"),
+              "st0 double callee: net 0 writes fp0 with fp0 as st0 argument");
+        check(has(r, "return fp0;"),
+              "st0 double callee: caller returns the same top slot");
+        check(!has(r, "fp1"),
+              "st0 double callee: no second slot after net-0 call");
+        remember("st0 double callee caller", r.definition);
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.st0 = true;
+        GuardTargets targets;
+        targets.abis.push_back(EmitAbiEntry{0x00401100u, &callee, false});
+        EmitIndex index = targets.index();
+        // call 0x401100 at depth 0; ret
+        const std::vector<u8> code = {0xE8, 0xFB, 0x00, 0x00, 0x00, 0xC3};
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        check(r.status != EmitStatus::EmittedAuto,
+              "st0 depth 0 call: function is not emitted auto");
+        check(has_spot_at(r, kEntry, Reason::FpOrVector),
+              "st0 depth 0 call: call site fails closed");
+        check(!has(r, "guest_fn_00401100"),
+              "st0 depth 0 call: no typed call emitted");
+        check(!has(r, "double fp0"),
+              "st0 depth 0 call: no x87 slot declared");
+        check(r.incompatible.size() == 1 &&
+                  r.incompatible[0].reason == Reason::FpOrVector &&
+                  r.incompatible[0].detail.find("st0 argument") !=
+                      std::string::npos,
+              "st0 depth 0 call: incompatible row names the st0 argument");
+        remember("st0 depth 0 call fail-closed", r.definition);
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.st0 = true;
+        GuardTargets targets;
+        targets.abis.push_back(EmitAbiEntry{0x00401100u, &callee, false});
+        EmitIndex index = targets.index();
+        // jmp 0x401100 (tail call to a st0 callee) fails closed.
+        const std::vector<u8> code = {0xE9, 0xFB, 0x00, 0x00, 0x00};
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        check(has_spot_at(r, kEntry, Reason::CalleeAbiUnsupported),
+              "st0 tail call: fails closed");
+        check(!has(r, "return guest_fn_00401100"),
+              "st0 tail call: no typed tail return");
+        remember("st0 tail call fail-closed", r.definition);
+    }
+}
+
 // 32c) S2c-FS: FS/GS segment memory lowers to fs_/gs_ read/write helper calls;
 // LEA ignores the segment prefix; stack-base segment memory and segment
 // register moves stay manual.
@@ -8720,6 +8885,7 @@ int main() {
     guard_manual_pop_keeps_pending();
     guard_pf_bit();
     guard_x87_helpers();
+    guard_st0_abi();
     guard_s2c_fs_helpers();
     guard_s2c_indirect_calls();
     guard_s2c_indirect_fix_round();

@@ -23,6 +23,9 @@ enum class X87Kind : u8 {
     Wait,
     Constant,
     Unary,
+    // Operandless control instructions (fnclex/fclex/fnop): no ST0 read, no
+    // stack-height requirement and no depth delta.
+    Control,
 };
 
 struct X87Desc {
@@ -98,11 +101,11 @@ inline const X87Desc* find_x87_desc(const std::string& mnemonic) {
         {"fyl2xp1", X87Kind::Unary, "y_times_log2_x_plus_one"},
         {"ftst", X87Kind::Unary, "test"},
         {"fxam", X87Kind::Unary, "examine"},
-        {"fnclex", X87Kind::Unary, "clear_exceptions"},
-        {"fclex", X87Kind::Unary, "clear_exceptions"},
+        {"fnclex", X87Kind::Control, "clear_exceptions"},
+        {"fclex", X87Kind::Control, "clear_exceptions"},
         {"fninit", X87Kind::Unary, "init"},
         {"finit", X87Kind::Unary, "init"},
-        {"fnop", X87Kind::Unary, "noop"},
+        {"fnop", X87Kind::Control, "noop"},
         {"fdecstp", X87Kind::Unary, "dec_stack"},
         {"fincstp", X87Kind::Unary, "inc_stack"},
     };
@@ -128,6 +131,7 @@ inline int x87_stack_delta(const std::string& mnemonic, const X87Desc& desc) {
         case X87Kind::ControlStore:
         case X87Kind::Status:
         case X87Kind::Wait:
+        case X87Kind::Control:
             return 0;
         case X87Kind::Unary:
             if (mnemonic == "fptan" || mnemonic == "fsincos") return 1;
@@ -156,6 +160,7 @@ inline bool x87_consumes_st0(const X87Desc& desc) {
         case X87Kind::ControlStore:
         case X87Kind::Status:
         case X87Kind::Wait:
+        case X87Kind::Control:
             return false;
     }
     return false;

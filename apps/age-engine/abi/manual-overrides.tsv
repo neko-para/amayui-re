@@ -1047,3 +1047,18 @@ MEMBER	manual_094	0x004B77E0
 GROUP	manual_095	1	0	-	Caller	0	true	verified_lst_thiscall_no_stack
 MEMBER	manual_095	0x00481BC0
 RET	manual_047	u64	64-bit integer helper group (EDX:EAX)
+REGS	manual_089	st0
+RETEA	0x0041C300	double	verified_x87_double_return
+GROUP	manual_096	0	0	-	Caller	0	true	verified_lst_double_cdecl_no_stack
+MEMBER	manual_096	0x00478760
+RETEA	0x00478760	double	verified_lst_x87_double_return
+GROUP	manual_097	1	0	-	Caller	0	true	verified_lst_thiscall_double_no_stack
+MEMBER	manual_097	0x00499B60
+RETEA	0x00499B60	double	verified_lst_x87_double_return
+GROUP	manual_098	0	0	0,4	Caller	0	true	verified_lst_double_cdecl_2stack
+MEMBER	manual_098	0x004CAF00
+RETEA	0x004CAF00	double	verified_lst_x87_double_return
+GROUP	manual_099	0	0	0	Caller	0	true	verified_lst_double_cdecl_1stack
+MEMBER	manual_099	0x004D9230
+RETEA	0x004D9230	double	verified_lst_x87_double_return
+RETEA	0x004E7F70	double	verified_bytes_x87_st0_in_double_out

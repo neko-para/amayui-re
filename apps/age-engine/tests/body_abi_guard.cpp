@@ -477,17 +477,20 @@ void guard_manual_override() {
         "GROUP\tusercall\t0\t0\t-\tCaller\t0\ttrue\tusercall group\n"
         "REGS\tusercall\teax,ebx,esi,edi\n"
         "UNKNOWN\tusercall\tregs_unconfirmed\n"
+        "GROUP\tst0group\t1\t0\t-\tCaller\t0\ttrue\tst0 group\n"
+        "REGS\tst0group\tst0\n"
         "MEMBER\thandler\t0x00401000\n"
         "MEMBER\thandler\t0x00401010\n"
         "MEMBER\tusercall\t0x00401030\n"
+        "MEMBER\tst0group\t0x00401040\n"
         "DENY\tfacts56_other_reg\t0x00401020\n";
     ManualAbiOverride overrides;
     std::string error;
     check(parse_manual_overrides(text, &overrides, &error),
           "manual override: TSV parses", error.c_str());
-    check(overrides.groups.size() == 2 && overrides.members.size() == 3 &&
+    check(overrides.groups.size() == 3 && overrides.members.size() == 4 &&
               overrides.denied.size() == 1,
-          "manual override: two groups, three members, one DENY");
+          "manual override: three groups, four members, one DENY");
     check(overrides.denied.count(0x00401020u) != 0 &&
               overrides.denied.at(0x00401020u) == "facts56_other_reg",
           "manual override: DENY reason retained");
@@ -501,6 +504,42 @@ void guard_manual_override() {
                   sig->cleanup == CleanupOwner::Caller &&
                   sig->ret_imm_bytes == 0 && sig->return_unconfirmed,
               "manual override: handler signature fields");
+    }
+    {
+        std::string st0_group;
+        const ManualAbiSignature* st0 =
+            find_manual_signature(overrides, 0x00401040u, &st0_group);
+        check(st0 != nullptr && st0_group == "st0group" && st0->st0 &&
+                  st0->ecx && !st0->edx && !st0->eax && !st0->ebx &&
+                  !st0->esi && !st0->edi && st0->stack_offsets.empty(),
+              "manual override: REGS st0 parsed into the group signature");
+        if (st0 != nullptr) {
+            const BodyFunctionScan body = scan_bytes(bytes_of(
+                {0x8B, 0xC1, 0xC3}));
+            BodyRegCompletion completion;
+            const BodyAbiResolution resolved = resolve_body_abi(
+                body.abi, completion, st0, true, true);
+            check(resolved.generated && resolved.manual && resolved.st0 &&
+                      resolved.ecx,
+                  "manual override: REGS st0 propagates to resolution");
+            const BodyAbiResolution inherited =
+                inherit_tail_abi(resolved, 0x00401008u);
+            check(inherited.st0 && inherited.ecx,
+                  "manual override: REGS st0 survives tail inheritance");
+            const std::string skeleton = render_body_skeleton_definition(
+                kFunctionEa, "sub_401000", resolved, body.abi);
+            check(skeleton.find("st0_arg=ST0") != std::string::npos &&
+                      skeleton.find("double st0_arg") != std::string::npos,
+                  "manual override: REGS st0 skeleton renders the ST0 parameter");
+        }
+        const std::string bad_regs =
+            "GROUP\tg\t0\t0\t-\tCaller\t0\ttrue\tg\n"
+            "REGS\tg\tst1\n";
+        ManualAbiOverride bad_overrides;
+        std::string bad_error;
+        check(!parse_manual_overrides(bad_regs, &bad_overrides, &bad_error) &&
+                  bad_error.find("REGS only accepts") != std::string::npos,
+              "manual override: REGS still rejects unknown register st1");
     }
     check(find_manual_signature(overrides, 0x00401020u) == nullptr,
           "manual override: non-member has no override");

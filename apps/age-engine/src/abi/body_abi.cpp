@@ -1630,10 +1630,10 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
                                 return static_cast<char>(std::tolower(c));
                             });
                         if (reg != "eax" && reg != "ebx" && reg != "esi" &&
-                            reg != "edi") {
+                            reg != "edi" && reg != "st0") {
                             if (error != nullptr) {
                                 *error = comment_prefix +
-                                         "REGS only accepts eax/ebx/esi/edi";
+                                         "REGS only accepts eax/ebx/esi/edi/st0";
                             }
                             return false;
                         }
@@ -1757,6 +1757,7 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
             if (reg == "ebx") found->second.ebx = true;
             if (reg == "esi") found->second.esi = true;
             if (reg == "edi") found->second.edi = true;
+            if (reg == "st0") found->second.st0 = true;
         }
     }
     for (const auto& [group, reasons] : pending_unknowns) {
@@ -1873,6 +1874,7 @@ BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
         resolution.ebx = manual->ebx;
         resolution.esi = manual->esi;
         resolution.edi = manual->edi;
+        resolution.st0 = manual->st0;
         resolution.stack_offsets = manual->stack_offsets;
         std::sort(resolution.stack_offsets.begin(),
                   resolution.stack_offsets.end());
@@ -2127,6 +2129,7 @@ std::string render_body_skeleton_definition(
     add_register(resolution.ebx, "ebx_arg", "EBX", std::string("manual"));
     add_register(resolution.esi, "esi_arg", "ESI", std::string("manual"));
     add_register(resolution.edi, "edi_arg", "EDI", std::string("manual"));
+    add_register(resolution.st0, "st0_arg", "ST0", std::string("manual"));
 
     for (const BodyStackArg& arg : stack_params) {
         const u32 offset = arg.stack_off;
@@ -2217,6 +2220,7 @@ std::string render_body_skeleton_definition(
     if (resolution.ebx) append_param("std::uint32_t", "ebx_arg");
     if (resolution.esi) append_param("std::uint32_t", "esi_arg");
     if (resolution.edi) append_param("std::uint32_t", "edi_arg");
+    if (resolution.st0) append_param("double", "st0_arg");
     for (const BodyStackArg& arg : stack_params) {
         const char* type = arg.width_bits > 32 ? "std::uint64_t"
                                                : "std::uint32_t";

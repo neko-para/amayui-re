@@ -235,7 +235,7 @@ BodyRegCompletion complete_unused_registers(
 // TSV format (LF; '#' comments and blank lines allowed):
 //   GROUP <TAB> name <TAB> ecx <TAB> edx <TAB> stack_offsets <TAB>
 //         cleanup <TAB> ret_imm <TAB> return_unconfirmed <TAB> [note]
-//   REGS <TAB> group <TAB> eax,ebx,esi,edi   (optional extra register params)
+//   REGS <TAB> group <TAB> eax,ebx,esi,edi,st0 (optional extra register params)
 //   UNKNOWN <TAB> group <TAB> reasons        (optional unknown markers)
 //   MEMBER <TAB> group <TAB> ea
 //   DENY <TAB> reason <TAB> ea        (manual exclusion; body result ignored)
@@ -250,7 +250,8 @@ BodyRegCompletion complete_unused_registers(
 // in charge (fail-closed).
 // `stack_offsets` is "-" / "none" / empty or a comma-separated list of byte
 // offsets relative to [ebp+8] (multiples of 4). `cleanup` is Caller/Callee/
-// Unknown. `REGS` lists extra usercall register parameters (EAX/EBX/ESI/EDI).
+// Unknown. `REGS` lists extra usercall register parameters (EAX/EBX/ESI/EDI)
+// and the hidden x87 ST0 input parameter (`st0`; rendered as `double st0`).
 struct ManualAbiSignature {
     std::string group;
     bool ecx = false;
@@ -259,6 +260,7 @@ struct ManualAbiSignature {
     bool ebx = false;
     bool esi = false;
     bool edi = false;
+    bool st0 = false;
     std::vector<u32> stack_offsets;
     CleanupOwner cleanup = CleanupOwner::Caller;
     u16 ret_imm_bytes = 0;
@@ -300,6 +302,7 @@ struct BodyAbiResolution {
     bool ebx = false;
     bool esi = false;
     bool edi = false;
+    bool st0 = false;
     std::vector<u32> stack_offsets;
     // Stack parameters with their observed width (kept alongside the offset
     // list so FP/wide opaque placeholders and tail inheritance keep widths).
