@@ -28,25 +28,6 @@ namespace detail {
 }  // namespace detail
 }  // namespace age::generated::rt
 
-namespace age::runtime::win32::d3d9 {
-
-// slot=0x0051D48C import=Direct3DCreate9
-std::uint32_t Direct3DCreate9(ThreadCtx& thread, std::uint32_t arg0) {
-    (void)thread;
-    (void)arg0;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D48Cu, "d3d9.dll", "Direct3DCreate9", "Direct3DCreate9");
-}
-
-// slot=0x0051D490 import=Direct3DCreate9Ex
-std::uint32_t Direct3DCreate9Ex(ThreadCtx& thread, std::uint32_t SDKVersion, std::uint32_t ppD3D) {
-    (void)thread;
-    (void)SDKVersion;
-    (void)ppD3D;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D490u, "d3d9.dll", "Direct3DCreate9Ex", "Direct3DCreate9Ex");
-}
-
-}  // namespace age::runtime::win32::d3d9
-
 namespace age::runtime::win32::d3dx9_43 {
 
 // slot=0x0051D498 import=D3DXCreateEffectFromResourceA

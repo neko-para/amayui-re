@@ -1568,7 +1568,7 @@ void guard_resolve_fn_fail_closed(const char* exe_path) {
                       "name=FlsSetValue"});
     check_death_case(exe_path, "bad_target_zero",
                      {"target=0x00000000", "expected_sig=",
-                      "target outside dynamic shim and PE image ranges"});
+                      "target outside dynamic shim, COM thunk and PE image ranges"});
     check_death_case(exe_path, "unaligned_handle",
                      {"unaligned/out-of-range dynamic shim handle"});
     check_death_case(exe_path, "non_entry_image",

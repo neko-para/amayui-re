@@ -6,6 +6,7 @@
 //   0x00400000 .. 0x10000000   PE image (fixed ImageBase 0x00400000)
 //   0x10000000 .. 0x70000000   dynamic window: GuestHeap + virtual_alloc(0)
 //   0x7E000000 .. 0x7E800000   main-thread arena host stack (guard + usable)
+//   0x7E900000 .. 0x7E940000   COM vtable method thunk handles (opaque tokens)
 //   0x7FFDC000 .. 0x7FFE0000   TEB / PEB / TLS array / GS pages
 //
 // Only the dynamic window is used for hint == 0 automatic placement.  The
@@ -38,6 +39,15 @@ inline constexpr std::uint32_t kHostStackUsableBytes = 4u * 1024u * 1024u;
 // 4 MiB usable plus at most one 16 KiB host OS guard page.
 inline constexpr std::uint32_t kHostStackRegionEnd = 0x7E800000u;
 
+// COM vtable method thunk handles: opaque 32-bit code-pointer-shaped tokens
+// decoded back to a generated flat boundary wrapper by rt::resolve_fn<Fn>.
+// Never dereferenced as guest memory.
+inline constexpr std::uint32_t kComThunkBase = 0x7E900000u;
+inline constexpr std::uint32_t kComThunkStride = 16u;      // power of two
+inline constexpr std::uint32_t kComThunkCapacity = 0x4000u;  // 16384 methods
+inline constexpr std::uint32_t kComThunkEnd =
+    kComThunkBase + kComThunkCapacity * kComThunkStride;   // 0x7E940000
+
 // Win32-style system structure pages (TEB 0x7FFDE000, PEB 0x7FFDF000).
 inline constexpr std::uint32_t kSystemRegionBase = 0x7FF00000u;
 inline constexpr std::uint32_t kSystemRegionEnd = 0x7FFE0000u;
@@ -67,6 +77,8 @@ static_assert(kImageRegionEnd <= kDynamicBase);
 static_assert(kDynamicBase < kDynamicEnd);
 static_assert(kDynamicEnd <= kHostStackHint);
 static_assert(kHostStackHint + kHostStackUsableBytes < kHostStackRegionEnd);
+static_assert(kHostStackRegionEnd <= kComThunkBase);
+static_assert(kComThunkEnd <= kSystemRegionBase);
 static_assert(kHostStackRegionEnd <= kSystemRegionBase);
 static_assert(kSystemRegionBase <= kGsEa);
 static_assert(kGsEa + kPageSize <= kTlsArrayEa);
@@ -77,5 +89,7 @@ static_assert(kSystemRegionEnd <= kDynamicShimBase);
 static_assert(kDynamicShimEnd <= 0x80000000u);
 static_assert((kDynamicShimStride & (kDynamicShimStride - 1u)) == 0u);
 static_assert((kDynamicShimBase & (kDynamicShimStride - 1u)) == 0u);
+static_assert((kComThunkStride & (kComThunkStride - 1u)) == 0u);
+static_assert((kComThunkBase & (kComThunkStride - 1u)) == 0u);
 
 }  // namespace age::runtime::layout

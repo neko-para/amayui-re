@@ -6,13 +6,15 @@
 //
 //   rt::resolve_fn<Fn>(target)(args...)
 //
-// resolve_fn<Fn> looks the target up in one of two read-only static tables:
+// resolve_fn<Fn> looks the target up in one of three read-only static tables:
 //   * [kDynamicShimBase, kDynamicShimEnd): a GetProcAddress handle that indexes
 //     the generated DynamicShimEntry table (flat boundary wrappers).  The low
 //     bits must be zero (stride 16) and the index must be in range.
+//   * [kComThunkBase, kComThunkEnd): an opaque COM vtable method token that
+//     indexes the generated kComShimEntries table (flat boundary wrappers).
 //   * [kImageBase, kImageRegionEnd): a generated guest_fn_* entry point looked
 //     up by its guest EA.
-// In both cases the table entry's SignatureTag must match fn_traits<Fn>.
+// In all cases the table entry's SignatureTag must match fn_traits<Fn>.
 // Any mismatch or unknown target aborts loudly (diagnostic + std::abort); the
 // failure path is never compiled out by NDEBUG (no assert()).
 
@@ -28,6 +30,9 @@ namespace age::runtime::dynamic_dispatch {
 enum class RetTag : std::uint8_t { Void = 0, U32 = 1, U64 = 2, Double = 3 };
 enum class ArgTag : std::uint8_t { U32 = 1, U64 = 2, Double = 3 };
 using SignatureTag = std::uint64_t;
+// bits[1:0] return, bits[7:2] arity, then two bits per argument.
+inline constexpr std::size_t kSignatureTagMaxArgs = 28;
+static_assert(8u + 2u * kSignatureTagMaxArgs == 64u);
 
 struct DynamicShimEntry {
     const char* module_key;    // normalized lowercase, no ".dll": "kernel32"
@@ -85,6 +90,10 @@ constexpr SignatureTag make_signature_tag(RetTag ret,
     // bits[1:0]  ret (Void=0, U32=1, U64=2, Double=3)
     // bits[7:2]  arity (0..63)
     // bits[8+2*i +: 2] arg_i (U32=1, U64=2, Double=3)
+    // A 64-bit tag holds at most (64 - 8) / 2 = 28 argument tags; the
+    // compile-time arity guard belongs in fn_traits (args is a runtime
+    // parameter here, not a constant expression).
+    static_assert(kSignatureTagMaxArgs == 28u);
     std::uint64_t tag =
         static_cast<std::uint64_t>(ret) & 3u;
     tag |= (static_cast<std::uint64_t>(args.size()) & 0x3Fu) << 2;
@@ -103,6 +112,8 @@ template <class R, class... A>
 struct fn_traits<R(A...)> {
     using result_type = R;
     static constexpr std::size_t arity = sizeof...(A);
+    static_assert(sizeof...(A) <= kSignatureTagMaxArgs,
+                  "SignatureTag supports at most 28 parameters");
     static constexpr SignatureTag signature = make_signature_tag(
         return_tag_of<R>::tag, {arg_tag_of<A>::tag...});
 };
@@ -111,6 +122,12 @@ struct fn_traits<R(A...)> {
 // ascending by (module_key bytewise, export_name bytewise).
 extern const DynamicShimEntry kDynamicShimEntries[];
 extern const std::size_t kDynamicShimEntryCount;
+
+// Defined by the generated shim/generated/win32_com_thunks.cpp.  Sorted
+// ascending by (module_key bytewise, export_name bytewise); indexed directly
+// by the decoded COM token, not by binary search.
+extern const DynamicShimEntry kComShimEntries[];
+extern const std::size_t kComShimEntryCount;
 
 // Binary-search the dynamic export table.  Returns kNoDynamicExport when the
 // (module_key, export_name) pair is absent.  Case-sensitive on both fields.
@@ -163,6 +180,24 @@ Fn* resolve_fn(std::uint32_t target) {
         return reinterpret_cast<Fn*>(entry.fn_addr);
     }
 
+    if (target >= layout::kComThunkBase &&
+        target < layout::kComThunkEnd) {
+        const std::uint32_t delta = target - layout::kComThunkBase;
+        if ((delta & (layout::kComThunkStride - 1u)) != 0u ||
+            delta / layout::kComThunkStride >= kComShimEntryCount) {
+            abort_bad_target(
+                target, expected,
+                "unaligned/out-of-range COM thunk handle");
+        }
+        const DynamicShimEntry& entry =
+            kComShimEntries[delta / layout::kComThunkStride];
+        if (entry.signature != expected) {
+            abort_signature_mismatch(target, expected, entry.signature,
+                                     entry.module_key, entry.export_name);
+        }
+        return reinterpret_cast<Fn*>(entry.fn_addr);
+    }
+
     if (target >= layout::kImageBase && target < layout::kImageRegionEnd) {
         const ::age::runtime::dynamic_dispatch::GuestFnEntry* entry =
             ::age::generated::dispatch::lookup_guest_fn(target);
@@ -179,7 +214,7 @@ Fn* resolve_fn(std::uint32_t target) {
     }
 
     abort_bad_target(target, expected,
-                     "target outside dynamic shim and PE image ranges");
+                     "target outside dynamic shim, COM thunk and PE image ranges");
 }
 
 }  // namespace age::runtime::dynamic_dispatch

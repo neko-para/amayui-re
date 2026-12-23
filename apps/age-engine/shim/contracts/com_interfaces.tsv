@@ -1,0 +1,17 @@
+# age-engine COM interface slot table (Batch 1b).
+#
+# Each row gives the complete vtable size (in 32-bit slots) for one guest COM
+# interface.  Method rows in com_methods.tsv must fall inside this range;
+# unlisted slots are generated as loud trap wrappers.
+#
+# columns: interface	slot_count	note
+interface	slot_count	note
+IUnknown	3	IUnknown: QueryInterface/AddRef/Release
+IDirect3D9	17	IDirect3D9 SDK vtable order (0x00..0x40)
+IDirect3DSwapChain9	10	IDirect3DSwapChain9 SDK vtable order (0x00..0x24)
+IDirect3DDevice9	119	IDirect3DDevice9 SDK vtable order (0x00..0x1D8)
+IDirect3DTexture9	22	IDirect3DTexture9 SDK vtable order (0x00..0x54)
+IDirect3DSurface9	17	IDirect3DSurface9 SDK vtable order (0x00..0x40)
+IDirect3DVertexBuffer9	14	IDirect3DVertexBuffer9 SDK vtable order (0x00..0x34)
+IDirect3DIndexBuffer9	14	IDirect3DIndexBuffer9 SDK vtable order (0x00..0x34)
+ID3DXSprite	14	ID3DXSprite SDK vtable order (0x00..0x34)

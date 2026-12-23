@@ -7,7 +7,11 @@ Inputs:
   apps/age-engine/shim/contracts/implemented.tsv        slots with real semantic impls
                                                         (optional; default path)
   apps/age-engine/shim/contracts/dynamic_exports.tsv    GetProcAddress dynamic export table
-                                                         (optional; default path)
+                                                        (optional; default path)
+  apps/age-engine/shim/contracts/com_interfaces.tsv     COM interface slot counts
+                                                        (optional; default path)
+  apps/age-engine/shim/contracts/com_methods.tsv        COM vtable method contracts
+                                                        (optional; default path)
 
 Outputs (deterministic, LF, sorted by slot EA, no timestamps/absolute paths):
   apps/age-engine/shim/generated/win32_shims.hpp
@@ -16,6 +20,8 @@ Outputs (deterministic, LF, sorted by slot EA, no timestamps/absolute paths):
   apps/age-engine/shim/generated/win32_shim_stubs.cpp
   apps/age-engine/shim/generated/win32_dynamic_exports.hpp
   apps/age-engine/shim/generated/win32_dynamic_exports.cpp
+  apps/age-engine/shim/generated/win32_com_thunks.hpp
+  apps/age-engine/shim/generated/win32_com_thunks.cpp
 
 Usage:
   python apps/age-engine/scripts/gen_win32_shims.py --write
@@ -71,6 +77,12 @@ DEFAULT_IMPLEMENTED = (
 DEFAULT_DYNAMIC_EXPORTS = (
     REPO_ROOT / "apps" / "age-engine" / "shim" / "contracts" / "dynamic_exports.tsv"
 )
+DEFAULT_COM_INTERFACES = (
+    REPO_ROOT / "apps" / "age-engine" / "shim" / "contracts" / "com_interfaces.tsv"
+)
+DEFAULT_COM_METHODS = (
+    REPO_ROOT / "apps" / "age-engine" / "shim" / "contracts" / "com_methods.tsv"
+)
 DEFAULT_OUT_DIR = REPO_ROOT / "apps" / "age-engine" / "shim" / "generated"
 
 CONTRACT_COLUMNS = (
@@ -103,6 +115,16 @@ DYNAMIC_EXPORT_COLUMNS = (
     "status",
     "note",
 )
+COM_INTERFACE_COLUMNS = ("interface", "slot_count", "note")
+COM_METHOD_COLUMNS = (
+    "interface",
+    "offset",
+    "method",
+    "argc",
+    "ret",
+    "semantic",
+    "note",
+)
 OUTPUT_NAMES = (
     "win32_shims.hpp",
     "win32_shim_catalog.inc",
@@ -110,6 +132,8 @@ OUTPUT_NAMES = (
     "win32_shim_stubs.cpp",
     "win32_dynamic_exports.hpp",
     "win32_dynamic_exports.cpp",
+    "win32_com_thunks.hpp",
+    "win32_com_thunks.cpp",
 )
 
 DYNAMIC_RET_TAGS = {
@@ -124,6 +148,14 @@ DYNAMIC_RET_TYPES = {
     "double": "double",
     "void": "void",
 }
+
+# SignatureTag: bits[1:0] return, bits[7:2] arity, then 2 bits per argument.
+# (64 - 8) / 2 = 28 flat arguments including the implicit COM `this`.
+MAX_SIGNATURE_ARGS = 28
+COM_MAX_ARGC = 27
+COM_THUNK_BASE = 0x7E900000
+COM_THUNK_STRIDE = 16
+COM_THUNK_CAPACITY = 0x4000
 
 STATUSES = frozenset(
     {
@@ -322,6 +354,38 @@ class DynamicExportRow:
     semantic: str
     status: str
     note: str
+
+
+@dataclass(frozen=True)
+class ComInterfaceRow:
+    interface: str
+    slot_count: int
+    note: str
+
+
+@dataclass(frozen=True)
+class ComMethodRow:
+    interface: str
+    offset: int
+    method: str
+    argc: int
+    ret: str
+    semantic: str
+    note: str
+
+
+@dataclass(frozen=True)
+class ComSlot:
+    interface: str
+    offset: int
+    export_name: str
+    argc: int
+    ret: str
+    semantic: str
+    trap: bool
+    wrapper: str
+    entry_index: int = 0
+    token: int = 0
 
 
 @dataclass(frozen=True)
@@ -590,8 +654,10 @@ def parse_dynamic_exports(text: str) -> list[DynamicExportRow]:
             arity = int(raw["arity"], 10)
         except ValueError:
             raise ContractError("%s: arity %r is not an integer" % (label, raw["arity"])) from None
-        if arity < 0 or arity > 63:
-            raise ContractError("%s: arity %d outside 0..63" % (label, arity))
+        if arity < 0 or arity > MAX_SIGNATURE_ARGS:
+            raise ContractError(
+                "%s: arity %d outside 0..%d" % (label, arity, MAX_SIGNATURE_ARGS)
+            )
         if ret not in DYNAMIC_RET_TAGS:
             raise ContractError("%s: unknown ret %r (expected u32/u64/double/void)" % (label, ret))
         if status not in ("implemented", "absent"):
@@ -623,6 +689,113 @@ def parse_dynamic_exports(text: str) -> list[DynamicExportRow]:
             )
         )
     result.sort(key=lambda row: (row.module_key.encode("ascii"), row.export_name.encode("ascii")))
+    return result
+
+
+def parse_com_interfaces(text: str) -> list[ComInterfaceRow]:
+    """Parse the COM interface slot-count table (fail closed)."""
+    if not text.strip():
+        return []
+    raw_rows = _parse_tsv(text, COM_INTERFACE_COLUMNS, "com_interfaces")
+    name_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+    result: list[ComInterfaceRow] = []
+    seen: set[str] = set()
+    for index, raw in enumerate(raw_rows, 2):
+        label = "com_interfaces row %d" % index
+        interface = raw["interface"]
+        if not name_re.match(interface):
+            raise ContractError("%s: invalid interface name %r" % (label, interface))
+        if interface in seen:
+            raise ContractError("%s: duplicate interface %r" % (label, interface))
+        seen.add(interface)
+        try:
+            slot_count = int(raw["slot_count"], 10)
+        except ValueError:
+            raise ContractError("%s: slot_count %r is not an integer" % (label, raw["slot_count"])) from None
+        if slot_count < 1 or slot_count > 1024:
+            raise ContractError("%s: slot_count %d outside 1..1024" % (label, slot_count))
+        note = raw["note"]
+        if any(ord(ch) < 32 or ord(ch) > 126 for ch in note):
+            raise ContractError("%s: note is not printable ASCII" % label)
+        result.append(ComInterfaceRow(interface=interface, slot_count=slot_count, note=note))
+    result.sort(key=lambda row: row.interface.encode("ascii"))
+    return result
+
+
+def parse_com_methods(text: str, interfaces: list[ComInterfaceRow]) -> list[ComMethodRow]:
+    """Parse the COM vtable method table against the registered interfaces."""
+    if not text.strip():
+        return []
+    raw_rows = _parse_tsv(text, COM_METHOD_COLUMNS, "com_methods")
+    by_name = {row.interface: row for row in interfaces}
+    method_re = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+    semantic_re = re.compile(r"^([a-z0-9_]+)::([A-Za-z_][A-Za-z0-9_]*)$")
+    result: list[ComMethodRow] = []
+    seen_offsets: set[tuple[str, int]] = set()
+    seen_methods: set[tuple[str, str]] = set()
+    for index, raw in enumerate(raw_rows, 2):
+        label = "com_methods row %d" % index
+        interface = raw["interface"]
+        iface = by_name.get(interface)
+        if iface is None:
+            raise ContractError("%s: unknown interface %r" % (label, interface))
+        raw_offset = raw["offset"]
+        try:
+            offset = int(raw_offset, 16) if raw_offset.lower().startswith("0x") else int(raw_offset, 10)
+        except ValueError:
+            raise ContractError("%s: offset %r is not an integer" % (label, raw_offset)) from None
+        if offset < 0 or offset % 4 != 0:
+            raise ContractError("%s: offset 0x%X is not 4-byte aligned" % (label, offset))
+        if offset >= iface.slot_count * 4:
+            raise ContractError(
+                "%s: offset 0x%X outside %s (%d slots)"
+                % (label, offset, interface, iface.slot_count)
+            )
+        method = raw["method"]
+        if not method_re.match(method):
+            raise ContractError("%s: invalid method name %r" % (label, method))
+        try:
+            argc = int(raw["argc"], 10)
+        except ValueError:
+            raise ContractError("%s: argc %r is not an integer" % (label, raw["argc"])) from None
+        if argc < 0 or argc > COM_MAX_ARGC:
+            raise ContractError("%s: argc %d outside 0..%d" % (label, argc, COM_MAX_ARGC))
+        ret = raw["ret"]
+        if ret not in DYNAMIC_RET_TAGS:
+            raise ContractError("%s: unknown ret %r (expected u32/u64/double/void)" % (label, ret))
+        semantic = raw["semantic"]
+        if not semantic_re.match(semantic):
+            raise ContractError(
+                "%s: semantic %r must be <module_ns>::<symbol>" % (label, semantic)
+            )
+        note = raw["note"]
+        if any(ord(ch) < 32 or ord(ch) > 126 for ch in note):
+            raise ContractError("%s: note is not printable ASCII" % label)
+        offset_key = (interface, offset)
+        if offset_key in seen_offsets:
+            raise ContractError(
+                "%s: duplicate offset 0x%X for interface %s"
+                % (label, offset, interface)
+            )
+        seen_offsets.add(offset_key)
+        method_key = (interface, method)
+        if method_key in seen_methods:
+            raise ContractError(
+                "%s: duplicate method %s::%s" % (label, interface, method)
+            )
+        seen_methods.add(method_key)
+        result.append(
+            ComMethodRow(
+                interface=interface,
+                offset=offset,
+                method=method,
+                argc=argc,
+                ret=ret,
+                semantic=semantic,
+                note=note,
+            )
+        )
+    result.sort(key=lambda row: (row.interface.encode("ascii"), row.offset))
     return result
 
 
@@ -1381,6 +1554,319 @@ def render_dynamic_cpp(dynamic_rows: list[DynamicExportRow]) -> str:
     return "\n".join(lines) + "\n"
 
 
+def build_com_plan(
+    interfaces: list[ComInterfaceRow], methods: list[ComMethodRow]
+) -> list[ComSlot]:
+    by_interface: dict[str, list[ComMethodRow]] = {}
+    for row in methods:
+        by_interface.setdefault(row.interface, []).append(row)
+    semantic_sigs: dict[tuple[str, str], tuple[int, str]] = {}
+    raw_slots: list[ComSlot] = []
+    for iface in sorted(interfaces, key=lambda row: row.interface.encode("ascii")):
+        by_offset = {row.offset: row for row in by_interface.get(iface.interface, [])}
+        iface_san = sanitize_identifier(iface.interface, "iface")
+        for slot_index in range(iface.slot_count):
+            offset = slot_index * 4
+            method = by_offset.get(offset)
+            if method is not None:
+                ns, symbol = method.semantic.split("::", 1)
+                signature = (method.argc, method.ret)
+                previous = semantic_sigs.get((ns, symbol))
+                if previous is not None and previous != signature:
+                    raise ContractError(
+                        "COM semantic %s::%s declared with conflicting argc/ret"
+                        % (ns, symbol)
+                    )
+                semantic_sigs[(ns, symbol)] = signature
+                raw_slots.append(
+                    ComSlot(
+                        interface=iface.interface,
+                        offset=offset,
+                        export_name=method.method,
+                        argc=method.argc,
+                        ret=method.ret,
+                        semantic=method.semantic,
+                        trap=False,
+                        wrapper="com_method_%s_%s"
+                        % (iface_san, sanitize_identifier(method.method, "method")),
+                    )
+                )
+            else:
+                raw_slots.append(
+                    ComSlot(
+                        interface=iface.interface,
+                        offset=offset,
+                        export_name="unsupported+0x%02X" % offset,
+                        argc=0,
+                        ret="u32",
+                        semantic="",
+                        trap=True,
+                        wrapper="com_trap_%s_%02X" % (iface_san, offset),
+                    )
+                )
+    ordered = sorted(
+        raw_slots,
+        key=lambda slot: (
+            slot.interface.encode("ascii"),
+            slot.export_name.encode("ascii"),
+        ),
+    )
+    if len(ordered) > COM_THUNK_CAPACITY:
+        raise ContractError(
+            "COM thunk table %d slots exceeds capacity %d"
+            % (len(ordered), COM_THUNK_CAPACITY)
+        )
+    wrappers: dict[str, str] = {}
+    for slot in ordered:
+        owner = wrappers.get(slot.wrapper)
+        if owner is not None:
+            raise ContractError(
+                "COM wrapper collision: %s for %s and %s"
+                % (slot.wrapper, owner, slot.export_name)
+            )
+        wrappers[slot.wrapper] = "%s::%s" % (slot.interface, slot.export_name)
+    planned: list[ComSlot] = []
+    for index, slot in enumerate(ordered):
+        planned.append(
+            replace(
+                slot,
+                entry_index=index,
+                token=COM_THUNK_BASE + index * COM_THUNK_STRIDE,
+            )
+        )
+    return planned
+
+
+def _com_semantic_parts(semantic: str) -> tuple[str, str]:
+    ns, symbol = semantic.split("::", 1)
+    return ns, symbol
+
+
+def _com_params(argc: int, include_type: bool) -> str:
+    parts = []
+    if include_type:
+        parts.append("std::uint32_t self")
+        parts.extend("std::uint32_t arg%d" % index for index in range(argc))
+    else:
+        parts.append("self")
+        parts.extend("arg%d" % index for index in range(argc))
+    return ", ".join(parts)
+
+
+def render_com_header(
+    interfaces: list[ComInterfaceRow], slots: list[ComSlot]
+) -> str:
+    declarations: dict[str, dict[str, tuple[int, str]]] = {}
+    for slot in slots:
+        if slot.trap:
+            continue
+        ns, symbol = _com_semantic_parts(slot.semantic)
+        declarations.setdefault(ns, {})[symbol] = (slot.argc, slot.ret)
+    lines: list[str] = [
+        "// Generated by apps/age-engine/scripts/gen_win32_shims.py --write.",
+        "// DO NOT EDIT. Re-run the generator; --check verifies byte identity.",
+        "//",
+        "// Inputs (repo-relative):",
+        "//   apps/age-engine/shim/contracts/com_interfaces.tsv",
+        "//   apps/age-engine/shim/contracts/com_methods.tsv",
+        "//",
+        "// COM vtable method tokens are opaque 32-bit handles in the reserved",
+        "// [kComThunkBase, kComThunkEnd) range.  rt::resolve_fn<Fn> decodes a",
+        "// token to the generated flat boundary wrapper and checks SignatureTag.",
+        "#pragma once",
+        "",
+        "#include <cstdint>",
+        "",
+        '#include "../../src/runtime/os_state.h"',
+        '#include "../../src/runtime/com.h"',
+        "",
+        "// ---- COM semantic method declarations ----",
+        "",
+    ]
+    for ns in sorted(declarations):
+        lines.append("namespace age::runtime::win32::%s {" % ns)
+        lines.append("")
+        for symbol in sorted(declarations[ns]):
+            argc, ret = declarations[ns][symbol]
+            params = ["ThreadCtx& thread"]
+            if argc >= 0:
+                params.append(_com_params(argc, True))
+            lines.append(
+                "%s %s(%s);"
+                % (DYNAMIC_RET_TYPES[ret], symbol, ", ".join(params))
+            )
+        lines.append("")
+        lines.append("}  // namespace age::runtime::win32::%s" % ns)
+        lines.append("")
+    lines.extend(
+        [
+            "// ---- COM vtable specs ----",
+            "",
+            "namespace age::generated::com {",
+            "",
+            "const ::age::runtime::ComVtableSpec* find_com_vtable(const char* iface) noexcept;",
+            "",
+            "}  // namespace age::generated::com",
+            "",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def render_com_cpp(slots: list[ComSlot]) -> str:
+    lines: list[str] = [
+        "// Generated by apps/age-engine/scripts/gen_win32_shims.py --write.",
+        "// DO NOT EDIT. Re-run the generator; --check verifies byte identity.",
+        "//",
+        "// Flat COM vtable boundary wrappers, the kComShimEntries table indexed",
+        "// by COM thunk tokens, and the per-interface vtable specs.",
+        '#include "win32_com_thunks.hpp"',
+        '#include "runtime/dynamic_dispatch.h"',
+        "",
+        "#include <cstddef>",
+        "#include <cstdint>",
+        "#include <cstdio>",
+        "#include <cstdlib>",
+        "#include <cstring>",
+        "",
+        "namespace age::generated::com {",
+        "namespace {",
+        "",
+    ]
+    for slot in slots:
+        if slot.trap:
+            lines.append(
+                "[[noreturn]] std::uint32_t %s(std::uint32_t self) {"
+                % slot.wrapper
+            )
+            lines.append("    (void)self;")
+            lines.append(
+                '    std::fprintf(stderr, "age-engine COM vtable trap: '
+                'iface=%%s method=%%s offset=0x%%02X\\n", %s, %s, 0x%02Xu);'
+                % (cpp_string(slot.interface), cpp_string(slot.export_name), slot.offset)
+            )
+            lines.append("    std::fflush(stderr);")
+            lines.append("    std::abort();")
+            lines.append("}")
+        else:
+            ns, symbol = _com_semantic_parts(slot.semantic)
+            ret_type = DYNAMIC_RET_TYPES[slot.ret]
+            lines.append(
+                "%s %s(%s) {"
+                % (ret_type, slot.wrapper, _com_params(slot.argc, True))
+            )
+            call_args = ["::age::runtime::current_thread()"]
+            call_args.append("self")
+            call_args.extend("arg%d" % index for index in range(slot.argc))
+            call = "::age::runtime::win32::%s::%s(%s)" % (
+                ns,
+                symbol,
+                ", ".join(call_args),
+            )
+            if slot.ret == "void":
+                lines.append("    %s;" % call)
+            else:
+                lines.append("    return %s;" % call)
+            lines.append("}")
+        lines.append("")
+    lines.append("}  // namespace")
+    lines.append("")
+    lines.append("}  // namespace age::generated::com")
+    lines.append("")
+    lines.append("namespace age::runtime::dynamic_dispatch {")
+    lines.append("")
+    if slots:
+        lines.append("const DynamicShimEntry kComShimEntries[] = {")
+        for slot in slots:
+            arg_tags = ", ".join(["ArgTag::U32"] * (1 + slot.argc))
+            arity = 1 + slot.argc
+            lines.append(
+                '    {%s, %s, %du, RetTag::%s, '
+                "reinterpret_cast<std::uintptr_t>(&::age::generated::com::%s), "
+                "make_signature_tag(RetTag::%s, {%s})},"
+                % (
+                    cpp_string(slot.interface),
+                    cpp_string(slot.export_name),
+                    arity,
+                    DYNAMIC_RET_TAGS[slot.ret],
+                    slot.wrapper,
+                    DYNAMIC_RET_TAGS[slot.ret],
+                    arg_tags,
+                )
+            )
+        lines.append("};")
+        lines.append(
+            "const std::size_t kComShimEntryCount = "
+            "sizeof(kComShimEntries) / sizeof(kComShimEntries[0]);"
+        )
+    else:
+        lines.append("const DynamicShimEntry kComShimEntries[1] = {")
+        lines.append('    {"", "", 0u, RetTag::Void, 0u, 0u},')
+        lines.append("};")
+        lines.append("const std::size_t kComShimEntryCount = 0;")
+    lines.append("")
+    lines.append("}  // namespace age::runtime::dynamic_dispatch")
+    lines.append("")
+    lines.append("namespace age::generated::com {")
+    lines.append("")
+    grouped: dict[str, list[ComSlot]] = {}
+    for slot in slots:
+        grouped.setdefault(slot.interface, []).append(slot)
+    interface_names = sorted(grouped, key=lambda name: name.encode("ascii"))
+    for name in interface_names:
+        array_name = "kComVtable_%s" % sanitize_identifier(name, "iface")
+        lines.append(
+            "const ::age::runtime::ComVtableSlot %s[] = {" % array_name
+        )
+        for slot in sorted(grouped[name], key=lambda row: row.offset):
+            lines.append(
+                "    {0x%02Xu, 0x%08Xu},"
+                % (slot.offset, slot.token)
+            )
+        lines.append("};")
+        lines.append("")
+    if interface_names:
+        for name in interface_names:
+            array_name = "kComVtable_%s" % sanitize_identifier(name, "iface")
+            spec_name = "kComVtableSpec_%s" % sanitize_identifier(name, "iface")
+            slot_count = len(grouped[name])
+            lines.append(
+                "const ::age::runtime::ComVtableSpec %s = {%s, %s, %du};"
+                % (spec_name, cpp_string(name), array_name, slot_count)
+            )
+        lines.append("")
+        lines.append(
+            "const ::age::runtime::ComVtableSpec* find_com_vtable(const char* iface) noexcept {"
+        )
+        lines.append("    if (iface == nullptr) return nullptr;")
+        lines.append(
+            "    static const ::age::runtime::ComVtableSpec* const kSpecs[] = {"
+        )
+        for name in interface_names:
+            spec_name = "kComVtableSpec_%s" % sanitize_identifier(name, "iface")
+            lines.append("        &%s," % spec_name)
+        lines.append("    };")
+        lines.append(
+            "    for (const ::age::runtime::ComVtableSpec* spec : kSpecs) {"
+        )
+        lines.append(
+            "        if (std::strcmp(spec->iface, iface) == 0) return spec;"
+        )
+        lines.append("    }")
+        lines.append("    return nullptr;")
+        lines.append("}")
+    else:
+        lines.append(
+            "const ::age::runtime::ComVtableSpec* find_com_vtable(const char* iface) noexcept {"
+        )
+        lines.append("    (void)iface;")
+        lines.append("    return nullptr;")
+        lines.append("}")
+    lines.append("")
+    lines.append("}  // namespace age::generated::com")
+    return "\n".join(lines) + "\n"
+
+
 def compute_stats(entries: list[ShimEntry], override_count: int) -> dict[str, object]:
     status_counts = Counter(entry.contract_status for entry in entries)
     statuses = ",".join(
@@ -1401,6 +1887,9 @@ def compute_stats(entries: list[ShimEntry], override_count: int) -> dict[str, ob
         "cdecl_varargs": sum(1 for entry in entries if entry.disposition == "cdecl_varargs"),
         "overrides": override_count,
         "dlls": len({entry.dll for entry in entries}),
+        "com_interfaces": 0,
+        "com_methods": 0,
+        "com_thunks": 0,
         "non_ok_statuses": statuses or "-",
     }
 
@@ -1410,6 +1899,8 @@ def generate(
     overrides_text: str,
     implemented_text: str = "",
     dynamic_exports_text: str = "",
+    com_interfaces_text: str = "",
+    com_methods_text: str = "",
 ) -> tuple[dict[str, str], dict[str, object]]:
     contracts = parse_contracts(contracts_text)
     overrides = parse_overrides(overrides_text)
@@ -1419,6 +1910,17 @@ def generate(
         if dynamic_exports_text.strip()
         else []
     )
+    com_interfaces = (
+        parse_com_interfaces(com_interfaces_text)
+        if com_interfaces_text.strip()
+        else []
+    )
+    com_methods = (
+        parse_com_methods(com_methods_text, com_interfaces)
+        if com_methods_text.strip()
+        else []
+    )
+    com_slots = build_com_plan(com_interfaces, com_methods)
     wrapper_names: dict[str, str] = {}
     for row in dynamic_rows:
         if row.status != "implemented":
@@ -1439,11 +1941,17 @@ def generate(
         "win32_shim_stubs.cpp": render_stubs(entries),
         "win32_dynamic_exports.hpp": render_dynamic_header(entries, dynamic_rows),
         "win32_dynamic_exports.cpp": render_dynamic_cpp(dynamic_rows),
+        "win32_com_thunks.hpp": render_com_header(com_interfaces, com_slots),
+        "win32_com_thunks.cpp": render_com_cpp(com_slots),
     }
     for name, text in outputs.items():
         if "\r" in text:
             raise ContractError("internal error: CR byte in generated %s" % name)
-    return outputs, compute_stats(entries, len(overrides))
+    stats = compute_stats(entries, len(overrides))
+    stats["com_interfaces"] = len(com_interfaces)
+    stats["com_methods"] = len(com_methods)
+    stats["com_thunks"] = len(com_slots)
+    return outputs, stats
 
 
 def stats_line(stats: dict[str, object]) -> str:
@@ -1452,7 +1960,9 @@ def stats_line(stats: dict[str, object]) -> str:
         "implemented={implemented} traps={traps} "
         "manual_trap={manual_trap} auto_trap={auto_trap} "
         "fixed_stdcall={fixed_stdcall} cdecl_varargs={cdecl_varargs} "
-        "overrides={overrides} dlls={dlls} non_ok_statuses={non_ok_statuses}"
+        "overrides={overrides} dlls={dlls} "
+        "com_interfaces={com_interfaces} com_methods={com_methods} "
+        "com_thunks={com_thunks} non_ok_statuses={non_ok_statuses}"
     ).format(**stats)
 
 
@@ -2180,6 +2690,215 @@ def selftest() -> int:
         lambda: generate(contracts_text, mismatch_override), "override metadata mismatch"
     )
 
+    # COM interface/method contracts (Batch 1a).
+    com_iface_header = "\t".join(COM_INTERFACE_COLUMNS)
+    com_method_header = "\t".join(COM_METHOD_COLUMNS)
+    com_ifaces_text = "\n".join(
+        [
+            com_iface_header,
+            "IUnknown\t3\tbase",
+            "IFoo\t4\tfour slots",
+        ]
+    ) + "\n"
+    com_methods_text = "\n".join(
+        [
+            com_method_header,
+            "IUnknown\t0x00\tQueryInterface\t2\tu32\tcom::com_IUnknown_QueryInterface\tqi",
+            "IUnknown\t0x04\tAddRef\t0\tu32\tcom::com_IUnknown_AddRef\taddref",
+            "IUnknown\t0x08\tRelease\t0\tu32\tcom::com_IUnknown_Release\trelease",
+            "IFoo\t0x04\tBar\t1\tu32\tfoo::foo_Bar\tone arg",
+            "IFoo\t0x0C\tBaz\t0\tu32\tfoo::foo_Baz\tlast slot",
+        ]
+    ) + "\n"
+    com_ifaces = parse_com_interfaces(com_ifaces_text)
+    expect(len(com_ifaces) == 2 and com_ifaces[0].interface == "IFoo", "COM interfaces parsed/sorted")
+    com_methods = parse_com_methods(com_methods_text, com_ifaces)
+    expect(len(com_methods) == 5, "COM methods parsed")
+    com_slots = build_com_plan(com_ifaces, com_methods)
+    expect(len(com_slots) == 7, "COM plan fills every slot (including traps)")
+    expect(
+        [(slot.interface, slot.export_name) for slot in com_slots]
+        == sorted((slot.interface, slot.export_name) for slot in com_slots),
+        "COM entries sorted by (interface, export_name)",
+    )
+    expect(
+        sorted(slot.offset for slot in com_slots if slot.interface == "IFoo")
+        == [0x00, 0x04, 0x08, 0x0C],
+        "COM plan offsets are contiguous",
+    )
+    expect(
+        sum(1 for slot in com_slots if slot.trap) == 2
+        and all(slot.export_name.startswith("unsupported+0x") for slot in com_slots if slot.trap),
+        "COM unlisted slots become traps",
+    )
+    expect(all(
+        slot.token == COM_THUNK_BASE + slot.entry_index * COM_THUNK_STRIDE
+        for slot in com_slots
+    ), "COM token = base + index * stride")
+    expect(
+        len({slot.token for slot in com_slots}) == len(com_slots)
+        and all(
+            COM_THUNK_BASE <= slot.token
+            < COM_THUNK_BASE + COM_THUNK_CAPACITY * COM_THUNK_STRIDE
+            for slot in com_slots
+        )
+        and all(slot.token % COM_THUNK_STRIDE == 0 for slot in com_slots),
+        "COM tokens are unique, aligned and in range",
+    )
+    com_outputs, com_stats = generate(
+        contracts_text, override_text, "", "", com_ifaces_text, com_methods_text
+    )
+    expect(set(com_outputs) == set(OUTPUT_NAMES), "COM generation emits all outputs")
+    expect(
+        com_stats["com_interfaces"] == 2
+        and com_stats["com_methods"] == 5
+        and com_stats["com_thunks"] == 7,
+        "COM stats count interfaces/methods/thunks",
+    )
+    com_header = com_outputs["win32_com_thunks.hpp"]
+    com_cpp = com_outputs["win32_com_thunks.cpp"]
+    expect(
+        "std::uint32_t foo_Bar(ThreadCtx& thread, std::uint32_t self, "
+        "std::uint32_t arg0);" in com_header,
+        "COM header declares semantic methods",
+    )
+    expect(
+        "const ::age::runtime::ComVtableSpec* find_com_vtable(const char* iface) noexcept;"
+        in com_header,
+        "COM header declares find_com_vtable",
+    )
+    expect(
+        '{"IUnknown", "AddRef", 1u, RetTag::U32,' in com_cpp
+        and '{"IUnknown", "QueryInterface", 3u, RetTag::U32,' in com_cpp,
+        "COM cpp table carries arity = 1 + argc",
+    )
+    expect(
+        "make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})"
+        in com_cpp,
+        "COM signature tag matches QueryInterface arity 3",
+    )
+    expect(
+        '{"IFoo", "unsupported+0x00", 1u, RetTag::U32,' in com_cpp
+        and "com_trap_IFoo_00" in com_cpp,
+        "COM trap slot wrapper/table entry generated",
+    )
+    expect(
+        "const ::age::runtime::ComVtableSlot kComVtable_IFoo[]" in com_cpp
+        and '{"IFoo", kComVtable_IFoo, 4u}' in com_cpp,
+        "COM vtable spec has slot_count entries",
+    )
+    for name in ("win32_com_thunks.hpp", "win32_com_thunks.cpp"):
+        expect("\r" not in com_outputs[name] and com_outputs[name].endswith("\n"),
+               "COM output is LF-only: " + name)
+
+    empty_com_outputs, empty_com_stats = generate(
+        contracts_text, override_text, "", "", "", ""
+    )
+    expect(
+        empty_com_stats["com_interfaces"] == 0
+        and empty_com_stats["com_methods"] == 0
+        and empty_com_stats["com_thunks"] == 0,
+        "empty COM tables produce zero counts",
+    )
+    empty_com_cpp = empty_com_outputs["win32_com_thunks.cpp"]
+    expect(
+        "kComShimEntryCount = 0;" in empty_com_cpp
+        and "const DynamicShimEntry kComShimEntries[1]" in empty_com_cpp,
+        "empty COM table emits a valid sentinel",
+    )
+    expect("return nullptr;" in empty_com_cpp, "empty COM tables: find_com_vtable returns null")
+
+    expect_raises(
+        lambda: parse_com_interfaces("\n".join([com_iface_header, "IFoo\t4\ta", "IFoo\t4\tb"])),
+        "duplicate COM interface",
+    )
+    expect_raises(
+        lambda: parse_com_interfaces("\n".join([com_iface_header, "IFoo\t0\tbad"])),
+        "COM slot_count out of range",
+    )
+    expect_raises(
+        lambda: parse_com_interfaces("\n".join([com_iface_header, "1Foo\t4\tbad"])),
+        "bad COM interface name",
+    )
+    expect_raises(
+        lambda: parse_com_methods(
+            com_method_header + "\nNope\t0x00\tX\t0\tu32\tnope::X\tn\n",
+            com_ifaces,
+        ),
+        "COM method unknown interface",
+    )
+    expect_raises(
+        lambda: parse_com_methods(
+            "\n".join([
+                com_method_header,
+                "IFoo\t0x04\tBar\t1\tu32\tfoo::foo_Bar\ta",
+                "IFoo\t0x04\tBaz\t0\tu32\tfoo::foo_Baz\tb",
+            ]) + "\n",
+            com_ifaces,
+        ),
+        "COM duplicate offset",
+    )
+    expect_raises(
+        lambda: parse_com_methods(
+            "\n".join([
+                com_method_header,
+                "IFoo\t0x04\tBar\t1\tu32\tfoo::foo_Bar\ta",
+                "IFoo\t0x08\tBar\t0\tu32\tfoo::foo_Baz\tb",
+            ]) + "\n",
+            com_ifaces,
+        ),
+        "COM duplicate method name",
+    )
+    expect_raises(
+        lambda: parse_com_methods(
+            com_method_header + "\nIFoo\t0x02\tBar\t1\tu32\tfoo::foo_Bar\ta\n",
+            com_ifaces,
+        ),
+        "COM misaligned offset",
+    )
+    expect_raises(
+        lambda: parse_com_methods(
+            com_method_header + "\nIFoo\t0x10\tBar\t1\tu32\tfoo::foo_Bar\ta\n",
+            com_ifaces,
+        ),
+        "COM offset outside interface",
+    )
+    expect_raises(
+        lambda: parse_com_methods(
+            com_method_header + "\nIFoo\t0x04\tBar\t28\tu32\tfoo::foo_Bar\ta\n",
+            com_ifaces,
+        ),
+        "COM argc above 27",
+    )
+    expect_raises(
+        lambda: parse_com_methods(
+            com_method_header + "\nIFoo\t0x04\tBar\t1\tptr\tfoo::foo_Bar\ta\n",
+            com_ifaces,
+        ),
+        "COM unknown return tag",
+    )
+    expect_raises(
+        lambda: parse_com_methods(
+            com_method_header + "\nIFoo\t0x04\tBar\t1\tu32\tfoo_Bar\ta\n",
+            com_ifaces,
+        ),
+        "COM malformed semantic",
+    )
+    expect_raises(
+        lambda: build_com_plan(
+            com_ifaces,
+            parse_com_methods(
+                "\n".join([
+                    com_method_header,
+                    "IFoo\t0x04\tBar\t1\tu32\tshared::Same\ta",
+                    "IFoo\t0x08\tBaz\t2\tu32\tshared::Same\tb",
+                ]) + "\n",
+                com_ifaces,
+            ),
+        ),
+        "COM semantic conflicting signature",
+    )
+
     print("selftest ok: %d checks" % checks)
     return 0
 
@@ -2199,6 +2918,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--overrides", type=Path, default=DEFAULT_OVERRIDES)
     parser.add_argument("--implemented", type=Path, default=DEFAULT_IMPLEMENTED)
     parser.add_argument("--dynamic-exports", type=Path, default=DEFAULT_DYNAMIC_EXPORTS)
+    parser.add_argument("--com-interfaces", type=Path, default=DEFAULT_COM_INTERFACES)
+    parser.add_argument("--com-methods", type=Path, default=DEFAULT_COM_METHODS)
     parser.add_argument("--out-dir", type=Path, default=DEFAULT_OUT_DIR)
     args = parser.parse_args(argv)
 
@@ -2219,12 +2940,28 @@ def main(argv: list[str] | None = None) -> int:
             dynamic_exports_text = ""
         else:
             dynamic_exports_text = args.dynamic_exports.read_text(encoding="utf-8")
+        if (
+            args.com_interfaces == DEFAULT_COM_INTERFACES
+            and not args.com_interfaces.is_file()
+        ):
+            com_interfaces_text = ""
+        else:
+            com_interfaces_text = args.com_interfaces.read_text(encoding="utf-8")
+        if args.com_methods == DEFAULT_COM_METHODS and not args.com_methods.is_file():
+            com_methods_text = ""
+        else:
+            com_methods_text = args.com_methods.read_text(encoding="utf-8")
     except OSError as error:
         print("error: %s" % error, file=sys.stderr)
         return 2
     try:
         outputs, stats = generate(
-            contracts_text, overrides_text, implemented_text, dynamic_exports_text
+            contracts_text,
+            overrides_text,
+            implemented_text,
+            dynamic_exports_text,
+            com_interfaces_text,
+            com_methods_text,
         )
     except ContractError as error:
         print("error: %s" % error, file=sys.stderr)

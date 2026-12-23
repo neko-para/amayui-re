@@ -6,6 +6,7 @@
 #include <mutex>
 #include <vector>
 
+#include "com.h"
 #include "guest_heap.h"
 #include "handle_table.h"
 #include "memory_arena.h"
@@ -164,6 +165,11 @@ public:
     MemoryArena& memory() noexcept { return memory_; }
     const MemoryArena& memory() const noexcept { return memory_; }
 
+    // Guest COM object registry (vtable/refcount/lifecycle).  Declared after
+    // heap_/memory_ so reverse member destruction tears it down first.
+    ComRegistry& com() noexcept { return com_; }
+    const ComRegistry& com() const noexcept { return com_; }
+
     // Per-process virtual filesystem (read-only install root + writable
     // appdata overlay).  Has its own lock and shares no lock with the other
     // members; the host configures its roots via vfs().set_*_root().
@@ -198,6 +204,7 @@ private:
     GuestHeap heap_;
     HandleTable handles_;
     MemoryArena memory_;
+    ComRegistry com_;
     Vfs vfs_;
     SlotTable tls_slots_;
     SlotTable fls_slots_;

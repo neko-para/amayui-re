@@ -1,0 +1,144 @@
+# age-engine COM vtable method contracts (Batch 1b).
+#
+# offset is the vtable byte offset; argc excludes the implicit `this` (the
+# generated flat wrapper is self + argc uint32_t arguments).  Unlisted slots
+# become loud trap wrappers through the interface slot_count.
+#
+# columns: interface	offset	method	argc	ret	semantic	note
+interface	offset	method	argc	ret	semantic	note
+IUnknown	0x00	QueryInterface	2	u32	com::com_IUnknown_QueryInterface	generic IUnknown QI accepts IID_IUnknown
+IUnknown	0x04	AddRef	0	u32	com::com_IUnknown_AddRef	generic IUnknown AddRef returns new refcount
+IUnknown	0x08	Release	0	u32	com::com_IUnknown_Release	generic IUnknown Release returns remaining refcount
+IDirect3D9	0x00	QueryInterface	2	u32	d3d9::com_IDirect3D9_QueryInterface	accepts IID_IUnknown and IID_IDirect3D9
+IDirect3D9	0x04	AddRef	0	u32	com::com_IUnknown_AddRef	IUnknown AddRef
+IDirect3D9	0x08	Release	0	u32	com::com_IUnknown_Release	IUnknown Release; destroys object at zero
+IDirect3D9	0x10	GetAdapterCount	0	u32	d3d9::com_IDirect3D9_GetAdapterCount	one virtual adapter
+IDirect3D9	0x14	GetAdapterIdentifier	3	u32	d3d9::com_IDirect3D9_GetAdapterIdentifier	deterministic D3DADAPTER_IDENTIFIER9
+IDirect3D9	0x18	GetAdapterModeCount	2	u32	d3d9::com_IDirect3D9_GetAdapterModeCount	deterministic mode table size
+IDirect3D9	0x1C	EnumAdapterModes	4	u32	d3d9::com_IDirect3D9_EnumAdapterModes	deterministic D3DDISPLAYMODE
+IDirect3D9	0x20	GetAdapterDisplayMode	2	u32	d3d9::com_IDirect3D9_GetAdapterDisplayMode	1280x720 X8R8G8B8 60Hz
+IDirect3D9	0x24	CheckDeviceType	5	u32	d3d9::com_IDirect3D9_CheckDeviceType	adapter/device/format check
+IDirect3D9	0x28	CheckDeviceFormat	6	u32	d3d9::com_IDirect3D9_CheckDeviceFormat	texture/surface support set
+IDirect3D9	0x2C	CheckDeviceMultiSampleType	6	u32	d3d9::com_IDirect3D9_CheckDeviceMultiSampleType	no MSAA support
+IDirect3D9	0x30	CheckDepthStencilMatch	5	u32	d3d9::com_IDirect3D9_CheckDepthStencilMatch	D24S8 only depth format
+IDirect3D9	0x34	CheckDeviceFormatConversion	4	u32	d3d9::com_IDirect3D9_CheckDeviceFormatConversion	supported format set only
+IDirect3D9	0x38	GetDeviceCaps	3	u32	d3d9::com_IDirect3D9_GetDeviceCaps	deterministic D3DCAPS9 fill
+IDirect3D9	0x3C	GetAdapterMonitor	1	u32	d3d9::com_IDirect3D9_GetAdapterMonitor	virtual monitor handle
+IDirect3D9	0x40	CreateDevice	6	u32	d3d9::com_IDirect3D9_CreateDevice	creates IDirect3DDevice9 (Batch 1b)
+IDirect3DSwapChain9	0x00	QueryInterface	2	u32	d3d9::com_IDirect3DSwapChain9_QueryInterface	accepts IID_IUnknown and IID_IDirect3DSwapChain9
+IDirect3DSwapChain9	0x04	AddRef	0	u32	com::com_IUnknown_AddRef	IUnknown AddRef
+IDirect3DSwapChain9	0x08	Release	0	u32	com::com_IUnknown_Release	IUnknown Release; destroys object at zero
+IDirect3DSwapChain9	0x0C	Present	5	u32	d3d9::com_IDirect3DSwapChain9_Present	headless present records device counter
+IDirect3DSwapChain9	0x14	GetBackBuffer	3	u32	d3d9::com_IDirect3DSwapChain9_GetBackBuffer	returns the implicit back buffer
+IDirect3DSwapChain9	0x1C	GetDisplayMode	1	u32	d3d9::com_IDirect3DSwapChain9_GetDisplayMode	deterministic D3DDISPLAYMODE
+IDirect3DSwapChain9	0x20	GetDevice	1	u32	d3d9::com_IDirect3DSwapChain9_GetDevice	returns device with AddRef
+IDirect3DSwapChain9	0x24	GetPresentParameters	1	u32	d3d9::com_IDirect3DSwapChain9_GetPresentParameters	device present parameters
+IDirect3DDevice9	0x00	QueryInterface	2	u32	d3d9::com_IDirect3DDevice9_QueryInterface	accepts IID_IUnknown and IID_IDirect3DDevice9
+IDirect3DDevice9	0x04	AddRef	0	u32	com::com_IUnknown_AddRef	IUnknown AddRef
+IDirect3DDevice9	0x08	Release	0	u32	com::com_IUnknown_Release	IUnknown Release; destroys device state at zero
+IDirect3DDevice9	0x0C	TestCooperativeLevel	0	u32	d3d9::com_IDirect3DDevice9_TestCooperativeLevel	headless device is never lost
+IDirect3DDevice9	0x10	GetAvailableTextureMem	0	u32	d3d9::com_IDirect3DDevice9_GetAvailableTextureMem	deterministic virtual memory budget
+IDirect3DDevice9	0x18	GetDirect3D	1	u32	d3d9::com_IDirect3DDevice9_GetDirect3D	returns IDirect3D9 with AddRef
+IDirect3DDevice9	0x1C	GetDeviceCaps	1	u32	d3d9::com_IDirect3DDevice9_GetDeviceCaps	deterministic D3DCAPS9 fill (0x130 bytes)
+IDirect3DDevice9	0x20	GetDisplayMode	2	u32	d3d9::com_IDirect3DDevice9_GetDisplayMode	deterministic D3DDISPLAYMODE
+IDirect3DDevice9	0x24	GetCreationParameters	1	u32	d3d9::com_IDirect3DDevice9_GetCreationParameters	D3DDEVICE_CREATION_PARAMETERS
+IDirect3DDevice9	0x40	Reset	1	u32	d3d9::com_IDirect3DDevice9_Reset	recreate default back buffer and depth surface
+IDirect3DDevice9	0x44	Present	4	u32	d3d9::com_IDirect3DDevice9_Present	headless present records frame count
+IDirect3DDevice9	0x48	GetBackBuffer	4	u32	d3d9::com_IDirect3DDevice9_GetBackBuffer	returns default back buffer with AddRef
+IDirect3DDevice9	0x38	GetSwapChain	2	u32	d3d9::com_IDirect3DDevice9_GetSwapChain	returns the implicit swap chain with AddRef
+IDirect3DDevice9	0x50	SetDialogBoxMode	1	u32	d3d9::com_IDirect3DDevice9_SetDialogBoxMode	recorded headless flag
+IDirect3DDevice9	0x5C	CreateTexture	8	u32	d3d9::com_IDirect3DDevice9_CreateTexture	create IDirect3DTexture9 with guest pixel store
+IDirect3DDevice9	0x68	CreateVertexBuffer	6	u32	d3d9::com_IDirect3DDevice9_CreateVertexBuffer	create IDirect3DVertexBuffer9 with guest data
+IDirect3DDevice9	0x6C	CreateIndexBuffer	6	u32	d3d9::com_IDirect3DDevice9_CreateIndexBuffer	create IDirect3DIndexBuffer9 with guest data
+IDirect3DDevice9	0x70	CreateRenderTarget	8	u32	d3d9::com_IDirect3DDevice9_CreateRenderTarget	create standalone IDirect3DSurface9 render target
+IDirect3DDevice9	0x74	CreateDepthStencilSurface	8	u32	d3d9::com_IDirect3DDevice9_CreateDepthStencilSurface	create D24S8 depth-stencil surface
+IDirect3DDevice9	0x78	UpdateSurface	4	u32	d3d9::com_IDirect3DDevice9_UpdateSurface	copy a rectangle between guest surfaces
+IDirect3DDevice9	0x7C	UpdateTexture	2	u32	d3d9::com_IDirect3DDevice9_UpdateTexture	copy level 0 pixels between textures
+IDirect3DDevice9	0x80	GetRenderTargetData	2	u32	d3d9::com_IDirect3DDevice9_GetRenderTargetData	copy render target pixels to a surface
+IDirect3DDevice9	0x88	StretchRect	5	u32	d3d9::com_IDirect3DDevice9_StretchRect	copy 1:1 surface rectangle
+IDirect3DDevice9	0x8C	ColorFill	3	u32	d3d9::com_IDirect3DDevice9_ColorFill	fill surface rectangle with a color
+IDirect3DDevice9	0x90	CreateOffscreenPlainSurface	6	u32	d3d9::com_IDirect3DDevice9_CreateOffscreenPlainSurface	create standalone IDirect3DSurface9
+IDirect3DDevice9	0x94	SetRenderTarget	2	u32	d3d9::com_IDirect3DDevice9_SetRenderTarget	bind surface with a device-held reference
+IDirect3DDevice9	0x98	GetRenderTarget	2	u32	d3d9::com_IDirect3DDevice9_GetRenderTarget	return bound render target with AddRef
+IDirect3DDevice9	0x9C	SetDepthStencilSurface	1	u32	d3d9::com_IDirect3DDevice9_SetDepthStencilSurface	bind depth-stencil with a device-held reference
+IDirect3DDevice9	0xA0	GetDepthStencilSurface	1	u32	d3d9::com_IDirect3DDevice9_GetDepthStencilSurface	return depth-stencil with AddRef
+IDirect3DDevice9	0xA4	BeginScene	0	u32	d3d9::com_IDirect3DDevice9_BeginScene	scene state machine begin
+IDirect3DDevice9	0xA8	EndScene	0	u32	d3d9::com_IDirect3DDevice9_EndScene	scene state machine end
+IDirect3DDevice9	0xAC	Clear	6	u32	d3d9::com_IDirect3DDevice9_Clear	clear guest render target and depth pixels
+IDirect3DDevice9	0xB0	SetTransform	2	u32	d3d9::com_IDirect3DDevice9_SetTransform	store 4x4 matrix
+IDirect3DDevice9	0xB4	GetTransform	2	u32	d3d9::com_IDirect3DDevice9_GetTransform	read 4x4 matrix
+IDirect3DDevice9	0xB8	MultiplyTransform	2	u32	d3d9::com_IDirect3DDevice9_MultiplyTransform	pre-multiply stored 4x4 matrix
+IDirect3DDevice9	0xBC	SetViewport	1	u32	d3d9::com_IDirect3DDevice9_SetViewport	store D3DVIEWPORT9
+IDirect3DDevice9	0xC0	GetViewport	1	u32	d3d9::com_IDirect3DDevice9_GetViewport	read D3DVIEWPORT9
+IDirect3DDevice9	0xC4	SetMaterial	1	u32	d3d9::com_IDirect3DDevice9_SetMaterial	store D3DMATERIAL9
+IDirect3DDevice9	0xC8	GetMaterial	1	u32	d3d9::com_IDirect3DDevice9_GetMaterial	read D3DMATERIAL9
+IDirect3DDevice9	0xCC	SetLight	2	u32	d3d9::com_IDirect3DDevice9_SetLight	store D3DLIGHT9
+IDirect3DDevice9	0xD0	GetLight	2	u32	d3d9::com_IDirect3DDevice9_GetLight	read D3DLIGHT9
+IDirect3DDevice9	0xD4	LightEnable	2	u32	d3d9::com_IDirect3DDevice9_LightEnable	store light enable flag
+IDirect3DDevice9	0xD8	GetLightEnable	2	u32	d3d9::com_IDirect3DDevice9_GetLightEnable	read light enable flag
+IDirect3DDevice9	0xE4	SetRenderState	2	u32	d3d9::com_IDirect3DDevice9_SetRenderState	store render state
+IDirect3DDevice9	0xE8	GetRenderState	2	u32	d3d9::com_IDirect3DDevice9_GetRenderState	read render state
+IDirect3DDevice9	0x100	GetTexture	2	u32	d3d9::com_IDirect3DDevice9_GetTexture	return bound texture with AddRef
+IDirect3DDevice9	0x104	SetTexture	2	u32	d3d9::com_IDirect3DDevice9_SetTexture	bind texture with a device-held reference
+IDirect3DDevice9	0x108	GetTextureStageState	3	u32	d3d9::com_IDirect3DDevice9_GetTextureStageState	read texture stage state
+IDirect3DDevice9	0x10C	SetTextureStageState	3	u32	d3d9::com_IDirect3DDevice9_SetTextureStageState	store texture stage state
+IDirect3DDevice9	0x110	GetSamplerState	3	u32	d3d9::com_IDirect3DDevice9_GetSamplerState	read sampler state
+IDirect3DDevice9	0x114	SetSamplerState	3	u32	d3d9::com_IDirect3DDevice9_SetSamplerState	store sampler state
+IDirect3DDevice9	0x118	ValidateDevice	1	u32	d3d9::com_IDirect3DDevice9_ValidateDevice	headless single-pass validation
+IDirect3DDevice9	0x12C	SetScissorRect	1	u32	d3d9::com_IDirect3DDevice9_SetScissorRect	store RECT
+IDirect3DDevice9	0x130	GetScissorRect	1	u32	d3d9::com_IDirect3DDevice9_GetScissorRect	read RECT
+IDirect3DDevice9	0x134	SetSoftwareVertexProcessing	1	u32	d3d9::com_IDirect3DDevice9_SetSoftwareVertexProcessing	store boolean
+IDirect3DDevice9	0x138	GetSoftwareVertexProcessing	0	u32	d3d9::com_IDirect3DDevice9_GetSoftwareVertexProcessing	return stored boolean
+IDirect3DDevice9	0x164	SetFVF	1	u32	d3d9::com_IDirect3DDevice9_SetFVF	store FVF
+IDirect3DDevice9	0x168	GetFVF	1	u32	d3d9::com_IDirect3DDevice9_GetFVF	read FVF
+IDirect3DDevice9	0x190	SetStreamSource	4	u32	d3d9::com_IDirect3DDevice9_SetStreamSource	bind vertex buffer with AddRef
+IDirect3DDevice9	0x194	GetStreamSource	4	u32	d3d9::com_IDirect3DDevice9_GetStreamSource	return stream source state with AddRef
+IDirect3DDevice9	0x1A0	SetIndices	1	u32	d3d9::com_IDirect3DDevice9_SetIndices	bind index buffer with AddRef
+IDirect3DDevice9	0x1A4	GetIndices	1	u32	d3d9::com_IDirect3DDevice9_GetIndices	return index buffer with AddRef
+IDirect3DTexture9	0x00	QueryInterface	2	u32	d3d9::com_IDirect3DTexture9_QueryInterface	accepts IID_IUnknown and IID_IDirect3DTexture9
+IDirect3DTexture9	0x04	AddRef	0	u32	com::com_IUnknown_AddRef	IUnknown AddRef
+IDirect3DTexture9	0x08	Release	0	u32	com::com_IUnknown_Release	IUnknown Release; destroys texture at zero
+IDirect3DTexture9	0x0C	GetDevice	1	u32	d3d9::com_IDirect3DTexture9_GetDevice	returns device with AddRef
+IDirect3DTexture9	0x28	GetType	0	u32	d3d9::com_IDirect3DTexture9_GetType	D3DRTYPE_TEXTURE
+IDirect3DTexture9	0x34	GetLevelCount	0	u32	d3d9::com_IDirect3DTexture9_GetLevelCount	number of levels
+IDirect3DTexture9	0x44	GetLevelDesc	2	u32	d3d9::com_IDirect3DTexture9_GetLevelDesc	D3DSURFACE_DESC for level 0
+IDirect3DTexture9	0x48	GetSurfaceLevel	2	u32	d3d9::com_IDirect3DTexture9_GetSurfaceLevel	create shared-surface view holding parent ref
+IDirect3DTexture9	0x4C	LockRect	4	u32	d3d9::com_IDirect3DTexture9_LockRect	return D3DLOCKED_RECT over guest pixels
+IDirect3DTexture9	0x50	UnlockRect	1	u32	d3d9::com_IDirect3DTexture9_UnlockRect	release level lock
+IDirect3DTexture9	0x54	AddDirtyRect	1	u32	d3d9::com_IDirect3DTexture9_AddDirtyRect	record dirty rectangle
+IDirect3DSurface9	0x00	QueryInterface	2	u32	d3d9::com_IDirect3DSurface9_QueryInterface	accepts IID_IUnknown and IID_IDirect3DSurface9
+IDirect3DSurface9	0x04	AddRef	0	u32	com::com_IUnknown_AddRef	IUnknown AddRef
+IDirect3DSurface9	0x08	Release	0	u32	com::com_IUnknown_Release	IUnknown Release; destroys surface at zero
+IDirect3DSurface9	0x0C	GetDevice	1	u32	d3d9::com_IDirect3DSurface9_GetDevice	returns device with AddRef
+IDirect3DSurface9	0x28	GetType	0	u32	d3d9::com_IDirect3DSurface9_GetType	D3DRTYPE_SURFACE
+IDirect3DSurface9	0x30	GetDesc	1	u32	d3d9::com_IDirect3DSurface9_GetDesc	D3DSURFACE_DESC
+IDirect3DSurface9	0x34	LockRect	3	u32	d3d9::com_IDirect3DSurface9_LockRect	return D3DLOCKED_RECT over guest pixels
+IDirect3DSurface9	0x38	UnlockRect	0	u32	d3d9::com_IDirect3DSurface9_UnlockRect	release surface lock
+IDirect3DVertexBuffer9	0x00	QueryInterface	2	u32	d3d9::com_IDirect3DVertexBuffer9_QueryInterface	accepts IID_IUnknown and IID_IDirect3DVertexBuffer9
+IDirect3DVertexBuffer9	0x04	AddRef	0	u32	com::com_IUnknown_AddRef	IUnknown AddRef
+IDirect3DVertexBuffer9	0x08	Release	0	u32	com::com_IUnknown_Release	IUnknown Release; destroys vertex buffer at zero
+IDirect3DVertexBuffer9	0x0C	GetDevice	1	u32	d3d9::com_IDirect3DVertexBuffer9_GetDevice	returns device with AddRef
+IDirect3DVertexBuffer9	0x28	GetType	0	u32	d3d9::com_IDirect3DVertexBuffer9_GetType	D3DRTYPE_VERTEXBUFFER
+IDirect3DVertexBuffer9	0x2C	Lock	4	u32	d3d9::com_IDirect3DVertexBuffer9_Lock	return guest data pointer
+IDirect3DVertexBuffer9	0x30	Unlock	0	u32	d3d9::com_IDirect3DVertexBuffer9_Unlock	release buffer lock
+IDirect3DVertexBuffer9	0x34	GetDesc	1	u32	d3d9::com_IDirect3DVertexBuffer9_GetDesc	D3DVERTEXBUFFER_DESC
+IDirect3DIndexBuffer9	0x00	QueryInterface	2	u32	d3d9::com_IDirect3DIndexBuffer9_QueryInterface	accepts IID_IUnknown and IID_IDirect3DIndexBuffer9
+IDirect3DIndexBuffer9	0x04	AddRef	0	u32	com::com_IUnknown_AddRef	IUnknown AddRef
+IDirect3DIndexBuffer9	0x08	Release	0	u32	com::com_IUnknown_Release	IUnknown Release; destroys index buffer at zero
+IDirect3DIndexBuffer9	0x0C	GetDevice	1	u32	d3d9::com_IDirect3DIndexBuffer9_GetDevice	returns device with AddRef
+IDirect3DIndexBuffer9	0x28	GetType	0	u32	d3d9::com_IDirect3DIndexBuffer9_GetType	D3DRTYPE_INDEXBUFFER
+IDirect3DIndexBuffer9	0x2C	Lock	4	u32	d3d9::com_IDirect3DIndexBuffer9_Lock	return guest data pointer
+IDirect3DIndexBuffer9	0x30	Unlock	0	u32	d3d9::com_IDirect3DIndexBuffer9_Unlock	release buffer lock
+IDirect3DIndexBuffer9	0x34	GetDesc	1	u32	d3d9::com_IDirect3DIndexBuffer9_GetDesc	D3DINDEXBUFFER_DESC
+ID3DXSprite	0x00	QueryInterface	2	u32	d3dx9_43::com_ID3DXSprite_QueryInterface	accepts IID_IUnknown and IID_ID3DXSprite
+ID3DXSprite	0x04	AddRef	0	u32	com::com_IUnknown_AddRef	IUnknown AddRef
+ID3DXSprite	0x08	Release	0	u32	com::com_IUnknown_Release	IUnknown Release; destroys sprite at zero
+ID3DXSprite	0x0C	GetDevice	1	u32	d3dx9_43::com_ID3DXSprite_GetDevice	returns device with AddRef
+ID3DXSprite	0x10	GetTransform	1	u32	d3dx9_43::com_ID3DXSprite_GetTransform	read D3DXMATRIX
+ID3DXSprite	0x14	SetTransform	1	u32	d3dx9_43::com_ID3DXSprite_SetTransform	store D3DXMATRIX; NULL resets identity
+ID3DXSprite	0x20	Begin	1	u32	d3dx9_43::com_ID3DXSprite_Begin	open batch; nested Begin fails
+ID3DXSprite	0x24	Draw	5	u32	d3dx9_43::com_ID3DXSprite_Draw	headless batch record; requires Begin
+ID3DXSprite	0x28	Flush	0	u32	d3dx9_43::com_ID3DXSprite_Flush	clear batch while staying in Begin
+ID3DXSprite	0x2C	End	0	u32	d3dx9_43::com_ID3DXSprite_End	close batch
+ID3DXSprite	0x30	OnLostDevice	0	u32	d3dx9_43::com_ID3DXSprite_OnLostDevice	headless lost-device counter
+ID3DXSprite	0x34	OnResetDevice	0	u32	d3dx9_43::com_ID3DXSprite_OnResetDevice	headless reset-device counter

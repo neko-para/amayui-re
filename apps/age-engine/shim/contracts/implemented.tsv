@@ -308,3 +308,5 @@ d3dx9_43.dll	D3DXMatrixDecompose	DirectXMath-style float decompose: scale+transl
 d3dx9_43.dll	D3DXMatrixOrthoLH	symmetric left-handed ortho with [0,1] depth; returns pOut
 d3dx9_43.dll	D3DXVec4Transform	row-vector v*M transform; aliasing-safe; returns pOut
 d3dx9_43.dll	D3DXMatrixMultiply	row-vector matrix multiply out = M1*M2; aliasing-safe; returns pOut
+d3d9.dll	Direct3DCreate9	Direct3DCreate9: SDKVersion==32 -> IDirect3D9 COM object; other version -> NULL
+d3d9.dll	Direct3DCreate9Ex	D3D9Ex unavailable: clear *ppD3D + D3DERR_NOTAVAILABLE(0x8876086A); no Ex device
