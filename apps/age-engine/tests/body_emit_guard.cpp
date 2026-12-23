@@ -8203,6 +8203,136 @@ void guard_seh_prolog4_frame() {
           "seh prolog4: unreachable mov ebp stays whole frame_modified");
 }
 
+// 32d) MSVC __EH_prolog3* / __EH_epilog3* frame shape. The entry is
+// `push imm (S); mov eax, imm32; call __EH_prolog3*`; the helper leaves ESP
+// at EBP - (S + 0x1C) and preserves ECX/EDX. All four prolog3 helpers and the
+// three epilog3 helpers are structural, the matching `call __EH_epilog3*;
+// ret` tail is structural too, and a non-matching second instruction or a
+// non-adjacent ret fails closed.
+void guard_eh_prolog3_frame() {
+    constexpr guest_ea kPrologHelpers[] = {
+        0x004EFA56u,
+        0x004EFA89u,
+        0x004EFABFu,
+        0x004EFAF5u,
+    };
+    constexpr guest_ea kEpilogHelpers[] = {
+        0x004EFB2Eu,
+        0x004EFB42u,
+        0x004EFB51u,
+    };
+    const BodyAbiFacts eh = make_facts(BodyFrameKind::EhEbp);
+    const BodyAbiResolution abi = make_abi();
+    const auto append_call = [](std::vector<u8>& code, guest_ea target) {
+        const guest_ea call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        const std::int64_t rel =
+            static_cast<std::int64_t>(target) -
+            static_cast<std::int64_t>(call_ea + 5);
+        const u32 rel32 = static_cast<u32>(rel);
+        code.push_back(0xE8);
+        for (int k = 0; k < 4; ++k) {
+            code.push_back(static_cast<u8>((rel32 >> (8 * k)) & 0xFFu));
+        }
+    };
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
+    const std::vector<u8> push_imm8 = bytes_of({0x6A, 0x08});
+    const std::vector<u8> push_imm32 =
+        bytes_of({0x68, 0x08, 0x00, 0x00, 0x00});
+    const std::vector<u8> mov_eax_imm32 =
+        bytes_of({0xB8, 0x11, 0x22, 0x33, 0x44});
+
+    for (std::size_t h = 0; h < 4; ++h) {
+        for (std::size_t e = 0; e < 3; ++e) {
+            std::vector<u8> code = (h % 2 == 0) ? push_imm8 : push_imm32;
+            code.insert(code.end(), mov_eax_imm32.begin(),
+                        mov_eax_imm32.end());
+            append_call(code, kPrologHelpers[h]);
+            code.insert(code.end(), {0x8B, 0x45, 0xFC, 0x89, 0x45, 0xFC});
+            append_call(code, kEpilogHelpers[e]);
+            code.push_back(0xC3);
+            const EmitResult r = emit_bytes(code, eh, abi);
+            const std::string label =
+                "eh prolog3 #" + std::to_string(h) + " epilog3 #" +
+                std::to_string(e);
+            require_no_manual(r, label);
+            check(has(r, "eax = local_04;") &&
+                      has(r, "local_04 = eax;"),
+                  label + ": frame body accesses lower normally");
+            check(r.definition.find("WHOLE_MANUAL") == std::string::npos,
+                  label + ": no whole-manual placeholder");
+            remember(label, r.definition);
+        }
+    }
+
+    // Frame-depth regression: S=0x101 + 0x1C = 0x11D rounds to 0x120 (not the
+    // SEH_prolog4 0x20 amount, which would produce 0x130). The LEA target
+    // [ebp-0x10] maps to frame_buf[0x120 - 0x10] = frame_buf[0x110].
+    {
+        std::vector<u8> code = bytes_of({
+            0x68, 0x01, 0x01, 0x00, 0x00,  // push 0x101 (S)
+            0xB8, 0x11, 0x22, 0x33, 0x44,  // mov eax, imm32
+        });
+        append_call(code, kPrologHelpers[0]);
+        code.insert(code.end(), {0x8D, 0x45, 0xF0});  // lea eax,[ebp-0x10]
+        append_call(code, kEpilogHelpers[0]);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, eh, abi);
+        require_no_manual(r, "eh prolog3 frame depth");
+        check(has(r, "frame_buf[0x120]"),
+              "eh prolog3 frame depth: S=0x101 + 0x1c rounds to 0x120");
+        check(!has(r, "frame_buf[0x130]"),
+              "eh prolog3 frame depth: not the SEH_prolog4 0x130");
+        check(has(r, "rt::addr32(&frame_buf[0x110])"),
+              "eh prolog3 frame depth: LEA maps [ebp-0x10] to 0x110");
+        check(r.definition.find("FrameScope") == std::string::npos &&
+                  r.definition.find("rt::frame_base()") == std::string::npos,
+              "eh prolog3 frame depth: no FrameScope/frame_base");
+        remember("eh prolog3 frame depth", r.definition);
+    }
+
+    // Negative: second instruction is `mov ecx, imm32`, not `mov eax, imm32`.
+    {
+        std::vector<u8> code = bytes_of({
+            0x6A, 0x08,
+            0xB9, 0x11, 0x22, 0x33, 0x44,  // mov ecx, imm32
+        });
+        const guest_ea call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        append_call(code, kPrologHelpers[0]);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, eh, abi);
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  has_spot_at(r, call_ea, Reason::UnknownTarget),
+              "eh prolog3 negative: mov ecx, imm32 is not a prologue shape");
+        check(has(r, "ecx = 0x44332211u;"),
+              "eh prolog3 negative: mov ecx, imm32 lowers as a body write");
+        check(!has(r, "frame_buf["),
+              "eh prolog3 negative: mov ecx, imm32 has no static frame_buf");
+        remember("eh prolog3 negative mov ecx", r.definition);
+    }
+
+    // Negative: call __EH_epilog3 is not immediately followed by ret.
+    {
+        std::vector<u8> code = push_imm8;
+        code.insert(code.end(), mov_eax_imm32.begin(), mov_eax_imm32.end());
+        append_call(code, kPrologHelpers[0]);
+        const guest_ea epilog_call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        append_call(code, kEpilogHelpers[0]);
+        code.push_back(0x90);  // nop: breaks direct adjacency with ret
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, eh, abi);
+        check(r.status == EmitStatus::EmittedLocalManual &&
+                  r.spots.size() == 1 &&
+                  has_spot_at(r, epilog_call_ea, Reason::UnknownTarget),
+              "eh prolog3 negative: non-adjacent epilog3 ret fails closed");
+        remember("eh prolog3 negative epilog not adjacent ret", r.definition);
+    }
+}
+
 // 32b) S2 (pop_without_push): bounded epilogue interlude whitelist. A Ret
 // tail may step over a narrow set of already-lowered instructions (return
 // value writes and the GS cookie check triple) between the restored
@@ -12350,6 +12480,7 @@ int main() {
     guard_direct_winapi_shim_emission();
     guard_eh_epilogue_pop_ecx();
     guard_seh_prolog4_frame();
+    guard_eh_prolog3_frame();
     guard_pop_without_push_interludes();
     guard_caller_cleanup_pop_r32();
     guard_gs_cookie_pairing();

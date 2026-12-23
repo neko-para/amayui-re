@@ -1421,6 +1421,152 @@ void guard_seh_prolog4_frame() {
           "seh prolog4: other call target stays Frameless");
 }
 
+// 10a) MSVC __EH_prolog3* frame shape:
+//   push imm (frame size); mov eax, imm32 (handler); call __EH_prolog3*
+// Recognized as EhEbp for all four helpers with both imm8 and imm32 pushes.
+// ECX/EDX are preserved by the helper call (fastcall `this` / arguments).
+void guard_eh_prolog3_frame() {
+    constexpr guest_ea kHelpers[] = {
+        0x004EFA56u,
+        0x004EFA89u,
+        0x004EFABFu,
+        0x004EFAF5u,
+    };
+    const auto append_call = [](std::vector<u8>& code, guest_ea entry_ea,
+                                guest_ea target) {
+        const guest_ea call_ea =
+            entry_ea + static_cast<guest_ea>(code.size());
+        const std::int64_t rel =
+            static_cast<std::int64_t>(target) -
+            static_cast<std::int64_t>(call_ea + 5);
+        const u32 rel32 = static_cast<u32>(rel);
+        code.push_back(0xE8);
+        for (int k = 0; k < 4; ++k) {
+            code.push_back(static_cast<u8>((rel32 >> (8 * k)) & 0xFFu));
+        }
+    };
+    const auto prolog3 = [&](const std::vector<u8>& head, guest_ea target,
+                             const std::vector<u8>& tail) {
+        std::vector<u8> code = head;
+        append_call(code, kFunctionEa, target);
+        code.insert(code.end(), tail.begin(), tail.end());
+        return code;
+    };
+    const std::vector<u8> push_imm8 = bytes_of({0x6A, 0x08});
+    const std::vector<u8> push_imm32 =
+        bytes_of({0x68, 0x08, 0x00, 0x00, 0x00});
+    const std::vector<u8> mov_eax_imm32 =
+        bytes_of({0xB8, 0x11, 0x22, 0x33, 0x44});
+    // mov esi, ecx; mov edi, edx; ret: both argument registers stay live-in
+    // across the prologue helper call.
+    const std::vector<u8> tail =
+        bytes_of({0x8B, 0xF1, 0x8B, 0xFA, 0xC3});
+
+    for (std::size_t h = 0; h < sizeof(kHelpers) / sizeof(kHelpers[0]); ++h) {
+        for (int imm32 = 0; imm32 < 2; ++imm32) {
+            std::vector<u8> head = imm32 ? push_imm32 : push_imm8;
+            head.insert(head.end(), mov_eax_imm32.begin(),
+                        mov_eax_imm32.end());
+            const BodyFunctionScan scan =
+                scan_bytes(prolog3(head, kHelpers[h], tail));
+            const std::string label =
+                "eh prolog3 helper #" + std::to_string(h) +
+                (imm32 ? " imm32" : " imm8");
+            check(scan.abi.frame == BodyFrameKind::EhEbp &&
+                      scan.abi.frame_recognized,
+                  label + ": entry recognized as EhEbp");
+            check(scan.abi.ecx_param && scan.abi.edx_param,
+                  label + ": helper call preserves ECX/EDX");
+            check(resolve_auto(scan.abi).generated,
+                  label + ": frame-recognized body resolves generated");
+        }
+    }
+
+    // Negative: second instruction is `mov ecx, imm32`, not `mov eax, imm32`.
+    {
+        std::vector<u8> head = push_imm8;
+        const std::vector<u8> mov_ecx_imm32 =
+            bytes_of({0xB9, 0x11, 0x22, 0x33, 0x44});
+        head.insert(head.end(), mov_ecx_imm32.begin(), mov_ecx_imm32.end());
+        const BodyFunctionScan scan =
+            scan_bytes(prolog3(head, kHelpers[0], tail));
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  !scan.abi.frame_recognized,
+              "eh prolog3: mov ecx, imm32 stays Frameless");
+    }
+
+    // Negative: call to a non-target EA.
+    {
+        std::vector<u8> head = push_imm8;
+        head.insert(head.end(), mov_eax_imm32.begin(), mov_eax_imm32.end());
+        const BodyFunctionScan scan =
+            scan_bytes(prolog3(head, 0x004F1230u, tail));
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  !scan.abi.frame_recognized,
+              "eh prolog3: non-target helper EA stays Frameless");
+    }
+
+    // Negative: second instruction is `push imm32`, not `mov eax, imm32`.
+    {
+        std::vector<u8> head = push_imm8;
+        head.insert(head.end(), push_imm32.begin(), push_imm32.end());
+        const BodyFunctionScan scan =
+            scan_bytes(prolog3(head, kHelpers[0], tail));
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  !scan.abi.frame_recognized,
+              "eh prolog3: second push stays Frameless");
+    }
+
+    // Negative: non-contiguous entry instructions (gap between push and
+    // mov): the three-instruction shape must be contiguous.
+    {
+        std::vector<u8> bytes(15, 0x90);
+        bytes[0] = 0x6A;
+        bytes[1] = 0x08;
+        bytes[4] = 0xB8;
+        bytes[5] = 0x11;
+        bytes[6] = 0x22;
+        bytes[7] = 0x33;
+        bytes[8] = 0x44;
+        bytes[9] = 0xE8;
+        const guest_ea call_ea = kFunctionEa + 9;
+        const std::int64_t rel =
+            static_cast<std::int64_t>(kHelpers[0]) -
+            static_cast<std::int64_t>(call_ea + 5);
+        const u32 rel32 = static_cast<u32>(rel);
+        for (int k = 0; k < 4; ++k) {
+            bytes[10 + k] = static_cast<u8>((rel32 >> (8 * k)) & 0xFFu);
+        }
+        bytes[14] = 0xC3;
+        CodeRange first_range;
+        first_range.begin = kFunctionEa;
+        first_range.end = kFunctionEa + 2;
+        first_range.module = 1;
+        CodeRange second_range;
+        second_range.begin = kFunctionEa + 4;
+        second_range.end = kFunctionEa + 15;
+        second_range.module = 1;
+        const std::vector<CodeRange> ranges = {first_range, second_range};
+        const BodyFunctionScan scan = scan_custom(
+            kFunctionEa, kFunctionEa, bytes, ranges);
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  !scan.abi.frame_recognized,
+              "eh prolog3: non-contiguous entry stays Frameless");
+    }
+
+    // Negative: hotpatch `mov edi, edi` prefix disables the shape.
+    {
+        std::vector<u8> head = bytes_of({0x8B, 0xFF});
+        head.insert(head.end(), push_imm8.begin(), push_imm8.end());
+        head.insert(head.end(), mov_eax_imm32.begin(), mov_eax_imm32.end());
+        const BodyFunctionScan scan =
+            scan_bytes(prolog3(head, kHelpers[0], tail));
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  !scan.abi.frame_recognized,
+              "eh prolog3: hotpatch mov edi,edi stays Frameless");
+    }
+}
+
 // 10b) Repeated REGS st0 token declares multiple hidden x87 inputs; a manual
 // stack slot list that splits a wide/FP body argument into 32-bit slots
 // confirms the slot widths (no wide type_unconfirmed left over).
@@ -1741,6 +1887,7 @@ int main() {
     guard_return_kind_abi();
     guard_return_facts_scan();
     guard_seh_prolog4_frame();
+    guard_eh_prolog3_frame();
     if (g_failures != 0) {
         std::printf("%d of %d guard check(s) failed\n", g_failures, g_checks);
         return 1;

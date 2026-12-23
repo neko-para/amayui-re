@@ -60,6 +60,19 @@ constexpr u8 kEdxBit = 1u << 2;
 // `__SEH_epilog4` performs the matching restore and is followed by ret[ imm].
 constexpr guest_ea kSehProlog4HelperEa = 0x004F1230u;
 constexpr guest_ea kSehEpilog4HelperEa = 0x004F1275u;
+// MSVC C++ EH frame helpers in the pinned AGE.EXE. __EH_prolog3* entries are
+// `push imm (frame size); mov eax, imm32 (handler); call helper` and the
+// helper owns the EBP setup below EBP - (S + 0x1C); __EH_epilog3* calls end
+// the function with ret[ imm].
+constexpr guest_ea kEhProlog3HelperEas[] = {
+    0x004EFA56u,
+    0x004EFA89u,
+    0x004EFABFu,
+    0x004EFAF5u,
+};
+constexpr guest_ea kEhEpilog3HelperEa = 0x004EFB2Eu;
+constexpr guest_ea kEhEpilog3GsEa = 0x004EFB42u;
+constexpr guest_ea kEhEpilog3CatchGsEa = 0x004EFB51u;
 // MSVC C++ EH funclet tail target: `mov eax, <state>; jmp ___CxxFrameHandler3`.
 constexpr guest_ea kCxxFrameHandler3Ea = 0x004E7094u;
 // Dynamic frame-probe helpers: a call means the function's stack reservation
@@ -94,6 +107,68 @@ bool is_push_imm_insn(const DecodedInsn& insn, bool want_imm32) {
         return false;
     }
     return !want_imm32 || insn.operands[0].imm_width_bits == 32;
+}
+
+bool is_mov_eax_imm32(const DecodedInsn& insn) {
+    if (insn.op != Op::Mov || insn.operand_count != 2 || insn.lock ||
+        insn.rep != 0 || insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    const Operand& dst = insn.operands[0];
+    const Operand& src = insn.operands[1];
+    if (dst.kind != OperandKind::Reg || dst.reg.cls != RegClass::Gpr32 ||
+        dst.reg.index != static_cast<u8>(Gpr32::Eax) ||
+        dst.width_bits != 32) {
+        return false;
+    }
+    return src.kind == OperandKind::Imm && src.width_bits == 32 &&
+           src.imm_width_bits == 32;
+}
+
+bool is_eh_prolog3_helper_ea(guest_ea ea) {
+    for (const guest_ea helper : kEhProlog3HelperEas) {
+        if (ea == helper) return true;
+    }
+    return false;
+}
+
+bool is_eh_epilog3_helper_ea(guest_ea ea) {
+    return ea == kEhEpilog3HelperEa || ea == kEhEpilog3GsEa ||
+           ea == kEhEpilog3CatchGsEa;
+}
+
+// MSVC __EH_prolog3* entry:
+//   push imm (frame size); mov eax, imm32 (handler); call __EH_prolog3*
+bool is_eh_prolog3_entry(const std::vector<DecodedInsn>& insns,
+                         std::size_t index) {
+    if (index + 2 >= insns.size()) return false;
+    const DecodedInsn& first = insns[index];
+    const DecodedInsn& second = insns[index + 1];
+    const DecodedInsn& call = insns[index + 2];
+    if (!is_push_imm_insn(first, false) || !is_mov_eax_imm32(second)) {
+        return false;
+    }
+    if (call.op != Op::Call || call.branch != BranchKind::Direct ||
+        !call.branch_target.has_value() ||
+        !is_eh_prolog3_helper_ea(*call.branch_target)) {
+        return false;
+    }
+    return first.ea + first.length == second.ea &&
+           second.ea + second.length == call.ea;
+}
+
+// Tail shape: call __EH_epilog3[_GS|_catch_GS] immediately followed by ret.
+bool is_eh_epilog3_tail(const std::vector<DecodedInsn>& insns,
+                        std::size_t index) {
+    if (index + 1 >= insns.size()) return false;
+    const DecodedInsn& call = insns[index];
+    const DecodedInsn& next = insns[index + 1];
+    if (call.op != Op::Call || call.branch != BranchKind::Direct ||
+        !call.branch_target.has_value() ||
+        !is_eh_epilog3_helper_ea(*call.branch_target)) {
+        return false;
+    }
+    return next.ea == call.ea + call.length && next.op == Op::Ret;
 }
 
 // MSVC __SEH_prolog4 entry: push imm; push imm32; call __SEH_prolog4.
@@ -2542,6 +2617,19 @@ void Lowerer::compute_frame_depth() {
     std::uint64_t max_depth = 0;
     if (in_.facts != nullptr &&
         in_.facts->frame == abi::BodyFrameKind::EhEbp &&
+        is_eh_prolog3_entry(insns_, entry_index_)) {
+        // __EH_prolog3* (helper-only EBP setup) leaves ESP at
+        // EBP - (S + 0x1C): S for the `sub esp, eax` frame argument and the
+        // helper's fixed saved slots. The entry instructions are not counted
+        // again; scan starts after the helper call.
+        const std::uint64_t s = static_cast<std::uint64_t>(
+            static_cast<std::uint32_t>(
+                insns_[entry_index_].operands[0].imm));
+        depth = static_cast<std::int64_t>(s + 0x1Cu);
+        max_depth = static_cast<std::uint64_t>(depth);
+        start = entry_index_ + 3;
+    } else if (in_.facts != nullptr &&
+        in_.facts->frame == abi::BodyFrameKind::EhEbp &&
         is_seh_prolog4_entry(insns_, entry_index_)) {
         // __SEH_prolog4 (helper-only EBP setup) leaves ESP at
         // EBP - (S + 0x20): S for the `sub esp, eax` frame argument and the
@@ -3109,25 +3197,35 @@ void Lowerer::structural_analysis() {
         }
     }
 
-    // MSVC __SEH_prolog4 frame shape. The helper (not this function) performs
-    // the EBP frame setup, so the three-instruction entry is the structural
-    // prologue; the matching `call __SEH_epilog4; ret[ imm]` tail is
-    // structural too. [ebp-d] locals / frame_base() then work as for EhEbp.
-    bool seh_prolog4_shape = false;
+    // MSVC __SEH_prolog4 / __EH_prolog3* frame shapes. The helper (not this
+    // function) performs the EBP frame setup, so the three-instruction entry
+    // is the structural prologue; the matching epilogue helper call + ret[
+    // imm] tail is structural too. [ebp-d] locals / frame_base() then work as
+    // for EhEbp.
+    bool helper_prologue_shape = false;
     if (frame_recognized() &&
-        in_.facts->frame == abi::BodyFrameKind::EhEbp &&
-        is_seh_prolog4_entry(insns_, entry_index_)) {
-        seh_prolog4_shape = true;
-        mark(entry_index_, false);
-        mark(entry_index_ + 1, false);
-        mark(entry_index_ + 2, true);
-        for (std::size_t k = 0; k + 1 < insns_.size(); ++k) {
-            if (is_seh_epilog4_tail(insns_, k)) mark(k, true);
+        in_.facts->frame == abi::BodyFrameKind::EhEbp) {
+        if (is_eh_prolog3_entry(insns_, entry_index_)) {
+            helper_prologue_shape = true;
+            mark(entry_index_, false);
+            mark(entry_index_ + 1, false);
+            mark(entry_index_ + 2, true);
+            for (std::size_t k = 0; k + 1 < insns_.size(); ++k) {
+                if (is_eh_epilog3_tail(insns_, k)) mark(k, true);
+            }
+        } else if (is_seh_prolog4_entry(insns_, entry_index_)) {
+            helper_prologue_shape = true;
+            mark(entry_index_, false);
+            mark(entry_index_ + 1, false);
+            mark(entry_index_ + 2, true);
+            for (std::size_t k = 0; k + 1 < insns_.size(); ++k) {
+                if (is_seh_epilog4_tail(insns_, k)) mark(k, true);
+            }
         }
     }
 
     // Narrow prologue/epilogue recognition, gated on the ABI frame kind.
-    if (frame_recognized() && !seh_prolog4_shape) {
+    if (frame_recognized() && !helper_prologue_shape) {
         const abi::BodyFrameKind frame = in_.facts->frame;
         std::vector<std::size_t> candidate;
         std::set<u8> saved_regs;

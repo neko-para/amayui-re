@@ -36,6 +36,23 @@ constexpr u8 kTrackMask =
 // MSVC SEH frame helper in the pinned AGE.EXE: the caller of __SEH_prolog4
 // has no inline `push ebp; mov ebp, esp`; the helper performs the frame setup.
 constexpr guest_ea kSehProlog4Ea = 0x004F1230u;
+// MSVC C++ EH frame helpers in the pinned AGE.EXE: __EH_prolog3,
+// __EH_prolog3_catch, __EH_prolog3_GS and __EH_prolog3_catch_GS. Their entry
+// shape is `push imm (frame size); mov eax, imm32 (handler); call helper` and
+// they preserve ECX/EDX (fastcall `this` / arguments).
+constexpr guest_ea kEhProlog3HelperEas[] = {
+    0x004EFA56u,
+    0x004EFA89u,
+    0x004EFABFu,
+    0x004EFAF5u,
+};
+
+bool is_eh_prolog3_helper_ea(guest_ea ea) {
+    for (const guest_ea helper : kEhProlog3HelperEas) {
+        if (ea == helper) return true;
+    }
+    return false;
+}
 
 std::string hex32(u32 value) {
     char buffer[16];
@@ -90,6 +107,22 @@ bool is_push_imm(const DecodedInsn& insn, u64* value) {
         *value = insn.operands[0].imm;
     }
     return true;
+}
+
+bool is_mov_eax_imm32(const DecodedInsn& insn) {
+    if (insn.op != Op::Mov || insn.operand_count != 2 || insn.lock ||
+        insn.rep != 0 || insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    const Operand& dst = insn.operands[0];
+    const Operand& src = insn.operands[1];
+    if (dst.kind != OperandKind::Reg || dst.reg.cls != RegClass::Gpr32 ||
+        dst.reg.index != static_cast<u8>(Gpr32::Eax) ||
+        dst.width_bits != 32) {
+        return false;
+    }
+    return src.kind == OperandKind::Imm && src.width_bits == 32 &&
+           src.imm_width_bits == 32;
 }
 
 bool is_push_reg(const DecodedInsn& insn, u8* index) {
@@ -180,6 +213,21 @@ FrameInfo detect_frame(const std::vector<DecodedInsn>& insns) {
         insns[2].op == Op::Call && insns[2].branch == BranchKind::Direct &&
         insns[2].branch_target.has_value() &&
         *insns[2].branch_target == kSehProlog4Ea &&
+        insns[0].ea + insns[0].length == insns[1].ea &&
+        insns[1].ea + insns[1].length == insns[2].ea) {
+        info.kind = BodyFrameKind::EhEbp;
+        info.has_prologue = true;
+        info.prologue_last_index = 2;
+        return info;
+    }
+    // MSVC __EH_prolog3* frame shape:
+    //   push imm (frame size); mov eax, imm32 (handler); call __EH_prolog3*
+    // The helper owns the EBP frame setup and preserves ECX/EDX.
+    if (!hotpatch && insns.size() >= 3 &&
+        is_push_imm(insns[0], nullptr) && is_mov_eax_imm32(insns[1]) &&
+        insns[2].op == Op::Call && insns[2].branch == BranchKind::Direct &&
+        insns[2].branch_target.has_value() &&
+        is_eh_prolog3_helper_ea(*insns[2].branch_target) &&
         insns[0].ea + insns[0].length == insns[1].ea &&
         insns[1].ea + insns[1].length == insns[2].ea) {
         info.kind = BodyFrameKind::EhEbp;
@@ -912,7 +960,15 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
             }
         }
         if (insn.flow == FlowClass::Call) {
-            write_mask |= static_cast<u8>(kBitEax | kBitEcx | kBitEdx);
+            const bool eh_prolog3_call =
+                frame.has_prologue && frame.kind == BodyFrameKind::EhEbp &&
+                i == frame.prologue_last_index &&
+                insn.branch == BranchKind::Direct &&
+                insn.branch_target.has_value() &&
+                is_eh_prolog3_helper_ea(*insn.branch_target);
+            write_mask |= eh_prolog3_call
+                              ? kBitEax
+                              : static_cast<u8>(kBitEax | kBitEcx | kBitEdx);
         }
         if (insn.op == Op::Ret) {
             // `ret` consumes the EAX return value (EAX only: EDX may be
