@@ -59873,7 +59873,7 @@
   },
   "SC3180.BIN": {
    "baseSha": "4f01dbc33f4d1eba1709c8e67c77afb4349b4be1c02c267d8b672c13bdf91d86",
-   "resultSha": "0528e39e05a257d125367dc08a019d897654e6be99d6be128f1d627e61691361",
+   "resultSha": "e68dbf4c7f33968adf3884177508e08ff894eaaba0189ebbefeeaca1c403ad58",
    "ops": [
     {"op":"replace-line","i":474,"sha8":"78f684f0","line":"set-string (global-string f17) \"要返回标题画面吗？\""},
     {"op":"replace-line","i":477,"sha8":"b851ef24","line":"set-string (local-string-ptr 0) \"是\""},
@@ -59919,10 +59919,10 @@
     {"op":"insert-after","i":2189,"instr":"end-text-line 0"},
     {"op":"insert-after","i":2189,"instr":"show-text 0 \"快这一效果」\""},
     {"op":"replace-line","i":2282,"sha8":"d0e0be58","line":"show-text 0 \"「原来如此，这可真不错啊」\""},
-    {"op":"replace-line","i":2385,"sha8":"791a0f62","line":"show-text 0 \"「真是帮大忙了。虽然说起来有些残酷，但战斗中确实容\""},
+    {"op":"replace-line","i":2385,"sha8":"791a0f62","line":"show-text 0 \"「真是帮大忙了。虽然这么说有些残酷，但战斗中，伤员\""},
     {"op":"insert-after","i":2385,"instr":"end-text-line 0"},
-    {"op":"insert-after","i":2385,"instr":"show-text 0 \"易把伤员的救治往后拖呢」\""},
-    {"op":"replace-line","i":2478,"sha8":"a49cbe06","line":"show-text 0 \"「战斗规模一大，恢复就难免跟不上。我觉得这是个好主\""},
+    {"op":"insert-after","i":2385,"instr":"show-text 0 \"的救治往往会被排在后面呢」\""},
+    {"op":"replace-line","i":2478,"sha8":"a49cbe06","line":"show-text 0 \"「战斗规模一大，恢复难免会跟不上。我觉得这是个好主\""},
     {"op":"insert-after","i":2478,"instr":"end-text-line 0"},
     {"op":"insert-after","i":2478,"instr":"show-text 0 \"意。仗拖得越久，就越有效啊」\""},
     {"op":"replace-line","i":2546,"sha8":"99aa65fb","line":"show-text 0 \"着手准备在古亚拉库娜城砦内建造『图书馆』。\""},
