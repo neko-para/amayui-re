@@ -1594,7 +1594,7 @@ export function rootFromManifest(manifest, key) {
  * ★ 它只在**提取期**被读一次；patch 落库之后运行时只认 `gameInstall/` 与 patch 本身（见 patch-design.md §5）。
  */
 export function defaultTargetDir(manifest) {
-  return path.join(rootFromManifest(manifest, 'oldRepo'), 'install');
+  return path.join(REPO_ROOT, 'dist', 'install');
 }
 
 /**
