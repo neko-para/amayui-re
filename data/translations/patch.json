@@ -71174,7 +71174,7 @@
   },
   "SP0162.BIN": {
    "baseSha": "58df38cf246fdae4312d61f10b6748451409698a7e2e7b8e3e3be46334489c4a",
-   "resultSha": "848ebbbf2a137f34bde9f236107af6125f3c9c326eb165e77c3f772c846a636a",
+   "resultSha": "19a5557550ab750e906cd769b1d77e84195e521b37cf186205d48aa63b3e9fcb",
    "ops": [
     {"op":"replace-line","i":474,"sha8":"78f684f0","line":"set-string (global-string f17) \"要返回标题画面吗？\""},
     {"op":"replace-line","i":477,"sha8":"b851ef24","line":"set-string (local-string-ptr 0) \"是\""},
@@ -71216,7 +71216,7 @@
     {"op":"replace-line","i":2105,"sha8":"38b8425c","line":"show-text 0 \"「才没有那回事呢！对吧，卡特利特」\""},
     {"op":"replace-line","i":2209,"sha8":"eb15c4b8","line":"show-text 0 \"「诶、啊、是、是的……那、那个……咕噜噜噜、咕噜」\""},
     {"op":"replace-line","i":2302,"sha8":"23e4be27","line":"show-text 0 \"「……她刚才说了句什么呢」\""},
-    {"op":"replace-line","i":2395,"sha8":"1ce7183c","line":"show-text 0 \"「本小姐想和大家交朋友啦」\""},
+    {"op":"replace-line","i":2395,"sha8":"1ce7183c","line":"show-text 0 \"「她说想和大家交朋友啦」\""},
     {"op":"replace-line","i":2488,"sha8":"a46de9e8","line":"show-text 0 \"「是吗。你还真是厉害呢」\""},
     {"op":"replace-line","i":2581,"sha8":"1e8bf83f","line":"show-text 0 \"「那是当然的啦。呵呵呵呵呵！」\""},
     {"op":"replace-line","i":2674,"sha8":"83e90d80","line":"show-text 0 \"「刚、刚才那句“厉害”，好像包含了好多意思，又好像\""},
