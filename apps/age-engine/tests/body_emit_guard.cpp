@@ -11729,6 +11729,218 @@ void guard_callee_ret_imm_call_gate() {
     }
 }
 
+// 33c) Caller-cleanup sparse slots: an auto Caller body that only observes a
+// subset of its caller-pushed arguments resolves to the contiguous dword span
+// [0, max_off]. The call gate must accept those calls as live; manual and
+// type-unconfirmed sparse lists must stay gated.
+void guard_caller_sparse_stack_slots_call_gate() {
+    const auto scan = [](const std::vector<u8>& bytes, BodyFunctionScan* out) {
+        CodeRange range;
+        range.module = 1;
+        range.role = RangeRole::NormalBody;
+        range.begin = kEntry;
+        range.end = kEntry + static_cast<guest_ea>(bytes.size());
+        BodyInput input;
+        input.entry_ea = kEntry;
+        input.hull_base_ea = kEntry;
+        input.hull = std::span<const u8>(bytes.data(), bytes.size());
+        input.ranges = std::span<const CodeRange>(&range, 1);
+        std::string error;
+        return scan_body_function(input, out, &error);
+    };
+    const auto append32 = [](std::vector<u8>& code, u32 value) {
+        code.push_back(static_cast<u8>(value & 0xFF));
+        code.push_back(static_cast<u8>((value >> 8) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 16) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 24) & 0xFF));
+    };
+    const auto call_direct = [&](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next = kEntry + static_cast<guest_ea>(code.size()) + 5;
+        code.push_back(0xE8);
+        append32(code, static_cast<u32>(target - next));
+    };
+    const BodyAbiFacts caller_facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution caller_abi = make_abi();
+
+    // {4} -> {0,4}: two pushes -> live call.
+    {
+        BodyFunctionScan body;
+        check(scan(bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0x0C, 0x5D, 0xC3}),
+                   &body),
+              "caller slots gate: sparse {4} body scans");
+        check(body.abi.stack_args.size() == 1 &&
+                  body.abi.stack_args[0].stack_off == 4 &&
+                  !body.abi.cleanup_callee && body.abi.ret_imm_bytes == 0,
+              "caller slots gate: {4} body is Caller/0");
+        BodyRegCompletion completion;
+        BodyAbiResolution callee_abi =
+            resolve_body_abi(body.abi, completion, nullptr, true, true);
+        check(callee_abi.generated &&
+                  callee_abi.stack_offsets == std::vector<u32>({0, 4}) &&
+                  callee_abi.stack_params.size() == 2,
+              "caller slots gate: {4} resolution completes to {0,4}");
+        EmitAbiEntry entries[] = {{0x004350D0u, &callee_abi, false}};
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(entries, 1);
+        std::vector<u8> code;
+        code.insert(code.end(), {0x6A, 0x22, 0x6A, 0x11});
+        call_direct(code, 0x004350D0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, caller_facts, caller_abi, &index);
+        require_no_manual(r, "caller slots gate {4} -> {0,4}");
+        check(r.definition.find("eax = guest_fn_004350D0(p1, p0);") !=
+                  std::string::npos,
+              "caller slots gate: Caller {4} call passes with two args");
+        check(r.incompatible.empty(),
+              "caller slots gate: Caller {4} call has no incompatible row");
+        remember("caller slots gate {4} -> {0,4}", r.definition);
+    }
+
+    // {4,8} -> {0,4,8}: three pushes -> live call.
+    {
+        BodyFunctionScan body;
+        check(scan(bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0x0C, 0x8B, 0x4D,
+                             0x10, 0x5D, 0xC3}),
+                   &body),
+              "caller slots gate: sparse {4,8} body scans");
+        BodyRegCompletion completion;
+        BodyAbiResolution callee_abi =
+            resolve_body_abi(body.abi, completion, nullptr, true, true);
+        check(callee_abi.generated &&
+                  callee_abi.stack_offsets == std::vector<u32>({0, 4, 8}) &&
+                  callee_abi.stack_params.size() == 3,
+              "caller slots gate: {4,8} resolution completes to {0,4,8}");
+        EmitAbiEntry entries[] = {{0x004350E0u, &callee_abi, false}};
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(entries, 1);
+        std::vector<u8> code;
+        code.insert(code.end(), {0x6A, 0x33, 0x6A, 0x22, 0x6A, 0x11});
+        call_direct(code, 0x004350E0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, caller_facts, caller_abi, &index);
+        require_no_manual(r, "caller slots gate {4,8} -> {0,4,8}");
+        check(r.definition.find("eax = guest_fn_004350E0(p2, p1, p0);") !=
+                  std::string::npos,
+              "caller slots gate: Caller {4,8} call passes with three args");
+        check(r.incompatible.empty(),
+              "caller slots gate: Caller {4,8} call has no incompatible row");
+        remember("caller slots gate {4,8} -> {0,4,8}", r.definition);
+    }
+
+    // {0,4,12} -> {0,4,8,12}: four pushes -> live call.
+    {
+        BodyFunctionScan body;
+        check(scan(bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x8B, 0x4D,
+                             0x0C, 0x8B, 0x55, 0x14, 0x5D, 0xC3}),
+                   &body),
+              "caller slots gate: sparse {0,4,12} body scans");
+        BodyRegCompletion completion;
+        BodyAbiResolution callee_abi =
+            resolve_body_abi(body.abi, completion, nullptr, true, true);
+        check(callee_abi.generated &&
+                  callee_abi.stack_offsets ==
+                      std::vector<u32>({0, 4, 8, 12}) &&
+                  callee_abi.stack_params.size() == 4,
+              "caller slots gate: {0,4,12} resolution completes to {0,4,8,12}");
+        EmitAbiEntry entries[] = {{0x004350F0u, &callee_abi, false}};
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(entries, 1);
+        std::vector<u8> code;
+        code.insert(code.end(),
+                    {0x6A, 0x44, 0x6A, 0x33, 0x6A, 0x22, 0x6A, 0x11});
+        call_direct(code, 0x004350F0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, caller_facts, caller_abi, &index);
+        require_no_manual(r, "caller slots gate {0,4,12} -> {0,4,8,12}");
+        check(r.definition.find(
+                  "eax = guest_fn_004350F0(p3, p2, p1, p0);") !=
+                  std::string::npos,
+              "caller slots gate: Caller {0,4,12} call passes with four args");
+        check(r.incompatible.empty(),
+              "caller slots gate: Caller {0,4,12} call has no incompatible "
+              "row");
+        remember("caller slots gate {0,4,12} -> {0,4,8,12}", r.definition);
+    }
+
+    // Manual override with a sparse Caller list keeps its hole and stays gated
+    // with the sparse stack offsets detail.
+    {
+        BodyFunctionScan body;
+        check(scan(bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0x0C, 0x5D, 0xC3}),
+                   &body),
+              "caller slots gate: manual sparse body scans");
+        ManualAbiOverride overrides;
+        std::string error;
+        const std::string text =
+            "GROUP\tg\t0\t0\t4\tCaller\t0\tfalse\tg\n"
+            "MEMBER\tg\t0x00435100\n";
+        check(parse_manual_overrides(text, &overrides, &error),
+              "caller slots gate: manual sparse Caller TSV parses",
+              error.c_str());
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, 0x00435100u);
+        BodyRegCompletion completion;
+        BodyAbiResolution abi =
+            sig != nullptr
+                ? resolve_body_abi(body.abi, completion, sig, true, true)
+                : BodyAbiResolution{};
+        check(abi.generated && abi.manual &&
+                  abi.stack_offsets == std::vector<u32>({4}),
+              "caller slots gate: manual override keeps sparse {4}");
+        EmitAbiEntry entries[] = {{0x00435100u, &abi, false}};
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(entries, 1);
+        std::vector<u8> code;
+        code.insert(code.end(), {0x6A, 0x22, 0x6A, 0x11});
+        call_direct(code, 0x00435100u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, caller_facts, caller_abi, &index);
+        check(r.definition.find("= guest_fn_00435100") == std::string::npos,
+              "caller slots gate: manual sparse call is not live");
+        check(!r.incompatible.empty() &&
+                  r.incompatible[0].detail.find("sparse stack offsets [4]") !=
+                      std::string::npos,
+              "caller slots gate: manual sparse call stays gated as sparse");
+    }
+
+    // A wide FP argument leaves type_unconfirmed set: the resolution keeps its
+    // sparse {4} list and the call gate does not emit a live call.
+    {
+        BodyFunctionScan body;
+        check(scan(bytes_of({0x55, 0x89, 0xE5, 0xDD, 0x45, 0x0C, 0x5D, 0xC3}),
+                   &body),
+              "caller slots gate: wide FP body scans");
+        BodyRegCompletion completion;
+        BodyAbiResolution abi =
+            resolve_body_abi(body.abi, completion, nullptr, true, true);
+        check(abi.generated && abi.type_unconfirmed &&
+                  abi.stack_offsets == std::vector<u32>({4}),
+              "caller slots gate: type_unconfirmed keeps sparse {4}");
+        EmitAbiEntry entries[] = {{0x00435110u, &abi, false}};
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(entries, 1);
+        std::vector<u8> code;
+        code.insert(code.end(), {0x6A, 0x22, 0x6A, 0x11});
+        call_direct(code, 0x00435110u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, caller_facts, caller_abi, &index);
+        check(r.definition.find("= guest_fn_00435110") == std::string::npos,
+              "caller slots gate: type_unconfirmed call is not live");
+        bool sparse_reported = false;
+        bool wide_gated = false;
+        for (const IncompatibleCall& call : r.incompatible) {
+            if (call.detail.find("sparse stack offsets") != std::string::npos) {
+                sparse_reported = true;
+            }
+            if (call.detail.find("wider than 32 bits") != std::string::npos) {
+                wide_gated = true;
+            }
+        }
+        check(!r.incompatible.empty() && wide_gated && !sparse_reported,
+              "caller slots gate: type_unconfirmed wide arg stays gated");
+    }
+}
+
 // 33b) Direct-call gate: surplus pending pushes (pending > declared stack
 // slots) are allowed only for a direct Call whose typed Callee/Caller cleanup
 // contract accounts for the declared slots, with every pending slot 32-bit.
@@ -12499,6 +12711,7 @@ int main() {
     guard_indirect_com_abi_shapes();
     guard_cxx_frame_handler3_tail();
     guard_callee_ret_imm_call_gate();
+    guard_caller_sparse_stack_slots_call_gate();
     guard_direct_call_surplus();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {

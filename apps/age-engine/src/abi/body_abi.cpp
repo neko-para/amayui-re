@@ -2043,6 +2043,66 @@ void complete_callee_stack_slots(BodyAbiResolution& resolution) {
         resolution.stack_params.end());
 }
 
+// A confirmed auto-inferred Caller-cleanup body still owns a contiguous run of
+// caller-pushed dword arguments: the body only mentions the slots it reads or
+// writes, so a sparse observed set such as {4} or {0,4,12} means the call site
+// pushes every slot from 0 through the highest observed offset. Fill the missing
+// slots with unaccessed 32-bit placeholders only for a confirmed aligned/narrow
+// auto Caller shape; manual overrides, unconfirmed widths/types, unaligned
+// offsets and wide arguments keep their sparse list untouched.
+void complete_caller_sparse_stack_slots(BodyAbiResolution& resolution) {
+    if (!resolution.generated || resolution.manual) return;
+    if (resolution.cleanup != CleanupOwner::Caller) return;
+    if (resolution.stack_offsets.empty()) return;
+    if (resolution.width_unconfirmed || resolution.type_unconfirmed) return;
+    for (const u32 off : resolution.stack_offsets) {
+        if (off % 4 != 0) return;
+    }
+    u32 max_off = 0;
+    for (const u32 off : resolution.stack_offsets) {
+        if (off > max_off) max_off = off;
+    }
+    for (const BodyStackArg& param : resolution.stack_params) {
+        const u32 width = param.width_bits == 0 ? 32u : param.width_bits;
+        const bool known_slot_width =
+            width == 8 || width == 16 || width == 32;
+        if (param.width_unconfirmed || !known_slot_width ||
+            param.stack_off % 4 != 0 || param.stack_off > max_off) {
+            return;
+        }
+    }
+    for (u32 off = 0; off <= max_off; off += 4) {
+        if (std::find(resolution.stack_offsets.begin(),
+                      resolution.stack_offsets.end(),
+                      off) != resolution.stack_offsets.end()) {
+            continue;
+        }
+        resolution.stack_offsets.push_back(off);
+        BodyStackArg param;
+        param.stack_off = off;
+        param.ebp_disp = 8u + off;
+        param.width_bits = 32;
+        resolution.stack_params.push_back(param);
+    }
+    std::sort(resolution.stack_offsets.begin(),
+              resolution.stack_offsets.end());
+    resolution.stack_offsets.erase(
+        std::unique(resolution.stack_offsets.begin(),
+                    resolution.stack_offsets.end()),
+        resolution.stack_offsets.end());
+    std::sort(resolution.stack_params.begin(), resolution.stack_params.end(),
+              [](const BodyStackArg& a, const BodyStackArg& b) {
+                  return a.stack_off < b.stack_off;
+              });
+    resolution.stack_params.erase(
+        std::unique(resolution.stack_params.begin(),
+                    resolution.stack_params.end(),
+                    [](const BodyStackArg& a, const BodyStackArg& b) {
+                        return a.stack_off == b.stack_off;
+                    }),
+        resolution.stack_params.end());
+}
+
 }  // namespace
 
 bool body_type_unconfirmed(const BodyAbiFacts& body) {
@@ -2222,6 +2282,7 @@ BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
     resolution.width_unconfirmed = body.width_unconfirmed;
     resolution.type_unconfirmed = body_type_unconfirmed(body);
     complete_callee_stack_slots(resolution);
+    complete_caller_sparse_stack_slots(resolution);
     return resolution;
 }
 

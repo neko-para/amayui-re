@@ -279,8 +279,9 @@ struct ManualAbiSignature {
     bool st0 = false;
     u8 st0_inputs = 0;
     // Auto Callee ret-imm resolutions list every slot inside the cleanup span;
-    // Caller, manual and unconfirmed resolutions keep only observed slots
-    // (holes preserved).
+    // auto Caller resolutions list every slot up to their highest observed
+    // offset. Manual and unconfirmed/wide/unaligned resolutions keep only the
+    // observed slots (holes preserved).
     std::vector<u32> stack_offsets;
     CleanupOwner cleanup = CleanupOwner::Caller;
     u16 ret_imm_bytes = 0;
@@ -351,8 +352,10 @@ using ResolvedBodyAbi = BodyAbiResolution;
 // Auto resolution only: when an inferred Callee body has a confirmed `ret imm`
 // multiple of 4 and every observed stack slot is a confirmed aligned 32-bit
 // slot inside that span, missing slots are filled so stack_offsets covers all
-// `ret imm / 4` slots. Manual overrides are never completed; Caller cleanup
-// and unconfirmed/wide/out-of-range shapes keep their sparse slot lists.
+// `ret imm / 4` slots. An inferred Caller body with at least one observed slot
+// fills the missing aligned dword slots from 0 through its highest observed
+// offset. Manual overrides are never completed; unconfirmed/wide/unaligned
+// shapes (and Callee out-of-range shapes) keep their sparse slot lists.
 BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
                                    const BodyRegCompletion& completion,
                                    const ManualAbiSignature* manual,

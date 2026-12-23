@@ -635,8 +635,9 @@ void guard_caller_completion() {
     }
 }
 
-// 5) Stack offsets keep holes; LEA address-taking is a parameter; rendered
-// names are argN (stack_off/4) and never use `this`.
+// 5) Scan facts keep stack-offset holes, but an auto Caller resolution fills
+// the implied caller-pushed dword span; LEA address-taking is a parameter;
+// rendered names are argN (stack_off/4) and never use `this`.
 void guard_stack_offsets_and_names() {
     const BodyFunctionScan holes = scan_bytes(bytes_of(
         {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x89, 0x45, 0x10, 0x5D, 0xC3}));
@@ -656,13 +657,30 @@ void guard_stack_offsets_and_names() {
           "stack holes: span covers the hole (12 bytes)");
     {
         const BodyAbiResolution r = resolve_auto(holes.abi);
+        check(r.generated && r.cleanup == CleanupOwner::Caller &&
+                  r.ret_imm_bytes == 0 && r.stack_offsets.size() == 3 &&
+                  r.stack_offsets[0] == 0 && r.stack_offsets[1] == 4 &&
+                  r.stack_offsets[2] == 8 && r.stack_params.size() == 3,
+              "stack holes: auto Caller {0,8} fills the missing slot 4");
+        if (r.stack_params.size() == 3) {
+            check(r.stack_params[1].stack_off == 4 &&
+                      r.stack_params[1].ebp_disp == 12 &&
+                      r.stack_params[1].width_bits == 32 &&
+                      !r.stack_params[1].read && !r.stack_params[1].write &&
+                      !r.stack_params[1].address_taken &&
+                      !r.stack_params[1].width_unconfirmed,
+                  "stack holes: filled slot 4 is an unaccessed 32-bit dword");
+        }
         const std::string skeleton =
             render_body_skeleton_definition(kFunctionEa, "sub_401000", r,
                                             holes.abi);
-        check(skeleton.find("arg0") != std::string::npos &&
-                  skeleton.find("arg2") != std::string::npos &&
-                  skeleton.find("arg1") == std::string::npos,
-              "stack holes: names arg0/arg2 preserve the hole");
+        check(skeleton.find("arg0=[ebp+8] width=32 read") !=
+                      std::string::npos &&
+                  skeleton.find("arg1=[ebp+12] width=32;") !=
+                      std::string::npos &&
+                  skeleton.find("arg2=[ebp+16] width=32 write") !=
+                      std::string::npos,
+              "stack holes: names arg0/arg1/arg2 cover the completed span");
         check(skeleton.find("ecx_arg") == std::string::npos &&
                   skeleton.find("edx_arg") == std::string::npos,
               "stack holes: no register params invented");
@@ -1788,7 +1806,7 @@ void guard_manual_multi_st0_and_slot_decomposition() {
 
 // 16b) Callee-cleanup `ret imm` owns ret_imm / 4 stack slots. Auto resolution
 // completes a sparse 32-bit slot list to the whole cleanup span; manual,
-// Caller, unconfirmed and out-of-range shapes keep their holes.
+// unconfirmed and out-of-range shapes keep their holes.
 void guard_callee_ret_imm_stack_slots() {
     const auto offsets_of = [](const BodyAbiResolution& r) {
         std::string out;
@@ -1992,16 +2010,166 @@ void guard_callee_ret_imm_stack_slots() {
               offsets_of(r).c_str());
     }
 
-    // Caller cleanup {0,8} keeps its hole.
+    // Caller cleanup {0,8} completes to {0,4,8} (the caller-pushed span).
     const BodyFunctionScan caller_holes = scan_bytes(bytes_of(
         {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x89, 0x45, 0x10, 0x5D, 0xC3}));
     {
         const BodyAbiResolution r = resolve_auto(caller_holes.abi);
         check(r.generated && r.cleanup == CleanupOwner::Caller &&
-                  r.ret_imm_bytes == 0 && offsets_of(r) == "0,8" &&
-                  r.stack_params.size() == 2,
-              "callee slots: Caller cleanup {0,8} keeps its hole",
+                  r.ret_imm_bytes == 0 && offsets_of(r) == "0,4,8" &&
+                  r.stack_params.size() == 3,
+              "callee slots: Caller cleanup {0,8} completes to {0,4,8}",
               offsets_of(r).c_str());
+    }
+}
+
+// 16c) Caller-cleanup auto resolution fills the caller-pushed dword span from
+// offset 0 through the highest observed slot. Manual overrides and
+// unconfirmed/wide/unaligned shapes keep their sparse list.
+void guard_caller_sparse_stack_slots() {
+    const auto offsets_of = [](const BodyAbiResolution& r) {
+        std::string out;
+        for (const u32 off : r.stack_offsets) {
+            if (!out.empty()) out += ",";
+            out += std::to_string(off);
+        }
+        return out;
+    };
+
+    // {4} -> {0,4}
+    const BodyFunctionScan only4 = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x0C, 0x5D, 0xC3}));
+    check(only4.abi.stack_args.size() == 1 &&
+              only4.abi.stack_args[0].stack_off == 4 &&
+              only4.abi.stack_args[0].read,
+          "caller slots: synthetic body observes only slot 4");
+    {
+        const BodyAbiResolution r = resolve_auto(only4.abi);
+        check(r.generated && r.cleanup == CleanupOwner::Caller &&
+                  r.ret_imm_bytes == 0,
+              "caller slots: slot-4 body resolves Caller/0");
+        check(offsets_of(r) == "0,4" && r.stack_params.size() == 2,
+              "caller slots: Caller {4} completes to {0,4}",
+              offsets_of(r).c_str());
+        if (r.stack_params.size() == 2) {
+            const BodyStackArg& added = r.stack_params[0];
+            check(added.stack_off == 0 && added.width_bits == 32 &&
+                      added.ebp_disp == 8 && !added.read && !added.write &&
+                      !added.address_taken && !added.width_unconfirmed,
+                  "caller slots: filled slot 0 is an unaccessed 32-bit dword "
+                  "at ebp+8");
+            check(r.stack_params[1].stack_off == 4 &&
+                      r.stack_params[1].width_bits == 32 &&
+                      r.stack_params[1].read && !r.stack_params[1].write,
+                  "caller slots: observed slot 4 keeps its body facts");
+        }
+    }
+
+    // {4,8} -> {0,4,8}
+    const BodyFunctionScan only48 = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x0C, 0x8B, 0x4D, 0x10, 0x5D, 0xC3}));
+    check(only48.abi.stack_args.size() == 2 &&
+              only48.abi.stack_args[0].stack_off == 4 &&
+              only48.abi.stack_args[1].stack_off == 8,
+          "caller slots: synthetic body observes {4,8}");
+    {
+        const BodyAbiResolution r = resolve_auto(only48.abi);
+        check(r.generated && r.cleanup == CleanupOwner::Caller &&
+                  offsets_of(r) == "0,4,8" && r.stack_params.size() == 3,
+              "caller slots: Caller {4,8} completes to {0,4,8}",
+              offsets_of(r).c_str());
+    }
+
+    // {0,4,12} -> {0,4,8,12}
+    const BodyFunctionScan sparse012 = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x0C, 0x8B, 0x55,
+         0x14, 0x5D, 0xC3}));
+    check(sparse012.abi.stack_args.size() == 3 &&
+              sparse012.abi.stack_args[0].stack_off == 0 &&
+              sparse012.abi.stack_args[1].stack_off == 4 &&
+              sparse012.abi.stack_args[2].stack_off == 12,
+          "caller slots: synthetic body observes {0,4,12}");
+    {
+        const BodyAbiResolution r = resolve_auto(sparse012.abi);
+        check(r.generated && r.cleanup == CleanupOwner::Caller &&
+                  offsets_of(r) == "0,4,8,12" && r.stack_params.size() == 4,
+              "caller slots: Caller {0,4,12} completes to {0,4,8,12}",
+              offsets_of(r).c_str());
+        if (r.stack_params.size() == 4) {
+            check(r.stack_params[2].stack_off == 8 &&
+                      r.stack_params[2].ebp_disp == 16 &&
+                      r.stack_params[2].width_bits == 32 &&
+                      !r.stack_params[2].read && !r.stack_params[2].write &&
+                      !r.stack_params[2].address_taken,
+                  "caller slots: filled middle slot 8 is an unaccessed 32-bit "
+                  "dword at ebp+16");
+        }
+    }
+
+    // Manual override is never completed.
+    {
+        ManualAbiOverride overrides;
+        std::string error;
+        const std::string text =
+            "GROUP\tg\t0\t0\t4\tCaller\t0\tfalse\tg\n"
+            "MEMBER\tg\t0x00401000\n";
+        check(parse_manual_overrides(text, &overrides, &error),
+              "caller slots: manual sparse Caller TSV parses", error.c_str());
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, kFunctionEa);
+        BodyRegCompletion completion;
+        const BodyAbiResolution r =
+            sig != nullptr
+                ? resolve_body_abi(only4.abi, completion, sig, true, true)
+                : BodyAbiResolution{};
+        check(r.generated && r.manual && offsets_of(r) == "4" &&
+                  r.stack_params.size() == 1,
+              "caller slots: manual override keeps its sparse {4}",
+              offsets_of(r).c_str());
+    }
+
+    // type_unconfirmed (wide FP stack arg) keeps the sparse list.
+    const BodyFunctionScan fp64 = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0xDD, 0x45, 0x0C, 0x5D, 0xC3}));
+    {
+        const BodyAbiResolution r = resolve_auto(fp64.abi);
+        check(r.generated && r.type_unconfirmed && r.width_unconfirmed &&
+                  offsets_of(r) == "4" && r.stack_params.size() == 1,
+              "caller slots: wide FP type_unconfirmed keeps sparse {4}",
+              offsets_of(r).c_str());
+    }
+
+    // width_unconfirmed (slot-crossing access) keeps the sparse list.
+    const BodyFunctionScan cross16 = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x0F, 0xB7, 0x45, 0x0F, 0x5D, 0xC3}));
+    {
+        const BodyAbiResolution r = resolve_auto(cross16.abi);
+        check(r.generated && r.width_unconfirmed &&
+                  offsets_of(r) == "4" && r.stack_params.size() == 1,
+              "caller slots: width_unconfirmed keeps sparse {4}",
+              offsets_of(r).c_str());
+    }
+
+    // An unaligned observed offset is not completed.
+    {
+        BodyAbiFacts facts = only4.abi;
+        facts.stack_args[0].stack_off = 2;
+        facts.stack_args[0].ebp_disp = 10;
+        const BodyAbiResolution r = resolve_auto(facts);
+        check(r.generated && offsets_of(r) == "2" &&
+                  r.stack_params.size() == 1,
+              "caller slots: unaligned offset 2 is not completed",
+              offsets_of(r).c_str());
+    }
+
+    // An empty observed slot list stays empty (no callee-style span exists).
+    const BodyFunctionScan no_slots = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x5D, 0xC3}));
+    {
+        const BodyAbiResolution r = resolve_auto(no_slots.abi);
+        check(r.generated && r.cleanup == CleanupOwner::Caller &&
+                  r.stack_offsets.empty() && r.stack_params.empty(),
+              "caller slots: empty observed list stays empty");
     }
 }
 
@@ -2021,6 +2189,7 @@ int main() {
     guard_manual_override();
     guard_manual_multi_st0_and_slot_decomposition();
     guard_callee_ret_imm_stack_slots();
+    guard_caller_sparse_stack_slots();
     guard_frameless_tail_and_esp();
     guard_multi_range_owner();
     guard_other_unsupported_shapes();
