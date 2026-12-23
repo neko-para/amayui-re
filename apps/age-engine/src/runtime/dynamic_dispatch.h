@@ -30,6 +30,13 @@ namespace age::runtime::dynamic_dispatch {
 enum class RetTag : std::uint8_t { Void = 0, U32 = 1, U64 = 2, Double = 3 };
 enum class ArgTag : std::uint8_t { U32 = 1, U64 = 2, Double = 3 };
 using SignatureTag = std::uint64_t;
+// Host->guest callback resolver installed by an executable that links the
+// generated guest function table.  `shims` never references lookup_guest_fn
+// directly, so pure guards can install a synthetic resolver instead.
+using GuestFnLookup = bool (*)(std::uint32_t ea, SignatureTag expected,
+                              std::uintptr_t* out_addr,
+                              const char** out_module,
+                              const char** out_name);
 // bits[1:0] return, bits[7:2] arity, then two bits per argument.
 inline constexpr std::size_t kSignatureTagMaxArgs = 28;
 static_assert(8u + 2u * kSignatureTagMaxArgs == 64u);
@@ -151,6 +158,14 @@ namespace age::generated::dispatch {
 // guest function table; returns nullptr when the EA is not an entry point.
 const ::age::runtime::dynamic_dispatch::GuestFnEntry* lookup_guest_fn(
     std::uint32_t ea) noexcept;
+
+// Signature-checking wrapper around lookup_guest_fn (defined in
+// runtime/guest_fn_lookup.cpp, linked into generated executables).  Returns
+// false when the EA is absent or its ABI tag differs from `expected`.
+bool resolve_guest_call(std::uint32_t ea,
+                        ::age::runtime::dynamic_dispatch::SignatureTag expected,
+                        std::uintptr_t* out_addr, const char** out_module,
+                        const char** out_name) noexcept;
 
 }  // namespace age::generated::dispatch
 

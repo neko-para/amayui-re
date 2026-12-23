@@ -70,4 +70,36 @@ bool device_counters(ThreadCtx& thread, std::uint32_t device_object,
                      std::uint32_t* begins, std::uint32_t* ends,
                      std::uint32_t* resets);
 
+// Buffer factories shared with the ID3DXMesh state machine (Batch 2d/2e).
+// They wrap the internal CreateVertexBuffer/CreateIndexBuffer factory and
+// validate the device/format exactly like the IDirect3DDevice9 methods.
+std::uint32_t create_vertex_buffer_object(ThreadCtx& thread,
+                                          std::uint32_t device_object,
+                                          std::uint32_t length,
+                                          std::uint32_t usage,
+                                          std::uint32_t fvf,
+                                          std::uint32_t pool,
+                                          std::uint32_t* out_object);
+std::uint32_t create_index_buffer_object(ThreadCtx& thread,
+                                         std::uint32_t device_object,
+                                         std::uint32_t length,
+                                         std::uint32_t usage,
+                                         std::uint32_t format,
+                                         std::uint32_t pool,
+                                         std::uint32_t* out_object);
+
+// Snapshot of a live IDirect3DVertexBuffer9 / IDirect3DIndexBuffer9 state block
+// (read-only view for ID3DXMesh and the .x loader).  Returns false when the
+// object is not one of those interfaces or its state block is invalid.
+struct BufferInfo {
+    bool is_index = false;
+    std::uint32_t device = 0;
+    std::uint32_t data = 0;
+    std::uint32_t length = 0;
+    std::uint32_t usage = 0;
+    std::uint32_t fvf_or_format = 0;
+    std::uint32_t pool = 0;
+};
+bool buffer_info(ThreadCtx& thread, std::uint32_t object, BufferInfo* out);
+
 }  // namespace age::runtime::win32::d3d9

@@ -19,6 +19,7 @@ find_package(Zydis CONFIG REQUIRED)
 # is a required vcpkg manifest dependency (zlib comes with it).  BMP/DDS decode
 # paths remain dependency-free.
 find_package(PNG REQUIRED)
+find_package(ZLIB REQUIRED)
 
 # Real AGE asset for the asset-gated ABI-only prototype. Default is the
 # read-only in-repo corpus asset; override with -DAGE_ENGINE_REAL_AGE_PATH.
@@ -292,8 +293,10 @@ add_library(age_engine_win32_shims STATIC
     src/runtime/win32/d3dx9_math.cpp
     src/runtime/win32/d3dx9_com.cpp
     src/runtime/win32/d3dx9_effect.cpp
+    src/runtime/win32/d3dx9_mesh.cpp
     src/runtime/win32/d3d9.cpp
     src/runtime/win32/d3d9_com.cpp
+    src/runtime/d3dx9_x.cpp
     src/runtime/dynamic_dispatch.cpp
     shim/generated/win32_dynamic_exports.cpp
     shim/generated/win32_com_thunks.cpp
@@ -303,7 +306,7 @@ target_include_directories(age_engine_win32_shims PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/shim/generated"
 )
 target_link_libraries(age_engine_win32_shims PUBLIC age_engine_runtime)
-target_link_libraries(age_engine_win32_shims PRIVATE PNG::PNG)
+target_link_libraries(age_engine_win32_shims PRIVATE PNG::PNG ZLIB::ZLIB)
 
 add_executable(age_engine_d3d9_com_guard
     tests/d3d9_com_guard.cpp
@@ -434,5 +437,6 @@ endif()
 if(TARGET age_engine_generated)
     target_sources(age_engine_generated PRIVATE
         "${AGE_ENGINE_GENERATED_DIR}/guest_dispatch_table.cpp"
+        src/runtime/guest_fn_lookup.cpp
     )
 endif()

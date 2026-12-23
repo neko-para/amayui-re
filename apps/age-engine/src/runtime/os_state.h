@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "com.h"
+#include "dynamic_dispatch.h"
 #include "guest_heap.h"
 #include "handle_table.h"
 #include "memory_arena.h"
@@ -188,6 +189,17 @@ public:
     std::uint32_t fls_slot_count() const;
     bool fls_in_use(std::uint32_t index) const;
 
+    // Host->guest callback bridge: a process-local function pointer installed
+    // by the executable (product boot) or by a test's synthetic resolver.
+    // Never owned by ProcessState; null means "bridge not installed" and the
+    // callback helper aborts loudly rather than silently returning.
+    void set_guest_fn_lookup(dynamic_dispatch::GuestFnLookup lookup) noexcept {
+        guest_fn_lookup_ = lookup;
+    }
+    dynamic_dispatch::GuestFnLookup guest_fn_lookup() const noexcept {
+        return guest_fn_lookup_;
+    }
+
 private:
     class SlotTable {
     public:
@@ -208,6 +220,7 @@ private:
     Vfs vfs_;
     SlotTable tls_slots_;
     SlotTable fls_slots_;
+    dynamic_dispatch::GuestFnLookup guest_fn_lookup_ = nullptr;
 };
 
 }  // namespace age::runtime

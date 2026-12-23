@@ -167,3 +167,24 @@ ID3DXEffect	0x10C	End	0	u32	d3dx9_43::com_ID3DXEffect_End	requires Begin and no 
 ID3DXEffect	0x110	GetDevice	1	u32	d3dx9_43::com_ID3DXEffect_GetDevice	returns device with AddRef
 ID3DXEffect	0x114	OnLostDevice	0	u32	d3dx9_43::com_ID3DXEffect_OnLostDevice	headless lost-device counter S_OK
 ID3DXEffect	0x118	OnResetDevice	0	u32	d3dx9_43::com_ID3DXEffect_OnResetDevice	headless reset-device counter S_OK
+ID3DXMesh	0x00	QueryInterface	2	u32	d3dx9_43::com_ID3DXMesh_QueryInterface	accepts IID_IUnknown and IID_ID3DXMesh/ID3DXBaseMesh
+ID3DXMesh	0x04	AddRef	0	u32	com::com_IUnknown_AddRef	IUnknown AddRef
+ID3DXMesh	0x08	Release	0	u32	com::com_IUnknown_Release	IUnknown Release; destroys mesh state and releases VB/IB at zero
+ID3DXMesh	0x10	GetNumFaces	0	u32	d3dx9_43::com_ID3DXMesh_GetNumFaces	number of triangles
+ID3DXMesh	0x14	GetNumVertices	0	u32	d3dx9_43::com_ID3DXMesh_GetNumVertices	number of vertices
+ID3DXMesh	0x18	GetFVF	0	u32	d3dx9_43::com_ID3DXMesh_GetFVF	vertex format
+ID3DXMesh	0x1C	GetDeclaration	1	u32	d3dx9_43::com_ID3DXMesh_GetDeclaration	writes D3DVERTEXELEMENT9 array including D3DDECL_END
+ID3DXMesh	0x20	GetNumBytesPerVertex	0	u32	d3dx9_43::com_ID3DXMesh_GetNumBytesPerVertex	vertex stride
+ID3DXMesh	0x24	GetOptions	0	u32	d3dx9_43::com_ID3DXMesh_GetOptions	D3DXMESH_* creation options
+ID3DXMesh	0x28	GetDevice	1	u32	d3dx9_43::com_ID3DXMesh_GetDevice	writes device EA without AddRef
+ID3DXMesh	0x2C	CloneMeshFVF	4	u32	d3dx9_43::com_ID3DXMesh_CloneMeshFVF	same-FVF clone and add-D3DFVF_NORMAL widening
+ID3DXMesh	0x34	GetVertexBuffer	1	u32	d3dx9_43::com_ID3DXMesh_GetVertexBuffer	writes owned VB EA without AddRef
+ID3DXMesh	0x38	GetIndexBuffer	1	u32	d3dx9_43::com_ID3DXMesh_GetIndexBuffer	writes owned IB EA without AddRef
+ID3DXMesh	0x3C	LockVertexBuffer	2	u32	d3dx9_43::com_ID3DXMesh_LockVertexBuffer	locks whole vertex buffer
+ID3DXMesh	0x40	UnlockVertexBuffer	0	u32	d3dx9_43::com_ID3DXMesh_UnlockVertexBuffer	unlock vertex buffer
+ID3DXMesh	0x44	LockIndexBuffer	2	u32	d3dx9_43::com_ID3DXMesh_LockIndexBuffer	locks whole index buffer
+ID3DXMesh	0x48	UnlockIndexBuffer	0	u32	d3dx9_43::com_ID3DXMesh_UnlockIndexBuffer	unlock index buffer
+ID3DXMesh	0x4C	GetAttributeTable	2	u32	d3dx9_43::com_ID3DXMesh_GetAttributeTable	writes D3DXATTRIBUTERANGE array or query count
+ID3DXMesh	0x60	LockAttributeBuffer	2	u32	d3dx9_43::com_ID3DXMesh_LockAttributeBuffer	locks per-face attribute buffer
+ID3DXMesh	0x64	UnlockAttributeBuffer	0	u32	d3dx9_43::com_ID3DXMesh_UnlockAttributeBuffer	unlock attribute buffer
+ID3DXMesh	0x70	SetAttributeTable	2	u32	d3dx9_43::com_ID3DXMesh_SetAttributeTable	replaces D3DXATTRIBUTERANGE table

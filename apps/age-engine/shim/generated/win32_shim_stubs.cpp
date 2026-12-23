@@ -28,29 +28,3 @@ namespace detail {
 }  // namespace detail
 }  // namespace age::generated::rt
 
-namespace age::runtime::win32::d3dx9_43 {
-
-// slot=0x0051D4B0 import=D3DXLoadMeshHierarchyFromXInMemory
-std::uint32_t D3DXLoadMeshHierarchyFromXInMemory(ThreadCtx& thread, std::uint32_t pData, std::uint32_t SizeOfData, std::uint32_t MeshOptions, std::uint32_t pD3DDevice, std::uint32_t pAllocateHierarchy, std::uint32_t pLoadUserData, std::uint32_t ppFrameHierarchy, std::uint32_t ppAnimController) {
-    (void)thread;
-    (void)pData;
-    (void)SizeOfData;
-    (void)MeshOptions;
-    (void)pD3DDevice;
-    (void)pAllocateHierarchy;
-    (void)pLoadUserData;
-    (void)ppFrameHierarchy;
-    (void)ppAnimController;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4B0u, "d3dx9_43.dll", "D3DXLoadMeshHierarchyFromXInMemory", "D3DXLoadMeshHierarchyFromXInMemory");
-}
-
-// slot=0x0051D4B4 import=D3DXComputeNormals
-std::uint32_t D3DXComputeNormals(ThreadCtx& thread, std::uint32_t pMesh, std::uint32_t pAdjacency) {
-    (void)thread;
-    (void)pMesh;
-    (void)pAdjacency;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4B4u, "d3dx9_43.dll", "D3DXComputeNormals", "D3DXComputeNormals");
-}
-
-}  // namespace age::runtime::win32::d3dx9_43
-

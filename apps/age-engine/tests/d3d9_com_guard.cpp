@@ -19,6 +19,7 @@
 #include <string>
 
 #include "runtime/address_layout.h"
+#include "runtime/d3dx9_x.h"
 #include "runtime/com.h"
 #include "runtime/dynamic_dispatch.h"
 #include "runtime/memory_arena.h"
@@ -258,6 +259,167 @@ void check_death_case(const char* exe_path, const char* case_name,
                   ": diagnostic contains " + needle);
     }
     std::filesystem::remove(log, ec);
+}
+
+
+// ---------------------------------------------------------------------------
+// Synthetic guest ID3DXAllocateHierarchy callbacks (Batch 2e loader tests).
+// The vtable slots hold fake guest EAs; fake_guest_lookup maps those EAs to
+// host functions with the generated guest prototypes and checks the ABI tag.
+// ---------------------------------------------------------------------------
+constexpr std::uint32_t kFakeCbCreateFrame = 0x11110000u;
+constexpr std::uint32_t kFakeCbCreateContainer = 0x11110004u;
+constexpr std::uint32_t kFakeCbDestroyFrame = 0x11110008u;
+constexpr std::uint32_t kFakeCbDestroyContainer = 0x1111000Cu;
+
+struct FakeLoadState {
+    ThreadCtx* thread = nullptr;
+    std::uint32_t frames[4] = {};
+    std::uint32_t name_scratch = 0;
+    std::uint32_t container = 0;
+    std::uint32_t created_containers[4] = {};
+    std::uint32_t created_container_meshes[4] = {};
+    std::uint32_t mesh_objects[4] = {};
+    std::uint32_t event_count = 0;
+    std::uint32_t events[32] = {};
+    std::uint32_t frame_calls = 0;
+    std::uint32_t container_calls = 0;
+    std::uint32_t destroy_frame_calls = 0;
+    std::uint32_t destroy_container_calls = 0;
+    std::uint32_t frame_cursor = 0;
+    std::uint32_t mesh_object = 0;
+    std::uint32_t material_count = 0;
+    std::uint32_t container_fail_index = 0xFFFFFFFFu;
+};
+
+FakeLoadState g_fake_load;
+
+void fake_event(std::uint32_t event) {
+    if (g_fake_load.event_count < 32u) {
+        g_fake_load.events[g_fake_load.event_count++] = event;
+    }
+}
+
+void fake_copy_cstr(std::uint32_t src, std::uint32_t dst, std::uint32_t cap) {
+    auto& memory = g_fake_load.thread->process->memory();
+    for (std::uint32_t i = 0; i + 1u < cap; ++i) {
+        const auto value = memory.rd8(src + i);
+        if (!value.has_value()) break;
+        (void)memory.wr8(dst + i, *value);
+        if (*value == 0u) return;
+    }
+    (void)memory.wr8(dst + cap - 1u, 0u);
+}
+
+std::uint32_t fake_create_frame(std::uint32_t /*ecx*/, std::uint32_t name,
+                                std::uint32_t out) {
+    auto& state = g_fake_load;
+    auto& memory = state.thread->process->memory();
+    ++state.frame_calls;
+    fake_event(1u);
+    const std::uint32_t index = state.frame_cursor++;
+    if (index >= 4u) return kFail;
+    const std::uint32_t own = state.name_scratch + index * 32u;
+    fake_copy_cstr(name, own, 32u);
+    const std::uint32_t frame = state.frames[index];
+    (void)memory.wr32(frame + 0x00u, own);
+    (void)memory.wr32(out, frame);
+    return kSOk;
+}
+
+std::uint32_t fake_create_container(std::uint32_t /*ecx*/,
+                                    std::uint32_t /*name*/,
+                                    std::uint32_t meshdata,
+                                    std::uint32_t /*materials*/,
+                                    std::uint32_t num_materials,
+                                    std::uint32_t /*adjacency*/,
+                                    std::uint32_t /*skin_info*/,
+                                    std::uint32_t out) {
+    auto& state = g_fake_load;
+    auto& memory = state.thread->process->memory();
+    const std::uint32_t call_index = state.container_calls++;
+    fake_event(2u);
+    state.material_count = num_materials;
+    const auto mesh = memory.rd32(meshdata + 4u);
+    const std::uint32_t mesh_object = mesh.value_or(0u);
+    state.mesh_object = mesh_object;
+    if (call_index < 4u) state.mesh_objects[call_index] = mesh_object;
+    if (call_index == state.container_fail_index) return kFail;
+    const std::uint32_t container = state.container;
+    if (call_index < 4u) {
+        state.created_containers[call_index] = container;
+        state.created_container_meshes[call_index] = mesh_object;
+    }
+    (void)memory.wr32(out, container);
+    return kSOk;
+}
+
+std::uint32_t fake_destroy_frame(std::uint32_t /*frame*/) {
+    ++g_fake_load.destroy_frame_calls;
+    fake_event(4u);
+    return kSOk;
+}
+
+std::uint32_t fake_destroy_container(std::uint32_t container) {
+    auto& state = g_fake_load;
+    ++state.destroy_container_calls;
+    fake_event(3u);
+    for (std::uint32_t i = 0; i < 4u; ++i) {
+        if (state.created_containers[i] == container &&
+            state.created_container_meshes[i] != 0u) {
+            const std::uint32_t mesh = state.created_container_meshes[i];
+            state.created_container_meshes[i] = 0u;
+            auto& com = state.thread->process->com();
+            if (com.find(mesh)) (void)com.release(*state.thread, mesh);
+        }
+    }
+    return kSOk;
+}
+
+bool fake_guest_lookup(std::uint32_t ea,
+                       ::age::runtime::dynamic_dispatch::SignatureTag expected,
+                       std::uintptr_t* out_addr, const char** out_module,
+                       const char** out_name) {
+    if (out_addr == nullptr) return false;
+    using ::age::runtime::dynamic_dispatch::ArgTag;
+    using ::age::runtime::dynamic_dispatch::RetTag;
+    using ::age::runtime::dynamic_dispatch::SignatureTag;
+    struct Entry {
+        std::uint32_t ea;
+        std::uintptr_t fn;
+        SignatureTag signature;
+        const char* name;
+    };
+    const SignatureTag sig_frame = ::age::runtime::dynamic_dispatch::make_signature_tag(
+        RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32});
+    const SignatureTag sig_container = ::age::runtime::dynamic_dispatch::make_signature_tag(
+        RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32,
+                      ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32});
+    const SignatureTag sig_destroy = ::age::runtime::dynamic_dispatch::make_signature_tag(
+        RetTag::U32, {ArgTag::U32});
+    const Entry entries[] = {
+        {kFakeCbCreateFrame,
+         reinterpret_cast<std::uintptr_t>(&fake_create_frame), sig_frame,
+         "fake_CreateFrame"},
+        {kFakeCbCreateContainer,
+         reinterpret_cast<std::uintptr_t>(&fake_create_container), sig_container,
+         "fake_CreateMeshContainer"},
+        {kFakeCbDestroyFrame,
+         reinterpret_cast<std::uintptr_t>(&fake_destroy_frame), sig_destroy,
+         "fake_DestroyFrame"},
+        {kFakeCbDestroyContainer,
+         reinterpret_cast<std::uintptr_t>(&fake_destroy_container), sig_destroy,
+         "fake_DestroyMeshContainer"},
+    };
+    for (const Entry& entry : entries) {
+        if (entry.ea != ea) continue;
+        if (out_module != nullptr) *out_module = "fake";
+        if (out_name != nullptr) *out_name = entry.name;
+        if (entry.signature != expected) return false;
+        *out_addr = entry.fn;
+        return true;
+    }
+    return false;
 }
 
 }  // namespace
@@ -2561,6 +2723,363 @@ int main(int argc, char** argv) {
           "Batch 2c: all effect state/texture allocations released");
     check(process.memory().unmap_image_section(layout::kImageBase),
           "Batch 2c: synthetic PE unmapped after resource tests");
+
+    // ------------------------------------------------------------------
+    // Batch 2d/2e: ID3DXMesh + CloneMeshFVF + D3DXComputeNormals and
+    // D3DXLoadMeshHierarchyFromXInMemory (text .x + guest callbacks)
+    // ------------------------------------------------------------------
+    const GuestHeap::Stats before_mesh = heap_allocator.stats();
+    const std::uint32_t b2 = scratch2 + 0x6000u;
+    const std::uint32_t b2_out_frame = b2 + 0x000u;
+    const std::uint32_t b2_out_anim = b2 + 0x004u;
+    const std::uint32_t b2_lock = b2 + 0x008u;
+    const std::uint32_t b2_desc = b2 + 0x010u;
+    const std::uint32_t b2_mesh_out = b2 + 0x060u;
+    const std::uint32_t b2_size = b2 + 0x070u;
+    const std::uint32_t b2_xdata = b2 + 0x0100u;
+    const std::uint32_t b2_attr = b2 + 0x1100u;
+    const std::uint32_t b2_decl = b2 + 0x1140u;
+    const std::uint32_t b2_name_root = b2 + 0x1180u;
+    const std::uint32_t b2_name_child = b2 + 0x11C0u;
+    const std::uint32_t b2_alloc_vtable = b2 + 0x1200u;
+    const std::uint32_t b2_alloc_obj = b2 + 0x1210u;
+    const std::uint32_t b2_frames = b2 + 0x1400u;
+    const std::uint32_t b2_name_scratch = b2 + 0x1800u;
+    const std::uint32_t b2_container = b2 + 0x1900u;
+
+    auto put_text = [&](std::uint32_t ea, const std::string& text) {
+        for (std::size_t i = 0; i < text.size(); ++i) {
+            (void)memory.wr8(ea + static_cast<std::uint32_t>(i),
+                             static_cast<std::uint8_t>(text[i]));
+        }
+    };
+    auto zero_guest = [&](std::uint32_t ea, std::uint32_t bytes) {
+        for (std::uint32_t i = 0; i < bytes; ++i) (void)memory.wr8(ea + i, 0u);
+    };
+    auto guest_f32 = [&](std::uint32_t ea) {
+        const auto bits = memory.rd32(ea);
+        const std::uint32_t word = bits.value_or(0u);
+        float value = 0.0f;
+        std::memcpy(&value, &word, sizeof(value));
+        return value;
+    };
+
+    put_cstr(b2_name_root, "Root");
+    put_cstr(b2_name_child, "Child");
+    const std::uint32_t fake_slots[4] = {
+        kFakeCbCreateFrame, kFakeCbCreateContainer,
+        kFakeCbDestroyFrame, kFakeCbDestroyContainer};
+    for (std::uint32_t i = 0; i < 4u; ++i) {
+        (void)memory.wr32(b2_alloc_vtable + i * 4u, fake_slots[i]);
+    }
+    (void)memory.wr32(b2_alloc_obj, b2_alloc_vtable);
+
+    auto reset_fake_load = [&]() {
+        g_fake_load = FakeLoadState{};
+        g_fake_load.thread = thread.get();
+        g_fake_load.name_scratch = b2_name_scratch;
+        g_fake_load.container = b2_container;
+        for (std::uint32_t i = 0; i < 4u; ++i) {
+            g_fake_load.frames[i] = b2_frames + i * 0x100u;
+        }
+        zero_guest(b2_frames, 4u * 0x100u);
+        zero_guest(b2_container, 0x100u);
+        zero_guest(b2_name_scratch, 0x100u);
+    };
+    auto make_b2_x = [](std::uint32_t mesh_count, bool child_frame) {
+        std::string x;
+        x += "xof 0303txt 0032\n";
+        x += "template Frame { <3E5D7A30-11F4-11CE-B7E8-00AA0060F3D1> [...] }\n";
+        x += "template FrameTransformMatrix { <F6F23F41-7686-11CF-8F52-0040333594A3> Matrix4x4 frameMatrix; }\n";
+        x += "template Matrix4x4 { <F6F23F40-7686-11CF-8F52-0040333594A3> array FLOAT matrix[16]; }\n";
+        x += "template Mesh { <3CFB0CB8-A5C0-4C3B-9A8A-8F5C2A9D7B1E> DWORD nVertices; array Vector vertices[nVertices]; DWORD nFaces; array MeshFace faces[nFaces]; [...] }\n";
+        x += "template Vector { <A1B2C3D4-1111-2222-3333-444455556666> FLOAT x; FLOAT y; FLOAT z; }\n";
+        x += "template MeshFace { <B1B2C3D4-1111-2222-3333-444455556666> DWORD nFaceVertexIndices; array DWORD faceVertexIndices[nFaceVertexIndices]; }\n";
+        x += "Frame Root {\n";
+        x += " FrameTransformMatrix { 1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 4.0,5.0,6.0,1.0 }\n";
+        for (std::uint32_t i = 0; i < mesh_count; ++i) {
+            x += " Mesh { 3; 0.0,0.0,0.0; 1.0,0.0,0.0; 0.0,1.0,0.0; 1; 3;0,1,2; }\n";
+        }
+        if (child_frame) {
+            x += " Frame Child { FrameTransformMatrix { 1.0,0.0,0.0,0.0, 0.0,1.0,0.0,0.0, 0.0,0.0,1.0,0.0, 7.0,8.0,9.0,1.0 } }\n";
+        }
+        x += "}\n";
+        return x;
+    };
+
+    // Parser-only check: a minimal text .x with STANDARD template names but no
+    // template declarations exercises the built-in fallback templates.
+    {
+        const std::string x_min =
+            "xof 0303txt 0032\n"
+            "Frame Root { FrameTransformMatrix { 1,0,0,0, 0,1,0,0, 0,0,1,0, 9,8,7,1 } "
+            "Mesh { 3; 0,0,0; 1,0,0; 0,1,0; 1; 3;0,1,2; } }\n";
+        age::runtime::d3dx9x::Document parsed;
+        std::string parse_why;
+        check(age::runtime::d3dx9x::loadInMemory(
+                  reinterpret_cast<const std::uint8_t*>(x_min.data()),
+                  x_min.size(), &parsed, &parse_why),
+              "text .x without template declarations parses via standard fallback templates");
+        check(parsed.roots.size() == 1u && parsed.roots[0].name == "Root" &&
+                  parsed.roots[0].meshes.size() == 1u &&
+                  parsed.roots[0].meshes[0].num_vertices == 3u &&
+                  parsed.roots[0].meshes[0].num_faces == 1u &&
+                  parsed.roots[0].meshes[0].fvf == 0x002u &&
+                  parsed.roots[0].meshes[0].indices.size() == 3u,
+              "fallback-template text parse yields the expected frame/mesh counts");
+    }
+
+    process.set_guest_fn_lookup(&fake_guest_lookup);
+    const std::string x_ok = make_b2_x(1u, true);
+    check(x_ok.size() < 0x0F00u, "Batch 2e: minimal text .x fits the scratch region");
+    put_text(b2_xdata, x_ok);
+    reset_fake_load();
+    (void)memory.wr32(b2_out_frame, 0xDEADBEEFu);
+    (void)memory.wr32(b2_out_anim, 0xDEADBEEFu);
+    const std::uint32_t load_hr =
+        win32::d3dx9_43::D3DXLoadMeshHierarchyFromXInMemory(
+            *thread, b2_xdata, static_cast<std::uint32_t>(x_ok.size()),
+            0u, device, b2_alloc_obj, 0u, b2_out_frame, b2_out_anim);
+    check(load_hr == kSOk,
+          "D3DXLoadMeshHierarchyFromXInMemory(text .x): S_OK");
+    const std::uint32_t b2_root = guest_u32(process, b2_out_frame);
+    const std::uint32_t b2_child = g_fake_load.frames[1];
+    check(b2_root == g_fake_load.frames[0],
+          "Batch 2e: ppFrameHierarchy points at the guest-created root frame");
+    check(guest_u32(process, b2_out_anim) == 0u,
+          "Batch 2e: ppAnimController written 0");
+    check(g_fake_load.frame_calls == 2u &&
+              g_fake_load.container_calls == 1u &&
+              g_fake_load.destroy_frame_calls == 0u &&
+              g_fake_load.destroy_container_calls == 0u,
+          "Batch 2e: CreateFrame x2 + CreateMeshContainer x1 callbacks");
+    check(g_fake_load.event_count == 3u &&
+              g_fake_load.events[0] == 1u &&
+              g_fake_load.events[1] == 1u &&
+              g_fake_load.events[2] == 2u,
+          "Batch 2e: frame callbacks precede the mesh container callback");
+    check(guest_u32(process, b2_root + 0x4Cu) == b2_child &&
+              guest_u32(process, b2_child + 0x48u) == 0u,
+          "Batch 2e: loader linked the child frame into the guest tree");
+    check(guest_u32(process, b2_root + 0x44u) == g_fake_load.container,
+          "Batch 2e: loader attached the mesh container at frame+0x44");
+    check(guest_u32(process, b2_root + 0x34u) == 0x40800000u,
+          "Batch 2e: FrameTransformMatrix copied into frame+0x04");
+    check(win32::d3dx9_43::D3DXFrameFind(*thread, b2_root, b2_name_root) ==
+                  b2_root &&
+              win32::d3dx9_43::D3DXFrameFind(*thread, b2_root, b2_name_child) ==
+                  b2_child,
+          "Batch 2e: D3DXFrameFind finds the returned root and child frames");
+
+    const std::uint32_t b2_mesh = g_fake_load.mesh_object;
+    check(b2_mesh != 0u && com.iface_of(b2_mesh) == "ID3DXMesh" &&
+              com.ref_count(b2_mesh) == 1u,
+          "Batch 2e: CreateMeshContainer received a live ID3DXMesh object");
+    check(g_fake_load.material_count == 0u,
+          "Batch 2e: NumMaterials passed to CreateMeshContainer is 0");
+    check(call_v(process, b2_mesh, 0x14u) == 3u &&
+              call_v(process, b2_mesh, 0x10u) == 1u,
+          "ID3DXMesh GetNumVertices/GetNumFaces from loaded .x: 3/1");
+    check(call_v(process, b2_mesh, 0x18u) == 0x002u &&
+              call_v(process, b2_mesh, 0x20u) == 12u &&
+              call_v(process, b2_mesh, 0x24u) == 0u,
+          "ID3DXMesh GetFVF/GetNumBytesPerVertex/GetOptions: XYZ, 12 bytes");
+    check(call_v(process, b2_mesh, 0x28u, b2_desc) == kSOk &&
+              guest_u32(process, b2_desc) == device,
+          "ID3DXMesh GetDevice returns the creating device");
+    check(call_v(process, b2_mesh, 0x34u, b2_lock) == kSOk,
+          "ID3DXMesh GetVertexBuffer: S_OK");
+    const std::uint32_t b2_vb = guest_u32(process, b2_lock);
+    check(call_v(process, b2_mesh, 0x38u, b2_lock) == kSOk,
+          "ID3DXMesh GetIndexBuffer: S_OK");
+    const std::uint32_t b2_ib = guest_u32(process, b2_lock);
+    check(b2_vb != 0u && b2_ib != 0u &&
+              com.iface_of(b2_vb) == "IDirect3DVertexBuffer9" &&
+              com.iface_of(b2_ib) == "IDirect3DIndexBuffer9" &&
+              com.ref_count(b2_vb) == 1u && com.ref_count(b2_ib) == 1u,
+          "ID3DXMesh Get*Buffer returns the owned buffers without AddRef");
+    check(call_v(process, b2_mesh, 0x3Cu, 0u, b2_lock) == kSOk,
+          "ID3DXMesh LockVertexBuffer(Flags, ppData): S_OK");
+    const std::uint32_t b2_vb_data = guest_u32(process, b2_lock);
+    check(b2_vb_data != 0u &&
+              call_v(process, b2_mesh, 0x40u) == kSOk,
+          "ID3DXMesh UnlockVertexBuffer: S_OK");
+    check(call_v(process, b2_mesh, 0x44u, 0u, b2_lock) == kSOk &&
+              guest_u32(process, b2_lock) != 0u &&
+              call_v(process, b2_mesh, 0x48u) == kSOk,
+          "ID3DXMesh LockIndexBuffer/UnlockIndexBuffer: S_OK");
+    check(call_v(process, b2_mesh, 0x1Cu, b2_decl) == kSOk &&
+              guest_u32(process, b2_decl) == 0u &&
+              guest_u32(process, b2_decl + 4u) == 2u &&
+              guest_u32(process, b2_decl + 8u) == 0xFFu,
+          "ID3DXMesh GetDeclaration: POSITION FLOAT3 + D3DDECL_END");
+
+    (void)memory.wr32(b2_size, 1u);
+    check(call_v(process, b2_mesh, 0x4Cu, b2_attr, b2_size) == kSOk &&
+              guest_u32(process, b2_attr) == 0u &&
+              guest_u32(process, b2_attr + 4u) == 0u &&
+              guest_u32(process, b2_attr + 8u) == 1u &&
+              guest_u32(process, b2_attr + 16u) == 3u &&
+              guest_u32(process, b2_size) == 1u,
+          "ID3DXMesh GetAttributeTable: one range covering face 0 / 3 vertices");
+    (void)memory.wr32(b2_size, 0u);
+    check(call_v(process, b2_mesh, 0x4Cu, 0u, b2_size) == kSOk &&
+              guest_u32(process, b2_size) == 1u,
+          "ID3DXMesh GetAttributeTable(NULL table) queries the count");
+    check(call_v(process, b2_mesh, 0x60u, 0u, b2_lock) == kSOk,
+          "ID3DXMesh LockAttributeBuffer: S_OK");
+    const std::uint32_t b2_attr_data = guest_u32(process, b2_lock);
+    check(b2_attr_data != 0u && guest_u32(process, b2_attr_data) == 0u &&
+              call_v(process, b2_mesh, 0x64u) == kSOk &&
+              call_v(process, b2_mesh, 0x64u) == kInvalidCall,
+          "ID3DXMesh attribute buffer holds material id 0; unlock + double-unlock");
+
+    (void)memory.wr32(b2_mesh_out, 0xDEADBEEFu);
+    check(call_v(process, b2_mesh, 0x2Cu, 0u, 0x012u, device, b2_mesh_out) ==
+              kSOk,
+          "ID3DXMesh CloneMeshFVF(add D3DFVF_NORMAL): S_OK");
+    const std::uint32_t b2_clone = guest_u32(process, b2_mesh_out);
+    check(b2_clone != 0u && com.iface_of(b2_clone) == "ID3DXMesh" &&
+              com.ref_count(b2_clone) == 1u &&
+              call_v(process, b2_mesh, 0x18u) == 0x002u,
+          "CloneMeshFVF: new mesh object; source FVF unchanged");
+    check(call_v(process, b2_clone, 0x18u) == 0x012u &&
+              call_v(process, b2_clone, 0x20u) == 24u &&
+              call_v(process, b2_clone, 0x14u) == 3u &&
+              call_v(process, b2_clone, 0x10u) == 1u,
+          "CloneMeshFVF widened mesh: FVF 0x012, stride 24, 3 vertices/1 face");
+
+    check(call_v(process, b2_clone, 0x3Cu, 0u, b2_lock) == kSOk,
+          "Clone LockVertexBuffer: S_OK");
+    std::uint32_t b2_clone_data = guest_u32(process, b2_lock);
+    bool clone_zero = b2_clone_data != 0u;
+    for (std::uint32_t v = 0; v < 3u && clone_zero; ++v) {
+        for (std::uint32_t k = 0; k < 3u; ++k) {
+            if (guest_f32(b2_clone_data + v * 24u + 12u + k * 4u) != 0.0f) {
+                clone_zero = false;
+            }
+        }
+    }
+    check(clone_zero, "CloneMeshFVF: new NORMAL fields start at (0,0,0)");
+    check(call_v(process, b2_clone, 0x40u) == kSOk,
+          "Clone UnlockVertexBuffer: S_OK");
+    check(win32::d3dx9_43::D3DXComputeNormals(*thread, 0u, 0u) == kInvalidArg,
+          "D3DXComputeNormals(NULL): E_INVALIDARG");
+    check(win32::d3dx9_43::D3DXComputeNormals(*thread, b2_mesh, 0u) ==
+              kD3dxErrInvalidData,
+          "D3DXComputeNormals without NORMAL: D3DXERR_INVALIDDATA");
+    check(win32::d3dx9_43::D3DXComputeNormals(*thread, b2_clone, 0u) == kSOk,
+          "D3DXComputeNormals(widened unit triangle): S_OK");
+    check(call_v(process, b2_clone, 0x3Cu, 0u, b2_lock) == kSOk,
+          "Normals LockVertexBuffer: S_OK");
+    b2_clone_data = guest_u32(process, b2_lock);
+    bool normal_ok = b2_clone_data != 0u;
+    for (std::uint32_t v = 0; v < 3u && normal_ok; ++v) {
+        const float nx = guest_f32(b2_clone_data + v * 24u + 12u);
+        const float ny = guest_f32(b2_clone_data + v * 24u + 16u);
+        const float nz = guest_f32(b2_clone_data + v * 24u + 20u);
+        if (std::fabs(nx) > 1e-5f || std::fabs(ny) > 1e-5f ||
+            std::fabs(std::fabs(nz) - 1.0f) > 1e-5f) {
+            normal_ok = false;
+        }
+    }
+    check(normal_ok,
+          "D3DXComputeNormals: all three unit-triangle normals are (0,0,+/-1)");
+    check(std::fabs(guest_f32(b2_clone_data + 0u)) < 1e-6f &&
+              std::fabs(guest_f32(b2_clone_data + 24u) - 1.0f) < 1e-6f &&
+              std::fabs(guest_f32(b2_clone_data + 2u * 24u + 4u) - 1.0f) <
+                  1e-6f,
+          "CloneMeshFVF: POSITION/TEX attributes copied to the widened layout");
+    check(call_v(process, b2_clone, 0x40u) == kSOk,
+          "Normals UnlockVertexBuffer: S_OK");
+
+    (void)memory.wr32(b2_mesh_out, 0xDEADBEEFu);
+    check(call_v(process, b2_clone, 0x2Cu, 0u, 0x012u, device,
+                 b2_mesh_out) == kSOk,
+          "ID3DXMesh CloneMeshFVF(same FVF): S_OK");
+    const std::uint32_t b2_clone_same = guest_u32(process, b2_mesh_out);
+    check(b2_clone_same != 0u &&
+              com.iface_of(b2_clone_same) == "ID3DXMesh" &&
+              call_v(process, b2_clone_same, 0x18u) == 0x012u &&
+              call_v(process, b2_clone_same, 0x20u) == 24u &&
+              call_v(process, b2_clone_same, 0x14u) == 3u &&
+              call_v(process, b2_clone_same, 0x10u) == 1u,
+          "Same-FVF clone preserves FVF/stride/counts");
+    check(call_v(process, b2_clone_same, 0x3Cu, 0u, b2_lock) == kSOk,
+          "Same-FVF clone LockVertexBuffer: S_OK");
+    check(guest_u32(process, b2_lock) != 0u &&
+              std::fabs(guest_f32(guest_u32(process, b2_lock) + 12u + 8u) -
+                        1.0f) < 1e-5f,
+          "Same-FVF clone copies the computed NORMAL bytes");
+    check(call_v(process, b2_clone_same, 0x40u) == kSOk,
+          "Same-FVF clone UnlockVertexBuffer: S_OK");
+
+    check(release_any(b2_clone_same) == 0u && !com.find(b2_clone_same),
+          "Batch 2d: same-FVF clone released at zero");
+    check(release_any(b2_clone) == 0u && !com.find(b2_clone),
+          "Batch 2d: widened clone released at zero");
+    check(release_any(b2_mesh) == 0u && !com.find(b2_mesh),
+          "Batch 2e: loaded mesh released at zero");
+    check(same_heap_usage(heap_allocator.stats(), before_mesh),
+          "Batch 2d/2e success path: all mesh/VB/IB/state allocations released");
+
+    // Guest callback rollback: the first container succeeds, the second fails.
+    const std::string x_two = make_b2_x(2u, false);
+    put_text(b2_xdata, x_two);
+    reset_fake_load();
+    g_fake_load.container_fail_index = 1u;
+    (void)memory.wr32(b2_out_frame, 0xDEADBEEFu);
+    (void)memory.wr32(b2_out_anim, 0xDEADBEEFu);
+    const std::uint32_t rollback_hr =
+        win32::d3dx9_43::D3DXLoadMeshHierarchyFromXInMemory(
+            *thread, b2_xdata, static_cast<std::uint32_t>(x_two.size()),
+            0u, device, b2_alloc_obj, 0u, b2_out_frame, b2_out_anim);
+    check(rollback_hr == kFail,
+          "D3DXLoadMeshHierarchyFromXInMemory: failed CreateMeshContainer returns E_FAIL");
+    check(guest_u32(process, b2_out_frame) == 0u &&
+              guest_u32(process, b2_out_anim) == 0u,
+          "Batch 2e rollback: both output pointers stay cleared");
+    check(g_fake_load.frame_calls == 1u &&
+              g_fake_load.container_calls == 2u &&
+              g_fake_load.destroy_frame_calls == 1u &&
+              g_fake_load.destroy_container_calls == 1u,
+          "Batch 2e rollback: 1 CreateFrame, 2 CreateContainer, 1 DestroyContainer, 1 DestroyFrame");
+    check(g_fake_load.event_count == 5u &&
+              g_fake_load.events[0] == 1u &&
+              g_fake_load.events[1] == 2u &&
+              g_fake_load.events[2] == 2u &&
+              g_fake_load.events[3] == 3u &&
+              g_fake_load.events[4] == 4u,
+          "Batch 2e rollback: callbacks run in reverse creation order");
+    check(g_fake_load.mesh_objects[0] != 0u &&
+              g_fake_load.mesh_objects[1] != 0u &&
+              !com.find(g_fake_load.mesh_objects[0]) &&
+              !com.find(g_fake_load.mesh_objects[1]),
+          "Batch 2e rollback: both mesh objects released (container + loader)");
+    check(same_heap_usage(heap_allocator.stats(), before_mesh),
+          "Batch 2e rollback: all loader allocations released");
+
+    // Invalid .x header: fail-closed and zero guest callbacks.
+    reset_fake_load();
+    const std::string bad_x = "xof 0303xyz 0032\n";
+    put_text(b2_xdata, bad_x);
+    (void)memory.wr32(b2_out_frame, 0xDEADBEEFu);
+    (void)memory.wr32(b2_out_anim, 0xDEADBEEFu);
+    const std::uint32_t bad_hr =
+        win32::d3dx9_43::D3DXLoadMeshHierarchyFromXInMemory(
+            *thread, b2_xdata, static_cast<std::uint32_t>(bad_x.size()),
+            0u, device, b2_alloc_obj, 0u, b2_out_frame, b2_out_anim);
+    check(bad_hr == kD3dxErrInvalidData,
+          "D3DXLoadMeshHierarchyFromXInMemory(invalid header): D3DXERR_INVALIDDATA");
+    check(guest_u32(process, b2_out_frame) == 0u &&
+              guest_u32(process, b2_out_anim) == 0u,
+          "Batch 2e invalid header: output pointers cleared");
+    check(g_fake_load.frame_calls == 0u &&
+              g_fake_load.container_calls == 0u,
+          "Batch 2e invalid header: zero guest callbacks");
+    check(same_heap_usage(heap_allocator.stats(), before_mesh),
+          "Batch 2e invalid header: no heap allocation left behind");
+    process.set_guest_fn_lookup(nullptr);
 
     // ------------------------------------------------------------------
     // Batch 1b: Reset rebuilds default back buffer/depth surfaces

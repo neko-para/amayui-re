@@ -88,6 +88,7 @@ bool text_is(ProcessState& process, std::uint32_t base, const char* text) {
 // 0x004015E0: writes a vftable pointer at ECX and zero at ECX+0x1C.
 void guard_leaf_4015e0() {
     ProcessState process;
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
     check_arena_base(process);
@@ -128,6 +129,7 @@ void guard_leaf_4015e0() {
 // 0x00401000: memcmp-like leaf (rd32/rd8, 4-byte and byte loops).
 void guard_leaf_401000() {
     ProcessState process;
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
     check_arena_base(process);
@@ -182,6 +184,7 @@ void guard_leaf_401000() {
 // 0x0041A620: sorted 16-byte-record insertion using frame locals.
 void guard_leaf_41a620() {
     ProcessState process;
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
     check_arena_base(process);
@@ -253,6 +256,7 @@ void guard_leaf_41a620() {
 void guard_frame_scope_direct() {
     {
         ProcessState process;
+        process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
         check_arena_base(process);
         {
             auto thread = process.create_thread();
@@ -344,6 +348,7 @@ void guard_frame_scope_direct() {
 // still-committed neighbor must not disable the neighbor's host protection.
 void guard_os_page_granularity() {
     ProcessState process;
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     check_arena_base(process);
 
     const std::uint32_t base = process.memory().virtual_alloc(
@@ -451,6 +456,7 @@ void guard_div32() {
 
 void guard_atomic_helpers() {
     ProcessState process;
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
     check_arena_base(process);
@@ -554,6 +560,7 @@ void arena_stack_worker(void* raw) {
 
 void guard_arena_stack() {
     ProcessState process;
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     check_arena_base(process);
     auto thread = process.create_thread();
 
@@ -613,6 +620,8 @@ void guard_boot_layout() {
     using age::engine::boot::MappedPeImage;
 
     ProcessState process(layout::kGuestHeapBase, layout::kGuestHeapSize);
+
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     check_arena_base(process);
 
     const std::uint32_t heap = process.memory().virtual_alloc(
@@ -703,6 +712,8 @@ void guard_advapi32_registry() {
     using namespace age::runtime;
 
     ProcessState process;
+
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
     check_arena_base(process);
@@ -786,6 +797,8 @@ void guard_get_system_time_as_filetime() {
     using namespace age::runtime;
 
     ProcessState process;
+
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
     check_arena_base(process);
@@ -835,6 +848,8 @@ void guard_kernel32_crt_basics() {
     using namespace age::runtime;
 
     ProcessState process;
+
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
     check_arena_base(process);
@@ -952,6 +967,8 @@ void guard_get_startup_info_w() {
     using namespace age::runtime;
 
     ProcessState process;
+
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
     const std::uint32_t page = process.memory().virtual_alloc(
@@ -988,6 +1005,8 @@ void guard_kernel32_heap() {
     namespace layout = age::runtime::layout;
 
     ProcessState process(layout::kGuestHeapBase, layout::kGuestHeapSize);
+
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     check(process.memory().virtual_alloc(
               layout::kGuestHeapBase, layout::kGuestHeapSize,
               MemoryArena::AllocMode::Reserve, MemoryProtection::ReadWrite) ==
@@ -1155,6 +1174,8 @@ void guard_get_module_handle() {
     namespace layout = age::runtime::layout;
 
     ProcessState process;
+
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
     const std::uint32_t page = process.memory().virtual_alloc(
@@ -1215,6 +1236,8 @@ void guard_get_proc_address_and_pointer_codec() {
     namespace dd = age::runtime::dynamic_dispatch;
 
     ProcessState process;
+
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
     const std::uint32_t page = map_zero_page(process, 0x10080000u);
@@ -1336,6 +1359,8 @@ void guard_fls_tls_semantics() {
     namespace k32 = age::runtime::win32::kernel32;
 
     ProcessState process;
+
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
     check(thread->fls_values.empty() && thread->tls_values.empty(),
@@ -1399,6 +1424,8 @@ void guard_resolve_fn_dispatch() {
     namespace rt = age::generated::rt;
 
     ProcessState process;
+
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
 
@@ -1444,6 +1471,8 @@ void guard_resolve_fn_guest_table() {
     using namespace age::runtime;
 
     ProcessState process;
+
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
 
@@ -1502,6 +1531,8 @@ int run_death_case(const std::string& name) {
     namespace layout = age::runtime::layout;
 
     ProcessState process;
+
+    process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
     if (name == "sig_mismatch") {

@@ -1149,6 +1149,52 @@ std::uint32_t write_texture_pixels(ThreadCtx& thread,
     return kSOk;
 }
 
+std::uint32_t create_vertex_buffer_object(ThreadCtx& thread,
+                                          std::uint32_t device_object,
+                                          std::uint32_t length,
+                                          std::uint32_t usage,
+                                          std::uint32_t fvf,
+                                          std::uint32_t pool,
+                                          std::uint32_t* out_object) {
+    if (!is_device_object(thread, device_object)) return kInvalidCall;
+    return create_buffer_object(thread, device_object, /*is_index=*/false,
+                                length, usage, fvf, pool, out_object);
+}
+
+std::uint32_t create_index_buffer_object(ThreadCtx& thread,
+                                         std::uint32_t device_object,
+                                         std::uint32_t length,
+                                         std::uint32_t usage,
+                                         std::uint32_t format,
+                                         std::uint32_t pool,
+                                         std::uint32_t* out_object) {
+    if (!is_device_object(thread, device_object)) return kInvalidCall;
+    return create_buffer_object(thread, device_object, /*is_index=*/true,
+                                length, usage, format, pool, out_object);
+}
+
+bool buffer_info(ThreadCtx& thread, std::uint32_t object, BufferInfo* out) {
+    if (out == nullptr || thread.process == nullptr || object == 0u) return false;
+    auto& com = thread.process->com();
+    const bool is_index = com.is_interface(object, "IDirect3DIndexBuffer9");
+    const bool is_vertex = com.is_interface(object, "IDirect3DVertexBuffer9");
+    if (!is_index && !is_vertex) return false;
+    BufferState state{};
+    const std::uint32_t state_ea = com.user_of(object);
+    if (state_ea == 0u || !load_state(thread, state_ea, kBufferMagic, &state)) {
+        return false;
+    }
+    if ((state.is_index != 0u) != is_index) return false;
+    out->is_index = is_index;
+    out->device = state.device;
+    out->data = state.data;
+    out->length = state.length;
+    out->usage = state.usage;
+    out->fvf_or_format = state.fvf_or_format;
+    out->pool = state.pool;
+    return true;
+}
+
 std::uint32_t create_sprite_object(ThreadCtx& thread,
                                    std::uint32_t device_object) {
     if (!is_device_object(thread, device_object)) return 0u;

@@ -316,3 +316,5 @@ d3dx9_43.dll	D3DXLoadSurfaceFromSurface	guest-memory surface rectangle copy; NUL
 d3dx9_43.dll	D3DXFrameFind	guest-memory D3DXFRAME tree preorder exact-strcmp lookup; depth/nodes limits; miss returns 0
 d3dx9_43.dll	D3DXCreateTextureFromFileInMemory	decodes guest-memory BMP/DDS/PNG (DXT1/3/5) into a guest-pixel A8R8G8B8 IDirect3DTexture9; D3DXERR_INVALIDDATA on bad/short/unsupported data
 d3dx9_43.dll	D3DXCreateEffectFromResourceA	reads RT_RCDATA from mapped main PE by id/name -> headless ID3DXEffect (79-slot spec; core parameter/technique/pass state machine)
+d3dx9_43.dll	D3DXComputeNormals	CPU per-vertex normals from ID3DXMesh VB/IB triangles; accumulates normalized face normals, fallback (0,0,0), pAdjacency ignored
+d3dx9_43.dll	D3DXLoadMeshHierarchyFromXInMemory	parses text/binary/MSZip .x -> ID3DXMesh objects + guest ID3DXAllocateHierarchy callback-built frame hierarchy

@@ -64,6 +64,8 @@ int main(int argc, char** argv) {
 
     using namespace age::engine::boot;
     age::runtime::ProcessState process(kGuestHeapBase, kGuestHeapSize);
+    process.set_guest_fn_lookup(
+        &age::generated::dispatch::resolve_guest_call);
     const std::uint32_t heap = process.memory().virtual_alloc(
         kGuestHeapBase, kGuestHeapSize,
         age::runtime::MemoryArena::AllocMode::Reserve,
