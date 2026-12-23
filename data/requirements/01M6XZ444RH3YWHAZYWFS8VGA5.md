@@ -42,7 +42,7 @@
 ## 保留的可复核口径（下一轮别重新踩）
 
 - `bindings.json` 的 `guard:` **不能**指向 `.cpp`（`testNames()` 只认 `test(` / `add_test(NAME`，不认 `lift_test::finish`）
-  ⇒ 写 `apps/emulator-lift/CMakeLists.txt#<ctest>`；CTest 名是**子串匹配**（`#loader` 会命中 `pe-loader`）。
+  ⇒ 写 `apps/emulator-lift/tests/CMakeLists.txt#<ctest>`；CTest 名是**子串匹配**（`#loader` 会命中 `pe-loader`）。
 - `repo:` 与 `verify:` 两套写法都要搜（`audio-device` 落在 `audio.cpp`，与 CTest 名无字面关系）。
 - 需求单侧写入口只认 `pnpm tools requirements set --verify/--repro/--done-reason/--unset --write`。
 

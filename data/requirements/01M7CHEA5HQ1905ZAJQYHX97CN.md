@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M7CD1NRK9P5WKR5PJ6GW3067
-- verify: apps/emulator-lift/CMakeLists.txt#lift-ir-proto
+- verify: apps/emulator-lift/tests/CMakeLists.txt#lift-ir-proto
 - tags: [emulator-lift, lift, prototype]
 
 ## 目标

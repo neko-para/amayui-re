@@ -32,7 +32,7 @@ M1 收口前的**裁决记账单**。2026-11-04 用户把五条裁决全部拍�
 `validator` 只要求"锚点字符串出现在该文件里"，所以 **CTest 名可以直接当锚点**。既有先例在 emulator-cxx：
 `verify: apps/emulator-cxx/CMakeLists.txt#emulator-core-selftest` · `#emulator-core-adv-ruby` · `#emulator-core-config-toggle`
 （另有 10 余个节点同形；也有 `tests/core_selftest.cpp#check_exit_cleanup` 这种"源码文件 + 用例名"的写法）。
-本线的对应写法：`apps/emulator-lift/CMakeLists.txt#boot-trace`（A4）· `#base-coverage`（A5）· `#memory-pages`（平台页语义）。
+本线的对应写法：`apps/emulator-lift/tests/CMakeLists.txt#boot-trace`（A4）· `#base-coverage`（A5）· `#memory-pages`（平台页语义）。
 
 ## 现状（2026-11-04 复验，macOS arm64）
 - `ctest` **19/19**（`LIFT_SAFE_MEMORY=1` 也 **19/19**；修复前是 **3/18**）

@@ -4,7 +4,7 @@
 - type: bug
 - status: done
 - parent: REQ-01M6J7A2EXR03SSTZYAGM69TY0
-- verify: apps/emulator-lift/CMakeLists.txt#memory-pages
+- verify: apps/emulator-lift/tests/CMakeLists.txt#memory-pages
 - repro: apps/emulator-lift/src/core/memory.h#static constexpr std::uint32_t kPage = 0x1000u;
 - severity: S2
 - tags: [emulator-lift, m1, platform]

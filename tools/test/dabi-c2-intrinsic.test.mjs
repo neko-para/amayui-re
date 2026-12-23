@@ -34,7 +34,7 @@ import test from 'node:test';
 
 const ROOT = new URL('../../', import.meta.url);
 const EMIT = 'apps/emulator-lift/src/gen/lift_gen_emit.cpp';
-const CMAKE = 'apps/emulator-lift/CMakeLists.txt';
+const CMAKE = ['apps/emulator-lift/CMakeLists.txt', 'apps/emulator-lift/tests/CMakeLists.txt'];
 const INTRINSICS = 'apps/emulator-lift/aot/intrinsics.txt';
 const TABLE = 'apps/emulator-lift/tests/ir/intrinsics_c2_intrinsic.txt';
 const ROOTS = 'apps/emulator-lift/tests/ir/roots_c2_intrinsic.txt';
@@ -43,7 +43,7 @@ const STUB = 'apps/emulator-lift/tests/ir/lift_c2_intrinsic_stub.cpp';
 const PE_TOOL = 'tools/make-c2-intrinsic-pe.mjs';
 
 const source = fs.readFileSync(new URL(EMIT, ROOT), 'utf8');
-const cmakeSource = fs.readFileSync(new URL(CMAKE, ROOT), 'utf8');
+const cmakeSource = CMAKE.map((rel) => fs.readFileSync(new URL(rel, ROOT), 'utf8')).join('\n');
 const intrinsics = fs.readFileSync(new URL(INTRINSICS, ROOT), 'utf8');
 const tableSource = fs.readFileSync(new URL(TABLE, ROOT), 'utf8');
 const rootsSource = fs.readFileSync(new URL(ROOTS, ROOT), 'utf8');

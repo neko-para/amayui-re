@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
-- verify: apps/emulator-lift/CMakeLists.txt#gpu-raster-gpu
+- verify: apps/emulator-lift/tests/CMakeLists.txt#gpu-raster-gpu
 - done_reason: GPU 光栅 phase 1（无纹理 XYZRHW + D3DXSprite）已接；真实 boot 100 帧 CPU 103.7s→31.8s。注意：当时没有 fallback 计数，“GPU 覆盖全部 D3D9 Draw”不成立；TITLE 的全屏纹理 + separate alpha 直到 REQ-01M6RH9CDPM8PG2SFEG0PYT46T 才走 GPU（2026-11-06）。
 - tags: [emulator-lift d3d9 gpu raster]
 

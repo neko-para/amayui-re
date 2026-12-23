@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M9TJXABC4XETHZWK6X9H229J
-- verify: apps/emulator-lift/CMakeLists.txt#proto-fsgs-lifted
+- verify: apps/emulator-lift/tests/CMakeLists.txt#proto-fsgs-lifted
 - tags: [emulator-lift, aot, fsgs]
 
 ## 收什么

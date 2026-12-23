@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M7CHEA5HQ1905ZAJQYHX97CN
-- verify: apps/emulator-lift/CMakeLists.txt#lift-ir-shim
+- verify: apps/emulator-lift/tests/CMakeLists.txt#lift-ir-shim
 - tags: [emulator-lift, lift, shim]
 
 ## 判据（都进守卫）

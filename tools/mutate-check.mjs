@@ -43,7 +43,8 @@
  *
  * 用法：`pnpm test:mutation`（也可 `node tools/mutate-check.mjs --list` 只看变异清单 ——
  * 它同时做**静态存在性检查**：① 每条 `from` 是不是还在源文件里；② 每条 `buildTarget` 是否**等于**
- * `add_test(NAME <x> COMMAND <y> …)` 推出的可执行 target（权威来源是 CMakeLists，⛔ 不手工维护第二张表）；
+ * `add_test(NAME <x> COMMAND <y> …)` 推出的可执行 target（权威来源是顶层 CMakeLists 与
+ * `tests/CMakeLists.txt`，⛔ 不手工维护第二张表）；
  * ③ 该 CTest 若 spawn 了**别的产品 exe**（`$<TARGET_FILE:z>`，z ≠ buildTarget），同一 CMakeLists 必须有
  * `add_dependencies(buildTarget z)`（否则产品 exe 停在变异前 ⇒ 那条变异**假绿**）。
  * 判据抽成导出函数 `staticManifestCheck` / `ctestCommandTarget` / `ctestSpawnedTargets` /
@@ -742,6 +743,7 @@ function cmakeArgTokens(text) {
  *   `cmake --build <dir> --target <名>`。填错一个名字 ⇒ 那条变异**永远记「不可判定（构建失败）」**
  *   ⇒ 它再也不会证明"守卫会红"，而 `--list` 与汇总表**都看不出来**（与"`buildDir` 指向已删构建树、
  *   永远「不可判定」"是同一种失效）⇒ 判据必须**从 CMakeLists 派生**，⛔ 不手工维护第二张表。
+ *   ★ 测试注册面由顶层 `include(tests/CMakeLists.txt)` 引入 ⇒ 两个文件的文本都要读。
  *
  * `COMMAND` 的三种形态（本仓现在只用前两种）：
  *   ① `COMMAND <裸名>` ⇒ target = `<裸名>`（最常见）；
@@ -903,7 +905,8 @@ function checkSpawnDependencies({ cmakeRel, text, ctestName, buildTarget, buildD
  *      （判据 = `checkSpawnDependencies`；只查带 `buildTarget` 的条目，⛔ 不要求"所有 CTest"都加依赖）。
  * @param {object} m 清单条目
  * @param {string} root 仓库根
- * @param {Map<string,string|{error:string}>} cmakeTexts 同一趟里的 CMakeLists 文本缓存（按相对路径）
+ * @param {Map<string,string|{error:string}>} cmakeTexts 同一趟里的 CMakeLists 文本缓存（按相对路径；
+ *   顶层与被 `include()` 的 `tests/CMakeLists.txt` 各缓存一份）
  * @returns {{checked:boolean, spawn?:'checked'|'not-applicable'|'problem', problem?:string}}
  *   `checked` = 真比对过（判据成立）；`spawn` = spawn 依赖判过的结果（不适用 = 自 spawn / 不 spawn）；
  *   `problem` = 失配原因
@@ -926,28 +929,47 @@ function checkBuildTarget(m, root, cmakeTexts) {
       problem: `带 buildTarget 却不是 CTest 条目（guard=${JSON.stringify(m.guard)}）⇒ 判不了它对应哪条 add_test`,
     };
   }
-  const cmakeRel = path.join(path.dirname(buildDir), 'CMakeLists.txt');
-  let text = cmakeTexts.get(cmakeRel);
-  if (text === undefined) {
-    try {
-      text = fs.readFileSync(path.join(root, cmakeRel), 'utf8');
-    } catch (err) {
-      text = { error: err.code === 'ENOENT' ? '文件不存在' : err.message };
+  const cmakeDir = path.dirname(buildDir);
+  const cmakeRel = path.join(cmakeDir, 'CMakeLists.txt');
+  const cmakeTestsRel = path.join(cmakeDir, 'tests', 'CMakeLists.txt');
+  /** 读一份 CMakeLists（同一趟缓存）；`optional` 时缺文件记为 ''（其它工程未必有 tests/CMakeLists.txt）。 */
+  const readCmake = (rel, optional) => {
+    let cached = cmakeTexts.get(rel);
+    if (cached === undefined) {
+      try {
+        cached = fs.readFileSync(path.join(root, rel), 'utf8');
+      } catch (err) {
+        if (optional && err.code === 'ENOENT') cached = '';
+        else cached = { error: err.code === 'ENOENT' ? '文件不存在' : err.message };
+      }
+      cmakeTexts.set(rel, cached);
     }
-    cmakeTexts.set(cmakeRel, text);
-  }
-  if (typeof text !== 'string') {
+    return cached;
+  };
+  const topText = readCmake(cmakeRel, false);
+  if (typeof topText !== 'string') {
     return {
       checked: false,
-      problem: `buildTarget 静态检查：读不了 ${cmakeRel}（${text.error}）⇒ 判不了它注册的可执行 target（条目 buildDir=${buildDir}）`,
+      problem: `buildTarget 静态检查：读不了 ${cmakeRel}（${topText.error}）⇒ 判不了它注册的可执行 target（条目 buildDir=${buildDir}）`,
     };
   }
+  const testsText = readCmake(cmakeTestsRel, true);
+  if (typeof testsText !== 'string') {
+    return {
+      checked: false,
+      problem: `buildTarget 静态检查：读不了 ${cmakeTestsRel}（${testsText.error}）⇒ 判不了它注册的可执行 target（条目 buildDir=${buildDir}）`,
+    };
+  }
+  // ★ 两个文件的文本拼成一份（`stripCmakeComments` 在解析器里各自处理；拼接不影响注释剥离）：
+  //   `add_test` 的 COMMAND 可能在顶层，也可能在 include() 进来的 tests/CMakeLists.txt。
+  const text = testsText === '' ? topText : `${topText}\n${testsText}`;
+  const cmakeRels = testsText === '' ? cmakeRel : `${cmakeRel} + ${cmakeTestsRel}`;
   const d = ctestCommandTarget(text, name);
   if (!d.found) {
     return {
       checked: false,
       problem:
-        `buildTarget 静态检查：${cmakeRel} 里找不到 add_test(NAME ${name} …) ⇒ 判不了它的可执行 target` +
+        `buildTarget 静态检查：${cmakeRels} 里找不到 add_test(NAME ${name} …) ⇒ 判不了它的可执行 target` +
         `（条目 buildDir=${buildDir}）`,
     };
   }
@@ -962,14 +984,14 @@ function checkBuildTarget(m, root, cmakeTexts) {
       checked: true,
       problem:
         `buildTarget 静态检查：应为 ${d.target}，实为 ${m.buildTarget}` +
-        `（条目 buildDir=${buildDir}；来源 ${cmakeRel} 的 add_test(NAME ${name} … COMMAND …)）`,
+        `（条目 buildDir=${buildDir}；来源 ${cmakeRels} 的 add_test(NAME ${name} … COMMAND …)）`,
     };
   }
   // ★ target 名对了还不够：若这条 CTest 的 COMMAND **spawn 了别的产品 exe**（`$<TARGET_FILE:X>`，
   //   X ≠ buildTarget），`--target buildTarget` 不会重建 X ⇒ 变异落在 X 的 TU 里时**假绿**。
   //   判据 = 同一个 CMakeLists 里必须有 `add_dependencies(buildTarget X)`（`checkSpawnDependencies`）。
   const spawn = checkSpawnDependencies({
-    cmakeRel,
+    cmakeRel: cmakeRels,
     text,
     ctestName: name,
     buildTarget: m.buildTarget,
@@ -2557,7 +2579,7 @@ const MUTATIONS = [
   //   `ctest` 绿，但那条用例什么新东西都没断言（比红危险）。这里把 `gpu-batch-order`
   //   故意改成带一个不存在的 `--gpu-bogus`：源文件里没有它的字符串字面量 ⇒ 守卫必须红。
   {
-    file: 'apps/emulator-lift/CMakeLists.txt',
+    file: 'apps/emulator-lift/tests/CMakeLists.txt',
     from: 'add_test(NAME gpu-batch-order COMMAND lift-gpu-batch)',
     to: 'add_test(NAME gpu-batch-order COMMAND lift-gpu-batch --gpu-bogus)',
     guard: 'tools/test/cmake-test-entry.test.mjs',
@@ -2572,7 +2594,7 @@ const MUTATIONS = [
   //   就再也没有东西检查它断言的是哪个 target。判据必须**点名**那个未注册的 target，⛔ 不是跳过。
   //   ★ 这正是"解析不了 ⇒ 红"在脚本型上的等价物（与上一条的 flag 分派判据同一守卫、不同机制）。
   {
-    file: 'apps/emulator-lift/CMakeLists.txt',
+    file: 'apps/emulator-lift/tests/CMakeLists.txt',
     from: '-DFIXTURE=$<TARGET_FILE:lift-host-depth>',
     to: '-DFIXTURE=$<TARGET_FILE:lift-host-depth-typo>',
     guard: 'tools/test/cmake-test-entry.test.mjs',
@@ -3435,7 +3457,7 @@ const MUTATIONS = [
   //     变异走 `node --test <file>`、不编 C++、不跑 ctest ⇒ 按 CTest 条目的形状填 `buildTarget` 反而会让
   //     `staticManifestCheck` 去找一个不存在的 `add_test`（那是给 CTest 条目用的映射）。
   {
-    file: 'apps/emulator-lift/CMakeLists.txt',
+    file: 'apps/emulator-lift/tests/CMakeLists.txt',
     from: '        message(STATUS "input inventory: present  ${_lift_abs}")',
     to: '        message(STATUS "输入盘点：present  ${_lift_abs}")',
     guard: 'tools/test/cmake-print-ascii.test.mjs',

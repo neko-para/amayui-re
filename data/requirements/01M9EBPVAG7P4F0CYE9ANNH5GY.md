@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M7PE0D9MJA4REXQ1YJFVPHGF
-- verify: apps/emulator-lift/CMakeLists.txt#instr-hook
+- verify: apps/emulator-lift/tests/CMakeLists.txt#instr-hook
 - tags: [plugin, perf, hook]
 
 ## 背景

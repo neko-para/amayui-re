@@ -4,7 +4,7 @@
 - type: bug
 - status: done
 - parent: REQ-01M7CD1NRK9P5WKR5PJ6GW3067
-- verify: apps/emulator-lift/CMakeLists.txt#lift-jmptab-dispatch
+- verify: apps/emulator-lift/tests/CMakeLists.txt#lift-jmptab-dispatch
 - repro: docs/03-emulator/defects.md#BUG-24
 - severity: S2
 - tags: [emulator-lift, lift, closure]

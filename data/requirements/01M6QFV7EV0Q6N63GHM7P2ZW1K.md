@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
-- verify: apps/emulator-lift/CMakeLists.txt#gpu-raster-gpu
+- verify: apps/emulator-lift/tests/CMakeLists.txt#gpu-raster-gpu
 - tags: [emulator-lift, gpu, raster, macos, metal]
 
 # 交付

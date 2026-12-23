@@ -4,8 +4,8 @@
 - type: bug
 - status: done
 - parent: REQ-01M98EPG7NBC2Q4JPKFHKSC2WB
-- verify: apps/emulator-lift/CMakeLists.txt#plugin-script-text
-- repro: apps/emulator-lift/CMakeLists.txt#plugin-script-text
+- verify: apps/emulator-lift/tests/CMakeLists.txt#plugin-script-text
+- repro: apps/emulator-lift/tests/CMakeLists.txt#plugin-script-text
 - severity: S2
 - tags: [plugin, font, text, hud]
 
@@ -38,7 +38,7 @@ shim 改用它；Std 探测只对 bit1=0 的首次调用生效。`HUD.asm.txt` /
 
 ## 判据
 
-`apps/emulator-lift/CMakeLists.txt#plugin-script-text`：`font-face` case 的 6 条断言
+`apps/emulator-lift/tests/CMakeLists.txt#plugin-script-text`：`font-face` case 的 6 条断言
 （`(2,true)/(2,false)/(0,true)/(0,false)/(1,true)/(3,true)`），修前 `(2,true)` 红、修后绿。
 
 ## 边界 / 未做

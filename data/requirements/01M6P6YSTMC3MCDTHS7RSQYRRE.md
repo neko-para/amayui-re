@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M6H6G6DSRG1ZRD810Z0HTH8V
-- verify: apps/emulator-lift/CMakeLists.txt#present-window-gpu
+- verify: apps/emulator-lift/tests/CMakeLists.txt#present-window-gpu
 - done_reason: present-sink 40 checks（headless 不变 / sink 失败 latch 后仍 pump+可关窗 / stop→Stopped）、frame-blit 9（六种 masks）、present-window 31（dummy/software；565/alpha=0/33x17 16bpp 非紧凑 pitch/同一窗口 texture 重建/关窗事件）、present-window-gpu 31（driver=gpu/gpu=direct3d12）；真实 boot --max-frames 1 --present window --present-hidden：首帧 hash 0xEBF024FEBE998B05 与 headless 相同，窗口 BMP 与 guest BMP 抽样 RGB 0 差分；--present headless 不初始化 SDL 视频。ctest 47/47。
 - tags: [emulator-lift present sdl gpu]
 

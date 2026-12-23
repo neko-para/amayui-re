@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M7PE0D9MJA4REXQ1YJFVPHGF
-- verify: apps/emulator-lift/CMakeLists.txt#aot-overlay
+- verify: apps/emulator-lift/tests/CMakeLists.txt#aot-overlay
 - tags: [emulator-lift, ui, overlay, m0]
 
 ## 一句话

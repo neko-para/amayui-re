@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M7CZH25AVZWVZH4JH408CJPB
-- verify: apps/emulator-lift/CMakeLists.txt#cli-aot-flags
+- verify: apps/emulator-lift/tests/CMakeLists.txt#cli-aot-flags
 - tags: [emulator-lift, aot, cli]
 
 ## 判据

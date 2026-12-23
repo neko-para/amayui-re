@@ -37,14 +37,14 @@ import test from 'node:test';
 
 const ROOT = new URL('../../', import.meta.url);
 const EMIT = 'apps/emulator-lift/src/gen/lift_gen_emit.cpp';
-const CMAKE = 'apps/emulator-lift/CMakeLists.txt';
+const CMAKE = ['apps/emulator-lift/CMakeLists.txt', 'apps/emulator-lift/tests/CMakeLists.txt'];
 const ROOTS = 'apps/emulator-lift/tests/ir/roots_c2_halt.txt';
 const FIXTURE = 'apps/emulator-lift/tests/proto_c2_halt_lifted.cpp';
 const STUB = 'apps/emulator-lift/tests/ir/lift_c2_halt_stub.cpp';
 const PE_TOOL = 'tools/make-c2-halt-pe.mjs';
 
 const source = fs.readFileSync(new URL(EMIT, ROOT), 'utf8');
-const cmakeSource = fs.readFileSync(new URL(CMAKE, ROOT), 'utf8');
+const cmakeSource = CMAKE.map((rel) => fs.readFileSync(new URL(rel, ROOT), 'utf8')).join('\n');
 const rootsSource = fs.readFileSync(new URL(ROOTS, ROOT), 'utf8');
 const fixtureSource = fs.readFileSync(new URL(FIXTURE, ROOT), 'utf8');
 const stubSource = fs.readFileSync(new URL(STUB, ROOT), 'utf8');

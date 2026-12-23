@@ -418,12 +418,16 @@ test('h) spawn 产品 exe 的 buildTarget 必须有 add_dependencies（缺 ⇒ �
 
 test('i) 真清单 + 真 CMakeLists：spawn 产品 exe 的条目**每条都判过**，且删掉那条 add_dependencies 当场红', () => {
   const cmakeRel = path.join('apps', 'emulator-lift', 'CMakeLists.txt');
+  const cmakeTestsRel = path.join('apps', 'emulator-lift', 'tests', 'CMakeLists.txt');
   const cmakeText = fs.readFileSync(path.join(REPO_ROOT, cmakeRel), 'utf8');
+  const cmakeTestsText = fs.readFileSync(path.join(REPO_ROOT, cmakeTestsRel), 'utf8');
+  // ★ 测试注册面由顶层 include() 引入：`add_test` / spawn 目标可能在任一文件中，判据必须看两处全文。
+  const allCmakeText = `${cmakeText}\n${cmakeTestsText}`;
   const withTarget = MUTATIONS.filter((m) => typeof m.buildTarget === 'string');
   // ★ 期望"真有跨 target spawn"的条目：判据从 CMake 文本派生（⛔ 不在这里抄一份名单）
   const spawners = withTarget.filter((m) => {
     const name = m.ctest ?? String(m.guard ?? '').slice('ctest:'.length);
-    const sp = ctestSpawnedTargets(cmakeText, name);
+    const sp = ctestSpawnedTargets(allCmakeText, name);
     return sp.found && sp.targets.some((t) => t !== m.buildTarget);
   });
   assert.ok(spawners.length > 0, '清单里至少要有一条 spawn 产品 exe 的条目（否则这条检查是空转）');
@@ -447,11 +451,16 @@ test('i) 真清单 + 真 CMakeLists：spawn 产品 exe 的条目**每条都判�
 
   // ★ 反向：拿**真** CMake 文本把那一行删掉 ⇒ 真清单里的 no-gpu 条目必须当场红
   //   （证明判据读的是 live 文本，而不是 h) 里那份假的）
-  const broken = cmakeText.replace('add_dependencies(lift-gpu-batch amayui-cli)', '');
-  assert.notEqual(broken, cmakeText, '真 CMakeLists 里必须有 `add_dependencies(lift-gpu-batch amayui-cli)`（本单的修复）');
+  const brokenTests = cmakeTestsText.replace('add_dependencies(lift-gpu-batch amayui-cli)', '');
+  assert.notEqual(
+    brokenTests,
+    cmakeTestsText,
+    '真 tests/CMakeLists.txt 里必须有 `add_dependencies(lift-gpu-batch amayui-cli)`（本单的修复）',
+  );
   const root = path.join(SCRATCH, 'fake-root-broken');
-  fs.mkdirSync(path.join(root, 'apps', 'emulator-lift'), { recursive: true });
-  fs.writeFileSync(path.join(root, cmakeRel), broken, 'utf8');
+  fs.mkdirSync(path.join(root, 'apps', 'emulator-lift', 'tests'), { recursive: true });
+  fs.writeFileSync(path.join(root, cmakeRel), cmakeText, 'utf8');
+  fs.writeFileSync(path.join(root, cmakeTestsRel), brokenTests, 'utf8');
   fs.mkdirSync(path.join(root, 'src'), { recursive: true });
   fs.writeFileSync(path.join(root, 'src', 'a.cpp'), 'int a;\n', 'utf8');
   const probe = {

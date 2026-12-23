@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M9SD822EK0PFE2X08YWET57S
-- verify: apps/emulator-lift/CMakeLists.txt#sync-call
+- verify: apps/emulator-lift/tests/CMakeLists.txt#sync-call
 - tags: [emulator-lift, aot, callback]
 
 ## 收什么

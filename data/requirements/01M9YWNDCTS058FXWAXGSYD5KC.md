@@ -4,7 +4,7 @@
 - type: bug
 - status: done
 - parent: REQ-01M9YK4RVHQM9H56X7976ZQF9W
-- verify: apps/emulator-lift/CMakeLists.txt#proto-c2-midblock-lifted
+- verify: apps/emulator-lift/tests/CMakeLists.txt#proto-c2-midblock-lifted
 - repro: apps/emulator-lift/tests/proto_c2_midblock_lifted.cpp#c2-midblock/shld-shrd-count4-edx-src
 - severity: S1
 - tags: [emulator-lift, aot, semantic]

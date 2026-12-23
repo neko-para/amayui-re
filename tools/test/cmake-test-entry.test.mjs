@@ -48,8 +48,10 @@
  *   是 `lift-proto-rep-lifted`）。例外表里任何一条失去证据（源文件里的用例名字面量消失）
  *   都会让本守卫变红 —— 它不会"永远绿"。
  *
- * ★ 读取集合 = 顶层 `apps/emulator-lift/CMakeLists.txt` + `src/` 各级子目录的 `CMakeLists.txt`（递归）：
- *   产品 target 定义在子目录，只在顶层读会漏掉它们、让守卫静默变弱。本文件不构建、不跑二进制。
+ * ★ 读取集合 = 顶层 `apps/emulator-lift/CMakeLists.txt` + `tests/CMakeLists.txt`（顶层 `include()` 引入，
+ *   所以 `CMAKE_CURRENT_SOURCE_DIR` 仍是 `apps/emulator-lift` ⇒ 源路径 baseDir 也用 APP_DIR）
+ *   + `src/` 各级子目录的 `CMakeLists.txt`（递归）：产品 target 定义在子目录，只在顶层读会漏掉它们、
+ *   让守卫静默变弱。本文件不构建、不跑二进制。
  * 运行：`pnpm verify`
  */
 import { test } from 'node:test';
@@ -62,6 +64,8 @@ import { REPO_ROOT } from '../lib/paths.mjs';
 const APP_DIR = path.join(REPO_ROOT, 'apps', 'emulator-lift');
 const CMAKE_REL = 'apps/emulator-lift/CMakeLists.txt';
 const CMAKE_ABS = path.join(REPO_ROOT, CMAKE_REL);
+const TESTS_CMAKE_REL = 'apps/emulator-lift/tests/CMakeLists.txt';
+const TESTS_CMAKE_ABS = path.join(REPO_ROOT, TESTS_CMAKE_REL);
 
 /**
  * CMake 源里的注释：`#` 到行尾，但**引号里的 `#` 不是注释**。
@@ -416,22 +420,29 @@ const NAME_DIVERGENCES = new Map([
   ],
 ]);
 
-/** 产品 target 定义在 `src/` 各级子目录的 CMakeLists.txt ⇒ 读取集合 = 顶层 + src 递归（不含 third_party）。 */
+/**
+ * 读取集合 = 顶层 + `tests/CMakeLists.txt` + `src/` 各级子目录的 CMakeLists.txt（递归，不含 third_party）。
+ * ★ `tests/CMakeLists.txt` 由顶层 `include()` 引入：`include()` 不改 `CMAKE_CURRENT_SOURCE_DIR`
+ *   ⇒ 其中的 `tests/...` 相对路径仍按 `APP_DIR` 解析，baseDir 必须也是 `APP_DIR`（⛔ 不是它自己的目录）。
+ */
 function cmakeSources() {
-  const files = [CMAKE_ABS];
+  const files = [
+    { abs: CMAKE_ABS, dir: APP_DIR },
+    { abs: TESTS_CMAKE_ABS, dir: APP_DIR },
+  ];
   const walk = (dir) => {
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
       const abs = path.join(dir, ent.name);
       if (ent.isDirectory()) walk(abs);
-      else if (ent.name === 'CMakeLists.txt') files.push(abs);
+      else if (ent.name === 'CMakeLists.txt') files.push({ abs, dir: path.dirname(abs) });
     }
   };
   walk(path.join(APP_DIR, 'src'));
   return files;
 }
 
-const cmakeFiles = cmakeSources().map((abs) => ({
-  dir: path.dirname(abs),
+const cmakeFiles = cmakeSources().map(({ abs, dir }) => ({
+  dir,
   text: stripCmakeComments(fs.readFileSync(abs, 'utf8')),
 }));
 const cmakeText = cmakeFiles.map((f) => f.text).join('\n');

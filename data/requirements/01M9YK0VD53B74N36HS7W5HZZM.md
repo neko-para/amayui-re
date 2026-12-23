@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M9YK0T409YE03WTSVTEVYPXC
-- verify: apps/emulator-lift/CMakeLists.txt#proto-x87-lifted
+- verify: apps/emulator-lift/tests/CMakeLists.txt#proto-x87-lifted
 - tags: [emulator-lift, aot, coverage, x87]
 
 ## 收什么

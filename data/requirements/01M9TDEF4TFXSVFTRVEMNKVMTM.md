@@ -4,7 +4,7 @@
 - type: req
 - status: done
 - parent: REQ-01M7JHSEKXW8KAKB6K2RS645M7
-- verify: apps/emulator-lift/CMakeLists.txt#lift-closure-unsplit
+- verify: apps/emulator-lift/tests/CMakeLists.txt#lift-closure-unsplit
 - tags: [emulator-lift, aot, closure]
 
 ## 收什么
