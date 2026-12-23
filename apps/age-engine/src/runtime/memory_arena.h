@@ -205,6 +205,16 @@ public:
     [[nodiscard]] std::optional<std::uint16_t> rd16(std::uint32_t address) const;
     [[nodiscard]] std::optional<std::uint32_t> rd32(std::uint32_t address) const;
 
+    // Whole-range validation for host helpers that copy/fill through base().
+    // [address, address + size) must not wrap the 32-bit address space and
+    // must lie wholly inside one region, with every touched page committed and
+    // readable (range_readable) or writable (range_writable). A zero size is
+    // valid and checks nothing.
+    [[nodiscard]] bool range_readable(std::uint32_t address,
+                                      std::size_t size) const;
+    [[nodiscard]] bool range_writable(std::uint32_t address,
+                                      std::size_t size) const;
+
     // Little-endian guest writes.  Return false when any byte of the access is
     // unmapped, uncommitted, crosses a region boundary, or the region is not
     // writable.  Validation is complete before the first byte is stored, so a

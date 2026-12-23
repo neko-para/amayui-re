@@ -26,6 +26,7 @@
 #include "age/contracts/types.h"
 #include "codegen/decode.h"
 #include "codegen/emit/emit.h"
+#include "codegen/emit/host_overrides.h"
 #include "codegen/result.h"
 #include "codegen/validator.h"
 
@@ -10796,6 +10797,177 @@ void guard_indirect_com_abi_shapes() {
     }
 }
 
+// Host-implemented bodies (abi/host-overrides.tsv): strict parser, the
+// "skip the body but keep the ABI artifacts" result shape, and the
+// resolution.generated == false fail-closed check used by the driver.
+void guard_host_overrides() {
+    using age::engine::codegen::emit::HostBodyOverride;
+    using age::engine::codegen::emit::HostBodyOverrides;
+    using age::engine::codegen::emit::make_host_override_result;
+    using age::engine::codegen::emit::parse_host_overrides;
+    using age::engine::codegen::emit::validate_host_override_abi;
+
+    // Valid text: UTF-8 BOM, comments, blank line, CRLF one line, uppercase
+    // 0X prefix, spaces in the note.
+    {
+        HostBodyOverrides parsed;
+        std::string error;
+        const std::string text =
+            "\xEF\xBB\xBF# host overrides\n"
+            "\n"
+            "HOST\t0x004E74B0\tcrt_memory\t_memcpy host body\r\n"
+            "HOST\t0X004E78E0\tcrt_memory\t_memcpy_0 host body\n";
+        check(parse_host_overrides(text, &parsed, &error),
+              "host overrides: valid text parses" +
+                  (error.empty() ? std::string() : ": " + error));
+        check(parsed.entries.size() == 2,
+              "host overrides: valid text has two entries");
+        const auto it = parsed.entries.find(0x004E74B0u);
+        check(it != parsed.entries.end() && it->second.ea == 0x004E74B0u &&
+                  it->second.reason == "crt_memory" &&
+                  it->second.note == "_memcpy host body",
+              "host overrides: entry fields are preserved");
+        check(parsed.entries.count(0x004E78E0u) == 1,
+              "host overrides: second entry EA is parsed");
+    }
+    {
+        HostBodyOverrides parsed;
+        std::string error;
+        check(parse_host_overrides("", &parsed, &error) &&
+                  parsed.entries.empty(),
+              "host overrides: empty contract parses to zero entries");
+    }
+
+    const auto rejects = [](const std::string& text, const std::string& label,
+                            const char* needle) {
+        HostBodyOverrides parsed;
+        std::string error;
+        const bool ok = parse_host_overrides(text, &parsed, &error);
+        check(!ok, "host overrides: rejects " + label);
+        check(!ok && error.find(needle) != std::string::npos,
+              "host overrides: rejection names " + label,
+              error.c_str());
+    };
+    rejects("BODY\t0x004E74B0\tcrt_memory\tnote\n", "unknown record",
+            "unknown record type");
+    rejects("HOST\t0x004E74B0\tcrt_memory\n", "three fields",
+            "expected 4 tab-separated fields");
+    rejects("HOST\t0x004E74B0\tcrt_memory\tnote\textra\n", "five fields",
+            "expected 4 tab-separated fields");
+    rejects("HOST\t0x004E74B0\t\tnote\n", "empty reason", "empty reason");
+    rejects("HOST\t0x004E74B0\treason\t\n", "empty note", "empty note");
+    rejects("HOST\t0\tcrt_memory\tnote\n", "zero EA",
+            "invalid or zero EA");
+    rejects("HOST\t0x100000000\tcrt_memory\tnote\n", "33-bit EA",
+            "invalid or zero EA");
+    rejects("HOST\t0x00ZZ0000\tcrt_memory\tnote\n", "non-hex EA",
+            "invalid or zero EA");
+    rejects("garbage line\n", "non-comment garbage", "expected 4");
+    rejects("HOST\t0x004E74B0\tcrt_memory\tnote\n"
+            "HOST\t0x004E74B0\tcrt_memory\tother note\n",
+            "duplicate EA", "duplicate host override EA 0x004E74B0");
+
+    // `_memcpy` / `_memcpy_0`: a body that cannot decode (decode_failed) gets
+    // generated == false without a manual ABI override, and generated == true
+    // with the three-stack cdecl/u32 manual ABI used by the real contract.
+    BodyAbiFacts decode_failed_facts;
+    decode_failed_facts.decode_failed = true;
+    const BodyRegCompletion completion;
+    const BodyAbiResolution no_abi = resolve_body_abi(
+        decode_failed_facts, completion, nullptr, true, true);
+    check(!no_abi.generated,
+          "host overrides: decode_failed without manual ABI is not generated");
+
+    ManualAbiOverride manual;
+    std::string manual_error;
+    const std::string manual_text =
+        "GROUP\tmanual_crt\t0\t0\t0,4,8\tCaller\t0\ttrue\tcrt cdecl 3stack\n"
+        "MEMBER\tmanual_crt\t0x004E74B0\n"
+        "RETEA\t0x004E74B0\tu32\tcrt u32 return\n";
+    check(parse_manual_overrides(manual_text, &manual, &manual_error),
+          "host overrides: manual ABI test contract parses",
+          manual_error.c_str());
+    const ManualAbiSignature* signature =
+        find_manual_signature(manual, 0x004E74B0u);
+    check(signature != nullptr, "host overrides: manual signature is found");
+    BodyAbiResolution resolved = resolve_body_abi(
+        decode_failed_facts, completion, signature, true, true);
+    check(resolved.generated, "host overrides: manual ABI makes it generated");
+    check(resolved.manual, "host overrides: manual ABI is marked manual");
+    check(resolved.return_kind == ReturnKind::U32 &&
+              resolved.return_source == ReturnSource::Manual &&
+              !resolved.return_unconfirmed,
+          "host overrides: RETEA confirms u32 return");
+    check(resolved.stack_offsets == std::vector<u32>({0, 4, 8}),
+          "host overrides: three 32-bit stack arguments are kept");
+    check(resolved.cleanup == CleanupOwner::Caller,
+          "host overrides: cleanup stays Caller");
+    check(!resolved.ecx && !resolved.edx,
+          "host overrides: no register arguments");
+
+    // The declaration and the dispatch signature tag are rendered from the
+    // same resolution even though the body is skipped.
+    const std::string prototype =
+        render_prototype(0x004E74B0u, &resolved);
+    check(prototype ==
+              "std::uint32_t guest_fn_004E74B0(std::uint32_t arg0, "
+              "std::uint32_t arg1, std::uint32_t arg2);",
+          "host overrides: prototype is still rendered for the host EA",
+          prototype.c_str());
+    const std::string signature_tag = render_signature_tag(&resolved);
+    std::size_t arg_tag_count = 0;
+    std::size_t tag_pos = 0;
+    while ((tag_pos = signature_tag.find(
+                "::age::runtime::dynamic_dispatch::ArgTag::U32",
+                tag_pos)) != std::string::npos) {
+        ++arg_tag_count;
+        tag_pos += 1;
+    }
+    check(arg_tag_count == 3 &&
+              signature_tag.find(
+                  "::age::runtime::dynamic_dispatch::RetTag::U32") !=
+                  std::string::npos,
+          "host overrides: dispatch signature tag keeps u32 return/3 args",
+          signature_tag.c_str());
+
+    HostBodyOverride entry;
+    entry.ea = 0x004E74B0u;
+    entry.reason = "crt_memory";
+    entry.note = "overlap-safe host memcpy";
+    std::string abi_error;
+    check(!validate_host_override_abi(entry, no_abi, &abi_error),
+          "host overrides: generated == false fails closed");
+    check(abi_error.find("manual-overrides") != std::string::npos,
+          "host overrides: fail-closed message asks for manual-overrides",
+          abi_error.c_str());
+    std::string generated_error;
+    check(validate_host_override_abi(entry, resolved, &generated_error) &&
+              generated_error.empty(),
+          "host overrides: generated ABI passes validation");
+
+    const EmitResult result = make_host_override_result(entry);
+    check(result.status == EmitStatus::HostOverride,
+          "host overrides: result status is HostOverride");
+    check(std::string(emit_status_name(result.status)) == "host_override",
+          "host overrides: status name is host_override");
+    check(result.definition ==
+              "// host-implemented: 0x004E74B0 crt_memory - "
+              "overlap-safe host memcpy\n",
+          "host overrides: definition is only the marker comment",
+          result.definition.c_str());
+    check(result.spots.empty() && !result.whole_reason.has_value() &&
+              result.decoded_insns == 0 && result.lowered_insns == 0 &&
+              result.indirect.empty() && result.incompatible.empty() &&
+              result.imports.empty(),
+          "host overrides: no body/spot/indirect rows are produced");
+    check(result.definition.find("guest_fn_") == std::string::npos &&
+              result.definition.find("manual_trap") == std::string::npos &&
+              result.definition.find("// MANUAL @") == std::string::npos,
+          "host overrides: marker contains no generated body/trap");
+    check(result.detail == entry.note,
+          "host overrides: manifest detail carries the contract note");
+}
+
 }  // namespace
 
 int main() {
@@ -10847,6 +11019,7 @@ int main() {
     guard_s2c_r2_target_edges();
     guard_s2c_r2_driver_support();
     guard_s2c_driver_support();
+    guard_host_overrides();
     guard_iat_jump_lowering();
     guard_direct_winapi_shim_emission();
     guard_eh_epilogue_pop_ecx();

@@ -31,6 +31,10 @@ namespace age::engine::codegen::emit {
 enum class EmitStatus : u8 {
     EmittedAuto = 0,
     EmittedLocalManual,
+    // Body is provided by a hand-written host C++ function
+    // (abi/host-overrides.tsv). No body is emitted, but the ABI prototype and
+    // dispatch table entry are still generated.
+    HostOverride,
     ManualFunction,
 };
 

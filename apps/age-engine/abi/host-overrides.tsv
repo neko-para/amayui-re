@@ -1,0 +1,6 @@
+# Host-implemented bodies for AGE.EXE. The ABI still comes from normal ABI
+# resolution (abi/manual-overrides.tsv may override the signature).
+# HOST<TAB>ea<TAB>reason<TAB>note
+HOST	0x004E7400	crt_memory	_memset: host std::memset over validated guest memory
+HOST	0x004E74B0	crt_memory	_memcpy: host std::memmove over validated guest memory (overlap-safe)
+HOST	0x004E78E0	crt_memory	_memcpy_0: host std::memmove over validated guest memory (overlap-safe)

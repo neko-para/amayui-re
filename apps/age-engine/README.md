@@ -5,7 +5,7 @@ AGE 原机器码的 **x86→真 C++ 语义** lift 实验线。当前方向是**�
 **对象/数据不重建类型**：guest memory 作为 opaque byte arena，对象指针/句柄以地址/宽度/偏移访问；不重建结构体、类、vtable 布局或高层 CFG/源结构。函数体允许**逐指令降低为 C++ 操作**（C++ 值/内存/分支/调用），不要求恢复到高层语义；但生成物仍不得出现 guest 寄存器/EFLAGS/FENV/x87/SSE 状态。需要保留的“类型”只在调用边界：函数 ABI 签名、调用点/函数指针/vtable 槽的 C++ 签名。
 
 当前源码树是**前端 + body C++ emitter**（另有 ABI-only 原型与两个骨架 driver），不是完整运行期：解码/函数发现/CFG/分析/ABI 推断与 ABI 报告、逐指令 body emitter（直接寄存器名、读取 flag 时提取前一条生产者、x87/FS helper、typed 直接调用、目标优先的间接调用）在树内；runtime、EH/SEH、shim、CRT、内存/线程运行期不在树内。现有 driver：
-- `age_engine_body_emit_gen`：body emitter 全量 driver（输入 PE + 组表 + 可选 manual override + group-range sidecar + 可选 indirect override + 可选 import 契约）；输出 22 件（16 个 part + `functions.hpp` + `support.hpp` + `manifest.tsv` + `manual.tsv` + `incompatible.tsv` + `indirect_calls.tsv`）；
+- `age_engine_body_emit_gen`：body emitter 全量 driver（输入 PE + 组表 + 可选 manual override + group-range sidecar + 可选 indirect override + 可选 import 契约 + 可选 host-overrides）；输出 24 件（16 个 part + `functions.hpp` + `support.hpp` + `guest_dispatch_table.cpp` + `host_link_anchor.cpp` + `manifest.tsv` + `manual.tsv` + `incompatible.tsv` + `indirect_calls.tsv`）；
 - `age_engine_function_skeleton_gen`：旧 strict ABI 路径的签名+空体占位，analysis/ABI 失败的函数进 manifest/unsupported；
 - `age_engine_body_skeleton_gen`：简化 body ABI 路径，支持函数组清单与 ABI manual override，生成签名+空体占位（不是函数体 emitter）。
 设计真源与当前边界：
@@ -76,13 +76,14 @@ out\bin\age_engine_body_skeleton_gen.exe ^
 
 组表、group-range sidecar 与 manual override 现在在 `apps/age-engine/abi/`（冻结输入）；生成物不入库。`age_engine_function_skeleton_gen` 保留旧 strict 路径。
 
-全量 body emitter（默认输出 22 件到本地 `apps/age-engine/generated/`；该目录已加入 `.gitignore`、不入库，按需用 `scripts/regenerate.sh` 生成；可覆盖 `import-contracts`、`indirect-overrides` 与 outdir）：
+全量 body emitter（默认输出 24 件到本地 `apps/age-engine/generated/`；该目录已加入 `.gitignore`、不入库，按需用 `scripts/regenerate.sh` 生成；可覆盖 `import-contracts`、`indirect-overrides` 与 outdir）：
 
 ```bash
 bash apps/age-engine/scripts/regenerate.sh
 # 等价命令行：out/bin/age_engine_body_emit_gen <PE> apps/age-engine/abi/groups.tsv \
 #   apps/age-engine/generated apps/age-engine/abi/manual-overrides.tsv \
-#   apps/age-engine/abi/group-ranges.tsv - apps/age-engine/abi/import-contracts.tsv
+#   apps/age-engine/abi/group-ranges.tsv - apps/age-engine/abi/import-contracts.tsv \
+#   apps/age-engine/shim/generated/manifest.tsv apps/age-engine/abi/host-overrides.tsv
 ```
 
 S2c 兼容对照（`contracts='-'`，必须写独立 outdir，不能覆盖默认本地输出目录 `generated/`）：`bash apps/age-engine/scripts/regenerate.sh - - /tmp/s2c-compat`。

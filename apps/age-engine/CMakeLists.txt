@@ -211,6 +211,7 @@ endif()
 # function body. Public API in src/codegen/emit/emit.h.
 add_library(age_engine_emit STATIC
     src/codegen/emit/emit.cpp
+    src/codegen/emit/host_overrides.cpp
     src/codegen/emit/lower.cpp
     src/codegen/emit/render.cpp
     src/codegen/emit/tables.cpp
@@ -356,6 +357,37 @@ if(EXISTS "${AGE_ENGINE_GENERATED_DIR}/functions_00.cpp"
         age_engine_win32_shims_stub
         age_engine_win32_shims
     )
+    # Hand-written host_override bodies (abi/host-overrides.tsv). Explicit
+    # sources: no file(GLOB), and a missing definition must fail at link time.
+    target_sources(age_engine_generated PRIVATE
+        src/runtime/host_fns/crt_memory.cpp
+    )
+    # The anchor is an INTERFACE source so every executable that links
+    # age_engine_generated compiles it directly and its address-of references
+    # force the host_override symbols into the link (undefined symbol on a
+    # missing hand-written definition).
+    if(EXISTS "${AGE_ENGINE_GENERATED_DIR}/host_link_anchor.cpp")
+        target_sources(age_engine_generated INTERFACE
+            "${AGE_ENGINE_GENERATED_DIR}/host_link_anchor.cpp"
+        )
+    else()
+        message(STATUS
+            "age-engine: ${AGE_ENGINE_GENERATED_DIR}/host_link_anchor.cpp "
+            "is missing; run scripts/regenerate.sh (the host_override "
+            "link-time anchor is not compiled until it exists)")
+    endif()
+
+    add_executable(age_engine_host_fns_guard
+        tests/host_fns_guard.cpp
+    )
+    target_link_libraries(age_engine_host_fns_guard PRIVATE
+        age_engine_generated
+    )
+    set_target_properties(age_engine_host_fns_guard PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
+    )
+    add_test(NAME age-engine-host-fns
+             COMMAND $<TARGET_FILE:age_engine_host_fns_guard>)
 
     add_executable(age_engine_runtime_l0_guard
         tests/runtime_l0_guard.cpp

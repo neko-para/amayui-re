@@ -1064,3 +1064,9 @@ RETEA	0x004D9230	double	verified_lst_x87_double_return
 RETEA	0x004E7F70	double	verified_bytes_x87_st0_in_double_out
 GROUP	manual_100	0	0	0	Caller	0	true	verified_bytes_initp_eh_hooks_caller_cleaned_1stack
 MEMBER	manual_100	0x004F0EE4
+# Host-implemented CRT memory helpers (abi/host-overrides.tsv): the existing
+# manual groups already give the three 32-bit cdecl stack arguments (dst[, c|src], n);
+# confirm their 32-bit return value here.
+RETEA	0x004E7400	u32	verified_crt_memset_cdecl_3stack_u32
+RETEA	0x004E74B0	u32	verified_crt_memcpy_cdecl_3stack_u32
+RETEA	0x004E78E0	u32	verified_crt_memcpy0_cdecl_3stack_u32

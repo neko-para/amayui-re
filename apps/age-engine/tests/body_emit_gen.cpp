@@ -6,6 +6,7 @@
 //                                  [indirect-overrides.tsv|-]
 //                                  [import-contracts.tsv|-]
 //                                  [shim-manifest.tsv|-]
+//                                  [host-overrides.tsv|-]
 //
 // Two passes over the frozen group table:
 //   1) import-thunk classification -> ranges (extent for proc, union with the
@@ -42,6 +43,7 @@
 #include "analysis/thunk_classification.h"
 #include "codegen/decode.h"
 #include "codegen/emit/emit.h"
+#include "codegen/emit/host_overrides.h"
 #include "codegen/function_extent.h"
 #include "codegen/ir.h"
 #include "loader/pe_image.h"
@@ -645,11 +647,11 @@ void print_usage() {
     std::cerr << "Usage: age_engine_body_emit_gen <PE> <groups.tsv> <outdir> "
                  "[manual-overrides.tsv|-] [group-ranges.tsv|-] "
                  "[indirect-overrides.tsv|-] [import-contracts.tsv|-] "
-                 "[shim-manifest.tsv|-]\n"
+                 "[shim-manifest.tsv|-] [host-overrides.tsv|-]\n"
               << "  Writes functions_00..15.cpp, functions.hpp, "
-                 "guest_dispatch_table.cpp, support.hpp, manifest.tsv, "
-                 "manual.tsv, incompatible.tsv and indirect_calls.tsv into "
-                 "outdir.\n"
+                 "guest_dispatch_table.cpp, host_link_anchor.cpp, support.hpp, "
+                 "manifest.tsv, manual.tsv, incompatible.tsv and "
+                 "indirect_calls.tsv into outdir.\n"
               << "  Indirect overrides TSV: strictly 9 tab-separated columns "
                  "(call_ea ecx edx eax ebx esi edi stack_args note); a "
                  "trailing empty note is allowed.\n"
@@ -660,13 +662,17 @@ void print_usage() {
               << "  Shim manifest TSV: optional Win32 shim identities "
                  "(slot_ea ... cpp_name ... disposition ... prototype ...); "
                  "omitted auto-detects apps/age-engine/shim/generated/"
-                 "manifest.tsv, '-' disables it.\n";
+                 "manifest.tsv, '-' disables it.\n"
+              << "  Host overrides TSV: HOST<TAB>ea<TAB>reason<TAB>note; those "
+                 "bodies are hand-written (no emitted body) but keep their "
+                 "prototype and dispatch-table entry. Requires "
+                 "resolution.generated == true for every listed EA.\n";
 }
 
 }  // namespace
 
 int main(int argc, char** argv) {
-    if (argc < 4 || argc > 9) {
+    if (argc < 4 || argc > 10) {
         print_usage();
         return 2;
     }
@@ -687,6 +693,8 @@ int main(int argc, char** argv) {
         shim_manifest_path.clear();
         auto_shim_manifest = false;
     }
+    std::string host_override_path = argc >= 10 ? argv[9] : std::string();
+    if (host_override_path == "-") host_override_path.clear();
     if (out_dir_text.empty()) {
         std::cerr << "output directory is required\n";
         return 2;
@@ -712,6 +720,17 @@ int main(int argc, char** argv) {
             return 2;
         }
         have_overrides = true;
+    }
+
+    HostBodyOverrides host_overrides;
+    bool have_host_overrides = false;
+    if (!host_override_path.empty()) {
+        if (!load_host_overrides_file(host_override_path, &host_overrides,
+                                      &error)) {
+            std::cerr << "[body-emit-gen] " << error << "\n";
+            return 2;
+        }
+        have_host_overrides = true;
     }
 
     GroupSidecar sidecar;
@@ -885,6 +904,26 @@ int main(int argc, char** argv) {
         if (input.kind == "proc") proc_entries.push_back(input.ea);
         entry_set.insert(input.ea);
         kind_by_ea[input.ea] = input.kind;
+    }
+    if (have_host_overrides) {
+        for (const auto& [ea, host] : host_overrides.entries) {
+            if (entry_set.count(ea) == 0) {
+                std::cerr << "[body-emit-gen] host override EA " << hex_ea(ea)
+                          << " is not present in the input group table\n";
+                return 2;
+            }
+            if (have_overrides) {
+                const auto denied = overrides.denied.find(ea);
+                if (denied != overrides.denied.end()) {
+                    std::cerr << "[body-emit-gen] host override EA "
+                              << hex_ea(ea)
+                              << " conflicts with manual DENY (" << denied->second
+                              << ")\n";
+                    return 2;
+                }
+            }
+            (void)host;
+        }
     }
     const auto has_sidecar_entry = [&](guest_ea ea) {
         return have_sidecar &&
@@ -1225,6 +1264,23 @@ int main(int argc, char** argv) {
         }
     }
 
+    if (have_host_overrides) {
+        for (const auto& [ea, host] : host_overrides.entries) {
+            const auto found = index_by_ea.find(ea);
+            if (found == index_by_ea.end()) {
+                std::cerr << "[body-emit-gen] host override EA " << hex_ea(ea)
+                          << " is missing from the prepared group list\n";
+                return 2;
+            }
+            std::string host_error;
+            if (!validate_host_override_abi(host, entries[found->second].resolution,
+                                            &host_error)) {
+                std::cerr << "[body-emit-gen] " << host_error << "\n";
+                return 2;
+            }
+        }
+    }
+
     // ---- emit index (sorted by EA) ----
     std::vector<EmitAbiEntry> abi_entries;
     abi_entries.reserve(prepared.size());
@@ -1267,6 +1323,17 @@ int main(int argc, char** argv) {
         for (std::size_t i = 0; i < prepared.size(); ++i) {
             const Prepared& p = prepared[i];
             const Entry& entry = entries[i];
+            if (have_host_overrides) {
+                const auto host_it =
+                    host_overrides.entries.find(p.input.ea);
+                if (host_it != host_overrides.entries.end()) {
+                    // Body is hand-written: never call emit_function(), and
+                    // emit no body/manual row. The prototype/dispatch entry
+                    // still come from the resolved ABI below.
+                    results.push_back(make_host_override_result(host_it->second));
+                    continue;
+                }
+            }
             const bool deny =
                 !entry.deny_reason.empty() && entry.resolution.generated &&
                 !entry.resolution.manual;
@@ -1558,6 +1625,7 @@ int main(int argc, char** argv) {
     std::size_t status_auto = 0;
     std::size_t status_local = 0;
     std::size_t status_whole = 0;
+    std::size_t status_host = 0;
     std::map<std::string, std::size_t> primary_reason_counts;
     for (std::size_t i = 0; i < prepared.size(); ++i) {
         const Prepared& p = prepared[i];
@@ -1574,7 +1642,10 @@ int main(int argc, char** argv) {
         }
         if (reasons.empty()) reasons = "-";
         std::string primary = "-";
-        if (result.whole_reason) {
+        const bool is_host = result.status == EmitStatus::HostOverride;
+        if (is_host) {
+            primary = host_overrides.entries.at(p.input.ea).reason;
+        } else if (result.whole_reason) {
             primary = reason_name(*result.whole_reason);
         } else if (!reason_counts.empty()) {
             std::size_t best = 0;
@@ -1625,7 +1696,8 @@ int main(int argc, char** argv) {
         row += '\t'; row += std::to_string(p.input.static_insns);
         row += '\t'; row += notes;
         row += '\t';
-        row += result.whole_reason ? escape_field(result.detail) : "-";
+        row += (result.whole_reason || is_host) ? escape_field(result.detail)
+                                                : "-";
         row += '\t';
         {
             char part_name[32];
@@ -1646,6 +1718,7 @@ int main(int argc, char** argv) {
             ++status_whole;
             ++primary_reason_counts[primary];
         }
+        if (result.status == EmitStatus::HostOverride) ++status_host;
         total_spots += result.spots.size();
         if (result.whole_reason) {
             ManualRow manual;
@@ -1705,10 +1778,15 @@ int main(int argc, char** argv) {
         std::cerr << "[body-emit-gen] result count mismatch\n";
         return 1;
     }
-    if (status_auto + status_local + status_whole != inputs.size()) {
+    if (status_auto + status_local + status_whole + status_host !=
+        inputs.size()) {
         std::cerr << "[body-emit-gen] status total mismatch\n";
         return 1;
     }
+    const auto is_host_at = [&](std::size_t i) {
+        return have_host_overrides &&
+               host_overrides.entries.count(prepared[i].input.ea) != 0;
+    };
     std::vector<std::string> expected_prototypes;
     std::vector<std::string> expected_signatures;
     expected_prototypes.reserve(prepared.size());
@@ -1829,6 +1907,86 @@ int main(int argc, char** argv) {
         "    return nullptr;\n"
         "}\n\n"
         "}  // namespace age::generated::dispatch\n";
+    {
+        const std::string dispatch_needle = "&::age::generated::guest_fn_";
+        std::size_t dispatch_count = 0;
+        std::size_t pos = 0;
+        while ((pos = guest_dispatch.find(dispatch_needle, pos)) !=
+               std::string::npos) {
+            ++dispatch_count;
+            pos += dispatch_needle.size();
+        }
+        if (dispatch_count != prepared.size()) {
+            std::cerr << "[body-emit-gen] guest dispatch entry count mismatch: "
+                      << dispatch_count << " vs " << prepared.size() << "\n";
+            return 1;
+        }
+        for (std::size_t i = 0; i < prepared.size(); ++i) {
+            const std::string prefix =
+                "    {" + hex_ea(prepared[i].input.ea) + "u, ";
+            const std::string bind =
+                "&::age::generated::guest_fn_" +
+                hex8(static_cast<u32>(prepared[i].input.ea));
+            const std::size_t begin = guest_dispatch.find(prefix);
+            const std::size_t end =
+                begin == std::string::npos
+                    ? std::string::npos
+                    : guest_dispatch.find("},\n", begin);
+            if (begin == std::string::npos || end == std::string::npos ||
+                guest_dispatch.find(bind, begin) > end) {
+                std::cerr << "[body-emit-gen] guest dispatch entry missing for "
+                          << hex_ea(prepared[i].input.ea) << "\n";
+                return 1;
+            }
+            const BodyAbiResolution& resolution = entries[i].resolution;
+            const abi::BodyAbiResolution* signature_abi =
+                resolution.generated ? &resolution : nullptr;
+            if (guest_dispatch.substr(begin, end - begin)
+                    .find(render_signature_tag(signature_abi)) ==
+                std::string::npos) {
+                std::cerr << "[body-emit-gen] guest dispatch signature tag "
+                          << "mismatch for " << hex_ea(prepared[i].input.ea)
+                          << "\n";
+                return 1;
+            }
+        }
+    }
+
+    // Link-time anchor for host-implemented bodies. This file is compiled
+    // directly into every consumer of age_engine_generated (INTERFACE source
+    // in CMakeLists.txt), so its dynamic initializer forces every
+    // host_override guest_fn_* symbol to be present at link time.
+    std::string host_link_anchor;
+    host_link_anchor +=
+        "// Generated by age_engine_body_emit_gen. Do not edit.\n"
+        "// Link-time anchor: taking the address of every host-overridden\n"
+        "// guest_fn_* forces the hand-written definition to participate in\n"
+        "// the link (a missing definition is an undefined symbol).\n"
+        "#include \"functions.hpp\"\n"
+        "#include <cstdint>\n\n"
+        "namespace age::generated {\n"
+        "namespace {\n\n"
+        "struct HostLinkAnchor {\n"
+        "    HostLinkAnchor() noexcept {\n";
+    {
+        std::size_t anchor_index = 0;
+        for (const auto& [ea, host] : host_overrides.entries) {
+            (void)host;
+            host_link_anchor += "        auto* volatile p" +
+                                std::to_string(anchor_index) +
+                                " = &guest_fn_" +
+                                hex8(static_cast<u32>(ea)) + ";\n";
+            host_link_anchor += "        (void)p" +
+                                std::to_string(anchor_index) + ";\n";
+            ++anchor_index;
+        }
+    }
+    host_link_anchor +=
+        "    }\n"
+        "};\n\n"
+        "const HostLinkAnchor host_link_anchor_instance;\n\n"
+        "}  // namespace\n"
+        "}  // namespace age::generated\n";
 
     // 16 part files: contiguous EA ranges, one part per group, no prototypes.
     std::array<std::string, 16> part_texts;
@@ -1901,7 +2059,9 @@ int main(int argc, char** argv) {
         collect_guest_lines(text, &lines);
         std::vector<std::string> expected;
         for (std::size_t i = 0; i < prepared.size(); ++i) {
-            if (part_of[i] == p) expected.push_back(expected_signatures[i]);
+            if (part_of[i] == p && !is_host_at(i)) {
+                expected.push_back(expected_signatures[i]);
+            }
         }
         if (lines.size() != expected.size()) {
             std::cerr << "[body-emit-gen] part " << p
@@ -1924,11 +2084,38 @@ int main(int argc, char** argv) {
         }
         total_definition_lines += lines.size();
     }
-    if (total_definition_lines != prepared.size()) {
+    std::size_t host_count = 0;
+    for (std::size_t i = 0; i < prepared.size(); ++i) {
+        if (is_host_at(i)) ++host_count;
+    }
+    if (total_definition_lines != prepared.size() - host_count) {
         std::cerr << "[body-emit-gen] definitions across parts do not equal "
-                  << "the group count: " << total_definition_lines << " vs "
-                  << prepared.size() << "\n";
+                  << "the non-host group count: " << total_definition_lines
+                  << " vs " << prepared.size() - host_count << "\n";
         return 1;
+    }
+    for (std::size_t i = 0; i < prepared.size(); ++i) {
+        if (!is_host_at(i)) continue;
+        const std::string& definition = results[i].definition;
+        const std::string marker =
+            "// host-implemented: " + hex_ea(prepared[i].input.ea) + " ";
+        if (definition.rfind(marker, 0) != 0) {
+            std::cerr << "[body-emit-gen] host marker missing for "
+                      << hex_ea(prepared[i].input.ea) << "\n";
+            return 1;
+        }
+        if (definition.find("guest_fn_") != std::string::npos ||
+            definition.find("manual_trap") != std::string::npos ||
+            definition.find("// MANUAL @") != std::string::npos) {
+            std::cerr << "[body-emit-gen] host override emitted a body for "
+                      << hex_ea(prepared[i].input.ea) << "\n";
+            return 1;
+        }
+        if (!results[i].spots.empty() || results[i].whole_reason.has_value()) {
+            std::cerr << "[body-emit-gen] host override produced manual rows "
+                      << "for " << hex_ea(prepared[i].input.ea) << "\n";
+            return 1;
+        }
     }
     for (std::size_t i = 0; i < prepared.size(); ++i) {
         const std::string& part = part_texts[static_cast<std::size_t>(part_of[i])];
@@ -1956,11 +2143,28 @@ int main(int argc, char** argv) {
     }
     files.push_back({"functions.hpp", functions_header});
     files.push_back({"guest_dispatch_table.cpp", guest_dispatch});
+    files.push_back({"host_link_anchor.cpp", host_link_anchor});
     files.push_back({"support.hpp", support});
     files.push_back({"manifest.tsv", manifest});
     files.push_back({"manual.tsv", manual});
     files.push_back({"incompatible.tsv", incompatible});
     files.push_back({"indirect_calls.tsv", indirect_calls});
+    {
+        std::size_t refs = 0;
+        std::size_t pos = 0;
+        const std::string needle = "&guest_fn_";
+        while ((pos = host_link_anchor.find(needle, pos)) !=
+               std::string::npos) {
+            ++refs;
+            pos += needle.size();
+        }
+        if (refs != host_overrides.entries.size()) {
+            std::cerr << "[body-emit-gen] host link anchor reference count "
+                      << "mismatch: " << refs << " vs "
+                      << host_overrides.entries.size() << "\n";
+            return 1;
+        }
+    }
     std::vector<std::pair<std::filesystem::path, std::filesystem::path>> renames;
     bool temp_ok = true;
     for (const auto& [name, content] : files) {
@@ -1997,6 +2201,7 @@ int main(int argc, char** argv) {
     std::cout << "status_emitted_auto=" << status_auto << "\n";
     std::cout << "status_emitted_local_manual=" << status_local << "\n";
     std::cout << "status_manual_function=" << status_whole << "\n";
+    std::cout << "status_host_override=" << status_host << "\n";
     std::cout << "manual_spots_local=" << total_spots << "\n";
     std::cout << "manual_rows=" << manual_rows.size() << "\n";
     std::cout << "output_parts=16\n";

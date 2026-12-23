@@ -9,6 +9,10 @@
 #                       compatibility mode (target_index = nullptr)
 #   outdir              default = apps/age-engine/generated (tracked snapshot)
 #
+# Host-implemented bodies are always read from abi/host-overrides.tsv; the
+# Win32 shim manifest is passed explicitly (same file the driver would
+# auto-detect) because the host-overrides path is the final positional arg.
+#
 # S2c compatibility mode (contracts='-') must write to an independent outdir
 # (e.g. /tmp/s2c-compat); writing it to the default generated/ directory is
 # rejected so the target-priority output is never overwritten.
@@ -53,4 +57,6 @@ apps/age-engine/out/bin/age_engine_body_emit_gen \
   apps/age-engine/abi/manual-overrides.tsv \
   apps/age-engine/abi/group-ranges.tsv \
   "$indirect_overrides" \
-  "$import_contracts"
+  "$import_contracts" \
+  apps/age-engine/shim/generated/manifest.tsv \
+  apps/age-engine/abi/host-overrides.tsv

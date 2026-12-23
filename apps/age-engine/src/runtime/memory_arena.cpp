@@ -718,6 +718,58 @@ bool MemoryArena::virtual_protect(std::uint32_t address, std::uint32_t size,
 // Byte access
 // ---------------------------------------------------------------------------
 
+bool MemoryArena::range_readable(std::uint32_t address, std::size_t size) const {
+    if (size == 0) {
+        return true;
+    }
+    const std::uint64_t begin = address;
+    const std::uint64_t end = begin + static_cast<std::uint64_t>(size);
+    if (end < begin || end > kAddressSpaceEnd) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = find_region_locked(begin, end);
+    if (it == regions_.end()) {
+        return false;
+    }
+    const std::uint32_t first_page = static_cast<std::uint32_t>(begin >> kPageShift);
+    const std::uint32_t last_page = static_cast<std::uint32_t>((end - 1) >> kPageShift);
+    for (std::uint32_t page = first_page; page <= last_page; ++page) {
+        if (!page_committed_locked(page) ||
+            page_protection_locked(page) ==
+                static_cast<std::uint8_t>(MemoryProtection::NoAccess)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool MemoryArena::range_writable(std::uint32_t address, std::size_t size) const {
+    if (size == 0) {
+        return true;
+    }
+    const std::uint64_t begin = address;
+    const std::uint64_t end = begin + static_cast<std::uint64_t>(size);
+    if (end < begin || end > kAddressSpaceEnd) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(mutex_);
+    const auto it = find_region_locked(begin, end);
+    if (it == regions_.end()) {
+        return false;
+    }
+    const std::uint32_t first_page = static_cast<std::uint32_t>(begin >> kPageShift);
+    const std::uint32_t last_page = static_cast<std::uint32_t>((end - 1) >> kPageShift);
+    for (std::uint32_t page = first_page; page <= last_page; ++page) {
+        if (!page_committed_locked(page) ||
+            page_protection_locked(page) !=
+                static_cast<std::uint8_t>(MemoryProtection::ReadWrite)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool MemoryArena::read_bytes(std::uint32_t address, std::uint8_t* out, std::size_t size) const {
     if (size == 0) {
         return true;

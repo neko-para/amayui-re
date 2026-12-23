@@ -1,0 +1,228 @@
+// Host-implemented CRT memory functions guard: executes the real
+// host_override guest_fn_* definitions for _memset (0x004E7400), _memcpy
+// (0x004E74B0) and _memcpy_0 (0x004E78E0) through the real MemoryArena.
+// Covers n == 0 (returns dst without touching memory), overlapping copies in
+// both directions (memmove semantics), a copy/fill across a page boundary,
+// memset's low-byte conversion, and return dst.
+
+#include <cstdint>
+#include <cstdio>
+#include <string>
+
+#include "functions.hpp"
+#include "runtime/memory_arena.h"
+#include "runtime/os_state.h"
+
+namespace {
+
+using age::runtime::MemoryArena;
+using age::runtime::ProcessState;
+using age::runtime::ThreadActivation;
+
+int g_failures = 0;
+
+void check(bool condition, const char* label) {
+    if (condition) return;
+    ++g_failures;
+    std::printf("FAIL %s\n", label);
+}
+
+std::uint8_t read_byte(ProcessState& process, std::uint32_t address) {
+    const auto value = process.memory().rd8(address);
+    check(value.has_value(), "read_byte: committed address");
+    return value.has_value() ? *value : 0u;
+}
+
+void write_byte(ProcessState& process, std::uint32_t address,
+                std::uint8_t value) {
+    check(process.memory().wr8(address, value), "write_byte: write succeeds");
+}
+
+void write_bytes(ProcessState& process, std::uint32_t address,
+                 const char* text, std::size_t size) {
+    for (std::size_t i = 0; i < size; ++i) {
+        write_byte(process, static_cast<std::uint32_t>(address + i),
+                   static_cast<std::uint8_t>(text[i]));
+    }
+}
+
+bool bytes_are(ProcessState& process, std::uint32_t address, const char* text,
+               std::size_t size) {
+    for (std::size_t i = 0; i < size; ++i) {
+        if (read_byte(process, static_cast<std::uint32_t>(address + i)) !=
+            static_cast<std::uint8_t>(text[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool bytes_filled(ProcessState& process, std::uint32_t address,
+                  std::uint8_t value, std::size_t size) {
+    for (std::size_t i = 0; i < size; ++i) {
+        if (read_byte(process, static_cast<std::uint32_t>(address + i)) !=
+            value) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void guard_memcpy_impl(const char* name, std::uint32_t (*fn)(std::uint32_t,
+                                                             std::uint32_t,
+                                                             std::uint32_t),
+                       ProcessState& process, std::uint32_t base) {
+    const std::uint32_t src = base + 0x200u;
+    const std::uint32_t dst = base + 0x300u;
+    for (std::uint32_t i = 0; i < 0x40u; ++i) {
+        write_byte(process, src + i, static_cast<std::uint8_t>(i * 3u + 1u));
+        write_byte(process, dst + i, 0xEEu);
+    }
+    write_byte(process, dst - 1u, 0xEEu);
+    write_byte(process, dst + 0x40u, 0xEEu);
+    const std::uint32_t result = fn(dst, src, 0x40u);
+    check(result == dst, name);
+    bool copied = true;
+    for (std::uint32_t i = 0; i < 0x40u; ++i) {
+        if (read_byte(process, dst + i) !=
+            static_cast<std::uint8_t>(i * 3u + 1u)) {
+            copied = false;
+            break;
+        }
+    }
+    check(copied, "copy: exact bytes");
+    check(read_byte(process, dst - 1u) == 0xEEu &&
+              read_byte(process, dst + 0x40u) == 0xEEu,
+          "copy: sentinels outside [dst, dst + n) untouched");
+    check(read_byte(process, src) == 1u &&
+              read_byte(process, src + 0x3Fu) ==
+                  static_cast<std::uint8_t>(0x3Fu * 3u + 1u),
+          "copy: source unchanged");
+
+    // n == 0 returns dst even when the pointer values name no guest memory.
+    const std::string n0_label =
+        std::string(name) + ": n == 0 returns dst (invalid pointers untouched)";
+    check(fn(0xFFFFFFFFu, 0u, 0u) == 0xFFFFFFFFu, n0_label.c_str());
+    write_byte(process, dst, 0x77u);
+    check(fn(dst, src, 0u) == dst && read_byte(process, dst) == 0x77u,
+          "copy: n == 0 leaves the destination byte unchanged");
+
+    // Overlapping copy, destination above source (memmove forward case).
+    const std::uint32_t buf = base + 0x400u;
+    write_bytes(process, buf, "0123456789", 10u);
+    check(fn(buf + 2u, buf, 6u) == buf + 2u,
+          "copy: overlapping forward returns dst");
+    check(bytes_are(process, buf, "0101234589", 10u),
+          "copy: overlapping forward is memmove-correct");
+
+    // Overlapping copy, destination below source (memmove backward case).
+    write_bytes(process, buf, "0123456789", 10u);
+    check(fn(buf, buf + 2u, 6u) == buf,
+          "copy: overlapping backward returns dst");
+    check(bytes_are(process, buf, "2345676789", 10u),
+          "copy: overlapping backward is memmove-correct");
+
+    // Copy across the boundary between two committed guest pages.
+    const std::uint32_t page_edge = base + 0x1000u - 4u;
+    for (std::uint32_t i = 0; i < 8u; ++i) {
+        write_byte(process, src + i, static_cast<std::uint8_t>(0xA0u + i));
+    }
+    check(fn(page_edge, src, 8u) == page_edge,
+          "copy: page-boundary copy returns dst");
+    bool crossing = true;
+    for (std::uint32_t i = 0; i < 8u; ++i) {
+        if (read_byte(process, page_edge + i) !=
+            static_cast<std::uint8_t>(0xA0u + i)) {
+            crossing = false;
+            break;
+        }
+    }
+    check(crossing, "copy: page-boundary copy crosses into the next page");
+}
+
+void guard_memset(ProcessState& process, std::uint32_t base) {
+    const std::uint32_t buf = base + 0x600u;
+    for (std::uint32_t i = 0; i < 16u; ++i) {
+        write_byte(process, buf + i, 0xAAu);
+    }
+    check(age::generated::guest_fn_004E7400(buf + 2u, 0x5Au, 5u) == buf + 2u,
+          "memset: returns dst");
+    bool exact = read_byte(process, buf) == 0xAAu &&
+                 read_byte(process, buf + 1u) == 0xAAu;
+    for (std::uint32_t i = 2u; i < 7u; ++i) {
+        exact = exact && read_byte(process, buf + i) == 0x5Au;
+    }
+    exact = exact && bytes_filled(process, buf + 7u, 0xAAu, 9u);
+    check(exact, "memset: only [dst, dst + n) changed");
+    check(read_byte(process, buf - 1u) == 0x00u,
+          "memset: byte before dst untouched");
+
+    // memset takes int c and converts it to unsigned char.
+    for (std::uint32_t i = 0; i < 8u; ++i) {
+        write_byte(process, buf + i, 0x00u);
+    }
+    check(age::generated::guest_fn_004E7400(buf, 0x1234u, 4u) == buf,
+          "memset: c above 0xFF returns dst");
+    check(bytes_filled(process, buf, 0x34u, 4u) &&
+              read_byte(process, buf + 4u) == 0x00u,
+          "memset: c is truncated to its low byte");
+
+    // n == 0 returns dst even for an unmapped/invalid destination.
+    check(age::generated::guest_fn_004E7400(0xDEADBEEFu, 0x5Au, 0u) ==
+              0xDEADBEEFu,
+          "memset: n == 0 returns dst without touching memory");
+    write_byte(process, buf, 0x77u);
+    check(age::generated::guest_fn_004E7400(buf, 0x5Au, 0u) == buf &&
+              read_byte(process, buf) == 0x77u,
+          "memset: n == 0 leaves the destination byte unchanged");
+
+    // Fill across the page boundary.
+    const std::uint32_t page_edge = base + 0x1000u - 3u;
+    for (std::uint32_t i = 0; i < 6u; ++i) {
+        write_byte(process, page_edge + i, 0x00u);
+    }
+    check(age::generated::guest_fn_004E7400(page_edge, 0x6Bu, 6u) == page_edge,
+          "memset: page-boundary fill returns dst");
+    check(bytes_filled(process, page_edge, 0x6Bu, 6u),
+          "memset: page-boundary fill crosses into the next page");
+}
+
+void guard_arena_ranges(ProcessState& process, std::uint32_t base) {
+    MemoryArena& memory = process.memory();
+    check(memory.range_readable(base, 0x2000u),
+          "arena range: committed region is readable");
+    check(memory.range_writable(base, 0x2000u),
+          "arena range: committed region is writable");
+    check(memory.range_readable(base, 0u) && memory.range_writable(base, 0u),
+          "arena range: size 0 is accepted");
+    check(!memory.range_readable(0xFFFFFFF0u, 0x20u),
+          "arena range: 32-bit wrap is rejected");
+    check(!memory.range_writable(base, 0x2001u),
+          "arena range: range beyond the mapped region is rejected");
+    check(!memory.range_readable(base + 0x2000u, 1u),
+          "arena range: uncommitted address is rejected");
+}
+
+}  // namespace
+
+int main() {
+    ProcessState process;
+    auto thread = process.create_thread();
+    ThreadActivation active(*thread);
+    const std::uint32_t base = process.memory().virtual_alloc(0x2000u);
+    check(base != 0u, "arena: two-page allocation succeeds");
+
+    guard_arena_ranges(process, base);
+    guard_memset(process, base);
+    guard_memcpy_impl("_memcpy: returns dst", &age::generated::guest_fn_004E74B0,
+                      process, base);
+    guard_memcpy_impl("_memcpy_0: returns dst",
+                      &age::generated::guest_fn_004E78E0, process, base);
+
+    if (g_failures != 0) {
+        std::printf("%d host-fns guard check(s) failed\n", g_failures);
+        return 1;
+    }
+    std::printf("age-engine-host-fns guard: all checks passed\n");
+    return 0;
+}
