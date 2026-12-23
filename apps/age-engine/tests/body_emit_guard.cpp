@@ -11509,6 +11509,12 @@ void guard_cxx_frame_handler3_tail() {
         code.push_back(0xB8);
         append32(code, value);
     };
+    const auto mov_edx_esp8 = [&](std::vector<u8>& code) {
+        code.insert(code.end(), {0x8B, 0x54, 0x24, 0x08});
+    };
+    const auto lea_eax_edx_0c = [&](std::vector<u8>& code) {
+        code.insert(code.end(), {0x8D, 0x42, 0x0C});
+    };
     const auto jmp_direct = [&](std::vector<u8>& code, guest_ea target) {
         const guest_ea next = kEntry + static_cast<guest_ea>(code.size()) + 5;
         code.push_back(0xE9);
@@ -11547,6 +11553,69 @@ void guard_cxx_frame_handler3_tail() {
                   std::string::npos,
               "cxx frame handler3 positive: jmp is not a manual spot");
         remember("cxx frame handler3 positive", r.definition);
+    }
+
+    // Positive: the entry of an unreachable handler stub block
+    // (`mov edx, [esp+8]; lea eax, [edx+0xc]; ...; jmp
+    // ___CxxFrameHandler3`) specializes the establisher-frame load to a
+    // defined zero; the dead block still ends in the structured trap and
+    // produces no EspRelative manual spot.
+    {
+        std::vector<u8> code = reachable_prefix;
+        const std::size_t load_off = code.size();
+        mov_edx_esp8(code);
+        lea_eax_edx_0c(code);
+        mov_eax_imm32(code, 0x00000004u);
+        const std::size_t jmp_off = code.size();
+        jmp_direct(code, 0x004E7094u);
+        const guest_ea load_ea = kEntry + static_cast<guest_ea>(load_off);
+        const guest_ea jmp_ea = kEntry + static_cast<guest_ea>(jmp_off);
+        const EmitResult r = emit_bytes(code, facts, abi);
+        require_no_manual(r, "seh handler stub entry");
+        check(!has_spot(r, Reason::EspRelative),
+              "seh handler stub entry: no EspRelative spot");
+        check(r.definition.find("edx = 0u; /* seh handler stub establisher "
+                                "frame */") != std::string::npos,
+              "seh handler stub entry: edx initialized to zero");
+        check(r.definition.find("// MANUAL @" + hex_ea(load_ea)) ==
+                  std::string::npos,
+              "seh handler stub entry: entry load is not a manual spot");
+        check(r.definition.find(trap_for(jmp_ea)) != std::string::npos,
+              "seh handler stub entry: structured handler trap at jmp");
+        remember("seh handler stub entry", r.definition);
+    }
+
+    // Negative: a reachable entry block's `mov edx, [esp+8]` keeps the
+    // fail-closed EspRelative classification.
+    {
+        const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+        std::vector<u8> code;
+        mov_edx_esp8(code);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, frameless, abi);
+        check(has_spot_at(r, kEntry, Reason::EspRelative),
+              "seh handler stub reachable entry: EspRelative spot");
+        check(r.status != EmitStatus::EmittedAuto,
+              "seh handler stub reachable entry: not auto");
+        check(r.definition.find("seh handler stub establisher frame") ==
+                  std::string::npos,
+              "seh handler stub reachable entry: no stub specialization");
+    }
+
+    // Negative: the same load in an unreachable block whose tail is not the
+    // exact ___CxxFrameHandler3 funclet tail stays EspRelative.
+    {
+        std::vector<u8> code = reachable_prefix;
+        const std::size_t load_off = code.size();
+        mov_edx_esp8(code);
+        mov_eax_imm32(code, 0x00000004u);
+        jmp_direct(code, 0x004E7098u);
+        const guest_ea load_ea = kEntry + static_cast<guest_ea>(load_off);
+        const EmitResult r = emit_bytes(code, facts, abi);
+        check(has_spot_at(r, load_ea, Reason::EspRelative),
+              "seh handler stub wrong tail: EspRelative spot at entry load");
+        check(r.definition.find("seh_cxx_frame_handler3") == std::string::npos,
+              "seh handler stub wrong tail: no structured handler trap");
     }
 
     const auto expect_fail_closed = [&](const std::vector<u8>& code,

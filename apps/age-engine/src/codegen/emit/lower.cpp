@@ -2027,6 +2027,7 @@ private:
     std::size_t next_contiguous(std::size_t index) const;
     std::size_t block_of_insn(std::size_t index) const;
     bool is_cxx_frame_handler3_funclet_tail(std::size_t index) const;
+    bool is_seh_handler_stub_establisher_frame_load(std::size_t index) const;
     std::size_t fallthrough_block(std::size_t block_index) const;
     std::size_t block_for_start(guest_ea ea) const;
     void mark_primary(guest_ea ea);
@@ -2924,6 +2925,45 @@ bool Lowerer::is_cxx_frame_handler3_funclet_tail(std::size_t index) const {
         return false;
     }
     return true;
+}
+
+// The entry of an unreachable MSVC C++ EH funclet reads the establisher frame
+// from [esp+8] (`mov edx, dword ptr [esp + 8]`). The whole block is dead code
+// that ends in the structured ___CxxFrameHandler3 trap, so lower that load to a
+// defined zero instead of a fail-closed EspRelative manual spot. Anything else
+// (reachable entry, missing/wrong tail, extra prefixes, different addressing)
+// stays on the generic memory path and keeps reporting EspRelative.
+bool Lowerer::is_seh_handler_stub_establisher_frame_load(
+    std::size_t index) const {
+    if (index >= insns_.size()) return false;
+    const DecodedInsn& insn = insns_[index];
+    if (insn.op != Op::Mov || insn.operand_count != 2 || insn.lock ||
+        insn.rep != 0 || insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    const Operand& dst = insn.operands[0];
+    const Operand& src = insn.operands[1];
+    if (dst.kind != OperandKind::Reg || dst.reg.cls != RegClass::Gpr32 ||
+        dst.reg.index != static_cast<u8>(Gpr32::Edx) ||
+        dst.width_bits != 32 || !dst.write || dst.read) {
+        return false;
+    }
+    if (src.kind != OperandKind::Mem || src.width_bits != 32) return false;
+    const MemOperand& mem = src.mem;
+    if (!mem.has_base || mem.has_index ||
+        mem.base.cls != RegClass::Gpr32 ||
+        mem.base.index != static_cast<u8>(Gpr32::Esp) ||
+        !mem.has_disp || mem.disp != 8 || mem.address_width_bits != 32 ||
+        is_fsgs_segment(mem.segment)) {
+        return false;
+    }
+    const std::size_t block = block_of_insn(index);
+    if (block == kNpos || block >= blocks_.size()) return false;
+    const Block& blk = blocks_[block];
+    if (blk.reachable || blk.begin != index || blk.end <= blk.begin) {
+        return false;
+    }
+    return is_cxx_frame_handler3_funclet_tail(blk.end - 1);
 }
 
 void Lowerer::mark_primary(guest_ea ea) {
@@ -5365,6 +5405,11 @@ bool Lowerer::check_instruction(std::size_t index) {
     if (is_unreachable_frame_reset(index)) {
         return fail(Reason::FrameModified,
                     "stack-base register write at " + hex_ea(insn.ea));
+    }
+    // Entry establisher-frame read of an unreachable ___CxxFrameHandler3
+    // funclet: dead block ending in the structured trap, no EspRelative spot.
+    if (is_seh_handler_stub_establisher_frame_load(index)) {
+        return true;
     }
 
     const X87Desc* x87 = find_x87_desc(insn.mnemonic);
@@ -12490,6 +12535,11 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
         info.cf_in = cf_in;
         producer_infos_[index] = info;
     };
+    if (is_seh_handler_stub_establisher_frame_load(index)) {
+        out += kIndent +
+               "edx = 0u; /* seh handler stub establisher frame */\n";
+        return true;
+    }
     if (const MmxDesc* mmx = find_mmx_desc(insn.mnemonic);
         mmx != nullptr && is_mmx_instruction(insn)) {
         Reason mmx_reason = Reason::FormUnsupported;
