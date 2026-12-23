@@ -30,31 +30,6 @@ namespace detail {
 
 namespace age::runtime::win32::d3dx9_43 {
 
-// slot=0x0051D498 import=D3DXCreateEffectFromResourceA
-std::uint32_t D3DXCreateEffectFromResourceA(ThreadCtx& thread, std::uint32_t pDevice, std::uint32_t hSrcModule, std::uint32_t pSrcResource, std::uint32_t pDefines, std::uint32_t pInclude, std::uint32_t Flags, std::uint32_t pPool, std::uint32_t ppEffect, std::uint32_t ppCompilationErrors) {
-    (void)thread;
-    (void)pDevice;
-    (void)hSrcModule;
-    (void)pSrcResource;
-    (void)pDefines;
-    (void)pInclude;
-    (void)Flags;
-    (void)pPool;
-    (void)ppEffect;
-    (void)ppCompilationErrors;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D498u, "d3dx9_43.dll", "D3DXCreateEffectFromResourceA", "D3DXCreateEffectFromResourceA");
-}
-
-// slot=0x0051D49C import=D3DXCreateTextureFromFileInMemory
-std::uint32_t D3DXCreateTextureFromFileInMemory(ThreadCtx& thread, std::uint32_t pDevice, std::uint32_t pSrcData, std::uint32_t SrcDataSize, std::uint32_t ppTexture) {
-    (void)thread;
-    (void)pDevice;
-    (void)pSrcData;
-    (void)SrcDataSize;
-    (void)ppTexture;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D49Cu, "d3dx9_43.dll", "D3DXCreateTextureFromFileInMemory", "D3DXCreateTextureFromFileInMemory");
-}
-
 // slot=0x0051D4B0 import=D3DXLoadMeshHierarchyFromXInMemory
 std::uint32_t D3DXLoadMeshHierarchyFromXInMemory(ThreadCtx& thread, std::uint32_t pData, std::uint32_t SizeOfData, std::uint32_t MeshOptions, std::uint32_t pD3DDevice, std::uint32_t pAllocateHierarchy, std::uint32_t pLoadUserData, std::uint32_t ppFrameHierarchy, std::uint32_t ppAnimController) {
     (void)thread;

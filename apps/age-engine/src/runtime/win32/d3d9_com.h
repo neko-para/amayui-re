@@ -42,6 +42,15 @@ std::uint32_t create_texture_object(ThreadCtx& thread,
 std::uint32_t create_sprite_object(ThreadCtx& thread,
                                    std::uint32_t device_object);
 
+// Overwrites level 0 of a live IDirect3DTexture9 with a tightly packed
+// top-down guest pixel block (pitch * height bytes, already in the texture
+// format's byte order).  Used by D3DXCreateTextureFromFileInMemory after
+// decoding an image; returns D3D_OK or D3DERR_INVALIDCALL.
+std::uint32_t write_texture_pixels(ThreadCtx& thread,
+                                   std::uint32_t texture_object,
+                                   const std::uint8_t* pixels,
+                                   std::uint32_t bytes);
+
 // D3DXLoadSurfaceFromSurface semantic helper: copies a rectangle between two
 // live IDirect3DSurface9 objects in guest memory.  NULL rects mean the whole
 // surface; differing rect sizes use nearest-neighbour sampling.  Returns

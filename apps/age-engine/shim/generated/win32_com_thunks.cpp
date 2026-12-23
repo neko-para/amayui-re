@@ -15,6 +15,484 @@
 namespace age::generated::com {
 namespace {
 
+std::uint32_t com_method_ID3DXEffect_AddRef(std::uint32_t self) {
+    return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_ID3DXEffect_Begin(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_Begin(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_ID3DXEffect_BeginPass(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_BeginPass(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_ID3DXEffect_CommitChanges(std::uint32_t self) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_CommitChanges(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_ID3DXEffect_End(std::uint32_t self) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_End(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_ID3DXEffect_EndPass(std::uint32_t self) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_EndPass(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_ID3DXEffect_GetCurrentTechnique(std::uint32_t self) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_GetCurrentTechnique(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_ID3DXEffect_GetDesc(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_GetDesc(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_ID3DXEffect_GetDevice(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_GetDevice(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_ID3DXEffect_GetParameterByName(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_GetParameterByName(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_ID3DXEffect_GetTechniqueByName(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_GetTechniqueByName(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_ID3DXEffect_GetValue(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_GetValue(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_ID3DXEffect_OnLostDevice(std::uint32_t self) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_OnLostDevice(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_ID3DXEffect_OnResetDevice(std::uint32_t self) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_OnResetDevice(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_ID3DXEffect_QueryInterface(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_QueryInterface(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_ID3DXEffect_Release(std::uint32_t self) {
+    return ::age::runtime::win32::com::com_IUnknown_Release(::age::runtime::current_thread(), self);
+}
+
+std::uint32_t com_method_ID3DXEffect_SetBool(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetBool(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_ID3DXEffect_SetFloat(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetFloat(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_ID3DXEffect_SetInt(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetInt(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_ID3DXEffect_SetMatrix(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetMatrix(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_ID3DXEffect_SetTechnique(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetTechnique(::age::runtime::current_thread(), self, arg0);
+}
+
+std::uint32_t com_method_ID3DXEffect_SetTexture(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetTexture(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_ID3DXEffect_SetValue(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetValue(::age::runtime::current_thread(), self, arg0, arg1, arg2);
+}
+
+std::uint32_t com_method_ID3DXEffect_SetVector(std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_SetVector(::age::runtime::current_thread(), self, arg0, arg1);
+}
+
+std::uint32_t com_method_ID3DXEffect_ValidateTechnique(std::uint32_t self, std::uint32_t arg0) {
+    return ::age::runtime::win32::d3dx9_43::com_ID3DXEffect_ValidateTechnique(::age::runtime::current_thread(), self, arg0);
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_10(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x10", 0x10u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_11C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x11C", 0x11Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_120(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x120", 0x120u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_124(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x124", 0x124u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_128(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x128", 0x128u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_12C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x12C", 0x12Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_130(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x130", 0x130u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_134(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x134", 0x134u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_138(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x138", 0x138u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_14(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x14", 0x14u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_18(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x18", 0x18u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_1C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x1C", 0x1Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_20(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x20", 0x20u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_28(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x28", 0x28u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_2C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x2C", 0x2Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_30(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x30", 0x30u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_38(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x38", 0x38u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_3C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x3C", 0x3Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_40(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x40", 0x40u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_44(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x44", 0x44u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_48(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x48", 0x48u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_4C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x4C", 0x4Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_5C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x5C", 0x5Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_60(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x60", 0x60u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_64(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x64", 0x64u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_6C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x6C", 0x6Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_70(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x70", 0x70u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_74(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x74", 0x74u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_7C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x7C", 0x7Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_80(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x80", 0x80u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_84(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x84", 0x84u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_8C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x8C", 0x8Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_90(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x90", 0x90u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_94(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x94", 0x94u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_9C(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0x9C", 0x9Cu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_A0(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xA0", 0xA0u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_A4(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xA4", 0xA4u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_A8(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xA8", 0xA8u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_AC(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xAC", 0xACu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_B0(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xB0", 0xB0u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_B4(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xB4", 0xB4u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_B8(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xB8", 0xB8u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_BC(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xBC", 0xBCu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_C0(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xC0", 0xC0u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_C4(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xC4", 0xC4u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_C8(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xC8", 0xC8u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_CC(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xCC", 0xCCu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_D4(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xD4", 0xD4u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_D8(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xD8", 0xD8u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_DC(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xDC", 0xDCu);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_E0(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xE0", 0xE0u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_E4(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xE4", 0xE4u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_F4(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xF4", 0xF4u);
+    std::fflush(stderr);
+    std::abort();
+}
+
+[[noreturn]] std::uint32_t com_trap_ID3DXEffect_F8(std::uint32_t self) {
+    (void)self;
+    std::fprintf(stderr, "age-engine COM vtable trap: iface=%s method=%s offset=0x%02X\n", "ID3DXEffect", "unsupported+0xF8", 0xF8u);
+    std::fflush(stderr);
+    std::abort();
+}
+
 std::uint32_t com_method_ID3DXSprite_AddRef(std::uint32_t self) {
     return ::age::runtime::win32::com::com_IUnknown_AddRef(::age::runtime::current_thread(), self);
 }
@@ -1224,6 +1702,85 @@ std::uint32_t com_method_IUnknown_Release(std::uint32_t self) {
 namespace age::runtime::dynamic_dispatch {
 
 const DynamicShimEntry kComShimEntries[] = {
+    {"ID3DXEffect", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "Begin", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_Begin), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "BeginPass", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_BeginPass), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "CommitChanges", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_CommitChanges), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "End", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_End), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "EndPass", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_EndPass), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "GetCurrentTechnique", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_GetCurrentTechnique), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "GetDesc", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_GetDesc), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "GetDevice", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_GetDevice), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "GetParameterByName", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_GetParameterByName), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "GetTechniqueByName", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_GetTechniqueByName), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "GetValue", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_GetValue), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "OnLostDevice", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_OnLostDevice), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "OnResetDevice", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_OnResetDevice), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "QueryInterface", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_QueryInterface), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "Release", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_Release), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "SetBool", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_SetBool), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "SetFloat", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_SetFloat), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "SetInt", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_SetInt), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "SetMatrix", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_SetMatrix), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "SetTechnique", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_SetTechnique), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "SetTexture", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_SetTexture), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "SetValue", 4u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_SetValue), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "SetVector", 3u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_SetVector), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "ValidateTechnique", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXEffect_ValidateTechnique), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x10", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_10), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x11C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_11C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x120", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_120), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x124", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_124), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x128", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_128), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x12C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_12C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x130", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_130), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x134", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_134), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x138", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_138), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x14", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_14), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x18", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_18), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x1C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_1C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x20", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_20), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x28", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_28), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x2C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_2C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x30", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_30), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x38", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_38), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x3C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_3C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x40", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_40), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x44", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_44), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x48", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_48), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x4C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_4C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x5C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_5C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x60", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_60), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x64", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_64), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x6C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_6C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x70", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_70), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x74", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_74), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x7C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_7C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x80", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_80), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x84", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_84), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x8C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_8C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x90", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_90), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x94", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_94), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0x9C", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_9C), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xA0", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_A0), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xA4", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_A4), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xA8", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_A8), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xAC", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_AC), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xB0", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_B0), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xB4", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_B4), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xB8", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_B8), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xBC", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_BC), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xC0", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_C0), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xC4", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_C4), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xC8", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_C8), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xCC", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_CC), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xD4", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_D4), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xD8", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_D8), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xDC", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_DC), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xE0", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_E0), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xE4", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_E4), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xF4", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_F4), make_signature_tag(RetTag::U32, {ArgTag::U32})},
+    {"ID3DXEffect", "unsupported+0xF8", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_trap_ID3DXEffect_F8), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXSprite", "AddRef", 1u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXSprite_AddRef), make_signature_tag(RetTag::U32, {ArgTag::U32})},
     {"ID3DXSprite", "Begin", 2u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXSprite_Begin), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32})},
     {"ID3DXSprite", "Draw", 6u, RetTag::U32, reinterpret_cast<std::uintptr_t>(&::age::generated::com::com_method_ID3DXSprite_Draw), make_signature_tag(RetTag::U32, {ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32, ArgTag::U32})},
@@ -1461,263 +2018,346 @@ const std::size_t kComShimEntryCount = sizeof(kComShimEntries) / sizeof(kComShim
 
 namespace age::generated::com {
 
-const ::age::runtime::ComVtableSlot kComVtable_ID3DXSprite[] = {
-    {0x00u, 0x7E900090u},
+const ::age::runtime::ComVtableSlot kComVtable_ID3DXEffect[] = {
+    {0x00u, 0x7E9000E0u},
     {0x04u, 0x7E900000u},
-    {0x08u, 0x7E9000A0u},
-    {0x0Cu, 0x7E900050u},
-    {0x10u, 0x7E900060u},
-    {0x14u, 0x7E9000B0u},
-    {0x18u, 0x7E9000C0u},
-    {0x1Cu, 0x7E9000D0u},
-    {0x20u, 0x7E900010u},
-    {0x24u, 0x7E900020u},
-    {0x28u, 0x7E900040u},
-    {0x2Cu, 0x7E900030u},
-    {0x30u, 0x7E900070u},
-    {0x34u, 0x7E900080u},
+    {0x08u, 0x7E9000F0u},
+    {0x0Cu, 0x7E900070u},
+    {0x10u, 0x7E900190u},
+    {0x14u, 0x7E900220u},
+    {0x18u, 0x7E900230u},
+    {0x1Cu, 0x7E900240u},
+    {0x20u, 0x7E900250u},
+    {0x24u, 0x7E900090u},
+    {0x28u, 0x7E900260u},
+    {0x2Cu, 0x7E900270u},
+    {0x30u, 0x7E900280u},
+    {0x34u, 0x7E9000A0u},
+    {0x38u, 0x7E900290u},
+    {0x3Cu, 0x7E9002A0u},
+    {0x40u, 0x7E9002B0u},
+    {0x44u, 0x7E9002C0u},
+    {0x48u, 0x7E9002D0u},
+    {0x4Cu, 0x7E9002E0u},
+    {0x50u, 0x7E900160u},
+    {0x54u, 0x7E9000B0u},
+    {0x58u, 0x7E900100u},
+    {0x5Cu, 0x7E9002F0u},
+    {0x60u, 0x7E900300u},
+    {0x64u, 0x7E900310u},
+    {0x68u, 0x7E900120u},
+    {0x6Cu, 0x7E900320u},
+    {0x70u, 0x7E900330u},
+    {0x74u, 0x7E900340u},
+    {0x78u, 0x7E900110u},
+    {0x7Cu, 0x7E900350u},
+    {0x80u, 0x7E900360u},
+    {0x84u, 0x7E900370u},
+    {0x88u, 0x7E900170u},
+    {0x8Cu, 0x7E900380u},
+    {0x90u, 0x7E900390u},
+    {0x94u, 0x7E9003A0u},
+    {0x98u, 0x7E900130u},
+    {0x9Cu, 0x7E9003B0u},
+    {0xA0u, 0x7E9003C0u},
+    {0xA4u, 0x7E9003D0u},
+    {0xA8u, 0x7E9003E0u},
+    {0xACu, 0x7E9003F0u},
+    {0xB0u, 0x7E900400u},
+    {0xB4u, 0x7E900410u},
+    {0xB8u, 0x7E900420u},
+    {0xBCu, 0x7E900430u},
+    {0xC0u, 0x7E900440u},
+    {0xC4u, 0x7E900450u},
+    {0xC8u, 0x7E900460u},
+    {0xCCu, 0x7E900470u},
+    {0xD0u, 0x7E900150u},
+    {0xD4u, 0x7E900480u},
+    {0xD8u, 0x7E900490u},
+    {0xDCu, 0x7E9004A0u},
+    {0xE0u, 0x7E9004B0u},
+    {0xE4u, 0x7E9004C0u},
+    {0xE8u, 0x7E900140u},
+    {0xECu, 0x7E900060u},
+    {0xF0u, 0x7E900180u},
+    {0xF4u, 0x7E9004D0u},
+    {0xF8u, 0x7E9004E0u},
+    {0xFCu, 0x7E900010u},
+    {0x100u, 0x7E900020u},
+    {0x104u, 0x7E900030u},
+    {0x108u, 0x7E900050u},
+    {0x10Cu, 0x7E900040u},
+    {0x110u, 0x7E900080u},
+    {0x114u, 0x7E9000C0u},
+    {0x118u, 0x7E9000D0u},
+    {0x11Cu, 0x7E9001A0u},
+    {0x120u, 0x7E9001B0u},
+    {0x124u, 0x7E9001C0u},
+    {0x128u, 0x7E9001D0u},
+    {0x12Cu, 0x7E9001E0u},
+    {0x130u, 0x7E9001F0u},
+    {0x134u, 0x7E900200u},
+    {0x138u, 0x7E900210u},
+};
+
+const ::age::runtime::ComVtableSlot kComVtable_ID3DXSprite[] = {
+    {0x00u, 0x7E900580u},
+    {0x04u, 0x7E9004F0u},
+    {0x08u, 0x7E900590u},
+    {0x0Cu, 0x7E900540u},
+    {0x10u, 0x7E900550u},
+    {0x14u, 0x7E9005A0u},
+    {0x18u, 0x7E9005B0u},
+    {0x1Cu, 0x7E9005C0u},
+    {0x20u, 0x7E900500u},
+    {0x24u, 0x7E900510u},
+    {0x28u, 0x7E900530u},
+    {0x2Cu, 0x7E900520u},
+    {0x30u, 0x7E900560u},
+    {0x34u, 0x7E900570u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3D9[] = {
-    {0x00u, 0x7E9001C0u},
-    {0x04u, 0x7E9000E0u},
-    {0x08u, 0x7E9001D0u},
-    {0x0Cu, 0x7E9001E0u},
-    {0x10u, 0x7E900160u},
-    {0x14u, 0x7E900180u},
-    {0x18u, 0x7E900190u},
-    {0x1Cu, 0x7E900150u},
-    {0x20u, 0x7E900170u},
-    {0x24u, 0x7E900130u},
-    {0x28u, 0x7E900100u},
-    {0x2Cu, 0x7E900120u},
-    {0x30u, 0x7E9000F0u},
-    {0x34u, 0x7E900110u},
-    {0x38u, 0x7E9001B0u},
-    {0x3Cu, 0x7E9001A0u},
-    {0x40u, 0x7E900140u},
+    {0x00u, 0x7E9006B0u},
+    {0x04u, 0x7E9005D0u},
+    {0x08u, 0x7E9006C0u},
+    {0x0Cu, 0x7E9006D0u},
+    {0x10u, 0x7E900650u},
+    {0x14u, 0x7E900670u},
+    {0x18u, 0x7E900680u},
+    {0x1Cu, 0x7E900640u},
+    {0x20u, 0x7E900660u},
+    {0x24u, 0x7E900620u},
+    {0x28u, 0x7E9005F0u},
+    {0x2Cu, 0x7E900610u},
+    {0x30u, 0x7E9005E0u},
+    {0x34u, 0x7E900600u},
+    {0x38u, 0x7E9006A0u},
+    {0x3Cu, 0x7E900690u},
+    {0x40u, 0x7E900630u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3DDevice9[] = {
-    {0x00u, 0x7E900450u},
-    {0x04u, 0x7E9001F0u},
-    {0x08u, 0x7E900460u},
-    {0x0Cu, 0x7E900590u},
-    {0x10u, 0x7E9002A0u},
-    {0x14u, 0x7E900620u},
-    {0x18u, 0x7E9002F0u},
-    {0x1Cu, 0x7E9002E0u},
-    {0x20u, 0x7E900300u},
-    {0x24u, 0x7E9002C0u},
-    {0x28u, 0x7E900840u},
-    {0x2Cu, 0x7E900850u},
-    {0x30u, 0x7E900860u},
-    {0x34u, 0x7E900870u},
-    {0x38u, 0x7E9003D0u},
-    {0x3Cu, 0x7E900880u},
-    {0x40u, 0x7E900470u},
-    {0x44u, 0x7E900440u},
-    {0x48u, 0x7E9002B0u},
-    {0x4Cu, 0x7E900890u},
-    {0x50u, 0x7E900490u},
-    {0x54u, 0x7E9008A0u},
-    {0x58u, 0x7E9008B0u},
-    {0x5Cu, 0x7E900270u},
-    {0x60u, 0x7E9008C0u},
-    {0x64u, 0x7E9008D0u},
-    {0x68u, 0x7E900280u},
-    {0x6Cu, 0x7E900240u},
-    {0x70u, 0x7E900260u},
-    {0x74u, 0x7E900230u},
-    {0x78u, 0x7E9005A0u},
-    {0x7Cu, 0x7E9005B0u},
-    {0x80u, 0x7E900380u},
-    {0x84u, 0x7E9008E0u},
-    {0x88u, 0x7E900580u},
-    {0x8Cu, 0x7E900220u},
-    {0x90u, 0x7E900250u},
-    {0x94u, 0x7E9004F0u},
-    {0x98u, 0x7E900370u},
-    {0x9Cu, 0x7E900480u},
-    {0xA0u, 0x7E9002D0u},
-    {0xA4u, 0x7E900200u},
-    {0xA8u, 0x7E900290u},
-    {0xACu, 0x7E900210u},
-    {0xB0u, 0x7E900560u},
-    {0xB4u, 0x7E900400u},
-    {0xB8u, 0x7E900430u},
-    {0xBCu, 0x7E900570u},
-    {0xC0u, 0x7E900410u},
-    {0xC4u, 0x7E9004D0u},
-    {0xC8u, 0x7E900350u},
-    {0xCCu, 0x7E9004C0u},
-    {0xD0u, 0x7E900330u},
-    {0xD4u, 0x7E900420u},
-    {0xD8u, 0x7E900340u},
-    {0xDCu, 0x7E9008F0u},
-    {0xE0u, 0x7E900900u},
-    {0xE4u, 0x7E9004E0u},
-    {0xE8u, 0x7E900360u},
-    {0xECu, 0x7E900910u},
-    {0xF0u, 0x7E900920u},
-    {0xF4u, 0x7E900930u},
-    {0xF8u, 0x7E900940u},
-    {0xFCu, 0x7E900950u},
-    {0x100u, 0x7E9003E0u},
-    {0x104u, 0x7E900540u},
-    {0x108u, 0x7E9003F0u},
-    {0x10Cu, 0x7E900550u},
-    {0x110u, 0x7E900390u},
-    {0x114u, 0x7E900500u},
-    {0x118u, 0x7E9005C0u},
-    {0x11Cu, 0x7E9005D0u},
-    {0x120u, 0x7E9005E0u},
-    {0x124u, 0x7E9005F0u},
-    {0x128u, 0x7E900600u},
-    {0x12Cu, 0x7E900510u},
-    {0x130u, 0x7E9003A0u},
-    {0x134u, 0x7E900520u},
-    {0x138u, 0x7E9003B0u},
-    {0x13Cu, 0x7E900610u},
-    {0x140u, 0x7E900630u},
-    {0x144u, 0x7E900640u},
-    {0x148u, 0x7E900650u},
-    {0x14Cu, 0x7E900660u},
-    {0x150u, 0x7E900670u},
-    {0x154u, 0x7E900680u},
-    {0x158u, 0x7E900690u},
-    {0x15Cu, 0x7E9006A0u},
-    {0x160u, 0x7E9006B0u},
-    {0x164u, 0x7E9004A0u},
-    {0x168u, 0x7E900310u},
-    {0x16Cu, 0x7E9006C0u},
-    {0x170u, 0x7E9006D0u},
-    {0x174u, 0x7E9006E0u},
-    {0x178u, 0x7E9006F0u},
-    {0x17Cu, 0x7E900700u},
-    {0x180u, 0x7E900710u},
-    {0x184u, 0x7E900720u},
-    {0x188u, 0x7E900730u},
-    {0x18Cu, 0x7E900740u},
-    {0x190u, 0x7E900530u},
-    {0x194u, 0x7E9003C0u},
-    {0x198u, 0x7E900750u},
-    {0x19Cu, 0x7E900760u},
-    {0x1A0u, 0x7E9004B0u},
-    {0x1A4u, 0x7E900320u},
-    {0x1A8u, 0x7E900770u},
-    {0x1ACu, 0x7E900780u},
-    {0x1B0u, 0x7E900790u},
-    {0x1B4u, 0x7E9007A0u},
-    {0x1B8u, 0x7E9007B0u},
-    {0x1BCu, 0x7E9007C0u},
-    {0x1C0u, 0x7E9007D0u},
-    {0x1C4u, 0x7E9007E0u},
-    {0x1C8u, 0x7E9007F0u},
-    {0x1CCu, 0x7E900800u},
-    {0x1D0u, 0x7E900810u},
-    {0x1D4u, 0x7E900820u},
-    {0x1D8u, 0x7E900830u},
+    {0x00u, 0x7E900940u},
+    {0x04u, 0x7E9006E0u},
+    {0x08u, 0x7E900950u},
+    {0x0Cu, 0x7E900A80u},
+    {0x10u, 0x7E900790u},
+    {0x14u, 0x7E900B10u},
+    {0x18u, 0x7E9007E0u},
+    {0x1Cu, 0x7E9007D0u},
+    {0x20u, 0x7E9007F0u},
+    {0x24u, 0x7E9007B0u},
+    {0x28u, 0x7E900D30u},
+    {0x2Cu, 0x7E900D40u},
+    {0x30u, 0x7E900D50u},
+    {0x34u, 0x7E900D60u},
+    {0x38u, 0x7E9008C0u},
+    {0x3Cu, 0x7E900D70u},
+    {0x40u, 0x7E900960u},
+    {0x44u, 0x7E900930u},
+    {0x48u, 0x7E9007A0u},
+    {0x4Cu, 0x7E900D80u},
+    {0x50u, 0x7E900980u},
+    {0x54u, 0x7E900D90u},
+    {0x58u, 0x7E900DA0u},
+    {0x5Cu, 0x7E900760u},
+    {0x60u, 0x7E900DB0u},
+    {0x64u, 0x7E900DC0u},
+    {0x68u, 0x7E900770u},
+    {0x6Cu, 0x7E900730u},
+    {0x70u, 0x7E900750u},
+    {0x74u, 0x7E900720u},
+    {0x78u, 0x7E900A90u},
+    {0x7Cu, 0x7E900AA0u},
+    {0x80u, 0x7E900870u},
+    {0x84u, 0x7E900DD0u},
+    {0x88u, 0x7E900A70u},
+    {0x8Cu, 0x7E900710u},
+    {0x90u, 0x7E900740u},
+    {0x94u, 0x7E9009E0u},
+    {0x98u, 0x7E900860u},
+    {0x9Cu, 0x7E900970u},
+    {0xA0u, 0x7E9007C0u},
+    {0xA4u, 0x7E9006F0u},
+    {0xA8u, 0x7E900780u},
+    {0xACu, 0x7E900700u},
+    {0xB0u, 0x7E900A50u},
+    {0xB4u, 0x7E9008F0u},
+    {0xB8u, 0x7E900920u},
+    {0xBCu, 0x7E900A60u},
+    {0xC0u, 0x7E900900u},
+    {0xC4u, 0x7E9009C0u},
+    {0xC8u, 0x7E900840u},
+    {0xCCu, 0x7E9009B0u},
+    {0xD0u, 0x7E900820u},
+    {0xD4u, 0x7E900910u},
+    {0xD8u, 0x7E900830u},
+    {0xDCu, 0x7E900DE0u},
+    {0xE0u, 0x7E900DF0u},
+    {0xE4u, 0x7E9009D0u},
+    {0xE8u, 0x7E900850u},
+    {0xECu, 0x7E900E00u},
+    {0xF0u, 0x7E900E10u},
+    {0xF4u, 0x7E900E20u},
+    {0xF8u, 0x7E900E30u},
+    {0xFCu, 0x7E900E40u},
+    {0x100u, 0x7E9008D0u},
+    {0x104u, 0x7E900A30u},
+    {0x108u, 0x7E9008E0u},
+    {0x10Cu, 0x7E900A40u},
+    {0x110u, 0x7E900880u},
+    {0x114u, 0x7E9009F0u},
+    {0x118u, 0x7E900AB0u},
+    {0x11Cu, 0x7E900AC0u},
+    {0x120u, 0x7E900AD0u},
+    {0x124u, 0x7E900AE0u},
+    {0x128u, 0x7E900AF0u},
+    {0x12Cu, 0x7E900A00u},
+    {0x130u, 0x7E900890u},
+    {0x134u, 0x7E900A10u},
+    {0x138u, 0x7E9008A0u},
+    {0x13Cu, 0x7E900B00u},
+    {0x140u, 0x7E900B20u},
+    {0x144u, 0x7E900B30u},
+    {0x148u, 0x7E900B40u},
+    {0x14Cu, 0x7E900B50u},
+    {0x150u, 0x7E900B60u},
+    {0x154u, 0x7E900B70u},
+    {0x158u, 0x7E900B80u},
+    {0x15Cu, 0x7E900B90u},
+    {0x160u, 0x7E900BA0u},
+    {0x164u, 0x7E900990u},
+    {0x168u, 0x7E900800u},
+    {0x16Cu, 0x7E900BB0u},
+    {0x170u, 0x7E900BC0u},
+    {0x174u, 0x7E900BD0u},
+    {0x178u, 0x7E900BE0u},
+    {0x17Cu, 0x7E900BF0u},
+    {0x180u, 0x7E900C00u},
+    {0x184u, 0x7E900C10u},
+    {0x188u, 0x7E900C20u},
+    {0x18Cu, 0x7E900C30u},
+    {0x190u, 0x7E900A20u},
+    {0x194u, 0x7E9008B0u},
+    {0x198u, 0x7E900C40u},
+    {0x19Cu, 0x7E900C50u},
+    {0x1A0u, 0x7E9009A0u},
+    {0x1A4u, 0x7E900810u},
+    {0x1A8u, 0x7E900C60u},
+    {0x1ACu, 0x7E900C70u},
+    {0x1B0u, 0x7E900C80u},
+    {0x1B4u, 0x7E900C90u},
+    {0x1B8u, 0x7E900CA0u},
+    {0x1BCu, 0x7E900CB0u},
+    {0x1C0u, 0x7E900CC0u},
+    {0x1C4u, 0x7E900CD0u},
+    {0x1C8u, 0x7E900CE0u},
+    {0x1CCu, 0x7E900CF0u},
+    {0x1D0u, 0x7E900D00u},
+    {0x1D4u, 0x7E900D10u},
+    {0x1D8u, 0x7E900D20u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3DIndexBuffer9[] = {
-    {0x00u, 0x7E9009B0u},
-    {0x04u, 0x7E900960u},
-    {0x08u, 0x7E9009C0u},
-    {0x0Cu, 0x7E900980u},
-    {0x10u, 0x7E9009E0u},
-    {0x14u, 0x7E9009F0u},
-    {0x18u, 0x7E900A00u},
-    {0x1Cu, 0x7E900A10u},
-    {0x20u, 0x7E900A20u},
-    {0x24u, 0x7E900A30u},
-    {0x28u, 0x7E900990u},
-    {0x2Cu, 0x7E9009A0u},
-    {0x30u, 0x7E9009D0u},
-    {0x34u, 0x7E900970u},
+    {0x00u, 0x7E900EA0u},
+    {0x04u, 0x7E900E50u},
+    {0x08u, 0x7E900EB0u},
+    {0x0Cu, 0x7E900E70u},
+    {0x10u, 0x7E900ED0u},
+    {0x14u, 0x7E900EE0u},
+    {0x18u, 0x7E900EF0u},
+    {0x1Cu, 0x7E900F00u},
+    {0x20u, 0x7E900F10u},
+    {0x24u, 0x7E900F20u},
+    {0x28u, 0x7E900E80u},
+    {0x2Cu, 0x7E900E90u},
+    {0x30u, 0x7E900EC0u},
+    {0x34u, 0x7E900E60u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3DSurface9[] = {
-    {0x00u, 0x7E900A90u},
-    {0x04u, 0x7E900A40u},
-    {0x08u, 0x7E900AA0u},
-    {0x0Cu, 0x7E900A60u},
-    {0x10u, 0x7E900AC0u},
-    {0x14u, 0x7E900AD0u},
-    {0x18u, 0x7E900AE0u},
-    {0x1Cu, 0x7E900AF0u},
-    {0x20u, 0x7E900B00u},
-    {0x24u, 0x7E900B10u},
-    {0x28u, 0x7E900A70u},
-    {0x2Cu, 0x7E900B20u},
-    {0x30u, 0x7E900A50u},
-    {0x34u, 0x7E900A80u},
-    {0x38u, 0x7E900AB0u},
-    {0x3Cu, 0x7E900B30u},
-    {0x40u, 0x7E900B40u},
+    {0x00u, 0x7E900F80u},
+    {0x04u, 0x7E900F30u},
+    {0x08u, 0x7E900F90u},
+    {0x0Cu, 0x7E900F50u},
+    {0x10u, 0x7E900FB0u},
+    {0x14u, 0x7E900FC0u},
+    {0x18u, 0x7E900FD0u},
+    {0x1Cu, 0x7E900FE0u},
+    {0x20u, 0x7E900FF0u},
+    {0x24u, 0x7E901000u},
+    {0x28u, 0x7E900F60u},
+    {0x2Cu, 0x7E901010u},
+    {0x30u, 0x7E900F40u},
+    {0x34u, 0x7E900F70u},
+    {0x38u, 0x7E900FA0u},
+    {0x3Cu, 0x7E901020u},
+    {0x40u, 0x7E901030u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3DSwapChain9[] = {
-    {0x00u, 0x7E900BB0u},
-    {0x04u, 0x7E900B50u},
-    {0x08u, 0x7E900BC0u},
-    {0x0Cu, 0x7E900BA0u},
-    {0x10u, 0x7E900BD0u},
-    {0x14u, 0x7E900B60u},
-    {0x18u, 0x7E900BE0u},
-    {0x1Cu, 0x7E900B80u},
-    {0x20u, 0x7E900B70u},
-    {0x24u, 0x7E900B90u},
+    {0x00u, 0x7E9010A0u},
+    {0x04u, 0x7E901040u},
+    {0x08u, 0x7E9010B0u},
+    {0x0Cu, 0x7E901090u},
+    {0x10u, 0x7E9010C0u},
+    {0x14u, 0x7E901050u},
+    {0x18u, 0x7E9010D0u},
+    {0x1Cu, 0x7E901070u},
+    {0x20u, 0x7E901060u},
+    {0x24u, 0x7E901080u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3DTexture9[] = {
-    {0x00u, 0x7E900C70u},
-    {0x04u, 0x7E900C00u},
-    {0x08u, 0x7E900C80u},
-    {0x0Cu, 0x7E900C10u},
-    {0x10u, 0x7E900CA0u},
-    {0x14u, 0x7E900CB0u},
-    {0x18u, 0x7E900CC0u},
-    {0x1Cu, 0x7E900CD0u},
-    {0x20u, 0x7E900CE0u},
-    {0x24u, 0x7E900CF0u},
-    {0x28u, 0x7E900C50u},
-    {0x2Cu, 0x7E900D00u},
-    {0x30u, 0x7E900D10u},
-    {0x34u, 0x7E900C20u},
-    {0x38u, 0x7E900D20u},
-    {0x3Cu, 0x7E900D30u},
-    {0x40u, 0x7E900D40u},
-    {0x44u, 0x7E900C30u},
-    {0x48u, 0x7E900C40u},
-    {0x4Cu, 0x7E900C60u},
-    {0x50u, 0x7E900C90u},
-    {0x54u, 0x7E900BF0u},
+    {0x00u, 0x7E901160u},
+    {0x04u, 0x7E9010F0u},
+    {0x08u, 0x7E901170u},
+    {0x0Cu, 0x7E901100u},
+    {0x10u, 0x7E901190u},
+    {0x14u, 0x7E9011A0u},
+    {0x18u, 0x7E9011B0u},
+    {0x1Cu, 0x7E9011C0u},
+    {0x20u, 0x7E9011D0u},
+    {0x24u, 0x7E9011E0u},
+    {0x28u, 0x7E901140u},
+    {0x2Cu, 0x7E9011F0u},
+    {0x30u, 0x7E901200u},
+    {0x34u, 0x7E901110u},
+    {0x38u, 0x7E901210u},
+    {0x3Cu, 0x7E901220u},
+    {0x40u, 0x7E901230u},
+    {0x44u, 0x7E901120u},
+    {0x48u, 0x7E901130u},
+    {0x4Cu, 0x7E901150u},
+    {0x50u, 0x7E901180u},
+    {0x54u, 0x7E9010E0u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IDirect3DVertexBuffer9[] = {
-    {0x00u, 0x7E900DA0u},
-    {0x04u, 0x7E900D50u},
-    {0x08u, 0x7E900DB0u},
-    {0x0Cu, 0x7E900D70u},
-    {0x10u, 0x7E900DD0u},
-    {0x14u, 0x7E900DE0u},
-    {0x18u, 0x7E900DF0u},
-    {0x1Cu, 0x7E900E00u},
-    {0x20u, 0x7E900E10u},
-    {0x24u, 0x7E900E20u},
-    {0x28u, 0x7E900D80u},
-    {0x2Cu, 0x7E900D90u},
-    {0x30u, 0x7E900DC0u},
-    {0x34u, 0x7E900D60u},
+    {0x00u, 0x7E901290u},
+    {0x04u, 0x7E901240u},
+    {0x08u, 0x7E9012A0u},
+    {0x0Cu, 0x7E901260u},
+    {0x10u, 0x7E9012C0u},
+    {0x14u, 0x7E9012D0u},
+    {0x18u, 0x7E9012E0u},
+    {0x1Cu, 0x7E9012F0u},
+    {0x20u, 0x7E901300u},
+    {0x24u, 0x7E901310u},
+    {0x28u, 0x7E901270u},
+    {0x2Cu, 0x7E901280u},
+    {0x30u, 0x7E9012B0u},
+    {0x34u, 0x7E901250u},
 };
 
 const ::age::runtime::ComVtableSlot kComVtable_IUnknown[] = {
-    {0x00u, 0x7E900E40u},
-    {0x04u, 0x7E900E30u},
-    {0x08u, 0x7E900E50u},
+    {0x00u, 0x7E901330u},
+    {0x04u, 0x7E901320u},
+    {0x08u, 0x7E901340u},
 };
 
+const ::age::runtime::ComVtableSpec kComVtableSpec_ID3DXEffect = {"ID3DXEffect", kComVtable_ID3DXEffect, 79u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_ID3DXSprite = {"ID3DXSprite", kComVtable_ID3DXSprite, 14u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IDirect3D9 = {"IDirect3D9", kComVtable_IDirect3D9, 17u};
 const ::age::runtime::ComVtableSpec kComVtableSpec_IDirect3DDevice9 = {"IDirect3DDevice9", kComVtable_IDirect3DDevice9, 119u};
@@ -1731,6 +2371,7 @@ const ::age::runtime::ComVtableSpec kComVtableSpec_IUnknown = {"IUnknown", kComV
 const ::age::runtime::ComVtableSpec* find_com_vtable(const char* iface) noexcept {
     if (iface == nullptr) return nullptr;
     static const ::age::runtime::ComVtableSpec* const kSpecs[] = {
+        &kComVtableSpec_ID3DXEffect,
         &kComVtableSpec_ID3DXSprite,
         &kComVtableSpec_IDirect3D9,
         &kComVtableSpec_IDirect3DDevice9,

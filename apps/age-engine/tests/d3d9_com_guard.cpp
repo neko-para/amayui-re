@@ -45,8 +45,10 @@ constexpr std::uint32_t kSdkVersion = 32u;
 constexpr std::uint32_t kSOk = 0x00000000u;
 constexpr std::uint32_t kNoInterface = 0x80004002u;
 constexpr std::uint32_t kInvalidArg = 0x80070057u;
+constexpr std::uint32_t kFail = 0x80004005u;
 constexpr std::uint32_t kInvalidCall = 0x8876086Cu;
 constexpr std::uint32_t kNotAvailable = 0x8876086Au;
+constexpr std::uint32_t kD3dxErrInvalidData = 0x88760B59u;
 constexpr std::uint32_t kDeviceInvalid = 0x88760868u;
 constexpr std::uint32_t kScratch = 0x00600000u;
 constexpr std::uint32_t kScratchBytes = 0x4000u;
@@ -275,6 +277,10 @@ int main(int argc, char** argv) {
         kScratch, kScratchBytes, MemoryArena::AllocMode::ReserveCommit,
         MemoryProtection::ReadWrite);
     check(scratch == kScratch, "layout: scratch region committed");
+    const std::uint32_t scratch2 = process.memory().virtual_alloc(
+        0x00620000u, 0x8000u, MemoryArena::AllocMode::ReserveCommit,
+        MemoryProtection::ReadWrite);
+    check(scratch2 == 0x00620000u, "layout: second scratch region committed");
 
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
@@ -1823,6 +1829,738 @@ int main(int argc, char** argv) {
           "D3DX surface dst released at zero");
     check(same_heap_usage(heap_allocator.stats(), before_d3dx),
           "Batch 2a release frees texture/sprite/surface state and pixel blocks");
+
+    // ------------------------------------------------------------------
+    // Batch 2b: D3DXCreateTextureFromFileInMemory (BMP / DDS / PNG)
+    // ------------------------------------------------------------------
+    const GuestHeap::Stats before_d3dx_file = heap_allocator.stats();
+    const std::uint32_t file_scratch = scratch2;
+    const std::uint32_t file_out = file_scratch + 0x000u;
+    const std::uint32_t file_desc = file_scratch + 0x010u;
+    const std::uint32_t file_errors = file_scratch + 0x040u;
+    const std::uint32_t file_lock = file_scratch + 0x050u;
+    const std::uint32_t file_matrix = file_scratch + 0x100u;
+    const std::uint32_t file_vector = file_scratch + 0x150u;
+    const std::uint32_t file_value_out = file_scratch + 0x180u;
+    const std::uint32_t file_passes = file_scratch + 0x1A0u;
+    const std::uint32_t file_effect_out = file_scratch + 0x1C0u;
+    const std::uint32_t file_tex_out = file_scratch + 0x1D0u;
+    const std::uint32_t file_image = file_scratch + 0x0400u;
+    const std::uint32_t file_str = file_scratch + 0x2000u;
+
+    auto put_cstr = [&](std::uint32_t ea, const char* text) {
+        const std::size_t len = std::strlen(text);
+        for (std::size_t i = 0; i <= len; ++i) {
+            (void)memory.wr8(ea + static_cast<std::uint32_t>(i),
+                             static_cast<std::uint8_t>(text[i]));
+        }
+    };
+    auto put_guest_bytes = [&](std::uint32_t ea,
+                               const std::vector<std::uint8_t>& bytes) {
+        for (std::size_t i = 0; i < bytes.size(); ++i) {
+            (void)memory.wr8(ea + static_cast<std::uint32_t>(i), bytes[i]);
+        }
+    };
+    auto put16v = [](std::vector<std::uint8_t>& v, std::size_t off,
+                     std::uint32_t value) {
+        v[off] = static_cast<std::uint8_t>(value & 0xFFu);
+        v[off + 1u] = static_cast<std::uint8_t>((value >> 8) & 0xFFu);
+    };
+    auto put32v = [](std::vector<std::uint8_t>& v, std::size_t off,
+                     std::uint32_t value) {
+        v[off] = static_cast<std::uint8_t>(value & 0xFFu);
+        v[off + 1u] = static_cast<std::uint8_t>((value >> 8) & 0xFFu);
+        v[off + 2u] = static_cast<std::uint8_t>((value >> 16) & 0xFFu);
+        v[off + 3u] = static_cast<std::uint8_t>((value >> 24) & 0xFFu);
+    };
+
+    auto make_bmp = [&](std::int32_t width, std::int32_t height,
+                        std::uint16_t bpp,
+                        const std::vector<std::uint8_t>& pixel_bytes) {
+        const std::size_t stride =
+            ((static_cast<std::size_t>(width) * bpp + 31u) / 32u) * 4u;
+        const std::size_t abs_height = static_cast<std::size_t>(
+            height < 0 ? -static_cast<std::int64_t>(height) : height);
+        std::vector<std::uint8_t> out(54u + stride * abs_height, 0u);
+        out[0] = 'B';
+        out[1] = 'M';
+        put32v(out, 2u, static_cast<std::uint32_t>(out.size()));
+        put32v(out, 10u, 54u);
+        put32v(out, 14u, 40u);
+        put32v(out, 18u, static_cast<std::uint32_t>(width));
+        put32v(out, 22u, static_cast<std::uint32_t>(height));
+        put16v(out, 26u, 1u);
+        put16v(out, 28u, bpp);
+        put32v(out, 30u, 0u);
+        put32v(out, 34u, static_cast<std::uint32_t>(stride * abs_height));
+        std::memcpy(out.data() + 54u, pixel_bytes.data(), pixel_bytes.size());
+        return out;
+    };
+
+    const std::vector<std::uint8_t> bmp_pixels = {
+        0x03u, 0x02u, 0x01u, 0xFFu, 0x06u, 0x05u, 0x04u, 0xFFu,  // bottom row
+        0x13u, 0x12u, 0x11u, 0xFFu, 0x16u, 0x15u, 0x14u, 0xFFu};  // top row
+    const std::vector<std::uint8_t> bmp_bottom_up =
+        make_bmp(2, 2, 32u, bmp_pixels);
+    const std::vector<std::uint8_t> bmp_top_down = make_bmp(
+        2, -2, 32u, bmp_pixels);  // negative height: rows are top-down
+    // For top-down the first file row is the image top; swap the two rows.
+    std::vector<std::uint8_t> bmp_top_down_rows = bmp_top_down;
+    std::memcpy(bmp_top_down_rows.data() + 54u, bmp_pixels.data() + 8u, 8u);
+    std::memcpy(bmp_top_down_rows.data() + 62u, bmp_pixels.data(), 8u);
+
+    // Contract failures: NULL/unreadable output and bad device/data.
+    check(win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(
+              *thread, device, file_image, 54u, 0u) == kInvalidCall,
+          "FromFileInMemory: NULL ppTexture -> INVALIDCALL");
+    (void)memory.wr32(file_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(
+              *thread, 0u, file_image, 54u, file_out) == kInvalidArg &&
+              guest_u32(process, file_out) == 0u,
+          "FromFileInMemory: pDevice=NULL -> E_INVALIDARG, out cleared");
+    (void)memory.wr32(file_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(
+              *thread, device, 0u, 0u, file_out) == kD3dxErrInvalidData &&
+              guest_u32(process, file_out) == 0u,
+          "FromFileInMemory: NULL/zero source -> INVALIDDATA, out cleared");
+    (void)memory.wr32(file_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(
+              *thread, obj, file_image, 54u, file_out) == kInvalidCall &&
+              guest_u32(process, file_out) == 0u,
+          "FromFileInMemory: non-device object -> INVALIDCALL, out cleared");
+    (void)memory.wr32(file_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(
+              *thread, device, 0x30000000u, 54u, file_out) ==
+                  kD3dxErrInvalidData &&
+              guest_u32(process, file_out) == 0u,
+          "FromFileInMemory: uncommitted source -> INVALIDDATA, out cleared");
+    const std::vector<std::uint8_t> junk = {'N', 'O', 'P', 'E'};
+    put_guest_bytes(file_image, junk);
+    (void)memory.wr32(file_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(
+              *thread, device, file_image, 4u, file_out) ==
+                  kD3dxErrInvalidData &&
+              guest_u32(process, file_out) == 0u,
+          "FromFileInMemory: unknown container -> INVALIDDATA, out cleared");
+    put_guest_bytes(file_image, std::vector<std::uint8_t>(
+                                    bmp_bottom_up.begin(),
+                                    bmp_bottom_up.begin() + 20));
+    (void)memory.wr32(file_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(
+              *thread, device, file_image, 20u, file_out) ==
+                  kD3dxErrInvalidData &&
+              guest_u32(process, file_out) == 0u,
+          "FromFileInMemory: truncated BMP header -> INVALIDDATA");
+
+    // 2x2 32-bit BI_RGB BMP, bottom-up positive height.
+    put_guest_bytes(file_image, bmp_bottom_up);
+    (void)memory.wr32(file_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(
+              *thread, device, file_image,
+              static_cast<std::uint32_t>(bmp_bottom_up.size()), file_out) ==
+              kSOk,
+          "FromFileInMemory(2x2 32-bit BMP bottom-up): S_OK");
+    const std::uint32_t file_bmp_tex = guest_u32(process, file_out);
+    check(file_bmp_tex != 0u &&
+              com.iface_of(file_bmp_tex) == "IDirect3DTexture9" &&
+              call_v(process, file_bmp_tex, 0x44u, 0u, file_desc) == kSOk &&
+              guest_u32(process, file_desc + 0u) == 21u &&
+              guest_u32(process, file_desc + 24u) == 2u &&
+              guest_u32(process, file_desc + 28u) == 2u &&
+              call_v(process, file_bmp_tex, 0x34u) == 1u,
+          "FromFileInMemory(BMP): 2x2 A8R8G8B8 level count 1");
+    check(call_v(process, file_bmp_tex, 0x4Cu, 0u, file_lock, 0u, 0u) == kSOk &&
+              guest_u32(process, file_lock) == 8u,
+          "FromFileInMemory(BMP): LockRect pitch 8");
+    const std::uint32_t file_bmp_bits = guest_u32(process, file_lock + 4u);
+    check(guest_u32(process, file_bmp_bits + 0u) == 0xFF111213u &&
+              guest_u32(process, file_bmp_bits + 4u) == 0xFF141516u &&
+              guest_u32(process, file_bmp_bits + 8u) == 0xFF010203u &&
+              guest_u32(process, file_bmp_bits + 12u) == 0xFF040506u &&
+              call_v(process, file_bmp_tex, 0x50u, 0u) == kSOk,
+          "FromFileInMemory(BMP bottom-up): BGRA rows top-down bytes match");
+    check(release_any(file_bmp_tex) == 0u && !com.find(file_bmp_tex),
+          "FromFileInMemory(BMP bottom-up) texture released at zero");
+
+    // Same 2x2 BMP with negative height (top-down rows).
+    put_guest_bytes(file_image, bmp_top_down_rows);
+    (void)memory.wr32(file_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(
+              *thread, device, file_image,
+              static_cast<std::uint32_t>(bmp_top_down_rows.size()),
+              file_out) == kSOk,
+          "FromFileInMemory(2x2 BMP top-down negative height): S_OK");
+    const std::uint32_t file_bmp_top_tex = guest_u32(process, file_out);
+    check(file_bmp_top_tex != 0u &&
+              call_v(process, file_bmp_top_tex, 0x4Cu, 0u, file_lock, 0u,
+                     0u) == kSOk &&
+              guest_u32(process, file_lock) == 8u,
+          "FromFileInMemory(BMP top-down): LockRect pitch 8");
+    const std::uint32_t file_bmp_top_bits =
+        guest_u32(process, file_lock + 4u);
+    check(guest_u32(process, file_bmp_top_bits + 0u) == 0xFF111213u &&
+              guest_u32(process, file_bmp_top_bits + 4u) == 0xFF141516u &&
+              guest_u32(process, file_bmp_top_bits + 8u) == 0xFF010203u &&
+              guest_u32(process, file_bmp_top_bits + 12u) == 0xFF040506u &&
+              call_v(process, file_bmp_top_tex, 0x50u, 0u) == kSOk,
+          "FromFileInMemory(BMP negative height): top-down bytes preserved");
+    check(release_any(file_bmp_top_tex) == 0u &&
+              !com.find(file_bmp_top_tex),
+          "FromFileInMemory(BMP top-down) texture released at zero");
+
+    // DDS helpers: 128-byte header + supplied payload.
+    auto make_dds = [&](std::uint32_t width, std::uint32_t height,
+                        std::uint32_t pf_flags, std::uint32_t fourcc,
+                        std::uint32_t bit_count, std::uint32_t rmask,
+                        std::uint32_t gmask, std::uint32_t bmask,
+                        std::uint32_t amask, std::uint32_t pitch,
+                        const std::vector<std::uint8_t>& payload) {
+        std::vector<std::uint8_t> out(128u + payload.size(), 0u);
+        out[0] = 'D';
+        out[1] = 'D';
+        out[2] = 'S';
+        out[3] = ' ';
+        put32v(out, 4u, 124u);
+        put32v(out, 8u, 0x100Fu);  // CAPS|HEIGHT|WIDTH|PITCH|PIXELFORMAT
+        put32v(out, 12u, height);
+        put32v(out, 16u, width);
+        put32v(out, 20u, pitch);
+        put32v(out, 76u, 32u);  // pixel format struct size
+        put32v(out, 80u, pf_flags);
+        put32v(out, 84u, fourcc);
+        put32v(out, 88u, bit_count);
+        put32v(out, 92u, rmask);
+        put32v(out, 96u, gmask);
+        put32v(out, 100u, bmask);
+        put32v(out, 104u, amask);
+        put32v(out, 108u, 0x1000u);  // DDSCAPS_TEXTURE
+        std::memcpy(out.data() + 128u, payload.data(), payload.size());
+        return out;
+    };
+
+    // 4x4 uncompressed A8R8G8B8 DDS.
+    std::vector<std::uint8_t> dds_pixels(64u, 0u);
+    for (std::uint32_t y = 0; y < 4u; ++y) {
+        for (std::uint32_t x = 0; x < 4u; ++x) {
+            std::uint8_t* p = dds_pixels.data() + (y * 4u + x) * 4u;
+            p[0] = static_cast<std::uint8_t>(0x10u + x);
+            p[1] = static_cast<std::uint8_t>(0x20u + y);
+            p[2] = static_cast<std::uint8_t>(0x30u + x * 4u + y);
+            p[3] = 0xFFu;
+        }
+    }
+    const std::vector<std::uint8_t> dds_a8r8g8b8 =
+        make_dds(4, 4, 0x41u, 0u, 32u, 0x00FF0000u, 0x0000FF00u,
+                 0x000000FFu, 0xFF000000u, 16u, dds_pixels);
+    put_guest_bytes(file_image, dds_a8r8g8b8);
+    (void)memory.wr32(file_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(
+              *thread, device, file_image,
+              static_cast<std::uint32_t>(dds_a8r8g8b8.size()), file_out) ==
+              kSOk,
+          "FromFileInMemory(4x4 DDS A8R8G8B8): S_OK");
+    const std::uint32_t file_dds_tex = guest_u32(process, file_out);
+    check(file_dds_tex != 0u &&
+              call_v(process, file_dds_tex, 0x44u, 0u, file_desc) == kSOk &&
+              guest_u32(process, file_desc + 0u) == 21u &&
+              guest_u32(process, file_desc + 24u) == 4u &&
+              guest_u32(process, file_desc + 28u) == 4u &&
+              call_v(process, file_dds_tex, 0x4Cu, 0u, file_lock, 0u, 0u) ==
+                  kSOk,
+          "FromFileInMemory(4x4 DDS): 4x4 A8R8G8B8 LockRect S_OK");
+    const std::uint32_t file_dds_pitch = guest_u32(process, file_lock);
+    const std::uint32_t file_dds_bits =
+        guest_u32(process, file_lock + 4u);
+    bool file_dds_ok = file_dds_pitch == 16u;
+    for (std::uint32_t y = 0; y < 4u && file_dds_ok; ++y) {
+        for (std::uint32_t x = 0; x < 4u; ++x) {
+            const std::uint32_t want =
+                0xFF000000u |
+                (static_cast<std::uint32_t>(0x30u + x * 4u + y) << 16) |
+                (static_cast<std::uint32_t>(0x20u + y) << 8) |
+                (static_cast<std::uint32_t>(0x10u + x));
+            if (guest_u32(process,
+                          file_dds_bits + y * file_dds_pitch + x * 4u) !=
+                want) {
+                file_dds_ok = false;
+                break;
+            }
+        }
+    }
+    check(file_dds_ok, "FromFileInMemory(4x4 DDS): all 16 BGRA pixels match");
+    check(call_v(process, file_dds_tex, 0x50u, 0u) == kSOk &&
+              release_any(file_dds_tex) == 0u && !com.find(file_dds_tex),
+          "FromFileInMemory(4x4 DDS) unlocked/released at zero");
+
+    // 4x4 DXT1 block: red/blue endpoints with all four indices.
+    const std::vector<std::uint8_t> dxt_indices = {0xE4u, 0xE4u, 0xE4u,
+                                                   0xE4u};
+    std::vector<std::uint8_t> dxt1_payload = {0x00u, 0xF8u, 0x1Fu, 0x00u};
+    dxt1_payload.insert(dxt1_payload.end(), dxt_indices.begin(),
+                        dxt_indices.end());
+    const std::vector<std::uint8_t> dds_dxt1 =
+        make_dds(4, 4, 0x4u, 0x31545844u, 0u, 0u, 0u, 0u, 0u, 8u,
+                 dxt1_payload);
+    put_guest_bytes(file_image, dds_dxt1);
+    (void)memory.wr32(file_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(
+              *thread, device, file_image,
+              static_cast<std::uint32_t>(dds_dxt1.size()), file_out) ==
+              kSOk,
+          "FromFileInMemory(4x4 DDS DXT1): S_OK");
+    const std::uint32_t file_dxt1_tex = guest_u32(process, file_out);
+    check(file_dxt1_tex != 0u &&
+              call_v(process, file_dxt1_tex, 0x4Cu, 0u, file_lock, 0u, 0u) ==
+                  kSOk,
+          "FromFileInMemory(DXT1): LockRect S_OK");
+    const std::uint32_t file_dxt1_bits =
+        guest_u32(process, file_lock + 4u);
+    bool file_dxt1_ok = guest_u32(process, file_lock) == 16u;
+    const std::uint32_t dxt1_row[4] = {0xFFFF0000u, 0xFF0000FFu, 0xFFAA0055u,
+                                       0xFF5500AAu};
+    for (std::uint32_t y = 0; y < 4u && file_dxt1_ok; ++y) {
+        for (std::uint32_t x = 0; x < 4u; ++x) {
+            if (guest_u32(process,
+                          file_dxt1_bits + y * 16u + x * 4u) !=
+                dxt1_row[x]) {
+                file_dxt1_ok = false;
+                break;
+            }
+        }
+    }
+    check(file_dxt1_ok, "FromFileInMemory(DXT1): expanded 565 palette pixels match");
+    check(call_v(process, file_dxt1_tex, 0x50u, 0u) == kSOk &&
+              release_any(file_dxt1_tex) == 0u && !com.find(file_dxt1_tex),
+          "FromFileInMemory(DXT1) texture unlocked/released at zero");
+
+    // DXT1 three-colour mode (c0 <= c1): index 3 is transparent black.
+    std::vector<std::uint8_t> dxt1_3_payload = {0x1Fu, 0x00u, 0x00u, 0xF8u};
+    dxt1_3_payload.insert(dxt1_3_payload.end(), dxt_indices.begin(),
+                          dxt_indices.end());
+    const std::vector<std::uint8_t> dds_dxt1_3 =
+        make_dds(4, 4, 0x4u, 0x31545844u, 0u, 0u, 0u, 0u, 0u, 8u,
+                 dxt1_3_payload);
+    put_guest_bytes(file_image, dds_dxt1_3);
+    (void)memory.wr32(file_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(
+              *thread, device, file_image,
+              static_cast<std::uint32_t>(dds_dxt1_3.size()), file_out) ==
+              kSOk,
+          "FromFileInMemory(4x4 DDS DXT1 3-colour): S_OK");
+    const std::uint32_t file_dxt1_3_tex = guest_u32(process, file_out);
+    check(file_dxt1_3_tex != 0u &&
+              call_v(process, file_dxt1_3_tex, 0x4Cu, 0u, file_lock, 0u, 0u) ==
+                  kSOk,
+          "FromFileInMemory(DXT1 3-colour): LockRect S_OK");
+    const std::uint32_t file_dxt1_3_bits =
+        guest_u32(process, file_lock + 4u);
+    const std::uint32_t dxt1_3_row[4] = {0xFF0000FFu, 0xFFFF0000u,
+                                         0xFF7F007Fu, 0x00000000u};
+    bool file_dxt1_3_ok = guest_u32(process, file_lock) == 16u;
+    for (std::uint32_t x = 0; x < 4u && file_dxt1_3_ok; ++x) {
+        if (guest_u32(process, file_dxt1_3_bits + x * 4u) !=
+            dxt1_3_row[x]) {
+            file_dxt1_3_ok = false;
+        }
+    }
+    check(file_dxt1_3_ok &&
+              call_v(process, file_dxt1_3_tex, 0x50u, 0u) == kSOk &&
+              release_any(file_dxt1_3_tex) == 0u &&
+              !com.find(file_dxt1_3_tex),
+          "FromFileInMemory(DXT1 3-colour): transparent index and release");
+
+    // 4x4 DXT3 and DXT5: opaque alpha (0xFF / 0xFF) + same colour block.
+    std::vector<std::uint8_t> dxt3_payload(16u, 0xFFu);
+    std::memcpy(dxt3_payload.data() + 8u, dxt1_payload.data(), 8u);
+    const std::vector<std::uint8_t> dds_dxt3 =
+        make_dds(4, 4, 0x4u, 0x33545844u, 0u, 0u, 0u, 0u, 0u, 16u,
+                 dxt3_payload);
+    put_guest_bytes(file_image, dds_dxt3);
+    check(win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(
+              *thread, device, file_image,
+              static_cast<std::uint32_t>(dds_dxt3.size()), file_out) ==
+              kSOk,
+          "FromFileInMemory(4x4 DDS DXT3): S_OK");
+    const std::uint32_t file_dxt3_tex = guest_u32(process, file_out);
+    check(file_dxt3_tex != 0u &&
+              call_v(process, file_dxt3_tex, 0x4Cu, 0u, file_lock, 0u, 0u) ==
+                  kSOk &&
+              guest_u32(process, guest_u32(process, file_lock + 4u)) ==
+                  dxt1_row[0] &&
+              call_v(process, file_dxt3_tex, 0x50u, 0u) == kSOk &&
+              release_any(file_dxt3_tex) == 0u && !com.find(file_dxt3_tex),
+          "FromFileInMemory(DXT3): opaque alpha colour pixel matches");
+    std::vector<std::uint8_t> dxt5_payload(16u, 0u);
+    dxt5_payload[0] = 0xFFu;
+    dxt5_payload[1] = 0x00u;
+    std::memcpy(dxt5_payload.data() + 8u, dxt1_payload.data(), 8u);
+    const std::vector<std::uint8_t> dds_dxt5 =
+        make_dds(4, 4, 0x4u, 0x35545844u, 0u, 0u, 0u, 0u, 0u, 16u,
+                 dxt5_payload);
+    put_guest_bytes(file_image, dds_dxt5);
+    check(win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(
+              *thread, device, file_image,
+              static_cast<std::uint32_t>(dds_dxt5.size()), file_out) ==
+              kSOk,
+          "FromFileInMemory(4x4 DDS DXT5): S_OK");
+    const std::uint32_t file_dxt5_tex = guest_u32(process, file_out);
+    check(file_dxt5_tex != 0u &&
+              call_v(process, file_dxt5_tex, 0x4Cu, 0u, file_lock, 0u, 0u) ==
+                  kSOk &&
+              guest_u32(process, guest_u32(process, file_lock + 4u)) ==
+                  dxt1_row[0] &&
+              call_v(process, file_dxt5_tex, 0x50u, 0u) == kSOk &&
+              release_any(file_dxt5_tex) == 0u && !com.find(file_dxt5_tex),
+          "FromFileInMemory(DXT5): a0=FF alpha/colour pixel matches");
+
+    const std::uint8_t png_test_bytes[] = {
+        0x89u, 0x50u, 0x4Eu, 0x47u, 0x0Du, 0x0Au, 0x1Au, 0x0Au, 0x00u, 0x00u,
+        0x00u, 0x0Du, 0x49u, 0x48u, 0x44u, 0x52u, 0x00u, 0x00u, 0x00u, 0x02u,
+        0x00u, 0x00u, 0x00u, 0x02u, 0x08u, 0x06u, 0x00u, 0x00u, 0x00u, 0x72u,
+        0xB6u, 0x0Du, 0x24u, 0x00u, 0x00u, 0x00u, 0x1Au, 0x49u, 0x44u, 0x41u,
+        0x54u, 0x78u, 0x9Cu, 0x63u, 0xE0u, 0x12u, 0x91u, 0xFBu, 0xAFu, 0x61u,
+        0x64u, 0xD3u, 0xC0u, 0xE0u, 0x16u, 0x10u, 0x75u, 0x22u, 0x25u, 0xAFu,
+        0x82u, 0x01u, 0x00u, 0x2Bu, 0xD2u, 0x05u, 0x54u, 0xBBu, 0x1Du, 0x14u,
+        0x76u, 0x00u, 0x00u, 0x00u, 0x00u, 0x49u, 0x45u, 0x4Eu, 0x44u, 0xAEu,
+        0x42u, 0x60u, 0x82u};
+    const std::vector<std::uint8_t> png_bytes(
+        png_test_bytes, png_test_bytes + sizeof(png_test_bytes));
+    put_guest_bytes(file_image, png_bytes);
+    (void)memory.wr32(file_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTextureFromFileInMemory(
+              *thread, device, file_image,
+              static_cast<std::uint32_t>(png_bytes.size()), file_out) ==
+              kSOk,
+          "FromFileInMemory(2x2 RGBA PNG): S_OK");
+    const std::uint32_t file_png_tex = guest_u32(process, file_out);
+    check(file_png_tex != 0u &&
+              call_v(process, file_png_tex, 0x4Cu, 0u, file_lock, 0u, 0u) ==
+                  kSOk &&
+              guest_u32(process, file_lock) == 8u,
+          "FromFileInMemory(PNG): LockRect pitch 8");
+    const std::uint32_t file_png_bits =
+        guest_u32(process, file_lock + 4u);
+    check(guest_u32(process, file_png_bits + 0u) == 0xFF0A141Eu &&
+              guest_u32(process, file_png_bits + 4u) == 0x8028323Cu &&
+              guest_u32(process, file_png_bits + 8u) == 0xC846505Au &&
+              guest_u32(process, file_png_bits + 12u) == 0x00646E78u &&
+              call_v(process, file_png_tex, 0x50u, 0u) == kSOk &&
+              release_any(file_png_tex) == 0u && !com.find(file_png_tex),
+          "FromFileInMemory(PNG): RGBA -> BGRA pixels match and released");
+
+    check(same_heap_usage(heap_allocator.stats(), before_d3dx_file),
+          "Batch 2b: all decoded textures released with no heap leak");
+
+    // ------------------------------------------------------------------
+    // Batch 2c: D3DXCreateEffectFromResourceA + ID3DXEffect
+    // ------------------------------------------------------------------
+    const GuestHeap::Stats before_effect = heap_allocator.stats();
+
+    // Build a minimal PE32 image at layout::kImageBase: MZ/PE headers plus a
+    // resource tree with RT_RCDATA id=200 and named "EFFECTNAME".
+    const std::uint32_t pe_size = 0x2000u;
+    const std::uint32_t resource_rva = 0x1000u;
+    std::vector<std::uint8_t> pe(pe_size, 0u);
+    put16v(pe, 0x00u, 0x5A4Du);           // MZ
+    put32v(pe, 0x3Cu, 0x80u);             // e_lfanew
+    put32v(pe, 0x80u, 0x00004550u);       // PE\0\0
+    put16v(pe, 0x84u, 0x014Cu);           // machine i386
+    put16v(pe, 0x86u, 1u);                // one section (not consulted)
+    put16v(pe, 0x94u, 0x00E0u);           // SizeOfOptionalHeader (PE32)
+    put16v(pe, 0x98u, 0x010Bu);           // optional magic PE32
+    put32v(pe, 0x98u + 92u, 16u);         // NumberOfRvaAndValues
+    put32v(pe, 0x98u + 96u + 2u * 8u, resource_rva);
+    put32v(pe, 0x98u + 96u + 2u * 8u + 4u, 0x1000u);
+    auto pe_rel = [&](std::uint32_t rel) { return resource_rva + rel; };
+    auto put_rel16 = [&](std::uint32_t rel, std::uint32_t value) {
+        put16v(pe, pe_rel(rel), value);
+    };
+    auto put_rel32 = [&](std::uint32_t rel, std::uint32_t value) {
+        put32v(pe, pe_rel(rel), value);
+    };
+    // Root directory: one id entry for type 10 (RT_RCDATA).
+    put_rel16(0x0Cu, 0u);
+    put_rel16(0x0Eu, 1u);
+    put_rel32(0x10u, 10u);
+    put_rel32(0x14u, 0x80000000u | 0x40u);
+    // Type directory: one named entry and one id entry.
+    put_rel16(0x40u + 12u, 1u);
+    put_rel16(0x40u + 14u, 1u);
+    put_rel32(0x50u, 0x80000000u | 0x100u);
+    put_rel32(0x54u, 0x80000000u | 0x180u);
+    put_rel32(0x58u, 200u);
+    put_rel32(0x5Cu, 0x80000000u | 0x200u);
+    // Named resource: UTF-16 "EFFECTNAME" at rel 0x100.
+    const char* effect_name = "EFFECTNAME";
+    put_rel16(0x100u, 10u);
+    for (std::uint32_t i = 0; i < 10u; ++i) {
+        put16v(pe, pe_rel(0x102u + i * 2u),
+               static_cast<unsigned char>(effect_name[i]));
+    }
+    // Name directory -> language 0x409 -> data entry rel 0x2A0.
+    put_rel16(0x180u + 12u, 0u);
+    put_rel16(0x180u + 14u, 1u);
+    put_rel32(0x190u, 0x409u);
+    put_rel32(0x194u, 0x2A0u);
+    // Numeric id 200 directory -> language 0x409 -> data entry rel 0x2C0.
+    put_rel16(0x200u + 12u, 0u);
+    put_rel16(0x200u + 14u, 1u);
+    put_rel32(0x210u, 0x409u);
+    put_rel32(0x214u, 0x2C0u);
+    const char* named_fx = "// named synthetic effect\n";
+    const char* numeric_fx = "// numeric synthetic effect\n";
+    const std::uint32_t named_fx_len =
+        static_cast<std::uint32_t>(std::strlen(named_fx));
+    const std::uint32_t numeric_fx_len =
+        static_cast<std::uint32_t>(std::strlen(numeric_fx));
+    put_rel32(0x2A0u, 0x1400u);
+    put_rel32(0x2A4u, named_fx_len);
+    put_rel32(0x2C0u, 0x1500u);
+    put_rel32(0x2C4u, numeric_fx_len);
+    std::memcpy(pe.data() + 0x1400u, named_fx, named_fx_len);
+    std::memcpy(pe.data() + 0x1500u, numeric_fx, numeric_fx_len);
+    check(process.memory().map_image_section(
+              layout::kImageBase, pe.data(), pe.size(),
+              MemoryProtection::ReadWrite) == layout::kImageBase,
+          "Batch 2c: synthetic PE mapped at layout::kImageBase");
+
+    const std::uint32_t eff_out = file_effect_out;
+    const std::uint32_t eff_errors = file_errors;
+    const std::uint32_t effect_name_ea = file_str + 0x00u;
+    const std::uint32_t missing_name_ea = file_str + 0x20u;
+    const std::uint32_t tech_name_ea = file_str + 0x40u;
+    const std::uint32_t param_name_ea = file_str + 0x60u;
+    const std::uint32_t texture_name_ea = file_str + 0x80u;
+    const std::uint32_t scalar_name_ea = file_str + 0xA0u;
+    const std::uint32_t bool_name_ea = file_str + 0xC0u;
+    const std::uint32_t int_name_ea = file_str + 0xE0u;
+    const std::uint32_t vector_name_ea = file_str + 0x100u;
+    const std::uint32_t matrix_name_ea = file_str + 0x120u;
+    const std::uint32_t value_name_ea = file_str + 0x140u;
+    const std::uint32_t value_in_ea = file_str + 0x160u;
+    put_cstr(effect_name_ea, "EFFECTNAME");
+    put_cstr(missing_name_ea, "NO_SUCH_EFFECT");
+    put_cstr(tech_name_ea, "Technique0");
+    put_cstr(param_name_ea, "Param0");
+    put_cstr(texture_name_ea, "Tex0");
+    put_cstr(scalar_name_ea, "Scalar0");
+    put_cstr(bool_name_ea, "Flag0");
+    put_cstr(int_name_ea, "Count0");
+    put_cstr(vector_name_ea, "Color0");
+    put_cstr(matrix_name_ea, "Proj0");
+    put_cstr(value_name_ea, "Blob0");
+    for (std::uint32_t i = 0; i < 16u; ++i) {
+        (void)memory.wr32(file_matrix + i * 4u, 0x3F800000u + i);
+        (void)memory.wr32(file_vector + i * 4u, 0x40000000u + i);
+    }
+    (void)memory.wr32(value_in_ea, 0xDEADBEEFu);
+    (void)memory.wr32(value_in_ea + 4u, 0x11223344u);
+
+    // Contract failures.
+    check(win32::d3dx9_43::D3DXCreateEffectFromResourceA(
+              *thread, device, 0u, 200u, 0u, 0u, 0u, 0u, 0u, 0u) ==
+              kInvalidCall,
+          "CreateEffectFromResourceA: NULL ppEffect -> INVALIDCALL");
+    (void)memory.wr32(eff_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateEffectFromResourceA(
+              *thread, 0u, 0u, 200u, 0u, 0u, 0u, 0u, eff_out, 0u) ==
+                  kInvalidCall &&
+              guest_u32(process, eff_out) == 0u,
+          "CreateEffectFromResourceA: pDevice=NULL -> INVALIDCALL, out cleared");
+    (void)memory.wr32(eff_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateEffectFromResourceA(
+              *thread, device, 0x7F000000u, 200u, 0u, 0u, 0u, 0u, eff_out,
+              0u) == kInvalidCall &&
+              guest_u32(process, eff_out) == 0u,
+          "CreateEffectFromResourceA: fake module handle -> INVALIDCALL");
+    (void)memory.wr32(eff_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateEffectFromResourceA(
+              *thread, device, 0u, 999u, 0u, 0u, 0u, 0u, eff_out, 0u) ==
+                  kFail &&
+              guest_u32(process, eff_out) == 0u,
+          "CreateEffectFromResourceA: missing RT_RCDATA id -> E_FAIL");
+    (void)memory.wr32(eff_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateEffectFromResourceA(
+              *thread, device, 0u, missing_name_ea, 0u, 0u, 0u, 0u, eff_out,
+              0u) == kFail &&
+              guest_u32(process, eff_out) == 0u,
+          "CreateEffectFromResourceA: missing named resource -> E_FAIL");
+    (void)memory.wr32(eff_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateEffectFromResourceA(
+              *thread, device, 0u, 0u, 0u, 0u, 0u, 0u, eff_out, 0u) ==
+                  kInvalidCall &&
+              guest_u32(process, eff_out) == 0u,
+          "CreateEffectFromResourceA: MAKEINTRESOURCE(0) -> INVALIDCALL");
+
+    // Numeric-id lookup succeeds and writes the compilation-errors pointer 0.
+    (void)memory.wr32(eff_out, 0xDEADBEEFu);
+    (void)memory.wr32(eff_errors, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateEffectFromResourceA(
+              *thread, device, 0u, 200u, 0u, 0u, 0u, 0u, eff_out, eff_errors) ==
+              kSOk,
+          "CreateEffectFromResourceA(id 200): S_OK");
+    const std::uint32_t effect_obj = guest_u32(process, eff_out);
+    check(effect_obj != 0u && com.iface_of(effect_obj) == "ID3DXEffect" &&
+              com.ref_count(effect_obj) == 1u &&
+              guest_u32(process, effect_obj + 4u) == 1u &&
+              guest_u32(process, eff_errors) == 0u,
+          "CreateEffectFromResourceA: ID3DXEffect object, refcount 1, errors 0");
+    const auto effect_vtable = memory.rd32(effect_obj);
+    check(effect_vtable.has_value() &&
+              heap_allocator.block_size(*effect_vtable) >= 79u * 4u,
+          "ID3DXEffect: 79-slot vtable present");
+    if (effect_vtable.has_value()) {
+        std::set<std::uint32_t> effect_tokens;
+        for (std::uint32_t slot = 0; slot < 79u; ++slot) {
+            effect_tokens.insert(
+                vtable_token(process, effect_obj, slot * 4u));
+        }
+        check(effect_tokens.size() == 79u,
+              "ID3DXEffect: all 79 vtable tokens distinct");
+    }
+
+    // Core ID3DXEffect methods through resolve_fn (SDK slot offsets).
+    const std::uint32_t tech_handle =
+        call_v(process, effect_obj, 0x34u, tech_name_ea);
+    check(tech_handle != 0u, "ID3DXEffect GetTechniqueByName: non-zero handle");
+    check(call_v(process, effect_obj, 0x24u, 0u, param_name_ea) != 0u,
+          "ID3DXEffect GetParameterByName: non-zero handle");
+    check(call_v(process, effect_obj, 0xF0u, tech_handle) == kSOk,
+          "ID3DXEffect ValidateTechnique: S_OK");
+    check(call_v(process, effect_obj, 0xE8u, tech_handle) == kSOk &&
+              call_v(process, effect_obj, 0xECu) == tech_handle,
+          "ID3DXEffect SetTechnique/GetCurrentTechnique round-trip");
+    check(call_v(process, effect_obj, 0x98u, matrix_name_ea, file_matrix) ==
+              kSOk,
+          "ID3DXEffect SetMatrix: S_OK");
+    check(call_v(process, effect_obj, 0x78u, scalar_name_ea, 0x3FC00000u) ==
+              kSOk,
+          "ID3DXEffect SetFloat: S_OK");
+    check(call_v(process, effect_obj, 0x88u, vector_name_ea, file_vector) ==
+              kSOk,
+          "ID3DXEffect SetVector: S_OK");
+    check(call_v(process, effect_obj, 0x58u, bool_name_ea, 1u) == kSOk &&
+              call_v(process, effect_obj, 0x68u, int_name_ea,
+                     static_cast<std::uint32_t>(-7)) == kSOk,
+          "ID3DXEffect SetBool/SetInt: S_OK");
+    check(call_v(process, effect_obj, 0x50u, value_name_ea, value_in_ea, 8u) ==
+              kSOk,
+          "ID3DXEffect SetValue: S_OK");
+    for (std::uint32_t i = 0; i < 8u; ++i) {
+        (void)memory.wr8(file_value_out + i, 0xAAu);
+    }
+    check(call_v(process, effect_obj, 0x54u, value_name_ea, file_value_out,
+                 8u) == kSOk &&
+              guest_u32(process, file_value_out) == 0xDEADBEEFu &&
+              guest_u32(process, file_value_out + 4u) == 0x11223344u,
+          "ID3DXEffect GetValue: reads back stored bytes");
+    check(call_v(process, effect_obj, 0x54u, bool_name_ea, file_value_out,
+                 4u) == kSOk &&
+              guest_u32(process, file_value_out) == 1u,
+          "ID3DXEffect GetValue: SetBool stored normalized 1");
+
+    // SetTexture needs a live IDirect3DTexture9.
+    (void)memory.wr32(file_tex_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTexture(
+              *thread, device, 4u, 4u, 1u, 0u, 21u, 0u, file_tex_out) == kSOk,
+          "Batch 2c: D3DXCreateTexture for SetTexture: S_OK");
+    const std::uint32_t effect_texture = guest_u32(process, file_tex_out);
+    check(effect_texture != 0u &&
+              call_v(process, effect_obj, 0xD0u, texture_name_ea,
+                     effect_texture) == kSOk,
+          "ID3DXEffect SetTexture: S_OK");
+    check(call_v(process, effect_obj, 0xD0u, texture_name_ea, 0u) == kSOk,
+          "ID3DXEffect SetTexture(NULL): S_OK");
+    check(call_v(process, effect_obj, 0xD0u, texture_name_ea, device) ==
+              kInvalidCall,
+          "ID3DXEffect SetTexture(non-texture): INVALIDCALL");
+
+    // GetDesc reports the parameter/technique counters.
+    for (std::uint32_t i = 0; i < 16u; ++i) {
+        (void)memory.wr8(file_desc + i, 0xAAu);
+    }
+    check(call_v(process, effect_obj, 0x0Cu, file_desc) == kSOk &&
+              guest_u32(process, file_desc + 0u) != 0u &&
+              guest_u32(process, file_desc + 4u) >= 7u &&
+              guest_u32(process, file_desc + 8u) == 1u &&
+              guest_u32(process, file_desc + 12u) == 0u,
+          "ID3DXEffect GetDesc: creator/params/techniques fields");
+
+    // Begin (*pPasses = 1) / BeginPass / CommitChanges / EndPass / End.
+    (void)memory.wr32(file_passes, 0xDEADBEEFu);
+    check(call_v(process, effect_obj, 0xFCu, file_passes, 0u) == kSOk &&
+              guest_u32(process, file_passes) == 1u,
+          "ID3DXEffect Begin: S_OK and *pPasses=1");
+    check(call_v(process, effect_obj, 0x100u, 0u) == kSOk &&
+              call_v(process, effect_obj, 0x104u) == kSOk &&
+              call_v(process, effect_obj, 0x108u) == kSOk &&
+              call_v(process, effect_obj, 0x10Cu) == kSOk,
+          "ID3DXEffect BeginPass/CommitChanges/EndPass/End: S_OK");
+    check(call_v(process, effect_obj, 0x100u, 0u) == kInvalidCall,
+          "ID3DXEffect BeginPass outside Begin: INVALIDCALL");
+    check(call_v(process, effect_obj, 0x114u) == kSOk &&
+              call_v(process, effect_obj, 0x118u) == kSOk,
+          "ID3DXEffect OnLostDevice/OnResetDevice: S_OK");
+
+    (void)memory.wr32(file_out, 0xDEADBEEFu);
+    check(call_v(process, effect_obj, 0x110u, file_out) == kSOk &&
+              guest_u32(process, file_out) == device,
+          "ID3DXEffect GetDevice: returns device");
+    check(release_any(device) == 1u,
+          "ID3DXEffect GetDevice: extra device reference released");
+
+    // QI accepts IID_IUnknown / IID_ID3DXEffect and rejects bogus IIDs.
+    std::uint8_t effect_iid[16] = {0xB3u, 0xB4u, 0xCEu, 0xF6u, 0x4Cu, 0x4Eu,
+                                   0xDDu, 0x40u, 0xB8u, 0x83u, 0x8Du, 0x8Du,
+                                   0xE5u, 0xEAu, 0x0Cu, 0xD5u};
+    write_iid(process, file_str + 0x180u, kIidUnknown);
+    for (std::uint32_t i = 0; i < 16u; ++i) {
+        (void)memory.wr8(file_str + 0x190u + i, effect_iid[i]);
+    }
+    check(call_v(process, effect_obj, 0x00u, file_str + 0x180u, file_out) ==
+                  kSOk &&
+              guest_u32(process, file_out) == effect_obj &&
+              com.ref_count(effect_obj) == 2u &&
+              release_any(effect_obj) == 1u,
+          "ID3DXEffect QueryInterface(IID_IUnknown): S_OK + AddRef");
+    check(call_v(process, effect_obj, 0x00u, file_str + 0x190u, file_out) ==
+                  kSOk &&
+              release_any(effect_obj) == 1u,
+          "ID3DXEffect QueryInterface(IID_ID3DXEffect): S_OK + AddRef");
+    for (std::uint32_t i = 0; i < 16u; ++i) {
+        (void)memory.wr8(file_str + 0x1A0u + i, 0xFFu);
+    }
+    (void)memory.wr32(file_out, 0xDEADBEEFu);
+    check(call_v(process, effect_obj, 0x00u, file_str + 0x1A0u, file_out) ==
+                  kNoInterface &&
+              guest_u32(process, file_out) == 0u &&
+              com.ref_count(effect_obj) == 1u,
+          "ID3DXEffect QueryInterface(bogus IID): E_NOINTERFACE, ppv cleared");
+
+    check(com.ref_count(effect_texture) == 1u && com.find(effect_texture),
+          "Batch 2c: SetTexture does not add a texture reference");
+    check(release_any(effect_obj) == 0u && !com.find(effect_obj),
+          "ID3DXEffect Release reaches zero and destroys the object");
+    check(release_any(effect_texture) == 0u && !com.find(effect_texture),
+          "Batch 2c: texture released at zero after effect release");
+
+    // Named resource lookup ("EFFECTNAME") also creates an effect.
+    (void)memory.wr32(eff_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateEffectFromResourceA(
+              *thread, device, layout::kImageBase, effect_name_ea, 0u, 0u,
+              0u, 0u, eff_out, 0u) == kSOk,
+          "CreateEffectFromResourceA(named + main hSrcModule): S_OK");
+    const std::uint32_t named_effect = guest_u32(process, eff_out);
+    check(named_effect != 0u &&
+              com.iface_of(named_effect) == "ID3DXEffect" &&
+              release_any(named_effect) == 0u &&
+              !com.find(named_effect),
+          "CreateEffectFromResourceA(named): object released at zero");
+
+    check(same_heap_usage(heap_allocator.stats(), before_effect),
+          "Batch 2c: all effect state/texture allocations released");
+    check(process.memory().unmap_image_section(layout::kImageBase),
+          "Batch 2c: synthetic PE unmapped after resource tests");
 
     // ------------------------------------------------------------------
     // Batch 1b: Reset rebuilds default back buffer/depth surfaces

@@ -15,6 +15,11 @@ set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 # library; public headers and the product entry never expose Zydis types.
 find_package(Zydis CONFIG REQUIRED)
 
+# PNG decoding for D3DXCreateTextureFromFileInMemory is always enabled; libpng
+# is a required vcpkg manifest dependency (zlib comes with it).  BMP/DDS decode
+# paths remain dependency-free.
+find_package(PNG REQUIRED)
+
 # Real AGE asset for the asset-gated ABI-only prototype. Default is the
 # read-only in-repo corpus asset; override with -DAGE_ENGINE_REAL_AGE_PATH.
 set(AGE_ENGINE_REAL_AGE_PATH
@@ -251,6 +256,7 @@ add_library(age_engine_runtime STATIC
     src/runtime/frame_scope.cpp
     src/runtime/arena_stack.cpp
     src/runtime/com.cpp
+    src/runtime/pe_resource.cpp
 )
 target_include_directories(age_engine_runtime PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
@@ -285,6 +291,7 @@ add_library(age_engine_win32_shims STATIC
     src/runtime/win32/user32_window.cpp
     src/runtime/win32/d3dx9_math.cpp
     src/runtime/win32/d3dx9_com.cpp
+    src/runtime/win32/d3dx9_effect.cpp
     src/runtime/win32/d3d9.cpp
     src/runtime/win32/d3d9_com.cpp
     src/runtime/dynamic_dispatch.cpp
@@ -296,6 +303,7 @@ target_include_directories(age_engine_win32_shims PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/shim/generated"
 )
 target_link_libraries(age_engine_win32_shims PUBLIC age_engine_runtime)
+target_link_libraries(age_engine_win32_shims PRIVATE PNG::PNG)
 
 add_executable(age_engine_d3d9_com_guard
     tests/d3d9_com_guard.cpp

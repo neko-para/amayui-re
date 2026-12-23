@@ -20,7 +20,7 @@ AGE 原机器码的 **x86→真 C++ 语义** lift 实验线。当前方向是**�
 
 - 命名空间 `age::engine`；C++20，`CXX_EXTENSIONS OFF`。
 - 源码列表在 CMake 中显式列出，不用 `file(GLOB ...)`。
-- 依赖：Zydis 4.1.1（MIT，经 vcpkg manifest）；当前没有 SDL/运行期依赖。
+- 依赖：Zydis 4.1.1、libpng（MIT，经 vcpkg manifest，zlib 为其传递依赖）；当前没有 SDL/运行期依赖。
 - 构建树固定为 `apps/age-engine/out`，不要新建 `out-*`。Windows 用 `windows-x64` 预设，macOS 用 `macos-arm64`。
 - 测试只按改动面跑具名用例，不把全量测试当日常门禁；`ctest -N` 看当前注册项。
 

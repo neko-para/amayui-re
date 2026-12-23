@@ -139,6 +139,29 @@ std::uint32_t com_IDirect3DVertexBuffer9_Unlock(ThreadCtx& thread, std::uint32_t
 
 namespace age::runtime::win32::d3dx9_43 {
 
+std::uint32_t com_ID3DXEffect_Begin(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_ID3DXEffect_BeginPass(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_ID3DXEffect_CommitChanges(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_ID3DXEffect_End(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_ID3DXEffect_EndPass(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_ID3DXEffect_GetCurrentTechnique(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_ID3DXEffect_GetDesc(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_ID3DXEffect_GetDevice(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_ID3DXEffect_GetParameterByName(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_ID3DXEffect_GetTechniqueByName(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_ID3DXEffect_GetValue(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
+std::uint32_t com_ID3DXEffect_OnLostDevice(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_ID3DXEffect_OnResetDevice(ThreadCtx& thread, std::uint32_t self);
+std::uint32_t com_ID3DXEffect_QueryInterface(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_ID3DXEffect_SetBool(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_ID3DXEffect_SetFloat(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_ID3DXEffect_SetInt(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_ID3DXEffect_SetMatrix(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_ID3DXEffect_SetTechnique(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
+std::uint32_t com_ID3DXEffect_SetTexture(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_ID3DXEffect_SetValue(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2);
+std::uint32_t com_ID3DXEffect_SetVector(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1);
+std::uint32_t com_ID3DXEffect_ValidateTechnique(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_ID3DXSprite_Begin(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0);
 std::uint32_t com_ID3DXSprite_Draw(ThreadCtx& thread, std::uint32_t self, std::uint32_t arg0, std::uint32_t arg1, std::uint32_t arg2, std::uint32_t arg3, std::uint32_t arg4);
 std::uint32_t com_ID3DXSprite_End(ThreadCtx& thread, std::uint32_t self);

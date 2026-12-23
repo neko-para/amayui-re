@@ -1124,6 +1124,31 @@ std::uint32_t create_texture_object(ThreadCtx& thread,
     return kSOk;
 }
 
+std::uint32_t write_texture_pixels(ThreadCtx& thread,
+                                   std::uint32_t texture_object,
+                                   const std::uint8_t* pixels,
+                                   std::uint32_t bytes) {
+    if (thread.process == nullptr || pixels == nullptr) return kInvalidCall;
+    if (!thread.process->com().is_interface(texture_object,
+                                            "IDirect3DTexture9")) {
+        return kInvalidCall;
+    }
+    const std::uint32_t state_ea = thread.process->com().user_of(texture_object);
+    SurfaceState state{};
+    if (state_ea == 0u ||
+        !load_state(thread, state_ea, kSurfaceMagic, &state) ||
+        state.is_texture == 0u || state.locked != 0u) {
+        return kInvalidCall;
+    }
+    const std::uint64_t expected =
+        static_cast<std::uint64_t>(state.pitch) * state.height;
+    if (expected == 0u || expected != bytes) return kInvalidCall;
+    std::memcpy(thread.process->memory().base() + state.pixels, pixels, bytes);
+    state.content_version += 1u;
+    store_state(thread, state_ea, state);
+    return kSOk;
+}
+
 std::uint32_t create_sprite_object(ThreadCtx& thread,
                                    std::uint32_t device_object) {
     if (!is_device_object(thread, device_object)) return 0u;

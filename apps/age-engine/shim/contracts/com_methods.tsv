@@ -142,3 +142,28 @@ ID3DXSprite	0x28	Flush	0	u32	d3dx9_43::com_ID3DXSprite_Flush	clear batch while s
 ID3DXSprite	0x2C	End	0	u32	d3dx9_43::com_ID3DXSprite_End	close batch
 ID3DXSprite	0x30	OnLostDevice	0	u32	d3dx9_43::com_ID3DXSprite_OnLostDevice	headless lost-device counter
 ID3DXSprite	0x34	OnResetDevice	0	u32	d3dx9_43::com_ID3DXSprite_OnResetDevice	headless reset-device counter
+ID3DXEffect	0x00	QueryInterface	2	u32	d3dx9_43::com_ID3DXEffect_QueryInterface	accepts IID_IUnknown and IID_ID3DXEffect
+ID3DXEffect	0x04	AddRef	0	u32	com::com_IUnknown_AddRef	IUnknown AddRef
+ID3DXEffect	0x08	Release	0	u32	com::com_IUnknown_Release	IUnknown Release; destroys effect state at zero
+ID3DXEffect	0x0C	GetDesc	1	u32	d3dx9_43::com_ID3DXEffect_GetDesc	writes 16-byte D3DXEFFECT_DESC
+ID3DXEffect	0x24	GetParameterByName	2	u32	d3dx9_43::com_ID3DXEffect_GetParameterByName	validates ANSI name, returns D3DXHANDLE string EA
+ID3DXEffect	0x34	GetTechniqueByName	1	u32	d3dx9_43::com_ID3DXEffect_GetTechniqueByName	validates ANSI name, returns D3DXHANDLE string EA
+ID3DXEffect	0x50	SetValue	3	u32	d3dx9_43::com_ID3DXEffect_SetValue	copies up to 256 parameter bytes into headless table
+ID3DXEffect	0x54	GetValue	3	u32	d3dx9_43::com_ID3DXEffect_GetValue	reads back stored parameter bytes
+ID3DXEffect	0x58	SetBool	2	u32	d3dx9_43::com_ID3DXEffect_SetBool	stores normalized BOOL 0/1
+ID3DXEffect	0x68	SetInt	2	u32	d3dx9_43::com_ID3DXEffect_SetInt	stores 32-bit integer
+ID3DXEffect	0x78	SetFloat	2	u32	d3dx9_43::com_ID3DXEffect_SetFloat	stores 32-bit float bits
+ID3DXEffect	0x88	SetVector	2	u32	d3dx9_43::com_ID3DXEffect_SetVector	stores 16-byte float4 vector
+ID3DXEffect	0x98	SetMatrix	2	u32	d3dx9_43::com_ID3DXEffect_SetMatrix	stores 64-byte D3DXMATRIX
+ID3DXEffect	0xD0	SetTexture	2	u32	d3dx9_43::com_ID3DXEffect_SetTexture	stores IDirect3DTexture9 EA (validated when non-NULL)
+ID3DXEffect	0xE8	SetTechnique	1	u32	d3dx9_43::com_ID3DXEffect_SetTechnique	sets current technique name handle; NULL clears
+ID3DXEffect	0xEC	GetCurrentTechnique	0	u32	d3dx9_43::com_ID3DXEffect_GetCurrentTechnique	returns current technique handle or 0
+ID3DXEffect	0xF0	ValidateTechnique	1	u32	d3dx9_43::com_ID3DXEffect_ValidateTechnique	non-empty readable name -> S_OK
+ID3DXEffect	0xFC	Begin	2	u32	d3dx9_43::com_ID3DXEffect_Begin	writes *pPasses=1, flags paired Begin/End
+ID3DXEffect	0x100	BeginPass	1	u32	d3dx9_43::com_ID3DXEffect_BeginPass	pass 0 only, requires Begin
+ID3DXEffect	0x104	CommitChanges	0	u32	d3dx9_43::com_ID3DXEffect_CommitChanges	headless commit counter S_OK
+ID3DXEffect	0x108	EndPass	0	u32	d3dx9_43::com_ID3DXEffect_EndPass	requires active pass
+ID3DXEffect	0x10C	End	0	u32	d3dx9_43::com_ID3DXEffect_End	requires Begin and no active pass
+ID3DXEffect	0x110	GetDevice	1	u32	d3dx9_43::com_ID3DXEffect_GetDevice	returns device with AddRef
+ID3DXEffect	0x114	OnLostDevice	0	u32	d3dx9_43::com_ID3DXEffect_OnLostDevice	headless lost-device counter S_OK
+ID3DXEffect	0x118	OnResetDevice	0	u32	d3dx9_43::com_ID3DXEffect_OnResetDevice	headless reset-device counter S_OK

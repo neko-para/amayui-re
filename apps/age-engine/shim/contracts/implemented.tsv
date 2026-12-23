@@ -314,3 +314,5 @@ d3dx9_43.dll	D3DXCreateTexture	device-validated texture state + guest pixel aren
 d3dx9_43.dll	D3DXCreateSprite	headless ID3DXSprite object (14-slot vtable; state/batch only)
 d3dx9_43.dll	D3DXLoadSurfaceFromSurface	guest-memory surface rectangle copy; NULL rect = whole surface, differing rect sizes = nearest-neighbour; boundary+format checks
 d3dx9_43.dll	D3DXFrameFind	guest-memory D3DXFRAME tree preorder exact-strcmp lookup; depth/nodes limits; miss returns 0
+d3dx9_43.dll	D3DXCreateTextureFromFileInMemory	decodes guest-memory BMP/DDS/PNG (DXT1/3/5) into a guest-pixel A8R8G8B8 IDirect3DTexture9; D3DXERR_INVALIDDATA on bad/short/unsupported data
+d3dx9_43.dll	D3DXCreateEffectFromResourceA	reads RT_RCDATA from mapped main PE by id/name -> headless ID3DXEffect (79-slot spec; core parameter/technique/pass state machine)
