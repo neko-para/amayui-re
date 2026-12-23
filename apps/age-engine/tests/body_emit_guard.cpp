@@ -1955,6 +1955,223 @@ void guard_save_push_recovery() {
         remember("save recovery LIFO order", rg.definition);
         remember("save recovery reversed LIFO", rb.definition);
     }
+
+    // Positive E: an already-structural prologue save push is re-validated by
+    // the token pass so a pop reached through a non-whitelisted epilogue
+    // interlude (and missed by the backward epilogue scan) is recovered.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x55, 0x89, 0xE5,  // push ebp; mov ebp, esp
+            0x53,              // push ebx (prologue save)
+            0x89, 0xC3,        // mov ebx, eax
+            0x6A, 0x05,        // push 5
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x59,        // pop ecx (caller cleanup)
+                                 0x5B,        // pop ebx
+                                 0xB9, 0x01, 0x00, 0x00, 0x00,  // mov ecx, 1
+                                 0xC9, 0xC3});  // leave; ret
+        const EmitResult r = emit_bytes(code, standard, make_abi(), &index);
+        check(!has_spot(r, Reason::PopWithoutPush),
+              "save recovery E prologue structural push: pop paired");
+        check(r.definition.find("\n    ebx = 0;\n") != std::string::npos,
+              "save recovery E prologue structural push: save pop emitted");
+        remember("save recovery E prologue structural push", r.definition);
+    }
+
+    // Positive A: exact `lea esp, [esp]` (8D 24 24) is stack-neutral.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x53,              // push ebx
+            0x89, 0xC3,        // mov ebx, eax
+            0x6A, 0x05,        // push 5
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x59,              // pop ecx (caller cleanup)
+                                 0x8D, 0x24, 0x24,  // lea esp, [esp]
+                                 0x5B,              // pop ebx
+                                 0xC3});            // ret
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        require_no_manual(r, "save recovery A lea esp,esp");
+        check(!has_spot(r, Reason::PopWithoutPush),
+              "save recovery A lea esp,esp: pop paired");
+        check(r.definition.find("\n    ebx = 0;\n") != std::string::npos,
+              "save recovery A lea esp,esp: save pop emitted");
+        remember("save recovery A lea esp,esp", r.definition);
+    }
+
+    // Positive B: final same-register pop restores even when the saved
+    // register was never rewritten (clobbered=false), as long as the call
+    // stack effect and dual-use checks still hold.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x53,        // push ebx
+            0x6A, 0x05,  // push 5
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x59,        // pop ecx (caller cleanup)
+                                 0x5B, 0xC3});  // pop ebx; ret
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        require_no_manual(r, "save recovery B unclobbered pop");
+        check(!has_spot(r, Reason::PopWithoutPush),
+              "save recovery B unclobbered pop: pop paired");
+        check(r.definition.find("\n    ebx = 0;\n") != std::string::npos,
+              "save recovery B unclobbered pop: save pop emitted");
+        remember("save recovery B unclobbered pop", r.definition);
+    }
+
+    // Positive C1: generated cleanup=Caller target with unconfirmed widths is
+    // still known to have zero stack effect.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        callee.width_unconfirmed = true;
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x53,              // push ebx
+            0x89, 0xC3,        // mov ebx, eax
+            0x6A, 0x05,        // push 5
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x59,        // pop ecx (caller cleanup)
+                                 0x5B, 0xC3});  // pop ebx; ret
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        // The unconfirmed-width call itself stays manual (its gate is
+        // unchanged); only the save pair must be recovered by the token pass.
+        check(!has_spot_at(r, kEntry + 11, Reason::PopWithoutPush),
+              "save recovery C1 caller-only fallback: pop paired");
+        check(r.definition.find("\n    ebx = 0;\n") != std::string::npos,
+              "save recovery C1 caller-only fallback: save pop emitted");
+        remember("save recovery C1 caller-only fallback", r.definition);
+    }
+
+    // Positive H2: direct Typed target with generated ABI, cleanup=Unknown,
+    // zero stack/register parameters, zero stack offsets and ret_imm=0 may
+    // stand at d==0 when the candidate has been clobbered.
+    {
+        BodyAbiResolution caller_callee = make_callee(1, false);
+        BodyAbiResolution unknown_zero = make_abi();
+        unknown_zero.cleanup = CleanupOwner::Unknown;
+        unknown_zero.ret_imm_bytes = 0;
+        const guest_ea unknown_ea = 0x00401200u;
+        std::vector<EmitAbiEntry> abis = {
+            EmitAbiEntry{callee_ea, &caller_callee, false},
+            EmitAbiEntry{unknown_ea, &unknown_zero, false},
+        };
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        BodyAbiResolution abi = make_abi();
+        abi.ecx = true;
+        std::vector<u8> code = bytes_of({
+            0x56,        // push esi
+            0x89, 0xCE,  // mov esi, ecx
+            0x6A, 0x05,  // push 5
+        });
+        call_direct(code, callee_ea);
+        code.push_back(0x59);  // pop ecx (caller cleanup)
+        call_direct(code, unknown_ea);
+        code.insert(code.end(), {0x5E, 0xC3});  // pop esi; ret
+        const EmitResult r = emit_bytes(code, frameless, abi, &index);
+        check(!has_spot(r, Reason::PopWithoutPush),
+              "save recovery H2 zero-arg unknown direct: pop paired");
+        check(r.definition.find("\n    esi = 0;\n") != std::string::npos,
+              "save recovery H2 zero-arg unknown direct: save pop emitted");
+        remember("save recovery H2 zero-arg unknown direct", r.definition);
+
+        // Negative H2: indirect `call eax` at d==0 must remain rejected even
+        // with the candidate clobbered.
+        std::vector<u8> indirect = bytes_of({
+            0x56,        // push esi
+            0x89, 0xCE,  // mov esi, ecx
+            0x6A, 0x05,  // push 5
+        });
+        call_direct(indirect, callee_ea);
+        indirect.insert(indirect.end(), {0x59,        // pop ecx (cleanup)
+                                         0xFF, 0xD0,  // call eax
+                                         0x5E,        // pop esi
+                                         0xC3});      // ret
+        const EmitResult neg =
+            emit_bytes(indirect, frameless, abi, &index);
+        check(has_spot(neg, Reason::PopWithoutPush),
+              "save recovery H2 negative call eax: pop not paired");
+        check(neg.definition.find("\n    esi = 0;\n") == std::string::npos,
+              "save recovery H2 negative call eax: save pop not emitted");
+        remember("save recovery H2 negative call eax", neg.definition);
+    }
+
+    // Negative H2I: the C1 Caller fallback also feeds the declared stack-slot
+    // dual-use guard, so a call declaring one stack slot still rejects using
+    // the sole save push as its argument.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        callee.width_unconfirmed = true;
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x55, 0x89, 0xE5,  // push ebp; mov ebp, esp
+            0x53,              // push ebx (prologue save)
+            0x89, 0xC3,        // mov ebx, eax
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x5B,        // pop ebx
+                                 0xB9, 0x01, 0x00, 0x00, 0x00,  // mov ecx, 1
+                                 0xC9, 0xC3});  // leave; ret
+        const EmitResult r = emit_bytes(code, standard, make_abi(), &index);
+        check(has_spot(r, Reason::PopWithoutPush),
+              "save recovery H2I declared slot dual-use: pop rejected");
+        check(r.definition.find("\n    ebx = 0;\n") == std::string::npos,
+              "save recovery H2I declared slot dual-use: not save pop");
+        remember("save recovery H2I declared slot dual-use", r.definition);
+    }
+
+    // Negative wide-arg: a 64-bit stack argument makes resolve_target return
+    // Unsupported, so the Caller-only C1 fallback must not treat it as a known
+    // zero-effect call and bypass the Typed-only dual-use/H2 guards.
+    {
+        BodyAbiResolution callee = make_callee(1, false);
+        callee.stack_params[0].width_bits = 64;
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x53,        // push ebx
+            0x89, 0xC3,  // mov ebx, eax
+            0x6A, 0x05,  // push 5 (argument)
+        });
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x59,        // pop ecx (caller cleanup)
+                                 0x5B,        // pop ebx
+                                 0xC3});      // ret
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        check(has_spot_at(r, kEntry + 11, Reason::PopWithoutPush),
+              "save recovery wide-arg Unsupported: pop not paired");
+        check(r.definition.find("\n    ebx = 0;\n") == std::string::npos,
+              "save recovery wide-arg Unsupported: not save pop");
+        remember("save recovery wide-arg Unsupported", r.definition);
+    }
 }
 
 // 13) Sbb/Setcc/Rol/Mul/Div/Idv lowerings.

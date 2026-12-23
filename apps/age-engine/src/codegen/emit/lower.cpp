@@ -693,6 +693,27 @@ bool is_fsgs_segment(SegOverride segment) {
     return segment == SegOverride::Fs || segment == SegOverride::Gs;
 }
 
+bool is_lea_esp_esp(const DecodedInsn& insn) {
+    if (insn.op != Op::Lea || insn.operand_count != 2 || insn.lock ||
+        insn.rep != 0 || insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    const Operand& dst = insn.operands[0];
+    const Operand& src = insn.operands[1];
+    if (dst.kind != OperandKind::Reg || dst.reg.cls != RegClass::Gpr32 ||
+        dst.reg.index != 4 || dst.width_bits != 32) {
+        return false;
+    }
+    if (src.kind != OperandKind::Mem || src.width_bits != 32 ||
+        src.mem.address_width_bits != 32 || !src.mem.has_base ||
+        src.mem.base.cls != RegClass::Gpr32 || src.mem.base.index != 4 ||
+        src.mem.has_index || (src.mem.has_disp && src.mem.disp != 0) ||
+        is_fsgs_segment(src.mem.segment)) {
+        return false;
+    }
+    return true;
+}
+
 const char* segment_helper_name(SegOverride segment) {
     if (segment == SegOverride::Fs) return "fs";
     if (segment == SegOverride::Gs) return "gs";
@@ -1649,6 +1670,7 @@ struct TargetInfo {
     guest_ea target_ea = 0;
     guest_ea slot_ea = 0;
     const abi::BodyAbiResolution* abi = nullptr;
+    bool label_only = false;
     Reason reason = Reason::UnknownTarget;
     std::string detail;
 };
@@ -3894,6 +3916,17 @@ u32 Lowerer::callee_stack_effect(std::size_t call_index, bool* known) const {
             *known = true;
             return words;
         }
+        // Caller-only fallback: cleanup=Caller means the callee leaves every
+        // argument on the stack, so its stack effect is exactly zero even when
+        // argument widths/types are unconfirmed. Require Typed resolution so
+        // wide-arg Unsupported targets stay fail-closed (their declared-slot
+        // dual-use guard is only consulted on Typed targets).
+        if (target.kind == TargetKind::Typed && target.abi != nullptr &&
+            target.abi->generated && !target.label_only &&
+            target.abi->cleanup == abi::CleanupOwner::Caller) {
+            *known = true;
+            return 0;
+        }
         if (target.kind == TargetKind::Import) {
             const EmitImportContract* contract =
                 find_import_contract(target.slot_ea);
@@ -3924,6 +3957,12 @@ u32 Lowerer::callee_stack_effect(std::size_t call_index, bool* known) const {
             *known = true;
             return words;
         }
+        if (target.kind == TargetKind::Typed && target.abi != nullptr &&
+            target.abi->generated && !target.label_only &&
+            target.abi->cleanup == abi::CleanupOwner::Caller) {
+            *known = true;
+            return 0;
+        }
     }
     return 0;
 }
@@ -3940,9 +3979,15 @@ u32 Lowerer::callee_declared_stack_slots(std::size_t call_index,
     const auto abi_slots = [&](const abi::BodyAbiResolution& abi,
                                u32* slots) -> bool {
         u32 unused = 0;
-        if (!body_abi_stack_effect(abi, &unused)) return false;
-        *slots = callee_stack_slots(abi);
-        return true;
+        if (body_abi_stack_effect(abi, &unused)) {
+            *slots = callee_stack_slots(abi);
+            return true;
+        }
+        if (abi.generated && abi.cleanup == abi::CleanupOwner::Caller) {
+            *slots = callee_stack_slots(abi);
+            return true;
+        }
+        return false;
     };
     const auto contract_slots = [&](const EmitImportContract& contract,
                                     u32* slots) -> bool {
@@ -4073,9 +4118,9 @@ void Lowerer::recover_save_pairs_by_token() {
     for (std::size_t p = 0; p < insns_.size(); ++p) {
         // A callee-saved save push may feed more than one epilogue pop (one
         // per exit path). mark_save_pairs() marks the push and the first pop
-        // it proves, so re-validate an already-structural save push here to
-        // recover the remaining exits with the same forward token proof.
-        if (states_[p].structural && !states_[p].save_push) continue;
+        // it proves, and prologue recognition marks saves structural without
+        // setting save_push, so re-validate every recoverable save push here
+        // to recover the remaining exits with the same forward token proof.
         u8 reg = 0;
         if (!is_recoverable_save_push(insns_[p], &reg)) continue;
         if ((entry_before[p] & gpr_bit(reg)) == 0) continue;
@@ -4362,6 +4407,10 @@ void Lowerer::recover_save_pairs_by_token() {
         const auto transfer = [&](std::size_t idx, SimState& st) -> bool {
             const DecodedInsn& insn = insns_[idx];
             if (is_unmodeled_stack_effect(insn)) return false;
+            // Exact 32-bit `lea esp, [esp]` (MSVC 3-byte padding) is a
+            // stack-neutral no-op. Any displacement/index/other base stays on
+            // the unmodeled ESP-write rejection path below.
+            if (is_lea_esp_esp(insn)) return true;
             if (st.restored) {
                 if ((insn.gpr_read_mask & reg_bit) != 0 &&
                     !st.post_restore_written) {
@@ -4400,7 +4449,6 @@ void Lowerer::recover_save_pairs_by_token() {
                     if (preg == reg) st.clobbered = true;
                 } else {
                     if (preg != reg) return false;
-                    if (!st.clobbered) return false;
                     st.restored = true;
                     st.d = 0;
                     st.toks.clear();
@@ -4437,7 +4485,31 @@ void Lowerer::recover_save_pairs_by_token() {
                 } else {
                     // Unknown cleanup (§3.5): only when the candidate is not
                     // on top and r has already been rewritten as scratch.
-                    if (st.d == 0) return false;
+                    if (st.d == 0) {
+                        // H2: allow only a direct, resolved Typed target with
+                        // a generated ABI declaring zero stack/register
+                        // arguments, zero stack offsets and zero ret_imm,
+                        // whose cleanup is Unknown. Anything else (indirect
+                        // calls, callee/unknown shapes, stack/register args)
+                        // remains fail-closed.
+                        bool direct_zero_unknown = false;
+                        if (insn.branch == BranchKind::Direct &&
+                            insn.branch_target) {
+                            const TargetInfo target =
+                                resolve_target(*insn.branch_target);
+                            const abi::BodyAbiResolution* abi = target.abi;
+                            direct_zero_unknown =
+                                target.kind == TargetKind::Typed &&
+                                abi != nullptr && abi->generated &&
+                                abi->cleanup == abi::CleanupOwner::Unknown &&
+                                abi->ret_imm_bytes == 0 &&
+                                abi->stack_params.empty() &&
+                                abi->stack_offsets.empty() && !abi->ecx &&
+                                !abi->edx && !abi->eax && !abi->ebx &&
+                                !abi->esi && !abi->edi && !abi->st0;
+                        }
+                        if (!direct_zero_unknown) return false;
+                    }
                     if (!st.clobbered) return false;
                     st.d = 0;
                 }
@@ -4748,6 +4820,7 @@ TargetInfo Lowerer::resolve_target(guest_ea target) const {
     }
     info.kind = TargetKind::Unsupported;
     info.abi = abi_it->abi;
+    info.label_only = abi_it->label_only;
     info.reason = Reason::CalleeAbiUnsupported;
     if (abi_it->label_only) {
         info.detail = "target " + hex_ea(target) + " is a label-only group";
