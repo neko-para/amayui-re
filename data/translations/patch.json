@@ -47100,7 +47100,7 @@
   },
   "SC2180.BIN": {
    "baseSha": "a7cdc800bf1ff54b48e223029da936a220250ec62dc03ebdab8fa677076f83ac",
-   "resultSha": "ad261b8bd7a1056394954de2157b3f37e52a4c97527fe5036ecefb105716734b",
+   "resultSha": "d6dc8affed2defbadc80a0962a8369d8c1adcf912af0fd81bd7c8b4f88ca19b9",
    "ops": [
     {"op":"replace-line","i":474,"sha8":"78f684f0","line":"set-string (global-string f17) \"要返回标题画面吗？\""},
     {"op":"replace-line","i":477,"sha8":"b851ef24","line":"set-string (local-string-ptr 0) \"是\""},
@@ -47913,7 +47913,7 @@
     {"op":"replace-line","i":28328,"sha8":"53594498","line":"show-text 0 \"「……是吗。不逞强，用本来的自己……试着再迈进一步\""},
     {"op":"insert-after","i":28328,"instr":"end-text-line 0"},
     {"op":"insert-after","i":28328,"instr":"show-text 0 \"就好了啊……」\""},
-    {"op":"replace-line","i":28346,"sha8":"0b6303b0","line":"show-text 0 \"「太好了。这不是你在城砦交到的第一个朋友诞生了吗」\""},
+    {"op":"replace-line","i":28346,"sha8":"0b6303b0","line":"show-text 0 \"「太好了。你来城砦后交到的第一个朋友就这么诞生了」\""},
     {"op":"replace-line","i":28469,"sha8":"93daf352","line":"show-text 0 \"「是的。我太高兴了……！」\""},
     {"op":"replace-line","i":28490,"sha8":"1b8abf28","line":"show-text 0 \"米克修亚娜的笑容，格外耀眼。\""},
     {"op":"replace-line","i":28508,"sha8":"1c847ac3","line":"show-text 0 \"「这样一来，我的帮忙也该结束了吧。应该没问题了」\""},
