@@ -4681,11 +4681,17 @@ void Lowerer::recover_save_pairs_by_token() {
         std::vector<std::pair<u8, bool>> toks;
         bool clobbered = false;
         bool post_restore_written = false;
+        // An unknown-cleanup call consumed pending words above the candidate
+        // while the candidate register had not yet been rewritten as scratch.
+        // The save proof then relies on the register being written between
+        // that call and the restore pop (see the restore-pop check below).
+        bool relaxed_call = false;
     };
     const auto state_eq = [](const SimState& a, const SimState& b) {
         return a.restored == b.restored && a.d == b.d &&
                a.toks == b.toks && a.clobbered == b.clobbered &&
-               a.post_restore_written == b.post_restore_written;
+               a.post_restore_written == b.post_restore_written &&
+               a.relaxed_call == b.relaxed_call;
     };
     // Join two incoming states for the same instruction. The token stack,
     // pending depth and restored bit must agree exactly: they determine how a
@@ -4704,6 +4710,7 @@ void Lowerer::recover_save_pairs_by_token() {
         into.clobbered = into.clobbered || other.clobbered;
         into.post_restore_written =
             into.post_restore_written && other.post_restore_written;
+        into.relaxed_call = into.relaxed_call || other.relaxed_call;
         return true;
     };
 
@@ -4850,6 +4857,13 @@ void Lowerer::recover_save_pairs_by_token() {
                     if (preg == reg) st.clobbered = true;
                 } else {
                     if (preg != reg) return false;
+                    // A candidate that leaned on the relaxed unknown-call
+                    // rule below must rewrite r between that call and this
+                    // restore; otherwise the push is indistinguishable from
+                    // an entry-value argument slot that a caller-cleanup pop
+                    // merely discards. Candidates whose calls all had known
+                    // effects keep the existing unclobbered-restore rule.
+                    if (st.relaxed_call && !st.clobbered) return false;
                     st.restored = true;
                     st.d = 0;
                     st.toks.clear();
@@ -4885,7 +4899,8 @@ void Lowerer::recover_save_pairs_by_token() {
                     st.d -= words;
                 } else {
                     // Unknown cleanup (§3.5): only when the candidate is not
-                    // on top and r has already been rewritten as scratch.
+                    // on top. The unprotected words above it are this call's
+                    // argument area and are consumed here.
                     if (st.d == 0) {
                         // H2: allow only a direct, resolved Typed target with
                         // a generated ABI declaring zero stack/register
@@ -4911,8 +4926,20 @@ void Lowerer::recover_save_pairs_by_token() {
                                 resolution_st0_inputs(*abi) == 0;
                         }
                         if (!direct_zero_unknown) return false;
+                        if (!st.clobbered) return false;
+                    } else if (!st.clobbered) {
+                        st.relaxed_call = true;
                     }
-                    if (!st.clobbered) return false;
+                    // Whether r has already been rewritten as scratch is
+                    // deliberately NOT required at the call: the register
+                    // can legitimately be overwritten only with the call
+                    // result, stored after the call returns (the MSVC
+                    // frameless shape `push esi; ...; call eax;
+                    // mov esi, eax; ...; pop esi`). Condition 3 above still
+                    // requires a write to r between the call and its restore
+                    // pop for candidates that relied on this relaxation, so
+                    // a never-rewritten entry-value argument push stays
+                    // rejected.
                     st.d = 0;
                 }
                 if (!states_[idx].structural_noop &&

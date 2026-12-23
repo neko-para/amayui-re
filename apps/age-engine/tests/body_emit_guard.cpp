@@ -2177,6 +2177,144 @@ void guard_save_push_recovery() {
               "save recovery wide-arg Unsupported: not save pop");
         remember("save recovery wide-arg Unsupported", r.definition);
     }
+
+    // Positive 10: frameless dual callee-save where the outer register is
+    // rewritten only by the result of the unknown indirect call
+    // (__getptd_noexit shape: push esi; push edi; ...; call eax;
+    // mov esi, eax; ...; pop edi; pop esi; ret).  The inner register (edi)
+    // is rewritten before the call; the outer one (esi) only after it, so the
+    // old "r must already be scratch at the unknown call" guard rejected it
+    // while accepting the edi pair.  A branch with a caller-cleanup call
+    // defeats the legacy backward depth scan, so only the token pass can pair
+    // the pushes.  The save proof must instead require the rewrite only by
+    // the time the restore pop is reached.
+    {
+        BodyAbiResolution callee = make_callee(2, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x56,        // 0x401000 push esi
+            0x57,        // 0x401001 push edi
+            0x6A, 0x01,  // 0x401002 push 1 (pending argument of call eax)
+            0x89, 0xC7,  // 0x401004 mov edi, eax (inner rewritten before call)
+            0xFF, 0xD0,  // 0x401006 call eax (unknown cleanup, d=1)
+            0x89, 0xC6,  // 0x401008 mov esi, eax (outer rewritten after call)
+            0x85, 0xF6,  // 0x40100A test esi, esi
+            0x75, 0x00,  // 0x40100C jne L (patched)
+        });
+        const std::size_t branch_pos = code.size() - 1;
+        push_imm32(code, 0x00000214u);  // 0x40100E push 0x214
+        push_imm8(code, 1);             // 0x401013 push 1
+        call_direct(code, callee_ea);   // 0x401015 call callee (2 args)
+        code.insert(code.end(), {0x89, 0xC6,  // mov esi, eax
+                                 0x59, 0x59,  // pop ecx; pop ecx (cleanup)
+                                 0x5F,        // pop edi
+                                 0x5E,        // pop esi
+                                 0xC3});      // ret
+        const guest_ea l = kEntry + static_cast<guest_ea>(code.size() - 3);
+        fix_jcc8(code, branch_pos, l);
+        const guest_ea pop_edi_ea = l;
+        const guest_ea pop_esi_ea = l + 1;
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        check(!has_spot_at(r, pop_esi_ea, Reason::PopWithoutPush),
+              "save recovery dual save late clobber: pop esi paired");
+        check(!has_spot_at(r, pop_edi_ea, Reason::PopWithoutPush),
+              "save recovery dual save late clobber: pop edi paired");
+        check(!has_spot_at(r, 0x00401000u, Reason::CallArgsUnconsumed),
+              "save recovery dual save late clobber: push esi not an argument");
+        check(r.definition.find("\n    esi = 0;\n") != std::string::npos,
+              "save recovery dual save late clobber: esi save pop emitted");
+        check(r.definition.find("\n    edi = 0;\n") != std::string::npos,
+              "save recovery dual save late clobber: edi save pop emitted");
+        remember("save recovery dual save late clobber", r.definition);
+    }
+
+    // Negative: same dual-save shape, but the outer register (esi) is never
+    // rewritten after the unknown call.  The call may not use the never-
+    // rewritten entry-value push as a save token: condition 3 rejects the
+    // esi pair so its pop stays a manual pop_without_push; the genuinely
+    // rewritten edi pair must still be recognized.
+    {
+        BodyAbiResolution callee = make_callee(2, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x56,        // 0x401000 push esi
+            0x57,        // 0x401001 push edi
+            0x6A, 0x01,  // 0x401002 push 1 (pending argument of call eax)
+            0x89, 0xC7,  // 0x401004 mov edi, eax
+            0xFF, 0xD0,  // 0x401006 call eax (unknown cleanup, d=1)
+            0x85, 0xF6,  // 0x401008 test esi, esi
+            0x75, 0x00,  // 0x40100A jne L (patched)
+        });
+        const std::size_t branch_pos = code.size() - 1;
+        push_imm32(code, 0x00000214u);  // push 0x214
+        push_imm8(code, 1);             // push 1
+        call_direct(code, callee_ea);   // call callee (2 args)
+        code.insert(code.end(), {0x59, 0x59,  // pop ecx; pop ecx (cleanup)
+                                 0x5F,        // pop edi
+                                 0x5E,        // pop esi (never rewritten)
+                                 0xC3});      // ret
+        const guest_ea l = kEntry + static_cast<guest_ea>(code.size() - 3);
+        fix_jcc8(code, branch_pos, l);
+        const guest_ea pop_edi_ea = l;
+        const guest_ea pop_esi_ea = l + 1;
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        check(has_spot_at(r, pop_esi_ea, Reason::PopWithoutPush),
+              "save recovery dual save no clobber: pop esi rejected");
+        check(r.definition.find("\n    esi = 0;\n") == std::string::npos,
+              "save recovery dual save no clobber: no esi save pop");
+        check(!has_spot_at(r, pop_edi_ea, Reason::PopWithoutPush),
+              "save recovery dual save no clobber: pop edi paired");
+        check(r.definition.find("\n    edi = 0;\n") != std::string::npos,
+              "save recovery dual save no clobber: edi save pop emitted");
+        remember("save recovery dual save no clobber", r.definition);
+    }
+
+    // Negative: same dual-save shape but the outer save has no matching pop
+    // (the function returns with the esi save still on the stack).  The esi
+    // push must stay non-structural even though esi is rewritten after the
+    // call; the paired edi save is still recognized.
+    {
+        BodyAbiResolution callee = make_callee(2, false);
+        auto index_holder = make_index(&callee);
+        EmitIndex index = index_holder.first;
+        index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
+                                                   index_holder.second.size());
+        std::vector<u8> code = bytes_of({
+            0x56,        // 0x401000 push esi
+            0x57,        // 0x401001 push edi
+            0x6A, 0x01,  // 0x401002 push 1 (pending argument of call eax)
+            0x89, 0xC7,  // 0x401004 mov edi, eax
+            0xFF, 0xD0,  // 0x401006 call eax (unknown cleanup, d=1)
+            0x89, 0xC6,  // 0x401008 mov esi, eax
+            0x85, 0xF6,  // 0x40100A test esi, esi
+            0x75, 0x00,  // 0x40100C jne L (patched)
+        });
+        const std::size_t branch_pos = code.size() - 1;
+        push_imm32(code, 0x00000214u);
+        push_imm8(code, 1);
+        call_direct(code, callee_ea);
+        code.insert(code.end(), {0x89, 0xC6,  // mov esi, eax
+                                 0x59, 0x59,  // pop ecx; pop ecx (cleanup)
+                                 0x5F,        // pop edi
+                                 0xC3});      // ret (no pop esi)
+        const guest_ea l = kEntry + static_cast<guest_ea>(code.size() - 2);
+        fix_jcc8(code, branch_pos, l);
+        const guest_ea pop_edi_ea = l;
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        check(r.definition.find("\n    esi = 0;\n") == std::string::npos,
+              "save recovery dual save missing pop: no esi save pop");
+        check(!has_spot_at(r, pop_edi_ea, Reason::PopWithoutPush),
+              "save recovery dual save missing pop: pop edi paired");
+        check(r.definition.find("\n    edi = 0;\n") != std::string::npos,
+              "save recovery dual save missing pop: edi save pop emitted");
+        remember("save recovery dual save missing pop", r.definition);
+    }
 }
 
 // 13) Sbb/Setcc/Rol/Mul/Div/Idv lowerings.
