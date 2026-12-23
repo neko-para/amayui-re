@@ -874,6 +874,14 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
             }
             if (insn.fp_or_vector) {
                 facts.fp_stack_arg = true;
+                // An aligned 32-bit FP/vector (e.g. float / MMX dword) stack
+                // argument occupies exactly one confirmed dword slot and is
+                // passed as a raw uint32 bit pattern. Wider, unknown-width,
+                // unaligned, or slot-crossing FP/vector accesses stay
+                // fail-closed.
+                if (operand.width_bits != 32 || byte_in_slot != 0) {
+                    facts.fp_stack_arg_unconfirmed = true;
+                }
             }
         }
 
@@ -2037,6 +2045,10 @@ void complete_callee_stack_slots(BodyAbiResolution& resolution) {
 
 }  // namespace
 
+bool body_type_unconfirmed(const BodyAbiFacts& body) {
+    return body.fp_stack_arg_unconfirmed || body.wide_stack_arg;
+}
+
 BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
                                    const BodyRegCompletion& completion,
                                    const ManualAbiSignature* manual,
@@ -2117,7 +2129,7 @@ BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
         // slot widths even when the body performed a wide/FP stack access.
         resolution.width_unconfirmed = manual_wide && body.width_unconfirmed;
         resolution.type_unconfirmed =
-            manual_wide && (body.fp_stack_arg || body.wide_stack_arg);
+            manual_wide && body_type_unconfirmed(body);
         resolution.unknown_reasons = manual->unknown_reasons;
         return resolution;
     }
@@ -2208,7 +2220,7 @@ BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
     resolution.no_ret = body.no_ret;
     resolution.return_unconfirmed = true;
     resolution.width_unconfirmed = body.width_unconfirmed;
-    resolution.type_unconfirmed = body.fp_stack_arg || body.wide_stack_arg;
+    resolution.type_unconfirmed = body_type_unconfirmed(body);
     complete_callee_stack_slots(resolution);
     return resolution;
 }

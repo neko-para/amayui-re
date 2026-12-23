@@ -1086,7 +1086,7 @@ Result make_result(const Prepared& prep, const BodyRegCompletion& completion,
         r.width_known = true;
         r.width_unconfirmed = body.width_unconfirmed;
         r.type_known = true;
-        r.type_unconfirmed = body.fp_stack_arg || body.wide_stack_arg;
+        r.type_unconfirmed = body_type_unconfirmed(body);
         r.inherited_known = true;
         r.inherited_from = 0;
     }

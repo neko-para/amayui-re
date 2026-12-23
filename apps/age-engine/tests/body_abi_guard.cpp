@@ -124,15 +124,18 @@ void guard_unknown_data_instructions() {
     check(fld_scan.abi.stack_args.size() == 1 &&
               fld_scan.abi.stack_args[0].stack_off == 0,
           "unknown-data: fld [ebp+8] still yields stack arg 0");
-    check(fld_scan.abi.fp_stack_arg, "unknown-data: fld is flagged FP");
+    check(fld_scan.abi.fp_stack_arg &&
+              !fld_scan.abi.fp_stack_arg_unconfirmed,
+          "unknown-data: fld is flagged FP as a confirmed single-slot dword");
     {
         const BodyAbiResolution fp_res = resolve_auto(fld_scan.abi);
-        check(fp_res.generated && fp_res.type_unconfirmed,
-              "unknown-data: FP dword stack arg generates with type unconfirmed");
+        check(fp_res.generated && !fp_res.type_unconfirmed &&
+                  !fp_res.width_unconfirmed,
+              "unknown-data: FP dword stack arg resolves with a confirmed type");
         const std::string skeleton = render_body_skeleton_definition(
             kFunctionEa, "sub_401000", fp_res, fld_scan.abi);
         check(skeleton.find("std::uint32_t arg0") != std::string::npos &&
-                  skeleton.find("type_unconfirmed=true") != std::string::npos,
+                  skeleton.find("type_unconfirmed=false") != std::string::npos,
               "unknown-data: FP dword placeholder stays 4-byte uint32");
     }
 
@@ -150,6 +153,128 @@ void guard_unknown_data_instructions() {
             kFunctionEa, "sub_401000", wide_res, fld64_scan.abi);
         check(skeleton.find("std::uint64_t arg0") != std::string::npos,
               "unknown-data: 8-byte stack placeholder is uint64_t");
+    }
+}
+
+// 1c) A 32-bit FP/MMX stack argument occupies one standard 4-byte slot and is
+// passed as its raw uint32 bit pattern. Only a confirmed aligned single-slot
+// dword FP/vector access may drop type_unconfirmed; wider, unknown-width,
+// unaligned, and slot-crossing FP/vector accesses keep failing closed.
+void guard_fp_stack_arg_type_confirmation() {
+    // Positive: fld dword ptr [ebp+8] (D9 45 08).
+    {
+        const BodyFunctionScan scan = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0xD9, 0x45, 0x08, 0x5D, 0xC3}));
+        check(scan.abi.fp_stack_arg &&
+                  !scan.abi.fp_stack_arg_unconfirmed &&
+                  !scan.abi.wide_stack_arg && !scan.abi.width_unconfirmed,
+              "fp type: fld dword [ebp+8] is a confirmed single-slot FP arg");
+        const BodyAbiResolution r = resolve_auto(scan.abi);
+        check(r.generated && !r.type_unconfirmed && !r.width_unconfirmed &&
+                  r.stack_params.size() == 1 &&
+                  r.stack_params[0].width_bits == 32 &&
+                  !r.stack_params[0].width_unconfirmed,
+              "fp type: fld dword [ebp+8] resolves without type_unconfirmed");
+        const std::string skeleton = render_body_skeleton_definition(
+            kFunctionEa, "sub_401000", r, scan.abi);
+        check(skeleton.find("std::uint32_t arg0") != std::string::npos &&
+                  skeleton.find("type_unconfirmed=false") != std::string::npos,
+              "fp type: fld dword slot stays a uint32 placeholder");
+    }
+
+    // Positive: movd mm0, dword ptr [ebp+8] (0F 6E 45 08).
+    {
+        const BodyFunctionScan scan = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x0F, 0x6E, 0x45, 0x08, 0x5D, 0xC3}));
+        check(scan.abi.fp_stack_arg &&
+                  !scan.abi.fp_stack_arg_unconfirmed &&
+                  !scan.abi.wide_stack_arg && !scan.abi.width_unconfirmed,
+              "fp type: movd mm0,dword [ebp+8] is a confirmed single-slot "
+              "MMX arg");
+        const BodyAbiResolution r = resolve_auto(scan.abi);
+        check(r.generated && !r.type_unconfirmed && !r.width_unconfirmed &&
+                  r.stack_params.size() == 1 &&
+                  r.stack_params[0].width_bits == 32,
+              "fp type: movd mm0,dword [ebp+8] resolves without "
+              "type_unconfirmed");
+    }
+
+    // Positive: fstp dword ptr [ebp+8] and fadd dword ptr [ebp+0xc].
+    {
+        const BodyFunctionScan scan = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0xD9, 0x45, 0x08, 0xD8, 0x45, 0x0C, 0xD9, 0x5D,
+             0x08, 0x5D, 0xC3}));
+        check(scan.abi.stack_args.size() == 2 &&
+                  scan.abi.stack_args[0].read && scan.abi.stack_args[0].write &&
+                  scan.abi.stack_args[1].read &&
+                  scan.abi.fp_stack_arg &&
+                  !scan.abi.fp_stack_arg_unconfirmed &&
+                  !scan.abi.width_unconfirmed,
+              "fp type: dword fadd/fstp slots are confirmed single-slot args");
+        const BodyAbiResolution r = resolve_auto(scan.abi);
+        check(r.generated && !r.type_unconfirmed &&
+                  r.stack_params.size() == 2 &&
+                  r.stack_params[0].width_bits == 32 &&
+                  r.stack_params[1].width_bits == 32,
+              "fp type: dword fadd/fstp resolve without type_unconfirmed");
+    }
+
+    // Negative: fld qword ptr [ebp+8] (DD 45 08), a 64-bit double stack arg.
+    {
+        const BodyFunctionScan scan = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0xDD, 0x45, 0x08, 0x5D, 0xC3}));
+        check(scan.abi.fp_stack_arg && scan.abi.fp_stack_arg_unconfirmed &&
+                  scan.abi.wide_stack_arg && scan.abi.width_unconfirmed &&
+                  scan.abi.stack_args.size() == 1 &&
+                  scan.abi.stack_args[0].width_bits == 64,
+              "fp type: fld qword [ebp+8] is wide FP and stays unconfirmed");
+        const BodyAbiResolution r = resolve_auto(scan.abi);
+        check(r.generated && r.type_unconfirmed && r.width_unconfirmed,
+              "fp type: fld qword [ebp+8] keeps type_unconfirmed");
+    }
+
+    // Negative: unaligned / slot-crossing dword FP access (fld [ebp+9]).
+    {
+        const BodyFunctionScan scan = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0xD9, 0x45, 0x09, 0x5D, 0xC3}));
+        check(scan.abi.fp_stack_arg && scan.abi.fp_stack_arg_unconfirmed &&
+                  scan.abi.width_unconfirmed,
+              "fp type: unaligned fld dword [ebp+9] stays FP-unconfirmed");
+        const BodyAbiResolution r = resolve_auto(scan.abi);
+        check(r.generated && r.type_unconfirmed && r.width_unconfirmed,
+              "fp type: unaligned fld dword keeps type_unconfirmed");
+    }
+
+    // Negative: wider MMX / XMM / x87 accesses stay unconfirmed.
+    {
+        const BodyFunctionScan mmx64 = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x0F, 0x6F, 0x45, 0x08, 0x5D, 0xC3}));
+        check(mmx64.abi.fp_stack_arg && mmx64.abi.fp_stack_arg_unconfirmed &&
+                  mmx64.abi.wide_stack_arg && mmx64.abi.width_unconfirmed,
+              "fp type: movq mm0,qword [ebp+8] stays wide/unconfirmed");
+        const BodyAbiResolution r = resolve_auto(mmx64.abi);
+        check(r.generated && r.type_unconfirmed && r.width_unconfirmed,
+              "fp type: movq mm0,qword [ebp+8] keeps type_unconfirmed");
+    }
+    {
+        const BodyFunctionScan xmm128 = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x0F, 0x10, 0x45, 0x08, 0x5D, 0xC3}));
+        check(xmm128.abi.fp_stack_arg && xmm128.abi.fp_stack_arg_unconfirmed &&
+                  xmm128.abi.wide_stack_arg && xmm128.abi.width_unconfirmed,
+              "fp type: movups xmm0,xmmword [ebp+8] stays unconfirmed");
+        const BodyAbiResolution r = resolve_auto(xmm128.abi);
+        check(r.generated && r.type_unconfirmed && r.width_unconfirmed,
+              "fp type: 128-bit XMM stack arg keeps type_unconfirmed");
+    }
+    {
+        const BodyFunctionScan tbyte80 = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0xDB, 0x6D, 0x08, 0x5D, 0xC3}));
+        check(tbyte80.abi.fp_stack_arg && tbyte80.abi.fp_stack_arg_unconfirmed &&
+                  tbyte80.abi.wide_stack_arg && tbyte80.abi.width_unconfirmed,
+              "fp type: fld tbyte [ebp+8] stays wide/unconfirmed");
+        const BodyAbiResolution r = resolve_auto(tbyte80.abi);
+        check(r.generated && r.type_unconfirmed && r.width_unconfirmed,
+              "fp type: 80-bit x87 stack arg keeps type_unconfirmed");
     }
 }
 
@@ -1814,14 +1939,28 @@ void guard_callee_ret_imm_stack_slots() {
               offsets_of(r).c_str());
     }
 
-    // type_unconfirmed (FP stack access) -> stays sparse.
+    // A confirmed single-slot FP dword access no longer sets type_unconfirmed,
+    // so ret 8 completes the observed FP slot {0} to {0,4}.
     const BodyFunctionScan fp8 = scan_bytes(bytes_of(
         {0x55, 0x89, 0xE5, 0xD9, 0x45, 0x08, 0x5D, 0xC2, 0x08, 0x00}));
     {
         const BodyAbiResolution r = resolve_auto(fp8.abi);
-        check(r.generated && r.type_unconfirmed && offsets_of(r) == "0" &&
-                  r.stack_params.size() == 1,
-              "callee slots: type_unconfirmed keeps sparse {0}",
+        check(r.generated && !r.type_unconfirmed && !r.width_unconfirmed &&
+                  offsets_of(r) == "0,4" && r.stack_params.size() == 2 &&
+                  r.stack_params[0].width_bits == 32 &&
+                  r.stack_params[1].width_bits == 32,
+              "callee slots: confirmed FP dword slot completes ret-8 to {0,4}",
+              offsets_of(r).c_str());
+    }
+
+    // Wide FP (fld qword) keeps type_unconfirmed and the sparse {0} list.
+    const BodyFunctionScan fp64 = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0xDD, 0x45, 0x08, 0x5D, 0xC2, 0x08, 0x00}));
+    {
+        const BodyAbiResolution r = resolve_auto(fp64.abi);
+        check(r.generated && r.type_unconfirmed && r.width_unconfirmed &&
+                  offsets_of(r) == "0" && r.stack_params.size() == 1,
+              "callee slots: wide FP type_unconfirmed keeps sparse {0}",
               offsets_of(r).c_str());
     }
 
@@ -1870,6 +2009,7 @@ void guard_callee_ret_imm_stack_slots() {
 
 int main() {
     guard_unknown_data_instructions();
+    guard_fp_stack_arg_type_confirmation();
     guard_stack_slot_width_confirmation();
     guard_ecx_edx_read_before_write();
     guard_branch_entry_live_in();

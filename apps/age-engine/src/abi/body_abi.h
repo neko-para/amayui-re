@@ -129,7 +129,11 @@ struct BodyAbiFacts {
     std::vector<BodyStackArg> stack_args;  // sorted by stack_off
     u32 stack_span_bytes = 0;
     bool width_unconfirmed = false; // any stack slot not confirmed as 32-bit
-    bool fp_stack_arg = false;
+    bool fp_stack_arg = false;          // any FP/vector stack access
+    // True when an FP/vector stack access is not a confirmed aligned 32-bit
+    // single-slot dword access (unknown width, unaligned, or slot-crossing).
+    // Only such accesses force type_unconfirmed.
+    bool fp_stack_arg_unconfirmed = false;
     bool wide_stack_arg = false;      // > 32-bit stack access
     bool indexed_stack_arg = false;   // indexed positive EBP operand
     bool unaligned_stack_arg = false; // positive EBP operand not 4-byte aligned
@@ -156,6 +160,11 @@ struct BodyAbiFacts {
     // Double is only modeled at the caller's emission site.
     ReturnFacts returns;
 };
+
+// True when a stack argument's type must stay unconfirmed: any >32-bit stack
+// access, or an FP/vector access that is not a confirmed aligned single-slot
+// 32-bit dword.
+bool body_type_unconfirmed(const BodyAbiFacts& body);
 
 // One direct call site and the explicit ECX/EDX write evidence seen before it,
 // plus the caller-side return-use evidence seen after it.
