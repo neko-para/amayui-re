@@ -2219,6 +2219,11 @@ private:
     // S2c: pending is lost at this block's entry (join truncation or an
     // upstream lost block); cleared by stack resets in the same model.
     std::vector<bool> pending_lost_;
+    // pending_lost state at each call instruction as seen by the pending
+    // analysis (indexed by instruction). The variadic minimum-fixed-arity
+    // gate consults this so a truncated join can never fill the missing
+    // trailing slots with zeros and silently drop varargs.
+    std::vector<bool> pending_lost_at_;
     bool pending_fixed_point_failed_ = false;
     std::map<guest_ea, const IndirectOverride*> overrides_;
     std::vector<IndirectPlan> indirect_plans_;
@@ -9025,7 +9030,9 @@ bool Lowerer::direct_caller_cleanup_call(
     if (effective_return_kind(abi.return_kind) == abi::ReturnKind::Double) {
         return false;
     }
-    if (pending.size() != gate.slots) return false;
+    // A variadic minimum-fixed-arity call can land here with pending < slots:
+    // the fixed prefix it does own keeps its caller-cleanup pop slots.
+    if (pending.size() > gate.slots) return false;
     for (const PendingRef& ref : pending) {
         if (ref.kind != PendingRef::Kind::Push) return false;
         const std::size_t p = ref.push_index;
@@ -10721,6 +10728,7 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
 
 void Lowerer::analyze_indirect_calls() {
     indirect_plans_.assign(insns_.size(), IndirectPlan{});
+    pending_lost_at_.assign(insns_.size(), false);
     if (pending_in_.size() != blocks_.size()) return;
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
         std::vector<PendingRef> pending = pending_in_[b];
@@ -10750,6 +10758,7 @@ void Lowerer::analyze_indirect_calls() {
                 continue;
             }
             if (insn.op == Op::Call) {
+                pending_lost_at_[i] = lost;
                 if (insn.branch != BranchKind::Direct) {
                     IndirectPlan plan;
                     infer_indirect_call(i, b, pending, lost, &plan);
@@ -11176,13 +11185,30 @@ CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
             return gate;
         }
         if (pending_count < gate.slots) {
-            gate.kind = CallGate::Kind::Gated;
-            gate.reason = Reason::CallArgsMismatch;
-            gate.detail = "pending stack args " +
-                          std::to_string(pending_count) +
-                          " != declared slots " +
-                          std::to_string(gate.slots);
-            return gate;
+            // Verified variadic minimum fixed arity: the trailing declared
+            // slots are the address-taken variadic home slot(s); a caller may
+            // omit them while it still supplies the fixed prefix. Only the
+            // Caller-cleanup ret-imm-0 shape is eligible, and only when the
+            // pending stack is not tainted by a join (a truncated pending
+            // stack must stay fail-closed instead of being zero-filled).
+            const u32 min_fixed = info.abi->varargs_min_fixed_slots;
+            const bool varargs_prefix =
+                min_fixed != 0 && min_fixed < gate.slots &&
+                pending_count >= min_fixed &&
+                info.abi->cleanup == abi::CleanupOwner::Caller &&
+                info.abi->ret_imm_bytes == 0 && info.abi->ret_imm_unique &&
+                !info.abi->no_ret && !info.abi->st0 &&
+                info.abi->st0_inputs == 0 &&
+                index < pending_lost_at_.size() && !pending_lost_at_[index];
+            if (!varargs_prefix) {
+                gate.kind = CallGate::Kind::Gated;
+                gate.reason = Reason::CallArgsMismatch;
+                gate.detail = "pending stack args " +
+                              std::to_string(pending_count) +
+                              " != declared slots " +
+                              std::to_string(gate.slots);
+                return gate;
+            }
         }
         if (pending_count > gate.slots) {
             const bool direct_call =
@@ -11355,10 +11381,17 @@ std::vector<std::string> Lowerer::live_typed_arguments(
     std::sort(offsets.begin(), offsets.end());
     offsets.erase(std::unique(offsets.begin(), offsets.end()), offsets.end());
     const std::size_t n = pending_.size();
+    const u32 min_fixed = abi.varargs_min_fixed_slots;
     for (const u32 offset : offsets) {
         const u32 k = offset / 4u;
         if (k < n) {
             args.push_back(pending_[n - 1 - k].value);
+        } else if (min_fixed != 0 && k >= min_fixed) {
+            // A variadic call may omit its trailing home slot(s): the callee
+            // body keeps the declared parameter, so pass a zero placeholder.
+            // (The gate only admits this when pending >= min_fixed and the
+            // pending stack is not join-tainted.)
+            args.push_back("0x00000000u");
         } else {
             args.push_back(std::string());
         }

@@ -1203,6 +1203,30 @@ int main(int argc, char** argv) {
         }
     }
 
+    // Verified variadic minimum-fixed-arity annotations (VARARGS records).
+    // Applied after tail inheritance so an annotated target's inherited tail
+    // caller keeps the same relaxation; the declared body signature is left
+    // untouched. Any inconsistent annotation fails the generator.
+    if (have_overrides && !overrides.varargs_min_fixed_slots.empty()) {
+        for (const auto& [ea, min_fixed] :
+             overrides.varargs_min_fixed_slots) {
+            const auto found = index_by_ea.find(ea);
+            if (found == index_by_ea.end()) {
+                std::cerr << "[body-emit-gen] VARARGS EA " << hex_ea(ea)
+                          << " is missing from the prepared group list\n";
+                return 2;
+            }
+            BodyAbiResolution& resolution = entries[found->second].resolution;
+            std::string why;
+            if (!validate_varargs_min_fixed(resolution, min_fixed, &why)) {
+                std::cerr << "[body-emit-gen] VARARGS EA " << hex_ea(ea)
+                          << " is invalid: " << why << "\n";
+                return 2;
+            }
+            resolution.varargs_min_fixed_slots = min_fixed;
+        }
+    }
+
     // Pure IAT thunk entries (entry bytes are exactly `FF 25 <slot>`) take
     // their effective signature from the Win32 shim manifest: a fixed_stdcall
     // disposition supplies the stack parameter shape and stdcall cleanup, so

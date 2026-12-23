@@ -2173,6 +2173,105 @@ void guard_caller_sparse_stack_slots() {
     }
 }
 
+// VARARGS minimum-fixed-arity annotations: the TSV record parses, a duplicate
+// is rejected, and validation only accepts the Caller-cleanup ret-imm-0 shape
+// whose trailing declared slot(s) are address-taken-only (the variadic home
+// slot). The annotation never shortens the declared body signature.
+void guard_varargs_min_fixed() {
+    {
+        ManualAbiOverride overrides;
+        std::string error;
+        const std::string text =
+            "VARARGS\t0x00401234\t3\tvariadic format helper\n"
+            "VARARGS\t0x00401244\t1\n";
+        check(parse_manual_overrides(text, &overrides, &error),
+              "varargs TSV: VARARGS records parse", error.c_str());
+        check(overrides.varargs_min_fixed_slots.size() == 2 &&
+                  overrides.varargs_min_fixed_slots.at(0x00401234u) == 3 &&
+                  overrides.varargs_min_fixed_slots.at(0x00401244u) == 1,
+              "varargs TSV: min_fixed_slots retained per EA");
+
+        const std::string duplicate =
+            "VARARGS\t0x00401234\t3\n"
+            "VARARGS\t0x00401234\t2\n";
+        ManualAbiOverride dup;
+        std::string dup_error;
+        check(!parse_manual_overrides(duplicate, &dup, &dup_error) &&
+                  dup_error.find("duplicate VARARGS") != std::string::npos,
+              "varargs TSV: duplicate EA rejected");
+
+        const std::string zero = "VARARGS\t0x00401234\t0\n";
+        ManualAbiOverride zero_override;
+        std::string zero_error;
+        check(!parse_manual_overrides(zero, &zero_override, &zero_error) &&
+                  zero_error.find("invalid VARARGS") != std::string::npos,
+              "varargs TSV: zero min_fixed_slots rejected");
+
+        const std::string short_row = "VARARGS\t0x00401234\n";
+        ManualAbiOverride short_override;
+        std::string short_error;
+        check(!parse_manual_overrides(short_row, &short_override,
+                                      &short_error) &&
+                  short_error.find("needs at least 3") != std::string::npos,
+              "varargs TSV: short VARARGS row rejected");
+    }
+
+    // [ebp+8]/[ebp+0Ch]/[ebp+10h] are read; [ebp+14h] is only LEA'd (the
+    // address-taken variadic home slot). The body has Caller cleanup, ret 0.
+    const BodyFunctionScan scan = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x03, 0x45, 0x0C, 0x03, 0x45,
+         0x10, 0x8D, 0x4D, 0x14, 0x5D, 0xC3}));
+    const BodyAbiResolution resolved = resolve_auto(scan.abi);
+    check(resolved.generated && resolved.cleanup == CleanupOwner::Caller &&
+              resolved.ret_imm_bytes == 0 &&
+              resolved.stack_offsets.size() == 4 &&
+              resolved.stack_offsets[3] == 12 &&
+              resolved.stack_params.size() == 4,
+          "varargs resolve: fixed prefix + address-taken home slot",
+          resolved.unsupported_reason.c_str());
+    std::string why;
+    check(validate_varargs_min_fixed(resolved, 3, &why),
+          "varargs validate: min_fixed 3 with address-taken slot 12 passes",
+          why.c_str());
+    check(!validate_varargs_min_fixed(resolved, 2, &why),
+          "varargs validate: min_fixed 2 leaves a read trailing slot");
+    check(!validate_varargs_min_fixed(resolved, 4, &why),
+          "varargs validate: min_fixed must be below the declared slot count");
+    {
+        BodyAbiResolution callee = resolved;
+        callee.cleanup = CleanupOwner::Callee;
+        callee.ret_imm_bytes = 4;
+        check(!validate_varargs_min_fixed(callee, 3, &why),
+              "varargs validate: Callee cleanup rejected");
+        BodyAbiResolution ret_imm = resolved;
+        ret_imm.ret_imm_bytes = 4;
+        check(!validate_varargs_min_fixed(ret_imm, 3, &why),
+              "varargs validate: non-zero ret_imm rejected");
+        BodyAbiResolution st0 = resolved;
+        st0.st0 = true;
+        st0.st0_inputs = 1;
+        check(!validate_varargs_min_fixed(st0, 3, &why),
+              "varargs validate: hidden st0 argument rejected");
+        BodyAbiResolution wide = resolved;
+        wide.stack_params[3].width_bits = 64;
+        check(!validate_varargs_min_fixed(wide, 3, &why),
+              "varargs validate: wide trailing home slot rejected");
+        BodyAbiResolution read_home = resolved;
+        read_home.stack_params[3].read = true;
+        check(!validate_varargs_min_fixed(read_home, 3, &why),
+              "varargs validate: read trailing slot rejected");
+    }
+    {
+        BodyAbiResolution annotated = resolved;
+        annotated.varargs_min_fixed_slots = 3;
+        const BodyAbiResolution inherited =
+            inherit_tail_abi(annotated, 0x00401200u);
+        check(inherited.varargs_min_fixed_slots == 3 &&
+                  inherited.inherited,
+              "varargs validate: min_fixed survives tail inheritance");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2190,6 +2289,7 @@ int main() {
     guard_manual_multi_st0_and_slot_decomposition();
     guard_callee_ret_imm_stack_slots();
     guard_caller_sparse_stack_slots();
+    guard_varargs_min_fixed();
     guard_frameless_tail_and_esp();
     guard_multi_range_owner();
     guard_other_unsupported_shapes();

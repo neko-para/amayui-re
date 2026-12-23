@@ -1207,3 +1207,16 @@ GROUP	crt_math_004F2869	0	0	-	Caller	0	true	__check_range_exit dead helper
 MEMBER	crt_math_004F2869	0x004F2869
 GROUP	crt_math_004F1769	0	0	-	Caller	0	true	__libm_error_support dead helper
 MEMBER	crt_math_004F1769	0x004F1769
+# Verified variadic minimum fixed stack arity (VARARGS ea min_fixed_slots).
+# The body signature keeps its trailing address-taken variadic home slot; these
+# records only let a Caller-cleanup call omit the trailing variadic slots while
+# it still supplies at least the fixed prefix. All eight are IDA-verified
+# variadic bodies (lea [ebp+ArgList] passed as a va_list to the CRT).
+VARARGS	0x004E8A19	3	_sprintf_s: (Buffer, size, Format, ...)
+VARARGS	0x00408050	3	sub_408050: (Buffer, int, Format, ...)
+VARARGS	0x004BFDA0	1	sub_4BFDA0: (Format, ...)
+VARARGS	0x004BFE00	1	sub_4BFE00: (Format, ...)
+VARARGS	0x004BFD50	1	sub_4BFD50: (Format, ...)
+VARARGS	0x004A1C50	2	sub_4A1C50: (Buffer, Format, ...)
+VARARGS	0x004C8EE0	2	sub_4C8EE0: (this/ecx, Buffer, Format, ...)
+VARARGS	0x004EDBE8	1	_printf: (Format, ...)

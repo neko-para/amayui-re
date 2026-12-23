@@ -12417,6 +12417,223 @@ void guard_direct_call_surplus() {
     }
 }
 
+// 33c) Variadic minimum-fixed-arity gate: a verified target keeps its full
+// declared body signature (the trailing address-taken home slot stays a
+// parameter), while a direct Caller-cleanup caller may supply only the fixed
+// prefix; the missing trailing slot(s) are passed as zero. Exact arity, the
+// existing surplus path, tail jmps, and every non-Caller / non-zero-ret-imm /
+// join-tainted shape are covered.
+void guard_varargs_min_fixed_arity() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    const guest_ea kCalleeA = 0x00401100u;
+
+    const auto make_callee = [](u32 slots, u32 min_fixed,
+                                CleanupOwner cleanup, u16 ret_imm) {
+        BodyAbiResolution abi = make_abi();
+        abi.cleanup = cleanup;
+        abi.ret_imm_bytes = ret_imm;
+        abi.varargs_min_fixed_slots = min_fixed;
+        for (u32 k = 0; k < slots; ++k) {
+            BodyStackArg arg;
+            arg.stack_off = k * 4u;
+            arg.width_bits = 32;
+            abi.stack_params.push_back(arg);
+            abi.stack_offsets.push_back(k * 4u);
+        }
+        return abi;
+    };
+    const auto emit_code = [&](const std::vector<u8>& code,
+                               std::vector<EmitAbiEntry> entries) {
+        std::sort(entries.begin(), entries.end(),
+                  [](const EmitAbiEntry& a, const EmitAbiEntry& b) {
+                      return a.ea < b.ea;
+                  });
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis =
+            std::span<const EmitAbiEntry>(entries.data(), entries.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        return emit_bytes(code, frameless, caller, &index);
+    };
+    const auto push_imm = [](std::vector<u8>& code, u8 value) {
+        code.push_back(0x6A);
+        code.push_back(value);
+    };
+    const auto call_direct = [](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(target - next);
+        code.push_back(0xE8);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    };
+    const auto jmp_direct = [](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(target - next);
+        code.push_back(0xE9);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    };
+    const auto expect_gated = [&](const EmitResult& r, guest_ea call_ea,
+                                  const char* label) {
+        check(r.definition.find("= guest_fn_") == std::string::npos &&
+                  r.definition.find("return guest_fn_") == std::string::npos,
+              std::string(label) + ": no live call");
+        check(has_spot_at(r, call_ea, Reason::CallArgsMismatch),
+              std::string(label) + ": call site has call_args_mismatch");
+        check(r.incompatible.size() == 1 &&
+                  r.incompatible[0].site_ea == call_ea &&
+                  r.incompatible[0].reason == Reason::CallArgsMismatch,
+              std::string(label) + ": incompatible call_args_mismatch row");
+    };
+
+    // 1) pending == min_fixed < slots: the trailing home slot is zero-filled.
+    {
+        BodyAbiResolution callee = make_callee(2, 1, CleanupOwner::Caller, 0);
+        std::vector<u8> code;
+        push_imm(code, 0x11);
+        call_direct(code, kCalleeA);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
+        require_no_manual(r, "varargs min fixed: pending == min fixed");
+        check(r.definition.find(
+                  "eax = guest_fn_00401100(p0, 0x00000000u);") !=
+                  std::string::npos,
+              "varargs min fixed: trailing slot zero-filled");
+        check(r.incompatible.empty(),
+              "varargs min fixed: no incompatible row");
+        remember("varargs min fixed: pending == min fixed", r.definition);
+    }
+    // 2) Exact arity still passes the real trailing argument unchanged.
+    {
+        BodyAbiResolution callee = make_callee(2, 1, CleanupOwner::Caller, 0);
+        std::vector<u8> code;
+        push_imm(code, 0x11);
+        push_imm(code, 0x22);
+        call_direct(code, kCalleeA);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
+        require_no_manual(r, "varargs min fixed: exact arity");
+        check(r.definition.find("eax = guest_fn_00401100(p1, p0);") !=
+                  std::string::npos,
+              "varargs min fixed: exact arity keeps the supplied trailing arg");
+        check(r.incompatible.empty(),
+              "varargs min fixed: exact arity has no incompatible row");
+    }
+    // 3) pending < min_fixed: still gated.
+    {
+        BodyAbiResolution callee = make_callee(2, 1, CleanupOwner::Caller, 0);
+        std::vector<u8> code;
+        const guest_ea call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeA);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
+        expect_gated(r, call_ea, "varargs min fixed neg below min_fixed");
+    }
+    // 4) Tail jmp: same relaxed arity and zero-fill.
+    {
+        BodyAbiResolution callee = make_callee(2, 1, CleanupOwner::Caller, 0);
+        std::vector<u8> code;
+        push_imm(code, 0x11);
+        jmp_direct(code, kCalleeA);
+        const EmitResult r =
+            emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
+        check(r.definition.find(
+                  "return guest_fn_00401100(p0, 0x00000000u);") !=
+                  std::string::npos,
+              "varargs min fixed tail jmp: zero-filled tail call");
+        check(r.incompatible.empty(),
+              "varargs min fixed tail jmp: no incompatible row");
+        remember("varargs min fixed tail jmp", r.definition);
+    }
+    // 5) Fail-closed shape negatives.
+    {
+        BodyAbiResolution callee = make_callee(2, 1, CleanupOwner::Callee, 8);
+        std::vector<u8> code;
+        push_imm(code, 0x11);
+        const guest_ea call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeA);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
+        expect_gated(r, call_ea, "varargs min fixed neg callee cleanup");
+    }
+    {
+        BodyAbiResolution callee = make_callee(2, 1, CleanupOwner::Caller, 4);
+        std::vector<u8> code;
+        push_imm(code, 0x11);
+        const guest_ea call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeA);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
+        expect_gated(r, call_ea, "varargs min fixed neg nonzero ret_imm");
+    }
+    {
+        BodyAbiResolution callee = make_callee(2, 2, CleanupOwner::Caller, 0);
+        std::vector<u8> code;
+        push_imm(code, 0x11);
+        const guest_ea call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeA);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
+        expect_gated(r, call_ea, "varargs min fixed neg min_fixed == slots");
+    }
+    {
+        BodyAbiResolution callee = make_callee(2, 1, CleanupOwner::Caller, 0);
+        callee.st0 = true;
+        callee.st0_inputs = 1;
+        std::vector<u8> code;
+        push_imm(code, 0x11);
+        const guest_ea call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeA);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
+        expect_gated(r, call_ea, "varargs min fixed neg st0");
+    }
+    // 6) Join-tainted pending: the two predecessors disagree on pending_out,
+    // so the join block is pending-lost. Its fresh push reaches min_fixed but
+    // the truncated stack must stay gated instead of being zero-filled.
+    {
+        BodyAbiResolution callee = make_callee(2, 1, CleanupOwner::Caller, 0);
+        std::vector<u8> code = bytes_of(
+            {0x85, 0xC0, 0x74, 0x0A,             // test eax,eax; jz +0x0A
+             0x68, 0x11, 0x00, 0x00, 0x00,       // push 0x11
+             0xE9, 0x0A, 0x00, 0x00, 0x00,       // jmp join
+             0x68, 0x22, 0x00, 0x00, 0x00,       // push 0x22
+             0x68, 0x33, 0x00, 0x00, 0x00,       // push 0x33
+             0x68, 0x44, 0x00, 0x00, 0x00});     // join: push 0x44
+        const guest_ea call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeA);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
+        expect_gated(r, call_ea, "varargs min fixed neg join-tainted pending");
+        check(r.incompatible.size() == 1 &&
+                  r.incompatible[0].detail.find("pending stack args 1") !=
+                      std::string::npos,
+              "varargs min fixed neg join-tainted pending: detail names 1 arg");
+    }
+}
+
 // Integer MMX instructions (18 forms plus EMMS) lower onto plain std::uint64_t
 // mm0..mm7 locals.  The helpers implement portable packed-lane arithmetic;
 // SSE encodings that share the mnemonic stay fail-closed as FpOrVector.
@@ -12782,6 +12999,7 @@ int main() {
     guard_callee_ret_imm_call_gate();
     guard_caller_sparse_stack_slots_call_gate();
     guard_direct_call_surplus();
+    guard_varargs_min_fixed_arity();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

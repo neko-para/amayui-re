@@ -1575,6 +1575,7 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
     std::vector<std::pair<std::string, std::string>> pending_unknowns;
     std::vector<std::pair<std::string, ReturnKind>> pending_returns;
     std::vector<std::pair<guest_ea, ReturnKind>> pending_ea_returns;
+    std::vector<std::pair<guest_ea, u32>> pending_varargs;
     std::size_t line_number = 0;
     std::size_t begin = 0;
     while (begin <= text.size()) {
@@ -1825,6 +1826,27 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
                 }
                 pending_ea_returns.emplace_back(
                     static_cast<guest_ea>(ea_value), kind);
+            } else if (fields[0] == "VARARGS") {
+                if (fields.size() < 3) {
+                    if (error != nullptr) {
+                        *error = comment_prefix +
+                                 "VARARGS needs at least 3 tab-separated fields";
+                    }
+                    return false;
+                }
+                u32 ea_value = 0;
+                u32 min_fixed = 0;
+                if (!parse_u32_text(fields[1], &ea_value) || ea_value == 0 ||
+                    !parse_u32_text(fields[2], &min_fixed) ||
+                    min_fixed == 0) {
+                    if (error != nullptr) {
+                        *error = comment_prefix +
+                                 "invalid VARARGS EA or min_fixed_slots";
+                    }
+                    return false;
+                }
+                pending_varargs.emplace_back(static_cast<guest_ea>(ea_value),
+                                             min_fixed);
             } else {
                 if (error != nullptr) {
                     *error = comment_prefix + "unknown record type '" +
@@ -1942,6 +1964,14 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
         ManualAbiSignature effective = group->second;
         apply_manual_return_kind(&effective, kind);
         parsed.ea_signatures.emplace(ea, std::move(effective));
+    }
+    for (const auto& [ea, min_fixed] : pending_varargs) {
+        if (!parsed.varargs_min_fixed_slots.emplace(ea, min_fixed).second) {
+            if (error != nullptr) {
+                *error = "duplicate VARARGS for " + hex32(ea);
+            }
+            return false;
+        }
     }
     *out = std::move(parsed);
     return true;
@@ -2284,6 +2314,54 @@ BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
     complete_callee_stack_slots(resolution);
     complete_caller_sparse_stack_slots(resolution);
     return resolution;
+}
+
+bool validate_varargs_min_fixed(const BodyAbiResolution& resolution,
+                                u32 min_fixed_slots, std::string* error) {
+    const auto fail = [&](const char* text) {
+        if (error != nullptr) *error = text;
+        return false;
+    };
+    if (!resolution.generated) return fail("ABI is not generated");
+    if (min_fixed_slots == 0) return fail("min_fixed_slots is zero");
+    if (resolution.cleanup != CleanupOwner::Caller) {
+        return fail("cleanup is not Caller");
+    }
+    if (resolution.ret_imm_bytes != 0) return fail("ret_imm is not zero");
+    if (!resolution.ret_imm_unique) return fail("ret_imm is not unique");
+    if (resolution.no_ret) return fail("no_ret");
+    if (resolution.st0 || resolution.st0_inputs != 0) {
+        return fail("hidden st0 input");
+    }
+    if (resolution.width_unconfirmed || resolution.type_unconfirmed) {
+        return fail("width/type unconfirmed");
+    }
+    std::vector<BodyStackArg> params = resolution.stack_params;
+    if (params.empty()) {
+        return fail("stack_params is empty");
+    }
+    std::sort(params.begin(), params.end(),
+              [](const BodyStackArg& a, const BodyStackArg& b) {
+                  return a.stack_off < b.stack_off;
+              });
+    for (std::size_t k = 0; k < params.size(); ++k) {
+        if (params[k].stack_off != static_cast<u32>(k) * 4u) {
+            return fail("stack slots are not contiguous from 0");
+        }
+    }
+    if (min_fixed_slots >= params.size()) {
+        return fail("min_fixed_slots is not below the declared slot count");
+    }
+    for (std::size_t k = min_fixed_slots; k < params.size(); ++k) {
+        const BodyStackArg& arg = params[k];
+        if (!arg.address_taken || arg.read || arg.write) {
+            return fail("trailing variadic slot is not address-taken-only");
+        }
+        if (arg.width_bits > 32) {
+            return fail("trailing variadic slot is wider than 32 bits");
+        }
+    }
+    return true;
 }
 
 BodyTailTarget choose_tail_target(const BodyAbiFacts& body,

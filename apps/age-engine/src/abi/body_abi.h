@@ -254,6 +254,12 @@ BodyRegCompletion complete_unused_registers(
 //   DENY <TAB> reason <TAB> ea        (manual exclusion; body result ignored)
 //   RET <TAB> group <TAB> kind [<TAB> note]    (group-level return kind)
 //   RETEA <TAB> ea <TAB> kind [<TAB> note]     (single-EA, wins over RET)
+//   VARARGS <TAB> ea <TAB> min_fixed_slots [<TAB> note]
+// Verified minimum fixed stack arity of a variadic function. It does not
+// change the body signature (the emitted function keeps every declared slot,
+// including the address-taken variadic home slot so the body still compiles);
+// it only lets a direct caller with Caller cleanup and ret_imm 0 omit trailing
+// variadic slots while pending stack args >= min_fixed_slots.
 // RETEA is restricted to EAs listed as MEMBER of a group; a RETEA for a
 // non-member EA is rejected. There is no return-kind-only override record.
 // `kind` is void/u32/u64/double/x87/unknown; x87 normalizes to Double.
@@ -299,6 +305,9 @@ struct ManualAbiOverride {
     // Effective per-EA signatures for RETEA overrides; only populated for
     // member EAs and returned by find_manual_signature ahead of the group.
     std::map<guest_ea, ManualAbiSignature> ea_signatures;
+    // Verified minimum fixed stack arity for variadic guest functions (VARARGS
+    // records). Does not alter the body signature; consumed by the call gate.
+    std::map<guest_ea, u32> varargs_min_fixed_slots;
 };
 
 bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
@@ -340,6 +349,13 @@ struct BodyAbiResolution {
     bool type_unconfirmed = false;
     bool inherited = false;
     guest_ea inherited_from = 0;
+    // Verified minimum fixed arity of a variadic stack-argument function.
+    // 0 = not annotated (exact arity). When non-zero and smaller than the
+    // declared stack slots, the trailing slots are the variadic home slots:
+    // a direct caller-cleanup call with ret_imm 0 may omit them while it still
+    // supplies at least this many 32-bit stack slots. The declared body
+    // signature is never shortened, so the body keeps its address-taken slots.
+    u32 varargs_min_fixed_slots = 0;
     // Comma-separated explicit unknown markers (e.g. caller_conflict_ecx)
     // carried into the skeleton comment when the function still generates.
     std::string unknown_reasons;
@@ -360,6 +376,15 @@ BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
                                    const BodyRegCompletion& completion,
                                    const ManualAbiSignature* manual,
                                    bool extent_ok, bool extent_complete);
+
+// Validate a VARARGS minimum-fixed-arity annotation against a resolved ABI.
+// The declared body signature is never shortened: every slot from min_fixed
+// through the highest declared offset must be an address-taken-only 32-bit
+// stack slot (the variadic home slot the body leaks to its va_list consumer).
+// Only the auto-resolved Caller-cleanup ret-imm-0 shape is accepted. Returns
+// false and fills *error on any mismatch (fail-closed).
+bool validate_varargs_min_fixed(const BodyAbiResolution& resolution,
+                                u32 min_fixed_slots, std::string* error);
 
 // Direct tail-inheritance target selection. `function_entries` must be sorted.
 // The ESP `sub [esp+arg_0],imm; jmp target` pattern wins; otherwise a
