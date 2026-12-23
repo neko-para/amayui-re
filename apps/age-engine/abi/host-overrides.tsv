@@ -4,3 +4,5 @@
 HOST	0x004E7400	crt_memory	_memset: host std::memset over validated guest memory
 HOST	0x004E74B0	crt_memory	_memcpy: host std::memmove over validated guest memory (overlap-safe)
 HOST	0x004E78E0	crt_memory	_memcpy_0: host std::memmove over validated guest memory (overlap-safe)
+HOST	0x004E8D8C	crt_conv	_itoa_s host implementation
+HOST	0x004E8CD2	crt_conv_dead	xtoa_s private helper superseded by host _itoa_s

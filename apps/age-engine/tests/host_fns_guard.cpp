@@ -1,9 +1,10 @@
-// Host-implemented CRT memory functions guard: executes the real
-// host_override guest_fn_* definitions for _memset (0x004E7400), _memcpy
-// (0x004E74B0) and _memcpy_0 (0x004E78E0) through the real MemoryArena.
-// Covers n == 0 (returns dst without touching memory), overlapping copies in
-// both directions (memmove semantics), a copy/fill across a page boundary,
-// memset's low-byte conversion, and return dst.
+// Host-implemented CRT functions guard: executes the real host_override
+// guest_fn_* definitions for _memset (0x004E7400), _memcpy (0x004E74B0),
+// _memcpy_0 (0x004E78E0) and _itoa_s (0x004E8D8C) through the real
+// MemoryArena. Covers n == 0 (returns dst without touching memory),
+// overlapping copies in both directions (memmove semantics), a copy/fill
+// across a page boundary, memset's low-byte conversion, return dst, and
+// MSVC _itoa_s digits/sign/radix/ERANGE/EINVAL contracts.
 
 #include <cstdint>
 #include <cstdio>
@@ -187,6 +188,99 @@ void guard_memset(ProcessState& process, std::uint32_t base) {
           "memset: page-boundary fill crosses into the next page");
 }
 
+std::string read_c_string(ProcessState& process, std::uint32_t address) {
+    std::string out;
+    for (std::uint32_t i = 0; i < 64u; ++i) {
+        const auto value = process.memory().rd8(address + i);
+        if (!value.has_value() || *value == 0u) break;
+        out.push_back(static_cast<char>(*value));
+    }
+    return out;
+}
+
+void guard_itoa_s(ProcessState& process, std::uint32_t base) {
+    using age::generated::guest_fn_004E8D8C;
+    const std::uint32_t buf = base + 0x800u;
+    auto fill = [&](std::uint32_t address, std::uint32_t n,
+                    std::uint8_t value) {
+        for (std::uint32_t i = 0; i < n; ++i) {
+            write_byte(process, address + i, value);
+        }
+    };
+    auto expect_ok = [&](std::uint32_t value, std::uint32_t radix,
+                         const char* expected, const char* label) {
+        fill(buf, 48u, 0xCCu);
+        const std::uint32_t result = guest_fn_004E8D8C(value, buf, 40u, radix);
+        check(result == 0u, label);
+        const std::string text = read_c_string(process, buf);
+        const bool equal = text == expected;
+        if (!equal) {
+            std::printf("FAIL %s: got '%s' expected '%s'\n", label,
+                        text.c_str(), expected);
+        }
+        check(equal, "itoa_s: exact digits");
+        check(read_byte(process, buf + static_cast<std::uint32_t>(text.size())) ==
+                  0u,
+              "itoa_s: NUL terminated");
+        check(read_byte(process, buf + 40u) == 0xCCu,
+              "itoa_s: does not write past the reported size");
+    };
+
+    expect_ok(0u, 10u, "0", "itoa_s decimal zero");
+    expect_ok(12345u, 10u, "12345", "itoa_s decimal positive");
+    expect_ok(static_cast<std::uint32_t>(-123), 10u, "-123",
+              "itoa_s decimal negative");
+    expect_ok(0x80000000u, 10u, "-2147483648",
+              "itoa_s decimal INT32_MIN");
+    expect_ok(0xDEADBEEFu, 16u, "deadbeef", "itoa_s hex lowercase");
+    expect_ok(255u, 16u, "ff", "itoa_s hex ff");
+    expect_ok(5u, 2u, "101", "itoa_s binary");
+    expect_ok(42u, 2u, "101010", "itoa_s binary 42");
+    expect_ok(1295u, 36u, "zz", "itoa_s radix 36");
+    expect_ok(71u, 36u, "1z", "itoa_s radix 36 mixed");
+    expect_ok(0xFFFFFFFFu, 16u, "ffffffff",
+              "itoa_s non-decimal is unsigned");
+
+    // Exact fit: "12345" + NUL is 6 bytes.
+    fill(buf, 16u, 0xCCu);
+    check(guest_fn_004E8D8C(12345u, buf, 6u, 10u) == 0u,
+          "itoa_s exact buffer size succeeds");
+    check(read_c_string(process, buf) == "12345",
+          "itoa_s exact buffer size writes the string");
+
+    // Too small: ERANGE (34) and Buffer[0] = '\0'.
+    fill(buf, 16u, 0xCCu);
+    check(guest_fn_004E8D8C(12345u, buf, 5u, 10u) == 34u,
+          "itoa_s too-small buffer returns ERANGE");
+    check(read_byte(process, buf) == 0u,
+          "itoa_s too-small buffer zeroes Buffer[0]");
+    fill(buf, 16u, 0xCCu);
+    check(guest_fn_004E8D8C(0x80000000u, buf, 11u, 10u) == 34u,
+          "itoa_s INT32_MIN one byte short returns ERANGE");
+    check(read_byte(process, buf) == 0u,
+          "itoa_s INT32_MIN one byte short zeroes Buffer[0]");
+
+    // Invalid radix: EINVAL (22) and Buffer[0] = '\0'.
+    for (const std::uint32_t radix : {0u, 1u, 37u, 100u}) {
+        fill(buf, 8u, 0xCCu);
+        check(guest_fn_004E8D8C(123u, buf, 8u, radix) == 22u,
+              "itoa_s invalid radix returns EINVAL");
+        check(read_byte(process, buf) == 0u,
+              "itoa_s invalid radix zeroes Buffer[0]");
+    }
+
+    // NULL buffer / zero size: EINVAL (22), without touching memory.
+    check(guest_fn_004E8D8C(123u, 0u, 16u, 10u) == 22u,
+          "itoa_s NULL buffer returns EINVAL");
+    check(guest_fn_004E8D8C(123u, 0u, 0u, 10u) == 22u,
+          "itoa_s NULL buffer zero size returns EINVAL");
+    fill(buf, 8u, 0xCCu);
+    check(guest_fn_004E8D8C(123u, buf, 0u, 10u) == 22u,
+          "itoa_s zero size returns EINVAL");
+    check(read_byte(process, buf) == 0xCCu,
+          "itoa_s zero size leaves the buffer untouched");
+}
+
 void guard_arena_ranges(ProcessState& process, std::uint32_t base) {
     MemoryArena& memory = process.memory();
     check(memory.range_readable(base, 0x2000u),
@@ -213,6 +307,7 @@ int main() {
     check(base != 0u, "arena: two-page allocation succeeds");
 
     guard_arena_ranges(process, base);
+    guard_itoa_s(process, base);
     guard_memset(process, base);
     guard_memcpy_impl("_memcpy: returns dst", &age::generated::guest_fn_004E74B0,
                       process, base);
