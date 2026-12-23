@@ -929,7 +929,6 @@ GROUP	manual_073	0	0	-	Caller	0	true	manual signature group
 REGS	manual_073	esi
 UNKNOWN	manual_073	regs_unconfirmed
 MEMBER	manual_073	0x004E912D
-MEMBER	manual_073	0x004F3AC3
 MEMBER	manual_073	0x004F81A0
 MEMBER	manual_073	0x004F8207
 GROUP	manual_074	0	0	0,4,8	Caller	0	true	manual signature group
@@ -1220,3 +1219,15 @@ VARARGS	0x004BFD50	1	sub_4BFD50: (Format, ...)
 VARARGS	0x004A1C50	2	sub_4A1C50: (Buffer, Format, ...)
 VARARGS	0x004C8EE0	2	sub_4C8EE0: (this/ecx, Buffer, Format, ...)
 VARARGS	0x004EDBE8	1	_printf: (Format, ...)
+# Verified CRT locale helper: getSystemCP(int) at 0x004F3AC3..0x004F3B3F.
+# Disassembly of the bytes shows the only input is ESI (read before any
+# write; no ECX/EDX input, no stack argument, no ret imm), EBX is saved and
+# restored, cleanup is the caller's, and every return path produces the
+# 32-bit result in EAX (both callers at 0x004F3B5A and 0x004F3D4D load ESI
+# from their stack argument immediately before the call and consume EAX).
+# This replaces the library-wide legacy `regs_unconfirmed` placeholder that
+# grouped it with unrelated manual_073 members.
+GROUP	crt_locale_004F3AC3	0	0	-	Caller	0	true	getSystemCP(int): ESI usercall input, EAX u32 return
+REGS	crt_locale_004F3AC3	esi
+MEMBER	crt_locale_004F3AC3	0x004F3AC3
+RETEA	0x004F3AC3	u32	verified_bytes_getSystemCP_esi_usercall_u32
