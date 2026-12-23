@@ -29,6 +29,7 @@
 #include "codegen/emit/host_overrides.h"
 #include "codegen/result.h"
 #include "codegen/validator.h"
+#include "runtime/mmx_helpers.hpp"
 
 #include "body_emit_driver_support.h"
 
@@ -3143,6 +3144,12 @@ void guard_support_header() {
     check(header.find("#include \"runtime/age_engine_generated_runtime.hpp\"") !=
               std::string::npos,
           "support: runtime mode includes bridge header");
+    check(header.find("#include \"runtime/mmx_helpers.hpp\"") !=
+              std::string::npos,
+          "support: mmx helpers included");
+    check(header.find("#include \"runtime/mmx_helpers.hpp\"") <
+              header.find("#ifdef AGE_ENGINE_USE_RUNTIME"),
+          "support: mmx helpers included unconditionally at the top");
     const std::size_t runtime_branch =
         header.find("#ifdef AGE_ENGINE_USE_RUNTIME");
     const std::size_t else_branch = header.find("#else");
@@ -11999,6 +12006,291 @@ void guard_direct_call_surplus() {
     }
 }
 
+// Integer MMX instructions (18 forms plus EMMS) lower onto plain std::uint64_t
+// mm0..mm7 locals.  The helpers implement portable packed-lane arithmetic;
+// SSE encodings that share the mnemonic stay fail-closed as FpOrVector.
+void guard_mmx_ops() {
+    namespace rt = age::generated::rt;
+
+    // Direct helper values (header-only, portable uint64_t arithmetic).
+    check(rt::mmx_sext16(0x8000u) == -32768 && rt::mmx_sext16(0x7fffu) == 32767,
+          "mmx sext16 boundaries");
+    check(rt::mmx_pandn(0x00FF00FF00FF00FFull, 0xFFFF0000FFFF0000ull) ==
+              0xFF000000FF000000ull,
+          "mmx pandn (~a) & b");
+    check(rt::mmx_pand(0xF0F0F0F0F0F0F0F0ull, 0x0FF00FF00FF00FF0ull) ==
+              0x00F000F000F000F0ull,
+          "mmx pand");
+    check(rt::mmx_por(0xF0F0000000000000ull, 0x0000FFFF00000000ull) ==
+              0xF0F0FFFF00000000ull,
+          "mmx por");
+    check(rt::mmx_pxor(0xFFFF0000FFFF0000ull, 0x0F0F0F0F0F0F0F0Full) ==
+              0xF0F00F0FF0F00F0Full,
+          "mmx pxor");
+    check(rt::mmx_paddw(0x80007FFF0001FFFFull, 0x80010001FFFF0001ull) ==
+              0x0001800000000000ull,
+          "mmx paddw wraps each 16-bit lane independently");
+    check(rt::mmx_psubw(0xFFFF800000050000ull, 0xFFFF000100070001ull) ==
+              0x00007FFFFFFEFFFFull,
+          "mmx psubw borrows per 16-bit lane");
+    check(rt::mmx_pmullw(0x00028000FFFF0100ull, 0x8000000200020100ull) ==
+              0x00000000FFFE0000ull,
+          "mmx pmullw truncates each lane product to 16 bits");
+    check(rt::mmx_paddusw(0x00010000FFF0FFFFull, 0x0001FFFF00200001ull) ==
+              0x0002FFFFFFFFFFFFull,
+          "mmx paddusw saturates unsigned lanes at 0xFFFF");
+    check(rt::mmx_psubsw(0x000080007FFF8000ull, 0x80007FFFFFFF0001ull) ==
+              0x7FFF80007FFF8000ull,
+          "mmx psubsw saturates signed lanes to [-32768, 32767]");
+    check(rt::mmx_psllw(0x123456789ABCDEF0ull, 4) ==
+              0x23406780ABC0EF00ull &&
+              rt::mmx_psllw(0x123456789ABCDEF0ull, 0) ==
+                  0x123456789ABCDEF0ull &&
+              rt::mmx_psllw(0x123456789ABCDEF0ull, 16) == 0 &&
+              rt::mmx_psllw(0x123456789ABCDEF0ull, 64) == 0,
+          "mmx psllw count 0 / 4 / >=16");
+    check(rt::mmx_psrlw(0x123456789ABCDEF0ull, 4) ==
+              0x0123056709AB0DEFull &&
+              rt::mmx_psrlw(0x123456789ABCDEF0ull, 0) ==
+                  0x123456789ABCDEF0ull &&
+              rt::mmx_psrlw(0x123456789ABCDEF0ull, 16) == 0,
+          "mmx psrlw count 0 / 4 / >=16");
+    check(rt::mmx_psraw(0x80007FFFFFFF0001ull, 4) ==
+              0xF80007FFFFFF0000ull &&
+              rt::mmx_psraw(0x80007FFFFFFF0001ull, 0) ==
+                  0x80007FFFFFFF0001ull &&
+              rt::mmx_psraw(0x80007FFFFFFF0001ull, 16) ==
+                  0xFFFF0000FFFF0000ull &&
+              rt::mmx_psraw(0x80007FFFFFFF0001ull, 99) ==
+                  0xFFFF0000FFFF0000ull,
+          "mmx psraw arithmetic sign fill at count 0 / 4 / >=16");
+    check(rt::mmx_psrlq(0x8000000000000001ull, 0) ==
+                  0x8000000000000001ull &&
+              rt::mmx_psrlq(0x8000000000000001ull, 32) ==
+                  0x0000000080000000ull &&
+              rt::mmx_psrlq(0x8000000000000001ull, 63) == 1 &&
+              rt::mmx_psrlq(0x8000000000000001ull, 64) == 0 &&
+              rt::mmx_psrlq(0x8000000000000001ull, 65) == 0,
+          "mmx psrlq is one 64-bit logical shift");
+    check(rt::mmx_punpcklbw(0x1122334455667788ull, 0x99AABBCCDDEEFF00ull) ==
+              0xDD55EE66FF770088ull,
+          "mmx punpcklbw interleaves low bytes a0,b0,...");
+    check(rt::mmx_packuswb(0x7FFFFFFF01000001ull, 0x00FF800000100000ull) ==
+              0xFF001000FF00FF01ull,
+          "mmx packuswb saturates four signed words to bytes");
+    check(rt::mmx_pcmpeqw(0x0001000200010003ull, 0x0001000000010004ull) ==
+              0xFFFF0000FFFF0000ull,
+          "mmx pcmpeqw lane equality");
+
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.eax = true;
+    abi.ecx = true;
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
+    const auto lower_ok = [&](const std::string& label,
+                              std::initializer_list<unsigned> opcode,
+                              const std::string& shape) {
+        std::vector<u8> bytes = bytes_of(opcode);
+        bytes.push_back(0xC3);
+        const EmitResult r = emit_bytes(bytes, frameless, abi);
+        require_no_manual(r, label);
+        check(has(r, shape), label + " shape", shape.c_str());
+        remember(label, r.definition);
+        return r;
+    };
+
+    {
+        const EmitResult r = lower_ok("mmx movq mm,mm", {0x0F, 0x6F, 0xC1},
+                                      "mm0 = mm1;");
+        check(has(r, "std::uint64_t mm0 = 0;") &&
+                  has(r, "std::uint64_t mm1 = 0;"),
+              "mmx movq: referenced mm0/mm1 declared");
+    }
+    {
+        const EmitResult r = lower_ok(
+            "mmx movd mm,r32", {0x0F, 0x6E, 0xC0},
+            "mm0 = static_cast<std::uint64_t>(eax);");
+        check(!has(r, "mm0 = eax;"), "mmx movd mm,r32: zero-extends to 64 bits");
+    }
+    lower_ok("mmx pand", {0x0F, 0xDB, 0xC1},
+             "mm0 = rt::mmx_pand(mm0, mm1);");
+    lower_ok("mmx por", {0x0F, 0xEB, 0xC1},
+             "mm0 = rt::mmx_por(mm0, mm1);");
+    lower_ok("mmx pxor", {0x0F, 0xEF, 0xC1},
+             "mm0 = rt::mmx_pxor(mm0, mm1);");
+    lower_ok("mmx pandn", {0x0F, 0xDF, 0xC1},
+             "mm0 = rt::mmx_pandn(mm0, mm1);");
+    lower_ok("mmx paddw", {0x0F, 0xFD, 0xC1},
+             "mm0 = rt::mmx_paddw(mm0, mm1);");
+    lower_ok("mmx psubw", {0x0F, 0xF9, 0xC1},
+             "mm0 = rt::mmx_psubw(mm0, mm1);");
+    lower_ok("mmx paddusw", {0x0F, 0xDD, 0xC1},
+             "mm0 = rt::mmx_paddusw(mm0, mm1);");
+    lower_ok("mmx psubsw", {0x0F, 0xE9, 0xC1},
+             "mm0 = rt::mmx_psubsw(mm0, mm1);");
+    lower_ok("mmx pmullw", {0x0F, 0xD5, 0xC1},
+             "mm0 = rt::mmx_pmullw(mm0, mm1);");
+    lower_ok("mmx psllw", {0x0F, 0xF1, 0xC1},
+             "mm0 = rt::mmx_psllw(mm0, mm1);");
+    lower_ok("mmx psrlw", {0x0F, 0xD1, 0xC1},
+             "mm0 = rt::mmx_psrlw(mm0, mm1);");
+    lower_ok("mmx psraw", {0x0F, 0xE1, 0xC1},
+             "mm0 = rt::mmx_psraw(mm0, mm1);");
+    lower_ok("mmx psrlq", {0x0F, 0xD3, 0xC1},
+             "mm0 = rt::mmx_psrlq(mm0, mm1);");
+    lower_ok("mmx punpcklbw", {0x0F, 0x60, 0xC1},
+             "mm0 = rt::mmx_punpcklbw(mm0, mm1);");
+    lower_ok("mmx packuswb", {0x0F, 0x67, 0xC1},
+             "mm0 = rt::mmx_packuswb(mm0, mm1);");
+    lower_ok("mmx pcmpeqw", {0x0F, 0x75, 0xC1},
+             "mm0 = rt::mmx_pcmpeqw(mm0, mm1);");
+    {
+        const EmitResult r =
+            emit_bytes(bytes_of({0x0F, 0x77, 0xC3}), frameless, abi);
+        require_no_manual(r, "mmx emms");
+        check(!has(r, "std::uint64_t mm"), "mmx emms: no mm locals declared");
+        check(!has(r, "rt::mmx_"), "mmx emms: no helper call");
+        remember("mmx emms", r.definition);
+    }
+
+    // movq load/store use two 32-bit accesses, low dword first (little endian).
+    {
+        const EmitResult r = lower_ok(
+            "mmx movq load m64", {0x0F, 0x6F, 0x00},
+            "mm0 = (static_cast<std::uint64_t>(rt::rd32(eax)) | "
+            "(static_cast<std::uint64_t>(rt::rd32((eax) + 4u)) << 32));");
+        check(has(r, "rt::rd32(eax)") && has(r, "rt::rd32((eax) + 4u)"),
+              "mmx movq load m64: low dword then high dword");
+    }
+    {
+        const EmitResult r = lower_ok(
+            "mmx movq store m64", {0x0F, 0x7F, 0x00},
+            "rt::wr32(eax, static_cast<std::uint32_t>(mm0));");
+        check(has(r, "rt::wr32((eax) + 4u, static_cast<std::uint32_t>"
+                     "((mm0) >> 32));"),
+              "mmx movq store m64: high dword written at address + 4");
+    }
+    lower_ok("mmx movd mm,m32", {0x0F, 0x6E, 0x00},
+             "mm0 = static_cast<std::uint64_t>(rt::rd32(eax));");
+    lower_ok("mmx movd r32,mm", {0x0F, 0x7E, 0xC0},
+             "eax = static_cast<std::uint32_t>(mm0);");
+    lower_ok("mmx movd m32,mm", {0x0F, 0x7E, 0x00},
+             "rt::wr32(eax, static_cast<std::uint32_t>(mm0));");
+    {
+        const EmitResult r = lower_ok(
+            "mmx fs movq load", {0x64, 0x0F, 0x6F, 0x00},
+            "mm0 = (static_cast<std::uint64_t>(rt::fs_read32(eax)) | "
+            "(static_cast<std::uint64_t>(rt::fs_read32((eax) + 4u)) << 32));");
+        check(has(r, "rt::fs_read32((eax) + 4u)"),
+              "mmx fs movq load: high dword read through the segment helper");
+    }
+    {
+        const EmitResult r = lower_ok(
+            "mmx fs movq store", {0x64, 0x0F, 0x7F, 0x00},
+            "rt::fs_write32(eax, static_cast<std::uint32_t>(mm0));");
+        check(has(r, "rt::fs_write32((eax) + 4u, static_cast<std::uint32_t>"
+                     "((mm0) >> 32));"),
+              "mmx fs movq store: high dword written to offset + 4");
+    }
+    lower_ok("mmx psllw imm8", {0x0F, 0x71, 0xF0, 0x03},
+             "mm0 = rt::mmx_psllw(mm0, 0x0000000000000003ull);");
+    lower_ok("mmx paddw m64", {0x0F, 0xFD, 0x00},
+             "mm0 = rt::mmx_paddw(mm0, (static_cast<std::uint64_t>("
+             "rt::rd32(eax)) | (static_cast<std::uint64_t>("
+             "rt::rd32((eax) + 4u)) << 32)));");
+
+    // Only the mm registers actually referenced are declared.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x0F, 0xFD, 0xDD, 0xC3}), frameless, abi);  // paddw mm3,mm5
+        require_no_manual(r, "mmx referenced registers only");
+        check(has(r, "std::uint64_t mm3 = 0;") &&
+                  has(r, "std::uint64_t mm5 = 0;"),
+              "mmx referenced registers only: mm3/mm5 declared");
+        check(!has(r, "std::uint64_t mm0 = 0;") &&
+                  !has(r, "std::uint64_t mm4 = 0;"),
+              "mmx referenced registers only: unused mm0/mm4 absent");
+        check(has(r, "mm3 = rt::mmx_paddw(mm3, mm5);"),
+              "mmx referenced registers only: helper uses the right lanes");
+        remember("mmx referenced registers only", r.definition);
+    }
+
+    // Flag purity: MOVQ/PADDW/EMMS do not write EFLAGS, so cmp's ZF still
+    // feeds the following jz.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x83, 0xF8, 0x01, 0x0F, 0x6F, 0xC1, 0x0F, 0xFD, 0xC1,
+                      0x0F, 0x77, 0x74, 0x00, 0xC3}),
+            frameless, abi);
+        require_no_manual(r, "mmx flag purity");
+        check(has(r, "std::uint32_t t0 = (eax - 0x00000001u);"),
+              "mmx flag purity: cmp result temp");
+        check(has(r, "if (t0 == 0x00000000u) {"),
+              "mmx flag purity: jz condition comes from cmp");
+        check(has(r, "mm0 = rt::mmx_paddw(mm0, mm1);") &&
+                  has(r, "std::uint64_t mm0 = 0;"),
+              "mmx flag purity: mmx instructions lower between cmp and jz");
+        remember("mmx flag purity", r.definition);
+    }
+
+    // 64-bit [ebp-d] accesses: promoted local, frame_buf image, and frame_base
+    // fallback paths.
+    {
+        const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+        const BodyAbiResolution frame_abi = make_abi();
+        {
+            const EmitResult r = emit_bytes(
+                bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x10, 0x0F, 0x6F,
+                          0x45, 0xF8, 0xC9, 0xC3}),
+                standard, frame_abi);
+            require_no_manual(r, "mmx movq promoted local");
+            check(has(r, "std::uint64_t local_08 = 0;") &&
+                      has(r, "mm0 = local_08;"),
+                  "mmx movq promoted local: 64-bit slot promoted");
+            remember("mmx movq promoted local", r.definition);
+        }
+        {
+            const EmitResult r = emit_bytes(
+                bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x8D, 0x45,
+                          0xE0, 0x0F, 0x6F, 0x4D, 0xF8, 0x0F, 0x7F, 0x45,
+                          0xF8, 0xC9, 0xC3}),
+                standard, frame_abi);
+            require_no_manual(r, "mmx movq frame buffer");
+            check(has(r, "rt::frame_rd64(frame_buf, 0x18)") &&
+                      has(r, "mm1 = rt::frame_rd64(frame_buf, 0x18);"),
+                  "mmx movq frame buffer: frame_rd64 at D-8");
+            check(has(r, "rt::frame_wr64(frame_buf, 0x18, "
+                         "static_cast<std::uint64_t>(mm0));"),
+                  "mmx movq frame buffer: frame_wr64 at D-8");
+            remember("mmx movq frame buffer", r.definition);
+        }
+        {
+            const EmitResult r = emit_bytes(
+                bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x10, 0x89, 0xE8,
+                          0x0F, 0x6F, 0x45, 0xF8, 0xC9, 0xC3}),
+                standard, frame_abi);
+            require_no_manual(r, "mmx movq frame_base fallback");
+            check(has(r, "rt::rd32(rt::frame_base() + 0xfffffff8u)") &&
+                      has(r, "rt::rd32((rt::frame_base() + 0xfffffff8u) + 4u)"),
+                  "mmx movq frame_base fallback: two 32-bit frame reads");
+            remember("mmx movq frame_base fallback", r.definition);
+        }
+    }
+
+    // SSE that shares an MMX mnemonic must stay on the fail-closed path.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x66, 0x0F, 0xDB, 0xC1, 0xC3}), frameless, abi);
+        check(has_spot_at(r, kEntry, Reason::FpOrVector),
+              "mmx negative: SSE pand xmm0,xmm1 stays FpOrVector");
+        check(!has(r, "rt::mmx_pand") && !has(r, "std::uint64_t mm"),
+              "mmx negative: SSE pand is not lowered as MMX");
+        remember("mmx sse pand negative", r.definition);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -12042,6 +12334,7 @@ int main() {
     guard_manual_pop_keeps_pending();
     guard_pf_bit();
     guard_x87_helpers();
+    guard_mmx_ops();
     guard_st0_abi();
     guard_st0_two_input_abi();
     guard_s2c_fs_helpers();

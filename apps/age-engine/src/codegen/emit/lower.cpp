@@ -36,6 +36,7 @@
 #include "codegen/emit/tables.h"
 #include "codegen/emit_util.h"
 #include "codegen/ir.h"
+#include "codegen/mmx_semantics.h"
 #include "codegen/x87_semantics.h"
 
 namespace age::engine::codegen::emit {
@@ -1095,10 +1096,33 @@ bool is_known_no_flag_mnemonic(const std::string& m) {
         "ficom", "ficomp", "fucom", "fucomp", "fucompp", "fldenv",
         "fstenv", "fnstenv", "fnsave", "frstor", "fxtract", "fsetpm",
         "feni", "fdisi",
+        // Integer MMX instructions never write EFLAGS.  EMMS is also pure
+        // (it only clears the x87 tag state).
+        "movq", "movd", "pand", "por", "pxor", "pandn", "paddw", "psubw",
+        "paddusw", "psubsw", "pmullw", "psllw", "psrlw", "psraw", "psrlq",
+        "punpcklbw", "packuswb", "pcmpeqw", "emms",
     };
     if (kSafe.count(m) != 0) return true;
     if (m.rfind("cmov", 0) == 0) return true;   // reads flags, never writes
     if (m.rfind("fcmov", 0) == 0) return true;  // reads flags, never writes
+    return false;
+}
+
+// A decoded MMX mnemonic is only accepted when the instruction really uses
+// MMX state.  SSE encodings share mnemonics (pand/por/.../movq/movd) but carry
+// XMM operands and must stay on the fail-closed FpOrVector path.  EMMS is the
+// only operandless form.
+bool is_mmx_instruction(const DecodedInsn& insn) {
+    const MmxDesc* desc = find_mmx_desc(insn.mnemonic);
+    if (desc == nullptr) return false;
+    if (desc->kind == MmxKind::Emms) return true;
+    for (u8 i = 0; i < insn.operand_count; ++i) {
+        const Operand& operand = insn.operands[i];
+        if (operand.kind == OperandKind::Reg &&
+            operand.reg.cls == RegClass::Mm) {
+            return true;
+        }
+    }
     return false;
 }
 
@@ -1879,6 +1903,7 @@ private:
     bool frame_check(Reason* reason, std::string* detail);
     bool is_unreachable_frame_reset(std::size_t index) const;
     bool check_instruction(std::size_t index);
+    bool check_mmx_instruction(std::size_t index);
     void compute_frame_depth();
     void plan_frame_usage();
     std::optional<u32> frame_buffer_offset(std::int32_t disp,
@@ -1910,6 +1935,14 @@ private:
     std::string x87_memory_address(const X87MemPlan& plan,
                                    const MemOperand& mem) const;
     bool lower_x87(std::size_t index, const X87Action& action,
+                   std::string& code, Reason* fail_reason,
+                   std::string* fail_detail);
+    std::string read_mmx64(const DecodedInsn& insn,
+                           const Operand& operand) const;
+    bool write_mmx64(const Operand& dst, const std::string& value_expr,
+                     const DecodedInsn& insn, std::string& code,
+                     Reason* fail_reason, std::string* fail_detail) const;
+    bool lower_mmx(std::size_t index, const DecodedInsn& insn, MmxKind kind,
                    std::string& code, Reason* fail_reason,
                    std::string* fail_detail);
     bool find_stack_param(u32 offset, u32* width_bits) const;
@@ -2621,8 +2654,8 @@ void Lowerer::plan_frame_usage() {
                 clean = false;
                 continue;
             }
-            if (width == 64 && x87 == nullptr) {
-                clean = false;  // only x87 f64 locals use 64-bit backing
+            if (width == 64 && x87 == nullptr && !is_mmx_instruction(insn)) {
+                clean = false;  // only x87 f64 and MMX m64 locals use 64-bit
             }
             const u32 bytes = width / 8u;
             if (mem.disp + bytes > 0) clean = false;
@@ -5076,6 +5109,149 @@ TargetInfo Lowerer::resolve_target(guest_ea target) const {
     return info;
 }
 
+bool Lowerer::check_mmx_instruction(std::size_t index) {
+    const DecodedInsn& insn = insns_[index];
+    InsnState& state = states_[index];
+    const auto fail = [&](Reason reason, const std::string& detail) {
+        state.manual_pre = true;
+        state.pre_reason = reason;
+        state.pre_detail = detail;
+        return false;
+    };
+    const MmxDesc* desc = find_mmx_desc(insn.mnemonic);
+    if (desc == nullptr) {
+        return fail(Reason::FormUnsupported, "not an mmx instruction");
+    }
+    if (insn.lock) return fail(Reason::AtomicOp, "atomic prefix");
+    if (insn.rep != 0) {
+        return fail(Reason::FormUnsupported, "rep prefix on mmx instruction");
+    }
+    if (insn.seg_override != SegOverride::None &&
+        !is_fsgs_segment(insn.seg_override)) {
+        return fail(Reason::SegmentOverride, "segment override");
+    }
+    if (insn.encoding != InstructionEncoding::Legacy) {
+        return fail(Reason::FormUnsupported, "non-legacy mmx encoding");
+    }
+    if (desc->kind == MmxKind::Emms) {
+        if (insn.operand_count != 0) {
+            return fail(Reason::FormUnsupported, "emms operand count");
+        }
+        return true;
+    }
+    if (insn.operand_count != 2) {
+        return fail(Reason::FormUnsupported, "mmx operand count");
+    }
+    const Operand& dst = insn.operands[0];
+    const Operand& src = insn.operands[1];
+    const auto reg_is = [](const Operand& operand, RegClass cls) {
+        return operand.kind == OperandKind::Reg && operand.reg.cls == cls;
+    };
+    const auto mm_is = [&](const Operand& operand) {
+        return reg_is(operand, RegClass::Mm);
+    };
+    const auto mem_is = [](const Operand& operand) {
+        return operand.kind == OperandKind::Mem;
+    };
+    const auto immediate_is = [](const Operand& operand) {
+        return operand.kind == OperandKind::Imm;
+    };
+
+    // Shared two-operand validation: only MMX registers, 32-bit GPRs, a
+    // memory operand and (for shifts) an 8-bit immediate are permitted.  Each
+    // memory operand is planned here, which also enforces frame-slot bounds.
+    for (u8 i = 0; i < 2; ++i) {
+        const Operand& operand = insn.operands[i];
+        if (operand.kind == OperandKind::Reg) {
+            if (operand.reg.cls == RegClass::Mm) {
+                if (operand.reg.index >= 8) {
+                    return fail(Reason::FormUnsupported, "mmx register index");
+                }
+                continue;
+            }
+            if (operand.reg.cls == RegClass::Gpr32) {
+                if (operand.width_bits != 32) {
+                    return fail(Reason::FormUnsupported, "mmx gpr width");
+                }
+                continue;
+            }
+            return fail(Reason::FormUnsupported, "mmx register class");
+        }
+        if (operand.kind == OperandKind::Mem) {
+            const MemPlan plan = plan_memory(insn, operand, false);
+            if (!plan.ok) return fail(plan.reason, plan.detail);
+            continue;
+        }
+        if (operand.kind == OperandKind::Imm) continue;
+        return fail(Reason::FormUnsupported, "mmx operand kind");
+    }
+
+    switch (desc->kind) {
+        case MmxKind::Movq: {
+            // Zydis reports operand sizes for MMX registers that are not
+            // uniformly 64 (e.g. punpcklbw's source is 32), so only memory
+            // operands are width-checked; the MMX register class is the
+            // semantic key.
+            if (mm_is(dst) &&
+                (mm_is(src) || (mem_is(src) && src.width_bits == 64))) {
+                return true;
+            }
+            if (mem_is(dst) && dst.width_bits == 64 && mm_is(src)) {
+                return true;
+            }
+            return fail(Reason::FormUnsupported, "movq operand form");
+        }
+        case MmxKind::Movd: {
+            if (mm_is(dst) &&
+                ((reg_is(src, RegClass::Gpr32) && src.width_bits == 32) ||
+                 (mem_is(src) && src.width_bits == 32))) {
+                return true;
+            }
+            if (((reg_is(dst, RegClass::Gpr32) && dst.width_bits == 32) ||
+                 (mem_is(dst) && dst.width_bits == 32)) &&
+                mm_is(src)) {
+                return true;
+            }
+            return fail(Reason::FormUnsupported, "movd operand form");
+        }
+        case MmxKind::Psllw:
+        case MmxKind::Psrlw:
+        case MmxKind::Psraw:
+        case MmxKind::Psrlq: {
+            if (!mm_is(dst)) {
+                return fail(Reason::FormUnsupported, "mmx shift destination");
+            }
+            if (mm_is(src)) return true;
+            if (mem_is(src)) {
+                if (src.width_bits != 64) {
+                    return fail(Reason::FormUnsupported, "mmx shift count width");
+                }
+                return true;
+            }
+            if (immediate_is(src) && src.imm_width_bits == 8) return true;
+            return fail(Reason::FormUnsupported, "mmx shift source");
+        }
+        case MmxKind::Emms:
+            return true;
+        default:
+            break;
+    }
+
+    // Packed bitwise/arithmetic/compare instructions: dst is always an MMX
+    // register and src is an MMX register or a 64-bit memory operand.
+    if (!mm_is(dst)) {
+        return fail(Reason::FormUnsupported, "mmx destination form");
+    }
+    if (mm_is(src)) return true;
+    if (mem_is(src)) {
+        if (src.width_bits != 64) {
+            return fail(Reason::FormUnsupported, "mmx memory width");
+        }
+        return true;
+    }
+    return fail(Reason::FormUnsupported, "mmx source form");
+}
+
 bool Lowerer::check_instruction(std::size_t index) {
     const DecodedInsn& insn = insns_[index];
     InsnState& state = states_[index];
@@ -5111,6 +5287,10 @@ bool Lowerer::check_instruction(std::size_t index) {
                         "x87 instruction has no native double lowering");
         }
         return true;
+    }
+    if (is_mmx_instruction(insn)) {
+        if (insn.lock) return fail(Reason::AtomicOp, "atomic prefix");
+        return check_mmx_instruction(index);
     }
     if (insn.fp_or_vector || insn.op == Op::Fld) {
         return fail(Reason::FpOrVector, "floating-point/vector state");
@@ -5573,7 +5753,7 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
     }
     if (!is_lea) {
         if (operand.width_bits != 8 && operand.width_bits != 16 &&
-            operand.width_bits != 32) {
+            operand.width_bits != 32 && operand.width_bits != 64) {
             return fail(Reason::FormUnsupported, "memory width");
         }
     }
@@ -6832,6 +7012,224 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
         }
     }
     return fail("x87 unhandled form");
+}
+
+std::string Lowerer::read_mmx64(const DecodedInsn& insn,
+                                const Operand& operand) const {
+    if (operand.kind == OperandKind::Reg &&
+        operand.reg.cls == RegClass::Mm) {
+        return "mm" + std::to_string(static_cast<unsigned>(operand.reg.index));
+    }
+    if (operand.kind != OperandKind::Mem) return std::string();
+    const MemPlan plan = plan_memory(insn, operand, false);
+    if (!plan.ok) return std::string();
+    const auto combine = [](const std::string& low, const std::string& high) {
+        return "(static_cast<std::uint64_t>(" + low +
+               ") | (static_cast<std::uint64_t>(" + high +
+               ") << 32))";
+    };
+    if (plan.kind == MemPlan::Kind::General) {
+        const std::string address = read_address(operand.mem);
+        return combine("rt::rd32(" + address + ")",
+                       "rt::rd32((" + address + ") + 4u)");
+    }
+    if (plan.kind == MemPlan::Kind::Segment) {
+        const char* seg = segment_helper_name(plan.segment);
+        if (seg == nullptr) return std::string();
+        const std::string address = read_address(operand.mem);
+        return combine("rt::" + std::string(seg) + "_read32(" + address + ")",
+                       "rt::" + std::string(seg) + "_read32((" + address +
+                           ") + 4u)");
+    }
+    if (plan.kind == MemPlan::Kind::FrameLocal) {
+        if (frame_buffer_mode_) {
+            const auto off = frame_buffer_offset(
+                static_cast<std::int32_t>(plan.frame_offset), 64);
+            if (!off.has_value()) return std::string();
+            return "rt::frame_rd64(frame_buf, " + hex_compact(*off) + ")";
+        }
+        u32 shift_bits = 0;
+        const PromotedLocalSlot* slot = find_promoted_local(
+            static_cast<std::int32_t>(plan.frame_offset), 64, &shift_bits);
+        if (slot != nullptr) {
+            return promoted_local_read(*slot, shift_bits, 64);
+        }
+        const std::string address =
+            "rt::frame_base() + " + hex_u32(plan.frame_offset);
+        return combine("rt::rd32(" + address + ")",
+                       "rt::rd32((" + address + ") + 4u)");
+    }
+    return std::string();
+}
+
+bool Lowerer::write_mmx64(const Operand& dst,
+                          const std::string& value_expr,
+                          const DecodedInsn& insn, std::string& code,
+                          Reason* fail_reason,
+                          std::string* fail_detail) const {
+    const MemPlan plan = plan_memory(insn, dst, false);
+    if (!plan.ok) {
+        *fail_reason = plan.reason;
+        *fail_detail = plan.detail;
+        return false;
+    }
+    const auto fail = [&](Reason reason, const std::string& detail) {
+        *fail_reason = reason;
+        *fail_detail = detail;
+        return false;
+    };
+    if (plan.kind == MemPlan::Kind::Segment) {
+        const char* seg = segment_helper_name(plan.segment);
+        if (seg == nullptr) {
+            return fail(Reason::SegmentOverride,
+                        "segment helper unavailable");
+        }
+        const std::string address = read_address(dst.mem);
+        code += kIndent + "rt::" + std::string(seg) + "_write32(" + address +
+                ", static_cast<std::uint32_t>(" + value_expr + "));\n";
+        code += kIndent + "rt::" + std::string(seg) + "_write32((" + address +
+                ") + 4u, static_cast<std::uint32_t>((" + value_expr +
+                ") >> 32));\n";
+        return true;
+    }
+    if (plan.kind == MemPlan::Kind::FrameLocal && frame_buffer_mode_) {
+        const auto off = frame_buffer_offset(
+            static_cast<std::int32_t>(plan.frame_offset), 64);
+        if (!off.has_value()) {
+            return fail(Reason::FrameSlotUnknown,
+                        "frame buffer slot out of range");
+        }
+        code += kIndent + "rt::frame_wr64(frame_buf, " + hex_compact(*off) +
+                ", static_cast<std::uint64_t>(" + value_expr + "));\n";
+        return true;
+    }
+    if (plan.kind == MemPlan::Kind::FrameLocal) {
+        u32 shift_bits = 0;
+        const PromotedLocalSlot* slot = find_promoted_local(
+            static_cast<std::int32_t>(plan.frame_offset), 64, &shift_bits);
+        if (slot != nullptr) {
+            code += kIndent +
+                    promoted_local_write(*slot, shift_bits, 64, value_expr) +
+                    ";\n";
+            return true;
+        }
+    }
+    if (plan.kind == MemPlan::Kind::StackParam) {
+        return fail(Reason::FormUnsupported, "mmx stack argument width");
+    }
+    std::string address;
+    if (plan.kind == MemPlan::Kind::FrameLocal) {
+        address = "rt::frame_base() + " + hex_u32(plan.frame_offset);
+    } else {
+        address = read_address(dst.mem);
+    }
+    code += kIndent + "rt::wr32(" + address +
+            ", static_cast<std::uint32_t>(" + value_expr + "));\n";
+    code += kIndent + "rt::wr32((" + address +
+            ") + 4u, static_cast<std::uint32_t>((" + value_expr +
+            ") >> 32));\n";
+    return true;
+}
+
+bool Lowerer::lower_mmx(std::size_t index, const DecodedInsn& insn,
+                        MmxKind kind, std::string& code,
+                        Reason* fail_reason, std::string* fail_detail) {
+    (void)index;
+    const auto fail = [&](Reason reason, const std::string& detail) {
+        *fail_reason = reason;
+        *fail_detail = detail;
+        return false;
+    };
+    // EMMS only clears the MMX/x87 state; the generated C++ has no tag word.
+    if (kind == MmxKind::Emms) return true;
+    const auto mm_name = [](u8 index_value) {
+        return "mm" +
+               std::to_string(static_cast<unsigned>(index_value));
+    };
+    const auto is_mm = [](const Operand& operand) {
+        return operand.kind == OperandKind::Reg &&
+               operand.reg.cls == RegClass::Mm;
+    };
+    if (kind == MmxKind::Movq || kind == MmxKind::Movd) {
+        const bool wide = kind == MmxKind::Movq;
+        const Operand& dst = insn.operands[0];
+        const Operand& src = insn.operands[1];
+        if (is_mm(dst)) {
+            std::string rhs;
+            if (is_mm(src)) {
+                rhs = mm_name(src.reg.index);
+                if (!wide) {
+                    rhs = "static_cast<std::uint64_t>(static_cast<"
+                          "std::uint32_t>(" + rhs + "))";
+                }
+            } else if (src.kind == OperandKind::Reg) {
+                const ReadResult value = read_reg(src.reg);
+                if (!value.ok) return fail(value.reason, value.detail);
+                rhs = "static_cast<std::uint64_t>(" + value.expr + ")";
+            } else if (src.kind == OperandKind::Mem) {
+                if (wide) {
+                    rhs = read_mmx64(insn, src);
+                    if (rhs.empty()) {
+                        return fail(Reason::FormUnsupported,
+                                    "mmx memory source");
+                    }
+                } else {
+                    const ReadResult value =
+                        read_operand(src, insn, false);
+                    if (!value.ok) return fail(value.reason, value.detail);
+                    rhs = "static_cast<std::uint64_t>(" + value.expr + ")";
+                }
+            } else {
+                return fail(Reason::FormUnsupported, "mmx load source");
+            }
+            code += kIndent + mm_name(dst.reg.index) + " = " + rhs + ";\n";
+            return true;
+        }
+        if (!is_mm(src)) {
+            return fail(Reason::FormUnsupported, "mmx store source");
+        }
+        const std::string value = mm_name(src.reg.index);
+        if (dst.kind == OperandKind::Reg) {
+            if (wide) {
+                return fail(Reason::FormUnsupported, "movq destination");
+            }
+            return assign_gpr(dst.reg,
+                              "static_cast<std::uint32_t>(" + value + ")",
+                              code, fail_reason, fail_detail);
+        }
+        if (dst.kind == OperandKind::Mem) {
+            if (wide) {
+                return write_mmx64(dst, value, insn, code, fail_reason,
+                                   fail_detail);
+            }
+            return write_memory(
+                dst, "static_cast<std::uint32_t>(" + value + ")", insn,
+                code, fail_reason, fail_detail);
+        }
+        return fail(Reason::FormUnsupported, "mmx store destination");
+    }
+
+    if (insn.operand_count != 2 || !is_mm(insn.operands[0])) {
+        return fail(Reason::FormUnsupported, "mmx packed destination");
+    }
+    const std::string lhs = mm_name(insn.operands[0].reg.index);
+    const Operand& src = insn.operands[1];
+    std::string rhs;
+    if (is_mm(src)) {
+        rhs = mm_name(src.reg.index);
+    } else if (src.kind == OperandKind::Mem) {
+        rhs = read_mmx64(insn, src);
+        if (rhs.empty()) {
+            return fail(Reason::FormUnsupported, "mmx memory source");
+        }
+    } else if (src.kind == OperandKind::Imm) {
+        rhs = hex_u64(src.imm);
+    } else {
+        return fail(Reason::FormUnsupported, "mmx packed source");
+    }
+    code += kIndent + lhs + " = rt::mmx_" + insn.mnemonic + "(" + lhs +
+            ", " + rhs + ");\n";
+    return true;
 }
 
 std::string Lowerer::new_temp() {
@@ -11994,6 +12392,17 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
         info.cf_in = cf_in;
         producer_infos_[index] = info;
     };
+    if (const MmxDesc* mmx = find_mmx_desc(insn.mnemonic);
+        mmx != nullptr && is_mmx_instruction(insn)) {
+        Reason mmx_reason = Reason::FormUnsupported;
+        std::string mmx_detail;
+        if (!lower_mmx(index, insn, mmx->kind, code, &mmx_reason,
+                       &mmx_detail)) {
+            return fail(mmx_reason, mmx_detail);
+        }
+        out += code;
+        return true;
+    }
     if (const X87Desc* x87 = find_x87_desc(insn.mnemonic)) {
         const X87Action action = classify_x87(insn, *x87);
         if (!action.ok) return fail(action.reason, action.detail);
@@ -13000,6 +13409,27 @@ void Lowerer::emit_body(std::string* body) {
         }
         if (x87_uses_sw_) {
             *body += kIndent + "std::uint16_t fp_sw = 0;\n";
+        }
+    }
+    // Integer MMX registers: mm0..mm7 are plain 64-bit locals, declared only
+    // for the registers referenced by MMX instructions that actually lower.
+    std::uint8_t mmx_used = 0;
+    for (std::size_t i = 0; i < insns_.size(); ++i) {
+        if (states_[i].structural || states_[i].manual_pre) continue;
+        if (!is_mmx_instruction(insns_[i])) continue;
+        for (u8 k = 0; k < insns_[i].operand_count; ++k) {
+            const Operand& operand = insns_[i].operands[k];
+            if (operand.kind == OperandKind::Reg &&
+                operand.reg.cls == RegClass::Mm &&
+                operand.reg.index < 8) {
+                mmx_used |= static_cast<std::uint8_t>(1u << operand.reg.index);
+            }
+        }
+    }
+    for (u8 r = 0; r < 8; ++r) {
+        if ((mmx_used & static_cast<std::uint8_t>(1u << r)) != 0) {
+            *body += kIndent + "std::uint64_t mm" +
+                     std::to_string(static_cast<unsigned>(r)) + " = 0;\n";
         }
     }
     // Acyclic equal-arity join slots: declared at function scope (before every

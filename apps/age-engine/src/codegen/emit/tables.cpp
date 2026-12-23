@@ -94,6 +94,7 @@ bool op_supported(Op op) noexcept {
 }
 
 std::string instruction_class(const DecodedInsn& insn) {
+    if (insn.mnemonic == "emms") return "mmx";
     for (u8 i = 0; i < insn.operand_count; ++i) {
         const Operand& operand = insn.operands[i];
         if (operand.kind != OperandKind::Reg) continue;
