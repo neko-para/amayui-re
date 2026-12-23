@@ -442,3 +442,21 @@ if(TARGET age_engine_generated)
         src/runtime/guest_fn_lookup.cpp
     )
 endif()
+
+if(TARGET age_engine_generated)
+  get_filename_component(AGE_ENGINE_REPO_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
+  file(TO_CMAKE_PATH "${AGE_ENGINE_REPO_ROOT}" AGE_ENGINE_REPO_ROOT_FOR_CODE)
+
+  add_executable(age_engine_cli
+      src/cli/main.cpp
+      src/runtime/boot_loader.cpp
+  )
+  target_link_libraries(age_engine_cli PRIVATE
+      age_engine_generated
+      age_engine_core
+  )
+  target_compile_definitions(age_engine_cli PRIVATE
+      "AGE_ENGINE_REPO_ROOT=\"${AGE_ENGINE_REPO_ROOT_FOR_CODE}\"")
+  set_target_properties(age_engine_cli PROPERTIES
+      RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+endif()
