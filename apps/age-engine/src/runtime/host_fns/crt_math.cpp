@@ -1,0 +1,340 @@
+// Hand-written host ("host_override") bodies for the CRT cmath family.
+//
+// Public cdecl entry points take their double arguments as the two 32-bit
+// guest stack words (low word first, matching [esp+4], [esp+8], ...) and
+// return the double result through the x87 ST0 return ABI rendered as a C++
+// `double`.
+//
+// MSVC `__CI*` intrinsics take one or two doubles from the x87 stack
+// (bottom-to-top: `st1, st0` for two-input forms) and return the result in
+// ST0. `__ftol2_sse` / `__ftol2` consume ST0 and return a truncated integer
+// in EAX / EDX:EAX with the x87/cvttsd2si indefinite-value sentinels.
+//
+// Private helpers that only existed to serve the bodies replaced here are
+// emitted as loud traps (the `xtoa_s` precedent): reaching one means a stale
+// guest caller bypassed the host implementation.
+
+#include "functions.hpp"
+#include "runtime/age_engine_generated_runtime.hpp"
+
+#include <bit>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <limits>
+
+namespace age::generated {
+namespace {
+
+double f64(std::uint32_t lo, std::uint32_t hi) {
+    const std::uint64_t bits =
+        static_cast<std::uint64_t>(lo) |
+        (static_cast<std::uint64_t>(hi) << 32);
+    return std::bit_cast<double>(bits);
+}
+
+[[noreturn]] void fail_guest_range(const char* name, const char* which,
+                                   std::uint32_t address, std::uint32_t size) {
+    std::fprintf(stderr,
+                 "age-engine host_fn %s: invalid guest %s range "
+                 "[0x%08X, +0x%08X)\n",
+                 name, which, static_cast<unsigned>(address),
+                 static_cast<unsigned>(size));
+    std::fflush(stderr);
+    std::abort();
+}
+
+void store_guest_double(const char* name, std::uint32_t address,
+                        double value) {
+    ::age::runtime::MemoryArena& memory =
+        ::age::runtime::current_process().memory();
+    if (!memory.range_writable(address, 8u)) {
+        fail_guest_range(name, "output", address, 8u);
+    }
+    const std::uint64_t bits = std::bit_cast<std::uint64_t>(value);
+    std::memcpy(memory.base() + address, &bits, sizeof(bits));
+}
+
+void store_guest_int(const char* name, std::uint32_t address,
+                     std::int32_t value) {
+    ::age::runtime::MemoryArena& memory =
+        ::age::runtime::current_process().memory();
+    if (!memory.range_writable(address, 4u)) {
+        fail_guest_range(name, "output", address, 4u);
+    }
+    std::memcpy(memory.base() + address, &value, sizeof(value));
+}
+
+[[noreturn]] void dead_helper(const char* name) {
+    std::fprintf(stderr,
+                 "age-engine host_fn %s is a superseded private helper and "
+                 "must not be called\n",
+                 name);
+    std::fflush(stderr);
+    std::abort();
+}
+
+// cvttsd2si r32: truncate toward zero; NaN / out-of-range -> 0x80000000.
+std::uint32_t ftol32(double value) {
+    constexpr double kMin = -2147483648.0;
+    constexpr double kMax = 2147483648.0;
+    if (!(value >= kMin && value < kMax)) return 0x80000000u;
+    return static_cast<std::uint32_t>(static_cast<std::int32_t>(value));
+}
+
+// x87 fistp qword: NaN / out-of-range -> 0x8000000000000000.
+std::uint64_t ftol64(double value) {
+    constexpr double kMin = -9223372036854775808.0;
+    constexpr double kMax = 9223372036854775808.0;
+    if (!(value >= kMin && value < kMax)) return 0x8000000000000000ull;
+    return static_cast<std::uint64_t>(static_cast<std::int64_t>(value));
+}
+
+}  // namespace
+
+// ---- public cdecl cmath entry points (double stack arguments) ----
+
+double guest_fn_004ED080(std::uint32_t arg0, std::uint32_t arg1) {
+    // _floor(double)
+    return std::floor(f64(arg0, arg1));
+}
+
+double guest_fn_004EA1E0(std::uint32_t arg0, std::uint32_t arg1) {
+    // _ceil(double)
+    return std::ceil(f64(arg0, arg1));
+}
+
+double guest_fn_004E7F84(std::uint32_t arg0, std::uint32_t arg1) {
+    // _sqrt(double)
+    return std::sqrt(f64(arg0, arg1));
+}
+
+double guest_fn_004E9C30(std::uint32_t arg0, std::uint32_t arg1) {
+    // _cos(double)
+    return std::cos(f64(arg0, arg1));
+}
+
+double guest_fn_004E9D60(std::uint32_t arg0, std::uint32_t arg1) {
+    // _sin(double)
+    return std::sin(f64(arg0, arg1));
+}
+
+double guest_fn_004ECDE0(std::uint32_t arg0, std::uint32_t arg1) {
+    // _log(double)
+    return std::log(f64(arg0, arg1));
+}
+
+double guest_fn_004ED410(std::uint32_t arg0, std::uint32_t arg1) {
+    // _atan(double)
+    return std::atan(f64(arg0, arg1));
+}
+
+double guest_fn_004EED00(std::uint32_t arg0, std::uint32_t arg1) {
+    // _exp(double)
+    return std::exp(f64(arg0, arg1));
+}
+
+double guest_fn_004EEE60(std::uint32_t arg0, std::uint32_t arg1) {
+    // _acos(double)
+    return std::acos(f64(arg0, arg1));
+}
+
+double guest_fn_00511116(std::uint32_t arg0, std::uint32_t arg1) {
+    // _fabs(double)
+    return std::fabs(f64(arg0, arg1));
+}
+
+double guest_fn_004E8030(std::uint32_t arg0, std::uint32_t arg1,
+                         std::uint32_t arg2, std::uint32_t arg3) {
+    // _pow(double, double)
+    return std::pow(f64(arg0, arg1), f64(arg2, arg3));
+}
+
+double guest_fn_004E8CB0(std::uint32_t arg0, std::uint32_t arg1,
+                         std::uint32_t arg2, std::uint32_t arg3) {
+    // _fmod(double, double)
+    return std::fmod(f64(arg0, arg1), f64(arg2, arg3));
+}
+
+double guest_fn_004E7D90(std::uint32_t arg0, std::uint32_t arg1,
+                         std::uint32_t arg2) {
+    // _modf(double, double*)
+    double int_part = 0.0;
+    const double frac = std::modf(f64(arg0, arg1), &int_part);
+    store_guest_double("_modf", arg2, int_part);
+    return frac;
+}
+
+double guest_fn_004F1654(std::uint32_t arg0, std::uint32_t arg1,
+                         std::uint32_t arg2) {
+    // __modf_default(double, double*)
+    double int_part = 0.0;
+    const double frac = std::modf(f64(arg0, arg1), &int_part);
+    store_guest_double("__modf_default", arg2, int_part);
+    return frac;
+}
+
+double guest_fn_004FA0B2(std::uint32_t arg0, std::uint32_t arg1) {
+    // __ceil_default(double)
+    return std::ceil(f64(arg0, arg1));
+}
+
+double guest_fn_00502D60(std::uint32_t arg0, std::uint32_t arg1) {
+    // __floor_default(double)
+    return std::floor(f64(arg0, arg1));
+}
+
+double guest_fn_004EEB4C(std::uint32_t arg0, std::uint32_t arg1,
+                         std::uint32_t arg2) {
+    // _ldexp(double, int)
+    return std::ldexp(f64(arg0, arg1), static_cast<std::int32_t>(arg2));
+}
+
+double guest_fn_004EED8B(std::uint32_t arg0, std::uint32_t arg1,
+                         std::uint32_t arg2) {
+    // _frexp(double, int*)
+    if (arg2 == 0u) {
+        // CRT null-output-argument path: errno=EINVAL + invalid parameter
+        // handler, value result is 0.0. The errno side effect is not modeled
+        // by the host body; the non-null output path writes guest memory.
+        return 0.0;
+    }
+    int exponent = 0;
+    const double frac = std::frexp(f64(arg0, arg1), &exponent);
+    store_guest_int("_frexp", arg2, static_cast<std::int32_t>(exponent));
+    return frac;
+}
+
+double guest_fn_004F2929(std::uint32_t arg0, std::uint32_t arg1,
+                         std::uint32_t arg2, std::uint32_t arg3) {
+    // __pow_pentium4(double, double)
+    return std::pow(f64(arg0, arg1), f64(arg2, arg3));
+}
+
+// ---- one-input x87 intrinsic entry points (ST0 -> double) ----
+
+double guest_fn_004E7F70(double st0) {
+    // __CIsqrt
+    return std::sqrt(st0);
+}
+
+double guest_fn_004E9C70(double st0) {
+    // __CIcos
+    return std::cos(st0);
+}
+
+double guest_fn_004E9DA0(double st0) {
+    // __CIsin
+    return std::sin(st0);
+}
+
+double guest_fn_004ECE20(double st0) {
+    // __CIlog
+    return std::log(st0);
+}
+
+double guest_fn_004ED450(double st0) {
+    // __CIatan
+    return std::atan(st0);
+}
+
+double guest_fn_004EED3C(double st0) {
+    // __CIexp
+    return std::exp(st0);
+}
+
+double guest_fn_004F9AF0(double st0) {
+    // __CIcos_pentium4
+    return std::cos(st0);
+}
+
+double guest_fn_004F9CA0(double st0) {
+    // __CIsin_pentium4
+    return std::sin(st0);
+}
+
+double guest_fn_00502AF0(double st0) {
+    // __CIlog_pentium4
+    return std::log(st0);
+}
+
+double guest_fn_00503AD0(double st0) {
+    // __CIatan_pentium4
+    return std::atan(st0);
+}
+
+double guest_fn_005060A0(double st0) {
+    // __CIexp_pentium4
+    return std::exp(st0);
+}
+
+double guest_fn_00506360(double st0) {
+    // __CIacos_pentium4
+    return std::acos(st0);
+}
+
+// ---- two-input x87 intrinsic entry points (st1, st0 -> double) ----
+
+double guest_fn_004E8070(double st1, double st0) {
+    // __CIpow(base=st1, exponent=st0)
+    return std::pow(st1, st0);
+}
+
+double guest_fn_004E8CBA(double st1, double st0) {
+    // __CIfmod(dividend=st1, divisor=st0)
+    return std::fmod(st1, st0);
+}
+
+double guest_fn_004F2910(double st1, double st0) {
+    // __CIpow_pentium4(base=st1, exponent=st0)
+    return std::pow(st1, st0);
+}
+
+// ---- float-to-integer conversion helpers (ST0 -> EAX / EDX:EAX) ----
+
+std::uint32_t guest_fn_004E82C0(double st0) {
+    // __ftol2_sse
+    return ftol32(st0);
+}
+
+std::uint32_t guest_fn_004E82DC(double st0) {
+    // __ftol2_sse_excpt (alternate entry; same truncating 32-bit result)
+    return ftol32(st0);
+}
+
+std::uint64_t guest_fn_004E82F6(double st0) {
+    // __ftol2 (64-bit integer in EDX:EAX)
+    return ftol64(st0);
+}
+
+// ---- superseded private helpers: loud traps ----
+
+std::uint32_t guest_fn_004E7F8D() { dead_helper("start_0"); }
+std::uint32_t guest_fn_004E80CD() { dead_helper("start_1"); }
+std::uint32_t guest_fn_004E9CC8() { dead_helper("start_2"); }
+std::uint32_t guest_fn_004E9DF8() { dead_helper("start_3"); }
+std::uint32_t guest_fn_004ECE78() { dead_helper("start_4"); }
+std::uint32_t guest_fn_004ED4A8() { dead_helper("start_5"); }
+std::uint32_t guest_fn_004F9B0E() { dead_helper("start_7"); }
+std::uint32_t guest_fn_004F9CBE() { dead_helper("start_8"); }
+std::uint32_t guest_fn_00502B0E() { dead_helper("start_9"); }
+std::uint32_t guest_fn_00503AEE() { dead_helper("start_10"); }
+std::uint32_t guest_fn_005060BE() { dead_helper("start_11"); }
+std::uint32_t guest_fn_0050637E() { dead_helper("start_12"); }
+std::uint32_t guest_fn_004E8CC4() { dead_helper("fFMOD"); }
+std::uint32_t guest_fn_004F3635() { dead_helper("_usepowhlp"); }
+std::uint32_t guest_fn_004F36D1() { dead_helper("__powhlp"); }
+std::uint32_t guest_fn_004F5B20() { dead_helper("__cintrindisp2"); }
+std::uint32_t guest_fn_004F5B5E() { dead_helper("__cintrindisp1"); }
+std::uint32_t guest_fn_004F5B9B() { dead_helper("__ctrandisp2"); }
+std::uint32_t guest_fn_004F5D2A() { dead_helper("__ctrandisp1"); }
+std::uint32_t guest_fn_004F5D5D() { dead_helper("__fload"); }
+std::uint32_t guest_fn_004F27C5() { dead_helper("__fload_withFB"); }
+std::uint32_t guest_fn_004F2808() { dead_helper("__checkTOS_withFB"); }
+std::uint32_t guest_fn_004F27AC() { dead_helper("__convertTOStoQNaN"); }
+std::uint32_t guest_fn_004F2869() { dead_helper("__check_range_exit"); }
+std::uint32_t guest_fn_004F1769() { dead_helper("__libm_error_support"); }
+
+}  // namespace age::generated

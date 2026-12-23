@@ -6,8 +6,12 @@
 // across a page boundary, memset's low-byte conversion, return dst, and
 // MSVC _itoa_s digits/sign/radix/ERANGE/EINVAL contracts.
 
+#include <algorithm>
+#include <bit>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <string>
 
 #include "functions.hpp"
@@ -281,6 +285,294 @@ void guard_itoa_s(ProcessState& process, std::uint32_t base) {
           "itoa_s zero size leaves the buffer untouched");
 }
 
+std::uint32_t lo_word(double value) {
+    return static_cast<std::uint32_t>(std::bit_cast<std::uint64_t>(value));
+}
+
+std::uint32_t hi_word(double value) {
+    return static_cast<std::uint32_t>(
+        std::bit_cast<std::uint64_t>(value) >> 32);
+}
+
+bool near(double a, double b, double eps = 1e-12) {
+    if (std::isnan(a) || std::isnan(b)) return std::isnan(a) && std::isnan(b);
+    if (a == b) return true;
+    const double scale =
+        std::max(1.0, std::max(std::fabs(a), std::fabs(b)));
+    return std::fabs(a - b) <= eps * scale;
+}
+
+double read_guest_double(ProcessState& process, std::uint32_t address) {
+    const auto lo = process.memory().rd32(address);
+    const auto hi = process.memory().rd32(address + 4u);
+    if (!lo.has_value() || !hi.has_value()) {
+        check(false, "read_guest_double: committed address");
+        return 0.0;
+    }
+    const std::uint64_t bits =
+        static_cast<std::uint64_t>(*lo) |
+        (static_cast<std::uint64_t>(*hi) << 32);
+    return std::bit_cast<double>(bits);
+}
+
+std::int32_t read_guest_int(ProcessState& process, std::uint32_t address) {
+    const auto value = process.memory().rd32(address);
+    check(value.has_value(), "read_guest_int: committed address");
+    return static_cast<std::int32_t>(value.value_or(0u));
+}
+
+void guard_crt_math(ProcessState& process, std::uint32_t base) {
+    using namespace age::generated;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    const double pi = 3.14159265358979323846264338327950288;
+    const double e = 2.71828182845904523536028747135266250;
+
+    const auto one = [&](const char* label,
+                         double (*fn)(std::uint32_t, std::uint32_t),
+                         double input, double expected) {
+        const double got = fn(lo_word(input), hi_word(input));
+        const bool ok = near(got, expected);
+        if (!ok) {
+            std::printf("FAIL %s: got %.17g expected %.17g\n", label, got,
+                        expected);
+        }
+        check(ok, label);
+    };
+    const auto two = [&](const char* label,
+                         double (*fn)(std::uint32_t, std::uint32_t,
+                                      std::uint32_t, std::uint32_t),
+                         double a, double b, double expected) {
+        const double got =
+            fn(lo_word(a), hi_word(a), lo_word(b), hi_word(b));
+        const bool ok = near(got, expected);
+        if (!ok) {
+            std::printf("FAIL %s: got %.17g expected %.17g\n", label, got,
+                        expected);
+        }
+        check(ok, label);
+    };
+    const auto ci1 = [&](const char* label, double (*fn)(double),
+                         double input, double expected) {
+        const double got = fn(input);
+        const bool ok = near(got, expected);
+        if (!ok) {
+            std::printf("FAIL %s: got %.17g expected %.17g\n", label, got,
+                        expected);
+        }
+        check(ok, label);
+    };
+    const auto ci2 = [&](const char* label, double (*fn)(double, double),
+                         double first, double second, double expected) {
+        const double got = fn(first, second);
+        const bool ok = near(got, expected);
+        if (!ok) {
+            std::printf("FAIL %s: got %.17g expected %.17g\n", label, got,
+                        expected);
+        }
+        check(ok, label);
+    };
+
+    // floor / ceil and their x87-less default fallbacks.
+    one("floor: 3.7 -> 3", &guest_fn_004ED080, 3.7, 3.0);
+    one("floor: -3.2 -> -4", &guest_fn_004ED080, -3.2, -4.0);
+    one("floor: exact 2.0", &guest_fn_004ED080, 2.0, 2.0);
+    one("floor: inf", &guest_fn_004ED080, inf, inf);
+    one("floor: nan", &guest_fn_004ED080, nan, nan);
+    one("floor_default: 3.7 -> 3", &guest_fn_00502D60, 3.7, 3.0);
+    one("floor_default: -3.2 -> -4", &guest_fn_00502D60, -3.2, -4.0);
+    one("ceil: 3.2 -> 4", &guest_fn_004EA1E0, 3.2, 4.0);
+    one("ceil: -3.7 -> -3", &guest_fn_004EA1E0, -3.7, -3.0);
+    one("ceil: exact 2.0", &guest_fn_004EA1E0, 2.0, 2.0);
+    one("ceil: nan", &guest_fn_004EA1E0, nan, nan);
+    one("ceil_default: 3.2 -> 4", &guest_fn_004FA0B2, 3.2, 4.0);
+    one("ceil_default: -3.7 -> -3", &guest_fn_004FA0B2, -3.7, -3.0);
+
+    // sqrt / fabs / basic transcendental wrappers and intrinsic entries.
+    one("sqrt: 4 -> 2", &guest_fn_004E7F84, 4.0, 2.0);
+    one("sqrt: 2", &guest_fn_004E7F84, 2.0, std::sqrt(2.0));
+    one("sqrt: -1 -> nan", &guest_fn_004E7F84, -1.0, nan);
+    ci1("CIsqrt: 9 -> 3", &guest_fn_004E7F70, 9.0, 3.0);
+    ci1("CIsqrt: -4 -> nan", &guest_fn_004E7F70, -4.0, nan);
+    one("fabs: -3.5 -> 3.5", &guest_fn_00511116, -3.5, 3.5);
+    one("fabs: -inf -> inf", &guest_fn_00511116, -inf, inf);
+    one("fabs: nan -> nan", &guest_fn_00511116, nan, nan);
+    one("cos: 0 -> 1", &guest_fn_004E9C30, 0.0, 1.0);
+    one("cos: pi -> -1", &guest_fn_004E9C30, pi, -1.0);
+    one("sin: 0 -> 0", &guest_fn_004E9D60, 0.0, 0.0);
+    one("sin: pi/2 -> 1", &guest_fn_004E9D60, pi / 2.0, 1.0);
+    one("sin: -pi/2 -> -1", &guest_fn_004E9D60, -pi / 2.0, -1.0);
+    one("log: 1 -> 0", &guest_fn_004ECDE0, 1.0, 0.0);
+    one("log: e -> 1", &guest_fn_004ECDE0, e, 1.0);
+    one("log: 0 -> -inf", &guest_fn_004ECDE0, 0.0, -inf);
+    one("atan: 0 -> 0", &guest_fn_004ED410, 0.0, 0.0);
+    one("atan: 1 -> pi/4", &guest_fn_004ED410, 1.0, pi / 4.0);
+    one("atan: -1 -> -pi/4", &guest_fn_004ED410, -1.0, -pi / 4.0);
+    one("exp: 0 -> 1", &guest_fn_004EED00, 0.0, 1.0);
+    one("exp: 1 -> e", &guest_fn_004EED00, 1.0, e);
+    one("exp: -inf -> 0", &guest_fn_004EED00, -inf, 0.0);
+    one("acos: 1 -> 0", &guest_fn_004EEE60, 1.0, 0.0);
+    one("acos: 0 -> pi/2", &guest_fn_004EEE60, 0.0, pi / 2.0);
+    one("acos: -1 -> pi", &guest_fn_004EEE60, -1.0, pi);
+    one("acos: 2 -> nan", &guest_fn_004EEE60, 2.0, nan);
+
+    ci1("CIcos: 0 -> 1", &guest_fn_004E9C70, 0.0, 1.0);
+    ci1("CIcos: pi -> -1", &guest_fn_004E9C70, pi, -1.0);
+    ci1("CIsin: pi/2 -> 1", &guest_fn_004E9DA0, pi / 2.0, 1.0);
+    ci1("CIsin: -pi/2 -> -1", &guest_fn_004E9DA0, -pi / 2.0, -1.0);
+    ci1("CIlog: e -> 1", &guest_fn_004ECE20, e, 1.0);
+    ci1("CIlog: 1 -> 0", &guest_fn_004ECE20, 1.0, 0.0);
+    ci1("CIatan: 1 -> pi/4", &guest_fn_004ED450, 1.0, pi / 4.0);
+    ci1("CIatan: -1 -> -pi/4", &guest_fn_004ED450, -1.0, -pi / 4.0);
+    ci1("CIexp: 0 -> 1", &guest_fn_004EED3C, 0.0, 1.0);
+    ci1("CIexp: 1 -> e", &guest_fn_004EED3C, 1.0, e);
+
+    ci1("CIcos_pentium4: pi -> -1", &guest_fn_004F9AF0, pi, -1.0);
+    ci1("CIsin_pentium4: pi/2 -> 1", &guest_fn_004F9CA0, pi / 2.0, 1.0);
+    ci1("CIlog_pentium4: e -> 1", &guest_fn_00502AF0, e, 1.0);
+    ci1("CIatan_pentium4: 1 -> pi/4", &guest_fn_00503AD0, 1.0, pi / 4.0);
+    ci1("CIexp_pentium4: 1 -> e", &guest_fn_005060A0, 1.0, e);
+    ci1("CIacos_pentium4: 0 -> pi/2", &guest_fn_00506360, 0.0, pi / 2.0);
+
+    // Two-argument public wrappers / intrinsic entries.
+    two("pow: 2^3 -> 8", &guest_fn_004E8030, 2.0, 3.0, 8.0);
+    two("pow: 9^0.5 -> 3", &guest_fn_004E8030, 9.0, 0.5, 3.0);
+    two("pow: (-2)^3 -> -8", &guest_fn_004E8030, -2.0, 3.0, -8.0);
+    two("pow: 2^-1 -> 0.5", &guest_fn_004E8030, 2.0, -1.0, 0.5);
+    two("pow: 0^0 -> 1", &guest_fn_004E8030, 0.0, 0.0, 1.0);
+    two("fmod: 5.5,2 -> 1.5", &guest_fn_004E8CB0, 5.5, 2.0, 1.5);
+    two("fmod: -5.5,2 -> -1.5", &guest_fn_004E8CB0, -5.5, 2.0, -1.5);
+    two("fmod: 5.5,-2 -> 1.5", &guest_fn_004E8CB0, 5.5, -2.0, 1.5);
+    two("fmod: 1,0 -> nan", &guest_fn_004E8CB0, 1.0, 0.0, nan);
+    two("pow_pentium4: 2^10 -> 1024", &guest_fn_004F2929, 2.0, 10.0,
+        1024.0);
+    ci2("CIpow: 2^3 -> 8 (st1=base, st0=exponent)", &guest_fn_004E8070, 2.0,
+        3.0, 8.0);
+    ci2("CIpow: 3^2 -> 9 (argument order)", &guest_fn_004E8070, 3.0, 2.0,
+        9.0);
+    ci2("CIfmod: fmod(5.5,2) -> 1.5", &guest_fn_004E8CBA, 5.5, 2.0, 1.5);
+    ci2("CIfmod: fmod(-5.5,2) -> -1.5", &guest_fn_004E8CBA, -5.5, 2.0,
+        -1.5);
+    ci2("CIpow_pentium4: 2^3 -> 8", &guest_fn_004F2910, 2.0, 3.0, 8.0);
+
+    // _modf / __modf_default write the integer part to guest memory.
+    const std::uint32_t dbl_out = base + 0x1400u;
+    for (std::uint32_t i = 0; i < 16u; ++i) {
+        write_byte(process, dbl_out + i, 0xCCu);
+    }
+    {
+        const double frac =
+            guest_fn_004E7D90(lo_word(3.75), hi_word(3.75), dbl_out);
+        check(near(frac, 0.75), "modf: 3.75 fractional part 0.75");
+        check(near(read_guest_double(process, dbl_out), 3.0),
+              "modf: 3.75 writes integer part 3.0 to guest memory");
+        check(read_byte(process, dbl_out + 8u) == 0xCCu,
+              "modf: does not write past the 8-byte output");
+        const double neg_frac =
+            guest_fn_004E7D90(lo_word(-3.75), hi_word(-3.75), dbl_out);
+        check(near(neg_frac, -0.75), "modf: -3.75 fractional part -0.75");
+        check(near(read_guest_double(process, dbl_out), -3.0),
+              "modf: -3.75 writes integer part -3.0");
+        const double inf_frac =
+            guest_fn_004E7D90(lo_word(inf), hi_word(inf), dbl_out);
+        check(near(inf_frac, 0.0) && !std::signbit(inf_frac),
+              "modf: +inf fractional part +0.0");
+        check(near(read_guest_double(process, dbl_out), inf),
+              "modf: +inf writes +inf integer part");
+        const double nan_frac =
+            guest_fn_004E7D90(lo_word(nan), hi_word(nan), dbl_out);
+        check(std::isnan(nan_frac) &&
+                  std::isnan(read_guest_double(process, dbl_out)),
+              "modf: nan propagates to fraction and integer part");
+    }
+    {
+        const double frac =
+            guest_fn_004F1654(lo_word(7.125), hi_word(7.125), dbl_out);
+        check(near(frac, 0.125), "modf_default: 7.125 fractional part 0.125");
+        check(near(read_guest_double(process, dbl_out), 7.0),
+              "modf_default: writes integer part 7.0 to guest memory");
+    }
+
+    // _frexp writes the exponent to guest memory; null exponent returns 0.0.
+    const std::uint32_t int_out = base + 0x1420u;
+    for (std::uint32_t i = 0; i < 8u; ++i) {
+        write_byte(process, int_out + i, 0xCCu);
+    }
+    {
+        const double frac =
+            guest_fn_004EED8B(lo_word(8.0), hi_word(8.0), int_out);
+        check(near(frac, 0.5), "frexp: 8 -> mantissa 0.5");
+        check(read_guest_int(process, int_out) == 4,
+              "frexp: 8 -> exponent 4 written to guest memory");
+        check(read_byte(process, int_out + 4u) == 0xCCu,
+              "frexp: does not write past the 4-byte output");
+        const double neg =
+            guest_fn_004EED8B(lo_word(-0.5), hi_word(-0.5), int_out);
+        check(near(neg, -0.5) && read_guest_int(process, int_out) == 0,
+              "frexp: -0.5 -> mantissa -0.5 exponent 0");
+        const double zero =
+            guest_fn_004EED8B(lo_word(0.0), hi_word(0.0), int_out);
+        check(near(zero, 0.0) && read_guest_int(process, int_out) == 0,
+              "frexp: 0 -> mantissa 0 exponent 0");
+        check(guest_fn_004EED8B(lo_word(8.0), hi_word(8.0), 0u) == 0.0,
+              "frexp: null exponent pointer returns 0.0");
+    }
+
+    // _ldexp.
+    check(near(guest_fn_004EEB4C(lo_word(0.5), hi_word(0.5), 4u), 8.0),
+          "ldexp: 0.5 * 2^4 -> 8");
+    check(near(guest_fn_004EEB4C(lo_word(-0.75), hi_word(-0.75),
+                                 2u),
+               -3.0),
+          "ldexp: -0.75 * 2^2 -> -3");
+    check(near(guest_fn_004EEB4C(lo_word(1.0), hi_word(1.0), 1024u),
+               inf),
+          "ldexp: overflow -> inf");
+
+    // __ftol2_sse / __ftol2_sse_excpt: trunc toward zero, 32-bit sentinel.
+    const auto check_ftol32 = [&](const char* label, double input,
+                                  std::uint32_t expected) {
+        check(guest_fn_004E82C0(input) == expected, label);
+        check(guest_fn_004E82DC(input) == expected, label);
+    };
+    check_ftol32("ftol2_sse: 3.9 -> 3", 3.9, 3u);
+    check_ftol32("ftol2_sse: -3.9 -> -3", -3.9,
+                 static_cast<std::uint32_t>(-3));
+    check_ftol32("ftol2_sse: 2.5 -> 2", 2.5, 2u);
+    check_ftol32("ftol2_sse: -2.5 -> -2", -2.5,
+                 static_cast<std::uint32_t>(-2));
+    check_ftol32("ftol2_sse: 2147483647.0", 2147483647.0, 0x7FFFFFFFu);
+    check_ftol32("ftol2_sse: -2147483648.0", -2147483648.0, 0x80000000u);
+    check_ftol32("ftol2_sse: 2147483648.0 out of range", 2147483648.0,
+                 0x80000000u);
+    check_ftol32("ftol2_sse: -2147483649.0 out of range", -2147483649.0,
+                 0x80000000u);
+    check_ftol32("ftol2_sse: +inf sentinel", inf, 0x80000000u);
+    check_ftol32("ftol2_sse: -inf sentinel", -inf, 0x80000000u);
+    check_ftol32("ftol2_sse: nan sentinel", nan, 0x80000000u);
+
+    // __ftol2: 64-bit EDX:EAX result with INT64_MIN sentinel.
+    const auto check_ftol64 = [&](const char* label, double input,
+                                  std::uint64_t expected) {
+        check(guest_fn_004E82F6(input) == expected, label);
+    };
+    check_ftol64("ftol2: 3.9 -> 3", 3.9, 3ull);
+    check_ftol64("ftol2: -3.9 -> -3", -3.9,
+                 static_cast<std::uint64_t>(static_cast<std::int64_t>(-3)));
+    check_ftol64("ftol2: 9223372036854774784.0",
+                 9223372036854774784.0, 9223372036854774784ull);
+    check_ftol64("ftol2: -9223372036854774784.0", -9223372036854774784.0,
+                 static_cast<std::uint64_t>(
+                     static_cast<std::int64_t>(-9223372036854774784ll)));
+    check_ftol64("ftol2: 9223372036854775808.0 out of range",
+                 9223372036854775808.0, 0x8000000000000000ull);
+    check_ftol64("ftol2: -9223372036854775808.0 min value",
+                 -9223372036854775808.0, 0x8000000000000000ull);
+    check_ftol64("ftol2: +inf sentinel", inf, 0x8000000000000000ull);
+    check_ftol64("ftol2: -inf sentinel", -inf, 0x8000000000000000ull);
+    check_ftol64("ftol2: nan sentinel", nan, 0x8000000000000000ull);
+}
+
 void guard_arena_ranges(ProcessState& process, std::uint32_t base) {
     MemoryArena& memory = process.memory();
     check(memory.range_readable(base, 0x2000u),
@@ -308,6 +600,7 @@ int main() {
 
     guard_arena_ranges(process, base);
     guard_itoa_s(process, base);
+    guard_crt_math(process, base);
     guard_memset(process, base);
     guard_memcpy_impl("_memcpy: returns dst", &age::generated::guest_fn_004E74B0,
                       process, base);

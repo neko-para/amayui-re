@@ -1666,6 +1666,19 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
                             }
                             return false;
                         }
+                        if (reg == "st0") {
+                            std::size_t count = 1;
+                            for (const std::string& existing : regs) {
+                                if (existing == "st0") ++count;
+                            }
+                            if (count > 8) {
+                                if (error != nullptr) {
+                                    *error = comment_prefix +
+                                             "REGS accepts at most 8 st0 inputs";
+                                }
+                                return false;
+                            }
+                        }
                         regs.push_back(std::move(reg));
                         if (comma == std::string_view::npos) break;
                         reg_begin = comma + 1;
@@ -1786,7 +1799,10 @@ bool parse_manual_overrides(std::string_view text, ManualAbiOverride* out,
             if (reg == "ebx") found->second.ebx = true;
             if (reg == "esi") found->second.esi = true;
             if (reg == "edi") found->second.edi = true;
-            if (reg == "st0") found->second.st0 = true;
+            if (reg == "st0") {
+                ++found->second.st0_inputs;
+                found->second.st0 = true;
+            }
         }
     }
     for (const auto& [group, reasons] : pending_unknowns) {
@@ -1886,6 +1902,64 @@ const ManualAbiSignature* find_manual_signature(
     return &signature->second;
 }
 
+namespace {
+
+// A confirmed auto-inferred Callee `ret imm` owns `ret_imm_bytes / 4` stack
+// slots even when the body never touches some of them. Complete the sparse
+// observed slot list only when every observed slot is a confirmed 32-bit,
+// aligned slot inside the cleanup span; manual overrides and unconfirmed
+// widths/types keep their sparse list untouched.
+void complete_callee_stack_slots(BodyAbiResolution& resolution) {
+    if (!resolution.generated || resolution.manual) return;
+    if (resolution.cleanup != CleanupOwner::Callee) return;
+    if (resolution.ret_imm_bytes == 0 ||
+        resolution.ret_imm_bytes % 4 != 0) {
+        return;
+    }
+    if (resolution.width_unconfirmed || resolution.type_unconfirmed) return;
+    for (const u32 off : resolution.stack_offsets) {
+        if (off % 4 != 0 || off >= resolution.ret_imm_bytes) return;
+    }
+    for (const BodyStackArg& param : resolution.stack_params) {
+        if (param.width_bits != 32 || param.stack_off % 4 != 0 ||
+            param.stack_off >= resolution.ret_imm_bytes) {
+            return;
+        }
+    }
+    for (u32 off = 0; off < resolution.ret_imm_bytes; off += 4) {
+        if (std::find(resolution.stack_offsets.begin(),
+                      resolution.stack_offsets.end(),
+                      off) != resolution.stack_offsets.end()) {
+            continue;
+        }
+        resolution.stack_offsets.push_back(off);
+        BodyStackArg param;
+        param.stack_off = off;
+        param.ebp_disp = 8u + off;
+        param.width_bits = 32;
+        resolution.stack_params.push_back(param);
+    }
+    std::sort(resolution.stack_offsets.begin(),
+              resolution.stack_offsets.end());
+    resolution.stack_offsets.erase(
+        std::unique(resolution.stack_offsets.begin(),
+                    resolution.stack_offsets.end()),
+        resolution.stack_offsets.end());
+    std::sort(resolution.stack_params.begin(), resolution.stack_params.end(),
+              [](const BodyStackArg& a, const BodyStackArg& b) {
+                  return a.stack_off < b.stack_off;
+              });
+    resolution.stack_params.erase(
+        std::unique(resolution.stack_params.begin(),
+                    resolution.stack_params.end(),
+                    [](const BodyStackArg& a, const BodyStackArg& b) {
+                        return a.stack_off == b.stack_off;
+                    }),
+        resolution.stack_params.end());
+}
+
+}  // namespace
+
 BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
                                    const BodyRegCompletion& completion,
                                    const ManualAbiSignature* manual,
@@ -1903,7 +1977,11 @@ BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
         resolution.ebx = manual->ebx;
         resolution.esi = manual->esi;
         resolution.edi = manual->edi;
-        resolution.st0 = manual->st0;
+        resolution.st0_inputs =
+            manual->st0_inputs != 0
+                ? manual->st0_inputs
+                : (manual->st0 ? static_cast<u8>(1u) : static_cast<u8>(0u));
+        resolution.st0 = resolution.st0_inputs != 0;
         resolution.stack_offsets = manual->stack_offsets;
         std::sort(resolution.stack_offsets.begin(),
                   resolution.stack_offsets.end());
@@ -1919,7 +1997,27 @@ BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
             bool found = false;
             for (const BodyStackArg& body_arg : body.stack_args) {
                 if (body_arg.stack_off == offset) {
+                    // A manual override that lists a slot inside a wider
+                    // body-observed argument decomposes that argument into
+                    // 32-bit slots (e.g. 0,4 for a double stack argument).
+                    const u8 body_width =
+                        body_arg.width_bits == 0 ? 32u : body_arg.width_bits;
+                    const u32 body_bytes = (body_width + 7u) / 8u;
+                    bool decomposed = false;
+                    if (body_width > 32) {
+                        for (const u32 other : manual->stack_offsets) {
+                            if (other > body_arg.stack_off &&
+                                other < body_arg.stack_off + body_bytes) {
+                                decomposed = true;
+                                break;
+                            }
+                        }
+                    }
                     param = body_arg;
+                    if (decomposed) {
+                        param.width_bits = 32;
+                        param.width_unconfirmed = false;
+                    }
                     found = true;
                     break;
                 }
@@ -1934,9 +2032,15 @@ BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
         resolution.return_unconfirmed = manual->return_unconfirmed;
         resolution.return_kind = manual->return_kind;
         resolution.return_source = manual->return_source;
-        resolution.width_unconfirmed = body.width_unconfirmed;
+        bool manual_wide = false;
+        for (const BodyStackArg& param : resolution.stack_params) {
+            if (param.width_bits > 32) manual_wide = true;
+        }
+        // A manual signature listing only 32-bit stack slots confirms the
+        // slot widths even when the body performed a wide/FP stack access.
+        resolution.width_unconfirmed = manual_wide && body.width_unconfirmed;
         resolution.type_unconfirmed =
-            body.fp_stack_arg || body.wide_stack_arg;
+            manual_wide && (body.fp_stack_arg || body.wide_stack_arg);
         resolution.unknown_reasons = manual->unknown_reasons;
         return resolution;
     }
@@ -2028,6 +2132,7 @@ BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
     resolution.return_unconfirmed = true;
     resolution.width_unconfirmed = body.width_unconfirmed;
     resolution.type_unconfirmed = body.fp_stack_arg || body.wide_stack_arg;
+    complete_callee_stack_slots(resolution);
     return resolution;
 }
 
@@ -2158,7 +2263,16 @@ std::string render_body_skeleton_definition(
     add_register(resolution.ebx, "ebx_arg", "EBX", std::string("manual"));
     add_register(resolution.esi, "esi_arg", "ESI", std::string("manual"));
     add_register(resolution.edi, "edi_arg", "EDI", std::string("manual"));
-    add_register(resolution.st0, "st0_arg", "ST0", std::string("manual"));
+    const u8 st0_count =
+        resolution.st0_inputs != 0
+            ? resolution.st0_inputs
+            : (resolution.st0 ? static_cast<u8>(1u) : static_cast<u8>(0u));
+    for (u8 i = 0; i < st0_count; ++i) {
+        const std::string name =
+            "st" + std::to_string(st0_count - 1u - i) + "_arg";
+        names.push_back(name);
+        mappings.push_back(name + "=ST0(source=manual)");
+    }
 
     for (const BodyStackArg& arg : stack_params) {
         const u32 offset = arg.stack_off;
@@ -2249,7 +2363,10 @@ std::string render_body_skeleton_definition(
     if (resolution.ebx) append_param("std::uint32_t", "ebx_arg");
     if (resolution.esi) append_param("std::uint32_t", "esi_arg");
     if (resolution.edi) append_param("std::uint32_t", "edi_arg");
-    if (resolution.st0) append_param("double", "st0_arg");
+    for (u8 i = 0; i < st0_count; ++i) {
+        append_param("double",
+                     "st" + std::to_string(st0_count - 1u - i) + "_arg");
+    }
     for (const BodyStackArg& arg : stack_params) {
         const char* type = arg.width_bits > 32 ? "std::uint64_t"
                                                : "std::uint32_t";

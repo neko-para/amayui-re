@@ -1293,6 +1293,288 @@ void guard_seh_prolog4_frame() {
           "seh prolog4: other call target stays Frameless");
 }
 
+// 10b) Repeated REGS st0 token declares multiple hidden x87 inputs; a manual
+// stack slot list that splits a wide/FP body argument into 32-bit slots
+// confirms the slot widths (no wide type_unconfirmed left over).
+void guard_manual_multi_st0_and_slot_decomposition() {
+    {
+        const std::string text =
+            "GROUP\tg\t0\t0\t-\tCaller\t0\ttrue\tg\n"
+            "REGS\tg\tst0,st0\n"
+            "MEMBER\tg\t0x00401000\n";
+        ManualAbiOverride overrides;
+        std::string error;
+        check(parse_manual_overrides(text, &overrides, &error),
+              "manual multi-st0: TSV parses", error.c_str());
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, 0x00401000u);
+        check(sig != nullptr && sig->st0 && sig->st0_inputs == 2,
+              "manual multi-st0: REGS st0,st0 records two ST0 inputs");
+        if (sig != nullptr) {
+            const BodyFunctionScan body = scan_bytes(bytes_of({0xC3}));
+            BodyRegCompletion completion;
+            const BodyAbiResolution resolved = resolve_body_abi(
+                body.abi, completion, sig, true, true);
+            check(resolved.generated && resolved.manual && resolved.st0 &&
+                      resolved.st0_inputs == 2,
+                  "manual multi-st0: resolution carries two ST0 inputs");
+            const std::string skeleton = render_body_skeleton_definition(
+                kFunctionEa, "sub_401000", resolved, body.abi);
+            check(skeleton.find("st1_arg=ST0") != std::string::npos &&
+                      skeleton.find("st0_arg=ST0") != std::string::npos &&
+                      skeleton.find("double st1_arg") != std::string::npos &&
+                      skeleton.find("double st0_arg") != std::string::npos,
+                  "manual multi-st0: skeleton renders st1 then st0");
+        }
+        const std::string too_many =
+            "GROUP\tg\t0\t0\t-\tCaller\t0\ttrue\tg\n"
+            "REGS\tg\tst0,st0,st0,st0,st0,st0,st0,st0,st0\n"
+            "MEMBER\tg\t0x00401000\n";
+        ManualAbiOverride bad;
+        std::string bad_error;
+        check(!parse_manual_overrides(too_many, &bad, &bad_error) &&
+                  bad_error.find("at most 8 st0") != std::string::npos,
+              "manual multi-st0: more than 8 ST0 inputs is rejected");
+    }
+    {
+        // push ebp; mov ebp,esp; fld qword ptr [ebp+8]; ret
+        const BodyFunctionScan body = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0xDD, 0x45, 0x08, 0xC3}));
+        check(body.abi.wide_stack_arg && body.abi.fp_stack_arg,
+              "manual decomposition: synthetic fld qword stack arg is wide/FP");
+        const std::string split =
+            "GROUP\tg\t0\t0\t0,4\tCaller\t0\ttrue\tg\n"
+            "MEMBER\tg\t0x00401000\n";
+        ManualAbiOverride overrides;
+        std::string error;
+        check(parse_manual_overrides(split, &overrides, &error),
+              "manual decomposition: split TSV parses", error.c_str());
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, 0x00401000u);
+        BodyRegCompletion completion;
+        const BodyAbiResolution resolved =
+            sig != nullptr
+                ? resolve_body_abi(body.abi, completion, sig, true, true)
+                : BodyAbiResolution{};
+        check(resolved.generated && resolved.stack_params.size() == 2 &&
+                  resolved.stack_params[0].width_bits == 32 &&
+                  resolved.stack_params[1].width_bits == 32 &&
+                  !resolved.type_unconfirmed &&
+                  !resolved.width_unconfirmed,
+              "manual decomposition: 0,4 splits the wide arg into confirmed "
+              "32-bit slots");
+        const std::string single =
+            "GROUP\tg\t0\t0\t0\tCaller\t0\ttrue\tg\n"
+            "MEMBER\tg\t0x00401000\n";
+        ManualAbiOverride single_overrides;
+        std::string single_error;
+        check(parse_manual_overrides(single, &single_overrides, &single_error),
+              "manual decomposition: single-slot TSV parses",
+              single_error.c_str());
+        const ManualAbiSignature* single_sig =
+            find_manual_signature(single_overrides, 0x00401000u);
+        const BodyAbiResolution single_resolved =
+            single_sig != nullptr
+                ? resolve_body_abi(body.abi, completion, single_sig, true,
+                                   true)
+                : BodyAbiResolution{};
+        check(single_resolved.generated &&
+                  single_resolved.stack_params.size() == 1 &&
+                  single_resolved.stack_params[0].width_bits == 64 &&
+                  single_resolved.type_unconfirmed,
+              "manual decomposition: a single slot keeps the body's wide "
+              "arg and stays type-unconfirmed");
+    }
+}
+
+// 16b) Callee-cleanup `ret imm` owns ret_imm / 4 stack slots. Auto resolution
+// completes a sparse 32-bit slot list to the whole cleanup span; manual,
+// Caller, unconfirmed and out-of-range shapes keep their holes.
+void guard_callee_ret_imm_stack_slots() {
+    const auto offsets_of = [](const BodyAbiResolution& r) {
+        std::string out;
+        for (const u32 off : r.stack_offsets) {
+            if (!out.empty()) out += ",";
+            out += std::to_string(off);
+        }
+        return out;
+    };
+
+    // ret 16 with observed slots {0,8,12} -> {0,4,8,12}.
+    const BodyFunctionScan sparse16 = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x10, 0x8B, 0x55,
+         0x14, 0x5D, 0xC2, 0x10, 0x00}));
+    check(sparse16.abi.stack_args.size() == 3 &&
+              sparse16.abi.stack_args[0].stack_off == 0 &&
+              sparse16.abi.stack_args[1].stack_off == 8 &&
+              sparse16.abi.stack_args[2].stack_off == 12,
+          "callee slots: synthetic ret-16 body observes {0,8,12}");
+    {
+        const BodyAbiResolution r = resolve_auto(sparse16.abi);
+        check(r.generated && r.cleanup == CleanupOwner::Callee &&
+                  r.ret_imm_bytes == 16,
+              "callee slots: ret 16 resolves Callee/16");
+        check(offsets_of(r) == "0,4,8,12",
+              "callee slots: ret_imm=16 sparse {0,8,12} completes to "
+              "{0,4,8,12}",
+              offsets_of(r).c_str());
+        check(r.stack_params.size() == 4 &&
+                  r.stack_params[0].stack_off == 0 &&
+                  r.stack_params[1].stack_off == 4 &&
+                  r.stack_params[2].stack_off == 8 &&
+                  r.stack_params[3].stack_off == 12,
+              "callee slots: stack_params covers the same four sorted slots");
+        if (r.stack_params.size() == 4) {
+            const BodyStackArg& added = r.stack_params[1];
+            check(added.width_bits == 32 && added.ebp_disp == 12 &&
+                      !added.read && !added.write && !added.address_taken &&
+                      !added.width_unconfirmed,
+                  "callee slots: filled slot 4 is an unaccessed 32-bit dword "
+                  "at ebp+12");
+            const BodyStackArg& observed = r.stack_params[0];
+            check(observed.width_bits == 32 && observed.ebp_disp == 8 &&
+                      observed.read && !observed.write &&
+                      !observed.address_taken,
+                  "callee slots: observed slot 0 keeps its body facts");
+        }
+    }
+
+    // ret 4 with no stack accesses at all -> {0}.
+    const BodyFunctionScan empty4 = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x5D, 0xC2, 0x04, 0x00}));
+    check(empty4.abi.stack_args.empty() && empty4.abi.ret_imm_bytes == 4,
+          "callee slots: synthetic ret-4 body touches no stack slot");
+    {
+        const BodyAbiResolution r = resolve_auto(empty4.abi);
+        check(r.generated && offsets_of(r) == "0",
+              "callee slots: ret_imm=4 empty completes to {0}",
+              offsets_of(r).c_str());
+        check(r.stack_params.size() == 1 &&
+                  r.stack_params[0].stack_off == 0 &&
+                  r.stack_params[0].ebp_disp == 8 &&
+                  r.stack_params[0].width_bits == 32 &&
+                  !r.stack_params[0].read && !r.stack_params[0].write &&
+                  !r.stack_params[0].address_taken &&
+                  !r.stack_params[0].width_unconfirmed,
+              "callee slots: the filled slot is an unaccessed 32-bit dword");
+    }
+
+    // ret 8 with observed {0} -> {0,4}.
+    const BodyFunctionScan sparse8 = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x5D, 0xC2, 0x08, 0x00}));
+    {
+        const BodyAbiResolution r = resolve_auto(sparse8.abi);
+        check(r.generated && offsets_of(r) == "0,4",
+              "callee slots: ret_imm=8 {0} completes to {0,4}",
+              offsets_of(r).c_str());
+        check(r.stack_params.size() == 2 &&
+                  r.stack_params[1].stack_off == 4 &&
+                  r.stack_params[1].ebp_disp == 12 &&
+                  r.stack_params[1].width_bits == 32,
+              "callee slots: ret 8 fills the missing middle slot 4");
+    }
+
+    // Manual override is never completed.
+    {
+        ManualAbiOverride overrides;
+        std::string error;
+        const std::string text =
+            "GROUP\tg\t0\t0\t0,8,12\tCallee\t16\tfalse\tg\n"
+            "MEMBER\tg\t0x00401000\n";
+        check(parse_manual_overrides(text, &overrides, &error),
+              "callee slots: manual sparse ret-16 TSV parses",
+              error.c_str());
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, kFunctionEa);
+        BodyRegCompletion completion;
+        const BodyAbiResolution r =
+            sig != nullptr
+                ? resolve_body_abi(sparse16.abi, completion, sig, true, true)
+                : BodyAbiResolution{};
+        check(r.generated && r.manual && offsets_of(r) == "0,8,12" &&
+                  r.stack_params.size() == 3,
+              "callee slots: manual override keeps its sparse {0,8,12}",
+              offsets_of(r).c_str());
+    }
+    {
+        ManualAbiOverride overrides;
+        std::string error;
+        const std::string text =
+            "GROUP\tg\t0\t0\t-\tCallee\t4\tfalse\tg\n"
+            "MEMBER\tg\t0x00401000\n";
+        check(parse_manual_overrides(text, &overrides, &error),
+              "callee slots: manual empty ret-4 TSV parses", error.c_str());
+        const ManualAbiSignature* sig =
+            find_manual_signature(overrides, kFunctionEa);
+        BodyRegCompletion completion;
+        const BodyAbiResolution r =
+            sig != nullptr
+                ? resolve_body_abi(empty4.abi, completion, sig, true, true)
+                : BodyAbiResolution{};
+        check(r.generated && r.manual && r.stack_offsets.empty() &&
+                  r.stack_params.empty(),
+              "callee slots: manual override with no slots is not completed");
+    }
+
+    // ret_imm not a multiple of 4 is not completed.
+    {
+        BodyAbiFacts facts = empty4.abi;
+        facts.ret_imm_bytes = 6;
+        facts.cleanup_callee = true;
+        const BodyAbiResolution r = resolve_auto(facts);
+        check(r.generated && offsets_of(r).empty() &&
+                  r.stack_params.empty(),
+              "callee slots: ret_imm=6 is not completed",
+              offsets_of(r).c_str());
+    }
+
+    // Observed slot at/above ret_imm is out of range -> no completion.
+    const BodyFunctionScan beyond = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x8B, 0x4D, 0x10, 0x5D, 0xC2,
+         0x08, 0x00}));
+    {
+        const BodyAbiResolution r = resolve_auto(beyond.abi);
+        check(r.generated && r.cleanup == CleanupOwner::Callee &&
+                  offsets_of(r) == "0,8" && r.stack_params.size() == 2,
+              "callee slots: slot 8 outside ret_imm=8 disables completion",
+              offsets_of(r).c_str());
+    }
+
+    // type_unconfirmed (FP stack access) -> stays sparse.
+    const BodyFunctionScan fp8 = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0xD9, 0x45, 0x08, 0x5D, 0xC2, 0x08, 0x00}));
+    {
+        const BodyAbiResolution r = resolve_auto(fp8.abi);
+        check(r.generated && r.type_unconfirmed && offsets_of(r) == "0" &&
+                  r.stack_params.size() == 1,
+              "callee slots: type_unconfirmed keeps sparse {0}",
+              offsets_of(r).c_str());
+    }
+
+    // width_unconfirmed (8-bit stack access) -> stays sparse.
+    const BodyFunctionScan byte8 = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x0F, 0xB6, 0x45, 0x08, 0x5D, 0xC2, 0x08, 0x00}));
+    {
+        const BodyAbiResolution r = resolve_auto(byte8.abi);
+        check(r.generated && r.width_unconfirmed && offsets_of(r) == "0" &&
+                  r.stack_params.size() == 1,
+              "callee slots: width_unconfirmed keeps sparse {0}",
+              offsets_of(r).c_str());
+    }
+
+    // Caller cleanup {0,8} keeps its hole.
+    const BodyFunctionScan caller_holes = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x89, 0x45, 0x10, 0x5D, 0xC3}));
+    {
+        const BodyAbiResolution r = resolve_auto(caller_holes.abi);
+        check(r.generated && r.cleanup == CleanupOwner::Caller &&
+                  r.ret_imm_bytes == 0 && offsets_of(r) == "0,8" &&
+                  r.stack_params.size() == 2,
+              "callee slots: Caller cleanup {0,8} keeps its hole",
+              offsets_of(r).c_str());
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -1305,6 +1587,8 @@ int main() {
     guard_stack_offsets_and_names();
     guard_ret_cleanup();
     guard_manual_override();
+    guard_manual_multi_st0_and_slot_decomposition();
+    guard_callee_ret_imm_stack_slots();
     guard_frameless_tail_and_esp();
     guard_multi_range_owner();
     guard_other_unsupported_shapes();

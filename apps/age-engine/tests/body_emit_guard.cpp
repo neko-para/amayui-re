@@ -1827,7 +1827,10 @@ void guard_save_push_recovery() {
     // Negative 4: read after pop (save pop would emit r = 0). The
     // caller-cleanup pop defeats the legacy search.
     {
-        BodyAbiResolution callee = make_callee(1, false);
+        // Three declared slots keep the call gated (2 pending < 3 slots), so
+        // the caller-cleanup pop still follows a manual call and stays
+        // unpaired; this negative case is about save recovery, not surplus.
+        BodyAbiResolution callee = make_callee(3, false);
         auto index_holder = make_index(&callee);
         EmitIndex index = index_holder.first;
         index.abis = std::span<const EmitAbiEntry>(index_holder.second.data(),
@@ -3452,17 +3455,21 @@ void guard_call_gate() {
             bytes_of({0x68, 0x02, 0x00, 0x00, 0x00, 0xE8, 0xF6, 0x00, 0x00,
                       0x00, 0xC3}),
             facts, caller_abi, &index);
-        check(r.definition.find("= guest_fn_") == std::string::npos,
-              "gate surplus: no live call is emitted");
-        check(has_spot_at(r, 0x00401005u, Reason::CallArgsMismatch),
-              "gate surplus: call site has call_args_mismatch");
-        check(has_spot_at(r, 0x00401000u, Reason::PushSurplus),
-              "gate surplus: surplus push spot retained");
-        check(has_spot_at(r, 0x00401000u, Reason::CallArgsUnconsumed),
-              "gate surplus: consumed push is recorded");
-        check(r.incompatible.size() == 1 &&
-                  r.incompatible[0].reason == Reason::CallArgsMismatch,
-              "gate surplus: incompatible row");
+        // Caller-cleanup (ret_imm == 0) is allowed to see a surplus pending
+        // push: the zero-slot call stays live, keeps the pending push, and
+        // the unconsumed leftover is reported as PushCrossBlock at block end.
+        check(r.definition.find("eax = guest_fn_00401100();") !=
+                  std::string::npos,
+              "gate surplus: live zero-arg call is emitted");
+        check(!has_spot_at(r, 0x00401005u, Reason::CallArgsMismatch),
+              "gate surplus: call site has no call_args_mismatch");
+        check(has_spot_at(r, 0x00401000u, Reason::PushCrossBlock),
+              "gate surplus: unconsumed surplus push reported at block end");
+        check(!has_spot_at(r, 0x00401000u, Reason::PushSurplus) &&
+                  !has_spot_at(r, 0x00401000u, Reason::CallArgsUnconsumed),
+              "gate surplus: live call records no surplus/consumed gate spot");
+        check(r.incompatible.empty(),
+              "gate surplus: no incompatible row for allowed surplus");
         remember("gate surplus", r.definition);
     }
     {
@@ -4324,6 +4331,71 @@ void guard_st0_abi() {
     }
 }
 
+// 32b-3) Two hidden ST0 inputs (`REGS <group> st0,st0`): signature renders
+// `double st1, double st0` bottom-to-top, the caller passes fp<depth-2>,
+// fp<depth-1>, the call net delta is -1 (consume 2, double result pushes 1),
+// and a caller with fewer than two live slots fails closed.
+void guard_st0_two_input_abi() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
+    {
+        BodyAbiResolution abi = make_abi();
+        abi.st0 = true;
+        abi.st0_inputs = 2;
+        check(render_signature(kEntry, &abi) ==
+                  "std::uint32_t guest_fn_00401000(double st1, double st0)",
+              "two st0 inputs: signature renders st1 then st0");
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.st0 = true;
+        callee.st0_inputs = 2;
+        callee.return_kind = ReturnKind::Double;
+        BodyAbiResolution caller = make_abi();
+        caller.return_kind = ReturnKind::Double;
+        GuardTargets targets;
+        targets.abis.push_back(EmitAbiEntry{0x00401100u, &callee, false});
+        EmitIndex index = targets.index();
+        // fld1; fld1; call 0x401100; ret
+        const std::vector<u8> code = {0xD9, 0xE8, 0xD9, 0xE8, 0xE8, 0xF7,
+                                      0x00, 0x00, 0x00, 0xC3};
+        const EmitResult r = emit_bytes(code, frameless, caller, &index);
+        require_no_manual(r, "two st0 callee caller");
+        check(has(r, "double fp0 = 0.0, fp1 = 0.0;"),
+              "two st0 callee: caller declares two slots");
+        check(has(r, "fp1 = 1.0;"),
+              "two st0 callee: second fld1 pushes fp1");
+        check(has(r, "fp0 = guest_fn_00401100(fp0, fp1);"),
+              "two st0 callee: passes fp0 (st1), fp1 (st0) and writes result "
+              "to fp0");
+        check(has(r, "return fp0;"),
+              "two st0 callee: net -1 leaves the result on the top slot");
+        check(!has(r, "fp2"), "two st0 callee: no third slot needed");
+        remember("two st0 callee caller", r.definition);
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.st0 = true;
+        callee.st0_inputs = 2;
+        callee.return_kind = ReturnKind::Double;
+        GuardTargets targets;
+        targets.abis.push_back(EmitAbiEntry{0x00401100u, &callee, false});
+        EmitIndex index = targets.index();
+        // fld1; call 0x401100; ret (only one live ST0 slot)
+        const std::vector<u8> code = {0xD9, 0xE8, 0xE8, 0xF9, 0x00, 0x00,
+                                      0x00, 0xC3};
+        const EmitResult r = emit_bytes(code, frameless, make_abi(), &index);
+        check(r.status != EmitStatus::EmittedAuto,
+              "two st0 depth 1 call: function is not emitted auto");
+        check(has_spot_at(r, kEntry, Reason::FpOrVector),
+              "two st0 depth 1 call: call site fails closed");
+        check(!has(r, "guest_fn_00401100"),
+              "two st0 depth 1 call: no typed call emitted");
+    }
+}
+
 // 32c) S2c-FS: FS/GS segment memory lowers to fs_/gs_ read/write helper calls;
 // LEA ignores the segment prefix; stack-base segment memory and segment
 // register moves stay manual.
@@ -4977,10 +5049,10 @@ void guard_s2c_indirect_fix_round() {
     }
 
     // 2) same join, but the join block first performs a structural stack
-    // reset (add esp,4), then pushes one file argument and makes the indirect
-    // call at 0x401018. The reset clears the merged Phi slot, so its two
-    // origins become PushCrossBlock spots (fail-closed), while the call after
-    // the reset still recovers auto_inferred from the fresh push.
+    // update (add esp,4), then pushes one file argument and makes the indirect
+    // call at 0x401018. The plain positive `add esp` consumes exactly the one
+    // merged Phi slot silently (no PushCrossBlock spots), while the call after
+    // it still recovers auto_inferred from the fresh push.
     {
         const EmitResult r = emit_bytes(
             bytes_of({0x85, 0xC0, 0x74, 0x07, 0x68, 0x01, 0x00, 0x00, 0x00,
@@ -5007,9 +5079,10 @@ void guard_s2c_indirect_fix_round() {
         check(find_spot(r, 0x00401018u, Reason::IndirectSignatureAmbiguous) ==
                   nullptr,
               "s2c fix join reset recovers auto: call not manual");
-        check(has_spot_at(r, 0x00401004u, Reason::PushCrossBlock) &&
-                  has_spot_at(r, 0x0040100Bu, Reason::PushCrossBlock),
-              "s2c fix join reset recovers auto: cleared Phi origins reported");
+        check(!has_spot_at(r, 0x00401004u, Reason::PushCrossBlock) &&
+                  !has_spot_at(r, 0x0040100Bu, Reason::PushCrossBlock),
+              "s2c fix join reset recovers auto: Phi slot popped without spots");
+        require_no_manual(r, "s2c fix join reset recovers auto");
         remember("s2c fix join reset recovers auto", r.definition);
     }
 
@@ -11247,6 +11320,650 @@ void guard_pending_slot_merge() {
     }
 }
 
+// 33a) MSVC C++ EH funclet tail: an unreachable block ending in
+// `mov eax, <nonzero aligned imm32>; jmp ___CxxFrameHandler3` is emitted as a
+// structured trap + normal return with no manual spot and no incompatible
+// tail-call row. Every deviation stays on the fail-closed tail-call path.
+void guard_cxx_frame_handler3_tail() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    const auto append32 = [](std::vector<u8>& code, u32 value) {
+        code.push_back(static_cast<u8>(value & 0xFF));
+        code.push_back(static_cast<u8>((value >> 8) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 16) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 24) & 0xFF));
+    };
+    const auto mov_eax_imm32 = [&](std::vector<u8>& code, u32 value) {
+        code.push_back(0xB8);
+        append32(code, value);
+    };
+    const auto jmp_direct = [&](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next = kEntry + static_cast<guest_ea>(code.size()) + 5;
+        code.push_back(0xE9);
+        append32(code, static_cast<u32>(target - next));
+    };
+    const auto trap_for = [](guest_ea jmp_ea) {
+        char buffer[16];
+        std::snprintf(buffer, sizeof(buffer), "0x%08xu",
+                      static_cast<unsigned>(jmp_ea));
+        return std::string("rt::manual_trap(0x00401000u, ") + buffer +
+               ", \"jmp\", \"seh_cxx_frame_handler3\");";
+    };
+    const std::vector<u8> reachable_prefix =
+        bytes_of({0x55, 0x89, 0xE5, 0xC9, 0xC3});
+
+    // Positive: reachable ret, then the unreachable handler tail.
+    {
+        std::vector<u8> code = reachable_prefix;
+        mov_eax_imm32(code, 0x00000004u);
+        const std::size_t jmp_off = code.size();
+        jmp_direct(code, 0x004E7094u);
+        const guest_ea jmp_ea = kEntry + static_cast<guest_ea>(jmp_off);
+        const EmitResult r = emit_bytes(code, facts, abi);
+        require_no_manual(r, "cxx frame handler3 positive");
+        check(r.incompatible.empty(),
+              "cxx frame handler3 positive: no incompatible call row");
+        check(r.definition.find(trap_for(jmp_ea)) != std::string::npos,
+              "cxx frame handler3 positive: structured trap at the jmp EA",
+              trap_for(jmp_ea).c_str());
+        check(r.definition.find("guest_fn_004E7094") == std::string::npos,
+              "cxx frame handler3 positive: no call to the runtime helper");
+        check(r.definition.find("seh_cxx_frame_handler3") != std::string::npos &&
+                  r.definition.find("return eax;") != std::string::npos,
+              "cxx frame handler3 positive: trap followed by normal return");
+        check(r.definition.find("// MANUAL @" + hex_ea(jmp_ea)) ==
+                  std::string::npos,
+              "cxx frame handler3 positive: jmp is not a manual spot");
+        remember("cxx frame handler3 positive", r.definition);
+    }
+
+    const auto expect_fail_closed = [&](const std::vector<u8>& code,
+                                        const char* label) {
+        const EmitResult r = emit_bytes(code, facts, abi);
+        check(r.definition.find("seh_cxx_frame_handler3") ==
+                  std::string::npos,
+              std::string(label) + ": structured trap is not emitted");
+        check(!r.spots.empty(),
+              std::string(label) + ": fail-closed path records a manual spot");
+        check(!r.incompatible.empty(),
+              std::string(label) + ": fail-closed path records incompatible");
+    };
+
+    // Negative: wrong target EA.
+    {
+        std::vector<u8> code = reachable_prefix;
+        mov_eax_imm32(code, 0x00000004u);
+        jmp_direct(code, 0x004E7098u);
+        expect_fail_closed(code, "cxx frame handler3 other target");
+    }
+    // Negative: a nop between the mov and the jmp (also breaks address
+    // continuity).
+    {
+        std::vector<u8> code = reachable_prefix;
+        mov_eax_imm32(code, 0x00000004u);
+        code.push_back(0x90);
+        jmp_direct(code, 0x004E7094u);
+        expect_fail_closed(code, "cxx frame handler3 nop between");
+    }
+    // Negative: previous instruction is mov ecx, imm32, not mov eax.
+    {
+        std::vector<u8> code = reachable_prefix;
+        code.insert(code.end(), {0xB9, 0x04, 0x00, 0x00, 0x00});
+        jmp_direct(code, 0x004E7094u);
+        expect_fail_closed(code, "cxx frame handler3 mov ecx");
+    }
+    // Negative: a pending stack push precedes the mov; the tail must not
+    // silently drop it.
+    {
+        std::vector<u8> code = reachable_prefix;
+        code.insert(code.end(), {0x6A, 0x04});
+        mov_eax_imm32(code, 0x00000004u);
+        jmp_direct(code, 0x004E7094u);
+        expect_fail_closed(code, "cxx frame handler3 pending push");
+    }
+    // Negative: zero / unaligned state immediate.
+    {
+        std::vector<u8> code = reachable_prefix;
+        mov_eax_imm32(code, 0x00000000u);
+        jmp_direct(code, 0x004E7094u);
+        expect_fail_closed(code, "cxx frame handler3 zero imm");
+    }
+    {
+        std::vector<u8> code = reachable_prefix;
+        mov_eax_imm32(code, 0x00000002u);
+        jmp_direct(code, 0x004E7094u);
+        expect_fail_closed(code, "cxx frame handler3 unaligned imm");
+    }
+    // Negative: same tail on the reachable entry path stays fail-closed.
+    {
+        const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+        std::vector<u8> code;
+        mov_eax_imm32(code, 0x00000004u);
+        jmp_direct(code, 0x004E7094u);
+        const EmitResult r = emit_bytes(code, frameless, abi);
+        check(r.definition.find("seh_cxx_frame_handler3") ==
+                  std::string::npos,
+              "cxx frame handler3 reachable entry: structured trap is not "
+              "emitted");
+        check(!r.spots.empty() && !r.incompatible.empty(),
+              "cxx frame handler3 reachable entry: fail-closed call gate");
+    }
+}
+
+// 33b) Callee-cleanup ret imm completes the implied stack slots. Simulates
+// `_WinMain@16 -> sub_4350B0` (Callee ret 4; the body never touches a stack
+// slot) and a sparse ret-16 callee (observed {0,8,12}) using the real
+// resolve_body_abi result in the call gate. Both calls must now go live.
+void guard_callee_ret_imm_call_gate() {
+    const auto scan = [](const std::vector<u8>& bytes, BodyFunctionScan* out) {
+        CodeRange range;
+        range.module = 1;
+        range.role = RangeRole::NormalBody;
+        range.begin = kEntry;
+        range.end = kEntry + static_cast<guest_ea>(bytes.size());
+        BodyInput input;
+        input.entry_ea = kEntry;
+        input.hull_base_ea = kEntry;
+        input.hull = std::span<const u8>(bytes.data(), bytes.size());
+        input.ranges = std::span<const CodeRange>(&range, 1);
+        std::string error;
+        return scan_body_function(input, out, &error);
+    };
+    const auto append32 = [](std::vector<u8>& code, u32 value) {
+        code.push_back(static_cast<u8>(value & 0xFF));
+        code.push_back(static_cast<u8>((value >> 8) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 16) & 0xFF));
+        code.push_back(static_cast<u8>((value >> 24) & 0xFF));
+    };
+    const auto call_direct = [&](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next = kEntry + static_cast<guest_ea>(code.size()) + 5;
+        code.push_back(0xE8);
+        append32(code, static_cast<u32>(target - next));
+    };
+    const BodyAbiFacts caller_facts = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution caller_abi = make_abi();
+
+    // _WinMain@16 -> sub_4350B0: Callee ret 4, body has no stack access.
+    {
+        BodyFunctionScan body;
+        check(scan(bytes_of({0x55, 0x89, 0xE5, 0x5D, 0xC2, 0x04, 0x00}),
+                   &body),
+              "callee ret-imm gate: sub_4350B0 ret-4 body scans");
+        check(body.abi.stack_args.empty() && body.abi.cleanup_callee &&
+                  body.abi.ret_imm_bytes == 4,
+              "callee ret-imm gate: sub_4350B0 is Callee/4 with no stack "
+              "access");
+        BodyRegCompletion completion;
+        BodyAbiResolution callee_abi = resolve_body_abi(
+            body.abi, completion, nullptr, true, true);
+        check(callee_abi.generated &&
+                  callee_abi.stack_offsets == std::vector<u32>({0}) &&
+                  callee_abi.stack_params.size() == 1,
+              "callee ret-imm gate: resolution adds the implied slot 0");
+        EmitAbiEntry entries[] = {{0x004350B0u, &callee_abi, false}};
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(entries, 1);
+        std::vector<u8> code;
+        code.push_back(0x6A);
+        code.push_back(0x2A);  // push 0x2a
+        call_direct(code, 0x004350B0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, caller_facts, caller_abi, &index);
+        require_no_manual(r, "callee ret-imm gate WinMain -> sub_4350B0");
+        check(r.definition.find("eax = guest_fn_004350B0(p0);") !=
+                  std::string::npos,
+              "callee ret-imm gate: _WinMain@16 call to sub_4350B0 is live");
+        check(r.incompatible.empty(),
+              "callee ret-imm gate: _WinMain@16 call has no incompatible row");
+        remember("callee ret-imm gate WinMain", r.definition);
+    }
+
+    // Sparse ret-16 callee: observed {0,8,12} -> completed {0,4,8,12}.
+    {
+        BodyFunctionScan body;
+        check(scan(bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x8B, 0x4D,
+                             0x10, 0x8B, 0x55, 0x14, 0x5D, 0xC2, 0x10, 0x00}),
+                   &body),
+              "callee ret-imm gate: sparse ret-16 body scans");
+        check(body.abi.stack_args.size() == 3 && body.abi.cleanup_callee &&
+                  body.abi.ret_imm_bytes == 16,
+              "callee ret-imm gate: sparse body observes {0,8,12} + ret 16");
+        BodyRegCompletion completion;
+        BodyAbiResolution callee_abi = resolve_body_abi(
+            body.abi, completion, nullptr, true, true);
+        check(callee_abi.generated &&
+                  callee_abi.stack_offsets ==
+                      std::vector<u32>({0, 4, 8, 12}) &&
+                  callee_abi.stack_params.size() == 4,
+              "callee ret-imm gate: sparse ret-16 resolution is {0,4,8,12}");
+        EmitAbiEntry entries[] = {{0x004350C0u, &callee_abi, false}};
+        EmitIndex index;
+        index.abis = std::span<const EmitAbiEntry>(entries, 1);
+        std::vector<u8> code;
+        code.insert(code.end(),
+                    {0x6A, 0x44, 0x6A, 0x33, 0x6A, 0x22, 0x6A, 0x11});
+        call_direct(code, 0x004350C0u);
+        code.push_back(0xC3);
+        const EmitResult r = emit_bytes(code, caller_facts, caller_abi, &index);
+        require_no_manual(r, "callee ret-imm gate sparse ret 16");
+        check(r.definition.find(
+                  "eax = guest_fn_004350C0(p3, p2, p1, p0);") !=
+                  std::string::npos,
+              "callee ret-imm gate: sparse ret-16 call passes with four args");
+        check(r.incompatible.empty(),
+              "callee ret-imm gate: sparse ret-16 call has no incompatible "
+              "row");
+        remember("callee ret-imm gate sparse ret 16", r.definition);
+    }
+}
+
+// 33b) Direct-call gate: surplus pending pushes (pending > declared stack
+// slots) are allowed only for a direct Call whose typed Callee/Caller cleanup
+// contract accounts for the declared slots, with every pending slot 32-bit.
+// Callee-cleanup pops exactly the top slots; caller-cleanup keeps the stack
+// for a later add esp / pop r32; every other shape stays fail-closed.
+void guard_direct_call_surplus() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    const guest_ea kCalleeA = 0x00401100u;
+    const guest_ea kCalleeB = 0x00401200u;
+    const guest_ea kCalleeC = 0x00401300u;
+
+    const auto make_callee = [](u32 slots, CleanupOwner cleanup,
+                                u16 ret_imm) {
+        BodyAbiResolution abi = make_abi();
+        abi.cleanup = cleanup;
+        abi.ret_imm_bytes = ret_imm;
+        for (u32 k = 0; k < slots; ++k) {
+            BodyStackArg arg;
+            arg.stack_off = k * 4u;
+            arg.width_bits = 32;
+            abi.stack_params.push_back(arg);
+            abi.stack_offsets.push_back(k * 4u);
+        }
+        return abi;
+    };
+    const auto emit_code = [&](const std::vector<u8>& code,
+                               std::vector<EmitAbiEntry> entries) {
+        std::sort(entries.begin(), entries.end(),
+                  [](const EmitAbiEntry& a, const EmitAbiEntry& b) {
+                      return a.ea < b.ea;
+                  });
+        std::vector<EmitImportThunk> imports;
+        EmitIndex index;
+        index.abis =
+            std::span<const EmitAbiEntry>(entries.data(), entries.size());
+        index.imports =
+            std::span<const EmitImportThunk>(imports.data(), imports.size());
+        return emit_bytes(code, frameless, caller, &index);
+    };
+    const auto push_imm = [](std::vector<u8>& code, u8 value) {
+        code.push_back(0x6A);
+        code.push_back(value);
+    };
+    const auto add_esp = [](std::vector<u8>& code, u8 value) {
+        code.push_back(0x83);
+        code.push_back(0xC4);
+        code.push_back(value);
+    };
+    const auto pop_reg = [](std::vector<u8>& code, u8 reg) {
+        code.push_back(static_cast<u8>(0x58 + reg));
+    };
+    const auto call_direct = [](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(target - next);
+        code.push_back(0xE8);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    };
+    const auto jmp_direct = [](std::vector<u8>& code, guest_ea target) {
+        const guest_ea next =
+            kEntry + static_cast<guest_ea>(code.size()) + 5;
+        const u32 rel = static_cast<u32>(target - next);
+        code.push_back(0xE9);
+        code.push_back(static_cast<u8>(rel & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 8) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 16) & 0xFFu));
+        code.push_back(static_cast<u8>((rel >> 24) & 0xFFu));
+    };
+    const auto expect_gated = [&](const EmitResult& r, guest_ea call_ea,
+                                  const char* label) {
+        check(r.definition.find("= guest_fn_") == std::string::npos,
+              std::string(label) + ": no live call");
+        check(has_spot_at(r, call_ea, Reason::CallArgsMismatch),
+              std::string(label) + ": call site has call_args_mismatch");
+        check(r.incompatible.size() == 1 &&
+                  r.incompatible[0].site_ea == call_ea &&
+                  r.incompatible[0].reason == Reason::CallArgsMismatch,
+              std::string(label) + ": incompatible call_args_mismatch row");
+    };
+    const auto expect_two_push_gated = [&](BodyAbiResolution callee,
+                                           const char* label) {
+        std::vector<u8> code;
+        push_imm(code, 0x11);
+        push_imm(code, 0x22);
+        const guest_ea call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeA);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
+        expect_gated(r, call_ea, label);
+    };
+
+    // 1) Callee-cleanup surplus: the inner ret 4 pops only its own declared
+    // slot; the outer pending push survives for the next callee-cleanup call.
+    {
+        BodyAbiResolution inner = make_callee(1, CleanupOwner::Callee, 4);
+        BodyAbiResolution outer = make_callee(1, CleanupOwner::Callee, 4);
+        std::vector<u8> code;
+        push_imm(code, 0x11);  // outer argument
+        push_imm(code, 0x22);  // inner argument
+        call_direct(code, kCalleeA);
+        call_direct(code, kCalleeB);
+        code.push_back(0xC3);
+        const EmitResult r = emit_code(
+            code, {EmitAbiEntry{kCalleeA, &inner, false},
+                   EmitAbiEntry{kCalleeB, &outer, false}});
+        require_no_manual(r, "surplus callee-cleanup retained");
+        check(r.definition.find("eax = guest_fn_00401100(p1);") !=
+                  std::string::npos,
+              "surplus callee-cleanup retained: inner call takes top push");
+        check(r.definition.find("eax = guest_fn_00401200(p0);") !=
+                  std::string::npos,
+              "surplus callee-cleanup retained: outer call sees survivor");
+        check(r.incompatible.empty(),
+              "surplus callee-cleanup retained: no incompatible row");
+        remember("surplus callee-cleanup retained", r.definition);
+    }
+
+    // 2) Caller-cleanup nested f(a, g(b)): inner call retains both pushes,
+    // add esp,4 consumes g's argument, then f receives (result, a).
+    {
+        BodyAbiResolution g = make_callee(1, CleanupOwner::Caller, 0);
+        BodyAbiResolution f = make_callee(2, CleanupOwner::Caller, 0);
+        std::vector<u8> code;
+        push_imm(code, 0x11);  // f's first arg, kept pending (p0)
+        push_imm(code, 0x22);  // g's arg b (p1)
+        call_direct(code, kCalleeA);  // g(b): surplus, KeepAll
+        add_esp(code, 4);             // caller cleans g's arg (p1)
+        code.push_back(0x50);         // push eax (g result p2)
+        call_direct(code, kCalleeB);  // f(result, a)
+        code.push_back(0xC3);
+        const EmitResult r = emit_code(
+            code, {EmitAbiEntry{kCalleeA, &g, false},
+                   EmitAbiEntry{kCalleeB, &f, false}});
+        require_no_manual(r, "surplus caller nested add esp");
+        check(r.definition.find("eax = guest_fn_00401100(p1);") !=
+                  std::string::npos,
+              "surplus caller nested add esp: g receives b");
+        check(r.definition.find("eax = guest_fn_00401200(p2, p0);") !=
+                  std::string::npos,
+              "surplus caller nested add esp: f receives result and outer arg");
+        check(r.incompatible.empty(),
+              "surplus caller nested add esp: no incompatible row");
+        remember("surplus caller nested add esp", r.definition);
+    }
+
+    // 3) Two consecutive caller-cleanup surplus calls followed by a merged
+    // add esp,8 that consumes both inner arguments and leaves the outer push.
+    {
+        BodyAbiResolution f1 = make_callee(1, CleanupOwner::Caller, 0);
+        BodyAbiResolution f2 = make_callee(1, CleanupOwner::Caller, 0);
+        BodyAbiResolution f3 = make_callee(1, CleanupOwner::Caller, 0);
+        std::vector<u8> code;
+        push_imm(code, 0x11);  // outer p0
+        push_imm(code, 0x22);  // f1 arg p1
+        call_direct(code, kCalleeA);
+        push_imm(code, 0x33);  // f2 arg p2
+        call_direct(code, kCalleeB);
+        add_esp(code, 8);      // merged cleanup of p2 and p1
+        call_direct(code, kCalleeC);
+        code.push_back(0xC3);
+        const EmitResult r = emit_code(
+            code, {EmitAbiEntry{kCalleeA, &f1, false},
+                   EmitAbiEntry{kCalleeB, &f2, false},
+                   EmitAbiEntry{kCalleeC, &f3, false}});
+        require_no_manual(r, "surplus merged add esp 8");
+        check(r.definition.find("eax = guest_fn_00401100(p1);") !=
+                  std::string::npos,
+              "surplus merged add esp 8: f1 takes p1");
+        check(r.definition.find("eax = guest_fn_00401200(p2);") !=
+                  std::string::npos,
+              "surplus merged add esp 8: f2 takes p2");
+        check(r.definition.find("eax = guest_fn_00401300(p0);") !=
+                  std::string::npos,
+              "surplus merged add esp 8: stale args removed, outer survives");
+        check(r.incompatible.empty(),
+              "surplus merged add esp 8: no incompatible row");
+        remember("surplus merged add esp 8", r.definition);
+    }
+
+    // 4) Caller-cleanup surplus followed by pop r32 cleanup.
+    {
+        BodyAbiResolution f1 = make_callee(1, CleanupOwner::Caller, 0);
+        BodyAbiResolution f2 = make_callee(1, CleanupOwner::Caller, 0);
+        std::vector<u8> code;
+        push_imm(code, 0x11);  // outer p0
+        push_imm(code, 0x22);  // f1 arg p1
+        call_direct(code, kCalleeA);
+        pop_reg(code, 1);      // pop ecx consumes p1
+        call_direct(code, kCalleeB);
+        code.push_back(0xC3);
+        const EmitResult r = emit_code(
+            code, {EmitAbiEntry{kCalleeA, &f1, false},
+                   EmitAbiEntry{kCalleeB, &f2, false}});
+        require_no_manual(r, "surplus caller pop cleanup");
+        check(r.definition.find("eax = guest_fn_00401100(p1);") !=
+                  std::string::npos &&
+                  r.definition.find("ecx = p1;") != std::string::npos &&
+                  r.definition.find("eax = guest_fn_00401200(p0);") !=
+                      std::string::npos,
+              "surplus caller pop cleanup: pop consumes arg, outer survives");
+        check(r.incompatible.empty(),
+              "surplus caller pop cleanup: no incompatible row");
+        remember("surplus caller pop cleanup", r.definition);
+    }
+
+    // 5) Fail-closed negatives.
+    {
+        BodyAbiResolution callee = make_callee(2, CleanupOwner::Caller, 0);
+        std::vector<u8> code;
+        push_imm(code, 0x11);
+        const guest_ea call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeA);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
+        expect_gated(r, call_ea, "surplus neg pending<slots");
+    }
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller, 4);
+        expect_two_push_gated(callee, "surplus neg caller ret_imm!=0");
+    }
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Callee, 8);
+        expect_two_push_gated(callee, "surplus neg callee ret_imm!=slots*4");
+    }
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Callee, 0);
+        expect_two_push_gated(callee, "surplus neg callee ret_imm<slots*4");
+    }
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Callee, 4);
+        callee.no_ret = true;
+        expect_two_push_gated(callee, "surplus neg callee no_ret");
+    }
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Callee, 4);
+        callee.ret_imm_unique = false;
+        expect_two_push_gated(callee, "surplus neg callee ret_imm_conflict");
+    }
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Unknown, 0);
+        expect_two_push_gated(callee, "surplus neg cleanup owner unknown");
+    }
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller, 0);
+        callee.st0 = true;
+        callee.st0_inputs = 1;
+        expect_two_push_gated(callee, "surplus neg callee st0 input");
+    }
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller, 0);
+        callee.return_kind = ReturnKind::Double;
+        expect_two_push_gated(callee, "surplus neg double return");
+    }
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller, 0);
+        std::vector<u8> code;
+        push_imm(code, 0x11);
+        code.insert(code.end(), {0x66, 0x6A, 0x02});  // 16-bit push
+        const guest_ea call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeA);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
+        expect_gated(r, call_ea, "surplus neg 16-bit push");
+    }
+    {
+        BodyAbiResolution callee = make_abi();
+        callee.cleanup = CleanupOwner::Caller;
+        callee.stack_offsets = {0, 8};
+        BodyStackArg a0;
+        a0.stack_off = 0;
+        a0.width_bits = 32;
+        BodyStackArg a1;
+        a1.stack_off = 8;
+        a1.width_bits = 32;
+        callee.stack_params = {a0, a1};
+        std::vector<u8> code;
+        push_imm(code, 0x11);
+        push_imm(code, 0x22);
+        push_imm(code, 0x33);
+        push_imm(code, 0x44);
+        const guest_ea call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeA);
+        code.push_back(0xC3);
+        const EmitResult r =
+            emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
+        expect_gated(r, call_ea, "surplus neg sparse stack offsets");
+        check(r.incompatible.size() == 1 &&
+                  r.incompatible[0].detail.find("sparse stack offsets") !=
+                      std::string::npos &&
+                  r.incompatible[0].detail.find("[0,8]") != std::string::npos,
+              "surplus neg sparse stack offsets: sparse detail names offsets");
+    }
+    {
+        BodyAbiResolution callee = make_callee(1, CleanupOwner::Caller, 0);
+        std::vector<u8> code;
+        push_imm(code, 0x11);
+        push_imm(code, 0x22);
+        const guest_ea jmp_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        jmp_direct(code, kCalleeA);
+        const EmitResult r =
+            emit_code(code, {EmitAbiEntry{kCalleeA, &callee, false}});
+        check(r.definition.find("return guest_fn_") == std::string::npos &&
+                  r.definition.find("= guest_fn_") == std::string::npos,
+              "surplus neg tail jmp: no live call or tail return");
+        check(r.incompatible.size() == 1 && r.incompatible[0].tail &&
+                  r.incompatible[0].site_ea == jmp_ea &&
+                  r.incompatible[0].reason == Reason::CallArgsMismatch,
+              "surplus neg tail jmp: tail incompatible call_args_mismatch row");
+        check(has_spot_at(r, jmp_ea, Reason::CallArgsMismatch),
+              "surplus neg tail jmp: jmp site has call_args_mismatch");
+    }
+
+    // 6) DAG merge + surplus: the join Phi slot is retained across a surplus
+    // caller-cleanup call and consumed by the following exact call.
+    {
+        BodyAbiResolution f1 = make_callee(1, CleanupOwner::Caller, 0);
+        BodyAbiResolution f2 = make_callee(1, CleanupOwner::Caller, 0);
+        std::vector<u8> code = bytes_of(
+            {0x85, 0xC0, 0x74, 0x08, 0x6A, 0x02, 0xEB, 0x09, 0xC3,
+             0x90, 0x90, 0x90, 0x6A, 0x03, 0xEB, 0x01, 0x90});
+        push_imm(code, 0x04);         // join argument p2
+        call_direct(code, kCalleeA);  // f1(p2) surplus, KeepAll
+        pop_reg(code, 1);             // pop ecx consumes p2
+        call_direct(code, kCalleeB);  // f2(pj) exact
+        code.push_back(0xC3);
+        const EmitResult r = emit_code(
+            code, {EmitAbiEntry{kCalleeA, &f1, false},
+                   EmitAbiEntry{kCalleeB, &f2, false}});
+        require_no_manual(r, "surplus dag phi merge");
+        check(r.definition.find("std::uint32_t pj_00401011_0 = 0;") !=
+                  std::string::npos,
+              "surplus dag phi merge: pj declared before labels");
+        check(r.definition.find("pj_00401011_0 = p0;") != std::string::npos &&
+                  r.definition.find("pj_00401011_0 = p1;") !=
+                      std::string::npos,
+              "surplus dag phi merge: predecessor edges still assign pj");
+        check(r.definition.find("eax = guest_fn_00401100(p2);") !=
+                  std::string::npos,
+              "surplus dag phi merge: f1 takes fresh push");
+        check(r.definition.find("ecx = p2;") != std::string::npos,
+              "surplus dag phi merge: pop consumes fresh push");
+        check(r.definition.find("eax = guest_fn_00401200(pj_00401011_0);") !=
+                  std::string::npos,
+              "surplus dag phi merge: f2 reads the Phi slot");
+        check(r.incompatible.empty(),
+              "surplus dag phi merge: no incompatible row");
+        remember("surplus dag phi merge", r.definition);
+    }
+
+    // 7) add esp boundary regressions: larger-than-pending add esp, sub esp
+    // and leave still take the fail-closed clear_pending_with_spots path.
+    {
+        struct BoundaryCase {
+            const char* label;
+            std::vector<u8> bytes;
+        };
+        std::vector<BoundaryCase> cases;
+        {
+            std::vector<u8> code;
+            push_imm(code, 0x11);
+            add_esp(code, 8);  // 2 words > 1 pending word
+            code.push_back(0xC3);
+            cases.push_back({"add esp larger than pending", std::move(code)});
+        }
+        {
+            std::vector<u8> code;
+            push_imm(code, 0x11);
+            code.insert(code.end(), {0x83, 0xEC, 0x04});  // sub esp, 4
+            code.push_back(0xC3);
+            cases.push_back({"sub esp", std::move(code)});
+        }
+        for (const BoundaryCase& c : cases) {
+            const EmitResult r = emit_bytes(c.bytes, frameless, caller);
+            check(has_spot_at(r, kEntry, Reason::PushCrossBlock),
+                  std::string("add esp boundary ") + c.label +
+                      ": pending push reported");
+            check(r.definition.find("= guest_fn_") == std::string::npos,
+                  std::string("add esp boundary ") + c.label +
+                      ": no live call");
+        }
+        // leave is structural only in a recognized StandardEbp frame.
+        {
+            const BodyAbiFacts standard =
+                make_facts(BodyFrameKind::StandardEbp);
+            const std::vector<u8> code =
+                bytes_of({0x55, 0x89, 0xE5, 0x6A, 0x05, 0xC9, 0xC3});
+            const EmitResult r = emit_bytes(code, standard, caller);
+            check(has_spot_at(r, kEntry + 3, Reason::PushCrossBlock),
+                  "add esp boundary leave: pending push reported");
+            check(r.definition.find("= guest_fn_") == std::string::npos,
+                  "add esp boundary leave: no live call");
+        }
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -11291,6 +12008,7 @@ int main() {
     guard_pf_bit();
     guard_x87_helpers();
     guard_st0_abi();
+    guard_st0_two_input_abi();
     guard_s2c_fs_helpers();
     guard_s2c_indirect_calls();
     guard_s2c_indirect_fix_round();
@@ -11320,6 +12038,9 @@ int main() {
     guard_s2c_r1_r2_prepositioned_args();
     guard_intra_function_local_call();
     guard_indirect_com_abi_shapes();
+    guard_cxx_frame_handler3_tail();
+    guard_callee_ret_imm_call_gate();
+    guard_direct_call_surplus();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

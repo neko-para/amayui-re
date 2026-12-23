@@ -76,8 +76,14 @@ std::vector<SignatureParam> signature_params(
         params.push_back(SignatureParam{
             type, "arg" + std::to_string(arg.stack_off / 4u)});
     }
-    if (abi->st0) {
-        params.push_back(SignatureParam{"double", "st0"});
+    const u8 st0_count =
+        abi->st0_inputs != 0
+            ? abi->st0_inputs
+            : (abi->st0 ? static_cast<u8>(1u) : static_cast<u8>(0u));
+    for (u8 i = 0; i < st0_count; ++i) {
+        params.push_back(SignatureParam{
+            "double",
+            "st" + std::to_string(st0_count - 1u - i)});
     }
     return params;
 }

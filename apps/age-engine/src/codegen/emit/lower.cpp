@@ -59,6 +59,8 @@ constexpr u8 kEdxBit = 1u << 2;
 // `__SEH_epilog4` performs the matching restore and is followed by ret[ imm].
 constexpr guest_ea kSehProlog4HelperEa = 0x004F1230u;
 constexpr guest_ea kSehEpilog4HelperEa = 0x004F1275u;
+// MSVC C++ EH funclet tail target: `mov eax, <state>; jmp ___CxxFrameHandler3`.
+constexpr guest_ea kCxxFrameHandler3Ea = 0x004E7094u;
 // Dynamic frame-probe helpers: a call means the function's stack reservation
 // is not the static `sub esp`/push depth, so a static frame_buf is unsafe.
 constexpr guest_ea kAllocaProbeEa = 0x004E7480u;
@@ -256,6 +258,11 @@ std::string hex_ea(guest_ea value) {
 // Unknown and U32 share the std::uint32_t emission form.
 abi::ReturnKind effective_return_kind(abi::ReturnKind kind) {
     return kind == abi::ReturnKind::Unknown ? abi::ReturnKind::U32 : kind;
+}
+
+u8 resolution_st0_inputs(const abi::BodyAbiResolution& abi) {
+    if (abi.st0_inputs != 0) return abi.st0_inputs;
+    return abi.st0 ? static_cast<u8>(1u) : static_cast<u8>(0u);
 }
 
 std::string hex8(u32 value) {
@@ -1369,6 +1376,110 @@ bool pending_ref_stack_same_with_origins(const std::vector<PendingRef>& a,
     return true;
 }
 
+// How a direct call updates the pending stack model.
+enum class DirectPendingEffect {
+    ClearAll,  // old behaviour: drop every pending push (manual/gated/import/
+               // non-relaxed/exact caller)
+    PopSlots,  // pop exactly the top `slots` words (callee-cleanup)
+    KeepAll,   // caller-cleanup surplus: guest stack unchanged, later add esp
+               // / pop removes the consumed argument slots
+};
+
+// True only for a plain 32-bit `add esp, imm` with a positive, 4-byte
+// aligned delta. Returns the delta in words.
+bool plain_add_esp_cleanup_delta(const DecodedInsn& insn,
+                                 std::size_t* words) {
+    if (insn.op != Op::Add || insn.operand_count != 2) return false;
+    if (insn.lock || insn.rep != 0 ||
+        insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    const Operand& dst = insn.operands[0];
+    if (dst.kind != OperandKind::Reg || dst.reg.cls != RegClass::Gpr32 ||
+        dst.reg.index != 4 || dst.width_bits != 32) {
+        return false;
+    }
+    std::int64_t delta = 0;
+    if (!esp_adjust_word_delta(insn, &delta)) return false;
+    if (delta <= 0) return false;
+    if (words != nullptr) *words = static_cast<std::size_t>(delta);
+    return true;
+}
+
+bool pending_ref_is_32bit_source(const PendingRef& ref) {
+    if (ref.kind == PendingRef::Kind::Push) {
+        return ref.width_bits == 32;
+    }
+    if (ref.kind == PendingRef::Kind::Phi) {
+        return ref.width_bits == 32 && ref.block != kNpos &&
+               ref.slot != kNpos;
+    }
+    return false;
+}
+
+bool pending_entry_is_32bit_source(const PendingEntry& entry) {
+    if (entry.width_bits != 32) return false;
+    // Phi entries carry no push index; push entries must name a decoded push.
+    return entry.push_index != kNpos || entry.mnemonic == "phi";
+}
+
+bool pending_ref_all_32(const std::vector<PendingRef>& pending) {
+    for (const PendingRef& ref : pending) {
+        if (!pending_ref_is_32bit_source(ref)) return false;
+    }
+    return true;
+}
+
+bool pending_entry_all_32(const std::vector<PendingEntry>& pending) {
+    for (const PendingEntry& entry : pending) {
+        if (!pending_entry_is_32bit_source(entry)) return false;
+    }
+    return true;
+}
+
+// Pop `words` 32-bit pending slots from the top; fail closed (no change)
+// unless every popped slot is a 32-bit push or a merged Phi slot.
+bool try_pop_pending_words(std::vector<PendingRef>& pending,
+                           std::size_t words) {
+    if (words == 0 || words > pending.size()) return false;
+    for (std::size_t k = 0; k < words; ++k) {
+        if (!pending_ref_is_32bit_source(pending[pending.size() - 1 - k])) {
+            return false;
+        }
+    }
+    pending.resize(pending.size() - words);
+    return true;
+}
+
+bool try_pop_pending_words(std::vector<PendingEntry>& pending,
+                           std::size_t words) {
+    if (words == 0 || words > pending.size()) return false;
+    for (std::size_t k = 0; k < words; ++k) {
+        if (!pending_entry_is_32bit_source(
+                pending[pending.size() - 1 - k])) {
+            return false;
+        }
+    }
+    pending.resize(pending.size() - words);
+    return true;
+}
+
+// A surplus pending stack (pending_count > declared slots) is allowed only
+// when the callee's cleanup contract accounts for exactly the declared stack
+// slots: callee-cleanup ret_imm == slots*4 (popping the top slots), or
+// caller-cleanup with ret_imm == 0 (all arguments stay for explicit cleanup).
+bool typed_surplus_abi_ok(const abi::BodyAbiResolution& abi, u32 slots) {
+    if (abi.cleanup == abi::CleanupOwner::Callee) {
+        return !abi.no_ret && abi.ret_imm_unique &&
+               abi.ret_imm_bytes % 4u == 0 &&
+               static_cast<u32>(abi.ret_imm_bytes / 4u) == slots;
+    }
+    if (abi.cleanup == abi::CleanupOwner::Caller) {
+        return abi.ret_imm_bytes == 0;
+    }
+    return false;
+}
+
 // S2c indirect-call lowering decision, computed per call instruction after the
 // pending flow and before push-snapshot usage is decided.
 struct IndirectPlan {
@@ -1807,6 +1918,7 @@ private:
     bool entry_in_range(guest_ea ea) const;
     std::size_t next_contiguous(std::size_t index) const;
     std::size_t block_of_insn(std::size_t index) const;
+    bool is_cxx_frame_handler3_funclet_tail(std::size_t index) const;
     std::size_t fallthrough_block(std::size_t block_index) const;
     std::size_t block_for_start(guest_ea ea) const;
     void mark_primary(guest_ea ea);
@@ -1855,7 +1967,7 @@ private:
         const TargetResolutionInfo& info) const;
     abi::ReturnKind call_return_kind(std::size_t index) const;
     bool group_abi_st0(guest_ea target_ea) const;
-    bool call_st0_input(std::size_t index) const;
+    u8 call_st0_input(std::size_t index) const;
 
     // ---- calls / pending ----
     void compute_push_usage();
@@ -1933,7 +2045,11 @@ private:
     void clear_pending_with_spots(guest_ea at_ea, const std::string& detail,
                                   std::string& code);
     CallGate evaluate_call_gate(std::size_t index, guest_ea target,
-                                std::size_t pending_count) const;
+                                std::size_t pending_count,
+                                bool pending_all_32) const;
+    DirectPendingEffect direct_pending_effect(
+        std::size_t index, const CallGate& gate,
+        std::size_t pending_count) const;
     std::vector<std::string> live_typed_arguments(
         const abi::BodyAbiResolution& abi) const;
     void record_gate_diagnostics(const TargetInfo& target, guest_ea site_ea,
@@ -2181,21 +2297,21 @@ bool Lowerer::group_abi_st0(guest_ea target_ea) const {
         it->abi == nullptr) {
         return false;
     }
-    return it->abi->st0;
+    return resolution_st0_inputs(*it->abi) != 0;
 }
 
-bool Lowerer::call_st0_input(std::size_t index) const {
+u8 Lowerer::call_st0_input(std::size_t index) const {
     const DecodedInsn& insn = insns_[index];
-    if (insn.op != Op::Call) return false;
+    if (insn.op != Op::Call) return 0u;
     if (insn.branch == BranchKind::Direct) {
-        if (!insn.branch_target) return false;
+        if (!insn.branch_target) return 0u;
         const TargetInfo target = resolve_target(*insn.branch_target);
         if (target.kind == TargetKind::Typed && target.abi != nullptr) {
-            return target.abi->st0;
+            return resolution_st0_inputs(*target.abi);
         }
-        return false;
+        return 0u;
     }
-    return false;
+    return 0u;
 }
 
 EmitResult Lowerer::make_whole(Reason reason, std::string detail,
@@ -2644,6 +2760,49 @@ std::size_t Lowerer::next_contiguous(std::size_t index) const {
 std::size_t Lowerer::block_of_insn(std::size_t index) const {
     if (index >= insn_block_.size()) return kNpos;
     return insn_block_[index];
+}
+
+// An MSVC C++ EH funclet ends with `mov eax, <state>; jmp ___CxxFrameHandler3`.
+// The jump target is the runtime's handler dispatcher, not a guest function:
+// emit a structured trap for the handler state instead of running the generic
+// tail-call gate (which turns every funclet into an incompatible call). Only
+// the exact MSVC shape in an unreachable block is recognized; everything else
+// stays on the fail-closed tail-call path.
+bool Lowerer::is_cxx_frame_handler3_funclet_tail(std::size_t index) const {
+    if (index >= insns_.size()) return false;
+    const DecodedInsn& insn = insns_[index];
+    if (insn.op != Op::Jmp || insn.branch != BranchKind::Direct ||
+        !insn.branch_target || *insn.branch_target != kCxxFrameHandler3Ea ||
+        insn.lock || insn.rep != 0 ||
+        insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    if (block_for_start(*insn.branch_target) != kNpos) return false;
+    const std::size_t block = block_of_insn(index);
+    if (block == kNpos || blocks_[block].reachable) return false;
+    if (!pending_.empty()) return false;
+    if (index == 0) return false;
+    const DecodedInsn& prev = insns_[index - 1];
+    if (prev.ea + prev.length != insn.ea ||
+        block_of_insn(index - 1) != block) {
+        return false;
+    }
+    if (prev.op != Op::Mov || prev.operand_count != 2 || prev.lock ||
+        prev.rep != 0 || prev.seg_override != SegOverride::None) {
+        return false;
+    }
+    const Operand& dst = prev.operands[0];
+    const Operand& src = prev.operands[1];
+    if (dst.kind != OperandKind::Reg || dst.reg.cls != RegClass::Gpr32 ||
+        dst.reg.index != static_cast<u8>(Gpr32::Eax) ||
+        dst.width_bits != 32 || !dst.write || dst.read) {
+        return false;
+    }
+    if (src.kind != OperandKind::Imm || src.width_bits != 32 ||
+        src.imm_width_bits != 32 || src.imm == 0 || (src.imm & 3u) != 0) {
+        return false;
+    }
+    return true;
 }
 
 void Lowerer::mark_primary(guest_ea ea) {
@@ -4572,7 +4731,8 @@ void Lowerer::recover_save_pairs_by_token() {
                                 abi->stack_params.empty() &&
                                 abi->stack_offsets.empty() && !abi->ecx &&
                                 !abi->edx && !abi->eax && !abi->ebx &&
-                                !abi->esi && !abi->edi && !abi->st0;
+                                !abi->esi && !abi->edi &&
+                                resolution_st0_inputs(*abi) == 0;
                         }
                         if (!direct_zero_unknown) return false;
                     }
@@ -5777,9 +5937,10 @@ void Lowerer::analyze_x87_heights() {
     if (blocks_.empty() || entry_block_ == kNpos) return;
     std::vector<int> in_depth(blocks_.size(), -1);
     std::vector<bool> conflict(blocks_.size(), false);
-    // A manual ABI with a hidden ST0 input starts with one live stack slot
-    // (called through `double st0`).
-    in_depth[entry_block_] = (abi_ != nullptr && abi_->st0) ? 1 : 0;
+    // A manual ABI with hidden ST0 inputs starts with that many live stack
+    // slots (called through `double st1, double st0`, bottom-to-top).
+    in_depth[entry_block_] =
+        abi_ != nullptr ? static_cast<int>(resolution_st0_inputs(*abi_)) : 0;
     bool changed = true;
     while (changed) {
         changed = false;
@@ -5806,24 +5967,20 @@ void Lowerer::analyze_x87_heights() {
                     const bool pushes =
                         effective_return_kind(call_return_kind(i)) ==
                         abi::ReturnKind::Double;
-                    const bool consumes = call_st0_input(i);
-                    if (consumes && depth < 1) {
+                    const u8 consumes = call_st0_input(i);
+                    if (consumes != 0 && depth < static_cast<int>(consumes)) {
                         ok = false;
                         break;
                     }
-                    if (pushes && !consumes && depth + 1 > 8) {
+                    if (pushes && consumes == 0 && depth + 1 > 8) {
                         ok = false;
                         break;
                     }
-                    if (pushes && consumes) {
-                        delta = 0;
-                    } else if (pushes) {
-                        delta = 1;
-                    } else if (consumes) {
-                        delta = -1;
-                    } else {
+                    if (!pushes && consumes == 0) {
                         continue;
                     }
+                    delta = (pushes ? 1 : 0) -
+                            static_cast<int>(consumes);
                 } else {
                     continue;
                 }
@@ -5881,8 +6038,9 @@ void Lowerer::analyze_x87_heights() {
                 const bool pushes =
                     effective_return_kind(call_return_kind(i)) ==
                     abi::ReturnKind::Double;
-                const bool consumes = call_st0_input(i);
-                delta = (pushes ? 1 : 0) - (consumes ? 1 : 0);
+                const u8 consumes = call_st0_input(i);
+                delta = (pushes ? 1 : 0) -
+                        static_cast<int>(consumes);
             }
             depth += delta;
             x87_depth_after_[i] = depth;
@@ -7828,11 +7986,17 @@ std::vector<PendingRef> Lowerer::simulate_pending(
     std::size_t block, const std::vector<PendingRef>& in) const {
     std::vector<PendingRef> pending = in;
     for (std::size_t i = blocks_[block].begin; i < blocks_[block].end; ++i) {
+        const DecodedInsn& insn = insns_[i];
         if (states_[i].structural) {
-            if (states_[i].clears_pending) pending.clear();
+            if (states_[i].clears_pending) {
+                std::size_t words = 0;
+                if (!(plain_add_esp_cleanup_delta(insn, &words) &&
+                      try_pop_pending_words(pending, words))) {
+                    pending.clear();
+                }
+            }
             continue;
         }
-        const DecodedInsn& insn = insns_[i];
         if (insn.op == Op::Push) {
             pending.push_back(pending_ref_from_push(i));
         } else if (insn.op == Op::Pop) {
@@ -7852,7 +8016,21 @@ std::vector<PendingRef> Lowerer::simulate_pending(
                     continue;
                 }
             }
-            pending.clear();
+            const guest_ea target =
+                insn.branch == BranchKind::Direct && insn.branch_target
+                    ? *insn.branch_target
+                    : 0;
+            const CallGate gate = evaluate_call_gate(
+                i, target, pending.size(), pending_ref_all_32(pending));
+            const DirectPendingEffect effect =
+                direct_pending_effect(i, gate, pending.size());
+            if (effect == DirectPendingEffect::PopSlots) {
+                if (!try_pop_pending_words(pending, gate.slots)) {
+                    pending.clear();
+                }
+            } else if (effect == DirectPendingEffect::ClearAll) {
+                pending.clear();
+            }
         }
     }
     return pending;
@@ -8293,7 +8471,8 @@ bool Lowerer::direct_caller_cleanup_call(
         return false;
     }
     const CallGate gate =
-        evaluate_call_gate(index, *insn.branch_target, pending.size());
+        evaluate_call_gate(index, *insn.branch_target, pending.size(),
+                           pending_ref_all_32(pending));
     if (gate.kind != CallGate::Kind::LiveTyped ||
         gate.target.abi == nullptr) {
         return false;
@@ -8301,7 +8480,7 @@ bool Lowerer::direct_caller_cleanup_call(
     const abi::BodyAbiResolution& abi = *gate.target.abi;
     if (abi.cleanup != abi::CleanupOwner::Caller) return false;
     // These cases downgrade the call to a manual call during emission.
-    if (abi.st0) return false;
+    if (resolution_st0_inputs(abi) != 0) return false;
     if (effective_return_kind(abi.return_kind) == abi::ReturnKind::Double) {
         return false;
     }
@@ -8351,7 +8530,13 @@ void Lowerer::compute_push_usage() {
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
             if (states_[i].structural) {
                 cleanup.clear();
-                if (states_[i].clears_pending) pending.clear();
+                if (states_[i].clears_pending) {
+                    std::size_t words = 0;
+                    if (!(plain_add_esp_cleanup_delta(insns_[i], &words) &&
+                          try_pop_pending_words(pending, words))) {
+                        pending.clear();
+                    }
+                }
                 continue;
             }
             const DecodedInsn& insn = insns_[i];
@@ -8403,11 +8588,13 @@ void Lowerer::compute_push_usage() {
                     }
                     continue;
                 }
+                CallGate gate;
                 if (!states_[i].manual_pre) {
                     const guest_ea target =
                         insn.branch_target ? *insn.branch_target : 0;
-                    const CallGate gate = evaluate_call_gate(
-                        i, target, pending.size());
+                    gate = evaluate_call_gate(
+                        i, target, pending.size(),
+                        pending_ref_all_32(pending));
                     if (gate.kind == CallGate::Kind::LiveImport) {
                         for (const PendingRef& p : pending) {
                             mark_needed(p);
@@ -8420,15 +8607,26 @@ void Lowerer::compute_push_usage() {
                         }
                     }
                 }
-                if (direct_caller_cleanup_call(i, pending)) {
+                const DirectPendingEffect effect =
+                    direct_pending_effect(i, gate, pending.size());
+                if (effect == DirectPendingEffect::PopSlots) {
                     cleanup.clear();
-                    for (const PendingRef& ref : pending) {
-                        cleanup.push_back(ref.push_index);
+                    if (!try_pop_pending_words(pending, gate.slots)) {
+                        pending.clear();
                     }
-                } else {
+                } else if (effect == DirectPendingEffect::KeepAll) {
                     cleanup.clear();
+                } else {
+                    if (direct_caller_cleanup_call(i, pending)) {
+                        cleanup.clear();
+                        for (const PendingRef& ref : pending) {
+                            cleanup.push_back(ref.push_index);
+                        }
+                    } else {
+                        cleanup.clear();
+                    }
+                    pending.clear();
                 }
-                pending.clear();
                 continue;
             }
             if (insn.op == Op::Jmp) {
@@ -8468,7 +8666,8 @@ void Lowerer::compute_push_usage() {
                 }
                 if (insn.branch == BranchKind::Direct && insn.branch_target) {
                     const CallGate gate = evaluate_call_gate(
-                        i, *insn.branch_target, pending.size());
+                        i, *insn.branch_target, pending.size(),
+                        pending_ref_all_32(pending));
                     if (gate.kind == CallGate::Kind::LiveImport) {
                         for (const PendingRef& p : pending) {
                             mark_needed(p);
@@ -9986,14 +10185,20 @@ void Lowerer::analyze_indirect_calls() {
         std::vector<PendingRef> pending = pending_in_[b];
         bool lost = b < pending_lost_.size() && pending_lost_[b];
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
+            const DecodedInsn& insn = insns_[i];
             if (states_[i].structural) {
                 if (states_[i].clears_pending) {
-                    pending.clear();
-                    lost = false;
+                    std::size_t words = 0;
+                    if (plain_add_esp_cleanup_delta(insn, &words) &&
+                        try_pop_pending_words(pending, words)) {
+                        if (pending.empty()) lost = false;
+                    } else {
+                        pending.clear();
+                        lost = false;
+                    }
                 }
                 continue;
             }
-            const DecodedInsn& insn = insns_[i];
             if (insn.op == Op::Push) {
                 pending.push_back(pending_ref_from_push(i));
                 continue;
@@ -10026,7 +10231,20 @@ void Lowerer::analyze_indirect_calls() {
                         lost = false;
                     }
                 } else {
-                    pending.clear();
+                    const guest_ea target =
+                        insn.branch_target ? *insn.branch_target : 0;
+                    const CallGate gate = evaluate_call_gate(
+                        i, target, pending.size(),
+                        pending_ref_all_32(pending));
+                    const DirectPendingEffect effect =
+                        direct_pending_effect(i, gate, pending.size());
+                    if (effect == DirectPendingEffect::PopSlots) {
+                        if (!try_pop_pending_words(pending, gate.slots)) {
+                            pending.clear();
+                        }
+                    } else if (effect == DirectPendingEffect::ClearAll) {
+                        pending.clear();
+                    }
                     lost = false;
                 }
                 continue;
@@ -10168,8 +10386,14 @@ void Lowerer::analyze_iat_jumps() {
             const DecodedInsn& insn = insns_[i];
             if (states_[i].structural) {
                 if (states_[i].clears_pending) {
-                    pending.clear();
-                    lost = false;
+                    std::size_t words = 0;
+                    if (plain_add_esp_cleanup_delta(insn, &words) &&
+                        try_pop_pending_words(pending, words)) {
+                        if (pending.empty()) lost = false;
+                    } else {
+                        pending.clear();
+                        lost = false;
+                    }
                 }
                 continue;
             }
@@ -10205,7 +10429,20 @@ void Lowerer::analyze_iat_jumps() {
                         lost = false;
                     }
                 } else {
-                    pending.clear();
+                    const guest_ea target =
+                        insn.branch_target ? *insn.branch_target : 0;
+                    const CallGate gate = evaluate_call_gate(
+                        i, target, pending.size(),
+                        pending_ref_all_32(pending));
+                    const DirectPendingEffect effect =
+                        direct_pending_effect(i, gate, pending.size());
+                    if (effect == DirectPendingEffect::PopSlots) {
+                        if (!try_pop_pending_words(pending, gate.slots)) {
+                            pending.clear();
+                        }
+                    } else if (effect == DirectPendingEffect::ClearAll) {
+                        pending.clear();
+                    }
                     lost = false;
                 }
                 continue;
@@ -10334,7 +10571,8 @@ void Lowerer::analyze_iat_jumps() {
 }
 
 CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
-                                     std::size_t pending_count) const {
+                                     std::size_t pending_count,
+                                     bool pending_all_32) const {
     CallGate gate;
     const DecodedInsn& insn = insns_[index];
     if (insn.op == Op::Call && insn.branch != BranchKind::Direct) {
@@ -10396,7 +10634,7 @@ CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
             gate.detail = detail;
             return gate;
         }
-        if (pending_count != gate.slots) {
+        if (pending_count < gate.slots) {
             gate.kind = CallGate::Kind::Gated;
             gate.reason = Reason::CallArgsMismatch;
             gate.detail = "pending stack args " +
@@ -10404,6 +10642,26 @@ CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
                           " != declared slots " +
                           std::to_string(gate.slots);
             return gate;
+        }
+        if (pending_count > gate.slots) {
+            const bool direct_call =
+                insn.op == Op::Call && insn.branch == BranchKind::Direct;
+            const bool kind_ok =
+                !info.abi->st0 &&
+                effective_return_kind(info.abi->return_kind) !=
+                    abi::ReturnKind::Double;
+            if (!direct_call || !pending_all_32 ||
+                pending_count > 256 || !kind_ok ||
+                !typed_surplus_abi_ok(*info.abi, gate.slots)) {
+                gate.kind = CallGate::Kind::Gated;
+                gate.reason = Reason::CallArgsMismatch;
+                gate.detail = "pending stack args " +
+                              std::to_string(pending_count) +
+                              " > declared slots " +
+                              std::to_string(gate.slots) +
+                              " (surplus not allowed)";
+                return gate;
+            }
         }
         gate.kind = CallGate::Kind::LiveTyped;
         return gate;
@@ -10417,6 +10675,31 @@ CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
     gate.detail = info.detail;
     if (info.abi != nullptr) gate.slots = callee_stack_slots(*info.abi);
     return gate;
+}
+
+DirectPendingEffect Lowerer::direct_pending_effect(
+    std::size_t index, const CallGate& gate,
+    std::size_t pending_count) const {
+    if (index >= states_.size() || index >= insns_.size()) {
+        return DirectPendingEffect::ClearAll;
+    }
+    if (states_[index].manual_pre) return DirectPendingEffect::ClearAll;
+    if (insns_[index].op != Op::Call) return DirectPendingEffect::ClearAll;
+    if (gate.kind != CallGate::Kind::LiveTyped ||
+        gate.target.abi == nullptr) {
+        return DirectPendingEffect::ClearAll;
+    }
+    const abi::BodyAbiResolution& abi = *gate.target.abi;
+    if (abi.cleanup == abi::CleanupOwner::Callee) {
+        return DirectPendingEffect::PopSlots;
+    }
+    if (abi.cleanup == abi::CleanupOwner::Caller) {
+        if (pending_count > gate.slots) {
+            return DirectPendingEffect::KeepAll;
+        }
+        return DirectPendingEffect::ClearAll;
+    }
+    return DirectPendingEffect::ClearAll;
 }
 
 void Lowerer::emit_pending_merge_edge(std::size_t from, std::size_t to,
@@ -10645,7 +10928,7 @@ bool Lowerer::try_inline_intra_function_call(guest_ea target,
                     return false;
                 }
                 if (nested.abi != nullptr &&
-                    (nested.abi->st0 ||
+                    (resolution_st0_inputs(*nested.abi) != 0 ||
                      effective_return_kind(nested.abi->return_kind) ==
                          abi::ReturnKind::Double)) {
                     return false;
@@ -10725,7 +11008,8 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
     if (target_ea != 0 && try_inline_intra_function_call(target_ea, code)) {
         return;
     }
-    const CallGate gate = evaluate_call_gate(index, target_ea, pending_.size());
+    const CallGate gate = evaluate_call_gate(
+        index, target_ea, pending_.size(), pending_entry_all_32(pending_));
     if (gate.kind == CallGate::Kind::LiveImport) {
         const EmitImportContract* contract =
             find_import_contract(gate.target.slot_ea);
@@ -10841,12 +11125,13 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
     if (gate.kind == CallGate::Kind::LiveTyped && gate.target.abi != nullptr) {
         const std::vector<std::string> args =
             live_typed_arguments(*gate.target.abi);
+        const u8 st0_in = resolution_st0_inputs(*gate.target.abi);
         bool ready = true;
         for (const std::string& arg : args) {
             if (arg.empty()) ready = false;
         }
-        if (ready && gate.target.abi->st0 &&
-            (!x87_static_ok_ || cur_x87_depth_ < 1)) {
+        if (ready && st0_in != 0 &&
+            (!x87_static_ok_ || cur_x87_depth_ < static_cast<int>(st0_in))) {
             const std::string detail =
                 !x87_static_ok_
                     ? "x87 stack height not statically determined for st0 "
@@ -10870,9 +11155,10 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                 if (!arg_text.empty()) arg_text += ", ";
                 arg_text += arg;
             }
-            if (gate.target.abi->st0) {
+            for (u8 j = 0; j < st0_in; ++j) {
                 if (!arg_text.empty()) arg_text += ", ";
-                arg_text += "fp" + std::to_string(cur_x87_depth_ - 1);
+                arg_text += "fp" +
+                            std::to_string(cur_x87_depth_ - st0_in + j);
             }
             const std::string callee = "guest_fn_" +
                     hex8(static_cast<u32>(gate.target.target_ea));
@@ -10890,7 +11176,8 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                 code += kIndent + callee + "(" + arg_text + ");\n";
             } else if (kind == abi::ReturnKind::Double) {
                 if (!x87_static_ok_ || cur_x87_depth_ < 0 ||
-                    (cur_x87_depth_ >= 8 && !gate.target.abi->st0)) {
+                    cur_x87_depth_ < static_cast<int>(st0_in) ||
+                    cur_x87_depth_ - static_cast<int>(st0_in) >= 8) {
                     const std::string detail =
                         !x87_static_ok_
                             ? "x87 stack height not statically determined "
@@ -10911,14 +11198,22 @@ void Lowerer::emit_direct_call(std::size_t index, std::string& code) {
                     return;
                 }
                 const int result_slot =
-                    cur_x87_depth_ - (gate.target.abi->st0 ? 1 : 0);
+                    cur_x87_depth_ - static_cast<int>(st0_in);
                 code += kIndent + "fp" + std::to_string(result_slot) +
                         " = " + callee + "(" + arg_text + ");\n";
             } else {
                 code +=
                     kIndent + "eax = " + callee + "(" + arg_text + ");\n";
             }
-            pending_.clear();
+            const DirectPendingEffect effect =
+                direct_pending_effect(index, gate, pending_.size());
+            if (effect == DirectPendingEffect::PopSlots) {
+                if (!try_pop_pending_words(pending_, gate.slots)) {
+                    pending_.clear();
+                }
+            } else if (effect == DirectPendingEffect::ClearAll) {
+                pending_.clear();
+            }
             return;
         }
         const Reason reason = Reason::CalleeAbiUnsupported;
@@ -11168,8 +11463,9 @@ void Lowerer::emit_indirect_call(std::size_t index, std::string& code) {
 void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
                              std::string& code) {
     const DecodedInsn& insn = insns_[index];
-    const CallGate gate =
-        evaluate_call_gate(index, target.target_ea, pending_.size());
+    const CallGate gate = evaluate_call_gate(
+        index, target.target_ea, pending_.size(),
+        pending_entry_all_32(pending_));
     const abi::ReturnKind caller_kind =
         effective_return_kind(caller_return_kind());
     if (gate.kind == CallGate::Kind::LiveImport) {
@@ -11250,7 +11546,7 @@ void Lowerer::emit_tail_call(std::size_t index, const TargetInfo& target,
                                code, true);
             return;
         }
-        if (gate.target.abi->st0) {
+        if (resolution_st0_inputs(*gate.target.abi) != 0) {
             const std::string detail =
                 "tail call to callee with hidden st0 argument is unsupported";
             IncompatibleCall record;
@@ -11543,6 +11839,13 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
             emit_pending_merge_edge(block_index, target, code, kIndent);
             code += kIndent + "goto " + label_for(blocks_[target].start) +
                     ";\n";
+            return;
+        }
+        if (is_cxx_frame_handler3_funclet_tail(index)) {
+            code += kIndent + "rt::manual_trap(" + hex_u32(in_.entry_ea) +
+                    ", " + hex_u32(insn.ea) + ", \"jmp\", "
+                    "\"seh_cxx_frame_handler3\");\n";
+            emit_return_value(code);
             return;
         }
         const TargetInfo info = resolve_target(*insn.branch_target);
@@ -12655,7 +12958,7 @@ void Lowerer::emit_body(std::string* body) {
                     abi::ReturnKind::Double;
             const bool st0_call =
                 desc == nullptr && insns_[i].op == Op::Call &&
-                call_st0_input(i);
+                call_st0_input(i) != 0;
             if (desc == nullptr && !double_call && !st0_call) continue;
             x87_has_lowered_ = true;
             const int before =
@@ -12679,12 +12982,16 @@ void Lowerer::emit_body(std::string* body) {
         }
         if (x87_declared_depth_ > 8) x87_declared_depth_ = 8;
         if (x87_declared_depth_ > 0) {
+            const u8 entry_st0 =
+                abi_ != nullptr ? resolution_st0_inputs(*abi_) : 0u;
             *body += kIndent + "double ";
             for (int slot = 0; slot < x87_declared_depth_; ++slot) {
                 if (slot != 0) *body += ", ";
                 *body += "fp" + std::to_string(slot) + " = ";
-                if (slot == 0 && abi_ != nullptr && abi_->st0) {
-                    *body += "st0";
+                if (slot >= 0 && slot < static_cast<int>(entry_st0)) {
+                    *body += "st" +
+                             std::to_string(static_cast<int>(entry_st0) - 1 -
+                                            slot);
                 } else {
                     *body += "0.0";
                 }
@@ -12721,9 +13028,13 @@ void Lowerer::emit_body(std::string* body) {
             if (x87_static_ok_) cur_x87_depth_ = x87_depth_before_[i];
             if (states_[i].structural) {
                 if (states_[i].clears_pending) {
-                    clear_pending_with_spots(
-                        insn.ea, "pending push cleared by stack update",
-                        block_text);
+                    std::size_t words = 0;
+                    if (!(plain_add_esp_cleanup_delta(insn, &words) &&
+                          try_pop_pending_words(pending_, words))) {
+                        clear_pending_with_spots(
+                            insn.ea, "pending push cleared by stack update",
+                            block_text);
+                    }
                 }
                 if (states_[i].save_pop) {
                     const u8 reg = states_[i].save_pop_reg;

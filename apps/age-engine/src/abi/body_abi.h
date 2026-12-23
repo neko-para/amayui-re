@@ -252,6 +252,9 @@ BodyRegCompletion complete_unused_registers(
 // offsets relative to [ebp+8] (multiples of 4). `cleanup` is Caller/Callee/
 // Unknown. `REGS` lists extra usercall register parameters (EAX/EBX/ESI/EDI)
 // and the hidden x87 ST0 input parameter (`st0`; rendered as `double st0`).
+// Repeating `st0` in the REGS list declares multiple hidden x87 stack inputs
+// (`st0,st0` = two inputs: rendered/consumed as `double st1, double st0`,
+// bottom-to-top).
 struct ManualAbiSignature {
     std::string group;
     bool ecx = false;
@@ -261,6 +264,10 @@ struct ManualAbiSignature {
     bool esi = false;
     bool edi = false;
     bool st0 = false;
+    u8 st0_inputs = 0;
+    // Auto Callee ret-imm resolutions list every slot inside the cleanup span;
+    // Caller, manual and unconfirmed resolutions keep only observed slots
+    // (holes preserved).
     std::vector<u32> stack_offsets;
     CleanupOwner cleanup = CleanupOwner::Caller;
     u16 ret_imm_bytes = 0;
@@ -303,6 +310,7 @@ struct BodyAbiResolution {
     bool esi = false;
     bool edi = false;
     bool st0 = false;
+    u8 st0_inputs = 0;
     std::vector<u32> stack_offsets;
     // Stack parameters with their observed width (kept alongside the offset
     // list so FP/wide opaque placeholders and tail inheritance keep widths).
@@ -327,6 +335,11 @@ struct BodyAbiResolution {
 
 using ResolvedBodyAbi = BodyAbiResolution;
 
+// Auto resolution only: when an inferred Callee body has a confirmed `ret imm`
+// multiple of 4 and every observed stack slot is a confirmed aligned 32-bit
+// slot inside that span, missing slots are filled so stack_offsets covers all
+// `ret imm / 4` slots. Manual overrides are never completed; Caller cleanup
+// and unconfirmed/wide/out-of-range shapes keep their sparse slot lists.
 BodyAbiResolution resolve_body_abi(const BodyAbiFacts& body,
                                    const BodyRegCompletion& completion,
                                    const ManualAbiSignature* manual,

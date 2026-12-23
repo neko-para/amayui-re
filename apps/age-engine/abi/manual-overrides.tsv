@@ -757,23 +757,13 @@ MEMBER	manual_047	0x00506E20
 GROUP	manual_048	0	0	-	Caller	0	true	manual signature group
 UNKNOWN	manual_048	control_flow_unknown,esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_048	0x004E6F30
-MEMBER	manual_048	0x004E7D90
-MEMBER	manual_048	0x004E8070
-MEMBER	manual_048	0x004E80CD
-MEMBER	manual_048	0x004E9C70
-MEMBER	manual_048	0x004E9DA0
 MEMBER	manual_048	0x004E9E90
-MEMBER	manual_048	0x004EA1E0
 MEMBER	manual_048	0x004EA31C
 MEMBER	manual_048	0x004EAE07
 MEMBER	manual_048	0x004EAFFE
 MEMBER	manual_048	0x004EB61F
 MEMBER	manual_048	0x004EB723
-MEMBER	manual_048	0x004ECE20
 MEMBER	manual_048	0x004ECF40
-MEMBER	manual_048	0x004ED080
-MEMBER	manual_048	0x004ED450
-MEMBER	manual_048	0x004EEE60
 MEMBER	manual_048	0x004EF04C
 MEMBER	manual_048	0x004EF0CB
 MEMBER	manual_048	0x004EF131
@@ -785,11 +775,6 @@ MEMBER	manual_048	0x004EFBD0
 MEMBER	manual_048	0x004F0EAC
 MEMBER	manual_048	0x004F1230
 MEMBER	manual_048	0x004F2795
-MEMBER	manual_048	0x004F2808
-MEMBER	manual_048	0x004F2929
-MEMBER	manual_048	0x004F3635
-MEMBER	manual_048	0x004F9B0E
-MEMBER	manual_048	0x004F9CBE
 MEMBER	manual_048	0x004FAEF5
 MEMBER	manual_048	0x004FC08F
 MEMBER	manual_048	0x004FC221
@@ -800,12 +785,8 @@ MEMBER	manual_048	0x005009EE
 MEMBER	manual_048	0x00500A72
 MEMBER	manual_048	0x00500BB8
 MEMBER	manual_048	0x00501A9D
-MEMBER	manual_048	0x00502B0E
-MEMBER	manual_048	0x00503AEE
 MEMBER	manual_048	0x00503E6B
 MEMBER	manual_048	0x00505F40
-MEMBER	manual_048	0x005060BE
-MEMBER	manual_048	0x0050637E
 MEMBER	manual_048	0x00506935
 MEMBER	manual_048	0x00509098
 MEMBER	manual_048	0x005090D2
@@ -825,15 +806,6 @@ GROUP	manual_049	0	0	-	Unknown	0	true	manual signature group
 UNKNOWN	manual_049	control_flow_unknown,esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_049	0x004E6E63
 MEMBER	manual_049	0x004E7039
-MEMBER	manual_049	0x004E7F84
-MEMBER	manual_049	0x004E8030
-MEMBER	manual_049	0x004E82DC
-MEMBER	manual_049	0x004E9C30
-MEMBER	manual_049	0x004E9D60
-MEMBER	manual_049	0x004ECDE0
-MEMBER	manual_049	0x004ED410
-MEMBER	manual_049	0x004EED00
-MEMBER	manual_049	0x004EED3C
 MEMBER	manual_049	0x004F2855
 MEMBER	manual_049	0x005068F0
 GROUP	manual_050	0	0	0	Callee	4	true	manual signature group
@@ -974,13 +946,6 @@ UNKNOWN	manual_076	regs_unconfirmed
 MEMBER	manual_076	0x004F142E
 GROUP	manual_077	0	1	-	Caller	0	true	manual signature group
 UNKNOWN	manual_077	esp_stack_unconfirmed,regs_unconfirmed
-MEMBER	manual_077	0x004E7F8D
-MEMBER	manual_077	0x004E9CC8
-MEMBER	manual_077	0x004E9DF8
-MEMBER	manual_077	0x004ECE78
-MEMBER	manual_077	0x004ED4A8
-MEMBER	manual_077	0x004F27C5
-MEMBER	manual_077	0x004F2869
 GROUP	manual_078	0	1	0,4,8	Caller	0	true	manual signature group
 REGS	manual_078	edi
 UNKNOWN	manual_078	regs_unconfirmed
@@ -1070,3 +1035,175 @@ MEMBER	manual_100	0x004F0EE4
 RETEA	0x004E7400	u32	verified_crt_memset_cdecl_3stack_u32
 RETEA	0x004E74B0	u32	verified_crt_memcpy_cdecl_3stack_u32
 RETEA	0x004E78E0	u32	verified_crt_memcpy0_cdecl_3stack_u32
+RETEA	0x004E82C0	u32	verified_x87_st0_in_u32_eax_ftol2_sse
+GROUP	crt_math_004E7F84	0	0	0,4	Caller	0	true	_sqrt cdecl double stack arg
+MEMBER	crt_math_004E7F84	0x004E7F84
+RETEA	0x004E7F84	double	_sqrt cdecl double stack arg
+GROUP	crt_math_004E9C30	0	0	0,4	Caller	0	true	_cos cdecl double stack arg
+MEMBER	crt_math_004E9C30	0x004E9C30
+RETEA	0x004E9C30	double	_cos cdecl double stack arg
+GROUP	crt_math_004E9D60	0	0	0,4	Caller	0	true	_sin cdecl double stack arg
+MEMBER	crt_math_004E9D60	0x004E9D60
+RETEA	0x004E9D60	double	_sin cdecl double stack arg
+GROUP	crt_math_004ECDE0	0	0	0,4	Caller	0	true	_log cdecl double stack arg
+MEMBER	crt_math_004ECDE0	0x004ECDE0
+RETEA	0x004ECDE0	double	_log cdecl double stack arg
+GROUP	crt_math_004ED410	0	0	0,4	Caller	0	true	_atan cdecl double stack arg
+MEMBER	crt_math_004ED410	0x004ED410
+RETEA	0x004ED410	double	_atan cdecl double stack arg
+GROUP	crt_math_004EED00	0	0	0,4	Caller	0	true	_exp cdecl double stack arg
+MEMBER	crt_math_004EED00	0x004EED00
+RETEA	0x004EED00	double	_exp cdecl double stack arg
+GROUP	crt_math_004EEE60	0	0	0,4	Caller	0	true	_acos cdecl double stack arg
+MEMBER	crt_math_004EEE60	0x004EEE60
+RETEA	0x004EEE60	double	_acos cdecl double stack arg
+GROUP	crt_math_004FA0B2	0	0	0,4	Caller	0	true	__ceil_default cdecl double stack arg
+MEMBER	crt_math_004FA0B2	0x004FA0B2
+RETEA	0x004FA0B2	double	__ceil_default cdecl double stack arg
+GROUP	crt_math_00502D60	0	0	0,4	Caller	0	true	__floor_default cdecl double stack arg
+MEMBER	crt_math_00502D60	0x00502D60
+RETEA	0x00502D60	double	__floor_default cdecl double stack arg
+GROUP	crt_math_00511116	0	0	0,4	Caller	0	true	_fabs cdecl double stack arg
+MEMBER	crt_math_00511116	0x00511116
+RETEA	0x00511116	double	_fabs cdecl double stack arg
+GROUP	crt_math_004EA1E0	0	0	0,4	Caller	0	true	_ceil cdecl double stack arg
+MEMBER	crt_math_004EA1E0	0x004EA1E0
+RETEA	0x004EA1E0	double	_ceil cdecl double stack arg
+GROUP	crt_math_004ED080	0	0	0,4	Caller	0	true	_floor cdecl double stack arg
+MEMBER	crt_math_004ED080	0x004ED080
+RETEA	0x004ED080	double	_floor cdecl double stack arg
+GROUP	crt_math_004E8030	0	0	0,4,8,12	Caller	0	true	_pow cdecl two double stack args
+MEMBER	crt_math_004E8030	0x004E8030
+RETEA	0x004E8030	double	_pow cdecl two double stack args
+GROUP	crt_math_004E8CB0	0	0	0,4,8,12	Caller	0	true	_fmod cdecl two double stack args
+MEMBER	crt_math_004E8CB0	0x004E8CB0
+RETEA	0x004E8CB0	double	_fmod cdecl two double stack args
+GROUP	crt_math_004F2929	0	0	0,4,8,12	Caller	0	true	__pow_pentium4 cdecl two double stack args
+MEMBER	crt_math_004F2929	0x004F2929
+RETEA	0x004F2929	double	__pow_pentium4 cdecl two double stack args
+GROUP	crt_math_004E7D90	0	0	0,4,8	Caller	0	true	_modf cdecl double+double* stack args
+MEMBER	crt_math_004E7D90	0x004E7D90
+RETEA	0x004E7D90	double	_modf cdecl double+double* stack args
+GROUP	crt_math_004F1654	0	0	0,4,8	Caller	0	true	__modf_default cdecl double+double* stack args
+MEMBER	crt_math_004F1654	0x004F1654
+RETEA	0x004F1654	double	__modf_default cdecl double+double* stack args
+GROUP	crt_math_004EED8B	0	0	0,4,8	Caller	0	true	_frexp cdecl double+int* stack args
+MEMBER	crt_math_004EED8B	0x004EED8B
+RETEA	0x004EED8B	double	_frexp cdecl double+int* stack args
+GROUP	crt_math_004EEB4C	0	0	0,4,8	Caller	0	true	_ldexp cdecl double+int stack args
+MEMBER	crt_math_004EEB4C	0x004EEB4C
+RETEA	0x004EEB4C	double	_ldexp cdecl double+int stack args
+GROUP	crt_math_004E9C70	0	0	-	Caller	0	true	__CIcos x87 st0
+REGS	crt_math_004E9C70	st0
+MEMBER	crt_math_004E9C70	0x004E9C70
+RETEA	0x004E9C70	double	__CIcos x87 st0
+GROUP	crt_math_004E9DA0	0	0	-	Caller	0	true	__CIsin x87 st0
+REGS	crt_math_004E9DA0	st0
+MEMBER	crt_math_004E9DA0	0x004E9DA0
+RETEA	0x004E9DA0	double	__CIsin x87 st0
+GROUP	crt_math_004ECE20	0	0	-	Caller	0	true	__CIlog x87 st0
+REGS	crt_math_004ECE20	st0
+MEMBER	crt_math_004ECE20	0x004ECE20
+RETEA	0x004ECE20	double	__CIlog x87 st0
+GROUP	crt_math_004ED450	0	0	-	Caller	0	true	__CIatan x87 st0
+REGS	crt_math_004ED450	st0
+MEMBER	crt_math_004ED450	0x004ED450
+RETEA	0x004ED450	double	__CIatan x87 st0
+GROUP	crt_math_004EED3C	0	0	-	Caller	0	true	__CIexp x87 st0
+REGS	crt_math_004EED3C	st0
+MEMBER	crt_math_004EED3C	0x004EED3C
+RETEA	0x004EED3C	double	__CIexp x87 st0
+GROUP	crt_math_004F9AF0	0	0	-	Caller	0	true	__CIcos_pentium4 x87 st0
+REGS	crt_math_004F9AF0	st0
+MEMBER	crt_math_004F9AF0	0x004F9AF0
+RETEA	0x004F9AF0	double	__CIcos_pentium4 x87 st0
+GROUP	crt_math_004F9CA0	0	0	-	Caller	0	true	__CIsin_pentium4 x87 st0
+REGS	crt_math_004F9CA0	st0
+MEMBER	crt_math_004F9CA0	0x004F9CA0
+RETEA	0x004F9CA0	double	__CIsin_pentium4 x87 st0
+GROUP	crt_math_00502AF0	0	0	-	Caller	0	true	__CIlog_pentium4 x87 st0
+REGS	crt_math_00502AF0	st0
+MEMBER	crt_math_00502AF0	0x00502AF0
+RETEA	0x00502AF0	double	__CIlog_pentium4 x87 st0
+GROUP	crt_math_00503AD0	0	0	-	Caller	0	true	__CIatan_pentium4 x87 st0
+REGS	crt_math_00503AD0	st0
+MEMBER	crt_math_00503AD0	0x00503AD0
+RETEA	0x00503AD0	double	__CIatan_pentium4 x87 st0
+GROUP	crt_math_005060A0	0	0	-	Caller	0	true	__CIexp_pentium4 x87 st0
+REGS	crt_math_005060A0	st0
+MEMBER	crt_math_005060A0	0x005060A0
+RETEA	0x005060A0	double	__CIexp_pentium4 x87 st0
+GROUP	crt_math_00506360	0	0	-	Caller	0	true	__CIacos_pentium4 x87 st0
+REGS	crt_math_00506360	st0
+MEMBER	crt_math_00506360	0x00506360
+RETEA	0x00506360	double	__CIacos_pentium4 x87 st0
+GROUP	crt_math_004E8070	0	0	-	Caller	0	true	__CIpow x87 st1/st0
+REGS	crt_math_004E8070	st0,st0
+MEMBER	crt_math_004E8070	0x004E8070
+RETEA	0x004E8070	double	__CIpow x87 st1/st0
+GROUP	crt_math_004E8CBA	0	0	-	Caller	0	true	__CIfmod x87 st1/st0
+REGS	crt_math_004E8CBA	st0,st0
+MEMBER	crt_math_004E8CBA	0x004E8CBA
+RETEA	0x004E8CBA	double	__CIfmod x87 st1/st0
+GROUP	crt_math_004F2910	0	0	-	Caller	0	true	__CIpow_pentium4 x87 st1/st0
+REGS	crt_math_004F2910	st0,st0
+MEMBER	crt_math_004F2910	0x004F2910
+RETEA	0x004F2910	double	__CIpow_pentium4 x87 st1/st0
+GROUP	crt_math_004E82F6	0	0	-	Caller	0	true	__ftol2 x87 st0 to EDX:EAX
+REGS	crt_math_004E82F6	st0
+MEMBER	crt_math_004E82F6	0x004E82F6
+RETEA	0x004E82F6	u64	__ftol2 x87 st0 to EDX:EAX
+GROUP	crt_math_004E82DC	0	0	-	Caller	0	true	__ftol2_sse_excpt alternate entry x87 st0 to EAX
+REGS	crt_math_004E82DC	st0
+MEMBER	crt_math_004E82DC	0x004E82DC
+RETEA	0x004E82DC	u32	__ftol2_sse_excpt alternate entry x87 st0 to EAX
+GROUP	crt_math_004E7F8D	0	0	-	Caller	0	true	start_0 dead helper
+MEMBER	crt_math_004E7F8D	0x004E7F8D
+GROUP	crt_math_004E80CD	0	0	-	Caller	0	true	start_1 dead helper
+MEMBER	crt_math_004E80CD	0x004E80CD
+GROUP	crt_math_004E9CC8	0	0	-	Caller	0	true	start_2 dead helper
+MEMBER	crt_math_004E9CC8	0x004E9CC8
+GROUP	crt_math_004E9DF8	0	0	-	Caller	0	true	start_3 dead helper
+MEMBER	crt_math_004E9DF8	0x004E9DF8
+GROUP	crt_math_004ECE78	0	0	-	Caller	0	true	start_4 dead helper
+MEMBER	crt_math_004ECE78	0x004ECE78
+GROUP	crt_math_004ED4A8	0	0	-	Caller	0	true	start_5 dead helper
+MEMBER	crt_math_004ED4A8	0x004ED4A8
+GROUP	crt_math_004F9B0E	0	0	-	Caller	0	true	start_7 dead helper
+MEMBER	crt_math_004F9B0E	0x004F9B0E
+GROUP	crt_math_004F9CBE	0	0	-	Caller	0	true	start_8 dead helper
+MEMBER	crt_math_004F9CBE	0x004F9CBE
+GROUP	crt_math_00502B0E	0	0	-	Caller	0	true	start_9 dead helper
+MEMBER	crt_math_00502B0E	0x00502B0E
+GROUP	crt_math_00503AEE	0	0	-	Caller	0	true	start_10 dead helper
+MEMBER	crt_math_00503AEE	0x00503AEE
+GROUP	crt_math_005060BE	0	0	-	Caller	0	true	start_11 dead helper
+MEMBER	crt_math_005060BE	0x005060BE
+GROUP	crt_math_0050637E	0	0	-	Caller	0	true	start_12 dead helper
+MEMBER	crt_math_0050637E	0x0050637E
+GROUP	crt_math_004E8CC4	0	0	-	Caller	0	true	fFMOD dead helper
+MEMBER	crt_math_004E8CC4	0x004E8CC4
+GROUP	crt_math_004F3635	0	0	-	Caller	0	true	_usepowhlp dead helper
+MEMBER	crt_math_004F3635	0x004F3635
+GROUP	crt_math_004F36D1	0	0	-	Caller	0	true	__powhlp dead helper
+MEMBER	crt_math_004F36D1	0x004F36D1
+GROUP	crt_math_004F5B20	0	0	-	Caller	0	true	__cintrindisp2 dead helper
+MEMBER	crt_math_004F5B20	0x004F5B20
+GROUP	crt_math_004F5B5E	0	0	-	Caller	0	true	__cintrindisp1 dead helper
+MEMBER	crt_math_004F5B5E	0x004F5B5E
+GROUP	crt_math_004F5B9B	0	0	-	Caller	0	true	__ctrandisp2 dead helper
+MEMBER	crt_math_004F5B9B	0x004F5B9B
+GROUP	crt_math_004F5D2A	0	0	-	Caller	0	true	__ctrandisp1 dead helper
+MEMBER	crt_math_004F5D2A	0x004F5D2A
+GROUP	crt_math_004F5D5D	0	0	-	Caller	0	true	__fload dead helper
+MEMBER	crt_math_004F5D5D	0x004F5D5D
+GROUP	crt_math_004F27C5	0	0	-	Caller	0	true	__fload_withFB dead helper
+MEMBER	crt_math_004F27C5	0x004F27C5
+GROUP	crt_math_004F2808	0	0	-	Caller	0	true	__checkTOS_withFB dead helper
+MEMBER	crt_math_004F2808	0x004F2808
+GROUP	crt_math_004F27AC	0	0	-	Caller	0	true	__convertTOStoQNaN dead helper
+MEMBER	crt_math_004F27AC	0x004F27AC
+GROUP	crt_math_004F2869	0	0	-	Caller	0	true	__check_range_exit dead helper
+MEMBER	crt_math_004F2869	0x004F2869
+GROUP	crt_math_004F1769	0	0	-	Caller	0	true	__libm_error_support dead helper
+MEMBER	crt_math_004F1769	0x004F1769

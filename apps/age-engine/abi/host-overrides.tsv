@@ -6,3 +6,65 @@ HOST	0x004E74B0	crt_memory	_memcpy: host std::memmove over validated guest memor
 HOST	0x004E78E0	crt_memory	_memcpy_0: host std::memmove over validated guest memory (overlap-safe)
 HOST	0x004E8D8C	crt_conv	_itoa_s host implementation
 HOST	0x004E8CD2	crt_conv_dead	xtoa_s private helper superseded by host _itoa_s
+HOST	0x004E7D90	crt_math	_modf: host std::modf + guest double* write
+HOST	0x004E7F70	crt_math_intrinsic	__CIsqrt: x87 ST0 in/out host std::sqrt
+HOST	0x004E7F84	crt_math	_sqrt: cdecl double stack arg host std::sqrt
+HOST	0x004E7F8D	crt_math_dead	start_0 private helper superseded by host _sqrt/__CIsqrt
+HOST	0x004E8030	crt_math	_pow: cdecl two double stack args host std::pow
+HOST	0x004E8070	crt_math_intrinsic	__CIpow: x87 st1/st0 host std::pow
+HOST	0x004E80CD	crt_math_dead	start_1 private helper superseded by host _pow/__CIpow
+HOST	0x004E82C0	crt_math_intrinsic	__ftol2_sse: x87 ST0 to EAX truncation
+HOST	0x004E82DC	crt_math_intrinsic	__ftol2_sse_excpt: x87 ST0 to EAX truncation alternate entry
+HOST	0x004E82F6	crt_math_intrinsic	__ftol2: x87 ST0 to EDX:EAX truncation
+HOST	0x004E8CB0	crt_math	_fmod: cdecl two double stack args host std::fmod
+HOST	0x004E8CBA	crt_math_intrinsic	__CIfmod: x87 st1/st0 host std::fmod
+HOST	0x004E8CC4	crt_math_dead	fFMOD label helper superseded by host _fmod/__CIfmod
+HOST	0x004E9C30	crt_math	_cos: cdecl double stack arg host std::cos
+HOST	0x004E9C70	crt_math_intrinsic	__CIcos: x87 ST0 in/out host std::cos
+HOST	0x004E9CC8	crt_math_dead	start_2 private helper superseded by host _cos/__CIcos
+HOST	0x004E9D60	crt_math	_sin: cdecl double stack arg host std::sin
+HOST	0x004E9DA0	crt_math_intrinsic	__CIsin: x87 ST0 in/out host std::sin
+HOST	0x004E9DF8	crt_math_dead	start_3 private helper superseded by host _sin/__CIsin
+HOST	0x004EA1E0	crt_math	_ceil: cdecl double stack arg host std::ceil
+HOST	0x004ECE20	crt_math_intrinsic	__CIlog: x87 ST0 in/out host std::log
+HOST	0x004ECE78	crt_math_dead	start_4 private helper superseded by host _log/__CIlog
+HOST	0x004ECDE0	crt_math	_log: cdecl double stack arg host std::log
+HOST	0x004ED080	crt_math	_floor: cdecl double stack arg host std::floor
+HOST	0x004ED410	crt_math	_atan: cdecl double stack arg host std::atan
+HOST	0x004ED450	crt_math_intrinsic	__CIatan: x87 ST0 in/out host std::atan
+HOST	0x004ED4A8	crt_math_dead	start_5 private helper superseded by host _atan/__CIatan
+HOST	0x004EEB4C	crt_math	_ldexp: cdecl double+int stack args host std::ldexp
+HOST	0x004EED00	crt_math	_exp: cdecl double stack arg host std::exp
+HOST	0x004EED3C	crt_math_intrinsic	__CIexp: x87 ST0 in/out host std::exp
+HOST	0x004EED8B	crt_math	_frexp: cdecl double+int* args host std::frexp + guest write
+HOST	0x004EEE60	crt_math	_acos: cdecl double stack arg host std::acos
+HOST	0x004F1654	crt_math	__modf_default: cdecl fallback host std::modf + guest write
+HOST	0x004F1769	crt_math_dead	__libm_error_support helper superseded by host math bodies
+HOST	0x004F27AC	crt_math_dead	__convertTOStoQNaN helper superseded by host math bodies
+HOST	0x004F27C5	crt_math_dead	__fload_withFB helper superseded by host math bodies
+HOST	0x004F2808	crt_math_dead	__checkTOS_withFB helper superseded by host math bodies
+HOST	0x004F2869	crt_math_dead	__check_range_exit helper superseded by host math bodies
+HOST	0x004F2910	crt_math_intrinsic	__CIpow_pentium4: x87 st1/st0 host std::pow
+HOST	0x004F2929	crt_math	__pow_pentium4: cdecl two double stack args host std::pow
+HOST	0x004F3635	crt_math_dead	_usepowhlp private helper superseded by host __CIpow
+HOST	0x004F36D1	crt_math_dead	__powhlp private helper superseded by host __CIpow
+HOST	0x004F5B20	crt_math_dead	__cintrindisp2 dispatcher superseded by host _fmod/__CIfmod
+HOST	0x004F5B5E	crt_math_dead	__cintrindisp1 dispatcher superseded by host _exp/__CIexp
+HOST	0x004F5B9B	crt_math_dead	__ctrandisp2 dispatcher superseded by host _fmod/__CIfmod
+HOST	0x004F5D2A	crt_math_dead	__ctrandisp1 dispatcher superseded by host _exp/__CIexp
+HOST	0x004F5D5D	crt_math_dead	__fload private helper superseded by host math dispatchers
+HOST	0x004F9AF0	crt_math_intrinsic	__CIcos_pentium4: x87 ST0 in/out host std::cos
+HOST	0x004F9B0E	crt_math_dead	start_7 private helper superseded by host __CIcos_pentium4
+HOST	0x004F9CA0	crt_math_intrinsic	__CIsin_pentium4: x87 ST0 in/out host std::sin
+HOST	0x004F9CBE	crt_math_dead	start_8 private helper superseded by host __CIsin_pentium4
+HOST	0x004FA0B2	crt_math	__ceil_default: cdecl fallback host std::ceil
+HOST	0x00502AF0	crt_math_intrinsic	__CIlog_pentium4: x87 ST0 in/out host std::log
+HOST	0x00502B0E	crt_math_dead	start_9 private helper superseded by host __CIlog_pentium4
+HOST	0x00502D60	crt_math	__floor_default: cdecl fallback host std::floor
+HOST	0x00503AD0	crt_math_intrinsic	__CIatan_pentium4: x87 ST0 in/out host std::atan
+HOST	0x00503AEE	crt_math_dead	start_10 private helper superseded by host __CIatan_pentium4
+HOST	0x005060A0	crt_math_intrinsic	__CIexp_pentium4: x87 ST0 in/out host std::exp
+HOST	0x005060BE	crt_math_dead	start_11 private helper superseded by host __CIexp_pentium4
+HOST	0x00506360	crt_math_intrinsic	__CIacos_pentium4: x87 ST0 in/out host std::acos
+HOST	0x0050637E	crt_math_dead	start_12 private helper superseded by host __CIacos_pentium4
+HOST	0x00511116	crt_math	_fabs: cdecl double stack arg host std::fabs
