@@ -24,6 +24,7 @@
 #include <cctype>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <limits>
 #include <map>
 #include <set>
@@ -1319,7 +1320,54 @@ struct PendingEntry {
     std::string mnemonic;
     std::string op_class;
     std::string form;
+    // Every original push instruction this pending slot derives from. A plain
+    // Push entry has exactly one origin; a merged join Phi slot expands the
+    // union of its predecessors' origins for diagnostics.
+    std::vector<std::size_t> origins;
 };
+
+// Identity of a pending stack slot. Baseline dataflow propagates only when
+// every predecessor has the exact same slot identities. The merge pass may
+// replace an equal-arity join with Phi slots (one per stack position).
+struct PendingRef {
+    enum class Kind { Push, Phi };
+    Kind kind = Kind::Push;
+    std::size_t push_index = kNpos;  // Kind::Push
+    std::size_t block = kNpos;       // Kind::Phi: join block index
+    std::size_t slot = kNpos;        // Kind::Phi: stack slot from bottom 0
+    u8 width_bits = 0;               // Phi is always 32
+    std::vector<std::size_t> origins;
+};
+
+bool pending_ref_same_identity(const PendingRef& a, const PendingRef& b) {
+    if (a.kind != b.kind) return false;
+    if (a.kind == PendingRef::Kind::Push) {
+        return a.push_index == b.push_index;
+    }
+    return a.block == b.block && a.slot == b.slot;
+}
+
+bool pending_ref_stack_same_identity(const std::vector<PendingRef>& a,
+                                     const std::vector<PendingRef>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (!pending_ref_same_identity(a[i], b[i])) return false;
+    }
+    return true;
+}
+
+// Merge-pass fixed point also depends on the provenance of Phi slots: two
+// stacks with the same slot identities but different origin sets must keep
+// iterating until the origins have propagated too.
+bool pending_ref_stack_same_with_origins(const std::vector<PendingRef>& a,
+                                         const std::vector<PendingRef>& b) {
+    if (a.size() != b.size()) return false;
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        if (!pending_ref_same_identity(a[i], b[i])) return false;
+        if (a[i].origins != b[i].origins) return false;
+    }
+    return true;
+}
 
 // S2c indirect-call lowering decision, computed per call instruction after the
 // pending flow and before push-snapshot usage is decided.
@@ -1812,10 +1860,15 @@ private:
     // ---- calls / pending ----
     void compute_push_usage();
     bool direct_caller_cleanup_call(
-        std::size_t index, const std::vector<std::size_t>& pending) const;
+        std::size_t index, const std::vector<PendingRef>& pending) const;
     void compute_pending_flow();
-    std::vector<std::size_t> simulate_pending(
-        std::size_t block, const std::vector<std::size_t>& in) const;
+    void compute_pending_lost_taint(const std::vector<bool>& conflict,
+                                    std::vector<bool>& lost) const;
+    bool pending_merge_eligible(std::size_t block,
+                                const std::vector<std::size_t>& preds,
+                                const std::vector<bool>& lost) const;
+    std::vector<PendingRef> simulate_pending(
+        std::size_t block, const std::vector<PendingRef>& in) const;
     // S2c: does a join-truncated pending stack remain unreliable after this
     // block? Mirrors simulate_pending's clear/retain conditions.
     bool simulate_pending_lost(std::size_t block, bool lost) const;
@@ -1864,10 +1917,19 @@ private:
     u8 push_width_at(std::size_t push_index) const;
     void analyze_iat_jumps();
     void infer_indirect_call(std::size_t index, std::size_t block,
-                             const std::vector<std::size_t>& pending,
+                             const std::vector<PendingRef>& pending,
                              bool pending_lost, IndirectPlan* plan);
     void emit_indirect_call(std::size_t index, std::string& code);
     PendingEntry pending_from_index(std::size_t push_index) const;
+    PendingEntry pending_from_ref(const PendingRef& ref) const;
+    PendingRef pending_ref_from_push(std::size_t push_index) const;
+    std::string pending_phi_name(guest_ea block_start, std::size_t slot) const;
+    u8 pending_width(const PendingRef& ref) const;
+    bool pending_is_save_like(const PendingRef& ref) const;
+    guest_ea pending_origin_ea(const PendingRef& ref) const;
+    void emit_pending_merge_edge(std::size_t from, std::size_t to,
+                                 std::string& code,
+                                 const std::string& indent);
     void clear_pending_with_spots(guest_ea at_ea, const std::string& detail,
                                   std::string& code);
     CallGate evaluate_call_gate(std::size_t index, guest_ea target,
@@ -1922,9 +1984,13 @@ private:
     std::vector<InsnState> states_;
     std::vector<std::size_t> insn_block_;
     std::vector<std::vector<std::size_t>> block_preds_;
-    std::vector<std::vector<std::size_t>> pending_in_;
-    std::vector<std::vector<std::size_t>> pending_out_;
+    std::vector<std::vector<PendingRef>> pending_in_;
+    std::vector<std::vector<PendingRef>> pending_out_;
     std::vector<bool> pending_join_conflict_;
+    // Acyclic equal-arity join slot merge (final state after the merge pass).
+    std::vector<bool> pending_merge_join_;
+    std::vector<std::size_t> pending_merge_arity_;
+    std::vector<bool> pending_cyclic_;
     // S2c: pending is lost at this block's entry (join truncation or an
     // upstream lost block); cleared by stack resets in the same model.
     std::vector<bool> pending_lost_;
@@ -7696,12 +7762,71 @@ PendingEntry Lowerer::pending_from_index(std::size_t push_index) const {
     entry.mnemonic = insn.mnemonic;
     entry.op_class = instruction_class(insn);
     entry.form = instruction_form(insn);
+    entry.origins = {push_index};
     return entry;
 }
 
-std::vector<std::size_t> Lowerer::simulate_pending(
-    std::size_t block, const std::vector<std::size_t>& in) const {
-    std::vector<std::size_t> pending = in;
+PendingRef Lowerer::pending_ref_from_push(std::size_t push_index) const {
+    PendingRef ref;
+    ref.kind = PendingRef::Kind::Push;
+    ref.push_index = push_index;
+    ref.width_bits = push_width_at(push_index);
+    ref.origins = {push_index};
+    return ref;
+}
+
+std::string Lowerer::pending_phi_name(guest_ea block_start,
+                                      std::size_t slot) const {
+    return "pj_" + hex8(static_cast<u32>(block_start)) + "_" +
+           std::to_string(slot);
+}
+
+PendingEntry Lowerer::pending_from_ref(const PendingRef& ref) const {
+    if (ref.kind == PendingRef::Kind::Push) {
+        return pending_from_index(ref.push_index);
+    }
+    PendingEntry entry;
+    entry.push_index = kNpos;
+    entry.push_ea = 0;
+    entry.length = 0;
+    entry.width_bits = 32;
+    entry.value = pending_phi_name(blocks_[ref.block].start, ref.slot);
+    entry.origins = ref.origins;
+    entry.mnemonic = "phi";
+    return entry;
+}
+
+u8 Lowerer::pending_width(const PendingRef& ref) const {
+    if (ref.kind == PendingRef::Kind::Push) {
+        return push_width_at(ref.push_index);
+    }
+    return 32;
+}
+
+guest_ea Lowerer::pending_origin_ea(const PendingRef& ref) const {
+    if (ref.kind == PendingRef::Kind::Push) {
+        return insns_[ref.push_index].ea;
+    }
+    if (!ref.origins.empty() && ref.origins.front() < insns_.size()) {
+        return insns_[ref.origins.front()].ea;
+    }
+    return 0;
+}
+
+bool Lowerer::pending_is_save_like(const PendingRef& ref) const {
+    if (ref.kind == PendingRef::Kind::Push) {
+        return push_is_save_like(ref.push_index);
+    }
+    // Conservative: a merged slot is save-like when any of its origins is.
+    for (const std::size_t origin : ref.origins) {
+        if (origin < insns_.size() && push_is_save_like(origin)) return true;
+    }
+    return false;
+}
+
+std::vector<PendingRef> Lowerer::simulate_pending(
+    std::size_t block, const std::vector<PendingRef>& in) const {
+    std::vector<PendingRef> pending = in;
     for (std::size_t i = blocks_[block].begin; i < blocks_[block].end; ++i) {
         if (states_[i].structural) {
             if (states_[i].clears_pending) pending.clear();
@@ -7709,7 +7834,7 @@ std::vector<std::size_t> Lowerer::simulate_pending(
         }
         const DecodedInsn& insn = insns_[i];
         if (insn.op == Op::Push) {
-            pending.push_back(i);
+            pending.push_back(pending_ref_from_push(i));
         } else if (insn.op == Op::Pop) {
             // P1.9: a manual non-call Pop does not silently consume pending.
             if (states_[i].manual_pre) continue;
@@ -7767,92 +7892,10 @@ bool Lowerer::simulate_pending_lost(std::size_t block, bool lost) const {
     return lost;
 }
 
-void Lowerer::compute_pending_flow() {
+void Lowerer::compute_pending_lost_taint(const std::vector<bool>& conflict,
+                                         std::vector<bool>& lost) const {
     const std::size_t count = blocks_.size();
-    pending_in_.assign(count, {});
-    pending_out_.assign(count, {});
-    bool changed = true;
-    std::size_t iterations = 0;
-    while (changed && iterations++ < 64) {
-        changed = false;
-        for (std::size_t b = 0; b < count; ++b) {
-            std::vector<std::size_t> in;
-            if (b != entry_block_) {
-                bool any = false;
-                bool same = true;
-                std::vector<std::size_t> first;
-                for (const std::size_t p : block_preds_[b]) {
-                    if (!blocks_[p].reachable) continue;
-                    if (!any) {
-                        first = pending_out_[p];
-                        any = true;
-                    } else if (pending_out_[p] != first) {
-                        same = false;
-                    }
-                }
-                // P1.7: propagate when all reachable predecessors agree
-                // exactly; otherwise the join consumes nothing.
-                if (any && same) in = first;
-            }
-            if (in.size() > 256) in.clear();
-            if (in != pending_in_[b]) {
-                pending_in_[b] = in;
-                changed = true;
-            }
-            std::vector<std::size_t> out = simulate_pending(b, pending_in_[b]);
-            if (out.size() > 256) out.clear();
-            if (out != pending_out_[b]) {
-                pending_out_[b] = out;
-                changed = true;
-            }
-        }
-    }
-    pending_fixed_point_failed_ = changed;
-    pending_join_conflict_.assign(count, false);
-    if (changed) {
-        // No fixed point (a loop that pushes without consuming): fail closed
-        // for pending propagation; leftover pushes become manual spots.
-        for (std::size_t b = 0; b < count; ++b) {
-            pending_in_[b].clear();
-            pending_out_[b].clear();
-            pending_join_conflict_[b] = true;
-        }
-    } else {
-        // S2c: a block whose reachable predecessors disagree on pending_out
-        // has an incomplete pending stack. Record it so indirect calls in the
-        // block are not inferred from a truncated stack.
-        for (std::size_t b = 0; b < count; ++b) {
-            if (b == entry_block_) continue;
-            bool any = false;
-            bool same = true;
-            std::vector<std::size_t> first;
-            for (const std::size_t p : block_preds_[b]) {
-                if (!blocks_[p].reachable) continue;
-                if (!any) {
-                    first = pending_out_[p];
-                    any = true;
-                } else if (pending_out_[p] != first) {
-                    same = false;
-                }
-            }
-            if (any && !same) pending_join_conflict_[b] = true;
-        }
-    }
-
-    // S2c P0: propagate the "pending lost" taint through the CFG. A join
-    // whose predecessors disagree loses its pending stack; successors inherit
-    // that loss until a structural stack reset / call that clears pending /
-    // return makes the pending stack deterministic again.
-    //
-    // S2c P2-1: run a worklist to its fixed point instead of capping the
-    // propagation at 64 sweeps. The taint only moves false -> true (a join
-    // conflict is permanent and simulate_pending_lost(false) is always false),
-    // so the worklist terminates after at most one relaxation per block plus
-    // one per CFG edge. The explicit relaxation bound below is a defensive
-    // guard against a future non-monotone change: if it is ever exceeded the
-    // result fails closed (every block is treated as having lost pending)
-    // instead of keeping a half-propagated state.
-    pending_lost_.assign(count, false);
+    lost.assign(count, false);
     if (entry_block_ == kNpos) return;
     std::vector<bool> out_lost(count, false);
     std::vector<bool> queued(count, false);
@@ -7877,8 +7920,7 @@ void Lowerer::compute_pending_flow() {
         }
         const std::size_t b = work[cursor++];
         queued[b] = false;
-        bool in_lost = b < pending_join_conflict_.size() &&
-                       pending_join_conflict_[b];
+        bool in_lost = b < conflict.size() && conflict[b];
         if (!in_lost && b != entry_block_) {
             for (const std::size_t p : block_preds_[b]) {
                 if (!blocks_[p].reachable) continue;
@@ -7889,8 +7931,8 @@ void Lowerer::compute_pending_flow() {
             }
         }
         bool changed = false;
-        if (in_lost != pending_lost_[b]) {
-            pending_lost_[b] = in_lost;
+        if (in_lost != lost[b]) {
+            lost[b] = in_lost;
             changed = true;
         }
         const bool out = simulate_pending_lost(b, in_lost);
@@ -7907,10 +7949,303 @@ void Lowerer::compute_pending_flow() {
         }
     }
     if (!converged) {
-        // Fail closed: do not leave a partially propagated taint in place.
-        // Every block is conservatively treated as having lost pending; an
-        // in-block structural reset can still make a later call deterministic.
-        pending_lost_.assign(count, true);
+        lost.assign(count, true);
+    }
+}
+
+bool Lowerer::pending_merge_eligible(
+    std::size_t block, const std::vector<std::size_t>& preds,
+    const std::vector<bool>& lost) const {
+    if (block == entry_block_ || block >= blocks_.size() ||
+        !blocks_[block].reachable) {
+        return false;
+    }
+    if (block < pending_cyclic_.size() && pending_cyclic_[block]) return false;
+    if (preds.size() < 2) return false;
+    std::size_t k = 0;
+    for (std::size_t idx = 0; idx < preds.size(); ++idx) {
+        const std::size_t p = preds[idx];
+        if (p < pending_cyclic_.size() && pending_cyclic_[p]) return false;
+        if (p < lost.size() && lost[p]) return false;
+        if (idx == 0) {
+            k = pending_out_[p].size();
+        } else if (pending_out_[p].size() != k) {
+            return false;
+        }
+    }
+    if (k == 0 || k > 256) return false;
+    // Identical predecessor stacks propagate through the baseline rule; they
+    // never need Phi slots.
+    for (std::size_t idx = 1; idx < preds.size(); ++idx) {
+        if (!pending_ref_stack_same_identity(pending_out_[preds.front()],
+                                             pending_out_[preds[idx]])) {
+            break;
+        }
+        if (idx + 1 == preds.size()) return false;
+    }
+    for (const std::size_t p : preds) {
+        for (std::size_t i = 0; i < k; ++i) {
+            const PendingRef& ref = pending_out_[p][i];
+            if (ref.width_bits != 32) return false;
+            if (ref.origins.empty()) return false;
+            if (ref.kind == PendingRef::Kind::Phi && ref.width_bits != 32) {
+                return false;
+            }
+            for (const std::size_t o : ref.origins) {
+                if (o >= insns_.size() || o >= states_.size()) return false;
+                if (insns_[o].op != Op::Push) return false;
+                if (states_[o].structural || states_[o].manual_pre) return false;
+                if (push_width_at(o) != 32) return false;
+            }
+        }
+    }
+    return true;
+}
+
+void Lowerer::compute_pending_flow() {
+    const std::size_t count = blocks_.size();
+    pending_merge_join_.assign(count, false);
+    pending_merge_arity_.assign(count, 0);
+    pending_cyclic_.assign(count, false);
+    pending_in_.assign(count, {});
+    pending_out_.assign(count, {});
+    bool changed = true;
+    std::size_t iterations = 0;
+    while (changed && iterations++ < 64) {
+        changed = false;
+        for (std::size_t b = 0; b < count; ++b) {
+            std::vector<PendingRef> in;
+            if (b != entry_block_) {
+                bool any = false;
+                bool same = true;
+                std::vector<PendingRef> first;
+                for (const std::size_t p : block_preds_[b]) {
+                    if (!blocks_[p].reachable) continue;
+                    if (!any) {
+                        first = pending_out_[p];
+                        any = true;
+                    } else if (!pending_ref_stack_same_identity(
+                                   pending_out_[p], first)) {
+                        same = false;
+                    }
+                }
+                // P1.7: propagate when all reachable predecessors agree
+                // exactly; otherwise the join consumes nothing.
+                if (any && same) in = first;
+            }
+            if (in.size() > 256) in.clear();
+            if (!pending_ref_stack_same_identity(in, pending_in_[b])) {
+                pending_in_[b] = in;
+                changed = true;
+            }
+            std::vector<PendingRef> out = simulate_pending(b, pending_in_[b]);
+            if (out.size() > 256) out.clear();
+            if (!pending_ref_stack_same_identity(out, pending_out_[b])) {
+                pending_out_[b] = out;
+                changed = true;
+            }
+        }
+    }
+    pending_fixed_point_failed_ = changed;
+    pending_join_conflict_.assign(count, false);
+    if (changed) {
+        // No fixed point (a loop that pushes without consuming): fail closed
+        // for pending propagation; leftover pushes become manual spots.
+        for (std::size_t b = 0; b < count; ++b) {
+            pending_in_[b].clear();
+            pending_out_[b].clear();
+            pending_join_conflict_[b] = true;
+        }
+    } else {
+        // S2c: a block whose reachable predecessors disagree on pending_out
+        // has an incomplete pending stack. Record it so indirect calls in the
+        // block are not inferred from a truncated stack.
+        for (std::size_t b = 0; b < count; ++b) {
+            if (b == entry_block_) continue;
+            bool any = false;
+            bool same = true;
+            std::vector<PendingRef> first;
+            for (const std::size_t p : block_preds_[b]) {
+                if (!blocks_[p].reachable) continue;
+                if (!any) {
+                    first = pending_out_[p];
+                    any = true;
+                } else if (!pending_ref_stack_same_identity(
+                               pending_out_[p], first)) {
+                    same = false;
+                }
+            }
+            if (any && !same) pending_join_conflict_[b] = true;
+        }
+    }
+
+    compute_pending_lost_taint(pending_join_conflict_, pending_lost_);
+    if (entry_block_ == kNpos) return;
+    if (changed) return;  // baseline did not converge: no merge at all
+
+    // --- acyclic equal-arity join slot merge pass -------------------------
+    // Cyclic SCC blocks (size > 1 or a self-loop, over the reachable CFG) are
+    // frozen to their baseline pending values and can never be merge joins.
+    std::vector<bool> cyclic(count, false);
+    {
+        std::vector<int> index(count, -1);
+        std::vector<int> low(count, 0);
+        std::vector<bool> on_stack(count, false);
+        std::vector<std::size_t> stack;
+        int next_index = 0;
+        std::function<void(std::size_t)> strong = [&](std::size_t v) {
+            index[v] = low[v] = next_index++;
+            stack.push_back(v);
+            on_stack[v] = true;
+            for (const std::size_t s : blocks_[v].succ) {
+                if (s >= count || !blocks_[s].reachable) continue;
+                if (index[s] == -1) {
+                    strong(s);
+                    low[v] = std::min(low[v], low[s]);
+                } else if (on_stack[s]) {
+                    low[v] = std::min(low[v], index[s]);
+                }
+            }
+            if (low[v] != index[v]) return;
+            std::vector<std::size_t> members;
+            for (;;) {
+                const std::size_t w = stack.back();
+                stack.pop_back();
+                on_stack[w] = false;
+                members.push_back(w);
+                if (w == v) break;
+            }
+            bool loop = members.size() > 1;
+            if (!loop) {
+                for (const std::size_t s : blocks_[v].succ) {
+                    if (s == v) loop = true;
+                }
+            }
+            if (loop) {
+                for (const std::size_t w : members) cyclic[w] = true;
+            }
+        };
+        for (std::size_t b = 0; b < count; ++b) {
+            if (!blocks_[b].reachable || index[b] != -1) continue;
+            strong(b);
+        }
+    }
+    pending_cyclic_ = cyclic;
+
+    const std::vector<std::vector<PendingRef>> baseline_in = pending_in_;
+    const std::vector<std::vector<PendingRef>> baseline_out = pending_out_;
+    const std::vector<bool> baseline_conflict = pending_join_conflict_;
+
+    bool merge_ok = true;
+    bool merge_converged = false;
+    std::vector<bool> current_lost = pending_lost_;
+    for (std::size_t round = 0; round <= count; ++round) {
+        compute_pending_lost_taint(pending_join_conflict_, current_lost);
+        bool round_changed = false;
+        for (std::size_t b = 0; b < count; ++b) {
+            if (b < cyclic.size() && cyclic[b]) continue;  // frozen baseline
+            const bool was_merge = pending_merge_join_[b];
+            const std::size_t was_arity = pending_merge_arity_[b];
+            std::vector<PendingRef> in;
+            std::size_t arity = 0;
+            bool merge = false;
+            bool conflict = false;
+            if (b != entry_block_) {
+                bool any = false;
+                bool same = true;
+                std::vector<PendingRef> first;
+                std::vector<std::size_t> preds;
+                for (const std::size_t p : block_preds_[b]) {
+                    if (!blocks_[p].reachable) continue;
+                    preds.push_back(p);
+                    if (!any) {
+                        first = pending_out_[p];
+                        any = true;
+                    } else if (!pending_ref_stack_same_identity(
+                                   pending_out_[p], first)) {
+                        same = false;
+                    }
+                }
+                if (any && same) {
+                    in = first;
+                } else if (any && pending_merge_eligible(b, preds,
+                                                         current_lost)) {
+                    const std::size_t k = pending_out_[preds.front()].size();
+                    in.resize(k);
+                    for (std::size_t i = 0; i < k; ++i) {
+                        PendingRef ref;
+                        ref.kind = PendingRef::Kind::Phi;
+                        ref.block = b;
+                        ref.slot = i;
+                        ref.width_bits = 32;
+                        std::vector<std::size_t> origins;
+                        for (const std::size_t p : preds) {
+                            const PendingRef& source = pending_out_[p][i];
+                            origins.insert(origins.end(),
+                                           source.origins.begin(),
+                                           source.origins.end());
+                        }
+                        std::sort(origins.begin(), origins.end());
+                        origins.erase(std::unique(origins.begin(), origins.end()),
+                                      origins.end());
+                        ref.origins = std::move(origins);
+                        in[i] = std::move(ref);
+                    }
+                    merge = true;
+                    arity = k;
+                } else if (any) {
+                    conflict = true;
+                }
+            }
+            if (in.size() > 256) {
+                in.clear();
+                merge = false;
+                arity = 0;
+            }
+            if (!pending_ref_stack_same_with_origins(in, pending_in_[b])) {
+                round_changed = true;
+            }
+            pending_in_[b] = in;  // keep Phi origins fresh even when equal
+            std::vector<PendingRef> out = simulate_pending(b, pending_in_[b]);
+            if (out.size() > 256) out.clear();
+            if (!pending_ref_stack_same_with_origins(out, pending_out_[b])) {
+                round_changed = true;
+            }
+            pending_out_[b] = out;
+            if (merge != was_merge || arity != was_arity) round_changed = true;
+            pending_merge_join_[b] = merge;
+            pending_merge_arity_[b] = arity;
+            if (conflict != pending_join_conflict_[b]) {
+                pending_join_conflict_[b] = conflict;
+                round_changed = true;
+            }
+        }
+        if (!round_changed) {
+            merge_converged = true;
+            break;
+        }
+    }
+    if (!merge_converged) merge_ok = false;
+
+    if (merge_ok) {
+        compute_pending_lost_taint(pending_join_conflict_, pending_lost_);
+        for (std::size_t b = 0; b < count; ++b) {
+            if (!pending_merge_join_[b]) continue;
+            if (pending_lost_[b]) merge_ok = false;
+            for (const std::size_t p : block_preds_[b]) {
+                if (!blocks_[p].reachable) continue;
+                if (pending_lost_[p]) merge_ok = false;
+            }
+        }
+    }
+    if (!merge_ok) {
+        // Fail closed: restore the exact baseline and drop every Phi.
+        pending_in_ = baseline_in;
+        pending_out_ = baseline_out;
+        pending_join_conflict_ = baseline_conflict;
+        pending_merge_join_.assign(count, false);
+        pending_merge_arity_.assign(count, 0);
+        compute_pending_lost_taint(pending_join_conflict_, pending_lost_);
     }
 }
 
@@ -7949,7 +8284,7 @@ void Lowerer::emit_push_snapshot(std::size_t index, const std::string& value,
 }
 
 bool Lowerer::direct_caller_cleanup_call(
-    std::size_t index, const std::vector<std::size_t>& pending) const {
+    std::size_t index, const std::vector<PendingRef>& pending) const {
     if (index >= insns_.size() || index >= states_.size()) return false;
     if (states_[index].manual_pre) return false;
     const DecodedInsn& insn = insns_[index];
@@ -7971,7 +8306,9 @@ bool Lowerer::direct_caller_cleanup_call(
         return false;
     }
     if (pending.size() != gate.slots) return false;
-    for (const std::size_t p : pending) {
+    for (const PendingRef& ref : pending) {
+        if (ref.kind != PendingRef::Kind::Push) return false;
+        const std::size_t p = ref.push_index;
         if (p >= insns_.size() || insns_[p].op != Op::Push) return false;
         if (states_[p].structural || states_[p].manual_pre) return false;
         if (push_width_at(p) != 32) return false;
@@ -7988,8 +8325,26 @@ void Lowerer::compute_push_usage() {
     push_counter_ = 0;
     if (pending_in_.size() != blocks_.size()) return;
 
+    const auto mark_needed = [&](const PendingRef& ref) {
+        for (const std::size_t o : ref.origins) {
+            if (o < push_needed_.size()) push_needed_[o] = true;
+        }
+    };
+    // Every origin of a merged Phi slot must be materialized so the
+    // predecessor edge assignment can write `pj = pN`.
+    for (const auto& list : pending_in_) {
+        for (const PendingRef& ref : list) {
+            if (ref.kind == PendingRef::Kind::Phi) mark_needed(ref);
+        }
+    }
+    for (const auto& list : pending_out_) {
+        for (const PendingRef& ref : list) {
+            if (ref.kind == PendingRef::Kind::Phi) mark_needed(ref);
+        }
+    }
+
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
-        std::vector<std::size_t> pending = pending_in_[b];
+        std::vector<PendingRef> pending = pending_in_[b];
         // Caller-cleanup slots, bottom (first push) to top (first pop).
         // Block-local only: every block starts without a retained stack.
         std::vector<std::size_t> cleanup;
@@ -8002,7 +8357,7 @@ void Lowerer::compute_push_usage() {
             const DecodedInsn& insn = insns_[i];
             if (insn.op == Op::Push) {
                 cleanup.clear();
-                pending.push_back(i);
+                pending.push_back(pending_ref_from_push(i));
                 continue;
             }
             if (insn.op == Op::Pop) {
@@ -8012,7 +8367,7 @@ void Lowerer::compute_push_usage() {
                     continue;
                 }
                 if (!pending.empty()) {
-                    push_needed_[pending.back()] = true;
+                    mark_needed(pending.back());
                     pending.pop_back();
                     continue;
                 }
@@ -8038,7 +8393,7 @@ void Lowerer::compute_push_usage() {
                         const std::size_t take =
                             std::min<std::size_t>(plan.stack_args, pending.size());
                         for (std::size_t k = 0; k < take; ++k) {
-                            push_needed_[pending[pending.size() - 1 - k]] = true;
+                            mark_needed(pending[pending.size() - 1 - k]);
                         }
                         for (std::size_t k = 0; k < take; ++k) {
                             pending.pop_back();
@@ -8054,19 +8409,22 @@ void Lowerer::compute_push_usage() {
                     const CallGate gate = evaluate_call_gate(
                         i, target, pending.size());
                     if (gate.kind == CallGate::Kind::LiveImport) {
-                        for (const std::size_t p : pending) {
-                            push_needed_[p] = true;
+                        for (const PendingRef& p : pending) {
+                            mark_needed(p);
                         }
                     } else if (gate.kind == CallGate::Kind::LiveTyped) {
                         const std::size_t take =
                             std::min<std::size_t>(gate.slots, pending.size());
                         for (std::size_t k = 0; k < take; ++k) {
-                            push_needed_[pending[pending.size() - 1 - k]] = true;
+                            mark_needed(pending[pending.size() - 1 - k]);
                         }
                     }
                 }
                 if (direct_caller_cleanup_call(i, pending)) {
-                    cleanup = pending;
+                    cleanup.clear();
+                    for (const PendingRef& ref : pending) {
+                        cleanup.push_back(ref.push_index);
+                    }
                 } else {
                     cleanup.clear();
                 }
@@ -8086,16 +8444,16 @@ void Lowerer::compute_push_usage() {
                     if (plan.consumes_pending) {
                         bool ok = pending.size() == plan.stack_args;
                         if (ok) {
-                            for (const std::size_t p : pending) {
-                                if (push_width_at(p) != 32) {
+                            for (const PendingRef& p : pending) {
+                                if (pending_width(p) != 32) {
                                     ok = false;
                                     break;
                                 }
                             }
                         }
                         if (ok) {
-                            for (const std::size_t p : pending) {
-                                push_needed_[p] = true;
+                            for (const PendingRef& p : pending) {
+                                mark_needed(p);
                             }
                         } else {
                             plan.live = false;
@@ -8112,14 +8470,14 @@ void Lowerer::compute_push_usage() {
                     const CallGate gate = evaluate_call_gate(
                         i, *insn.branch_target, pending.size());
                     if (gate.kind == CallGate::Kind::LiveImport) {
-                        for (const std::size_t p : pending) {
-                            push_needed_[p] = true;
+                        for (const PendingRef& p : pending) {
+                            mark_needed(p);
                         }
                     } else if (gate.kind == CallGate::Kind::LiveTyped) {
                         const std::size_t take =
                             std::min<std::size_t>(gate.slots, pending.size());
                         for (std::size_t k = 0; k < take; ++k) {
-                            push_needed_[pending[pending.size() - 1 - k]] = true;
+                            mark_needed(pending[pending.size() - 1 - k]);
                         }
                     }
                 }
@@ -8139,8 +8497,10 @@ void Lowerer::compute_push_usage() {
 
     std::vector<bool> in_pending_in(count, false);
     for (const auto& list : pending_in_) {
-        for (const std::size_t p : list) {
-            if (p < in_pending_in.size()) in_pending_in[p] = true;
+        for (const PendingRef& ref : list) {
+            for (const std::size_t o : ref.origins) {
+                if (o < in_pending_in.size()) in_pending_in[o] = true;
+            }
         }
     }
     for (std::size_t i = 0; i < count; ++i) {
@@ -8994,7 +9354,7 @@ void Lowerer::analyze_indirect_targets() {
 }
 
 void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
-                                  const std::vector<std::size_t>& pending,
+                                  const std::vector<PendingRef>& pending,
                                   bool pending_lost, IndirectPlan* plan) {
     const DecodedInsn& insn = insns_[index];
     plan->valid = true;
@@ -9033,10 +9393,8 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
         result_.incompatible.push_back(rec);
         return;
     }
-    const auto push_width = [&](std::size_t p) -> u8 {
-        const DecodedInsn& pi = insns_[p];
-        if (pi.operand_count != 0) return pi.operands[0].width_bits;
-        return pi.stack_width_bits;
+    const auto push_width = [&](const PendingRef& p) -> u8 {
+        return pending_width(p);
     };
     const auto clamp_stack = [](std::size_t n) -> u8 {
         return static_cast<u8>(n > 255 ? 255 : n);
@@ -9138,8 +9496,12 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
     // match: its last push is not the object register.
     bool com_this_on_stack = false;
     if (!pending.empty()) {
-        const std::size_t push_index = pending.back();
-        if (push_index < index && push_index < insns_.size() &&
+        const std::size_t push_index =
+            pending.back().kind == PendingRef::Kind::Push
+                ? pending.back().push_index
+                : kNpos;
+        if (push_index != kNpos && push_index < index &&
+            push_index < insns_.size() &&
             insns_[push_index].op == Op::Push &&
             insns_[push_index].operand_count >= 1 &&
             insns_[push_index].operands[0].kind == OperandKind::Reg &&
@@ -9221,11 +9583,12 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
                   " exceeds pending " + std::to_string(pending.size());
         } else {
             for (std::size_t k = 0; k < ov->stack_args; ++k) {
-                const std::size_t p = pending[pending.size() - 1 - k];
+                const PendingRef& p = pending[pending.size() - 1 - k];
                 const u8 w = push_width(p);
                 if (w != 32) {
-                    err = "selected stack arg push @" + hex_ea(insns_[p].ea) +
-                          " width " + std::to_string(w) + " != 32";
+                    err = "selected stack arg push @" +
+                          hex_ea(pending_origin_ea(p)) + " width " +
+                          std::to_string(w) + " != 32";
                     break;
                 }
             }
@@ -9411,12 +9774,12 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
                 ? pending.size()
                 : std::min<std::size_t>(pending.size(), slots);
         for (std::size_t k = 0; k < width_check_count; ++k) {
-            const std::size_t p = pending[pending.size() - 1 - k];
+            const PendingRef& p = pending[pending.size() - 1 - k];
             const u8 w = push_width(p);
             if (w != 32) {
                 mismatch = true;
-                append("pending push @" + hex_ea(insns_[p].ea) + " width " +
-                       std::to_string(w) + " != 32");
+                append("pending push @" + hex_ea(pending_origin_ea(p)) +
+                       " width " + std::to_string(w) + " != 32");
             }
         }
         for (std::size_t i = 0; i < 6; ++i) {
@@ -9534,9 +9897,20 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
             {Reason::IndirectSignatureAmbiguous,
              "edx inherited from entry (never written)"});
     }
-    for (const std::size_t p : pending) {
-        if (!push_is_save_like(p)) continue;
-        const DecodedInsn& pi = insns_[p];
+    for (const PendingRef& ref : pending) {
+        if (!pending_is_save_like(ref)) continue;
+        std::size_t origin = ref.push_index;
+        if (ref.kind != PendingRef::Kind::Push) {
+            origin = kNpos;
+            for (const std::size_t o : ref.origins) {
+                if (o < insns_.size() && push_is_save_like(o)) {
+                    origin = o;
+                    break;
+                }
+            }
+            if (origin == kNpos) continue;
+        }
+        const DecodedInsn& pi = insns_[origin];
         const u8 reg = pi.operands[0].reg.index;
         ambiguous.push_back(
             {Reason::IndirectSignatureAmbiguous,
@@ -9551,12 +9925,12 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
             {Reason::IndirectSignatureAmbiguous,
              "signature conflict at target slot " + hex_ea(plan->abs_target)});
     }
-    for (const std::size_t p : pending) {
+    for (const PendingRef& p : pending) {
         const u8 w = push_width(p);
         if (w != 32) {
             unsupported.push_back(
                 {Reason::IndirectSignatureUnsupported,
-                 "pending push @" + hex_ea(insns_[p].ea) + " width " +
+                 "pending push @" + hex_ea(pending_origin_ea(p)) + " width " +
                      std::to_string(w) + " != 32"});
         }
     }
@@ -9609,7 +9983,7 @@ void Lowerer::analyze_indirect_calls() {
     indirect_plans_.assign(insns_.size(), IndirectPlan{});
     if (pending_in_.size() != blocks_.size()) return;
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
-        std::vector<std::size_t> pending = pending_in_[b];
+        std::vector<PendingRef> pending = pending_in_[b];
         bool lost = b < pending_lost_.size() && pending_lost_[b];
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
             if (states_[i].structural) {
@@ -9621,7 +9995,7 @@ void Lowerer::analyze_indirect_calls() {
             }
             const DecodedInsn& insn = insns_[i];
             if (insn.op == Op::Push) {
-                pending.push_back(i);
+                pending.push_back(pending_ref_from_push(i));
                 continue;
             }
             if (insn.op == Op::Pop) {
@@ -9788,7 +10162,7 @@ void Lowerer::analyze_iat_jumps() {
             (states_[k].clears_pending && !standard_epilogue_restore(k));
     }
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
-        std::vector<std::size_t> pending = pending_in_[b];
+        std::vector<PendingRef> pending = pending_in_[b];
         bool lost = b < pending_lost_.size() && pending_lost_[b];
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
             const DecodedInsn& insn = insns_[i];
@@ -9800,7 +10174,7 @@ void Lowerer::analyze_iat_jumps() {
                 continue;
             }
             if (insn.op == Op::Push) {
-                pending.push_back(i);
+                pending.push_back(pending_ref_from_push(i));
                 continue;
             }
             if (insn.op == Op::Pop) {
@@ -9912,13 +10286,13 @@ void Lowerer::analyze_iat_jumps() {
                     } else {
                         bool widths_ok = true;
                         std::string width_detail;
-                        for (const std::size_t p : pending) {
-                            const u8 w = push_width_at(p);
+                        for (const PendingRef& p : pending) {
+                            const u8 w = pending_width(p);
                             if (w != 32) {
                                 widths_ok = false;
                                 width_detail =
                                     "pending push @" +
-                                    hex_ea(insns_[p].ea) + " width " +
+                                    hex_ea(pending_origin_ea(p)) + " width " +
                                     std::to_string(w) + " != 32";
                                 break;
                             }
@@ -10045,18 +10419,91 @@ CallGate Lowerer::evaluate_call_gate(std::size_t index, guest_ea target,
     return gate;
 }
 
+void Lowerer::emit_pending_merge_edge(std::size_t from, std::size_t to,
+                                      std::string& code,
+                                      const std::string& indent) {
+    if (to >= pending_merge_join_.size() || !pending_merge_join_[to]) return;
+    // An unreachable block's emitted goto is dead code, not a real CFG edge:
+    // it must not turn a live merge join into a manual spot.
+    if (from < blocks_.size() && !blocks_[from].reachable) return;
+    const std::size_t n = pending_merge_arity_[to];
+    bool ready = pending_.size() == n;
+    if (ready) {
+        for (std::size_t i = 0; i < n; ++i) {
+            if (pending_[i].value.empty()) {
+                ready = false;
+                break;
+            }
+        }
+    }
+    if (!ready) {
+        // Fail closed: never emit a bare assignment of an unmaterialized slot.
+        const guest_ea at_ea =
+            from < blocks_.size() && blocks_[from].end > blocks_[from].begin
+                ? insns_[blocks_[from].end - 1].ea
+                : 0;
+        const std::string detail =
+            "pending merge edge cannot materialize slot";
+        std::set<std::size_t> seen_origins;
+        bool emitted_trap = false;
+        for (const PendingEntry& entry : pending_) {
+            for (const std::size_t origin : entry.origins) {
+                if (!seen_origins.insert(origin).second) continue;
+                const PendingEntry src = pending_from_index(origin);
+                add_spot(src.push_ea, src.length, src.mnemonic,
+                         Reason::PushCrossBlock, detail + " @" + hex_ea(at_ea),
+                         src.op_class, src.form, "placeholder");
+                emit_manual_marker(code, src.push_ea, src.mnemonic,
+                                   Reason::PushCrossBlock);
+                mark_primary(src.push_ea);
+                emit_manual_trap(code, src.push_ea, src.mnemonic,
+                                 Reason::PushCrossBlock);
+                emitted_trap = true;
+            }
+        }
+        if (!emitted_trap) {
+            const std::size_t last_index =
+                from < blocks_.size() && blocks_[from].end > blocks_[from].begin
+                    ? blocks_[from].end - 1
+                    : kNpos;
+            const std::string mnemonic =
+                last_index != kNpos ? insns_[last_index].mnemonic
+                                    : std::string("-");
+            const u8 length =
+                last_index != kNpos ? insns_[last_index].length : 0;
+            add_spot(at_ea, length, mnemonic, Reason::PushCrossBlock, detail,
+                     "gp", "edge", "placeholder");
+            emit_manual_marker(code, at_ea, mnemonic, Reason::PushCrossBlock);
+            if (last_index != kNpos) mark_primary(at_ea);
+            emit_manual_trap(code, at_ea, mnemonic, Reason::PushCrossBlock);
+        }
+        // Do not clear the shared pending_ state: a failing edge (for example
+        // the true branch of a jcc) must not change the other branch's state.
+        return;
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        code += indent + pending_phi_name(blocks_[to].start, i) + " = " +
+                pending_[i].value + ";\n";
+    }
+}
+
 void Lowerer::clear_pending_with_spots(guest_ea at_ea,
                                        const std::string& detail,
                                        std::string& code) {
+    std::set<std::size_t> seen_origins;
     for (const PendingEntry& entry : pending_) {
-        add_spot(entry.push_ea, entry.length, entry.mnemonic,
-                 Reason::PushCrossBlock, detail + " @" + hex_ea(at_ea),
-                 entry.op_class, entry.form, "placeholder");
-        emit_manual_marker(code, entry.push_ea, entry.mnemonic,
-                           Reason::PushCrossBlock);
-        mark_primary(entry.push_ea);
-        emit_manual_trap(code, entry.push_ea, entry.mnemonic,
-                         Reason::PushCrossBlock);
+        for (const std::size_t origin : entry.origins) {
+            if (!seen_origins.insert(origin).second) continue;
+            const PendingEntry src = pending_from_index(origin);
+            add_spot(src.push_ea, src.length, src.mnemonic,
+                     Reason::PushCrossBlock, detail + " @" + hex_ea(at_ea),
+                     src.op_class, src.form, "placeholder");
+            emit_manual_marker(code, src.push_ea, src.mnemonic,
+                               Reason::PushCrossBlock);
+            mark_primary(src.push_ea);
+            emit_manual_trap(code, src.push_ea, src.mnemonic,
+                             Reason::PushCrossBlock);
+        }
     }
     pending_.clear();
 }
@@ -10126,15 +10573,19 @@ void Lowerer::record_gate_diagnostics(const TargetInfo& target,
     }
     if (n > slots) {
         const std::size_t surplus = n - slots;
+        std::set<std::size_t> seen_origins;
         for (std::size_t j = 0; j < surplus; ++j) {
-            const PendingEntry& entry = pending_[j];
-            add_spot(entry.push_ea, entry.length, entry.mnemonic,
-                     Reason::PushSurplus,
-                     "surplus pending push for call @" + hex_ea(site_ea),
-                     entry.op_class, entry.form, "placeholder");
-            emit_manual_marker(code, entry.push_ea, entry.mnemonic,
-                               Reason::PushSurplus);
-            mark_primary(entry.push_ea);
+            for (const std::size_t origin : pending_[j].origins) {
+                if (!seen_origins.insert(origin).second) continue;
+                const PendingEntry src = pending_from_index(origin);
+                add_spot(src.push_ea, src.length, src.mnemonic,
+                         Reason::PushSurplus,
+                         "surplus pending push for call @" + hex_ea(site_ea),
+                         src.op_class, src.form, "placeholder");
+                emit_manual_marker(code, src.push_ea, src.mnemonic,
+                                   Reason::PushSurplus);
+                mark_primary(src.push_ea);
+            }
         }
     }
 }
@@ -10246,7 +10697,9 @@ bool Lowerer::try_inline_intra_function_call(guest_ea target,
             ok = false;
         } else {
             for (std::size_t k = 0; k < pending_.size(); ++k) {
-                if (pending_[k].push_index != saved_pending[k].push_index) {
+                if (pending_[k].push_index != saved_pending[k].push_index ||
+                    pending_[k].value != saved_pending[k].value ||
+                    pending_[k].origins != saved_pending[k].origins) {
                     ok = false;
                     break;
                 }
@@ -10866,22 +11319,31 @@ void Lowerer::handle_manual_call(std::size_t index, Reason reason,
     const DecodedInsn& insn = insns_[index];
     std::string full_detail = detail;
     if (!pending_.empty()) {
+        std::vector<std::size_t> origins;
+        for (const PendingEntry& entry : pending_) {
+            origins.insert(origins.end(), entry.origins.begin(),
+                           entry.origins.end());
+        }
+        std::sort(origins.begin(), origins.end());
+        origins.erase(std::unique(origins.begin(), origins.end()),
+                      origins.end());
         full_detail += " pending_push=";
         bool first = true;
-        for (const PendingEntry& entry : pending_) {
+        for (const std::size_t origin : origins) {
             if (!first) full_detail += ",";
             first = false;
-            full_detail += hex_ea(entry.push_ea);
+            full_detail += hex_ea(insns_[origin].ea);
         }
-        for (const PendingEntry& entry : pending_) {
-            add_spot(entry.push_ea, entry.length, entry.mnemonic,
+        for (const std::size_t origin : origins) {
+            const PendingEntry src = pending_from_index(origin);
+            add_spot(src.push_ea, src.length, src.mnemonic,
                      Reason::CallArgsUnconsumed,
                      "consumed by manual call @" + hex_ea(insn.ea) + " " +
                          insn.mnemonic,
-                     entry.op_class, entry.form, "manual_call_args");
-            emit_manual_marker(code, entry.push_ea, entry.mnemonic,
+                     src.op_class, src.form, "manual_call_args");
+            emit_manual_marker(code, src.push_ea, src.mnemonic,
                                Reason::CallArgsUnconsumed);
-            mark_primary(entry.push_ea);
+            mark_primary(src.push_ea);
         }
         pending_.clear();
     }
@@ -11078,6 +11540,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
         }
         const std::size_t target = block_for_start(*insn.branch_target);
         if (target != kNpos) {
+            emit_pending_merge_edge(block_index, target, code, kIndent);
             code += kIndent + "goto " + label_for(blocks_[target].start) +
                     ";\n";
             return;
@@ -11098,6 +11561,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
             note_fallthrough_ = true;
             return;
         }
+        emit_pending_merge_edge(block_index, fallthrough, code, kIndent);
         code += kIndent + "goto " + label_for(blocks_[fallthrough].start) +
                 ";\n";
     };
@@ -11182,6 +11646,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
     }
     const std::size_t target = block_for_start(*insn.branch_target);
     code += kIndent + "if (" + strip_outer_parens(condition) + ") {\n";
+    emit_pending_merge_edge(block_index, target, code, kIndent + kIndent);
     code += kIndent + kIndent + "goto " +
             label_for(blocks_[target].start) + ";\n";
     code += kIndent + "}\n";
@@ -12230,6 +12695,15 @@ void Lowerer::emit_body(std::string* body) {
             *body += kIndent + "std::uint16_t fp_sw = 0;\n";
         }
     }
+    // Acyclic equal-arity join slots: declared at function scope (before every
+    // L_ label) so every predecessor edge can assign them before its goto.
+    for (std::size_t b = 0; b < blocks_.size(); ++b) {
+        if (!pending_merge_join_[b]) continue;
+        for (std::size_t i = 0; i < pending_merge_arity_[b]; ++i) {
+            *body += kIndent + "std::uint32_t " +
+                     pending_phi_name(blocks_[b].start, i) + " = 0;\n";
+        }
+    }
 
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
         const Block& block = blocks_[b];
@@ -12237,8 +12711,8 @@ void Lowerer::emit_body(std::string* body) {
         cur_x87_depth_ =
             x87_static_ok_ ? x87_block_in_[b] : -1;
         pending_.clear();
-        for (const std::size_t push_index : pending_in_[b]) {
-            pending_.push_back(pending_from_index(push_index));
+        for (const PendingRef& ref : pending_in_[b]) {
+            pending_.push_back(pending_from_ref(ref));
         }
         std::string block_text;
         bool terminated = false;
@@ -12293,6 +12767,7 @@ void Lowerer::emit_body(std::string* body) {
         if (!terminated) {
             const std::size_t fallthrough = fallthrough_block(b);
             if (fallthrough != kNpos) {
+                emit_pending_merge_edge(b, fallthrough, block_text, kIndent);
                 block_text += kIndent + "goto " +
                               label_for(blocks_[fallthrough].start) + ";\n";
             } else {
@@ -12301,13 +12776,36 @@ void Lowerer::emit_body(std::string* body) {
             }
         }
         if (!pending_.empty()) {
-            std::vector<std::size_t> indices;
-            for (const PendingEntry& entry : pending_) {
-                indices.push_back(entry.push_index);
-            }
+            const auto same_pending_identity = [&](const std::size_t succ) {
+                if (succ >= pending_in_.size() ||
+                    pending_in_[succ].size() != pending_.size()) {
+                    return false;
+                }
+                for (std::size_t k = 0; k < pending_.size(); ++k) {
+                    const PendingRef& ref = pending_in_[succ][k];
+                    const PendingEntry& entry = pending_[k];
+                    if (ref.kind == PendingRef::Kind::Push) {
+                        if (entry.push_index != ref.push_index) return false;
+                    } else {
+                        if (entry.push_index != kNpos) return false;
+                        if (entry.value !=
+                            pending_phi_name(blocks_[ref.block].start,
+                                             ref.slot)) {
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            };
             bool propagated = false;
             for (const std::size_t succ : block.succ) {
-                if (pending_in_[succ] == indices) {
+                if (succ < pending_merge_join_.size() &&
+                    pending_merge_join_[succ] &&
+                    pending_merge_arity_[succ] == pending_.size()) {
+                    propagated = true;
+                    break;
+                }
+                if (same_pending_identity(succ)) {
                     propagated = true;
                     break;
                 }

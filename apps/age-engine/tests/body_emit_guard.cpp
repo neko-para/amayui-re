@@ -3719,20 +3719,28 @@ void guard_join_pending() {
     }
     {
         // jz pathB; pathA push 2; jmp join; pathB push 3; jmp join; call.
-        // The two pending lists hold different push indices, so they disagree.
+        // The pending lists hold different push indices but the same arity:
+        // the acyclic merge pass replaces them with one Phi slot.
         const EmitResult r = emit_bytes(
             bytes_of({0x85, 0xC0, 0x74, 0x08, 0x6A, 0x02, 0xEB, 0x09, 0xC3,
                       0x90, 0x90, 0x90, 0x6A, 0x03, 0xEB, 0x01, 0x90, 0xE8,
                       0xEA, 0x00, 0x00, 0x00, 0xC3}),
             facts, caller_abi, &index);
-        check(r.definition.find("= guest_fn_") == std::string::npos,
-              "join pending unequal: no live call is emitted");
-        check(has_spot_at(r, 0x00401011u, Reason::CallArgsMismatch),
-              "join pending unequal: call is gated");
-        check(has_spot_at(r, 0x00401004u, Reason::PushCrossBlock) &&
-                  has_spot_at(r, 0x0040100Cu, Reason::PushCrossBlock),
-              "join pending unequal: each path keeps its own push accounting");
-        remember("join pending unequal", r.definition);
+        require_no_manual(r, "join pending equal-arity merge");
+        check(r.definition.find("eax = guest_fn_00401100(pj_00401011_0);") !=
+                  std::string::npos,
+              "join pending equal-arity merge: call reads the Phi slot");
+        const std::size_t pj_decl =
+            r.definition.find("std::uint32_t pj_00401011_0 = 0;");
+        check(pj_decl != std::string::npos &&
+                  pj_decl < r.definition.find("L_00401000:"),
+              "join pending equal-arity merge: pj declared before L_");
+        check(r.definition.find("pj_00401011_0 = p0;") != std::string::npos &&
+                  r.definition.find("pj_00401011_0 = p1;") != std::string::npos,
+              "join pending equal-arity merge: both preds assign pj");
+        check(r.incompatible.empty(),
+              "join pending equal-arity merge: no incompatible row");
+        remember("join pending equal-arity merge", r.definition);
     }
 }
 
@@ -4577,8 +4585,9 @@ void guard_s2c_indirect_calls() {
         remember("s2c indirect block head", r.definition);
     }
 
-    // 6) multi-predecessor pending disagreement: the call later in the join
-    // block is manual even though it is not itself the block head.
+    // 6) multi-predecessor pending disagreement with equal arity: the merge
+    // pass gives the join a Phi slot, so the indirect call later in the join
+    // block is auto-inferred from it instead of hitting pending loss.
     {
         const EmitResult r = emit_bytes(
             bytes_of({0x85, 0xC0, 0x74, 0x07, 0x68, 0x01, 0x00, 0x00, 0x00,
@@ -4586,17 +4595,22 @@ void guard_s2c_indirect_calls() {
                       0x90, 0x90, 0x90, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12,
                       0xC3}),
             frameless, abi);
-        check(!has(r, "rt::resolve_fn<"),
-              "s2c indirect join incomplete: no live call");
-        check(has_spot_at(r, 0x00401015u, Reason::IndirectSignatureAmbiguous),
-              "s2c indirect join incomplete: manual_ambiguous spot");
-        const ManualSpot* spot =
-            find_spot(r, 0x00401015u, Reason::IndirectSignatureAmbiguous);
-        check(spot != nullptr &&
-                  spot->detail.find("pending lost after join") !=
-                      std::string::npos,
-              "s2c indirect join incomplete: detail names pending loss");
-        remember("s2c indirect join incomplete", r.definition);
+        check(has(r, "eax = rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(rt::rd32(0x12345678u))(pj_00401014_0);"),
+              "s2c indirect join merged: live call reads the Phi slot");
+        check(find_spot(r, 0x00401015u, Reason::IndirectSignatureAmbiguous) ==
+                  nullptr,
+              "s2c indirect join merged: no manual_ambiguous spot");
+        const IndirectCallRecord* rec = nullptr;
+        for (const IndirectCallRecord& row : r.indirect) {
+            if (row.call_ea == 0x00401015u) rec = &row;
+        }
+        check(rec != nullptr &&
+                  rec->status == IndirectStatus::AutoInferred &&
+                  rec->stack_args == 1 &&
+                  rec->note.find("pending lost after join") == std::string::npos,
+              "s2c indirect join merged: record is auto_inferred");
+        remember("s2c indirect join merged", r.definition);
     }
 
     // 7) call(m_abs32): same slot conflict forces non-overridden sites
@@ -4932,8 +4946,8 @@ void guard_s2c_indirect_fix_round() {
     };
 
     // 1) join at 0x401010; the fallthrough block 0x401014 has the indirect
-    // call at 0x401016. The pending loss must propagate into that successor
-    // block and force manual_ambiguous (not auto_inferred).
+    // call at 0x401016. The equal-arity join merges to a Phi slot, so pending
+    // loss is gone and the call is auto_inferred with one stack arg.
     {
         const EmitResult r = emit_bytes(
             bytes_of({0x85, 0xC0, 0x74, 0x07, 0x68, 0x01, 0x00, 0x00, 0x00,
@@ -4941,34 +4955,32 @@ void guard_s2c_indirect_fix_round() {
                       0x74, 0x08, 0x90, 0x90, 0xFF, 0x15, 0x78, 0x56, 0x34,
                       0x12, 0xC3}),
             frameless, abi);
-        check(!has(r, "rt::resolve_fn<"),
-              "s2c fix join successor lost: no live call");
-        check(has_spot_at(r, 0x00401016u, Reason::IndirectSignatureAmbiguous),
-              "s2c fix join successor lost: manual_ambiguous spot");
-        const ManualSpot* spot =
-            find_spot(r, 0x00401016u, Reason::IndirectSignatureAmbiguous);
-        check(spot != nullptr &&
-                  spot->detail.find("pending lost after join") !=
-                      std::string::npos,
-              "s2c fix join successor lost: detail names pending loss");
+        require_no_manual(r, "s2c merge join successor");
+        check(has(r, "eax = rt::resolve_fn<std::uint32_t(std::uint32_t "
+                     "/*arg0*/)>(rt::rd32(0x12345678u))(pj_00401010_0);"),
+              "s2c merge join successor: live call reads the Phi slot");
+        check(find_spot(r, 0x00401016u, Reason::IndirectSignatureAmbiguous) ==
+                  nullptr,
+              "s2c merge join successor: no manual_ambiguous spot");
         bool found = false;
         for (const IndirectCallRecord& rec : r.indirect) {
             if (rec.call_ea != 0x00401016u) continue;
             found = true;
-            check(rec.status == IndirectStatus::ManualAmbiguous,
-                  "s2c fix join successor lost: record is manual_ambiguous");
-            check(rec.note.find("pending lost after join") !=
-                      std::string::npos,
-                  "s2c fix join successor lost: record note names loss");
+            check(rec.status == IndirectStatus::AutoInferred &&
+                      rec.stack_args == 1 &&
+                      rec.note.find("pending lost after join") ==
+                          std::string::npos,
+                  "s2c merge join successor: record is auto_inferred");
         }
-        check(found, "s2c fix join successor lost: record present");
-        remember("s2c fix join successor lost", r.definition);
+        check(found, "s2c merge join successor: record present");
+        remember("s2c merge join successor", r.definition);
     }
 
     // 2) same join, but the join block first performs a structural stack
     // reset (add esp,4), then pushes one file argument and makes the indirect
-    // call at 0x401018. The reset clears the lost taint, so this call recovers
-    // auto_inferred with stack_args=1.
+    // call at 0x401018. The reset clears the merged Phi slot, so its two
+    // origins become PushCrossBlock spots (fail-closed), while the call after
+    // the reset still recovers auto_inferred from the fresh push.
     {
         const EmitResult r = emit_bytes(
             bytes_of({0x85, 0xC0, 0x74, 0x07, 0x68, 0x01, 0x00, 0x00, 0x00,
@@ -4978,7 +4990,7 @@ void guard_s2c_indirect_fix_round() {
             frameless, abi);
         check(has(r,
                   "eax = rt::resolve_fn<std::uint32_t(std::uint32_t "
-                  "/*arg0*/)>(rt::rd32(0x12345678u))(p0);"),
+                  "/*arg0*/)>(rt::rd32(0x12345678u))(p2);"),
               "s2c fix join reset recovers auto: live call shape");
         bool found = false;
         for (const IndirectCallRecord& rec : r.indirect) {
@@ -4995,6 +5007,9 @@ void guard_s2c_indirect_fix_round() {
         check(find_spot(r, 0x00401018u, Reason::IndirectSignatureAmbiguous) ==
                   nullptr,
               "s2c fix join reset recovers auto: call not manual");
+        check(has_spot_at(r, 0x00401004u, Reason::PushCrossBlock) &&
+                  has_spot_at(r, 0x0040100Bu, Reason::PushCrossBlock),
+              "s2c fix join reset recovers auto: cleared Phi origins reported");
         remember("s2c fix join reset recovers auto", r.definition);
     }
 
@@ -5131,15 +5146,19 @@ void guard_s2c_lost_convergence() {
         const IndirectCallRecord* far = record_at(r, chain_base);
         check(far != nullptr &&
                   far->status == IndirectStatus::ManualAmbiguous &&
-                  far->note.find("pending lost after join") !=
+                  far->note.find("call at block head/join") !=
+                      std::string::npos &&
+                  far->note.find("pending lost after join") ==
                       std::string::npos,
-              "s2c fix lost reverse chain: far call is manual_ambiguous");
+              "s2c merge lost reverse chain: far call stays block-head manual");
         const ManualSpot* spot =
             find_spot(r, chain_base, Reason::IndirectSignatureAmbiguous);
         check(spot != nullptr &&
-                  spot->detail.find("pending lost after join") !=
+                  spot->detail.find("call at block head/join") !=
+                      std::string::npos &&
+                  spot->detail.find("pending lost after join") ==
                       std::string::npos,
-              "s2c fix lost reverse chain: far call detail names loss");
+              "s2c merge lost reverse chain: detail no longer names loss");
         remember("s2c fix lost reverse chain", r.definition);
     }
 
@@ -5171,9 +5190,11 @@ void guard_s2c_lost_convergence() {
         const IndirectCallRecord* lost = record_at(r, far);
         check(lost != nullptr &&
                   lost->status == IndirectStatus::ManualAmbiguous &&
-                  lost->note.find("pending lost after join") !=
+                  lost->note.find("call at block head/join") !=
+                      std::string::npos &&
+                  lost->note.find("pending lost after join") ==
                       std::string::npos,
-              "s2c fix lost forward long chain: far call is manual");
+              "s2c merge lost forward long chain: far call stays block-head manual");
         const IndirectCallRecord* recovered = record_at(r, far + 14);
         check(recovered != nullptr &&
                   recovered->status == IndirectStatus::AutoInferred &&
@@ -5181,7 +5202,7 @@ void guard_s2c_lost_convergence() {
                   recovered->note.find("pending lost") == std::string::npos,
               "s2c fix lost forward long chain: reset recovers auto");
         check(has(r, "eax = rt::resolve_fn<std::uint32_t(std::uint32_t "
-                     "/*arg0*/)>(rt::rd32(0x12345678u))(p0);"),
+                     "/*arg0*/)>(rt::rd32(0x12345678u))(p2);"),
               "s2c fix lost forward long chain: recovered call shape");
         remember("s2c fix lost forward long chain", r.definition);
     }
@@ -5641,10 +5662,16 @@ void guard_s2c_r2_target_priority() {
                                         true, {}, {}, &target);
         const IndirectCallRecord* rec = record_at(r, kEntry + 22);
         check(rec != nullptr &&
-                  rec->reason == Reason::IndirectTargetArgsMismatch &&
+                  rec->reason == Reason::OpUnsupported &&
+                  rec->status == IndirectStatus::AutoInferred &&
                   rec->target_resolution == TargetResolution::Import &&
-                  has_note(rec, "pending lost after join"),
-              "s2c r2 stack mismatch pending lost: detail");
+                  rec->stack_args == 0 &&
+                  rec->note.find("pending lost after join") ==
+                      std::string::npos,
+              "s2c r2 stack mismatch merged: surplus pending no longer lost");
+        check(has_spot_at(r, 0x00401004u, Reason::PushCrossBlock) &&
+                  has_spot_at(r, 0x0040100Bu, Reason::PushCrossBlock),
+              "s2c r2 stack mismatch merged: surplus Phi origins reported");
     }
 
     // 6) Extra registers are ignored when the target ABI does not take them.
@@ -10968,6 +10995,258 @@ void guard_host_overrides() {
           "host overrides: manifest detail carries the contract note");
 }
 
+
+// 32g) Acyclic equal-arity pending slot merge (join Phi slots). Covers the
+// positive merges (join -> call, join -> push -> 2-slot call, join -> pop,
+// jcc true/fallthrough to two different joins) and the negative gates
+// (unequal arity, cyclic backedge, 16-bit slot, predecessor pending_lost).
+void guard_pending_slot_merge() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    BodyAbiResolution callee1 = make_abi();
+    {
+        BodyStackArg a0;
+        a0.stack_off = 0;
+        a0.width_bits = 32;
+        callee1.stack_offsets = {0};
+        callee1.stack_params = {a0};
+    }
+    BodyAbiResolution callee2 = make_abi();
+    {
+        BodyStackArg a0;
+        a0.stack_off = 0;
+        a0.width_bits = 32;
+        BodyStackArg a1;
+        a1.stack_off = 4;
+        a1.width_bits = 32;
+        callee2.stack_offsets = {0, 4};
+        callee2.stack_params = {a0, a1};
+    }
+    std::vector<EmitAbiEntry> abis = {
+        EmitAbiEntry{0x00401100u, &callee1, false},
+        EmitAbiEntry{0x00401200u, &callee2, false},
+    };
+    std::vector<EmitImportThunk> imports;
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+    index.imports =
+        std::span<const EmitImportThunk>(imports.data(), imports.size());
+
+    const std::string pj_decl = "std::uint32_t pj_00401011_0 = 0;";
+    // 1) equal arity join -> 1-slot typed call.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x74, 0x08, 0x6A, 0x02, 0xEB, 0x09, 0xC3,
+                      0x90, 0x90, 0x90, 0x6A, 0x03, 0xEB, 0x01, 0x90, 0xE8,
+                      0xEA, 0x00, 0x00, 0x00, 0xC3}),
+            frameless, caller, &index);
+        require_no_manual(r, "pending merge equal arity call");
+        check(r.definition.find(pj_decl) != std::string::npos &&
+                  r.definition.find(pj_decl) <
+                      r.definition.find("L_00401000:"),
+              "pending merge equal arity call: pj declared before L_");
+        check(r.definition.find("pj_00401011_0 = p0;") != std::string::npos &&
+                  r.definition.find("pj_00401011_0 = p1;") != std::string::npos,
+              "pending merge equal arity call: both pred edges assign pj");
+        check(r.definition.find(
+                  "eax = guest_fn_00401100(pj_00401011_0);") !=
+                  std::string::npos,
+              "pending merge equal arity call: call reads the Phi slot");
+        check(r.incompatible.empty(),
+              "pending merge equal arity call: no incompatible row");
+        remember("pending merge equal arity call", r.definition);
+    }
+
+    // 2) join then a fresh push -> 2-slot typed call (Phi + new push).
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x74, 0x08, 0x6A, 0x02, 0xEB, 0x09, 0xC3,
+                      0x90, 0x90, 0x90, 0x6A, 0x03, 0xEB, 0x01, 0x90, 0x6A,
+                      0x04, 0xE8, 0xE8, 0x01, 0x00, 0x00, 0xC3}),
+            frameless, caller, &index);
+        require_no_manual(r, "pending merge join then push");
+        check(r.definition.find(
+                  "eax = guest_fn_00401200(p2, pj_00401011_0);") !=
+                  std::string::npos,
+              "pending merge join then push: call takes new push then Phi");
+        remember("pending merge join then push", r.definition);
+    }
+
+    // 3) join -> pop (the xtoa_s-shaped join/pop pattern).
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x74, 0x08, 0x6A, 0x02, 0xEB, 0x09, 0xC3,
+                      0x90, 0x90, 0x90, 0x6A, 0x03, 0xEB, 0x01, 0x90, 0x58,
+                      0xC3}),
+            frameless, caller, &index);
+        require_no_manual(r, "pending merge join pop");
+        check(r.definition.find("eax = pj_00401011_0;") != std::string::npos,
+              "pending merge join pop: pop reads the Phi slot");
+        remember("pending merge join pop", r.definition);
+    }
+
+    // 4) one jcc block whose true target and fallthrough are two different
+    // merge joins (both joins also have the other branch as a predecessor).
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x74, 0x08, 0x6A, 0x01, 0x85, 0xC0, 0x74,
+                      0x0A, 0x58, 0xC3, 0x6A, 0x03, 0x85, 0xC0, 0x74, 0xF8,
+                      0xEB, 0x00, 0x58, 0xC3}),
+            frameless, caller, &index);
+        require_no_manual(r, "pending merge jcc two joins");
+        check(r.definition.find("std::uint32_t pj_0040100A_0 = 0;") !=
+                  std::string::npos &&
+                  r.definition.find("std::uint32_t pj_00401014_0 = 0;") !=
+                      std::string::npos,
+              "pending merge jcc two joins: both pj are declared");
+        check(r.definition.find("eax = pj_0040100A_0;") != std::string::npos &&
+                  r.definition.find("eax = pj_00401014_0;") != std::string::npos,
+              "pending merge jcc two joins: both pops read their own Phi");
+        check(r.definition.find(
+                  "        pj_00401014_0 = p0;\n"
+                  "        goto L_00401014;\n"
+                  "    }\n"
+                  "    pj_0040100A_0 = p0;\n"
+                  "    goto L_0040100A;") != std::string::npos,
+              "pending merge jcc two joins: true/false edges assign apart");
+        check(r.definition.find(
+                  "        pj_0040100A_0 = p1;\n"
+                  "        goto L_0040100A;") != std::string::npos &&
+                  r.definition.find(
+                  "    pj_00401014_0 = p1;\n"
+                  "    goto L_00401014;") != std::string::npos,
+              "pending merge jcc two joins: second pred assigns both targets");
+        remember("pending merge jcc two joins", r.definition);
+    }
+
+    // 5) unequal arity: the join stays a conflict (baseline path).
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x74, 0x08, 0x6A, 0x01, 0xEB, 0x09, 0xC3,
+                      0x90, 0x90, 0x90, 0x6A, 0x02, 0x6A, 0x03, 0x90, 0xE8,
+                      0xEA, 0x00, 0x00, 0x00, 0xC3}),
+            frameless, caller, &index);
+        check(r.definition.find("pj_") == std::string::npos,
+              "pending merge unequal arity: no pj emitted");
+        check(has_spot_at(r, 0x00401011u, Reason::CallArgsMismatch),
+              "pending merge unequal arity: call stays gated");
+        check(has_spot_at(r, 0x00401004u, Reason::PushCrossBlock) &&
+                  has_spot_at(r, 0x0040100Cu, Reason::PushCrossBlock) &&
+                  has_spot_at(r, 0x0040100Eu, Reason::PushCrossBlock),
+              "pending merge unequal arity: pushes stay accounted");
+        check(r.definition.find("= guest_fn_") == std::string::npos,
+              "pending merge unequal arity: no live call");
+        remember("pending merge unequal arity", r.definition);
+    }
+
+    // 6) loop backedge: equal arity (1 push on each side) but the header is
+    // in a cyclic SCC, so it is frozen at the baseline conflict.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x6A, 0x01, 0xEB, 0x00, 0x85, 0xC0, 0x74, 0x05, 0x58,
+                      0x6A, 0x02, 0xEB, 0xF7, 0xC3}),
+            frameless, caller, &index);
+        check(r.definition.find("pj_") == std::string::npos,
+              "pending merge loop backedge: no pj emitted");
+        check(has_spot_at(r, 0x00401008u, Reason::PopWithoutPush),
+              "pending merge loop backedge: body pop stays manual");
+        check(has_spot_at(r, 0x00401009u, Reason::PushCrossBlock),
+              "pending merge loop backedge: body push stays accounted");
+        remember("pending merge loop backedge", r.definition);
+    }
+
+    // 7) 16-bit slot: equal arity but one origin is a 66-prefixed push.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x74, 0x08, 0x6A, 0x02, 0xEB, 0x0A, 0xC3,
+                      0x90, 0x90, 0x90, 0x66, 0x6A, 0x03, 0xEB, 0x01, 0x90,
+                      0xE8, 0xE9, 0x00, 0x00, 0x00, 0xC3}),
+            frameless, caller, &index);
+        check(r.definition.find("pj_") == std::string::npos,
+              "pending merge 16-bit slot: no pj emitted");
+        check(has_spot_at(r, 0x00401012u, Reason::CallArgsMismatch),
+              "pending merge 16-bit slot: call stays gated");
+        check(has_spot_at(r, 0x00401004u, Reason::PushCrossBlock) &&
+                  has_spot_at(r, 0x0040100Cu, Reason::PushCrossBlock),
+              "pending merge 16-bit slot: both pushes stay accounted");
+        remember("pending merge 16-bit slot", r.definition);
+    }
+
+    // 8) candidate join whose one predecessor is pending_lost (it comes from
+    // an upstream unequal-arity conflict join that is not merged).
+    {
+        std::vector<u8> code;
+        std::vector<std::pair<std::size_t, std::string>> fixups;
+        std::vector<std::pair<std::string, std::size_t>> labels;
+        const auto emit = [&](std::initializer_list<unsigned> values) {
+            for (const unsigned v : values) code.push_back(static_cast<u8>(v));
+        };
+        const auto mark = [&](const std::string& name, std::size_t* out) {
+            *out = code.size();
+            labels.emplace_back(name, code.size());
+        };
+        const auto target_of = [&](const std::string& name) {
+            for (const auto& item : labels) {
+                if (item.first == name) return kEntry + static_cast<guest_ea>(item.second);
+            }
+            return kEntry;
+        };
+        const auto jump_rel32 = [&](const std::string& name) {
+            emit({0xE9});
+            fixups.emplace_back(code.size(), name);
+            emit({0, 0, 0, 0});
+        };
+        const auto jz_rel32 = [&](const std::string& name) {
+            emit({0x0F, 0x84});
+            fixups.emplace_back(code.size(), name);
+            emit({0, 0, 0, 0});
+        };
+        std::size_t unused = 0;
+        emit({0x85, 0xC0});  // entry: test eax,eax
+        jz_rel32("D");
+        mark("A", &unused);
+        emit({0x6A, 0x01});  // push 1
+        jump_rel32("U");
+        mark("Bpath", &unused);
+        emit({0x6A, 0x02});  // push 2
+        emit({0x6A, 0x03});  // push 3 (unequal arity vs A)
+        jump_rel32("U");
+        mark("D", &unused);
+        emit({0x6A, 0x05});  // push 5
+        jump_rel32("Bjoin");
+        mark("U", &unused);
+        emit({0x6A, 0x04});  // push 4 (U is pending_lost after its conflict)
+        jump_rel32("Bjoin");
+        std::size_t bjoin_off = 0;
+        mark("Bjoin", &bjoin_off);
+        const std::size_t call_off = code.size();
+        emit({0xE8});
+        fixups.emplace_back(code.size(), "callee");
+        emit({0, 0, 0, 0});
+        emit({0xC3});
+        for (const auto& fix : fixups) {
+            const guest_ea target =
+                fix.second == "callee" ? guest_ea{0x00401100u}
+                                       : target_of(fix.second);
+            const guest_ea next = kEntry + static_cast<guest_ea>(fix.first) + 4;
+            const u32 rel = static_cast<u32>(target - next);
+            code[fix.first] = static_cast<u8>(rel & 0xFFu);
+            code[fix.first + 1] = static_cast<u8>((rel >> 8) & 0xFFu);
+            code[fix.first + 2] = static_cast<u8>((rel >> 16) & 0xFFu);
+            code[fix.first + 3] = static_cast<u8>((rel >> 24) & 0xFFu);
+        }
+        const guest_ea call_ea = kEntry + static_cast<guest_ea>(call_off);
+        const EmitResult r = emit_bytes(code, frameless, caller, &index);
+        check(r.definition.find("pj_") == std::string::npos,
+              "pending merge pred lost: no pj emitted");
+        check(has_spot_at(r, call_ea, Reason::CallArgsMismatch),
+              "pending merge pred lost: join call stays gated");
+        check(r.definition.find("= guest_fn_") == std::string::npos,
+              "pending merge pred lost: no live call");
+        remember("pending merge pred lost", r.definition);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -11007,6 +11286,7 @@ int main() {
     guard_call_gate_conflicts();
     guard_sparse_stack_offsets();
     guard_join_pending();
+    guard_pending_slot_merge();
     guard_manual_pop_keeps_pending();
     guard_pf_bit();
     guard_x87_helpers();
