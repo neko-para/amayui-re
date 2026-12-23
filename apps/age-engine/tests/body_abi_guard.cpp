@@ -85,7 +85,8 @@ BodyAbiResolution resolve_auto(const BodyAbiFacts& body) {
 
 // 1) Unknown data instructions (MOVZX / IMUL / FLD) still contribute stack /
 // register facts. FLD/FP is flagged instead of being guessed as an integer
-// parameter; 8-bit width is marked unconfirmed but still generates.
+// parameter; 8/16-bit accesses wholly inside a 4-byte stack slot confirm the
+// slot instead of marking the whole function width_unconfirmed.
 void guard_unknown_data_instructions() {
     const BodyFunctionScan stack_scan = scan_bytes(bytes_of(
         {0x55, 0x89, 0xE5, 0x0F, 0xB6, 0x45, 0x08, 0x0F, 0xAF, 0x45, 0x0C,
@@ -102,14 +103,15 @@ void guard_unknown_data_instructions() {
                   stack_scan.abi.stack_args[1].read,
               "unknown-data: [ebp+0Ch] slot 4 width 32 read");
     }
-    check(stack_scan.abi.width_unconfirmed,
-          "unknown-data: 8-bit stack width is unconfirmed");
+    check(!stack_scan.abi.width_unconfirmed &&
+              !stack_scan.abi.stack_args[0].width_unconfirmed,
+          "unknown-data: in-slot 8-bit access confirms the 32-bit slot");
     check(stack_scan.abi.fp_stack_arg == false,
           "unknown-data: movzx/imul are not FP");
     {
         const BodyAbiResolution resolution = resolve_auto(stack_scan.abi);
-        check(resolution.generated && resolution.width_unconfirmed,
-              "unknown-data: 8-bit width still generates (unconfirmed)");
+        check(resolution.generated && !resolution.width_unconfirmed,
+              "unknown-data: in-slot 8-bit access still generates (confirmed)");
     }
 
     const BodyFunctionScan reg_scan = scan_bytes(bytes_of(
@@ -148,6 +150,132 @@ void guard_unknown_data_instructions() {
             kFunctionEa, "sub_401000", wide_res, fld64_scan.abi);
         check(skeleton.find("std::uint64_t arg0") != std::string::npos,
               "unknown-data: 8-byte stack placeholder is uint64_t");
+    }
+}
+
+// 1b) width confirmation is per 4-byte stack slot: sub-width accesses inside
+// the slot confirm a dword slot; slot-crossing and >32-bit accesses stay
+// fail-closed.
+void guard_stack_slot_width_confirmation() {
+    {
+        const BodyFunctionScan mixed = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0x0F, 0xB6, 0x4D, 0x08,
+             0x5D, 0xC3}));
+        check(mixed.abi.stack_args.size() == 1 &&
+                  mixed.abi.stack_args[0].stack_off == 0 &&
+                  mixed.abi.stack_args[0].width_bits == 32 &&
+                  mixed.abi.stack_args[0].read,
+              "stack width: mixed dword+byte read is one width-32 slot");
+        if (!mixed.abi.stack_args.empty()) {
+            check(!mixed.abi.stack_args[0].width_unconfirmed,
+                  "stack width: mixed dword+byte read confirms the slot");
+        }
+        check(!mixed.abi.width_unconfirmed && !mixed.abi.wide_stack_arg,
+              "stack width: mixed dword+byte read leaves width confirmed");
+        const BodyAbiResolution r = resolve_auto(mixed.abi);
+        check(r.generated && !r.width_unconfirmed && !r.type_unconfirmed &&
+                  r.stack_params.size() == 1 &&
+                  r.stack_params[0].width_bits == 32,
+              "stack width: mixed dword+byte resolution is confirmed");
+    }
+
+    {
+        const BodyFunctionScan mixed = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x89, 0x45, 0x08, 0x0F, 0xB7, 0x4D, 0x0A,
+             0x5D, 0xC3}));
+        check(mixed.abi.stack_args.size() == 1 &&
+                  mixed.abi.stack_args[0].width_bits == 32 &&
+                  mixed.abi.stack_args[0].write &&
+                  !mixed.abi.stack_args[0].width_unconfirmed &&
+                  !mixed.abi.width_unconfirmed,
+              "stack width: mixed dword write+word read confirms the slot");
+        const BodyAbiResolution r = resolve_auto(mixed.abi);
+        check(r.generated && !r.width_unconfirmed,
+              "stack width: mixed dword write+word read resolution confirmed");
+    }
+
+    {
+        const BodyFunctionScan byte_read = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x0F, 0xB6, 0x45, 0x09, 0x5D, 0xC3}));
+        check(byte_read.abi.stack_args.size() == 1 &&
+                  byte_read.abi.stack_args[0].width_bits == 8 &&
+                  byte_read.abi.stack_args[0].read &&
+                  !byte_read.abi.stack_args[0].width_unconfirmed &&
+                  !byte_read.abi.width_unconfirmed,
+              "stack width: pure in-slot byte read confirms a 32-bit slot");
+        const BodyAbiResolution r = resolve_auto(byte_read.abi);
+        check(r.generated && !r.width_unconfirmed &&
+                  r.stack_params.size() == 1 &&
+                  r.stack_params[0].width_bits == 8 &&
+                  !r.stack_params[0].width_unconfirmed,
+              "stack width: pure byte read keeps observed width 8 and is "
+              "confirmed");
+    }
+
+    {
+        const BodyFunctionScan word_write = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x66, 0x89, 0x4D, 0x0A, 0x5D, 0xC3}));
+        check(word_write.abi.stack_args.size() == 1 &&
+                  word_write.abi.stack_args[0].width_bits == 16 &&
+                  word_write.abi.stack_args[0].write &&
+                  !word_write.abi.stack_args[0].width_unconfirmed &&
+                  !word_write.abi.width_unconfirmed,
+              "stack width: pure in-slot word write confirms a 32-bit slot");
+    }
+
+    {
+        const BodyFunctionScan last_byte = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x0F, 0xB6, 0x45, 0x0B, 0x5D, 0xC3}));
+        check(last_byte.abi.stack_args.size() == 1 &&
+                  last_byte.abi.stack_args[0].width_bits == 8 &&
+                  !last_byte.abi.width_unconfirmed,
+              "stack width: the last byte of a slot is still in-slot");
+    }
+
+    {
+        const BodyFunctionScan cross16 = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x0F, 0xB7, 0x45, 0x0B, 0x5D, 0xC3}));
+        check(cross16.abi.stack_args.size() == 1 &&
+                  cross16.abi.stack_args[0].width_unconfirmed &&
+                  cross16.abi.width_unconfirmed &&
+                  !cross16.abi.wide_stack_arg,
+              "stack width: crossing 16-bit access stays width_unconfirmed");
+        const BodyAbiResolution r = resolve_auto(cross16.abi);
+        check(r.generated && r.width_unconfirmed,
+              "stack width: crossing 16-bit resolution stays unconfirmed");
+    }
+
+    {
+        const BodyFunctionScan cross32 = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x09, 0x5D, 0xC3}));
+        check(cross32.abi.stack_args.size() == 1 &&
+                  cross32.abi.width_unconfirmed &&
+                  cross32.abi.stack_args[0].width_unconfirmed,
+              "stack width: crossing 32-bit access stays width_unconfirmed");
+    }
+
+    {
+        const BodyFunctionScan wide = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0xDD, 0x45, 0x08, 0x5D, 0xC3}));
+        check(wide.abi.stack_args.size() == 1 &&
+                  wide.abi.stack_args[0].width_bits == 64 &&
+                  wide.abi.stack_args[0].width_unconfirmed &&
+                  wide.abi.width_unconfirmed && wide.abi.wide_stack_arg,
+              "stack width: qword access stays width_unconfirmed");
+        const BodyAbiResolution r = resolve_auto(wide.abi);
+        check(r.generated && r.width_unconfirmed && r.type_unconfirmed,
+              "stack width: qword resolution stays width/type unconfirmed");
+    }
+
+    {
+        const BodyFunctionScan wide_mixed = scan_bytes(bytes_of(
+            {0x55, 0x89, 0xE5, 0x8B, 0x45, 0x08, 0xDD, 0x45, 0x08, 0x5D,
+             0xC3}));
+        check(wide_mixed.abi.stack_args.size() == 1 &&
+                  wide_mixed.abi.stack_args[0].width_bits == 64 &&
+                  wide_mixed.abi.stack_args[0].width_unconfirmed &&
+                  wide_mixed.abi.width_unconfirmed,
+              "stack width: a dword access does not rescue a wide slot");
     }
 }
 
@@ -1551,11 +1679,28 @@ void guard_callee_ret_imm_stack_slots() {
               offsets_of(r).c_str());
     }
 
-    // width_unconfirmed (8-bit stack access) -> stays sparse.
+    // A pure in-slot 8-bit access confirms the 32-bit slot, so ret 8 now
+    // completes {0} to {0,4} while preserving the observed width 8.
     const BodyFunctionScan byte8 = scan_bytes(bytes_of(
         {0x55, 0x89, 0xE5, 0x0F, 0xB6, 0x45, 0x08, 0x5D, 0xC2, 0x08, 0x00}));
     {
         const BodyAbiResolution r = resolve_auto(byte8.abi);
+        check(r.generated && !r.width_unconfirmed && offsets_of(r) == "0,4" &&
+                  r.stack_params.size() == 2 &&
+                  r.stack_params[0].width_bits == 8 &&
+                  !r.stack_params[0].width_unconfirmed &&
+                  r.stack_params[1].width_bits == 32 &&
+                  !r.stack_params[1].width_unconfirmed,
+              "callee slots: confirmed 8-bit slot completes ret-8 to {0,4}",
+              offsets_of(r).c_str());
+    }
+
+    // Slot-crossing 16-bit access at byte offset 3 stays width_unconfirmed
+    // and therefore keeps the sparse {0} list.
+    const BodyFunctionScan cross16 = scan_bytes(bytes_of(
+        {0x55, 0x89, 0xE5, 0x0F, 0xB7, 0x45, 0x0B, 0x5D, 0xC2, 0x08, 0x00}));
+    {
+        const BodyAbiResolution r = resolve_auto(cross16.abi);
         check(r.generated && r.width_unconfirmed && offsets_of(r) == "0" &&
                   r.stack_params.size() == 1,
               "callee slots: width_unconfirmed keeps sparse {0}",
@@ -1579,6 +1724,7 @@ void guard_callee_ret_imm_stack_slots() {
 
 int main() {
     guard_unknown_data_instructions();
+    guard_stack_slot_width_confirmation();
     guard_ecx_edx_read_before_write();
     guard_branch_entry_live_in();
     guard_noop_idioms();

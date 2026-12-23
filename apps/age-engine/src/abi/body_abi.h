@@ -96,10 +96,14 @@ std::pair<ReturnKind, ReturnSource> infer_return_kind(
 struct BodyStackArg {
     u32 stack_off = 0;     // relative to first stack argument ([ebp+8])
     u32 ebp_disp = 8;      // [ebp + ebp_disp]
-    u32 width_bits = 0;    // widest observed operand width (0 = none)
+    // Widest observed operand width (0 = none). A confirmed dword slot may
+    // still report an 8/16-bit observed width (the slot itself is 32-bit).
+    u32 width_bits = 0;
     bool read = false;
     bool write = false;
     bool address_taken = false;
+    // True when this 4-byte slot has a >32-bit, unknown-width, or
+    // slot-crossing access. Sub-width accesses inside the slot are confirmed.
     bool width_unconfirmed = false;
 };
 
@@ -124,7 +128,7 @@ struct BodyAbiFacts {
 
     std::vector<BodyStackArg> stack_args;  // sorted by stack_off
     u32 stack_span_bytes = 0;
-    bool width_unconfirmed = false;
+    bool width_unconfirmed = false; // any stack slot not confirmed as 32-bit
     bool fp_stack_arg = false;
     bool wide_stack_arg = false;      // > 32-bit stack access
     bool indexed_stack_arg = false;   // indexed positive EBP operand

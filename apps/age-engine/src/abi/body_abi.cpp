@@ -796,9 +796,9 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
             }
             const u32 offset = static_cast<u32>(relative);
             const u32 aligned = (offset / 4u) * 4u;
-            if (offset % 4u != 0) {
+            const u32 byte_in_slot = offset - aligned;
+            if (byte_in_slot != 0) {
                 facts.unaligned_stack_arg = true;
-                facts.width_unconfirmed = true;
             }
             BodyStackArg& arg = stack_map[aligned];
             arg.stack_off = aligned;
@@ -809,9 +809,17 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
             if (operand.width_bits > arg.width_bits) {
                 arg.width_bits = operand.width_bits;
             }
-            if (operand.width_bits != 32) {
+            // A stack argument is one 4-byte slot. An 8/16-bit access wholly
+            // inside that slot is a valid observation of the slot, not
+            // evidence that the parameter is narrower (or wider) than a
+            // dword. Keep fail-closed for >32-bit, unknown-width, or
+            // slot-crossing accesses.
+            const bool known_slot_access =
+                operand.width_bits == 8 || operand.width_bits == 16 ||
+                operand.width_bits == 32;
+            const u32 access_bytes = operand.width_bits / 8u;
+            if (!known_slot_access || byte_in_slot + access_bytes > 4u) {
                 arg.width_unconfirmed = true;
-                facts.width_unconfirmed = true;
             }
             if (operand.width_bits > 32) {
                 facts.wide_stack_arg = true;
@@ -1044,6 +1052,15 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
     facts.edx_param = (entry_live & kBitEdx) != 0;
     facts.other_reg_mask = static_cast<u8>(entry_live & kOtherRegMask);
     facts.other_reg_param = facts.other_reg_mask != 0;
+
+    facts.width_unconfirmed = false;
+    for (const auto& [offset, arg] : stack_map) {
+        (void)offset;
+        if (arg.width_unconfirmed) {
+            facts.width_unconfirmed = true;
+            break;
+        }
+    }
 
     std::vector<BodyStackArg> raw_stack_args;
     raw_stack_args.reserve(stack_map.size());
@@ -1921,7 +1938,11 @@ void complete_callee_stack_slots(BodyAbiResolution& resolution) {
         if (off % 4 != 0 || off >= resolution.ret_imm_bytes) return;
     }
     for (const BodyStackArg& param : resolution.stack_params) {
-        if (param.width_bits != 32 || param.stack_off % 4 != 0 ||
+        const u32 width = param.width_bits == 0 ? 32u : param.width_bits;
+        const bool known_slot_width =
+            width == 8 || width == 16 || width == 32;
+        if (param.width_unconfirmed || !known_slot_width ||
+            param.stack_off % 4 != 0 ||
             param.stack_off >= resolution.ret_imm_bytes) {
             return;
         }

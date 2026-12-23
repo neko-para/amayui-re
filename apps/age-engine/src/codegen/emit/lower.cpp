@@ -5717,7 +5717,7 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
         }
         const u8 access_width =
             operand.width_bits == 0 ? 32 : operand.width_bits;
-        if (static_cast<u32>(byte_offset) + access_width > 32u) {
+        if (static_cast<u32>(byte_offset) * 8u + access_width > 32u) {
             return fail(Reason::FormUnsupported, "stack_arg_cross_slot");
         }
         plan.kind = MemPlan::Kind::StackParam;

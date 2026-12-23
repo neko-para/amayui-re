@@ -2689,6 +2689,29 @@ void guard_stack_byte_offsets() {
               byte_write.definition.find("<< 0x00000008u") !=
                   std::string::npos,
           "stack byte offset: merges the byte into arg0");
+    const EmitResult word_read = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0x0F, 0xB7, 0x45, 0x0A, 0xC9, 0xC3}), facts,
+        abi);
+    require_no_manual(word_read, "stack word offset");
+    check(word_read.definition.find(
+              "((arg0 >> 0x00000010u) & 0x0000ffffu)") != std::string::npos,
+          "stack word offset: reads word 1 of arg0");
+    const EmitResult word_write = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0x66, 0x89, 0x4D, 0x0A, 0xC9, 0xC3}), facts,
+        abi);
+    require_no_manual(word_write, "stack word write");
+    check(word_write.definition.find(
+              "arg0 = (arg0 & 0x0000ffffu) | ") != std::string::npos &&
+              word_write.definition.find("<< 0x00000010u") !=
+                  std::string::npos,
+          "stack word offset: merges the word into arg0");
+    const EmitResult last_byte_read = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0x0F, 0xB6, 0x45, 0x0B, 0xC9, 0xC3}), facts,
+        abi);
+    require_no_manual(last_byte_read, "stack last byte offset");
+    check(last_byte_read.definition.find(
+              "((arg0 >> 0x00000018u) & 0x000000ffu)") != std::string::npos,
+          "stack byte offset: reads the last byte of arg0");
     const EmitResult cross = emit_bytes(
         bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0x09, 0xC9, 0xC3}), facts, abi);
     bool cross_ok = false;
@@ -2699,6 +2722,18 @@ void guard_stack_byte_offsets() {
         }
     }
     check(cross_ok, "stack byte offset: 32-bit access at offset 1 is manual");
+    const EmitResult word_cross = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0x0F, 0xB7, 0x45, 0x0B, 0xC9, 0xC3}), facts,
+        abi);
+    bool word_cross_ok = false;
+    for (const ManualSpot& spot : word_cross.spots) {
+        if (spot.reason == Reason::FormUnsupported &&
+            spot.detail.find("stack_arg_cross_slot") != std::string::npos) {
+            word_cross_ok = true;
+        }
+    }
+    check(word_cross_ok,
+          "stack byte offset: 16-bit access at offset 3 is manual");
     remember("stack byte read", byte_read.definition);
     remember("stack byte write", byte_write.definition);
 }
