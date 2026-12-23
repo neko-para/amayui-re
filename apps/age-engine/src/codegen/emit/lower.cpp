@@ -58,6 +58,13 @@ constexpr u8 kEdxBit = 1u << 2;
 // `__SEH_epilog4` performs the matching restore and is followed by ret[ imm].
 constexpr guest_ea kSehProlog4HelperEa = 0x004F1230u;
 constexpr guest_ea kSehEpilog4HelperEa = 0x004F1275u;
+// Dynamic frame-probe helpers: a call means the function's stack reservation
+// is not the static `sub esp`/push depth, so a static frame_buf is unsafe.
+constexpr guest_ea kAllocaProbeEa = 0x004E7480u;
+constexpr guest_ea kAllocaProbe16Ea = 0x004EEB20u;
+constexpr guest_ea kAllocaProbe8Ea = 0x004EEB36u;
+// Host-resource safety cap for emitted static frame storage.
+constexpr std::uint64_t kMaxFrameBytes = 64u * 1024u;
 
 const char* reg_name(u8 index) {
     static constexpr const char* kNames[8] = {
@@ -158,6 +165,15 @@ std::string hex_u32(u32 value) {
     char buffer[16];
     std::snprintf(buffer, sizeof(buffer), "0x%08xu",
                   static_cast<unsigned>(value));
+    return buffer;
+}
+
+// Compact literal used for frame_buf sizes/offsets (the array size is a
+// plain constant like `0x30`, not the padded `0x00000030u` form).
+std::string hex_compact(std::uint64_t value) {
+    char buffer[32];
+    std::snprintf(buffer, sizeof(buffer), "0x%llx",
+                  static_cast<unsigned long long>(value));
     return buffer;
 }
 
@@ -443,6 +459,17 @@ bool is_sub_add_esp_imm(const DecodedInsn& insn) {
     }
     return is_gpr32_esp(insn.operands[0]) &&
            insn.operands[1].kind == OperandKind::Imm;
+}
+
+// Signed 32-bit delta of a structural `sub/add esp, imm` instruction.
+// The normalized imm is unsigned (e.g. `add esp, -0x10` is 0xFFFFFFF0):
+// narrow to int32_t first, then widen before negating to avoid overflow.
+std::int64_t esp_imm_delta(const DecodedInsn& insn) {
+    const std::int32_t imm =
+        static_cast<std::int32_t>(static_cast<std::uint32_t>(
+            insn.operands[1].imm));
+    return insn.op == Op::Sub ? static_cast<std::int64_t>(imm)
+                              : -static_cast<std::int64_t>(imm);
 }
 
 // F-class save-pair recovery (§3.1): only a plain 32-bit GPR push of a
@@ -1671,7 +1698,10 @@ private:
     bool frame_check(Reason* reason, std::string* detail);
     bool is_unreachable_frame_reset(std::size_t index) const;
     bool check_instruction(std::size_t index);
+    void compute_frame_depth();
     void plan_frame_usage();
+    std::optional<u32> frame_buffer_offset(std::int32_t disp,
+                                           u8 width_bits) const;
     bool classify_stack_arg_lea(const MemOperand& mem, u32* stack_off,
                                 u8* byte_offset) const;
     const PromotedLocalSlot* find_promoted_local(std::int32_t disp, u8 width,
@@ -1892,6 +1922,18 @@ private:
     std::size_t temp_counter_ = 0;
     // Function-level frame plan (computed once after frame_check()).
     std::vector<PromotedLocalSlot> promoted_locals_;
+    // Static frame layout (EBP-relative, computed once per function).
+    // prologue_frame_depth_ is P: the maximum depth below EBP reached by any
+    // structural stack instruction across the whole function (prologue,
+    // later sub/add esp and structural save-pair pushes). frame_access_extent_
+    // is A: the maximum fixed [ebp-d] operand depth. frame_bytes_ is
+    // D = round_up_16(max(P, A)); frame_buffer_mode_ is set only for a clean
+    // frame_recognized function with at least one fixed [ebp-d] LEA.
+    std::uint64_t prologue_frame_depth_ = 0;
+    std::uint64_t frame_access_extent_ = 0;
+    std::uint64_t frame_bytes_ = 0;
+    bool frame_buffer_mode_ = false;
+    guest_ea dynamic_frame_probe_ea_ = 0;
     std::vector<PendingEntry> pending_;
     // Per Pop instruction: the push_index of the caller-cleanup stack slot it
     // consumes; kNpos when no live direct caller-cleanup call owns it.
@@ -2248,8 +2290,66 @@ std::string Lowerer::promoted_local_write(const PromotedLocalSlot& slot,
            rhs;
 }
 
+// P: conservative upper bound of the EBP-relative frame depth reserved by
+// structural stack instructions across the whole function.  Only positive
+// allocations are accumulated (push, sub esp,+N, add esp,-N); pops and
+// add esp,+N are ignored so a low-address early-return pop cannot shrink the
+// depth seen by a higher-address branch.  For the __SEH_prolog4 shape the
+// helper itself reserves S + 0x20 bytes below EBP, where S is the first
+// `push imm` argument; subsequent structural adjustments are still counted.
+void Lowerer::compute_frame_depth() {
+    prologue_frame_depth_ = 0;
+    if (!frame_recognized()) return;
+    std::size_t start = entry_index_;
+    std::int64_t depth = 0;
+    std::uint64_t max_depth = 0;
+    if (in_.facts != nullptr &&
+        in_.facts->frame == abi::BodyFrameKind::EhEbp &&
+        is_seh_prolog4_entry(insns_, entry_index_)) {
+        // __SEH_prolog4 (helper-only EBP setup) leaves ESP at
+        // EBP - (S + 0x20): S for the `sub esp, eax` frame argument and the
+        // helper's fixed saved slots.  The entry push S / push handler / call
+        // are not counted again; scan starts after the helper call.
+        const std::uint64_t s = static_cast<std::uint64_t>(
+            static_cast<std::uint32_t>(
+                insns_[entry_index_].operands[0].imm));
+        depth = static_cast<std::int64_t>(s + 0x20u);
+        max_depth = static_cast<std::uint64_t>(depth);
+        start = entry_index_ + 3;
+    } else {
+        // Skip the `mov ebp, esp` that installs EBP (and the preceding
+        // push ebp).
+        for (std::size_t i = entry_index_;
+             i < insns_.size() && i < entry_index_ + 4; ++i) {
+            if (is_mov_ebp_esp(insns_[i])) {
+                start = i + 1;
+                break;
+            }
+        }
+    }
+    for (std::size_t i = start; i < insns_.size(); ++i) {
+        if (i >= states_.size() || !states_[i].structural) continue;
+        const DecodedInsn& insn = insns_[i];
+        if (is_sub_add_esp_imm(insn)) {
+            const std::int64_t delta = esp_imm_delta(insn);
+            if (delta > 0) depth += delta;
+        } else if (insn.op == Op::Push) {
+            const u8 bits =
+                insn.stack_width_bits == 0 ? 32 : insn.stack_width_bits;
+            depth += static_cast<std::int64_t>(bits / 8u);
+        }
+        if (static_cast<std::uint64_t>(depth) > max_depth) {
+            max_depth = static_cast<std::uint64_t>(depth);
+        }
+    }
+    prologue_frame_depth_ = max_depth;
+}
+
 void Lowerer::plan_frame_usage() {
     promoted_locals_.clear();
+    frame_buffer_mode_ = false;
+    frame_access_extent_ = 0;
+    frame_bytes_ = 0;
     if (!frame_recognized()) return;
 
     bool clean = true;
@@ -2296,10 +2396,13 @@ void Lowerer::plan_frame_usage() {
                 clean = false;
                 continue;
             }
+            // A counts every fixed [ebp-d] operand (LEA, direct access, x87
+            // memory), including instructions that later fail lower closed.
+            const std::uint64_t depth =
+                static_cast<std::uint64_t>(-mem.disp);
+            if (depth > frame_access_extent_) frame_access_extent_ = depth;
             // A fixed [ebp-d] LEA is address-taken, not a memory access.
-            // Its slot is still promoted and addressed with rt::addr32().
-            // Only the addressed byte pins the slot: the LEA must not widen a
-            // direct access slot (sub-byte offsets are handled on &local).
+            // It selects the whole-function frame_buf mode below.
             if (insn.op == Op::Lea) {
                 lea_offsets.push_back(
                     static_cast<std::int32_t>(mem.disp));
@@ -2322,6 +2425,19 @@ void Lowerer::plan_frame_usage() {
             intervals.emplace_back(static_cast<std::int32_t>(mem.disp),
                                    bytes);
         }
+    }
+
+    const std::uint64_t extent =
+        std::max<std::uint64_t>(prologue_frame_depth_,
+                                frame_access_extent_);
+    frame_bytes_ = (extent + 15u) & ~std::uint64_t{15};
+
+    if (clean && !lea_offsets.empty()) {
+        // Any fixed [ebp-d] LEA puts the whole function on one contiguous
+        // guest frame image: all [ebp-d] accesses (direct, x87, LEA) use
+        // frame_buf, never promoted C++ scalars or FrameScope.
+        frame_buffer_mode_ = true;
+        return;
     }
 
     if (clean && (!intervals.empty() || !lea_offsets.empty())) {
@@ -2398,6 +2514,28 @@ void Lowerer::plan_frame_usage() {
             promoted_locals_ = std::move(slots);
         }
     }
+}
+
+// Map a fixed [ebp-d] (disp<0) to its byte offset in frame_buf.  Valid only
+// in frame_buf mode.  width_bits == 0 is a pointer-only (LEA) access; other
+// widths must fit below EBP (width <= d) so the access never crosses the top
+// of the buffer.  d is computed in uint64_t so -INT32_MIN is representable.
+std::optional<u32> Lowerer::frame_buffer_offset(std::int32_t disp,
+                                                u8 width_bits) const {
+    if (!frame_buffer_mode_ || disp >= 0) return std::nullopt;
+    const std::uint64_t d =
+        static_cast<std::uint64_t>(-static_cast<std::int64_t>(disp));
+    if (d == 0 || d > frame_bytes_) return std::nullopt;
+    if (width_bits != 0) {
+        const std::uint64_t width =
+            static_cast<std::uint64_t>(width_bits / 8u);
+        if (width == 0 || width > d) return std::nullopt;
+        const std::uint64_t off = frame_bytes_ - d;
+        if (off > frame_bytes_ || width > frame_bytes_ - off) {
+            return std::nullopt;
+        }
+    }
+    return static_cast<u32>(frame_bytes_ - d);
 }
 
 std::size_t Lowerer::block_for_start(guest_ea ea) const {
@@ -2665,6 +2803,19 @@ void Lowerer::compute_reachability() {
 
 void Lowerer::structural_analysis() {
     states_.assign(insns_.size(), InsnState{});
+    dynamic_frame_probe_ea_ = 0;
+    for (const DecodedInsn& insn : insns_) {
+        if (insn.op != Op::Call && insn.op != Op::Jmp) continue;
+        if (insn.branch != BranchKind::Direct || !insn.branch_target) {
+            continue;
+        }
+        const guest_ea target = *insn.branch_target;
+        if (target == kAllocaProbeEa || target == kAllocaProbe16Ea ||
+            target == kAllocaProbe8Ea) {
+            dynamic_frame_probe_ea_ = insn.ea;
+            break;
+        }
+    }
     const auto mark = [&](std::size_t index, bool clears_pending) {
         states_[index].structural = true;
         if (clears_pending) states_[index].clears_pending = true;
@@ -2843,10 +2994,8 @@ void Lowerer::structural_analysis() {
                     }
                 }
                 if (is_sub_add_esp_imm(insns_[i])) {
-                    const std::int64_t imm =
-                        static_cast<std::int64_t>(insns_[i].operands[1].imm);
-                    esp_depth +=
-                        insns_[i].op == Op::Sub ? imm : -imm;
+                    esp_depth += esp_imm_delta(insns_[i]);
+                    if (esp_depth < 0) esp_depth = 0;
                     candidate.push_back(i);
                     i = next_contiguous(i);
                     continue;
@@ -2902,10 +3051,8 @@ void Lowerer::structural_analysis() {
             std::int64_t esp_depth = ok ? 12 : 0;
             while (ok && i != kNpos && i < insns_.size()) {
                 if (is_sub_add_esp_imm(insns_[i])) {
-                    const std::int64_t imm =
-                        static_cast<std::int64_t>(insns_[i].operands[1].imm);
-                    esp_depth +=
-                        insns_[i].op == Op::Sub ? imm : -imm;
+                    esp_depth += esp_imm_delta(insns_[i]);
+                    if (esp_depth < 0) esp_depth = 0;
                     candidate.push_back(i);
                     i = next_contiguous(i);
                     continue;
@@ -3505,6 +3652,10 @@ void Lowerer::structural_analysis() {
             }
         }
     }
+
+    // After every structural marker (prologue, later sub/add esp, save pairs
+    // and recovered save tokens), save the whole-function EBP depth P.
+    compute_frame_depth();
 }
 
 bool Lowerer::register_written_before(std::size_t push_index, u8 reg) const {
@@ -5162,6 +5313,12 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
                 plan.frame_offset =
                     static_cast<u32>(static_cast<std::int32_t>(mem.disp));
                 plan.is_lea = true;
+                if (frame_buffer_mode_ &&
+                    !frame_buffer_offset(
+                        static_cast<std::int32_t>(mem.disp), 0).has_value()) {
+                    return fail(Reason::FrameSlotUnknown,
+                                "frame buffer address out of range");
+                }
                 return plan;
             }
             if (mem.disp < 8) {
@@ -5222,6 +5379,22 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
             plan.kind = MemPlan::Kind::FrameLocal;
             plan.frame_offset =
                 static_cast<u32>(static_cast<std::int32_t>(mem.disp));
+            const u8 width_bits =
+                operand.width_bits == 0 ? 32u : operand.width_bits;
+            const std::uint64_t d =
+                static_cast<std::uint64_t>(-mem.disp);
+            if (width_bits == 0 || (width_bits % 8u) != 0 ||
+                static_cast<std::uint64_t>(width_bits / 8u) > d) {
+                return fail(Reason::FrameSlotUnknown,
+                            "stack slot crosses EBP");
+            }
+            if (frame_buffer_mode_ &&
+                !frame_buffer_offset(
+                    static_cast<std::int32_t>(mem.disp), width_bits)
+                     .has_value()) {
+                return fail(Reason::FrameSlotUnknown,
+                            "frame buffer slot out of range");
+            }
             return plan;
         }
         if (mem.disp < 8) {
@@ -5345,6 +5518,22 @@ X87MemPlan Lowerer::plan_x87_memory(const DecodedInsn& insn,
             plan.kind = X87MemPlan::Kind::FrameLocal;
             plan.frame_offset =
                 static_cast<u32>(static_cast<std::int32_t>(mem.disp));
+            const u8 access_bits =
+                operand.width_bits == 0 ? 32 : operand.width_bits;
+            const std::uint64_t d =
+                static_cast<std::uint64_t>(-mem.disp);
+            if (access_bits == 0 || (access_bits % 8u) != 0 ||
+                static_cast<std::uint64_t>(access_bits / 8u) > d) {
+                return fail(Reason::FrameSlotUnknown,
+                            "x87 frame slot crosses EBP");
+            }
+            if (frame_buffer_mode_ &&
+                !frame_buffer_offset(
+                    static_cast<std::int32_t>(mem.disp), access_bits)
+                     .has_value()) {
+                return fail(Reason::FrameSlotUnknown,
+                            "x87 frame buffer slot out of range");
+            }
             return plan;
         }
         if (mem.disp < 8) {
@@ -5853,6 +6042,13 @@ std::string Lowerer::x87_stack_write(const X87MemPlan& plan, u8 width,
 std::string Lowerer::x87_memory_address(const X87MemPlan& plan,
                                         const MemOperand& mem) const {
     if (plan.kind == X87MemPlan::Kind::FrameLocal) {
+        if (frame_buffer_mode_) {
+            const auto off = frame_buffer_offset(
+                static_cast<std::int32_t>(plan.frame_offset), 0);
+            if (off.has_value()) {
+                return "rt::addr32(&frame_buf[" + hex_compact(*off) + "])";
+            }
+        }
         return "rt::frame_base() + " + hex_u32(plan.frame_offset);
     }
     return read_address(mem);
@@ -5871,6 +6067,21 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
         *fail_detail = detail;
         return false;
     };
+    if (action.mem.kind == X87MemPlan::Kind::FrameLocal) {
+        const std::int32_t disp =
+            static_cast<std::int32_t>(action.mem.frame_offset);
+        const std::uint64_t d =
+            static_cast<std::uint64_t>(-static_cast<std::int64_t>(disp));
+        const u8 bits = action.width == 0 ? 32 : action.width;
+        if (disp >= 0 || bits == 0 || (bits % 8u) != 0 ||
+            static_cast<std::uint64_t>(bits / 8u) > d) {
+            return fail("x87 frame slot crosses EBP");
+        }
+        if (frame_buffer_mode_ &&
+            !frame_buffer_offset(disp, bits).has_value()) {
+            return fail("x87 frame buffer slot out of range");
+        }
+    }
     if (!x87_static_ok_) {
         return fail("x87 stack height not statically determined");
     }
@@ -5928,6 +6139,16 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
             return from_u32(x87_stack_read(plan, width));
         }
         if (plan.kind == X87MemPlan::Kind::FrameLocal) {
+            if (frame_buffer_mode_) {
+                const auto off = frame_buffer_offset(
+                    static_cast<std::int32_t>(plan.frame_offset), width);
+                if (off.has_value()) {
+                    const std::string src =
+                        "rt::frame_rd" + std::to_string(width) +
+                        "(frame_buf, " + hex_compact(*off) + ")";
+                    return from_u32(src);
+                }
+            }
             u32 shift_bits = 0;
             const PromotedLocalSlot* slot = find_promoted_local(
                 static_cast<std::int32_t>(plan.frame_offset), width,
@@ -5986,6 +6207,25 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
             integer ? int_bits(width, value)
                     : (width == 32 ? float_bits(value) : double_bits(value));
         if (plan.kind == X87MemPlan::Kind::FrameLocal) {
+            if (frame_buffer_mode_) {
+                const auto off = frame_buffer_offset(
+                    static_cast<std::int32_t>(plan.frame_offset), width);
+                if (off.has_value()) {
+                    const std::string dest =
+                        "rt::frame_wr" + std::to_string(width) +
+                        "(frame_buf, " + hex_compact(*off) + ", ";
+                    if (width == 64) {
+                        emit(dest + "static_cast<std::uint64_t>(" + bits +
+                             "))");
+                    } else if (width == 16) {
+                        emit(dest + "static_cast<std::uint16_t>(" + bits +
+                             "))");
+                    } else {
+                        emit(dest + bits + ")");
+                    }
+                    return;
+                }
+            }
             u32 shift_bits = 0;
             const PromotedLocalSlot* slot = find_promoted_local(
                 static_cast<std::int32_t>(plan.frame_offset), width,
@@ -6135,6 +6375,18 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
         case X87Action::Kind::ControlStore: {
             const std::string kDefaultControl = "0x0000027fu";
             if (action.mem.kind == X87MemPlan::Kind::FrameLocal) {
+                if (frame_buffer_mode_) {
+                    const auto off = frame_buffer_offset(
+                        static_cast<std::int32_t>(
+                            action.mem.frame_offset),
+                        16);
+                    if (!off.has_value()) {
+                        return fail("x87 control word frame slot out of range");
+                    }
+                    emit("rt::frame_wr16(frame_buf, " + hex_compact(*off) +
+                         ", " + kDefaultControl + ")");
+                    return true;
+                }
                 u32 shift_bits = 0;
                 const PromotedLocalSlot* slot = find_promoted_local(
                     static_cast<std::int32_t>(action.mem.frame_offset), 16,
@@ -6161,6 +6413,18 @@ bool Lowerer::lower_x87(std::size_t index, const X87Action& action,
             return true;
         case X87Action::Kind::StatusMem:
             if (action.mem.kind == X87MemPlan::Kind::FrameLocal) {
+                if (frame_buffer_mode_) {
+                    const auto off = frame_buffer_offset(
+                        static_cast<std::int32_t>(
+                            action.mem.frame_offset),
+                        16);
+                    if (!off.has_value()) {
+                        return fail("x87 status word frame slot out of range");
+                    }
+                    emit("rt::frame_wr16(frame_buf, " + hex_compact(*off) +
+                         ", static_cast<std::uint32_t>(fp_sw))");
+                    return true;
+                }
                 u32 shift_bits = 0;
                 const PromotedLocalSlot* slot = find_promoted_local(
                     static_cast<std::int32_t>(action.mem.frame_offset), 16,
@@ -6383,6 +6647,19 @@ ReadResult Lowerer::read_operand(const Operand& operand,
         return result;
     }
     if (plan.kind == MemPlan::Kind::FrameLocal) {
+        if (frame_buffer_mode_) {
+            const auto off = frame_buffer_offset(
+                static_cast<std::int32_t>(plan.frame_offset), width);
+            if (!off.has_value()) {
+                result.ok = false;
+                result.reason = Reason::FrameSlotUnknown;
+                result.detail = "frame buffer slot out of range";
+                return result;
+            }
+            result.expr = "rt::frame_rd" + std::to_string(width) +
+                          "(frame_buf, " + hex_compact(*off) + ")";
+            return result;
+        }
         u32 shift_bits = 0;
         const PromotedLocalSlot* slot = find_promoted_local(
             static_cast<std::int32_t>(plan.frame_offset), width, &shift_bits);
@@ -6472,6 +6749,19 @@ bool Lowerer::write_memory(const Operand& dst, const std::string& value_expr,
         return true;
     }
     code += kIndent;
+    if (plan.kind == MemPlan::Kind::FrameLocal && frame_buffer_mode_) {
+        const auto off = frame_buffer_offset(
+            static_cast<std::int32_t>(plan.frame_offset), width);
+        if (!off.has_value()) {
+            *fail_reason = Reason::FrameSlotUnknown;
+            *fail_detail = "frame buffer slot out of range";
+            return false;
+        }
+        code += "rt::frame_wr" + std::to_string(width) +
+                "(frame_buf, " + hex_compact(*off) + ", " +
+                masked(value_expr) + ");\n";
+        return true;
+    }
     if (plan.kind == MemPlan::Kind::FrameLocal) {
         u32 shift_bits = 0;
         const PromotedLocalSlot* slot = find_promoted_local(
@@ -8694,12 +8984,147 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
     const bool target_reg_edx = target_is_reg && target_reg == 2;
 
     // Candidate signature (also written to indirect_calls.tsv for manual
-    // sites). ECX/EDX are parameters only with an explicit visible write in
-    // the same basic block; the call r32 target register is never an argument.
-    const bool cand_ecx =
-        !target_reg_ecx && register_defined_in_block(index, 1);
-    const bool cand_edx =
-        !target_reg_edx && register_defined_in_block(index, 2);
+    // sites).  The pending window ends at the previous call in this basic
+    // block: a call clobbers the caller-saved scratch registers, so a write
+    // before that call is no longer live call-site signature evidence.
+    std::size_t pending_window_begin = blocks_[block].begin;
+    for (std::size_t j = blocks_[block].begin; j < index; ++j) {
+        if (states_[j].structural) continue;
+        if (insns_[j].op == Op::Call) pending_window_begin = j + 1;
+    }
+    const auto last_write_in_window = [&](u8 reg, std::size_t before) {
+        std::size_t result = kNpos;
+        for (std::size_t j = pending_window_begin; j < before; ++j) {
+            if (states_[j].structural) continue;
+            if ((insns_[j].visible_gpr_write_mask & gpr_bit(reg)) != 0) {
+                result = j;
+            }
+        }
+        return result;
+    };
+    const auto mem_base_is = [](const MemOperand& mem, u8 reg) {
+        return mem.has_base && !mem.has_index &&
+               mem.address_width_bits == 32 &&
+               mem.base.cls == RegClass::Gpr32 &&
+               mem.base.index == reg;
+    };
+    const auto mov_32_loads_mem = [&](const DecodedInsn& candidate,
+                                      u8 dest_reg,
+                                      const MemOperand** out_mem) {
+        if (candidate.op != Op::Mov || candidate.operand_count != 2 ||
+            candidate.lock) {
+            return false;
+        }
+        const Operand& dst = candidate.operands[0];
+        const Operand& src = candidate.operands[1];
+        if (dst.kind != OperandKind::Reg || dst.reg.cls != RegClass::Gpr32 ||
+            dst.reg.index != dest_reg || dst.width_bits != 32 ||
+            src.kind != OperandKind::Mem || src.width_bits != 32 ||
+            src.mem.address_width_bits != 32) {
+            return false;
+        }
+        if (out_mem != nullptr) *out_mem = &src.mem;
+        return true;
+    };
+
+    // Candidate signature for unresolved indirect calls.  ECX/EDX are
+    // parameters only with an explicit visible write in the pending window;
+    // EDX is no longer guessed from a same-block write at all (only a known
+    // target ABI or an explicit override may still select it).  The call r32
+    // target register is never an argument.
+    const std::size_t last_ecx_write = last_write_in_window(1, index);
+    bool com_vtable_in_ecx = false;
+    if (last_ecx_write != kNpos) {
+        const MemOperand* ecx_source = nullptr;
+        if (mov_32_loads_mem(insns_[last_ecx_write], 1, &ecx_source)) {
+            if (insn.branch == BranchKind::IndirectMem &&
+                insn.operand_count == 1 &&
+                insn.operands[0].kind == OperandKind::Mem &&
+                mem_base_is(insn.operands[0].mem, 1)) {
+                // call [ecx + off]
+                com_vtable_in_ecx = true;
+            } else if (target_is_reg) {
+                // mov r, [ecx + off]; call r
+                const std::size_t target_write =
+                    last_write_in_window(target_reg, index);
+                const MemOperand* target_source = nullptr;
+                if (target_write != kNpos &&
+                    mov_32_loads_mem(insns_[target_write], target_reg,
+                                     &target_source) &&
+                    mem_base_is(*target_source, 1)) {
+                    com_vtable_in_ecx = true;
+                }
+            }
+        }
+    }
+
+    // COM __stdcall shape: the object's vtable pointer is loaded into a GPR
+    // (vtable_reg = [obj_reg]), the target comes from [vtable_reg + off],
+    // and the last pending push pushes obj_reg itself (`this` on the stack).
+    // A real __thiscall keeps this in ECX (e.g. 0x0047967E) and does not
+    // match: its last push is not the object register.
+    bool com_this_on_stack = false;
+    if (!pending.empty()) {
+        const std::size_t push_index = pending.back();
+        if (push_index < index && push_index < insns_.size() &&
+            insns_[push_index].op == Op::Push &&
+            insns_[push_index].operand_count >= 1 &&
+            insns_[push_index].operands[0].kind == OperandKind::Reg &&
+            insns_[push_index].operands[0].reg.cls == RegClass::Gpr32) {
+            const u8 obj_reg = insns_[push_index].operands[0].reg.index;
+            std::size_t target_write = kNpos;
+            u8 vtable_reg = 255;
+            if (insn.branch == BranchKind::IndirectMem &&
+                insn.operand_count == 1 &&
+                insn.operands[0].kind == OperandKind::Mem &&
+                insn.operands[0].mem.has_base &&
+                !insn.operands[0].mem.has_index &&
+                insn.operands[0].mem.address_width_bits == 32 &&
+                insn.operands[0].mem.base.cls == RegClass::Gpr32) {
+                vtable_reg = insn.operands[0].mem.base.index;
+                target_write = index;
+            } else if (target_is_reg) {
+                target_write = last_write_in_window(target_reg, index);
+                const MemOperand* target_source = nullptr;
+                if (target_write != kNpos &&
+                    mov_32_loads_mem(insns_[target_write], target_reg,
+                                     &target_source) &&
+                    target_source->has_base && !target_source->has_index &&
+                    target_source->base.cls == RegClass::Gpr32 &&
+                    target_source->address_width_bits == 32) {
+                    vtable_reg = target_source->base.index;
+                }
+            }
+            if (vtable_reg != 255 && vtable_reg != obj_reg) {
+                const std::size_t scan_limit =
+                    target_write == index ? index : target_write;
+                const std::size_t vtable_write =
+                    last_write_in_window(vtable_reg, scan_limit);
+                const MemOperand* vtable_source = nullptr;
+                if (vtable_write != kNpos && vtable_write < push_index &&
+                    mov_32_loads_mem(insns_[vtable_write], vtable_reg,
+                                     &vtable_source) &&
+                    mem_base_is(*vtable_source, obj_reg) &&
+                    vtable_source->disp == 0) {
+                    bool obj_reg_stable = true;
+                    for (std::size_t j = vtable_write + 1; j < push_index;
+                         ++j) {
+                        if (states_[j].structural) continue;
+                        if ((insns_[j].visible_gpr_write_mask &
+                             gpr_bit(obj_reg)) != 0) {
+                            obj_reg_stable = false;
+                            break;
+                        }
+                    }
+                    if (obj_reg_stable) com_this_on_stack = true;
+                }
+            }
+        }
+    }
+
+    const bool cand_ecx = !target_reg_ecx && last_ecx_write != kNpos &&
+                          !com_vtable_in_ecx && !com_this_on_stack;
+    const bool cand_edx = false;
     const u8 pending_stack_args = clamp_stack(pending.size());
 
     const IndirectOverride* ov = find_indirect_override(insn.ea);
@@ -11071,19 +11496,31 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
             }
             std::string address;
             if (plan.kind == MemPlan::Kind::FrameLocal) {
-                u32 shift_bits = 0;
-                const PromotedLocalSlot* slot = find_promoted_local(
-                    static_cast<std::int32_t>(plan.frame_offset), 8,
-                    &shift_bits);
-                if (slot != nullptr) {
-                    address = "rt::addr32(&" + slot->name + ")";
-                    if (shift_bits != 0) {
-                        address = "(" + address + " + " +
-                                  hex_u32(shift_bits / 8u) + ")";
+                if (frame_buffer_mode_) {
+                    const auto off = frame_buffer_offset(
+                        static_cast<std::int32_t>(plan.frame_offset), 0);
+                    if (!off.has_value()) {
+                        *fail_reason = Reason::FrameSlotUnknown;
+                        *fail_detail = "frame buffer address out of range";
+                        return false;
                     }
+                    address =
+                        "rt::addr32(&frame_buf[" + hex_compact(*off) + "])";
                 } else {
-                    address = "(rt::frame_base() + " +
-                              hex_u32(plan.frame_offset) + ")";
+                    u32 shift_bits = 0;
+                    const PromotedLocalSlot* slot = find_promoted_local(
+                        static_cast<std::int32_t>(plan.frame_offset), 8,
+                        &shift_bits);
+                    if (slot != nullptr) {
+                        address = "rt::addr32(&" + slot->name + ")";
+                        if (shift_bits != 0) {
+                            address = "(" + address + " + " +
+                                      hex_u32(shift_bits / 8u) + ")";
+                        }
+                    } else {
+                        address = "(rt::frame_base() + " +
+                                  hex_u32(plan.frame_offset) + ")";
+                    }
                 }
             } else if (plan.kind == MemPlan::Kind::StackParam) {
                 const std::string name =
@@ -11622,6 +12059,10 @@ bool Lowerer::lower_instruction(std::size_t index, std::string& out,
 }
 
 void Lowerer::emit_body(std::string* body) {
+    if (frame_buffer_mode_) {
+        *body += kIndent + "alignas(16) std::uint8_t frame_buf[" +
+                 hex_compact(frame_bytes_) + "] = {};\n";
+    }
     // Promoted [ebp-d] slots are real C++ locals. Their guest addresses are
     // rt::addr32(&local_<hex>); stack arguments keep their argN parameters.
     for (const PromotedLocalSlot& slot : promoted_locals_) {
@@ -11932,12 +12373,25 @@ EmitResult Lowerer::run() {
     }
     compute_reachability();
     structural_analysis();
+    if (dynamic_frame_probe_ea_ != 0) {
+        return make_whole(
+            Reason::FrameModified,
+            "dynamic frame allocation call at " + hex_ea(dynamic_frame_probe_ea_),
+            insns_.size());
+    }
     Reason frame_reason = Reason::FrameModified;
     std::string frame_detail;
     if (!frame_check(&frame_reason, &frame_detail)) {
         return make_whole(frame_reason, frame_detail, insns_.size());
     }
     plan_frame_usage();
+    if (frame_buffer_mode_ && frame_bytes_ > kMaxFrameBytes) {
+        return make_whole(
+            Reason::FrameModified,
+            "frame buffer size " + hex_compact(frame_bytes_) +
+                " exceeds 64 KiB cap",
+            insns_.size());
+    }
     for (std::size_t i = 0; i < insns_.size(); ++i) {
         if (states_[i].structural) continue;
         check_instruction(i);
@@ -11954,7 +12408,18 @@ EmitResult Lowerer::run() {
 
     std::string body;
     emit_body(&body);
-    const FrameUsage frame_usage = scan_frame_usage(body);
+    FrameUsage frame_usage = scan_frame_usage(body);
+    if (frame_usage.uses_frame) {
+        std::uint64_t bytes = frame_bytes_;
+        if (bytes < 16u) bytes = 16u;
+        if (bytes > kMaxFrameBytes) {
+            return make_whole(
+                Reason::FrameModified,
+                "frame size " + hex_compact(bytes) + " exceeds 64 KiB cap",
+                insns_.size());
+        }
+        frame_usage.frame_bytes = static_cast<u32>(bytes);
+    }
 
     // S2c: one record per emitted indirect call site (EA order).
     for (std::size_t i = 0; i < insns_.size(); ++i) {

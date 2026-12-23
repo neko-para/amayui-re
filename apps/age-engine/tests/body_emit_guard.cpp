@@ -2929,6 +2929,8 @@ void guard_support_header() {
     const std::vector<std::string> helper_names = {
         "rd8(", "rd16(", "rd32(", "wr8(", "wr16(", "wr32(",
         "frame_base(", "addr32(", "udiv32(", "sdiv32(", "trap(",
+        "frame_rd8(", "frame_rd16(", "frame_rd32(", "frame_rd64(",
+        "frame_wr8(", "frame_wr16(", "frame_wr32(", "frame_wr64(",
     };
     for (const std::string& name : helper_names) {
         const std::size_t at = header.find(name);
@@ -2948,6 +2950,8 @@ void guard_support_header() {
                       "    return {};\n"
                       "}") != std::string::npos,
           "support: addr32 empty stub shape");
+    check(header.find("#include <cstddef>") != std::string::npos,
+          "support: cstddef included for frame helper offsets");
     check(header.find("x87_") == std::string::npos,
           "support: no x87 runtime helper stubs");
     check(header.find("#include <cmath>") != std::string::npos,
@@ -4248,7 +4252,9 @@ void guard_s2c_indirect_calls() {
         remember(label, result.definition);
     };
 
-    // 1) call r32 + stack arg + explicit same-block ECX/EDX writes.
+    // 1) call r32 + stack arg + explicit same-block ECX/EDX writes.  EDX is
+    // never guessed from a same-block write (cand_edx is disabled), so only
+    // ECX and the pending stack argument remain in the inferred signature.
     {
         const EmitResult r = emit_bytes(
             bytes_of({0xB9, 0x01, 0x00, 0x00, 0x00, 0xBA, 0x02, 0x00, 0x00,
@@ -4257,10 +4263,10 @@ void guard_s2c_indirect_calls() {
         expect_live(
             r, "s2c indirect r32 stack ecx edx",
             "eax = rt::resolve_fn<std::uint32_t(std::uint32_t /*ecx*/, "
-            "std::uint32_t /*edx*/, std::uint32_t /*arg0*/)>(eax)(ecx, edx, p0);");
+            "std::uint32_t /*arg0*/)>(eax)(ecx, p0);");
         check(r.indirect.size() == 1 &&
                   r.indirect[0].status == IndirectStatus::AutoInferred &&
-                  r.indirect[0].ecx && r.indirect[0].edx &&
+                  r.indirect[0].ecx && !r.indirect[0].edx &&
                   r.indirect[0].stack_args == 1 &&
                   r.indirect[0].target_kind == "reg" &&
                   !r.indirect[0].has_abs_target &&
@@ -9468,6 +9474,266 @@ void guard_frame_scope_emission() {
     }
 }
 
+// Whole-frame frame_buf layout: a clean recognized EBP frame with at least
+// one fixed [ebp-d] LEA keeps every [ebp-d] access (direct, x87, LEA) in one
+// contiguous guest-ordered byte buffer.  P covers structural stack
+// instructions across the whole function, D = round_up_16(max(P, A)), and
+// out-of-range/cross-EBP/dynamic-frame accesses fail closed.  Functions
+// without a fixed local LEA keep the scalar-promotion track.
+void guard_frame_buffer_layout() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    const auto has = [](const EmitResult& r, const std::string& text) {
+        return r.definition.find(text) != std::string::npos;
+    };
+    // G1: sub esp,0x20; push esi -> P=0x24, A=0x20, D=0x30.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x56,
+                      0x8D, 0x45, 0xE0, 0x8B, 0x4D, 0xFC, 0x89, 0x4D,
+                      0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame buffer g1");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x30] = {};"),
+              "frame buffer g1: D=0x30 declaration");
+        const std::size_t decl = r.definition.find("frame_buf[0x30]");
+        const std::size_t label = r.definition.find("L_00401000:");
+        check(decl != std::string::npos && label != std::string::npos &&
+                  decl < label,
+              "frame buffer g1: declaration precedes labels");
+        check(has(r, "rt::addr32(&frame_buf[0x10])"),
+              "frame buffer g1: LEA maps [ebp-0x20] to D-0x20=0x10");
+        check(has(r, "rt::frame_rd32(frame_buf, 0x2c)"),
+              "frame buffer g1: direct read maps [ebp-4] to 0x2c");
+        check(has(r, "rt::frame_wr32(frame_buf, 0x20, ecx)"),
+              "frame buffer g1: direct write maps [ebp-0x10] to 0x20");
+        check(r.definition.find("local_") == std::string::npos,
+              "frame buffer g1: no promoted local scalars");
+        check(r.definition.find("rt::frame_base()") == std::string::npos &&
+                  r.definition.find("FrameScope") == std::string::npos,
+              "frame buffer g1: no FrameScope / frame_base");
+        remember("frame buffer g1", r.definition);
+    }
+    // G2: push ebx; sub esp,0x10; [ebp-0x14] is below the sub-esp extent
+    // because the saved push occupies 4 bytes.  P=0x14, D=0x20.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x53, 0x83, 0xEC, 0x10,
+                      0x8D, 0x45, 0xEC, 0x8B, 0x4D, 0xF0, 0x89, 0x4D,
+                      0xEC, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame buffer g2");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x20] = {};"),
+              "frame buffer g2: P=0x14 rounds to D=0x20");
+        check(has(r, "rt::addr32(&frame_buf[0xc])"),
+              "frame buffer g2: LEA maps [ebp-0x14] to 0xc");
+        check(has(r, "rt::frame_rd32(frame_buf, 0x10)"),
+              "frame buffer g2: direct read maps [ebp-0x10] to 0x10");
+        check(has(r, "rt::frame_wr32(frame_buf, 0xc, ecx)"),
+              "frame buffer g2: direct write maps [ebp-0x14] to 0xc");
+        check(r.definition.find("local_") == std::string::npos,
+              "frame buffer g2: no promoted local scalars");
+        remember("frame buffer g2", r.definition);
+    }
+    // G3: non-clean function with a bare EBP read keeps FrameScope, but its
+    // size comes from P (sub esp,0x40), not only the scanned access A=0x10.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x40, 0x89, 0xE8,
+                      0x8B, 0x4D, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame buffer g3");
+        check(has(r, "rt::FrameScope frame_scope(0x00000040u);"),
+              "frame buffer g3: FrameScope size is P=0x40");
+        check(has(r, "rt::rd32(rt::frame_base() + 0xfffffff0u)"),
+              "frame buffer g3: FrameScope local read emitted");
+        check(r.definition.find("frame_buf") == std::string::npos,
+              "frame buffer g3: no frame_buf on the non-clean path");
+        remember("frame buffer g3", r.definition);
+    }
+    // G4: dword access at [ebp-2] crosses the EBP top (width > d); it must be
+    // a manual spot rather than an out-of-bounds wr32 at 0xfffffffe.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x10, 0x89, 0x45,
+                      0xFE, 0xC9, 0xC3}),
+            facts, abi);
+        check(r.status == EmitStatus::EmittedLocalManual,
+              "frame buffer g4: local manual status");
+        check(has_spot_at(r, kEntry + 6, Reason::FrameSlotUnknown),
+              "frame buffer g4: cross-EBP write is a frame_slot_unknown spot");
+        check(r.definition.find("frame_wr32") == std::string::npos &&
+                  r.definition.find(
+                      "rt::wr32(rt::frame_base() + 0xfffffffeu)") ==
+                      std::string::npos,
+              "frame buffer g4: no out-of-bounds write emitted");
+        remember("frame buffer g4", r.definition);
+    }
+    // G4b: P=0x10001 exceeds the 64 KiB cap after rounding (0x10010);
+    // the function fails closed instead of emitting a huge frame_buf.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x81, 0xEC, 0x01, 0x00, 0x01,
+                      0x00, 0x8D, 0x45, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        check(r.status == EmitStatus::ManualFunction,
+              "frame buffer g4b: over-cap frame is whole manual");
+        check(r.whole_reason.has_value() &&
+                  *r.whole_reason == Reason::FrameModified,
+              "frame buffer g4b: over-cap frame reason");
+        check(r.definition.find("frame_buf[") == std::string::npos,
+              "frame buffer g4b: no frame_buf declaration emitted");
+        remember("frame buffer g4b", r.definition);
+    }
+    // G4c: the cap only applies when frame storage is emitted.  A clean
+    // no-LEA function with a huge P keeps scalar promotion and no FrameScope.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x81, 0xEC, 0x01, 0x00, 0x01,
+                      0x00, 0x8B, 0x45, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame buffer g4c");
+        check(has(r, "std::uint32_t local_10 = 0;"),
+              "frame buffer g4c: scalar promotion stays without a LEA");
+        check(r.definition.find("frame_buf") == std::string::npos &&
+                  r.definition.find("FrameScope") == std::string::npos,
+              "frame buffer g4c: no frame storage emitted");
+        remember("frame buffer g4c", r.definition);
+    }
+    // G5: x87 memory and LEA in the same function both use frame_buf.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8D, 0x45, 0xF0, 0xD9, 0x45,
+                      0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame buffer g5");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x10] = {};"),
+              "frame buffer g5: framebuf D=0x10");
+        check(has(r, "rt::addr32(&frame_buf[0x0])"),
+              "frame buffer g5: LEA uses frame_buf");
+        check(has(r,
+                  "std::bit_cast<float>(rt::frame_rd32(frame_buf, 0x0))"),
+              "frame buffer g5: x87 fld reads frame_buf");
+        check(r.definition.find("rt::frame_base()") == std::string::npos &&
+                  r.definition.find("FrameScope") == std::string::npos,
+              "frame buffer g5: no frame_base / FrameScope mix");
+        check(r.definition.find("local_") == std::string::npos,
+              "frame buffer g5: no promoted local scalars");
+        remember("frame buffer g5", r.definition);
+    }
+    // G6: a structural sub esp after an unrelated instruction still counts
+    // in P: mov edx,[ebp+0xc]; sub esp,0x18; lea eax,[ebp-0x18].
+    {
+        BodyAbiResolution abi6 = make_abi();
+        abi6.stack_offsets = {4};
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x55, 0x0C, 0x83, 0xEC,
+                      0x18, 0x8D, 0x45, 0xE8, 0xC9, 0xC3}),
+            facts, abi6);
+        require_no_manual(r, "frame buffer g6");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x20] = {};"),
+              "frame buffer g6: later sub esp counts in P");
+        check(has(r, "rt::addr32(&frame_buf[0x8])"),
+              "frame buffer g6: LEA maps [ebp-0x18] to 0x8");
+        check(r.definition.find("local_") == std::string::npos,
+              "frame buffer g6: no promoted local scalars");
+        remember("frame buffer g6", r.definition);
+    }
+    // G6b: `add esp, -0x10` (imm8 F0 normalized to 0xFFFFFFF0) must be
+    // sign-extended to int32 before computing the depth delta.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x10, 0x83, 0xC4,
+                      0xF0, 0x8D, 0x45, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame buffer g6b");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x20] = {};"),
+              "frame buffer g6b: signed add esp negative immediate depth");
+        check(has(r, "rt::addr32(&frame_buf[0x10])"),
+              "frame buffer g6b: LEA maps [ebp-0x10] to 0x10");
+        remember("frame buffer g6b", r.definition);
+    }
+    // G6c: a structural pop in a low-address early-return block must not
+    // shrink P for a higher-address branch that later does `sub esp,0x30`.
+    // Conservative P = 0x20 + 4(push ebx) + 0x30 = 0x54 -> D = 0x60.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x20, 0x53,
+                      0x85, 0xC0, 0x75, 0x03, 0x5B, 0xC9, 0xC3,
+                      0x83, 0xEC, 0x30, 0x8D, 0x45, 0xF0, 0xC9, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frame buffer g6c");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x60] = {};"),
+              "frame buffer g6c: early-return pop does not reduce P");
+        check(has(r, "rt::addr32(&frame_buf[0x50])"),
+              "frame buffer g6c: LEA maps [ebp-0x10] to 0x50");
+        remember("frame buffer g6c", r.definition);
+    }
+    // G6d: __SEH_prolog4 leaves ESP at EBP-(S+0x20); the first `push imm`
+    // S=0x101 therefore gives P=0x121, rounded up to D=0x130.
+    {
+        std::vector<u8> code = bytes_of({
+            0x68, 0x01, 0x01, 0x00, 0x00,  // push 0x101 (S)
+            0x68, 0x00, 0x20, 0x40, 0x00,  // push imm32 handler
+        });
+        const auto append_call = [&](guest_ea target) {
+            const guest_ea call_ea =
+                kEntry + static_cast<guest_ea>(code.size());
+            const std::int64_t rel =
+                static_cast<std::int64_t>(target) -
+                static_cast<std::int64_t>(call_ea + 5);
+            const u32 rel32 = static_cast<u32>(rel);
+            code.push_back(0xE8);
+            for (int k = 0; k < 4; ++k) {
+                code.push_back(
+                    static_cast<u8>((rel32 >> (8 * k)) & 0xFFu));
+            }
+        };
+        append_call(0x004F1230u);  // __SEH_prolog4
+        code.insert(code.end(), {0x8D, 0x45, 0xF0});  // lea eax,[ebp-0x10]
+        append_call(0x004F1275u);  // __SEH_epilog4
+        code.push_back(0xC3);
+        const BodyAbiFacts eh = make_facts(BodyFrameKind::EhEbp);
+        const EmitResult r = emit_bytes(code, eh, abi);
+        require_no_manual(r, "frame buffer g6d seh prolog4");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x130] = {};"),
+              "frame buffer g6d: S=0x101 + 0x20 = 0x121 rounds to 0x130");
+        check(has(r, "rt::addr32(&frame_buf[0x120])"),
+              "frame buffer g6d: LEA maps [ebp-0x10] to 0x120");
+        check(r.definition.find("FrameScope") == std::string::npos &&
+                  r.definition.find("rt::frame_base()") == std::string::npos,
+              "frame buffer g6d: no FrameScope/frame_base");
+        remember("frame buffer g6d", r.definition);
+    }
+    // G7: a direct call to a dynamic alloca probe fails closed instead of
+    // assuming the static frame depth.
+    {
+        std::vector<u8> code = bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC,
+                                         0x10});
+        const guest_ea call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        const std::int64_t rel =
+            static_cast<std::int64_t>(0x004E7480u) -
+            static_cast<std::int64_t>(call_ea + 5);
+        const u32 rel32 = static_cast<u32>(rel);
+        code.push_back(0xE8);
+        for (int k = 0; k < 4; ++k) {
+            code.push_back(static_cast<u8>((rel32 >> (8 * k)) & 0xFFu));
+        }
+        const std::vector<u8> tail =
+            bytes_of({0x8D, 0x45, 0xF0, 0xC9, 0xC3});
+        code.insert(code.end(), tail.begin(), tail.end());
+        const EmitResult r = emit_bytes(code, facts, abi);
+        check(r.status == EmitStatus::ManualFunction &&
+                  r.whole_reason.has_value() &&
+                  *r.whole_reason == Reason::FrameModified,
+              "frame buffer g7: dynamic alloca probe fails closed");
+        check(r.definition.find("frame_buf[") == std::string::npos,
+              "frame buffer g7: no static frame_buf for a dynamic probe");
+        remember("frame buffer g7", r.definition);
+    }
+}
+
 // Every mergeable [ebp-d] local slot becomes a real C++ local
 // (local_<hex>) declared before all labels, with no FrameScope / frame_base
 // left. Mixed 8/16/32-bit accesses merge with the same masks as argN /
@@ -9536,19 +9802,21 @@ void guard_local_promotion() {
         remember("local promotion x87", r.definition);
     }
     {
-        // A fixed local LEA no longer taints promotion: the slot becomes a
-        // C++ local and its guest address is rt::addr32(&local_<hex>).
+        // A fixed local LEA switches the whole function to frame_buf:
+        // direct reads and the guest address share the same byte buffer.
         const EmitResult r = emit_bytes(
             bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0xFC, 0x8D, 0x45,
                       0xFC, 0xC9, 0xC3}),
             facts, abi);
         require_no_manual(r, "local promotion lea");
-        check(has(r, "std::uint32_t local_04 = 0;"),
-              "local promotion lea: local_04 declaration");
-        check(has(r, "eax = local_04;"),
-              "local promotion lea: direct read uses local_04");
-        check(has(r, "eax = rt::addr32(&local_04);"),
-              "local promotion lea: LEA uses rt::addr32(&local_04)");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x10] = {};"),
+              "local promotion lea: frame_buf declaration");
+        check(has(r, "eax = rt::frame_rd32(frame_buf, 0xc);"),
+              "local promotion lea: direct read uses frame_buf");
+        check(has(r, "eax = rt::addr32(&frame_buf[0xc]);"),
+              "local promotion lea: LEA uses frame_buf address");
+        check(r.definition.find("local_") == std::string::npos,
+              "local promotion lea: no promoted local scalars");
         check(r.definition.find("rt::frame_base()") == std::string::npos &&
                   r.definition.find("FrameScope") == std::string::npos,
               "local promotion lea: no frame_base / FrameScope");
@@ -9557,19 +9825,21 @@ void guard_local_promotion() {
         remember("local promotion lea", r.definition);
     }
     {
-        // A LEA into the middle of a promoted dword slot carries the sub-byte
-        // displacement inside the rt::addr32() expression.
+        // A LEA into the middle of a dword slot maps to the exact buffer
+        // byte (final guest displacement, no extra slot offset).
         const EmitResult r = emit_bytes(
             bytes_of({0x55, 0x89, 0xE5, 0x8B, 0x45, 0xF0, 0x8D, 0x4D,
                       0xF2, 0xC9, 0xC3}),
             facts, abi);
         require_no_manual(r, "local promotion lea subbyte");
-        check(has(r, "std::uint32_t local_10 = 0;"),
-              "local promotion lea subbyte: local_10 declaration");
-        check(has(r, "eax = local_10;"),
-              "local promotion lea subbyte: direct read uses local_10");
-        check(has(r, "ecx = (rt::addr32(&local_10) + 0x00000002u);"),
-              "local promotion lea subbyte: offset address expression");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x10] = {};"),
+              "local promotion lea subbyte: frame_buf declaration");
+        check(has(r, "eax = rt::frame_rd32(frame_buf, 0x0);"),
+              "local promotion lea subbyte: direct read uses frame_buf");
+        check(has(r, "ecx = rt::addr32(&frame_buf[0x2]);"),
+              "local promotion lea subbyte: exact buffer byte address");
+        check(r.definition.find("local_") == std::string::npos,
+              "local promotion lea subbyte: no promoted local scalars");
         check(r.definition.find("rt::frame_base()") == std::string::npos &&
                   r.definition.find("FrameScope") == std::string::npos,
               "local promotion lea subbyte: no frame_base / FrameScope");
@@ -9593,10 +9863,12 @@ void guard_frame_lea_lowering() {
             bytes_of({0x55, 0x89, 0xE5, 0x8D, 0x45, 0xF0, 0xC9, 0xC3}),
             facts, abi);
         require_no_manual(r, "frame local lea");
-        check(has(r, "std::uint32_t local_10 = 0;"),
-              "frame local lea: promoted local_10");
-        check(has(r, "eax = rt::addr32(&local_10);"),
-              "frame local lea: rt::addr32(&local_10) address expression");
+        check(has(r, "alignas(16) std::uint8_t frame_buf[0x10] = {};"),
+              "frame local lea: frame_buf declaration");
+        check(has(r, "eax = rt::addr32(&frame_buf[0x0]);"),
+              "frame local lea: frame_buf address expression");
+        check(r.definition.find("local_") == std::string::npos,
+              "frame local lea: no promoted local scalars");
         check(r.definition.find("rt::frame_base()") == std::string::npos &&
                   r.definition.find("FrameScope") == std::string::npos,
               "frame local lea: no frame_base / FrameScope");
@@ -10086,6 +10358,227 @@ void guard_intra_function_local_call() {
     }
 }
 
+// Batch 1a: unresolved indirect-call signature heuristics.
+//
+//   * cand_edx is never inferred from a same-block write (only a known target
+//     ABI or an explicit override may select EDX);
+//   * a preceding call truncates the pending window for explicit ECX writes;
+//   * COM vtable-in-ECX and COM this-on-stack shapes drop the ECX guess;
+//   * real __thiscall sites (0x0047967E / 0x00401D21 shapes) keep ECX.
+void guard_indirect_com_abi_shapes() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+    const auto record_at = [](const EmitResult& result, guest_ea call_ea)
+        -> const IndirectCallRecord* {
+        for (const IndirectCallRecord& record : result.indirect) {
+            if (record.call_ea == call_ea) return &record;
+        }
+        return nullptr;
+    };
+    const auto expect_live = [&](const EmitResult& result,
+                                 const std::string& label) {
+        require_no_manual(result, label);
+        check(result.definition.find("rt::resolve_fn<") != std::string::npos,
+              label + ": resolve_fn emitted");
+        remember(label, result.definition);
+    };
+
+    // cand_edx disabled: an explicit same-block EDX write is not a parameter.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0xBA, 0x02, 0x00, 0x00, 0x00, 0x8B, 0x03, 0xFF, 0xD0,
+                      0xC3}),
+            frameless, abi);
+        expect_live(r, "abi: cand_edx disabled");
+        const IndirectCallRecord* rec = record_at(r, 0x00401007u);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  !rec->ecx && !rec->edx && rec->stack_args == 0,
+              "abi: cand_edx disabled record");
+        check(r.definition.find("/*edx*/") == std::string::npos,
+              "abi: cand_edx disabled shape");
+    }
+
+    // A preceding call truncates the ECX window: the write before the call is
+    // clobbered and cannot be forwarded to the second call.
+    {
+        std::vector<EmitImportContract> contracts = {
+            make_contract(0x50000010u, "kernel32.dll", "GetLastError",
+                          ImportContractState::Usable, 0),
+        };
+        std::vector<EmitAbsSlot> abs_slots;
+        std::vector<EmitCodeRange> code_ranges;
+        EmitTargetIndex target_index;
+        target_index.imports = std::span<const EmitImportContract>(
+            contracts.data(), contracts.size());
+        target_index.abs_slots =
+            std::span<const EmitAbsSlot>(abs_slots.data(), abs_slots.size());
+        target_index.code_ranges = std::span<const EmitCodeRange>(
+            code_ranges.data(), code_ranges.size());
+        const EmitResult r = emit_bytes(
+            bytes_of({0xB9, 0x01, 0x00, 0x00, 0x00,  // mov ecx, 1
+                      0xFF, 0x15, 0x10, 0x00, 0x00, 0x50,  // call [IAT]
+                      0xFF, 0xD0,  // call eax
+                      0xC3}),
+            frameless, abi, nullptr, false, true, {}, {}, &target_index);
+        expect_live(r, "abi: call-clobber truncates ecx");
+        const IndirectCallRecord* rec = record_at(r, 0x0040100Bu);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  !rec->ecx && !rec->edx,
+              "abi: call-clobber truncates ecx record");
+        check(r.definition.find("rt::resolve_fn<std::uint32_t()>(eax)()") !=
+                  std::string::npos,
+              "abi: call-clobber truncates ecx shape");
+    }
+
+    // Writing ECX after the preceding call keeps the candidate.
+    {
+        std::vector<EmitImportContract> contracts = {
+            make_contract(0x50000010u, "kernel32.dll", "GetLastError",
+                          ImportContractState::Usable, 0),
+        };
+        std::vector<EmitAbsSlot> abs_slots;
+        std::vector<EmitCodeRange> code_ranges;
+        EmitTargetIndex target_index;
+        target_index.imports = std::span<const EmitImportContract>(
+            contracts.data(), contracts.size());
+        target_index.abs_slots =
+            std::span<const EmitAbsSlot>(abs_slots.data(), abs_slots.size());
+        target_index.code_ranges = std::span<const EmitCodeRange>(
+            code_ranges.data(), code_ranges.size());
+        const EmitResult r = emit_bytes(
+            bytes_of({0xB9, 0x01, 0x00, 0x00, 0x00,  // mov ecx, 1
+                      0xFF, 0x15, 0x10, 0x00, 0x00, 0x50,  // call [IAT]
+                      0xB9, 0x02, 0x00, 0x00, 0x00,  // mov ecx, 2
+                      0xFF, 0xD0,  // call eax
+                      0xC3}),
+            frameless, abi, nullptr, false, true, {}, {}, &target_index);
+        expect_live(r, "abi: ecx write after call stays live");
+        const IndirectCallRecord* rec = record_at(r, 0x00401010u);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->ecx && !rec->edx,
+              "abi: ecx write after call stays live record");
+    }
+
+    // Feature A1: vtable-in-ECX via mov ecx, [obj]; mov r, [ecx+off]; call r.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8B, 0x08,        // mov ecx, [eax]
+                      0x8B, 0x51, 0x10,  // mov edx, [ecx+0x10]
+                      0xFF, 0xD2,        // call edx
+                      0xC3}),
+            frameless, abi);
+        expect_live(r, "abi: feature A vtable-in-ecx (mov+call r)");
+        const IndirectCallRecord* rec = record_at(r, 0x00401005u);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  !rec->ecx && !rec->edx,
+              "abi: feature A vtable-in-ecx (mov+call r) record");
+        check(r.definition.find(
+                  "rt::resolve_fn<std::uint32_t()>(edx)()") !=
+                  std::string::npos,
+              "abi: feature A vtable-in-ecx shape drops ecx");
+    }
+
+    // Feature A2: vtable-in-ECX via direct call dword ptr [ecx + off].
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8B, 0x08,        // mov ecx, [eax]
+                      0xFF, 0x51, 0x10,  // call dword ptr [ecx+0x10]
+                      0xC3}),
+            frameless, abi);
+        expect_live(r, "abi: feature A vtable-in-ecx (call [ecx+off])");
+        const IndirectCallRecord* rec = record_at(r, 0x00401002u);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  !rec->ecx && !rec->edx,
+              "abi: feature A vtable-in-ecx (call [ecx+off]) record");
+    }
+
+    // Feature B: COM this-on-stack shape from 0x004A0570.  ECX has a visible
+    // memory read, but vtable_reg=[obj_reg], target=[vtable_reg+off], and the
+    // last pending push is obj_reg.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8B, 0x86, 0x10, 0x04, 0x00, 0x00,  // mov eax,[esi+0x410]
+                      0x8B, 0x10,                          // mov edx,[eax]
+                      0x8B, 0x92, 0x90, 0x00, 0x00, 0x00,  // mov edx,[edx+0x90]
+                      0x8B, 0x4E, 0x08,                    // mov ecx,[esi+8]
+                      0x51,                                // push ecx
+                      0x50,                                // push eax (this)
+                      0xFF, 0xD2,                          // call edx
+                      0xC3}),
+            frameless, abi);
+        expect_live(r, "abi: feature B com-this-on-stack");
+        const IndirectCallRecord* rec = record_at(r, 0x00401013u);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  !rec->ecx && !rec->edx && rec->stack_args == 2,
+              "abi: feature B com-this-on-stack record");
+    }
+
+    // Real __thiscall 0x0047967E shape: target=[vtable_reg], this in ECX; the
+    // last push is an immediate, so the ECX candidate is retained.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8B, 0x16,  // mov edx, [esi]
+                      0x8B, 0x02,  // mov eax, [edx]
+                      0x6A, 0x01,  // push 1
+                      0x8B, 0xCE,  // mov ecx, esi
+                      0xFF, 0xD0,  // call eax
+                      0xC3}),
+            frameless, abi);
+        expect_live(r, "abi: thiscall 0x0047967E shape keeps ecx");
+        const IndirectCallRecord* rec = record_at(r, 0x00401008u);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->ecx && !rec->edx && rec->stack_args == 1,
+              "abi: thiscall 0x0047967E shape keeps ecx record");
+        check(r.definition.find("/*ecx*/") != std::string::npos,
+              "abi: thiscall 0x0047967E shape emits ecx");
+    }
+
+    // Real __thiscall 0x00401D21 shape: ECX = object, vtable is dereferenced
+    // separately, and the last pending push is not the object register.
+    {
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8B, 0x56, 0x0C,        // mov edx,[esi+0x0C]
+                      0x8B, 0x4E, 0x04,        // mov ecx,[esi+4] (object)
+                      0x8B, 0x01,              // mov eax,[ecx]
+                      0x8B, 0x40, 0x04,        // mov eax,[eax+4]
+                      0x52,                    // push edx
+                      0x8B, 0x56, 0x08,        // mov edx,[esi+8]
+                      0x52,                    // push edx
+                      0xFF, 0xD0,              // call eax
+                      0xC3}),
+            frameless, abi);
+        expect_live(r, "abi: thiscall 0x00401D21 shape keeps ecx");
+        const IndirectCallRecord* rec = record_at(r, 0x00401010u);
+        check(rec != nullptr && rec->status == IndirectStatus::AutoInferred &&
+                  rec->ecx && !rec->edx && rec->stack_args == 2,
+              "abi: thiscall 0x00401D21 shape keeps ecx record");
+        check(r.definition.find("/*ecx*/") != std::string::npos,
+              "abi: thiscall 0x00401D21 shape emits ecx");
+    }
+
+    // Explicit override still selects EDX (the target-ABI path is covered by
+    // the existing target-resolution guards).
+    {
+        IndirectOverride ov;
+        ov.call_ea = 0x00401000u;
+        ov.ecx = false;
+        ov.edx = true;
+        ov.eax = false;
+        ov.ebx = false;
+        ov.esi = false;
+        ov.edi = false;
+        ov.stack_args = 0;
+        ov.note = "abi guard override";
+        const IndirectOverride overrides[1] = {ov};
+        const EmitResult r = emit_bytes(
+            bytes_of({0xFF, 0xD0, 0xC3}), frameless, abi, nullptr, false, true,
+            std::span<const IndirectOverride>(overrides, 1));
+        check(r.definition.find("std::uint32_t /*edx*/") != std::string::npos,
+              "abi: explicit override keeps edx");
+        remember("abi: explicit override keeps edx", r.definition);
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -10149,12 +10642,14 @@ int main() {
     guard_return_kind_emission();
     guard_x87_height_fail_closed();
     guard_frame_scope_emission();
+    guard_frame_buffer_layout();
     guard_local_promotion();
     guard_frame_lea_lowering();
     guard_string_ops();
     guard_manual_trap_emission();
     guard_s2c_r1_r2_prepositioned_args();
     guard_intra_function_local_call();
+    guard_indirect_com_abi_shapes();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

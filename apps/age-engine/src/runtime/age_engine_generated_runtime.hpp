@@ -9,9 +9,11 @@
 // a silent zero placeholder.
 
 #include <atomic>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <optional>
 #include <type_traits>
@@ -123,6 +125,81 @@ inline std::uint32_t frame_base() {
 inline std::uint32_t addr32(const void* ptr) noexcept {
     return static_cast<std::uint32_t>(
         reinterpret_cast<std::uintptr_t>(ptr) & 0xffffffffu);
+}
+
+// Byte-granular local frame storage helpers.  The emitter maps [ebp-d] to
+// frame_buf[D-d]; typed dereferences through a T* would be unaligned/aliasing
+// UB, so every access goes through these little-endian memcpy helpers instead.
+inline std::uint8_t frame_rd8(const std::uint8_t* frame,
+                              std::size_t off) noexcept {
+    return frame[off];
+}
+
+inline std::uint16_t frame_rd16(const std::uint8_t* frame,
+                                std::size_t off) noexcept {
+    std::uint8_t bytes[2];
+    std::memcpy(bytes, frame + off, sizeof bytes);
+    return static_cast<std::uint16_t>(
+        static_cast<std::uint16_t>(bytes[0]) |
+        static_cast<std::uint16_t>(static_cast<std::uint16_t>(bytes[1]) << 8));
+}
+
+inline std::uint32_t frame_rd32(const std::uint8_t* frame,
+                                std::size_t off) noexcept {
+    std::uint8_t bytes[4];
+    std::memcpy(bytes, frame + off, sizeof bytes);
+    return static_cast<std::uint32_t>(bytes[0]) |
+           (static_cast<std::uint32_t>(bytes[1]) << 8) |
+           (static_cast<std::uint32_t>(bytes[2]) << 16) |
+           (static_cast<std::uint32_t>(bytes[3]) << 24);
+}
+
+inline std::uint64_t frame_rd64(const std::uint8_t* frame,
+                                std::size_t off) noexcept {
+    std::uint8_t bytes[8];
+    std::memcpy(bytes, frame + off, sizeof bytes);
+    std::uint64_t value = 0;
+    for (int i = 7; i >= 0; --i) {
+        value = (value << 8) | bytes[static_cast<std::size_t>(i)];
+    }
+    return value;
+}
+
+inline void frame_wr8(std::uint8_t* frame, std::size_t off,
+                      std::uint8_t value) noexcept {
+    frame[off] = value;
+}
+
+inline void frame_wr16(std::uint8_t* frame, std::size_t off,
+                       std::uint16_t value) noexcept {
+    const std::uint8_t bytes[2] = {
+        static_cast<std::uint8_t>(value & 0xFFu),
+        static_cast<std::uint8_t>((value >> 8) & 0xFFu)};
+    std::memcpy(frame + off, bytes, sizeof bytes);
+}
+
+inline void frame_wr32(std::uint8_t* frame, std::size_t off,
+                       std::uint32_t value) noexcept {
+    const std::uint8_t bytes[4] = {
+        static_cast<std::uint8_t>(value & 0xFFu),
+        static_cast<std::uint8_t>((value >> 8) & 0xFFu),
+        static_cast<std::uint8_t>((value >> 16) & 0xFFu),
+        static_cast<std::uint8_t>((value >> 24) & 0xFFu)};
+    std::memcpy(frame + off, bytes, sizeof bytes);
+}
+
+inline void frame_wr64(std::uint8_t* frame, std::size_t off,
+                       std::uint64_t value) noexcept {
+    const std::uint8_t bytes[8] = {
+        static_cast<std::uint8_t>(value & 0xFFu),
+        static_cast<std::uint8_t>((value >> 8) & 0xFFu),
+        static_cast<std::uint8_t>((value >> 16) & 0xFFu),
+        static_cast<std::uint8_t>((value >> 24) & 0xFFu),
+        static_cast<std::uint8_t>((value >> 32) & 0xFFu),
+        static_cast<std::uint8_t>((value >> 40) & 0xFFu),
+        static_cast<std::uint8_t>((value >> 48) & 0xFFu),
+        static_cast<std::uint8_t>((value >> 56) & 0xFFu)};
+    std::memcpy(frame + off, bytes, sizeof bytes);
 }
 
 inline div_result udiv32(std::uint32_t hi, std::uint32_t lo,

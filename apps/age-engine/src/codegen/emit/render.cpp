@@ -165,6 +165,7 @@ std::string render_support_header(std::span<const ImportUse> imports) {
     text += "#pragma once\n";
     text += "#include <bit>\n";
     text += "#include <cmath>\n";
+    text += "#include <cstddef>\n";
     text += "#include <cstdint>\n";
     text += "#include <type_traits>\n";
     text += "#include <utility>\n\n";
@@ -271,6 +272,33 @@ std::string render_support_header(std::span<const ImportUse> imports) {
             text += "}\n";
         };
     const std::string u32_type = "std::uint32_t";
+
+    // frame_buf byte helpers (non-runtime stubs).  The runtime branch above
+    // implements the same inline memcpy-based little-endian accessors.
+    add_stub("std::uint8_t", "frame_rd8",
+             {{"const std::uint8_t*", "frame"}, {"std::size_t", "off"}});
+    add_stub("std::uint16_t", "frame_rd16",
+             {{"const std::uint8_t*", "frame"}, {"std::size_t", "off"}});
+    add_stub("std::uint32_t", "frame_rd32",
+             {{"const std::uint8_t*", "frame"}, {"std::size_t", "off"}});
+    add_stub("std::uint64_t", "frame_rd64",
+             {{"const std::uint8_t*", "frame"}, {"std::size_t", "off"}});
+    add_stub("void", "frame_wr8",
+             {{"std::uint8_t*", "frame"},
+              {"std::size_t", "off"},
+              {"std::uint8_t", "value"}});
+    add_stub("void", "frame_wr16",
+             {{"std::uint8_t*", "frame"},
+              {"std::size_t", "off"},
+              {"std::uint16_t", "value"}});
+    add_stub("void", "frame_wr32",
+             {{"std::uint8_t*", "frame"},
+              {"std::size_t", "off"},
+              {"std::uint32_t", "value"}});
+    add_stub("void", "frame_wr64",
+             {{"std::uint8_t*", "frame"},
+              {"std::size_t", "off"},
+              {"std::uint64_t", "value"}});
 
     // FS/GS segment-memory helper stubs (S2c-FS). The runtime holds the FS/GS
     // base internally; generated functions carry no segment state.
