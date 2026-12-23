@@ -310,3 +310,7 @@ d3dx9_43.dll	D3DXVec4Transform	row-vector v*M transform; aliasing-safe; returns 
 d3dx9_43.dll	D3DXMatrixMultiply	row-vector matrix multiply out = M1*M2; aliasing-safe; returns pOut
 d3d9.dll	Direct3DCreate9	Direct3DCreate9: SDKVersion==32 -> IDirect3D9 COM object; other version -> NULL
 d3d9.dll	Direct3DCreate9Ex	D3D9Ex unavailable: clear *ppD3D + D3DERR_NOTAVAILABLE(0x8876086A); no Ex device
+d3dx9_43.dll	D3DXCreateTexture	device-validated texture state + guest pixel arena -> IDirect3DTexture9; D3DX_DEFAULT both width/height -> 256x256, one -> other side, 0 -> 1; MipLevels 0/D3DX_DEFAULT -> INVALIDCALL (level 0 only); Format D3DX_DEFAULT -> A8R8G8B8
+d3dx9_43.dll	D3DXCreateSprite	headless ID3DXSprite object (14-slot vtable; state/batch only)
+d3dx9_43.dll	D3DXLoadSurfaceFromSurface	guest-memory surface rectangle copy; NULL rect = whole surface, differing rect sizes = nearest-neighbour; boundary+format checks
+d3dx9_43.dll	D3DXFrameFind	guest-memory D3DXFRAME tree preorder exact-strcmp lookup; depth/nodes limits; miss returns 0

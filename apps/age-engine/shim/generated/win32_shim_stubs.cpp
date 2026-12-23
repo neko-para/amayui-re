@@ -55,14 +55,6 @@ std::uint32_t D3DXCreateTextureFromFileInMemory(ThreadCtx& thread, std::uint32_t
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D49Cu, "d3dx9_43.dll", "D3DXCreateTextureFromFileInMemory", "D3DXCreateTextureFromFileInMemory");
 }
 
-// slot=0x0051D4AC import=D3DXFrameFind
-std::uint32_t D3DXFrameFind(ThreadCtx& thread, std::uint32_t pFrameRoot, std::uint32_t pName) {
-    (void)thread;
-    (void)pFrameRoot;
-    (void)pName;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4ACu, "d3dx9_43.dll", "D3DXFrameFind", "D3DXFrameFind");
-}
-
 // slot=0x0051D4B0 import=D3DXLoadMeshHierarchyFromXInMemory
 std::uint32_t D3DXLoadMeshHierarchyFromXInMemory(ThreadCtx& thread, std::uint32_t pData, std::uint32_t SizeOfData, std::uint32_t MeshOptions, std::uint32_t pD3DDevice, std::uint32_t pAllocateHierarchy, std::uint32_t pLoadUserData, std::uint32_t ppFrameHierarchy, std::uint32_t ppAnimController) {
     (void)thread;
@@ -83,42 +75,6 @@ std::uint32_t D3DXComputeNormals(ThreadCtx& thread, std::uint32_t pMesh, std::ui
     (void)pMesh;
     (void)pAdjacency;
     ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4B4u, "d3dx9_43.dll", "D3DXComputeNormals", "D3DXComputeNormals");
-}
-
-// slot=0x0051D4B8 import=D3DXLoadSurfaceFromSurface
-std::uint32_t D3DXLoadSurfaceFromSurface(ThreadCtx& thread, std::uint32_t pDestSurface, std::uint32_t pDestPalette, std::uint32_t pDestRect, std::uint32_t pSrcSurface, std::uint32_t pSrcPalette, std::uint32_t pSrcRect, std::uint32_t Filter, std::uint32_t ColorKey) {
-    (void)thread;
-    (void)pDestSurface;
-    (void)pDestPalette;
-    (void)pDestRect;
-    (void)pSrcSurface;
-    (void)pSrcPalette;
-    (void)pSrcRect;
-    (void)Filter;
-    (void)ColorKey;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4B8u, "d3dx9_43.dll", "D3DXLoadSurfaceFromSurface", "D3DXLoadSurfaceFromSurface");
-}
-
-// slot=0x0051D4BC import=D3DXCreateTexture
-std::uint32_t D3DXCreateTexture(ThreadCtx& thread, std::uint32_t pDevice, std::uint32_t Width, std::uint32_t Height, std::uint32_t MipLevels, std::uint32_t Usage, std::uint32_t Format, std::uint32_t Pool, std::uint32_t ppTexture) {
-    (void)thread;
-    (void)pDevice;
-    (void)Width;
-    (void)Height;
-    (void)MipLevels;
-    (void)Usage;
-    (void)Format;
-    (void)Pool;
-    (void)ppTexture;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4BCu, "d3dx9_43.dll", "D3DXCreateTexture", "D3DXCreateTexture");
-}
-
-// slot=0x0051D4D4 import=D3DXCreateSprite
-std::uint32_t D3DXCreateSprite(ThreadCtx& thread, std::uint32_t pDevice, std::uint32_t ppSprite) {
-    (void)thread;
-    (void)pDevice;
-    (void)ppSprite;
-    ::age::generated::rt::detail::stub_win32_shim_trap(0x0051D4D4u, "d3dx9_43.dll", "D3DXCreateSprite", "D3DXCreateSprite");
 }
 
 }  // namespace age::runtime::win32::d3dx9_43

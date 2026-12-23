@@ -42,6 +42,19 @@ std::uint32_t create_texture_object(ThreadCtx& thread,
 std::uint32_t create_sprite_object(ThreadCtx& thread,
                                    std::uint32_t device_object);
 
+// D3DXLoadSurfaceFromSurface semantic helper: copies a rectangle between two
+// live IDirect3DSurface9 objects in guest memory.  NULL rects mean the whole
+// surface; differing rect sizes use nearest-neighbour sampling.  Returns
+// D3D_OK or D3DERR_INVALIDCALL.  ColorKey != 0 is rejected by a loud abort
+// (no colour-key path on this line, matching the documented lift boundary).
+std::uint32_t load_surface_from_surface(ThreadCtx& thread,
+                                        std::uint32_t dest_surface,
+                                        std::uint32_t dest_rect_ea,
+                                        std::uint32_t src_surface,
+                                        std::uint32_t src_rect_ea,
+                                        std::uint32_t filter,
+                                        std::uint32_t color_key);
+
 // Read-only device counters for the pure guard (presents/clears/scene/resets).
 bool device_counters(ThreadCtx& thread, std::uint32_t device_object,
                      std::uint32_t* presents, std::uint32_t* clears,

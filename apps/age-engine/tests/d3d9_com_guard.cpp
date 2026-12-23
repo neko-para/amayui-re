@@ -44,6 +44,7 @@ using namespace age::runtime;
 constexpr std::uint32_t kSdkVersion = 32u;
 constexpr std::uint32_t kSOk = 0x00000000u;
 constexpr std::uint32_t kNoInterface = 0x80004002u;
+constexpr std::uint32_t kInvalidArg = 0x80070057u;
 constexpr std::uint32_t kInvalidCall = 0x8876086Cu;
 constexpr std::uint32_t kNotAvailable = 0x8876086Au;
 constexpr std::uint32_t kDeviceInvalid = 0x88760868u;
@@ -157,6 +158,71 @@ int run_death_case(const char* case_name, const char* token_text) {
             token);
         (void)trap(0u);
         return 0;
+    }
+    if (std::string(case_name).rfind("frame_", 0) == 0) {
+        ProcessState process(layout::kGuestHeapBase, layout::kGuestHeapSize);
+        (void)process.memory().virtual_alloc(
+            layout::kGuestHeapBase, layout::kGuestHeapSize,
+            MemoryArena::AllocMode::Reserve, MemoryProtection::ReadWrite);
+        const std::uint32_t scratch_ea = process.memory().virtual_alloc(
+            kScratch, kScratchBytes, MemoryArena::AllocMode::ReserveCommit,
+            MemoryProtection::ReadWrite);
+        if (scratch_ea != kScratch) return 2;
+        auto death_thread = process.create_thread();
+        ThreadActivation active(*death_thread);
+        auto& death_mem = process.memory();
+        const std::uint32_t name_ea = scratch_ea + 0x2800u;
+        (void)death_mem.wr8(name_ea, static_cast<std::uint8_t>('x'));
+        (void)death_mem.wr8(name_ea + 1u, 0u);
+        const std::uint32_t other_name_ea = scratch_ea + 0x2810u;
+        (void)death_mem.wr8(other_name_ea, static_cast<std::uint8_t>('y'));
+        (void)death_mem.wr8(other_name_ea + 1u, 0u);
+        const auto write_frame = [&](std::uint32_t ea, std::uint32_t name,
+                                     std::uint32_t sibling,
+                                     std::uint32_t child) {
+            for (std::uint32_t i = 0; i < 0x50u; ++i) {
+                (void)death_mem.wr8(ea + i, 0u);
+            }
+            (void)death_mem.wr32(ea + 0x00u, name);
+            (void)death_mem.wr32(ea + 0x48u, sibling);
+            (void)death_mem.wr32(ea + 0x4Cu, child);
+        };
+        if (case_name == std::string("frame_null_root")) {
+            (void)win32::d3dx9_43::D3DXFrameFind(*death_thread, 0u, name_ea);
+            return 0;
+        }
+        if (case_name == std::string("frame_bad_root")) {
+            (void)win32::d3dx9_43::D3DXFrameFind(*death_thread, 0x30000000u,
+                                                 name_ea);
+            return 0;
+        }
+        const std::uint32_t frame_ea = scratch_ea + 0x2000u;
+        const std::uint32_t empty_name_ea = scratch_ea + 0x2820u;
+        (void)death_mem.wr8(empty_name_ea, 0u);
+        if (case_name == std::string("frame_null_name")) {
+            write_frame(frame_ea, name_ea, 0u, 0u);
+            (void)win32::d3dx9_43::D3DXFrameFind(*death_thread, frame_ea, 0u);
+            return 0;
+        }
+        if (case_name == std::string("frame_empty_name")) {
+            write_frame(frame_ea, name_ea, 0u, 0u);
+            (void)win32::d3dx9_43::D3DXFrameFind(*death_thread, frame_ea,
+                                                 empty_name_ea);
+            return 0;
+        }
+        if (case_name == std::string("frame_child_cycle")) {
+            write_frame(frame_ea, name_ea, 0u, frame_ea);
+            (void)win32::d3dx9_43::D3DXFrameFind(*death_thread, frame_ea,
+                                                 other_name_ea);
+            return 0;
+        }
+        if (case_name == std::string("frame_sibling_cycle")) {
+            write_frame(frame_ea, name_ea, frame_ea, 0u);
+            (void)win32::d3dx9_43::D3DXFrameFind(*death_thread, frame_ea,
+                                                 other_name_ea);
+            return 0;
+        }
+        return 2;
     }
     return 2;
 }
@@ -1254,6 +1320,511 @@ int main(int argc, char** argv) {
           "Sprite release frees its state block");
 
     // ------------------------------------------------------------------
+    // Batch 2a: D3DX9 exports (CreateTexture / CreateSprite /
+    // LoadSurfaceFromSurface / FrameFind)
+    // ------------------------------------------------------------------
+    const GuestHeap::Stats before_d3dx = heap_allocator.stats();
+    const std::uint32_t d3dx_out = scratch + 0x1800u;
+    const std::uint32_t d3dx_desc = scratch + 0x1810u;
+    const std::uint32_t d3dx_lock = scratch + 0x1840u;
+
+    // D3DXCreateTexture: contract errors are fail-closed HRESULTs.
+    check(win32::d3dx9_43::D3DXCreateTexture(
+              *thread, device, 4u, 4u, 1u, 0u, 21u, 0u, 0u) == kInvalidCall,
+          "D3DXCreateTexture: NULL ppTexture -> D3DERR_INVALIDCALL");
+    check(win32::d3dx9_43::D3DXCreateTexture(
+              *thread, device, 4u, 4u, 1u, 0u, 21u, 0u, 0x30000000u) ==
+              kInvalidCall,
+          "D3DXCreateTexture: uncommitted ppTexture -> INVALIDCALL");
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTexture(
+              *thread, 0u, 4u, 4u, 1u, 0u, 21u, 0u, d3dx_out) == kInvalidArg &&
+              guest_u32(process, d3dx_out) == 0u,
+          "D3DXCreateTexture: pDevice=NULL -> E_INVALIDARG, out cleared");
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTexture(
+              *thread, obj, 4u, 4u, 1u, 0u, 21u, 0u, d3dx_out) ==
+                  kInvalidCall &&
+              guest_u32(process, d3dx_out) == 0u,
+          "D3DXCreateTexture: IDirect3D9 is not a device -> INVALIDCALL");
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTexture(
+              *thread, device, 4u, 4u, 0u, 0u, 21u, 0u, d3dx_out) ==
+                  kInvalidCall &&
+              guest_u32(process, d3dx_out) == 0u,
+          "D3DXCreateTexture: MipLevels=0 -> INVALIDCALL, out cleared");
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTexture(
+              *thread, device, 4u, 4u, 0xFFFFFFFFu, 0u, 21u, 0u, d3dx_out) ==
+                  kInvalidCall &&
+              guest_u32(process, d3dx_out) == 0u,
+          "D3DXCreateTexture: MipLevels=D3DX_DEFAULT -> INVALIDCALL");
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTexture(
+              *thread, device, 4u, 4u, 2u, 0u, 21u, 0u, d3dx_out) ==
+              kInvalidCall,
+          "D3DXCreateTexture: MipLevels=2 unsupported -> INVALIDCALL");
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTexture(
+              *thread, device, 4u, 4u, 1u, 0u, 999u, 0u, d3dx_out) ==
+              kInvalidCall,
+          "D3DXCreateTexture: unsupported format -> INVALIDCALL");
+
+    auto check_created_texture = [&](std::uint32_t tex, std::uint32_t expect_w,
+                                     std::uint32_t expect_h) {
+        for (std::uint32_t i = 0; i < 32u; ++i) {
+            (void)memory.wr8(d3dx_desc + i, 0xAAu);
+        }
+        return tex != 0u && com.iface_of(tex) == "IDirect3DTexture9" &&
+               call_v(process, tex, 0x44u, 0u, d3dx_desc) == kSOk &&
+               guest_u32(process, d3dx_desc + 0u) == 21u &&
+               guest_u32(process, d3dx_desc + 24u) == expect_w &&
+               guest_u32(process, d3dx_desc + 28u) == expect_h &&
+               call_v(process, tex, 0x34u) == 1u;
+    };
+
+    // Width/Height == 0 -> 1.
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTexture(
+              *thread, device, 0u, 0u, 1u, 0u, 21u, 0u, d3dx_out) == kSOk,
+          "D3DXCreateTexture(Width=0,Height=0): S_OK");
+    const std::uint32_t d3dx_tex_zero = guest_u32(process, d3dx_out);
+    check(check_created_texture(d3dx_tex_zero, 1u, 1u),
+          "D3DXCreateTexture(Width=0,Height=0): normalized 1x1");
+    check(release_any(d3dx_tex_zero) == 0u && !com.find(d3dx_tex_zero),
+          "D3DXCreateTexture(Width=0,Height=0) released at zero");
+
+    // One side D3DX_DEFAULT -> the other side's dimension.
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTexture(
+              *thread, device, 0xFFFFFFFFu, 6u, 1u, 0u, 21u, 0u, d3dx_out) ==
+              kSOk,
+          "D3DXCreateTexture(Width=D3DX_DEFAULT,Height=6): S_OK");
+    const std::uint32_t d3dx_tex_wdef = guest_u32(process, d3dx_out);
+    check(check_created_texture(d3dx_tex_wdef, 6u, 6u),
+          "D3DXCreateTexture(Width=D3DX_DEFAULT,Height=6): 6x6");
+    check(release_any(d3dx_tex_wdef) == 0u && !com.find(d3dx_tex_wdef),
+          "D3DXCreateTexture(Width=D3DX_DEFAULT) released at zero");
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTexture(
+              *thread, device, 5u, 0xFFFFFFFFu, 1u, 0u, 21u, 0u, d3dx_out) ==
+              kSOk,
+          "D3DXCreateTexture(Width=5,Height=D3DX_DEFAULT): S_OK");
+    const std::uint32_t d3dx_tex_hdef = guest_u32(process, d3dx_out);
+    check(check_created_texture(d3dx_tex_hdef, 5u, 5u),
+          "D3DXCreateTexture(Width=5,Height=D3DX_DEFAULT): 5x5");
+    check(release_any(d3dx_tex_hdef) == 0u && !com.find(d3dx_tex_hdef),
+          "D3DXCreateTexture(Height=D3DX_DEFAULT) released at zero");
+
+    // Both D3DX_DEFAULT -> 256x256; Format D3DX_DEFAULT -> 21.
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTexture(
+              *thread, device, 0xFFFFFFFFu, 0xFFFFFFFFu, 1u, 0u,
+              0xFFFFFFFFu, 0u, d3dx_out) == kSOk,
+          "D3DXCreateTexture(D3DX_DEFAULT width/height/format): S_OK");
+    const std::uint32_t d3dx_tex = guest_u32(process, d3dx_out);
+    check(check_created_texture(d3dx_tex, 256u, 256u),
+          "D3DXCreateTexture(both D3DX_DEFAULT): 256x256 D3DFMT_A8R8G8B8");
+
+    // Explicit creation and basic pixel write through LockRect.
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateTexture(
+              *thread, device, 2u, 2u, 1u, 0u, 21u, 0u, d3dx_out) == kSOk,
+          "D3DXCreateTexture(2x2 A8R8G8B8): S_OK");
+    const std::uint32_t d3dx_tex2 = guest_u32(process, d3dx_out);
+    check(d3dx_tex2 != 0u, "D3DXCreateTexture(2x2) returned an object");
+    check(call_v(process, d3dx_tex2, 0x4Cu, 0u, d3dx_lock, 0u, 0u) == kSOk &&
+              guest_u32(process, d3dx_lock) == 8u,
+          "D3DXCreateTexture(2x2) LockRect: pitch 8");
+    const std::uint32_t d3dx_tex2_bits = guest_u32(process, d3dx_lock + 4u);
+    check(memory.wr32(d3dx_tex2_bits, 0xFF112233u) &&
+              memory.wr32(d3dx_tex2_bits + 8u, 0xFF445566u) &&
+              call_v(process, d3dx_tex2, 0x50u, 0u) == kSOk,
+          "D3DXCreateTexture(2x2) LockRect/write/Unlock: S_OK");
+
+    // D3DXCreateSprite + Begin/Draw/End/SetTransform.
+    check(win32::d3dx9_43::D3DXCreateSprite(*thread, device, 0u) ==
+              kInvalidCall,
+          "D3DXCreateSprite: NULL ppSprite -> INVALIDCALL");
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateSprite(*thread, 0u, d3dx_out) ==
+                  kInvalidArg &&
+              guest_u32(process, d3dx_out) == 0u,
+          "D3DXCreateSprite: pDevice=NULL -> E_INVALIDARG, out cleared");
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateSprite(*thread, obj, d3dx_out) ==
+                  kInvalidCall &&
+              guest_u32(process, d3dx_out) == 0u,
+          "D3DXCreateSprite: non-device object -> INVALIDCALL");
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(win32::d3dx9_43::D3DXCreateSprite(*thread, device, d3dx_out) ==
+              kSOk,
+          "D3DXCreateSprite: S_OK");
+    const std::uint32_t d3dx_sprite = guest_u32(process, d3dx_out);
+    check(d3dx_sprite != 0u &&
+              com.iface_of(d3dx_sprite) == "ID3DXSprite",
+          "D3DXCreateSprite returns ID3DXSprite");
+    const std::uint32_t d3dx_matrix_in = scratch + 0x1900u;
+    const std::uint32_t d3dx_matrix_out = scratch + 0x1940u;
+    for (std::uint32_t i = 0; i < 16u; ++i) {
+        (void)memory.wr32(d3dx_matrix_in + i * 4u, 0x3F800000u + i);
+    }
+    check(call_v(process, d3dx_sprite, 0x14u, d3dx_matrix_in) == kSOk &&
+              call_v(process, d3dx_sprite, 0x10u, d3dx_matrix_out) == kSOk,
+          "D3DXCreateSprite SetTransform/GetTransform: S_OK");
+    bool d3dx_sprite_matrix_match = true;
+    for (std::uint32_t i = 0; i < 16u; ++i) {
+        if (guest_u32(process, d3dx_matrix_out + i * 4u) !=
+            0x3F800000u + i) {
+            d3dx_sprite_matrix_match = false;
+            break;
+        }
+    }
+    check(d3dx_sprite_matrix_match,
+          "D3DXCreateSprite transform roundtrip exact bits");
+    check(call_v(process, d3dx_sprite, 0x20u, 0u) == kSOk &&
+              call_v(process, d3dx_sprite, 0x24u, d3dx_tex, 0u, 0u, 0u,
+                     0xFFFFFFFFu) == kSOk &&
+              call_v(process, d3dx_sprite, 0x2Cu) == kSOk,
+          "D3DXCreateSprite Begin/Draw(created texture)/End: S_OK");
+    check(call_v(process, d3dx_sprite, 0x24u, 0u, 0u, 0u, 0u, 0u) ==
+              kInvalidCall,
+          "D3DXCreateSprite Draw outside Begin: INVALIDCALL");
+
+    // D3DXLoadSurfaceFromSurface: two offscreen surfaces, pixel copy.
+    const std::uint32_t d3dx_surf_out = scratch + 0x1980u;
+    const std::uint32_t d3dx_rect_src = scratch + 0x1A00u;
+    const std::uint32_t d3dx_rect_dst = scratch + 0x1A10u;
+    const std::uint32_t d3dx_surf_lock = scratch + 0x1A20u;
+    check(call_v(process, device, 0x90u, 4u, 4u, 21u, 2u, d3dx_surf_out,
+                 0u) == kSOk,
+          "D3DX surface src CreateOffscreenPlainSurface(4x4): S_OK");
+    const std::uint32_t d3dx_src = guest_u32(process, d3dx_surf_out);
+    check(call_v(process, device, 0x90u, 4u, 4u, 21u, 2u, d3dx_surf_out,
+                 0u) == kSOk,
+          "D3DX surface dst CreateOffscreenPlainSurface(4x4): S_OK");
+    const std::uint32_t d3dx_dst = guest_u32(process, d3dx_surf_out);
+    check(d3dx_src != 0u && d3dx_dst != 0u && d3dx_src != d3dx_dst &&
+              com.iface_of(d3dx_src) == "IDirect3DSurface9" &&
+              com.iface_of(d3dx_dst) == "IDirect3DSurface9",
+          "D3DXLoadSurfaceFromSurface: both operands are IDirect3DSurface9");
+    check(call_v(process, d3dx_src, 0x34u, d3dx_surf_lock, 0u, 0u) == kSOk,
+          "D3DX src surface LockRect: S_OK");
+    const std::uint32_t d3dx_src_pitch = guest_u32(process, d3dx_surf_lock);
+    const std::uint32_t d3dx_src_bits =
+        guest_u32(process, d3dx_surf_lock + 4u);
+    check(d3dx_src_pitch == 16u, "D3DX src surface pitch is 16");
+    for (std::uint32_t y = 0; y < 4u; ++y) {
+        for (std::uint32_t x = 0; x < 4u; ++x) {
+            (void)memory.wr32(d3dx_src_bits + y * d3dx_src_pitch + x * 4u,
+                              0xFF000000u | (y * 0x10u + x + 1u));
+        }
+    }
+    check(call_v(process, d3dx_src, 0x38u) == kSOk,
+          "D3DX src surface UnlockRect: S_OK");
+
+    // Full-surface copy with NULL rects.
+    check(win32::d3dx9_43::D3DXLoadSurfaceFromSurface(
+              *thread, d3dx_dst, 0u, 0u, d3dx_src, 0u, 0u, 0u, 0u) == kSOk,
+          "D3DXLoadSurfaceFromSurface full NULL rects: S_OK");
+    check(call_v(process, d3dx_dst, 0x34u, d3dx_surf_lock, 0u, 0u) == kSOk,
+          "D3DX dst surface LockRect after full copy: S_OK");
+    const std::uint32_t d3dx_dst_pitch = guest_u32(process, d3dx_surf_lock);
+    const std::uint32_t d3dx_dst_bits =
+        guest_u32(process, d3dx_surf_lock + 4u);
+    bool d3dx_full_copy_ok = true;
+    for (std::uint32_t y = 0; y < 4u; ++y) {
+        for (std::uint32_t x = 0; x < 4u; ++x) {
+            if (guest_u32(process,
+                          d3dx_dst_bits + y * d3dx_dst_pitch + x * 4u) !=
+                (0xFF000000u | (y * 0x10u + x + 1u))) {
+                d3dx_full_copy_ok = false;
+            }
+        }
+    }
+    check(d3dx_full_copy_ok, "D3DXLoadSurfaceFromSurface full copy pixels match");
+    check(call_v(process, d3dx_dst, 0x38u) == kSOk,
+          "D3DX dst surface UnlockRect after full copy: S_OK");
+
+    // Sub-rect copy: src (1,1)-(3,3) -> dst (2,0)-(4,2).
+    (void)memory.wr32(d3dx_rect_src + 0u, 1u);
+    (void)memory.wr32(d3dx_rect_src + 4u, 1u);
+    (void)memory.wr32(d3dx_rect_src + 8u, 3u);
+    (void)memory.wr32(d3dx_rect_src + 12u, 3u);
+    (void)memory.wr32(d3dx_rect_dst + 0u, 2u);
+    (void)memory.wr32(d3dx_rect_dst + 4u, 0u);
+    (void)memory.wr32(d3dx_rect_dst + 8u, 4u);
+    (void)memory.wr32(d3dx_rect_dst + 12u, 2u);
+    check(win32::d3dx9_43::D3DXLoadSurfaceFromSurface(
+              *thread, d3dx_dst, 0u, d3dx_rect_dst, d3dx_src, 0u,
+              d3dx_rect_src, 0u, 0u) == kSOk,
+          "D3DXLoadSurfaceFromSurface sub-rect copy: S_OK");
+    check(call_v(process, d3dx_dst, 0x34u, d3dx_surf_lock, 0u, 0u) == kSOk,
+          "D3DX dst surface LockRect after sub-rect copy: S_OK");
+    bool d3dx_subrect_copy_ok =
+        guest_u32(process, d3dx_dst_bits + 0 * d3dx_dst_pitch + 0 * 4u) ==
+            0xFF000001u &&
+        guest_u32(process, d3dx_dst_bits + 0 * d3dx_dst_pitch + 2 * 4u) ==
+            0xFF000012u &&
+        guest_u32(process, d3dx_dst_bits + 0 * d3dx_dst_pitch + 3 * 4u) ==
+            0xFF000013u &&
+        guest_u32(process, d3dx_dst_bits + 1 * d3dx_dst_pitch + 2 * 4u) ==
+            0xFF000022u &&
+        guest_u32(process, d3dx_dst_bits + 1 * d3dx_dst_pitch + 3 * 4u) ==
+            0xFF000023u &&
+        guest_u32(process, d3dx_dst_bits + 1 * d3dx_dst_pitch + 1 * 4u) ==
+            0xFF000012u;
+    check(d3dx_subrect_copy_ok,
+          "D3DXLoadSurfaceFromSurface sub-rect copy pixels/untouched neighbour");
+    check(call_v(process, d3dx_dst, 0x38u) == kSOk,
+          "D3DX dst surface UnlockRect after sub-rect copy: S_OK");
+
+    // Scaling: src (0,0)-(2,2) -> dst (0,0)-(4,4), nearest neighbour.
+    (void)memory.wr32(d3dx_rect_src + 0u, 0u);
+    (void)memory.wr32(d3dx_rect_src + 4u, 0u);
+    (void)memory.wr32(d3dx_rect_src + 8u, 2u);
+    (void)memory.wr32(d3dx_rect_src + 12u, 2u);
+    (void)memory.wr32(d3dx_rect_dst + 0u, 0u);
+    (void)memory.wr32(d3dx_rect_dst + 4u, 0u);
+    (void)memory.wr32(d3dx_rect_dst + 8u, 4u);
+    (void)memory.wr32(d3dx_rect_dst + 12u, 4u);
+    check(win32::d3dx9_43::D3DXLoadSurfaceFromSurface(
+              *thread, d3dx_dst, 0u, d3dx_rect_dst, d3dx_src, 0u,
+              d3dx_rect_src, 0u, 0u) == kSOk,
+          "D3DXLoadSurfaceFromSurface nearest-neighbour scale: S_OK");
+    check(call_v(process, d3dx_dst, 0x34u, d3dx_surf_lock, 0u, 0u) == kSOk,
+          "D3DX dst surface LockRect after scale: S_OK");
+    bool d3dx_scale_ok = true;
+    for (std::uint32_t y = 0; y < 4u; ++y) {
+        for (std::uint32_t x = 0; x < 4u; ++x) {
+            const std::uint32_t expected =
+                0xFF000000u | ((y / 2u) * 0x10u + (x / 2u) + 1u);
+            if (guest_u32(process,
+                          d3dx_dst_bits + y * d3dx_dst_pitch + x * 4u) !=
+                expected) {
+                d3dx_scale_ok = false;
+            }
+        }
+    }
+    check(d3dx_scale_ok, "D3DXLoadSurfaceFromSurface nearest-neighbour pixels");
+    check(call_v(process, d3dx_dst, 0x38u) == kSOk,
+          "D3DX dst surface UnlockRect after scale: S_OK");
+
+    // Contract failures: bad objects/rects/formats return INVALIDCALL.
+    check(win32::d3dx9_43::D3DXLoadSurfaceFromSurface(
+              *thread, 0u, 0u, 0u, d3dx_src, 0u, 0u, 0u, 0u) == kInvalidCall,
+          "D3DXLoadSurfaceFromSurface: NULL dest surface -> INVALIDCALL");
+    check(win32::d3dx9_43::D3DXLoadSurfaceFromSurface(
+              *thread, device, 0u, 0u, d3dx_src, 0u, 0u, 0u, 0u) ==
+              kInvalidCall,
+          "D3DXLoadSurfaceFromSurface: non-surface dest -> INVALIDCALL");
+    check(win32::d3dx9_43::D3DXLoadSurfaceFromSurface(
+              *thread, d3dx_src, 0u, 0u, d3dx_src, 0u, 0u, 0u, 0u) ==
+              kInvalidCall,
+          "D3DXLoadSurfaceFromSurface: same surface self copy -> INVALIDCALL");
+    (void)memory.wr32(d3dx_rect_src + 0u, 0u);
+    (void)memory.wr32(d3dx_rect_src + 4u, 0u);
+    (void)memory.wr32(d3dx_rect_src + 8u, 5u);
+    (void)memory.wr32(d3dx_rect_src + 12u, 1u);
+    check(win32::d3dx9_43::D3DXLoadSurfaceFromSurface(
+              *thread, d3dx_dst, 0u, 0u, d3dx_src, 0u, d3dx_rect_src, 0u,
+              0u) == kInvalidCall,
+          "D3DXLoadSurfaceFromSurface: out-of-bounds src rect -> INVALIDCALL");
+    (void)memory.wr32(d3dx_rect_src + 0u, 2u);
+    (void)memory.wr32(d3dx_rect_src + 4u, 2u);
+    (void)memory.wr32(d3dx_rect_src + 8u, 2u);
+    (void)memory.wr32(d3dx_rect_src + 12u, 2u);
+    check(win32::d3dx9_43::D3DXLoadSurfaceFromSurface(
+              *thread, d3dx_dst, 0u, 0u, d3dx_src, 0u, d3dx_rect_src, 0u,
+              0u) == kInvalidCall,
+          "D3DXLoadSurfaceFromSurface: empty src rect -> INVALIDCALL");
+    check(win32::d3dx9_43::D3DXLoadSurfaceFromSurface(
+              *thread, d3dx_dst, 0u, 0u, d3dx_src, 0u, 0x30000000u, 0u, 0u) ==
+              kInvalidCall,
+          "D3DXLoadSurfaceFromSurface: uncommitted rect -> INVALIDCALL");
+
+    // Incompatible 16bpp destination format.
+    check(call_v(process, device, 0x90u, 4u, 4u, 23u, 2u, d3dx_surf_out,
+                 0u) == kSOk,
+          "D3DX surface CreateOffscreenPlainSurface(R5G6B5): S_OK");
+    const std::uint32_t d3dx_rgb16 = guest_u32(process, d3dx_surf_out);
+    check(d3dx_rgb16 != 0u &&
+              win32::d3dx9_43::D3DXLoadSurfaceFromSurface(
+                  *thread, d3dx_rgb16, 0u, 0u, d3dx_src, 0u, 0u, 0u, 0u) ==
+                  kInvalidCall,
+          "D3DXLoadSurfaceFromSurface: 32bpp -> 16bpp format mismatch rejected");
+    check(release_any(d3dx_rgb16) == 0u,
+          "D3DX 16bpp offscreen surface released at zero");
+
+    // Directional 32bpp format compatibility: X8R8G8B8 (22) -> A8R8G8B8
+    // (21) is rejected (no undefined top byte into alpha), while the
+    // alpha-dropping A8R8G8B8 -> X8R8G8B8 direction is accepted.
+    (void)memory.wr32(d3dx_surf_out, 0xDEADBEEFu);
+    check(call_v(process, device, 0x90u, 4u, 4u, 22u, 2u, d3dx_surf_out,
+                 0u) == kSOk,
+          "D3DX surface CreateOffscreenPlainSurface(X8R8G8B8): S_OK");
+    const std::uint32_t d3dx_x8_src = guest_u32(process, d3dx_surf_out);
+    check(d3dx_x8_src != 0u &&
+              win32::d3dx9_43::D3DXLoadSurfaceFromSurface(
+                  *thread, d3dx_dst, 0u, 0u, d3dx_x8_src, 0u, 0u, 0u, 0u) ==
+                  kInvalidCall,
+          "D3DXLoadSurfaceFromSurface: X8R8G8B8(22) -> A8R8G8B8(21) rejected");
+    (void)memory.wr32(d3dx_surf_out, 0xDEADBEEFu);
+    check(call_v(process, device, 0x90u, 4u, 4u, 22u, 2u, d3dx_surf_out,
+                 0u) == kSOk,
+          "D3DX surface CreateOffscreenPlainSurface(X8R8G8B8 dst): S_OK");
+    const std::uint32_t d3dx_x8_dst = guest_u32(process, d3dx_surf_out);
+    check(d3dx_x8_dst != 0u &&
+              win32::d3dx9_43::D3DXLoadSurfaceFromSurface(
+                  *thread, d3dx_x8_dst, 0u, 0u, d3dx_src, 0u, 0u, 0u, 0u) ==
+                  kSOk,
+          "D3DXLoadSurfaceFromSurface: A8R8G8B8(21) -> X8R8G8B8(22) accepted");
+    check(call_v(process, d3dx_x8_dst, 0x34u, d3dx_surf_lock, 0u, 0u) ==
+              kSOk,
+          "D3DX X8R8G8B8 dst LockRect after 21->22 copy: S_OK");
+    const std::uint32_t d3dx_x8_pitch =
+        guest_u32(process, d3dx_surf_lock);
+    const std::uint32_t d3dx_x8_bits =
+        guest_u32(process, d3dx_surf_lock + 4u);
+    bool d3dx_21_to_22_ok = true;
+    for (std::uint32_t y = 0; y < 4u; ++y) {
+        for (std::uint32_t x = 0; x < 4u; ++x) {
+            if (guest_u32(process,
+                          d3dx_x8_bits + y * d3dx_x8_pitch + x * 4u) !=
+                (0xFF000000u | (y * 0x10u + x + 1u))) {
+                d3dx_21_to_22_ok = false;
+            }
+        }
+    }
+    check(d3dx_21_to_22_ok,
+          "D3DXLoadSurfaceFromSurface: 21->22 copy preserves pixel bytes");
+    check(call_v(process, d3dx_x8_dst, 0x38u) == kSOk,
+          "D3DX X8R8G8B8 dst UnlockRect after 21->22 copy: S_OK");
+    check(release_any(d3dx_x8_src) == 0u && !com.find(d3dx_x8_src),
+          "D3DX X8R8G8B8 src surface released at zero");
+    check(release_any(d3dx_x8_dst) == 0u && !com.find(d3dx_x8_dst),
+          "D3DX X8R8G8B8 dst surface released at zero");
+
+    // Batch 1b review fix: GetDevice with a non-matching `this` object must
+    // fail closed instead of treating a zeroed state as a NULL device.
+    auto* texture_get_device = dynamic_dispatch::resolve_fn<
+        std::uint32_t(std::uint32_t, std::uint32_t)>(
+        vtable_token(process, d3dx_tex, 0x0Cu));
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(texture_get_device(d3dx_dst, d3dx_out) == kInvalidCall,
+          "IDirect3DTexture9::GetDevice(non-texture this): INVALIDCALL");
+    auto* surface_get_device = dynamic_dispatch::resolve_fn<
+        std::uint32_t(std::uint32_t, std::uint32_t)>(
+        vtable_token(process, d3dx_src, 0x0Cu));
+    (void)memory.wr32(d3dx_out, 0xDEADBEEFu);
+    check(surface_get_device(d3dx_tex, d3dx_out) == kInvalidCall,
+          "IDirect3DSurface9::GetDevice(non-surface this): INVALIDCALL");
+
+    // Batch 1b review fix: D3DLOCKED_RECT precheck validates all 8 bytes and
+    // rejects a range that runs past the committed page without partial write.
+    (void)memory.wr32(scratch + 0x3FFCu, 0xCAFEBABEu);
+    check(call_v(process, d3dx_src, 0x34u, scratch + 0x3FFCu, 0u, 0u) ==
+                  kInvalidCall &&
+              guest_u32(process, scratch + 0x3FFCu) == 0xCAFEBABEu,
+          "D3DLOCKED_RECT 8-byte precheck: rejects page-straddling pointer");
+    check(call_v(process, d3dx_src, 0x34u, d3dx_surf_lock, 0u, 0u) == kSOk,
+          "D3DX src surface LockRect still works after failed lock: S_OK");
+    check(call_v(process, d3dx_src, 0x38u) == kSOk,
+          "D3DX src surface UnlockRect after re-lock: S_OK");
+
+    // D3DXFrameFind: synthesized guest D3DXFRAME tree.
+    const std::uint32_t d3dx_frame_base = scratch + 0x2000u;
+    const std::uint32_t d3dx_name_base = scratch + 0x2800u;
+    auto write_name = [&](std::uint32_t ea, const char* text) {
+        const std::size_t len = std::strlen(text);
+        for (std::size_t i = 0; i <= len; ++i) {
+            (void)memory.wr8(ea + static_cast<std::uint32_t>(i),
+                             static_cast<std::uint8_t>(text[i]));
+        }
+    };
+    auto write_frame = [&](std::uint32_t ea, std::uint32_t name_ea,
+                           std::uint32_t sibling, std::uint32_t child) {
+        for (std::uint32_t i = 0; i < 0x50u; ++i) {
+            (void)memory.wr8(ea + i, 0u);
+        }
+        (void)memory.wr32(ea + 0x00u, name_ea);
+        (void)memory.wr32(ea + 0x48u, sibling);
+        (void)memory.wr32(ea + 0x4Cu, child);
+    };
+    const std::uint32_t n_root = d3dx_name_base + 0x00u;
+    const std::uint32_t n_a = d3dx_name_base + 0x10u;
+    const std::uint32_t n_b = d3dx_name_base + 0x20u;
+    const std::uint32_t n_grand = d3dx_name_base + 0x30u;
+    const std::uint32_t n_root_sib = d3dx_name_base + 0x40u;
+    const std::uint32_t n_dup = d3dx_name_base + 0x50u;
+    const std::uint32_t n_dup2 = d3dx_name_base + 0x60u;
+    const std::uint32_t n_absent = d3dx_name_base + 0x70u;
+    const std::uint32_t n_prefix = d3dx_name_base + 0x80u;
+    const std::uint32_t n_case = d3dx_name_base + 0x90u;
+    write_name(n_root, "root");
+    write_name(n_a, "alpha");
+    write_name(n_b, "beta");
+    write_name(n_grand, "grand");
+    write_name(n_root_sib, "root_sibling");
+    write_name(n_dup, "dup");
+    write_name(n_dup2, "dup2");
+    write_name(n_absent, "nope");
+    write_name(n_prefix, "gran");
+    write_name(n_case, "Grand");
+    const std::uint32_t f_root = d3dx_frame_base + 0x000u;
+    const std::uint32_t f_a = d3dx_frame_base + 0x080u;
+    const std::uint32_t f_b = d3dx_frame_base + 0x100u;
+    const std::uint32_t f_grand = d3dx_frame_base + 0x180u;
+    const std::uint32_t f_root_sib = d3dx_frame_base + 0x200u;
+    const std::uint32_t f_dup1 = d3dx_frame_base + 0x280u;
+    const std::uint32_t f_dup2 = d3dx_frame_base + 0x300u;
+    const std::uint32_t f_dup3 = d3dx_frame_base + 0x380u;
+    write_frame(f_root, n_root, f_root_sib, f_a);
+    write_frame(f_a, n_a, f_b, 0u);
+    write_frame(f_b, n_b, 0u, f_grand);
+    write_frame(f_grand, n_grand, 0u, 0u);
+    write_frame(f_root_sib, n_root_sib, 0u, f_dup1);
+    write_frame(f_dup1, n_dup, f_dup2, 0u);
+    write_frame(f_dup2, n_dup, f_dup3, 0u);
+    write_frame(f_dup3, n_dup2, 0u, 0u);
+    check(win32::d3dx9_43::D3DXFrameFind(*thread, f_root, n_root) == f_root,
+          "D3DXFrameFind: root hit");
+    check(win32::d3dx9_43::D3DXFrameFind(*thread, f_root, n_a) == f_a,
+          "D3DXFrameFind: first child hit");
+    check(win32::d3dx9_43::D3DXFrameFind(*thread, f_root, n_b) == f_b,
+          "D3DXFrameFind: child sibling hit");
+    check(win32::d3dx9_43::D3DXFrameFind(*thread, f_root, n_grand) == f_grand,
+          "D3DXFrameFind: grandchild (child -> sibling -> child) hit");
+    check(win32::d3dx9_43::D3DXFrameFind(*thread, f_root, n_root_sib) ==
+              f_root_sib,
+          "D3DXFrameFind: root sibling hit");
+    check(win32::d3dx9_43::D3DXFrameFind(*thread, f_root, n_dup) == f_dup1,
+          "D3DXFrameFind: duplicate names return the first preorder node");
+    check(win32::d3dx9_43::D3DXFrameFind(*thread, f_root, n_dup2) == f_dup3,
+          "D3DXFrameFind: later sibling subtree node hit");
+    check(win32::d3dx9_43::D3DXFrameFind(*thread, f_b, n_grand) == f_grand,
+          "D3DXFrameFind: lookup from a non-root subtree works");
+    check(win32::d3dx9_43::D3DXFrameFind(*thread, f_root, n_absent) == 0u,
+          "D3DXFrameFind: absent name returns 0");
+    check(win32::d3dx9_43::D3DXFrameFind(*thread, f_root, n_prefix) == 0u,
+          "D3DXFrameFind: exact strcmp rejects a prefix name");
+    check(win32::d3dx9_43::D3DXFrameFind(*thread, f_root, n_case) == 0u,
+          "D3DXFrameFind: exact strcmp is case-sensitive");
+
+    check(release_any(d3dx_sprite) == 0u && !com.find(d3dx_sprite),
+          "D3DXCreateSprite object released at zero");
+    check(release_any(d3dx_tex) == 0u && !com.find(d3dx_tex),
+          "D3DXCreateTexture default object released at zero");
+    check(release_any(d3dx_tex2) == 0u && !com.find(d3dx_tex2),
+          "D3DXCreateTexture 2x2 object released at zero");
+    check(release_any(d3dx_src) == 0u && !com.find(d3dx_src),
+          "D3DX surface src released at zero");
+    check(release_any(d3dx_dst) == 0u && !com.find(d3dx_dst),
+          "D3DX surface dst released at zero");
+    check(same_heap_usage(heap_allocator.stats(), before_d3dx),
+          "Batch 2a release frees texture/sprite/surface state and pixel blocks");
+
+    // ------------------------------------------------------------------
     // Batch 1b: Reset rebuilds default back buffer/depth surfaces
     // ------------------------------------------------------------------
     check(call_v(process, device, 0x164u, 0x244u) == kSOk,
@@ -1350,6 +1921,21 @@ int main(int argc, char** argv) {
                       "iface=IDirect3DDevice9",
                       "method=unsupported+0x144",
                       "offset=0x144"});
+    check_death_case(argv[0], "frame_null_root", 0u,
+                     {"d3dx9_43!D3DXFrameFind", "pFrameRoot is NULL"});
+    check_death_case(argv[0], "frame_bad_root", 0u,
+                     {"d3dx9_43!D3DXFrameFind",
+                      "pFrameRoot is not readable for 0x50 bytes"});
+    check_death_case(argv[0], "frame_null_name", 0u,
+                     {"d3dx9_43!D3DXFrameFind", "pName is NULL/unreadable"});
+    check_death_case(argv[0], "frame_empty_name", 0u,
+                     {"d3dx9_43!D3DXFrameFind", "pName is the empty string"});
+    check_death_case(argv[0], "frame_child_cycle", 0u,
+                     {"d3dx9_43!D3DXFrameFind",
+                      "exceeds depth limit 64"});
+    check_death_case(argv[0], "frame_sibling_cycle", 0u,
+                     {"d3dx9_43!D3DXFrameFind",
+                      "exceeded visited-node limit 100000"});
 
     if (g_failures != 0) {
         std::printf("%d guard check(s) failed\n", g_failures);

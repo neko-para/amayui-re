@@ -283,6 +283,7 @@ add_library(age_engine_win32_shims STATIC
     src/runtime/win32/user32_msg_input.cpp
     src/runtime/win32/user32_window.cpp
     src/runtime/win32/d3dx9_math.cpp
+    src/runtime/win32/d3dx9_com.cpp
     src/runtime/win32/d3d9.cpp
     src/runtime/win32/d3d9_com.cpp
     src/runtime/dynamic_dispatch.cpp

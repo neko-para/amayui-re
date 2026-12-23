@@ -417,11 +417,12 @@ void fill_surface_rect(ThreadCtx& thread, const SurfaceState& surface,
     }
 }
 
-bool formats_layout_compatible(std::uint32_t a, std::uint32_t b) {
-    if (a == b) return true;
-    const bool a32 = (a == kFmtA8R8G8B8 || a == kFmtX8R8G8B8);
-    const bool b32 = (b == kFmtA8R8G8B8 || b == kFmtX8R8G8B8);
-    return a32 && b32;
+bool formats_layout_compatible(std::uint32_t src, std::uint32_t dst) {
+    if (src == dst) return true;
+    // Only the alpha-dropping direction is legal: A8R8G8B8 -> X8R8G8B8.
+    // X8R8G8B8 -> A8R8G8B8 would copy an undefined top byte into the
+    // destination alpha channel and is rejected.
+    return src == kFmtA8R8G8B8 && dst == kFmtX8R8G8B8;
 }
 
 bool copy_surface_rect_impl(ThreadCtx& thread, const SurfaceState& src,
@@ -1038,7 +1039,7 @@ bool read_surface_locked_rect(ThreadCtx& thread, const char* method,
     if (state.locked != 0u) return false;
     if (locked_rect_ea == 0u) return false;
     auto& memory = thread.process->memory();
-    if (!readable_guest(thread, locked_rect_ea, 4u)) return false;
+    if (!readable_guest(thread, locked_rect_ea, 8u)) return false;
     // Validate the whole 8-byte D3DLOCKED_RECT destination by writing after
     // all geometry checks succeed.
     std::int32_t l = 0, t = 0, r = static_cast<std::int32_t>(state.width),
@@ -1163,6 +1164,110 @@ bool device_counters(ThreadCtx& thread, std::uint32_t device_object,
     if (ends != nullptr) *ends = state.ends;
     if (resets != nullptr) *resets = state.resets;
     return true;
+}
+
+namespace {
+bool load_surface_object(ThreadCtx& thread, std::uint32_t self,
+                         const char* iface, const char* method,
+                         SurfaceState* out, std::uint32_t* out_state_ea);
+}  // namespace
+
+std::uint32_t load_surface_from_surface(ThreadCtx& thread,
+                                        std::uint32_t dest_surface,
+                                        std::uint32_t dest_rect_ea,
+                                        std::uint32_t src_surface,
+                                        std::uint32_t src_rect_ea,
+                                        std::uint32_t filter,
+                                        std::uint32_t color_key) {
+    // Only nearest-neighbour sampling exists on this headless line; the
+    // filter argument does not change the sampled pixel.
+    (void)filter;
+    if (thread.process == nullptr) return kInvalidCall;
+    if (color_key != 0u) {
+        com_abort("D3DXLoadSurfaceFromSurface",
+                  "ColorKey != 0 is unsupported (no colour-key path)", color_key);
+    }
+    SurfaceState src{}, dst{};
+    std::uint32_t dst_state_ea = 0u;
+    if (!load_surface_object(thread, src_surface, "IDirect3DSurface9",
+                             "D3DXLoadSurfaceFromSurface(src)", &src,
+                             nullptr) ||
+        !load_surface_object(thread, dest_surface, "IDirect3DSurface9",
+                             "D3DXLoadSurfaceFromSurface(dst)", &dst,
+                             &dst_state_ea)) {
+        return kInvalidCall;
+    }
+    if (src_surface == dest_surface) return kInvalidCall;
+    if (src.pixels == 0u || dst.pixels == 0u) return kInvalidCall;
+    std::int32_t sl = 0, st = 0, sr = static_cast<std::int32_t>(src.width),
+                 sb = static_cast<std::int32_t>(src.height);
+    std::int32_t dl = 0, dt = 0, dr = static_cast<std::int32_t>(dst.width),
+                 db = static_cast<std::int32_t>(dst.height);
+    if (src_rect_ea != 0u &&
+        !read_rect(thread, src_rect_ea, &sl, &st, &sr, &sb)) {
+        return kInvalidCall;
+    }
+    if (dest_rect_ea != 0u &&
+        !read_rect(thread, dest_rect_ea, &dl, &dt, &dr, &db)) {
+        return kInvalidCall;
+    }
+    if (!valid_rect(sl, st, sr, sb, src.width, src.height) ||
+        !valid_rect(dl, dt, dr, db, dst.width, dst.height)) {
+        return kInvalidCall;
+    }
+    if (!formats_layout_compatible(src.format, dst.format)) {
+        return kInvalidCall;
+    }
+    if (src.bpp != dst.bpp) return kInvalidCall;
+    const std::uint32_t bpp = src.bpp / 8u;
+    if (bpp != 2u && bpp != 4u) return kInvalidCall;
+    const std::uint32_t sw = static_cast<std::uint32_t>(sr - sl);
+    const std::uint32_t sh = static_cast<std::uint32_t>(sb - st);
+    const std::uint32_t dw = static_cast<std::uint32_t>(dr - dl);
+    const std::uint32_t dh = static_cast<std::uint32_t>(db - dt);
+    if (sw == 0u || sh == 0u || dw == 0u || dh == 0u) return kInvalidCall;
+    const std::uint64_t src_bytes =
+        static_cast<std::uint64_t>(src.pitch) * src.height;
+    const std::uint64_t dst_bytes =
+        static_cast<std::uint64_t>(dst.pitch) * dst.height;
+    std::uint8_t* base = thread.process->memory().base();
+    for (std::uint32_t y = 0; y < dh; ++y) {
+        const std::uint32_t sy = static_cast<std::uint32_t>(
+            static_cast<std::uint64_t>(y) * sh / dh);
+        const std::uint32_t dy = static_cast<std::uint32_t>(dt) + y;
+        const std::uint64_t srow_off =
+            static_cast<std::uint64_t>(static_cast<std::uint32_t>(st) + sy) *
+            src.pitch;
+        const std::uint64_t drow_off =
+            static_cast<std::uint64_t>(dy) * dst.pitch;
+        if (srow_off + static_cast<std::uint64_t>(sr) * bpp > src_bytes ||
+            drow_off + static_cast<std::uint64_t>(dr) * bpp > dst_bytes) {
+            return kInvalidCall;
+        }
+        const std::uint8_t* srow = base + src.pixels + srow_off;
+        std::uint8_t* drow = base + dst.pixels + drow_off;
+        if (sw == dw) {
+            std::memcpy(drow + static_cast<std::uint32_t>(dl) * bpp,
+                        srow + static_cast<std::uint32_t>(sl) * bpp,
+                        static_cast<std::size_t>(sw) * bpp);
+            continue;
+        }
+        for (std::uint32_t x = 0; x < dw; ++x) {
+            const std::uint32_t sx = static_cast<std::uint32_t>(
+                static_cast<std::uint64_t>(x) * sw / dw);
+            const std::uint8_t* sp =
+                srow + (static_cast<std::uint32_t>(sl) + sx) * bpp;
+            std::uint8_t* dp =
+                drow + (static_cast<std::uint32_t>(dl) + x) * bpp;
+            for (std::uint32_t b = 0; b < bpp; ++b) dp[b] = sp[b];
+        }
+    }
+    SurfaceState fresh{};
+    if (load_state(thread, dst_state_ea, kSurfaceMagic, &fresh)) {
+        fresh.content_version += 1u;
+        store_state(thread, dst_state_ea, fresh);
+    }
+    return kSOk;
 }
 
 std::uint32_t create_device_object(ThreadCtx& thread,
@@ -2463,8 +2568,10 @@ std::uint32_t com_IDirect3DTexture9_GetDevice(ThreadCtx& thread,
                                               std::uint32_t self,
                                               std::uint32_t out_ea) {
     SurfaceState state{};
-    load_surface_object(thread, self, "IDirect3DTexture9",
-                        "IDirect3DTexture9::GetDevice", &state, nullptr);
+    if (!load_surface_object(thread, self, "IDirect3DTexture9",
+                             "IDirect3DTexture9::GetDevice", &state, nullptr)) {
+        return kInvalidCall;
+    }
     if (!add_object_ref_to_out(thread, out_ea, state.device)) {
         return kInvalidCall;
     }
@@ -2624,8 +2731,10 @@ std::uint32_t com_IDirect3DSurface9_GetDevice(ThreadCtx& thread,
                                               std::uint32_t self,
                                               std::uint32_t out_ea) {
     SurfaceState state{};
-    load_surface_object(thread, self, "IDirect3DSurface9",
-                        "IDirect3DSurface9::GetDevice", &state, nullptr);
+    if (!load_surface_object(thread, self, "IDirect3DSurface9",
+                             "IDirect3DSurface9::GetDevice", &state, nullptr)) {
+        return kInvalidCall;
+    }
     if (!add_object_ref_to_out(thread, out_ea, state.device)) {
         return kInvalidCall;
     }
