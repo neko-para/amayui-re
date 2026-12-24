@@ -13877,6 +13877,136 @@ void guard_dominating_save_pops() {
     remember("dominating save pops", r.definition);
 }
 
+// 37) pending_lost is narrowed to the argument window of a fixed-arity target:
+// a cyclic loop-header join taints the pending stack, but three pushes made in
+// the call's own block form an intact top-3 window for a 3-slot stdcall
+// (the `_malloc` / HeapAlloc shape, 0x004EA55E). A window that reaches the
+// tainted prefix, a shorter push run, and cdecl varargs all stay fail-closed.
+void guard_pending_lost_reliable_suffix() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    const auto record_at = [](const EmitResult& result, guest_ea ea)
+        -> const IndirectCallRecord* {
+        for (const IndirectCallRecord& rec : result.indirect) {
+            if (rec.call_ea == ea) return &rec;
+        }
+        return nullptr;
+    };
+    const auto has = [](const EmitResult& result, const char* text) {
+        return result.definition.find(text) != std::string::npos;
+    };
+    const guest_ea kSlot = 0x005000B0u;
+
+    // Loop header at kEntry+19: entry-side pending arities (1) differ from the
+    // backedge (0, the call consumed its pushes) => join conflict => taint.
+    // In the tainted header block three fresh pushes precede the call.
+    const std::vector<u8> positive = bytes_of(
+        {0x85, 0xC0, 0x74, 0x0A, 0x68, 0x01, 0x00, 0x00, 0x00, 0xE9, 0x05, 0x00,
+         0x00, 0x00, 0x68, 0x02, 0x00, 0x00, 0x00, 0x68, 0x03, 0x00, 0x00, 0x00,
+         0x68, 0x04, 0x00, 0x00, 0x00, 0x68, 0x05, 0x00, 0x00, 0x00, 0xFF, 0x15,
+         0xB0, 0x00, 0x50, 0x00, 0x75, 0xE9, 0xC3});
+
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(kSlot, "KERNEL32.dll", "FnAlloc",
+                                          ImportContractState::Usable, 3));
+        auto target = t.target();
+        const guest_ea call_ea = kEntry + 34;
+        const EmitResult r = emit_bytes(positive, frameless, caller, nullptr,
+                                        false, true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, call_ea);
+        check(rec != nullptr &&
+                  rec->status == IndirectStatus::AutoInferred &&
+                  rec->target_resolution == TargetResolution::Import &&
+                  rec->stack_args == 3 &&
+                  rec->note.find("pending lost after join") ==
+                      std::string::npos,
+              "pending lost reliable suffix: 3 fresh pushes satisfy 3 slots");
+        check(find_spot(r, call_ea, Reason::IndirectTargetArgsMismatch) ==
+                  nullptr &&
+                  !has_spot_at(r, call_ea, Reason::IndirectTargetArgsMismatch),
+              "pending lost reliable suffix: no IndirectTargetArgsMismatch");
+        check(has(r, "(p2, p1, p0);"),
+              "pending lost reliable suffix: call passes all three arguments");
+        remember("pending lost reliable suffix: positive", r.definition);
+    }
+
+    // Same tainted loop, but the target declares 4 slots while only 3 pushes
+    // sit in the reliable suffix (pending=3): still fail-closed.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(kSlot, "KERNEL32.dll", "FnAlloc4",
+                                          ImportContractState::Usable, 4));
+        auto target = t.target();
+        const guest_ea call_ea = kEntry + 34;
+        const EmitResult r = emit_bytes(positive, frameless, caller, nullptr,
+                                        false, true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, call_ea);
+        check(rec != nullptr &&
+                  rec->status == IndirectStatus::ManualUnsupported &&
+                  rec->reason == Reason::IndirectTargetArgsMismatch &&
+                  rec->note.find("pending lost after join") !=
+                      std::string::npos,
+              "pending lost reliable suffix: 4 slots > 3 reliable stays lost");
+        check(has_spot_at(r, call_ea, Reason::IndirectTargetArgsMismatch),
+              "pending lost reliable suffix: 4-slot site is manual");
+    }
+
+    // Tainted predecessor with 1 surviving stack slot, then a successor block
+    // pushes 3 more and calls a 4-slot stdcall. The top-4 window includes the
+    // inherited tainted slot (pending=4, reliable=3) => still lost.
+    {
+        GuardTargets t;
+        t.imports.push_back(make_contract(kSlot, "KERNEL32.dll", "FnAlloc4",
+                                          ImportContractState::Usable, 4));
+        auto target = t.target();
+        const std::vector<u8> inherited = bytes_of(
+            {0x85, 0xC0, 0x74, 0x0A, 0x68, 0x01, 0x00, 0x00, 0x00, 0xE9, 0x05,
+             0x00, 0x00, 0x00, 0x68, 0x02, 0x00, 0x00, 0x00, 0x68, 0x03, 0x00,
+             0x00, 0x00, 0xE9, 0x00, 0x00, 0x00, 0x00, 0x68, 0x04, 0x00, 0x00,
+             0x00, 0x68, 0x05, 0x00, 0x00, 0x00, 0x68, 0x06, 0x00, 0x00, 0x00,
+             0xFF, 0x15, 0xB0, 0x00, 0x50, 0x00, 0x75, 0xDF, 0xC3});
+        const guest_ea call_ea = kEntry + 44;
+        const EmitResult r = emit_bytes(inherited, frameless, caller, nullptr,
+                                        false, true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, call_ea);
+        check(rec != nullptr &&
+                  rec->status == IndirectStatus::ManualUnsupported &&
+                  rec->reason == Reason::IndirectTargetArgsMismatch &&
+                  rec->note.find("pending lost after join") !=
+                      std::string::npos,
+              "pending lost reliable suffix: window into tainted slot stays "
+              "lost");
+        check(has_spot_at(r, call_ea, Reason::IndirectTargetArgsMismatch),
+              "pending lost reliable suffix: tainted-window site is manual");
+    }
+
+    // cdecl varargs consumes every pending slot: the same 3-push loop header
+    // must keep the join-taint veto even when the fixed prefix is satisfied.
+    {
+        EmitImportContract contract =
+            make_contract(kSlot, "KERNEL32.dll", "FnVar",
+                          ImportContractState::VarArgs, 0);
+        contract.is_cdecl_varargs = true;
+        contract.stack_slots = 1;
+        GuardTargets t;
+        t.imports.push_back(contract);
+        auto target = t.target();
+        const guest_ea call_ea = kEntry + 34;
+        const EmitResult r = emit_bytes(positive, frameless, caller, nullptr,
+                                        false, true, {}, {}, &target);
+        const IndirectCallRecord* rec = record_at(r, call_ea);
+        check(rec != nullptr &&
+                  rec->status == IndirectStatus::ManualUnsupported &&
+                  rec->reason == Reason::IndirectTargetArgsMismatch &&
+                  rec->note.find("pending lost after join") !=
+                      std::string::npos,
+              "pending lost reliable suffix: cdecl varargs stays fail-closed");
+        check(has_spot_at(r, call_ea, Reason::IndirectTargetArgsMismatch),
+              "pending lost reliable suffix: varargs site is manual");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -13927,6 +14057,7 @@ int main() {
     guard_s2c_indirect_calls();
     guard_s2c_indirect_fix_round();
     guard_s2c_lost_convergence();
+    guard_pending_lost_reliable_suffix();
     guard_s2c_r2_target_priority();
     guard_s2c_r2_target_edges();
     guard_s2c_r2_driver_support();

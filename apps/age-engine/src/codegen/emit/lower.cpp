@@ -2196,7 +2196,9 @@ private:
     void analyze_iat_jumps();
     void infer_indirect_call(std::size_t index, std::size_t block,
                              const std::vector<PendingRef>& pending,
-                             bool pending_lost, IndirectPlan* plan);
+                             bool pending_lost,
+                             std::size_t reliable_suffix_len,
+                             IndirectPlan* plan);
     void emit_indirect_call(std::size_t index, std::string& code);
     PendingEntry pending_from_index(std::size_t push_index) const;
     PendingEntry pending_from_ref(const PendingRef& ref) const;
@@ -11142,7 +11144,9 @@ void Lowerer::analyze_indirect_targets() {
 
 void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
                                   const std::vector<PendingRef>& pending,
-                                  bool pending_lost, IndirectPlan* plan) {
+                                  bool pending_lost,
+                                  std::size_t reliable_suffix_len,
+                                  IndirectPlan* plan) {
     const DecodedInsn& insn = insns_[index];
     plan->valid = true;
     const bool target_attempted = in_.target_index != nullptr;
@@ -11536,8 +11540,20 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
             mismatch_detail += text;
         };
         if (pending_lost) {
-            mismatch = true;
-            append("pending lost after join");
+            // Narrow the join-taint veto to the argument window the target
+            // actually consumes: a fixed-arity target only reads the top
+            // `slots` pending entries. Pushes made in this block after the
+            // tainted join are reliable, so when the whole window lies inside
+            // that reliable suffix the call's arguments are intact. cdecl
+            // varargs consumes all pending (contract `slots` is only the
+            // fixed prefix), so it stays fail-closed on any taint.
+            const bool window_unreliable =
+                contract_varargs || pending.size() < slots ||
+                slots > reliable_suffix_len;
+            if (window_unreliable) {
+                mismatch = true;
+                append("pending lost after join");
+            }
         }
         if (contract_varargs) {
             // cdecl varargs: every pending stack push is a call argument; the
@@ -11778,6 +11794,13 @@ void Lowerer::analyze_indirect_calls() {
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
         std::vector<PendingRef> pending = pending_in_[b];
         bool lost = b < pending_lost_.size() && pending_lost_[b];
+        // Slots at block entry are reliable iff the entry is untainted; every
+        // push below appends one more reliable suffix slot and every pop or
+        // clear consumes reliable slots from the top.
+        std::size_t reliable = lost ? 0 : pending.size();
+        const auto consume = [&](std::size_t k) {
+            reliable = reliable > k ? reliable - k : 0;
+        };
         for (std::size_t i = blocks_[b].begin; i < blocks_[b].end; ++i) {
             const DecodedInsn& insn = insns_[i];
             if (states_[i].structural) {
@@ -11786,44 +11809,53 @@ void Lowerer::analyze_indirect_calls() {
                     if (plain_add_esp_cleanup_delta(insn, &words) &&
                         try_pop_pending_words(pending, words)) {
                         if (pending.empty()) lost = false;
+                        consume(words);
                     } else {
                         pending.clear();
                         lost = false;
+                        reliable = 0;
                     }
                 }
                 continue;
             }
             if (insn.op == Op::Push) {
                 pending.push_back(pending_ref_from_push(i));
+                ++reliable;
                 continue;
             }
             if (insn.op == Op::Pop) {
                 if (states_[i].manual_pre) continue;
                 if (!pending.empty()) pending.pop_back();
+                consume(1);
                 continue;
             }
             if (insn.op == Op::Call) {
                 pending_lost_at_[i] = lost;
                 if (insn.branch != BranchKind::Direct) {
                     IndirectPlan plan;
-                    infer_indirect_call(i, b, pending, lost, &plan);
+                    infer_indirect_call(i, b, pending, lost, reliable, &plan);
                     indirect_plans_[i] = plan;
                     const IndirectOverride* ov =
                         find_indirect_override(insn.ea);
                     if (ov != nullptr) {
+                        std::size_t popped = 0;
                         for (u8 k = 0; k < ov->stack_args && !pending.empty();
                              ++k) {
                             pending.pop_back();
+                            ++popped;
                         }
+                        consume(popped);
                     } else if (plan.live) {
                         const std::size_t take = std::min<std::size_t>(
                             plan.stack_args, pending.size());
                         for (std::size_t k = 0; k < take; ++k) {
                             pending.pop_back();
                         }
+                        consume(take);
                     } else {
                         pending.clear();
                         lost = false;
+                        reliable = 0;
                     }
                 } else {
                     const guest_ea target =
@@ -11836,9 +11868,13 @@ void Lowerer::analyze_indirect_calls() {
                     if (effect == DirectPendingEffect::PopSlots) {
                         if (!try_pop_pending_words(pending, gate.slots)) {
                             pending.clear();
+                            reliable = 0;
+                        } else {
+                            consume(gate.slots);
                         }
                     } else if (effect == DirectPendingEffect::ClearAll) {
                         pending.clear();
+                        reliable = 0;
                     }
                     lost = false;
                 }
@@ -11851,6 +11887,7 @@ void Lowerer::analyze_indirect_calls() {
                 }
                 pending.clear();
                 lost = false;
+                reliable = 0;
                 continue;
             }
             if (insn.op == Op::Jcc) continue;
