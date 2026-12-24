@@ -1248,3 +1248,20 @@ GROUP	crt_locale_004F3AC3	0	0	-	Caller	0	true	getSystemCP(int): ESI usercall inp
 REGS	crt_locale_004F3AC3	esi
 MEMBER	crt_locale_004F3AC3	0x004F3AC3
 RETEA	0x004F3AC3	u32	verified_bytes_getSystemCP_esi_usercall_u32
+# Verified cdecl `void (void)` atexit destructors registered through
+# _atexit (0x004E873D) and invoked by _doexit (0x004EE1EB) as
+# resolve_fn<std::uint32_t()> callbacks.  The bodies load the object address
+# into ECX themselves before tail-jumping to a thiscall helper, so ECX is not
+# an incoming parameter: auto tail-ABI inheritance wrongly copied ecx=yes from
+# the thiscall target (signature 0x105 instead of the callback's U32() 0x001).
+#   0x0051C2D0  mov ecx, offset dword_55BF70 ; jmp sub_4975D0
+#   0x0051C3F0  mov ecx, offset dword_55E0A8 ; jmp sub_476220
+#   0x0051C3FA  mov ecx, offset byte_55E3A0  ; jmp sub_47F840
+#   0x0051C404  mov [0x55E3C8], bad_alloc vtable ; mov ecx, 0x55E3C8 ; jmp sub_4E88A2
+#   0x0051C423  mov ecx, [0x55F174] ; test ecx,ecx ; jz ret ; jmp _Decref (0x50C61B)
+GROUP	atexit_destructors_0051C3F0	0	0	-	Caller	0	true	verified atexit destructors: no incoming ECX/EDX/stack args, ECX is loaded inside each body
+MEMBER	atexit_destructors_0051C3F0	0x0051C2D0
+MEMBER	atexit_destructors_0051C3F0	0x0051C3F0
+MEMBER	atexit_destructors_0051C3F0	0x0051C3FA
+MEMBER	atexit_destructors_0051C3F0	0x0051C404
+MEMBER	atexit_destructors_0051C3F0	0x0051C423
