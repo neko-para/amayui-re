@@ -2175,7 +2175,7 @@ ea	name	kind	static_insns	parent	owner
 0x0048E620	sub_48E620	proc	6	-	-
 0x0048E630	sub_48E630	proc	2	-	-
 0x0048E640	sub_48E640	proc	72	-	-
-0x0048E720	sub_48E720	proc	2	-	-
+0x0048E720	sub_48E720	proc	13	-	-
 0x0048E730	sub_48E730	proc	91	-	-
 0x0048E840	sub_48E840	proc	14	-	-
 0x0048E870	sub_48E870	proc	35	-	-
