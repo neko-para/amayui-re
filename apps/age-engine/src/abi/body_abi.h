@@ -142,8 +142,12 @@ struct BodyAbiFacts {
     bool has_esp_memory_access = false;
     // True when a frameless function has an ESP-based memory access that the
     // entry-ESP depth scan could not prove to be a declared entry stack
-    // argument (rel<4 local/outgoing window, LEA, indexed/segment form,
+    // argument or a known local/outgoing window (LEA, indexed/segment form,
     // unknown join depth, a call with unavailable cleanup info, ...).
+    // A known rel<4 access (e.g. `fstp [esp]` after `sub esp,8`) is a local
+    // window: it is kept as an esp_relative manual spot by the emitter and
+    // does not block ABI signature generation. Self no-ops such as
+    // `lea esp,[esp]` / `mov esp,esp` are neither memory accesses nor facts.
     // Only this flag keeps a frameless function at unsupported frameless_esp.
     bool esp_memory_unresolved = false;
     bool has_indirect_jump = false;

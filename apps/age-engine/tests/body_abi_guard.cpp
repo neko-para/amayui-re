@@ -2784,13 +2784,98 @@ void guard_frameless_esp_entry_args() {
         const BodyFunctionScan local = scan_bytes(
             bytes_of({0x8B, 0x44, 0x24, 0x00, 0xC3}));
         check(local.abi.frame == BodyFrameKind::Frameless &&
-                  local.abi.esp_memory_unresolved &&
+                  local.abi.has_esp_memory_access &&
+                  !local.abi.esp_memory_unresolved &&
                   local.abi.stack_args.empty(),
-              "frameless esp: [esp] local window stays unresolved");
-        check(!resolve_auto(local.abi).generated &&
-                  resolve_auto(local.abi).unsupported_reason ==
-                      "frameless_esp",
-              "frameless esp: [esp] local window refuses ABI generation");
+              "frameless esp: [esp] local window is not an entry-arg blocker");
+        const BodyAbiResolution r = resolve_auto(local.abi);
+        check(r.generated && !r.manual && r.stack_offsets.empty() &&
+                  r.cleanup == CleanupOwner::Caller &&
+                  r.ret_imm_bytes == 0,
+              "frameless esp: [esp] local window still generates its ABI");
+    }
+    {
+        // sub esp,8; fstp dword ptr [esp]; add esp,8; ret -> the known
+        // rel = -8 local window is not an unproven entry stack parameter and
+        // must not refuse automatic ABI generation. The emitter keeps the
+        // [esp] access as an esp_relative manual spot (body_emit_guard).
+        const BodyFunctionScan scan = scan_bytes(bytes_of(
+            {0x83, 0xEC, 0x08, 0xD9, 0x1C, 0x24, 0x83, 0xC4, 0x08, 0xC3}));
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  scan.abi.has_esp_memory_access &&
+                  !scan.abi.esp_memory_unresolved &&
+                  scan.abi.stack_args.empty(),
+              "frameless esp: sub esp,8; fstp [esp] local window is not unresolved");
+        const BodyAbiResolution r = resolve_auto(scan.abi);
+        check(r.generated && !r.manual && r.stack_offsets.empty() &&
+                  r.cleanup == CleanupOwner::Caller &&
+                  r.ret_imm_bytes == 0,
+              "frameless esp: fstp [esp] local window does not block ABI generation");
+    }
+    {
+        // `lea esp,[esp]` (7-byte MSVC padding no-op) with a call is not an
+        // ESP memory access and must not produce frameless_esp.
+        const BodyFunctionScan lea_self = scan_bytes(bytes_of(
+            {0x8D, 0xA4, 0x24, 0x00, 0x00, 0x00, 0x00, 0xE8, 0x00, 0x00, 0x00,
+             0x00, 0xC3}));
+        check(lea_self.abi.frame == BodyFrameKind::Frameless &&
+                  !lea_self.abi.has_esp_memory_access &&
+                  !lea_self.abi.esp_memory_unresolved,
+              "frameless esp: lea esp,[esp] self no-op is not an ESP access");
+        const BodyAbiResolution r = resolve_auto(lea_self.abi);
+        check(r.generated && !r.manual &&
+                  r.unsupported_reason.empty() && r.stack_offsets.empty(),
+              "frameless esp: lea esp,[esp] self no-op does not block ABI");
+        const BodyFunctionScan short_lea = scan_bytes(
+            bytes_of({0x8D, 0x24, 0x24, 0xC3}));
+        check(short_lea.abi.frame == BodyFrameKind::Frameless &&
+                  !short_lea.abi.has_esp_memory_access &&
+                  !short_lea.abi.esp_memory_unresolved &&
+                  resolve_auto(short_lea.abi).generated,
+              "frameless esp: 4-byte lea esp,[esp] is a pure self no-op");
+        const BodyFunctionScan mov_self =
+            scan_bytes(bytes_of({0x89, 0xE4, 0xE8, 0x00, 0x00, 0x00, 0x00, 0xC3}));
+        check(mov_self.abi.frame == BodyFrameKind::Frameless &&
+                  !mov_self.abi.has_esp_memory_access &&
+                  !mov_self.abi.esp_memory_unresolved &&
+                  resolve_auto(mov_self.abi).generated,
+              "frameless esp: mov esp,esp self no-op is not an ESP access");
+    }
+    {
+        // Segment override: `lea esp, fs:[esp]` is not a self no-op and must
+        // stay an unresolved ESP memory access (fail-closed frameless_esp).
+        const BodyFunctionScan seg = scan_bytes(
+            bytes_of({0x64, 0x8D, 0x24, 0x24, 0xC3}));
+        check(seg.abi.frame == BodyFrameKind::Frameless &&
+                  seg.abi.has_esp_memory_access &&
+                  seg.abi.esp_memory_unresolved,
+              "frameless esp: lea esp, fs:[esp] is not a self no-op");
+        const BodyAbiResolution r = resolve_auto(seg.abi);
+        check(!r.generated && r.unsupported_reason == "frameless_esp",
+              "frameless esp: segment-overridden lea refuses ABI generation");
+
+        // Non-zero displacement: `lea esp,[esp+4]` is an LEA ESP access and
+        // must not be dropped as a self no-op.
+        const BodyFunctionScan disp = scan_bytes(
+            bytes_of({0x8D, 0x64, 0x24, 0x04, 0xC3}));
+        check(disp.abi.frame == BodyFrameKind::Frameless &&
+                  disp.abi.has_esp_memory_access &&
+                  disp.abi.esp_memory_unresolved,
+              "frameless esp: lea esp,[esp+4] is not a self no-op");
+        const BodyAbiResolution rd = resolve_auto(disp.abi);
+        check(!rd.generated && rd.unsupported_reason == "frameless_esp",
+              "frameless esp: lea esp,[esp+4] refuses ABI generation");
+
+        // Indexed form: `lea esp,[esp+ecx]` is not a self no-op.
+        const BodyFunctionScan indexed = scan_bytes(
+            bytes_of({0x8D, 0x24, 0x0C, 0xC3}));
+        check(indexed.abi.frame == BodyFrameKind::Frameless &&
+                  indexed.abi.has_esp_memory_access &&
+                  indexed.abi.esp_memory_unresolved,
+              "frameless esp: lea esp,[esp+ecx] is not a self no-op");
+        const BodyAbiResolution ri = resolve_auto(indexed.abi);
+        check(!ri.generated && ri.unsupported_reason == "frameless_esp",
+              "frameless esp: indexed lea refuses ABI generation");
     }
     {
         const BodyFunctionScan lea = scan_bytes(

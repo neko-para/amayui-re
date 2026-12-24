@@ -644,10 +644,11 @@ GROUP	manual_023	1	0	-	Callee	4	true	manual signature group
 UNKNOWN	manual_023	esp_stack_unconfirmed
 MEMBER	manual_023	0x00479A80
 MEMBER	manual_023	0x004B0360
+# manual_024 keeps only the 15 members re-derived field-for-field by the
+# automatic scan (ecx=yes/edx=no, stack=-, Caller/0); its stale
+# esp_stack_unconfirmed placeholder is cleared.
 GROUP	manual_024	1	0	-	Caller	0	true	manual signature group
-UNKNOWN	manual_024	esp_stack_unconfirmed
 MEMBER	manual_024	0x00407ED0
-MEMBER	manual_024	0x00408220
 MEMBER	manual_024	0x00438DF0
 MEMBER	manual_024	0x00438E40
 MEMBER	manual_024	0x00438E90
@@ -656,14 +657,19 @@ MEMBER	manual_024	0x0043E8C0
 MEMBER	manual_024	0x00453510
 MEMBER	manual_024	0x0047B590
 MEMBER	manual_024	0x00481AC0
-MEMBER	manual_024	0x00488FD0
 MEMBER	manual_024	0x0048ABB0
 MEMBER	manual_024	0x0048E620
-MEMBER	manual_024	0x00498B60
 MEMBER	manual_024	0x00499C30
 MEMBER	manual_024	0x004BD020
 MEMBER	manual_024	0x004C2AC0
 MEMBER	manual_024	0x004D79F0
+# The 3 members with calls plus real ESP windows are not auto-confirmed yet;
+# they retain the original signature and esp_stack_unconfirmed fail-closed.
+GROUP	manual_024_call_esp	1	0	-	Caller	0	true	manual signature group
+UNKNOWN	manual_024_call_esp	esp_stack_unconfirmed
+MEMBER	manual_024_call_esp	0x00408220
+MEMBER	manual_024_call_esp	0x00488FD0
+MEMBER	manual_024_call_esp	0x00498B60
 GROUP	manual_025	1	0	-	Unknown	0	true	manual signature group
 MEMBER	manual_025	0x00489B50
 MEMBER	manual_025	0x00489BE0

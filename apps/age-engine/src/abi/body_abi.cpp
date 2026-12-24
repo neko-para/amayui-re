@@ -434,6 +434,31 @@ bool is_self_lea_noop(const DecodedInsn& insn, u8* clear_bits) {
     return true;
 }
 
+// `mov r,r` / `lea r,[r+0]` for any GPR width: the instruction preserves the
+// register and must not be treated as an ABI or memory-access fact. Align the
+// accepted shape with lower.cpp's is_self_mov_noop_insn /
+// is_self_lea_noop_insn: prefixed forms (lock/rep/segment override), 16-bit
+// addressing and non-GPR32 bases are not self no-ops here.
+bool is_self_gpr_noop(const DecodedInsn& insn) {
+    if (insn.op != Op::Mov && insn.op != Op::Lea) return false;
+    if (insn.lock || insn.rep != 0 ||
+        insn.seg_override != SegOverride::None) {
+        return false;
+    }
+    u8 bits = 0;
+    if (insn.op == Op::Mov) {
+        return is_self_mov_noop(insn, &bits);
+    }
+    if (insn.operand_count < 2) return false;
+    const Operand& src = insn.operands[1];
+    if (src.kind != OperandKind::Mem ||
+        src.mem.address_width_bits != 32 || !src.mem.has_base ||
+        src.mem.base.cls != RegClass::Gpr32) {
+        return false;
+    }
+    return is_self_lea_noop(insn, &bits);
+}
+
 // `xor r,r` / `sub r,r` / `sbb r,r` for any GPR width: the result is known
 // (0 / -CF), so the old register value is not semantically read.
 bool is_self_zeroing_read_clear(const DecodedInsn& insn, u8* read_clear) {
@@ -867,6 +892,7 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
         if (frameless_frame) {
             bool has_esp_access = false;
             for (const DecodedInsn& insn : insns) {
+                if (is_self_gpr_noop(insn)) continue;
                 for (u8 k = 0; k < insn.operand_count; ++k) {
                     const Operand& operand = insn.operands[k];
                     if (operand.kind != OperandKind::Mem) continue;
@@ -988,10 +1014,7 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
                        m == "retfq";
             };
             const auto self_noop = [](const DecodedInsn& insn) {
-                u8 bits = 0;
-                if (is_self_mov_noop(insn, &bits)) return true;
-                if (is_self_lea_noop(insn, &bits)) return true;
-                return false;
+                return is_self_gpr_noop(insn);
             };
             const auto transfer = [&](std::size_t idx, EspState state) {
                 const DecodedInsn& insn = insns[idx];
@@ -1120,6 +1143,9 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
 
     for (std::size_t i = 0; i < insns.size(); ++i) {
         const DecodedInsn& insn = insns[i];
+        // `lea esp,[esp]` / `mov esp,esp` (and the other register
+        // self-no-ops) are not memory accesses and contribute no ESP fact.
+        const bool esp_self_noop = is_self_gpr_noop(insn);
 
         for (u8 operand_index = 0; operand_index < insn.operand_count;
              ++operand_index) {
@@ -1131,7 +1157,7 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
             const bool base_esp =
                 mem.has_base && mem.base.cls == RegClass::Gpr32 &&
                 mem.base.index == static_cast<u8>(Gpr32::Esp);
-            if (base_esp) {
+            if (base_esp && !esp_self_noop) {
                 facts.has_esp_memory_access = true;
             }
             const auto record_arg = [&](u32 aligned, u32 byte_in_slot) {
@@ -1176,10 +1202,15 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
                 }
             };
             if (frame.kind == BodyFrameKind::Frameless && base_esp) {
+                if (esp_self_noop) continue;
                 // Entry stack argument only: a plain base-ESP access whose
                 // CFG-proven D normalizes to rel >= 4. Everything else
-                // (locals/outgoing, LEA, index, segment, unknown depth) stays
-                // unresolved and keeps the old frameless_esp refusal.
+                // (LEA, index, segment, unknown depth) stays unresolved and
+                // keeps the old frameless_esp refusal. A known rel < 4 window
+                // (local/outgoing stack slot) is neither an entry stack arg
+                // nor a signature blocker; the emitter still keeps it as an
+                // esp_relative manual spot, so it must not set the unresolved
+                // flag that refuses ABI generation.
                 if (!esp_depth_usable || !esp_depth_known[i] ||
                     mem.has_index || mem.address_width_bits != 32 ||
                     insn.op == Op::Lea ||
@@ -1191,7 +1222,10 @@ bool scan_body_function(const BodyInput& input, BodyFunctionScan* out,
                 }
                 const std::int64_t rel =
                     mem.disp + esp_delta_before[i];
-                if (rel < 4 || rel - 4 > 0x7FFFFFFFll) {
+                if (rel < 4) {
+                    continue;
+                }
+                if (rel - 4 > 0x7FFFFFFFll) {
                     facts.esp_memory_unresolved = true;
                     continue;
                 }
