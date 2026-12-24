@@ -1,62 +1,35 @@
-# CTX — 交接快照（2026-12-23 · macOS arm64 · main）
+# CTX — 交接快照（2026-12-24 · main）
 
-> 本文件只记录当前交接状态；真源仍是 git、`docs/` 与 `apps/age-engine` 源码。上一版（2026-12-23 Windows x64 `b2417d23` 快照）已整体替换。
-> 代码基线：`00d9a87f`（`feat(age-engine): add host _itoa_s and suppress private xtoa_s`，共推进 9 笔业务提交，工作树干净，**未 push**）。
+> 本文件仅记录当前交接状态；真源仍是 git、`docs/` 与源码。
+> 代码基线：`ffcac990`（`feat(age-engine): add verified ABI override for getSystemCP (0x004F3AC3)`，未 push）。
 
 ## 1. 当前状态
 
-| 项 | 值 |
-|---|---|
-| 仓库 / 设备 | `/Users/nekosu/Documents/Projects/amayui-re`（`main`），macOS arm64，基线 `00d9a87f`。 |
-| 构建树 | `apps/age-engine/out`（C++20；CMake/Ninja + Apple Clang + vcpkg `Zydis 4.1.1` / `libpng 1.6.59` / `zlib 1.3.2`；预设 `macos-arm64`；Windows 为 `windows-x64`）。不要新建 `out-*`。 |
-| 当前实现（codegen） | 连续局部帧 `alignas(16) std::uint8_t frame_buf[D] = {};`（`clean && has_fixed_lea`，含全函数 structural 栈深保守上界、`__SEH_prolog4` `S+0x20`、x87 5 处消费点全覆盖、`__alloca_probe*` fail-closed）+ 编译期间接调用 ABI 收紧（关闭 `cand_edx`、`cand_ecx` 补 call-clobber 截断、静态识别 `vtable-in-ecx` 与 `com-this-on-stack`）+ F 类保存对扩展（E+A+B+C1+H2）+ DAG-only 等 arity pending slot 合并（Tarjan SCC 冻结循环、`pj_<B>_i` 逐边赋值、`origins` 纳入收敛判定与 fail-closed）+ 手写函数跳过生成机制（`EmitStatus::HostOverride` + `host_link_anchor.cpp`）。 |
-| 当前实现（runtime / boot / shim） | 4 GiB 对齐 `MemoryArena`（新增 `range_readable`/`range_writable`）+ `arena_stack` + `dynamic_dispatch`（含 COM thunk 第三分支 `kComThunkBase=0x7E900000` + 28 参数 `SignatureTag` 静态守卫）+ `ComRegistry`（`runtime/com.{h,cpp}`）+ 宿主→guest 回调桥（`GuestFnLookup`/`resolve_guest_call`）+ mapped PE `.rsrc` 读取（`pe_resource.{h,cpp}`）+ `.x` 解析器（`d3dx9_x.{h,cpp}`，txt/bin/MSZip）+ **`shim/contracts/implemented.tsv` 已达成 310 / 310（100%）静态导入真 shim，`traps=0`**（18/18 DLL 全完结，11 个 COM 接口 / 182 条 COM 方法合同 / 338 个 COM thunk）+ 5 个 `host_override` 函数（`_memset`、`_memcpy`、`_memcpy_0`、`_itoa_s`、停生成 `xtoa_s`）。 |
-| 冻结 / 手写输入 | `apps/age-engine/abi/`：`groups.tsv`（5,550 组）、`group-ranges.tsv`、`manual-overrides.tsv`、`host-overrides.tsv`（5 条）、`import-contracts.tsv`（310 槽）；`apps/age-engine/shim/contracts/`：`implemented.tsv`（310 条）、`dynamic_exports.tsv`（7 条）、`com_interfaces.tsv`（11 条）、`com_methods.tsv`（182 条）。 |
-| 本地生成输出 | `apps/age-engine/generated/`：24 件（16 个 part + `functions.hpp` + `support.hpp` + `guest_dispatch_table.cpp` + `host_link_anchor.cpp` + 4 个 TSV），已 `.gitignore`，由 `bash apps/age-engine/scripts/regenerate.sh` 生成。 |
-| 在跑 | 无。 |
+- **`apps/age-engine` codegen / ABI**：
+  - 已完成 `cmath` + `__CI*`（含双 ST0 入参）+ `__ftol2*` 的 ABI 补齐与 host `<cmath>` 替换（`host-overrides.tsv` 共 67 条）。
+  - 已完成直接调用门 `pending > slots` + plain 正向 `add esp` 精确扣减、SEH funclet 尾部 `jmp ___CxxFrameHandler3` 与入口 `mov edx, [esp+8]` 结构化、Callee-cleanup `ret_imm / 4` 与 Caller-cleanup 稀疏 ABI 槽位补齐、`width_unconfirmed` 栈槽级判定、单槽 32-bit FP/MMX `type_unconfirmed` 放宽、`__EH_prolog3*` 帧识别与 ECX/EDX liveness 修复、18 条 MMX + `emms` portable lowering、varargs 最低固定 arity 放行、以及 `recover_save_pairs_by_token()` 后置 clobber 放宽。
+- **`apps/age-engine` CLI 入口（`age_engine_cli`）**：
+  - 已新增 `apps/age-engine/src/cli/main.cpp` 与 `age_engine_cli` target：通过编译期 `AGE_ENGINE_REPO_ROOT` 固定计算 PE 与只读 `links/install` 路径，仅动态支持 `--appdata <path>` 挂载 VFS overlay（含双向重叠防写穿校验）。
+- **`apps/emulator-lift` CMake 隔离**：
+  - 已将 3,245 行测试段抽离至 `apps/emulator-lift/tests/CMakeLists.txt`（顶层 `CMakeLists.txt` 精简为 271 行，通过 `include()` 引入），并同步更新相关守卫与 24 个需求单锚点。
 
-## 2. 当前读数（2026-12-23，`00d9a87f`，macOS arm64，本地 `apps/age-engine/generated/`）
+## 2. 当前读数（`ffcac990`，5,550 组）
 
-- **5,550 组**；`manifest.tsv` status：
-  - `emitted_auto`：**3,345（60.27%）**（较 `b2417d23` 基线 3,292 净增 **+53**）
-  - `emitted_local_manual`：**1,933（34.83%）**（较 1,992 净减 **−59**）
-  - `manual_function`：**267（4.81%）**（较 266 +1）
-  - `host_override`：**5（0.09%）**（`_memset`、`_memcpy`、`_memcpy_0`、`_itoa_s`、`xtoa_s`）
-- `manual.tsv`：**22,221** 数据行（较 `b2417d23` 23,689 净减 **−1,468**）；其中 `push_cross_block` **447**（较 1,146 净减 **−699**）；`rt::addr32(&local_...)` **0**（590 个函数已迁至 `frame_buf`）。
-- `indirect_calls.tsv`：`edx=1` **0**（1,051 → 0），`ecx=1` 1,015（2,028 → 1,015）。
-- WinAPI shim（`implemented.tsv`）：**310 / 310（100%）** 真实现、`traps=0`；`gen_win32_shims.py --check` 8 files byte-identical，`--selftest` 227 checks 通过。
-- 具名 CTest（macOS arm64）：`age-engine-body-abi`、`age-engine-group-corpus`、`age-engine-body-emit`、`age-engine-d3d9-com`、`age-engine-host-fns`、`age-engine-runtime-l0` **6/6 Passed**。
+- `manifest.tsv`：
+  - `emitted_auto`：**4,102（73.91%）**
+  - `emitted_local_manual`：**1,146（20.65%）**
+  - `manual_function`：**235（4.23%）**
+  - `host_override`：**67（1.21%）**
+- `manual.tsv`：**7,145** 数据行
+- `incompatible.tsv`：**1,195** 数据行
+- WinAPI shim（`implemented.tsv`）：**310 / 310（100%）**，`traps=0`。
 
-## 3. 标准 CRT 启动实跑进度（`age_engine_boot`）
+## 3. CRT 启动实跑进度（`age_engine_cli`）
 
-- **已跑通**：`0x004EDBDE (start)` → `__security_init_cookie (0x005044C4)` → `___tmainCRTStartup (0x004EDA71)` → `__mtinit (0x004F0CE5)` → `__initptd (0x004F0A01)` → `__init_pointers (0x004EE0FD)` → **`__ioinit (0x00504233)` 已完全通过并返回 `eax=0`**（原 `STARTUPINFOW` 越界覆盖宿主返回地址崩溃已根治）。
-- **当前新停点**：`0x004F0AB5`（`__getptd_noexit`）内 `0x004F0AC7` 的 `call`（既有 `call_args_mismatch` local manual spot）。
-- **待 Windows 验证**：`apps/age-engine/CMakeLists.txt` 中的 Windows `/GS-` 临时绕过暂未移除，待 Windows 实跑验证通过后评估移除。
+- **已跑通**：`start (0x004EDBDE)` → `__security_init_cookie` → `___tmainCRTStartup` → `__mtinit` → `__initptd` → `__init_pointers` → `__ioinit` → `__getptd_noexit (0x004F0AB5)` → `__setmbcp (0x004F3D28)`。
+- **当前停点**：`func=0x004F388F` `spot=0x004F38C5` `mnemonic=mov` `reason=frame_indexed`（`mov byte ptr [ebp+eax-104h], al`，局部数组索引写）。
 
-## 4. 构建 / 验证 / 重生成（macOS arm64 / Windows x64 换 `windows-x64`）
+## 4. 下一步建议
 
-```bash
-# 配置与增量构建
-cd apps/age-engine
-cmake --preset macos-arm64
-cmake --build out --target age_engine_body_abi_guard age_engine_body_emit_gen age_engine_body_emit_guard age_engine_group_corpus_guard age_engine_runtime_l0_guard age_engine_d3d9_com_guard age_engine_host_fns_guard age_engine_boot --parallel 8
-
-# 具名测试（只跑改动面）
-ctest --test-dir out -R '^(age-engine-body-abi|age-engine-body-emit|age-engine-group-corpus|age-engine-runtime-l0|age-engine-d3d9-com|age-engine-host-fns)$' --output-on-failure
-
-# WinAPI / COM shim 校验（仓库根目录）
-python3 apps/age-engine/scripts/gen_win32_shims.py --check
-python3 apps/age-engine/scripts/gen_win32_shims.py --selftest
-
-# 重生成本地 24 件到 apps/age-engine/generated/
-bash apps/age-engine/scripts/regenerate.sh
-
-# 标准 CRT 启动试跑
-./apps/age-engine/out/bin/age_engine_boot corpus/assets/age/AGE.EXE__dumped.sectfix.EXE
-```
-
-## 5. 下一步建议
-
-1. **高杠杆 `cmath` + `__CI*` + `__ftol2*` ABI 补齐与 host 替换**：在 `manual-overrides.tsv` 补齐 `_floor`/`_frexp`/`_ldexp` 等 `double` 返回与 `__CI*` 的 `st0` ABI，并用 host `<cmath>` 替换（`__ftol2*` 显式范围检查向零截断），预计直接解开 **726+ 行** x87 栈高连坐。
-2. **高杠杆 codegen 优化**：① 直接调用门允许 `pending > slots`（~3,171 行）；② SEH funclet 尾部 `jmp ___CxxFrameHandler3` 结构化（2,140 行）；③ Callee-cleanup 用 `ret_imm / 4` 补全最小栈槽数（~513 行，含 `_WinMain@16` 33 行）。
-3. **继续沿 `age_engine_boot` 推进 CRT 启动链**：解决 `0x004F0AB5` 停点并向 `__cinit` / `_WinMain@16` 推进；Windows 侧实跑验证后评估移除 `/GS-`。
+1. 支持 `frame_buf` 模式下的 `frame_indexed`（`[ebp+reg*scale-disp]` 局部数组访存，全仓共 143 行），打通 `0x004F388F` 停点并继续沿 `age_engine_cli` 向 `__cinit` / `_WinMain@16` 推进。
+2. 视实跑推进需要，继续清理剩余高杠杆 `manual`（EBP 帧内 `[esp+disp]` 出参折算、纯叶 CRT helper host override、同 ABI `tail_jmp` 参数继承等）。
