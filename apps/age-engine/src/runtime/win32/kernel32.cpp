@@ -535,6 +535,16 @@ std::uint32_t get_module_handle_impl(ThreadCtx& thread,
         thread.last_error = kErrorModNotFound;
         return 0u;
     }
+    // AGERC.DLL is a real guest module that only exists in the handle table
+    // after the guest has loaded it: GetModuleHandle is not allowed to report
+    // it early (it is not in AGE.EXE's import table).
+    if (module_key(name) == "agerc") {
+        if (thread.process != nullptr && thread.process->agerc_loaded) {
+            return thread.process->agerc_base;
+        }
+        thread.last_error = kErrorModNotFound;
+        return 0u;
+    }
     const std::uint32_t handle = module_handle_for(name);
     if (handle == 0u) {
         thread.last_error = kErrorModNotFound;
@@ -558,7 +568,12 @@ constexpr std::uint32_t kPointerCookie = 0x5A17C0DEu;
 constexpr std::uint32_t kErrorProcNotFound = 127u;
 constexpr std::uint32_t kTlsOutOfIndexes = 0xFFFFFFFFu;
 
-std::string module_key_for_handle(std::uint32_t handle) {
+std::string module_key_for_handle(const ThreadCtx& thread,
+                                  std::uint32_t handle) {
+    if (thread.process != nullptr && handle != 0u &&
+        handle == thread.process->agerc_base) {
+        return "agerc";
+    }
     if (handle == layout::kImageBase) return "age";
     if (handle >= kFakeModuleBase) {
         const std::uint32_t off = handle - kFakeModuleBase;
@@ -598,9 +613,17 @@ std::uint32_t* fls_value_slot(ThreadCtx& thread, std::uint32_t index) {
 
 std::uint32_t GetProcAddress(ThreadCtx& thread, std::uint32_t hModule,
                              std::uint32_t lpProcName) {
-    const std::string key = module_key_for_handle(hModule);
+    const std::string key = module_key_for_handle(thread, hModule);
     if (key.empty()) {
         thread.last_error = kErrorProcNotFound;
+        return 0u;
+    }
+    // AGERC.DLL is only addressable after the guest has loaded it (and not
+    // after FreeLibrary cleared agerc_loaded).  The handle itself is a fixed
+    // base, so enforce the loaded bit here instead of trusting the value.
+    if (key == "agerc" &&
+        (thread.process == nullptr || !thread.process->agerc_loaded)) {
+        thread.last_error = kErrorModNotFound;
         return 0u;
     }
     std::string name;

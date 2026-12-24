@@ -31,9 +31,12 @@
 //     ERROR_CALL_NOT_IMPLEMENTED instead of silently pretending success.
 //   * LoadLibraryA/W map known, already-present modules (same table as
 //     GetModuleHandleA/W) and fail with ERROR_MOD_NOT_FOUND (126) otherwise;
-//     FreeLibrary accepts those module handles.  Modules are never actually
-//     unmapped by this runtime.  FreeLibraryAndExitThread flushes and exits
-//     the host process because there is no guest thread teardown path.
+//     FreeLibrary accepts those module handles.  LoadLibraryA("AGERC.DLL")
+//     marks the ProcessState-owned AGERC module loaded and returns its
+//     dedicated base (layout::kAgercBase); FreeLibrary clears that flag.
+//     Other modules are never actually unmapped by this runtime.
+//     FreeLibraryAndExitThread flushes and exits the host process because
+//     there is no guest thread teardown path.
 //   * SetUnhandledExceptionFilter stores the per-process filter pointer and
 //     returns the previous one.  UnhandledExceptionFilter cannot invoke
 //     guest code and returns EXCEPTION_CONTINUE_SEARCH (0).  RaiseException
@@ -4429,7 +4432,11 @@ std::uint32_t module_handle_for(const std::string& raw_name) {
     return 0u;
 }
 
-bool module_handle_is_known(std::uint32_t handle) {
+bool module_handle_is_known(const ThreadCtx& thread, std::uint32_t handle) {
+    if (thread.process != nullptr && handle != 0u &&
+        handle == thread.process->agerc_base) {
+        return true;
+    }
     if (handle == layout::kImageBase) {
         return true;
     }
@@ -4473,6 +4480,18 @@ std::uint32_t load_library(ThreadCtx& thread, std::uint32_t name, bool wide) {
         thread.last_error = kErrorModNotFound;
         return 0u;
     }
+    // AGERC.DLL is not in kLoadedModules: its handle is the real module base
+    // owned by ProcessState (the PE ImageBase 0x10000000 collides with the
+    // guest heap).  Loading marks it present; unloading clears that flag.
+    if (module_key(text) == "agerc") {
+        if (thread.process == nullptr) {
+            thread.last_error = kErrorModNotFound;
+            return 0u;
+        }
+        thread.process->agerc_loaded = true;
+        thread.last_error = 0u;
+        return thread.process->agerc_base;
+    }
     const std::uint32_t handle = module_handle_for(text);
     if (handle == 0u) {
         thread.last_error = kErrorModNotFound;
@@ -4514,7 +4533,12 @@ std::uint32_t LoadLibraryW(ThreadCtx& thread, std::uint32_t arg0) {
 }
 
 std::uint32_t FreeLibrary(ThreadCtx& thread, std::uint32_t arg0) {
-    if (arg0 == 0u || !module_handle_is_known(arg0)) {
+    if (thread.process != nullptr && arg0 != 0u &&
+        arg0 == thread.process->agerc_base) {
+        thread.process->agerc_loaded = false;
+        return 1u;
+    }
+    if (arg0 == 0u || !module_handle_is_known(thread, arg0)) {
         thread.last_error = kErrorModNotFound;
         return 0u;
     }

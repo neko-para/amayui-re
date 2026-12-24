@@ -8,6 +8,7 @@
 //   0x7E000000 .. 0x7E800000   main-thread arena host stack (guard + usable)
 //   0x7E900000 .. 0x7E940000   COM vtable method thunk handles (opaque tokens)
 //   0x7FFDC000 .. 0x7FFE0000   TEB / PEB / TLS array / GS pages
+//   0x78000000 .. 0x78200000   AGERC.DLL guest module image (reserved slot)
 //
 // Only the dynamic window is used for hint == 0 automatic placement.  The
 // stack and system pages are allocated with explicit hints at fixed addresses
@@ -32,6 +33,16 @@ inline constexpr std::uint32_t kDynamicEnd = 0x70000000u;
 inline constexpr std::uint32_t kGuestHeapBase = kDynamicBase;
 // 256 MiB: [0x10000000, 0x20000000), inside the dynamic window.
 inline constexpr std::uint32_t kGuestHeapSize = 0x10000000u;
+
+// AGERC.DLL is loaded as a real guest module on demand.  Its PE ImageBase is
+// 0x10000000, which collides with kGuestHeapBase, and age-engine does not
+// apply relocations; the runtime therefore owns a dedicated non-overlapping
+// slot in the free gap between the dynamic window and the host stack.  The
+// actual image is at most ~0x1AC000 bytes; 2 MiB leaves page-aligned slack.
+// This is an opaque module handle range, never part of the hint-0 allocator.
+inline constexpr std::uint32_t kAgercBase = 0x78000000u;
+inline constexpr std::uint32_t kAgercSize = 0x00200000u;
+inline constexpr std::uint32_t kAgercEnd = kAgercBase + kAgercSize;
 
 // Win32-style high-user arena stack for the main guest thread.
 inline constexpr std::uint32_t kHostStackHint = 0x7E000000u;
@@ -76,6 +87,12 @@ static_assert(kImageBase < kImageRegionEnd);
 static_assert(kImageRegionEnd <= kDynamicBase);
 static_assert(kDynamicBase < kDynamicEnd);
 static_assert(kDynamicEnd <= kHostStackHint);
+static_assert(kDynamicEnd <= kAgercBase);
+static_assert(kAgercBase < kAgercEnd);
+static_assert(kAgercEnd <= kHostStackHint);
+static_assert(!ranges_overlap(kDynamicBase, kDynamicEnd, kAgercBase, kAgercEnd));
+static_assert(!ranges_overlap(kAgercBase, kAgercEnd, kHostStackHint,
+                              kHostStackRegionEnd));
 static_assert(kHostStackHint + kHostStackUsableBytes < kHostStackRegionEnd);
 static_assert(kHostStackRegionEnd <= kComThunkBase);
 static_assert(kComThunkEnd <= kSystemRegionBase);

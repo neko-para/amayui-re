@@ -15,3 +15,7 @@ kernel32	FlsGetValue	1	u32	kernel32::FlsGetValue	implemented	per-thread FLS valu
 kernel32	FlsSetValue	2	u32	kernel32::FlsSetValue	implemented	per-thread FLS value; invalid index -> 0 + 87
 kernel32	GetProcAddress	2	u32	kernel32::GetProcAddress	implemented	module handle + export name -> dynamic shim handle; miss 0 + 127
 dsound	DirectSoundCreate	3	u32	dsound::DirectSoundCreate	implemented	dynamic DSOUND.DLL!DirectSoundCreate (LoadLibraryA + GetProcAddress); returns IDirectSound8
+agerc	_GetInstance@0	0	u32	agerc::GetInstance	implemented	AGERC.DLL stdcall export: module base when loaded, else 0
+agerc	_ShowDialog@12	3	u32	agerc::ShowDialog	implemented	AGERC.DLL stdcall export: UI/dialog selector; always 1 in this runtime (id -1 status query, id 3 close confirm)
+agerc	_OperateMenu@16	4	u32	agerc::OperateMenu	implemented	AGERC.DLL stdcall export: menu operation no-op, always 0
+agerc	_SetNameLenMax@20	5	u32	agerc::SetNameLenMax	implemented	AGERC.DLL stdcall export: read *arg1 into ProcessState::name_len_max, always 0

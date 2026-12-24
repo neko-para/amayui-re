@@ -327,6 +327,7 @@ target_link_libraries(age_engine_win32_shims_stub PUBLIC age_engine_runtime)
 add_library(age_engine_win32_shims STATIC
     src/runtime/win32/advapi32.cpp
     src/runtime/win32/kernel32.cpp
+    src/runtime/win32/agerc.cpp
     src/runtime/win32/misc_dlls.cpp
     src/runtime/win32/ole32.cpp
     src/runtime/win32/media_foundation.cpp
