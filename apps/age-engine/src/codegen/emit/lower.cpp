@@ -1503,8 +1503,8 @@ enum class DirectPendingEffect {
     ClearAll,  // old behaviour: drop every pending push (manual/gated/import/
                // non-relaxed/exact caller)
     PopSlots,  // pop exactly the top `slots` words (callee-cleanup)
-    KeepAll,   // caller-cleanup surplus: guest stack unchanged, later add esp
-               // / pop removes the consumed argument slots
+    KeepAll,   // caller-cleanup surplus or zero-slot callee: guest stack
+               // unchanged, later add esp / pop removes consumed slots
 };
 
 // True only for a plain 32-bit `add esp, imm` with a positive, 4-byte
@@ -1592,6 +1592,11 @@ bool try_pop_pending_words(std::vector<PendingEntry>& pending,
 // caller-cleanup with ret_imm == 0 (all arguments stay for explicit cleanup).
 bool typed_surplus_abi_ok(const abi::BodyAbiResolution& abi, u32 slots) {
     if (abi.cleanup == abi::CleanupOwner::Callee) {
+        // A zero-slot callee with ret_imm == 0 has a net-zero stack effect:
+        // call/ret cancel and no stack bytes are popped, so surplus outer
+        // pending arguments are safe. `no_ret` / non-unique ret metadata only
+        // describes a tail-jump thunk body and must not reject this shape.
+        if (slots == 0 && abi.ret_imm_bytes == 0) return true;
         return !abi.no_ret && abi.ret_imm_unique &&
                abi.ret_imm_bytes % 4u == 0 &&
                static_cast<u32>(abi.ret_imm_bytes / 4u) == slots;
@@ -12340,6 +12345,9 @@ DirectPendingEffect Lowerer::direct_pending_effect(
     }
     const abi::BodyAbiResolution& abi = *gate.target.abi;
     if (abi.cleanup == abi::CleanupOwner::Callee) {
+        // A zero-slot callee cleans up nothing: retaining the pending stack
+        // is a no-op (Popping 0 words fails and would clear outer pushes).
+        if (gate.slots == 0) return DirectPendingEffect::KeepAll;
         return DirectPendingEffect::PopSlots;
     }
     if (abi.cleanup == abi::CleanupOwner::Caller) {

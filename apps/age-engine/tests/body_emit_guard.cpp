@@ -12980,6 +12980,48 @@ void guard_direct_call_surplus() {
         remember("surplus callee-cleanup retained", r.definition);
     }
 
+    // 1b) Zero-slot Callee thunk nested between outer pushes: a tail-jump
+    // thunk with slots=0, ret_imm=0 and no_ret=true has a net-zero stack
+    // effect (call/ret cancel and nothing is popped), so the four outer
+    // push(r32) arguments must survive the inner call and feed the 5-slot
+    // stdcall target after push eax.
+    {
+        BodyAbiResolution thunk = make_callee(0, CleanupOwner::Callee, 0);
+        thunk.no_ret = true;
+        BodyAbiResolution outer = make_callee(5, CleanupOwner::Callee, 20);
+        std::vector<u8> code;
+        code.push_back(0x51);  // push ecx (outer arg 4 -> p0)
+        code.push_back(0x52);  // push edx (outer arg 3 -> p1)
+        code.push_back(0x53);  // push ebx (outer arg 2 -> p2)
+        code.push_back(0x56);  // push esi (outer arg 1 -> p3)
+        const guest_ea inner_call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeA);  // 0-slot no-ret Callee thunk
+        code.push_back(0x50);         // push eax (outer arg 0 -> p4)
+        const guest_ea outer_call_ea =
+            kEntry + static_cast<guest_ea>(code.size());
+        call_direct(code, kCalleeB);  // 5-slot stdcall
+        code.push_back(0xC3);
+        const EmitResult r = emit_code(
+            code, {EmitAbiEntry{kCalleeA, &thunk, false},
+                   EmitAbiEntry{kCalleeB, &outer, false}});
+        require_no_manual(r, "zero-slot callee thunk nested");
+        check(r.definition.find("eax = guest_fn_00401100();") !=
+                  std::string::npos,
+              "zero-slot callee thunk nested: inner thunk call is emitted");
+        check(r.definition.find(
+                  "eax = guest_fn_00401200(p4, p3, p2, p1, p0);") !=
+                  std::string::npos,
+              "zero-slot callee thunk nested: outer 5-slot call keeps all "
+              "four outer pushes plus push eax");
+        check(!has_spot_at(r, inner_call_ea, Reason::CallArgsMismatch) &&
+                  !has_spot_at(r, outer_call_ea, Reason::CallArgsMismatch),
+              "zero-slot callee thunk nested: neither call is gated");
+        check(r.incompatible.empty(),
+              "zero-slot callee thunk nested: no incompatible row");
+        remember("zero-slot callee thunk nested", r.definition);
+    }
+
     // 2) Caller-cleanup nested f(a, g(b)): inner call retains both pushes,
     // add esp,4 consumes g's argument, then f receives (result, a).
     {
