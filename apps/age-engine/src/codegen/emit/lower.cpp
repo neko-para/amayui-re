@@ -1948,6 +1948,17 @@ struct ConsumerPlan {
     std::string detail;
     u8 required = 0;
     std::size_t src[5] = {kNpos, kNpos, kNpos, kNpos, kNpos};
+    // Cross-block / branch-target flag merge: the bit is read from a
+    // function-scope bool Phi variable assigned on each predecessor edge.
+    std::string phi_expr[5];
+    std::vector<std::pair<std::size_t, u8>> merge_sources;
+};
+
+struct FlagPhiEdge {
+    std::size_t to = kNpos;
+    std::string var;
+    std::size_t producer = kNpos;
+    u8 bit = 0;
 };
 
 enum class TargetKind : u8 { Unknown, Import, Typed, Unsupported };
@@ -1989,6 +2000,7 @@ private:
     void structural_analysis();
     void mark_save_pairs();
     void recover_save_pairs_by_token();
+    void mark_dominating_save_pops();
     bool import_contract_stack_effect(const EmitImportContract& contract,
                                       u32* words) const;
     bool body_abi_stack_effect(const abi::BodyAbiResolution& abi,
@@ -2094,6 +2106,12 @@ private:
                                bool* need_result);
     static bool cond_required_bits(Cond cond, u8* bits);
     std::string bit_expr_from_info(const FlagInfo& info, u8 bit) const;
+    FlagInfo producer_info_for_plan(std::size_t index) const;
+    bool resolve_flag_merge(std::size_t consumer_index, u8 required,
+                            ConsumerPlan* plan);
+    void emit_flag_phi_edge(std::size_t from, std::size_t to,
+                            std::string& code,
+                            const std::string& indent) const;
     bool condition_from_plan(std::size_t index, std::string* condition) const;
     bool cf_from_plan(std::size_t index, std::string* cf_expr) const;
     bool call_gate_reliable(const abi::BodyAbiResolution& abi) const;
@@ -2307,6 +2325,10 @@ private:
     std::vector<ProducerPlan> producer_plans_;
     std::vector<ConsumerPlan> consumer_plans_;
     std::vector<FlagInfo> producer_infos_;
+    // Cross-block / branch-target flag merge state.
+    std::vector<std::array<std::size_t, 5>> flag_block_out_;
+    std::vector<std::vector<FlagPhiEdge>> flag_phi_edges_;
+    std::vector<std::string> flag_phi_decls_;
     bool note_fallthrough_ = false;
     std::size_t current_block_ = kNpos;
     // Static x87 stack height (max depth 8, entry depth 0).
@@ -4161,6 +4183,11 @@ void Lowerer::structural_analysis() {
     // prologue/epilogue and mark_save_pairs() passes so it only handles what
     // those passes left unpaired.
     recover_save_pairs_by_token();
+    // A proven non-entry callee-saved save push may reach several epilogues
+    // (early returns and the shared tail). Pair every matching restore pop it
+    // dominates: the push is already structural, so the restore is not part
+    // of the pending argument stack either.
+    mark_dominating_save_pops();
 
     // F1 (frame_register_read): EhEbp SEH saved-ESP store. Scan every decoded
     // instruction (the full function, including out-of-line chunks) and only
@@ -5253,6 +5280,84 @@ void Lowerer::recover_save_pairs_by_token() {
             states_[q].structural = true;
             states_[q].save_pop = true;
             states_[q].save_pop_reg = candidate.reg;
+        }
+    }
+}
+
+void Lowerer::mark_dominating_save_pops() {
+    if (blocks_.empty() || entry_block_ == kNpos ||
+        entry_block_ >= blocks_.size() || insns_.empty()) {
+        return;
+    }
+    const std::size_t nb = blocks_.size();
+    for (std::size_t p = 0; p < insns_.size(); ++p) {
+        if (!states_[p].structural || !states_[p].save_push) continue;
+        u8 reg = 0;
+        if (!is_recoverable_save_push(insns_[p], &reg)) continue;
+        const std::size_t pb = block_of_insn(p);
+        if (pb == kNpos || pb == entry_block_ || pb >= nb ||
+            !blocks_[pb].reachable) {
+            continue;
+        }
+        // Blocks reachable from entry without executing p (the path graph
+        // cuts through pb; any path entering pb executes its instructions
+        // linearly before the terminator, including p).
+        std::vector<bool> bypass(nb, false);
+        std::vector<std::size_t> stack;
+        bypass[entry_block_] = true;
+        stack.push_back(entry_block_);
+        while (!stack.empty()) {
+            const std::size_t b = stack.back();
+            stack.pop_back();
+            if (b == pb) continue;
+            for (const std::size_t succ : blocks_[b].succ) {
+                if (succ >= nb || !blocks_[succ].reachable ||
+                    bypass[succ]) {
+                    continue;
+                }
+                bypass[succ] = true;
+                stack.push_back(succ);
+            }
+        }
+        std::vector<bool> visited(insns_.size(), false);
+        std::vector<std::size_t> work;
+        if (p + 1 < blocks_[pb].end) {
+            work.push_back(p + 1);
+        } else {
+            for (const std::size_t succ : blocks_[pb].succ) {
+                if (succ < nb && blocks_[succ].reachable) {
+                    work.push_back(blocks_[succ].begin);
+                }
+            }
+        }
+        while (!work.empty()) {
+            const std::size_t idx = work.back();
+            work.pop_back();
+            if (idx >= insns_.size() || visited[idx]) continue;
+            const std::size_t b = block_of_insn(idx);
+            if (b == kNpos || b >= nb || !blocks_[b].reachable) continue;
+            if (b != pb && bypass[b]) continue;
+            visited[idx] = true;
+            if (idx == p) continue;
+            const DecodedInsn& insn = insns_[idx];
+            u8 preg = 0;
+            if (is_recoverable_save_pop(insn, &preg) && preg == reg) {
+                if (!states_[idx].structural) {
+                    states_[idx].structural = true;
+                    states_[idx].save_pop = true;
+                    states_[idx].save_pop_reg = reg;
+                }
+                continue;  // one restore ends this path
+            }
+            if (idx + 1 < blocks_[b].end) {
+                work.push_back(idx + 1);
+            } else {
+                for (const std::size_t succ : blocks_[b].succ) {
+                    if (succ < nb && blocks_[succ].reachable) {
+                        work.push_back(blocks_[succ].begin);
+                    }
+                }
+            }
         }
     }
 }
@@ -8414,6 +8519,22 @@ std::string Lowerer::bit_expr_from_info(const FlagInfo& info, u8 bit) const {
     }
 }
 
+FlagInfo Lowerer::producer_info_for_plan(std::size_t index) const {
+    FlagInfo info;
+    if (index >= insns_.size()) return info;
+    const ProducerMeta meta = meta_for_insn(insns_[index]);
+    info.kind = meta.kind;
+    info.width = meta.width;
+    info.count = meta.count;
+    if (index < producer_plans_.size()) {
+        const ProducerPlan& plan = producer_plans_[index];
+        if (plan.need_lhs) info.lhs = plan.lhs_temp;
+        if (plan.need_rhs) info.rhs = plan.rhs_temp;
+        if (plan.need_result) info.result = plan.result_temp;
+    }
+    return info;
+}
+
 bool Lowerer::condition_from_plan(std::size_t index,
                                   std::string* condition) const {
     const ConsumerPlan& plan = consumer_plans_[index];
@@ -8424,7 +8545,12 @@ bool Lowerer::condition_from_plan(std::size_t index,
     std::string of;
     std::string pf;
     bool ready = true;
-    const auto take = [&](std::size_t src, u8 bit, std::string* out) {
+    const auto take = [&](int b, u8 bit, std::string* out) {
+        if (!plan.phi_expr[b].empty()) {
+            *out = plan.phi_expr[b];
+            return;
+        }
+        const std::size_t src = plan.src[b];
         if (src == kNpos) {
             ready = false;
             return;
@@ -8436,11 +8562,11 @@ bool Lowerer::condition_from_plan(std::size_t index,
         }
         *out = expr;
     };
-    if ((plan.required & kFlagCf) != 0) take(plan.src[0], kFlagCf, &cf);
-    if ((plan.required & kFlagZf) != 0) take(plan.src[1], kFlagZf, &zf);
-    if ((plan.required & kFlagSf) != 0) take(plan.src[2], kFlagSf, &sf);
-    if ((plan.required & kFlagOf) != 0) take(plan.src[3], kFlagOf, &of);
-    if ((plan.required & kFlagPf) != 0) take(plan.src[4], kFlagPf, &pf);
+    if ((plan.required & kFlagCf) != 0) take(0, kFlagCf, &cf);
+    if ((plan.required & kFlagZf) != 0) take(1, kFlagZf, &zf);
+    if ((plan.required & kFlagSf) != 0) take(2, kFlagSf, &sf);
+    if ((plan.required & kFlagOf) != 0) take(3, kFlagOf, &of);
+    if ((plan.required & kFlagPf) != 0) take(4, kFlagPf, &pf);
     if (!ready) return false;
     *condition = cond_from_bits(insns_[index].cond, cf, zf, sf, of, pf);
     return !condition->empty();
@@ -8449,6 +8575,10 @@ bool Lowerer::condition_from_plan(std::size_t index,
 bool Lowerer::cf_from_plan(std::size_t index, std::string* cf_expr) const {
     const ConsumerPlan& plan = consumer_plans_[index];
     if (!plan.analyzed || !plan.ok) return false;
+    if (!plan.phi_expr[0].empty()) {
+        *cf_expr = plan.phi_expr[0];
+        return true;
+    }
     if (plan.src[0] == kNpos) return false;
     *cf_expr = bit_expr_from_info(producer_infos_[plan.src[0]], kFlagCf);
     return !cf_expr->empty();
@@ -8522,18 +8652,127 @@ void Lowerer::analyze_flags() {
             flag_effect_for(i, op != Op::Sbb && op != Op::Adc);
     }
 
+    // Block-exit flag producer dataflow (for cross-block / branch-target
+    // flag Phi merging). Value kNpos = no definite producer, kUninit = top
+    // (not yet initialized); conflicting predecessor producers collapse to
+    // kNpos. Sbb/Adc producers are not used by the merge (their CF input is
+    // an expression, not a plain producer), so they remain conservative.
+    flag_block_out_.clear();
+    flag_phi_edges_.assign(count, {});
+    flag_phi_decls_.clear();
+    if (entry_block_ != kNpos && entry_block_ < blocks_.size()) {
+        const std::size_t kUninit = kNpos - 2;
+        const std::size_t kNoProducer = kNpos;
+        std::vector<std::array<std::size_t, 5>> block_in(
+            blocks_.size()), block_out(blocks_.size());
+        for (std::size_t b = 0; b < blocks_.size(); ++b) {
+            block_in[b].fill(kUninit);
+            block_out[b].fill(kUninit);
+        }
+        block_in[entry_block_].fill(kNoProducer);
+        bool stable = false;
+        const std::size_t limit = blocks_.size() * 12u + 32u;
+        for (std::size_t iter = 0; iter < limit; ++iter) {
+            bool changed = false;
+            for (std::size_t b = 0; b < blocks_.size(); ++b) {
+                if (!blocks_[b].reachable) continue;
+                std::array<std::size_t, 5> in;
+                if (b == entry_block_) {
+                    in.fill(kNoProducer);
+                } else {
+                    in.fill(kUninit);
+                    bool any = false;
+                    for (const std::size_t p : block_preds_[b]) {
+                        if (p >= blocks_.size() || !blocks_[p].reachable) {
+                            continue;
+                        }
+                        any = true;
+                        for (int bit = 0; bit < 5; ++bit) {
+                            const std::size_t val = block_out[p][bit];
+                            if (val == kUninit) continue;
+                            if (in[bit] == kUninit) {
+                                in[bit] = val;
+                            } else if (in[bit] != val) {
+                                in[bit] = kNoProducer;
+                            }
+                        }
+                    }
+                    if (!any) in.fill(kNoProducer);
+                }
+                if (in != block_in[b]) {
+                    block_in[b] = in;
+                    changed = true;
+                }
+                std::array<std::size_t, 5> out = in;
+                for (std::size_t i = blocks_[b].begin; i < blocks_[b].end;
+                     ++i) {
+                    const FlagEffect& eff = flag_effects_[i];
+                    for (int bit = 0; bit < 5; ++bit) {
+                        const u8 mask = static_cast<u8>(1u << bit);
+                        if ((eff.writes & mask) == 0) continue;
+                        out[bit] = (eff.defines & mask) != 0
+                                       ? i
+                                       : kNoProducer;
+                    }
+                }
+                if (out != block_out[b]) {
+                    block_out[b] = out;
+                    changed = true;
+                }
+            }
+            if (!changed) {
+                stable = true;
+                break;
+            }
+        }
+        if (stable) {
+            flag_block_out_.assign(blocks_.size(), {});
+            for (std::size_t b = 0; b < blocks_.size(); ++b) {
+                for (int bit = 0; bit < 5; ++bit) {
+                    const std::size_t val =
+                        blocks_[b].reachable ? block_out[b][bit] : kNoProducer;
+                    flag_block_out_[b][bit] =
+                        val == kUninit ? kNoProducer : val;
+                }
+            }
+        }
+    }
+
     std::vector<u8> used_bits(count, 0);
     std::vector<bool> producer_cross(count, false);
     const auto attribute = [&](std::size_t consumer, const ConsumerPlan& plan) {
         for (int b = 0; b < 5; ++b) {
             const u8 bit = static_cast<u8>(1u << b);
             if ((plan.required & bit) == 0) continue;
+            if (!plan.phi_expr[b].empty()) continue;
             const std::size_t src = plan.src[b];
             if (src == kNpos) continue;
             used_bits[src] = static_cast<u8>(used_bits[src] | bit);
             if (block_of_insn(src) != block_of_insn(consumer)) {
                 producer_cross[src] = true;
             }
+        }
+        for (const auto& item : plan.merge_sources) {
+            const std::size_t src = item.first;
+            if (src >= used_bits.size()) continue;
+            used_bits[src] = static_cast<u8>(used_bits[src] | item.second);
+            producer_cross[src] = true;
+        }
+    };
+    const auto plan_consumer = [&](std::size_t i, u8 required,
+                                   ConsumerPlan* plan) {
+        plan->required = required;
+        plan->ok = scan_flag_sources(i, required, plan);
+        if (plan->ok) return;
+        if (plan->reason != Reason::FlagLabelBetween &&
+            !(i < is_branch_target_.size() && is_branch_target_[i])) {
+            return;
+        }
+        ConsumerPlan merged;
+        merged.analyzed = true;
+        merged.required = required;
+        if (resolve_flag_merge(i, required, &merged)) {
+            *plan = merged;
         }
     };
 
@@ -8555,8 +8794,7 @@ void Lowerer::analyze_flags() {
                 consumer_plans_[i] = plan;
                 continue;
             }
-            plan.required = required;
-            plan.ok = scan_flag_sources(i, required, &plan);
+            plan_consumer(i, required, &plan);
             consumer_plans_[i] = plan;
             if (plan.ok) attribute(i, plan);
             continue;
@@ -8572,8 +8810,7 @@ void Lowerer::analyze_flags() {
                 consumer_plans_[i] = plan;
                 continue;
             }
-            plan.required = required;
-            plan.ok = scan_flag_sources(i, required, &plan);
+            plan_consumer(i, required, &plan);
             consumer_plans_[i] = plan;
             if (plan.ok) attribute(i, plan);
             continue;
@@ -8581,8 +8818,7 @@ void Lowerer::analyze_flags() {
         if (insn.op == Op::Sbb || insn.op == Op::Adc) {
             ConsumerPlan plan;
             plan.analyzed = true;
-            plan.required = kFlagCf;
-            plan.ok = scan_flag_sources(i, kFlagCf, &plan);
+            plan_consumer(i, kFlagCf, &plan);
             consumer_plans_[i] = plan;
             if (plan.ok) {
                 attribute(i, plan);
@@ -8744,6 +8980,107 @@ bool Lowerer::scan_flag_sources(std::size_t consumer_index, u8 required,
     }
     plan->detail = detail;
     return false;
+}
+
+bool Lowerer::resolve_flag_merge(std::size_t consumer_index, u8 required,
+                                 ConsumerPlan* plan) {
+    if (required == 0 || plan == nullptr) return false;
+    if (flag_block_out_.size() != blocks_.size()) return false;
+    const std::size_t cb = block_of_insn(consumer_index);
+    if (cb == kNpos || cb >= blocks_.size() || !blocks_[cb].reachable) {
+        return false;
+    }
+    // The merge consumes flags at the block entry, so the consumer must be
+    // the first instruction of its block (a branch target).
+    if (consumer_index != blocks_[cb].begin) return false;
+    if (!is_branch_target_[consumer_index]) return false;
+    std::vector<std::size_t> preds;
+    for (const std::size_t p : block_preds_[cb]) {
+        if (p < blocks_.size() && blocks_[p].reachable) preds.push_back(p);
+    }
+    if (preds.empty()) return false;
+
+    std::array<std::vector<std::size_t>, 5> sources;
+    for (int b = 0; b < 5; ++b) {
+        const u8 bit = static_cast<u8>(1u << b);
+        if ((required & bit) == 0) continue;
+        for (const std::size_t p : preds) {
+            const std::size_t src = flag_block_out_[p][b];
+            if (src >= insns_.size()) return false;
+            if (states_[src].structural || states_[src].manual_pre) {
+                return false;
+            }
+            const ProducerMeta meta = meta_for_insn(insns_[src]);
+            if (meta.kind == FlagKind::None || meta.kind == FlagKind::Sbb ||
+                meta.kind == FlagKind::Adc) {
+                return false;
+            }
+            if ((flag_effects_[src].defines & bit) == 0) return false;
+            bool need_lhs = false;
+            bool need_rhs = false;
+            bool need_result = false;
+            if (!bit_components(meta.kind, meta.width, meta.count, bit,
+                                &need_lhs, &need_rhs, &need_result)) {
+                return false;
+            }
+            sources[b].push_back(src);
+        }
+    }
+
+    for (int b = 0; b < 5; ++b) {
+        const u8 bit = static_cast<u8>(1u << b);
+        if ((required & bit) == 0) continue;
+        if (sources[b].size() != preds.size()) return false;
+        const std::string var =
+            "fj_" + hex8(static_cast<u32>(blocks_[cb].start)) + "_" +
+            std::to_string(b);
+        if (std::find(flag_phi_decls_.begin(), flag_phi_decls_.end(), var) ==
+            flag_phi_decls_.end()) {
+            flag_phi_decls_.push_back(var);
+        }
+        plan->phi_expr[b] = var;
+        for (std::size_t idx = 0; idx < preds.size(); ++idx) {
+            const std::size_t p = preds[idx];
+            const std::size_t src = sources[b][idx];
+            bool exists = false;
+            for (const FlagPhiEdge& edge : flag_phi_edges_[p]) {
+                if (edge.to == cb && edge.var == var && edge.bit == bit) {
+                    exists = true;
+                    break;
+                }
+            }
+            if (!exists) {
+                FlagPhiEdge edge;
+                edge.to = cb;
+                edge.var = var;
+                edge.producer = src;
+                edge.bit = bit;
+                flag_phi_edges_[p].push_back(std::move(edge));
+            }
+            plan->merge_sources.emplace_back(src, bit);
+        }
+    }
+    for (int b = 0; b < 5; ++b) plan->src[b] = kNpos;
+    plan->analyzed = true;
+    plan->ok = true;
+    plan->reason = Reason::OpUnsupported;
+    plan->detail.clear();
+    return true;
+}
+
+void Lowerer::emit_flag_phi_edge(std::size_t from, std::size_t to,
+                                 std::string& code,
+                                 const std::string& indent) const {
+    if (from >= flag_phi_edges_.size()) return;
+    if (from < blocks_.size() && !blocks_[from].reachable) return;
+    for (const FlagPhiEdge& edge : flag_phi_edges_[from]) {
+        if (edge.to != to) continue;
+        if (edge.producer >= insns_.size()) continue;
+        const std::string expr = bit_expr_from_info(
+            producer_info_for_plan(edge.producer), edge.bit);
+        if (expr.empty()) continue;
+        code += indent + edge.var + " = " + expr + ";\n";
+    }
 }
 
 PendingEntry Lowerer::pending_from_index(std::size_t push_index) const {
@@ -8982,12 +9319,10 @@ bool Lowerer::pending_merge_eligible(
         !blocks_[block].reachable) {
         return false;
     }
-    if (block < pending_cyclic_.size() && pending_cyclic_[block]) return false;
     if (preds.size() < 2) return false;
     std::size_t k = 0;
     for (std::size_t idx = 0; idx < preds.size(); ++idx) {
         const std::size_t p = preds[idx];
-        if (p < pending_cyclic_.size() && pending_cyclic_[p]) return false;
         if (p < lost.size() && lost[p]) return false;
         if (idx == 0) {
             k = pending_out_[p].size();
@@ -9165,7 +9500,6 @@ void Lowerer::compute_pending_flow() {
         compute_pending_lost_taint(pending_join_conflict_, current_lost);
         bool round_changed = false;
         for (std::size_t b = 0; b < count; ++b) {
-            if (b < cyclic.size() && cyclic[b]) continue;  // frozen baseline
             const bool was_merge = pending_merge_join_[b];
             const std::size_t was_arity = pending_merge_arity_[b];
             std::vector<PendingRef> in;
@@ -11329,7 +11663,7 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
     }
     // A prior non-structural call in this block clobbers the caller-saved
     // scratch registers (ecx/edx cannot still hold their entry values), so
-    // the entry-inheritance ambiguity below only applies before any call.
+    // the ABI entry-register definition below only applies before any call.
     bool call_before_in_block = false;
     if (index < insn_block_.size()) {
         const std::size_t blk = insn_block_[index];
@@ -11343,17 +11677,17 @@ void Lowerer::infer_indirect_call(std::size_t index, std::size_t block,
             }
         }
     }
-    if (!target_reg_ecx && !cand_ecx && have_abi_ && abi_->ecx &&
+    // The outer function's own ABI explicitly declares ecx/edx as entry
+    // arguments: an unwritten register still holds a defined incoming value
+    // and is a legitimate argument of the indirect callee rather than an
+    // ambiguous inherited value.
+    if (!target_reg_ecx && have_abi_ && abi_->ecx &&
         !call_before_in_block && !visible_reg_written_before(index, 1)) {
-        ambiguous.push_back(
-            {Reason::IndirectSignatureAmbiguous,
-             "ecx inherited from entry (never written)"});
+        plan->ecx = true;
     }
-    if (!target_reg_edx && !cand_edx && have_abi_ && abi_->edx &&
+    if (!target_reg_edx && have_abi_ && abi_->edx &&
         !call_before_in_block && !visible_reg_written_before(index, 2)) {
-        ambiguous.push_back(
-            {Reason::IndirectSignatureAmbiguous,
-             "edx inherited from entry (never written)"});
+        plan->edx = true;
     }
     for (const PendingRef& ref : pending) {
         if (!pending_is_save_like(ref)) continue;
@@ -13130,6 +13464,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
         const std::size_t target = block_for_start(*insn.branch_target);
         if (target != kNpos) {
             emit_pending_merge_edge(block_index, target, code, kIndent);
+            emit_flag_phi_edge(block_index, target, code, kIndent);
             code += kIndent + "goto " + label_for(blocks_[target].start) +
                     ";\n";
             return;
@@ -13158,6 +13493,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
             return;
         }
         emit_pending_merge_edge(block_index, fallthrough, code, kIndent);
+        emit_flag_phi_edge(block_index, fallthrough, code, kIndent);
         code += kIndent + "goto " + label_for(blocks_[fallthrough].start) +
                 ";\n";
     };
@@ -13201,7 +13537,12 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
             std::string of;
             std::string pf;
             bool ready = true;
-            const auto take = [&](std::size_t src, u8 bit, std::string* out) {
+            const auto take = [&](int b, u8 bit, std::string* out) {
+                if (!plan.phi_expr[b].empty()) {
+                    *out = plan.phi_expr[b];
+                    return;
+                }
+                const std::size_t src = plan.src[b];
                 if (src == kNpos) {
                     ready = false;
                     return;
@@ -13214,11 +13555,11 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
                 }
                 *out = expr;
             };
-            if ((plan.required & kFlagCf) != 0) take(plan.src[0], kFlagCf, &cf);
-            if ((plan.required & kFlagZf) != 0) take(plan.src[1], kFlagZf, &zf);
-            if ((plan.required & kFlagSf) != 0) take(plan.src[2], kFlagSf, &sf);
-            if ((plan.required & kFlagOf) != 0) take(plan.src[3], kFlagOf, &of);
-            if ((plan.required & kFlagPf) != 0) take(plan.src[4], kFlagPf, &pf);
+            if ((plan.required & kFlagCf) != 0) take(0, kFlagCf, &cf);
+            if ((plan.required & kFlagZf) != 0) take(1, kFlagZf, &zf);
+            if ((plan.required & kFlagSf) != 0) take(2, kFlagSf, &sf);
+            if ((plan.required & kFlagOf) != 0) take(3, kFlagOf, &of);
+            if ((plan.required & kFlagPf) != 0) take(4, kFlagPf, &pf);
             if (ready) {
                 condition = cond_from_bits(insn.cond, cf, zf, sf, of, pf);
                 if (!condition.empty()) ok = true;
@@ -13243,6 +13584,7 @@ void Lowerer::handle_control(std::size_t block_index, std::size_t index,
     const std::size_t target = block_for_start(*insn.branch_target);
     code += kIndent + "if (" + strip_outer_parens(condition) + ") {\n";
     emit_pending_merge_edge(block_index, target, code, kIndent + kIndent);
+    emit_flag_phi_edge(block_index, target, code, kIndent + kIndent);
     code += kIndent + kIndent + "goto " +
             label_for(blocks_[target].start) + ";\n";
     code += kIndent + "}\n";
@@ -14370,6 +14712,9 @@ void Lowerer::emit_body(std::string* body) {
                      pending_phi_name(blocks_[b].start, i) + " = 0;\n";
         }
     }
+    for (const std::string& var : flag_phi_decls_) {
+        *body += kIndent + "bool " + var + " = false;\n";
+    }
 
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
         const Block& block = blocks_[b];
@@ -14438,6 +14783,7 @@ void Lowerer::emit_body(std::string* body) {
             const std::size_t fallthrough = fallthrough_block(b);
             if (fallthrough != kNpos) {
                 emit_pending_merge_edge(b, fallthrough, block_text, kIndent);
+                emit_flag_phi_edge(b, fallthrough, block_text, kIndent);
                 block_text += kIndent + "goto " +
                               label_for(blocks_[fallthrough].start) + ";\n";
             } else {

@@ -5151,8 +5151,9 @@ void guard_s2c_indirect_calls() {
         remember("s2c indirect target ebp unknown", ebp_unknown.definition);
     }
 
-    // 15) ECX/EDX inherited from the function ABI without a write -> manual;
-    // a same-block explicit write suppresses the ambiguity.
+    // 15) ECX/EDX declared as entry parameters by the outer function ABI
+    // are defined indirect-call arguments even without a local write; a
+    // same-block explicit write still supplies ECX.
     {
         BodyAbiResolution ecx_edx = make_abi();
         ecx_edx.ecx = true;
@@ -5160,19 +5161,18 @@ void guard_s2c_indirect_calls() {
         const EmitResult inherited = emit_bytes(
             bytes_of({0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0xC3}), frameless,
             ecx_edx);
-        check(!has(inherited, "rt::resolve_fn<"),
-              "s2c indirect entry inherit: no live call");
-        check(has_spot_at(inherited, 0x00401000u,
-                          Reason::IndirectSignatureAmbiguous),
-              "s2c indirect entry inherit: manual_ambiguous spot");
-        const ManualSpot* spot = find_spot(
-            inherited, 0x00401000u, Reason::IndirectSignatureAmbiguous);
-        check(spot != nullptr &&
-                  spot->detail.find("ecx inherited from entry") !=
-                      std::string::npos &&
-                  spot->detail.find("edx inherited from entry") !=
-                      std::string::npos,
-              "s2c indirect entry inherit: detail names both registers");
+        expect_live(
+            inherited, "s2c indirect entry inherit",
+            "eax = rt::resolve_fn<std::uint32_t(std::uint32_t /*ecx*/, "
+            "std::uint32_t /*edx*/)>(rt::rd32(0x12345678u))(ecx, edx);");
+        check(inherited.indirect.size() == 1 &&
+                  inherited.indirect[0].ecx && inherited.indirect[0].edx &&
+                  inherited.indirect[0].status ==
+                      IndirectStatus::AutoInferred,
+              "s2c indirect entry inherit: ecx and edx in signature record");
+        check(inherited.definition.find("inherited from entry") ==
+                  std::string::npos,
+              "s2c indirect entry inherit: no inherited ambiguity detail");
         remember("s2c indirect entry inherit", inherited.definition);
 
         BodyAbiResolution ecx_only = make_abi();
@@ -13766,6 +13766,117 @@ void guard_mmx_ops() {
     }
 }
 
+// 36a) Cyclic SCC equal-arity pending stack merge: a loop join inside an SCC
+// gets Phi slots when both predecessor arms provide the same 32-bit arity.
+void guard_cyclic_pending_merge() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution caller = make_abi();
+    BodyAbiResolution callee = make_abi();
+    callee.cleanup = CleanupOwner::Callee;
+    callee.ret_imm_bytes = 4;
+    callee.ret_imm_unique = true;
+    BodyStackArg a0;
+    a0.stack_off = 0;
+    a0.width_bits = 32;
+    callee.stack_offsets = {0};
+    callee.stack_params = {a0};
+    std::vector<EmitAbiEntry> abis = {
+        EmitAbiEntry{0x00401100u, &callee, false},
+    };
+    std::vector<EmitImportThunk> imports;
+    EmitIndex index;
+    index.abis = std::span<const EmitAbiEntry>(abis.data(), abis.size());
+    index.imports =
+        std::span<const EmitImportThunk>(imports.data(), imports.size());
+    const EmitResult r = emit_bytes(
+        bytes_of({0x6A, 0x01, 0x85, 0xC0, 0x74, 0x04, 0x6A, 0x02, 0xEB, 0x04,
+                  0x6A, 0x03, 0xEB, 0x00, 0xE8, 0xED, 0x00, 0x00, 0x00, 0x83,
+                  0xC4, 0x04, 0x49, 0x75, 0xE7, 0xC3}),
+        frameless, caller, &index);
+    require_no_manual(r, "cyclic pending merge");
+    check(r.definition.find("std::uint32_t pj_0040100E_0 = 0;") !=
+              std::string::npos &&
+              r.definition.find("std::uint32_t pj_0040100E_1 = 0;") !=
+                  std::string::npos,
+          "cyclic pending merge: both Phi slots declared");
+    check(r.definition.find("pj_0040100E_1 = p") != std::string::npos ||
+              r.definition.find("pj_0040100E_1 = pj_") != std::string::npos,
+          "cyclic pending merge: Phi slot assigned on the edges");
+    check(r.definition.find("guest_fn_00401100(pj_0040100E_1)") !=
+              std::string::npos,
+          "cyclic pending merge: call consumes the Phi slot");
+    remember("cyclic pending merge", r.definition);
+}
+
+// 36b) Outer ABI entry registers are defined indirect-call arguments.
+void guard_indirect_entry_arguments() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    BodyAbiResolution abi = make_abi();
+    abi.ecx = true;
+    abi.edx = true;
+    const EmitResult r = emit_bytes(
+        bytes_of({0xB8, 0x00, 0x11, 0x40, 0x00, 0xFF, 0xD0, 0xC3}), frameless,
+        abi);
+    require_no_manual(r, "indirect entry ABI arguments");
+    check(r.definition.find("/*ecx*/") != std::string::npos &&
+              r.definition.find("/*edx*/") != std::string::npos,
+          "indirect entry ABI arguments: ecx and edx are call arguments");
+    check(r.indirect.size() == 1 && r.indirect[0].ecx && r.indirect[0].edx &&
+              r.indirect[0].status == IndirectStatus::AutoInferred,
+          "indirect entry ABI arguments: record reports the arguments");
+    remember("indirect entry ABI arguments", r.definition);
+}
+
+// 36c) Cross-block / branch-target flag merge: both predecessor exits define
+// ZF from different producers; each edge writes the bool Phi variable.
+void guard_flag_phi_branch_target() {
+    const BodyAbiFacts frameless = make_facts(BodyFrameKind::Frameless);
+    const BodyAbiResolution abi = make_abi();
+    const EmitResult r = emit_bytes(
+        bytes_of({0x25, 0x1F, 0x00, 0x00, 0x80, 0x79, 0x07, 0xFF, 0xC8, 0x83,
+                  0xC8, 0xE0, 0xFF, 0xC0, 0x75, 0x00, 0xC3}),
+        frameless, abi);
+    require_no_manual(r, "flag phi branch target");
+    check(r.definition.find("bool fj_0040100E_1 = false;") !=
+              std::string::npos,
+          "flag phi branch target: bool Phi variable declared");
+    std::size_t uses = 0;
+    std::size_t pos = 0;
+    const std::string needle = "fj_0040100E_1";
+    while ((pos = r.definition.find(needle, pos)) != std::string::npos) {
+        ++uses;
+        pos += needle.size();
+    }
+    check(uses >= 3,
+          "flag phi branch target: declaration plus both predecessor edges");
+    remember("flag phi branch target", r.definition);
+}
+
+// 36d) Non-entry callee-saved save push whose two exit paths restore it:
+// the dominating restore pops are paired with the save push.
+void guard_dominating_save_pops() {
+    const BodyAbiFacts standard = make_facts(BodyFrameKind::StandardEbp);
+    const BodyAbiResolution abi = make_abi();
+    const EmitResult r = emit_bytes(
+        bytes_of({0x55, 0x89, 0xE5, 0x83, 0xEC, 0x10, 0x85, 0xC0, 0x74, 0x1B,
+                  0x90, 0xFF, 0x15, 0x78, 0x56, 0x34, 0x12, 0x53, 0x85, 0xC0,
+                  0x74, 0x11, 0x89, 0xC3, 0x89, 0x45, 0xFC, 0x53, 0xFF, 0x15,
+                  0x78, 0x56, 0x34, 0x12, 0x5B, 0xC9, 0xC3, 0xC9, 0xC3, 0x5B,
+                  0xC9, 0xC3}),
+        standard, abi);
+    require_no_manual(r, "dominating save pops");
+    std::size_t restores = 0;
+    std::size_t pos = 0;
+    const std::string needle = "ebx = 0;";
+    while ((pos = r.definition.find(needle, pos)) != std::string::npos) {
+        ++restores;
+        pos += needle.size();
+    }
+    check(restores >= 2,
+          "dominating save pops: both exit restores materialized");
+    remember("dominating save pops", r.definition);
+}
+
 }  // namespace
 
 int main() {
@@ -13852,6 +13963,10 @@ int main() {
     guard_caller_sparse_stack_slots_call_gate();
     guard_direct_call_surplus();
     guard_varargs_min_fixed_arity();
+    guard_cyclic_pending_merge();
+    guard_indirect_entry_arguments();
+    guard_flag_phi_branch_target();
+    guard_dominating_save_pops();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);
