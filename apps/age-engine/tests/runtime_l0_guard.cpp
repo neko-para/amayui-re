@@ -93,8 +93,8 @@ void guard_leaf_4015e0() {
     ThreadActivation active(*thread);
     check_arena_base(process);
 
-    const std::uint32_t page_a = 0x10000000u;
-    const std::uint32_t page_b = 0x10001000u;
+    const std::uint32_t page_a = 0x60000000u;
+    const std::uint32_t page_b = 0x60001000u;
     check(map_zero_page(process, page_a) == page_a, "A: map page a");
     check(map_zero_page(process, page_b) == page_b, "A: map page b");
     check(thread->frame_stack_base == 0,
@@ -134,8 +134,8 @@ void guard_leaf_401000() {
     ThreadActivation active(*thread);
     check_arena_base(process);
 
-    const std::uint32_t page_a = 0x10020000u;
-    const std::uint32_t page_b = 0x10021000u;
+    const std::uint32_t page_a = 0x60020000u;
+    const std::uint32_t page_b = 0x60021000u;
     check(map_zero_page(process, page_a) == page_a, "B: map page a");
     check(map_zero_page(process, page_b) == page_b, "B: map page b");
 
@@ -189,8 +189,8 @@ void guard_leaf_41a620() {
     ThreadActivation active(*thread);
     check_arena_base(process);
 
-    const std::uint32_t base = 0x10030000u;
-    const std::uint32_t key = 0x10031000u;
+    const std::uint32_t base = 0x60030000u;
+    const std::uint32_t key = 0x60031000u;
     check(map_zero_page(process, base) == base, "C: map base page");
     check(map_zero_page(process, key) == key, "C: map key page");
     check(thread->frame_base == 0, "C: frame_base starts at 0");
@@ -460,7 +460,7 @@ void guard_atomic_helpers() {
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
     check_arena_base(process);
-    const std::uint32_t page = 0x10040000u;
+    const std::uint32_t page = 0x60040000u;
     check(map_zero_page(process, page) == page, "atomic: map page");
 
     put32(process, page, 5u);
@@ -551,8 +551,12 @@ void arena_stack_worker(void* raw) {
 
     // 0x0048E260: copies 16 dwords from rt::addr32(&arg0) to ecx+0x10.
     // The first copied dword must be the argument value itself.
-    check(age::generated::guest_fn_0048E260(ctx->target_page, 0xA1B2C3D4u) ==
-              0u,
+    // The emitter stamps this body with 16 stack args (ret_imm=64); its body
+    // only reads ecx (destination) and arg0 (source pointer), so the remaining
+    // arguments are passed as zeros.
+    check(age::generated::guest_fn_0048E260(
+              ctx->target_page, 0xA1B2C3D4u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u,
+              0u, 0u, 0u, 0u, 0u, 0u) == 0u,
           "arena stack: real emitted_auto addr32(&arg0) copy returns");
     check(read32_is(*ctx->process, ctx->target_page + 0x10u, 0xA1B2C3D4u),
           "arena stack: real emitted_auto copied the host arg through addr32");
@@ -587,10 +591,10 @@ void guard_arena_stack() {
           "arena stack: first usable page is committed");
 
     const std::uint32_t target_page = process.memory().virtual_alloc(
-        0x10000000u, 4096u,
+        0x60000000u, 4096u,
         age::runtime::MemoryArena::AllocMode::ReserveCommit,
         MemoryProtection::ReadWrite);
-    check(target_page == 0x10000000u, "arena stack: map target page");
+    check(target_page == 0x60000000u, "arena stack: map target page");
 
     ArenaStackTest ctx;
     ctx.process = &process;
@@ -623,6 +627,32 @@ void guard_boot_layout() {
 
     process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     check_arena_base(process);
+
+    // Shared-layout relations: the AGERC slot sits between the PE image region
+    // and the dynamic window, and the GuestHeap is a carve-out inside that
+    // window, disjoint from the AGERC slot.
+    check(layout::kImageRegionEnd <= layout::kAgercBase,
+          "layout: AGERC slot starts at or above the PE image region end");
+    check(layout::kAgercBase < layout::kAgercEnd,
+          "layout: AGERC slot is non-empty");
+    check(layout::kAgercEnd <= layout::kDynamicBase,
+          "layout: AGERC slot ends at or below the dynamic window");
+    check(layout::kDynamicBase <= layout::kGuestHeapBase,
+          "layout: GuestHeap starts inside the dynamic window");
+    check(static_cast<std::uint64_t>(layout::kGuestHeapBase) +
+                  layout::kGuestHeapSize <= layout::kDynamicEnd,
+          "layout: GuestHeap ends inside the dynamic window");
+    check(!layout::ranges_overlap(layout::kImageBase, layout::kImageRegionEnd,
+                                  layout::kAgercBase, layout::kAgercEnd),
+          "layout: AGERC slot does not overlap the PE image region");
+    check(!layout::ranges_overlap(layout::kAgercBase, layout::kAgercEnd,
+                                  layout::kDynamicBase, layout::kDynamicEnd),
+          "layout: AGERC slot does not overlap the dynamic window");
+    check(!layout::ranges_overlap(layout::kAgercBase, layout::kAgercEnd,
+                                  layout::kGuestHeapBase,
+                                  layout::kGuestHeapBase +
+                                      layout::kGuestHeapSize),
+          "layout: AGERC slot does not overlap the GuestHeap");
 
     const std::uint32_t heap = process.memory().virtual_alloc(
         layout::kGuestHeapBase, layout::kGuestHeapSize,
@@ -703,6 +733,11 @@ void guard_boot_layout() {
                                       layout::kSystemRegionBase,
                                       layout::kSystemRegionEnd),
               "layout: automatic allocation avoids TEB/PEB system pages");
+        check(!layout::ranges_overlap(page, page + 4096u,
+                                      layout::kGuestHeapBase,
+                                      layout::kGuestHeapBase +
+                                          layout::kGuestHeapSize),
+              "layout: automatic allocation avoids the GuestHeap");
     }
 
     stack->release(process.memory());
@@ -1240,8 +1275,8 @@ void guard_get_proc_address_and_pointer_codec() {
     process.set_guest_fn_lookup(&age::generated::dispatch::resolve_guest_call);
     auto thread = process.create_thread();
     ThreadActivation active(*thread);
-    const std::uint32_t page = map_zero_page(process, 0x10080000u);
-    check(page == 0x10080000u, "GetProcAddress: map scratch page");
+    const std::uint32_t page = map_zero_page(process, 0x60080000u);
+    check(page == 0x60080000u, "GetProcAddress: map scratch page");
     if (page == 0u) return;
 
     write_text(process, page, "KERNEL32.DLL");
@@ -1292,8 +1327,11 @@ void guard_get_proc_address_and_pointer_codec() {
             }
         }
     }
-    check(dd::kDynamicShimEntryCount == 7u,
-          "dynamic table: exactly the seven registered exports");
+    // 7 kernel32 exports (FlsAlloc/FlsGetValue/FlsSetValue/FlsFree,
+    // EncodePointer/DecodePointer, GetProcAddress) plus the 4 AGERC exports and
+    // DirectSoundCreate.
+    check(dd::kDynamicShimEntryCount == 12u,
+          "dynamic table: exactly the twelve registered exports");
     check(dd::find_dynamic_export("kernel32", "flsalloc") ==
               dd::kNoDynamicExport,
           "dynamic table: export names are case-sensitive");
@@ -1485,8 +1523,8 @@ void guard_resolve_fn_guest_table() {
     check(age::generated::dispatch::lookup_guest_fn(0x004015E1u) == nullptr,
           "guest dispatch table: mid-function EA is rejected");
 
-    const std::uint32_t page = map_zero_page(process, 0x10080000u);
-    check(page == 0x10080000u, "guest dispatch: map page for u32 function");
+    const std::uint32_t page = map_zero_page(process, 0x60080000u);
+    check(page == 0x60080000u, "guest dispatch: map page for u32 function");
     if (page != 0u) {
         auto fn = age::generated::rt::resolve_fn<std::uint32_t(std::uint32_t)>(
             0x004015E0u);
@@ -1496,8 +1534,8 @@ void guard_resolve_fn_guest_table() {
               "resolve_fn: u32(ecx) result matches the direct guest call");
     }
 
-    const std::uint32_t fpage = map_zero_page(process, 0x10081000u);
-    check(fpage == 0x10081000u, "guest dispatch: map page for double function");
+    const std::uint32_t fpage = map_zero_page(process, 0x60081000u);
+    check(fpage == 0x60081000u, "guest dispatch: map page for double function");
     if (fpage != 0u) {
         put32(process, fpage + 0x488u, 0u);
         put32(process, fpage + 0x4E0u, 0x3F800000u);  // float 1.0f

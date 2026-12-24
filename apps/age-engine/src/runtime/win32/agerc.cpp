@@ -1,10 +1,10 @@
 // age-engine Win32 semantic layer: AGERC.DLL guest module exports.
 //
 // AGERC.DLL is loaded on demand by the guest through LoadLibraryA.  The
-// runtime owns a dedicated module base (layout::kAgercBase) instead of the PE
-// ImageBase 0x10000000 (which collides with the guest heap) and does not
-// apply relocations, so the four exported entry points are implemented as
-// host semantics here instead of executing unrelocated AGERC machine code.
+// runtime reserves the module's real PE ImageBase as a dedicated slot
+// (layout::kAgercBase = 0x10000000) and does not apply relocations, so the
+// four exported entry points are implemented as host semantics here instead
+// of executing unrelocated AGERC machine code.
 // Module handle routing lives in kernel32.cpp (GetModuleHandleA /
 // GetProcAddress) and kernel32_locale_misc.cpp (LoadLibrary / FreeLibrary).
 //

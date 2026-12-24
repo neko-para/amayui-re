@@ -70,13 +70,13 @@ bool map_pe_image(const loader::PeImage& image, runtime::MemoryArena& memory,
         return fail(error, "map_pe_image: image range exceeds the 32-bit guest space");
     }
     if (image.image_base < runtime::layout::kImageBase ||
-        image_end > runtime::layout::kDynamicBase) {
+        image_end > runtime::layout::kImageRegionEnd) {
         return fail(error, "map_pe_image: image range [" +
                                hex32(image.image_base) + ", " +
                                hex32(static_cast<std::uint32_t>(image_end)) +
                                ") is outside the PE image region [" +
                                hex32(runtime::layout::kImageBase) + ", " +
-                               hex32(runtime::layout::kDynamicBase) + ")");
+                               hex32(runtime::layout::kImageRegionEnd) + ")");
     }
     if (image.entry_rva >= image.size_of_image) {
         return fail(error, "map_pe_image: entry RVA " + hex32(image.entry_rva) +

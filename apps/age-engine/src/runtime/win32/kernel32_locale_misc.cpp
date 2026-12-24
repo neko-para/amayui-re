@@ -4480,9 +4480,9 @@ std::uint32_t load_library(ThreadCtx& thread, std::uint32_t name, bool wide) {
         thread.last_error = kErrorModNotFound;
         return 0u;
     }
-    // AGERC.DLL is not in kLoadedModules: its handle is the real module base
-    // owned by ProcessState (the PE ImageBase 0x10000000 collides with the
-    // guest heap).  Loading marks it present; unloading clears that flag.
+    // AGERC.DLL is not in kLoadedModules: its handle is the dedicated module
+    // base owned by ProcessState (layout::kAgercBase, the PE ImageBase
+    // 0x10000000).  Loading marks it present; unloading clears that flag.
     if (module_key(text) == "agerc") {
         if (thread.process == nullptr) {
             thread.last_error = kErrorModNotFound;

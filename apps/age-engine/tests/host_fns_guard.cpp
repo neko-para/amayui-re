@@ -357,7 +357,7 @@ void guard_is_nonwritable_in_current_image(ProcessState& process) {
     expect(0u, 0u, "IsNonwritable: null pointer returns 0");
     expect(0xFFFFFFFFu, 0u,
            "IsNonwritable: 0xFFFFFFFF returns 0");
-    expect(0x10000000u, 0u,
+    expect(age::runtime::layout::kDynamicBase + 0x1000u, 0u,
            "IsNonwritable: dynamic-window address returns 0");
 
     // Invalid image headers fail closed.  Every mutation is restored so the

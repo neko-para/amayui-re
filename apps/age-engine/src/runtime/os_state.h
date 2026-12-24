@@ -194,12 +194,12 @@ public:
     FontEngine& fonts() noexcept { return fonts_; }
     const FontEngine& fonts() const noexcept { return fonts_; }
 
-    // AGERC.DLL guest module state.  agerc_base is a fixed, non-overlapping
-    // slot (see layout::kAgercBase) used as the module handle; agerc_loaded
-    // flips only when the guest calls LoadLibrary("AGERC.DLL").  name_len_max
-    // is the host-side model of the AGERC name-length global (lift default
-    // 0x12), written by the _SetNameLenMax@20 export; the unmapped guest
-    // AGERC .data address is never touched.
+    // AGERC.DLL guest module state.  agerc_base is the fixed module slot at
+    // the PE ImageBase (see layout::kAgercBase) used as the module handle;
+    // agerc_loaded flips only when the guest calls LoadLibrary("AGERC.DLL").
+    // name_len_max is the host-side model of the AGERC name-length global
+    // (lift default 0x12), written by the _SetNameLenMax@20 export; the
+    // unmapped guest AGERC .data address is never touched.
     std::uint32_t agerc_base = layout::kAgercBase;
     bool agerc_loaded = false;
     std::uint32_t name_len_max = 0x12u;

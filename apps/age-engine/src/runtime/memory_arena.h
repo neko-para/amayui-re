@@ -150,8 +150,9 @@ public:
     //
     // Reserve / ReserveCommit: hint == 0 picks the first sufficiently large
     // free gap in the shared dynamic window
-    // [layout::kDynamicBase, layout::kDynamicEnd) (0x10000000..0x70000000,
-    // see runtime/address_layout.h); a non-zero hint is rounded down to a page
+    // [layout::kDynamicBase, layout::kDynamicEnd) (see
+    // runtime/address_layout.h; the GuestHeap is an explicit reservation inside
+    // this window and is skipped); a non-zero hint is rounded down to a page
     // boundary and must be free.  The region gets the given protection.
     //
     // Commit: hint must be non-zero and address an existing virtual region;

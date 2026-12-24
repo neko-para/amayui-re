@@ -71,15 +71,23 @@ int main(int argc, char** argv) {
         age::runtime::MemoryArena::AllocMode::Reserve,
         age::runtime::MemoryProtection::ReadWrite);
     if (heap != kGuestHeapBase) {
-        boot_fatal("guest heap reserve failed", "0x10000000..0x20000000");
+        char detail[96];
+        std::snprintf(detail, sizeof(detail), "want 0x%08X got 0x%08X",
+                      static_cast<unsigned>(kGuestHeapBase),
+                      static_cast<unsigned>(heap));
+        boot_fatal("guest heap reserve failed", detail);
     }
 
     auto stack = age::runtime::HostStack::create(
         process.memory(), kHostStackHint,
         age::runtime::kDefaultHostStackUsableBytes);
     if (!stack.has_value()) {
-        boot_fatal("arena host stack creation failed",
-                   "hint=0x70000000 usable=4 MiB");
+        char detail[128];
+        std::snprintf(detail, sizeof(detail), "hint=0x%08X usable=%u bytes",
+                      static_cast<unsigned>(kHostStackHint),
+                      static_cast<unsigned>(
+                          age::runtime::kDefaultHostStackUsableBytes));
+        boot_fatal("arena host stack creation failed", detail);
     }
     const age::runtime::HostStackSpec stack_spec = stack->spec();
 

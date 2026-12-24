@@ -4,15 +4,19 @@
 // boot loader, the arena host stack, and MemoryArena's automatic allocator.
 //
 //   0x00400000 .. 0x10000000   PE image (fixed ImageBase 0x00400000)
-//   0x10000000 .. 0x70000000   dynamic window: GuestHeap + virtual_alloc(0)
+//   0x10000000 .. 0x10200000   AGERC.DLL guest module image (reserved slot)
+//   0x10200000 .. 0x20000000   free classic-DLL module base area
+//   0x20000000 .. 0x70000000   dynamic window: virtual_alloc(0) window
+//     0x28000000 .. 0x38000000 GuestHeap carve-out inside the dynamic window
 //   0x7E000000 .. 0x7E800000   main-thread arena host stack (guard + usable)
 //   0x7E900000 .. 0x7E940000   COM vtable method thunk handles (opaque tokens)
 //   0x7FFDC000 .. 0x7FFE0000   TEB / PEB / TLS array / GS pages
-//   0x78000000 .. 0x78200000   AGERC.DLL guest module image (reserved slot)
 //
 // Only the dynamic window is used for hint == 0 automatic placement.  The
 // stack and system pages are allocated with explicit hints at fixed addresses
-// outside it.  Ranges must never overlap.
+// outside it.  Named ranges are disjoint except that the GuestHeap is an
+// explicit reservation inside the dynamic window; the automatic allocator
+// skips already-reserved regions.
 
 #include <cstdint>
 
@@ -21,26 +25,29 @@ namespace age::runtime::layout {
 inline constexpr std::uint32_t kPageSize = 0x1000u;
 
 // PE image: AGE.EXE is linked at 0x00400000 and may occupy everything up to
-// the dynamic window.
+// the dedicated AGERC.DLL slot at 0x10000000.
 inline constexpr std::uint32_t kImageBase = 0x00400000u;
 inline constexpr std::uint32_t kImageRegionEnd = 0x10000000u;
 
-// Dynamic window used by the GuestHeap reservation and by
-// MemoryArena::virtual_alloc(hint = 0, ...) automatic placement.
-inline constexpr std::uint32_t kDynamicBase = 0x10000000u;
+// Dynamic window used by MemoryArena::virtual_alloc(hint = 0, ...) automatic
+// placement.  The GuestHeap is an explicit reservation inside this window.
+inline constexpr std::uint32_t kDynamicBase = 0x20000000u;
 inline constexpr std::uint32_t kDynamicEnd = 0x70000000u;
 
-inline constexpr std::uint32_t kGuestHeapBase = kDynamicBase;
-// 256 MiB: [0x10000000, 0x20000000), inside the dynamic window.
+// 256 MiB: [0x28000000, 0x38000000), an explicit carve-out inside the dynamic
+// window.  Boot reserves it before any automatic allocation, so hint-0
+// placement starts at kDynamicBase.
+inline constexpr std::uint32_t kGuestHeapBase = 0x28000000u;
 inline constexpr std::uint32_t kGuestHeapSize = 0x10000000u;
 
 // AGERC.DLL is loaded as a real guest module on demand.  Its PE ImageBase is
-// 0x10000000, which collides with kGuestHeapBase, and age-engine does not
-// apply relocations; the runtime therefore owns a dedicated non-overlapping
-// slot in the free gap between the dynamic window and the host stack.  The
-// actual image is at most ~0x1AC000 bytes; 2 MiB leaves page-aligned slack.
-// This is an opaque module handle range, never part of the hint-0 allocator.
-inline constexpr std::uint32_t kAgercBase = 0x78000000u;
+// 0x10000000 and age-engine does not apply relocations, so the runtime
+// reserves that address as the module's dedicated slot: above the main image
+// region and below the dynamic window, leaving [kAgercEnd, kDynamicBase) for
+// other classic DLL modules.  The actual image is at most ~0x1AC000 bytes;
+// 2 MiB leaves page-aligned slack.  This is an opaque module handle range,
+// never part of the hint-0 allocator.
+inline constexpr std::uint32_t kAgercBase = 0x10000000u;
 inline constexpr std::uint32_t kAgercSize = 0x00200000u;
 inline constexpr std::uint32_t kAgercEnd = kAgercBase + kAgercSize;
 
@@ -84,13 +91,28 @@ inline constexpr std::uint32_t kDynamicShimEnd =
 }
 
 static_assert(kImageBase < kImageRegionEnd);
-static_assert(kImageRegionEnd <= kDynamicBase);
-static_assert(kDynamicBase < kDynamicEnd);
-static_assert(kDynamicEnd <= kHostStackHint);
-static_assert(kDynamicEnd <= kAgercBase);
+static_assert(kImageRegionEnd <= kAgercBase);
 static_assert(kAgercBase < kAgercEnd);
+static_assert(kAgercEnd <= kDynamicBase);
+static_assert(kDynamicBase < kDynamicEnd);
+static_assert(kDynamicBase <= kGuestHeapBase);
+static_assert(kGuestHeapBase < kDynamicEnd);
+static_assert(static_cast<std::uint64_t>(kGuestHeapBase) + kGuestHeapSize <=
+              kDynamicEnd);
+static_assert(static_cast<std::uint64_t>(kGuestHeapBase) + kGuestHeapSize <=
+              (std::uint64_t{1} << 32));
+static_assert(!ranges_overlap(kImageBase, kImageRegionEnd, kAgercBase,
+                              kAgercEnd));
+static_assert(!ranges_overlap(kAgercBase, kAgercEnd, kDynamicBase,
+                              kDynamicEnd));
+static_assert(!ranges_overlap(kAgercBase, kAgercEnd, kGuestHeapBase,
+                              kGuestHeapBase + kGuestHeapSize));
+static_assert(!ranges_overlap(kImageBase, kImageRegionEnd, kDynamicBase,
+                              kDynamicEnd));
+static_assert(!ranges_overlap(kImageBase, kImageRegionEnd, kGuestHeapBase,
+                              kGuestHeapBase + kGuestHeapSize));
+static_assert(kDynamicEnd <= kHostStackHint);
 static_assert(kAgercEnd <= kHostStackHint);
-static_assert(!ranges_overlap(kDynamicBase, kDynamicEnd, kAgercBase, kAgercEnd));
 static_assert(!ranges_overlap(kAgercBase, kAgercEnd, kHostStackHint,
                               kHostStackRegionEnd));
 static_assert(kHostStackHint + kHostStackUsableBytes < kHostStackRegionEnd);

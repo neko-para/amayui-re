@@ -339,8 +339,12 @@ int main(int argc, char** argv) {
         process.memory(), kHostStackHint,
         age::runtime::kDefaultHostStackUsableBytes);
     if (!stack.has_value()) {
-        return fatal("arena host stack creation failed",
-                     "hint=0x70000000 usable=4 MiB");
+        char detail[128];
+        std::snprintf(detail, sizeof(detail), "hint=0x%08X usable=%u bytes",
+                      static_cast<unsigned>(kHostStackHint),
+                      static_cast<unsigned>(
+                          age::runtime::kDefaultHostStackUsableBytes));
+        return fatal("arena host stack creation failed", detail);
     }
     const age::runtime::HostStackSpec stack_spec = stack->spec();
 
