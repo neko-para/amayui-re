@@ -70,7 +70,6 @@ HOST	0x0050637E	crt_math_dead	start_12 private helper superseded by host __CIaco
 HOST	0x00511116	crt_math	_fabs: cdecl double stack arg host std::fabs
 HOST	0x004F9988	crt_locale	__crtGetStringTypeA_stat: host ANSI->UTF-16 then GetStringTypeW over validated guest memory
 HOST	0x004F9E68	crt_locale	__crtLCMapStringA_stat: host ANSI->UTF-16 LCMapStringW then ANSI over validated guest memory
-HOST	0x004F4620	crt_memory	_strlen: host NUL scan over validated guest memory
 HOST	0x00505240	crt_image	__IsNonwritableInCurrentImage: host PE header/section lookup; byte-faithful in-section result 1 (0x005052A7 shr+mov eax,1), 0 otherwise
 HOST	0x004F2525	crt_math	__setdefaultprecision: current emitter model runs IEEE-754 double with x87 CW=0x027F (53-bit precision), matching _controlfp_s(NULL, _PC_53, _MCW_PC) success; return 0u
 HOST	0x004EE130	crt_image	__initterm_e: host walks 4-byte initializer slots in [pfbegin, pfend), skips null, calls each non-null u32(void) entry through resolve_fn and stops at the first non-zero result

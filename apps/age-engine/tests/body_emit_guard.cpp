@@ -81,6 +81,18 @@ BodyAbiResolution make_abi() {
     return abi;
 }
 
+BodyAbiResolution make_stack_abi(std::initializer_list<u32> offsets) {
+    BodyAbiResolution abi = make_abi();
+    for (const u32 off : offsets) {
+        BodyStackArg arg;
+        arg.stack_off = off;
+        arg.width_bits = 32;
+        abi.stack_params.push_back(arg);
+        abi.stack_offsets.push_back(off);
+    }
+    return abi;
+}
+
 EmitResult emit_with_ranges(
     const std::vector<u8>& bytes, std::span<const CodeRange> ranges,
     const BodyAbiFacts& facts, const BodyAbiResolution& abi,
@@ -14099,6 +14111,199 @@ void guard_pending_lost_reliable_suffix() {
     }
 }
 
+// Frameless entry-ESP stack arguments: [esp+disp] normalizes to a declared
+// entry slot by per-program-point D = ESP - entry ESP, and lower emits argN
+// reads/writes. rel<4 windows, LEA, unknown-cleanup calls and join conflicts
+// stay fail-closed.
+void guard_frameless_esp_entry_args() {
+    const BodyAbiFacts facts = make_facts(BodyFrameKind::Frameless);
+    {
+        const BodyAbiResolution abi = make_stack_abi({0, 4});
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8B, 0x44, 0x24, 0x04, 0x8B, 0x4C, 0x24, 0x08, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frameless esp entry reads");
+        check(r.definition.find("eax = arg0;") != std::string::npos,
+              "frameless esp entry reads: [esp+4] reads arg0");
+        check(r.definition.find("ecx = arg1;") != std::string::npos,
+              "frameless esp entry reads: [esp+8] reads arg1");
+    }
+    {
+        // mov eax,[esp+4]; push ebx; mov ecx,[esp+8]; mov edx,[esp+0xc];
+        // pop ebx; ret. After the save push the same literal [esp+8] is arg0
+        // and [esp+0xc] is arg1.
+        const BodyAbiResolution abi = make_stack_abi({0, 4});
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8B, 0x44, 0x24, 0x04, 0x53, 0x8B, 0x4C, 0x24, 0x08,
+                      0x8B, 0x54, 0x24, 0x0C, 0x5B, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frameless esp push depth");
+        check(definition_signature_line(r.definition) ==
+                  "std::uint32_t guest_fn_00401000(std::uint32_t arg0, "
+                  "std::uint32_t arg1)",
+              "frameless esp push depth: signature keeps only arg0, arg1");
+        check(r.definition.find("eax = arg0;") != std::string::npos &&
+                  r.definition.find("ecx = arg0;") != std::string::npos &&
+                  r.definition.find("edx = arg1;") != std::string::npos,
+              "frameless esp push depth: literal disp maps by program point");
+        check(r.definition.find("arg2") == std::string::npos,
+              "frameless esp push depth: no undeclared arg2");
+    }
+    {
+        const BodyAbiResolution abi = make_stack_abi({0});
+        const EmitResult r = emit_bytes(
+            bytes_of({0x83, 0x6C, 0x24, 0x04, 0x01, 0xC3}), facts, abi);
+        require_no_manual(r, "frameless esp entry write");
+        check(r.definition.find("arg0 = (arg0 - 0x00000001u);") !=
+                  std::string::npos,
+              "frameless esp entry write: sub [esp+4],1 writes arg0");
+    }
+    {
+        // sub esp,8; mov [esp],eax; ret -> rel = -8 is a local window.
+        const BodyAbiResolution abi = make_stack_abi({0});
+        const EmitResult r = emit_bytes(
+            bytes_of({0x83, 0xEC, 0x08, 0x89, 0x04, 0x24, 0xC3}), facts, abi);
+        check(has_spot_at(r, kEntry + 3, Reason::EspRelative),
+              "frameless esp local window: [esp] stays esp_relative");
+        check(r.status != EmitStatus::EmittedAuto,
+              "frameless esp local window: not auto");
+    }
+    {
+        const BodyAbiResolution abi = make_stack_abi({0});
+        const EmitResult r =
+            emit_bytes(bytes_of({0x8D, 0x44, 0x24, 0x04, 0xC3}), facts, abi);
+        check(has_spot_at(r, kEntry, Reason::ArgAddressTaken),
+              "frameless esp lea: lea [esp+4] stays arg_address_taken");
+        check(r.definition.find("&arg0") == std::string::npos,
+              "frameless esp lea: no host &arg0 address is materialized");
+    }
+    {
+        // test eax,eax; jz join; sub esp,4; join: mov eax,[esp+8]; ret.
+        // [esp+8] is arg0 on one path (D=-4) and arg1 on the other (D=0).
+        const BodyAbiResolution abi = make_stack_abi({0, 4});
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x74, 0x03, 0x83, 0xEC, 0x04, 0x8B, 0x44,
+                      0x24, 0x08, 0xC3}),
+            facts, abi);
+        check(has_spot_at(r, kEntry + 7, Reason::EspRelative),
+              "frameless esp join: differing depths stay esp_relative");
+        check(r.definition.find("eax = arg") == std::string::npos,
+              "frameless esp join: no guessed argN at the join");
+    }
+    {
+        // A loop back edge with the same D keeps the header depth known:
+        // L: test eax,eax; jz done; mov eax,[esp+4]; test eax,eax; jnz L; ret
+        const BodyAbiResolution abi = make_stack_abi({0});
+        const EmitResult r = emit_bytes(
+            bytes_of({0x85, 0xC0, 0x74, 0x08, 0x8B, 0x44, 0x24, 0x04, 0x85,
+                      0xC0, 0x75, 0xF4, 0xC3}),
+            facts, abi);
+        require_no_manual(r, "frameless esp balanced loop");
+        check(r.definition.find("eax = arg0;") != std::string::npos,
+              "frameless esp balanced loop: loop-body read is arg0");
+    }
+    {
+        // A collapsed multi-range owner with an out-of-line chunk below its
+        // entry EA: execution must enter at the entry label, not at the
+        // lower-address chunk emitted first.
+        std::vector<u8> bytes(0x15, 0xCC);
+        bytes[0] = 0xC3;  // chunk @0x401000: ret
+        bytes[0x10] = 0x8B;  // entry @0x401010: mov eax,[esp+4]
+        bytes[0x11] = 0x44;
+        bytes[0x12] = 0x24;
+        bytes[0x13] = 0x04;
+        bytes[0x14] = 0xC3;
+        const BodyAbiResolution abi = make_stack_abi({0});
+        const EmitResult r = emit_bytes_disjoint_ranges_entry(
+            bytes, {{0, 1}, {0x10, 0x15}}, 0x10, facts, abi);
+        const std::size_t entry_goto =
+            r.definition.find("goto L_00401010;");
+        const std::size_t chunk_label = r.definition.find("L_00401000:");
+        check(entry_goto != std::string::npos &&
+                  chunk_label != std::string::npos &&
+                  entry_goto < chunk_label,
+              "frameless esp below-entry chunk: entry goto precedes chunk label");
+        check(r.definition.find("eax = arg0;") != std::string::npos,
+              "frameless esp below-entry chunk: entry body reads arg0");
+    }
+    {
+        // mov eax,[esp+4]; call unknown; mov ecx,[esp+4]; ret. The call has
+        // unknown cleanup, so the post-call access stays fail-closed.
+        const BodyAbiResolution abi = make_stack_abi({0, 4});
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8B, 0x44, 0x24, 0x04, 0xE8, 0x00, 0x00, 0x00, 0x00,
+                      0x8B, 0x4C, 0x24, 0x04, 0xC3}),
+            facts, abi);
+        check(r.definition.find("eax = arg0;") != std::string::npos,
+              "frameless esp unknown call: pre-call access still maps");
+        check(has_spot_at(r, kEntry + 9, Reason::EspRelative),
+              "frameless esp unknown call: post-call access stays esp_relative");
+    }
+    {
+        // A manual 0-stack ABI must not borrow arg0 from body stack facts:
+        // find_stack_param's facts fallback is not the resolution signature.
+        BodyAbiFacts with_args = make_facts(BodyFrameKind::Frameless);
+        BodyStackArg arg0;
+        arg0.stack_off = 0;
+        arg0.width_bits = 32;
+        with_args.stack_args = {arg0};
+        const BodyAbiResolution abi = make_abi();
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8B, 0x44, 0x24, 0x04, 0xC3}), with_args, abi);
+        check(has_spot_at(r, kEntry, Reason::EspRelative),
+              "frameless esp undeclared slot: zero-stack ABI stays esp_relative");
+        check(r.definition.find("arg0") == std::string::npos,
+              "frameless esp undeclared slot: no undeclared arg0 reference");
+    }
+    {
+        // 66 50 = push ax: stack_width_bits is the stack-pointer width (32),
+        // not the operand width. A 16-bit push must not be charged 4 bytes;
+        // the following [esp+8] read has unknown depth and stays esp_relative.
+        const BodyAbiResolution abi = make_stack_abi({0, 4});
+        const EmitResult r = emit_bytes(
+            bytes_of({0x66, 0x50, 0x8B, 0x44, 0x24, 0x08, 0xC3}), facts, abi);
+        check(has_spot_at(r, kEntry + 2, Reason::EspRelative),
+              "frameless esp 16-bit push ax: following [esp+8] stays esp_relative");
+        check(r.definition.find("eax = arg") == std::string::npos,
+              "frameless esp 16-bit push ax: no guessed argN");
+    }
+    {
+        // 8F 44 24 04 = pop dword ptr [esp+4]. POP's memory EA is evaluated
+        // after the increment, so the pre-POP depth must not map arg0.
+        const BodyAbiResolution abi = make_stack_abi({0, 4});
+        const EmitResult r = emit_bytes(
+            bytes_of({0x8F, 0x44, 0x24, 0x04, 0xC3}), facts, abi);
+        check(has_spot_at(r, kEntry, Reason::EspRelative),
+              "frameless esp pop [esp+4]: pre-POP depth is not used");
+        check(r.definition.find("arg0 = ") == std::string::npos &&
+                  r.definition.find("= arg0;") == std::string::npos,
+              "frameless esp pop [esp+4]: no arg0 memory write emitted");
+    }
+    {
+        // 5C = pop esp: dest is ESP, so the stack pointer is undefined.
+        // frame_check fails the whole function closed (frame_modified).
+        const BodyAbiResolution abi = make_stack_abi({0});
+        const EmitResult r = emit_bytes(
+            bytes_of({0x5C, 0x8B, 0x44, 0x24, 0x04, 0xC3}), facts, abi);
+        check(r.whole_reason.has_value() &&
+                  *r.whole_reason == Reason::FrameModified,
+              "frameless esp pop esp: whole-function fail-closed frame_modified");
+        check(r.status == EmitStatus::ManualFunction,
+              "frameless esp pop esp: not auto");
+    }
+    {
+        // 66 5C = pop sp: Gpr16 ESP is also a stack-pointer write.
+        const BodyAbiResolution abi = make_stack_abi({0});
+        const EmitResult r = emit_bytes(
+            bytes_of({0x66, 0x5C, 0x8B, 0x44, 0x24, 0x04, 0xC3}), facts, abi);
+        check(r.whole_reason.has_value() &&
+                  *r.whole_reason == Reason::FrameModified,
+              "frameless esp pop sp: whole-function fail-closed frame_modified");
+        check(r.status == EmitStatus::ManualFunction,
+              "frameless esp pop sp: not auto");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -14190,6 +14395,7 @@ int main() {
     guard_indirect_entry_arguments();
     guard_flag_phi_branch_target();
     guard_dominating_save_pops();
+    guard_frameless_esp_entry_args();
 
     for (std::size_t i = 0; i < g_generated_texts.size(); ++i) {
         scan_text(g_labels[i], g_generated_texts[i]);

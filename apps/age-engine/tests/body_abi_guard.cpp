@@ -843,8 +843,9 @@ void guard_manual_override() {
         }
     }
 
-    // Frameless body with ESP access and EDX read: without override it is
-    // unsupported; with the member override the manual signature wins.
+    // Frameless body with ESP access and EDX read: without a manual override
+    // the entry-ESP scan produces the real stack argument; with the member
+    // override the manual signature still wins.
     const BodyFunctionScan frameless = scan_bytes(bytes_of(
         {0x8B, 0x44, 0x24, 0x04, 0x8B, 0xC2, 0xC3}));
     check(!frameless.abi.frame_recognized &&
@@ -855,10 +856,12 @@ void guard_manual_override() {
     check(frameless.abi.edx_param,
           "manual override: body reads EDX");
     {
-        const BodyAbiResolution unsupported = resolve_auto(frameless.abi);
-        check(!unsupported.generated &&
-                  unsupported.unsupported_reason == "frameless_esp",
-              "manual override: without override frameless ESP fails closed");
+        const BodyAbiResolution scanned = resolve_auto(frameless.abi);
+        check(scanned.generated && !scanned.manual &&
+                  !frameless.abi.esp_memory_unresolved &&
+                  scanned.stack_offsets.size() == 1 &&
+                  scanned.stack_offsets[0] == 0 && scanned.edx,
+              "manual override: without override frameless ESP scans arg0");
     }
     {
         BodyRegCompletion completion;
@@ -2272,6 +2275,220 @@ void guard_varargs_min_fixed() {
     }
 }
 
+// 8b) Frameless entry-ESP stack arguments: CFG program-point depth D must be
+// compensated at every use, a join with differing D stays fail-closed, and
+// non-argument ESP windows (rel < 4), LEA, calls and indexed forms stay
+// unresolved instead of producing a zero-argument auto ABI.
+void guard_frameless_esp_entry_args() {
+    {
+        const BodyFunctionScan scan = scan_bytes(bytes_of(
+            {0x8B, 0x44, 0x24, 0x04, 0x8B, 0x4C, 0x24, 0x08, 0xC3}));
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  scan.abi.has_esp_memory_access &&
+                  !scan.abi.esp_memory_unresolved &&
+                  scan.abi.stack_args.size() == 2,
+              "frameless esp: entry [esp+4]/[esp+8] reads resolve");
+        if (scan.abi.stack_args.size() == 2) {
+            check(scan.abi.stack_args[0].stack_off == 0 &&
+                      scan.abi.stack_args[0].read &&
+                      scan.abi.stack_args[0].width_bits == 32 &&
+                      scan.abi.stack_args[1].stack_off == 4 &&
+                      scan.abi.stack_args[1].read,
+                  "frameless esp: entry reads are slots 0 and 4");
+        }
+        const BodyAbiResolution r = resolve_auto(scan.abi);
+        check(r.generated && !r.manual && r.stack_offsets.size() == 2 &&
+                  r.stack_offsets[0] == 0 && r.stack_offsets[1] == 4 &&
+                  r.cleanup == CleanupOwner::Caller &&
+                  r.ret_imm_bytes == 0,
+              "frameless esp: entry reads generate cdecl stack 0,4");
+    }
+    {
+        // mov eax,[esp+4]; push ebx; mov ecx,[esp+8]; mov edx,[esp+0xc];
+        // pop ebx; ret. After the push the same literal [esp+8] is slot 0
+        // and [esp+0xc] is slot 4 (not 4 and 8).
+        const BodyFunctionScan scan = scan_bytes(bytes_of(
+            {0x8B, 0x44, 0x24, 0x04, 0x53, 0x8B, 0x4C, 0x24, 0x08, 0x8B, 0x54,
+             0x24, 0x0C, 0x5B, 0xC3}));
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  !scan.abi.esp_memory_unresolved &&
+                  scan.abi.stack_args.size() == 2,
+              "frameless esp: push depth maps the same literal disp to the "
+              "same entry slot");
+        if (scan.abi.stack_args.size() == 2) {
+            check(scan.abi.stack_args[0].stack_off == 0 &&
+                      scan.abi.stack_args[0].read &&
+                      scan.abi.stack_args[1].stack_off == 4 &&
+                      scan.abi.stack_args[1].read &&
+                      !scan.abi.stack_args[1].write,
+                  "frameless esp: post-push reads are slots 0 and 4");
+        }
+        const BodyAbiResolution r = resolve_auto(scan.abi);
+        check(r.generated &&
+                  r.stack_offsets == std::vector<u32>({0, 4}),
+              "frameless esp: push/pop save pair keeps the entry slot map");
+    }
+    {
+        // sub dword ptr [esp+4], 1; ret -> entry arg0 is written in place.
+        const BodyFunctionScan scan = scan_bytes(bytes_of(
+            {0x83, 0x6C, 0x24, 0x04, 0x01, 0xC3}));
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  !scan.abi.esp_memory_unresolved &&
+                  scan.abi.stack_args.size() == 1 &&
+                  scan.abi.stack_args[0].stack_off == 0 &&
+                  scan.abi.stack_args[0].write,
+              "frameless esp: sub [esp+4] records an entry stack arg write");
+        const BodyAbiResolution r = resolve_auto(scan.abi);
+        check(r.generated && r.stack_offsets == std::vector<u32>({0}),
+              "frameless esp: entry slot write generates stack arg 0");
+    }
+    {
+        // A back edge that returns to the same D must stay known:
+        // L: test eax,eax; jz done; mov eax,[esp+4]; test eax,eax; jnz L; ret
+        const BodyFunctionScan scan = scan_bytes(bytes_of(
+            {0x85, 0xC0, 0x74, 0x08, 0x8B, 0x44, 0x24, 0x04, 0x85, 0xC0, 0x75,
+             0xF4, 0xC3}));
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  !scan.abi.esp_memory_unresolved &&
+                  scan.abi.stack_args.size() == 1 &&
+                  scan.abi.stack_args[0].stack_off == 0,
+              "frameless esp: balanced loop keeps the entry depth");
+        const BodyAbiResolution r = resolve_auto(scan.abi);
+        check(r.generated && r.stack_offsets == std::vector<u32>({0}),
+              "frameless esp: loop-body read generates stack arg 0");
+    }
+    {
+        // test eax,eax; jz join; sub esp,4; join: mov eax,[esp+8]; ret.
+        // [esp+8] is arg0 on one path (D=-4) and arg1 on the other (D=0).
+        const BodyFunctionScan scan = scan_bytes(bytes_of(
+            {0x85, 0xC0, 0x74, 0x03, 0x83, 0xEC, 0x04, 0x8B, 0x44, 0x24, 0x08,
+             0xC3}));
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  scan.abi.esp_memory_unresolved &&
+                  scan.abi.stack_args.empty(),
+              "frameless esp: differing join depths stay unresolved");
+        const BodyAbiResolution r = resolve_auto(scan.abi);
+        check(!r.generated && r.unsupported_reason == "frameless_esp",
+              "frameless esp: differing join depths refuse ABI generation");
+    }
+    {
+        const BodyFunctionScan local = scan_bytes(
+            bytes_of({0x8B, 0x44, 0x24, 0x00, 0xC3}));
+        check(local.abi.frame == BodyFrameKind::Frameless &&
+                  local.abi.esp_memory_unresolved &&
+                  local.abi.stack_args.empty(),
+              "frameless esp: [esp] local window stays unresolved");
+        check(!resolve_auto(local.abi).generated &&
+                  resolve_auto(local.abi).unsupported_reason ==
+                      "frameless_esp",
+              "frameless esp: [esp] local window refuses ABI generation");
+    }
+    {
+        const BodyFunctionScan lea = scan_bytes(
+            bytes_of({0x8D, 0x44, 0x24, 0x04, 0xC3}));
+        check(lea.abi.frame == BodyFrameKind::Frameless &&
+                  lea.abi.esp_memory_unresolved &&
+                  lea.abi.stack_args.empty(),
+              "frameless esp: lea [esp+4] stays unresolved");
+        check(!resolve_auto(lea.abi).generated &&
+                  resolve_auto(lea.abi).unsupported_reason == "frameless_esp",
+              "frameless esp: lea [esp+4] refuses ABI generation");
+    }
+    {
+        // mov eax,[esp+4]; call rel32(0); ret. body_abi has no callee cleanup
+        // info, so a call in a frameless ESP body stays unresolved.
+        const BodyFunctionScan call = scan_bytes(bytes_of(
+            {0x8B, 0x44, 0x24, 0x04, 0xE8, 0x00, 0x00, 0x00, 0x00, 0xC3}));
+        check(call.abi.frame == BodyFrameKind::Frameless &&
+                  call.abi.has_esp_memory_access &&
+                  call.abi.esp_memory_unresolved,
+              "frameless esp: call body stays unresolved without cleanup ABI");
+        check(!resolve_auto(call.abi).generated &&
+                  resolve_auto(call.abi).unsupported_reason ==
+                      "frameless_esp",
+              "frameless esp: call body refuses ABI generation");
+    }
+    {
+        // mov eax,[esp+4]; ret still requires an explicit declared slot in
+        // the ABI layer: the scan may collect it, but a zero-argument manual
+        // resolution must never silently emit arg0 references.
+        const BodyFunctionScan scan =
+            scan_bytes(bytes_of({0x8B, 0x44, 0x24, 0x04, 0xC3}));
+        check(scan.abi.stack_args.size() == 1 &&
+                  scan.abi.stack_args[0].stack_off == 0,
+              "frameless esp: scan still records the observed entry slot");
+    }
+    {
+        // 66 50 = push ax. stack_width_bits is the stack-pointer width (32),
+        // not the operand width; a 16-bit push moves ESP by 2 and must leave
+        // the depth unknown rather than being charged 4 bytes.
+        const BodyFunctionScan scan = scan_bytes(bytes_of(
+            {0x66, 0x50, 0x8B, 0x44, 0x24, 0x08, 0xC3}));
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  scan.abi.has_esp_memory_access &&
+                  scan.abi.esp_memory_unresolved &&
+                  scan.abi.stack_args.empty(),
+              "frameless esp: 16-bit push ax leaves the depth unresolved");
+        check(!resolve_auto(scan.abi).generated &&
+                  resolve_auto(scan.abi).unsupported_reason ==
+                      "frameless_esp",
+              "frameless esp: 16-bit push ax refuses ABI generation");
+    }
+    {
+        // 32-bit push imm8 (6A xx) is sign-extended and still moves ESP by 4,
+        // so it must remain a usable depth step.
+        const BodyFunctionScan scan = scan_bytes(
+            bytes_of({0x6A, 0x2C, 0x8B, 0x44, 0x24, 0x08, 0xC3}));
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  !scan.abi.esp_memory_unresolved &&
+                  scan.abi.stack_args.size() == 1 &&
+                  scan.abi.stack_args[0].stack_off == 0,
+              "frameless esp: 32-bit push imm8 still moves ESP by 4");
+    }
+    {
+        // 8F 44 24 04 = pop dword ptr [esp+4]. POP's memory EA is evaluated
+        // after the increment, so the pre-POP depth must not record arg facts.
+        const BodyFunctionScan scan =
+            scan_bytes(bytes_of({0x8F, 0x44, 0x24, 0x04, 0xC3}));
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  scan.abi.has_esp_memory_access &&
+                  scan.abi.esp_memory_unresolved &&
+                  scan.abi.stack_args.empty(),
+              "frameless esp: pop [esp+4] stays unresolved (post-increment EA)");
+        check(!resolve_auto(scan.abi).generated &&
+                  resolve_auto(scan.abi).unsupported_reason ==
+                      "frameless_esp",
+              "frameless esp: pop [esp+4] refuses ABI generation");
+    }
+    {
+        // 5C = pop esp: the destination assigns ESP, so the following
+        // [esp+4] read has no known entry depth.
+        const BodyFunctionScan scan =
+            scan_bytes(bytes_of({0x5C, 0x8B, 0x44, 0x24, 0x04, 0xC3}));
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  scan.abi.esp_memory_unresolved &&
+                  scan.abi.stack_args.empty(),
+              "frameless esp: pop esp leaves the depth unresolved");
+        check(!resolve_auto(scan.abi).generated &&
+                  resolve_auto(scan.abi).unsupported_reason ==
+                      "frameless_esp",
+              "frameless esp: pop esp refuses ABI generation");
+    }
+    {
+        // 66 5C = pop sp: Gpr16 ESP must be intercepted too.
+        const BodyFunctionScan scan =
+            scan_bytes(bytes_of({0x66, 0x5C, 0x8B, 0x44, 0x24, 0x04, 0xC3}));
+        check(scan.abi.frame == BodyFrameKind::Frameless &&
+                  scan.abi.esp_memory_unresolved &&
+                  scan.abi.stack_args.empty(),
+              "frameless esp: pop sp leaves the depth unresolved");
+        check(!resolve_auto(scan.abi).generated &&
+                  resolve_auto(scan.abi).unsupported_reason ==
+                      "frameless_esp",
+              "frameless esp: pop sp refuses ABI generation");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -2291,6 +2508,7 @@ int main() {
     guard_caller_sparse_stack_slots();
     guard_varargs_min_fixed();
     guard_frameless_tail_and_esp();
+    guard_frameless_esp_entry_args();
     guard_multi_range_owner();
     guard_other_unsupported_shapes();
     guard_return_kind_abi();

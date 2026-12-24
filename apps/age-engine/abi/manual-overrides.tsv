@@ -746,8 +746,7 @@ MEMBER	manual_045	0x00404FF0
 GROUP	manual_046	0	0	-	Callee	4	true	manual signature group
 UNKNOWN	manual_046	esp_stack_unconfirmed,regs_unconfirmed
 MEMBER	manual_046	0x00506016
-GROUP	manual_047	0	0	-	Callee	16	true	manual signature group
-UNKNOWN	manual_047	esp_stack_unconfirmed,regs_unconfirmed
+GROUP	manual_047	0	0	0,4,8,12	Callee	16	true	verified_all_helpers_4stack_ret16
 MEMBER	manual_047	0x004E8530
 MEMBER	manual_047	0x004E8570
 MEMBER	manual_047	0x004EBC90
@@ -756,14 +755,11 @@ MEMBER	manual_047	0x004EE9D0
 MEMBER	manual_047	0x00506E20
 GROUP	manual_048	0	0	-	Caller	0	true	manual signature group
 UNKNOWN	manual_048	control_flow_unknown,esp_stack_unconfirmed,regs_unconfirmed
-MEMBER	manual_048	0x004E6F30
-MEMBER	manual_048	0x004E9E90
 MEMBER	manual_048	0x004EA31C
 MEMBER	manual_048	0x004EAE07
 MEMBER	manual_048	0x004EAFFE
 MEMBER	manual_048	0x004EB61F
 MEMBER	manual_048	0x004EB723
-MEMBER	manual_048	0x004ECF40
 MEMBER	manual_048	0x004EF04C
 MEMBER	manual_048	0x004EF0CB
 MEMBER	manual_048	0x004EF131
@@ -771,7 +767,6 @@ MEMBER	manual_048	0x004EFA56
 MEMBER	manual_048	0x004EFA89
 MEMBER	manual_048	0x004EFABF
 MEMBER	manual_048	0x004EFAF5
-MEMBER	manual_048	0x004EFBD0
 MEMBER	manual_048	0x004F0EAC
 MEMBER	manual_048	0x004F1230
 MEMBER	manual_048	0x004F2795

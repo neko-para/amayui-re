@@ -2043,6 +2043,14 @@ private:
                                      u32 shift_bits, u8 width,
                                      const std::string& value) const;
     TargetInfo resolve_target(guest_ea target) const;
+    void analyze_esp_depth();
+    bool classify_esp_stack_arg(const DecodedInsn& insn, const MemOperand& mem,
+                                u8 access_bits, u32* stack_off,
+                                u8* byte_offset) const;
+    bool classify_esp_x87_stack_arg(const DecodedInsn& insn,
+                                    const MemOperand& mem, u8 access_bits,
+                                    u32* arg_off, u8* arg_width,
+                                    u8* shift_bits) const;
     MemPlan plan_memory(const DecodedInsn& insn, const Operand& operand,
                         bool is_lea) const;
     bool find_x87_stack_arg(u32 relative, u8 access_bits, u32* arg_off,
@@ -2071,6 +2079,7 @@ private:
                    std::string& code, Reason* fail_reason,
                    std::string* fail_detail);
     bool find_stack_param(u32 offset, u32* width_bits) const;
+    bool find_declared_stack_param(u32 offset, u32* width_bits) const;
     bool frame_recognized() const;
     bool is_abi_param_reg(u8 reg) const;
     bool entry_in_range(guest_ea ea) const;
@@ -2273,6 +2282,13 @@ private:
     std::vector<InsnState> states_;
     std::vector<std::size_t> insn_block_;
     std::vector<std::vector<std::size_t>> block_preds_;
+    // Frameless entry-ESP depth: D(i) = ESP(i) - ESP(entry), bytes.
+    // esp_delta_before_[i] is the value before instruction i executes; known
+    // only when the CFG program point is proven (only populated for frameless
+    // functions; EBP frames never consult it).
+    std::vector<std::int64_t> esp_delta_before_;
+    std::vector<bool> esp_delta_known_;
+    bool esp_depth_active_ = false;
     std::vector<std::vector<PendingRef>> pending_in_;
     std::vector<std::vector<PendingRef>> pending_out_;
     std::vector<bool> pending_join_conflict_;
@@ -2571,6 +2587,37 @@ bool Lowerer::find_stack_param(u32 offset, u32* width_bits) const {
         for (const abi::BodyStackArg& arg : in_.facts->stack_args) {
             if (arg.stack_off == offset) {
                 width = std::max(width, arg.width_bits);
+                found = true;
+            }
+        }
+    }
+    if (!found) return false;
+    *width_bits = width == 0 ? 32u : width;
+    return true;
+}
+
+// The ABI resolution's own declaration only (no body-facts fallback). The
+// frameless [esp+disp] entry-slot mapping must never invent an argN that the
+// emitted signature (e.g. a manual 0-stack group) does not declare.
+bool Lowerer::find_declared_stack_param(u32 offset, u32* width_bits) const {
+    if (!have_abi_ || abi_ == nullptr) return false;
+    u32 width = 0;
+    bool found = false;
+    // Mirror render.cpp's signature_params(): when stack_params is non-empty
+    // it is the complete parameter list; stack_offsets is only the fallback
+    // for resolutions that carry no per-slot parameters.
+    if (!abi_->stack_params.empty()) {
+        for (const abi::BodyStackArg& arg : abi_->stack_params) {
+            if (arg.stack_off == offset) {
+                width = std::max(width,
+                                 arg.width_bits == 0 ? 32u : arg.width_bits);
+                found = true;
+            }
+        }
+    } else {
+        for (const u32 candidate : abi_->stack_offsets) {
+            if (candidate == offset) {
+                width = std::max(width, 32u);
                 found = true;
             }
         }
@@ -6133,6 +6180,287 @@ bool Lowerer::check_instruction(std::size_t index) {
     }
 }
 
+// Frameless entry-ESP depth (D = current ESP - entry ESP). Only a frameless
+// function with a CFG-proven, consistent D at a program point can map an
+// [esp+disp] access back to a declared entry stack argument slot. Anything
+// unknown (join conflict, unmodelled stack write, call with unknown cleanup,
+// unreachable block, non-convergence) stays unknown and keeps the previous
+// fail-closed EspRelative classification.
+void Lowerer::analyze_esp_depth() {
+    esp_depth_active_ = false;
+    esp_delta_before_.assign(insns_.size(), 0);
+    esp_delta_known_.assign(insns_.size(), false);
+    if (in_.facts == nullptr ||
+        in_.facts->frame != abi::BodyFrameKind::Frameless) {
+        return;
+    }
+    esp_depth_active_ = true;
+    const std::size_t n = insns_.size();
+    const std::size_t nb = blocks_.size();
+    if (n == 0 || nb == 0 || entry_block_ == kNpos ||
+        entry_block_ >= nb) {
+        esp_depth_active_ = false;
+        return;
+    }
+    // Three-point lattice: 0 = bottom (no value seen yet), 1 = known delta,
+    // 2 = top (conflict / unknown). Bottom lets a loop header start from its
+    // entry edge and only turns top when a back edge actually disagrees;
+    // top is absorbing and fail-closed.
+    struct DepthState {
+        int kind = 0;
+        std::int64_t delta = 0;
+    };
+    const auto known_state = [](std::int64_t delta) {
+        DepthState s;
+        s.kind = 1;
+        s.delta = delta;
+        return s;
+    };
+    const auto top_state = []() {
+        DepthState s;
+        s.kind = 2;
+        return s;
+    };
+    const auto same_state = [](const DepthState& a, const DepthState& b) {
+        return a.kind == b.kind && (a.kind != 1 || a.delta == b.delta);
+    };
+    const auto meet_state = [](const DepthState& a, const DepthState& b) {
+        if (a.kind == 0) return b;
+        if (b.kind == 0) return a;
+        if (a.kind == 2 || b.kind == 2) return DepthState{2, 0};
+        if (a.delta == b.delta) return a;
+        return DepthState{2, 0};
+    };
+    // stack_width_bits is the stack-pointer width, not the push/pop operand
+    // width. A 16-bit `push ax` / `pop ax` (66 prefix) in 32-bit code must
+    // not be charged 4 bytes; only plain 32-bit pushes/pops are modelled.
+    // A 32-bit `push imm8` is sign-extended and still moves ESP by 4.
+    const auto stack_bytes = [](const DecodedInsn& insn,
+                                std::int64_t* bytes) -> bool {
+        if (insn.stack_width_bits != 0 && insn.stack_width_bits != 32) {
+            return false;
+        }
+        if (insn.operand_width_bits != 32) return false;
+        if (insn.operand_count != 1) return false;
+        const Operand& op = insn.operands[0];
+        if (insn.op == Op::Push) {
+            const bool plain32 = op.width_bits == 32;
+            const bool imm8 = op.kind == OperandKind::Imm &&
+                              op.width_bits == 8;
+            if (!plain32 && !imm8) return false;
+            *bytes = 4;
+            return true;
+        }
+        if (insn.op == Op::Pop) {
+            if (op.width_bits != 32) return false;
+            *bytes = 4;
+            return true;
+        }
+        return false;
+    };
+    const auto mem_uses_esp = [](const Operand& operand) {
+        if (operand.kind != OperandKind::Mem) return false;
+        const MemOperand& mem = operand.mem;
+        const bool base_esp =
+            mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+            mem.base.index == 4;
+        const bool index_esp =
+            mem.has_index && mem.index.cls == RegClass::Gpr32 &&
+            mem.index.index == 4;
+        return base_esp || index_esp;
+    };
+    const auto transfer = [&](std::size_t idx, DepthState state) {
+        const DecodedInsn& insn = insns_[idx];
+        if (state.kind != 1) return state;
+        switch (insn.op) {
+            case Op::Push: {
+                std::int64_t bytes = 0;
+                if (!stack_bytes(insn, &bytes)) return top_state();
+                state.delta -= bytes;
+                return state;
+            }
+            case Op::Pop: {
+                if (insn.operand_count == 1 &&
+                    insn.operands[0].kind == OperandKind::Reg &&
+                    (insn.operands[0].reg.cls == RegClass::Gpr32 ||
+                     insn.operands[0].reg.cls == RegClass::Gpr16) &&
+                    insn.operands[0].reg.index == 4) {
+                    // pop esp / pop sp assigns a new stack pointer value.
+                    return top_state();
+                }
+                if (insn.operand_count == 1 &&
+                    mem_uses_esp(insn.operands[0])) {
+                    // POP's memory EA is evaluated after the increment.
+                    return top_state();
+                }
+                std::int64_t bytes = 0;
+                if (!stack_bytes(insn, &bytes)) return top_state();
+                state.delta += bytes;
+                return state;
+            }
+            case Op::Call: {
+                bool known = false;
+                const u32 words = callee_stack_effect(idx, &known);
+                if (!known) return top_state();
+                state.delta += static_cast<std::int64_t>(words) * 4;
+                return state;
+            }
+            case Op::Leave:
+                return top_state();
+            default:
+                break;
+        }
+        if (is_unmodeled_stack_effect(insn)) return top_state();
+        if (is_self_mov_noop_insn(insn) || is_self_lea_noop_insn(insn)) {
+            return state;
+        }
+        if (is_sub_add_esp_imm(insn)) {
+            // esp_imm_delta is a depth increase; D moves the other way.
+            state.delta -= esp_imm_delta(insn);
+            return state;
+        }
+        for (u8 k = 0; k < insn.operand_count; ++k) {
+            const Operand& op = insn.operands[k];
+            if (op.kind != OperandKind::Reg || !op.write) continue;
+            if (op.reg.cls != RegClass::Gpr32 &&
+                op.reg.cls != RegClass::Gpr16) {
+                continue;
+            }
+            if (op.reg.index == 4) return top_state();
+        }
+        return state;
+    };
+    std::vector<DepthState> block_in(nb);
+    std::vector<DepthState> block_out(nb);
+    bool changed = true;
+    std::size_t iterations = 0;
+    const std::size_t limit = nb * 8u + 64u;
+    bool converged = false;
+    while (changed) {
+        if (iterations++ > limit) break;
+        changed = false;
+        for (std::size_t b = 0; b < nb; ++b) {
+            if (!blocks_[b].reachable) continue;
+            DepthState in;
+            if (b == entry_block_) in = known_state(0);
+            for (const std::size_t pred : block_preds_[b]) {
+                if (pred >= nb || !blocks_[pred].reachable) continue;
+                in = meet_state(in, block_out[pred]);
+            }
+            if (!same_state(in, block_in[b])) {
+                block_in[b] = in;
+                changed = true;
+            }
+            DepthState out = in;
+            if (blocks_[b].end > n) out = top_state();
+            for (std::size_t i = blocks_[b].begin;
+                 out.kind != 2 && i < blocks_[b].end && i < n; ++i) {
+                out = transfer(i, out);
+            }
+            if (!same_state(out, block_out[b])) {
+                block_out[b] = out;
+                changed = true;
+            }
+        }
+        converged = !changed;
+    }
+    if (!converged) {
+        esp_delta_known_.assign(n, false);
+        return;
+    }
+    for (std::size_t b = 0; b < nb; ++b) {
+        if (!blocks_[b].reachable) continue;
+        DepthState state = block_in[b];
+        for (std::size_t i = blocks_[b].begin;
+             i < blocks_[b].end && i < n; ++i) {
+            bool before_known = state.kind == 1;
+            if (before_known && insns_[i].op == Op::Pop &&
+                insns_[i].operand_count == 1 &&
+                mem_uses_esp(insns_[i].operands[0])) {
+                before_known = false;
+            }
+            esp_delta_known_[i] = before_known;
+            if (before_known) esp_delta_before_[i] = state.delta;
+            state = transfer(i, state);
+        }
+    }
+}
+
+bool Lowerer::classify_esp_stack_arg(const DecodedInsn& insn,
+                                     const MemOperand& mem, u8 access_bits,
+                                     u32* stack_off,
+                                     u8* byte_offset) const {
+    if (!esp_depth_active_ || in_.facts == nullptr ||
+        in_.facts->frame != abi::BodyFrameKind::Frameless) {
+        return false;
+    }
+    if (!(mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+          mem.base.index == 4)) {
+        return false;
+    }
+    if (mem.has_index || insn.op == Op::Lea) return false;
+    if (mem.address_width_bits != 32) return false;
+    if (insn.seg_override != SegOverride::None) return false;
+    if (mem.segment == SegOverride::Fs || mem.segment == SegOverride::Gs) {
+        return false;
+    }
+    const auto index_it = index_by_ea_.find(insn.ea);
+    if (index_it == index_by_ea_.end()) return false;
+    const std::size_t index = index_it->second;
+    if (index >= esp_delta_known_.size() || !esp_delta_known_[index]) {
+        return false;
+    }
+    const std::int64_t rel =
+        static_cast<std::int64_t>(mem.disp) + esp_delta_before_[index];
+    if (rel < 4) return false;
+    const std::int64_t relative = rel - 4;
+    if (relative > 0x7fffffffll) return false;
+    const u32 offset = static_cast<u32>((relative / 4) * 4);
+    const u8 in_slot = static_cast<u8>(relative % 4);
+    u32 declared_width = 32;
+    if (!find_declared_stack_param(offset, &declared_width)) return false;
+    if (declared_width > 32) return false;
+    const u8 width = access_bits == 0 ? 32 : access_bits;
+    if (width != 8 && width != 16 && width != 32) return false;
+    if (static_cast<u32>(in_slot) * 8u + width > 32u) return false;
+    *stack_off = offset;
+    *byte_offset = in_slot;
+    return true;
+}
+
+bool Lowerer::classify_esp_x87_stack_arg(const DecodedInsn& insn,
+                                         const MemOperand& mem,
+                                         u8 access_bits, u32* arg_off,
+                                         u8* arg_width, u8* shift_bits) const {
+    if (!esp_depth_active_ || in_.facts == nullptr ||
+        in_.facts->frame != abi::BodyFrameKind::Frameless) {
+        return false;
+    }
+    if (!(mem.has_base && mem.base.cls == RegClass::Gpr32 &&
+          mem.base.index == 4)) {
+        return false;
+    }
+    if (mem.has_index || insn.op == Op::Lea) return false;
+    if (mem.address_width_bits != 32) return false;
+    if (insn.seg_override != SegOverride::None) return false;
+    if (mem.segment == SegOverride::Fs || mem.segment == SegOverride::Gs) {
+        return false;
+    }
+    const auto index_it = index_by_ea_.find(insn.ea);
+    if (index_it == index_by_ea_.end()) return false;
+    const std::size_t index = index_it->second;
+    if (index >= esp_delta_known_.size() || !esp_delta_known_[index]) {
+        return false;
+    }
+    const std::int64_t rel =
+        static_cast<std::int64_t>(mem.disp) + esp_delta_before_[index];
+    if (rel < 4) return false;
+    const std::int64_t relative = rel - 4;
+    if (relative > 0x7fffffffll) return false;
+    return find_x87_stack_arg(static_cast<u32>(relative), access_bits,
+                              arg_off, arg_width, shift_bits);
+}
+
 MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
                              bool is_lea) const {
     MemPlan plan;
@@ -6266,6 +6594,17 @@ MemPlan Lowerer::plan_memory(const DecodedInsn& insn, const Operand& operand,
         return plan;
     }
     if (base_esp || index_esp) {
+        if (base_esp && !mem.has_index) {
+            u32 stack_off = 0;
+            u8 byte_offset = 0;
+            if (classify_esp_stack_arg(insn, mem, operand.width_bits,
+                                       &stack_off, &byte_offset)) {
+                plan.kind = MemPlan::Kind::StackParam;
+                plan.stack_off = stack_off;
+                plan.byte_offset = byte_offset;
+                return plan;
+            }
+        }
         return fail(Reason::EspRelative, "stack-pointer-relative memory");
     }
     if (base_ebp && mem.has_index) {
@@ -6422,6 +6761,21 @@ X87MemPlan Lowerer::plan_x87_memory(const DecodedInsn& insn,
     const bool index_ebp = mem.has_index && mem.index.index == 5;
     const bool index_esp = mem.has_index && mem.index.index == 4;
     if (base_esp || index_esp) {
+        const u8 access_bits =
+            operand.width_bits == 0 ? 32 : operand.width_bits;
+        if (base_esp && !mem.has_index && access_bits <= 64) {
+            u32 arg_off = 0;
+            u8 arg_width = 32;
+            u8 shift_bits = 0;
+            if (classify_esp_x87_stack_arg(insn, mem, access_bits, &arg_off,
+                                           &arg_width, &shift_bits)) {
+                plan.kind = X87MemPlan::Kind::StackParam;
+                plan.stack_arg_off = arg_off;
+                plan.arg_width = arg_width;
+                plan.shift_bits = shift_bits;
+                return plan;
+            }
+        }
         return fail(Reason::EspRelative, "stack-pointer-relative memory");
     }
     if (base_ebp && mem.has_index) {
@@ -14762,6 +15116,16 @@ void Lowerer::emit_body(std::string* body) {
         *body += kIndent + "bool " + var + " = false;\n";
     }
 
+    // Blocks are emitted in address order. A collapsed multi-range function
+    // can own an out-of-line chunk below its entry EA; without an explicit
+    // jump the generated function would start in that chunk instead of at
+    // the entry block. Enter through the entry label whenever it is not the
+    // first emitted block.
+    if (entry_block_ != kNpos && entry_block_ < blocks_.size() &&
+        entry_block_ != 0) {
+        *body += kIndent + "goto " + label_for(blocks_[entry_block_].start) +
+                 ";\n";
+    }
     for (std::size_t b = 0; b < blocks_.size(); ++b) {
         const Block& block = blocks_[b];
         current_block_ = b;
@@ -15026,6 +15390,7 @@ EmitResult Lowerer::run() {
         return make_whole(frame_reason, frame_detail, insns_.size());
     }
     plan_frame_usage();
+    analyze_esp_depth();
     if (frame_buffer_mode_ && frame_bytes_ > kMaxFrameBytes) {
         return make_whole(
             Reason::FrameModified,

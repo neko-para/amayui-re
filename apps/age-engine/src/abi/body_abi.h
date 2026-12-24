@@ -140,6 +140,12 @@ struct BodyAbiFacts {
 
     // Frameless/ESP/tail shape facts (used by the all-functions lifecycle).
     bool has_esp_memory_access = false;
+    // True when a frameless function has an ESP-based memory access that the
+    // entry-ESP depth scan could not prove to be a declared entry stack
+    // argument (rel<4 local/outgoing window, LEA, indexed/segment form,
+    // unknown join depth, a call with unavailable cleanup info, ...).
+    // Only this flag keeps a frameless function at unsupported frameless_esp.
+    bool esp_memory_unresolved = false;
     bool has_indirect_jump = false;
     bool esp_tail_pattern = false;  // sub [esp+arg_0], imm; jmp direct target
     guest_ea esp_tail_target = 0;
