@@ -1,6 +1,6 @@
 // age_engine_cli: product CLI over the fixed in-repo PE and install tree.
 //
-//   age_engine_cli --appdata <path>
+//   age_engine_cli --appdata <path> [--present window|hidden]
 //
 // The PE path (corpus/assets/age/AGE.EXE__dumped.sectfix.EXE) and the
 // read-only install root (links/install) are compiled in from the repository
@@ -31,10 +31,13 @@ namespace {
 namespace fs = std::filesystem;
 
 constexpr const char* kUsage =
-    "usage: age_engine_cli --appdata <path>\n"
+    "usage: age_engine_cli --appdata <path> [--present window|hidden]\n"
     "\n"
     "  --appdata <path>   writable appdata overlay root (required; also\n"
     "                     accepted as --appdata=<path>)\n"
+    "  --present <mode>   window (default): create and show the SDL window;\n"
+    "                     hidden: create the SDL window but keep it hidden\n"
+    "                     (also accepted as --present=<mode>)\n"
     "  -h, --help         print this usage and exit\n";
 
 void print_usage(std::FILE* stream) {
@@ -107,6 +110,8 @@ void boot_entry(void* raw) {
 int main(int argc, char** argv) {
     bool have_appdata = false;
     std::string appdata_arg;
+    bool have_present = false;
+    bool present_window = true;
     for (int i = 1; i < argc; ++i) {
         const std::string arg = argv[i];
         if (arg == "--help" || arg == "-h") {
@@ -128,6 +133,29 @@ int main(int argc, char** argv) {
                 return usage_error("--appdata must not be empty");
             }
             have_appdata = true;
+            continue;
+        }
+        if (arg == "--present" || arg.starts_with("--present=")) {
+            if (have_present) {
+                return usage_error("duplicate --present");
+            }
+            std::string mode;
+            if (arg == "--present") {
+                if (i + 1 >= argc) {
+                    return usage_error("--present requires window or hidden");
+                }
+                mode = argv[++i];
+            } else {
+                mode = arg.substr(std::string_view("--present=").size());
+            }
+            if (mode == "window") {
+                present_window = true;
+            } else if (mode == "hidden") {
+                present_window = false;
+            } else {
+                return usage_error("--present must be window or hidden");
+            }
+            have_present = true;
             continue;
         }
         constexpr std::string_view kAppdataEquals = "--appdata=";
@@ -234,6 +262,7 @@ int main(int argc, char** argv) {
 
     using namespace age::engine::boot;
     age::runtime::ProcessState process(kGuestHeapBase, kGuestHeapSize);
+    process.host().set_show_window_enabled(present_window);
     process.set_guest_fn_lookup(
         &age::generated::dispatch::resolve_guest_call);
     process.vfs().set_install_root(install_canon);
@@ -304,6 +333,8 @@ int main(int argc, char** argv) {
                 static_cast<unsigned>(teb.peb_ea),
                 static_cast<unsigned>(kGuestHeapBase),
                 static_cast<unsigned>(kGuestHeapBase + kGuestHeapSize));
+    std::printf("[age_engine_cli] present=%s\n",
+                present_window ? "window" : "hidden");
     std::fflush(stdout);
 
     BootContext context;

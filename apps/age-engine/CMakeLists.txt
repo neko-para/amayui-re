@@ -21,6 +21,12 @@ find_package(Zydis CONFIG REQUIRED)
 find_package(PNG REQUIRED)
 find_package(ZLIB REQUIRED)
 
+# SDL3 host layer: window / event pump / live input state.  SDL >= 3.4 is
+# required (the vcpkg baseline pins 3.4.18).  sdl_host.{h,cpp} keeps SDL types
+# out of public headers; the static runtime/shims targets still carry the link
+# dependency so every consumer of the runtime resolves SDL3::SDL3.
+find_package(SDL3 3.4 CONFIG REQUIRED)
+
 # Real AGE asset for the asset-gated ABI-only prototype. Default is the
 # read-only in-repo corpus asset; override with -DAGE_ENGINE_REAL_AGE_PATH.
 set(AGE_ENGINE_REAL_AGE_PATH
@@ -258,12 +264,13 @@ add_library(age_engine_runtime STATIC
     src/runtime/arena_stack.cpp
     src/runtime/com.cpp
     src/runtime/pe_resource.cpp
+    src/runtime/sdl_host.cpp
 )
 target_include_directories(age_engine_runtime PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/src"
     "${CMAKE_CURRENT_SOURCE_DIR}/include"
 )
-target_link_libraries(age_engine_runtime PUBLIC Threads::Threads)
+target_link_libraries(age_engine_runtime PUBLIC Threads::Threads PRIVATE SDL3::SDL3)
 
 # Win32 shim semantic implementations and the checked-in generated dispatch
 # tables.  These do not depend on the local generated body partitions, so the
@@ -306,7 +313,7 @@ target_include_directories(age_engine_win32_shims PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/shim/generated"
 )
 target_link_libraries(age_engine_win32_shims PUBLIC age_engine_runtime)
-target_link_libraries(age_engine_win32_shims PRIVATE PNG::PNG ZLIB::ZLIB)
+target_link_libraries(age_engine_win32_shims PRIVATE PNG::PNG ZLIB::ZLIB SDL3::SDL3)
 
 add_executable(age_engine_d3d9_com_guard
     tests/d3d9_com_guard.cpp

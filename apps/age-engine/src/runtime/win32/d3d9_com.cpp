@@ -375,6 +375,113 @@ std::uint32_t make_pixel(std::uint32_t format, std::uint32_t color) {
     }
 }
 
+// Present the device's backbuffer to the SDL host.  Pure in-memory callers
+// (no SDL window) and invalid/unsupported surfaces are silently skipped: the
+// guest-visible Present result must not change.  A8R8G8B8 bytes are already
+// SDL_PIXELFORMAT_ARGB8888 memory order; X8R8G8B8 forces an opaque alpha and
+// the 16-bit formats are expanded to ARGB8888 on the CPU.
+void present_backbuffer(ThreadCtx& thread, const DeviceState& device) {
+    if (thread.process == nullptr || device.backbuffer_obj == 0u) return;
+    age::runtime::SdlHost& host = thread.process->host();
+    if (!host.has_window()) return;
+    const std::uint32_t state_ea =
+        thread.process->com().user_of(device.backbuffer_obj);
+    if (state_ea == 0u) return;
+    SurfaceState surface{};
+    if (!load_state(thread, state_ea, kSurfaceMagic, &surface)) return;
+    if (surface.pixels == 0u || surface.width == 0u || surface.height == 0u) {
+        return;
+    }
+    const std::uint32_t width = surface.width;
+    const std::uint32_t height = surface.height;
+    const std::uint32_t bpp = bytes_per_pixel(surface.format);
+    if (bpp == 0u || (bpp != 2u && bpp != 4u)) return;
+    if (surface.pitch < width * bpp) return;
+    const std::uint64_t total =
+        static_cast<std::uint64_t>(surface.pitch) * height;
+    if (total == 0u || total > 0xFFFFFFFFull) return;
+    const MemoryArena& memory = thread.process->memory();
+    if (!memory.range_readable(surface.pixels,
+                               static_cast<std::size_t>(total))) {
+        return;
+    }
+    const std::uint8_t* src = memory.base() + surface.pixels;
+    const std::uint8_t* upload = src;
+    int upload_pitch = static_cast<int>(surface.pitch);
+    std::vector<std::uint8_t> converted;
+    switch (surface.format) {
+        case kFmtA8R8G8B8:
+            // Guest bytes B,G,R,A == SDL_PIXELFORMAT_ARGB8888 (little endian).
+            break;
+        case kFmtX8R8G8B8: {
+            converted.resize(static_cast<std::size_t>(width) * height * 4u);
+            for (std::uint32_t y = 0; y < height; ++y) {
+                const std::uint8_t* row = src + static_cast<std::size_t>(y) * surface.pitch;
+                std::uint8_t* dst = converted.data() + static_cast<std::size_t>(y) * width * 4u;
+                for (std::uint32_t x = 0; x < width; ++x) {
+                    dst[x * 4u + 0u] = row[x * 4u + 0u];
+                    dst[x * 4u + 1u] = row[x * 4u + 1u];
+                    dst[x * 4u + 2u] = row[x * 4u + 2u];
+                    dst[x * 4u + 3u] = 0xFFu;
+                }
+            }
+            upload = converted.data();
+            upload_pitch = static_cast<int>(width * 4u);
+            break;
+        }
+        case kFmtR5G6B5:
+        case kFmtX1R5G5B5:
+        case kFmtA1R5G5B5:
+        case kFmtA4R4G4B4: {
+            converted.resize(static_cast<std::size_t>(width) * height * 4u);
+            for (std::uint32_t y = 0; y < height; ++y) {
+                const std::uint8_t* row = src + static_cast<std::size_t>(y) * surface.pitch;
+                std::uint8_t* dst = converted.data() + static_cast<std::size_t>(y) * width * 4u;
+                for (std::uint32_t x = 0; x < width; ++x) {
+                    const std::uint16_t v = static_cast<std::uint16_t>(
+                        static_cast<std::uint16_t>(row[x * 2u]) |
+                        (static_cast<std::uint16_t>(row[x * 2u + 1u]) << 8));
+                    std::uint32_t r = 0u, g = 0u, b = 0u, a = 0xFFu;
+                    if (surface.format == kFmtR5G6B5) {
+                        const std::uint32_t r5 = (v >> 11) & 0x1Fu;
+                        const std::uint32_t g6 = (v >> 5) & 0x3Fu;
+                        const std::uint32_t b5 = v & 0x1Fu;
+                        r = (r5 << 3) | (r5 >> 2);
+                        g = (g6 << 2) | (g6 >> 4);
+                        b = (b5 << 3) | (b5 >> 2);
+                    } else if (surface.format == kFmtA4R4G4B4) {
+                        a = ((v >> 12) & 0xFu) * 17u;
+                        r = ((v >> 8) & 0xFu) * 17u;
+                        g = ((v >> 4) & 0xFu) * 17u;
+                        b = (v & 0xFu) * 17u;
+                    } else {
+                        const std::uint32_t r5 = (v >> 10) & 0x1Fu;
+                        const std::uint32_t g5 = (v >> 5) & 0x1Fu;
+                        const std::uint32_t b5 = v & 0x1Fu;
+                        r = (r5 << 3) | (r5 >> 2);
+                        g = (g5 << 3) | (g5 >> 2);
+                        b = (b5 << 3) | (b5 >> 2);
+                        if (surface.format == kFmtA1R5G5B5) {
+                            a = (v & 0x8000u) != 0u ? 0xFFu : 0u;
+                        }
+                    }
+                    dst[x * 4u + 0u] = static_cast<std::uint8_t>(b);
+                    dst[x * 4u + 1u] = static_cast<std::uint8_t>(g);
+                    dst[x * 4u + 2u] = static_cast<std::uint8_t>(r);
+                    dst[x * 4u + 3u] = static_cast<std::uint8_t>(a);
+                }
+            }
+            upload = converted.data();
+            upload_pitch = static_cast<int>(width * 4u);
+            break;
+        }
+        default:
+            return;
+    }
+    (void)host.present_argb32(upload, static_cast<int>(width),
+                              static_cast<int>(height), upload_pitch);
+}
+
 void fill_surface_rect(ThreadCtx& thread, const SurfaceState& surface,
                        std::int32_t x0, std::int32_t y0, std::int32_t x1,
                        std::int32_t y1, std::uint32_t pixel) {
@@ -1620,6 +1727,7 @@ std::uint32_t com_IDirect3DDevice9_Present(ThreadCtx& thread,
     load_state(thread, state_ea, kDevMagic, &state);
     state.presents += 1u;
     store_state(thread, state_ea, state);
+    present_backbuffer(thread, state);
     return kSOk;
 }
 
@@ -3091,6 +3199,7 @@ std::uint32_t com_IDirect3DSwapChain9_Present(
     (void)flags;
     dev.presents += 1u;
     store_state(thread, dev_ea, dev);
+    present_backbuffer(thread, dev);
     return kSOk;
 }
 

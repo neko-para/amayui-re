@@ -11,6 +11,7 @@
 #include "guest_heap.h"
 #include "handle_table.h"
 #include "memory_arena.h"
+#include "sdl_host.h"
 #include "vfs.h"
 
 namespace age::runtime {
@@ -177,6 +178,12 @@ public:
     Vfs& vfs() noexcept { return vfs_; }
     const Vfs& vfs() const noexcept { return vfs_; }
 
+    // SDL host layer (real window / event pump / live input state).  Defaults
+    // to a hidden window and does not touch SDL until a guest window is
+    // actually created; pure in-memory callers see no SDL side effects.
+    SdlHost& host() noexcept { return host_; }
+    const SdlHost& host() const noexcept { return host_; }
+
     // Per-process TLS/FLS slot registries.  Each registry has its own lock.
     // These functions never call guest code.
     std::uint32_t tls_alloc();
@@ -218,6 +225,7 @@ private:
     MemoryArena memory_;
     ComRegistry com_;
     Vfs vfs_;
+    SdlHost host_;
     SlotTable tls_slots_;
     SlotTable fls_slots_;
     dynamic_dispatch::GuestFnLookup guest_fn_lookup_ = nullptr;

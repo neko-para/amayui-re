@@ -14,18 +14,24 @@
 //     stay in FIFO order in the queue.  PM_REMOVE takes only the matched
 //     message; PM_NOREMOVE leaves the queue intact.
 //   * PostQuitMessage queues WM_QUIT(0x0012) with wParam = exit code; GetMessageA
-//     writes the MSG and returns 0 for WM_QUIT, 1 for any other message.
-//     GetMessageA has no blocking event source in this runtime: an empty queue
-//     returns -1 (0xFFFFFFFF) instead of fabricating a quit message.
-//   * There is no guest WndProc callback dispatcher in age-engine yet, so
-//     SendMessageA / DispatchMessageA return DefWindowProcA's deterministic
-//     default result.  TranslateMessage posts WM_CHAR / WM_SYSCHAR for the
-//     documented virtual-key table using the shadow Shift / CapsLock state.
-//   * Input is headless virtual state guarded by a second independent
-//     std::mutex: cursor position (initial 0,0), cursor handle, ShowCursor
-//     display count, and a 256-entry key table.  WM_KEYDOWN / WM_KEYUP and the
-//     SYS variants posted through PostMessageA / PostThreadMessageA update the
-//     same key table that GetAsyncKeyState and TranslateMessage observe.
+//     writes the MSG and returns 0 for WM_QUIT, 1 for any other message.  Once
+//     the SDL host has a real window (video_active), PeekMessageA/GetMessageA
+//     pump SDL events into the queue and GetMessageA blocks with
+//     SDL_WaitEventTimeout instead of returning -1.  Without an SDL window
+//     (pure in-memory callers) an empty queue keeps returning -1.
+//   * DispatchMessageA / SendMessageA invoke the target window's guest
+//     WndProc(hwnd, msg, wparam, lparam) when it resolves through the
+//     signature-checked host->guest bridge; otherwise they return the
+//     deterministic DefWindowProcA default result.  TranslateMessage posts
+//     WM_CHAR / WM_SYSCHAR for the documented virtual-key table using the
+//     shadow Shift / CapsLock state (plus live SDL key state).
+//   * Input is virtual state guarded by a second independent std::mutex:
+//     cursor position (initial 0,0), cursor handle, ShowCursor display count,
+//     and a 256-entry key table.  WM_KEYDOWN / WM_KEYUP and the SYS variants
+//     posted through PostMessageA / PostThreadMessageA update the same key
+//     table that GetAsyncKeyState and TranslateMessage observe in pure memory
+//     mode.  With an SDL window active, GetAsyncKeyState / GetCursorPos /
+//     SetCursorPos read and drive the live SDL host state instead.
 //   * GetSystemMetrics reports the fixed 1280x720 virtual screen and the
 //     deterministic caption / frame / icon / cursor / menu / min metrics used
 //     by the existing emulator-lift shim.  SystemParametersInfoA implements
@@ -63,6 +69,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "user32_internal.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime {
@@ -99,6 +106,7 @@ constexpr std::uint32_t kPmRemove = 0x0001u;
 
 constexpr std::uint32_t kWmNull = 0x0000u;
 constexpr std::uint32_t kWmCreate = 0x0001u;
+constexpr std::uint32_t kWmSize = 0x0005u;
 constexpr std::uint32_t kWmPaint = 0x000Fu;
 constexpr std::uint32_t kWmClose = 0x0010u;
 constexpr std::uint32_t kWmQuit = 0x0012u;
@@ -256,6 +264,29 @@ void sync_key_state(std::uint32_t message, std::uint32_t wparam) {
     }
 }
 
+// Move Win32-shaped messages produced by SdlHost::pump_events() into this
+// thread's FIFO message queue.  Guest code is never invoked here.
+void drain_host_messages(ThreadCtx& thread) {
+    if (thread.process == nullptr) {
+        return;
+    }
+    SdlHost& host = thread.process->host();
+    HostMessage host_message;
+    while (host.take_message(&host_message)) {
+        if (host_message.message == kWmSize && host_message.hwnd != 0u) {
+            const int client_w =
+                static_cast<int>(host_message.lparam & 0xFFFFu);
+            const int client_h =
+                static_cast<int>((host_message.lparam >> 16) & 0xFFFFu);
+            host_window_client_size_changed(host_message.hwnd, client_w,
+                                            client_h);
+        }
+        enqueue_message(thread, host_message.hwnd, host_message.message,
+                        host_message.wparam, host_message.lparam,
+                        host_message.pt_x, host_message.pt_y);
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Checked guest-memory helpers
 // ---------------------------------------------------------------------------
@@ -370,6 +401,55 @@ std::uint32_t default_message_result(std::uint32_t message) noexcept {
         default:
             return 0u;
     }
+}
+
+using WndProcFn = std::uint32_t (*)(std::uint32_t, std::uint32_t,
+                                    std::uint32_t, std::uint32_t);
+
+// Resolve a guest window procedure through the installed signature-checked
+// host->guest callback bridge.  This is the same PE-image lookup contract as
+// rt::resolve_fn<Fn>(ea) (same expected signature tag); shims do not reference
+// the generated lookup_guest_fn symbol directly so pure COM guards can still
+// link without the generated dispatch table.
+WndProcFn resolve_window_proc(ThreadCtx& thread, std::uint32_t hwnd) {
+    if (hwnd == 0u || thread.process == nullptr) {
+        return nullptr;
+    }
+    const std::uint32_t proc = window_proc_for(hwnd);
+    if (proc == 0u) {
+        return nullptr;
+    }
+    const auto lookup = thread.process->guest_fn_lookup();
+    if (lookup == nullptr) {
+        return nullptr;
+    }
+    constexpr auto kSignature =
+        dynamic_dispatch::fn_traits<
+            std::uint32_t(std::uint32_t, std::uint32_t, std::uint32_t,
+                          std::uint32_t)>::signature;
+    std::uintptr_t address = 0;
+    const char* module = nullptr;
+    const char* name = nullptr;
+    if (!lookup(proc, kSignature, &address, &module, &name) ||
+        address == 0u) {
+        return nullptr;
+    }
+    return reinterpret_cast<WndProcFn>(address);
+}
+
+std::uint32_t call_guest_window_proc(ThreadCtx& thread, std::uint32_t hwnd,
+                                     std::uint32_t message,
+                                     std::uint32_t wparam,
+                                     std::uint32_t lparam,
+                                     std::uint32_t fallback) {
+    if (message == kWmQuit) {
+        return fallback;
+    }
+    WndProcFn proc = resolve_window_proc(thread, hwnd);
+    if (proc == nullptr) {
+        return fallback;
+    }
+    return proc(hwnd, message, wparam, lparam);
 }
 
 bool char_for_virtual_key(std::uint32_t vk, bool shift, bool caps,
@@ -938,6 +1018,11 @@ std::uint32_t PeekMessageA(ThreadCtx& thread, std::uint32_t lpMsg,
         thread.last_error = kErrorInvalidParameter;
         return 0u;
     }
+    if (thread.process != nullptr) {
+        SdlHost& host = thread.process->host();
+        host.pump_events(0);
+        drain_host_messages(thread);
+    }
     const MsgFilter filter{hWnd, wMsgFilterMin, wMsgFilterMax};
     const bool remove = (wRemoveMsg & kPmRemove) != 0u;
     MessageQueue::Message msg;
@@ -960,9 +1045,33 @@ std::uint32_t GetMessageA(ThreadCtx& thread, std::uint32_t lpMsg,
     }
     const MsgFilter filter{hWnd, wMsgFilterMin, wMsgFilterMax};
     MessageQueue::Message msg;
-    if (!take_message(thread, filter, true, &msg)) {
-        // No blocking event source exists in this runtime; never fabricate
-        // WM_QUIT for an empty queue.
+    if (thread.process != nullptr) {
+        SdlHost& host = thread.process->host();
+        bool have_message = false;
+        for (;;) {
+            host.pump_events(0);
+            drain_host_messages(thread);
+            if (take_message(thread, filter, true, &msg)) {
+                have_message = true;
+                break;
+            }
+            if (!host.video_active()) {
+                // Pure in-memory mode: no SDL event source exists, so keep
+                // the historical empty-queue return (-1, never fabricate
+                // WM_QUIT).
+                return kMessageError;
+            }
+            host.pump_events(50);
+            drain_host_messages(thread);
+            if (take_message(thread, filter, true, &msg)) {
+                have_message = true;
+                break;
+            }
+        }
+        if (!have_message) {
+            return kMessageError;
+        }
+    } else if (!take_message(thread, filter, true, &msg)) {
         return kMessageError;
     }
     if (!write_guest_msg(thread, lpMsg, msg)) {
@@ -993,6 +1102,13 @@ std::uint32_t TranslateMessage(ThreadCtx& thread, std::uint32_t lpMsg) {
                     g_input.key_down[kVkRShift] != 0u;
             caps = g_input.key_down[kVkCapital] != 0u;
         }
+        if (thread.process != nullptr) {
+            const SdlHost& host = thread.process->host();
+            shift = shift || host.is_key_down(kVkShift) ||
+                    host.is_key_down(kVkLShift) ||
+                    host.is_key_down(kVkRShift);
+            caps = caps || host.is_key_down(kVkCapital);
+        }
         char ch = 0;
         if (char_for_virtual_key(msg.wparam & 0xFFu, shift, caps, &ch)) {
             const std::uint32_t out_message =
@@ -1011,7 +1127,9 @@ std::uint32_t DispatchMessageA(ThreadCtx& thread, std::uint32_t lpMsg) {
     if (!read_guest_msg(thread, lpMsg, &msg)) {
         return 0u;
     }
-    return default_message_result(msg.message);
+    return call_guest_window_proc(thread, msg.hwnd, msg.message, msg.wparam,
+                                  msg.lparam,
+                                  default_message_result(msg.message));
 }
 
 std::uint32_t PostMessageA(ThreadCtx& thread, std::uint32_t hWnd,
@@ -1052,11 +1170,8 @@ std::uint32_t PostQuitMessage(ThreadCtx& thread, std::uint32_t nExitCode) {
 std::uint32_t SendMessageA(ThreadCtx& thread, std::uint32_t hWnd,
                            std::uint32_t Msg, std::uint32_t wParam,
                            std::uint32_t lParam) {
-    (void)thread;
-    (void)hWnd;
-    (void)wParam;
-    (void)lParam;
-    return default_message_result(Msg);
+    return call_guest_window_proc(thread, hWnd, Msg, wParam, lParam,
+                                  default_message_result(Msg));
 }
 
 std::uint32_t DefWindowProcA(ThreadCtx& thread, std::uint32_t hWnd,
@@ -1134,10 +1249,19 @@ std::uint32_t GetCursorPos(ThreadCtx& thread, std::uint32_t lpPoint) {
     }
     std::int32_t x = 0;
     std::int32_t y = 0;
+    bool have_host_pos = false;
+    if (thread.process != nullptr) {
+        have_host_pos = thread.process->host().get_cursor_pos(&x, &y);
+    }
     {
         std::lock_guard<std::mutex> lock(g_input_mutex);
-        x = g_input.cursor_x;
-        y = g_input.cursor_y;
+        if (have_host_pos) {
+            g_input.cursor_x = x;
+            g_input.cursor_y = y;
+        } else {
+            x = g_input.cursor_x;
+            y = g_input.cursor_y;
+        }
     }
     if (!write_guest_u32(thread, lpPoint, static_cast<std::uint32_t>(x)) ||
         !write_guest_u32(thread, lpPoint + 4u,
@@ -1150,10 +1274,16 @@ std::uint32_t GetCursorPos(ThreadCtx& thread, std::uint32_t lpPoint) {
 
 std::uint32_t SetCursorPos(ThreadCtx& thread, std::uint32_t x,
                            std::uint32_t y) {
-    (void)thread;
+    const std::int32_t sx = static_cast<std::int32_t>(x);
+    const std::int32_t sy = static_cast<std::int32_t>(y);
+    if (thread.process != nullptr && thread.process->host().video_active()) {
+        if (!thread.process->host().set_cursor_pos(sx, sy)) {
+            return 0u;
+        }
+    }
     std::lock_guard<std::mutex> lock(g_input_mutex);
-    g_input.cursor_x = static_cast<std::int32_t>(x);
-    g_input.cursor_y = static_cast<std::int32_t>(y);
+    g_input.cursor_x = sx;
+    g_input.cursor_y = sy;
     return 1u;
 }
 
@@ -1189,13 +1319,25 @@ std::uint32_t LoadCursorFromFileA(ThreadCtx& thread, std::uint32_t lpFileName) {
 }
 
 std::uint32_t GetAsyncKeyState(ThreadCtx& thread, std::uint32_t vKey) {
-    (void)thread;
     const std::uint32_t vk = vKey & 0xFFu;
-    std::lock_guard<std::mutex> lock(g_input_mutex);
-    std::uint32_t result = g_input.key_down[vk] != 0u ? 0x8000u : 0u;
-    if (g_input.key_pressed[vk] != 0u) {
-        result |= 0x0001u;
-        g_input.key_pressed[vk] = 0u;
+    std::uint32_t host_result = 0u;
+    if (thread.process != nullptr &&
+        thread.process->host().video_active()) {
+        SdlHost& host = thread.process->host();
+        host.pump_events(0);
+        drain_host_messages(thread);
+        host_result = host.async_key_state(vk);
+    }
+    std::uint32_t result = host_result;
+    {
+        std::lock_guard<std::mutex> lock(g_input_mutex);
+        if (g_input.key_down[vk] != 0u) {
+            result |= 0x8000u;
+        }
+        if (g_input.key_pressed[vk] != 0u) {
+            result |= 0x0001u;
+            g_input.key_pressed[vk] = 0u;
+        }
     }
     return result;
 }

@@ -18,12 +18,14 @@
 //     area; explicit dimensions are outer window dimensions and the client
 //     area is derived from WS_CAPTION / WS_SYSMENU exactly like the lift
 //     WindowManager::clientSizeFor helper.
-//   * There is no guest WndProc dispatcher in age-engine, so window creation,
-//     destruction, show/hide and UpdateWindow update host-side state only and
-//     never call guest code.  UpdateWindow validates the update region and
-//     returns TRUE.  InvalidateRect / ValidateRect / ValidateRgn operate on a
-//     real per-window GDI region (OR / DIFF), and GetUpdateRgn copies it into
-//     the caller's HRGN and returns the region type.
+//   * Window creation / show / destroy / SetWindowPos drive the SDL host
+//     (real SDL window; hidden until ShowWindow when show-window is enabled).
+//     Window records stay the guest-visible source of truth; WndProc dispatch
+//     happens in DispatchMessageA / SendMessageA (user32_msg_input.cpp).
+//     UpdateWindow validates the update region and returns TRUE.
+//     InvalidateRect / ValidateRect / ValidateRgn operate on a real per-window
+//     GDI region (OR / DIFF), and GetUpdateRgn copies it into the caller's
+//     HRGN and returns the region type.
 //   * GetWindowLongA / SetWindowLongA model GWL_WNDPROC, GWL_STYLE,
 //     GWL_EXSTYLE and GWL_USERDATA.  Changing the style recomputes the client
 //     rectangle from the current outer size.
@@ -53,6 +55,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include "user32_internal.h"
 #include "win32_shims.hpp"
 
 namespace age::runtime::win32::user32 {
@@ -404,6 +407,35 @@ bool window_exists(std::uint32_t hwnd) {
 
 }  // namespace
 
+std::uint32_t window_proc_for(std::uint32_t hwnd) {
+    WindowRecord window;
+    if (!lookup_window(hwnd, &window)) {
+        return 0u;
+    }
+    return window.proc;
+}
+
+void host_window_client_size_changed(std::uint32_t hwnd, int client_w,
+                                     int client_h) {
+    if (hwnd == 0u || client_w <= 0 || client_h <= 0) {
+        return;
+    }
+    WindowTables& tables = window_tables();
+    std::lock_guard<std::mutex> lock(tables.mutex);
+    const auto it = tables.windows.find(hwnd);
+    if (it == tables.windows.end()) {
+        return;
+    }
+    WindowRecord& window = it->second;
+    window.client_w = client_w;
+    window.client_h = client_h;
+    std::int32_t extra_w = 0;
+    std::int32_t extra_h = 0;
+    nonclient_size_for(window.style, &extra_w, &extra_h);
+    window.outer_w = client_w + extra_w;
+    window.outer_h = client_h + extra_h;
+}
+
 // ===========================================================================
 // Window classes and windows
 // ===========================================================================
@@ -564,6 +596,18 @@ std::uint32_t CreateWindowExA(ThreadCtx& thread, std::uint32_t dwExStyle,
         thread.last_error = kErrorInvalidParameter;
         return 0u;
     }
+    if (thread.process != nullptr &&
+        !thread.process->host().create_window(hwnd, title, client_w,
+                                               client_h, dwStyle)) {
+        {
+            WindowTables& tables = window_tables();
+            std::lock_guard<std::mutex> lock(tables.mutex);
+            tables.windows.erase(hwnd);
+        }
+        (void)::age::runtime::win32::gdi32::DeleteObject(thread, region);
+        thread.last_error = kErrorInvalidParameter;
+        return 0u;
+    }
     return hwnd;
 }
 
@@ -591,20 +635,29 @@ std::uint32_t DestroyWindow(ThreadCtx& thread, std::uint32_t hWnd) {
     if (region != 0u) {
         (void)::age::runtime::win32::gdi32::DeleteObject(thread, region);
     }
+    if (thread.process != nullptr) {
+        thread.process->host().destroy_window(hWnd);
+    }
     return 1u;
 }
 
 std::uint32_t ShowWindow(ThreadCtx& thread, std::uint32_t hWnd,
                          std::uint32_t nCmdShow) {
-    WindowTables& tables = window_tables();
-    std::lock_guard<std::mutex> lock(tables.mutex);
-    const auto it = tables.windows.find(hWnd);
-    if (it == tables.windows.end()) {
-        thread.last_error = kErrorInvalidWindowHandle;
-        return 0u;
+    bool was_visible = false;
+    {
+        WindowTables& tables = window_tables();
+        std::lock_guard<std::mutex> lock(tables.mutex);
+        const auto it = tables.windows.find(hWnd);
+        if (it == tables.windows.end()) {
+            thread.last_error = kErrorInvalidWindowHandle;
+            return 0u;
+        }
+        was_visible = it->second.visible;
+        it->second.visible = nCmdShow != 0u;
     }
-    const bool was_visible = it->second.visible;
-    it->second.visible = nCmdShow != 0u;
+    if (thread.process != nullptr) {
+        thread.process->host().show_window(hWnd, nCmdShow);
+    }
     return was_visible ? 1u : 0u;
 }
 
@@ -665,6 +718,22 @@ std::uint32_t SetWindowPos(ThreadCtx& thread, std::uint32_t hWnd,
     }
     if (region != 0u) {
         (void)set_region_to_rect(thread, region, 0, 0, client_w, client_h);
+    }
+    if (thread.process != nullptr) {
+        SdlHost& host = thread.process->host();
+        const bool move = (uFlags & kSwpNoMove) == 0u;
+        const bool resize = (uFlags & kSwpNoSize) == 0u;
+        if (move || resize) {
+            host.set_window_position_and_size(
+                hWnd, static_cast<int>(X), static_cast<int>(Y), client_w,
+                client_h, move, resize);
+        }
+        if ((uFlags & kSwpShowWindow) != 0u) {
+            host.show_window(hWnd, 5u);  // SW_SHOW
+        }
+        if ((uFlags & kSwpHideWindow) != 0u) {
+            host.show_window(hWnd, 0u);  // SW_HIDE
+        }
     }
     return 1u;
 }
