@@ -250,4 +250,18 @@ std::uint32_t guest_fn_004EE154(std::uint32_t ecx, std::uint32_t arg0) {
     return 0u;
 }
 
+// MSVC CRT static initializer for
+//   std::tr1::shared_ptr<__ExceptionPtr> __ExceptionPtr::m_badAllocExceptionPtr
+// at 0x0055F170 (8 bytes: object pointer + refcount control block pointer).
+// The guest thunk (0x0051C2A9) calls __ExceptionPtr::_InitBadAllocException and
+// registers the atexit destructor 0x0051C423.  The host initializer only clears
+// the shared_ptr; the normal path does not trigger bad_alloc.  Returns 0u.
+std::uint32_t guest_fn_0051C2A9() {
+    // 0x0055F170 = m_badAllocExceptionPtr._Ptr
+    // 0x0055F174 = m_badAllocExceptionPtr._Rep
+    rt::wr32(0x0055F170u, 0u);
+    rt::wr32(0x0055F174u, 0u);
+    return 0u;
+}
+
 }  // namespace age::generated

@@ -75,3 +75,4 @@ HOST	0x00505240	crt_image	__IsNonwritableInCurrentImage: host PE header/section 
 HOST	0x004F2525	crt_math	__setdefaultprecision: current emitter model runs IEEE-754 double with x87 CW=0x027F (53-bit precision), matching _controlfp_s(NULL, _PC_53, _MCW_PC) success; return 0u
 HOST	0x004EE130	crt_image	__initterm_e: host walks 4-byte initializer slots in [pfbegin, pfend), skips null, calls each non-null u32(void) entry through resolve_fn and stops at the first non-zero result
 HOST	0x004EE154	crt_image	__cinit: host runs the CRT startup sequence; conditional [0x52FDA0](arg0) and [0x55F2FC](0,2,0) typed dispatch via __IsNonwritableInCurrentImage, __initp_misc_cfltcvt_tab, __initterm_e(0x51D568,0x51D588), _atexit(0x50449E), C++ initializer loop [0x51D520,0x51D564)
+HOST	0x0051C2A9	crt_image	__ExceptionPtr::m_badAllocExceptionPtr static initializer (MSVC CRT): host clears 0x0055F170/0x0055F174 to 0; normal path does not trigger bad_alloc; returns 0u
