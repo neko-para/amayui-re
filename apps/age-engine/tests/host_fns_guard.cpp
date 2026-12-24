@@ -395,6 +395,126 @@ void guard_is_nonwritable_in_current_image(ProcessState& process) {
           "IsNonwritable: synthetic image mapping is fully released");
 }
 
+// __cinit (0x004EE154) host override guard.  A synthetic PE32 image maps
+// 0x00400000..0x00600000 so the guest globals and initializer tables exist in
+// guest memory.  The C initializer table stops at its first non-null entry
+// 0x0050FC0C (returns 2), so this observes the pre-_atexit contract:
+//   - [0x0052FDA0] != 0 and IsNonwritableInCurrentImage == 1 dispatch the
+//     resolved u32(u32) target (0x004E8C12) with arg0, then
+//     __initp_misc_cfltcvt_tab encodes all ten pointer slots;
+//   - IsNonwritableInCurrentImage == 0 (target outside every section) skips
+//     that dispatch, so an invalid target is never resolved/called;
+//   - [0x0052FDA0] == 0 skips the branch;
+//   - a non-zero __initterm_e result is returned unchanged.
+void guard_cinit(ProcessState& process) {
+    using age::generated::guest_fn_004EE154;
+    using age::generated::guest_fn_00505240;
+    using age::runtime::MemoryProtection;
+    constexpr std::uint32_t kImageBase = age::runtime::layout::kImageBase;
+    constexpr std::uint32_t kImageSize = 0x200000u;
+    constexpr std::uint32_t kPeOffset = 0x80u;
+    constexpr std::uint32_t kOptionalSize = 0xE0u;
+    constexpr std::uint32_t kSectionTable = kPeOffset + 0x18u + kOptionalSize;
+    constexpr std::uint32_t kFpmathGlobal = 0x0052FDA0u;
+    constexpr std::uint32_t kCInitializerTable = 0x0051D568u;
+    constexpr std::uint32_t kEncodedPointers = 0x0055A3B4u;
+    constexpr std::uint32_t kCvtProbe = 0x0055E3DCu;
+    constexpr std::uint32_t kDispatchTarget = 0x004E8C12u;  // mov [0x55E3DC], arg0
+    constexpr std::uint32_t kEarlyStop = 0x0050FC0Cu;       // returns 2
+    constexpr std::uint32_t kCallerMarker = 0xA5A5A5A5u;
+    constexpr std::uint32_t kArg = 0x0000002Au;
+    constexpr std::uint32_t kPointerCookie = 0x5A17C0DEu;
+    constexpr std::uint32_t kUntouched = 0xCAFEBABEu;
+    constexpr std::uint32_t kInvalidTarget = 0xDEADBEEFu;
+
+    std::vector<std::uint8_t> image(kImageSize, 0u);
+    const auto put16 = [&](std::uint32_t offset, std::uint16_t value) {
+        image[offset] = static_cast<std::uint8_t>(value & 0xFFu);
+        image[offset + 1u] =
+            static_cast<std::uint8_t>((value >> 8u) & 0xFFu);
+    };
+    const auto put32 = [&](std::uint32_t offset, std::uint32_t value) {
+        for (std::uint32_t i = 0; i < 4u; ++i) {
+            image[offset + i] = static_cast<std::uint8_t>(
+                (value >> (8u * i)) & 0xFFu);
+        }
+    };
+    put16(0x00u, 0x5A4Du);          // DOS signature "MZ"
+    put32(0x3Cu, kPeOffset);        // e_lfanew
+    put32(kPeOffset, 0x00004550u);  // "PE\0\0"
+    put16(kPeOffset + 4u, 0x014Cu); // Machine = I386
+    put16(kPeOffset + 6u, 1u);      // NumberOfSections
+    put16(kPeOffset + 0x14u, kOptionalSize);
+    put16(kPeOffset + 0x18u, 0x010Bu); // PE32
+    // One section [0x00401000, 0x005F1000) covers both checked globals.
+    put32(kSectionTable + 0x08u, 0x001F0000u); // VirtualSize
+    put32(kSectionTable + 0x0Cu, 0x00001000u); // VirtualAddress
+    put32(kSectionTable + 0x24u, 0x40000040u);
+
+    const auto stats_before = process.memory().stats();
+    const std::uint32_t mapped = process.memory().map_image_section(
+        kImageBase, image.data(), image.size(), MemoryProtection::ReadWrite);
+    check(mapped == kImageBase,
+          "cinit: synthetic PE32 image maps at 0x00400000");
+    if (mapped != kImageBase) return;
+
+    const auto read_u32 = [&](std::uint32_t address) {
+        const auto value = process.memory().rd32(address);
+        if (!value.has_value()) {
+            check(false, "cinit: mapped guest dword is readable");
+            return 0u;
+        }
+        return *value;
+    };
+
+    write_u32(process, kFpmathGlobal, kDispatchTarget);
+    write_u32(process, kCvtProbe, kUntouched);
+    write_u32(process, kCInitializerTable, kEarlyStop);
+    check(guest_fn_00505240(kFpmathGlobal) == 1u,
+          "cinit: section covers [0x0052FDA0]");
+    check(guest_fn_004EE154(kCallerMarker, kArg) == 2u,
+          "cinit: returns the non-zero __initterm_e result");
+    check(read_u32(kCvtProbe) == kArg,
+          "cinit: [0x0052FDA0] target receives arg0");
+    bool all_encoded = true;
+    for (std::uint32_t i = 0u; i < 10u; ++i) {
+        all_encoded =
+            all_encoded &&
+            read_u32(kEncodedPointers + i * 4u) == kPointerCookie;
+    }
+    check(all_encoded,
+          "cinit: __initp_misc_cfltcvt_tab encodes all ten pointers");
+
+    // Shrink the section so 0x0052FDA0 is outside it while the mapped page
+    // remains readable.  An invalid target must be skipped, not resolved.
+    write_u32(process, kImageBase + kSectionTable + 0x08u, 0x000F0000u);
+    write_u32(process, kFpmathGlobal, kInvalidTarget);
+    write_u32(process, kCvtProbe, kUntouched);
+    check(guest_fn_00505240(kFpmathGlobal) == 0u,
+          "cinit: shrunken section excludes 0x0052FDA0");
+    check(guest_fn_004EE154(kCallerMarker, kArg) == 2u,
+          "cinit: skips [0x0052FDA0] when IsNonwritable returns 0");
+    check(read_u32(kCvtProbe) == kUntouched,
+          "cinit: skipped target is not resolved or called");
+
+    // Zero [0x0052FDA0] skips the branch before the predicate call.
+    write_u32(process, kFpmathGlobal, 0u);
+    write_u32(process, kCvtProbe, kUntouched);
+    check(guest_fn_004EE154(kCallerMarker, kArg) == 2u,
+          "cinit: skips the fpmath branch for a zero slot");
+    check(read_u32(kCvtProbe) == kUntouched,
+          "cinit: zero [0x0052FDA0] does not dispatch");
+
+    check(process.memory().unmap_image_section(kImageBase),
+          "cinit: synthetic PE32 image unmaps");
+    const auto stats_after = process.memory().stats();
+    check(stats_after.regions == stats_before.regions &&
+              stats_after.image_regions == stats_before.image_regions &&
+              stats_after.image_bytes == stats_before.image_bytes &&
+              stats_after.committed_pages == stats_before.committed_pages,
+          "cinit: synthetic image mapping is fully released");
+}
+
 void guard_memset(ProcessState& process, std::uint32_t base) {
     const std::uint32_t buf = base + 0x600u;
     for (std::uint32_t i = 0; i < 16u; ++i) {
@@ -1085,6 +1205,7 @@ int main() {
     guard_strlen(process, base);
     guard_initterm_e(process, base);
     guard_is_nonwritable_in_current_image(process);
+    guard_cinit(process);
     guard_memcpy_impl("_memcpy: returns dst", &age::generated::guest_fn_004E74B0,
                       process, base);
     guard_memcpy_impl("_memcpy_0: returns dst",

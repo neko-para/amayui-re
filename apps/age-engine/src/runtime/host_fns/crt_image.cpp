@@ -5,6 +5,8 @@
 // and for the CRT initializer-table walker:
 //   __initterm_e  0x004EE130
 //     (int (__cdecl* const* pfbegin, int (__cdecl* const* pfend)) -> int
+//   __cinit  0x004EE154
+//     (std::uint32_t initFloatingPrecision) -> std::uint32_t
 //
 // The guest function validates the fixed AGE.EXE image at 0x00400000, resolves
 // pTarget - ImageBase through the section table, and returns whether the
@@ -163,6 +165,20 @@ std::uint32_t initterm_e(std::uint32_t pf_begin, std::uint32_t pf_end) {
     return ret;
 }
 
+std::uint32_t read_global_u32(const MemoryArena& memory,
+                               std::uint32_t address) {
+    const auto value = memory.rd32(address);
+    if (!value.has_value()) {
+        std::fprintf(stderr,
+                     "age-engine host_fn __cinit: unreadable guest dword "
+                     "at 0x%08X\n",
+                     static_cast<unsigned>(address));
+        std::fflush(stderr);
+        std::abort();
+    }
+    return *value;
+}
+
 }  // namespace
 
 std::uint32_t guest_fn_00505240(std::uint32_t arg0) {
@@ -173,6 +189,65 @@ std::uint32_t guest_fn_00505240(std::uint32_t arg0) {
 std::uint32_t guest_fn_004EE130(std::uint32_t arg0, std::uint32_t arg1) {
     // __initterm_e(int (__cdecl** pfbegin, int (__cdecl** pfend))
     return initterm_e(arg0, arg1);
+}
+
+// The generated prototype carries the modeled incoming ECX as its first C++
+// parameter; `arg0` is the single stack argument ([ebp+8]).
+std::uint32_t guest_fn_004EE154(std::uint32_t ecx, std::uint32_t arg0) {
+    // __cinit(std::uint32_t initFloatingPrecision)
+    const MemoryArena& memory = ::age::runtime::current_process().memory();
+
+    // 0x004EE159 cmp dword ptr [0x0052FDA0], 0
+    if (read_global_u32(memory, 0x0052FDA0u) != 0u) {
+        // 0x004EE167 call __IsNonwritableInCurrentImage(0x0052FDA0)
+        if (guest_fn_00505240(0x0052FDA0u) != 0u) {
+            // 0x004EE171 push dword ptr [ebp+8]
+            // 0x004EE174 call dword ptr [0x0052FDA0]
+            const std::uint32_t target = read_global_u32(memory, 0x0052FDA0u);
+            auto fn = ::age::runtime::dynamic_dispatch::resolve_fn<
+                std::uint32_t(std::uint32_t)>(target);
+            (void)fn(arg0);
+            ecx = arg0;  // 0x004EE17A pop ecx (caller cleanup)
+        }
+    }
+
+    // 0x004EE17B call __initp_misc_cfltcvt_tab (0x004F2502)
+    (void)guest_fn_004F2502(ecx);
+
+    // 0x004EE180 push 0x0051D588; 0x004EE185 push 0x0051D568;
+    // 0x004EE18A call __initterm_e (0x004EE130)
+    const std::uint32_t initterm_ret =
+        guest_fn_004EE130(0x0051D568u, 0x0051D588u);
+    if (initterm_ret != 0u) return initterm_ret;  // 0x004EE191 jne 0x4EE1E9
+
+    // 0x004EE197 push 0x0050449E; 0x004EE19C call _atexit (0x004E873D)
+    (void)guest_fn_004E873D(0x0050449Eu);
+
+    // 0x004EE1A1..0x004EE1BF: inline _initterm over the C++ initializer
+    // table [0x0051D520, 0x0051D564); NULL entries are skipped.
+    for (std::uint32_t cur = 0x0051D520u; cur < 0x0051D564u; cur += 4u) {
+        const std::uint32_t fn_ea = read_global_u32(memory, cur);
+        if (fn_ea != 0u) {
+            auto fn = ::age::runtime::dynamic_dispatch::resolve_fn<
+                std::uint32_t()>(fn_ea);
+            (void)fn();
+        }
+    }
+
+    // 0x004EE1C1 cmp dword ptr [0x0055F2FC], 0;
+    // 0x004EE1CC call __IsNonwritableInCurrentImage(0x0055F2FC);
+    // 0x004EE1DB..0x004EE1E1 push 0; push 2; push 0; call dword ptr [0x55F2FC]
+    if (read_global_u32(memory, 0x0055F2FCu) != 0u &&
+        guest_fn_00505240(0x0055F2FCu) != 0u) {
+        const std::uint32_t target = read_global_u32(memory, 0x0055F2FCu);
+        auto fn = ::age::runtime::dynamic_dispatch::resolve_fn<
+            std::uint32_t(std::uint32_t, std::uint32_t, std::uint32_t)>(
+            target);
+        (void)fn(0u, 2u, 0u);
+    }
+
+    // 0x004EE1E7 xor eax, eax
+    return 0u;
 }
 
 }  // namespace age::generated
